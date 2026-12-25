@@ -11,7 +11,7 @@
 //                               keeps the older ones, see RecutStore.hpp.
 // No GUI types, so that tests reach all of it.
 
-#include "Recut.hpp"
+#include "RecutReload.hpp"
 
 #include <functional>
 #include <optional>
@@ -34,6 +34,8 @@ bool                       write_link_file(Model &model, const std::optional<std
 // links[].bind.not_this has the guids of parts of which somebody said that they are not the part of the link, though they
 // have its name. After a cut or split the new pieces of such a part are added. True when the text changed.
 bool carry_not_this(std::string &link_data, const std::vector<RecordResult> &records);
+// Before that: when `before` has such a part, its file gets a name in the record that no other source has, "a.stl~2".
+void name_apart(CutSources &sources, const ModelObject &before, const std::string &link_data, const Journal &journal);
 
 struct LinkedVolume
 {
@@ -108,6 +110,9 @@ constexpr const char *CutReadingUndecided = "cut-reading-undecided";
 // The same: a body of the part is gone and another one is new, but not where the old one was, see Reason::BodyReplaced.
 // Only LinkUpdate::body_is_same makes them one part. The app asks for it when it gets WhenUnsure::Apply.
 constexpr const char *BodyUndecided = "cut-body-replaced";
+// Refused: in the same cut or split was a part of the same name that is not this one, see links[].bind.not_this, and one
+// cannot be made again without the other.
+constexpr const char *CutWithAnother = "cut-with-another-part";
 
 struct LinkResult
 {

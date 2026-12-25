@@ -150,6 +150,35 @@ bool carry_not_this(std::string &link_data, const std::vector<RecordResult> &rec
     return changed;
 }
 
+void name_apart(CutSources &sources, const ModelObject &before, const std::string &link_data, const Journal &journal)
+{
+    const std::optional<json> data = parse_links(link_data);
+    if (!data)
+        return;
+    std::set<std::string> names;
+    for (const ModelVolume *v : before.volumes)
+        for (const json &entry : child(*data, "links"))
+            if (is_not_this(entry, v->part_guid()))
+                names.insert(source_name(v->source.input_file));
+    const SourceFiles files = sources.files;
+    for (const auto &[name, mesh] : files) {
+        const std::string file = file_name_of(name);
+        if (names.count(file) == 0)
+            continue;
+        auto        used  = [&](const std::string &n) { return sources.files.count(n) > 0 || std::any_of(journal.solids.begin(), journal.solids.end(), [&n](const Solid &s) { return iequals(s.file, n); }); };
+        std::string apart = file + "~2";
+        for (int n = 3; used(apart); ++n)
+            apart = file + "~" + std::to_string(n);
+        sources.files[apart] = mesh;
+        sources.files.erase(name);
+        if (const auto path = sources.paths.find(name); path != sources.paths.end()) {
+            const std::string of_file = path->second;
+            sources.paths.erase(path);
+            sources.paths[apart] = of_file;
+        }
+    }
+}
+
 // "a.stl_A_B" for "a.stl": the program names the halves of a cut like that.
 bool is_piece_name(const std::string &name, const std::string &whole)
 {
@@ -797,6 +826,16 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
             plan.options = overridden(plan.options, plan.refresh, Level::Ask);
             plan.refresh = plan_refresh(model, recipe, plan.files, plan.options);
         }
+        for (const PiecePlan &piece : plan.refresh.pieces)
+            for (const ModelObject *object : model.objects)
+                for (const ModelVolume *v : object->volumes)
+                    if (v->id() == piece.volume_id && is_not_this(*entry, v->part_guid())) {
+                        plan.swaps.clear();
+                        r.parts = 0;
+                        r.warnings.clear();
+                        return end(LinkStatus::Refused, name_of(*v) + ": This part is not the linked one, but both were cut or split together, so " + mesh_file +
+                                                            " cannot be updated alone. Delete the pieces of both and import the new file.", CutWithAnother);
+                    }
         std::string reasons;
         for (const std::string &line : lines_of(plan.refresh, recipe, plan.refresh.level))
             reasons += (reasons.empty() ? "" : " ") + line;
