@@ -238,6 +238,9 @@ Question question(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles
     if (plan.level == Level::Refuse) {
         const bool insist = std::all_of(plan.findings.begin(), plan.findings.end(), [](const Finding &f) { return f.level != Level::Refuse || can_override(f.reason); });
         out.ask = plan.has(Reason::NothingToRefresh) ? Ask::Nothing : insist ? Ask::Override : Ask::Refuse;
+    } else if (!reading_choice(plan, recipe).readings.empty()) {
+        // First of all: how far a plane is from an edge, or what moved, depends on the reading.
+        out.ask = Ask::Reading;
     } else if (plan.level == Level::Ask) {
         const bool where = std::any_of(plan.findings.begin(), plan.findings.end(), [](const Finding &f) { return f.reason == Reason::PartMoved && f.level == Level::Ask; });
         out.ask          = where ? Ask::Choose : Ask::Override;
@@ -250,6 +253,34 @@ Question question(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles
     else
         out = { Ask::Confirm, lines + pieces_of(plan) };
     return out;
+}
+
+ReadingChoice reading_choice(const RefreshPlan &plan, const Recipe &recipe)
+{
+    for (const Finding &f : plan.findings) {
+        if (f.reason != Reason::InferredAmbiguous || f.level == Level::Silent) // silent: a reload was confirmed with it
+            continue;
+        ReadingChoice                          out;
+        std::vector<std::pair<size_t, size_t>> order; // place among the readings of the piece, index in the plan
+        bool                                   all = true;
+        for (size_t i = 0; i < plan.readings.size(); ++i)
+            for (const auto &[op, index] : plan.readings[i].places)
+                if (op == f.op) {
+                    order.emplace_back(index, i);
+                    all = all && plan.readings[i].reading.M;
+                    break;
+                }
+        if (!all || order.size() < 2)
+            continue;
+        std::sort(order.begin(), order.end());
+        for (const auto &[index, i] : order)
+            out.readings.emplace_back(i, describe(plan.readings[i].reading));
+        out.likely = f.level < Level::Ask;
+        out.about  = f.solid < 0 ? std::string() : file_name_of(recipe.journal.solids[f.solid].file) + ": ";
+        out.about += "The cut was not recorded, and the pieces fit the file in " + std::to_string(out.readings.size()) + " ways.";
+        return out;
+    }
+    return {};
 }
 
 Choice choice(const RefreshPlan &keep, const RefreshPlan &follow, const Recipe &recipe, const UsedFiles &files)
