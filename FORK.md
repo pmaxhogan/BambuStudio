@@ -63,6 +63,9 @@ CMake is pinned in `.github/actions/onslicer-toolchain`; the reasons are in that
    `onslicer` on the branch `onslicer-sync/<tag>` and opens a PR, or reuses the open one.
 3. Runs the whole CI on that exact merge commit.
 4. Green: fast-forwards `onslicer` to the tested commit, which marks the PR as merged.
+   Green means every CI job succeeded: Windows x64 and native macOS arm64. If GitHub had
+   no macOS runner, nothing is merged. The retry workflow tries up to 20 times, then the
+   tracking issue is opened and the next daily run starts over.
 5. Conflict, red build or any other problem: the PR stays open with the label
    `needs-manual-merge`, and one issue, "Upstream sync needs attention", says what to do.
    The issue is updated in place and closes itself when the sync works again.
