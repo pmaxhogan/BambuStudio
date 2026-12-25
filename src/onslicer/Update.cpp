@@ -5,6 +5,7 @@
 #include "Files.hpp"
 #include "Geometry.hpp"
 #include "LinkData.hpp"
+#include "NewObjects.hpp"
 #include "Splits.hpp"
 #include "OpenProjects.hpp"
 #include "Paint.hpp"
@@ -103,6 +104,15 @@ static void set_rows(TextEdits &edits, const std::string &text, const XmlElement
     edits.insert(all.empty() ? element.content.begin : all.back()->whole.end, added);
 }
 
+// Adds something at the end of the content, also when the element was <a/>.
+static void append_to(TextEdits &edits, const std::string &text, const XmlElement &element, const std::string &added)
+{
+    if (text[element.start_tag.end - 2] == '/')
+        edits.replace({ element.start_tag.end - 2, element.start_tag.end }, ">\n" + added + "</" + element.name + ">");
+    else
+        edits.insert(element.content.end, added);
+}
+
 static std::string number_text(double v)
 {
     char buffer[64];
@@ -121,6 +131,7 @@ struct MeshChange
     const SourceMesh                      *source = nullptr;
     const CutPiece                        *cut    = nullptr; // set for a piece that was cut again
     std::string                            source_path;
+    bool                                   certain = false; // named by guid
     std::vector<std::pair<size_t, size_t>> parts; // object, part
     Mesh                                   old_mesh;
     indexed_triangle_set                   old_its;
@@ -155,11 +166,15 @@ public:
             if (!change.cut)
                 find_center(change);
 
-        const bool changed = std::any_of(m_changes.begin(), m_changes.end(), [](const MeshChange &c) { return c.changed(); });
+        load_additions();
+
+        const bool changed = !m_new.empty() || std::any_of(m_changes.begin(), m_changes.end(), [](const MeshChange &c) { return c.changed(); });
         Json       out{ { "schema", "onslicer.update/1" }, { "path", m_path }, { "sha256_before", m_hash } };
         if (!m_findings.refused() && !m_findings.asks() && changed) {
             place_objects();
             check_plates();
+            place_additions();
+            write_places();
         }
         out["parts"]    = m_findings.asks() ? Json::array() : parts_json(); // it depends on the answer
         out["objects"]  = m_objects_json;
@@ -171,6 +186,7 @@ public:
             entry["sticks_out"] = d.sticks_out;
             out["dropped_connectors"].push_back(entry);
         }
+        out["added"]    = Json::array();
         out["policy"]   = m_policy.to_json();
         out["findings"] = m_findings.json();
         if (!pids.empty())
@@ -181,7 +197,7 @@ public:
             const Json question = decision(), &stay = question["choices"]["stay"];
             if (stay["status"] == "refused" && question["choices"]["follow"]["status"] == "refused") {
                 // There is nothing to choose.
-                for (const char *key : { "status", "parts", "objects", "findings" })
+                for (const char *key : { "status", "parts", "objects", "added", "findings" })
                     out[key] = stay[key];
                 m_refused_either_way = true;
             } else {
@@ -194,6 +210,7 @@ public:
         else {
             // Also in a dry run, so that everything that can go wrong does.
             write_entries();
+            out["added"]    = m_new.empty() ? Json::array() : new_objects_json(m_new, m_places, *m_grid);
             out["findings"] = m_findings.json();
             out["entries"]  = entries_json();
             if (m_findings.refused())
@@ -237,13 +254,13 @@ private:
             if (r.part.rfind("cut:", 0) == 0) {
                 if (!m_record.files.count(r.part.substr(4)))
                     throw Error("the project has no recorded cut of " + r.part.substr(4));
-                add_cut_file(r.part.substr(4), r.mesh_file);
+                add_cut_file(r.part.substr(4), r.mesh_file, false);
                 continue;
             }
             if (r.part.empty())
                 for (const std::string &recorded : m_record.files)
                     if (boost::algorithm::iequals(recorded, source.name) || recorded == m_links.id(m_links.find_file(source.name))) {
-                        add_cut_file(recorded, r.mesh_file);
+                        add_cut_file(recorded, r.mesh_file, false);
                         ++found;
                     }
             for (size_t o = 0; o < m_project.objects().size(); ++o)
@@ -260,6 +277,7 @@ private:
                         change.key         = key;
                         change.source      = &source;
                         change.source_path = r.mesh_file;
+                        change.certain     = is_certain(r);
                         m_changes.push_back(std::move(change));
                     } else if (it->source_path != r.mesh_file)
                         throw Error("two mesh files are meant for the same part: " + object(o).parts[p].name);
@@ -280,15 +298,19 @@ private:
         }
     }
 
-    void add_cut_file(const std::string &name, const std::string &path)
+    // Somebody who names a part by its guid knows which part it is. A name can be a coincidence.
+    static bool is_certain(const Replacement &r) { return r.part.rfind("guid:", 0) == 0; }
+
+    void add_cut_file(const std::string &name, const std::string &path, bool certain)
     {
-        for (const CutFile &file : m_cut_files)
+        for (CutFile &file : m_cut_files)
             if (file.name == name) {
                 if (file.path != path)
                     throw Error("two mesh files are meant for the same cut: " + name);
+                file.certain |= certain;
                 return;
             }
-        m_cut_files.push_back({ name, path });
+        m_cut_files.push_back({ name, path, certain });
     }
 
     // True when the part is a piece of a cut, which gets a cut mesh and not the whole one.
@@ -324,7 +346,7 @@ private:
             else if (!m_record.files.count(file))
                 return true; // nothing to go by, see refresh_pieces()
         }
-        add_cut_file(file, r.mesh_file);
+        add_cut_file(file, r.mesh_file, is_certain(r));
         return true;
     }
 
@@ -441,7 +463,7 @@ private:
             options.policy.moved  = choice;
             options.dry_run       = true;
             const Json plan       = Updater(m_path, options).run();
-            for (const char *key : { "status", "level", "parts", "objects", "dropped_connectors", "findings" })
+            for (const char *key : { "status", "level", "parts", "objects", "dropped_connectors", "added", "findings" })
                 out["choices"][choice][key] = plan.at(key);
         }
         return out;
@@ -587,7 +609,8 @@ private:
 
         const double fit = std::max(surface_fit(c.old_its, source.its, c.old_center - source.center), places.empty() ? 0. : surface_fit(c.old_its, source.its, places.front().by));
         if (fit < m_policy.min_fit)
-            m_findings.add("different-part", "the new mesh does not look like a new version of the old one", with(Json{ { "fit", fit } }));
+            m_findings.add("different-part", "the new mesh does not look like a new version of the old one", with(Json{ { "fit", fit } }),
+                           c.certain && !m_policy.levels.count("different-part") ? "warn" : "");
         const double old_volume = std::abs(fingerprint(c.old_its).volume), new_volume = std::abs(source.volume);
         if (std::abs(new_volume - old_volume) > m_policy.volume_change * old_volume)
             m_findings.add("volume-changed", "the volume changed a lot", with(Json{ { "old", old_volume }, { "new", new_volume } }));
@@ -608,6 +631,11 @@ private:
             by_object[d.object];
         m_before = describe(m_project);
         m_after  = m_before;
+        for (const Object &obj : m_project.objects()) {
+            m_instances.emplace_back();
+            for (const Instance &i : obj.instances)
+                m_instances.back().push_back(i.transform);
+        }
 
         for (const auto &[o, changes] : by_object) {
             const Object &obj = object(o);
@@ -665,10 +693,8 @@ private:
                 if (c->write_mesh)
                     m_after.triangles[o][p] = c->source->its.indices.size();
 
-            // Root model: places on the plate and of the parts.
-            for (size_t i = 0; i < instances.size(); ++i)
-                if (!instances[i].isApprox(obj.instances[i].transform, 0))
-                    set_attribute(m_root_edits, m_project.root_text(), *obj.instances[i].item, "transform", matrix_to_3mf(instances[i]));
+            m_instances[o] = instances;
+            // Root model: places of the parts.
             for (size_t p = 0; p < parts.size(); ++p)
                 if (is_dropped(o, p))
                     m_root_edits.replace(obj.parts[p].component->whole, "");
@@ -685,13 +711,190 @@ private:
             if (height_changed && has_layer_ranges(o))
                 m_findings.add("layer-ranges", "the object has settings for height ranges, which stay at the old heights", object_ref(obj));
 
-            Json boxes_before = Json::array(), boxes_after = Json::array();
-            for (size_t i = 0; i < instances.size(); ++i) {
-                boxes_before.push_back(to_json(object_box(obj, m_before.boxes[o][i])));
-                boxes_after.push_back(to_json(object_box(obj, m_after.boxes[o][i])));
-            }
-            m_objects_json.push_back(Json{ { "object_id", obj.id }, { "name", obj.name }, { "raised", heights }, { "world_before", boxes_before }, { "world_after", boxes_after } });
+            m_raised[o] = heights;
         }
+    }
+
+    // Once it is clear where everything is.
+    void write_places()
+    {
+        for (size_t o = 0; o < m_instances.size(); ++o)
+            for (size_t i = 0; i < m_instances[o].size(); ++i)
+                if (const Instance &old = object(o).instances[i]; !m_instances[o][i].isApprox(old.transform, 0))
+                    set_attribute(m_root_edits, m_project.root_text(), *old.item, "transform", matrix_to_3mf(m_instances[o][i]));
+        for (const auto &[o, heights] : m_raised) {
+            Json boxes_before = Json::array(), boxes_after = Json::array();
+            for (size_t i = 0; i < m_instances[o].size(); ++i) {
+                boxes_before.push_back(to_json(object_box(object(o), m_before.boxes[o][i])));
+                boxes_after.push_back(to_json(object_box(object(o), m_after.boxes[o][i])));
+            }
+            m_objects_json.push_back(Json{ { "object_id", object(o).id }, { "name", object(o).name }, { "raised", heights }, { "world_before", boxes_before }, { "world_after", boxes_after } });
+        }
+    }
+
+    // ---- New objects ----
+
+    void load_additions()
+    {
+        if (m_options.additions.empty())
+            return;
+        m_new = load_new_objects(m_options.additions, m_options.one_object, m_findings);
+        for (const NewObject &added : m_new)
+            for (const NewObject::Solid &solid : added.parts) {
+                const std::string &name = solid.source.name;
+                const int          link = m_links.find_file(name);
+                bool               used = std::any_of(m_record.files.begin(), m_record.files.end(), [&](const std::string &file) { return boost::algorithm::iequals(file, name) || (link >= 0 && file == m_links.id(link)); });
+                for (const Object &o : m_project.objects())
+                    for (const Part &part : o.parts)
+                        used |= is_source_of(name, part) || boost::algorithm::iequals(split_parent(m_project, part), name) || (link >= 0 && m_links.find({ part.uuid, part.name }) == link);
+                if (used)
+                    throw Error("the project has a part from " + name + " already; copies are made in the app, and a new mesh for it goes in with --part");
+            }
+    }
+
+    static BoundingBoxf flat(const BoundingBoxf3 &box, const Vec2d &origin) { return { Vec2d(box.min.head<2>() - origin), Vec2d(box.max.head<2>() - origin) }; }
+    static bool         touches(const BoundingBoxf &a, const BoundingBoxf &b) { return a.min.x() < b.max.x() && b.min.x() < a.max.x() && a.min.y() < b.max.y() && b.min.y() < a.max.y(); }
+
+    // Puts the new objects on free space, and on new plates when there is none.
+    void place_additions()
+    {
+        if (m_new.empty())
+            return;
+        const int count = std::max(1, int(m_project.plates().size()));
+        m_grid          = read_plate_grid(m_project.zip().read(ProjectSettingsEntry), count);
+        if (!m_grid)
+            throw Error("the project has no printable area");
+        const PlateGrid    was = *m_grid;
+        const BoundingBoxf area(was.min, Vec2d(was.min + was.size));
+
+        std::vector<std::vector<BoundingBoxf>> occupied{ size_t(count) };
+        for (size_t p = 0; p < m_project.plates().size(); ++p)
+            for (const Setting &s : m_project.plates()[p].settings)
+                if (s.key == "locked" && (s.value == "true" || s.value == "1"))
+                    occupied[p].push_back(area);
+        for (size_t o = 0; o < m_instances.size(); ++o)
+            for (const std::vector<BoundingBoxf3> &boxes : m_after.boxes[o])
+                for (int p = 0; p < count; ++p)
+                    if (const BoundingBoxf box = flat(object_box(object(o), boxes), was.origin(p)); touches(box, area))
+                        occupied[size_t(p)].push_back(box);
+
+        std::vector<Vec3d>             sizes;
+        std::vector<const NewObject *> copies;
+        for (const NewObject &added : m_new) {
+            sizes.insert(sizes.end(), size_t(added.copies), added.box.size());
+            copies.insert(copies.end(), size_t(added.copies), &added);
+        }
+        m_places = place_on_plates(sizes, was, occupied, m_policy.spacing);
+        for (const Place &place : m_places)
+            m_grid->count = std::max(m_grid->count, place.plate + 1);
+        for (size_t i = 0; i < m_places.size(); ++i)
+            if (m_places[i].plate < 0) {
+                m_findings.add("too-large", "the part does not fit on the plate", Json{ { "name", copies[i]->name }, { "size", to_json(sizes[i]) } });
+                m_places[i] = { m_grid->count++, was.min }; // when the policy allows it
+            }
+        if (m_grid->count > count)
+            rearrange(was, area);
+        add_expected(m_after, m_new, m_places, *m_grid);
+    }
+
+    // The number of plates decides where each of them is, and what is on a plate goes with it.
+    void rearrange(const PlateGrid &was, const BoundingBoxf &area)
+    {
+        bool moved = false;
+        for (size_t o = 0; o < m_instances.size(); ++o)
+            for (size_t i = 0; i < m_instances[o].size(); ++i) {
+                const int                   plate = object(o).instances[i].plate;
+                std::vector<BoundingBoxf3> &boxes = m_after.boxes[o][i];
+                const BoundingBoxf3         box   = object_box(object(o), boxes);
+                Vec2d                       by    = Vec2d::Zero();
+                if (plate > 0)
+                    by = m_grid->origin(plate - 1) - was.origin(plate - 1);
+                else if (touches(flat(box, was.origin_of_loose()), area))
+                    by = m_grid->origin_of_loose() - was.origin_of_loose();
+                if (by != Vec2d::Zero()) {
+                    const Vec3d shift(by.x(), by.y(), 0.);
+                    m_instances[o][i].translation() += shift;
+                    for (BoundingBoxf3 &b : boxes)
+                        if (b.defined)
+                            b.translate(shift);
+                    moved = true;
+                }
+                if (plate > 0)
+                    continue;
+                const auto on_a_plate = [&](const PlateGrid &grid, const BoundingBoxf3 &at) {
+                    for (int p = 0; p < grid.count; ++p)
+                        if (touches(flat(at, grid.origin(p)), area))
+                            return true;
+                    return false;
+                };
+                if (on_a_plate(*m_grid, object_box(object(o), boxes)) && !on_a_plate(was, box))
+                    m_findings.add("loose-object", "the object was on no plate, and now there is one below it", with_instance(o, i));
+            }
+        if (moved)
+            m_findings.add("plates-moved", "with one more plate the app arranges the plates in another way, and the objects moved along with theirs", Json{ { "plates", m_grid->count } });
+    }
+
+    // Returns the plates from 1 that get something.
+    std::set<int> write_additions()
+    {
+        const std::string &root_text = m_project.root_text(), &config_text = m_project.config_text();
+        const XmlElement  *resources = m_project.root().child("resources"), *build = m_project.root().child("build");
+        if (!resources || !build)
+            throw Error("the model has no resources or no build section");
+        NewIds ids;
+        for (const XmlElement *o : resources->all("object"))
+            ids.id = std::max(ids.id, std::atoi(o->value("id").c_str()) + 1);
+        for (const Object &o : m_project.objects()) {
+            for (const Part &part : o.parts)
+                ids.id = std::max(ids.id, part.id + 1);
+            for (const Instance &i : o.instances)
+                ids.identify = std::max(ids.identify, i.identify + 1);
+        }
+        const NewObjectsText text = write_new_objects(m_new, m_places, *m_grid, ids, [this](const std::string &entry) { return m_project.zip().has(entry); });
+        for (const auto &[name, data] : text.entries)
+            m_zip.add[name] = data;
+        append_to(m_root_edits, root_text, *resources, text.resources);
+        append_to(m_root_edits, root_text, *build, text.build);
+        if (!m_project.root().attribute("xmlns:p")) { // the meshes are in the model itself
+            set_attribute(m_root_edits, root_text, m_project.root(), "xmlns:p", "http://schemas.microsoft.com/3dmanufacturing/production/2015/06");
+            const std::string required = m_project.root().value("requiredextensions");
+            set_attribute(m_root_edits, root_text, m_project.root(), "requiredextensions", required.empty() ? "p" : required + " p");
+        }
+        static const std::string Rels = "3D/_rels/3dmodel.model.rels";
+        if (m_project.zip().has(Rels)) {
+            const std::string rels = m_project.zip().read(Rels);
+            TextEdits         edits;
+            append_to(edits, rels, *parse_xml(rels), text.relationships);
+            m_zip.replace[real_name(Rels)] = edits.apply(rels);
+        } else
+            m_zip.add[Rels] = RelsHead + text.relationships + "</Relationships>\n";
+
+        const auto plates = m_project.config().all("plate");
+        if (plates.empty())
+            append_to(m_config_edits, config_text, m_project.config(), text.config);
+        else
+            m_config_edits.insert(plates.front()->whole.begin, boost::trim_left_copy(text.config) + "  ");
+        std::set<int> out;
+        std::string   added;
+        for (int p = 0; p < m_grid->count; ++p) {
+            const auto        rows = text.instances.find(p);
+            const std::string list = rows == text.instances.end() ? std::string() : rows->second;
+            if (!list.empty())
+                out.insert(p + 1);
+            const auto plate = std::find_if(plates.begin(), plates.end(), [p](const XmlElement *e) {
+                const XmlElement *id = metadata_row(*e, "plater_id");
+                return id && std::atoi(id->value("value").c_str()) == p + 1;
+            });
+            if (plate == plates.end())
+                added += new_plate(p + 1, plate_settings_of(m_project), list);
+            else if (!list.empty())
+                append_to(m_config_edits, config_text, **plate, boost::trim_left_copy(list) + "  ");
+        }
+        if (!added.empty() && !plates.empty())
+            m_config_edits.insert(plates.back()->whole.end, "\n" + boost::trim_right_copy(added));
+        else if (!added.empty())
+            append_to(m_config_edits, config_text, m_project.config(), added);
+        return out;
     }
 
     static std::pair<double, double> heights_of(const Object &obj, const std::vector<BoundingBoxf3> &boxes)
@@ -985,6 +1188,8 @@ private:
         for (const auto &[name, entry] : entries)
             m_zip.replace[real_name(name)] = entry.second.apply(entry.first);
 
+        if (!m_new.empty())
+            plates.merge(write_additions());
         remove_gcode(plates);
         Extras given = m_options.extras;
         update_links(given);
@@ -1031,6 +1236,8 @@ private:
     // Brings the link data in line with what is written, for each link whose mesh file was given.
     void update_links(Extras &extras)
     {
+        LinkData   links = m_links;
+        const bool added = link_new_objects(m_new, links, m_options.extras, m_policy.embed_sources, m_options.extras.link_data.empty(), "patch", m_zip);
         if (!m_links.managed())
             return;
         const bool                 from_caller = !m_options.extras.link_data.empty();
@@ -1050,7 +1257,6 @@ private:
             }
         }
         const auto       journal = m_cuts.metadata.empty() ? m_record : parse_cut_record(m_cuts.metadata.begin()->second);
-        LinkData         links   = m_links;
         for (const auto &[link, path] : files) {
             const SourceMesh  source = load_source(path);
             std::string       entry  = m_links.source_entry(link);
@@ -1078,7 +1284,7 @@ private:
                     pieces.push_back(Json{ { "guid", piece.guid }, { "journal_op", piece.op }, { "output", piece.output } });
             links.bind_pieces(link, pieces);
         }
-        if (!files.empty())
+        if (!files.empty() || added)
             extras.link_data = links.dump();
         if (from_caller && !links.project_id().empty())
             extras.metadata.emplace(ProjectIdName, links.project_id()); // unless it was given
@@ -1236,7 +1442,12 @@ private:
     ZipChanges                   m_zip;
     Json                         m_moved = Json::array(); // what somebody has to decide
     bool                         m_refused_either_way = false;
+    std::vector<std::vector<Transform3d>> m_instances; // object, copy: where it will be
+    std::map<size_t, Json>       m_raised; // object -> for each copy
     Json                         m_objects_json = Json::array();
+    std::vector<NewObject>       m_new;
+    std::vector<Place>           m_places; // for each copy of them
+    std::optional<PlateGrid>     m_grid;   // with the new plates
 };
 
 } // namespace

@@ -30,6 +30,7 @@ struct CutFile
 {
     std::string name; // in the record
     std::string path;
+    bool        certain = false; // the caller named the parts by guid, so an unlikely new version is no reason to refuse
 };
 // A piece without a record, with the mesh it was cut from. The cut is read off the piece.
 struct UnrecordedPiece

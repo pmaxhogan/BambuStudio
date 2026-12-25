@@ -136,7 +136,9 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
         out.refused = true;
         return out;
     }
-    const Recut::Options options = options_of(policy);
+    Recut::Options options = options_of(policy);
+    if (!policy.levels.count(cut_code(Recut::Reason::AnotherPart)) && std::all_of(files.begin(), files.end(), [](const CutFile &file) { return file.certain; }))
+        options.levels[Recut::Reason::AnotherPart] = Recut::Level::Warn;
     for (const UnrecordedPiece &piece : unrecorded) {
         ModelVolume                         &volume   = *model.objects[piece.object]->volumes[piece.part];
         const std::optional<Recut::Inferred> inferred = Recut::infer_view(volume.mesh().its, piece.old_mesh, options);
