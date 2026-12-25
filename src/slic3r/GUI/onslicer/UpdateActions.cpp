@@ -57,6 +57,9 @@ bool a_dialog_is_open()
     return false;
 }
 
+// Test builds only (a local feed): takes the place of the click, so that a script can try a whole update.
+bool test_click() { return release_feed().allow_http && wxGetEnv("ONSLICER_TEST_CLICK_UPDATE", nullptr); }
+
 class UpdateDialog : public DPIDialog
 {
 public:
@@ -181,7 +184,7 @@ private:
         const std::string failed = report_started(m_installed, build_number());
         const int         before = session_started(m_installed, build_number());
         m_start                  = std::time(nullptr);
-        m_timer.Start(60 * 1000);
+        m_timer.Start(30 * 1000);
         tell_failure(failed);
         if (before > 0) wxGetApp().CallAfter([this, before] { offer_way_back(before); }); // it may close the main window
     }
@@ -197,7 +200,7 @@ private:
     {
         if (m_busy || m_plan) return;
         m_busy = true;
-        const int answer = MessageDialog(parent(), wxString::Format(_L("This version (build %d) ended soon after its start two times. Do you want to go back to build %d, which you had before?"), build_number(), before),
+        const int answer = test_click() ? int(wxID_YES) : MessageDialog(parent(), wxString::Format(_L("This version (build %d) ended soon after its start two times. Do you want to go back to build %d, which you had before?"), build_number(), before),
                                          SLIC3R_APP_FULL_NAME, wxICON_QUESTION | wxYES_NO).ShowModal();
         m_busy = false;
         if (answer != wxID_YES) {
@@ -229,7 +232,7 @@ private:
         const std::time_t now = std::time(nullptr);
         // What the last update left. Not while the helper or another window works with it, also one of the version before.
         const std::filesystem::path state = state_folder(m_installed);
-        if (!m_lasted && !m_plan && !m_busy && now - m_start > 90 && other_processes_of(this_program()).empty() && processes_in(path_to_utf8(state)).empty()) {
+        if (!m_lasted && !m_plan && !m_busy && now - m_start >= 90 && other_processes_of(this_program()).empty() && processes_in(path_to_utf8(state)).empty()) {
             m_lasted = true;
             // From an update that another window gave up on after this one was opened. Told now, because it is removed.
             const std::string failed = report_started(m_installed, build_number());
@@ -269,9 +272,7 @@ private:
         const Release release = *m_offer;
         m_offer.reset();
         m_busy = true;
-        // Test builds only (a local feed): takes the place of the click, so that a script can try a whole update.
-        const bool test_click = release_feed().allow_http && wxGetEnv("ONSLICER_TEST_CLICK_UPDATE", nullptr);
-        const int  answer     = test_click ? int(wxID_OK) : UpdateDialog(release).ShowModal();
+        const int answer = test_click() ? int(wxID_OK) : UpdateDialog(release).ShowModal();
         if (answer == wxID_IGNORE) settings().set(SECTION, "skip_build", release.build);
         if (answer == wxID_OK) update(release);
         m_busy = false;
