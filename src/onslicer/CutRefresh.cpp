@@ -476,7 +476,9 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
                     }
             words += " In the object: " + names + ".";
         }
-        findings.add(cut_code(f.reason), words, details, f.level == Recut::Level::Ask ? out.asks ? "ask" : "warn" : f.level == Recut::Level::Refuse ? "refuse" : f.level == Recut::Level::Warn ? "warn" : "info");
+        // A pair that no person has confirmed is never only an info.
+        const bool guessed = f.reason == Recut::Reason::BodyReplaced && f.level < Recut::Level::Warn && details.value("answered", false) == false;
+        findings.add(cut_code(f.reason), words, details, f.level == Recut::Level::Ask ? out.asks ? "ask" : "warn" : f.level == Recut::Level::Refuse ? "refuse" : f.level == Recut::Level::Warn || guessed ? "warn" : "info");
     }
     if (out.asks)
         return out;

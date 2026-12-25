@@ -656,12 +656,14 @@ TEST_CASE("Whether a new body is one that is gone is a question", "[onslicer][sp
     by_level.policy.apply("unsure", "ask");
     by_level.policy.apply("levels.cut-body-replaced", "warn");
     const Json level    = update(project, by_level);
+    by_level.policy.apply("levels.cut-body-replaced", "info");
+    const Json quiet    = update(project, by_level); // nobody has confirmed it, so somebody has to hear of it
     const Json answered = update(project, options);
     INFO(answered.dump(1));
     if (likely) {
         CHECK(answered["status"] == "written");
         CHECK(level["status"] == "planned");
-        for (const Json &result : { answered, level }) {
+        for (const Json &result : { answered, level, quiet }) {
             const Json *paired = finding_at(result, "cut-body-replaced", "warn");
             REQUIRE(paired);
             CHECK((*paired)["answered"] == false); // only a person makes it true
