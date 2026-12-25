@@ -6,6 +6,7 @@
 # Environment: GH_TOKEN, GITHUB_REPOSITORY, SHA, VERSION (upstream's), BUILD (see
 # build-number.sh). DRAFT=true leaves the release unpublished, for tests.
 # Needs the full commit history and the upstream tags. Running it again is harmless.
+# The app itself runs on macOS 11, but the Onshape engine in it is built for 13.
 #
 # The updater reads releases/latest/download/onslicer-update.json. That URL only follows
 # full releases, so nothing here may ever be marked as a pre-release.
@@ -61,7 +62,7 @@ jq -n --arg version "$VERSION" --argjson build "$BUILD" --arg tag "$tag" --arg c
   --argjson mac "$(asset "$mac")" --argjson win "$(asset "$win")" \
   '{schema: 1, version: $version, build: $build, tag: $tag, commit: $commit,
     published_at: $published, notes: $notes, notes_url: $notes_url,
-    min_os: {macos: "11.0", windows: "10.0"},
+    min_os: {macos: "13.0", windows: "10.0"},
     assets: {"macos-arm64": $mac, "windows-x64": $win}}' > "$manifest"
 cat "$manifest"
 

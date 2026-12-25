@@ -200,7 +200,7 @@ jobs:
         shell: bash
         env:
           ARCH: ${{ inputs.arch }}
-          MACOSX_DEPLOYMENT_TARGET: "11.0"
+          MACOSX_DEPLOYMENT_TARGET: "13.0" # the engine is not tested on older ones
         run: |
           case "$RUNNER_OS" in macOS) os=macos ;; Windows) os=windows ;; esac
           mkdir -p helpers
