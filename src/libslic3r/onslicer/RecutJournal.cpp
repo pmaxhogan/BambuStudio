@@ -1,4 +1,5 @@
 // Names of reasons, their default levels, and the journal as text.
+#include "Json.hpp"
 #include "RecutDetail.hpp"
 
 #include <algorithm>
@@ -189,7 +190,7 @@ std::string to_json(const Journal &journal)
 std::optional<Journal> from_json(const std::string &text)
 {
     try {
-        const json root = json::parse(text);
+        const json root = parse_json(text);
         Journal    journal;
         journal.schema = root.at("schema").get<int>();
         journal.id     = root.value("id", "");
@@ -199,7 +200,9 @@ std::optional<Journal> from_json(const std::string &text)
             Solid solid { j.at("file").get<std::string>(), j.value("whole_file", true), {} };
             for (const json &v : j.at("versions"))
                 solid.versions.push_back({ v.at("id").get<std::string>(), v.contains("follow") ? vec_from(v["follow"]) : Vec3d(Vec3d::Zero()) });
-            // Ids become file names.
+            // Names and ids become paths, and the text may come from somebody else.
+            if (!is_file_name(solid.file))
+                return std::nullopt;
             for (const SolidVersion &v : solid.versions)
                 if (v.id.empty() || v.id.find_first_not_of("0123456789abcdef") != std::string::npos)
                     return std::nullopt;
