@@ -49,6 +49,8 @@ if (MSVC)
     target_link_libraries(test_gui INTERFACE Setupapi.lib)
 endif ()
 
+include(${PROJECT_SOURCE_DIR}/onslicer/cmake/test-symbols.cmake) # fork code
+
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 
 add_subdirectory(slic3rutils)
