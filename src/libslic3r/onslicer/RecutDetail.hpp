@@ -144,6 +144,8 @@ private:
     std::map<int, std::vector<indexed_triangle_set>>   m_shells;
     std::map<OutputId, std::vector<int>>               m_chosen;
 };
+// A name that the program made for a piece of `whole`, see RecutLinks.cpp.
+bool                 is_piece_name(const std::string &name, const std::string &whole);
 BodyMark             mark_of(const indexed_triangle_set &shell);
 // Which bodies of the file a volume is, by geometry and place, see adopt_split().
 struct BodyMatch
@@ -152,8 +154,11 @@ struct BodyMatch
     Vec3d                 shift { Vec3d::Zero() }; // file = mesh + shift
     bool                  whole { false };         // all of them
     bool                  unsure { false };        // equal to several
+    MatchedBy             by { MatchedBy::Shape };
 };
 std::vector<BodyMatch> match_bodies(const std::vector<const ModelVolume *> &volumes, const indexed_triangle_set &file, const std::string &name);
+// Share of the boxes that they have in common.
+double box_overlap(const BoundingBoxf3 &a, const BoundingBoxf3 &b);
 // Which new bodies the old ones became.
 struct ShellLinks
 {
