@@ -76,28 +76,91 @@ TEST_CASE("The folder for updates is only touched when it is ours", "[update][in
     CHECK(read_file(state / "someone's") == "data");
 }
 
-TEST_CASE("An empty folder that could not be removed does not block the next update", "[update][install]")
+TEST_CASE("A folder for updates that somebody holds is emptied, used again, and removed later", "[update][install][leftover]")
 {
     TempFolder     temp;
-    const fs::path state = state_folder(temp.path / "App");
+    const fs::path app = temp.path / "App", state = state_folder(app);
+    make_app(app);
+    // Empty: what an interrupted removal leaves.
     fs::create_directories(state);
+    REQUIRE(prepare_state_folder(state, error));
+    write_file(state / "new" / "App" / "old.txt", "old version");
+    write_file(state / "previous.txt", "1 0 2");
 #ifdef _WIN32
     // Somebody has it as working folder.
     ChildProcess holder;
     REQUIRE(holder.start({ ONSLICER_TEST_APP, "--sleep", "20" }, error, path_to_utf8(state)));
     sleep_seconds(1.);
+#else
+    fs::permissions(temp.path, fs::perms::owner_read | fs::perms::owner_exec);
 #endif
-    CHECK(prepare_state_folder(state, error));
-    CHECK(files_in(state) == 1);
+    // What may stay, and nothing else: on Windows the mark, one text file. The updater removes everything but the mark
+    // first, so that the rest is still known as its own. Then it asks for the folder with the mark. Windows says that the
+    // folder is in use (error 32), before the mark is touched. Elsewhere the mark goes and the empty folder stays.
+    auto check_leftover = [&] {
+        REQUIRE(fs::exists(state)); // it really is held
 #ifdef _WIN32
+        CHECK(files_in(state) == 1);
+        CHECK(read_file(state / "onslicer-update.txt") == "Made by the app's updater. Removed after the update.\n");
+#else
+        CHECK(files_in(state) == 0);
+#endif
+    };
     remove_state_folder(state);
-    CHECK(fs::exists(state));
+    check_leftover();
+    // The next starts of the app do not take it for an update: no question, no message, and it does not grow.
+    for (int start = 0; start < 3; ++start) {
+        CHECK(session_started(app, 2) == 0);
+        CHECK_FALSE(plan_to_go_back(app, 2));
+        CHECK(report_started(app, 2) == "");
+        CHECK(files_in(state) <= 2); // the mark, and the build number that every start writes to `started`
+        CHECK(session_lasted(app, 2)); // so the app removes it, again in vain
+        remove_state_folder(state);
+        check_leftover();
+    }
+    // The next update uses it.
     const bool prepared = prepare_state_folder(state, error);
     INFO(error);
     CHECK(prepared);
+    CHECK(files_in(state) == 1);
+#ifdef _WIN32
     holder.kill();
     CHECK(holder.wait(5.));
+#else
+    fs::permissions(temp.path, fs::perms::owner_all);
 #endif
+    remove_state_folder(state);
+    CHECK_FALSE(fs::exists(state));
+    CHECK(why_not_replaceable(app) == "");
+}
+
+TEST_CASE("What a locked file leaves in the folder for updates is removed by the next session", "[update][install][leftover]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", state = state_folder(app), locked = state / "new" / "App" / "old.txt";
+    make_app(app);
+    REQUIRE(prepare_state_folder(state, error));
+    write_file(locked, "old version");
+    write_file(state / "previous.txt", "1 0 2");
+#ifdef _WIN32
+    HANDLE file = CreateFileW(locked.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    REQUIRE(file != INVALID_HANDLE_VALUE);
+#else
+    fs::permissions(locked.parent_path(), fs::perms::owner_read | fs::perms::owner_exec);
+#endif
+    remove_state_folder(state);
+    CHECK(fs::exists(locked));
+    CHECK(fs::exists(state / "onslicer-update.txt")); // so it is still known as ours
+    CHECK_FALSE(prepare_state_folder(state, error));  // no update into a folder that is half full
+#ifdef _WIN32
+    CloseHandle(file);
+#else
+    fs::permissions(locked.parent_path(), fs::perms::owner_all);
+#endif
+    CHECK(session_lasted(app, 2)); // the app removes the folder then
+    remove_state_folder(state);
+    CHECK_FALSE(fs::exists(state));
+    CHECK(why_not_replaceable(app) == "");
 }
 
 TEST_CASE("A link in the place of the folder for updates is not followed", "[update][install]")
