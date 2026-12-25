@@ -650,6 +650,9 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
             return all_failed("The cuts in this project were recorded by another version of the app.");
         const std::string            before = Recut::read_link_file(model).value_or("");
         std::string                  links  = before;
+        // Splits of another program. They are only kept when their part is updated.
+        const Recut::Recipe              known  = recipe;
+        const std::vector<ModelVolume *> marked = Recut::record_link_splits(model, recipe, links, updates, model.get_auxiliary_file_temp_path(), refresh_options());
         auto                         plan   = [&] {
             return Recut::plan_links(model, recipe, links, updates, answers, [](const std::string &path) { return Recut::read_source(path, mesh_settings()); }, model.get_auxiliary_file_temp_path(), refresh_options());
         };
@@ -688,9 +691,17 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
                         paths.emplace_back(source, plan.update.file);
                 }
         }
+        // A new entry names the parts, so it needs the record of their split.
+        const bool noted = Recut::to_json(recipe.journal) != Recut::to_json(known.journal) &&
+                           std::any_of(plans.begin(), plans.end(), [](const Recut::LinkPlan &p) { return p.result.status == LinkStatus::Unchanged && !p.update.entry.empty(); });
+        if (!cuts && !chosen && !noted) {
+            recipe = known;
+            for (ModelVolume *volume : marked)
+                volume->set_part_guid("");
+        }
         std::set<ObjectID> changed;
         results = Recut::apply_links(model, recipe, links, std::move(plans), changed, model.get_auxiliary_file_temp_path());
-        if (cuts || chosen) {
+        if (cuts || chosen || noted) {
             ensure_id(recipe.journal);
             save(plater, recipe);
             for (const auto &[source, path] : paths)
