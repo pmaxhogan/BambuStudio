@@ -7,6 +7,8 @@ list(APPEND lisbslic3r_sources
     onslicer/RecutJournal.cpp
     onslicer/RecutRecord.cpp
     onslicer/RecutRefresh.cpp
+    onslicer/RecutReload.cpp
+    onslicer/RecutReload.hpp
     onslicer/RecutSignals.cpp
     onslicer/RecutSource.cpp
     onslicer/RecutText.cpp
