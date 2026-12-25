@@ -527,7 +527,8 @@ TEST_CASE("The app still knows the pieces of a link after it has cut them again"
     REQUIRE(app.model.objects.size() == 2 + again);
     CHECK(Recut::find_link(app.model, app.recipe.journal, links, "l_a").size() == 2 + again);
 
-    // And so does this tool, with what the app saves then.
+    // And so does this tool, with what the app saves then. In older versions the app lost the link when all pieces were cut
+    // again, and an update of the closed project was the way around.
     REQUIRE(Recut::save_recipe(app.model, app.recipe).ok);
     ZipChanges changes;
     changes.add[LinkDataEntry] = links;
@@ -536,6 +537,14 @@ TEST_CASE("The app still knows the pieces of a link after it has cut them again"
     INFO(result.dump(1));
     REQUIRE(result["status"] == "written");
     CHECK(Json::parse(Project(folder.file("again.3mf")).zip().read(LinkDataEntry))["links"][0]["bind"]["pieces"].size() == 2 + again);
+    // All pieces together are the new part.
+    const Loaded now(folder.file("again.3mf"));
+    REQUIRE(now.model.objects.size() == 2 + again);
+    double volume = 0;
+    for (size_t o = 0; o < now.model.objects.size(); ++o)
+        volume += volume_of(now, o);
+    CHECK(volume == Approx(std::abs(fingerprint(RT::bracket()).volume)).epsilon(1e-4));
+    CHECK(volume != Approx(std::abs(fingerprint(changed_part()).volume)).epsilon(1e-3));
 }
 
 TEST_CASE("A piece without any mark is found when the old mesh is given", "[onslicer][cuts]")
