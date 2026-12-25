@@ -199,7 +199,7 @@ private:
         if (!result.release) {
             BOOST_LOG_TRIVIAL(info) << "onslicer: update check: " << (result.error.empty() ? "nothing newer" : result.error);
             if (by_user && result.error.empty())
-                show_message(_L("This is the newest version."), wxICON_INFORMATION);
+                show_message(_L("There is no newer version for this computer."), wxICON_INFORMATION);
             else if (by_user)
                 show_message(with_release_page(_L("The check for a new version did not work.") + "\n" + from_u8(result.error)), wxICON_WARNING);
             return;

@@ -47,7 +47,7 @@ CheckResult read_manifest(const std::string &manifest, const Feed &feed, int cur
     if (all["build"].get<int64_t>() <= current_build || all["build"].get<int64_t>() > 1'000'000'000)
         return {};
     const auto assets = all.find("assets");
-    if (assets == all.end() || !assets->is_object() || !assets->contains(platform))
+    if (assets == all.end() || !assets->is_object() || !assets->contains(platform) || (*assets)[platform].is_null())
         return {}; // Not built for this computer this time.
     if (const auto min = all.find("min_os"); min != all.end() && min->is_object() && older(os, text(*min, platform.substr(0, platform.find('-')).c_str())))
         return {};
@@ -78,8 +78,9 @@ CheckResult read_manifest(const std::string &manifest, const Feed &feed, int cur
 CheckResult check(const Feed &feed, int current_build, const Progress &progress)
 {
     std::string manifest, error;
-    if (!fetch_text(feed, feed.manifest_url, MAX_MANIFEST, manifest, error, progress))
-        return { {}, error };
+    long        status = 0;
+    if (!fetch_text(feed, feed.manifest_url, MAX_MANIFEST, manifest, error, progress, &status))
+        return { {}, status == 404 ? std::string() : error }; // 404: no public release yet
     return read_manifest(manifest, feed, current_build, platform_key(), os_version());
 }
 

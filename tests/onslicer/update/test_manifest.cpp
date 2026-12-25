@@ -44,6 +44,18 @@ TEST_CASE("No offer, and no error, when there is nothing for this computer", "[u
         CHECK(r.error.empty());
     }
     json j = good();
+    // Builds for one system can come days before those for the other.
+    j["assets"]["windows-x64"] = nullptr;
+    CHECK(read(j).release);
+    CHECK_FALSE(read(j, 11, "windows-x64").release);
+    CHECK(read(j, 11, "windows-x64").error.empty());
+    j["assets"] = json::object();
+    CHECK_FALSE(read(j).release);
+    CHECK(read(j).error.empty());
+    j.erase("assets");
+    CHECK_FALSE(read(j).release);
+    CHECK(read(j).error.empty());
+    j                    = good();
     j["min_os"]["macos"] = "27.10";
     CHECK_FALSE(read(j).release); // 27.2 is older than 27.10
     j["min_os"]["macos"] = "27.2.0";

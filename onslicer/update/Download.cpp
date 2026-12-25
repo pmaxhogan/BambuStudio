@@ -21,6 +21,7 @@ struct Transfer
     Progress                                  progress;
     uint64_t                                  total{0}; // for the progress
     bool                                      refused{false};
+    long                                      status{0};
 };
 
 size_t on_data(char *data, size_t size, size_t count, void *user)
@@ -76,6 +77,7 @@ bool transfer(const Feed &feed, const std::string &url, uint64_t limit, Transfer
     curl_easy_setopt(curl.get(), CURLOPT_CAPATH, nullptr);
 #endif
     const CURLcode code = curl_easy_perform(curl.get());
+    curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &t.status);
     if (code == CURLE_OK)
         return true;
     if (code == CURLE_ABORTED_BY_CALLBACK)
@@ -89,7 +91,7 @@ bool transfer(const Feed &feed, const std::string &url, uint64_t limit, Transfer
 
 } // namespace
 
-bool fetch_text(const Feed &feed, const std::string &url, size_t limit, std::string &out, std::string &error, const Progress &progress)
+bool fetch_text(const Feed &feed, const std::string &url, size_t limit, std::string &out, std::string &error, const Progress &progress, long *http_status)
 {
     out.clear();
     Transfer t;
@@ -99,7 +101,9 @@ bool fetch_text(const Feed &feed, const std::string &url, size_t limit, std::str
         out.append(data, size);
         return true;
     };
-    return transfer(feed, url, limit, t, error);
+    const bool ok = transfer(feed, url, limit, t, error);
+    if (http_status) *http_status = t.status;
+    return ok;
 }
 
 bool download(const Feed &feed, const Release &release, const fs::path &file, const Progress &progress, std::string &error)
