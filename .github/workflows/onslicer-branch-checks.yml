@@ -1,0 +1,50 @@
+name: onslicer branch checks
+
+# A quick signal for work branches: the headless tests on Windows and macOS, no app.
+# macOS runs on Intel here, because arm64 runners are scarce. That covers the compiler
+# and the macOS-only code, but it is not an arm64 result. For the full app, run
+#   gh workflow run onslicer-ci.yml --ref <branch>
+#
+# GitHub takes this file from the pushed branch, so a branch gets the checks only after
+# it merged onslicer.
+
+on:
+  push:
+    branches: [recut-core, recut-gui, recut-spike, onslicer-tool, fork-shell, fork-handoff, merge-staging, tmp-engine-import]
+    paths: ["**", "!**.md", "onslicer/HOOKS.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  statuses: write
+
+concurrency:
+  group: onslicer-branch-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Checks
+    uses: ./.github/workflows/onslicer-checks.yml
+    with:
+      ref: ${{ github.sha }}
+      app: false
+      stand_in: true
+
+  engine:
+    name: Onshape engine tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        if: hashFiles('onslicer/app/ci/test.sh') != ''
+        with:
+          node-version-file: onslicer/app/.node-version
+          cache: npm
+          cache-dependency-path: onslicer/app/package-lock.json
+      - name: Run the engine's tests
+        if: hashFiles('onslicer/app/ci/test.sh') != ''
+        run: bash onslicer/app/ci/test.sh

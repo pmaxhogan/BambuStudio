@@ -8,18 +8,19 @@ report problems with it upstream.
 
 | Branch | What it is |
 |---|---|
-| `onslicer` (default) | The newest merged upstream **stable** tag plus the fork's commits. |
+| `onslicer` (default) | The newest merged upstream release tag, stable or pre-release, plus the fork's commits. |
 | `master` | A pure mirror of upstream `master`, fast-forwarded daily. Never commit to it. |
 | `onslicer-sync/<tag>` | Created by the sync workflow: the merge of one upstream tag, waiting for its build. |
 
-Upstream cuts stable tags on release branches that are not all merged back to `master`
+Upstream cuts release tags on branches that are not all merged back to `master`
 (v02.09.02.65 is not an ancestor of `master`). So `onslicer` follows tags, not `master`.
 
 ## Rules for fork code
 
 1. **New files plus tiny hook points.** Put fork code in new files under fork-owned paths
    and touch upstream files only with the smallest possible hook, ideally one line. Every
-   changed upstream line is a possible conflict at the next sync.
+   changed upstream line is a possible conflict at the next sync. List each one in
+   `onslicer/HOOKS.md`; CI fails when an upstream file changed without a row there.
 2. Fork-owned paths: `FORK.md`, `onslicer/`, `.github/workflows/onslicer-*`,
    `.github/actions/onslicer-*`, and new directories named `onslicer` below `src/` or
    `tests/`. They are ASCII with LF line endings; CI checks the first four.
@@ -35,23 +36,53 @@ Upstream cuts stable tags on release branches that are not all merged back to `m
 
 ## CI
 
-`onslicer-ci.yml` runs on every push to `onslicer`, on pull requests to it, and by hand.
-For macOS arm64 and Windows x64 it calls `onslicer-build.yml`, one job per OS:
+| Workflow | When | What |
+|---|---|---|
+| `onslicer-ci.yml` | push to `onslicer`, pull requests to it, by hand | The full checks. A green build of `onslicer` becomes a release. |
+| `onslicer-branch-checks.yml` | push to a work branch (listed in the file) | Tests only, on Windows x64 and Intel macOS. |
+| `onslicer-sync-upstream.yml` | daily, by hand | See "Upstream sync". |
+| `onslicer-macos-intel.yml` | push to `onslicer` that changes the engine code | Fills the Intel deps cache that the branch checks use. |
+| `onslicer-retry-lost-runner.yml` | after a run | See below. |
+
+GitHub takes a workflow from the pushed branch, so a work branch gets its checks only after it merged `onslicer`.
+A full app from a work branch: `gh workflow run onslicer-ci.yml --ref <branch>`.
+
+The full checks (`onslicer-checks.yml`) are "Fork files and hooks" (ASCII, LF, `onslicer/HOOKS.md`) and one job
+per OS, macOS arm64 and Windows x64 (`onslicer-build.yml`):
 
 1. **Deps**: built once, then cached. The key holds the runner image, the CMake version,
    the wxWidgets commit and the hash of `deps/`.
-2. **Tests**: builds and runs `libslic3r_cut_mesh_tests`. The full `libslic3r_tests` does
-   not compile upstream either.
+2. **Tests**: builds and runs `libslic3r_cut_mesh_tests` and everything in `tests/onslicer` that is registered with
+   `add_test`. The full `libslic3r_tests` does not compile upstream either.
 3. **App**: the full app as an artifact, kept for 30 days. macOS: a zipped `.app` with an
-   ad hoc signature (after download: `xattr -dr com.apple.quarantine BambuStudio.app`).
+   ad hoc signature (after a browser download: `xattr -dr com.apple.quarantine <app>`).
    Windows: a portable zip. No installers.
 
-Skip the slow app build with `gh workflow run onslicer-ci.yml -f app=false`.
+These parts switch on when their files exist: `onslicer/app/ci/build-helper.sh` (the Onshape engine; programs go to
+`Contents/Helpers` or next to the exe), `onslicer/app/ci/test.sh`, `src/onslicer` (`onslicer-cli`, same place),
+`onslicer/package-macos.sh` (renames and signs the bundle).
 
 GitHub often has no macOS arm64 runner free and then drops the job after about 15 minutes.
-`onslicer-retry-lost-runner.yml` re-runs such jobs, up to 6 attempts per run.
+`onslicer-retry-lost-runner.yml` re-runs such jobs, up to 6 attempts per run. A green Intel job says nothing about
+arm64; the sync and the releases need the arm64 one.
+
+The fallback is `onslicer/ci/local-mac-build.sh` on the owner's Mac: it builds and tests arm64 with the same scripts
+for a commit whose Windows job is green, sets the commit status `onslicer/macos-arm64-local`, and publishes the
+release or lets the sync land the merge. When GitHub delivered the arm64 build, it does nothing. There is a launchd
+timer for it (`install` / `uninstall`); read the top of the script first.
 
 CMake is pinned in `.github/actions/onslicer-toolchain`; the reasons are in that file.
+
+## Releases
+
+Every green build of `onslicer` is published as `onslicer-v<upstream version>-b<build>`, always with both zips and
+`onslicer-update.json`, the manifest for the in-app updater:
+<https://github.com/pmaxhogan/BambuStudio/releases/latest/download/onslicer-update.json>. A push that replaces a
+running build cancels it, so only the newest commit is released.
+
+The build number is the number of fork commits (`onslicer/ci/build-number.sh`). It goes up with every push and every
+upstream merge, as long as nobody force-pushes `onslicer`. CMake gets it as `ONSLICER_BUILD_NUMBER`; other builds
+get 0. Never mark a release as a pre-release: the manifest URL would skip it.
 
 ## Upstream sync
 
@@ -59,42 +90,36 @@ CMake is pinned in `.github/actions/onslicer-toolchain`; the reasons are in that
 (`gh workflow run onslicer-sync-upstream.yml`):
 
 1. Fast-forwards `master`.
-2. If upstream has a newer stable release (not a pre-release), merges its tag into
+2. If upstream has a newer release, stable or pre-release, merges its tag into
    `onslicer` on the branch `onslicer-sync/<tag>` and opens a PR, or reuses the open one.
 3. Runs the whole CI on that exact merge commit.
-4. Green: fast-forwards `onslicer` to the tested commit, which marks the PR as merged.
-   Green means every CI job succeeded: Windows x64 and native macOS arm64. If GitHub had
+4. Green: fast-forwards `onslicer` to the tested commit, which marks the PR as merged, and
+   publishes that build as a release.
+   Green means Windows x64 and native macOS arm64 both succeeded, the latter on GitHub or
+   with the local builder. If GitHub had
    no macOS runner, nothing is merged. The retry workflow makes up to 6 attempts, then the
    tracking issue is opened and the next daily run starts over.
 5. Conflict, red build or any other problem: the PR stays open with the label
    `needs-manual-merge`, and one issue, "Upstream sync needs attention", says what to do.
    The issue is updated in place and closes itself when the sync works again.
+   `onslicer/ci/FIX-SYNC.md` is the playbook for the fix. A fix goes to the same branch and
+   lands only when the same checks are green.
+
+The highest version number wins. So after a pre-release is merged, a stable hotfix of an
+older version is skipped, and `onslicer` stays on the pre-release line until upstream
+releases something newer.
 
 The merge uses the previously merged tag as merge base (`onslicer/ci/merge-tag.sh`).
 A plain `git merge <tag>` conflicts between upstream's own release branches, even
 without any fork change.
 
-### Resolving a conflict by hand
-
-```
-git fetch upstream --tags && git fetch origin
-git switch -C sync origin/onslicer
-onslicer/ci/merge-tag.sh v02.09.03.50     # the tag from the issue
-# fix the conflict markers, then:
-git add -A && git commit
-git push origin HEAD:refs/heads/onslicer-sync/v02.09.03.50
-gh workflow run onslicer-sync-upstream.yml
-```
-
-The sync then builds the pushed merge and lands it.
-
-### Optional: SYNC_TOKEN
+### SYNC_TOKEN
 
 GitHub does not let the built-in `GITHUB_TOKEN` push commits that change
-`.github/workflows`. When an upstream release does that, the sync stops at the issue,
-which lists the commands to run. A repository secret `SYNC_TOKEN` removes that step: a
-fine-grained personal access token for this repository only, with read and write access
-to Contents and Workflows.
+`.github/workflows`. The sync then uses the repository secret `SYNC_TOKEN`: a fine-grained
+personal access token for this repository only, with read and write access to Contents and
+Workflows. When it is missing or expired, the sync still works for all other releases, and
+for one of these it stops at the issue, which lists the commands to run.
 
 ### Testing the sync
 

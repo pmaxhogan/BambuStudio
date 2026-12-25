@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Publish one tested build as a GitHub release with a manifest for the in-app updater.
+#
+#   onslicer/ci/release.sh <folder with the two zips>
+#
+# Environment: GH_TOKEN, GITHUB_REPOSITORY, SHA, VERSION (upstream's), BUILD (see
+# build-number.sh). DRAFT=true leaves the release unpublished, for tests.
+# Needs the full commit history and the upstream tags. Running it again is harmless.
+# The app itself runs on macOS 11, but the Onshape engine in it is built for 13.
+#
+# The updater reads releases/latest/download/onslicer-update.json. That URL only follows
+# full releases, so nothing here may ever be marked as a pre-release.
+set -euo pipefail
+
+dist=$1
+repo=$GITHUB_REPOSITORY
+base="onslicer-$VERSION-b$BUILD"
+tag="onslicer-v$VERSION-b$BUILD"
+[[ $VERSION =~ ^[0-9]{2}(\.[0-9]{2}){3}$ && $BUILD =~ ^[1-9][0-9]*$ ]] ||
+  { echo "::error::Bad version '$VERSION' or build '$BUILD'"; exit 1; }
+
+state=$(gh release view "$tag" --repo "$repo" --json isDraft --jq .isDraft 2> /dev/null || true)
+if [ "$state" = false ]; then
+  echo "$tag is already published."
+  exit 0
+elif [ "$state" = true ]; then
+  # Left over from a run that was cancelled during the upload.
+  gh release delete "$tag" --repo "$repo" --yes
+fi
+
+mac="$base-macos-arm64.zip"
+win="$base-windows-x64.zip"
+for file in "$mac" "$win"; do
+  [ -s "$dist/$file" ] || { echo "::error::$file is missing. A release needs both."; exit 1; }
+done
+
+previous=$(gh api "repos/$repo/releases/latest" --jq .tag_name 2> /dev/null || true)
+previous_build=0
+if [[ $previous =~ ^onslicer-v.*-b([0-9]+)$ ]]; then previous_build=${BASH_REMATCH[1]}; else previous=""; fi
+latest=true
+if [ "$previous_build" -ge "$BUILD" ]; then latest=false; fi
+
+# Commit subjects since the previous release, without upstream's own commits. Whole lines,
+# at most 4 KB.
+exclude=$(git tag --merged "$SHA" --list 'v[0-9]*' | sed 's|^|^refs/tags/|')
+if [ -n "$previous" ] && git rev-parse --verify --quiet "refs/tags/$previous^{commit}" > /dev/null; then
+  exclude="$exclude"$'\n'"^refs/tags/$previous"
+fi
+notes=$(git log --format='- %s' "$SHA" --stdin <<< "$exclude" | grep -v '^- Merge ' |
+  awk '{ n += length($0) + 1; if (n > 4000) { print "- ..."; exit } print }' || true)
+[ -n "$notes" ] || notes="- No changes in the fork's own code."
+
+asset() {
+  jq -n --arg name "$1" --arg url "https://github.com/$repo/releases/download/$tag/$1" \
+    --argjson size "$(wc -c < "$dist/$1")" --arg sha256 "$(shasum -a 256 "$dist/$1" | cut -d' ' -f1)" \
+    '{name: $name, url: $url, size: $size, sha256: $sha256}'
+}
+manifest="$dist/onslicer-update.json"
+jq -n --arg version "$VERSION" --argjson build "$BUILD" --arg tag "$tag" --arg commit "$SHA" \
+  --arg published "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg notes "$notes" \
+  --arg notes_url "https://github.com/$repo/releases/tag/$tag" \
+  --argjson mac "$(asset "$mac")" --argjson win "$(asset "$win")" \
+  '{schema: 1, version: $version, build: $build, tag: $tag, commit: $commit,
+    published_at: $published, notes: $notes, notes_url: $notes_url,
+    min_os: {macos: "13.0", windows: "10.0"},
+    assets: {"macos-arm64": $mac, "windows-x64": $win}}' > "$manifest"
+cat "$manifest"
+
+body=$(mktemp)
+cat > "$body" <<BODY
+Bambu Studio $VERSION with the changes of this fork, build $BUILD. Personal build, not affiliated with Bambu Lab.
+
+$notes
+
+The macOS app is not notarized. After a download with a browser: \`xattr -dr com.apple.quarantine <app>\`.
+BODY
+# gh uploads to a draft and publishes last, so nobody sees a half release.
+draft=()
+if [ "${DRAFT:-false}" = true ]; then draft=(--draft); fi
+gh release create "$tag" "$dist/$mac" "$dist/$win" "$manifest" --repo "$repo" --target "$SHA" \
+  --title "Onslicer $VERSION build $BUILD" --notes-file "$body" --latest="$latest" ${draft[@]+"${draft[@]}"}
+
+# What GitHub stored must be what the manifest promises.
+stored=$(gh release view "$tag" --repo "$repo" --json assets --jq '.assets[] | "\(.name) \(.size) \(.digest)"' | grep '\.zip ' | sort)
+wanted=$(jq -r '.assets[] | "\(.name) \(.size) sha256:\(.sha256)"' "$manifest" | sort)
+if [ "$stored" != "$wanted" ]; then
+  echo "::error::The uploaded files do not match the manifest."
+  printf 'stored:\n%s\nwanted:\n%s\n' "$stored" "$wanted"
+  exit 1
+fi
+echo "Published $tag (latest: $latest)"
