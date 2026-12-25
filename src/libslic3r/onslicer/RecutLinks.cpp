@@ -33,14 +33,22 @@ const char *const LinkSources = "Onshape/src";
 
 static fs::path link_file(Model &model) { return fs::path(model.get_auxiliary_file_temp_path()) / "Onshape" / "link.json"; }
 
-std::optional<std::string> read_link_file(Model &model)
+std::optional<std::string> read_link_file(Model &model, bool *readable)
 {
-    boost::nowide::ifstream file(link_file(model).string(), std::ios::binary);
-    if (!file)
+    const auto said = [readable](bool yes) {
+        if (readable)
+            *readable = yes;
+    };
+    boost::system::error_code ec;
+    const bool                none = fs::status(link_file(model), ec).type() == fs::file_not_found;
+    said(none);
+    if (none)
         return {};
+    boost::nowide::ifstream file(link_file(model).string(), std::ios::binary);
     // Read for each step of undo. Too long for parse_json() too, so it only has to be there and make no sense.
-    if (boost::system::error_code ec; fs::file_size(link_file(model), ec) > MaxJsonBytes || ec)
+    if (!file || fs::file_size(link_file(model), ec) > MaxJsonBytes || ec)
         return std::string();
+    said(true);
     return std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
 }
 
@@ -470,14 +478,15 @@ static bool is_body_of(const ModelVolume &v, const indexed_triangle_set &file, c
 }
 
 // The parts without a record that look split off from the file of the link. `kept` has several bodies, or is not known.
-static std::vector<ModelVolume *> split_off(const Model &model, const Journal &journal, const json &data, const json &entry, const std::optional<indexed_triangle_set> &kept, const Options &options)
+// `by_shape`: also when all of them have other names.
+static std::vector<ModelVolume *> split_off(const Model &model, const Journal &journal, const json &data, const json &entry, const std::optional<indexed_triangle_set> &kept, const Options &options, bool by_shape = false)
 {
     const std::string          mesh_file = text_at(entry, "mesh_file");
     const std::vector<Live>    live      = find_live(model, journal);
     std::vector<ModelVolume *> out;
     for (const ModelObject *object : model.objects) {
         std::vector<ModelVolume *> others;
-        bool                       any = false;
+        bool                       any = by_shape;
         for (ModelVolume *v : object->volumes) {
             if (!is_solid(*v) || std::any_of(live.begin(), live.end(), [v](const Live &l) { return l.v == v; }))
                 continue;
@@ -510,7 +519,7 @@ std::vector<std::string> links_without_part(const Model &model, const Journal &j
             if (id.empty() || !find_entry(model, journal, *data, entry, auxiliaries).volumes.empty())
                 continue;
             const std::optional<indexed_triangle_set> kept = kept_mesh(entry, auxiliaries);
-            if ((kept && !has_bodies(kept)) || split_off(model, journal, *data, entry, kept, options).empty())
+            if ((kept && !has_bodies(kept)) || split_off(model, journal, *data, entry, kept, options, true).empty())
                 out.push_back(id);
         }
     return out;
