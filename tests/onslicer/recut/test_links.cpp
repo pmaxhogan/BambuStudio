@@ -538,3 +538,34 @@ TEST_CASE("The stored mesh file proves where a part was", "[recut][links][store]
     s.update(48.);
     CHECK(same(in_world(*s.p.project.model.objects[0]), block(48.)));
 }
+
+TEST_CASE("A linked part that was split into its bodies", "[recut][links][split]")
+{
+    auto bodies = [](double z, double r) { return box({ 0., 0., 0. }, { 20., 30., z }) + moved(its_make_cylinder(r, 35., PI / 24.), Vec3d(60., 12., 0.)); };
+    Linked       p;
+    ModelObject *object = p.add("l_a", "a.stl", bodies(20., 6.));
+    const CR::SourceFiles all = p.project.files;
+    REQUIRE(p.project.split(object).size() == 2);
+    REQUIRE(p.project.recorded.can_refresh);
+    const auto found = CR::find_link(p.project.model, p.project.recipe.journal, p.links, "l_a");
+    REQUIRE(found.size() == 2);
+    CHECK(found[0].piece);
+
+    auto r = p.run({ p.update("l_a", "a.stl", bodies(26., 7.)) });
+    REQUIRE(r.size() == 1);
+    INFO(r[0].message);
+    CHECK(r[0].status == LinkStatus::Updated);
+    CHECK(r[0].pieces == 2);
+    CHECK(p.volume() == Approx(CR::mesh_volume(bodies(26., 7.))).epsilon(1e-4));
+    CHECK(p.link(0)["bind"]["pieces"].size() == 2);
+
+    // A new body becomes a part. The program has to hear of the object even when nothing else changed.
+    const auto more = bodies(26., 7.) + box({ 100., 0., 0. }, { 110., 10., 10. });
+    r               = p.run({ p.update("l_a", "a.stl", more) });
+    INFO(r[0].message);
+    CHECK(r[0].status == LinkStatus::Updated);
+    CHECK(object->volumes.size() == 3);
+    CHECK(p.changed == std::set<ObjectID> { object->id() });
+    CHECK(p.volume() == Approx(CR::mesh_volume(more)).epsilon(1e-4));
+    CHECK(CR::find_link(p.project.model, p.project.recipe.journal, p.links, "l_a").size() == 3);
+}

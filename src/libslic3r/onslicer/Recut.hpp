@@ -50,6 +50,7 @@ enum class Reason {
     AnchorNotSupported,   // only Anchor::Absolute is implemented
     AnchorUndecided,      // Anchor::Ask: planned as Absolute, the user has to confirm
     InferredCut,          // the planes were read off the piece, not recorded
+    InferredSplit,        // the same for a part that was split off and not cut
     InferredAmbiguous,    // the piece fits its source in several poses
     StockCutBroken,       // the live piece has open edges or a wrong volume from the stock cut; a refresh repairs it
     // About the new source
@@ -324,11 +325,14 @@ struct Inferred
     double               matched { 0. };     // share of the piece vertices that are source vertices
     int                  poses { 0 };        // more than one: the triangles of the part are symmetric, too
     bool                 reproduced { false };
+    // Not cut, and only moved: the piece is some bodies of the file, and this is the way back. Then `file` is all of it.
+    std::optional<Vec3d> shift;
+    indexed_triangle_set file;
 };
 std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const indexed_triangle_set &file, const Options &options = {});
 // Adds an inferred piece to the journal, so that plan_refresh() handles it. Only when `reproduced`, and only when
-// the volume is not a recorded piece already. Takes its connectors along. Plans carry Reason::InferredCut, as a
-// warning until the first refresh.
+// the volume is not a recorded piece already. Takes its connectors along. Plans carry Reason::InferredCut or
+// InferredSplit, as a warning until the first refresh.
 RecordResult            adopt_piece(Recipe &recipe, ModelVolume &volume, const Inferred &inferred, const std::string &file);
 
 // ---- Refresh -------------------------------------------------------------------------------

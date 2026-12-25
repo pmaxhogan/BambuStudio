@@ -285,8 +285,12 @@ std::string report(const RefreshPlan &plan, const Recipe &recipe)
     for (const std::string &file : files)
         out += (out.empty() ? "Reloaded " : ", ") + file;
     const size_t n = plan.pieces.size();
-    out += ": " + std::to_string(n) + (n == 1 ? " cut piece updated." : " cut pieces updated.");
-    std::string removed;
+    out += ": " + std::to_string(n) + (n == 1 ? " piece updated." : " pieces updated.");
+    std::string added, removed;
+    for (const NewBody &b : plan.new_bodies)
+        if (!b.next_to.empty())
+            added += (added.empty() ? " New parts: " : ", ") + b.name;
+    out += added.empty() ? "" : added + ".";
     for (const ConnectorPlan &c : plan.connectors)
         if (c.dropped)
             removed += (removed.empty() ? " Connectors removed: " : ", ") + c.name;
