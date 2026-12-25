@@ -208,13 +208,20 @@ cmd_prepare() {
     finish_prepare blocked
   fi
   # A build does not notice conflict markers in JSON or text files.
-  local file
+  # Exit code 1 = no file has any. Above that, git could not search.
+  local file marked
+  marked=$(git -C "$worktree" grep -lIE '^(<<<<<<<|>>>>>>>) ') || rc=$?
+  if [ "$rc" -gt 1 ]; then
+    echo "::error::git could not search for conflict markers."
+    exit "$rc"
+  fi
   while IFS= read -r file; do
+    [ -n "$file" ] || continue
     [ "$(git rev-parse "$cand:$file")" = "$(git rev-parse --verify --quiet "$tag_sha:$file")" ] && continue
     echo "Conflict marker left in $file"
     output reason markers
     finish_prepare blocked
-  done < <(git -C "$worktree" grep -lIE '^(<<<<<<<|>>>>>>>) ' || true)
+  done <<< "$marked"
 
   if [ "$cand" != "$head" ] && ! try_push "$cand:refs/heads/$branch"; then
     output reason "$PUSH_ERROR"

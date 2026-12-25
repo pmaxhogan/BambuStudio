@@ -62,12 +62,14 @@ jobs:
           echo "build=$build" | tee -a "$GITHUB_OUTPUT"
       - name: Fork-owned files are ASCII with LF line endings
         run: |
-          files="$(git ls-files FORK.md .github/dependabot.yml 'onslicer/*' '.github/workflows/onslicer-*' '.github/actions/onslicer-*')"
-          bad="$(xargs -r grep -lIP '[^\x00-\x7F]|\r' <<< "$files" || true)"
-          if [ -n "$bad" ]; then
-            echo "::error::Non-ASCII characters or CRLF in: $bad"
+          rc=0
+          bad="$(LC_ALL=C git grep -lIP '[^\x00-\x7F]|\r' -- FORK.md .github/dependabot.yml 'onslicer/*' \
+            '.github/workflows/onslicer-*' '.github/actions/onslicer-*')" || rc=$?
+          if [ "$rc" = 0 ]; then
+            echo "::error::Non-ASCII characters or CRLF in: ${bad//$'\n'/, }"
             exit 1
           fi
+          [ "$rc" = 1 ] # no such file. Above that, git could not search.
       - name: Changed upstream files are listed in onslicer/HOOKS.md
         if: success() || failure()
         env:
