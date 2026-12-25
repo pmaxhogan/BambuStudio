@@ -1,0 +1,52 @@
+{
+  "protocol": 1,
+  "about": "Contract between the fork (host) and the Onshape engine with its page. Both sides copy this file. An unknown field is ignored; an unknown type is answered with ok=false.",
+
+  "process": {
+    "command": "<engine> serve --port 0 [--data-dir <dir>]",
+    "stdin": "First line: the token, 64 hex digits. The host then keeps stdin open. The engine exits when stdin ends.",
+    "stdout": "Exactly one line, when the port is bound: {\"protocol\":1,\"port\":N,\"version\":\"...\"}",
+    "stderr": "Log. The host writes it to a file.",
+    "listen": "127.0.0.1 only",
+    "start_timeout_s": 15,
+    "restart": "Once, if it dies. Again after it has run for 5 minutes. Then only when the user asks."
+  },
+
+  "http": {
+    "auth": "Authorization: Bearer <token> on everything except the static page files. 401 without it.",
+    "checks": "The engine checks the Host header and refuses foreign Origins.",
+    "page": "/?embedded=1#token=<token>",
+    "health": { "request": "GET /api/health", "reply": { "ok": true, "protocol": 1, "version": "..." } },
+    "web_check": { "request": "POST /api/host/web-check", "body": { "cookie": "<value>" }, "reply": "2xx when accepted" }
+  },
+
+  "page_to_host": {
+    "how": "window.wx.postMessage(JSON.stringify({v:1, id, type, payload})). Every message with an id gets one host.result.",
+    "host.ready": {},
+    "host.openProject": { "path": "absolute path of a .3mf file" },
+    "host.reloadLinked": {
+      "projectPath": "absolute path of the project the updates are for",
+      "updates": [{ "linkId": "l_...", "oldFile": "absolute path", "newFile": "absolute path, same file name as the part in the project" }]
+    },
+    "host.notify": { "level": "info | warning | error", "title": "text", "text": "text" },
+    "host.focus": {},
+    "host.updatesAvailable": { "count": 0, "projects": [{ "path": "absolute path", "count": 0 }] },
+    "host.webCheck": {
+      "url": "https page of onshape.com that shows the check",
+      "cookie": "name of the cookie that exists once the user has passed it",
+      "note": "The host shows the page to the user, who answers the check. The host then sends the cookie to web_check. The page never sees it. ok=false when the user closes the page."
+    }
+  },
+
+  "host_to_page": {
+    "how": "window.onslicerHost.receive(object). The page defines it before it sends host.ready.",
+    "host.result": { "id": "same id", "ok": true, "error": "text, only when ok is false" },
+    "host.projectChanged": { "path": "absolute path or null", "dirty": false },
+    "host.applyResult": {
+      "projectPath": "absolute path",
+      "results": [{ "linkId": "l_...", "ok": true, "status": "updated | unchanged | declined | refused | notFound | failed", "error": "text" }],
+      "note": "One result per link. It covers all parts and cut pieces that come from the link."
+    },
+    "host.theme": { "dark": false }
+  }
+}

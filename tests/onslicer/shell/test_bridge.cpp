@@ -1,0 +1,126 @@
+#include <catch2/catch.hpp>
+
+#include <fstream>
+
+#include "onslicer/shell/Bridge.hpp"
+
+using namespace Onslicer;
+using json = nlohmann::json;
+
+#ifdef _WIN32
+static const std::string ROOT = "C:/library/";
+#else
+static const std::string ROOT = "/library/";
+#endif
+
+static HostMessage parse(const std::string &type, const json &payload)
+{
+    return parse_host_message(json{ { "v", 1 }, { "id", "p1" }, { "type", type }, { "payload", payload } }.dump());
+}
+
+TEST_CASE("Messages from the page", "[bridge]")
+{
+    CHECK(parse("host.ready", json::object()).type == HostMessage::Ready);
+    CHECK(parse("host.ready", json::object()).id == "p1");
+    CHECK(parse("host.focus", json::object()).type == HostMessage::Focus);
+    CHECK(parse_host_message(R"({"v":1,"type":"host.focus"})").type == HostMessage::Focus);
+
+    const HostMessage open = parse("host.openProject", { { "path", ROOT + "a b/part.3MF" } });
+    CHECK(open.type == HostMessage::OpenProject);
+    CHECK(open.path == ROOT + "a b/part.3MF");
+
+    const HostMessage reload = parse("host.reloadLinked",
+                                     { { "projectPath", ROOT + "p.3mf" },
+                                       { "updates", { { { "linkId", "l_1" }, { "oldFile", ROOT + "prev/l_1.stl" }, { "newFile", ROOT + "bracket.stl" } } } } });
+    REQUIRE(reload.type == HostMessage::ReloadLinked);
+    REQUIRE(reload.updates.size() == 1);
+    CHECK(reload.path == ROOT + "p.3mf");
+    CHECK(reload.updates[0].link_id == "l_1");
+    CHECK(reload.updates[0].new_file == ROOT + "bracket.stl");
+
+    const HostMessage notify = parse("host.notify", { { "level", "warning" }, { "title", "T" }, { "text", "x" } });
+    CHECK(notify.type == HostMessage::Notify);
+    CHECK(notify.level == "warning");
+    CHECK(parse("host.updatesAvailable", { { "count", 3 }, { "projects", json::array() } }).count == 3);
+
+    const HostMessage check = parse("host.webCheck", { { "url", "https://cad.onshape.com/documents" }, { "cookie", "aws-waf-token" } });
+    CHECK(check.type == HostMessage::WebCheck);
+}
+
+TEST_CASE("Messages that are refused", "[bridge]")
+{
+    const auto refused = [](const HostMessage &message) { return message.type == HostMessage::Invalid && !message.error.empty(); };
+    CHECK(refused(parse_host_message("")));
+    CHECK(refused(parse_host_message("[]")));
+    CHECK(refused(parse_host_message(R"({"v":2,"id":"a","type":"host.focus"})")));
+    CHECK(parse_host_message(R"({"v":2,"id":"a","type":"host.focus"})").id == "a");
+    CHECK(refused(parse_host_message(R"({"v":1,"type":"host.focus","payload":[]})")));
+    CHECK(refused(parse_host_message(R"({"v":1,"type":5})")));
+    CHECK(refused(parse("host.print", json::object())));
+
+    CHECK(refused(parse("host.openProject", json::object())));
+    CHECK(refused(parse("host.openProject", { { "path", "relative.3mf" } })));
+    CHECK(refused(parse("host.openProject", { { "path", ROOT + "script.sh" } })));
+    CHECK(refused(parse("host.openProject", { { "path", ROOT + "../x.3mf" } })));
+    CHECK(refused(parse("host.reloadLinked", { { "projectPath", ROOT + "p.3mf" }, { "updates", json::array() } })));
+    CHECK(refused(parse("host.reloadLinked", { { "projectPath", ROOT + "p.3mf" }, { "updates", { 1 } } })));
+    CHECK(refused(parse("host.notify", { { "level", "loud" }, { "title", "" }, { "text", "" } })));
+    CHECK(refused(parse("host.notify", { { "level", "info" }, { "title", "" }, { "text", std::string(501, 'x') } })));
+    CHECK(refused(parse("host.updatesAvailable", { { "count", -1 } })));
+    CHECK(refused(parse("host.updatesAvailable", { { "count", "3" } })));
+
+    // The page must not be able to read other cookies, such as the sign-in, or those of other sites.
+    CHECK(refused(parse("host.webCheck", { { "url", "https://cad.onshape.com/" }, { "cookie", "session" } })));
+    CHECK(refused(parse("host.webCheck", { { "url", "https://example.com/" }, { "cookie", "aws-waf-token" } })));
+}
+
+TEST_CASE("Pages", "[bridge]")
+{
+    CHECK(is_engine_page("http://127.0.0.1:5000/?embedded=1#token=a", 5000));
+    CHECK_FALSE(is_engine_page("http://127.0.0.1:50001/", 5000));
+    CHECK_FALSE(is_engine_page("http://127.0.0.1:5000.example.com/", 5000));
+    CHECK_FALSE(is_engine_page("http://127.0.0.1:5000@example.com/", 5000));
+    CHECK_FALSE(is_engine_page("http://127.0.0.1:0/", 0));
+
+    CHECK(is_onshape_page("https://onshape.com"));
+    CHECK(is_onshape_page("https://CAD.onshape.com/x?y"));
+    CHECK_FALSE(is_onshape_page("http://cad.onshape.com/"));
+    CHECK_FALSE(is_onshape_page("https://notonshape.com/"));
+    CHECK_FALSE(is_onshape_page("https://onshape.com.example.com/"));
+    CHECK_FALSE(is_onshape_page("https://onshape.com@example.com/"));
+    CHECK_FALSE(is_onshape_page("https://example.com/#.onshape.com"));
+    CHECK_FALSE(is_onshape_page("https://example.com\\.onshape.com/"));
+}
+
+TEST_CASE("Messages to the page", "[bridge]")
+{
+    CHECK(result_message("p1", true) == json{ { "v", 1 }, { "type", "host.result" }, { "id", "p1" }, { "ok", true } });
+    CHECK(result_message("p1", false, "no")["error"] == "no");
+    CHECK(project_changed_message("", false)["payload"]["path"].is_null());
+    CHECK(project_changed_message("/a.3mf", true)["payload"]["dirty"] == true);
+    CHECK(theme_message(true)["payload"]["dark"] == true);
+
+    const json applied = apply_result_message("/p.3mf", { { "l_1", "updated", "" }, { "l_2", "declined", "" }, { "l_3", "failed", "bad" } });
+    CHECK(applied["payload"]["results"][0]["ok"] == true);
+    CHECK(applied["payload"]["results"][1]["ok"] == false);
+    CHECK(applied["payload"]["results"][2]["error"] == "bad");
+
+    // Line separators and broken text must not end the script early.
+    const std::string script = deliver_script(result_message("p1", false, "a\xE2\x80\xA8" "b\xFF'\")"));
+    for (const char c : script)
+        CHECK((c >= 32 && c < 127));
+    CHECK(script.find("\\u2028") != std::string::npos);
+}
+
+TEST_CASE("The contract file is valid and names every message", "[bridge]")
+{
+    std::ifstream file(ONSLICER_PROTOCOL_FILE);
+    const json    protocol = json::parse(file, nullptr, false);
+    REQUIRE(protocol.is_object());
+    for (const char *type : { "host.ready", "host.openProject", "host.reloadLinked", "host.notify", "host.focus", "host.updatesAvailable", "host.webCheck" }) {
+        CHECK(protocol["page_to_host"].contains(type));
+        CHECK(parse(type, json::object()).error != "unknown type");
+    }
+    for (const char *type : { "host.result", "host.projectChanged", "host.applyResult", "host.theme" })
+        CHECK(protocol["host_to_page"].contains(type));
+}
