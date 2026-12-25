@@ -122,7 +122,7 @@ void notify(Plater &plater, const std::string &text, bool warning = false)
 
 bool ask(Plater &plater, const wxString &intro, const std::string &text, const wxString &question)
 {
-    MessageDialog dialog(&plater, intro + "\n\n" + from_u8(text) + "\n" + question, _L("Reload cut parts"), wxYES_NO | wxNO_DEFAULT | wxICON_WARNING);
+    MessageDialog dialog(&plater, intro + "\n\n" + from_u8(text) + "\n" + question, _L("Reload parts"), wxYES_NO | wxNO_DEFAULT | wxICON_WARNING);
     return dialog.ShowModal() == wxID_YES;
 }
 
@@ -132,7 +132,7 @@ std::optional<bool> ask_moved(Plater &plater, const Recut::Choice &choice)
 {
     const wxString text = from_u8(choice.moved) + "\n" + _L("Should the cut stay where it was in CAD, or move along with the part?") + "\n\n" +
                           _L("Stay:") + "\n" + from_u8(choice.keep) + "\n" + _L("Move along:") + "\n" + from_u8(choice.follow);
-    MessageDialog  dialog(&plater, text, _L("Reload cut parts"), wxYES_NO | wxCANCEL | wxICON_QUESTION);
+    MessageDialog  dialog(&plater, text, _L("Reload parts"), wxYES_NO | wxCANCEL | wxICON_QUESTION);
     dialog.SetButtonLabel(wxID_YES, _L("Stay"));
     dialog.SetButtonLabel(wxID_NO, _L("Move along"));
     const int answer = dialog.ShowModal();
@@ -219,7 +219,7 @@ private:
 void save(Plater &plater, const Recut::Recipe &recipe)
 {
     if (!Recut::save_recipe(plater.model(), recipe).ok)
-        notify(plater, _u8L("The cuts were applied, but could not be stored in the project. They cannot be reloaded again."), true);
+        notify(plater, _u8L("The parts were updated, but the record of their cuts and splits could not be stored in the project. They cannot be reloaded again."), true);
 }
 
 // Puts the plan into the project as one undo step and brings the scene up to date.
@@ -418,13 +418,13 @@ bool reload(Plater &plater, const Selection &selection)
             paths[name] = found_file;
         }
         if (files.empty()) {
-            notify(plater, _u8L("The selected cut parts do not come from a file, so they cannot be reloaded."), true);
+            notify(plater, _u8L("The selected parts do not come from a file, so they cannot be reloaded."), true);
             return false;
         }
 
         Recut::Options options = refresh_options();
         auto           plan_with = [&](const Recut::Options &with) { wxBusyCursor wait; return Recut::plan_refresh(model, recipe, files, with); };
-        const wxString cannot    = _L("The cut parts cannot be reloaded:");
+        const wxString cannot    = _L("The parts cannot be reloaded:");
         Recut::RefreshPlan plan;
         // An answer leads to another plan, and that can bring up the next question.
         for (bool asked = false, ready = false; !ready;) {
@@ -433,7 +433,7 @@ bool reload(Plater &plater, const Selection &selection)
             switch (question.ask) {
             case Recut::Ask::Nothing: return false;
             case Recut::Ask::Unchanged: {
-                std::string text = _u8L("The cut parts are up to date, the file did not change.");
+                std::string text = _u8L("The parts are up to date, the file did not change.");
                 for (const auto &[name, file] : paths)
                     text += "\n" + file.path;
                 notify(plater, text);
@@ -441,7 +441,7 @@ bool reload(Plater &plater, const Selection &selection)
             }
             case Recut::Ask::Refuse: show_error(&plater, cannot + "\n\n" + from_u8(question.text)); return false;
             case Recut::Ask::Override:
-                if (!ask(plater, _L("The cut parts should not be reloaded:"), question.text, _L("Reload them anyway?")))
+                if (!ask(plater, _L("The parts should not be reloaded:"), question.text, _L("Reload them anyway?")))
                     return true;
                 options = Recut::overridden(options, plan);
                 asked   = true;
@@ -461,7 +461,7 @@ bool reload(Plater &plater, const Selection &selection)
                 break;
             }
             case Recut::Ask::Confirm:
-                if (!asked && !ask(plater, _L("Please check the cut parts after this reload:"), question.text, _L("Reload the cut parts?")))
+                if (!asked && !ask(plater, _L("Please check the parts after this reload:"), question.text, _L("Reload the parts?")))
                     return true;
                 ready = true;
                 break;
@@ -473,7 +473,7 @@ bool reload(Plater &plater, const Selection &selection)
         wxBusyCursor      wait;
         ensure_id(recipe.journal);
         if (!apply(plater, recipe, plan, options)) {
-            show_error(&plater, _L("The cut parts could not be reloaded. Nothing was changed."));
+            show_error(&plater, _L("The parts could not be reloaded. Nothing was changed."));
             return true;
         }
         for (const auto &[name, solids] : found.solids)
@@ -484,7 +484,7 @@ bool reload(Plater &plater, const Selection &selection)
         return false;
     } catch (const std::exception &e) {
         BOOST_LOG_TRIVIAL(error) << "recut: reload failed: " << e.what();
-        show_error(&plater, _L("The cut parts could not be reloaded.") + "\n\n" + from_u8(e.what()));
+        show_error(&plater, _L("The parts could not be reloaded.") + "\n\n" + from_u8(e.what()));
         return true;
     }
 }
