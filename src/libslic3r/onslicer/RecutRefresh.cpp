@@ -834,6 +834,13 @@ RefreshPlan open_readings(const Model &model, const Recipe &recipe, const Option
     return std::move(planner.plan);
 }
 
+void shift_volume(ModelVolume &volume, const Vec3d &by)
+{
+    if (volume.is_assemble_initialized())
+        volume.set_assemble_from_transform(volume.get_assemble_transformation().get_matrix() * translation_transform(by));
+    volume.set_transformation(volume.get_matrix() * translation_transform(by));
+}
+
 ApplyResult apply_refresh(Model &model, Recipe &recipe, const RefreshPlan &plan, const Options &options)
 {
     ApplyResult result;
@@ -957,7 +964,8 @@ ApplyResult apply_refresh(Model &model, Recipe &recipe, const RefreshPlan &plan,
         v->source      = ModelVolume::Source();
         v->source.mesh_offset = a.c_new;
         v->cut_info    = ModelVolume::CutInfo();
-        v->set_transformation(a.next_to->get_matrix() * translation_transform(a.c_new - a.c_old));
+        v->set_transformation(a.next_to->get_matrix());
+        shift_volume(*v, a.c_new - a.c_old);
         v->calculate_convex_hull();
         auto [guid, fresh] = guids.insert({ a.body, "" });
         if (fresh) {
@@ -973,7 +981,7 @@ ApplyResult apply_refresh(Model &model, Recipe &recipe, const RefreshPlan &plan,
         volume.commit_mesh_keep_paint(std::move(ready[i].prepared));
         // Upstream leaves the rest to the caller. center_geometry_after_creation() cannot do it: it adds the
         // shift to the volume offset without applying the rotation and scale of the volume.
-        volume.set_transformation(volume.get_matrix() * translation_transform(ready[i].by));
+        shift_volume(volume, ready[i].by);
         volume.source.mesh_offset = ready[i].c_new;
         volume.set_part_guid(next.journal.ops[plan.pieces[i].op].outputs[plan.pieces[i].output].guid);
         volume.calculate_convex_hull();
