@@ -17,6 +17,7 @@
 #include <boost/algorithm/string.hpp>
 #include <boost/filesystem.hpp>
 #include <cmath>
+#include <memory>
 #include <set>
 
 using namespace Slic3r;
@@ -262,6 +263,8 @@ private:
         return o.parts[part].name == r.part;
     }
 
+    using PartAt = std::pair<size_t, size_t>; // object, part
+
     void select_parts()
     {
         m_sources.reserve(m_options.replacements.size()); // pointers into it must stay valid
@@ -323,6 +326,7 @@ private:
             if (found == 0 && !any_split)
                 throw Error("the project has no part for " + (r.part.empty() ? source.name : r.part));
         }
+        m_loaded.reset();
     }
 
     // Somebody who names a part by its guid knows which part it is. A name can be a coincidence.
@@ -367,18 +371,30 @@ private:
     bool is_selected_split(size_t o, size_t p) const { return m_split_pieces.count({ o, p }) > 0; }
     bool is_piece(size_t o, size_t p) const { return object(o).is_cut() || is_named_as_piece(object(o), object(o).parts[p]); }
 
-    // Whether this is one of several bodies of the file, or cut from one, and which one is certain. If not, it says why.
-    bool comes_from(size_t o, size_t p, const indexed_triangle_set &file)
+    // Which of these parts are bodies of the file, or cut from one, and which one is certain. For the others it keeps why not.
+    std::set<PartAt> parts_from(const UnrecordedSplit &split)
     {
-        const indexed_triangle_set           its = to_its(m_project.mesh(object(o).parts[p].mesh));
-        const std::optional<Recut::Inferred> is  = Recut::infer_view(its, file, options_of(m_policy));
-        SourceMesh                           source;
-        source.its        = file;
-        const bool  found = is && is->reproduced && !is->whole_file, cut = is_piece(o, p);
-        const bool  equal = !cut && ((found && !is->shift) || find_bodies(its, source, m_policy.mesh_tolerance).bodies.size() > 1);
-        std::string &why  = m_split_why[{ o, p }];
-        why               = equal ? "equal-bodies" : "not-in-old-file";
-        return found && !equal;
+        if (!m_loaded) {
+            m_loaded = std::make_unique<LoadedProject>(m_path);
+            check_same_order(m_loaded->model, m_project);
+        }
+        UnrecordedSplit whole{ split.file, split.old_mesh, {} };
+        std::set<PartAt> out;
+        for (const auto &[o, p] : split.parts) {
+            if (!is_piece(o, p)) {
+                whole.parts.push_back({ o, p });
+                continue;
+            }
+            const std::optional<Recut::Inferred> is = Recut::infer_view(to_its(m_project.mesh(object(o).parts[p].mesh)), split.old_mesh, options_of(m_policy));
+            if (is && is->reproduced && !is->whole_file)
+                out.insert({ o, p });
+        }
+        SplitSearch is = find_split(m_loaded->model, whole, m_policy);
+        out.merge(is.found);
+        for (const PartAt &at : split.parts)
+            if (!out.count(at))
+                m_split_why[at] = is.unsure.count(at) ? "equal-bodies" : "not-in-old-file";
+        return out;
     }
 
     // A body that the app split off without a record of it, perhaps cut afterwards. The old mesh file shows which body it is,
@@ -392,41 +408,55 @@ private:
             return true;
         }
         const std::string parent = split_parent(m_project, part);
-        if (part.type != "normal_part" || has_source_file(part) || (parent.empty() && is_piece(o, p)))
-            return false;
-        std::optional<indexed_triangle_set> old;
-        for (size_t i = 0; i < m_old_sources.size() && !old; ++i)
-            if (selects(m_options.old_meshes[i], m_old_sources[i], object(o), p) || (m_options.old_meshes[i].part.empty() && !parent.empty() && boost::algorithm::iequals(parent, m_old_sources[i].name)))
-                if (indexed_triangle_set its = load_mesh_file(m_options.old_meshes[i].mesh_file).its; comes_from(o, p, its))
-                    old = std::move(its);
-        if (!old && !parent.empty())
-            if (const std::optional<EmbeddedSource> embedded = embedded_source_file(m_project, m_links, parent)) {
-                const TempFolder folder;
-                write_file(folder.path() + "/old.stl", m_project.zip().read(embedded->entry));
-                if (indexed_triangle_set its = load_mesh_file(folder.path() + "/old.stl").its; comes_from(o, p, its))
-                    old = std::move(its);
-            }
-        if (!old)
+        // Once it was looked at together with all others, a second look at what is left would know less.
+        if (m_split_undecided.count({ o, p }) || part.type != "normal_part" || has_source_file(part) || (parent.empty() && is_piece(o, p)))
             return false;
         int link = m_links.find({ part.uuid, part.name });
         if (link < 0 && !parent.empty())
             link = m_links.find_file(parent);
-        const std::string file = link >= 0 ? m_links.id(link) : parent.empty() ? boost::filesystem::path(r.mesh_file).filename().string() : parent;
+        UnrecordedSplit split{ link >= 0 ? m_links.id(link) : parent.empty() ? boost::filesystem::path(r.mesh_file).filename().string() : parent, {}, {} };
         for (size_t i = 0; i < m_project.objects().size(); ++i)
             for (size_t j = 0; j < object(i).parts.size(); ++j) {
                 const Part &other = object(i).parts[j];
-                const bool  named = i == o && j == p;
-                if (m_record.file_of_guid.count(other.uuid) || (!named && (parent.empty() || other.type != "normal_part" || split_parent(m_project, other) != parent)))
-                    continue;
-                if (!named && !comes_from(i, j, *old)) {
-                    leave_split(i, j);
-                    continue;
-                }
-                m_split_pieces[{ i, j }] = file;
-                m_selected_pieces.push_back({ i, j, is_piece(i, j), file });
-                m_unrecorded.push_back({ i, j, file, *old });
+                if ((i == o && j == p) || (!parent.empty() && other.type == "normal_part" && split_parent(m_project, other) == parent && !m_record.file_of_guid.count(other.uuid) && !is_selected_split(i, j)))
+                    split.parts.push_back({ i, j });
             }
-        add_cut_file(file, r.mesh_file, is_certain(r));
+        std::set<PartAt> found;
+        const auto      is_from = [&](const std::string &path) {
+            split.old_mesh = load_mesh_file(path).its;
+            found          = parts_from(split);
+            return found.count({ o, p }) > 0;
+        };
+        bool known = false;
+        for (size_t i = 0; i < m_old_sources.size() && !known; ++i)
+            if (selects(m_options.old_meshes[i], m_old_sources[i], object(o), p) || (m_options.old_meshes[i].part.empty() && !parent.empty() && boost::algorithm::iequals(parent, m_old_sources[i].name)))
+                known = is_from(m_options.old_meshes[i].mesh_file);
+        if (!known && !parent.empty())
+            if (const std::optional<EmbeddedSource> embedded = embedded_source_file(m_project, m_links, parent)) {
+                const TempFolder folder;
+                write_file(folder.path() + "/old.stl", m_project.zip().read(embedded->entry));
+                known = is_from(folder.path() + "/old.stl");
+            }
+        if (!known)
+            return false;
+        UnrecordedSplit whole{ split.file, split.old_mesh, {} };
+        for (const auto &[i, j] : split.parts) {
+            const bool cut = is_piece(i, j);
+            if (!cut)
+                whole.parts.push_back({ i, j }); // also those that stay: they say something about the others
+            if (!found.count({ i, j })) {
+                m_split_undecided.insert({ i, j });
+                leave_split(i, j);
+                continue;
+            }
+            m_split_pieces[{ i, j }] = split.file;
+            m_selected_pieces.push_back({ i, j, cut, split.file });
+            if (cut)
+                m_unrecorded.push_back({ i, j, split.file, split.old_mesh });
+        }
+        if (!whole.parts.empty())
+            m_unrecorded_splits.push_back(std::move(whole));
+        add_cut_file(split.file, r.mesh_file, is_certain(r));
         return true;
     }
 
@@ -501,7 +531,7 @@ private:
         if (m_record.present && !m_record.readable)
             m_findings.add("cut-record-unreadable", "the record of the cuts is damaged or was written by a newer version");
         else if (!m_cut_files.empty())
-            m_cuts = refresh_cuts(m_path, m_project, m_cut_files, m_unrecorded, chosen_readings(), m_policy, m_findings);
+            m_cuts = refresh_cuts(m_path, m_project, m_cut_files, m_unrecorded_splits, m_unrecorded, chosen_readings(), m_policy, m_findings);
         else if (!m_options.readings.empty())
             chosen_readings();
         const auto &skipped = m_cuts.skipped;
@@ -1769,8 +1799,11 @@ private:
     std::vector<CutFile>         m_cut_files;
     std::map<std::pair<size_t, size_t>, std::string> m_split_pieces; // without a record, also those that nobody named -> file for the record
     std::map<std::pair<size_t, size_t>, std::string> m_split_why;
-    std::set<std::pair<size_t, size_t>>              m_split_left;
+    std::set<std::pair<size_t, size_t>>              m_split_undecided; // others of the same split were found
+    std::set<std::pair<size_t, size_t>>              m_split_left;      // it was reported
     std::vector<UnrecordedPiece> m_unrecorded;
+    std::vector<UnrecordedSplit> m_unrecorded_splits;
+    std::unique_ptr<LoadedProject> m_loaded; // only while parts are selected
     CutRefresh                   m_cuts;
     Expected                     m_before, m_after;
     TextEdits                    m_root_edits, m_config_edits;

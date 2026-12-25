@@ -147,7 +147,11 @@ that is so for all, exit 3 with `split-part`. Both have a `reason`:
 |---|---|
 | no-old-file | the old mesh file was not given, and the project has no copy |
 | not-in-old-file | the part is no body of the old file: it is another version, or the part was changed or cut in a way that cannot be read |
-| equal-bodies | the old file has two equal bodies, and nothing says which one the part is |
+| equal-bodies | the old file has several equal bodies, and nothing says which one the part is |
+
+Equal bodies are told apart by their places to each other inside an object, then by the number in the name (`x.stl_2`), then by the places
+of the objects. A part is `equal-bodies` when all three fail, for example when parts were renamed and their objects moved. Copies of a part
+follow, too, and keep their guids.
 
 ## Options
 

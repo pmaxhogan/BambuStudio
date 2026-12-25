@@ -217,18 +217,48 @@ static Json report_of(const Recut::PieceSignals &s)
                  { "bodies_after", s.shells_new },      { "open_edges", s.open_edges_new } };
 }
 
-CutRefresh refresh_cuts(const std::string &path, const Project &project, const std::vector<CutFile> &files, const std::vector<UnrecordedPiece> &unrecorded, const std::vector<ChosenReading> &readings,
-                        const Policy &policy, Findings &findings)
+// The rest relies on both readers having the same parts in the same order.
+void check_same_order(const Model &model, const Project &project)
+{
+    bool same = model.objects.size() == project.objects().size();
+    for (size_t o = 0; same && o < model.objects.size(); ++o)
+        same = model.objects[o]->volumes.size() == project.objects()[o].parts.size();
+    if (!same)
+        throw Error("the loader of the app finds other parts in this project");
+}
+
+static Recut::SplitParts adopt(Recut::Recipe &recipe, Model &model, const UnrecordedSplit &split, const Policy &policy)
+{
+    std::vector<ModelVolume *> volumes;
+    for (const auto &[o, p] : split.parts)
+        volumes.push_back(model.objects.at(o)->volumes.at(p));
+    return Recut::adopt_split(recipe, volumes, split.old_mesh, split.file, options_of(policy));
+}
+
+SplitSearch find_split(Model &model, const UnrecordedSplit &split, const Policy &policy)
+{
+    Recut::Recipe           recipe; // only to look
+    const Recut::SplitParts is = adopt(recipe, model, split, policy);
+    for (ModelVolume *volume : is.marked)
+        volume->set_part_guid({});
+    SplitSearch out;
+    for (const auto &[o, p] : split.parts) {
+        const ModelVolume *volume = model.objects[o]->volumes[p];
+        if (std::find(is.found.begin(), is.found.end(), volume) != is.found.end())
+            out.found.insert({ o, p });
+        else if (std::find(is.unsure.begin(), is.unsure.end(), volume) != is.unsure.end())
+            out.unsure.insert({ o, p });
+    }
+    return out;
+}
+
+CutRefresh refresh_cuts(const std::string &path, const Project &project, const std::vector<CutFile> &files, const std::vector<UnrecordedSplit> &splits, const std::vector<UnrecordedPiece> &unrecorded,
+                        const std::vector<ChosenReading> &readings, const Policy &policy, Findings &findings)
 {
     CutRefresh    out;
     LoadedProject loaded(path);
     Model        &model = loaded.model;
-    // The rest relies on both readers having the same parts in the same order.
-    bool same_order = model.objects.size() == project.objects().size();
-    for (size_t o = 0; same_order && o < model.objects.size(); ++o)
-        same_order = model.objects[o]->volumes.size() == project.objects()[o].parts.size();
-    if (!same_order)
-        throw Error("the loader of the app finds other parts in this project");
+    check_same_order(model, project);
 
     Recut::Recipe recipe;
     if (Recut::load_recipe(model, recipe) == Recut::LoadStatus::Unreadable) {
@@ -238,17 +268,18 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
     }
     Recut::Options options = options_of(policy);
     options.same_part      = std::all_of(files.begin(), files.end(), [](const CutFile &file) { return file.certain; });
+    for (const UnrecordedSplit &split : splits) {
+        const std::vector<ModelVolume *> found = adopt(recipe, model, split, policy).found;
+        for (const auto &[o, p] : split.parts)
+            if (std::find(found.begin(), found.end(), model.objects[o]->volumes[p]) == found.end())
+                out.not_reproduced.insert({ o, p });
+    }
     for (const UnrecordedPiece &piece : unrecorded) {
         ModelVolume                         &volume   = *model.objects[piece.object]->volumes[piece.part];
         const std::optional<Recut::Inferred> inferred = Recut::infer_view(volume.mesh().its, piece.old_mesh, options);
         const Recut::RecordResult            adopted  = inferred && inferred->reproduced ? Recut::adopt_piece(recipe, volume, *inferred, piece.file) : Recut::RecordResult();
         if (!adopted)
             out.not_reproduced.insert({ piece.object, piece.part });
-        else if (inferred->shift)
-            // A copy of a body is known by the id that it shares with the first one. Older projects have no ids.
-            for (const Recut::Output &output : recipe.journal.ops.at(size_t(adopted.op)).outputs)
-                if (volume.part_guid() != output.guid && Recut::same_shape(output.gens.back().fp, Recut::fingerprint(volume.mesh().its)))
-                    volume.set_part_guid(output.guid);
     }
 
     Recut::SourceFiles  given = read_files(files);
