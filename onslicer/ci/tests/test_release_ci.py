@@ -1,0 +1,825 @@
+#!/usr/bin/env python3
+"""Tests of the scripts that decide what is released and whether anybody hears about a problem.
+
+  python3 onslicer/ci/tests/test_release_ci.py
+
+They run the real scripts in a small repository of their own, with fake-gh.py in place of gh.
+Nothing reaches GitHub. Needs git, jq and bash. The numbers are those of the review of
+December 2026.
+"""
+import json
+import os
+import plistlib
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+import zipfile
+
+CI = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+REPO = "owner/fork"
+OLD, NEW = "02.09.02.65", "02.09.03.50"
+MAC, WINDOWS = "Build / macOS arm64 / Deps, tests, app", "Build / Windows x64 / Deps, tests, app"
+NO_RUNNER = "The job was not acquired by Runner of type hosted even after multiple attempts"
+TOO_LONG = "The job has exceeded the maximum execution time of 5h55m0s"
+# macOS has no date -d, which lost-runner.sh uses on GitHub.
+FAKE_DATE = '#!/bin/sh\nif [ "$1" = -d ]; then echo "Dec 25, 1:00 AM CT"; else exec /bin/date "$@"; fi\n'
+CALIBRATION = "int NetworkAgent::start_{}(PrintParams params)\n"
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root)
+        self.origin = os.path.join(self.root, "origin.git")
+        self.work = os.path.join(self.root, "work")
+        self.state_file = os.path.join(self.root, "state.json")
+        self.state = {"calls": [], "issues": [], "releases": [], "statuses": [], "branches": {}, "annotations": {},
+                      "runs": [], "jobs": {}, "workflows": [], "pr": {}, "broken": []}
+        tools = os.path.join(self.root, "bin")
+        os.mkdir(tools)
+        os.symlink(os.path.join(CI, "tests", "fake-gh.py"), os.path.join(tools, "gh"))
+        for name, text in {"sleep": "#!/bin/sh\n", "timeout": '#!/bin/sh\nshift\nexec "$@"\n',
+                           "date": FAKE_DATE}.items():
+            with open(os.path.join(tools, name), "w") as file:
+                file.write(text)
+            os.chmod(os.path.join(tools, name), 0o755)
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("GITHUB_", "GH_", "GIT_"))}
+        self.env.update(PATH=tools + ":" + os.environ["PATH"], FAKE_GH_STATE=self.state_file, GITHUB_REPOSITORY=REPO,
+                        GITHUB_REPOSITORY_OWNER="owner", GITHUB_OUTPUT=os.path.join(self.root, "output"),
+                        GITHUB_STEP_SUMMARY=os.path.join(self.root, "summary"), GITHUB_RUN_ID="7", GITHUB_RUN_ATTEMPT="1",
+                        GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GH_TOKEN="x")
+        self.git("init", "-q", "--bare", "-b", "onslicer", self.origin, cwd=self.root)
+        self.git("init", "-q", "-b", "onslicer", self.work, cwd=self.root)
+        self.git("config", "user.name", "t")
+        self.git("config", "user.email", "t@example.invalid")
+        self.git("remote", "add", "origin", self.origin)
+        shutil.copytree(CI, os.path.join(self.work, "onslicer/ci"), ignore=shutil.ignore_patterns("tests", "__pycache__"))
+        os.makedirs(os.path.join(self.work, ".github/workflows"))
+        shutil.copy(os.path.join(CI, "../../.github/workflows/onslicer-ci.yml"), os.path.join(self.work, ".github/workflows"))
+        self.commit({"src/slic3r/Utils/NetworkAgent.cpp": CALIBRATION.format("print")}, "upstream old")
+        self.git("tag", "v" + OLD)
+        self.commit({"src/fork.cpp": "1\n"}, "feat: fork")
+
+    # helpers
+
+    def break_git(self, command):
+        """The next call "git <command>" fails, like a download from GitHub. The later ones work again."""
+        once = os.path.join(self.root, "break-git")
+        open(once, "w").close()
+        with open(os.path.join(self.root, "bin/git"), "w") as file:
+            file.write(f'#!/bin/sh\nif [ -e "{once}" ]; then case "$*" in {command}*)\n'
+                       f'  rm "{once}"; echo "fatal: could not fetch from promisor remote" >&2; exit 128;; esac; fi\n'
+                       f'exec {shutil.which("git")} "$@"\n')
+        os.chmod(os.path.join(self.root, "bin/git"), 0o755)
+        return once
+
+    def git(self, *args, cwd=None):
+        return subprocess.run(["git", *args], cwd=cwd or self.work, env=self.env, check=True, text=True,
+                              capture_output=True).stdout.strip()
+
+    def commit(self, files, subject):
+        for name, text in files.items():
+            path = os.path.join(self.work, name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as file:
+                file.write(text)
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", subject)
+        return self.git("rev-parse", "HEAD")
+
+    def push(self, ref="HEAD:refs/heads/onslicer"):
+        self.git("push", "-q", "origin", ref)
+
+    def new_upstream(self, functions=1):
+        text = CALIBRATION.format("print") + "".join(CALIBRATION.format(f"new_{i}") for i in range(functions))
+        self.commit({"src/slic3r/Utils/NetworkAgent.cpp": text}, "upstream new")
+        self.git("tag", "v" + NEW)
+        return self.commit({"src/fork.cpp": "2\n"}, "feat: fork again")
+
+    def packages(self, version, build, name="Onslicer", number=None):
+        """Two small zips that the real check-package.py accepts."""
+        dist = tempfile.mkdtemp(dir=self.root)
+        base = os.path.join(dist, f"onslicer-{version}-b{build}-")
+        updater = f'{version} build {number or build}\0OPENSSLDIR: "/System/onslicer"'
+        info = {"CFBundleIdentifier": "dev.maxhogan.onslicer", "CFBundleName": name, "CFBundleDisplayName": name,
+                "CFBundleExecutable": name}
+        with zipfile.ZipFile(base + "macos-arm64.zip", "w") as package:
+            package.writestr("Onslicer.app/Contents/Info.plist", plistlib.dumps(info))
+            package.writestr("Onslicer.app/Contents/Helpers/onslicer-updater", updater)
+        with zipfile.ZipFile(base + "windows-x64.zip", "w") as package:
+            package.writestr("Onslicer/onslicer.exe", b"".join(
+                f"{key}\0\0{name}\0".encode("utf-16-le") for key in ("ProductName", "FileDescription")))
+            package.writestr("Onslicer/onslicer-updater.exe", updater)
+        return dist
+
+    def run_script(self, *command, **env):
+        with open(self.state_file, "w") as file:
+            json.dump(self.state, file)
+        for name in ("GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY"):
+            open(self.env[name], "w").close()
+        run = subprocess.run(["bash", "onslicer/ci/" + command[0], *command[1:]], cwd=self.work, env={**self.env, **env},
+                             text=True, capture_output=True)
+        with open(self.state_file) as file:
+            self.state = json.load(file)
+        self.output = run.stdout + run.stderr
+        with open(self.env["GITHUB_OUTPUT"]) as file:
+            self.result = dict(line.rstrip("\n").split("=", 1) for line in file if "=" in line)
+        return run.returncode
+
+    def release(self, sha, version, build, publish="yes", dist=None, **env):
+        return self.run_script("release.sh", dist or self.packages(version, build), SHA=sha, VERSION=version,
+                               BUILD=str(build), PUBLISH=publish, **env)
+
+    def approve(self, *args):
+        self.git("checkout", "-q", "--", "onslicer/ci/upstream-review.sh")
+        return self.run_script("upstream-review.sh", "approve", NEW, *args, PUBLISH="yes")
+
+    def tags(self, draft):
+        return [r["tag"] for r in self.state["releases"] if r["draft"] == draft]
+
+    def latest(self):
+        return [r["tag"] for r in self.state["releases"] if r.get("latest")]
+
+    def called(self, *words):
+        return [c for c in self.state["calls"] if c[: len(words)] == list(words)]
+
+    def list_id(self):
+        return self.state["issues"][-1]["body"].split("<!-- list: ")[1].split(" ")[0]
+
+
+class Release(Case):
+    def test_newest_commit_is_published(self):
+        sha = self.git("rev-parse", "HEAD")
+        self.push()
+        self.assertEqual(self.release(sha, OLD, 5), 0, self.output)
+        self.assertEqual(self.latest(), [f"onslicer-v{OLD}-b5"])
+
+    def test_switch_off_makes_a_draft(self):
+        self.push()
+        self.assertEqual(self.release(self.git("rev-parse", "HEAD"), OLD, 5, publish=""), 0, self.output)
+        self.assertEqual((self.tags(True), self.tags(False)), ([f"onslicer-v{OLD}-b5"], []))
+
+    def test_without_the_identity_it_stays_a_draft(self):
+        self.push()
+        sha = self.git("rev-parse", "HEAD")
+        self.assertEqual(self.release(sha, OLD, 5, dist=self.packages(OLD, 5, name="BambuStudio")), 0, self.output)
+        self.assertEqual((self.tags(True), self.tags(False)), ([f"onslicer-v{OLD}-b5"], []), self.output)
+
+    def test_without_the_identity_of_its_source_it_is_red(self):
+        sha = self.commit({"onslicer/shell/identity.cmake": "x\n", "onslicer/update/app.cmake": "x\n"}, "feat: identity")
+        self.push()
+        self.assertNotEqual(self.release(sha, OLD, 5, dist=self.packages(OLD, 5, name="BambuStudio")), 0)
+        self.assertNotEqual(self.release(sha, OLD, 5, dist=self.packages(OLD, 5, number=4)), 0)
+        self.assertEqual(self.state["releases"], [])
+        self.assertEqual(self.release(sha, OLD, 5), 0, self.output)
+        self.assertEqual(self.latest(), [f"onslicer-v{OLD}-b5"])
+
+    def test_r3_a_failed_question_does_not_fail_the_dry_run(self):
+        self.push()
+        sha = self.git("rev-parse", "HEAD")
+
+        def dry(**env):
+            return self.run_script("release.sh", "--dry-run", self.packages(OLD, 5), SHA=sha, VERSION=OLD, BUILD="5", **env)
+
+        self.assertEqual(dry(), 0, self.output)
+        for broken in ("releases/latest", "/issues"):
+            self.state["broken"] = [broken]
+            self.assertEqual(dry(), 0, self.output)
+        self.state["broken"] = []
+        self.git("remote", "set-url", "origin", self.origin + "-gone")
+        self.assertEqual(dry(), 0, self.output)
+        self.assertNotEqual(self.release(sha, OLD, 5), 0, "a real release needs the answer")
+        self.assertEqual(self.state["releases"], [])
+
+    def test_r3_the_dry_run_still_fails_for_a_bad_package(self):
+        self.push()
+        self.assertNotEqual(self.run_script("release.sh", "--dry-run", self.packages(OLD, 5, name='D:/a/x/x/'),
+                                            SHA=self.git("rev-parse", "HEAD"), VERSION=OLD, BUILD="5"), 0)
+
+    def test_r5_a_waiting_draft_is_not_lost(self):
+        self.push()
+        sha = self.git("rev-parse", "HEAD")
+        self.release(sha, OLD, 5, publish="")
+        self.state["broken"] = ["release create"]
+        self.release(sha, OLD, 5)
+        self.assertEqual(self.tags(True) + self.tags(False), [f"onslicer-v{OLD}-b5"], self.output)
+        self.state["broken"] = []
+        self.assertEqual(self.release(sha, OLD, 5), 0, self.output)
+        self.assertEqual((self.tags(True), self.tags(False)), ([], [f"onslicer-v{OLD}-b5"]), self.output)
+
+    def test_r5_a_draft_with_missing_files_is_made_again(self):
+        self.push()
+        sha = self.git("rev-parse", "HEAD")
+        self.release(sha, OLD, 5, publish="")
+        self.state["releases"][0]["assets"].pop()
+        self.assertEqual(self.release(sha, OLD, 5), 0, self.output)
+        self.assertEqual((self.tags(True), self.tags(False)), ([], [f"onslicer-v{OLD}-b5"]), self.output)
+
+    def test_r5_a_failed_question_for_the_draft_does_not_delete_it(self):
+        self.push()
+        sha = self.git("rev-parse", "HEAD")
+        self.release(sha, OLD, 5, publish="")
+        for broken in ("--json assets", "release download"):
+            self.state["calls"], self.state["broken"] = [], [broken]
+            self.assertNotEqual(self.release(sha, OLD, 5), 0, broken)
+            self.assertEqual((self.called("release", "create"), self.called("release", "delete")), ([], []), broken)
+            self.assertEqual((self.tags(True), self.tags(False)), ([f"onslicer-v{OLD}-b5"], []), broken)
+        self.state["broken"] = []
+        self.assertEqual(self.release(sha, OLD, 5), 0, self.output)
+        self.assertEqual(self.latest(), [f"onslicer-v{OLD}-b5"])
+
+    def test_r5_a_draft_of_another_commit_is_made_again(self):
+        self.push()
+        self.release(self.git("rev-parse", "HEAD"), OLD, 5, publish="")
+        self.git("commit", "-q", "--amend", "-m", "feat: fork, written again")
+        self.push("+HEAD:refs/heads/onslicer")
+        sha = self.git("rev-parse", "HEAD")
+        self.assertEqual(self.release(sha, OLD, 5), 0, self.output)
+        self.assertEqual((self.tags(True), self.latest()), ([], [f"onslicer-v{OLD}-b5"]), self.output)
+        with open(os.path.join(self.root, "stored", f"onslicer-v{OLD}-b5", "onslicer-update.json")) as file:
+            self.assertEqual(json.load(file)["commit"], sha)
+
+    def test_the_tag_goes_to_the_commit_that_was_built(self):
+        self.push()
+        sha = self.git("rev-parse", "HEAD")
+        self.release(sha, OLD, 5, publish="")
+        self.assertEqual(self.state["releases"][0]["target"], sha)
+        self.state["releases"][0]["target"] = "onslicer"  # somebody changed the draft
+        self.assertEqual(self.release(sha, OLD, 5), 0, self.output)
+        self.assertEqual((self.latest(), self.state["releases"][0]["target"]), ([f"onslicer-v{OLD}-b5"], sha))
+
+    def test_1_an_error_in_the_comparison_is_not_the_newest_build(self):
+        self.push()
+        sha = self.git("rev-parse", "HEAD")
+        once = self.break_git("*diff")
+        self.assertNotEqual(self.release(sha, OLD, 5), 0, self.output)
+        self.assertFalse(os.path.exists(once))
+        self.assertEqual(self.state["releases"], [], self.output)
+        rules = os.path.join(self.work, ".github/workflows/onslicer-ci.yml")
+        with open(rules) as file:
+            text = file.read()
+        with open(rules, "w") as file:
+            file.write(text.replace('- "!**.md"', "- '!**.md'"))
+        self.assertNotEqual(self.release(sha, OLD, 5), 0, self.output)
+        self.assertIn("not understood", self.output)
+        self.assertEqual(self.state["releases"], [], self.output)
+
+    def test_r6_a_failed_question_for_this_release_stops(self):
+        self.push()
+        sha = self.git("rev-parse", "HEAD")
+        self.release(sha, OLD, 5, publish="")
+        self.state["broken"] = ["release view"]
+        self.state["calls"] = []
+        self.assertNotEqual(self.release(sha, OLD, 5), 0)
+        self.assertEqual((self.called("release", "create"), self.called("release", "delete")), ([], []))
+
+    def test_1_old_commit_makes_nothing(self):
+        old = self.git("rev-parse", "HEAD")
+        self.commit({"src/fork.cpp": "3\n"}, "feat: later")
+        self.push()
+        self.assertEqual(self.release(old, OLD, 5), 0, self.output)
+        self.assertEqual(self.state["releases"], [], self.output)
+
+    def test_1_later_documentation_does_not_matter(self):
+        old = self.git("rev-parse", "HEAD")
+        self.commit({"FORK.md": "x\n", "onslicer/ci/FIX-SYNC.md": "x\n", "onslicer/ci/new.sh": "x\n"}, "docs: later")
+        self.push()
+        self.assertEqual(self.release(old, OLD, 5), 0, self.output)
+        self.assertEqual(self.latest(), [f"onslicer-v{OLD}-b5"])
+
+    def test_1_a_source_file_renamed_to_a_document_counts_as_a_change(self):
+        old = self.git("rev-parse", "HEAD")
+        self.git("mv", "src/fork.cpp", "src/fork.md")
+        self.commit({}, "chore: rename")
+        self.push()
+        self.assertEqual(self.release(old, OLD, 5), 0, self.output)
+        self.assertEqual(self.state["releases"], [], self.output)
+
+    def test_1_a_document_with_an_accent_does_not_matter(self):
+        old = self.git("rev-parse", "HEAD")
+        self.commit({"doc/caf\u00e9.md": "x\n"}, "docs: later")
+        self.push()
+        self.assertEqual(self.release(old, OLD, 5), 0, self.output)
+        self.assertEqual(self.latest(), [f"onslicer-v{OLD}-b5"], self.output)
+
+    def test_1_a_change_that_was_taken_back_does_not_matter(self):
+        old = self.git("rev-parse", "HEAD")
+        self.commit({"src/fork.cpp": "9\n"}, "feat: later")
+        self.git("revert", "--no-edit", "HEAD")
+        self.push()
+        self.assertEqual(self.release(old, OLD, 5), 0, self.output)
+        self.assertEqual(self.latest(), [f"onslicer-v{OLD}-b5"], self.output)
+
+    def test_1_commit_from_elsewhere_makes_nothing(self):
+        self.push()
+        self.git("checkout", "-q", "-b", "work")
+        self.assertEqual(self.release(self.commit({"src/a.cpp": "x\n"}, "feat: x"), OLD, 6), 0, self.output)
+        self.assertEqual(self.state["releases"], [], self.output)
+
+    def test_6_a_failed_question_for_latest_stops(self):
+        self.push()
+        self.state["releases"] = [{"tag": f"onslicer-v{OLD}-b9", "draft": False, "latest": True, "assets": []}]
+        self.state["broken"] = ["releases/latest"]
+        self.assertNotEqual(self.release(self.git("rev-parse", "HEAD"), OLD, 5), 0)
+        self.assertEqual(self.latest(), [f"onslicer-v{OLD}-b9"])
+
+    def test_6_an_older_build_is_not_published_after_a_newer_one(self):
+        self.push()
+        self.state["releases"] = [{"tag": f"onslicer-v{OLD}-b9", "draft": False, "latest": True, "assets": []}]
+        self.release(self.git("rev-parse", "HEAD"), OLD, 5)
+        self.assertEqual(self.tags(False), [f"onslicer-v{OLD}-b9"], self.output)
+
+
+class Workflows(unittest.TestCase):
+    """Settings in the workflow files that no script can test."""
+
+    def text(self, name):
+        with open(os.path.join(CI, "../../.github/workflows", name)) as file:
+            return file.read()
+
+    def test_8c_releases_wait_for_each_other(self):
+        for name in ("onslicer-release.yml", "onslicer-review-upstream.yml"):
+            self.assertRegex(self.text(name), r"group: onslicer-release\b.*\n +queue: max\b", name)
+
+    def test_8b_tests_by_hand_have_their_own_group_and_title(self):
+        text = self.text("onslicer-ci.yml")
+        condition = "github.event_name == 'workflow_dispatch' && !inputs.app && "
+        self.assertIn("run-name: ${{ " + condition + "'Tests only, by hand' || '' }}", text)
+        self.assertRegex(text, r"group: onslicer-ci-.*" + re.escape(condition + "'-tests' || ''"))
+
+    def test_names_that_the_scripts_look_for(self):
+        self.assertRegex(self.text("onslicer-sync-upstream.yml"), r"\n  build:\n    name: Build\n")
+        self.assertIn("name: Mirror master\n", self.text("onslicer-sync-upstream.yml"))
+        self.assertIn("name: Tracking issue\n", self.text("onslicer-sync-upstream.yml"))
+        for name in ("onslicer-ci.yml", "onslicer-branch-checks.yml"):
+            self.assertIn("name: Waiting for a runner?\n", self.text(name))
+
+
+class NeedsBuild(unittest.TestCase):
+    def test_the_paths_of_the_workflow(self):
+        names = {"src/a/b.cpp": 1, "deps/CMakeLists.txt": 1, "version.inc": 1, "FORK.md": 0, "src/x/README.md": 0,
+                 "onslicer/ci/release.sh": 0, "onslicer/ci/tests/a.py": 0, "onslicer/ci/build-number.sh": 1,
+                 "onslicer/ci/dlls.py": 1, "onslicer/app/a.ts": 1, ".github/workflows/onslicer-build.yml": 1,
+                 ".github/workflows/onslicer-branch-checks.yml": 0}
+        run = subprocess.run(["python3", os.path.join(CI, "needs-build.py")], input="\n".join(names), text=True,
+                             capture_output=True, check=True)
+        self.assertEqual(run.stdout.split(), [name for name, built in names.items() if built])
+
+
+    def result(self, old, new):
+        """What needs-build.py says when the list in the workflow has another text."""
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(root + "/onslicer/ci")
+            os.makedirs(root + "/.github/workflows")
+            shutil.copy(os.path.join(CI, "needs-build.py"), root + "/onslicer/ci")
+            with open(os.path.join(CI, "../../.github/workflows/onslicer-ci.yml")) as file:
+                text = file.read()
+            self.assertIn(old, text)
+            with open(root + "/.github/workflows/onslicer-ci.yml", "w") as file:
+                file.write(text.replace(old, new, 1))
+            run = subprocess.run(["python3", root + "/onslicer/ci/needs-build.py"], input="onslicer/ci/dlls.py\nFORK.md\n",
+                                 text=True, capture_output=True)
+            return run.returncode, run.stdout.split()
+
+    def test_a_line_that_it_does_not_understand_is_an_error(self):
+        line = '      - "onslicer/ci/install-cmake.sh"\n'
+        good = (0, ["onslicer/ci/dlls.py"])
+        self.assertEqual(self.result(line, line), good)
+        for new in ("\n" + line, "      # why\n" + line):
+            self.assertEqual(self.result(line, new), good, new)
+        for new in ("      - 'onslicer/ci/install-cmake.sh'\n", "      - onslicer/ci/install-cmake.sh\n",
+                    line.rstrip() + " # why\n", '      - "onslicer/ci/?.sh"\n', '      - "onslicer/ci/a+.sh"\n',
+                    '      - "onslicer/ci/[ab].sh"\n', '      - "**/x.sh"\n', '      - "a/**/x.sh"\n'):
+            code, built = self.result(line, new)
+            self.assertNotEqual(code, 0, new)
+            self.assertEqual(built, [], new)
+
+
+class Approval(Case):
+    def held(self, functions=1):
+        self.sha = self.new_upstream(functions)
+        self.push()
+        self.assertEqual(self.release(self.sha, NEW, 8), 0, self.output)
+        self.assertEqual((self.tags(True), self.tags(False)), ([f"onslicer-v{NEW}-b8"], []), self.output)
+
+    def test_4_approval_of_the_list_publishes(self):
+        self.held()
+        self.assertEqual(self.approve(self.list_id()), 0, self.output)
+        self.assertEqual(self.tags(False), [f"onslicer-v{NEW}-b8"])
+        self.assertEqual(self.state["issues"][-1]["state"], "closed")
+
+    def test_4_approval_of_another_list_does_not(self):
+        self.held()
+        seen = self.list_id()
+        # Meanwhile another release run finds more and rewrites the issue.
+        with open(os.path.join(self.work, "onslicer/ci/new-code-patterns.txt"), "a") as file:
+            file.write("\n[hold] More\nPrintParams params\n")
+        self.release(self.sha, NEW, 8)
+        self.assertNotEqual(self.list_id(), seen, "the issue has the longer list now")
+        self.assertNotEqual(self.approve(seen), 0, self.output)
+        self.assertEqual(self.tags(False), [], "nobody has seen this list")
+
+    def label_by_hand(self):
+        issue = self.state["issues"][-1]
+        issue["labels"].append({"name": "upstream-reviewed"})
+        issue.setdefault("events", [])
+        issue["events"].append(
+            {"id": 1000 + len(issue["events"]), "event": "labeled", "label": {"name": "upstream-reviewed"},
+             "actor": {"login": "owner"}})
+
+    def test_4_a_label_set_by_hand_counts_for_nothing(self):
+        self.held()
+        self.label_by_hand()
+        self.assertEqual(self.release(self.sha, NEW, 8), 0, self.output)
+        self.assertEqual((self.tags(True), self.tags(False)), ([f"onslicer-v{NEW}-b8"], []), self.output)
+        self.assertEqual([l["name"] for l in self.state["issues"][-1]["labels"]], ["upstream-review"])
+
+    def test_4_a_label_set_by_hand_does_not_spoil_a_real_approval(self):
+        self.held()
+        self.label_by_hand()
+        self.assertEqual(self.approve(self.list_id()), 0, self.output)
+        self.assertEqual(self.tags(False), [f"onslicer-v{NEW}-b8"])
+
+    def test_4_the_newest_event_of_the_label_decides(self):
+        self.held()
+        seen = self.list_id()
+        self.state["broken"] = ["release edit"]
+        self.approve(seen)  # a real approval, of which the publishing failed
+        self.state["broken"] = []
+        self.state["issues"][-1]["labels"] = [{"name": "upstream-review"}]
+        self.label_by_hand()
+        self.assertEqual(self.release(self.sha, NEW, 8), 0, self.output)
+        self.assertEqual(self.tags(False), [], self.output)
+
+    def test_7b_a_failed_question_only_postpones_an_approval(self):
+        self.held()
+        seen = self.list_id()
+        later = self.commit({"src/fork.cpp": "4\n"}, "feat: later")
+        self.push()
+        self.assertEqual(self.approve(seen), 0, self.output)
+        self.state["broken"] = ["/events"]
+        self.assertNotEqual(self.release(later, NEW, 9), 0, self.output)
+        self.assertEqual(self.state["issues"][-1]["state"], "closed")
+        self.state["broken"] = []
+        self.assertEqual(self.release(later, NEW, 9), 0, self.output)
+        self.assertEqual(self.tags(False), [f"onslicer-v{NEW}-b9"], self.output)
+
+    def test_8_a_failed_download_in_the_search_does_not_take_an_approval_away(self):
+        self.held()
+        seen = self.list_id()
+        once = self.break_git("diff")
+        self.assertNotEqual(self.approve(seen), 0, self.output)
+        self.assertFalse(os.path.exists(once))
+        self.assertIn("could not fetch", self.output)
+        self.assertEqual((self.tags(False), self.state["issues"][-1]["state"]), ([], "open"))
+        self.assertEqual(self.list_id(), seen, "the same list can be approved again")
+        self.assertIn({"name": "upstream-reviewed"}, self.state["issues"][-1]["labels"])
+        self.assertEqual(self.approve(seen), 0, self.output)
+        self.assertEqual(self.tags(False), [f"onslicer-v{NEW}-b8"])
+
+    def test_4_nobody_can_say_who_set_the_label(self):
+        self.held()
+        self.state["issues"][-1]["labels"].append({"name": "upstream-reviewed"})
+        self.state["broken"] = ["/events"]
+        self.release(self.sha, NEW, 8)
+        self.assertEqual(self.tags(False), [], self.output)
+
+    def break_the_search(self, broken):
+        self.git("checkout", "-q", "--", "onslicer/ci/new-code-patterns.txt")
+        if broken:
+            with open(os.path.join(self.work, "onslicer/ci/new-code-patterns.txt"), "w") as file:
+                file.write("(")
+
+    def test_4_a_failed_search_cannot_be_approved(self):
+        self.sha = self.new_upstream()
+        self.push()
+        self.break_the_search(True)
+        for _ in range(2):
+            self.assertEqual(self.release(self.sha, NEW, 8), 0, self.output)
+            self.assertEqual((self.tags(True), self.tags(False)), ([f"onslicer-v{NEW}-b8"], []), self.output)
+            body = self.state["issues"][-1]["body"]
+            self.assertIn("search failed", body)
+            self.assertNotIn("-f list=", body)
+            for word in (self.list_id(), "none", "failed"):
+                self.assertNotEqual(self.approve(word), 0, self.output)
+            self.assertEqual(self.tags(False), [], self.output)
+            self.assertEqual([l["name"] for l in self.state["issues"][-1]["labels"]], ["upstream-review"])
+        # The search works again.
+        self.break_the_search(False)
+        self.assertEqual(self.release(self.sha, NEW, 8), 0, self.output)
+        self.assertEqual(self.tags(False), [])
+        self.assertEqual(self.approve(self.list_id()), 0, self.output)
+        self.assertEqual(self.tags(False), [f"onslicer-v{NEW}-b8"])
+
+    def test_7b_an_issue_that_does_not_close_holds_nothing_back(self):
+        self.test_4_a_search_that_works_again_and_finds_nothing_closes_the_issue("issue close")
+
+    def test_4_a_search_that_works_again_and_finds_nothing_closes_the_issue(self, broken=None):
+        self.sha = self.new_upstream(0)
+        self.push()
+        self.break_the_search(True)
+        self.release(self.sha, NEW, 8)
+        self.assertEqual((self.tags(False), self.state["issues"][-1]["state"]), ([], "open"))
+        self.break_the_search(False)
+        if broken:
+            self.state["broken"] = [broken]
+            self.assertEqual(self.release(self.sha, NEW, 8), 0, self.output)
+            self.assertEqual(self.tags(False), [f"onslicer-v{NEW}-b8"], "nothing to look at")
+            return
+        self.assertEqual(self.release(self.sha, NEW, 8), 0, self.output)
+        self.assertEqual((self.tags(False), self.state["issues"][-1]["state"]), ([f"onslicer-v{NEW}-b8"], "closed"))
+
+    def test_4_the_issue_names_the_list(self):
+        self.held()
+        self.assertIn(f"-f list={self.list_id()}", self.state["issues"][-1]["body"])
+
+    def test_5_a_failed_approval_keeps_the_draft(self):
+        self.held()
+        for broken in ("release list", "release view", "release download", "releases/latest", "release edit", "/events"):
+            self.state["broken"] = [broken]
+            self.assertNotEqual(self.approve(self.list_id()), 0, broken)
+            self.assertNotIn("There is no", self.output, broken + ": no answer is not the same as no draft")
+            self.assertEqual((self.tags(True), self.tags(False)), ([f"onslicer-v{NEW}-b8"], []), broken)
+            self.assertEqual(self.state["issues"][-1]["state"], "open", broken)
+        self.state["broken"] = []
+        self.assertEqual(self.approve(self.list_id()), 0, self.output)
+        self.assertEqual(self.tags(False), [f"onslicer-v{NEW}-b8"])
+
+    def test_r1_a_failed_question_for_the_issue_is_red(self):
+        self.held()
+        seen = self.list_id()
+        # The first question for the issue works, the one inside the check does not.
+        self.state["break_after"] = {"/issues": 1}
+        self.assertNotEqual(self.approve(seen), 0, self.output)
+        self.assertEqual((self.tags(True), self.state["issues"][-1]["state"]), ([f"onslicer-v{NEW}-b8"], "open"))
+        self.state["break_after"] = {}
+        self.assertEqual(self.approve(seen), 0, self.output)
+        self.assertEqual(self.tags(False), [f"onslicer-v{NEW}-b8"])
+
+    def test_r1_without_a_draft_nothing_is_approved(self):
+        self.held()
+        self.state["releases"] = []
+        self.assertNotEqual(self.approve(self.list_id()), 0, self.output)
+        self.assertEqual(self.state["issues"][-1]["state"], "open")
+        self.assertEqual([l["name"] for l in self.state["issues"][-1]["labels"]], ["upstream-review"])
+
+    def test_r1_a_draft_without_the_identity_is_red(self):
+        self.sha = self.new_upstream()
+        self.push()
+        self.release(self.sha, NEW, 8, dist=self.packages(NEW, 8, name="BambuStudio"))
+        self.assertNotEqual(self.approve(self.list_id()), 0, self.output)
+        self.assertEqual((self.tags(True), self.state["issues"][-1]["state"]), ([f"onslicer-v{NEW}-b8"], "open"))
+
+    def test_r1_a_failed_question_keeps_an_approval(self):
+        self.held()
+        seen = self.list_id()
+        self.state["broken"] = ["release edit"]
+        self.approve(seen)
+        self.state["broken"] = ["/events"]
+        self.assertNotEqual(self.release(self.sha, NEW, 8), 0, self.output)
+        self.state["broken"] = []
+        self.assertEqual(self.release(self.sha, NEW, 8), 0, self.output)
+        self.assertEqual(self.tags(False), [f"onslicer-v{NEW}-b8"])
+
+    def test_4_switch_off_approves_nothing(self):
+        self.held()
+        seen = self.list_id()
+        self.assertNotEqual(self.run_script("upstream-review.sh", "approve", NEW, seen, PUBLISH=""), 0)
+        self.assertEqual(self.tags(False), [])
+        self.assertEqual([l["name"] for l in self.state["issues"][-1]["labels"]], ["upstream-review"])
+
+    def test_1_an_old_draft_is_not_published_but_the_approval_counts(self):
+        self.held()
+        seen = self.list_id()
+        later = self.commit({"src/fork.cpp": "4\n"}, "feat: later")
+        self.push()
+        self.assertEqual(self.approve(seen), 0, self.output)
+        self.assertEqual(self.tags(False), [])
+        self.assertIn("was not published", self.output)
+        self.assertEqual(self.release(later, NEW, 9), 0, self.output)
+        self.assertEqual(self.tags(False), [f"onslicer-v{NEW}-b9"], self.output)
+
+    def test_5_changed_files_are_not_published(self):
+        self.held()
+        self.state["releases"][0]["assets"][0]["digest"] = "sha256:0"
+        self.assertNotEqual(self.approve(self.list_id()), 0)
+        self.assertEqual((self.tags(True), self.tags(False)), ([f"onslicer-v{NEW}-b8"], []))
+
+    def test_5_an_upload_that_fails_is_red(self):
+        self.sha = self.new_upstream()
+        self.push()
+        self.state["broken"] = ["release create"]
+        self.assertNotEqual(self.release(self.sha, NEW, 8), 0)
+
+    def test_10_a_long_list_makes_an_issue_that_says_what_is_missing(self):
+        self.held(600)
+        self.assertIn("451 more", self.state["issues"][-1]["body"])
+
+
+def job(name, conclusion, steps=3, number=1):
+    return {"id": number, "name": name, "conclusion": conclusion, "steps": [{}] * steps, "html_url": f"https://x/{number}"}
+
+
+class Sync(Case):
+    def report(self, build, days=0, **env):
+        created = subprocess.run(["jq", "-nr", f"now - {days * 86400 + 60} | floor | todate"], text=True, capture_output=True)
+        self.state["pr"] = {"number": 3, "isCrossRepository": False, "createdAt": created.stdout.strip(),
+                            "headRefName": "onslicer-sync/v" + NEW, "headRefOid": "", "baseRefName": "onslicer"}
+        self.state["runs"] = [{"id": 7, "created_at": created.stdout.strip(), "head_branch": "onslicer",
+                               "path": ".github/workflows/onslicer-sync-upstream.yml", "display_title": "Sync upstream into onslicer",
+                               "status": "in_progress", "conclusion": None, "run_attempt": 1, "event": "schedule", "head_sha": "a"}]
+        values = dict(MIRROR="ok", STATE="candidate", REASON="", TAG="v" + NEW, CURRENT="v" + OLD, TARGET_SHA="a", CONFLICTS="",
+                      RELEASE="skipped", BRANCH="onslicer-sync/v" + NEW, SHA="b", PR="3", SKIPPED="", BUILD=build, LAND="")
+        return self.run_script("sync-upstream.sh", "report", **{**values, **env})
+
+    def test_3_two_days_without_a_mac_are_reported(self):
+        self.state["jobs"]["7"] = [job(MAC, "cancelled", 0), job(WINDOWS, "success", number=2)]
+        self.state["annotations"]["1"] = [NO_RUNNER]
+        self.assertEqual(self.report("cancelled", days=1), 0, self.output)
+        self.assertEqual(self.state["issues"], [], "one day is normal")
+        self.assertEqual(self.report("cancelled", days=3), 0, self.output)
+        self.assertEqual(len(self.state["issues"]), 1, self.output)
+        self.assertIn("3 days", self.state["issues"][0]["body"])
+        self.assertIn("onslicer-retry-lost-runner.yml", self.state["issues"][0]["body"])
+        self.report("cancelled", days=4)
+        self.assertEqual((len(self.state["issues"]), self.state["issues"][0]["comments"]), (1, 0), "one mail, not one a day")
+
+    def test_7_a_job_at_its_time_limit_is_reported(self):
+        self.state["jobs"]["7"] = [job(MAC, "success"), job(WINDOWS, "cancelled", number=2)]
+        self.state["annotations"]["2"] = [TOO_LONG, "The operation was canceled."]
+        self.assertEqual(self.report("cancelled"), 0, self.output)
+        self.assertEqual(len(self.state["issues"]), 1, self.output)
+        self.assertIn("red-v" + NEW, self.state["issues"][0]["body"])
+        self.assertEqual(self.state["statuses"][0]["state"], "failure", "not built again every day")
+
+    def test_r3_a_failed_mirror_job_does_not_make_the_merge_red(self):
+        self.state["jobs"]["7"] = [job(MAC, "cancelled", 0), job("Mirror master", "failure", number=2)]
+        self.state["annotations"]["1"] = [NO_RUNNER]
+        self.assertEqual(self.report("cancelled", MIRROR=""), 0, self.output)
+        self.assertEqual(self.state["statuses"], [])
+        self.assertEqual(self.report("failure", MIRROR=""), 0, self.output)
+        self.assertEqual(self.state["statuses"], [])
+
+    def test_r3_a_failure_that_nobody_can_name_is_reported(self):
+        self.state["jobs"]["7"] = [job(WINDOWS, "success")]
+        self.assertEqual(self.report("failure"), 0, self.output)
+        self.assertEqual(len(self.state["issues"]), 1, self.output)
+
+    def test_7_a_cancel_by_hand_is_not_reported(self):
+        self.state["jobs"]["7"] = [job(WINDOWS, "cancelled", number=2)]
+        self.state["annotations"]["2"] = ["The operation was canceled."]
+        self.assertEqual(self.report("cancelled", days=5), 0, self.output)
+        self.assertEqual((self.state["issues"], self.state["statuses"]), ([], []))
+
+    def test_3_no_answer_from_github_is_red(self):
+        self.state["jobs"]["7"] = [job(MAC, "cancelled", 0)]
+        self.state["broken"] = ["check-runs"]
+        self.assertNotEqual(self.report("cancelled"), 0)
+
+    def test_7_a_dropped_job_is_no_failure(self):
+        self.state["jobs"]["7"] = [job(MAC, "cancelled", 0)]
+        self.state["annotations"]["1"] = [NO_RUNNER]
+        self.report("failure")
+        self.assertEqual((self.state["issues"], self.state["statuses"]), ([], []))
+
+    def land(self, workflow, token="", listed=None):
+        """A merge that changes a workflow file, and a server that refuses it like GitHub does."""
+        if listed is None:
+            listed = workflow == "build_all.yml"
+        if listed:
+            self.state["workflows"] = [{"id": 5, "path": ".github/workflows/" + workflow, "state": "disabled_manually"}]
+        self.push()
+        self.git("push", "-q", "origin", "HEAD:refs/heads/master")
+        sha = self.commit({f".github/workflows/{workflow}": "on: push\n"}, "chore: merge")
+        self.git("push", "-q", "origin", "HEAD:refs/heads/onslicer-sync/v" + NEW)
+        hook = os.path.join(self.origin, "hooks/pre-receive")
+        with open(hook, "w") as file:
+            file.write('#!/bin/sh\n[ -e "$GIT_DIR/with-token" ] && exit 0\n'
+                       "echo 'refusing to allow a GitHub App to create or update workflow without `workflows` permission'\nexit 1\n")
+        os.chmod(hook, 0o755)
+        # The second push is the one with SYNC_TOKEN: only that one has its own git configuration.
+        real = shutil.which("git")
+        with open(os.path.join(self.root, "bin/git"), "w") as file:
+            file.write(f'#!/bin/sh\nif [ "$1" = push ] && [ -n "$GIT_CONFIG_COUNT" ]; then touch "{self.origin}/with-token"; fi\n'
+                       f'exec {real} "$@"\n')
+        os.chmod(os.path.join(self.root, "bin/git"), 0o755)
+        self.state["pr"] = {"isCrossRepository": False, "headRefName": "onslicer-sync/v" + NEW, "headRefOid": sha,
+                            "baseRefName": "onslicer", "state": "MERGED", "number": 3}
+        self.sha = sha
+        return self.run_script("sync-upstream.sh", "land", SHA=sha, PR="3", BRANCH="onslicer-sync/v" + NEW, SYNC_TOKEN=token)
+
+    def test_2_a_merge_that_a_person_has_to_push_is_built_and_released(self):
+        self.assertEqual(self.land("build_all.yml"), 0, self.output)
+        self.assertEqual(self.result["result"], "workflows")
+        # The first step of onslicer-ci.yml skips a commit whose newest status is success.
+        self.assertNotEqual(self.state["statuses"][0]["state"], "success")
+
+    def test_9_the_token_does_not_push_a_new_workflow(self):
+        self.assertEqual(self.land("brand_new.yml", token="t"), 0, self.output)
+        self.assertEqual(self.result["result"], "new-workflows", self.output)
+        self.assertNotEqual(self.git("ls-remote", "origin", "refs/heads/onslicer").split()[0], self.sha)
+
+    def test_9_the_token_pushes_a_known_workflow(self):
+        self.commit({".github/workflows/build_all.yml": "on: workflow_dispatch\n"}, "upstream has it")
+        self.assertEqual(self.land("build_all.yml", token="t"), 0, self.output)
+        self.assertEqual(self.result["result"], "landed", self.output)
+        self.assertEqual(self.git("ls-remote", "origin", "refs/heads/onslicer").split()[0], self.sha)
+
+    def test_9_a_workflow_that_github_does_not_list_counts_as_new(self):
+        # On master, and never run: GitHub does not list it (measured), so nobody could disable it.
+        self.commit({".github/workflows/quiet.yml": "on: workflow_dispatch\n"}, "upstream has it")
+        self.assertEqual(self.land("quiet.yml", token="t", listed=False), 0, self.output)
+        self.assertEqual(self.result["result"], "new-workflows", self.output)
+
+    def test_9_no_answer_pushes_nothing(self):
+        self.state["broken"] = ["actions/workflows"]
+        self.assertEqual(self.land("build_all.yml", token="t"), 0, self.output)
+        self.assertEqual(self.result["result"], "other", self.output)
+
+    def test_9_inherited_workflows_are_disabled_every_day(self):
+        self.state["workflows"] = [{"id": 1, "path": ".github/workflows/onslicer-ci.yml"},
+                                   {"id": 2, "path": ".github/workflows/new.yml"},
+                                   {"id": 3, "path": "dynamic/dependabot/dependabot-updates"}]
+        self.report("skipped", STATE="up-to-date")
+        self.assertEqual([c[2] for c in self.called("workflow", "disable")], ["2"])
+
+    def test_9_the_issue_says_what_to_do(self):
+        self.report("success", LAND="new-workflows")
+        self.assertIn("new workflow", self.state["issues"][0]["body"])
+
+
+class Retry(Case):
+    def run_of(self, number, sha, conclusion="cancelled", branch="onslicer", title="x", attempt=1, workflow="onslicer-ci.yml"):
+        return {"id": number, "path": ".github/workflows/" + workflow, "event": "push", "status": "completed", "head_branch": branch,
+                "conclusion": conclusion, "run_attempt": attempt, "head_sha": sha, "display_title": title, "created_at": "2026-12-25T00:00:00Z"}
+
+    def setUp(self):
+        super().setUp()
+        self.state["jobs"]["10"] = [job(MAC, "cancelled", 0)]
+        self.state["annotations"]["1"] = [NO_RUNNER]
+        self.state["runs"] = [self.run_of(10, "a")]
+
+    def reruns(self):
+        return [c[2] for c in self.called("run", "rerun")]
+
+    def quiet(self):
+        return self.run_script("lost-runner.sh", "quiet", "10", "1")
+
+    def test_r2_a_time_limit_makes_the_run_red(self):
+        # GitHub calls such a run "cancelled" (measured), and that sends no mail.
+        self.state["jobs"]["10"] = [job(WINDOWS, "cancelled", number=2)]
+        self.state["annotations"]["2"] = [TOO_LONG]
+        self.assertNotEqual(self.quiet(), 0, self.output)
+        self.state["jobs"]["10"].append(job(MAC, "cancelled", 0))
+        self.assertNotEqual(self.quiet(), 0, self.output)
+        self.assertEqual(self.called("run", "cancel"), [])
+
+    def test_a_dropped_job_ends_the_run_quietly(self):
+        self.assertEqual(self.quiet(), 0, self.output)
+        self.assertEqual((len(self.called("workflow", "run")), len(self.called("run", "cancel"))), (1, 1))
+
+    def test_r4_a_failed_bookkeeping_job_does_not_stop_the_tries(self):
+        for number, name in enumerate(("Waiting for a runner?", "Tracking issue", "Mirror master"), 2):
+            self.state["calls"] = []
+            self.state["jobs"]["10"] = [job(MAC, "cancelled", 0), job(name, "failure", number=number)]
+            self.run_script("lost-runner.sh", "retry")
+            self.assertEqual(self.reruns(), ["10"], name)
+            self.assertEqual(self.quiet(), 0, self.output)
+            self.assertEqual(len(self.called("run", "cancel")), 1, name)
+
+    def test_a_dropped_job_is_tried_again(self):
+        self.assertEqual(self.run_script("lost-runner.sh", "retry"), 0, self.output)
+        self.assertEqual(self.reruns(), ["10"])
+
+    def test_8a_not_when_a_newer_run_came_in_between(self):
+        self.state["hooks"] = {"after-runs": [self.run_of(11, "b", conclusion=None)]}
+        self.assertEqual(self.run_script("lost-runner.sh", "retry"), 0, self.output)
+        self.assertEqual(self.reruns(), [])
+
+    def test_8b_dropped_tests_by_hand_are_tried_again_too(self):
+        self.state["runs"] = [self.run_of(9, "a", conclusion="success"), self.run_of(10, "a", title="Tests only, by hand")]
+        self.run_script("lost-runner.sh", "retry")
+        self.assertEqual(self.reruns(), ["10"])
+
+    def test_only_the_newest_of_two(self):
+        self.state["runs"].insert(0, self.run_of(9, "a"))
+        self.state["jobs"]["9"] = self.state["jobs"]["10"]
+        self.run_script("lost-runner.sh", "retry")
+        self.assertEqual(self.reruns(), ["10"])
+
+    def test_8b_tests_by_hand_do_not_hide_a_dropped_build(self):
+        self.state["runs"].append(self.run_of(11, "a", conclusion="success", title="Tests only, by hand"))
+        self.run_script("lost-runner.sh", "retry")
+        self.assertEqual(self.reruns(), ["10"])
+
+    def test_a_real_failure_is_left_alone(self):
+        self.state["jobs"]["10"].append(job(WINDOWS, "failure", number=2))
+        self.state["runs"][0]["conclusion"] = "failure"
+        self.run_script("lost-runner.sh", "retry")
+        self.assertEqual(self.reruns(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

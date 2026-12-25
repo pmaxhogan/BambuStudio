@@ -74,6 +74,9 @@ jobs:
       - name: Every library in deps/ comes from one fixed version
         if: success() || failure()
         run: onslicer/ci/check-deps.py
+      - name: The release and sync scripts do what FORK.md says
+        if: success() || failure()
+        run: python3 onslicer/ci/tests/test_release_ci.py
 
   build:
     name: ${{ matrix.name }}

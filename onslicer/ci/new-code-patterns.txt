@@ -29,6 +29,11 @@ make_(shared|unique)<(Print|Send)\w*Job>
 make_(shared|unique)<FileTransfer(Tunnel|Job)>|\bSetUploadFile\(
 # CalibUtils::calib_PA, calib_flowrate_X1C and so on: calibrations that print.
 void CalibUtils::calib_\w+\(
+# HelioQuery::upload_file_to_presigned_url (HelioDragon.cpp): puts the sliced G-code on a third-party service. The fork leaves
+# it as upstream has it. Http::put is how a file leaves the computer there, so another upload of that kind is found too.
+\bHttp::put2?\(
+# Who starts it: Plater::priv::on_helio_process, HelioBackgroundProcess::helio_thread_start.
+\b(upload_file_to_presigned_url|create_presigned_url|helio_thread_start|on_helio_process)\(
 
 [hold] Updates of the official app or of its plugin
 # GUI_App::check_update, check_new_version, request_new_version, enter_force_upgrade: upstream's own update.

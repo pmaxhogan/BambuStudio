@@ -1,4 +1,6 @@
 name: onslicer branch checks
+# lost-runner.sh looks for this title. Empty: GitHub's own.
+run-name: ${{ inputs.tests_of && format('Quick look at {0}', inputs.tests_of) || '' }}
 
 # A quick signal for work branches: the headless tests on Windows and macOS, no app.
 # macOS runs on Intel here, because arm64 runners are scarce. That covers the compiler
