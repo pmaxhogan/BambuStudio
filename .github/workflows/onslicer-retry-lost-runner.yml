@@ -5,6 +5,8 @@ name: onslicer retry lost runner
 # is common for macOS arm64: https://github.com/actions/runner-images/issues/15291
 # This re-runs only the lost jobs. Each attempt already waits those 15 minutes in the
 # queue, so no extra delay is needed. Real failures and manual cancels are left alone.
+# At most 6 attempts, because each lost one can notify the owner. Keep the number in
+# step with cmd_report in onslicer/ci/sync-upstream.sh.
 #
 # SECURITY: workflow_run runs the default branch's version of this file. It checks out
 # nothing and uses no data from the triggering run except its id and attempt number.
@@ -20,7 +22,7 @@ jobs:
   retry:
     if: >-
       github.event.workflow_run.conclusion != 'success' &&
-      github.event.workflow_run.run_attempt < 20
+      github.event.workflow_run.run_attempt < 6
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
