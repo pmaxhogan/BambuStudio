@@ -509,8 +509,11 @@ Question question(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles
         out.ask = Ask::Reading;
     } else if (plan.level == Level::Ask) {
         const bool where = std::any_of(plan.findings.begin(), plan.findings.end(), [](const Finding &f) { return f.reason == Reason::PartMoved && f.level == Level::Ask; });
-        out.ask          = where ? Ask::Choose : Ask::Override;
+        const bool same  = std::all_of(plan.findings.begin(), plan.findings.end(), [](const Finding &f) { return f.reason == Reason::BodyReplaced || f.level != Level::Ask; });
+        out.ask          = where ? Ask::Choose : same ? Ask::Replace : Ask::Override;
         out.text += list(findings_of(plan, recipe, Level::Warn), 5) + pieces_of(plan);
+        if (out.ask == Ask::Replace)
+            out.text += "\n\nIf it is the same part after a large change, it gets the new shape. If they are different parts, choose No, delete the old one, and reload again.";
     }
     else if (plan.pieces.empty())
         out.ask = plan.has(Reason::Unchanged) ? Ask::Unchanged : Ask::Nothing;

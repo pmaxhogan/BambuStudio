@@ -594,6 +594,15 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
             r.warnings.clear();
             return end(LinkStatus::Declined, message, CutReadingUndecided);
         }
+        if (answers.unsure == WhenUnsure::Apply && plan.refresh.level == Level::Ask && std::any_of(plan.refresh.replaced.begin(), plan.refresh.replaced.end(), [](const ReplacedBody &b) { return !b.likely; })) {
+            std::string message = "The part was left as it is.";
+            for (const std::string &line : lines_of(plan.refresh, recipe, Level::Ask))
+                message += " " + line;
+            plan.swaps.clear();
+            r.parts = 0;
+            r.warnings.clear();
+            return end(LinkStatus::Declined, message + " Right-click the part and choose \"Reload from disk\", which asks whether it is the same part.", BodyUndecided);
+        }
         if (answers.unsure == WhenUnsure::Apply && plan.refresh.level == Level::Ask) {
             plan.options = overridden(plan.options, plan.refresh, Level::Ask);
             plan.refresh = plan_refresh(model, recipe, plan.files, plan.options);
@@ -625,6 +634,8 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
                 r.stayed = std::clamp(1. - s.changed, 0., 1.);
             }
             text = reasons;
+            if (!plan.refresh.replaced.empty())
+                text += " If they are different parts, leave them as they are, delete the old one, and update again.";
         }
         plan.has_refresh = !plan.refresh.pieces.empty();
         r.pieces         = int(plan.refresh.pieces.size());

@@ -135,6 +135,7 @@ enum class Ask {
     Confirm,       // show the text and ask
     Choose,        // the part moved in its file: plan with KeepPlane and with FollowPart, show choice(), and ask which
     Reading,       // an old cut can be read in several ways: show reading_choice(), then use_reading(), and plan again
+    Replace,       // a new body may be a piece whose body is gone: show the text and ask whether it is the same part
     Override,      // refused or in doubt, but the user may insist
     Refuse         // show the text
 };
