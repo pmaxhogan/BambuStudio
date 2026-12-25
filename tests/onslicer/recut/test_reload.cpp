@@ -391,3 +391,101 @@ TEST_CASE("What the user is asked", "[reload]")
         CHECK(CR::question(CR::plan_refresh(app.model, app.recipe, { { "other.stl", block(1.) } }), app.recipe).ask == Ask::Nothing);
     }
 }
+
+TEST_CASE("A part that is known by its link is never refused for a large change", "[recut][reload][same_part]")
+{
+    Folder            dir;
+    App               app;
+    const std::string path = dir.write("part.stl", box({ 0., 0., 0. }, { 40., 30., 20. }));
+    app.cut(app.import(path), 2.);
+    CR::Options linked;
+    linked.same_part = true;
+    auto plan = [&](const indexed_triangle_set &now, const CR::Options &options) { dir.write("part.stl", now); return app.plan("part.stl", path, options); };
+
+    SECTION("a thin plate that got thicker by a fifth: applied, and the summary has the sizes")
+    {
+        App               flat;
+        const std::string file = dir.write("plate.stl", box({ 0., 0., 0. }, { 30., 20., 5. }));
+        flat.cut(flat.import(file), 0.);
+        dir.write("plate.stl", box({ 0., 0., 0. }, { 30., 20., 6. }));
+        CHECK(flat.plan("plate.stl", file).has(Reason::AnotherPart));
+        const CR::RefreshPlan now = flat.plan("plate.stl", file, linked);
+        CHECK(now.level == Level::Silent);
+        CHECK(now.can_apply());
+        CHECK(now.has(Reason::SurfaceChanged));
+        CHECK_FALSE(now.has(Reason::LargeChange));
+        CHECK(CR::question(now, flat.recipe).ask == Ask::Apply);
+        CHECK(CR::report(now, flat.recipe).find("Z: 5.0 mm before, 6.0 mm now") != std::string::npos);
+    }
+    SECTION("a block that is much higher: the user decides")
+    {
+        const auto high = box({ 0., 0., 0. }, { 40., 30., 35. });
+        CHECK(plan(high, {}).level == Level::Refuse); // found by its name only
+        const CR::RefreshPlan now = plan(high, linked);
+        CHECK(now.level == Level::Ask);
+        CHECK(now.has(Reason::LargeChange));
+        CHECK_FALSE(now.has(Reason::AnotherPart));
+        CHECK_FALSE(now.can_apply());
+        CHECK_FALSE(CR::apply_refresh(app.model, app.recipe, now, linked).ok);
+        const CR::Question q = CR::question(now, app.recipe);
+        CHECK(q.ask == Ask::Override);
+        CHECK(q.text.find("Z: 20.0 mm before, 35.0 mm now") != std::string::npos);
+        CHECK(q.text.find("part.stl_A: ") != std::string::npos);
+        const CR::Options     insist = CR::overridden(linked, now);
+        const CR::RefreshPlan again  = plan(high, insist);
+        CHECK(again.can_apply());
+        CHECK(CR::apply_refresh(app.model, app.recipe, again, insist).ok);
+    }
+    SECTION("another shape of the same size")
+    {
+        CHECK(plan(box({ 0., 0., 0. }, { 40., 30., 3. }) + box({ 0., 0., 2. }, { 3., 3., 20. }), linked).has(Reason::LargeChange));
+    }
+    SECTION("moved and much higher: one question answers both")
+    {
+        const auto            now = moved(box({ 0., 0., 0. }, { 40., 30., 20. }) + box({ 10., 10., 19. }, { 30., 20., 60. }), Vec3d(0., 0., 5.));
+        const CR::RefreshPlan both = plan(now, linked);
+        REQUIRE(both.has(Reason::PartMoved));
+        REQUIRE(both.has(Reason::LargeChange));
+        CHECK(CR::question(both, app.recipe).ask == Ask::Choose);
+        CR::Options stay = linked, follow = linked;
+        stay.moved_part   = CR::MovedPart::KeepPlane;
+        follow.moved_part = CR::MovedPart::FollowPart;
+        const CR::RefreshPlan kept = plan(now, stay), followed = plan(now, follow);
+        const CR::Choice      c    = CR::choice(kept, followed, app.recipe);
+        CHECK(c.keep.find("changed a lot") != std::string::npos);
+        CHECK(c.follow.find("changed a lot") != std::string::npos);
+        CHECK(plan(now, CR::overridden(follow, followed, Level::Ask)).can_apply());
+        // To insist on the size does not say where the cut should be.
+        CHECK(CR::question(plan(now, CR::overridden(linked, both)), app.recipe).ask == Ask::Choose);
+    }
+    SECTION("no part on one side of the cut: impossible, and the reason says so")
+    {
+        CR::Options stay = linked;
+        stay.moved_part  = CR::MovedPart::KeepPlane;
+        const CR::RefreshPlan gone = plan(moved(box({ 0., 0., 0. }, { 40., 30., 20. }), Vec3d(0., 0., 500.)), stay);
+        CHECK(gone.has(Reason::PieceEmpty));
+        CHECK(CR::question(gone, app.recipe).ask == Ask::Refuse);
+        CHECK(CR::question(gone, app.recipe).text.find("Nothing of the new part is left") != std::string::npos);
+    }
+}
+
+TEST_CASE("How much a part that was not cut changed", "[recut][reload][same_part]")
+{
+    const auto  size = [](double z) { return box({ 0., 0., 0. }, { 40., 30., z }); };
+    CR::Options linked;
+    linked.same_part = true;
+    CHECK(CR::compare_source(size(20.), size(20.), linked).unchanged);
+    const CR::SourceChange thicker = CR::compare_source(size(5.), size(6.), linked);
+    CHECK(thicker.level == Level::Silent);
+    CHECK(thicker.size_new.z() == Approx(6.));
+    CHECK_FALSE(thicker.moved);
+    const CR::SourceChange high = CR::compare_source(size(20.), size(35.), linked);
+    CHECK(high.reason == Reason::LargeChange);
+    CHECK(high.level == Level::Warn);
+    const CR::SourceChange unknown = CR::compare_source(size(20.), size(35.));
+    CHECK(unknown.reason == Reason::AnotherPart);
+    CHECK(unknown.level == Level::Refuse);
+    const CR::SourceChange shifted = CR::compare_source(size(20.), moved(size(20.), Vec3d(0., 0., 5.)), linked);
+    CHECK(shifted.moved);
+    CHECK_FALSE(shifted.reason);
+}

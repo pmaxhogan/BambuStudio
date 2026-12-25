@@ -49,7 +49,10 @@ try_push() {
   PUSH_ERROR=other
   grep -q "without .workflows. permission" <<< "$log" || return 1
   PUSH_ERROR=workflows
-  [ -n "${SYNC_TOKEN:-}" ] || return 1
+  if [ -z "${SYNC_TOKEN:-}" ]; then
+    echo "SYNC_TOKEN is not set; upstream changes that touch workflow files cannot be pushed." >> "$GITHUB_STEP_SUMMARY"
+    return 1
+  fi
   echo "Trying again with SYNC_TOKEN."
   auth=$(printf 'x-access-token:%s' "$SYNC_TOKEN" | base64 | tr -d '\n')
   echo "::add-mask::$auth"
@@ -194,22 +197,10 @@ cmd_prepare() {
   fi
   open_pr "$branch" "$tag" "$current"
 
-  # Results of earlier runs for this very commit. GitHub's arm64 job may be missing while
-  # the local builder has done it (onslicer/ci/local-mac-build.sh).
-  local results
-  results=$(gh api "repos/$GITHUB_REPOSITORY/commits/$cand/status?per_page=100" \
-    --jq '.statuses[] | "\(.context) \(.state)"')
-  has() { grep -qxF -- "$1" <<< "$results"; }
-  if [ "${FORCE:-false}" != true ]; then
-    if has "$STATUS_CONTEXT failure" || has "onslicer/macos-arm64-local failure"; then
-      echo "$cand already failed its build and nothing changed since. Not building it again."
-      finish_prepare known-red
-    fi
-    if has "onslicer/files success" && has "onslicer/windows-x64 success" &&
-        has "onslicer/macos-arm64-local success"; then
-      echo "$cand has all its results already, arm64 from the local builder."
-      output built true
-    fi
+  if [ "${FORCE:-false}" != true ] && [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$cand/status" \
+      --jq "[.statuses[] | select(.context == \"$STATUS_CONTEXT\")][0].state // empty")" = failure ]; then
+    echo "$cand already failed its build and nothing changed since. Not building it again."
+    finish_prepare known-red
   fi
   finish_prepare candidate
 }
@@ -317,7 +308,7 @@ git fetch upstream && git push origin upstream/master:refs/heads/master
   case "$STATE" in
     up-to-date) ;;
     conflict) add "conflict-$TAG" "$TAG conflicts with the fork's changes" "$(local_merge_steps)" ;;
-    known-red) add "red-$TAG" "$TAG does not build with the fork's changes" "The same commit failed before, so it was not built again. Fix it on \`$TARGET\` or on \`$BRANCH\`; to retry unchanged, run the sync workflow with \`force\`. If the status \`onslicer/macos-arm64-local\` is red, the log is on the owner's Mac in \`~/Library/Logs/onslicer-builder\`." ;;
+    known-red) add "red-$TAG" "$TAG does not build with the fork's changes" "The same commit failed before, so it was not built again. Fix it on \`$TARGET\` or on \`$BRANCH\`; to retry unchanged, run the sync workflow with \`force\`." ;;
     blocked)
       case "$REASON" in
         workflows) add "token-$TAG" "$TAG has to be pushed by hand" "$token_note
@@ -339,8 +330,7 @@ $(local_merge_steps)" ;;
         success)
           case "$LAND" in
             landed)
-              # What the local builder built, it also publishes.
-              if [ "$TARGET" = "$DEFAULT_TARGET" ] && [ "${BUILT:-}" != true ] && [ "$RELEASE" != success ]; then
+              if [ "$TARGET" = "$DEFAULT_TARGET" ] && [ "$RELEASE" != success ]; then
                 add "release-$TAG" "$TAG landed but was not released" "Run \`gh workflow run onslicer-ci.yml --ref $TARGET\` to build and publish it again."
               fi ;;
             moved) ;;
@@ -352,14 +342,16 @@ git fetch origin && git push origin $SHA:refs/heads/$TARGET
             *) add "land-error-$TAG" "$TAG passed its build but did not land" "See the \`land\` job of the run." ;;
           esac ;;
         cancelled)
-          # onslicer-retry-lost-runner.yml re-runs the build when GitHub had no runner
-          # for it, up to this many attempts. Until then there is nothing to report.
-          if [ "${GITHUB_RUN_ATTEMPT:-1}" -lt 6 ]; then
-            echo "The build was cancelled or got no runner. Leaving the tracking issue as it is."
+          # When GitHub had no runner, onslicer-retry-lost-runner.yml tries again for two
+          # days. Until then, and after a manual cancel, there is nothing to report.
+          local rc=0
+          "$here/lost-runner.sh" state "$GITHUB_RUN_ID" "${GITHUB_RUN_ATTEMPT:-1}" || rc=$?
+          if [ "$rc" != 3 ]; then
+            echo "Leaving the tracking issue as it is."
             output needs_person false
             exit 0
           fi
-          add "no-runner-$TAG" "$TAG could not be built: no runner" "GitHub had no macOS arm64 runner in 6 attempts. The next daily run tries again; \`onslicer/ci/local-mac-build.sh\` on the owner's Mac is faster." ;;
+          add "no-runner-$TAG" "$TAG could not be built: no runner" "GitHub had no macOS arm64 runner for about two days. The next daily run starts over." ;;
         *)
           set_status "$SHA" failure "Build or tests failed"
           add "red-$TAG" "$TAG does not build with the fork's changes" "Merged, but the build or the tests failed. Fix it on \`$TARGET\` or on \`$BRANCH\`; the next sync picks it up." ;;
