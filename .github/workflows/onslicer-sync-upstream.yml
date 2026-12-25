@@ -204,9 +204,6 @@ jobs:
           LAND: ${{ needs.land.outputs.result }}
         run: onslicer/ci/sync-upstream.sh report
 
-  # HOOK POINT (decision pending): an automatic first responder, for example "start a
-  # Claude session on conflict", goes here as its own job:
-  #   needs: report
-  #   if: needs.report.outputs.needs_person == 'true'
-  # `kind` says what is wrong (conflict-<tag>, red-<tag>, token-<tag>, mirror, ...) and
-  # `issue` is the tracking issue. Today a person is notified through that issue only.
+  # The first responder is not here. A Claude session outside of GitHub watches for the
+  # label needs-manual-merge and follows onslicer/ci/FIX-SYNC.md. No model credential
+  # belongs in this repository.
