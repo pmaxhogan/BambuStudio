@@ -259,7 +259,48 @@ PiecesFound find_pieces(const Journal &journal, const std::vector<const ModelVol
 
 bool lacks_file(const ModelVolume &volume)
 {
-    return is_solid(volume) && !volume.source.is_from_builtin_objects && !volume.is_text() && !volume.is_svg() && source_name(volume.source.input_file).empty();
+    return is_solid(volume) && !volume.source.is_from_builtin_objects && !volume.is_text() && !volume.is_svg() && !volume.source.input_file.empty() &&
+           source_name(volume.source.input_file).empty();
+}
+
+void keep_origin(const ModelObject &before, const std::vector<ModelVolume *> &pieces)
+{
+    const auto from = std::find_if(before.volumes.begin(), before.volumes.end(), [](const ModelVolume *v) { return lacks_file(*v); });
+    if (from != before.volumes.end())
+        for (ModelVolume *piece : pieces)
+            if (piece->source.input_file.empty())
+                piece->source.input_file = (*from)->source.input_file;
+}
+
+using InferredPieces = std::vector<std::pair<ModelVolume *, const Inferred *>>;
+
+// The cuts of a piece that no other piece has from the other side.
+static Cell one_sided(const InferredPieces &pieces, size_t index)
+{
+    auto other_side = [&](const HalfSpace &h) {
+        for (size_t i = 0; i < pieces.size(); ++i)
+            if (i != index)
+                for (const Reading &r : pieces[i].second->readings)
+                    for (const HalfSpace &o : r.planes)
+                        if (o.n.dot(h.n) < -0.99999 && std::abs(o.d + h.d) < 0.05) // as in same_planes()
+                            return true;
+        return false;
+    };
+    std::optional<Cell> least;
+    for (const Reading &r : pieces[index].second->readings) {
+        Cell open;
+        std::copy_if(r.planes.begin(), r.planes.end(), std::back_inserter(open), [&](const HalfSpace &h) { return !other_side(h); });
+        if (!least || open.size() < least->size())
+            least = std::move(open);
+    }
+    return least.value_or(Cell());
+}
+
+static std::string name_of(const ModelVolume &volume)
+{
+    const ModelObject &object = *volume.get_object();
+    const bool         alone  = std::count_if(object.volumes.begin(), object.volumes.end(), [](const ModelVolume *v) { return is_solid(*v); }) == 1;
+    return alone ? object.name : volume.name;
 }
 
 OldPieces adopt_old_pieces(Model &model, Recipe &recipe, const std::vector<const ModelVolume *> &selected, const std::string &path, const indexed_triangle_set &file,
@@ -293,8 +334,13 @@ OldPieces adopt_old_pieces(Model &model, Recipe &recipe, const std::vector<const
     auto is_selected = [&selected](const ModelVolume *volume) { return std::find(selected.begin(), selected.end(), volume) != selected.end(); };
     auto is_old      = [&recipe](const ModelVolume &volume) { return lacks_file(volume) && resolve(recipe.journal, volume).op < 0; };
 
-    std::vector<std::pair<ModelVolume *, const Inferred *>> pieces;
-    bool                                                    any = false;
+    auto same_cut    = [&selected](const ModelVolume &volume) {
+        const ModelObject &object = *volume.get_object();
+        return object.is_cut() && std::any_of(selected.begin(), selected.end(), [&object](const ModelVolume *v) { return v->get_object()->is_cut() && v->get_object()->cut_id.has_same_id(object.cut_id); });
+    };
+
+    InferredPieces pieces;
+    bool           any = false;
     for (int round = 0; round < 2 && (round == 0 || any); ++round) // the selected ones first: without them there is nothing to do
         for (ModelObject *object : model.objects)
             for (ModelVolume *volume : object->volumes)
@@ -302,7 +348,7 @@ OldPieces adopt_old_pieces(Model &model, Recipe &recipe, const std::vector<const
                     if (const Inferred *inferred = made_from_file(*volume)) {
                         pieces.emplace_back(volume, inferred);
                         any = true;
-                    } else if (round == 0)
+                    } else if (round == 0 || same_cut(*volume))
                         out.missing.push_back(volume);
                 }
     Recipe next = recipe;
@@ -315,9 +361,15 @@ OldPieces adopt_old_pieces(Model &model, Recipe &recipe, const std::vector<const
         if (!had && !volume->part_guid().empty())
             out.marked.push_back(volume);
     }
-    if (std::any_of(out.found.begin(), out.found.end(), is_selected))
+    if (std::any_of(out.found.begin(), out.found.end(), is_selected)) {
         recipe = std::move(next);
-    else {
+        for (size_t i = 0; i < pieces.size(); ++i)
+            for (const HalfSpace &h : one_sided(pieces, i))
+                out.doubt += "- " + name_of(*pieces[i].first) + ": " + describe(Reading { { h }, 1, 0., 1., {} }) + "\n";
+        if (!out.doubt.empty())
+            out.doubt = out.file + " only fits with a cut whose other side was not found in this project:\n" + out.doubt +
+                        "\nThat is right if you deleted the other side. If you did not, the file has changed since the cut, and it is not the right one.";
+    } else {
         take_back(out);
         out.found.clear();
         out.marked.clear();
@@ -335,11 +387,8 @@ std::string describe(const OldPieces &old)
 {
     auto names = [](const auto &volumes) {
         std::string out;
-        for (const ModelVolume *volume : volumes) {
-            const ModelObject &object = *volume->get_object();
-            const bool         alone  = std::count_if(object.volumes.begin(), object.volumes.end(), [](const ModelVolume *v) { return is_solid(*v); }) == 1;
-            out += (out.empty() ? "" : ", ") + (alone ? object.name : volume->name);
-        }
+        for (const ModelVolume *volume : volumes)
+            out += (out.empty() ? "" : ", ") + name_of(*volume);
         return out;
     };
     if (old.found.empty())
