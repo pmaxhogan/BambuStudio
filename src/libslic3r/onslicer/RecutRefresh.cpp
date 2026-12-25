@@ -169,7 +169,8 @@ void Planner::plan_file(const std::string &name, const indexed_triangle_set &giv
                 const bool all    = solid.whole_file && options.new_bodies != NewBodyPolicy::Drop;
                 Picked     picked = pick_bodies(old, file, all, options);
                 next.fit          = source_fit(old, picked.solid, options.fit_distance);
-                if (all && options.new_bodies == NewBodyPolicy::Auto && picked.new_bodies > 0 && next.fit < options.min_fit) {
+                // Of a part that was only split, plan_splits() looks at each body.
+                if (cut && all && options.new_bodies == NewBodyPolicy::Auto && picked.new_bodies > 0 && next.fit < options.min_fit) {
                     Picked       without = pick_bodies(old, file, false, options);
                     const double fit     = source_fit(old, without.solid, options.fit_distance);
                     if (fit >= options.min_fit) {
@@ -184,7 +185,9 @@ void Planner::plan_file(const std::string &name, const indexed_triangle_set &giv
                 // A split tells about each body.
                 if (cut && solid.whole_file && picked.new_bodies > 0)
                     find(Reason::NewBodies, i, -1, -1, picked.new_bodies);
-                if ((cut || !solid.whole_file) && picked.missing_bodies > 0)
+                if (next.mesh.indices.empty())
+                    find(Reason::BodyNotFound, i);
+                else if ((cut || !solid.whole_file) && picked.missing_bodies > 0)
                     find(Reason::BodyMissing, i, -1, -1, picked.missing_bodies);
             }
             const bool same = content_id(next.mesh) == last.id && next.follow == last.follow &&
@@ -708,6 +711,8 @@ SourceChange compare_source(const indexed_triangle_set &old_file, const indexed_
         out.reason = f->reason;
         // Nothing depends on the old shape of an uncut part, so there is nothing to decide.
         out.level  = f->reason == Reason::LargeChange ? std::min(f->level, Level::Warn) : f->level;
+        if (f->reason == Reason::SurfaceChanged && options.same_part)
+            out.level = Level::Silent; // that is about cuts
     }
     return out;
 }

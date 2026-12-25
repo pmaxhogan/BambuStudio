@@ -1,0 +1,123 @@
+#ifndef slic3r_onslicer_RecutLinks_hpp_
+#define slic3r_onslicer_RecutLinks_hpp_
+
+// New meshes for parts that a project knows by their link to a CAD document, cut or not. The links are in the project
+// as Auxiliaries/Onshape/link.json, schema onslicer.link/1. onslicer-cli reads and writes the same fields:
+//   links[].id, links[].mesh_file
+//   links[].bind.guids          the parts in one piece, by ModelVolume::part_guid()
+//   links[].bind.pieces[].guid  the pieces of recorded cuts
+//   links[].applied.cad_center  center of the mesh in its file
+//   links[].applied.src_entry   the mesh file, "Auxiliaries/Onshape/src/<link id>.stl", the only one of this link. Undo
+//                               keeps the older ones, see RecutStore.hpp.
+// No GUI types, so that tests reach all of it.
+
+#include "Recut.hpp"
+
+#include <functional>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace Slic3r { namespace Recut {
+
+// ---- link.json -----------------------------------------------------------------------------
+
+extern const char *const LinkSchema;         // "schema" in link.json
+extern const char *const LinkSources;        // the folder of src_entry, below Auxiliaries
+
+// Nothing when there is no file.
+std::optional<std::string> read_link_file(Model &model);
+// Without a text the file is removed. False when it cannot be written.
+bool                       write_link_file(Model &model, const std::optional<std::string> &text);
+
+struct LinkedVolume
+{
+    size_t object { 0 }, volume { 0 };       // indices in the model
+    bool   piece { false };                  // of a recorded cut
+};
+// First by guid, then by the name of the mesh file: a cut in the program gives new guids.
+std::vector<LinkedVolume> find_link(const Model &model, const Journal &journal, const std::string &link_data, const std::string &link);
+
+// Puts the entry, the JSON text for links[], in place of the one with the same id or adds it, and binds it to the parts
+// of these objects that come from its mesh file. `link_data` may be empty; the project gets `project_id` then. False
+// with an error: nothing was changed. `auxiliaries`: folder of the project's auxiliary files, where the mesh file is
+// kept; may be empty.
+bool set_link(Model &model, const Journal &journal, std::string &link_data, const std::string &entry, const std::vector<size_t> &objects, const std::string &project_id, std::string &error,
+              const std::string &auxiliaries = {});
+
+// ---- Updates -------------------------------------------------------------------------------
+
+struct LinkUpdate
+{
+    std::string link;                        // links[].id
+    std::string file;                        // full path of the new mesh; its name is links[].mesh_file
+    std::string entry;                       // JSON text: the complete new entry; empty: the entry stays
+};
+enum class WhenMoved { Ask, Stay, Follow };  // the whole part moved in CAD: what about its cut, or its place on the plate
+enum class WhenUnsure { Ask, Apply, Skip };  // the part changed so much that its cut may not suit it
+struct UpdateAnswers
+{
+    WhenMoved  moved { WhenMoved::Ask };
+    WhenUnsure unsure { WhenUnsure::Ask };
+};
+enum class LinkStatus {
+    Updated,
+    Unchanged,                               // the project has this mesh already; the entry is still replaced
+    NeedsDecision,                           // see LinkResult::decision; nothing of the whole call was done
+    Waiting,                                 // not done because another update of the call needs a decision
+    Declined,                                // WhenUnsure::Skip
+    Refused,
+    NotFound,
+    Failed
+};
+// LinkResult::code for a cut that this program did not make, e.g. in the official app. It cannot be made again in the
+// open project; onslicer-cli can do it when the project is closed.
+constexpr const char *CutNotRecorded = "cut-not-recorded";
+
+struct LinkResult
+{
+    std::string              link;
+    LinkStatus               status { LinkStatus::Failed };
+    std::string              decision;       // NeedsDecision: "moved" or "unsure"
+    std::string              message;        // plain English
+    std::string              code;           // Refused: CutNotRecorded, "converted-unit", or to_string() of a Reason
+    std::vector<std::string> warnings;
+    int                      parts { 0 }, pieces { 0 }; // volumes in one piece, and pieces of cuts
+    // NeedsDecision
+    bool                     cut { false };
+    std::string              stay, follow;             // "moved": what this answer does
+    std::vector<double>      size_before, size_after;  // "unsure": mm; no size_after: not found in the new mesh
+    double                   stayed { -1. };           // "unsure": share of the old surface that is still there
+};
+
+struct PartSwap                              // of a part in one piece
+{
+    ObjectID object, volume;
+    Vec3d    c_old { Vec3d::Zero() };        // the mesh of the volume is around this point of the file
+};
+struct LinkPlan
+{
+    LinkResult            result;            // as it will be when it is applied
+    LinkUpdate            update;
+    indexed_triangle_set  mesh;
+    std::vector<PartSwap> swaps;
+    bool                  has_refresh { false };
+    RefreshPlan           refresh;
+    SourceFiles           files;             // what `refresh` was planned with
+    Options               options;
+};
+using MeshReader = std::function<std::optional<indexed_triangle_set>(const std::string &path)>;
+// `auxiliaries`: folder of the project's auxiliary files, for the mesh that a link was made from; may be empty.
+// Changes nothing. One plan per update, in their order. When one needs a decision, no other is Updated.
+std::vector<LinkPlan> plan_links(const Model &model, const Recipe &recipe, const std::string &link_data, const std::vector<LinkUpdate> &updates, const UpdateAnswers &answers, const MeshReader &read,
+                                 const std::string &auxiliaries = {}, const Options &options = {});
+bool                  changes_model(const std::vector<LinkPlan> &plans);
+
+// Does what the plans say to the model, the recipe and the text of link.json, and returns the results. `changed` gets
+// the objects with a new mesh. The caller brings the objects down to the bed and stores the recipe and the text.
+std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &link_data, std::vector<LinkPlan> plans, std::set<ObjectID> &changed, const std::string &auxiliaries = {});
+
+}} // namespace Slic3r::Recut
+
+#endif // slic3r_onslicer_RecutLinks_hpp_

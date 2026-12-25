@@ -93,6 +93,8 @@ Choice      choice(const RefreshPlan &keep, const RefreshPlan &follow, const Rec
 // question whether a moved part keeps its cut is not answered by that. With Level::Ask only what was asked passes: for
 // the plan of choice() that the user took, as its text says those things too.
 Options     overridden(Options options, const RefreshPlan &plan, Level highest = Level::Refuse);
+// The findings of one level, each line once.
+std::vector<std::string> lines_of(const RefreshPlan &plan, const Recipe &recipe, Level level);
 // "Reloaded bracket.stl: 2 cut pieces updated."
 std::string report(const RefreshPlan &plan, const Recipe &recipe);
 
