@@ -4,6 +4,8 @@
 
 #include <boost/filesystem/operations.hpp>
 
+#include <thread>
+
 #import <AppKit/AppKit.h>
 #import <Security/Security.h>
 
@@ -56,19 +58,20 @@ std::optional<std::string> connect_app()
     }
 }
 
-bool run(const Command &command, std::string &error)
+bool run(const Command &command, const LateFailure &late, std::string &error)
 {
     std::vector<std::string> argv{ command.program };
     argv.insert(argv.end(), command.arguments.begin(), command.arguments.end());
     ChildProcess open;
     if (!open.start(argv, error))
         return false;
-    // `open` returns as soon as the other app has taken the file.
-    const std::optional<int> code = open.wait(30.);
-    if (code.value_or(0) == 0)
-        return true;
-    error = "open failed with code " + std::to_string(*code);
-    return false;
+    // `open` ends when the other app has taken the file. That can take long, for example at the app's first start.
+    std::thread([open = std::move(open), late]() mutable {
+        std::optional<int> code;
+        while (!(code = open.wait(60.))) {}
+        if (*code != 0 && late) late("open failed with code " + std::to_string(*code));
+    }).detach();
+    return true;
 }
 
 } // namespace

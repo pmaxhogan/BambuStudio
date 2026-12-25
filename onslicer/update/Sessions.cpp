@@ -22,7 +22,7 @@ std::optional<Previous> read_previous(const fs::path &installed, int own_build)
 {
     Previous      previous;
     std::ifstream in(state_folder(installed) / PREVIOUS_FILE);
-    if (!installed.empty() && in >> previous.build >> previous.ended_early >> previous.lasted && previous.build != own_build)
+    if (!installed.empty() && other_owner(installed).empty() && in >> previous.build >> previous.ended_early >> previous.lasted && previous.build != own_build)
         return previous;
     return std::nullopt;
 }
@@ -57,7 +57,7 @@ void session_ended(const fs::path &installed, int own_build)
 bool session_lasted(const fs::path &installed, int own_build)
 {
     std::optional<Previous> previous = read_previous(installed, own_build);
-    if (!previous) return true;
+    if (!previous) return other_owner(installed).empty();
     previous->ended_early = 0;
     ++previous->lasted;
     write_previous(installed, *previous);

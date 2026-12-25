@@ -7,6 +7,10 @@
 #include <boost/filesystem.hpp>
 #include <boost/filesystem/fstream.hpp>
 
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+
 using namespace Slic3r::Onslicer;
 namespace fs = boost::filesystem;
 
@@ -27,7 +31,7 @@ System fake_system(Platform platform, std::vector<StudioCandidate> studios, std:
     s.studio_candidates = [studios] { return studios; };
     s.connect_app       = [connect] { return connect; };
     s.exists            = [](const std::string &p) { return p.find("missing") == std::string::npos; };
-    s.run               = [ran](const Command &c, std::string &) { ran->push_back(c); return true; };
+    s.run               = [ran](const Command &c, const LateFailure &, std::string &) { ran->push_back(c); return true; };
     return s;
 }
 
@@ -129,6 +133,40 @@ TEST_CASE("Opening runs one command, and none for a file that is not there", "[h
     CHECK_FALSE(open_in_target(system, Target::Ask, "/Applications/BambuStudio.app", "/tmp/a.gcode.3mf", "a", error));
     CHECK(ran.size() == 1);
 }
+
+#ifdef __APPLE__
+// /bin/sh in the place of /usr/bin/open.
+TEST_CASE("Nobody waits for the other app, and a failure is still told", "[handoff]")
+{
+    const System            mac = this_computer();
+    std::mutex              mutex;
+    std::condition_variable changed;
+    std::vector<std::string> late;
+    const LateFailure        tell = [&](const std::string &why) {
+        std::lock_guard<std::mutex> lock(mutex);
+        late.push_back(why);
+        changed.notify_all();
+    };
+    auto run = [&](const char *script) {
+        std::string error;
+        const auto  start = std::chrono::steady_clock::now();
+        CHECK(mac.run({ "/bin/sh", { "-c", script } }, tell, error));
+        CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(2));
+        CHECK(error.empty());
+    };
+    std::unique_lock<std::mutex> lock(mutex, std::defer_lock);
+    run("sleep 3; exit 0"); // ends before the other one: no news from it
+    run("sleep 4; exit 3");
+    lock.lock();
+    REQUIRE(changed.wait_for(lock, std::chrono::seconds(30), [&] { return !late.empty(); }));
+    CHECK(late == std::vector<std::string>{ "open failed with code 3" });
+    lock.unlock();
+    // What cannot be started at all is told at once.
+    std::string error;
+    CHECK_FALSE(mac.run({ "/no/such/program", {} }, tell, error));
+    CHECK_FALSE(error.empty());
+}
+#endif
 
 TEST_CASE("Project names become file names", "[handoff]")
 {

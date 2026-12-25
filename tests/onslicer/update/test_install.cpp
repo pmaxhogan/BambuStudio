@@ -6,6 +6,8 @@
 
 #include "onslicer/update/FileList.hpp"
 
+#include <boost/asio.hpp>
+
 #include <cctype>
 #include <cstdio>
 
@@ -396,6 +398,99 @@ TEST_CASE("The old version stays until the new one has lasted twice", "[update][
         for (int i = 0; i < 4; ++i) CHECK(session_started(app, 2) == 0);
         CHECK_FALSE(prepare_way_back(app, 2, error));
         CHECK_FALSE(error.empty());
+    }
+}
+
+TEST_CASE("Two copies of the app in one folder leave each other's versions alone", "[update][install][sessions]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", other = temp.path / "App2", state = state_folder(app), kept = state / "new" / "App";
+    make_app(app);
+    make_app(other);
+    REQUIRE(prepare_state_folder(state, error));
+    claim_state_folder(app);
+    make_app(kept);
+    remember_previous(app, 10);
+
+    // The other copy ends early again and again: it has no version before it, and says nothing about this one.
+    for (int i = 0; i < 4; ++i) CHECK(session_started(other, 11) == 0);
+    CHECK_FALSE(plan_to_go_back(other, 11));
+    CHECK_FALSE(prepare_way_back(other, 11, error));
+    // It lasts: that does not make the version of the first copy superfluous.
+    CHECK_FALSE(session_lasted(other, 11));
+    CHECK_FALSE(session_lasted(other, 11));
+    // It does not tell the helper of the first copy that the new version is up, nor take its result away.
+    CHECK(report_started(other, 12).empty());
+    CHECK_FALSE(fs::exists(state / "started"));
+    write_file(state / "result.txt", "failed: x\n");
+    CHECK(report_started(other, 11).empty());
+    CHECK(report_started(app, 12) == "x");
+    // And no update of the other copy may empty the folder.
+    const Feed    feed{ "http://127.0.0.1:1/m.json", "http://127.0.0.1:1/", true };
+    const Release release{ 12, "1", "t", "", "", "", "http://127.0.0.1:1/p.zip", 1, "" };
+    error.clear();
+    CHECK_FALSE(prepare_update(feed, release, other, {}, error));
+    INFO(error);
+    CHECK(error.find("App") != std::string::npos);
+    CHECK(fs::exists(kept));
+    // The first copy still has its way back.
+    CHECK(session_started(app, 12) == 0);
+    CHECK(session_started(app, 12) == 0);
+    CHECK(session_started(app, 12) == 10);
+}
+
+TEST_CASE("Who may use the folder for updates", "[update][install]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", other = temp.path / "App2", state = state_folder(app);
+    fs::create_directories(app);
+    fs::create_directories(other);
+    CHECK(other_owner(app).empty());
+    REQUIRE(prepare_state_folder(state, error));
+    CHECK(other_owner(app).empty()); // made by a version that wrote no name
+    claim_state_folder(app);
+    CHECK(other_owner(app).empty());
+    CHECK(other_owner(other) == "App");
+    std::error_code ec;
+    if (fs::exists(temp.path / "aPP", ec)) CHECK(other_owner(temp.path / "aPP").empty()); // the same folder on this disk
+
+    SECTION("the app was renamed or deleted")
+    {
+        fs::rename(app, temp.path / "App3");
+        CHECK(other_owner(temp.path / "App3").empty());
+        CHECK(other_owner(other).empty());
+        CHECK(session_lasted(temp.path / "App3", 1));
+    }
+    SECTION("stopped between the two renames, both versions are in the folder")
+    {
+        make_app(other);
+        fs::create_directories(state / "new" / "App");
+        fs::rename(app, state / "new" / "App.old");
+        CHECK(other_owner(other) == "App");
+        CHECK_FALSE(session_lasted(other, 1));
+        CHECK_FALSE(prepare_update({ "http://127.0.0.1:1/m.json", "http://127.0.0.1:1/", true }, { 12, "1", "t", "", "", "", "http://127.0.0.1:1/p.zip", 1, "" }, other, {}, error));
+        CHECK(error.find("interrupted") != std::string::npos);
+        CHECK(fs::exists(state / "new" / "App.old"));
+        CHECK(fs::exists(state / "new" / "App"));
+    }
+    SECTION("a name that leads somewhere else")
+    {
+        write_file(state / "app.txt", "../App\n");
+        CHECK(other_owner(other).empty());
+    }
+    SECTION("an update of the copy that uses it writes the name first")
+    {
+        make_app(app);
+        remove_state_folder(state);
+        // Takes the connection and never answers, so that the download is still running when it is asked.
+        boost::asio::io_context        io;
+        boost::asio::ip::tcp::acceptor silent(io, { boost::asio::ip::address_v4::loopback(), 0 });
+        const std::string              address = "http://127.0.0.1:" + std::to_string(silent.local_endpoint().port()) + "/";
+        std::string                    while_loading;
+        CHECK_FALSE(prepare_update({ address + "m.json", address, true }, { 12, "1", "t", "", "", "", address + "p.zip", 1, "" }, app,
+                                   [&](uint64_t, uint64_t) { while_loading = other_owner(other); return false; }, error));
+        CHECK(while_loading == "App");
+        CHECK_FALSE(fs::exists(state));
     }
 }
 
