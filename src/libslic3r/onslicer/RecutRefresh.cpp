@@ -253,11 +253,16 @@ void Planner::plan_pieces(const SolidPlan &solid)
         seen.insert(id);
 
         // What the recorded cuts say about themselves.
+        bool damaged = false;
         for (int op = l.match.op, output = l.match.output; op >= 0;) {
             const Op &o = journal.ops[op];
             // That a cut was inferred matters once. After the first refresh the user has seen the result.
             const bool seen_before = o.outputs[output].gens.size() > 1;
             for (Reason note : o.notes) {
+                if (note == Reason::StockCutBroken) {
+                    damaged = damaged || l.match.generation == 0;
+                    continue; // of the whole cut; which piece it is comes below
+                }
                 std::optional<Level> level;
                 if (seen_before && (note == Reason::InferredCut || note == Reason::InferredAmbiguous))
                     level = Level::Silent;
@@ -296,6 +301,8 @@ void Planner::plan_pieces(const SolidPlan &solid)
             p.mesh          = apply_view(view, placed, options.plane_snap);
             const Generation &gen = journal.ops[p.op].outputs[p.output].gens[l.match.generation];
             const auto        old = old_solid(gen.version);
+            if (damaged && (!old || !same_piece(translated(l.v->mesh().its, gen.c), apply_view(view, *old, options.plane_snap), view)))
+                find(Reason::StockCutBroken, solid.solid, p.op, p.output);
             p.signals = piece_signals(old ? apply_view(view, *old, options.plane_snap) : translated(l.v->mesh().its, gen.c), p.mesh, journal.ops[p.op], journal.ops[p.op].outputs[p.output].upper, faces_in_out(view));
             judge(p.signals, solid.solid, p.op, p.output, true);
             it = computed.emplace(id, std::move(p)).first;
