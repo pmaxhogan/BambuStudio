@@ -1,5 +1,6 @@
 #include "RecutGui.hpp"
 #include "LinkedParts.hpp"
+#include "PickerIsOpen.hpp"
 #include "libslic3r/onslicer/RecutStore.hpp"
 
 #include "libslic3r/AppConfig.hpp"
@@ -155,6 +156,7 @@ Recut::SourcePath find_source(Plater &plater, const Recut::Journal &journal, con
     if (Recut::SourcePath found = Recut::find_source_file(path_memory(), project, journal, name, solids); !found.path.empty())
         return found;
     const std::string file = Recut::file_name_of(journal, name);
+    const PickerIsOpen guard; // no link update or other project meanwhile
     wxFileDialog dialog(&plater, _L("Please select a file") + " (" + from_u8(file) + "):", from_u8(wxGetApp().app_config->get_last_dir()), from_u8(file), file_wildcards(FT_MODEL), wxFD_OPEN | wxFD_FILE_MUST_EXIST);
     if (dialog.ShowModal() != wxID_OK)
         return {};
@@ -432,6 +434,7 @@ static std::optional<Origin> find_origin(Plater &plater, Recut::Recipe &recipe, 
 {
     const std::string project = project_file(plater);
     const wxString    folder  = project.empty() ? from_u8(wxGetApp().app_config->get_last_dir()) : from_path(boost::filesystem::path(into_path(from_u8(project))).parent_path());
+    const PickerIsOpen guard; // no link update or other project meanwhile
     wxFileDialog      dialog(&plater, _L("Please select the file that this part was made from:"), folder, "", file_wildcards(FT_MODEL), wxFD_OPEN | wxFD_FILE_MUST_EXIST);
     if (dialog.ShowModal() != wxID_OK)
         return {};
