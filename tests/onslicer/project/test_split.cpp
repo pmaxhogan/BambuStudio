@@ -1226,3 +1226,79 @@ TEST_CASE("A piece that can come from several equal bodies stays as it is", "[on
             CHECK((*finding(named, "split-part"))["reason"] == "equal-bodies");
         }
 }
+
+TEST_CASE("The link of a piece that stays as it is keeps its version when another file is updated", "[onslicer][split][cuts][links]")
+{
+    // a.stl has the same body twice, and the project has one half of one of them. b.stl is an ordinary part.
+    const auto hook = [](double x, double z = 30.) {
+        return RT::moved(RT::operator+(RT::operator+(RT::box({ 0., 0., 0. }, { 20., 12., 6. }), RT::box({ 0., 0., 3. }, { 5., 8., z })), RT::box({ 3., 0., 20. }, { 9., 4., 24. })), { x, 0., 0. });
+    };
+    const bool       linked = GENERATE(true, false), new_data = linked && GENERATE(true, false);
+    INFO("with links " << linked << ", with new link data " << new_data);
+    const Folder     folder;
+    const TempFolder scratch;
+    set_temporary_dir(scratch.path());
+    RT::Project project;
+    for (const auto &[name, mesh, x] : { std::make_tuple("a.stl", hook(40.), 60.), std::make_tuple("b.stl", RT::bracket(), 150.) }) {
+        ModelObject *object           = project.import(name, { mesh });
+        object->name                  = name;
+        object->volumes.front()->name = name;
+        object->instances.front()->set_offset(Vec3d(x, 60., 20.));
+    }
+    ModelObject   *object = project.model.objects.front();
+    Recut::CutCall call;
+    call.C          = RT::plane_at(object->instance_bounding_box(0, true).center() - Vec3d(0., 0., 4.), Transform3d::Identity());
+    call.attributes = RT::Attrs(RT::Attr::KeepUpper);
+    int op          = -1;
+    project.cut(object, call, op);
+    REQUIRE(project.model.objects.size() == 2);
+
+    const auto data = [&](const std::string &version) {
+        Json out{ { "schema", "onslicer.link/1" }, { "project_id", "p_1" }, { "links", Json::array() } };
+        for (const char *id : { "a", "b" })
+            out["links"].push_back(Json{ { "id", std::string("l_") + id }, { "mesh_file", std::string(id) + ".stl" }, { "applied", { { "sig", version } } } });
+        return out;
+    };
+    const std::string kept = linked ? "Auxiliaries/Onshape/src/l_a.stl" : "Auxiliaries/Onshape/src/a.stl", old_a = read_file(folder.stl("a.stl", all_of({ hook(0.), hook(40.) }), "old"));
+    ZipChanges        changes;
+    changes.add[kept] = old_a;
+    if (linked) {
+        Json links                                 = data("e:1");
+        links["links"][0]["applied"]["src_entry"] = kept;
+        changes.add[LinkDataEntry]                 = links.dump();
+    }
+    const std::string path = folder.file("p.3mf");
+    rewrite_zip(ZipReader(save(project.model, folder.file("app.3mf"))), path, changes);
+    const auto before = boxes(path);
+
+    UpdateOptions options;
+    options.old_meshes   = { { folder.stl("a.stl", all_of({ hook(0.), hook(40.) }), "old"), {} } };
+    options.replacements = { { folder.stl("a.stl", all_of({ hook(0., 36.), hook(40., 36.) })), {} }, { folder.stl("b.stl", RT::operator+(RT::bracket(), RT::box({ 55., 8., 8. }, { 63., 18., 20. }))), {} } };
+    if (new_data)
+        options.extras.link_data = data("e:2").dump();
+    const Json result = update(path, options);
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    REQUIRE(finding_at(result, "split-part-left", "warn"));
+    CHECK((*finding(result, "split-part-left"))["name"] == "a.stl");
+    CHECK(result["objects"].size() == 1);
+    const Project is(path);
+    REQUIRE(is.zip().has(kept));
+    CHECK(is.zip().read(kept) == old_a);
+    const auto after = boxes(path);
+    size_t     same  = 0;
+    for (const BoundingBoxf3 &b : before)
+        same += std::any_of(after.begin(), after.end(), [&b](const BoundingBoxf3 &a) { return same_box(a, b); });
+    CHECK(same >= 1);
+    if (!linked)
+        return;
+    const Json links = Json::parse(is.zip().read(LinkDataEntry))["links"];
+    INFO(links.dump(1));
+    CHECK(links[0]["applied"]["sig"] == "e:1");
+    CHECK(links[0]["applied"]["src_entry"] == kept);
+    CHECK_FALSE(links[0]["applied"].contains("fp"));
+    CHECK(links[1]["applied"].contains("fp"));
+    CHECK(links[1]["applied"]["src_entry"] == "Auxiliaries/Onshape/src/l_b.stl");
+    if (new_data)
+        CHECK(links[1]["applied"]["sig"] == "e:2");
+}

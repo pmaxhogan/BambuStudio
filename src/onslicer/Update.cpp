@@ -644,6 +644,29 @@ private:
             if (const bool reproduced = !m_cuts.not_reproduced.count({ s.object, s.part }); !piece_at(s.object, s.part) && !(m_cuts.unchanged && reproduced))
                 m_findings.add(s.marked ? "cut-part" : "old-mesh-differs", !s.marked ? "the old mesh file is not what this part was made from, and the part is no piece of it either" : reproduced ? "the part was cut, and the project does not say how; give the old mesh file" : "the part was cut, and it could not be matched to this old mesh file", part_ref(object(s.object), s.part));
         }
+        forget_left_files();
+    }
+
+    // A file whose pieces all stay as they are is not the one that they are made from now. So its link and the mesh that the
+    // project keeps for it stay, too: the next update needs them.
+    void forget_left_files()
+    {
+        const auto is_left = [this](const CutFile &file) {
+            if (std::any_of(m_cuts.solids.begin(), m_cuts.solids.end(), [&file](const CutSummary &solid) { return solid.file == file.name; }))
+                return false;
+            bool any = false;
+            for (const SelectedPiece &s : m_selected_pieces)
+                if (s.file == file.name) {
+                    if (!m_split_left.count({ s.object, s.part }))
+                        return false;
+                    any = true;
+                }
+            return any;
+        };
+        for (const CutFile &file : m_cut_files)
+            if (is_left(file))
+                m_left_files.insert(file.name);
+        m_cut_files.erase(std::remove_if(m_cut_files.begin(), m_cut_files.end(), [this](const CutFile &file) { return m_left_files.count(file.name) > 0; }), m_cut_files.end());
     }
 
     const CutPiece *piece_at(size_t o, size_t p) const
@@ -1674,10 +1697,13 @@ private:
                     changed.insert(link);
             }
         }
-        if (from_caller && !m_cuts.skipped.empty()) {
+        std::set<std::string> not_updated = m_left_files;
+        for (const auto &[file, skipped] : m_cuts.skipped)
+            not_updated.insert(file);
+        if (from_caller && !not_updated.empty()) {
             const LinkData before(m_project.zip().has(LinkDataEntry) ? m_project.zip().read(LinkDataEntry) : std::string());
-            for (const auto &[file, skipped] : m_cuts.skipped)
-                if (const int link = links.find_key(file); link >= 0) {
+            for (const std::string &file : not_updated)
+                if (const int link = links.find_key(file); link >= 0 && (!m_left_files.count(file) || !files.count(link))) {
                     links.restore(link, before);
                     restored = true;
                 }
@@ -1891,6 +1917,7 @@ private:
     };
     std::vector<SelectedPiece>   m_selected_pieces;
     std::vector<CutFile>         m_cut_files;
+    std::set<std::string>        m_left_files; // by name in the record, see forget_left_files()
     std::map<std::pair<size_t, size_t>, std::string> m_split_pieces; // without a record, also those that nobody named -> file for the record
     std::map<std::pair<size_t, size_t>, std::string> m_split_why;
     bool                                             m_is_choice = false; // a plan for one of the answers in decision()
