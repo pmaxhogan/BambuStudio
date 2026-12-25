@@ -2458,8 +2458,8 @@ wxBoxSizer* MainFrame::create_side_tools()
     m_print_option_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent& event)
         {
             // fork code: this menu instead of the one below
-            const PresetBundle *bundle = wxGetApp().preset_bundle;
-            return Onslicer::show_send_menu(this, m_print_btn, !bundle || bundle->printers.get_edited_preset().is_bbl_vendor_preset(wxGetApp().preset_bundle),
+            PresetBundle *bundle = wxGetApp().preset_bundle;
+            return Onslicer::show_send_menu(this, m_print_btn, !bundle || bundle->printers.get_edited_preset().is_bbl_vendor_preset(bundle),
                 [this](int type, const wxString &label) {
                     m_print_btn->SetLabel(label);
                     m_print_select = type;

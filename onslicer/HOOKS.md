@@ -1,8 +1,8 @@
 # Changes to upstream files
 
 One row per change that this branch makes in an upstream file. All other code is in new files. After an upstream
-merge, check that every change is still there and still in the same place in its function. Every changed line ends in
-`fork code`.
+merge, check that every change is still there and still in the same place in its function. Every changed line, or the
+line above a changed block, has the comment `fork code`.
 
 ## Print hand-off
 
@@ -43,9 +43,23 @@ Left as upstream has it: the printer's self-test (MachineObject::command_start_c
 a running print, moving, heating and loading filament, and the hand-off to the Bambu Farm Manager Client
 (Plater::priv::do_send_to_multi_app), which has no menu entry in the fork.
 
+## Self-update
+
+Upstream's version check, its question about beta versions and its window for a new version are off. The fork asks its
+own GitHub releases, see onslicer/update/Update.hpp. None of this reads or changes anything of a printer.
+
+| File | Function | Change | Why |
+|---|---|---|---|
+| src/slic3r/GUI/GUI_App.cpp | GUI_App::check_new_version | first line: `return Onslicer::check_for_update(by_user != 0);` | The only way into upstream's check: at start, and Help > Check for Update. The rest of the function is not reached, so EVT_SLIC3R_VERSION_ONLINE and the forced update never come. |
+| src/slic3r/GUI/GUI_App.cpp | GUI_App::OnExit | `Onslicer::finish_update();` before `return wxApp::OnExit()` | Starts the helper that replaces the app, after settings are saved |
+| src/slic3r/GUI/Preferences.cpp | PreferencesDialog::create_general_tab | the row "Support beta version update" is gone | It did nothing any more |
+
+Left as upstream has it: updates of presets, of the network plugin and of printer firmware.
+
 ## Build
 
 | File | Function | Change | Why |
 |---|---|---|---|
 | src/slic3r/CMakeLists.txt | - | `include(GUI/onslicer/sources.cmake)` | Adds src/slic3r/GUI/onslicer to the GUI library. Before add_library(). |
 | tests/CMakeLists.txt | - | `add_subdirectory(onslicer)` | The fork's tests |
+| src/CMakeLists.txt | - | last line: `include(${CMAKE_SOURCE_DIR}/onslicer/update/app.cmake)` | Builds onslicer-updater and puts it next to the app's program |
