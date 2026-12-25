@@ -14,7 +14,7 @@ on:
         required: true
         type: string
       arch:
-        description: Target architecture (arm64 or x64).
+        description: Target architecture (macOS arm64 or x86_64, Windows x64). Must be the runner's own.
         required: true
         type: string
       ref:
@@ -59,7 +59,7 @@ jobs:
         shell: bash
         env:
           KEY: onslicer-deps-${{ inputs.runner }}-${{ inputs.arch }}-cmake${{ steps.toolchain.outputs.cmake-version }}-wx${{ steps.wx.outputs.short }}-${{ hashFiles('deps/**') }}
-          DEPS_PATH: ${{ runner.os == 'Windows' && 'deps/build/BambuStudio_dep' || 'deps/build/arm64/BambuStudio_deps' }}
+          DEPS_PATH: ${{ runner.os == 'Windows' && 'deps/build/BambuStudio_dep' || format('deps/build/{0}/BambuStudio_deps', inputs.arch) }}
         run: |
           echo "key=$KEY" >> "$GITHUB_OUTPUT"
           echo "path=$DEPS_PATH" >> "$GITHUB_OUTPUT"
@@ -73,14 +73,15 @@ jobs:
 
       # Homebrew's zstd would be picked up by the deps build, but actions/cache needs
       # the zstd binary, so unlink it only around the build.
-      - name: Build deps (macOS arm64)
+      - name: Build deps (macOS)
         if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'macOS'
         env:
-          CMAKE_BUILD_PARALLEL_LEVEL: 3 # cores; the runner has only 7 GB
+          ARCH: ${{ inputs.arch }}
+          CMAKE_BUILD_PARALLEL_LEVEL: 3 # arm64 runners have 3 cores and only 7 GB
         run: |
           brew install automake texinfo nasm yasm x264
           brew unlink zstd
-          ./BuildMac.sh -d -x -a arm64 -t 11.0
+          ./BuildMac.sh -d -x -a "$ARCH" -t 11.0
           brew link zstd
 
       - uses: microsoft/setup-msbuild@v3
@@ -105,22 +106,23 @@ jobs:
 
       # Only this target: the full libslic3r_tests is EXCLUDE_FROM_ALL upstream and
       # no longer compiles (see tests/CMakeLists.txt).
-      - name: Build and run libslic3r_cut_mesh_tests (macOS arm64)
+      - name: Build and run libslic3r_cut_mesh_tests (macOS)
         if: runner.os == 'macOS'
         env:
-          CMAKE_BUILD_PARALLEL_LEVEL: 3 # cores; the runner has only 7 GB
+          ARCH: ${{ inputs.arch }}
+          CMAKE_BUILD_PARALLEL_LEVEL: 3 # arm64 runners have 3 cores and only 7 GB
         run: |
-          cmake -S . -B build/arm64 -G Ninja \
+          cmake -S . -B "build/$ARCH" -G Ninja \
             -DSLIC3R_BUILD_TESTS=ON \
             -DBBL_RELEASE_TO_PUBLIC=1 -DBBL_INTERNAL_TESTING=0 \
-            -DCMAKE_PREFIX_PATH="$PWD/deps/build/arm64/BambuStudio_deps/usr/local" \
-            -DCMAKE_INSTALL_PREFIX="$PWD/build/arm64/BambuStudio" \
-            -DCMAKE_INSTALL_RPATH="$PWD/deps/build/arm64/BambuStudio_deps/usr/local" \
+            -DCMAKE_PREFIX_PATH="$PWD/deps/build/$ARCH/BambuStudio_deps/usr/local" \
+            -DCMAKE_INSTALL_PREFIX="$PWD/build/$ARCH/BambuStudio" \
+            -DCMAKE_INSTALL_RPATH="$PWD/deps/build/$ARCH/BambuStudio_deps/usr/local" \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_MACOSX_RPATH=ON -DCMAKE_MACOSX_BUNDLE=ON \
-            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
-          cmake --build build/arm64 --target libslic3r_cut_mesh_tests
-          exe="$(find build/arm64/tests -type f -perm -u+x -name libslic3r_cut_mesh_tests | head -n 1)"
+            -DCMAKE_OSX_ARCHITECTURES="$ARCH" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+          cmake --build "build/$ARCH" --target libslic3r_cut_mesh_tests
+          exe="$(find "build/$ARCH/tests" -type f -perm -u+x -name libslic3r_cut_mesh_tests | head -n 1)"
           "$exe"
 
       - name: Build and run libslic3r_cut_mesh_tests (Windows x64)
@@ -128,6 +130,9 @@ jobs:
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
+          # CMake runs Windows PowerShell 5.1 (Expand-Archive for Node.js). With the module
+          # path it inherits from PowerShell 7, that fails silently.
+          $env:PSModulePath = [Environment]::GetEnvironmentVariable("PSModulePath", "Machine")
           $prefix = "$PWD\deps\build\BambuStudio_dep\usr\local"
           cmake -S . -B build -G "Visual Studio 18 2026" -A x64 `
             -DSLIC3R_BUILD_TESTS=ON `
@@ -135,7 +140,8 @@ jobs:
             -DCMAKE_PREFIX_PATH="$prefix" `
             -DCMAKE_INSTALL_PREFIX="$PWD\install-dir\BambuStudio" `
             -DCMAKE_BUILD_TYPE=Release
-          cmake --build build --target libslic3r_cut_mesh_tests --config Release -- -m
+          # Not in the top-level solution, because tests/libslic3r is EXCLUDE_FROM_ALL.
+          msbuild build/tests/libslic3r/libslic3r_cut_mesh_tests.vcxproj /m /p:Configuration=Release /p:Platform=x64 /v:minimal
           # The tests link the OCCT, GMP and MPFR import libraries.
           $env:PATH = "$prefix\bin;$prefix\bin\occt;$PWD\deps\GMP\gmp\lib\win64;$PWD\deps\MPFR\mpfr\lib\win64;$env:PATH"
           $exe = (Get-ChildItem build/tests -Recurse -Filter libslic3r_cut_mesh_tests.exe | Select-Object -First 1).FullName
@@ -150,20 +156,22 @@ jobs:
           test -n "$ver"
           echo "base=onslicer-V${ver}-$(git rev-parse --short=9 HEAD)" >> "$GITHUB_OUTPUT"
 
-      - name: Build app (macOS arm64)
+      - name: Build app (macOS)
         if: inputs.app && runner.os == 'macOS'
         env:
-          CMAKE_BUILD_PARALLEL_LEVEL: 3 # cores; the runner has only 7 GB
+          ARCH: ${{ inputs.arch }}
+          CMAKE_BUILD_PARALLEL_LEVEL: 3 # arm64 runners have 3 cores and only 7 GB
         run: |
-          cmake -DSLIC3R_BUILD_TESTS=OFF build/arm64
-          ./BuildMac.sh -s -x -a arm64 -t 11.0
+          cmake -DSLIC3R_BUILD_TESTS=OFF "build/$ARCH"
+          ./BuildMac.sh -s -x -a "$ARCH" -t 11.0
 
-      - name: Sign ad hoc, smoke test and pack (macOS arm64)
+      - name: Sign ad hoc, smoke test and pack (macOS)
         if: inputs.app && runner.os == 'macOS'
         env:
-          ZIP: ${{ steps.name.outputs.base }}-macos-arm64.zip
+          ARCH: ${{ inputs.arch }}
+          ZIP: ${{ steps.name.outputs.base }}-macos-${{ inputs.arch }}.zip
         run: |
-          app=build/arm64/BambuStudio/BambuStudio.app
+          app="build/$ARCH/BambuStudio/BambuStudio.app"
           test ! -L "$app/Contents/Resources"
           codesign --force --deep --sign - "$app"
           codesign --verify --deep --strict "$app"
@@ -182,6 +190,9 @@ jobs:
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
+          # CMake runs Windows PowerShell 5.1 (Expand-Archive for Node.js). With the module
+          # path it inherits from PowerShell 7, that fails silently.
+          $env:PSModulePath = [Environment]::GetEnvironmentVariable("PSModulePath", "Machine")
           cmake -DSLIC3R_BUILD_TESTS=OFF build
           cmake --build build --target install --config Release -- -m
 

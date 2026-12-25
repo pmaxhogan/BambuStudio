@@ -7,6 +7,7 @@ on:
       - "**.md"
       - ".github/workflows/onslicer-sync-upstream.yml"
       - ".github/workflows/onslicer-retry-lost-runner.yml"
+      - ".github/workflows/onslicer-macos-intel.yml"
       - "onslicer/ci/**"
   pull_request:
     branches: [onslicer]
@@ -32,7 +33,7 @@ permissions:
 
 concurrency:
   group: onslicer-ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 jobs:
   hygiene:
