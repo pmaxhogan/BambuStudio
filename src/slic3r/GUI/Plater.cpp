@@ -16191,7 +16191,7 @@ static std::vector<std::pair<int, int>> reloadable_volumes(const Model &model, c
 
 void Plater::priv::reload_from_disk()
 {
-    if (Onslicer::reload(*q, get_selection())) return; // fork code
+    Onslicer::Reload cut_parts(*q, get_selection()); if (cut_parts.done()) return; // fork code
 #if ENABLE_RELOAD_FROM_DISK_REWORK
     // collect selected reloadable ModelVolumes
     std::vector<std::pair<int, int>> selected_volumes = reloadable_volumes(model, get_selection());

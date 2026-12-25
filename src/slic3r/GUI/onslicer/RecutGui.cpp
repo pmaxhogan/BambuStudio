@@ -49,20 +49,9 @@ std::optional<Note> s_note;
 // not hold the file, see find_source_file().
 const char *const PathSection = "onslicer_sources";
 
-// By project and part: two projects can start from the same file and go separate ways.
-std::string path_key(const Recut::Journal &journal, const Recut::Solid &solid)
+Recut::PathMemory path_memory()
 {
-    return journal.id.empty() || solid.versions.empty() ? std::string() : journal.id + "-" + solid.versions.front().id;
-}
-std::string remembered_path(const Recut::Journal &journal, const Recut::Solid &solid)
-{
-    const std::string key = path_key(journal, solid);
-    return key.empty() ? key : wxGetApp().app_config->get(PathSection, key);
-}
-void remember_path(const Recut::Journal &journal, const Recut::Solid &solid, const std::string &path)
-{
-    if (const std::string key = path_key(journal, solid); !key.empty() && Recut::is_full_path_of_file(path))
-        wxGetApp().app_config->set(PathSection, key, path);
+    return { [](const std::string &key) { return wxGetApp().app_config->get(PathSection, key); }, [](const std::string &key, const std::string &path) { wxGetApp().app_config->set(PathSection, key, path); } };
 }
 void ensure_id(Recut::Journal &journal)
 {
@@ -161,11 +150,7 @@ std::optional<size_t> ask_reading(Plater &plater, const Recut::ReadingChoice &ch
 Recut::SourcePath find_source(Plater &plater, const Recut::Journal &journal, const std::string &name, const std::vector<int> &solids)
 {
     const std::string project = project_file(plater);
-    std::string       remembered;
-    for (int i : solids)
-        if (const std::string path = remembered_path(journal, journal.solids[i]); Recut::is_full_path_of_file(path))
-            remembered = path;
-    if (Recut::SourcePath found = Recut::find_source_file(project, name, remembered, journal); !found.path.empty())
+    if (Recut::SourcePath found = Recut::find_source_file(path_memory(), project, journal, name, solids); !found.path.empty())
         return found;
     const std::string file = Recut::file_name_of(name);
     wxFileDialog dialog(&plater, _L("Please select a file") + " (" + from_u8(file) + "):", from_u8(wxGetApp().app_config->get_last_dir()), from_u8(file), file_wildcards(FT_MODEL), wxFD_OPEN | wxFD_FILE_MUST_EXIST);
@@ -296,11 +281,8 @@ template<class Record> static void record_step(Plater &plater, const char *what,
         return;
     }
     ensure_id(recipe.journal);
-    const std::string                  project = project_file(plater);
-    std::map<std::string, std::string> known;
-    for (const Recut::Solid &solid : recipe.journal.solids)
-        if (const Recut::SourcePath found = Recut::find_source_file(project, solid.file, remembered_path(recipe.journal, solid), recipe.journal); !found.path.empty())
-            known[solid.file] = found.path;
+    const std::string                        project = project_file(plater);
+    const std::map<std::string, std::string> known   = Recut::known_paths(path_memory(), project, recipe.journal);
     auto find_file = [&](const std::string &path) { return Recut::file_of_part(path, project, known); };
 
     const Recut::CutSources sources = Recut::sources_at_cut(before, find_file, known, mesh_settings());
@@ -314,7 +296,7 @@ template<class Record> static void record_step(Plater &plater, const char *what,
         for (const Recut::Input &input : recipe.journal.ops[op].inputs)
             if (input.solid >= 0)
                 if (const auto it = sources.paths.find(recipe.journal.solids[input.solid].file); it != sources.paths.end())
-                    remember_path(recipe.journal, recipe.journal.solids[input.solid], it->second);
+                    Recut::remember_path(path_memory(), recipe.journal, { input.solid }, it->second);
     const bool saved = Recut::save_recipe(model, recipe).ok;
     BOOST_LOG_TRIVIAL(info) << "recut: " << what << " recorded as " << first << ", saved: " << saved;
 }
@@ -402,7 +384,8 @@ bool can_reload(const Model &model, const Selection &selection)
     return false;
 }
 
-bool reload(Plater &plater, const Selection &selection)
+// True when nothing is left to do for the normal reload. `pieces` gets those that it must not see.
+static bool reload_pieces(Plater &plater, const Selection &selection, std::vector<const ModelVolume *> &pieces)
 {
     Model &model = plater.model();
     if (!can_reload(model, selection))
@@ -415,13 +398,7 @@ bool reload(Plater &plater, const Selection &selection)
         if (found.volumes.empty())
             return false;
 
-        // The normal reload picks volumes by their input file. A piece has none after the cut, but gets the name of
-        // the project when that is loaded. The normal reload would put a whole file, or an old piece, in its place.
-        for (const ModelVolume *piece : found.volumes)
-            for (ModelVolume *volume : piece->get_object()->volumes)
-                if (volume == piece || Recut::source_name(volume->source.input_file).empty())
-                    volume->source.input_file.clear();
-
+        pieces = found.volumes;
         Recut::SourceFiles files;
         Recut::UsedFiles   paths;
         for (const auto &[name, solids] : found.solids) {
@@ -445,6 +422,13 @@ bool reload(Plater &plater, const Selection &selection)
             return false;
         }
 
+        // The user may have picked the files just now, and is asked only once. Not when the reload is given up: it may have
+        // been the wrong file.
+        auto remember = [&] {
+            for (const auto &[name, solids] : found.solids)
+                if (const auto it = paths.find(name); it != paths.end())
+                    Recut::remember_path(path_memory(), recipe.journal, solids, it->second.path);
+        };
         Recut::Options options = refresh_options();
         auto           plan_with = [&](const Recut::Options &with) { wxBusyCursor wait; return Recut::plan_refresh(model, recipe, files, with); };
         const wxString cannot    = _L("The parts cannot be reloaded:");
@@ -456,6 +440,11 @@ bool reload(Plater &plater, const Selection &selection)
             switch (question.ask) {
             case Recut::Ask::Nothing: return false;
             case Recut::Ask::Unchanged: {
+                if (recipe.journal.id.empty()) { // recorded by a very old build
+                    ensure_id(recipe.journal);
+                    save(plater, recipe);
+                }
+                remember();
                 std::string text = _u8L("The parts are up to date, the file did not change.");
                 for (const auto &[name, file] : paths)
                     text += "\n" + file.path;
@@ -468,7 +457,7 @@ bool reload(Plater &plater, const Selection &selection)
                 if (!reading)
                     return true;
                 if (!Recut::use_reading(recipe, plan, *reading)) {
-                    show_error(&plater, _L("The cut parts could not be reloaded. Nothing was changed."));
+                    show_error(&plater, _L("The parts could not be reloaded. Nothing was changed."));
                     return true;
                 }
                 break;
@@ -509,10 +498,7 @@ bool reload(Plater &plater, const Selection &selection)
             show_error(&plater, _L("The parts could not be reloaded. Nothing was changed."));
             return true;
         }
-        for (const auto &[name, solids] : found.solids)
-            if (const auto it = paths.find(name); it != paths.end())
-                for (int i : solids)
-                    remember_path(recipe.journal, recipe.journal.solids[i], it->second.path);
+        remember();
         notify(plater, done);
         return false;
     } catch (const std::exception &e) {
@@ -520,6 +506,33 @@ bool reload(Plater &plater, const Selection &selection)
         show_error(&plater, _L("The parts could not be reloaded.") + "\n\n" + from_u8(e.what()));
         return true;
     }
+}
+
+Reload::Reload(Plater &plater, const Selection &selection) : m_model(plater.model())
+{
+    std::vector<const ModelVolume *> pieces;
+    m_done = reload_pieces(plater, selection, pieces);
+    if (m_done || pieces.empty())
+        return;
+    // The normal reload picks volumes by their input file. A piece has none after the cut, but gets the name of the
+    // project when that is loaded. The normal reload would put a whole file, or an old piece, in its place.
+    for (const ModelObject *object : m_model.objects)
+        if (std::any_of(object->volumes.begin(), object->volumes.end(), [&pieces](const ModelVolume *v) { return std::count(pieces.begin(), pieces.end(), v) != 0; }))
+            for (ModelVolume *volume : object->volumes)
+                if (!volume->source.input_file.empty() && (std::count(pieces.begin(), pieces.end(), volume) != 0 || Recut::source_name(volume->source.input_file).empty())) {
+                    m_hidden.emplace_back(volume, volume->source.input_file);
+                    volume->source.input_file.clear();
+                }
+}
+
+Reload::~Reload()
+{
+    // The normal reload replaces only volumes that it can see, so these are the same ones. Links find a part by this name.
+    for (const auto &[hidden, input_file] : m_hidden)
+        for (const ModelObject *object : m_model.objects)
+            for (ModelVolume *volume : object->volumes)
+                if (volume == hidden && volume->source.input_file.empty())
+                    volume->source.input_file = input_file;
 }
 
 // ---- Linked parts --------------------------------------------------------------------------
@@ -589,9 +602,9 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
             ensure_id(recipe.journal);
             save(plater, recipe);
             for (const auto &[source, path] : paths)
-                for (const Recut::Solid &solid : recipe.journal.solids)
-                    if (solid.file == source)
-                        remember_path(recipe.journal, solid, path);
+                for (int i = 0; i < int(recipe.journal.solids.size()); ++i)
+                    if (recipe.journal.solids[i].file == source)
+                        Recut::remember_path(path_memory(), recipe.journal, { i }, path);
         }
         if (links != before) {
             if (!Recut::write_link_file(model, links))
