@@ -434,6 +434,24 @@ TEST_CASE("A call that is not about a link does not ask about its name", "[onsli
     CHECK_FALSE(entry_about(result, "findings", "same-name-other-shape"));
 }
 
+// For programs that show the question: set ONSLICER_KEEP to a folder and run "[.sample]".
+TEST_CASE("Make the sample projects with the name of a linked part", "[.sample]")
+{
+    const char *const keep = std::getenv("ONSLICER_KEEP");
+    REQUIRE(keep);
+    const std::string dir = std::string(keep) + "/same-name/";
+    boost::filesystem::create_directories(dir + "longer");
+    const auto write = [&dir](const std::string &name, bool known, const std::vector<std::pair<Shape, bool>> &others, bool kept) {
+        const Folder folder;
+        write_file(dir + name + ".3mf", read_file(make(folder, known, others, kept, { known ? "guid-linked-0" : Gone }, {})));
+    };
+    write("beside-the-linked-part", true, { { Shape::Other, false } }, true);
+    write("linked-part-gone", false, { { Shape::Other, true } }, true);
+    write("linked-part-gone-two", false, { { Shape::Other, true }, { Shape::New, true } }, true);
+    write("linked-part-gone-no-mesh-file", false, { { Shape::Other, true } }, false);
+    REQUIRE(its_write_stl_binary((dir + "longer/" + File).c_str(), "", bracket(52)));
+}
+
 TEST_CASE("The answer about a name on the command line", "[onslicer][links][same-name][cli]")
 {
     const Folder      folder;
