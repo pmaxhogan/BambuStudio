@@ -624,6 +624,10 @@ static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::
                 keep.moved_part            = Recut::MovedPart::KeepPlane;
                 follow.moved_part          = Recut::MovedPart::FollowPart;
                 const Recut::Choice choice = Recut::choice(plan_with(keep), plan_with(follow), recipe, paths);
+                if (!choice.possible) {
+                    show_error(&plater, cannot + "\n\n" + from_u8(choice.moved + "\n" + choice.keep + "\n" + choice.follow));
+                    return false;
+                }
                 const auto          stay   = ask_moved(plater, choice);
                 if (!stay)
                     return true;
