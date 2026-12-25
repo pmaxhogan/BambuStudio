@@ -10,6 +10,7 @@
 #include "OpenProjects.hpp"
 #include "Paint.hpp"
 #include "Plates.hpp"
+#include "Save.hpp"
 #include "Verify.hpp"
 
 #include <algorithm>
@@ -225,8 +226,7 @@ public:
             out["status"] = "unchanged";
         else {
             // Also in a dry run, so that everything that can go wrong does.
-            const bool in_place = m_options.output.empty();
-            check_paths_to_write(in_place ? boost::filesystem::canonical(m_path).string() : m_options.output, in_place, m_options.backup_folder);
+            target().check_paths();
             write_entries();
             out["added"]    = m_new.empty() ? Json::array() : new_objects_json(m_new, m_places, *m_grid);
             out["findings"] = m_findings.json();
@@ -1506,41 +1506,21 @@ private:
         return out;
     }
 
+    SaveTarget target() const { return { m_path, m_options.output, m_hash, m_options.backup_folder, m_policy.keep_backups, m_options.temp_folders, m_options.before_replace }; }
+
     void save(Json &out)
     {
-        namespace fs = boost::filesystem;
-        const bool        in_place = m_options.output.empty();
-        const std::string target   = in_place ? fs::canonical(m_path).string() : m_options.output;
-        if (!in_place && fs::exists(target))
-            throw Error("the output file exists already");
-        const std::string finished = temporary_name(target);
-        try {
-            rewrite_zip(m_project.zip(), finished, m_zip);
-            if (m_after.boxes.empty())
-                m_after = describe(m_project);
-            verify_with_loader(finished, without_dropped(m_after));
-            if (!m_cuts.pieces.empty())
-                verify_cuts(finished, m_cut_files, m_policy);
-            const std::string hash = sha256(read_file(finished));
-            if (in_place) {
-                // The check at the start may be some seconds old.
-                if (!open_in(m_path, m_options.temp_folders).empty())
-                    throw ProjectOpenError();
-                SaveOptions options;
-                options.before_replace = m_options.before_replace;
-                options.backup_folder = m_options.backup_folder;
-                options.keep_backups  = m_policy.keep_backups;
-                out["backup"]         = replace_project(finished, target, m_hash, options);
-            } else
-                fs::rename(finished, target);
-            out["output"]       = target;
-            out["sha256_after"] = hash;
-            out["status"]       = "written";
-        } catch (...) {
-            boost::system::error_code ec;
-            fs::remove(finished, ec);
-            throw;
-        }
+        save_project(
+            target(),
+            [this](const std::string &finished) {
+                rewrite_zip(m_project.zip(), finished, m_zip);
+                if (m_after.boxes.empty())
+                    m_after = describe(m_project);
+                verify_with_loader(finished, without_dropped(m_after));
+                if (!m_cuts.pieces.empty())
+                    verify_cuts(finished, m_cut_files, m_policy);
+            },
+            out);
     }
 
     const std::string    m_path;

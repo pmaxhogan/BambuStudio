@@ -10,6 +10,7 @@ default values and levels of the policy (`--set`, `--policy`, `policy`).
     onslicer-cli inspect <project.3mf> [--source <mesh.stl>]...
     onslicer-cli create  <new.3mf> --template <project.3mf> --mesh <mesh.stl>[*copies]... [options]
     onslicer-cli update  <project.3mf> --part <part>=<mesh.stl>... [--add <mesh.stl>[*copies]]... [options]
+    onslicer-cli strip   <project.3mf> [--output <new.3mf>] [--backup-dir <folder>] [--dry-run]
     onslicer-cli --version | --help
 
 Stdout always has exactly one JSON object, except for `--help`. A usage error also prints a line on stderr. Unknown
@@ -25,7 +26,7 @@ fields, finding codes and actions must be ignored by the caller. Mesh files are 
 | 2 | wrong usage | the same with `code` "usage" |
 | 3 | refused | `status` refused, see `findings` |
 | 4 | needs a decision (`update`) | `status` needs-decision, see `decision` |
-| 5 | Bambu Studio has the project open (`update`) | `status` project-open, or an error with `code` "project-open" when it was opened during the update |
+| 5 | Bambu Studio has the project open (`update`, `strip`) | `status` project-open, or an error with `code` "project-open" when it was opened during the update |
 
 With 1 to 5 nothing was written. When several apply, 5 comes before 3, and 3 before 4. The `code` of an error is
 "project-changed" (somebody saved the project during the update: inspect it again and retry), "project-open", "usage"
@@ -92,6 +93,7 @@ holds for all cut parts of the call.
 |---|---|---|
 | `--part <part>=<file>` | update | see above |
 | `--mesh <file>` | update | see above |
+| `--output <file>`, `--backup-dir <folder>`, `--dry-run` | strip | (2) as for `update` |
 | `--mesh <file>[*n]` | create | one object per file, with n copies |
 | `--old-part <part>=<file>`, `--old-mesh <file>` | update | what the part was made from; only needed when the project has no copy of it |
 | `--when-moved stay` or `follow` | update | the answer to exit code 4 about "moved"; it holds for all parts of the call |
@@ -188,6 +190,20 @@ cut may end up in the wrong place.
 
 (2) `objects[].parts[]` has `name`, `guid`, `mesh_entry`, `triangles` and `center` of each part. For an object with several parts
 the same fields of the object itself are null.
+
+## Output of strip (2)
+
+`strip` removes what Onslicer wrote into a project, for a project that is shared: with only one piece of a cut part in it, the
+whole part is still there, for later updates. What goes is everything below `Auxiliaries/Onshape/` and `Auxiliaries/.recut/`,
+and the metadata of the model whose name begins with `Onslicer`. All other entries keep their bytes. The parts stay as they
+are, with their names, and the app opens the project like any other. It cannot be updated from Onshape any more. None of the
+removed data is read, so `strip` also helps with a project whose link data is damaged.
+
+`status` (written, planned, unchanged, project-open), `level`, `schema` ("onslicer.strip/1"), `path`, `sha256_before`,
+`removed` with `entries[]` (`name`, `size`) and `metadata[]` (names), `findings[]`, and when written `output`, `sha256_after` and
+`backup` (not with `--output`). With `--output` a file is written also when there was nothing to remove.
+
+**The backup still has everything**, and so have older backups in `.onslicer/backups`. Do not share that folder.
 
 ## Output of inspect
 

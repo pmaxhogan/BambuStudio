@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks `onslicer-cli update` and `create` on real projects, which stay on this computer.
+"""Checks `onslicer-cli update`, `create` and `strip` on real projects, which stay on this computer.
 
   ONSLICER_CORPUS=<folder>[:<folder>...] check_projects.py --tool <onslicer-cli> --work <dir> [--official <app binary>]
 
@@ -9,6 +9,7 @@ Every distinct uncut mesh of every project gets a new mesh file, in three ways:
          assembly view, and nothing but the changed parts may differ. The old mesh file is given.
   create a new project with the settings of this one and two parts, one of them twice. Every setting must have the
          same bytes, and the parts must stand on their plate.
+  strip  links, a mesh file and a record are added to a copy and removed again. Every entry must have its old bytes.
   guess  the same as grow without the old mesh file. Here a refusal is a good answer ("split-part" for a body that the
          app split off a mesh), and so is a part that was placed by the
          wrong half when the project does not say where the part was ("center-from-geometry").
@@ -112,12 +113,44 @@ def check_create(tool, official, folder, template, digest):
     return digest, "written", findings, problems + (app_problems(official, folder, out) if official else [])
 
 
+def check_strip(tool, official, folder, project, digest):
+    full, out, link, mesh = [os.path.join(folder, n) for n in ("full.3mf", "out.3mf", "link.json", "mesh.stl")]
+    for old in (full, out):
+        if os.path.exists(old):
+            os.remove(old)
+    with open(link, "w") as f:
+        json.dump({"schema": "onslicer.link/1", "project_id": "p_1", "links": []}, f)
+    write_stl(mesh, wedge(30, 20, 10))
+    add = ["--link-data", link, "--auxiliary", "Onshape/src/l_0.stl=" + mesh, "--auxiliary", ".recut/src-0.stl=" + mesh, "--metadata", "OnslicerRecut={}", "--output", full]
+    outcomes = []
+    for args in (["update", project] + add, ["strip", full, "--output", out]):
+        r = subprocess.run([tool] + args + ["--temp-dir", folder], capture_output=True, timeout=300)
+        try:
+            outcomes.append(json.loads(r.stdout))
+        except ValueError:
+            return digest, "crash %d" % r.returncode, {}, []
+        if outcomes[-1]["status"] != "written":
+            return digest, args[0] + " " + outcomes[-1]["status"] + " " + outcomes[-1].get("error", ""), {}, []
+    problems, before, after = [], zipfile.ZipFile(project), zipfile.ZipFile(out)
+    if len(outcomes[1]["removed"]["entries"]) != 3 or len(outcomes[1]["removed"]["metadata"]) != 2:
+        problems.append("removed something else")
+    if before.namelist() != after.namelist():
+        problems.append("other entries")
+    else:
+        problems += ["entry differs: " + os.path.dirname(n) for n in before.namelist() if before.read(n) != after.read(n)]
+    # The app does not export a sliced file without any object, changed or not.
+    loads = official and b"<item " in before.read("3D/3dmodel.model")
+    return digest, "written", {}, problems + (app_problems(official, folder, out) if loads else [])
+
+
 def check(job):
     tool, official, work, mode, path, digest = job
     folder = os.path.join(work, digest + "-" + mode)
     os.makedirs(folder, exist_ok=True)
     if mode == "create":
         return check_create(tool, official, folder, path, digest)
+    if mode == "strip":
+        return check_strip(tool, official, folder, path, digest)
     before = fidelity.Archive(path)
     before.corners = {}
     text = before.text("Metadata/cut_information.xml") or b"<objects/>"
@@ -215,7 +248,7 @@ def main():
     parser.add_argument("--work", required=True)
     parser.add_argument("--official")
     parser.add_argument("--jobs", type=int, default=6)
-    parser.add_argument("--modes", default="same,grow,guess,create")
+    parser.add_argument("--modes", default="same,grow,guess,create,strip")
     args = parser.parse_args()
     jobs, seen = [], set()
     for folder in filter(None, os.environ.get("ONSLICER_CORPUS", "").split(os.pathsep)):
