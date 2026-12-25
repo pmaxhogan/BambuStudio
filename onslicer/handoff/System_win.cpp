@@ -91,7 +91,7 @@ std::optional<std::string> connect_app()
     return std::string("bambu-connect");
 }
 
-bool run(const Command &command, std::string &error)
+bool run(const Command &command, const LateFailure &, std::string &error)
 {
     if (command.program.empty()) {
         const std::wstring url = widen_utf8(command.arguments.front());

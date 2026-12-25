@@ -51,6 +51,9 @@ struct Command
 
 enum class Platform { MacOS, Windows };
 
+// The program was started, but told later that it could not do its work. Called from another thread, or never.
+using LateFailure = std::function<void(const std::string &error)>;
+
 // `app` is where the target is installed. Bambu Connect on Windows is only known by its URL scheme.
 Command open_command(Platform platform, Target target, const std::string &app, const std::string &file, const std::string &name);
 
@@ -70,15 +73,16 @@ struct System
     std::function<std::vector<StudioCandidate>()>   studio_candidates;
     std::function<std::optional<std::string>()>     connect_app;
     std::function<bool(const std::string &)>        exists;
-    std::function<bool(const Command &, std::string &error)> run;
+    // Does not wait for the program.
+    std::function<bool(const Command &, const LateFailure &, std::string &error)> run;
 };
 System this_computer();
 
 // Where the target is, or nothing. `configured` is a path from the settings file and wins when it exists.
 std::optional<std::string> find_target(const System &system, Target target, const std::string &configured = {});
 
-// Opens `file` in `target`. On failure `error` says why, for the log.
-bool open_in_target(const System &system, Target target, const std::string &app, const std::string &file, const std::string &name, std::string &error);
+// Opens `file` in `target` and returns at once. On failure `error` says why, for the log.
+bool open_in_target(const System &system, Target target, const std::string &app, const std::string &file, const std::string &name, std::string &error, const LateFailure &late = {});
 
 }} // namespace Slic3r::Onslicer
 

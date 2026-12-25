@@ -83,16 +83,26 @@ Target ask_target(wxWindow *parent)
     return target;
 }
 
-void open_file(wxWindow *parent, Target target, const std::string &app, const std::string &file, const std::string &name)
+void tell_not_started(wxWindow *parent, Target target, const std::string &error)
 {
-    std::string  error;
-    wxBusyCursor wait;
-    if (open_in_target(this_computer(), target, app, file, name, error)) {
-        BOOST_LOG_TRIVIAL(info) << "onslicer: handed a file to " << to_string(target);
-        return;
-    }
     BOOST_LOG_TRIVIAL(error) << "onslicer: could not hand a file to " << to_string(target) << ": " << error;
     show_message(parent, wxString::Format(_L("%s could not be started."), name_of(target)) + "\n" + from_u8(error), wxICON_ERROR);
+}
+
+void open_file(wxWindow *parent, Target target, const std::string &app, const std::string &file, const std::string &name)
+{
+    std::string error;
+    // Comes from another thread, and maybe when the app is about to end.
+    const auto late = [target](const std::string &why) {
+        if (wxTheApp == nullptr || wxGetApp().is_closing()) return;
+        wxGetApp().CallAfter([target, why] {
+            if (!wxGetApp().is_closing() && wxGetApp().mainframe) tell_not_started(wxGetApp().mainframe, target, why);
+        });
+    };
+    if (open_in_target(this_computer(), target, app, file, name, error, late))
+        BOOST_LOG_TRIVIAL(info) << "onslicer: handed a file to " << to_string(target);
+    else
+        tell_not_started(parent, target, error);
 }
 
 // The file to hand over, or an empty string after a message.
