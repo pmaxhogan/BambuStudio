@@ -234,7 +234,16 @@ bool starts(const fs::path &app, std::string &error)
         return false;
     }
     ChildProcess trial;
-    if (!trial.start({ path_to_utf8(program), "--help" }, error, path_to_utf8(app.parent_path()), true))
+#ifdef _WIN32
+    // The trial inherits this: when a library is missing it then ends with an error code. Otherwise Windows shows a window
+    // and waits for a click.
+    const UINT before = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
+#endif
+    const bool started = trial.start({ path_to_utf8(program), "--help" }, error, path_to_utf8(app.parent_path()), true);
+#ifdef _WIN32
+    SetErrorMode(before);
+#endif
+    if (!started)
         return false;
     const std::optional<int> code = trial.wait(180.);
     if (code.value_or(-1) == 0)
