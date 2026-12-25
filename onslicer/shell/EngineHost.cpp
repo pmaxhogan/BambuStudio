@@ -101,15 +101,19 @@ EngineStatus EngineHost::status() const
     return m_status;
 }
 
-void EngineHost::set_project(const std::string &path, bool dirty, bool active)
+void EngineHost::set_project(const std::string &path, bool dirty, bool active, const std::string &links)
 {
-    const json                  message{ { "path", path.empty() ? json() : json(path) }, { "dirty", dirty }, { "active", active } };
+    json message{ { "path", path.empty() ? json() : json(path) }, { "dirty", dirty }, { "active", active } };
+    if (!links.empty())
+        message.update(json::parse(links));
     const std::string           text = message.dump(-1, ' ', false, json::error_handler_t::replace);
     std::lock_guard<std::mutex> lock(m_mutex);
     if (text == m_project)
         return;
     m_project      = text;
     m_project_sent = false;
+    m_hurry        = true;
+    m_wake.notify_all();
 }
 
 void EngineHost::send_project(const EngineStatus &status)
@@ -156,6 +160,14 @@ bool EngineHost::wait_stop(milliseconds time)
 {
     std::unique_lock<std::mutex> lock(m_mutex);
     return m_wake.wait_for(lock, time, [this] { return m_stop; });
+}
+
+bool EngineHost::wait_stop_or_project(milliseconds time)
+{
+    std::unique_lock<std::mutex> lock(m_mutex);
+    m_wake.wait_for(lock, time, [this] { return m_stop || m_hurry; });
+    m_hurry = false;
+    return m_stop;
 }
 
 void EngineHost::run()
@@ -249,7 +261,7 @@ bool EngineHost::run_once(std::string &problem, bool &was_stable)
     }
     auto next_count = started;
     m_last_count.clear();
-    while (!wait_stop(m_config.poll)) {
+    while (!wait_stop_or_project(m_config.poll)) {
         if (!child->running()) {
             problem    = "The engine stopped.";
             was_stable = Clock::now() - started >= m_config.stable_after;

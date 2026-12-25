@@ -69,3 +69,17 @@ TEST_CASE("Project id in the link data", "[linkfile]")
     CHECK(id_of("").empty());
     fs::remove_all(folder);
 }
+
+TEST_CASE("The links that the open project has now", "[linkfile]")
+{
+    using nlohmann::json;
+    CHECK(json::parse(current_links("", {})) == json{ { "links", json::array() }, { "withoutPart", json::array() } }); // no link data
+
+    const json        links = json::parse(R"([{"id":"l_1","applied":{"sig":"a"},"new":[1]},{"id":"l_2"},{"no":"id"},5])");
+    const std::string text  = json{ { "schema", "onslicer.link/1" }, { "links", links } }.dump();
+    CHECK(json::parse(current_links(text, {})) == json{ { "links", links }, { "withoutPart", json::array() } });
+    CHECK(json::parse(current_links(text, { "l_1", "l_2" })) == json{ { "links", links }, { "withoutPart", { "l_1", "l_2" } } });
+
+    for (const char *unknown : { R"({"schema":"onslicer.link/2","links":[]})", R"({"schema":"onslicer.link/1"})", R"({"schema":"onslicer.link/1","links":{}})", "[]", "{ broken" })
+        CHECK(current_links(unknown, {}).empty());
+}

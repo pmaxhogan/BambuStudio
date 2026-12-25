@@ -46,6 +46,7 @@ private:
     void show_text(const wxString &text, bool offer_retry);
     void on_timer();
     void report_project(bool always);
+    void tell_engine();
 
     void on_navigating(wxWebViewEvent &event);
     void on_message(wxWebViewEvent &event);

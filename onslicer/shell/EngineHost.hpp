@@ -59,13 +59,15 @@ public:
     EngineStatus status() const;
     // The project that is open in the app; an empty path is one without a file. active: the app is in front. Does not wait
     // for the engine, and does nothing when it is the same as last time.
-    void set_project(const std::string &path, bool dirty, bool active);
+    // links: from current_links(). Empty: the engine keeps what it knows.
+    void set_project(const std::string &path, bool dirty, bool active, const std::string &links);
 
 private:
     void run();
     bool run_once(std::string &problem, bool &was_stable);
     void set(EngineStatus status);
     bool wait_stop(std::chrono::milliseconds time);
+    bool wait_stop_or_project(std::chrono::milliseconds time); // ends also when there is news for the engine
     void send_project(const EngineStatus &status);
     void read_count(const EngineStatus &status);
 
@@ -78,6 +80,7 @@ private:
     bool                    m_stop = false;
     std::string             m_project; // the message for the engine
     bool                    m_project_sent = true;
+    bool                    m_hurry        = false; // m_project is another one than before
     std::string             m_last_count; // the last answer about newer parts, for m_thread only
     std::thread             m_thread;
 };

@@ -26,6 +26,7 @@
 #include "slic3r/GUI/Plater.hpp"
 #include "slic3r/GUI/Widgets/WebView.hpp"
 
+#include "LinkedParts.hpp"
 #include "PartActions.hpp"
 #include "Shell.hpp"
 #include "TemplateFile.hpp"
@@ -217,9 +218,7 @@ void OnshapePanel::on_timer()
     }
     if (!m_engine && m_status.state == EngineStatus::Stopped)
         start_engine();
-    // The engine wants to know this also while the page is not there.
-    if (const Plater *plater = wxGetApp().plater(); m_engine && plater != nullptr)
-        m_engine->set_project(into_u8(plater->get_project_filename(".3mf")), plater->is_project_dirty(), wxGetApp().IsActive());
+    tell_engine(); // also while the page is not there
     if (!m_page_ready)
         return;
     report_project(false);
@@ -227,6 +226,17 @@ void OnshapePanel::on_timer()
         m_dark = !m_dark;
         send(::Onslicer::theme_message(m_dark));
     }
+}
+
+// Asked again and again, so Undo, Redo, a reload or a deleted part needs no call of its own.
+void OnshapePanel::tell_engine()
+{
+    Plater *plater = wxGetApp().plater();
+    if (!m_engine || plater == nullptr)
+        return;
+    const LinkState state = link_state(*plater);
+    m_engine->set_project(into_u8(plater->get_project_filename(".3mf")), plater->is_project_dirty(), wxGetApp().IsActive(),
+                          ::Onslicer::current_links(state.links, state.without_part));
 }
 
 void OnshapePanel::report_project(bool always)
@@ -327,7 +337,9 @@ void OnshapePanel::handle(const HostMessage &message)
                     send(::Onslicer::apply_result_message(message.path, outcomes));
                     return;
                 }
-                send(message.type == HostMessage::AddParts ? add_parts(plater, message) : reload_linked(plater, message, m_status.data_folder));
+                const nlohmann::json result = message.type == HostMessage::AddParts ? add_parts(plater, message) : reload_linked(plater, message, m_status.data_folder);
+                tell_engine(); // before the page hears of it and asks the engine
+                send(result);
                 report_project(false);
             });
         break;

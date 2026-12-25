@@ -176,13 +176,13 @@ TEST_CASE("The engine is told the open project and asked for newer parts", "[eng
         counts.clear();
     };
 
+    const std::string path = fs::temp_directory_path().root_path().generic_string() + "a/p.3mf";
     SECTION("also after it was started again")
     {
-        const std::string path = fs::temp_directory_path().root_path().generic_string() + "a/p.3mf";
-        EngineHost        host(config, fixture.callback(), on_count);
+        EngineHost host(config, fixture.callback(), on_count);
         host.start();
         CHECK(wait_total(0).projects.empty());
-        host.set_project(path, false, true);
+        host.set_project(path, false, true, {});
         CHECK(wait_total(1).projects == std::map<std::string, int>{ { path, 1 } });
         std::this_thread::sleep_for(milliseconds(200));
         CHECK(counts.size() == 2); // the same answer comes once
@@ -191,8 +191,27 @@ TEST_CASE("The engine is told the open project and asked for newer parts", "[eng
         get(first, "/crash", first.token);
         fixture.wait(EngineStatus::Running, 2);
         CHECK(wait_total(1).projects.size() == 1);
-        host.set_project("", true, true);
+        // The stand-in finds a newer part for each link that it was told and that has a part.
+        const std::string three = R"({"links":[{"id":"l_1","name":"a \"b\""},{"id":"l_2"},{"id":"l_3"}],"withoutPart":)";
+        host.set_project(path, true, true, three + "[]}");
+        CHECK(wait_total(3).projects == std::map<std::string, int>{ { path, 3 } });
+        host.set_project(path, true, true, three + R"(["l_2"]})"); // only the links are other ones
+        wait_total(2);
+        host.set_project(path, false, true, R"({"links":[],"withoutPart":[]})");
         wait_total(0);
+        host.set_project("", true, true, {});
+    }
+    SECTION("at once")
+    {
+        config.poll = std::chrono::seconds(4);
+        EngineHost host(config, fixture.callback(), on_count);
+        host.start();
+        fixture.wait(EngineStatus::Running);
+        std::this_thread::sleep_for(milliseconds(100));
+        const auto        asked = std::chrono::steady_clock::now();
+        host.set_project(path, false, true, {});
+        wait_total(1);
+        CHECK(std::chrono::steady_clock::now() - asked < std::chrono::seconds(2));
     }
     SECTION("an engine that does not know these messages keeps running")
     {
@@ -200,7 +219,7 @@ TEST_CASE("The engine is told the open project and asked for newer parts", "[eng
         EngineHost host(config, fixture.callback(), on_count);
         host.start();
         const EngineStatus running = fixture.wait(EngineStatus::Running);
-        host.set_project("", false, false);
+        host.set_project("", false, false, {});
         std::this_thread::sleep_for(milliseconds(300));
         CHECK(counts.empty());
         CHECK(get(running, "/api/health", running.token) == 200);

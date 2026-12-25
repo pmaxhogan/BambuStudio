@@ -146,17 +146,27 @@ int main(int argc, char **argv)
             reply.body() = request.body();
         else if (target == "/api/host/open-project" && request.method() == http::verb::post) {
             project      = request.body();
+            std::cerr << "project " << project << std::endl;
             reply.body() = "{}";
         } else if (target == "/api/host/status" && mode != "old") {
-            // Finds one newer part as soon as a project with a file is open.
+            // Finds one newer part as soon as a project with a file is open, or one for each link with a part, once it is told the links.
             // With ONSLICER_STUB_FRONT=<n> it wants to be shown from the n-th answer on.
             static int   answers = 0;
             const char * from    = std::getenv("ONSLICER_STUB_FRONT");
             const std::string front = from != nullptr && ++answers >= std::atoi(from) ? ",\"toFront\":1" : ",\"toFront\":0";
             const size_t start = project.find("\"path\":\"");
             const size_t end   = start == std::string::npos ? start : project.find('"', start + 8);
-            reply.body()       = (end == std::string::npos ? "{\"updatesAvailable\":0,\"perProject\":[]" :
-                                                             "{\"updatesAvailable\":1,\"perProject\":[{" + project.substr(start, end - start + 1) + ",\"count\":1}]") + front + "}";
+            const auto times = [](const std::string &text, const char *what) {
+                int count = 0;
+                for (size_t at = text.find(what); at != std::string::npos; at = text.find(what, at + 1))
+                    ++count;
+                return count;
+            };
+            const size_t without = project.find("\"withoutPart\":");
+            const int    found   = without == std::string::npos ? 1 : times(project, "\"id\":\"") - times(project.substr(without), "\"l_");
+            const std::string count = std::to_string(found);
+            reply.body()       = (end == std::string::npos || found == 0 ? "{\"updatesAvailable\":0,\"perProject\":[]" :
+                                                             "{\"updatesAvailable\":" + count + ",\"perProject\":[{" + project.substr(start, end - start + 1) + ",\"count\":" + count + "}]") + front + "}";
         } else if (target == "/api/stub/messages") {
             // For tests without a hand on the mouse: a JSON list of {type, payload} that the page sends by itself.
             const char *messages = std::getenv("ONSLICER_STUB_MESSAGES");
