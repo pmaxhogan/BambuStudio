@@ -362,11 +362,22 @@ static std::string make_old_split(const Folder &folder, How how)
     return out;
 }
 
+// Opened and saved again. Then the app says that all parts without a source file come from the project.
+static void save_again(const std::string &project)
+{
+    LoadedProject app(project);
+    save(app.model, project + ".new");
+    boost::filesystem::rename(project + ".new", project);
+    REQUIRE(boost::algorithm::iends_with(Project(project).objects()[0].parts[0].setting("source_file")->value, ".3mf"));
+}
+
 TEST_CASE("A split without a record follows when the old mesh file is given", "[onslicer][split]")
 {
     const Folder               folder;
     const How                  how     = GENERATE(How::Parts, How::Objects);
     const std::string          project = make_old_split(folder, how);
+    if (GENERATE(false, true))
+        save_again(project);
     const auto                 before  = boxes(project);
     const indexed_triangle_set was     = all_of({ tall(), flat(), small() });
     const std::string          old = folder.stl(File, was, "old"), stl = folder.stl(File, all_of({ flat(), tall(24.), small() }));

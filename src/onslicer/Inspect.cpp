@@ -215,7 +215,7 @@ Json inspect(const std::string &path, const InspectOptions &options)
             const int link      = links.find({ part.uuid, part.name });
             source["link"]      = link < 0 ? Json() : Json(links.id(link));
             source["split_from"] = Json();
-            if (source["computed_offset"].is_null() && part.type == "normal_part" && !part.setting("source_file")) {
+            if (source["computed_offset"].is_null() && part.type == "normal_part" && !has_source_file(part)) {
                 const std::string parent = split_parent(project, part);
                 const auto        look   = [&](const SourceMesh &file, const std::string &from) {
                     const SplitBodies found = find_bodies(its, file, options.mesh_tolerance);
