@@ -147,7 +147,7 @@ const std::map<std::string, std::string> &Findings::default_levels()
             { "old-mesh-differs", "refuse" },     // the old mesh file is not the mesh in the project
             { "center-unverified", "refuse" },    // see Policy::old_center
             { "center-from-geometry", "warn" },   // the old position was found by comparing the meshes
-            { "different-part", "refuse" },       // another part, a turned export or another unit
+            { "different-part", "refuse" },       // another part, a turned export or another unit; warn when the part is named by guid
             { "moved-in-file", "info" },          // see Policy::moved; somebody has decided
             { "volume-changed", "warn" },         // by more than Policy::volume_change
             { "paint-dropped", "warn" },
@@ -160,6 +160,8 @@ const std::map<std::string, std::string> &Findings::default_levels()
             { "brim-ears", "warn" },              // ears stay at their place, which may be off the new part
             { "off-plate", "warn" },              // a part left the plate
             { "overlap", "warn" },                // boxes of two objects overlap that did not before
+            { "plates-moved", "info" },
+            { "loose-object", "warn" },           // was on no plate, and a new plate is there now
             { "too-large", "refuse" },            // a new part does not fit on any plate
             { "stale-gcode", "info" },            // sliced results were removed
             { "stale-thumbnails", "info" },       // pictures show the old part until the next save
@@ -178,7 +180,7 @@ const std::vector<Recut::Reason> &cut_reasons()
 {
     using R = Recut::Reason;
     static const std::vector<R> reasons{ R::ContourCut,      R::SelfCheckFailed, R::AnchorNotSupported, R::AnchorUndecided, R::InferredCut,     R::InferredAmbiguous, R::StockCutBroken,  R::AnotherPart, R::SurfaceChanged,
-                                         R::PartMoved,       R::NewBodies,       R::BodyMissing,        R::SourceNotClosed, R::OldSourceMissing, R::PieceEdited,      R::PieceAmbiguous,  R::PieceMissing,
+                                         R::PartMoved,       R::PartGrew,        R::NewBodies,       R::BodyMissing,        R::SourceNotClosed, R::OldSourceMissing, R::PieceEdited,      R::PieceAmbiguous,  R::PieceMissing,
                                          R::PieceEmpty,      R::PieceNotClosed,  R::SectionOutline,     R::SectionChanged,  R::ShellCount,      R::VolumeChanged,     R::ConnectorSticksOut, R::ConnectorNearEdge };
     return reasons;
 }

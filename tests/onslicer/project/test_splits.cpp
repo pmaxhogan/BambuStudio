@@ -22,8 +22,8 @@ indexed_triangle_set both(indexed_triangle_set a, const indexed_triangle_set &b)
     return a;
 }
 
-indexed_triangle_set large() { return block({ 5, 5, 0 }, { 45, 35, 10 }); }
-indexed_triangle_set small(float height = 12) { return block({ 60, 5, 0 }, { 70, 15, height }); }
+indexed_triangle_set large_body() { return block({ 5, 5, 0 }, { 45, 35, 10 }); }
+indexed_triangle_set small_body(float height = 12) { return block({ 60, 5, 0 }, { 70, 15, height }); }
 
 // As "split to parts" and "split to objects" leave the project: no word about a source file.
 void remove_sources(const std::string &project)
@@ -45,7 +45,7 @@ void remove_sources(const std::string &project)
 
 std::string split_project(const Folder &folder)
 {
-    const std::string project = make_project(folder, "p.3mf", { { "x.stl_1", { { "x.stl_1", large() } }, { on_bed(large(), place({ 50, 50, 0 })) } }, { "x.stl_2", { { "x.stl_2", small() } }, { on_bed(small(), place({ 120, 50, 0 })) } } });
+    const std::string project = make_project(folder, "p.3mf", { { "x.stl_1", { { "x.stl_1", large_body() } }, { on_bed(large_body(), place({ 50, 50, 0 })) } }, { "x.stl_2", { { "x.stl_2", small_body() } }, { on_bed(small_body(), place({ 120, 50, 0 })) } } });
     remove_sources(project);
     return project;
 }
@@ -69,23 +69,23 @@ TEST_CASE("Bodies of a mesh that was split are recognized", "[onslicer][splits]"
 
     // The mesh file proves it and gives the position.
     InspectOptions look;
-    look.sources = { folder.stl("x.stl", both(large(), small())) };
+    look.sources = { folder.stl("x.stl", both(large_body(), small_body())) };
     parts        = inspect(project, look)["objects"];
     for (size_t o = 0; o < 2; ++o) {
         const Json source = parts[o]["parts"][0]["source"];
         CHECK(source["split_from"] == Json{ { "mesh", "x.stl" }, { "by", "mesh" }, { "bodies", { o + 1 } }, { "of", 2 } });
         CHECK(source["computed_from"] == "x.stl");
         CHECK(source["cut_from"].is_null());
-        const Vec3d center = center_of(o == 0 ? large() : small());
+        const Vec3d center = center_of(o == 0 ? large_body() : small_body());
         for (int i = 0; i < 3; ++i)
             CHECK(source["computed_offset"][size_t(i)].get<double>() == Approx(center[i]));
     }
 
     // Two bodies that are alike: nobody knows which one it is, so there is no position.
-    indexed_triangle_set twin = small();
+    indexed_triangle_set twin = small_body();
     for (stl_vertex &v : twin.vertices)
         v.y() += 50.f;
-    look.sources      = { folder.stl("x.stl", both(both(large(), small()), twin)) };
+    look.sources      = { folder.stl("x.stl", both(both(large_body(), small_body()), twin)) };
     const Json source = inspect(project, look)["objects"][1]["parts"][0]["source"];
     CHECK(source["split_from"]["bodies"] == Json::array({ 2, 3 }));
     CHECK(source["computed_offset"].is_null());
@@ -114,7 +114,7 @@ TEST_CASE("A body that was split off never becomes the whole mesh", "[onslicer][
     const std::string project = split_project(folder);
     const auto        old     = contents(project);
     // The first body has most of the surface, so the comparison of the meshes would let it pass.
-    const std::string whole = folder.stl("x.stl", both(large(), small(13)));
+    const std::string whole = folder.stl("x.stl", both(large_body(), small_body(13)));
     UpdateOptions     options;
     SECTION("by the name of the file")
     {
@@ -139,7 +139,7 @@ TEST_CASE("A body that was split off never becomes the whole mesh", "[onslicer][
         const std::string named = folder.file("named.3mf");
         rewrite_zip(ZipReader(project), named, changes);
         options.replacements = { { whole, "body 1" } };
-        options.old_meshes   = { { folder.stl("x.stl", both(large(), small()), "old"), "body 1" } };
+        options.old_meshes   = { { folder.stl("x.stl", both(large_body(), small_body()), "old"), "body 1" } };
         const Json result    = update(named, options);
         CHECK(result["status"] == "refused");
         CHECK(codes(result) == std::vector<std::string>{ "split-part refuse" });
@@ -150,17 +150,17 @@ TEST_CASE("A body that was split off never becomes the whole mesh", "[onslicer][
 TEST_CASE("Whole parts beside bodies that were split off", "[onslicer][splits]")
 {
     const Folder folder;
-    const auto   before = both(large(), small()), after = both(large(), small(13));
+    const auto   before = both(large_body(), small_body()), after = both(large_body(), small_body(13));
     // A part that gets a second body is not a split part, even though its old mesh is one body of the new file.
-    const std::string grown = make_project(folder, "grown.3mf", { { "x.stl", { { "x.stl", large() } }, { on_bed(large(), place({ 50, 50, 0 })) } } });
+    const std::string grown = make_project(folder, "grown.3mf", { { "x.stl", { { "x.stl", large_body() } }, { on_bed(large_body(), place({ 50, 50, 0 })) } } });
     UpdateOptions     options;
     options.replacements = { { folder.stl("x.stl", after), {} } };
-    options.old_meshes   = { { folder.stl("x.stl", large(), "old"), {} } };
+    options.old_meshes   = { { folder.stl("x.stl", large_body(), "old"), {} } };
     options.dry_run      = true;
     CHECK(update(grown, options)["status"] == "planned");
 
     // The whole one is updated, and the caller hears about the other one.
-    const std::string mixed = make_project(folder, "mixed.3mf", { { "x.stl", { { "x.stl", before } }, { on_bed(before, place({ 50, 50, 0 })) } }, { "x.stl_2", { { "x.stl_2", small() } }, { on_bed(small(), place({ 120, 120, 0 })) } } });
+    const std::string mixed = make_project(folder, "mixed.3mf", { { "x.stl", { { "x.stl", before } }, { on_bed(before, place({ 50, 50, 0 })) } }, { "x.stl_2", { { "x.stl_2", small_body() } }, { on_bed(small_body(), place({ 120, 120, 0 })) } } });
     std::string       config = Project(mixed).zip().read(Config);
     const size_t      second = config.find("x.stl_2");
     for (size_t at = config.find("<metadata key=\"source_", second); at != std::string::npos; at = config.find("<metadata key=\"source_", at))
