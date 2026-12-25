@@ -23,6 +23,7 @@ struct Replacement
 {
     std::string mesh_file;
     // Empty = the parts with the name of the file. Else a part name, "guid:<guid>" or "part:<object id>/<index>".
+    // "cut:<name>" = the pieces that were cut from the file with this name in the record of the cuts.
     std::string part;
 };
 

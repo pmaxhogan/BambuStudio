@@ -27,7 +27,16 @@ std::string mesh_to_xml_with_paint(const indexed_triangle_set &its, const Mesh &
     if (!volume->set_mesh_keep_paint(TriangleMesh(its)))
         throw Error("cannot move the paint to the new mesh");
 
-    std::string  text  = mesh_to_xml(its), out;
+    return mesh_to_xml_with_paint(*volume);
+}
+
+std::string mesh_to_xml_with_paint(const ModelVolume &volume, bool with_paint)
+{
+    const indexed_triangle_set &its = volume.mesh().its;
+    std::string                 text = mesh_to_xml(its), out;
+    if (!with_paint)
+        return text;
+    const std::array<const FacetsAnnotation *, 4> layers{ &volume.supported_facets, &volume.seam_facets, &volume.mmu_segmentation_facets, &volume.fuzzy_skin_facets };
     const size_t begin = text.find("<triangles>");
     out.reserve(text.size());
     out.append(text, 0, begin);
@@ -36,7 +45,7 @@ std::string mesh_to_xml_with_paint(const indexed_triangle_set &its, const Mesh &
         const size_t end = text.find("/>", at);
         out.append(text, at, end - at);
         for (size_t layer = 0; layer < 4; ++layer)
-            if (const std::string paint = layers()[layer]->get_triangle_as_string(int(i)); !paint.empty())
+            if (const std::string paint = layers[layer]->get_triangle_as_string(int(i)); !paint.empty())
                 out += " " + std::string(PaintLayers[layer]) + "=\"" + paint + "\"";
         out += "/>";
         at = end + 2;
