@@ -165,6 +165,7 @@ const std::map<std::string, std::string> &Findings::default_levels()
             { "layer-heights", "warn" },          // variable layer heights are ignored after a change of height
             { "layer-ranges", "warn" },           // height ranges stay at the old heights
             { "brim-ears", "warn" },              // ears stay at their place, which may be off the new part
+            { "settings-incomplete", "warn" },    // see check_settings()
             { "off-plate", "warn" },              // a part left the plate
             { "overlap", "warn" },                // boxes of two objects overlap that did not before
             { "plates-moved", "info" },
@@ -201,6 +202,19 @@ std::string Findings::level_of(const std::string &code, const Policy &policy)
 {
     const auto set = policy.levels.find(code);
     return set != policy.levels.end() ? set->second : default_levels().at(code);
+}
+
+void check_settings(const std::string &project_settings, Findings &findings)
+{
+    const Json settings = Json::parse(project_settings, nullptr, false);
+    Json       missing  = Json::array();
+    for (const char *key : { "printer_settings_id", "print_settings_id", "filament_settings_id", "filament_diameter", "nozzle_diameter", "printable_height" }) {
+        const auto value = settings.is_object() ? settings.find(key) : settings.end();
+        if (!settings.is_object() || value == settings.end() || value->is_null() || (value->is_array() && value->empty()))
+            missing.push_back(key);
+    }
+    if (!missing.empty())
+        findings.add("settings-incomplete", "the official app may not be able to open this project: its print settings are incomplete", Json{ { "missing", missing } });
 }
 
 bool Findings::refuses(const std::string &code) const { return level_of(code, m_policy) == "refuse"; }

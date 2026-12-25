@@ -6,6 +6,7 @@ set_property(TARGET onslicer_roundtrip PROPERTY FOLDER "tests")
 # Headless project tool, on projects that the tests make themselves.
 add_executable(onslicer_project_tests
     ../../libslic3r/cut_mesh_catch_main.cpp
+    cli.hpp
     fixtures.hpp
     test_add.cpp
     test_basics.cpp
@@ -27,6 +28,8 @@ add_test(NAME onslicer_cli_starts COMMAND onslicer-cli --help)
 add_test(NAME onslicer_cli_inspects COMMAND onslicer-cli inspect ${CMAKE_CURRENT_SOURCE_DIR}/sample/sample.3mf)
 add_test(NAME onslicer_cli_plans COMMAND onslicer-cli update ${CMAKE_CURRENT_SOURCE_DIR}/sample/sample.3mf
     --mesh ${CMAKE_CURRENT_SOURCE_DIR}/sample/bracket.stl --dry-run)
+add_test(NAME onslicer_cli_creates COMMAND ${CMAKE_COMMAND} -DCLI=$<TARGET_FILE:onslicer-cli> -DSAMPLE=${CMAKE_CURRENT_SOURCE_DIR}/sample
+    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/created.3mf -P ${CMAKE_CURRENT_SOURCE_DIR}/create_and_inspect.cmake)
 
 target_compile_definitions(onslicer_project_tests PRIVATE
     ONSLICER_TRI_SET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tri_set"
