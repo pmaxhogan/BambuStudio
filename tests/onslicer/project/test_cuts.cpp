@@ -46,6 +46,7 @@ std::string save(Model &model, const std::string &path)
     params.config   = &config;
     params.strategy = SaveStrategy::Zip64 | SaveStrategy::Silence | SaveStrategy::SplitModel | SaveStrategy::ShareMesh;
     REQUIRE(store_bbs_3mf(params));
+    model.set_backup_path("detach"); // or a thread in the background deletes the folder together with TempFolder
     return path;
 }
 
