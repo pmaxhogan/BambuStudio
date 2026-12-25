@@ -160,8 +160,11 @@ public:
           m_links(!options.extras.link_data.empty() ? options.extras.link_data : m_project.zip().has(LinkDataEntry) ? m_project.zip().read(LinkDataEntry) : std::string())
     {
         // The caller does not have to know where the project keeps its mesh files.
-        if (!options.extras.link_data.empty() && m_project.zip().has(LinkDataEntry))
-            m_inherited = m_links.inherit_source_entries(LinkData(m_project.zip().read(LinkDataEntry)));
+        if (!options.extras.link_data.empty()) {
+            const LinkData before(m_project.zip().has(LinkDataEntry) ? m_project.zip().read(LinkDataEntry) : std::string());
+            m_inherited = m_links.inherit_source_entries(before);
+            m_inherited |= m_links.adopt_source_entries(before, m_project.zip().names());
+        }
         m_same_names = leave_out_others(m_project, m_links, m_policy.mesh_tolerance);
     }
 

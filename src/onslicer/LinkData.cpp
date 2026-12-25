@@ -1,5 +1,6 @@
 #include "LinkData.hpp"
 
+#include "Centers.hpp"
 #include "Files.hpp"
 
 #include <algorithm>
@@ -140,6 +141,25 @@ bool LinkData::inherit_source_entries(const LinkData &before)
                 object_at(link(i), "applied")["src_entry"] = before.source_entry(old);
                 any = true;
             }
+    }
+    return any;
+}
+
+bool LinkData::adopt_source_entries(const LinkData &before, const std::vector<std::string> &entries)
+{
+    bool any = false;
+    for (int i = 0; i < count(); ++i) {
+        const std::string id = this->id(i), file = mesh_file(i);
+        bool              known = false;
+        for (int old = 0; old < before.count(); ++old)
+            known |= before.id(old) == id;
+        if (known || !source_entry(i).empty() || file.empty() || find_file(file) != i)
+            continue;
+        const auto entry = std::find_if(entries.begin(), entries.end(), [&file](const std::string &e) { return boost::algorithm::iequals(e, SourcesFolder + file); });
+        if (entry != entries.end()) {
+            object_at(link(i), "applied")["src_entry"] = *entry;
+            any                                        = true;
+        }
     }
     return any;
 }

@@ -172,7 +172,8 @@ follow, too, and keep their guids. (5) Where that was needed, the result says wh
 finding `split-by-place` (info), "number" with the warning `split-by-number`. A number is wrong when somebody has given the parts each other's names.
 
 (5) When all pieces from a mesh file stay as they are and the call updates other files, the link of that file keeps its version and the project
-keeps its old mesh, also when `--link-data` says something else about it.
+keeps its old mesh, also when `--link-data` says something else about it. (6) That is also so for the first link data of a project: a link that
+is new to it gets the copy that the project has under the name of the mesh file as its `src_entry`.
 
 ## Options
 
