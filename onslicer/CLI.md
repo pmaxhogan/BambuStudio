@@ -149,6 +149,14 @@ for each.
 
 `tests/onslicer/project/tri_set/` has mesh files with their fingerprints, for other implementations of `applied.fp.cad`.
 
+## Known limits
+
+- An open project is found by what the app writes down after it has read the file. A project that the app is still loading
+  is not seen as open.
+- On Windows, finding open projects has not been tried with a running app yet.
+- A connector of a cut that was made before there was a record of cuts is not removed when it no longer fits. The finding
+  `connectors-unchecked` says so.
+
 ## Findings to handle by code
 
 | Code | Meaning |
@@ -161,6 +169,7 @@ for each.
 | paint-dropped | paint on the part is lost |
 | moved-in-file, cut-part-moved | see `decision` |
 | cut-connector-sticks-out | see `dropped_connectors` |
+| connectors-unchecked | the cut was worked out from its pieces, so nobody checked whether the connectors still fit; they stay |
 
 Codes that begin with `cut-` and are not in this table are reasons of the re-cut engine (`Recut::to_string`). A dry run
 lists all codes with their levels in `policy.levels`.
