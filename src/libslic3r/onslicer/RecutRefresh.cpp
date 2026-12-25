@@ -15,11 +15,6 @@ bool RefreshPlan::has(Reason reason) const
     return std::any_of(findings.begin(), findings.end(), [reason](const Finding &f) { return f.reason == reason; });
 }
 
-namespace {
-
-struct Live { size_t object, volume; const ModelVolume *v; Match match; };
-
-// Every volume that is, or may be, a recorded piece.
 std::vector<Live> find_live(const Model &model, const Journal &journal)
 {
     std::vector<Live>  out;
@@ -42,6 +37,8 @@ std::vector<Live> find_live(const Model &model, const Journal &journal)
     std::sort(out.begin(), out.end(), [](const Live &a, const Live &b) { return std::tie(a.object, a.volume) < std::tie(b.object, b.volume); });
     return out;
 }
+
+namespace {
 
 // What to say about the size of a change. Without a finding it is a small one.
 static std::optional<Finding> judge_change(double fit, double changed, bool clear, const Options &options)
@@ -138,6 +135,15 @@ struct Planner
         return n > 1 ? volume.name : std::string();
     }
     void add_readings(int solid, int op, const ModelVolume &volume);
+    // An old cut that fits in several ways.
+    void ask_reading(int solid, int op, int output, const ModelVolume &volume)
+    {
+        add_readings(solid, op, volume);
+        std::optional<Level> level;
+        if (options.levels.count(Reason::InferredAmbiguous) == 0)
+            level = has_likely(recipe.journal.ops[op].readings) ? Level::Warn : Level::Ask;
+        find(Reason::InferredAmbiguous, solid, op, output, 0., 0., level);
+    }
     // The version that the pieces were made from. The record is ahead of them when a refresh was undone by a program
     // that knows nothing about it. A piece that a refresh did not change passes for the newer version, so the oldest
     // of all pieces counts.
@@ -338,9 +344,8 @@ void Planner::plan_pieces(const SolidPlan &solid)
                 if (seen_before && (note == Reason::InferredCut || note == Reason::InferredSplit || note == Reason::InferredAmbiguous))
                     level = Level::Silent;
                 else if (note == Reason::InferredAmbiguous) {
-                    add_readings(solid.solid, op, *l.v);
-                    if (options.levels.count(note) == 0)
-                        level = has_likely(o.readings) ? Level::Warn : Level::Ask;
+                    ask_reading(solid.solid, op, output, *l.v);
+                    continue;
                 }
                 find(note, solid.solid, op, output, 0., 0., level);
             }
@@ -465,9 +470,26 @@ void Planner::plan_splits(const SolidPlan &solid, int version, Pieces &old, Piec
             const auto                     it   = std::find_if(gens.rbegin(), gens.rend(), [version](const Generation &g) { return g.version <= version; });
             return it == gens.rend() ? gens.front() : *it;
         };
+        // Copies of a part that have their own guid: the first one stands for all.
+        std::vector<int> first(static_cast<size_t>(n));
+        for (int o = 0; o < n; ++o) {
+            auto bodies_of = [&](int output) -> const std::vector<BodyMark> & {
+                const std::vector<Generation> &gens = op.outputs[size_t(output)].gens;
+                const auto                     last = std::find_if(gens.rbegin(), gens.rend(), [version](const Generation &g) { return g.version <= version && !g.gone; });
+                return last == gens.rend() ? gens.front().bodies : last->bodies;
+            };
+            auto same = [&](int other) {
+                const std::vector<BodyMark> &a = bodies_of(o), &b = bodies_of(other);
+                return !a.empty() && a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](const BodyMark &p, const BodyMark &q) { return close_abs(p.center, q.center, 1e-3) && close_rel(p.area, q.area, 1e-4); });
+            };
+            first[size_t(o)] = o;
+            for (int other = 0; other < o && first[size_t(o)] == o; ++other)
+                if (same(other))
+                    first[size_t(o)] = other;
+        }
         for (int o = 0; o < n; ++o)
             for (int i : old.chosen({ s, o }))
-                owner[size_t(i)] = o;
+                owner[size_t(i)] = first[size_t(o)];
         const ShellLinks links = link_shells(was, is);
         double           area = 0., found = 0.;
         for (size_t i = 0; i < was.size(); ++i)
@@ -496,7 +518,7 @@ void Planner::plan_splits(const SolidPlan &solid, int version, Pieces &old, Piec
         }
         // A body that was gone for a while and is back.
         for (int o = 0; o < n; ++o)
-            if (gen_at(o).gone) {
+            if (gen_at(o).gone && first[size_t(o)] == o) {
                 const std::vector<Generation> &gens = op.outputs[size_t(o)].gens;
                 const auto                     last = std::find_if(gens.rbegin(), gens.rend(), [](const Generation &g) { return !g.gone; });
                 if (last == gens.rend() || !mesh_of(journal.solids[solid.solid].versions[last->version]))
@@ -544,6 +566,9 @@ void Planner::plan_splits(const SolidPlan &solid, int version, Pieces &old, Piec
         auto solids_in = [](const std::vector<indexed_triangle_set> &shells, const std::vector<int> &of) {
             return std::count_if(of.begin(), of.end(), [&shells](int i) { return mesh_volume(shells[size_t(i)]) > 0.; });
         };
+        for (int o = 0; o < n; ++o)
+            if (first[size_t(o)] != o)
+                mine[size_t(o)] = mine[size_t(first[size_t(o)])];
         for (int o = 0; o < n; ++o) {
             std::vector<int> &m   = mine[size_t(o)];
             const Generation  gen = gen_at(o);
@@ -597,7 +622,7 @@ void Planner::plan_splits(const SolidPlan &solid, int version, Pieces &old, Piec
         for (const Live &l : live)
             if (l.match.op == s && l.match.found() && !gen_at(l.match.output).gone &&
                 std::any_of(live.begin(), live.end(), [&](const Live &o) { return o.object == l.object && o.volume != l.volume && o.match.op == s; }))
-                next_to[{ l.match.output, l.match.generation }].push_back(&l);
+                next_to[{ first[size_t(l.match.output)], l.match.generation }].push_back(&l);
         const auto most = std::max_element(next_to.begin(), next_to.end(), [](const auto &a, const auto &b) { return a.second.size() < b.second.size(); });
         std::string base;
         int         number = 0;
@@ -790,6 +815,32 @@ RefreshPlan plan_refresh(const Model &model, const Recipe &recipe, const SourceF
     return std::move(planner.plan);
 }
 
+RefreshPlan open_readings(const Model &model, const Recipe &recipe, const Options &options)
+{
+    Planner        planner { model, recipe, options, {}, {} };
+    const Journal &journal = recipe.journal;
+    planner.plan.journal   = to_json(journal);
+    planner.live           = find_live(model, journal);
+    for (const Live &l : planner.live)
+        for (int op = l.match.op, output = l.match.output; op >= 0;) {
+            const Op &o = journal.ops[op];
+            // After the first refresh the user has seen the result.
+            if (o.outputs[output].gens.size() == 1 && std::count(o.notes.begin(), o.notes.end(), Reason::InferredAmbiguous) != 0)
+                planner.ask_reading(root_solid(journal, op, output), op, output, *l.v);
+            const Input &in = o.inputs[o.outputs[output].input];
+            op              = in.op;
+            output          = in.output;
+        }
+    return std::move(planner.plan);
+}
+
+void shift_volume(ModelVolume &volume, const Vec3d &by)
+{
+    if (volume.is_assemble_initialized())
+        volume.set_assemble_from_transform(volume.get_assemble_transformation().get_matrix() * translation_transform(by));
+    volume.set_transformation(volume.get_matrix() * translation_transform(by));
+}
+
 ApplyResult apply_refresh(Model &model, Recipe &recipe, const RefreshPlan &plan, const Options &options)
 {
     ApplyResult result;
@@ -913,7 +964,8 @@ ApplyResult apply_refresh(Model &model, Recipe &recipe, const RefreshPlan &plan,
         v->source      = ModelVolume::Source();
         v->source.mesh_offset = a.c_new;
         v->cut_info    = ModelVolume::CutInfo();
-        v->set_transformation(a.next_to->get_matrix() * translation_transform(a.c_new - a.c_old));
+        v->set_transformation(a.next_to->get_matrix());
+        shift_volume(*v, a.c_new - a.c_old);
         v->calculate_convex_hull();
         auto [guid, fresh] = guids.insert({ a.body, "" });
         if (fresh) {
@@ -929,7 +981,7 @@ ApplyResult apply_refresh(Model &model, Recipe &recipe, const RefreshPlan &plan,
         volume.commit_mesh_keep_paint(std::move(ready[i].prepared));
         // Upstream leaves the rest to the caller. center_geometry_after_creation() cannot do it: it adds the
         // shift to the volume offset without applying the rotation and scale of the volume.
-        volume.set_transformation(volume.get_matrix() * translation_transform(ready[i].by));
+        shift_volume(volume, ready[i].by);
         volume.source.mesh_offset = ready[i].c_new;
         volume.set_part_guid(next.journal.ops[plan.pieces[i].op].outputs[plan.pieces[i].output].guid);
         volume.calculate_convex_hull();

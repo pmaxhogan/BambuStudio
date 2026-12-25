@@ -111,6 +111,26 @@ static bool is_piece_name(const std::string &name, const std::string &whole)
             return false;
     return true;
 }
+// "a.stl_1" for "a.stl": the names after a split. `cut`: also "a.stl_1_A", which was cut after that.
+static bool is_split_name(const std::string &name, const std::string &whole, bool cut = false)
+{
+    if (whole.empty() || !boost::algorithm::istarts_with(name, whole))
+        return false;
+    bool number = false;
+    for (size_t i = whole.size(); i < name.size();) {
+        size_t to = i + 1;
+        while (name[i] == '_' && to < name.size() && name[to] >= '0' && name[to] <= '9')
+            ++to;
+        if (to > i + 1)
+            number = true;
+        else if (cut && name[i] == '_' && to < name.size() && (name[to] == 'A' || name[to] == 'B'))
+            ++to;
+        else
+            return false;
+        i = to;
+    }
+    return number;
+}
 static bool has_name(const ModelVolume &v, const std::string &mesh_file)
 {
     return !mesh_file.empty() && (iequals(source_name(v.source.input_file), mesh_file) || iequals(v.name, mesh_file) || is_piece_name(v.name, mesh_file));
@@ -357,6 +377,93 @@ static Vec3d old_center(const ModelVolume &v, const json &entry, const indexed_t
     return center + (by ? *by : grew.value_or(Vec3d::Zero()));
 }
 
+// The mesh that the parts of the link were made from, when the project keeps it.
+static std::optional<indexed_triangle_set> kept_mesh(const json &entry, const std::string &auxiliaries)
+{
+    const std::string name = stored_mesh(text_at(child(entry, "applied"), "src_entry"));
+    return auxiliaries.empty() || name.empty() ? std::nullopt : read_source((fs::path(auxiliaries) / name).string());
+}
+static bool has_bodies(const std::optional<indexed_triangle_set> &mesh) { return mesh && split_shells(normalized(*mesh)).size() > 1; }
+static bool is_body_of(const ModelVolume &v, const indexed_triangle_set &file, const Options &options)
+{
+    const std::optional<Located> at = locate_in_file(v.mesh().its, file, Vec3d::Zero(), options.same_vertex);
+    return at && !at->whole_file;
+}
+
+// The parts without a record that look split off from the file of the link. `kept` has several bodies, or is not known.
+static std::vector<ModelVolume *> split_off(const Model &model, const Journal &journal, const json &data, const json &entry, const std::optional<indexed_triangle_set> &kept, const Options &options)
+{
+    const std::string          mesh_file = text_at(entry, "mesh_file");
+    const std::vector<Live>    live      = find_live(model, journal);
+    std::vector<ModelVolume *> out;
+    for (const ModelObject *object : model.objects) {
+        std::vector<ModelVolume *> others;
+        bool                       any = false;
+        for (ModelVolume *v : object->volumes) {
+            if (!is_solid(*v) || std::any_of(live.begin(), live.end(), [v](const Live &l) { return l.v == v; }))
+                continue;
+            bool elsewhere = false;
+            for (const json &other : child(data, "links"))
+                elsewhere |= text_at(other, "id") != text_at(entry, "id") && ((!v->part_guid().empty() && is_bound(other, v->part_guid())) || has_name(*v, text_at(other, "mesh_file")));
+            if (elsewhere)
+                continue;
+            // Before 1.10 the program gave the number only to the object.
+            const bool split = is_split_name(v->name, mesh_file, true) || (iequals(v->name, mesh_file) && (is_split_name(object->name, mesh_file, true) || (kept && is_body_of(*v, *kept, options))));
+            any |= split;
+            if (split)
+                out.push_back(v);
+            else if (kept && source_name(v->source.input_file).empty() && is_body_of(*v, *kept, options))
+                others.push_back(v); // renamed
+        }
+        if (any)
+            out.insert(out.end(), others.begin(), others.end());
+    }
+    return out;
+}
+
+static std::string name_of(const ModelVolume &v)
+{
+    const ModelObject &object = *v.get_object();
+    return std::count_if(object.volumes.begin(), object.volumes.end(), [](const ModelVolume *w) { return is_solid(*w); }) == 1 ? object.name : v.name;
+}
+
+// The name in the recipe: another file of the same name gets a number.
+static std::string source_of(const Journal &journal, const std::string &mesh_file, const indexed_triangle_set &mesh)
+{
+    const std::string id = content_id(normalized(mesh));
+    for (int n = 1;; ++n) {
+        const std::string name = n == 1 ? mesh_file : mesh_file + "~" + std::to_string(n);
+        if (std::none_of(journal.solids.begin(), journal.solids.end(), [&](const Solid &s) { return s.file == name && s.versions.back().id != id; }))
+            return name;
+    }
+}
+
+std::vector<ModelVolume *> record_link_splits(Model &model, Recipe &recipe, const std::string &link_data, const std::vector<LinkUpdate> &updates, const std::string &auxiliaries, const Options &options)
+{
+    std::vector<ModelVolume *> marked;
+    const std::optional<json>  data = parse_links(link_data);
+    for (const LinkUpdate &update : updates) {
+        const json *entry = data ? entry_of(*data, update.link) : nullptr;
+        if (!entry)
+            continue;
+        const std::optional<indexed_triangle_set> kept = kept_mesh(*entry, auxiliaries);
+        if (!has_bodies(kept))
+            continue;
+        const std::vector<ModelVolume *> split = split_off(model, recipe.journal, *data, *entry, kept, options);
+        if (split.empty() || std::any_of(split.begin(), split.end(), [](const ModelVolume *v) { return v->get_object()->is_cut(); }))
+            continue;
+        Recipe           next = recipe;
+        const SplitParts done = adopt_split(next, split, *kept, source_of(recipe.journal, text_at(*entry, "mesh_file"), *kept), options);
+        if (done.other.empty() && done.unsure.empty()) {
+            recipe = std::move(next);
+            marked.insert(marked.end(), done.marked.begin(), done.marked.end());
+        } else
+            for (ModelVolume *v : done.marked)
+                v->set_part_guid("");
+    }
+    return marked;
+}
+
 namespace {
 struct Doubt { bool moved { false }, unsure { false }; };
 }
@@ -383,7 +490,31 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
         if (text_at(*fresh, "id") != plan.update.link || !iequals(text_at(*fresh, "mesh_file"), mesh_file))
             return end(LinkStatus::Failed, "The new entry is about another link or another mesh file.");
     }
-    const Found found = find_entry(model, recipe.journal, data, *entry);
+    const Found                               found = find_entry(model, recipe.journal, data, *entry);
+    const std::optional<indexed_triangle_set> kept  = kept_mesh(*entry, auxiliaries);
+    const bool                                many  = has_bodies(kept);
+    // What record_link_splits() could not record. Without the old mesh only the names tell, so then a part that is found
+    // counts more, unless it is one of them: it must not become the whole file.
+    if (many || !kept)
+        if (const std::vector<ModelVolume *> split = split_off(model, recipe.journal, data, *entry, kept, plan.options);
+            !split.empty() && (many || found.volumes.empty() || std::any_of(split.begin(), split.end(), [&mesh_file](const ModelVolume *v) { return iequals(v->name, mesh_file); }))) {
+            const auto cut = std::find_if(split.begin(), split.end(), [&mesh_file](const ModelVolume *v) {
+                return v->get_object()->is_cut() || (is_split_name(v->name, mesh_file, true) && !is_split_name(v->name, mesh_file)) || (is_split_name(v->get_object()->name, mesh_file, true) && !is_split_name(v->get_object()->name, mesh_file));
+            });
+            const std::vector<BodyMatch> matches = many ? match_bodies({ split.begin(), split.end() }, *kept, mesh_file) : std::vector<BodyMatch>(split.size());
+            size_t                       what    = 0;
+            while (what + 1 < split.size() && !matches[what].bodies.empty() && !matches[what].whole)
+                ++what;
+            if (cut != split.end())
+                return end(LinkStatus::Refused, name_of(**cut) + ": This cut was made outside Onslicer. Save and close the project, and update it from the Projects tab.", CutNotRecorded);
+            if (matches[what].unsure)
+                return end(LinkStatus::Refused, name_of(*split[what]) + ": This part was split outside Onslicer. It is equal to several parts of the old " + mesh_file +
+                                                    ", and nothing tells which one it is. Delete the parts of " + mesh_file + " and import the new file.", SplitEqualBodies);
+            return end(LinkStatus::Refused, name_of(*split[what]) + ": This part was split outside Onslicer, and " +
+                                                (many ? "it is not a part of the old " + mesh_file + " that this project keeps." : "this project does not keep the old " + mesh_file + ".") +
+                                                " Right-click it, choose \"Reload from disk\", and pick the file as it was when the part was split. After that it can be updated.",
+                       SplitNotRecorded);
+        }
     if (found.volumes.empty())
         return end(LinkStatus::NotFound, "No part of this project comes from " + mesh_file + ".");
     const Options &options = plan.options;
@@ -478,6 +609,11 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
         r.pieces         = int(plan.refresh.pieces.size());
         for (const std::string &line : lines_of(plan.refresh, recipe, Level::Warn))
             r.warnings.push_back(line);
+        if (many && plan.has_refresh)
+            for (const ModelObject *object : model.objects)
+                for (const ModelVolume *v : object->volumes)
+                    if (is_solid(*v) && resolve(recipe.journal, *v).op < 0 && source_name(v->source.input_file).empty() && !v->source.input_file.empty() && is_body_of(*v, *kept, options))
+                        r.warnings.push_back(name_of(*v) + ": It has the shape of a part of the old " + mesh_file + ", but another name, so it was not updated.");
     }
 
     if (doubt.moved) {
@@ -561,6 +697,12 @@ bool changes_model(const std::vector<LinkPlan> &plans)
     return std::any_of(plans.begin(), plans.end(), [](const LinkPlan &p) { return p.result.status == LinkStatus::Updated; });
 }
 
+bool stores_recipe(const std::vector<LinkPlan> &plans, const Journal &before, const Journal &now)
+{
+    const bool found = to_json(before) != to_json(now);
+    return std::any_of(plans.begin(), plans.end(), [found](const LinkPlan &p) { return p.has_refresh || (found && p.result.status == LinkStatus::Unchanged && !p.update.entry.empty()); });
+}
+
 static ModelVolume *find_volume(Model &model, const PartSwap &swap)
 {
     for (ModelObject *object : model.objects)
@@ -580,7 +722,7 @@ static bool swap_mesh(ModelVolume &v, const indexed_triangle_set &file, const Ve
         return false;
     prepared.mesh = TriangleMesh(translated(file, -c_new));
     v.commit_mesh_keep_paint(std::move(prepared));
-    v.set_transformation(v.get_matrix() * translation_transform(c_new - c_old));
+    shift_volume(v, c_new - c_old);
     v.source.mesh_offset = c_new;
     v.source.input_file  = path; // for a later cut, or "Reload from disk"
     v.calculate_convex_hull();

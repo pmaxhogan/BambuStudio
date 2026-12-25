@@ -74,8 +74,10 @@ struct CutSources
 CutSources sources_at_cut(const ModelObject &before, const std::function<std::string(const std::string &)> &find_file = {},
                           const std::map<std::string, std::string> &known = {}, const MeshSettings &settings = {});
 
-// Why the pieces of a cut or split cannot be reloaded, for a message right after it. Empty when they can, and for a part
-// that was made in the program, as nobody expects it there. `before` as it was given to record_cut().
+// For a message right after a cut or split that was not recorded: what "Reload from disk" will do with the pieces, and
+// why. Empty when it was recorded, and for a part that was made in the program, as nobody expects it there. `before` as
+// it was given to record_cut().
+std::string cannot_reload(const std::string &why);
 std::string not_recorded(const ModelObject &before, const std::vector<RecordResult> &results);
 
 // ---- Pieces --------------------------------------------------------------------------------
@@ -89,6 +91,39 @@ struct PiecesFound
     std::map<std::string, std::vector<int>> solids;  // to be refreshed, by source name; that name can be empty
 };
 PiecesFound find_pieces(const Journal &journal, const std::vector<const ModelVolume *> &volumes);
+
+// ---- Pieces without a record ---------------------------------------------------------------
+
+// Cut or split by a program that records nothing, or in a project that did not know the file. The user picks the file.
+//
+// Quick enough for a menu. A part that was opened with a project, and has the name of the project instead of its own file.
+// That says nothing about how it was made: only adopt_old_pieces() finds that out.
+bool lacks_file(const ModelVolume &volume);
+// After a cut or split that was not recorded, the pieces have no file at all. This gives them the project that the part
+// came from, as saving and opening would do.
+void keep_origin(const ModelObject &before, const std::vector<ModelVolume *> &pieces);
+
+struct OldPieces
+{
+    std::string                      source;  // the name of the file in the recipe
+    std::string                      file;    // the same for the user
+    std::vector<ModelVolume *>       found;   // in the recipe now
+    std::vector<const ModelVolume *> missing; // selected, or of the same cut, but not made from this file as it is now
+    std::vector<const ModelVolume *> equal;   // to several bodies of the file, see SplitParts::unsure
+    // Not empty: ask. A file that has grown since looks as if a piece had been cut where the part ended before. What tells
+    // it from a real cut is the piece on the other side, but the user may have deleted that.
+    std::string                      doubt;
+    std::vector<ModelVolume *>       marked;  // that got a guid
+};
+// Works out how the selected parts were made from this file, and the other parts of the project that lack a file, too:
+// the pieces of a part change together. Changes nothing when none of the selected ones is from the file.
+//   path, file   what the user picked, and what read_source() gave for it
+//   known        see known_paths()
+OldPieces   adopt_old_pieces(Model &model, Recipe &recipe, const std::vector<const ModelVolume *> &selected, const std::string &path, const indexed_triangle_set &file,
+                             const std::map<std::string, std::string> &known = {}, const Options &options = {});
+// When the user gives up after that. The recipe is a copy of the caller.
+void        take_back(const OldPieces &old);
+std::string describe(const OldPieces &old);
 
 // ---- What to tell the user -----------------------------------------------------------------
 

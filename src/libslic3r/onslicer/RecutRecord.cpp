@@ -1,5 +1,6 @@
 // Recording a cut, checking the record, and finding its pieces again.
 #include "RecutDetail.hpp"
+#include "RecutReload.hpp"
 
 #include "../Geometry.hpp"
 
@@ -414,6 +415,58 @@ RecordResult adopt_piece(Recipe &recipe, ModelVolume &volume, const Inferred &in
         out.object_name = volume.get_object()->name;
     out.gens.front().fp = fingerprint(volume.mesh().its);
     return { parent, true, last.notes };
+}
+
+SplitParts adopt_split(Recipe &recipe, const std::vector<ModelVolume *> &volumes, const indexed_triangle_set &file, const std::string &name, const Options &)
+{
+    SplitParts                 out;
+    std::vector<ModelVolume *> todo;
+    for (ModelVolume *v : volumes)
+        if (is_solid(*v)) {
+            const Match match = resolve(recipe.journal, *v);
+            (match.how == Match::How::Guid ? out.found : todo).push_back(v);
+        } else
+            out.other.push_back(v);
+    const std::vector<BodyMatch> matches = match_bodies({ todo.begin(), todo.end() }, file, file_name_of(name));
+    if (std::none_of(matches.begin(), matches.end(), [](const BodyMatch &m) { return !m.bodies.empty() && !m.whole; })) {
+        for (size_t i = 0; i < todo.size(); ++i)
+            (matches[i].unsure ? out.unsure : out.other).push_back(todo[i]);
+        return out;
+    }
+    // As if the split had been recorded: one split of the file for all of its parts.
+    const int solid = add_solid(recipe, name, true, normalized(file));
+    Journal & j     = recipe.journal;
+    auto      found = std::find_if(j.ops.begin(), j.ops.end(), [solid](const Op &o) {
+        return o.mode == Mode::Split && o.inputs.front().solid == solid && std::count(o.notes.begin(), o.notes.end(), Reason::InferredSplit) > 0 && !o.outputs.front().gens.front().all;
+    });
+    if (found == j.ops.end()) {
+        Op op;
+        op.mode = Mode::Split;
+        op.inputs.push_back({ solid, -1, -1, Transform3d::Identity() });
+        op.notes.push_back(Reason::InferredSplit);
+        j.ops.push_back(std::move(op));
+        found = std::prev(j.ops.end());
+    }
+    for (size_t i = 0; i < todo.size(); ++i) {
+        ModelVolume &v = *todo[i];
+        if (matches[i].bodies.empty() || matches[i].whole) {
+            (matches[i].unsure ? out.unsure : out.other).push_back(&v);
+            continue;
+        }
+        out.found.push_back(&v);
+        // A copy that shares the guid shares the entry.
+        if (!v.part_guid().empty() && std::any_of(found->outputs.begin(), found->outputs.end(), [&v](const Output &o) { return o.guid == v.part_guid(); }))
+            continue;
+        if (v.part_guid().empty())
+            out.marked.push_back(&v);
+        Generation gen;
+        gen.version = int(j.solids[solid].versions.size()) - 1;
+        gen.c       = matches[i].shift;
+        gen.fp      = fingerprint(v.mesh().its);
+        gen.bodies  = matches[i].bodies;
+        found->outputs.push_back({ 0, true, v.ensure_part_guid(), v.get_object() ? v.get_object()->name : "", { gen } });
+    }
+    return out;
 }
 
 bool use_reading(Recipe &recipe, const RefreshPlan &plan, size_t reading)

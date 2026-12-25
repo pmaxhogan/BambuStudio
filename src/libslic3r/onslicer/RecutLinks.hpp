@@ -74,6 +74,10 @@ enum class LinkStatus {
 // LinkResult::code for a cut that this program did not make, e.g. in the official app. It cannot be made again in the
 // open project; onslicer-cli can do it when the project is closed.
 constexpr const char *CutNotRecorded = "cut-not-recorded";
+// LinkResult::code for a part that was split elsewhere and is not a body of the mesh that the project keeps for the link.
+constexpr const char *SplitNotRecorded = "split-not-recorded";
+// The same, but the part is equal to several bodies of that mesh, and nothing tells which one it is.
+constexpr const char *SplitEqualBodies = "split-equal-bodies";
 // LinkResult::code, Declined: the old cut of the part can be read in several ways, none is likely, and nobody chose one
 // with use_reading(). WhenUnsure::Apply does not choose one.
 constexpr const char *CutReadingUndecided = "cut-reading-undecided";
@@ -84,7 +88,7 @@ struct LinkResult
     LinkStatus               status { LinkStatus::Failed };
     std::string              decision;       // NeedsDecision: "moved" or "unsure"
     std::string              message;        // plain English
-    std::string              code;           // Refused: CutNotRecorded, "converted-unit", or to_string() of a Reason; Declined: CutReadingUndecided
+    std::string              code;           // Refused: CutNotRecorded, SplitNotRecorded, SplitEqualBodies, "converted-unit", or to_string() of a Reason; Declined: CutReadingUndecided
     std::vector<std::string> warnings;
     int                      parts { 0 }, pieces { 0 }; // volumes in one piece, and pieces of cuts
     // NeedsDecision
@@ -111,11 +115,20 @@ struct LinkPlan
     Options               options;
 };
 using MeshReader = std::function<std::optional<indexed_triangle_set>(const std::string &path)>;
+// Before plan_links(), with the same updates: writes a split that this program did not make into the recipe, a copy of the
+// caller, when every part that looks split off is a body of the mesh that the project keeps for the link. No question is
+// needed then. Returns the parts that got a guid for it. The caller takes both back when stores_recipe() is false. When it is
+// true for another link of the call, the record of a link that was not updated stays, too: it is proven, so it stays true.
+std::vector<ModelVolume *> record_link_splits(Model &model, Recipe &recipe, const std::string &link_data, const std::vector<LinkUpdate> &updates, const std::string &auxiliaries, const Options &options = {});
+
 // `auxiliaries`: folder of the project's auxiliary files, for the mesh that a link was made from; may be empty.
 // Changes nothing. One plan per update, in their order. When one needs a decision, no other is Updated.
 std::vector<LinkPlan> plan_links(const Model &model, const Recipe &recipe, const std::string &link_data, const std::vector<LinkUpdate> &updates, const UpdateAnswers &answers, const MeshReader &read,
                                  const std::string &auxiliaries = {}, const Options &options = {});
 bool                  changes_model(const std::vector<LinkPlan> &plans);
+// Whether apply_links() needs the recipe in the project: for new meshes of pieces, or because a new entry names the parts
+// of a split that record_link_splits() has just found. `before`: the journal without that.
+bool                  stores_recipe(const std::vector<LinkPlan> &plans, const Journal &before, const Journal &now);
 
 // Does what the plans say to the model, the recipe and the text of link.json, and returns the results. `changed` gets
 // the objects with a new mesh. The caller brings the objects down to the bed and stores the recipe and the text.
