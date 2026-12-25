@@ -878,6 +878,23 @@ class Hooks(Case):
             self.assertRegex(file.read(), r"BEFORE_PUSH: \$\{\{ github.ref == 'refs/heads/onslicer' && github.event.before \|\| '' }}\n"
                                           r" *run: onslicer/ci/check-hooks.sh HEAD\n")
 
+    def test_a_push_with_an_old_row_that_a_later_commit_deleted_is_fine(self):
+        """Also when GitHub names a commit before the push that is not an ancestor, or none (a new branch)."""
+        self.git("checkout", "-q", "-b", "elsewhere")
+        elsewhere = self.commit({"src/fork.cpp": "3\n"}, "feat: elsewhere")
+        self.git("checkout", "-q", "onslicer")
+        before = self.git("rev-parse", "HEAD")
+        self.merge(self.A + self.B, self.B, self.A + self.C + self.B)
+        for commit in before, elsewhere, "0" * 40, "1" * 40:
+            with self.subTest("the row is there", commit=commit):
+                self.assertEqual(self.run_script("check-hooks.sh", BEFORE_PUSH=commit), 1, self.output)
+        self.commit({"onslicer/HOOKS.md": self.HEAD + self.C + self.B}, "docs: delete the old row")
+        self.commit({"src/fork.cpp": "2\n"}, "feat: more")
+        for commit in before, elsewhere, "0" * 40, "1" * 40:
+            with self.subTest("the row is deleted", commit=commit):
+                self.assertEqual(self.run_script("check-hooks.sh", BEFORE_PUSH=commit), 0, self.output)
+                self.assertNotIn("old row", self.output)
+
     def test_an_old_row_is_found_when_two_branches_were_merged_both_ways(self):
         """Two common commits: one has the row of src/a.cpp, the other one had removed it."""
         both, less = self.A + self.B, self.B
