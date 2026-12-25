@@ -8,6 +8,8 @@
 
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace Slic3r {
 struct Groove;
@@ -32,8 +34,20 @@ void record_cut(Plater &plater, size_t object, const ModelObjectPtrs &pieces);
 bool can_reload(const Model &model, const Selection &selection);
 
 // Plater::priv::reload_from_disk(). Cuts the new file again for all pieces that come from the files of the selected
-// ones. Returns true when the user canceled. Otherwise the normal reload goes on; it will not see the pieces.
-bool reload(Plater &plater, const Selection &selection);
+// ones. done(): the user canceled. Otherwise the normal reload goes on; it does not see the pieces while this exists.
+class Reload
+{
+public:
+    Reload(Plater &plater, const Selection &selection);
+    ~Reload();
+    Reload(const Reload &) = delete;
+    bool done() const { return m_done; }
+
+private:
+    Model &                                             m_model;
+    bool                                                m_done { false };
+    std::vector<std::pair<const ModelVolume *, std::string>> m_hidden; // and their input files
+};
 
 // The record of all cuts, link.json and the mesh files that they name, see libslic3r/onslicer/RecutStore.hpp. Undo and
 // redo know nothing about them. So every snapshot keeps those of its time: Plater::priv::take_snapshot() and
