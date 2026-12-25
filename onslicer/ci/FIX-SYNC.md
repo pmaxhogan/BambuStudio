@@ -60,14 +60,22 @@ onslicer/ci/merge-tag.sh <tag>              # lists the conflicting files and le
 
 Not `git merge <tag>`: that also conflicts between upstream's own releases (see `FORK.md`).
 
-For each conflicting file:
+```
+onslicer/ci/keep-hooks.py                   # solves the conflicts where the fork only added lines
+```
 
-1. Find its rows in `onslicer/HOOKS.md`. They list every change the fork makes there, the function, and why.
-2. Take upstream's version of the file: `git checkout <tag> -- <file>`.
-3. Apply each listed change again, in the same function. If upstream moved the code, follow it. If the function is
-   gone, find what replaced it: `git log -S'<name>' <base_tag>..<tag> -- <file>`.
+It prints one line per place. **solved**: read it anyway. Does the hook still come before the thing that it must prevent?
+**OPEN**: yours. The markers now have three parts: the fork's text, the old release, the new release.
+
+For each open place:
+
+1. Find the rows of the file in `onslicer/HOOKS.md`: the function, and why the change is there. The exact lines are in
+   `git diff <base_tag> origin/onslicer -- <file>`.
+2. Start from the text of the new release and make the fork's change again. Edit only between the markers. Do not take the
+   whole file from upstream: that also drops the hooks that merged without a conflict.
+3. If upstream moved the code, follow it. If the function is gone, find what replaced it:
+   `git log -S'<name>' <base_tag>..<tag> -- <file>`.
 4. If upstream now does the same thing itself, drop the change and its row.
-5. Compare: `git diff <tag> -- <file>` must show only what `HOOKS.md` describes.
 
 A file without rows in `HOOKS.md` is the fork's own, or the row was forgotten. Look at
 `git log <base_tag>..origin/onslicer -- <file>` to see what the change was for, and add the row.
@@ -75,7 +83,12 @@ A file without rows in `HOOKS.md` is the fork's own, or the row was forgotten. L
 ```
 git add -A && git commit      # keep the prepared subject, explain in the body (step 5)
 onslicer/ci/check-hooks.sh    # must pass
+onslicer/ci/keep-hooks.py --check <base_tag> <tag>    # lines of the fork that are GONE or NEW. Explain each one
+onslicer/ci/keep-hooks.py --new <base_tag> <tag>      # new code of upstream that may need a hook. Also after a clean merge
 ```
+
+No conflict, build or test shows most of what the last command lists, for example a new way to start a print. Look at each
+line. A new hook needs a row in `HOOKS.md`.
 
 ## 3. Red build
 
