@@ -1263,6 +1263,86 @@ TEST_CASE("A part of the same name without a guid follows as before", "[recut][l
     CHECK(CR::find_link(p.project.model, p.project.recipe.journal, p.links, "l_a").size() == 2);
 }
 
+TEST_CASE("A part that somebody said is another one never follows", "[recut][links][names][not_this]")
+{
+    // bind.not_this has its guid.
+    const std::string what = GENERATE(as<std::string> {}, "whole", "cut", "cut again", "split", "split elsewhere", "bound as well");
+    const bool        only = GENERATE(true, false);
+    INFO(what << ", it is the only one of that name: " << only);
+    const auto   two = [](double x) { return box({ 0., 0., 0. }, { x, 20., 20. }) + box({ x + 10., 0., 0. }, { x + 20., 10., 10. }); };
+    Linked       p;
+    Model &      model = p.project.model;
+    p.add("l_a", "a.stl", two(20.));
+    if (only)
+        model.delete_object(size_t(0));
+    ModelObject *other = p.project.import("a.stl", { two(31.) });
+    ModelVolume *v     = other->volumes.front();
+    v->name = v->source.input_file = "a.stl";
+    p.project.files.clear();
+    p.project.files["a.stl"] = two(31.);
+    json        data = json::parse(p.links);
+    json &      bind = data["links"][0]["bind"];
+    const std::string guid = v->ensure_part_guid();
+    if (what == "bound as well")
+        bind["guids"].push_back(guid);
+    else if (only)
+        bind["guids"] = json::array();
+    bind["not_this"] = json::array({ guid });
+    p.links          = data.dump();
+
+    std::vector<CR::RecordResult> records;
+    if (what == "cut" || what == "cut again") {
+        std::vector<ModelObject *> pieces = p.cut(other, 15.);
+        REQUIRE(p.project.recorded.can_refresh);
+        CR::carry_not_this(p.links, { p.project.recorded });
+        if (what == "cut again") {
+            CR::CutCall call;
+            call.C          = plane_at(Vec3d(20., 8., 10.), rotation_to(Vec3d::UnitY()));
+            call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+            for (ModelObject *piece : pieces) {
+                int op = -1;
+                p.project.cut(piece, call, op);
+                CR::carry_not_this(p.links, { p.project.recorded });
+            }
+        }
+    } else if (what == "split") {
+        REQUIRE(p.project.split(other).size() == 2);
+        REQUIRE(p.project.recorded.can_refresh);
+        CR::carry_not_this(p.links, { p.project.recorded });
+    } else if (what == "split elsewhere") {
+        other->volumes[0]->split(16, 1.f);
+        REQUIRE(other->volumes.size() == 2);
+        json changed_links = json::parse(p.links);
+        for (ModelVolume *part : other->volumes)
+            changed_links["links"][0]["bind"]["not_this"].push_back(part->ensure_part_guid());
+        p.links = changed_links.dump();
+    }
+    std::vector<std::pair<const ModelVolume *, double>> theirs;
+    for (const ModelObject *o : model.objects)
+        for (const ModelVolume *w : o->volumes)
+            if (only || o != model.objects.front())
+                theirs.emplace_back(w, CR::mesh_volume(w->mesh().its));
+    REQUIRE(theirs.size() >= 1);
+    CHECK(CR::find_link(model, p.project.recipe.journal, p.links, "l_a").size() == (only ? 0u : 1u));
+    CHECK(CR::links_without_part(model, p.project.recipe.journal, p.links, "").size() == (only ? 1u : 0u));
+
+    // With a new entry, which does not know of it, and once more after that.
+    for (const double x : { 40., 44. }) {
+        const auto r = p.run({ p.update("l_a", "a.stl", two(x)) }, { CR::WhenMoved::Stay, CR::WhenUnsure::Apply });
+        REQUIRE(r.size() == 1);
+        INFO(r[0].message);
+        CHECK(r[0].status == (only ? LinkStatus::NotFound : LinkStatus::Updated));
+        for (const auto &[w, volume] : theirs)
+            CHECK(CR::mesh_volume(w->mesh().its) == Approx(volume));
+        if (!only)
+            CHECK(CR::mesh_volume(model.objects.front()->volumes.front()->mesh().its) == Approx(CR::mesh_volume(two(x))));
+        const json now = p.link(0)["bind"];
+        CHECK(std::count(now["not_this"].begin(), now["not_this"].end(), guid) == 1);
+        if (!only)
+            CHECK(std::count(now["guids"].begin(), now["guids"].end(), guid) == 0);
+    }
+}
+
 // ---- What is remembered between two looks at the links ---------------------------------------
 
 namespace {

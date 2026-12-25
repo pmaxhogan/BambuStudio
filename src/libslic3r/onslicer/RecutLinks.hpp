@@ -31,11 +31,16 @@ std::optional<std::string> read_link_file(Model &model, bool *readable = nullptr
 // Without a text the file is removed. False when it cannot be written.
 bool                       write_link_file(Model &model, const std::optional<std::string> &text);
 
+// links[].bind.not_this has the guids of parts of which somebody said that they are not the part of the link, though they
+// have its name. After a cut or split the new pieces of such a part are added. True when the text changed.
+bool carry_not_this(std::string &link_data, const std::vector<RecordResult> &records);
+
 struct LinkedVolume
 {
     size_t object { 0 }, volume { 0 };       // indices in the model
     bool   piece { false };                  // of a recorded cut
 };
+// Never a part that is in links[].bind.not_this.
 // First by guid, then by the name of the mesh file: a cut in the program gives new guids. While a bound part is left, one
 // with a guid of its own needs more than the name: the mesh of a bound part, or of the file that the project keeps for the
 // link. `auxiliaries`: folder of the project's auxiliary files, for that file; may be empty.
