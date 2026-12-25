@@ -24,7 +24,8 @@ struct ProjectOpenError : Error
     const char *code() const override { return "project-open"; }
 };
 
-// Entries of an archive in their stored order. Contents are read on demand.
+// Entries of an archive in their stored order. The archive is in memory and not open, or Windows would not let anybody
+// put a new file in its place.
 class ZipReader
 {
 public:
@@ -44,7 +45,7 @@ private:
     // The loader compares entry names without case, so this does too when there is no exact match.
     int find(const std::string &name) const;
 
-    std::string              m_path;
+    std::string              m_path, m_data;
     std::vector<std::string> m_names;
     void                    *m_zip = nullptr;
 };
