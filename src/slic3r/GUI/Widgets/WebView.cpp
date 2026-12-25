@@ -1000,6 +1000,7 @@ private:
 };
 
 #include "slic3r/GUI/onslicer/WebUserAgent.hpp" // fork code
+#include "slic3r/GUI/onslicer/OwnTraces.hpp" // fork code
 wxDEFINE_EVENT(EVT_WEBVIEW_RECREATED, wxCommandEvent);
 
 static std::vector<wxWebView*> g_webviews;
@@ -1109,7 +1110,7 @@ wxString WebView::BuildEdgeUserDataPath()
     if (!data_dir.empty()) { return data_dir; }
 
     data_dir = wxStandardPaths::Get().GetUserLocalDataDir();
-    data_dir.Replace(SLIC3R_APP_KEY, "Onslicer"); // fork code
+    data_dir = Slic3r::GUI::Onslicer::web_data_folder(data_dir); // fork code
     data_dir.append("\\WebView2Cache\\");
 
     // find a path

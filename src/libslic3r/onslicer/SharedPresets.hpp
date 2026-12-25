@@ -33,6 +33,10 @@ public:
 // Before a preset file (.json) or the .info file next to it is written or removed. False: leave it alone.
 bool may_change_preset(const std::string &file);
 
+// Instead of a folder below <data_dir>/user that upstream empties and fills while it exports or imports presets. The official
+// app uses the same folders for the same purpose, so in shared mode this is one below <data_dir>/onslicer.
+boost::filesystem::path preset_temp_folder(const boost::filesystem::path &usual);
+
 // boost::filesystem for PresetCollection::load_presets(), where remove() asks first.
 namespace preset_fs {
 using namespace boost::filesystem;

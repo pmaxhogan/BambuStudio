@@ -95,6 +95,16 @@ bool may_change_preset(const std::string &file)
     return false;
 }
 
+bfs::path preset_temp_folder(const bfs::path &usual)
+{
+    if (!presets_shared())
+        return usual;
+    const bfs::path           folder = bfs::path(data_dir()) / "onslicer" / "preset-temp" / usual.lexically_relative(bfs::path(data_dir()) / PRESET_USER_DIR);
+    boost::system::error_code ec;
+    bfs::create_directories(folder.parent_path(), ec); // upstream only makes the last one, and tells the user when that fails
+    return folder;
+}
+
 bool preset_fs::remove(const bfs::path &file) { return may_change_preset(file.string()) && bfs::remove(file); }
 
 }} // namespace Slic3r::Onslicer

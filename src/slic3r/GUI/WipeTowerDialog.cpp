@@ -5,6 +5,7 @@
 #include "WipeTowerDialog.hpp"
 #include "GUI.hpp"
 #include "I18N.hpp"
+#include "slic3r/GUI/onslicer/OwnTraces.hpp" // fork code
 #include "GUI_App.hpp"
 #include "libslic3r/Config.hpp"
 #include "libslic3r/PrintConfig.hpp"
@@ -268,7 +269,7 @@ WipingDialog::WipingDialog(wxWindow* parent, const int max_flush_volume) :
     scaled_screen_size = { (int)(scaled_screen_size.x / scale_factor),(int)(scaled_screen_size.y / scale_factor) };
 
     applied_size = { std::min(applied_size.x,scaled_screen_size.x),std::min(applied_size.y,scaled_screen_size.y) };
-    m_webview = wxWebView::New(this, wxID_ANY,
+    m_webview = Slic3r::GUI::Onslicer::new_web_view(this, wxID_ANY,
         wxEmptyString,
         wxDefaultPosition,
         applied_size,

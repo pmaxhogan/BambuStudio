@@ -12,6 +12,7 @@
 #include "libslic3r/onslicer/SharedPresets.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
 #include "slic3r/GUI/I18N.hpp"
+#include "slic3r/GUI/MainFrame.hpp"
 #include "slic3r/GUI/Notebook.hpp"
 #include "slic3r/GUI/Plater.hpp"
 #include "slic3r/GUI/Widgets/CheckBox.hpp"
@@ -23,7 +24,9 @@
 #include <wx/sizer.h>
 
 #include "OnshapePanel.hpp"
+#include "PickerIsOpen.hpp"
 #include "onslicer/handoff/ForkSettings.hpp"
+#include "onslicer/shell/NativeDialog.hpp"
 #include "onslicer/shell/SettingsFolder.hpp"
 
 namespace Slic3r { namespace GUI { namespace Onslicer {
@@ -118,6 +121,14 @@ bool a_dialog_is_open()
 {
     if (const Plater *plater = wxGetApp().plater(); plater != nullptr && plater->is_loading_project())
         return true;
+    if (PickerIsOpen::any()) {
+        BOOST_LOG_TRIVIAL(info) << "onslicer: a file picker is open";
+        return true;
+    }
+    if (const MainFrame *frame = wxGetApp().mainframe; frame != nullptr && ::Onslicer::is_blocked_by_dialog(frame->GetHandle())) {
+        BOOST_LOG_TRIVIAL(info) << "onslicer: a dialog of the system is open";
+        return true;
+    }
     for (wxWindow *window : wxTopLevelWindows) {
         const wxDialog *dialog = dynamic_cast<wxDialog *>(window);
         // A progress window stops the others without being modal.

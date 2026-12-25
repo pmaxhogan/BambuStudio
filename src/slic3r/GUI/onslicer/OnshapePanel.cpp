@@ -13,6 +13,9 @@
 
 #include "libslic3r/Model.hpp"
 #include "libslic3r/Utils.hpp"
+#include "slic3r/GUI/GLToolbar.hpp"
+#include "slic3r/GUI/GLCanvas3D.hpp"
+#include "slic3r/GUI/Gizmos/GLGizmosManager.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
 #include "slic3r/GUI/GUI_ObjectList.hpp"
 #include "slic3r/GUI/I18N.hpp"
@@ -320,7 +323,7 @@ void OnshapePanel::handle(const HostMessage &message)
                     send(::Onslicer::apply_result_message(message.path, outcomes));
                     return;
                 }
-                send(message.type == HostMessage::AddParts ? add_parts(plater, message) : reload_linked(plater, message));
+                send(message.type == HostMessage::AddParts ? add_parts(plater, message) : reload_linked(plater, message, m_status.data_folder));
                 report_project(false);
             });
         break;
@@ -386,7 +389,12 @@ void OnshapePanel::test_action(const std::string &id, const std::string &action)
         wxGetApp().obj_list()->delete_from_model_and_list(itObject, int(plater->model().objects.size()) - 1, 0); // as the Delete key does
     else if (action == "save" && !plater->get_project_filename(".3mf").empty()) // else it asks for a name
         plater->save_project();
-    else if (action != "objects" && action != "links" && action != "updates")
+    else if (action == "slice")
+        wxPostEvent(plater, SimpleEvent(EVT_GLTOOLBAR_SLICE_ALL));
+    else if ((action == "paint" || action == "ears") && !plater->model().objects.empty()) { // opens a tool on the last object
+        plater->canvas3D()->get_selection().add_object((unsigned int) plater->model().objects.size() - 1);
+        plater->canvas3D()->get_gizmos_manager().open_gizmo(action == "ears" ? GLGizmosManager::BrimEars : GLGizmosManager::FdmSupports);
+    } else if (action != "objects" && action != "links" && action != "updates" && action != "state")
         message = ::Onslicer::result_message(id, false, "unknown action, or not possible now");
     message["value"] = describe(*plater);
     if (action == "links") {
@@ -394,6 +402,14 @@ void OnshapePanel::test_action(const std::string &id, const std::string &action)
         message["value"] = nlohmann::json::parse(file, nullptr, false);
         if (message["value"].is_discarded())
             message["value"] = nullptr;
+    }
+    if (action == "state") {
+        std::string undo;
+        plater->undo_redo_topmost_string_getter(true, undo);
+        nlohmann::json plates = nlohmann::json::array();
+        for (const PartPlate *plate : plater->get_partplate_list().get_plate_list())
+            plates.push_back(plate->is_slice_result_valid());
+        message["value"] = { { "tool", int(plater->canvas3D()->get_gizmos_manager().get_current_type()) }, { "undo", undo }, { "slicing", plater->is_background_process_slicing() }, { "sliced", plates } };
     }
     if (action == "updates")
         message["value"] = { { "fromEngine", m_engine_counts }, { "total", m_updates.total() }, { "toFront", m_to_front }, { "tabShown", IsShown() }, { "active", wxGetApp().IsActive() } };
