@@ -142,8 +142,14 @@ int   root_solid(const Journal &journal, int op, int output);
 double               surface_agreement(const indexed_triangle_set &a, const indexed_triangle_set &b, double limit, const Cell &skip = {});
 // Lower of both directions, `distance` as share of the part diagonal.
 double               source_fit(const indexed_triangle_set &old_solid, const indexed_triangle_set &new_solid, double distance = Options().fit_distance);
-// Share of the old faces across a shift that are still where they were, facing the same way.
-double               share_that_stayed(const indexed_triangle_set &old_solid, const indexed_triangle_set &new_file, const Vec3d &shift, double distance);
+// Is a shift a move of the whole part, or did the part grow? Looks at the old faces across the shift.
+struct MoveEvidence
+{
+    double stayed { 1. };          // share of them that is still where it was, facing the same way
+    double landed { 0. };          // share of them that is there after the shift; of the two directions the lower one
+    bool   ends_moved { false };   // both ends of the part went the way of the shift
+};
+MoveEvidence         move_evidence(const indexed_triangle_set &old_solid, const indexed_triangle_set &new_file, const Vec3d &shift, const Options &options = {});
 // Both meshes in the OUT frame of `op`. `faces` are the cut planes that bound the piece, in that frame.
 PieceSignals         piece_signals(const indexed_triangle_set &old_piece, const indexed_triangle_set &new_piece, const Op &op, bool upper, const Cell &faces);
 ConnectorCheck       check_connector(const ConnectorDef &connector, const Op &op, bool upper, const indexed_triangle_set &piece_out);

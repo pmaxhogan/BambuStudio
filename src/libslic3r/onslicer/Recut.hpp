@@ -97,6 +97,9 @@ struct Options
     double moved_distance { 0.05 };          // "on" for the two above
     double moved_max_stayed { 0.02 };        // more than this of the faces across the move is where it was: it only grew
     double stayed_distance { 0.01 };         // "where it was" for the above
+    // Of the faces that look along the move, and of those that look against it, this share has to arrive:
+    double moved_min_landed { 0.1 };         // when both ends of the part went the same way
+    double moved_clear_landed { 0.8 };       // when they did not: a part that grew to both sides looks almost like this
     double body_min_agreement { 0.5 };       // share of the surface of a body that is on the old solid, to be part of it
     // Tolerances of the geometry
     double plane_snap { 0.0015 };            // vertices this close to a plane are moved onto it, see clip()
@@ -291,7 +294,8 @@ struct Inferred
 };
 std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const indexed_triangle_set &file, const Options &options = {});
 // Adds an inferred piece to the journal, so that plan_refresh() handles it. Only when `reproduced`, and only when
-// the volume is not a recorded piece already. Every later plan carries Reason::InferredCut.
+// the volume is not a recorded piece already. Takes its connectors along. Plans carry Reason::InferredCut, as a
+// warning until the first refresh.
 RecordResult            adopt_piece(Recipe &recipe, ModelVolume &volume, const Inferred &inferred, const std::string &file);
 
 // ---- Refresh -------------------------------------------------------------------------------
