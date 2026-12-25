@@ -79,8 +79,11 @@ struct Planner
         if (op >= 0 && output >= 0) {
             f.object_name = recipe.journal.ops[op].outputs[output].object_name;
             for (const Live &l : live)
-                if (l.match.op == op && l.match.output == output)
-                    f.part_name = part_name(*l.v);
+                if (l.match.op == op && l.match.output == output) {
+                    f.object_name = model.objects[l.object]->name; // as the user sees it now
+                    f.part_name   = part_name(*l.v);
+                    break;
+                }
         }
         plan.level = std::max(plan.level, level);
         plan.findings.push_back(std::move(f));
