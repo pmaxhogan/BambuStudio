@@ -68,6 +68,7 @@ indexed_triangle_set clip(const indexed_triangle_set &mesh, const Cell &cell, do
 // The piece in its OUT frame, not centered. `solid` is in the CAD frame.
 indexed_triangle_set apply_view(const View &view, const indexed_triangle_set &solid, double snap = Options().plane_snap);
 Transform3d          plane_frame(const HalfSpace &h); // CAD -> frame with the plane at z = 0
+bool                 same_planes(const Cell &a, const Cell &b); // whichever side is kept
 Cell                 faces_in_out(const View &view);  // the planes of a view in its OUT frame
 
 // ---- Sources and solids --------------------------------------------------------------------

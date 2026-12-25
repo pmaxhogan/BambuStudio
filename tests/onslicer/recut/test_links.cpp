@@ -479,8 +479,8 @@ TEST_CASE("A project keeps one mesh file for each link, and undo has the older o
     // Back to before there was any link.
     REQUIRE(CR::restore_project_state(model, nullptr));
     CHECK_FALSE(CR::read_link_file(model));
-    CHECK_FALSE(CR::project_state(model));
     CHECK(CR::remove_unneeded_files(model) == 6);
+    CHECK_FALSE(CR::project_state(model));
     CHECK(s.files(CR::LinkSources).empty());
     REQUIRE(CR::restore_project_state(model, redo.get()));
     s.check(50.);
@@ -519,6 +519,33 @@ TEST_CASE("A saved project loses no mesh that something still needs", "[recut][l
         CHECK(CR::project_state(model)->files.count("Onshape/src/../notes.txt") == 0);
         CHECK(CR::remove_unneeded_files(model) == 1); // l_a.stl has no name any more
         CHECK(boost::filesystem::exists(other));
+    }
+    SECTION("the mesh file of a part without a link, which onslicer-cli stores by name")
+    {
+        ModelObject *free = s.p.project.import("Free.stl", { block(30.) });
+        free->volumes[0]->name = "some name";
+        free->volumes[0]->source.input_file = "/somewhere/Free.stl";
+        ModelObject *named = s.p.project.import("named", { block(31.) });
+        named->volumes[0]->name = "named.stl";
+        named->volumes[0]->source.input_file.clear();
+        // a.stl is the mesh file of a link, whose own copy is l_a.stl.
+        for (const char *name : { "free.stl", "named.stl", "a.stl", "gone.stl", "l_a.0123456789abcdef.stl" })
+            REQUIRE(CR::write_bytes((boost::filesystem::path(s.aux) / CR::LinkSources / name).string(), "x"));
+        CHECK(CR::remove_unneeded_files(model) == 3);
+        CHECK(s.files(CR::LinkSources) == std::set<std::string>{ "l_a.stl", "l_b.stl", "free.stl", "named.stl" });
+        // Deleted, saved, and the deletion undone.
+        const auto before = CR::project_state(model);
+        CHECK(before->files.count("Onshape/src/free.stl") == 1);
+        const Model kept_model = model;
+        model.delete_object(free);
+        CHECK(CR::remove_unneeded_files(model) == 1);
+        model = kept_model;
+        REQUIRE(CR::restore_project_state(model, before.get()));
+        CHECK(s.files(CR::LinkSources) == std::set<std::string>{ "l_a.stl", "l_b.stl", "free.stl", "named.stl" });
+        // Without any link nothing is known about links, but the parts are still there.
+        REQUIRE(CR::write_link_file(model, {}));
+        CR::remove_unneeded_files(model);
+        CHECK(s.files(CR::LinkSources) == std::set<std::string>{ "free.stl", "named.stl" });
     }
     SECTION("the mesh of an undone version was missing")
     {
