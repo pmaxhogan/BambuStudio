@@ -176,6 +176,8 @@ void Project::read_objects()
             const Todo todo = queue[i];
             if (todo.depth > 16)
                 throw Error("the components are nested too deeply");
+            if (queue.size() > 100000)
+                throw Error("an object has too many components"); // or it is a component of itself
             const XmlElement *components = todo.element ? todo.element->child("components") : nullptr;
             if (components && !components->children.empty()) {
                 object.nested |= todo.depth > 0;

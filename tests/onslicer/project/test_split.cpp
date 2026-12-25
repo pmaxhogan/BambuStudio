@@ -845,6 +845,41 @@ TEST_CASE("A yes is only good for the question that was asked", "[onslicer][spli
     CHECK((*finding_at(result, "cut-body-replaced", "warn"))["answered"] == true);
 }
 
+TEST_CASE("A call that leaves its only part alone writes nothing", "[onslicer][split][links]")
+{
+    const Folder      folder;
+    const std::string project = make_split_project(folder, How::Parts);
+    UpdateOptions     options;
+    options.replacements = { { folder.stl(File, all_of({ tall(24.), flat(), RT::box({ 80., 40., 0. }, { 125., 95., 35. }) })), {} } };
+    const Json asked     = update(project, options);
+    REQUIRE(asked["status"] == "needs-decision");
+    // The same link data with other line breaks, as a program sends it.
+    add_link(project, File, folder.stl(File, all_of({ tall(20.), flat(), small() }), "old"));
+    const Json data          = Json::parse(Project(project).zip().read(LinkDataEntry));
+    options.extras.link_data = data.dump(3);
+    UpdateOptions first; // the project gets the id of these links
+    first.extras.link_data   = options.extras.link_data;
+    REQUIRE(update(project, first)["status"] == "written");
+    const std::string before = read_file(project);
+    options.policy.apply("unsure", "skip");
+    for (int i = 0; i < 2; ++i) {
+        const Json result = update(project, options);
+        INFO(result.dump(1));
+        CHECK(result["status"] == "unchanged");
+        CHECK(result["level"] == "warn"); // exit code 6: a part was skipped
+        CHECK(result["skipped"].size() == 1);
+        CHECK_FALSE(result.contains("backup"));
+        CHECK(read_file(project) == before);
+    }
+    // Something new in the link data is written.
+    Json more                = data;
+    more["links"][0]["name"] = "x";
+    more["links"].push_back(Json{ { "id", "l_9" }, { "mesh_file", "other.stl" } });
+    options.extras.link_data = more.dump();
+    CHECK(update(project, options)["status"] == "written");
+    CHECK(Json::parse(Project(project).zip().read(LinkDataEntry))["links"].size() == 2);
+}
+
 TEST_CASE("The same mesh from another file is no other question", "[onslicer][split]")
 {
     const Folder               folder;

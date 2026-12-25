@@ -8,7 +8,7 @@ What came with version 2 is marked (2), what came with version 3 is marked (3).
 
 - **Every JSON result starts with the field `contract`** (5), errors too. Results of versions 1 and 2 do not have it.
 - `onslicer-cli --version` prints `contract` and, since version 3, `features`, a list of names:
-  `{"contract": 5, "features": ["add", "new-bodies", "old-splits", "one-object", "reading", "same-part", "split", "strip", "when-unsure"]}`
+  `{"contract": 5, "features": ["add", "new-bodies", "old-splits", "one-object", "parent-pid", "reading", "same-part", "split", "strip", "when-unsure"]}`
 - `onslicer-cli --supports <feature>` (3) prints `contract`, `feature` and `supported`. Exit code 0 means yes, any other one no: this version
   ends with 1 for a name that it does not know, and older versions end with 2, because they do not know the option.
 
@@ -26,6 +26,8 @@ What came with version 2 is marked (2), what came with version 3 is marked (3).
 | 4 | `update` of parts from a split without a record, when their old mesh file is known; finding `cut-inferred-split` | old-splits |
 | 4 | `cut-body-replaced`, exit 3: in a split, one body is gone and another one is new | - |
 | 5 | the same is a question, exit 4 about "unsure"; `--same-part`; `replaced[]` in `cuts[]`, `unsure[]` and `skipped[]`; policy `cut_pair_bodies`; findings `split-by-number` and `split-by-place` | same-part |
+| 5 | `--parent-pid` | parent-pid |
+| 5 | an update that would change no entry is "unchanged" and makes no backup; an empty `guid:` is wrong usage | - |
 
 Two versions that can do different things never have the same number, once one of them was released. Names of features stay.
 A caller that needs a feature should ask at its start and say plainly when it is missing: an older version ends with exit code 2 for an
@@ -64,7 +66,8 @@ or "error". Treat an unknown `code` as "error" and an unknown exit code as 1.
 `--part <part>=<file>` puts a new mesh into one part. `<part>` is
 
 - `guid:<guid>`: **the way for programs.** A name can also belong to a part from another document.
-- `part:<object id>/<position>`, as printed by `inspect`
+- `part:<object id>/<position>`, as printed by `inspect`. The way for a part without a guid: `guid` in `inspect` is empty when the
+  project was saved by an older app that has no guids. `guid:` with nothing after it is a usage error (5)
 - `cut:<name>`: all pieces of the recorded cut of this file (`cut_record.files` of `inspect`)
 - anything else: the name of the part
 
@@ -76,6 +79,8 @@ and pieces belong to a link now, and `objects[].parts[].guid` has their guids. T
 part is cut. Give one `--part` for each part of the link, with the same file; for pieces of a recorded cut one of them is
 enough, and more do no harm. A guid that is not in the project is an error. The file should have the name `mesh_file` of
 the link, because the app looks for that name when it reloads.
+
+A path can have a "=" in it. After `guid:` and `part:` the first "=" ends the part, after a name the one that a file follows.
 
 ## Is it still the same part? (2)
 
@@ -179,7 +184,7 @@ finding `split-by-place` (info), "number" with the warning `split-by-number`. A 
 | `--add <file>[*n]` | update | (2) a new object with n copies, on free space or on new plates; parts of the project stay where they are on their plates |
 | `--one-object <name>` | create, update | (2) all files of `--mesh` (create) or `--add` (update) become parts of one object, placed to each other as in the files; no copies |
 | `--output <file>` | update | write a new project and leave the original alone; must not exist |
-| `--backup-dir <folder>` | update | default: `.onslicer/backups` beside the project |
+| `--backup-dir <folder>` | update | default: `.onslicer/backups` beside the project. Projects with the same name can share a folder: with this option, a backup also has a code for the folder of its project in its name (5) |
 | `--template <project>` | create | gives printer, filaments and print settings; its objects are not taken |
 | `--link-data <file.json>` | create, update | a complete link.json, see below |
 | `--metadata <name>=<value>` | create, update | model metadata |
@@ -188,6 +193,7 @@ finding `split-by-place` (info), "number" with the warning `split-by-number`. A 
 | `--set <name>=<value>`, `--policy <file.json>` | create, update | policy; `--set` wins |
 | `--source <file>` | inspect | mesh files to compare the parts with |
 | `--temp-dir <folder>` | all | where running apps keep their open projects; found automatically |
+| `--parent-pid <pid>` | all | (5) the process id of the program that starts the tool: when that one is gone, the tool ends, too. On Windows it does nothing, use a job object there |
 | `--json` | all | accepted, changes nothing |
 
 `create` never overwrites a file. `update` without any mesh is allowed when it brings link data, metadata or auxiliary files.
@@ -198,7 +204,9 @@ new links, or their revision stays empty.
 
 ## Output of update
 
-- `status`: written, planned, unchanged, refused, needs-decision or project-open
+- `status`: written, planned, unchanged, refused, needs-decision or project-open. Unchanged (5): no entry of the project would be
+  another one, so nothing is written and there is no `backup`, also with `--link-data` when all parts of the call were skipped (exit
+  code 6 then). Line breaks in the link data do not count
 - `level`: the highest level of all findings: silent, warn, ask or refuse
 - `schema`: "onslicer.update/1"; `path`; `sha256_before`
 - `parts[]`: `mesh_file`; `action` (unchanged, replace, move, record, cut); `used_by[]` with `object_id`, `part`, `name`,
@@ -233,7 +241,13 @@ new links, or their revision stays empty.
 - `findings[]`: `code`, `level` (info, warn, ask, refuse), `text`, and details that depend on the code
 - `policy`: all values that were used
 - `entries`: `replaced`, `added`, `removed`; for written and planned
-- `backup` (not with `--output`), `output`, `sha256_after`; for written
+- `backup` (not with `--output`), `output`, `sha256_after`; for written. The last `keep_backups` backups of a project are kept
+  (`policy.keep_backups` in the result, 5 by default). A backup has its name only when it is complete, and an update that fails leaves none
+
+A run can be ended at any moment, for example by a job object on Windows or with `--parent-pid`: the project is then the old one
+or the new one, never something in between, and a new one has its backup. What such a run leaves is deleted by the next one
+after a day: `.<project>.<8 characters>.onslicer-tmp` beside the project, `.tmp` files among the backups, and folders
+`onslicer-<4 groups of 4 characters>` for temporary files.
 
 Positions of parts are those before the update.
 
