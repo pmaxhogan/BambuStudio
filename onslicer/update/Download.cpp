@@ -1,5 +1,4 @@
-// Downloads for the updater. Not Utils/Http.cpp: that one adds the vendor's headers to every request and keeps the
-// whole answer in memory.
+// Downloads for the updater, with a client of its own: only its own headers, and a limit for the size.
 #include "Update.hpp"
 
 #include <curl/curl.h>
@@ -69,7 +68,7 @@ bool transfer(const Feed &feed, const std::string &url, uint64_t limit, Transfer
     curl_easy_setopt(curl.get(), CURLOPT_NOPROGRESS, 0L);
     curl_easy_setopt(curl.get(), CURLOPT_XFERINFOFUNCTION, on_progress);
     curl_easy_setopt(curl.get(), CURLOPT_XFERINFODATA, &t);
-    // Certificates of the system. The default path in the bundled OpenSSL is a folder of the computer that built it.
+    // The updater uses the certificates of the system.
 #ifdef _WIN32
     curl_easy_setopt(curl.get(), CURLOPT_SSL_OPTIONS, long(CURLSSLOPT_NATIVE_CA));
 #elif defined(__APPLE__)
