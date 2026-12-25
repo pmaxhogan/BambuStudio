@@ -1,0 +1,75 @@
+#ifndef slic3r_onslicer_RecutReload_hpp_
+#define slic3r_onslicer_RecutReload_hpp_
+
+// What a program needs around record_cut() and plan_refresh(): reading source files and naming them, finding the
+// pieces among some volumes, and what to say or ask. No GUI types, so that tests reach all of it.
+
+#include "Recut.hpp"
+
+namespace Slic3r { namespace Recut {
+
+// ---- Files ---------------------------------------------------------------------------------
+
+struct MeshSettings                          // for STEP files; the ones of the import dialog
+{
+    double linear_deflection { 0.003 };
+    double angle_deflection { 0.5 };
+    bool   split_compound { false };
+};
+// All solids of a file in one mesh, where the file has them. Empty when there is nothing to read.
+std::optional<indexed_triangle_set> read_source(const std::string &path, const MeshSettings &settings = {});
+
+// The name under which a recipe knows a file: without folders, as they are nobody's business in a shared project.
+// Empty for something that is no source: a project file, or nothing.
+std::string source_name(const std::string &path);
+// Two files with the same name in one project get "part.stl" and "part.stl~2".
+std::string file_name_of(const std::string &source); // back to "part.stl"
+
+struct CutSources
+{
+    SourceFiles                        files;
+    std::map<std::string, std::string> paths; // of the files that exist, by the same names
+};
+// For record_cut(). When a file is gone, or no longer holds the mesh that is about to be cut, the mesh itself is
+// taken, moved back to where the file had it.
+//   find_file  gives the full path for ModelVolume::source::input_file, or nothing. May be empty.
+//   known      full paths of sources that the recipe has already, by name
+CutSources sources_at_cut(const ModelObject &before, const std::function<std::string(const std::string &)> &find_file = {},
+                          const std::map<std::string, std::string> &known = {}, const MeshSettings &settings = {});
+
+// ---- Pieces --------------------------------------------------------------------------------
+
+// Quick enough for a menu, needs no solids. May say yes to a volume that only has as many facets as a piece.
+bool may_be_piece(const Journal &journal, const ModelVolume &volume);
+
+struct PiecesFound
+{
+    std::vector<const ModelVolume *>        volumes; // those that are pieces, also when they were edited since
+    std::map<std::string, std::vector<int>> solids;  // to be refreshed, by source name; that name can be empty
+};
+PiecesFound find_pieces(const Journal &journal, const std::vector<const ModelVolume *> &volumes);
+
+// ---- What to tell the user -----------------------------------------------------------------
+
+enum class Ask {
+    Nothing,       // no piece comes from these files
+    Unchanged,     // tell that nothing changed
+    Apply,         // go ahead
+    Confirm,       // show the text and ask
+    Override,      // refused, but the user may insist
+    Refuse         // show the text
+};
+struct Question
+{
+    Ask         ask { Ask::Nothing };
+    std::string text;                        // plain English, several lines
+};
+Question    question(const RefreshPlan &plan, const Recipe &recipe);
+// Lets a refused plan pass as a warning, after the user insisted. Plan again with the result.
+Options     overridden(Options options, const RefreshPlan &plan);
+// "Reloaded bracket.stl: 2 cut pieces updated."
+std::string report(const RefreshPlan &plan, const Recipe &recipe);
+
+}} // namespace Slic3r::Recut
+
+#endif // slic3r_onslicer_RecutReload_hpp_
