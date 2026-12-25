@@ -60,13 +60,17 @@ changes anything of a printer. `onslicer-updater --version` prints its version a
 
 - Windows has no call that exchanges two folders at once, so there are two renames. If the computer stops between them,
   the app's folder is missing, and nothing repairs that by itself. Nothing is lost: next to the app's place, in the hidden
-  folder `.onslicer-update\new`, are both versions. The old one is the folder with `.old` at the end of its name. Moved
-  back to the app's place and renamed to the app's name (without `.old`), it is the app again. The text file
-  `<name of the app> - where is it.txt` beside the app's place says the same with the full path. It is written before the
-  first rename and removed after the last. The same goes for a macOS disk that is not APFS.
+  folder `.onslicer-update\new`, are both versions. The text file `<name of the app> - where is it.txt` beside the app's
+  place has the full path of the version from before. Moved back to the app's place and renamed to the app's name, it is
+  the app again. In an update that is the folder with `.old` at the end of its name. When the version from before was just
+  being put back, it is the one without `.old`. The text is written before the first rename and removed after the last, or
+  by the next start of the app. The same goes for a macOS disk that is not APFS.
 - A version that starts but hangs is left alone. When it ends without having come up, the old one returns.
 - A version that comes up once and later always ends before its main window cannot offer the way back. The old version is
   then still in `.onslicer-update/new`.
+- The folder `.onslicer-update` knows its app by name. When the user renames the app before the new version has lasted
+  two times, another copy in the same folder can be offered the version that the renamed one kept, or remove it. Both
+  copies stay as they are; the renamed one only loses its way back.
 - The app must be in a folder that the user can write to.
 
 ## Measured on macOS 27.2, arm64, app signed ad hoc

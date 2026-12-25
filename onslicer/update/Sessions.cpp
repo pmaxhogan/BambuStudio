@@ -70,6 +70,7 @@ std::optional<SwapPlan> plan_to_go_back(const fs::path &installed, int own_build
     if (!previous) return std::nullopt;
     SwapPlan plan;
     plan.build     = previous->build;
+    plan.way_back  = true;
     plan.installed = installed;
     plan.state     = state_folder(installed);
     std::error_code ec;

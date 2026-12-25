@@ -445,6 +445,7 @@ std::string report_started(const fs::path &installed, int own_build)
 {
     const fs::path  state = state_folder(installed);
     std::error_code ec;
+    if (!installed.empty()) drop_note(installed);
     if (installed.empty() || !fs::is_regular_file(state / OWNER_FILE, ec) || !other_owner(installed).empty())
         return {};
     std::string   result;
