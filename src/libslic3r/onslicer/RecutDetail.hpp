@@ -195,6 +195,8 @@ struct Match
     bool found() const { return how == How::Guid || how == How::Shape || how == How::MeshOffset || how == How::ObjectName; }
 };
 // `taken` are outputs that other volumes were found for; only a guid can still match those.
+// The mesh was centered anew: moves the volume by that, on the plate and in the assembly view. In the frame of the mesh.
+void  shift_volume(ModelVolume &volume, const Vec3d &by);
 Match resolve(const Journal &journal, const ModelVolume &volume, const std::set<OutputId> &taken = {});
 // The volumes of the project that come from the journal, in the order of the model.
 struct Live { size_t object, volume; const ModelVolume *v; Match match; };
