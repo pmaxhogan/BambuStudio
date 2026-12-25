@@ -58,6 +58,7 @@ enum class Reason {
     PartGrew,             // looks like a move by `value` mm, but some of it stayed: taken as growth, the cut stays in place
     NewBodies,            // the file has bodies that the old solid did not have
     BodyMissing,          // a body of the old solid is gone
+    BodyNotFound,         // none of the bodies of the file can be taken for the old solid, or several can
     SourceNotClosed,      // the new solid has open edges
     OldSourceMissing,     // the recipe lost the old solid; the live pieces are compared instead
     // About one piece

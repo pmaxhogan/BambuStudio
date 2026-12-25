@@ -18,6 +18,7 @@
 namespace Slic3r { namespace Recut {
 
 using json = nlohmann::json;
+using boost::algorithm::iends_with;
 using boost::algorithm::iequals;
 using Geometry::translation_transform;
 namespace fs = boost::filesystem;
@@ -109,9 +110,24 @@ static bool is_bound(const json &entry, const std::string &guid)
     return false;
 }
 
+// "a.stl_A_B" for "a.stl": the program names the halves of a cut like that.
+static bool is_piece_name(const std::string &name, const std::string &whole)
+{
+    if (whole.empty() || name.size() <= whole.size() || (name.size() - whole.size()) % 2 != 0 || !boost::algorithm::istarts_with(name, whole))
+        return false;
+    for (size_t i = whole.size(); i < name.size(); i += 2)
+        if (name[i] != '_' || (name[i + 1] != 'A' && name[i + 1] != 'B'))
+            return false;
+    return true;
+}
 static bool has_name(const ModelVolume &v, const std::string &mesh_file)
 {
-    return !mesh_file.empty() && (iequals(source_name(v.source.input_file), mesh_file) || iequals(v.name, mesh_file));
+    return !mesh_file.empty() && (iequals(source_name(v.source.input_file), mesh_file) || iequals(v.name, mesh_file) || is_piece_name(v.name, mesh_file));
+}
+// For a volume that the record of cuts does not know.
+static bool is_cut_elsewhere(const ModelObject &object, const ModelVolume &v, const std::string &mesh_file)
+{
+    return object.is_cut() || is_piece_name(v.name, mesh_file) || is_piece_name(object.name, v.name) || is_piece_name(object.name, mesh_file);
 }
 
 struct Found
@@ -211,6 +227,37 @@ static void set_applied(json &entry, const std::optional<Vec3d> &center, bool ke
         applied["cad_center"] = { center->x(), center->y(), center->z() };
 }
 
+// Keeps the mesh file in the project, byte by byte. onslicer-cli proves with it where the old mesh was. Null when that
+// is not possible: an entry must never name the file of another mesh.
+static void store_source(json &entry, const std::string &auxiliaries, const std::string &file)
+{
+    json &applied = object_at(entry, "applied");
+    applied["src_entry"] = nullptr;
+    boost::nowide::ifstream in(file, std::ios::binary);
+    if (auxiliaries.empty() || !in || !iends_with(file, ".stl"))
+        return;
+    const std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    uint64_t          hash = 14695981039346656037ull; // FNV-1a; it only tells versions of one part apart
+    for (char c : data)
+        hash = (hash ^ uint64_t((unsigned char) c)) * 1099511628211ull;
+    char content[20];
+    std::snprintf(content, sizeof(content), "%016llx", (unsigned long long) hash);
+    const std::string         name = text_at(entry, "id") + "." + content + ".stl";
+    const fs::path            path = fs::path(auxiliaries) / "Onshape" / "src" / name;
+    boost::system::error_code ec;
+    if (!fs::exists(path, ec) || fs::file_size(path, ec) != data.size()) {
+        fs::create_directories(path.parent_path(), ec);
+        boost::nowide::ofstream out(path.string(), std::ios::binary | std::ios::trunc);
+        out.write(data.data(), std::streamsize(data.size()));
+        out.close();
+        if (!out) {
+            fs::remove(path, ec);
+            return;
+        }
+    }
+    applied["src_entry"] = "Auxiliaries/Onshape/src/" + name;
+}
+
 static std::optional<json> parse_entry(const std::string &text, std::string &error)
 {
     json              entry = json::parse(text, nullptr, false);
@@ -227,7 +274,8 @@ static std::optional<json> parse_entry(const std::string &text, std::string &err
     return {};
 }
 
-bool set_link(Model &model, const Journal &journal, std::string &link_data, const std::string &text, const std::vector<size_t> &objects, const std::string &project_id, std::string &error)
+bool set_link(Model &model, const Journal &journal, std::string &link_data, const std::string &text, const std::vector<size_t> &objects, const std::string &project_id, std::string &error,
+              const std::string &auxiliaries)
 {
     std::optional<json> entry = parse_entry(text, error);
     if (!entry)
@@ -265,6 +313,7 @@ bool set_link(Model &model, const Journal &journal, std::string &link_data, cons
     bind_entry(*entry, model, journal, named);
     const ModelVolume &first = *model.objects[named.front().object]->volumes[named.front().volume];
     set_applied(*entry, first.source.input_file.empty() ? std::nullopt : std::optional<Vec3d>(first.source.mesh_offset), true);
+    store_source(*entry, auxiliaries, first.source.input_file);
     json &links = (*data)["links"];
     if (!links.is_array())
         links = json::array();
@@ -331,7 +380,11 @@ struct Doubt { bool moved { false }, unsure { false }; };
 static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, const json &data, const UpdateAnswers &answers, const std::string &auxiliaries, Doubt &doubt)
 {
     LinkResult &r     = plan.result;
-    const auto  end   = [&r](LinkStatus status, std::string message) { r.status = status; r.message = std::move(message); };
+    const auto  end   = [&r](LinkStatus status, std::string message, std::string code = {}) {
+        r.status  = status;
+        r.message = std::move(message);
+        r.code    = std::move(code);
+    };
     const json *entry = entry_of(data, plan.update.link);
     if (!entry)
         return end(LinkStatus::NotFound, "This project has no such link.");
@@ -359,10 +412,10 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
             continue;
         const ModelObject &object = *model.objects[at.object];
         const ModelVolume &v      = *object.volumes[at.volume];
-        if (object.is_cut())
-            return end(LinkStatus::Refused, object.name + " was cut, and this project has no record of that cut. Update it with a new cut.");
+        if (is_cut_elsewhere(object, v, mesh_file))
+            return end(LinkStatus::Refused, object.name + ": This cut was made outside Onslicer. Save and close the project, and update it from the Projects tab.", CutNotRecorded);
         if (v.source.is_converted_from_inches || v.source.is_converted_from_meters)
-            return end(LinkStatus::Refused, object.name + " was converted from another unit, so its mesh cannot be replaced.");
+            return end(LinkStatus::Refused, object.name + " was converted from another unit, so its mesh cannot be replaced.", "converted-unit");
         bool     guessed = false;
         PartSwap swap { object.id(), v.id(), old_center(v, *entry, plan.mesh, auxiliaries, options, guessed) };
         if (const std::optional<Located> same = locate_in_file(v.mesh().its, plan.mesh, swap.c_old, options.same_vertex);
@@ -402,7 +455,9 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
         for (const std::string &line : lines_of(plan.refresh, recipe, plan.refresh.level))
             reasons += (reasons.empty() ? "" : " ") + line;
         if (plan.refresh.level == Level::Refuse)
-            return end(LinkStatus::Refused, reasons);
+            for (const Finding &f : plan.refresh.findings)
+                if (f.level == Level::Refuse)
+                    return end(LinkStatus::Refused, reasons, to_string(f.reason));
         if (plan.refresh.level == Level::Ask) {
             r.cut = true;
             for (const Finding &f : plan.refresh.findings)
@@ -540,7 +595,7 @@ static bool swap_mesh(ModelVolume &v, const indexed_triangle_set &file, const Ve
     return true;
 }
 
-std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &link_data, std::vector<LinkPlan> plans, std::set<ObjectID> &changed)
+std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &link_data, std::vector<LinkPlan> plans, std::set<ObjectID> &changed, const std::string &auxiliaries)
 {
     std::vector<LinkResult> out;
     std::optional<json>     data = parse_links(link_data);
@@ -577,6 +632,7 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
                     if (fresh)
                         entry = json::parse(plan.update.entry);
                     set_applied(entry, used_bounding_box(plan.mesh).center(), fresh);
+                    store_source(entry, auxiliaries, plan.update.file);
                     bind_entry(entry, model, recipe.journal, volumes);
                     link_data = dump(*data);
                     break;
