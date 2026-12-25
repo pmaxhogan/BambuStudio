@@ -92,8 +92,8 @@ No conflict, build or test shows most of what the last command lists, for exampl
 line. A new hook needs a row in `HOOKS.md`. The search knows only the patterns in `new-code-patterns.txt`. If you find
 another way to print, add a pattern.
 
-The release of such a version waits as a draft ("New upstream code" in `FORK.md`). Do not publish it yourself. Report what
-you found for each line, and leave the decision to the owner.
+The release of such a version waits as a draft ("New upstream code" in `FORK.md`). Do not publish it yourself, and do not
+touch that issue or its labels. Report what you found for each line, and leave the decision to the owner.
 
 ## 3. Red build
 

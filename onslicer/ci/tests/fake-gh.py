@@ -69,7 +69,9 @@ if rest[0] == "api":
     url = rest[1].split("?")[0]
     query = rest[1].partition("?")[2]
     parts = url.split("/")[3:]  # without repos/<owner>/<name>
-    if parts[:1] == ["issues"]:
+    if parts[:1] == ["issues"] and parts[2:] == ["events"]:
+        answer([i for i in state["issues"] if str(i["number"]) == parts[1]][0].get("events", []), jq)
+    elif parts[:1] == ["issues"]:
         answer([i for i in state["issues"] if "labels=" not in query or
                 query.split("labels=")[1].split("&")[0] in [l["name"] for l in i["labels"]]], jq)
     elif parts == ["releases", "latest"]:
@@ -159,8 +161,14 @@ elif what[0] == "issue":
         elif what[1] == "edit":
             for body in opts["--body"]:
                 issue["body"] = body
-            issue["labels"] = [l for l in issue["labels"] if l["name"] not in opts["--remove-label"] + opts["--add-label"]]
-            issue["labels"] += [{"name": l} for l in opts["--add-label"]]
+            # Like GitHub: a label that is there already makes no event.
+            before = [l["name"] for l in issue["labels"]]
+            issue["labels"] = [l for l in issue["labels"] if l["name"] not in opts["--remove-label"]]
+            for name in opts["--add-label"]:
+                if name not in before:
+                    issue["labels"].append({"name": name})
+                    issue.setdefault("events", []).append(
+                        {"event": "labeled", "label": {"name": name}, "actor": {"login": "github-actions[bot]"}})
         else:
             fail(f"fake-gh: unknown {rest}")
 elif what[0] == "pr":

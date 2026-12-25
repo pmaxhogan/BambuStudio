@@ -72,7 +72,7 @@ class Case(unittest.TestCase):
             with open(path, "w") as file:
                 file.write(text)
         self.git("add", "-A")
-        self.git("commit", "-q", "-m", subject)
+        self.git("commit", "-q", "--allow-empty", "-m", subject)
         return self.git("rev-parse", "HEAD")
 
     def push(self, ref="HEAD:refs/heads/onslicer"):
@@ -232,6 +232,69 @@ class Approval(Case):
         self.assertNotEqual(self.list_id(), seen, "the issue has the longer list now")
         self.assertNotEqual(self.approve(seen), 0, self.output)
         self.assertEqual(self.tags(False), [], "nobody has seen this list")
+
+    def label_by_hand(self):
+        issue = self.state["issues"][-1]
+        issue["labels"].append({"name": "upstream-reviewed"})
+        issue.setdefault("events", []).append(
+            {"event": "labeled", "label": {"name": "upstream-reviewed"}, "actor": {"login": "owner"}})
+
+    def test_4_a_label_set_by_hand_counts_for_nothing(self):
+        self.held()
+        self.label_by_hand()
+        self.assertEqual(self.release(self.sha, NEW, 8), 0, self.output)
+        self.assertEqual((self.tags(True), self.tags(False)), ([f"onslicer-v{NEW}-b8"], []), self.output)
+        self.assertEqual([l["name"] for l in self.state["issues"][-1]["labels"]], ["upstream-review"])
+
+    def test_4_a_label_set_by_hand_does_not_spoil_a_real_approval(self):
+        self.held()
+        self.label_by_hand()
+        self.assertEqual(self.approve(self.list_id()), 0, self.output)
+        self.assertEqual(self.tags(False), [f"onslicer-v{NEW}-b8"])
+
+    def test_4_nobody_can_say_who_set_the_label(self):
+        self.held()
+        self.state["issues"][-1]["labels"].append({"name": "upstream-reviewed"})
+        self.state["broken"] = ["/events"]
+        self.release(self.sha, NEW, 8)
+        self.assertEqual(self.tags(False), [], self.output)
+
+    def break_the_search(self, broken):
+        self.git("checkout", "-q", "--", "onslicer/ci/new-code-patterns.txt")
+        if broken:
+            with open(os.path.join(self.work, "onslicer/ci/new-code-patterns.txt"), "w") as file:
+                file.write("(")
+
+    def test_4_a_failed_search_cannot_be_approved(self):
+        self.sha = self.new_upstream()
+        self.push()
+        self.break_the_search(True)
+        for _ in range(2):
+            self.assertEqual(self.release(self.sha, NEW, 8), 0, self.output)
+            self.assertEqual((self.tags(True), self.tags(False)), ([f"onslicer-v{NEW}-b8"], []), self.output)
+            body = self.state["issues"][-1]["body"]
+            self.assertIn("search failed", body)
+            self.assertNotIn("-f list=", body)
+            for word in (self.list_id(), "none", "failed"):
+                self.assertNotEqual(self.approve(word), 0, self.output)
+            self.assertEqual(self.tags(False), [], self.output)
+            self.assertEqual([l["name"] for l in self.state["issues"][-1]["labels"]], ["upstream-review"])
+        # The search works again.
+        self.break_the_search(False)
+        self.assertEqual(self.release(self.sha, NEW, 8), 0, self.output)
+        self.assertEqual(self.tags(False), [])
+        self.assertEqual(self.approve(self.list_id()), 0, self.output)
+        self.assertEqual(self.tags(False), [f"onslicer-v{NEW}-b8"])
+
+    def test_4_a_search_that_works_again_and_finds_nothing_closes_the_issue(self):
+        self.sha = self.new_upstream(0)
+        self.push()
+        self.break_the_search(True)
+        self.release(self.sha, NEW, 8)
+        self.assertEqual((self.tags(False), self.state["issues"][-1]["state"]), ([], "open"))
+        self.break_the_search(False)
+        self.assertEqual(self.release(self.sha, NEW, 8), 0, self.output)
+        self.assertEqual((self.tags(False), self.state["issues"][-1]["state"]), ([f"onslicer-v{NEW}-b8"], "closed"))
 
     def test_4_the_issue_names_the_list(self):
         self.held()
