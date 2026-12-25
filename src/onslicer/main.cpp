@@ -2,6 +2,7 @@
 #include "Files.hpp"
 #include "Inspect.hpp"
 #include "OpenProjects.hpp"
+#include "Strip.hpp"
 #include "Update.hpp"
 
 #include "libslic3r/Log.hpp"
@@ -17,6 +18,11 @@ static const char *const Usage = R"(Works on closed Bambu Studio projects withou
 onslicer-cli inspect <project.3mf> [--source <mesh.stl>]...
 onslicer-cli create <new.3mf> --template <project.3mf> --mesh <mesh.stl>[*copies]... [common options]
 onslicer-cli update <project.3mf> --mesh <mesh.stl>... [--part <part>=<mesh.stl>]... [--add <mesh.stl>[*copies]]... [common options]
+onslicer-cli strip <project.3mf> [--output <new.3mf>] [--backup-dir <folder>] [--dry-run]
+
+strip removes what Onslicer wrote into a project: the links to Onshape, the mesh files and the record of the cuts. Do that
+before you share a project with only a piece of a part in it, because the whole part is in there, too. The backup beside the
+project still has it.
 
 update:
   --mesh <file>              new mesh for the parts with the name of this file
@@ -30,6 +36,7 @@ update:
   --when-moved stay|follow   the answer when a part was moved as a whole inside its file; without it: exit code 4
 
   --when-unsure apply|skip   the answer when a part changed so much that its cut may be in the wrong place
+  --reading <link>=<n>       which of the listed readings of an old cut is right; without a link: <mesh file>=<n>
 
 create and update:
   --one-object <name>        all files of --add, or of --mesh in create, become parts of one object with this name
@@ -40,8 +47,9 @@ create and update:
   --metadata <name>=<value>  of the model
   --auxiliary <path>=<file>  goes to Auxiliaries/<path>
 
-other programs: onslicer/CLI.md in the source code is the contract; --version prints its number, and parts are
-named with --part guid:<guid>, because --mesh cannot tell two files with the same name apart.
+other programs: onslicer/CLI.md in the source code is the contract. --version prints its number and what this program can
+do, --supports <feature> asks for one thing (exit code 0: yes). Parts are named with --part guid:<guid>, because
+--mesh cannot tell two files with the same name apart.
 
 all:
   --json                     accepted, this is the only format
@@ -53,6 +61,10 @@ nothing was written: 1 error; 2 wrong usage; 3 refused, see "findings"; 4 needs 
 )";
 
 namespace {
+
+// See onslicer/CLI.md. A new feature gets a new number, unless no version with the present one was given to anybody.
+constexpr int     Contract   = 4;
+const char *const Features[] = { "add", "new-bodies", "old-splits", "one-object", "reading", "split", "strip", "when-unsure" };
 
 struct UsageError : Error
 {
@@ -81,20 +93,36 @@ NewPart with_copies(const std::string &value)
     return out;
 }
 
+// The number comes first, so that a caller sees at once what it talks to.
+void print(const Json &result)
+{
+    Json out{ { "contract", Contract } };
+    for (const auto &[name, value] : result.items())
+        out[name] = value;
+    boost::nowide::cout << dump(out) << std::endl;
+}
+
 int run(int argc, char **argv)
 {
     if (argc == 2 && std::string(argv[1]) == "--version") {
-        boost::nowide::cout << dump(Json{ { "contract", 2 } }) << std::endl; // see onslicer/CLI.md
+        print({ { "features", Features } });
         return 0;
     }
+    if (argc >= 2 && std::string(argv[1]) == "--supports") {
+        if (argc != 3)
+            throw UsageError("--supports needs one feature");
+        const bool yes = std::find(std::begin(Features), std::end(Features), std::string(argv[2])) != std::end(Features);
+        print({ { "feature", argv[2] }, { "supported", yes } });
+        return yes ? 0 : 1;
+    }
     if (argc < 2)
-        throw UsageError("a command is missing: inspect, create or update");
+        throw UsageError("a command is missing: inspect, create, update or strip");
     if (std::string(argv[1]) == "--help" || std::string(argv[1]) == "help") {
         boost::nowide::cout << Usage;
         return 0;
     }
     const std::string command = argv[1];
-    if (command != "inspect" && command != "create" && command != "update")
+    if (command != "inspect" && command != "create" && command != "update" && command != "strip")
         throw UsageError("there is no command " + command);
 
     std::string              project, template_project;
@@ -159,10 +187,10 @@ int run(int argc, char **argv)
             const auto [part, file] = split(arg, value(), true);
             update_options.old_meshes.push_back({ file, part });
         } else if (arg == "--output") {
-            only({ "update" });
+            only({ "update", "strip" });
             update_options.output = value();
         } else if (arg == "--backup-dir") {
-            only({ "update" });
+            only({ "update", "strip" });
             update_options.backup_folder = value();
         } else if (arg == "--when-moved") {
             only({ "update" });
@@ -176,17 +204,24 @@ int run(int argc, char **argv)
             if (answer != "apply" && answer != "skip")
                 throw UsageError("--when-unsure needs apply or skip");
             policy_values.emplace_back("unsure", answer);
+        } else if (arg == "--reading") {
+            only({ "update" });
+            const auto [part, number] = split(arg, value(), true);
+            if (number.empty() || number.size() > 6 || number.find_first_not_of("0123456789") != std::string::npos || std::atoi(number.c_str()) < 1)
+                throw UsageError("--reading needs <link>=<number>");
+            update_options.readings.emplace_back(part, std::atoi(number.c_str()));
         } else if (arg == "--rewrite-unchanged") { // for tests, not in the help
             only({ "update" });
             update_options.rewrite_unchanged = true;
+        } else if (arg == "--dry-run") {
+            only({ "create", "update", "strip" });
+            dry_run = true;
         } else {
             only({ "create", "update" });
-            if (arg == "--dry-run")
-                dry_run = true;
-            else if (arg == "--set")
+            if (arg == "--set")
                 policy_values.push_back(split(arg, value()));
             else if (arg == "--policy") {
-                const Json values = Json::parse(read_file(value()), nullptr, false);
+                const Json values = parse_json(read_file(value()));
                 if (values.is_discarded())
                     throw Error("the policy file is not JSON");
                 policy.apply(values);
@@ -216,7 +251,9 @@ int run(int argc, char **argv)
     if (command == "inspect") {
         inspect_options.temp_folders = temp_folders;
         out                          = inspect(project, inspect_options);
-    } else if (command == "create") {
+    } else if (command == "strip")
+        out = strip(project, { update_options.output, update_options.backup_folder, dry_run, temp_folders, {} });
+    else if (command == "create") {
         if (create_options.template_project.empty())
             throw UsageError("create needs --template");
         create_options.parts      = additions;
@@ -236,7 +273,7 @@ int run(int argc, char **argv)
         update_options.temp_folders = temp_folders;
         out                         = update(project, update_options);
     }
-    boost::nowide::cout << dump(out) << std::endl;
+    print(out);
     const std::string status = out.value("status", "");
     return status == "project-open" ? 5 : status == "refused" ? 3 : status == "needs-decision" ? 4 : out.value("level", "") == "warn" ? 6 : 0;
 }
@@ -252,13 +289,13 @@ int main(int argc, char **argv)
         return run(argc, argv);
     } catch (const UsageError &e) {
         boost::nowide::cerr << e.what() << "\nonslicer-cli --help prints the options\n";
-        boost::nowide::cout << dump(Json{ { "status", "error" }, { "code", e.code() }, { "error", e.what() } }) << std::endl;
+        print({ { "status", "error" }, { "code", e.code() }, { "error", e.what() } });
         return 2;
     } catch (const Error &e) {
-        boost::nowide::cout << dump(Json{ { "status", "error" }, { "code", e.code() }, { "error", e.what() } }) << std::endl;
+        print({ { "status", "error" }, { "code", e.code() }, { "error", e.what() } });
         return std::string(e.code()) == "project-open" ? 5 : 1;
     } catch (const std::exception &e) {
-        boost::nowide::cout << dump(Json{ { "status", "error" }, { "code", "error" }, { "error", e.what() } }) << std::endl;
+        print({ { "status", "error" }, { "code", "error" }, { "error", e.what() } });
         return 1;
     }
 }

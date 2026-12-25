@@ -1,0 +1,881 @@
+// Parts that the app split into their bodies, and that the record knows. Each one follows its own body of the file.
+#include "app_project.hpp"
+#include "cli.hpp"
+
+#include "onslicer/CutRefresh.hpp"
+#include "onslicer/Inspect.hpp"
+#include "onslicer/Strip.hpp"
+#include "onslicer/Update.hpp"
+#include "onslicer/Verify.hpp"
+
+#include "libslic3r/onslicer/RecutStore.hpp"
+
+#include <regex>
+
+using namespace Fixtures;
+
+namespace {
+
+const std::string File = "part.stl";
+
+indexed_triangle_set tall(double z = 20.) { return RT::box({ 0., 0., 0. }, { 20., 30., z }); }
+indexed_triangle_set flat(double x = 60.) { return RT::box({ 30., 0., 0. }, { x, 10., 15. }); }
+indexed_triangle_set small(double x = 80.) { return RT::box({ x, 12., 0. }, { x + 9., 23., 7. }); }
+
+indexed_triangle_set all_of(const std::vector<indexed_triangle_set> &bodies)
+{
+    indexed_triangle_set out;
+    for (const indexed_triangle_set &b : bodies)
+        its_merge(out, b);
+    return out;
+}
+
+enum class How { Parts, Objects, PartsAndCut, OnlySmall };
+
+std::string make_split_project(const Folder &folder, How how, const std::string &file_key = File, const indexed_triangle_set &mesh = all_of({ tall(), flat(), small() }))
+{
+    const TempFolder scratch;
+    set_temporary_dir(scratch.path());
+    RT::Project project;
+    ModelObject               *object = project.import(File, { mesh });
+    object->volumes.front()->name     = File;
+    project.files                     = { { file_key, mesh } };
+    object->instances.front()->set_transformation(Geometry::Transformation(Transform3d(Eigen::Translation3d(Vec3d(50., 60., 0.)))));
+    project.split(object);
+    REQUIRE(project.recorded.can_refresh);
+    if (how != How::Parts)
+        project.split_to_objects(object);
+    if (how == How::PartsAndCut) {
+        Recut::CutCall call;
+        call.C          = RT::plane_at(Vec3d(0., 0., 2.), Transform3d::Identity());
+        call.attributes = RT::Attrs(RT::Attr::KeepUpper) | RT::Attr::KeepLower;
+        int op          = -1;
+        project.cut(project.model.objects.front(), call, op);
+        REQUIRE(project.recorded.can_refresh);
+    }
+    if (how == How::OnlySmall)
+        while (project.model.objects.size() > 1)
+            project.model.delete_object(size_t(0));
+    REQUIRE(Recut::save_recipe(project.model, project.recipe).ok);
+    return save(project.model, folder.file("p.3mf"));
+}
+
+// The boxes of all parts in the frame of the plate.
+std::vector<BoundingBoxf3> boxes(const std::string &path)
+{
+    const LoadedProject        project(path);
+    std::vector<BoundingBoxf3> out;
+    for (const ModelObject *object : project.model.objects)
+        for (const ModelVolume *volume : object->volumes) {
+            out.emplace_back();
+            for (const Vec3d &p : RT::mapped_vertices(volume->mesh().its, object->instances.front()->get_matrix() * volume->get_matrix()))
+                out.back().merge(p);
+        }
+    return out;
+}
+bool same_box(const BoundingBoxf3 &a, const BoundingBoxf3 &b) { return (a.min - b.min).norm() < 1e-3 && (a.max - b.max).norm() < 1e-3; }
+
+UpdateOptions by_guid(const std::string &project, const std::string &stl)
+{
+    UpdateOptions out;
+    const Project is(project);
+    for (const Object &object : is.objects())
+        for (const Part &part : object.parts)
+            if (part.type == "normal_part")
+                out.replacements.push_back({ stl, "guid:" + part.uuid });
+    REQUIRE_FALSE(out.replacements.empty());
+    return out;
+}
+
+const Json *finding_at(const Json &result, const std::string &code, const std::string &level)
+{
+    const Json *out = finding(result, code);
+    return out && (*out)["level"] == level ? out : nullptr;
+}
+
+} // namespace
+
+TEST_CASE("Each part of a split gets its own body", "[onslicer][split]")
+{
+    const Folder      folder;
+    const std::string project = make_split_project(folder, How::Parts), stl = folder.stl(File, all_of({ small(), tall(24.), flat() })); // in another order
+    const auto        before  = boxes(project);
+    REQUIRE(before.size() == 3);
+    const bool        by_name = GENERATE(false, true);
+    UpdateOptions     options = by_guid(project, stl);
+    if (by_name)
+        options.replacements = { { stl, {} } };
+    const Json result = update(project, options);
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    const auto after = boxes(project);
+    REQUIRE(after.size() == 3);
+    CHECK(after[0].size().z() == Approx(24.));
+    CHECK(after[0].size().x() == Approx(20.));
+    CHECK(same_box(after[1], before[1]));
+    CHECK(same_box(after[2], before[2]));
+    CHECK(update(project, by_guid(project, stl))["status"] == "unchanged");
+    CHECK(inspect(project, {})["cut_record"]["readable"] == true);
+}
+
+TEST_CASE("A part that was split and then cut follows, too", "[onslicer][split]")
+{
+    const Folder      folder;
+    const std::string project = make_split_project(folder, How::PartsAndCut);
+    REQUIRE(boxes(project).size() == 4);
+    const Json result = update(project, by_guid(project, folder.stl(File, all_of({ tall(24.), flat(), small() }))));
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    double height = 0;
+    int    halves = 0;
+    for (const BoundingBoxf3 &box : boxes(project))
+        if (std::abs(box.size().x() - 20.) < 1e-3) {
+            height += box.size().z();
+            ++halves;
+        }
+    CHECK(halves == 2);
+    CHECK(height == Approx(24.));
+}
+
+TEST_CASE("A split part that moved in its file is no question", "[onslicer][split]")
+{
+    const Folder      folder;
+    const std::string project = make_split_project(folder, How::Parts);
+    const auto        before  = boxes(project);
+    auto              moved   = all_of({ tall(24.), flat(), small() });
+    its_transform(moved, Transform3d(Eigen::Translation3d(Vec3d(15., 0., 0.))));
+    const Json result = update(project, by_guid(project, folder.stl(File, moved)));
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written"); // there is no plane whose place could be in doubt
+    CHECK(finding_at(result, "cut-part-moved", "info"));
+    CHECK(same_box(boxes(project)[1], before[1]));
+}
+
+TEST_CASE("A part whose body is gone stays as it is, with a warning", "[onslicer][split]")
+{
+    const Folder      folder;
+    const std::string project = make_split_project(folder, How::Parts), stl = folder.stl(File, all_of({ tall(24.), flat() }));
+    const auto        before  = boxes(project);
+    const Json        result  = update(project, by_guid(project, stl));
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    CHECK(result["level"] == "warn");
+    REQUIRE(finding_at(result, "cut-body-gone", "warn"));
+    CHECK((*finding(result, "cut-body-gone"))["part"] == File + "_3");
+    const auto after = boxes(project);
+    REQUIRE(after.size() == 3);
+    CHECK(after[0].size().z() == Approx(24.));
+    CHECK(same_box(after[2], before[2]));
+    CHECK(update(project, by_guid(project, stl))["status"] == "unchanged");
+    // And back. The record needs the older mesh file to know the body again. Without it the body counts as a new one, and
+    // the old part stays beside the new one.
+    const Json back = update(project, by_guid(project, folder.stl(File, all_of({ tall(), flat(), small() }))));
+    INFO(back.dump(1));
+    REQUIRE(back["status"] == "written");
+    const auto again = boxes(project);
+    REQUIRE(again.size() == 3); // in its old part
+    CHECK_FALSE(finding(back, "cut-body-added"));
+    CHECK(same_box(again[0], before[0]));
+    CHECK(same_box(again.back(), before[2]));
+}
+
+TEST_CASE("Nothing is written when the only part left has no body any more", "[onslicer][split]")
+{
+    const Folder      folder;
+    const std::string project = make_split_project(folder, How::OnlySmall), hash = sha256(read_file(project));
+    REQUIRE(boxes(project).size() == 1);
+    const Json result = update(project, by_guid(project, folder.stl(File, all_of({ tall(24.), flat() }))));
+    INFO(result.dump(1));
+    CHECK(result["status"] == "refused");
+    CHECK(sha256(read_file(project)) == hash);
+}
+
+namespace {
+
+indexed_triangle_set post(double z = 0.) { return RT::box({ 0., 50., z }, { 12., 60., 9. }); }
+
+// The same update by the code of the app, saved by it.
+std::string update_in_app(const Folder &folder, const std::string &project, const indexed_triangle_set &mesh)
+{
+    LoadedProject app(project);
+    Recut::Recipe recipe;
+    REQUIRE(Recut::load_recipe(app.model, recipe) != Recut::LoadStatus::Unreadable);
+    const Recut::RefreshPlan plan = Recut::plan_refresh(app.model, recipe, { { File, mesh } }, {});
+    REQUIRE(plan.can_apply());
+    REQUIRE(Recut::apply_refresh(app.model, recipe, plan).ok);
+    REQUIRE(Recut::save_recipe(app.model, recipe).ok);
+    return save(app.model, folder.file("app.3mf"));
+}
+
+// What matters of each part, without the guids of new ones.
+std::vector<std::string> parts_in(const std::string &path)
+{
+    const LoadedProject      project(path);
+    std::vector<std::string> out;
+    const auto               numbers = [](const Transform3d &m) {
+        std::string text;
+        char        number[32];
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 4; ++c) {
+                std::snprintf(number, sizeof(number), "%.3f ", std::round(m(r, c) * 1000.) / 1000. + 0.);
+                text += number;
+            }
+        return text;
+    };
+    for (const ModelObject *object : project.model.objects)
+        for (const ModelVolume *volume : object->volumes) {
+            std::string text = object->name + " " + volume->name + " " + ModelVolume::type_to_string(volume->type()) + " " + std::to_string(volume->mesh().its.indices.size()) + " places " +
+                               numbers(object->instances.front()->get_matrix() * volume->get_matrix());
+            for (const std::string &key : volume->config.keys())
+                text += key + "=" + volume->config.opt_serialize(key) + " ";
+            out.push_back(text);
+        }
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("A new body becomes a new part, as in the app", "[onslicer][split]")
+{
+    const Folder folder;
+    std::string  project = make_split_project(folder, How::Parts);
+    if (GENERATE(false, true)) {
+        // Turned, stretched, with settings and places of their own in the assembly view, two copies, and a modifier.
+        LoadedProject app(project);
+        ModelObject  &object = *app.model.objects.front();
+        const auto    turned = Eigen::AngleAxisd(0.4, Vec3d::UnitZ());
+        for (ModelVolume *volume : object.volumes) {
+            volume->set_transformation(Transform3d(Eigen::Translation3d(3., 4., 0.) * turned * Eigen::Scaling(1.5)) * volume->get_matrix());
+            volume->config.set("extruder", 2);
+            volume->config.set("wall_loops", 5);
+            volume->set_assemble_from_transform(Transform3d(Eigen::Translation3d(7., 8., 9.)) * volume->get_matrix());
+        }
+        object.add_volume(TriangleMesh(RT::box({ 0., 0., 0. }, { 5., 5., 5. })), ModelVolumeType::PARAMETER_MODIFIER)->name = "modifier";
+        object.instances.front()->set_transformation(Geometry::Transformation(Transform3d(Eigen::Translation3d(60., 40., 0.) * Eigen::AngleAxisd(1.1, Vec3d::UnitZ()))));
+        project = save(app.model, folder.file("turned.3mf"));
+    }
+    const indexed_triangle_set mesh = all_of({ tall(24.), flat(), small(), post() });
+    const std::string          app  = update_in_app(folder, project, mesh), stl = folder.stl(File, mesh);
+    const size_t               was  = boxes(project).size();
+    const Json                 result = update(project, by_guid(project, stl));
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    CHECK(finding_at(result, "cut-body-added", "warn"));
+    REQUIRE(result["new_parts"].size() == 1);
+    CHECK(result["new_parts"][0]["part"] == was);
+    CHECK(result["new_parts"][0]["name"] == File + "_4");
+    CHECK(parts_in(project) == parts_in(app));
+
+    {
+        // In the assembly view the bodies of the file lie to each other as they do on the plate. The app does not do that yet.
+        const LoadedProject   loaded(project);
+        const ModelVolumePtrs &volumes = loaded.model.objects.front()->volumes;
+        const auto             between = [](const Transform3d &a, const Transform3d &b) { return Transform3d(a.inverse() * b); };
+        for (const ModelVolume *volume : { volumes[1], volumes[2], volumes.back() })
+            CHECK(between(volumes[0]->get_matrix(), volume->get_matrix()).isApprox(between(volumes[0]->get_assemble_transformation().get_matrix(), volume->get_assemble_transformation().get_matrix()), 1e-4));
+    }
+
+    const Project is(project);
+    REQUIRE(is.objects().front().parts.size() == was + 1);
+    CHECK(is.objects().front().parts.back().uuid == result["new_parts"][0]["guid"]);
+    CHECK(is.objects().front().parts.back().mesh.entry == result["new_parts"][0]["mesh_entry"]);
+
+    // From now on it is a part like the others.
+    CHECK(update(project, by_guid(project, stl))["status"] == "unchanged");
+    const auto before = boxes(project);
+    const Json next   = update(project, by_guid(project, folder.stl(File, all_of({ tall(24.), flat(), small(), post(-1.) }))));
+    INFO(next.dump(1));
+    REQUIRE(next["status"] == "written");
+    CHECK(next["new_parts"].empty());
+    CHECK(boxes(project).size() == was + 1);
+    CHECK(boxes(project).back().size().z() == Approx(before.back().size().z() * 10. / 9.));
+}
+
+TEST_CASE("A new body that reaches lower lifts the object onto the bed", "[onslicer][split]")
+{
+    const Folder      folder;
+    const std::string project = make_split_project(folder, How::Parts);
+    const auto        before  = boxes(project);
+    const Json        result  = update(project, by_guid(project, folder.stl(File, all_of({ tall(), flat(), small(), post(-4.) }))));
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    const auto after = boxes(project);
+    REQUIRE(after.size() == 4);
+    CHECK(after[3].min.z() == Approx(0.).margin(1e-3));
+    CHECK(after[0].min.z() == Approx(before[0].min.z() + 4.));
+    CHECK(result["objects"][0]["raised"][0].get<double>() == Approx(4.));
+}
+
+TEST_CASE("Two objects with the same split both get the new body, next to other new parts", "[onslicer][split]")
+{
+    const Folder folder;
+    std::string  project = make_split_project(folder, How::Parts);
+    {
+        LoadedProject app(project);
+        ModelObject  *copy = app.model.add_object(*app.model.objects.front());
+        copy->instances.front()->set_offset(Vec3d(50., 130., 0.));
+        project = save(app.model, folder.file("two.3mf"));
+    }
+    UpdateOptions options = by_guid(project, folder.stl(File, all_of({ tall(24.), flat(), small(), post(), RT::box({ 40., 40., 0. }, { 50., 50., 5. }) })));
+    options.additions.push_back({ folder.stl("other.stl", RT::box({ 0., 0., 0. }, { 10., 10., 10. })), 1 });
+    const Json result = update(project, options);
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    CHECK(result["new_parts"].size() == 4);
+    CHECK(result["added"].size() == 1);
+    const Project is(project);
+    REQUIRE(is.objects().size() == 3);
+    std::set<std::string> guids;
+    for (size_t o = 0; o < 2; ++o) {
+        REQUIRE(is.objects()[o].parts.size() == 5);
+        for (size_t p = 3; p < 5; ++p) {
+            guids.insert(is.objects()[o].parts[p].uuid);
+            CHECK(is.users(is.objects()[o].parts[p].mesh) == 2);
+        }
+    }
+    CHECK(guids.size() == 2);
+}
+
+TEST_CASE("New bodies can be refused", "[onslicer][split]")
+{
+    const Folder      folder;
+    const std::string project = make_split_project(folder, How::Parts), hash = sha256(read_file(project));
+    UpdateOptions     options = by_guid(project, folder.stl(File, all_of({ tall(24.), flat(), small(), post() })));
+    options.policy.apply("levels.cut-body-added", "refuse");
+    const Json result = update(project, options);
+    INFO(result.dump(1));
+    CHECK(result["status"] == "refused");
+    CHECK(finding_at(result, "cut-body-added", "refuse"));
+    CHECK(result["new_parts"].empty());
+    CHECK(sha256(read_file(project)) == hash);
+}
+
+// As the official app leaves it: no record, only the names.
+static std::string make_old_split(const Folder &folder, How how)
+{
+    const std::string project = make_split_project(folder, how), out = folder.file("old.3mf");
+    StripOptions      options;
+    options.output = out;
+    REQUIRE(strip(project, options)["status"] == "written");
+    REQUIRE_FALSE(Project(out).zip().has("Auxiliaries/.recut"));
+    return out;
+}
+
+// Opened and saved again. Then the app says that all parts without a source file come from the project.
+static void save_again(const std::string &project)
+{
+    LoadedProject app(project);
+    save(app.model, project + ".new");
+    boost::filesystem::rename(project + ".new", project);
+    REQUIRE(boost::algorithm::iends_with(Project(project).objects()[0].parts[0].setting("source_file")->value, ".3mf"));
+}
+
+TEST_CASE("A split without a record follows when the old mesh file is given", "[onslicer][split]")
+{
+    const Folder               folder;
+    const How                  how     = GENERATE(How::Parts, How::Objects);
+    const std::string          project = make_old_split(folder, how);
+    if (GENERATE(false, true))
+        save_again(project);
+    const auto                 before  = boxes(project);
+    const indexed_triangle_set was     = all_of({ tall(), flat(), small() });
+    const std::string          old = folder.stl(File, was, "old"), stl = folder.stl(File, all_of({ flat(), tall(24.), small() }));
+    UpdateOptions              options;
+    SECTION("by the name of the file")
+    {
+        options.replacements = { { stl, {} } };
+        options.old_meshes   = { { old, {} } };
+    }
+    SECTION("by one of the parts, and the others follow")
+    {
+        const std::string part = "guid:" + Project(project).objects().back().parts.back().uuid;
+        options.replacements   = { { stl, part } };
+        options.old_meshes     = { { old, part } };
+    }
+    SECTION("the old file is in the project")
+    {
+        options.replacements                               = { { stl, {} } };
+        UpdateOptions given;
+        given.extras.auxiliaries["Onshape/src/" + File]    = read_file(old);
+        REQUIRE(update(project, given)["status"] == "written");
+    }
+    const Json result = update(project, options);
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    CHECK(finding_at(result, "cut-inferred-split", "warn"));
+    CHECK_FALSE(finding(result, "split-part"));
+    CHECK_FALSE(finding(result, "split-part-left"));
+    const auto after = boxes(project);
+    REQUIRE(after.size() == 3);
+    CHECK(after[0].size().z() == Approx(24.));
+    CHECK(after[0].min.z() == Approx(before[0].min.z()));
+    CHECK(same_box(after[1], before[1]));
+    CHECK(same_box(after[2], before[2]));
+    CHECK(update(project, by_guid(project, stl))["status"] == "unchanged");
+
+    // There is a record now, so the next version needs no old file.
+    const Json next = update(project, by_guid(project, folder.stl(File, all_of({ flat(66.), tall(24.), small() }))));
+    INFO(next.dump(1));
+    REQUIRE(next["status"] == "written");
+    CHECK_FALSE(finding_at(next, "cut-inferred-split", "warn")); // said once
+    CHECK(boxes(project)[1].size().x() == Approx(36.));
+    CHECK(boxes(project).size() == 3);
+}
+
+TEST_CASE("A split and then a cut, both without a record", "[onslicer][split]")
+{
+    using RT::operator+;
+    const Folder folder;
+    // Plain boxes fit too many places for a cut to be read off them, so the part that is cut is a bracket.
+    const bool plain = GENERATE(false, true);
+    const auto part  = [plain](double more) { return plain ? tall(20. + more) : RT::bracket() + RT::box({ 55., 8., 8. }, { 63., 18., 20. + more }); };
+    const auto file  = [&part](double more, double x) { return all_of({ part(more), RT::moved(flat(x), Vec3d(60., 0., 0.)), RT::moved(small(), Vec3d(60., 0., 0.)) }); };
+
+    const std::string project = folder.file("old.3mf");
+    StripOptions      options;
+    options.output = project;
+    REQUIRE(strip(make_split_project(folder, How::PartsAndCut, File, file(0., 60.)), options)["status"] == "written");
+    if (GENERATE(false, true))
+        save_again(project);
+    const Project old(project);
+    REQUIRE(old.objects().size() == 4);
+    REQUIRE(old.objects()[2].parts[0].name == old.objects()[3].parts[0].name); // the two pieces
+    const auto    before = boxes(project);
+    const size_t  named  = GENERATE(0, 2, 3, 4); // a whole body, a piece, or the file
+    UpdateOptions change;
+    change.replacements = { { folder.stl(File, file(4., 66.)), {} } };
+    if (named < 4)
+        change.replacements.front().part = "guid:" + old.objects()[named].parts[0].uuid;
+    change.old_meshes = { { folder.stl(File, file(0., 60.), "old"), change.replacements.front().part } };
+    const Json result = update(project, change);
+    INFO(result.dump(1));
+    const auto after = boxes(project);
+    if (plain && (named == 2 || named == 3)) {
+        CHECK(result["status"] == "refused");
+        CHECK(finding_at(result, "cut-part", "refuse"));
+        return;
+    }
+    REQUIRE(result["status"] == "written");
+    CHECK(after[0].size().x() == Approx(36.));
+    CHECK(same_box(after[1], before[1]));
+    const Json *left = finding_at(result, "split-part-left", "warn");
+    CHECK((left != nullptr) == plain);
+    if (plain) {
+        CHECK((*left)["reason"] == "not-in-old-file");
+        CHECK(same_box(after[2], before[2]));
+        CHECK(same_box(after[3], before[3]));
+        return;
+    }
+    CHECK(finding_at(result, "cut-inferred-cut", "warn"));
+    // Only the upper piece has the post that is longer now.
+    CHECK(after[2].size().z() + after[3].size().z() == Approx(30.));
+    const LoadedProject is(project);
+    const auto          volume = [&is](size_t o) { return std::abs(fingerprint(is.model.objects[o]->volumes.front()->mesh().its).volume); };
+    CHECK(volume(2) + volume(3) == Approx(std::abs(fingerprint(part(4.)).volume)).epsilon(2e-3));
+    CHECK(update(project, by_guid(project, change.replacements.front().mesh_file))["status"] == "unchanged");
+}
+
+TEST_CASE("Copies of a part from a split without a record follow, too", "[onslicer][split]")
+{
+    const Folder     folder;
+    const TempFolder scratch;
+    set_temporary_dir(scratch.path());
+    RT::Project                project;
+    const indexed_triangle_set mesh   = all_of({ tall(), flat(), small() });
+    ModelObject               *object = project.import(File, { mesh });
+    object->volumes.front()->name     = File;
+    project.files                     = { { File, mesh } };
+    project.split(object);
+    const bool objects = GENERATE(true, false);
+    if (objects)
+        project.split_to_objects(object);
+    ModelObject *copy = project.model.add_object(*project.model.objects.front());
+    copy->instances.front()->set_offset(copy->instances.front()->get_offset() + Vec3d(0., 80., 0.));
+    const std::string ids = GENERATE(as<std::string>(), "same", "different", "none"); // the last two are from older versions
+    if (ids == "different")
+        for (ModelVolume *volume : copy->volumes)
+            volume->set_part_guid({});
+    const std::string path = save(project.model, folder.file("p.3mf"));
+    if (ids == "none") {
+        ZipChanges changes;
+        changes.replace["Metadata/model_settings.config"] = std::regex_replace(Project(path).zip().read("Metadata/model_settings.config"), std::regex(" uuid=\"[^\"]*\""), "");
+        rewrite_zip(ZipReader(path), path + ".new", changes);
+        boost::filesystem::rename(path + ".new", path);
+        REQUIRE(Project(path).objects()[0].parts[0].uuid.empty());
+    }
+    const auto all_guids = [&path] {
+        std::vector<std::string> out;
+        for (const Object &o : Project(path).objects())
+            for (const Part &part : o.parts)
+                out.push_back(part.uuid);
+        return out;
+    };
+    const std::vector<std::string> guids = all_guids();
+    UpdateOptions                  options;
+    options.replacements = { { folder.stl(File, all_of({ tall(24.), flat(66.), small() })), {} } };
+    options.old_meshes   = { { folder.stl(File, mesh, "old"), {} } };
+    const Json result    = update(path, options);
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    CHECK_FALSE(finding(result, "cut-body-added"));
+    CHECK_FALSE(finding(result, "cut-body-gone"));
+    CHECK_FALSE(finding(result, "split-part-left"));
+    size_t taller = 0, longer = 0, same = 0;
+    for (const BoundingBoxf3 &box : boxes(path)) {
+        taller += std::abs(box.size().z() - 24.) < 1e-3;
+        longer += std::abs(box.size().x() - 36.) < 1e-3;
+        same += std::abs(box.size().x() - 9.) < 1e-3;
+    }
+    // The assembly view finds its parts by these ids.
+    const std::vector<std::string> now = all_guids();
+    REQUIRE(now.size() == guids.size());
+    for (size_t i = 0; i < now.size(); ++i)
+        CHECK((guids[i].empty() ? !now[i].empty() : now[i] == guids[i]));
+    CHECK(taller == 2);
+    CHECK(longer == (objects ? 1 : 2));
+    CHECK(same == (objects ? 1 : 2));
+    CHECK(update(path, by_guid(path, options.replacements.front().mesh_file))["status"] == "unchanged");
+}
+
+TEST_CASE("A body that was deleted after a split without a record does not come back", "[onslicer][split]")
+{
+    const Folder      folder;
+    const std::string project = make_old_split(folder, How::OnlySmall);
+    UpdateOptions     options = by_guid(project, folder.stl(File, all_of({ tall(24.), flat(), small() })));
+    options.old_meshes        = { { folder.stl(File, all_of({ tall(), flat() }), "other"), options.replacements.front().part } };
+    const Json wrong = update(project, options);
+    INFO(wrong.dump(1));
+    CHECK(finding_at(wrong, "old-mesh-differs", "refuse")); // not what the part was made from
+    options.old_meshes = { { folder.stl(File, all_of({ tall(), flat(), small() }), "old"), options.replacements.front().part } };
+    const Json result  = update(project, options);
+    INFO(result.dump(1));
+    CHECK(result["status"] == "written"); // its own body is the same, but it has a record now
+    CHECK(boxes(project).size() == 1);
+    CHECK(update(project, by_guid(project, folder.stl(File, all_of({ tall(24.), flat(), small() }))))["status"] == "unchanged");
+}
+
+TEST_CASE("Equal bodies of a split without a record are told apart by their place, then by their number", "[onslicer][split]")
+{
+    const Folder     folder;
+    const TempFolder scratch;
+    set_temporary_dir(scratch.path());
+    RT::Project                project;
+    const indexed_triangle_set mesh   = all_of({ tall(), small(), small(100.) });
+    ModelObject               *object = project.import(File, { mesh });
+    object->volumes.front()->name     = File;
+    project.files                     = { { File, mesh } };
+    project.split(object);
+    const std::string how = GENERATE(as<std::string>(), "place", "number", "nothing");
+    if (how == "place")
+        std::swap(object->volumes[1]->name, object->volumes[2]->name); // the place counts more
+    else {
+        project.split_to_objects(object);
+        REQUIRE(project.model.objects.size() == 3);
+        for (size_t o = 0; o < 3; ++o) // the user moved them, and in the other order
+            project.model.objects[o]->instances.front()->set_offset(Vec3d(200. - 50. * double(o), 40., project.model.objects[o]->instances.front()->get_offset().z()));
+    }
+    if (how == "nothing") // a number that is wrong for the large one makes all of them worthless
+        std::swap(project.model.objects[0]->volumes.front()->name, project.model.objects[1]->volumes.front()->name);
+    const std::string path   = save(project.model, folder.file("p.3mf"));
+    const auto        before = boxes(path);
+    REQUIRE(before.size() == 3);
+    // Only the last body is taller afterwards, and the large one.
+    UpdateOptions options;
+    options.old_meshes   = { { folder.stl(File, mesh, "old"), {} } };
+    options.replacements = { { folder.stl(File, all_of({ tall(24.), small(), RT::box({ 100., 12., 0. }, { 109., 23., 8. }) })), {} } };
+    const Json result    = update(path, options);
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    const auto after = boxes(path);
+    REQUIRE(after.size() == 3);
+    CHECK(after[0].size().z() == Approx(24.));
+    CHECK(same_box(after[1], before[1]));
+    const Json *left = finding_at(result, "split-part-left", "warn");
+    REQUIRE((left != nullptr) == (how == "nothing"));
+    if (left) {
+        CHECK((*left)["reason"] == "equal-bodies");
+        CHECK((*left)["text"] == "the part was split off from its mesh file, which has several equal bodies, and nothing says which one it is, so it was not updated");
+        CHECK(same_box(after[2], before[2]));
+        // Somebody who asks for these parts by name gets an answer and no guess.
+        const Json named = update(save(project.model, folder.file("named.3mf")), [&] {
+            UpdateOptions out = by_guid(path, options.replacements.front().mesh_file);
+            out.old_meshes    = options.old_meshes;
+            return out;
+        }());
+        INFO(named.dump(1));
+        CHECK(named["status"] == "refused");
+        CHECK((*finding(named, "split-part"))["reason"] == "equal-bodies");
+        return;
+    }
+    CHECK(after[2].size().z() == Approx(8.));
+    CHECK((after[2].center() - before[2].center()).head<2>().norm() < 1e-3);
+    CHECK(update(path, by_guid(path, options.replacements.front().mesh_file))["status"] == "unchanged");
+}
+
+TEST_CASE("A body that is gone while another one is new is no update, as it may be the same one", "[onslicer][split]")
+{
+    const Folder      folder;
+    const bool        parts   = GENERATE(true, false), recorded = GENERATE(true, false);
+    const How         how     = parts ? How::Parts : How::Objects;
+    const std::string project = recorded ? make_split_project(folder, how) : make_old_split(folder, how), hash = sha256(read_file(project));
+    const auto        before  = boxes(project);
+    // The small one is five times as large.
+    const indexed_triangle_set large = RT::box({ 80., 12., 0. }, { 125., 67., 35. });
+    UpdateOptions              options = by_guid(project, folder.stl(File, all_of({ tall(24.), flat(), large })));
+    for (const Replacement &r : options.replacements)
+        options.old_meshes.push_back({ folder.stl(File, all_of({ tall(), flat(), small() }), "old"), r.part });
+    const Json result = update(project, options);
+    INFO(result.dump(1));
+    if (!parts) { // objects get no new body, so nothing is on top of the old one
+        CHECK(result["status"] == "written");
+        CHECK(finding_at(result, "cut-body-gone", "warn"));
+        CHECK(finding_at(result, "cut-body-left-out", "warn"));
+        CHECK_FALSE(finding(result, "cut-body-replaced"));
+        return;
+    }
+    CHECK(result["status"] == "refused");
+    CHECK(sha256(read_file(project)) == hash);
+    REQUIRE(finding_at(result, "cut-body-replaced", "refuse"));
+    const Json &said = *finding(result, "cut-body-replaced");
+    CHECK(said["parts"] == Json::array({ File + "_3" }));
+    CHECK(said["text"] == "the new mesh file has no body any more that looks like part.stl_3, but another separate body (45.0 x 55.0 x 35.0 mm); it may be the same one after a large change, and that is not certain");
+    CHECK_FALSE(finding(result, "cut-body-gone"));
+    CHECK_FALSE(finding(result, "cut-body-added"));
+    // Whoever wants both says so.
+    options.policy.apply("levels.cut-body-replaced", "warn");
+    const Json both = update(project, options);
+    INFO(both.dump(1));
+    REQUIRE(both["status"] == "written");
+    CHECK(finding_at(both, "cut-body-replaced", "warn"));
+    CHECK(finding_at(both, "cut-body-gone", "warn"));
+    CHECK(both["new_parts"].size() == 1);
+    REQUIRE(boxes(project).size() == 4);
+    CHECK(same_box(boxes(project)[2], before[2]));
+    // The part that stayed is known now, and does not stand in the way of the next body.
+    const Json next = update(project, by_guid(project, folder.stl(File, all_of({ tall(24.), flat(), large, RT::box({ 0., 50., 0. }, { 12., 60., 9. }) }))));
+    INFO(next.dump(1));
+    CHECK(next["status"] == "written");
+    CHECK_FALSE(finding(next, "cut-body-replaced"));
+    CHECK(boxes(project).size() == 5);
+}
+
+TEST_CASE("Parts of an old split that were turned get their body where the file has it", "[onslicer][split]")
+{
+    using RT::operator+;
+    const Folder     folder;
+    const TempFolder scratch;
+    set_temporary_dir(scratch.path());
+    // Two equal bodies without any symmetry. In the new file one of them is higher and further back.
+    const auto file = [](double more) {
+        const indexed_triangle_set one = RT::bracket(), two = RT::bracket() + RT::box({ 55., 8., 8. }, { 63., 18., 20. + more });
+        return all_of({ RT::box({ 0., 60., 0. }, { 20., 90., 20. }), RT::moved(more > 0. ? two : one, Vec3d(0., -100., 0.)), RT::moved(one, Vec3d(90., more, 0.)) });
+    };
+    RT::Project  project;
+    ModelObject *object = project.import(File, { file(0.) });
+    object->volumes.front()->name = File;
+    project.files                 = { { File, file(0.) } };
+    project.split(object);
+    REQUIRE(object->volumes.size() == 3);
+    // Turned and put somewhere else, so only the number in the name tells which one is which.
+    std::vector<Transform3d> to_plate; // from the old file
+    for (size_t v = 0; v < 3; ++v) {
+        ModelVolume &volume = *object->volumes[v];
+        if (v > 0)
+            volume.set_transformation(Geometry::Transformation(
+                Transform3d(Eigen::Translation3d(Vec3d(-70. * double(v), 15., 40.)) * Eigen::AngleAxisd(PI / 2., Vec3d::UnitX()) * Eigen::AngleAxisd(0.4 * double(v), Vec3d::UnitZ()))));
+        to_plate.push_back(object->instances.front()->get_matrix() * volume.get_matrix() * Eigen::Translation3d(box_of(volume.mesh().its).center() - box_of(its_split(file(0.))[v]).center()));
+    }
+    const std::string path = save(project.model, folder.file("p.3mf"));
+    UpdateOptions     options;
+    options.old_meshes   = { { folder.stl(File, file(0.), "old"), {} } };
+    options.replacements = { { folder.stl(File, file(6.)), {} } };
+    options.policy.bed   = "keep";
+    const Json result    = update(path, options);
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    CHECK_FALSE(finding(result, "split-part-left"));
+    const LoadedProject                     is(path);
+    const std::vector<indexed_triangle_set> bodies = its_split(file(6.));
+    REQUIRE(is.model.objects.front()->volumes.size() == 3);
+    double lift = 0.;
+    for (size_t v = 1; v < 3; ++v) {
+        const ModelObject       &now  = *is.model.objects.front();
+        const std::vector<Vec3d> have = RT::mapped_vertices(now.volumes[v]->mesh().its, now.instances.front()->get_matrix() * now.volumes[v]->get_matrix());
+        const std::vector<Vec3d> want = RT::mapped_vertices(bodies[v], to_plate[v]);
+        double                   low_have = 1e9, low_want = 1e9;
+        for (const Vec3d &p : have)
+            low_have = std::min(low_have, p.z());
+        for (const Vec3d &p : want)
+            low_want = std::min(low_want, p.z());
+        if (v == 1)
+            lift = low_have - low_want;
+        CHECK(low_have - low_want == Approx(lift).margin(1e-3)); // the whole object
+        double off = 0.;
+        for (const Vec3d &p : want) {
+            double closest = 1e9;
+            for (const Vec3d &q : have)
+                closest = std::min(closest, (q - p - Vec3d(0., 0., lift)).norm());
+            off = std::max(off, closest);
+        }
+        CHECK(off < 2e-3);
+    }
+}
+
+TEST_CASE("Objects of a split follow in their places, and a new body is only told", "[onslicer][split]")
+{
+    const Folder      folder;
+    const std::string project = make_split_project(folder, How::Objects);
+    const auto        before  = boxes(project);
+    REQUIRE(Project(project).objects().size() == 3);
+    // The small one moves in the file. Somebody put the object where it is.
+    const Json result = update(project, by_guid(project, folder.stl(File, all_of({ tall(24.), flat(), small(100.), RT::box({ 0., 50., 0. }, { 12., 60., 9. }) }))));
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    CHECK(finding_at(result, "cut-body-moved", "warn"));
+    CHECK(finding_at(result, "cut-body-left-out", "warn"));
+    const auto after = boxes(project);
+    REQUIRE(after.size() == 3);
+    CHECK(after[0].size().z() == Approx(24.));
+    CHECK(same_box(after[1], before[1]));
+    CHECK(same_box(after[2], before[2]));
+}
+
+// For a comparison of two computers, see "Make cut projects".
+TEST_CASE("Make split projects", "[.kit]")
+{
+    const char *const keep = std::getenv("ONSLICER_KEEP");
+    REQUIRE(keep);
+    const std::string dir = std::string(keep) + "/";
+    write_file(dir + "split-changed.stl", read_file(Folder().stl(File, all_of({ tall(24.), flat(), small() }))));
+    write_file(dir + "split-old.stl", read_file(Folder().stl(File, all_of({ tall(), flat(), small() }))));
+    write_file(dir + "split-gone.stl", read_file(Folder().stl(File, all_of({ tall(24.), flat() }))));
+    write_file(dir + "split-added.stl", read_file(Folder().stl(File, all_of({ tall(24.), flat(), small(), RT::box({ 0., 50., 0. }, { 12., 60., 9. }) }))));
+    for (const auto &[name, how] : { std::make_pair("split-parts", How::Parts), std::make_pair("split-objects", How::Objects), std::make_pair("split-and-cut", How::PartsAndCut) }) {
+        const Folder folder;
+        write_file(dir + name + ".3mf", read_file(make_split_project(folder, how)));
+    }
+}
+
+// To make sample/split.3mf, sample/split-not-recorded.3mf, sample/split-no-source.3mf and their mesh files again: set
+// ONSLICER_KEEP to the folder and run "[.sample]". The last two are as after a split in the official app, without a record.
+// The first of them has the mesh file inside, the other one only the link.
+TEST_CASE("Make the sample projects with a split", "[.sample]")
+{
+    const char *const keep = std::getenv("ONSLICER_KEEP");
+    REQUIRE(keep);
+    const std::string dir = std::string(keep) + "/", mesh = dir + "split/" + File;
+    boost::filesystem::create_directories(dir + "split/added");
+    REQUIRE(its_write_stl_binary(mesh.c_str(), "", all_of({ tall(), flat(), small() })));
+    REQUIRE(its_write_stl_binary((dir + "split/added/" + File).c_str(), "", all_of({ tall(24.), flat(), small(), RT::box({ 0., 50., 0. }, { 12., 60., 9. }) })));
+    const Folder      folder;
+    const std::string project = make_split_project(folder, How::Parts, "l_0");
+    UpdateOptions     options;
+    options.replacements     = { { mesh, "cut:l_0" } };
+    options.output           = dir + "split.3mf";
+    options.extras.link_data = links_of({ File }, "e:1");
+    REQUIRE(update(project, options)["status"] == "written");
+
+    REQUIRE(strip(project, {})["status"] == "written");
+    Json links                                = Json::parse(links_of({ File }, "e:1"));
+    links["links"][0]["applied"]["src_entry"] = "Auxiliaries/Onshape/src/l_0.stl";
+    links["links"][0]["applied"]["fp"]        = triangle_set(mesh);
+    options.replacements.clear();
+    options.output                                    = dir + "split-not-recorded.3mf";
+    options.extras.link_data                          = links.dump();
+    options.extras.auxiliaries["Onshape/src/l_0.stl"] = read_file(mesh);
+    REQUIRE(update(project, options)["status"] == "written");
+    options.output                                    = dir + "split-no-source.3mf";
+    options.extras.link_data                          = links_of({ File }, "e:1");
+    options.extras.auxiliaries.clear();
+    REQUIRE(update(project, options)["status"] == "written");
+}
+
+TEST_CASE("An old mesh file is asked for only when the project has none, and a wrong one does no harm", "[onslicer][split]")
+{
+    const bool        inside = GENERATE(true, false);
+    const Folder      folder;
+    const std::string project = folder.file("p.3mf"), dir = std::string(ONSLICER_SAMPLE_DIR) + "/split/";
+    write_file(project, read_file(std::string(ONSLICER_SAMPLE_DIR) + (inside ? "/split-not-recorded.3mf" : "/split-no-source.3mf")));
+    // This is how a caller knows.
+    for (const Json &part : inspect(project, {})["objects"][0]["parts"])
+        CHECK(part["source"]["split_from"]["by"] == (inside ? "mesh" : "name"));
+    UpdateOptions options = by_guid(project, dir + "added/" + File);
+    options.dry_run       = true;
+    Json result           = update(project, options);
+    CHECK(result["status"] == (inside ? "planned" : "refused"));
+    CHECK((finding_at(result, "split-part", "refuse") != nullptr) != inside);
+    if (!inside)
+        CHECK((*finding(result, "split-part"))["reason"] == "no-old-file");
+
+    for (const bool right : { false, true }) {
+        options.old_meshes = options.replacements;
+        for (Replacement &old : options.old_meshes)
+            old.mesh_file = right ? dir + File : folder.stl(File, all_of({ tall(33.), flat(44.) }), "wrong");
+        result = update(project, options);
+        INFO(result.dump(1));
+        CHECK(result["status"] == (inside || right ? "planned" : "refused"));
+        CHECK((finding_at(result, "old-mesh-differs", "refuse") != nullptr) == (!inside && !right));
+    }
+}
+
+TEST_CASE("The sample projects with a split get the new body", "[onslicer][split]")
+{
+    const bool        recorded = GENERATE(true, false);
+    const Folder      folder;
+    const std::string project = folder.file("p.3mf"), added = std::string(ONSLICER_SAMPLE_DIR) + "/split/added/" + File;
+    write_file(project, read_file(std::string(ONSLICER_SAMPLE_DIR) + (recorded ? "/split.3mf" : "/split-not-recorded.3mf")));
+    CHECK(inspect(project, {})["cut_record"].is_null() != recorded);
+    const Json old    = Json::parse(Project(project).zip().read("Auxiliaries/Onshape/link.json"));
+    const Json pieces = old["links"][0].value("bind", Json::object()).value("pieces", Json::array());
+    CHECK(pieces.size() == (recorded ? 3 : 0));
+
+    // One part is enough.
+    const Json result = update(project, { { { added, "guid:" + Project(project).objects()[0].parts[1].uuid } } });
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    CHECK((finding_at(result, "cut-inferred-split", "warn") != nullptr) != recorded);
+    const Json *said = finding_at(result, "cut-body-added", "warn");
+    REQUIRE(said);
+    CHECK((*said)["text"].get<std::string>().find("In the object: " + Project(project).objects()[0].name + ".") != std::string::npos);
+    REQUIRE(result["new_parts"].size() == 1);
+    CHECK(result["new_parts"][0]["part"] == 3);
+    const std::vector<BoundingBoxf3> now = boxes(project);
+    REQUIRE(now.size() == 4);
+    CHECK(now[0].size().z() == Approx(24.));
+    CHECK(now[3].size().z() == Approx(9.));
+
+    const Json link = Json::parse(Project(project).zip().read("Auxiliaries/Onshape/link.json"))["links"][0];
+    CHECK(link["bind"]["pieces"].size() == 4);
+    CHECK(link["bind"]["pieces"].back()["guid"] == result["new_parts"][0]["guid"]);
+    CHECK(Project(project).zip().read("Auxiliaries/Onshape/src/l_0.stl") == read_file(added));
+    const std::vector<std::string> names = Project(project).zip().names();
+    CHECK(std::count_if(names.begin(), names.end(), [](const std::string &name) { return name.rfind("Auxiliaries/.recut/", 0) == 0; }) == 1);
+    CHECK(update(project, by_guid(project, added))["status"] == "unchanged");
+}
+
+TEST_CASE("Strip and the app remove the same from a project", "[onslicer][strip]")
+{
+    const Folder      folder;
+    const std::string sample = GENERATE(as<std::string>(), "cut.3mf", "readings.3mf", "sample.3mf", "split.3mf", "split-not-recorded.3mf", "split-no-source.3mf"), project = folder.file("p.3mf");
+    // Also what no version writes today. Not in another case: some file systems make one folder of both.
+    ZipChanges changes;
+    changes.add = { { "Auxiliaries/Onshape/later/x.bin", "c" }, { "Auxiliaries/.recut/later.json", "d" }, { "Auxiliaries/Onshape notes.txt", "b" }, { "Auxiliaries/Others/onshape.txt", "a" } };
+    if (GENERATE(false, true))
+        changes.add.clear();
+    rewrite_zip(ZipReader(std::string(ONSLICER_SAMPLE_DIR) + "/" + sample), project, changes);
+
+    LoadedProject            app(project);
+    const Recut::RemovedData removed = Recut::remove_own_data(app.model);
+    CHECK(removed.failed.empty());
+
+    StripOptions options;
+    options.dry_run   = true;
+    const Json result = strip(project, options);
+    std::multiset<std::string> by_tool, by_app(removed.removed.begin(), removed.removed.end());
+    for (const Json &entry : result["removed"]["entries"])
+        by_tool.insert(entry["name"].get<std::string>());
+    for (const Json &name : result["removed"]["metadata"])
+        by_tool.insert(name.get<std::string>());
+    INFO(result.dump(1));
+    CHECK(by_tool == by_app);
+}

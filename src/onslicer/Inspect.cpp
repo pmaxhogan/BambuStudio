@@ -26,7 +26,7 @@ static Json settings_json(const std::vector<Setting> &settings, const std::set<s
 
 static Json parse_or_text(const std::string &text)
 {
-    Json out = Json::parse(text, nullptr, false);
+    Json out = parse_json(text);
     return out.is_discarded() ? Json(text) : out;
 }
 
@@ -126,7 +126,7 @@ Json inspect(const std::string &path, const InspectOptions &options)
         if (!m.value.empty())
             out["metadata"][m.key] = m.value;
 
-    const Json settings = Json::parse(project.zip().read(ProjectSettingsEntry), nullptr, false);
+    const Json settings = parse_json(project.zip().read(ProjectSettingsEntry));
     out["presets"]      = Json::object();
     if (settings.is_object())
         for (const char *key : { "printer_settings_id", "print_settings_id", "filament_settings_id", "printer_model", "version" })
@@ -215,7 +215,7 @@ Json inspect(const std::string &path, const InspectOptions &options)
             const int link      = links.find({ part.uuid, part.name });
             source["link"]      = link < 0 ? Json() : Json(links.id(link));
             source["split_from"] = Json();
-            if (source["computed_offset"].is_null() && part.type == "normal_part" && !part.setting("source_file")) {
+            if (source["computed_offset"].is_null() && part.type == "normal_part" && !has_source_file(part)) {
                 const std::string parent = split_parent(project, part);
                 const auto        look   = [&](const SourceMesh &file, const std::string &from) {
                     const SplitBodies found = find_bodies(its, file, options.mesh_tolerance);

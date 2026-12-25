@@ -6,6 +6,7 @@ set_property(TARGET onslicer_roundtrip PROPERTY FOLDER "tests")
 # Headless project tool, on projects that the tests make themselves.
 add_executable(onslicer_project_tests
     ../../libslic3r/cut_mesh_catch_main.cpp
+    app_project.hpp
     cli.hpp
     fixtures.hpp
     test_add.cpp
@@ -14,7 +15,9 @@ add_executable(onslicer_project_tests
     test_create.cpp
     test_cuts.cpp
     test_links.cpp
+    test_split.cpp
     test_splits.cpp
+    test_strip.cpp
     test_update.cpp
     )
 target_include_directories(onslicer_project_tests PRIVATE ${CMAKE_SOURCE_DIR}/tests)

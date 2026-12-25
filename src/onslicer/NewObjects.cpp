@@ -23,6 +23,17 @@ const char *const ModelType = "http://schemas.microsoft.com/3dmanufacturing/2013
 
 std::string new_uuid() { return boost::uuids::to_string(boost::uuids::random_generator()()); }
 
+std::string mesh_model(int id, const std::string &mesh)
+{
+    return std::string(ModelHead) + " <metadata name=\"BambuStudio:3mfVersion\">1</metadata>\n <resources>\n  <object id=\"" + std::to_string(id) + "\" p:UUID=\"" + new_uuid() +
+           "\" type=\"model\">\n   <mesh>" + mesh + "</mesh>\n  </object>\n </resources>\n <build/>\n</model>\n";
+}
+
+std::string relationship(const std::string &entry, const std::string &guid)
+{
+    return " <Relationship Target=\"/" + entry + "\" Id=\"rel-" + guid + "\" Type=\"" + ModelType + "\"/>\n";
+}
+
 Transform3d NewObject::part_transform(size_t part) const { return Transform3d(Eigen::Translation3d(parts[part].source.center - center)); }
 
 std::vector<NewObject> load_new_objects(const std::vector<NewPart> &files, const std::string &one_object, Findings &findings)
@@ -80,9 +91,8 @@ NewObjectsText write_new_objects(std::vector<NewObject> &objects, const std::vec
             do
                 part.entry = "3D/Objects/object_" + std::to_string(ids.entry++) + ".model";
             while (taken(part.entry));
-            out.entries[part.entry] = std::string(ModelHead) + " <metadata name=\"BambuStudio:3mfVersion\">1</metadata>\n <resources>\n  <object id=\"" + std::to_string(part.mesh_id) + "\" p:UUID=\"" + new_uuid() +
-                                      "\" type=\"model\">\n   <mesh>" + mesh_to_xml(part.source.its) + "</mesh>\n  </object>\n </resources>\n <build/>\n</model>\n";
-            out.relationships += " <Relationship Target=\"/" + part.entry + "\" Id=\"rel-" + part.guid + "\" Type=\"" + ModelType + "\"/>\n";
+            out.entries[part.entry] = mesh_model(part.mesh_id, mesh_to_xml(part.source.its));
+            out.relationships += relationship(part.entry, part.guid);
             components += "    <component p:path=\"/" + part.entry + "\" objectid=\"" + std::to_string(part.mesh_id) + "\" p:UUID=\"" + new_uuid() + "\" transform=\"" + matrix_to_3mf(transform) + "\"/>\n";
             parts += "    <part id=\"" + std::to_string(part.mesh_id) + "\" subtype=\"normal_part\" uuid=\"" + part.guid + "\">\n      <metadata key=\"name\" value=\"" + name +
                      "\"/>\n      <metadata key=\"matrix\" value=\"" + matrix_to_config(transform) + "\"/>\n      <metadata key=\"source_file\" value=\"" + name +

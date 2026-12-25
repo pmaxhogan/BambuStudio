@@ -26,7 +26,7 @@ static std::vector<Vec2d> read_points(const Json &settings, const char *key)
 
 std::optional<PlateGrid> read_plate_grid(const std::string &project_settings, int plates)
 {
-    const Json settings = Json::parse(project_settings, nullptr, false);
+    const Json settings = parse_json(project_settings);
     if (!settings.is_object())
         return {};
     const std::vector<Vec2d> area = read_points(settings, "printable_area");

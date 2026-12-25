@@ -1,15 +1,14 @@
 // Pieces that the cut of the app made, in projects that the app wrote.
+#include "app_project.hpp"
 #include "cli.hpp"
 
 #include "../changed_part_cases.hpp"
-#include "../recut/recut_utils.hpp"
 
 #include "onslicer/Inspect.hpp"
 #include "onslicer/LinkData.hpp"
 #include "onslicer/Update.hpp"
 
 using namespace Fixtures;
-namespace RT = RecutTest;
 
 namespace {
 
@@ -25,31 +24,6 @@ struct Cut2
     bool turned = true; // on the plate, before the cut
     double lost = 0; // mm between the cut and its connectors, as after somebody moved them by hand
 };
-
-// As the app does.
-std::string save(Model &model, const std::string &path)
-{
-    DynamicPrintConfig config;
-    config.set_key_value("layer_height", new ConfigOptionFloat(0.2));
-    config.set_key_value("printer_settings_id", new ConfigOptionString("Test Printer"));
-    config.set_key_value("print_settings_id", new ConfigOptionString("Test Process"));
-    config.set_key_value("filament_settings_id", new ConfigOptionStrings({ "Test Filament", "Test Filament" }));
-    config.set_key_value("filament_colour", new ConfigOptionStrings({ "#00AE42", "#FFFFFF" }));
-    config.set_key_value("filament_diameter", new ConfigOptionFloats({ 1.75, 1.75 }));
-    config.set_key_value("filament_is_support", new ConfigOptionBools({ false, false }));
-    config.set_key_value("flush_volumes_matrix", new ConfigOptionFloats({ 0., 140., 140., 0. }));
-    config.set_key_value("nozzle_diameter", new ConfigOptionFloatsNullable({ 0.4 }));
-    config.set_key_value("printable_height", new ConfigOptionFloat(200.));
-    config.set_key_value("printable_area", new ConfigOptionPoints({ { 0, 0 }, { 200, 0 }, { 200, 200 }, { 0, 200 } }));
-    StoreParams params;
-    params.path     = path.c_str();
-    params.model    = &model;
-    params.config   = &config;
-    params.strategy = SaveStrategy::Zip64 | SaveStrategy::Silence | SaveStrategy::SplitModel | SaveStrategy::ShareMesh;
-    REQUIRE(store_bbs_3mf(params));
-    model.set_backup_path("detach"); // or a thread in the background deletes the folder together with TempFolder
-    return path;
-}
 
 // Cuts a bracket that lies turned on the plate, and saves the two pieces.
 // Written out and not drawn: where the pieces lie decides whether their boxes overlap, and that must not depend on the compiler.
@@ -98,14 +72,6 @@ UpdateOptions replace(const std::string &file, const std::string &part = {})
     UpdateOptions out;
     out.replacements.push_back({ file, part });
     return out;
-}
-
-const Json *finding(const Json &result, const std::string &code)
-{
-    for (const Json &f : result["findings"])
-        if (f["code"] == code)
-            return &f;
-    return nullptr;
 }
 
 const ModelVolume &solid_of(const Loaded &project, size_t object)
@@ -324,6 +290,72 @@ TEST_CASE("An old cut with several readings is a question that lists them", "[on
     CHECK(result["cuts"][0]["readings"].empty());
 }
 
+TEST_CASE("Somebody says how an old cut is to be read", "[onslicer][cuts]")
+{
+    using RT::operator-;
+    const auto   bar = [](double y) { return RT::box({ -30., 0., 0. }, { 30., y, 12. }) - RT::box({ -31., 0.5 * y - 3., 8. }, { 31., 0.5 * y + 3., 13. }); };
+    const Folder folder;
+    Cut2         how;
+    how.recorded              = false;
+    how.dowel                 = false;
+    how.turned                = GENERATE(true, false);
+    how.at                    = { 15., 10., 6. };
+    const std::string project = make_cut_project(folder, "p.3mf", bar(20.), how);
+    const auto        old     = contents(project);
+    // The new bar is longer at one end, so the two readings give different pieces.
+    const auto    longer      = RT::box({ -30., 0., 0. }, { 34., 20., 12. }) - RT::box({ -31., 7., 8. }, { 35., 13., 13. });
+    UpdateOptions options     = replace(folder.stl(File, longer));
+    options.old_meshes        = { { folder.stl(File, bar(20.), "old"), {} } };
+    const Json question       = update(project, options);
+    REQUIRE(question["status"] == "needs-decision");
+    const Json &unsure        = question["decision"]["unsure"][0];
+    REQUIRE(unsure["readings"].size() == 2);
+    CHECK(unsure["readings"][0]["selectable"] == true);
+    CHECK(unsure["readings"][1]["selectable"] == true);
+    const std::string name    = unsure[unsure["link"].is_null() ? "mesh_file" : "link"];
+
+    for (const auto &[part, n] : { std::pair<std::string, int>{ name, 3 }, { "other", 1 } }) {
+        options.readings = { { part, n } };
+        CHECK_THROWS_AS(update(project, options), Error);
+    }
+    CHECK(contents(project) == old);
+
+    for (const int n : { 1, 2 }) {
+        const std::string out = folder.file(std::to_string(n) + ".3mf");
+        options.output        = out;
+        options.readings      = { { name, n } };
+        const Json result     = update(project, options);
+        INFO(result.dump(1));
+        REQUIRE(result["status"] == "written");
+        CHECK(result["skipped"].empty());
+        CHECK_FALSE(finding(result, "cut-inferred-ambiguous"));
+        REQUIRE(finding(result, "cut-reading-chosen"));
+        CHECK(finding(result, "cut-reading-chosen")->at("level") == "info");
+        CHECK(result["cuts"][0]["readings"].empty());
+        // The plane is the one that was listed under this number.
+        const Json  &is = result["cuts"][0]["planes"][0], &listed = unsure["readings"][n - 1]["planes"][0];
+        const double same = Vec3d(is["normal"][0], is["normal"][1], is["normal"][2]).dot(Vec3d(listed["normal"][0], listed["normal"][1], listed["normal"][2]));
+        CHECK(std::abs(same) == Approx(1.).margin(1e-6));
+        CHECK(is["offset_before"].get<double>() * (same > 0 ? 1. : -1.) == Approx(listed["offset"].get<double>()).margin(1e-3));
+        const Loaded loaded(out);
+        CHECK(volume_of(loaded, 0) + volume_of(loaded, 1) == Approx(std::abs(fingerprint(longer).volume)).epsilon(1e-4));
+
+        // The project knows the answer, and asks no more. Then there is nothing to choose.
+        UpdateOptions next = replace(folder.stl(File, bar(21.), "next"));
+        next.dry_run       = true;
+        const Json again   = update(out, next);
+        INFO(again.dump(1));
+        CHECK(again["status"] == "planned");
+        CHECK(finding(again, "cut-reading-chosen"));
+        next.readings = { { name, 1 } };
+        CHECK_THROWS_AS(update(out, next), Error);
+    }
+    // They are different answers.
+    const Loaded one(folder.file("1.3mf")), two(folder.file("2.3mf"));
+    CHECK(std::abs(volume_of(one, 0) - volume_of(two, 0)) > 100.);
+    CHECK(contents(project) == old);
+}
+
 TEST_CASE("Pieces without a record need the mesh that was cut", "[onslicer][cuts]")
 {
     const Folder folder;
@@ -514,14 +546,6 @@ namespace {
 
 // A block around the cut plane of make_cut_project().
 indexed_triangle_set cut_block(double x = 60, double y = 40, double z = 20) { return RT::box({ 10., 5., 0. }, { 10. + x, 5. + y, z }); }
-
-std::string links_of(const std::vector<std::string> &files, const std::string &sig)
-{
-    Json links = Json::array();
-    for (const std::string &file : files)
-        links.push_back(Json{ { "id", "l_" + std::to_string(links.size()) }, { "mesh_file", file }, { "applied", { { "sig", sig } } } });
-    return Json{ { "schema", "onslicer.link/1" }, { "project_id", "p_1" }, { "links", links } }.dump();
-}
 
 } // namespace
 
@@ -750,6 +774,95 @@ TEST_CASE("Make the sample project with a cut", "[.sample]")
     options.output        = dir + "cut.3mf";
     options.extras.link_data = links_of({ File }, "e:1");
     REQUIRE(update(make_cut_project(folder, "p.3mf", cut_block(), how), options)["status"] == "written");
+}
+
+// A bar that fits its old pieces in two ways, because it is the same when it is turned around. x: its length to one side.
+static indexed_triangle_set sample_bar(double x = 30.)
+{
+    using RT::operator-;
+    return RT::box({ -30., 0., 0. }, { x, 20., 12. }) - RT::box({ -31., 7., 8. }, { x + 1., 13., 13. });
+}
+
+// The same for sample/readings.3mf (turned on the plate before the cut, so nothing says which reading is right) and
+// sample/readings-likely.3mf. As after a cut in the official app: the project has the link and the mesh file, but no record.
+TEST_CASE("Make the sample projects with an old cut", "[.sample]")
+{
+    const char *const keep = std::getenv("ONSLICER_KEEP");
+    REQUIRE(keep);
+    const std::string dir = std::string(keep) + "/", mesh = dir + "readings/" + File;
+    boost::filesystem::create_directories(dir + "readings/longer");
+    REQUIRE(its_write_stl_binary(mesh.c_str(), "", sample_bar()));
+    REQUIRE(its_write_stl_binary((dir + "readings/longer/" + File).c_str(), "", sample_bar(34.)));
+    Json links                                    = Json::parse(links_of({ File }, "e:1"));
+    links["links"][0]["applied"]["src_entry"]     = "Auxiliaries/Onshape/src/l_0.stl";
+    links["links"][0]["applied"]["fp"]            = triangle_set(mesh);
+    for (const bool turned : { true, false }) {
+        const Folder folder;
+        Cut2         how;
+        how.recorded = false;
+        how.dowel    = false;
+        how.turned   = turned;
+        how.at       = { 15., 10., 6. };
+        UpdateOptions options;
+        options.output                                = dir + (turned ? "readings.3mf" : "readings-likely.3mf");
+        options.extras.link_data                      = links.dump();
+        options.extras.auxiliaries["Onshape/src/l_0.stl"] = read_file(mesh);
+        REQUIRE(update(make_cut_project(folder, "p.3mf", sample_bar(), how), options)["status"] == "written");
+    }
+}
+
+// Projects and mesh files for a comparison of onslicer-cli on two computers: set ONSLICER_KEEP to a folder and run "[.kit]".
+TEST_CASE("Make cut projects", "[.kit]")
+{
+    const char *const keep = std::getenv("ONSLICER_KEEP");
+    REQUIRE(keep);
+    const std::string dir = std::string(keep) + "/";
+    write_file(dir + "cut-old.stl", read_file(Folder().stl(File, RT::bracket())));
+    write_file(dir + "cut-changed.stl", read_file(Folder().stl(File, changed_part())));
+    for (const std::string name : { "cut-turned", "cut-flat", "cut-not-recorded", "cut-painted", "cut-no-dowel" }) {
+        const Folder folder;
+        Cut2         how;
+        how.turned   = name != "cut-flat";
+        how.recorded = name != "cut-not-recorded";
+        how.paint    = name == "cut-painted";
+        how.dowel    = name != "cut-no-dowel";
+        write_file(dir + name + ".3mf", read_file(make_cut_project(folder, "p.3mf", RT::bracket(), how)));
+    }
+}
+
+TEST_CASE("The sample projects with an old cut ask how it is to be read", "[onslicer][cuts]")
+{
+    const bool        likely = GENERATE(false, true);
+    const Folder      folder;
+    const std::string project = folder.file("p.3mf"), dir = std::string(ONSLICER_SAMPLE_DIR) + "/", longer = dir + "readings/longer/" + File;
+    write_file(project, read_file(dir + (likely ? "readings-likely.3mf" : "readings.3mf")));
+    const Json shown = inspect(project, {});
+    CHECK(shown["cut_record"].is_null());
+    REQUIRE(shown["links"].size() == 1);
+    for (const Json &object : shown["objects"])
+        CHECK(object["parts"][0]["source"]["link"] == "l_0");
+    CHECK(update(project, replace(dir + "readings/" + File))["status"] != "written"); // nothing changed
+
+    Json result = update(project, replace(longer));
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "needs-decision");
+    const Json unsure = result["decision"]["unsure"];
+    REQUIRE(unsure.size() == 1);
+    CHECK(unsure[0]["link"] == "l_0");
+    REQUIRE(unsure[0]["readings"].size() == 2);
+    CHECK(unsure[0]["readings"][0]["used"] == likely);
+    for (const int n : { 1, 2 }) {
+        UpdateOptions options = replace(longer);
+        options.output        = folder.file(std::to_string(n) + ".3mf");
+        options.readings      = { { "l_0", n } };
+        REQUIRE(update(project, options)["status"] == "written");
+        CHECK(update(options.output, replace(longer))["status"] == "unchanged");
+        const std::vector<std::string> names = Project(options.output).zip().names();
+        CHECK(std::count_if(names.begin(), names.end(), [](const std::string &name) { return name.rfind("Auxiliaries/.recut/", 0) == 0; }) == 1); // not the old one, too
+        result = update(options.output, replace(dir + "readings/" + File)); // back, without a question
+        INFO(result.dump(1));
+        CHECK(result["status"] == "written");
+    }
 }
 
 TEST_CASE("The sample project with a cut asks both questions", "[onslicer][cuts]")

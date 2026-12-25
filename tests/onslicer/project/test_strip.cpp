@@ -1,0 +1,248 @@
+// Removing everything that Onslicer wrote into a project, and projects that somebody made to do harm.
+#include <catch2/catch.hpp>
+
+#include "cli.hpp"
+
+#include "onslicer/Files.hpp"
+#include "onslicer/Inspect.hpp"
+#include "onslicer/OpenProjects.hpp"
+#include "onslicer/Strip.hpp"
+
+#include <boost/algorithm/string.hpp>
+
+using namespace Fixtures;
+
+static std::string sample(const Folder &folder)
+{
+    const std::string out = folder.file("cut.3mf");
+    write_file(out, read_file(std::string(ONSLICER_SAMPLE_DIR) + "/cut.3mf"));
+    return out;
+}
+static bool is_ours(const std::string &name) { return boost::algorithm::icontains(name, "onshape") || boost::algorithm::icontains(name, "recut") || boost::algorithm::icontains(name, "onslicer"); }
+
+// The project with other entries, as somebody could make it by hand.
+static std::string changed_project(const Folder &folder, const std::string &name, const std::map<std::string, std::string> &entries)
+{
+    const std::string from = sample(folder), out = folder.file(name);
+    ZipChanges        changes;
+    changes.add = entries;
+    rewrite_zip(ZipReader(from), out, changes);
+    return out;
+}
+
+TEST_CASE("A stripped project has nothing of ours left, and all the rest", "[onslicer][strip]")
+{
+    const Folder      folder;
+    const std::string project = sample(folder);
+    const auto        before  = contents(project);
+    const std::string hash    = sha256(read_file(project));
+    const bool        in_place = GENERATE(true, false);
+    StripOptions      options;
+    if (!in_place)
+        options.output = folder.file("out.3mf");
+
+    options.dry_run = true;
+    const Json plan = strip(project, options);
+    CHECK(plan["status"] == "planned");
+    CHECK(sha256(read_file(project)) == hash);
+    options.dry_run   = false;
+    const Json result = strip(project, options);
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    CHECK(result["level"] == "silent");
+    CHECK(result["removed"] == plan["removed"]);
+    CHECK(result["removed"]["entries"].size() == 3);
+    CHECK(result["removed"]["metadata"] == Json::array({ "OnslicerRecut", "OnslicerProjectId" }));
+    const std::string stripped = in_place ? project : options.output;
+    CHECK(sha256(read_file(stripped)) == result["sha256_after"]);
+    if (in_place)
+        CHECK(sha256(read_file(result["backup"])) == hash);
+    else {
+        CHECK(result.count("backup") == 0);
+        CHECK(sha256(read_file(project)) == hash);
+    }
+
+    const auto after = contents(stripped);
+    size_t     same  = 0;
+    for (const auto &[name, data] : after) {
+        INFO(name);
+        CHECK_FALSE(is_ours(name));
+        CHECK_FALSE(boost::algorithm::icontains(data, "onslicer"));
+        same += before.at(name) == data;
+    }
+    CHECK(same + 1 == after.size()); // all but the root model
+    CHECK(after.size() + 3 == before.size());
+    // Also not in what is no entry.
+    CHECK_FALSE(boost::algorithm::contains(read_file(stripped), "Onshape"));
+
+    const Json shown = inspect(stripped, {});
+    CHECK(shown["link_data"].is_null());
+    CHECK(shown["links"].empty());
+    CHECK(shown["cut_record"].is_null());
+    CHECK(shown["auxiliaries"].empty());
+    const Loaded was(folder.file("cut.3mf") == stripped ? result["backup"].get<std::string>() : project), is(stripped);
+    REQUIRE(is.model.objects.size() == was.model.objects.size());
+    for (size_t o = 0; o < is.model.objects.size(); ++o)
+        CHECK(is.model.objects[o]->volumes.size() == was.model.objects[o]->volumes.size());
+
+    // Again: nothing to do. With --output there is a new file all the same, because that is what somebody shares.
+    CHECK(strip(stripped, {})["status"] == "unchanged");
+    StripOptions copy;
+    copy.output = folder.file("copy.3mf");
+    CHECK(strip(stripped, copy)["status"] == "written");
+    CHECK(contents(copy.output) == after);
+    CHECK_THROWS_AS(strip(stripped, copy), Error); // it is there already
+}
+
+TEST_CASE("Files of others stay, and ours go whatever they are called", "[onslicer][strip]")
+{
+    const Folder      folder;
+    const std::string project = changed_project(folder, "p.3mf", { { "Auxiliaries/Others/onshape.txt", "a" }, { "Auxiliaries/Onshape notes.txt", "b" }, { "Onshape/other.txt", "e" }, { "Auxiliaries/ONSHAPE/later/x.bin", "c" }, { "Auxiliaries/.recut/later.json", "d" } });
+    const Json result = strip(project, {});
+    REQUIRE(result["status"] == "written");
+    const auto after = contents(project);
+    CHECK(after.count("Auxiliaries/Others/onshape.txt") == 1);
+    CHECK(after.count("Auxiliaries/Onshape notes.txt") == 1);
+    CHECK(after.count("Onshape/other.txt") == 1);
+    CHECK(after.count("Auxiliaries/ONSHAPE/later/x.bin") == 0);
+    CHECK(after.count("Auxiliaries/.recut/later.json") == 0);
+    CHECK(result["removed"]["entries"].size() == 5);
+}
+
+TEST_CASE("Strip has the exit codes and the safety rules of update", "[onslicer][strip][cli]")
+{
+    const Folder      folder;
+    const std::string project = sample(folder), hash = sha256(read_file(project));
+    CHECK(run({ "strip", project, "--dry-run" }, folder).code == 0);
+    CHECK(run({ "strip", project, "--mesh", project }, folder).code == 2);
+    CHECK(run({ "strip", project, "--set", "paint=keep" }, folder).code == 2);
+    CHECK(run({ "strip", folder.file("none.3mf") }, folder).code == 1);
+    CHECK(run({ "strip", project, "--output", project }, folder).code == 1);
+
+    const std::string session = folder.folder("tmp/bamboo_model/Mon_Jan_01/00_00_00#1#1");
+    write_file(session + "/lock.txt", std::to_string(boost::this_process::get_id()));
+    write_file(session + "/origin.txt", project);
+    const Run open = run({ "strip", project }, folder);
+    CHECK(open.code == 5);
+    CHECK(open.json["status"] == "project-open");
+    CHECK(sha256(read_file(project)) == hash);
+    boost::filesystem::remove_all(session);
+
+    // Somebody saves it in the last moment.
+    StripOptions options;
+    options.before_replace = [&project] { write_file(project, "saved"); };
+    CHECK_THROWS_AS(strip(project, options), ProjectChangedError);
+    CHECK(read_file(project) == "saved");
+    write_file(project, read_file(std::string(ONSLICER_SAMPLE_DIR) + "/cut.3mf"));
+
+    const Run done = run({ "strip", project, "--backup-dir", folder.folder("kept") }, folder);
+    CHECK(done.code == 0);
+    CHECK(done.json["backup"].get<std::string>().find("kept") != std::string::npos);
+}
+
+TEST_CASE("Text that is nested without end is refused and does not crash", "[onslicer][strip][cli]")
+{
+    const Folder folder;
+    const auto   deep = [](const std::string &open, const std::string &inside, const std::string &close) {
+        std::string out;
+        for (int i = 0; i < 100000; ++i)
+            out += open;
+        out += inside;
+        for (int i = 0; i < 100000; ++i)
+            out += close;
+        return out;
+    };
+    const std::string stl  = std::string(ONSLICER_SAMPLE_DIR) + "/bracket.stl";
+    const std::string text = GENERATE_COPY(deep("[", "", "]"), deep("{\"a\":", "1", "}"), "{\"schema\":\"onslicer.link/1\",\"links\":[],\"x\":" + deep("[", "", "]") + "}");
+    const std::string project = changed_project(folder, "p.3mf", { { "Auxiliaries/Onshape/link.json", text } });
+    const std::string hash    = sha256(read_file(project));
+    CHECK(run({ "inspect", project }, folder).code == 0);
+    const Run update = run({ "update", project, "--add", stl }, folder);
+    CHECK(update.code == 1);
+    CHECK(update.json["error"].get<std::string>().find("nested too deeply") != std::string::npos);
+    CHECK(sha256(read_file(project)) == hash);
+    // The way out.
+    CHECK(run({ "strip", project }, folder).code == 0);
+    CHECK(run({ "update", project, "--add", stl }, folder).json["status"] == "written");
+
+    CHECK(parse_json("[\"" + deep("[", "", "") + "\\\"[\"]").is_array()); // in a text it is no nesting
+    CHECK(parse_json("[1").is_discarded());
+}
+
+// The sample with another record of its cut.
+static std::string changed_record(const Folder &folder, const std::string &name, const std::function<void(Json &)> &change)
+{
+    const std::string from  = sample(folder), out = folder.file(name);
+    const Project     project(from);
+    const std::string &text = project.root_text();
+    TextEdits         edits;
+    for (const XmlElement *m : project.root().all("metadata"))
+        if (m->value("name") == "OnslicerRecut") {
+            Json record = Json::parse(project.metadata("OnslicerRecut"));
+            change(record);
+            edits.replace(m->whole, "<metadata name=\"OnslicerRecut\">" + xml_escape(record.dump()) + "</metadata>");
+        }
+    ZipChanges changes;
+    changes.replace[project.root_entry()] = edits.apply(text);
+    rewrite_zip(project.zip(), out, changes);
+    return out;
+}
+
+TEST_CASE("A record of a cut cannot name files outside of the project", "[onslicer][strip][cli]")
+{
+    const Folder      folder;
+    const std::string part = std::string(ONSLICER_SAMPLE_DIR) + "/part.stl", sub = folder.folder("sub");
+    const std::string file = GENERATE("../part.stl", "..", "..\\part.stl", "sub/../../part.stl", "absolute");
+    const std::string name = file == "absolute" ? folder.file("part.stl") : file;
+    const std::string project = changed_record(folder, "sub/p.3mf", [&name](Json &record) {
+        REQUIRE_FALSE(record["solids"].empty());
+        for (Json &solid : record["solids"])
+            solid["file"] = name;
+    });
+    const std::string hash  = sha256(read_file(project));
+    const auto        calls = [&] {
+        std::vector<std::string> out;
+        const std::string        mesh = folder.stl("part.stl", block({ 0, 0, 0 }, { 40, 30, 20 }));
+        for (const std::vector<std::string> &args : { std::vector<std::string>{ "inspect", project }, { "update", project, "--mesh", mesh, "--when-moved", "stay", "--dry-run" }, { "update", project, "--mesh", mesh, "--when-moved", "stay" } }) {
+            const Run result = run(args, folder);
+            INFO(result.json.dump(1));
+            if (args.front() == "inspect")
+                CHECK(result.code == 0);
+            else {
+                CHECK(result.code == 3);
+                CHECK(result.json["status"] == "refused");
+                CHECK(finding(result.json, "cut-record-unreadable"));
+            }
+            out.push_back(result.json.dump());
+        }
+        return out;
+    };
+    // The same with a file there and without one.
+    const auto without = calls();
+    write_file(folder.file("part.stl"), read_file(part));
+    CHECK(calls() == without);
+    CHECK(sha256(read_file(project)) == hash);
+    CHECK(run({ "strip", project }, folder).code == 0);
+}
+
+TEST_CASE("A record of a cut that is nested without end is refused", "[onslicer][strip][cli]")
+{
+    const Folder      folder;
+    const std::string marker = "NESTED", nested(100000, '['), closed(100000, ']');
+    const std::string shallow = changed_record(folder, "shallow.3mf", [&](Json &record) { record["notes"] = marker; });
+    // Not by the JSON library: it calls itself for each level, too.
+    const Project project(shallow);
+    std::string   text = project.root_text();
+    boost::algorithm::replace_all(text, "&quot;" + marker + "&quot;", nested + closed);
+    REQUIRE(text.find(nested) != std::string::npos);
+    const std::string deep = folder.file("deep.3mf");
+    ZipChanges        changes;
+    changes.replace[project.root_entry()] = text;
+    rewrite_zip(project.zip(), deep, changes);
+    CHECK(run({ "inspect", deep }, folder).code == 0);
+    const Run update = run({ "update", deep, "--mesh", folder.stl("part.stl", block({ 0, 0, 0 }, { 40, 30, 20 })) }, folder);
+    INFO(update.json.dump(1));
+    CHECK(update.code == 3);
+    CHECK(finding(update.json, "cut-record-unreadable"));
+    CHECK(run({ "strip", deep }, folder).code == 0);
+}

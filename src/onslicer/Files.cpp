@@ -163,6 +163,9 @@ std::string replace_project(const std::string &finished, const std::string &proj
     flush_to_disk(backup.string());
     if (options.before_replace)
         options.before_replace();
+    // To write the backup can take a moment, too.
+    if (read_file(target.string()) != content)
+        throw ProjectChangedError();
     fs::rename(finished, target);
 
     if (options.keep_backups > 0) {
