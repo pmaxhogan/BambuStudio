@@ -1,6 +1,7 @@
 // New meshes for parts that are known by their link: found without a selection, whole or cut, and link.json kept in step.
 #include "recut_utils.hpp"
 
+#include "libslic3r/onslicer/MeshFingerprint.hpp"
 #include "libslic3r/onslicer/RecutLinks.hpp"
 #include "libslic3r/onslicer/RecutReload.hpp"
 #include "libslic3r/onslicer/RecutStore.hpp"
@@ -404,7 +405,8 @@ struct Stored
         Model &model = p.project.model;
         REQUIRE(CR::load_recipe(model, p.project.recipe) == CR::LoadStatus::Loaded);
         p.links = CR::read_link_file(model).value();
-        const std::vector<CR::LinkUpdate> updates { { "l_a", write("a", block(x)), "" }, { "l_b", write("b", block(x)), "" } };
+        // One with a new entry, which has a fingerprint of something else, and one without.
+        const std::vector<CR::LinkUpdate> updates { { "l_a", write("a", block(x)), "" }, { "l_b", write("b", block(x)), entry("l_b", "b.stl", "m9").dump() } };
         std::set<ObjectID>                changed;
         const auto r = CR::apply_links(model, p.project.recipe, p.links, CR::plan_links(model, p.project.recipe, p.links, updates, {}, [](const std::string &path) { return CR::read_source(path); }, aux), changed, aux);
         for (const CR::LinkResult &one : r) {
@@ -428,7 +430,15 @@ struct Stored
         INFO("size " << x);
         const json links = json::parse(CR::read_link_file(const_cast<Model &>(p.project.model)).value())["links"];
         for (size_t i = 0; i < 2; ++i)
-            CHECK(links[i]["applied"]["src_entry"] == std::string("Auxiliaries/Onshape/src/") + (i == 0 ? "l_a" : "l_b") + ".stl");
+        {
+            const std::string name = std::string(i == 0 ? "l_a" : "l_b") + ".stl";
+            CHECK(links[i]["applied"]["src_entry"] == "Auxiliaries/Onshape/src/" + name);
+            // Of this mesh, not of an older one: with that, a change back to the older shape would not be noticed.
+            const json fp = links[i]["applied"]["fp"];
+            REQUIRE(fp.is_object());
+            CHECK(fp == json(CR::mesh_fingerprint((boost::filesystem::path(aux) / CR::LinkSources / name).string())));
+            CHECK(fp["bbox_max"][0].get<double>() - fp["bbox_min"][0].get<double>() == Approx(x));
+        }
         CHECK(same(kept("l_a"), block(x)));
         CHECK(same(kept("l_b"), block(x)));
     }
