@@ -688,10 +688,92 @@ TEST_CASE("An inferred piece can be refreshed, and always says that it was infer
     REQUIRE(twin->reproduced);
     const CR::RecordResult adopted = CR::adopt_piece(c.project.recipe, v, *twin, "part#0");
     CHECK(adopted.reasons == std::vector<Reason> { Reason::InferredCut, Reason::InferredAmbiguous });
-    CHECK(c.plan(rod(8.3)).level == Level::Refuse);
-    CR::Options asked; // the caller showed the pose and got a yes
+    const CR::RefreshPlan question = c.plan(rod(8.3));
+    CHECK(question.level == Level::Ask);
+    CHECK_FALSE(question.can_apply());
+    CR::Options asked; // the caller showed the readings and got a yes
     asked.levels[Reason::InferredAmbiguous] = Level::Warn;
     CHECK(c.plan(rod(8.3), asked).can_apply());
+}
+
+TEST_CASE("The readings of an old cut are listed, the most likely one first", "[recut][infer]")
+{
+    // A bar that can be turned around without a difference, cut off its middle. Around x = 0 it is the same.
+    auto bar = [](double y1) { return box({ -30., 0., 0. }, { 30., y1, 12. }) - box({ -31., 0.5 * y1 - 3., 8. }, { 31., 0.5 * y1 + 3., 13. }); };
+    Project      project;
+    ModelObject *object = project.import("bar", { bar(20.) });
+    CR::CutCall  call;
+    call.C          = plane_at(object->instance_bounding_box(0, true).center() + Vec3d(18., 0., 0.), rotation_to(Vec3d::UnitX()));
+    call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+    int        op     = -1;
+    const auto live   = project.cut(object, call, op);
+    project.recipe    = CR::Recipe();
+    REQUIRE(live.size() == 2);
+    for (ModelObject *o : live) {
+        ModelVolume &v = *o->volumes[0];
+        v.set_part_guid("");
+        const auto inferred = CR::infer_view(v.mesh().its, bar(20.));
+        REQUIRE(inferred);
+        REQUIRE(inferred->reproduced);
+        REQUIRE(inferred->readings.size() == 2);
+        // A cut turns nothing, so the way without a turn comes first, and it is the one that is used.
+        CHECK(inferred->readings[0].turn == Approx(0.).margin(1e-3));
+        CHECK(inferred->readings[1].turn == Approx(180.).margin(1e-3));
+        CHECK(inferred->readings[0].planes[0].n.x() * inferred->readings[0].planes[0].d == Approx(18.).margin(1e-3));
+        CHECK(inferred->readings[1].planes[0].n.x() * inferred->readings[1].planes[0].d == Approx(-18.).margin(1e-3));
+        CHECK(inferred->view.cells.front()[0].n.x() * inferred->view.cells.front()[0].d == Approx(18.).margin(1e-3));
+        REQUIRE(CR::adopt_piece(project.recipe, v, *inferred, "part#0").can_refresh);
+    }
+    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", bar(23.) } });
+    CHECK(plan.level == Level::Ask);
+    // One list for both pieces: they lie on two sides of the same plane.
+    REQUIRE(plan.readings.size() == 2);
+    CHECK(plan.readings[0].used);
+    CHECK_FALSE(plan.readings[1].used);
+    for (const CR::PlanReading &r : plan.readings) {
+        CHECK(r.volumes.size() == 2);
+        CHECK(r.pieces.size() == 2);
+        REQUIRE(r.reading.planes.size() == 1);
+    }
+    CHECK(plan.readings[0].reading.planes[0].n.x() * plan.readings[0].reading.planes[0].d == Approx(18.).margin(1e-3));
+    const auto finding = std::find_if(plan.findings.begin(), plan.findings.end(), [](const CR::Finding &f) { return f.reason == Reason::InferredAmbiguous; });
+    REQUIRE(finding != plan.findings.end());
+    CHECK(CR::describe(*finding, plan).find("x = 18.00 mm") != std::string::npos);
+    CHECK(CR::describe(*finding, plan).find("x = -18.00 mm") != std::string::npos);
+
+    CR::Options yes;
+    yes.levels[Reason::InferredAmbiguous] = Level::Warn;
+    const CR::RefreshPlan now = CR::plan_refresh(project.model, project.recipe, { { "part#0", bar(23.) } }, yes);
+    REQUIRE(CR::apply_refresh(project.model, project.recipe, now, yes).ok);
+    std::vector<double> volumes;
+    for (const ModelObject *o : live)
+        volumes.push_back(CR::mesh_volume(o->volumes[0]->mesh().its));
+    std::sort(volumes.begin(), volumes.end());
+    CHECK(volumes[0] == Approx(12. * (23. * 12. - 6. * 4.)).epsilon(1e-4));
+    CHECK(volumes[1] == Approx(48. * (23. * 12. - 6. * 4.)).epsilon(1e-4));
+    // Asked once.
+    CHECK(CR::plan_refresh(project.model, project.recipe, { { "part#0", bar(25.) } }).readings.empty());
+}
+
+TEST_CASE("A pose that only nearly fits is no reading", "[recut][infer]")
+{
+    // The notch is small, but it says which end is which.
+    const auto part = box({ -30., 0., 0. }, { 30., 20., 12. }) - box({ -31., 7., 8. }, { 31., 13., 13. }) - box({ -31., 2., 11. }, { -29., 3., 13. });
+    Project      project;
+    ModelObject *object = project.import("bar", { part });
+    CR::CutCall  call;
+    call.C          = plane_at(object->instance_bounding_box(0, true).center() + Vec3d(-10., 0., 0.), rotation_to(Vec3d::UnitX()));
+    call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+    int op = -1;
+    for (ModelObject *o : project.cut(object, call, op)) {
+        const auto inferred = CR::infer_view(o->volumes[0]->mesh().its, part);
+        REQUIRE(inferred);
+        CHECK(inferred->reproduced);
+        // The half without the notch has all its corners in the file when it is turned around, too. But cut there it
+        // would have the notch.
+        CHECK(inferred->readings.size() == 1);
+        CHECK(inferred->poses == 1);
+    }
 }
 
 TEST_CASE("A journal from another build is read as far as it is safe", "[recut][json]")
