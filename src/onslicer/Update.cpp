@@ -317,7 +317,7 @@ private:
                         }
             for (const auto &[o, p] : unknown)
                 if (found == 0)
-                    m_findings.add("split-part", split_text(split_ref(o, p)), split_ref(o, p));
+                    m_findings.add("split-part", split_text(split_ref(o, p)) + ask_for_file(split_ref(o, p)), split_ref(o, p));
                 else
                     leave_split(o, p);
             if (found == 0 && !any_split)
@@ -351,15 +351,17 @@ private:
     static std::string split_text(const Json &ref)
     {
         const std::string why = ref["reason"];
-        return why == "equal-bodies"    ? "the part was split off from this mesh file, and two bodies of the old file are equal, so it cannot be told which one it is" :
-               why == "not-in-old-file" ? "the part was split off from this mesh file, but it is not in the old mesh file as it is here" :
-                                          "the part is one body that was split off from this mesh file; give the old mesh file that shows which one";
+        return std::string("the part was split off from its mesh file, ") +
+               (why == "equal-bodies"    ? "which has several equal bodies, and nothing says which one it is" :
+                why == "not-in-old-file" ? "but it no longer matches the version of the file that it was made from" :
+                                           "and the version of the file that it was made from is missing");
     }
+    static std::string ask_for_file(const Json &ref) { return ref["reason"] == "equal-bodies" ? "" : "; give that version with --old-part"; }
     void leave_split(size_t o, size_t p)
     {
         const Json ref = split_ref(o, p);
         if (m_split_left.insert({ o, p }).second)
-            m_findings.add("split-part-left", split_text(ref) + "; it stays as it is", ref);
+            m_findings.add("split-part-left", split_text(ref) + ", so it was not updated", ref);
     }
 
     bool is_selected_split(size_t o, size_t p) const { return m_split_pieces.count({ o, p }) > 0; }
@@ -694,7 +696,7 @@ private:
         std::optional<Vec3d>       center;
         if (is_split_off(c, stored)) {
             const Json why = split_ref(c.parts.front().first, c.parts.front().second);
-            m_findings.add("split-part", split_text(why) + "; the whole mesh would be wrong", why);
+            m_findings.add("split-part", split_text(why) + ask_for_file(why) + "; the whole mesh would be wrong", why);
             if (m_findings.refuses("split-part"))
                 return;
         }

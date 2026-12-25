@@ -562,6 +562,7 @@ TEST_CASE("Of equal bodies nobody guesses which one a part without a record is",
     REQUIRE(result["status"] == "written");
     REQUIRE(finding_at(result, "split-part-left", "warn"));
     CHECK((*finding(result, "split-part-left"))["reason"] == "equal-bodies");
+    CHECK((*finding(result, "split-part-left"))["text"] == "the part was split off from its mesh file, which has several equal bodies, and nothing says which one it is, so it was not updated");
     CHECK(boxes(path).size() == 3);
     CHECK(boxes(path)[0].size().z() == Approx(24.));
 }
