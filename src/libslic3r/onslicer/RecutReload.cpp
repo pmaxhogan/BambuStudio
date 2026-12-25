@@ -498,7 +498,7 @@ static std::string from_elsewhere(const UsedFiles &files)
 
 static std::string about_replaced(const RefreshPlan &plan)
 {
-    return plan.replaced.empty() ? "" : "\n\nIf it is the same part after a large change, it gets the new shape. If they are different parts, change nothing here, delete the old one, and reload again.";
+    return plan.replaced.empty() ? "" : "\n\nIf it is the same part after a large change, it gets the new shape. If they are different parts, change nothing here, delete the old one, and do this again.";
 }
 
 Question question(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles &files)
