@@ -294,6 +294,42 @@ RecordResult record_cut(Recipe &recipe, const ModelObject &before, const CutCall
     return { index, op.mode != Mode::Unsupported, op.notes };
 }
 
+// The connectors that stand on a cut face of an old piece, in the frame of its mesh. `C` has the plane at z = 0.
+static std::map<const ModelVolume *, std::pair<double, ConnectorDef>> connectors_at(const ModelVolume &piece, const Transform3d &C, bool upper)
+{
+    std::map<const ModelVolume *, std::pair<double, ConnectorDef>> out;
+    if (!piece.get_object())
+        return out;
+    for (const ModelVolume *w : piece.get_object()->volumes) {
+        if (w == &piece || !w->cut_info.is_connector || w->mesh().empty())
+            continue;
+        const ModelVolume::CutInfo &info   = w->cut_info;
+        const Transform3d           t      = C.inverse() * piece.get_matrix().inverse() * w->get_matrix();
+        const Vec3d                 center = t * w->mesh().bounding_box().center();
+        double lo = std::numeric_limits<double>::infinity(), hi = -lo, radius = 0.;
+        for (const Vec3d &p : points_of(w->mesh().its)) {
+            const Vec3d q = t * p;
+            lo     = std::min(lo, q.z());
+            hi     = std::max(hi, q.z());
+            radius = std::max(radius, (q - center).head<2>().norm());
+        }
+        // One end is on the plane. A hole goes into the piece, a plug stands out of it.
+        const bool   into   = std::abs(upper ? lo : hi) < std::abs(upper ? hi : lo);
+        const double off    = std::min(std::abs(lo), std::abs(hi));
+        if (off > 0.3 || into == w->is_model_part())
+            continue;
+        ConnectorDef def;
+        def.type             = int(info.connector_type);
+        def.pos              = C * Vec3d(center.x(), center.y(), 0.);
+        def.radius_tolerance = into ? double(info.radius_tolerance) : 0.;
+        def.height_tolerance = into ? double(info.height_tolerance) : 0.;
+        def.radius           = std::max(radius - def.radius_tolerance, 0.);
+        def.height           = std::max(std::max(std::abs(lo), std::abs(hi)) - def.height_tolerance, 0.);
+        out[w]               = { off, def };
+    }
+    return out;
+}
+
 RecordResult adopt_piece(Recipe &recipe, ModelVolume &volume, const Inferred &inferred, const std::string &file)
 {
     if (!is_solid(volume) || !inferred.reproduced || inferred.view.cells.size() != 1 || inferred.view.cells.front().empty() || !is_rigid(inferred.view.M))
@@ -303,8 +339,25 @@ RecordResult adopt_piece(Recipe &recipe, ModelVolume &volume, const Inferred &in
     // One planar cut per plane. The frame of the mesh serves as OUT, so the centering shift is zero.
     const int first = add_solid(recipe, file, inferred.whole_file, normalized(inferred.solid));
     int       parent = -1;
-    for (const HalfSpace &h : inferred.view.cells.front()) {
-        Op op;
+    // Which connector stands on which face: where it starts closest to the plane.
+    std::vector<std::map<const ModelVolume *, std::pair<double, ConnectorDef>>> faces;
+    for (const HalfSpace &h : inferred.view.cells.front())
+        faces.push_back(connectors_at(volume, inferred.view.M * plane_frame(h).inverse(), h.upper));
+    size_t face = 0;
+    for (HalfSpace h : inferred.view.cells.front()) {
+        Op   op;
+        bool plug = false;
+        for (const auto &[w, found] : faces[face]) {
+            const bool best = std::none_of(faces.begin(), faces.end(), [&, w = w, off = found.first](const auto &other) { const auto it = other.find(w); return it != other.end() && it->second.first < off; });
+            if (!best)
+                continue;
+            op.connectors.push_back(found.second);
+            plug |= w->is_model_part();
+        }
+        ++face;
+        // Plugs stand on the lower piece and reach into the upper one, see check_connector().
+        if (!op.connectors.empty() && h.upper == plug)
+            h = { -h.n, -h.d, !h.upper };
         // z = 0 is the plane, mapped from CAD to OUT.
         op.C = inferred.view.M * plane_frame(h).inverse();
         op.inputs.push_back({ parent < 0 ? first : -1, parent, parent < 0 ? -1 : 0, parent < 0 ? inferred.view.M : Transform3d(Transform3d::Identity()) });
