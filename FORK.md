@@ -65,8 +65,8 @@ These parts switch on when their files exist: `onslicer/app/ci/build-helper.sh` 
 
 GitHub often has no macOS arm64 runner free and then drops the job after about 15 minutes.
 The run then starts `onslicer-retry-lost-runner.yml`, which waits about an hour and starts such jobs again, up to 48 times on
-`onslicer` (6 on other branches, and only for the newest commit there). To try at once, start that workflow by hand. It also
-has an hourly schedule, but GitHub can run schedules of a fork many hours late.
+`onslicer` (6 on other branches, and only for the newest commit there). It repeats nothing when another job really failed. To try at once, start that
+workflow by hand. It also has an hourly schedule, but GitHub can run schedules of a fork many hours late.
 Finished jobs keep their results. The summary of the run says since when it is waiting. A green Intel job says nothing about
 arm64; the sync and the releases need the arm64 one.
 
@@ -77,7 +77,9 @@ CMake is pinned in `.github/actions/onslicer-toolchain`; the reasons are in that
 Every green build of `onslicer` is published as `onslicer-v<upstream version>-b<build>`, always with both zips and
 `onslicer-update.json`, the manifest for the in-app updater:
 <https://github.com/pmaxhogan/BambuStudio/releases/latest/download/onslicer-update.json>. A push that replaces a
-running build cancels it, so only the newest commit is released.
+running build cancels it, so only the newest commit is released. No release is made, not even a draft, when the commit is
+not on `onslicer`, when `onslicer` has a later commit that gets its own build, or when a later build is public already.
+Releases wait for each other.
 
 A release stays a draft, which only the owner sees, until all of these are true:
 
@@ -88,7 +90,8 @@ A release stays a draft, which only the owner sees, until all of these are true:
   See "New upstream code".
 
 The summary of the run says why a release is a draft. Every release starts as a draft and is only published after GitHub
-has stored the same files that were built. If not, the run fails and the draft stays.
+has stored the same files that were built. If not, the run fails and the draft stays. Never repeat a run from before
+December 26, 2026 by hand: a repeated run uses the scripts of its own commit, and those do not know the rules above.
 
 Every full build ends with a dry run of the release (`release.sh --dry-run`, job "Dry run of the release"): all checks and the
 manifest, but nothing on GitHub changes. A check that no package can pass turns that build red, not the first real release.
@@ -109,12 +112,14 @@ the search fails, the release stays a draft, the run stays green, and one issue 
 not offer a draft. After somebody has looked at every line:
 
 ```
-gh workflow run onslicer-review-upstream.yml -f version=02.09.03.50
+gh workflow run onslicer-review-upstream.yml -f version=02.09.03.50 -f list=<id>
 ```
 
+The issue has the whole command. `list` stands for exactly the list that was in the issue: when it changes, the old command
+publishes nothing. If the publishing fails, the run is red and the draft stays; start it again.
+
 Only the owner decides this, for each version. No Claude session starts it, or sets `ONSLICER_PUBLISH`, on its own judgment.
-That publishes the draft and closes the issue. Closing the issue by hand publishes nothing. An approval counts for exactly
-the list in the issue. The search only knows the patterns in `onslicer/ci/new-code-patterns.txt`: it lowers the risk and
+That publishes the draft and closes the issue. Closing the issue by hand publishes nothing. The search only knows the patterns in `onslicer/ci/new-code-patterns.txt`: it lowers the risk and
 does not remove it.
 
 ## Upstream sync
@@ -129,8 +134,9 @@ does not remove it.
 4. Green: fast-forwards `onslicer` to the tested commit, which marks the PR as merged, and
    publishes that build as a release.
    Green means every CI job succeeded: Windows x64 and native macOS arm64. If GitHub had
-   no macOS runner, nothing is merged. The retry workflow makes up to 48 attempts, then the
-   tracking issue is opened and the next daily run starts over.
+   no macOS runner, nothing is merged and the retry workflow tries again. When the PR is two
+   days old, the tracking issue says so; the tries go on. A build that runs into its time
+   limit counts as red.
 5. Conflict, red build or any other problem: the PR stays open with the label
    `needs-manual-merge`, and one issue, "Upstream sync needs attention", says what to do.
    The issue is updated in place and closes itself when the sync works again.
@@ -150,8 +156,17 @@ without any fork change.
 GitHub does not let the built-in `GITHUB_TOKEN` push commits that change
 `.github/workflows`. The sync then uses the repository secret `SYNC_TOKEN`: a fine-grained
 personal access token for this repository only, with read and write access to Contents and
-Workflows. When it is missing or expired, the sync still works for all other releases, and
+Workflows. The sync never pushes a new workflow file of upstream, also not with this token: the push could
+start it, and GitHub cannot disable a file that it has not seen. The issue then asks a person.
+All workflows of upstream are disabled, and the sync checks that every day.
+When a person pushes a tested merge, `onslicer-ci.yml` builds it once more and releases it.
+When the token is missing or expired, the sync still works for all other releases, and
 for one of these it stops at the issue, which lists the commands to run.
+
+### Testing the scripts
+
+`python3 onslicer/ci/tests/test_release_ci.py` runs the release, approval, sync and retry scripts against a stand-in for
+`gh`. The job "Fork files and hooks" does it too.
 
 ### Testing the sync
 

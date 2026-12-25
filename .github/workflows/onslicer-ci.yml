@@ -1,4 +1,6 @@
 name: onslicer CI
+# lost-runner.sh looks for this title. Empty: GitHub's own.
+run-name: ${{ github.event_name == 'workflow_dispatch' && !inputs.app && 'Tests only, by hand' || '' }}
 
 # The full build. Every green build of onslicer becomes a release.
 
@@ -32,7 +34,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: onslicer-ci-${{ github.ref }}
+  # Tests by hand must not cancel a full build.
+  group: onslicer-ci-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && !inputs.app && '-tests' || '' }}
   cancel-in-progress: true
 
 jobs:

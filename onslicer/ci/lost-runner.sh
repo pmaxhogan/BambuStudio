@@ -4,13 +4,16 @@
 #
 #   lost-runner.sh state <run id> <attempt>   was this attempt dropped? Writes the state to
 #                                             the job summary. Exit code: 0 = waiting for
-#                                             the next try, 3 = gave up, 1 = not dropped
+#                                             the next try, 3 = gave up, 4 = not dropped.
+#                                             Anything else: GitHub did not answer
 #   lost-runner.sh quiet <run id> <attempt>   call it last, in the run itself: if only
 #                                             dropped jobs are missing and another try
 #                                             follows, start onslicer-retry-lost-runner.yml,
 #                                             which waits, and end the run as cancelled. A
 #                                             failed run would send an email, and that every
 #                                             hour
+#   lost-runner.sh failed <run id> <attempt>  the jobs that failed or ran into their time
+#                                             limit, one line of JSON for each
 #   lost-runner.sh retry                      run the dropped jobs again (from
 #                                             onslicer-retry-lost-runner.yml)
 #
@@ -22,28 +25,60 @@ set -euo pipefail
 MAX_ATTEMPTS=48
 MAX_ATTEMPTS_OTHER=6 # other branches than onslicer
 WAIT_MINUTES=55
+# What a newer run replaces: the one of the same branch, but tests by hand do not replace a
+# full build (their titles are set in the workflows). The sync: per target, also in the title.
+# shellcheck disable=SC2016
+KEY='def key: if (.path | endswith("onslicer-sync-upstream.yml")) or
+  (.display_title | test("^(Tests only, by hand|Quick look at )"))
+  then [.head_branch, .display_title] else [.head_branch] end;'
 repo=$GITHUB_REPOSITORY
 
 # Names of the jobs that never got a runner.
 lost_jobs() {
   local jobs id name notes
   jobs=$(gh api --paginate "repos/$repo/actions/runs/$1/attempts/$2/jobs?per_page=100" \
-    --jq '.jobs[] | select(.conclusion == "cancelled" and (.steps | length) == 0) | "\(.id) \(.name)"')
+    --jq '.jobs[] | select(.conclusion == "cancelled" and (.steps | length) == 0) | "\(.id) \(.name)"') || return 1 # bash forgets set -e inside $(...)
   while read -r id name; do
     [ -n "$id" ] || continue
-    notes=$(gh api "repos/$repo/check-runs/$id/annotations" --jq '.[].message')
+    notes=$(gh api "repos/$repo/check-runs/$id/annotations" --jq '.[].message') || return 1
     if [[ $notes == *"not acquired by Runner"* ]]; then echo "$name"; fi
   done <<< "$jobs"
+}
+
+# GitHub says "cancelled" also for a job that ran into its time limit (measured in December
+# 2026). Only the note at the job tells the difference.
+cmd_failed() {
+  local jobs line id notes
+  jobs=$(gh api --paginate "repos/$repo/actions/runs/$1/attempts/$2/jobs?per_page=100" \
+    --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or
+      (.conclusion == "cancelled" and (.steps | length) > 0)) | {id, name, conclusion, log: .html_url} | tojson') || return 1
+  while read -r line; do
+    [ -n "$line" ] || continue
+    if [ "$(jq -r .conclusion <<< "$line")" = cancelled ]; then
+      id=$(jq -r .id <<< "$line")
+      notes=$(gh api "repos/$repo/check-runs/$id/annotations" --jq '.[].message') || return 1
+      [[ $notes == *"exceeded the maximum execution time"* ]] || continue
+      line=$(jq -c '.name += " (time limit)"' <<< "$line")
+    fi
+    jq -c '{name, log}' <<< "$line"
+  done <<< "$jobs"
+}
+
+# Is run $3 of workflow $1 on branch $2 still the newest one of its kind?
+is_newest() {
+  [ "$(gh api "repos/$repo/actions/workflows/$1/runs?branch=$2&per_page=50" --jq "$KEY
+    [.workflow_runs[] | select(.event != \"pull_request\")] | (map(select(.id == $3))[0] | key) as \$mine |
+    map(select(key == \$mine)) | max_by(.id).id")" = "$3" ]
 }
 
 cap_for() { if [ "$1" = onslicer ]; then echo "$MAX_ATTEMPTS"; else echo "$MAX_ATTEMPTS_OTHER"; fi; }
 
 cmd_state() {
   local run=$1 attempt=$2 lost facts branch since cap
-  lost=$(lost_jobs "$run" "$attempt")
+  lost=$(lost_jobs "$run" "$attempt") || exit 1
   if [ -z "$lost" ]; then
     echo "No job was dropped for lack of a runner."
-    exit 1
+    exit 4
   fi
   facts=$(gh api "repos/$repo/actions/runs/$run" --jq '"\(.created_at) \(.head_branch)"')
   read -r since branch <<< "$facts"
@@ -66,8 +101,7 @@ cmd_state() {
 
 cmd_quiet() {
   local run=$1 attempt=$2 failed
-  failed=$(gh api --paginate "repos/$repo/actions/runs/$run/attempts/$attempt/jobs?per_page=100" \
-    --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | .name')
+  failed=$(cmd_failed "$run" "$attempt" | jq -r .name)
   if [ -n "$failed" ]; then
     echo "The run stays red, because these jobs failed: $failed"
     return
@@ -85,11 +119,9 @@ cmd_quiet() {
 cmd_retry() {
   local workflow runs id attempt branch conclusion sha lost
   for workflow in onslicer-ci.yml onslicer-branch-checks.yml onslicer-sync-upstream.yml; do
-    # Only the newest run per branch (the sync: per target, which is in its title). An
-    # older one was replaced by it.
-    runs=$(gh api "repos/$repo/actions/workflows/$workflow/runs?per_page=100" --jq '
-      [.workflow_runs[] | select(.event != "pull_request")] |
-      group_by(if .path | endswith("onslicer-sync-upstream.yml") then .display_title else .head_branch end) |
+    # Only the newest run of each kind. An older one was replaced by it.
+    runs=$(gh api "repos/$repo/actions/workflows/$workflow/runs?per_page=100" --jq "$KEY"'
+      [.workflow_runs[] | select(.event != "pull_request")] | group_by(key) |
       map(max_by(.id)) | .[] | select(.status == "completed" and .conclusion != "success") |
       "\(.id) \(.run_attempt) \(.head_branch) \(.conclusion) \(.head_sha)"')
     while read -r id attempt branch conclusion sha; do
@@ -104,9 +136,17 @@ cmd_retry() {
         echo "$workflow $id ($branch): $conclusion, no tries left after $attempt"
         continue
       fi
-      lost=$(lost_jobs "$id" "$attempt")
+      if ! lost=$(lost_jobs "$id" "$attempt"); then
+        echo "$workflow $id ($branch): GitHub did not answer. Left for the next time"
+        continue
+      fi
       if [ -z "$lost" ]; then
         echo "$workflow $id ($branch): $conclusion, but no job was dropped"
+      elif [ -n "$(cmd_failed "$id" "$attempt")" ]; then
+        echo "$workflow $id ($branch): a job was dropped, but another one failed. Not repeated"
+      elif [ "$workflow" != onslicer-sync-upstream.yml ] && ! is_newest "$workflow" "$branch" "$id"; then
+        # Asked again just before: the old run would cancel the new one.
+        echo "$workflow $id ($branch): a newer run has started"
       else
         echo "$workflow $id ($branch): starting try $((attempt + 1)) for: $lost"
         gh run rerun "$id" --repo "$repo" --failed
@@ -116,6 +156,6 @@ cmd_retry() {
 }
 
 case "${1:-}" in
-  state | quiet | retry) "cmd_$1" "${@:2}" ;;
-  *) echo "usage: $0 state <run id> <attempt> | quiet <run id> <attempt> | retry" >&2; exit 2 ;;
+  state | quiet | failed | retry) "cmd_$1" "${@:2}" ;;
+  *) echo "usage: $0 state|quiet|failed <run id> <attempt> | retry" >&2; exit 2 ;;
 esac

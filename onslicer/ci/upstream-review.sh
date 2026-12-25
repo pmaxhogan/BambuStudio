@@ -5,9 +5,10 @@
 #   onslicer/ci/upstream-review.sh check <version> [<public version>]
 #       May the release go out? <public version> is upstream's version in the newest public
 #       release. Exit code 0 = yes. Anything else = no, and one issue per version says why.
-#   onslicer/ci/upstream-review.sh approve <version>
-#       Somebody has looked. Marks the issue and publishes the draft that waited, after all
-#       checks of release.sh. Run by onslicer-review-upstream.yml, which needs write access.
+#   onslicer/ci/upstream-review.sh approve <version> <id of the list>
+#       Somebody has looked at the list with this id. Marks the issue and publishes the draft
+#       that waited, after all checks of release.sh. Run by onslicer-review-upstream.yml, which
+#       needs write access.
 #
 # Environment: GH_TOKEN, GITHUB_REPOSITORY; for approve also PUBLISH (see release.sh).
 # An approval counts for exactly the list in the issue. Closing the issue is not enough.
@@ -37,7 +38,7 @@ find_issue() {
 }
 
 cmd_check() {
-  local from=$HOOKS_WRITTEN_FOR list id rc=0 found number state ok old body
+  local from=$HOOKS_WRITTEN_FOR list id rc=0 found number state ok old body cut=""
   # Zero-padded, so a plain comparison of text is one of versions.
   if [[ ${1:-} =~ ^[0-9]{2}(\.[0-9]{2}){3}$ && $1 > $from ]]; then from=$1; fi
   if [ "$from" = "$version" ]; then return 0; fi
@@ -46,7 +47,8 @@ cmd_check() {
   case $rc in
     0) echo "Nothing new in $version (since $from) that prints, uploads or updates."; return 0 ;;
     3) id=$(shasum -a 256 <<< "$list" | cut -c1-16) ;;
-    *) list="The search failed, so nobody knows. Compare the two versions by hand."$'\n'"$list"; id=failed ;;
+    *) list="The search failed, so nobody knows. Compare the two versions by hand."$'\n'"$list"
+      id=failed$(shasum -a 256 <<< "$list" | cut -c1-16) ;;
   esac
   echo "$list"
 
@@ -57,13 +59,16 @@ cmd_check() {
     return 0
   fi
 
+  if [ "$(wc -l <<< "$list")" -gt 150 ]; then
+    cut="**This is not all: $(($(wc -l <<< "$list") - 150)) more lines are cut off here.** For all of them: \`onslicer/ci/keep-hooks.py --hold v$from v$version\`"$'\n\n'
+  fi
   body="Upstream's version $version has new code that may print, upload, or update the official app. The changes of this fork may not stop it. So the release stays a draft, and the app does not offer it, until somebody has looked.
 
 \`\`\`
-$(tr -d '\`' <<< "$list" | cut -c1-240 | head -n 150)
+$(tr -d '\`' <<< "$list" | cut -c1-240 | sed -n 1,150p)
 \`\`\`
 
-New since $from. The search only knows the patterns in \`onslicer/ci/new-code-patterns.txt\`. It can miss other new ways to print.
+${cut}New since $from. The search only knows the patterns in \`onslicer/ci/new-code-patterns.txt\`. It can miss other new ways to print.
 
 **What to do**
 
@@ -71,8 +76,10 @@ New since $from. The search only knows the patterns in \`onslicer/ci/new-code-pa
 2. When all are fine, publish. This also closes the issue:
 
 \`\`\`
-gh workflow run $workflow --repo $repo -f version=$version
+gh workflow run $workflow --repo $repo -f version=$version -f list=$id
 \`\`\`
+
+The last word stands for exactly this list. If the list here changes, that command no longer publishes anything.
 
 Closing this issue by hand does not publish anything.
 
@@ -96,10 +103,18 @@ Closing this issue by hand does not publish anything.
 }
 
 cmd_approve() {
-  local found number tag dist commit file
+  local seen=$1 found number state ok list tag dist commit file result="has looked at the list"
+  if [ "${PUBLISH:-}" != yes ]; then
+    echo "::error::Nothing was approved or published: the repository variable ONSLICER_PUBLISH is not \"yes\"."
+    exit 1
+  fi
   found=$(find_issue)
-  number=${found%% *}
-  [ -n "$number" ] || { echo "::error::No release of $version waits for a look."; exit 1; }
+  read -r number state ok list <<< "${found:-}" || true
+  [ -n "${number:-}" ] || { echo "::error::No release of $version waits for a look."; exit 1; }
+  if [ -z "$seen" ] || [ "$seen" != "$list" ]; then
+    echo "::error::Issue #$number has the list $list, not '$seen'. Look at it again."
+    exit 1
+  fi
   gh issue edit "$number" --repo "$repo" --add-label "$approved"
 
   tag=$(gh release list --repo "$repo" --limit 100 --json tagName,isDraft \
@@ -119,21 +134,26 @@ cmd_approve() {
       [ "$(jq -r --arg name "$file" '.assets[] | select(.name == $name) | .sha256' "$dist/onslicer-update.json")" = \
         "$(shasum -a 256 "$dist/$file" | cut -d' ' -f1)" ] || { echo "::error::$file is not the file that was built."; exit 1; }
     done < <(jq -r '.assets[].name' "$dist/onslicer-update.json")
-    # Makes the release again from the same files, with all checks.
-    SHA=$commit VERSION=$version BUILD=${tag##*-b} "$here/release.sh" "$dist"
+    # All checks again. The draft stays as it is until it is published.
+    DRAFT_ONLY=yes SHA=$commit VERSION=$version BUILD=${tag##*-b} "$here/release.sh" "$dist"
     # release.sh takes the label away when the list is not the one in the issue any more.
     found=$(find_issue)
     if [[ $found != "$number "*" true "* ]]; then
       echo "::error::The list has changed. Look at issue #$number again."
       exit 1
     fi
+    if [ "$(gh release view "$tag" --repo "$repo" --json isDraft --jq .isDraft)" = true ]; then
+      # Only when a later commit of onslicer gets its own build, or a later one is public.
+      echo "::warning::$tag was not published, see above. The approval counts for the next green build, if its list is the same."
+      result="$result. $tag is too old and stays a draft; the next green build is published"
+    fi
   fi
   gh issue close "$number" --repo "$repo" --reason completed \
-    --comment "${GITHUB_ACTOR:-Somebody} has looked at the list: ${RUN_URL:-}"
+    --comment "${GITHUB_ACTOR:-Somebody} $result: ${RUN_URL:-}"
 }
 
 case $command in
   check) cmd_check "${3:-}" ;;
-  approve) cmd_approve ;;
-  *) echo "usage: $0 check|approve <version>" >&2; exit 2 ;;
+  approve) cmd_approve "${3:-}" ;;
+  *) echo "usage: $0 check <version> [<public version>] | approve <version> <list>" >&2; exit 2 ;;
 esac
