@@ -337,6 +337,9 @@ RecordResult adopt_piece(Recipe &recipe, ModelVolume &volume, const Inferred &in
         return { -1, false, { Reason::SelfCheckFailed } };
     if (const Match match = resolve(recipe.journal, volume); match.how != Match::How::None)
         return { match.op, match.found(), {} };
+    // Taking the first one would give the piece the shape of another part one day.
+    if (inferred.equal_bodies > 0)
+        return { -1, false, { Reason::BodyAmbiguous } };
     // A cut may have turned it, so there the way without a turn proves nothing.
     if (inferred.shift && !(volume.get_object() && volume.get_object()->is_cut())) {
         // As if the split had been recorded: one split of the file for all of its parts.
