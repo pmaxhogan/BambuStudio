@@ -1120,8 +1120,6 @@ TEST_CASE("The answer about a whole part that was moved is enough when a cut has
     add.additions        = { { folder.stl("cube.stl", bracket()), 1 } };
     add.extras.link_data = links_of({ File, "cube.stl" }, "e:old");
     REQUIRE(update(project, add)["status"] == "written");
-    if (const char *const keep = std::getenv("ONSLICER_KEEP"))
-        write_file(std::string(keep) + "/two-questions.3mf", read_file(project));
 
     auto twice = cut_block();
     for (stl_vertex &v : twice.vertices)
@@ -1129,9 +1127,13 @@ TEST_CASE("The answer about a whole part that was moved is enough when a cut has
     const Project before(project);
     UpdateOptions options = replace(folder.stl(File, twice), "guid:" + before.objects()[0].parts[0].uuid);
     options.replacements.push_back({ folder.stl("cube.stl", bracket(40, 10, Vec3f(13, 5, 7))), "guid:" + before.objects()[2].parts[0].uuid });
-    if (const char *const keep = std::getenv("ONSLICER_KEEP"))
+    if (const char *const keep = std::getenv("ONSLICER_KEEP")) { // sample/two-questions
+        const std::string dir = std::string(keep) + "/two-questions/";
+        boost::filesystem::create_directories(dir);
+        write_file(dir + "two-questions.3mf", read_file(project));
         for (const Replacement &r : options.replacements)
-            write_file(std::string(keep) + "/" + boost::filesystem::path(r.mesh_file).filename().string(), read_file(r.mesh_file));
+            write_file(dir + boost::filesystem::path(r.mesh_file).filename().string(), read_file(r.mesh_file));
+    }
     CHECK(update(project, options)["decision"]["about"] == "moved");
     options.policy.apply("moved", GENERATE("stay", "follow"));
     const Json second = update(project, options);
