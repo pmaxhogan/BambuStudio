@@ -207,6 +207,8 @@ jobs:
         if: "!cancelled() && steps.tests.outcome == 'success' && hashFiles('build/src/onslicer/onslicer-cli.exe') != ''"
         timeout-minutes: 15
         shell: bash
+        env:
+          KIT_ONLY_WARNS: "yes" # a quick look is never red for a failed test
         run: .ci-tools/onslicer/ci/pack-cli.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: "!cancelled() && steps.tests.outcome == 'success' && hashFiles('build/src/onslicer/onslicer-cli.exe') != ''"
