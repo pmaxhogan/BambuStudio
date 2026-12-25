@@ -335,7 +335,13 @@ removed data is read, so `strip` also helps with a project whose link data is da
 - `parts[].source`: `file` (the stored name, only a hint), `file_kind` (mesh, project, other, null), `stored_offset` (can be
   wrong), `computed_offset` and `computed_from` (proved with a mesh file), `link` (id or null), `cut_from`, `split_from`
   (null, or `mesh`, `by` (mesh or name), `bodies[]` from 1, `of`)
-- `links[]`: `id`, `mesh_file`, `state`, `by` (hash, vertices, null), `parts[]` and `pieces[]` with `object_id` and `part`
+- `links[]`: `id`, `mesh_file`, `state`, `by` (hash, vertices, null), `parts[]` and `pieces[]` with `object_id` and `part`, and
+  `same_name[]` (5) with the same fields: parts that have the name `mesh_file` and do not belong to the link
+
+Which parts belong to a link (5): those whose guid is in its `bind`, and those with the name `mesh_file`, as the app gives a new guid
+to a pasted copy. But names repeat. While a part with a bound guid is in the project, another one with that name only belongs to the link
+when it has the same mesh as such a part or as the mesh file of the link. An update leaves the others alone, also with `--mesh`,
+and names each one in a warning `same-name-not-linked`. Parts without a guid and pieces of a cut without a record go by the name alone.
 
 | `links[].state` | Meaning |
 |---|---|
@@ -393,6 +399,7 @@ removed data is read, so `strip` also helps with a project whose link data is da
 | split-part | the part is one body that the app split off from its file, and nobody knows which one; the field `reason` says why, see "Without a record" |
 | cut-inferred-split | (4) the split was not recorded, and the old mesh file has shown which body the part is; once |
 | cut-body-added | a new body is a new part now, see `new_parts`; the text names it and its object |
+| same-name-not-linked | (5) a part has the name of a link of this call, but another shape, and it stays as it is: `object_id`, `part`, `name`, `guid`, `link` |
 | split-part-left | such a part is in the project, its body is not known, and it stays as it is; `reason` as in split-part |
 | cut-part | a piece of a cut that is not known; give the file that was cut with `--old-part` |
 | different-part | the part changed a lot (`size_before`, `size_after`, `fit`); a warning for a part that is named by guid, else refused |

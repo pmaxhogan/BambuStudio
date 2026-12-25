@@ -5,6 +5,7 @@
 #include "Files.hpp"
 #include "Geometry.hpp"
 #include "LinkData.hpp"
+#include "SameName.hpp"
 #include "OpenProjects.hpp"
 #include "Splits.hpp"
 
@@ -140,6 +141,7 @@ Json inspect(const std::string &path, const InspectOptions &options)
         links = LinkData(project.zip().has(LinkDataEntry) ? project.zip().read(LinkDataEntry) : std::string());
     } catch (const Error &) {
     }
+    const std::vector<SameName> same_names = leave_out_others(project, links, options.mesh_tolerance);
     out["auxiliaries"] = Json::array();
     bool gcode         = false;
     for (const std::string &name : project.zip().names()) {
@@ -252,6 +254,10 @@ Json inspect(const std::string &path, const InspectOptions &options)
         out["objects"].push_back(std::move(o));
     }
     out["links"] = link_check.json();
+    for (Json &l : out["links"])
+        l["same_name"] = Json::array();
+    for (const SameName &other : same_names)
+        out["links"][size_t(other.link)]["same_name"].push_back(Json{ { "object_id", project.objects()[other.object].id }, { "part", other.part } });
     return out;
 }
 

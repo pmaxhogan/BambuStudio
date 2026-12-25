@@ -395,4 +395,15 @@ Mesh parse_mesh(std::string_view content)
     return out;
 }
 
+// A cut without connectors leaves no other trace than the names: "x.stl" in "x.stl_A", or in "x.stl_B_A" after two.
+bool is_named_as_piece(const Object &o, const Part &part)
+{
+    if (part.name.empty() || o.name.size() <= part.name.size() || o.name.compare(0, part.name.size(), part.name) != 0 || (o.name.size() - part.name.size()) % 2 != 0)
+        return false;
+    for (size_t i = part.name.size(); i < o.name.size(); i += 2)
+        if (o.name[i] != '_' || (o.name[i + 1] != 'A' && o.name[i + 1] != 'B'))
+            return false;
+    return true;
+}
+
 } // namespace Onslicer

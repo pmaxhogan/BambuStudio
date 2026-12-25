@@ -27,6 +27,8 @@ add_library(onslicer_project STATIC EXCLUDE_FROM_ALL
     Policy.hpp
     Project.cpp
     Project.hpp
+    SameName.cpp
+    SameName.hpp
     Save.cpp
     Save.hpp
     Splits.cpp

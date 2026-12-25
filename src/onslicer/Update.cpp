@@ -6,6 +6,7 @@
 #include "Geometry.hpp"
 #include "LinkData.hpp"
 #include "NewObjects.hpp"
+#include "SameName.hpp"
 #include "Splits.hpp"
 #include "OpenProjects.hpp"
 #include "Paint.hpp"
@@ -159,6 +160,7 @@ public:
         // The caller does not have to know where the project keeps its mesh files.
         if (!options.extras.link_data.empty() && m_project.zip().has(LinkDataEntry))
             m_inherited = m_links.inherit_source_entries(LinkData(m_project.zip().read(LinkDataEntry)));
+        m_same_names = leave_out_others(m_project, m_links, m_policy.mesh_tolerance);
     }
 
     Json run()
@@ -173,6 +175,7 @@ public:
             if (!change.cut)
                 find_center(change);
 
+        name_others();
         load_additions();
 
         const bool changed = !m_new.empty() || std::any_of(m_changes.begin(), m_changes.end(), [](const MeshChange &c) { return c.changed(); });
@@ -261,7 +264,7 @@ private:
     bool selects(const Replacement &r, const SourceMesh &source, const Object &o, size_t part) const
     {
         if (r.part.empty())
-            return is_source_of(source.name, o.parts[part]);
+            return is_source_of(source.name, o.parts[part]) && !m_links.is_left_out(o.parts[part].uuid);
         if (r.part.rfind("guid:", 0) == 0)
             return !o.parts[part].uuid.empty() && boost::algorithm::iequals(o.parts[part].uuid, r.part.substr(5));
         if (r.part.rfind("part:", 0) == 0)
@@ -333,6 +336,25 @@ private:
                 throw Error("the project has no part for " + (r.part.empty() ? source.name : r.part));
         }
         m_loaded.reset();
+    }
+
+    // Parts with the name of a link of this call that do not belong to it. The user can link them, or knows that they are others.
+    void name_others()
+    {
+        std::set<int> links;
+        for (const MeshChange &c : m_changes)
+            links.insert(link_of(c));
+        for (const CutFile &file : m_cut_files)
+            links.insert(m_links.find_key(file.name));
+        for (const SameName &other : m_same_names) {
+            const bool is_named = std::any_of(m_changes.begin(), m_changes.end(), [&](const MeshChange &c) { return std::find(c.parts.begin(), c.parts.end(), PartAt(other.object, other.part)) != c.parts.end(); });
+            if (!links.count(other.link) || is_named)
+                continue;
+            Json ref    = part_ref(object(other.object), other.part);
+            ref["guid"] = object(other.object).parts[other.part].uuid;
+            ref["link"] = m_links.id(other.link);
+            m_findings.add("same-name-not-linked", "another part has the same name as the linked one, but another shape, so it was not updated: " + ref["name"].get<std::string>(), ref);
+        }
     }
 
     // Somebody who names a part by its guid knows which part it is. A name can be a coincidence.
@@ -504,17 +526,6 @@ private:
                 return true; // nothing to go by, see refresh_pieces()
         }
         add_cut_file(file, r.mesh_file, is_certain(r));
-        return true;
-    }
-
-    // A cut without connectors leaves no other trace than the names: "x.stl" in "x.stl_A", or in "x.stl_B_A" after two.
-    static bool is_named_as_piece(const Object &o, const Part &part)
-    {
-        if (part.name.empty() || o.name.size() <= part.name.size() || o.name.compare(0, part.name.size(), part.name) != 0 || (o.name.size() - part.name.size()) % 2 != 0)
-            return false;
-        for (size_t i = part.name.size(); i < o.name.size(); i += 2)
-            if (o.name[i] != '_' || (o.name[i + 1] != 'A' && o.name[i + 1] != 'B'))
-                return false;
         return true;
     }
 
@@ -1874,6 +1885,7 @@ private:
     TextEdits                    m_root_edits, m_config_edits;
     std::set<const XmlElement *> m_edited_blocks, m_edited_guids;
     ZipChanges                   m_zip;
+    std::vector<SameName>        m_same_names;
     std::vector<std::string>     m_other_spellings; // of files that get a new version
     Json                         m_moved = Json::array(); // what somebody has to decide
     bool                         m_refused_either_way = false;
