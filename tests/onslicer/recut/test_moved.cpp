@@ -54,6 +54,19 @@ TEST_CASE("A part that grew did not move", "[recut][moved]")
     const auto                 up   = CR::frame_shift(thin, moved(thin, { 0., 0., 2. }));
     REQUIRE(up);
     CHECK((*up - Vec3d(0., 0., 2.)).norm() < 0.03);
+    // A regular pattern that moved by its pitch: most walls land where another one was.
+    indexed_triangle_set towers = box({ 0., 0., 0. }, { 40., 40., 5. });
+    for (int x = 0; x < 3; ++x)
+        for (int y = 0; y < 3; ++y)
+            towers = towers + box({ 2. + 13. * x, 2. + 13. * y, 4. }, { 12. + 13. * x, 12. + 13. * y, 25. });
+    const auto pitch = CR::frame_shift(towers, moved(towers, { 13., 0., 0. }));
+    REQUIRE(pitch);
+    CHECK((*pitch - Vec3d(13., 0., 0.)).norm() < 0.03);
+    // Thicker to both sides.
+    for (double t : { 0.5, 1., 4. }) {
+        INFO("both sides by " << t);
+        CHECK_FALSE(CR::frame_shift(plate(0.), moved(plate(2. * t), { 0., 0., -t })));
+    }
     // Moved and edited: still found.
     const auto both = CR::frame_shift(plate(0.), moved(plate(0.) + box({ 50., 30., 10. }, { 58., 38., 30. }), { 0., 0., 12. }));
     REQUIRE(both);
@@ -79,6 +92,7 @@ TEST_CASE("Moved or grown, on given files", "[recut][moved_files]")
     std::sort(files.begin(), files.end());
     CR::Options search; // without the rule, to see what it has to decide
     search.moved_max_stayed = 1.;
+    search.moved_min_landed = 0.;
     for (size_t i = size_t(which); i < files.size(); i += size_t(of)) {
         TriangleMesh mesh;
         if (!mesh.ReadSTLFile(files[i].c_str()))
@@ -87,14 +101,20 @@ TEST_CASE("Moved or grown, on given files", "[recut][moved_files]")
         const Vec3d                 size = CR::used_bounding_box(old).size();
         auto show = [&](const char *kind, int axis, double value, const Vec3d &want, const indexed_triangle_set &now) {
             const auto found = CR::frame_shift(old, now, search);
-            std::printf("%s file %zu facets %zu axis %d value %.2f found %d right %d stayed %.3f\n", kind, i, old.indices.size(), axis, value, int(bool(found)), int(found && (*found - want).norm() < 0.06),
-                        found ? CR::share_that_stayed(old, now, *found, search.stayed_distance) : -1.);
+            const auto e     = found ? CR::move_evidence(old, now, *found) : CR::MoveEvidence();
+            std::printf("%s file %zu facets %zu axis %d value %.2f found %d right %d stayed %.3f landed %.3f ends %d\n", kind, i, old.indices.size(), axis, value, int(bool(found)),
+                        int(found && (*found - want).norm() < 0.06), e.stayed, e.landed, int(e.ends_moved));
         };
         for (int axis = 0; axis < 3; ++axis) {
             for (double by : { 0.1, 0.5, 1., 2., 3., 5., 10. })
                 show("moved", axis, by, by * Vec3d::Unit(axis), moved(old, by * Vec3d::Unit(axis)));
             for (double share : { 0.2, 0.5, 0.8 })
                 show("grown", axis, share, Vec3d::Zero(), grown(old, axis, share, 2.));
+            for (double share : { 0.2, 0.5, 0.8 }) // both ends, by 1 mm each
+                show("symmetric", axis, share, Vec3d::Zero(), moved(grown(old, axis, share, 2.), -Vec3d::Unit(axis)));
+            for (double by : { 1., 5. }) // moved, and longer at the far or the near end
+                for (double more : { 2., -2. })
+                    show("moved_grown", axis, by, by * Vec3d::Unit(axis), moved(grown(old, axis, more > 0. ? 0.8 : 0.2, 2.), (by + (more > 0. ? 0. : -2.)) * Vec3d::Unit(axis)));
             show("stretched", axis, 1.03, Vec3d::Zero(), stretched(old, axis, 1.03));
         }
         show("moved", -1, size.norm(), Vec3d(5., -3., 2.), moved(old, { 5., -3., 2. }));
