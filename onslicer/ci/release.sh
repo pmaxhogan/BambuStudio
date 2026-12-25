@@ -4,9 +4,12 @@
 #   onslicer/ci/release.sh <folder with the two zips>
 #
 # Environment: GH_TOKEN, GITHUB_REPOSITORY, SHA, VERSION (upstream's), BUILD (see
-# build-number.sh). DRAFT=true leaves the release unpublished, for tests.
-# As long as the packages do not carry the fork's own name and bundle id, every release
-# stays a draft: nobody should get a self-made app under the vendor's name.
+# build-number.sh), PUBLISH.
+# A release goes public only if both are true, else it stays a draft:
+# - PUBLISH is exactly "yes". It is the repository variable ONSLICER_PUBLISH, which the
+#   owner sets when the fork is ready for others.
+# - The packages carry the fork's own name and bundle id. Nobody should get a self-made
+#   app under the vendor's name.
 # Needs the full commit history and the upstream tags. Running it again is harmless.
 # The app itself runs on macOS 11, but the Onshape engine in it is built for 13.
 #
@@ -37,10 +40,15 @@ for file in "$mac" "$win"; do
 done
 
 checker="$(dirname "$0")/check-package.py"
-DRAFT=${DRAFT:-false}
-if ! python3 "$checker" identity "$dist/$mac" "$dist/$win"; then
-  echo "::notice::The packages do not have the fork's identity. The release stays a draft."
+DRAFT=false
+stay_draft() {
+  echo "::notice::$1 The release stays a draft."
+  echo "**Draft, not published.** $1" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
   DRAFT=true
+}
+if [ "${PUBLISH:-}" != yes ]; then stay_draft "The repository variable ONSLICER_PUBLISH is not \"yes\"."; fi
+if ! python3 "$checker" identity "$dist/$mac" "$dist/$win"; then
+  stay_draft "The packages do not have the fork's identity."
 fi
 
 previous=$(gh api "repos/$repo/releases/latest" --jq .tag_name 2> /dev/null || true)
@@ -82,6 +90,8 @@ Bambu Studio $VERSION with the changes of this fork, build $BUILD. Personal buil
 $notes
 
 The macOS app is not notarized. After a download with a browser: \`xattr -dr com.apple.quarantine <app>\`.
+
+The Windows app needs Microsoft's Visual C++ runtime. If it does not start and names VCRUNTIME140.dll or MSVCP140.dll, install https://aka.ms/vc14/vc_redist.x64.exe.
 BODY
 # gh uploads to a draft and publishes last, so nobody sees a half release.
 draft=()

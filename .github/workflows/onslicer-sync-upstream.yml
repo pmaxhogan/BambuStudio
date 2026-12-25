@@ -19,7 +19,7 @@ run-name: Sync upstream into ${{ inputs.target || 'onslicer' }}
 
 on:
   schedule:
-    - cron: "17 11 * * *"
+    - cron: "13 11 * * *"
   workflow_dispatch:
     inputs:
       tag:
@@ -171,11 +171,12 @@ jobs:
   report:
     name: Tracking issue
     needs: [mirror, prepare, build, land, release]
-    if: always()
+    # Not always(): GitHub does not cancel such a job, and lost-runner.sh cancels the run.
+    if: "!cancelled()"
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      actions: read
+      actions: write # to end the run as cancelled while it waits for a runner
       checks: read
       contents: read
       issues: write
@@ -207,6 +208,10 @@ jobs:
           BUILD: ${{ needs.prepare.outputs.pretend == 'pretend-pass' && 'success' || needs.build.result }}
           LAND: ${{ needs.land.outputs.result }}
         run: onslicer/ci/sync-upstream.sh report
+      - if: needs.build.result != 'success' && needs.build.result != 'skipped'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: onslicer/ci/lost-runner.sh quiet "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
 
   # The first responder is not here. A Claude session outside of GitHub watches for the
   # label needs-manual-merge and follows onslicer/ci/FIX-SYNC.md. No model credential

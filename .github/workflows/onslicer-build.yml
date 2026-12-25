@@ -146,11 +146,32 @@ jobs:
             # One project per target; CMake's own helper projects are not among the names.
             $projects = Get-ChildItem build/tests/onslicer -Recurse -Filter *.vcxproj |
               Where-Object { $_.BaseName -notin "ALL_BUILD", "RUN_TESTS", "INSTALL", "ZERO_CHECK" }
+            # A run takes long, so show every problem at once: build all, test what there is.
+            $PSNativeCommandUseErrorActionPreference = $false
+            $failed = @()
             foreach ($project in $projects) {
               msbuild $project.FullName /m /p:Configuration=Release /p:Platform=x64 /v:minimal
+              if ($LASTEXITCODE -ne 0) { $failed += $project.BaseName }
             }
             ctest --test-dir build/tests/onslicer -C Release --output-on-failure --no-tests=error
+            if ($LASTEXITCODE -ne 0) { $failed += "ctest" }
+            if ($failed) { throw "Failed: $($failed -join ', ')" }
           }
+
+      # The command line tool alone, to try it on a real PC. A full build has it in the app.
+      # Also after failed tests, as long as the tool was built.
+      - name: Pack onslicer-cli and check it the way a real PC does (Windows x64)
+        if: "!cancelled() && !inputs.app && hashFiles('build/src/onslicer/Release/onslicer-cli.exe') != ''"
+        timeout-minutes: 15
+        shell: bash
+        run: onslicer/ci/pack-cli.sh
+      - uses: actions/upload-artifact@v7
+        if: "!cancelled() && !inputs.app && hashFiles('build/src/onslicer/Release/onslicer-cli.exe') != ''"
+        with:
+          name: onslicer-cli-windows-x64
+          path: cli-artifact
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Artifact name
         id: name
@@ -245,10 +266,8 @@ jobs:
               exit 1
             fi
           fi
-          # Do the helpers start? From the package, because they need the DLLs next to them.
-          for name in onslicer-cli onslicer-engine; do
-            if [ -f "$app/$name.exe" ]; then timeout 60 "$app/$name.exe" --version; fi
-          done
+          python onslicer/ci/dlls.py check "$app"
+          onslicer/ci/check-helpers.sh "$app"
           # The app downloads the proprietary network plugin at run time. Never pack it.
           if find "install-dir" | grep -iE 'bambu_networking|BambuSource'; then
             echo "::error::The package contains the proprietary network plugin."
