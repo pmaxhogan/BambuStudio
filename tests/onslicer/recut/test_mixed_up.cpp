@@ -1,0 +1,503 @@
+// Cases in which a part could get the shape of another one, or a cut could end up at another place, without a word.
+#include "recut_utils.hpp"
+
+#include "libslic3r/onslicer/RecutReload.hpp"
+#include "libslic3r/onslicer/RecutStore.hpp"
+
+#include <nlohmann/json.hpp>
+
+using namespace RecutTest;
+namespace CR = Slic3r::Recut;
+using CR::Level;
+using CR::Reason;
+
+namespace {
+
+indexed_triangle_set all_of(const std::vector<indexed_triangle_set> &bodies)
+{
+    indexed_triangle_set out;
+    for (const indexed_triangle_set &b : bodies)
+        its_merge(out, b);
+    return out;
+}
+indexed_triangle_set turned(indexed_triangle_set its, double degrees, const Vec3d &axis = Vec3d::UnitZ())
+{
+    Transform3d t = Transform3d::Identity();
+    t.linear()    = Eigen::AngleAxisd(degrees * PI / 180., axis).toRotationMatrix();
+    its_transform(its, t);
+    return its;
+}
+// Without the slivers that a difference of two cylinders has.
+indexed_triangle_set tube(double outer, double inner, double z0, double z1)
+{
+    constexpr int        N = 24;
+    indexed_triangle_set out;
+    for (int i = 0; i < N; ++i)
+        for (const auto &[r, z] : { std::pair(outer, z0), std::pair(outer, z1), std::pair(inner, z0), std::pair(inner, z1) })
+            out.vertices.emplace_back(Vec3d(r * std::cos(2. * PI * i / N), r * std::sin(2. * PI * i / N), z).cast<float>());
+    auto quad = [&out](int a, int b, int c, int d) {
+        out.indices.emplace_back(a, b, c);
+        out.indices.emplace_back(a, c, d);
+    };
+    for (int i = 0; i < N; ++i) {
+        const int a = 4 * i, b = 4 * ((i + 1) % N);
+        quad(a, b, b + 1, a + 1);             // outside
+        quad(b + 2, a + 2, a + 3, b + 3);     // bore
+        quad(a + 1, b + 1, b + 3, a + 3);     // top
+        quad(b, a, a + 2, b + 2);             // bottom
+    }
+    return out;
+}
+// Where a volume is in the world, seen from the file: free of all centering.
+indexed_triangle_set in_world(const ModelVolume &v)
+{
+    indexed_triangle_set its = v.mesh().its;
+    its_transform(its, v.get_object()->instances.front()->get_matrix() * v.get_matrix());
+    return its;
+}
+bool same(const indexed_triangle_set &a, const indexed_triangle_set &b) { return CR::compare(a, b).within(5e-3, 1e-3); }
+
+CR::CutCall cut_at(const ModelObject &object, const Vec3d &point, const Vec3d &normal)
+{
+    CR::CutCall call;
+    call.C          = plane_at(point - Vec3d(object.instances.front()->get_offset().x(), object.instances.front()->get_offset().y(), 0.), rotation_to(normal));
+    call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+    return call;
+}
+void forget(Project &project)
+{
+    project.recipe = CR::Recipe();
+    for (ModelObject *o : project.model.objects)
+        for (ModelVolume *v : o->volumes)
+            v->set_part_guid("");
+}
+std::string reasons(const CR::RefreshPlan &plan)
+{
+    std::string out = "level " + std::to_string(int(plan.level));
+    for (const CR::Finding &f : plan.findings)
+        out += std::string(", ") + CR::to_string(f.reason) + " " + std::to_string(int(f.level));
+    return out;
+}
+
+} // namespace
+
+// ---- A move in the file --------------------------------------------------------------------
+
+TEST_CASE("A flat part that slid in its own plane has moved", "[recut][moved][flat]")
+{
+    struct Case { Vec3d size; double by; };
+    for (const Case &c : { Case { { 200., 200., 2. }, 5. }, Case { { 200., 200., 2. }, 0.5 }, Case { { 150., 100., 4. }, 2. }, Case { { 100., 60., 3. }, 1. }, Case { { 200., 150., 10. }, 1. } }) {
+        INFO(c.size.transpose() << " by " << c.by);
+        const auto plate = box(Vec3d::Zero(), c.size);
+        const auto shift = CR::frame_shift(plate, moved(plate, { c.by, 0., 0. }));
+        REQUIRE(shift);
+        CHECK((*shift - Vec3d(c.by, 0., 0.)).norm() < 0.03);
+    }
+}
+
+TEST_CASE("A move of one of two solids from one file name is asked about", "[recut][moved][files]")
+{
+    // The same path twice: cut, exported again with the part 5 mm further, imported and cut again.
+    const auto   first = box({ 0., 0., 0. }, { 60., 40., 20. }) - box({ 5., 5., 10. }, { 15., 12., 30. }), second = moved(first, { 5., 0., 0. });
+    Project      project;
+    int          op = -1;
+    ModelObject *a  = project.import("part", { first });
+    project.cut(a, cut_at(*a, { 30., 20., 10. }, Vec3d::UnitZ()), op);
+    REQUIRE(project.recorded.can_refresh);
+    ModelObject *b = project.import("part", { second });
+    project.cut(b, cut_at(*b, { 35., 20., 10. }, Vec3d::UnitZ()), op);
+    REQUIRE(project.recorded.can_refresh);
+    REQUIRE(project.recipe.journal.solids.size() == 2);
+    REQUIRE(project.recipe.journal.solids[0].file == project.recipe.journal.solids[1].file);
+    auto moves = [&](const indexed_triangle_set &now) {
+        const CR::RefreshPlan   plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", now } });
+        std::map<int, double> out;
+        for (const CR::Finding &f : plan.findings)
+            if (f.reason == Reason::PartMoved)
+                out[f.solid] = f.value;
+        UNSCOPED_INFO(reasons(plan));
+        return out;
+    };
+    const auto one = moves(second);
+    REQUIRE(one.count(0) == 1);
+    CHECK(one.at(0) == Approx(5.).margin(0.03));
+    CHECK(one.count(1) == 0);
+    // A third version: each solid has its own way to it.
+    const auto both = moves(moved(first, { 12., 0., 0. }));
+    REQUIRE(both.size() == 2);
+    CHECK(both.at(0) == Approx(12.).margin(0.03));
+    CHECK(both.at(1) == Approx(7.).margin(0.03));
+}
+
+TEST_CASE("A plane that follows the part is exactly where it was in the part", "[recut][moved][exact]")
+{
+    // The plane lies on a step. Beside it, one of the pieces would get a skin.
+    const auto   part = box({ 0., 0., 0. }, { 60., 40., 10. }) + box({ 0., 0., 5. }, { 30., 40., 20. });
+    const double by   = GENERATE(3.175, 0.777, -12.345);
+    INFO("by " << by);
+    Project      project;
+    ModelObject *object = project.import("part", { part });
+    int          op     = -1;
+    project.cut(object, cut_at(*object, { 30., 20., 10. }, Vec3d::UnitZ()), op);
+    REQUIRE(project.recorded.can_refresh);
+    CR::Options follow;
+    follow.moved_part          = CR::MovedPart::FollowPart;
+    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", moved(part, { 0., 0., by }) } }, follow);
+    INFO(reasons(plan));
+    REQUIRE(plan.solids.size() == 1);
+    REQUIRE(plan.solids[0].moved);
+    CHECK(std::abs(plan.solids[0].moved->z() - by) < 1e-4);
+    std::vector<double> volumes, facets;
+    for (const CR::PiecePlan &p : plan.pieces)
+        volumes.push_back(CR::mesh_volume(p.mesh));
+    std::sort(volumes.begin(), volumes.end());
+    REQUIRE(volumes.size() == 2);
+    CHECK(std::abs(volumes[0] - 30. * 40. * 10.) < 0.5);
+    CHECK(std::abs(volumes[1] - 60. * 40. * 10.) < 0.5);
+}
+
+// ---- Bodies that look like each other -------------------------------------------------------
+
+namespace {
+// Two halves of a cross-lap joint. The boxes have the same center and the bodies have the same surface area.
+indexed_triangle_set lap_x(double up = 0.) { return moved(box({ -50., -5., 0. }, { 50., 5., 10. }) - box({ -5., -6., 5. }, { 5., 6., 11. }), { 0., 0., up }); }
+indexed_triangle_set lap_y(double up = 0.) { return moved(box({ -5., -50., 0. }, { 5., 50., 10. }) - box({ -6., -5., -1. }, { 6., 5., 5. }), { 0., 0., up }); }
+}
+
+TEST_CASE("Two different bodies with the same middle and the same area stay apart", "[recut][split][marks]")
+{
+    REQUIRE((CR::mark_of(lap_x()).center - CR::mark_of(lap_y()).center).norm() < 1e-6);
+    REQUIRE(CR::mark_of(lap_x()).area == Approx(CR::mark_of(lap_y()).area).epsilon(1e-6));
+    const bool   recorded = GENERATE(true, false), objects = GENERATE(false, true);
+    INFO("recorded " << recorded << ", to objects " << objects);
+    Project      project;
+    ModelObject *object = project.import("part", { all_of({ lap_x(), lap_y() }) });
+    std::vector<ModelVolume *> parts = project.split(object);
+    REQUIRE(parts.size() == 2);
+    if (objects) {
+        parts.clear();
+        for (ModelObject *o : project.split_to_objects(object))
+            parts.push_back(o->volumes.front());
+    }
+    std::string name = "part#0";
+    if (!recorded) {
+        forget(project);
+        name = "part.stl";
+        REQUIRE(CR::adopt_split(project.recipe, parts, all_of({ lap_x(), lap_y() }), name).found.size() == 2);
+    }
+    // Twice, as the second one reads what the first one wrote.
+    for (double up : { 2., 3. }) {
+        // Taller, so that it is no mere move.
+        auto taller = [up](indexed_triangle_set its) { for (stl_vertex &v : its.vertices) if (v.z() > 9.f) v.z() += float(up); return its; };
+        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { name, all_of({ taller(lap_x()), taller(lap_y()) }) } });
+        INFO(reasons(plan));
+        REQUIRE(CR::apply_refresh(project.model, project.recipe, plan).ok);
+        CHECK(same(in_world(*parts[0]), taller(lap_x())));
+        CHECK(same(in_world(*parts[1]), taller(lap_y())));
+        const auto read = CR::from_json(CR::to_json(project.recipe.journal));
+        REQUIRE(read);
+        project.recipe.journal = *read;
+    }
+}
+
+namespace {
+// No symmetry at all.
+indexed_triangle_set hook(double x, double h = 30.) { return moved(box({ 0., 0., 0. }, { 20., 12., 6. }) + box({ 0., 0., 3. }, { 5., 8., h }) + box({ 3., 0., 20. }, { 9., 4., 24. }), { x, 0., 0. }); }
+indexed_triangle_set hooks(double last = 30.) { return all_of({ box({ 0., 40., 0. }, { 120., 80., 5. }), hook(0.), hook(40.), hook(80., last) }); }
+}
+
+TEST_CASE("Which of several equal bodies a cut piece comes from is not guessed", "[recut][infer][equal]")
+{
+    // "Split to parts", then one cut through the whole object, in a program that recorded neither.
+    Project      project;
+    ModelObject *object = project.import("part", { hooks() });
+    project.split(object);
+    int        op   = -1;
+    const auto live = project.cut(object, cut_at(*object, { 60., 40., 12. }, Vec3d::UnitZ()), op);
+    forget(project);
+    std::vector<ModelVolume *> upper;
+    for (ModelObject *o : live)
+        for (ModelVolume *v : o->volumes)
+            if (v->mesh().bounding_box().size().z() == Approx(18.))
+                upper.push_back(v);
+    REQUIRE(upper.size() == 3);
+    const auto inferred = CR::infer_view(upper[2]->mesh().its, hooks());
+    REQUIRE(inferred);
+    CHECK(inferred->reproduced);
+    INFO("readings " << inferred->readings.size() << " poses " << inferred->poses);
+    INFO("solid at " << CR::used_bounding_box(inferred->solid).min.transpose());
+    // Either it says that it does not know, or it is the right one.
+    const bool right = std::abs(CR::used_bounding_box(inferred->solid).min.x() - 80.) < 0.01;
+    CHECK((inferred->readings.size() > 1 || right));
+
+    std::vector<const ModelVolume *> selected { upper[2] };
+    for (ModelVolume *v : upper)
+        v->source.input_file = "old.3mf";
+    for (ModelObject *o : live)
+        for (ModelVolume *v : o->volumes)
+            v->source.input_file = "old.3mf";
+    const CR::OldPieces found = CR::adopt_old_pieces(project.model, project.recipe, selected, "/x/part.stl", hooks(), {});
+    INFO("found " << found.found.size() << " equal " << found.equal.size() << " missing " << found.missing.size());
+    if (!found.found.empty()) {
+        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { found.source, hooks(36.) } });
+        INFO(reasons(plan));
+        std::map<ObjectID, double> now;
+        for (const CR::PiecePlan &p : plan.pieces)
+            now[p.volume_id] = CR::used_bounding_box(p.mesh).size().z();
+        const bool right_shapes = now.count(upper[2]->id()) && now[upper[2]->id()] == Approx(24.) && (!now.count(upper[0]->id()) || now[upper[0]->id()] == Approx(18.));
+        CHECK((plan.level >= Level::Ask || right_shapes));
+    }
+}
+
+TEST_CASE("A part whose body was deleted does not take the body of its neighbour", "[recut][split][overlap]")
+{
+    const auto plate  = box({ -100., -100., -5. }, { 100., 100., 0. });
+    const auto sleeve = tube(10., 5., 10., 30.), pin = moved(its_make_cylinder(4.5, 20., PI / 24.), Vec3d(0., 0., 10.)), thick = moved(its_make_cylinder(7., 20., PI / 24.), Vec3d(0., 0., 10.));
+    const CR::ShellLinks links = CR::link_shells({ plate, sleeve, pin }, { plate, thick });
+    INFO("sleeve " << links.now[1].size() << " pin " << links.now[2].size());
+    CHECK(links.now[1].empty());
+    CHECK(links.now[2] == std::vector<int> { 1 });
+
+    Project                          project;
+    ModelObject *                    object = project.import("part", { all_of({ plate, sleeve, pin }) });
+    const std::vector<ModelVolume *> parts  = project.split(object);
+    REQUIRE(parts.size() == 3);
+    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ plate, thick }) } });
+    INFO(reasons(plan));
+    for (const CR::PiecePlan &p : plan.pieces)
+        if (p.volume_id == parts[1]->id())
+            CHECK((plan.level >= Level::Ask || same(p.mesh, parts[1]->mesh().its)));
+}
+
+TEST_CASE("Half of a tube that equals a spacer in the same file can be both", "[recut][infer][equal]")
+{
+    const auto   part = all_of({ tube(10., 6., 0., 60.), moved(tube(10., 6., 0., 30.), { 50., 0., 0. }) });
+    Project      project;
+    ModelObject *object = project.import("part", { tube(10., 6., 0., 60.) });
+    int          op     = -1;
+    const auto   live   = project.cut(object, cut_at(*object, { 0., 0., 30. }, Vec3d::UnitZ()), op);
+    REQUIRE(live.size() == 2);
+    for (const ModelObject *o : live) {
+        const auto inferred = CR::infer_view(o->volumes[0]->mesh().its, part);
+        REQUIRE(inferred);
+        std::string planes;
+        bool        at_30 = false;
+        for (const CR::Reading &r : inferred->readings) {
+            planes += CR::describe(r) + "; ";
+            at_30 |= r.planes.size() == 1 && std::abs(std::abs(r.planes[0].d) - 30.) < 0.01;
+        }
+        INFO(planes);
+        CHECK(at_30);
+    }
+}
+
+TEST_CASE("The other piece of a cut tells which reading is right", "[recut][infer][readings]")
+{
+    // Equal ends, and a hole off the middle that only the long piece has.
+    const auto   part = box({ -30., 0., 0. }, { 30., 20., 12. }) - box({ -31., 7., 8. }, { 31., 13., 13. }) - box({ -12., 1., -1. }, { -6., 5., 14. });
+    Project      project;
+    ModelObject *object = project.import("bar", { part });
+    object->instances[0]->set_rotation(Vec3d(0., 0., PI));
+    CR::CutCall call;
+    call.C          = plane_at(object->instance_bounding_box(0, true).center() + Vec3d(20., 0., 0.), rotation_to(Vec3d::UnitX()));
+    call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+    int        op   = -1;
+    const auto live = project.cut(object, call, op);
+    forget(project);
+    for (ModelObject *o : live)
+        for (ModelVolume *v : o->volumes)
+            v->source.input_file = "old.3mf";
+    const CR::OldPieces found = CR::adopt_old_pieces(project.model, project.recipe, { live[0]->volumes[0], live[1]->volumes[0] }, "/x/bar.stl", part, {});
+    REQUIRE(found.found.size() == 2);
+    // The program does not turn a cut piece back, so both have a turn or neither.
+    std::string used;
+    std::vector<double> at;
+    for (const CR::Op &o : project.recipe.journal.ops) {
+        const CR::View v = CR::derive_view(project.recipe.journal, int(&o - project.recipe.journal.ops.data()), 0);
+        REQUIRE(v.cells.front().size() == 1);
+        at.push_back(v.cells.front()[0].n.x() * v.cells.front()[0].d);
+        used += std::to_string(at.back()) + " ";
+    }
+    INFO(used);
+    REQUIRE(at.size() == 2);
+    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { found.source, part + box({ 26., 8., 7. }, { 28., 12., 15. }) } });
+    INFO(reasons(plan));
+    CHECK((std::abs(at[0] - at[1]) < 0.05 || plan.level >= Level::Ask));
+}
+
+TEST_CASE("An equal body around the origin is not taken with the place of another one", "[recut][infer][equal]")
+{
+    auto       peg  = [](double x) { return moved(its_make_cylinder(4., 10., PI / 24.), { x, 0., -5. }); };
+    const auto file = all_of({ peg(-20.), peg(0.), peg(20.) });
+    const auto inferred = CR::infer_view(moved(peg(0.), Vec3d::Zero()), file);
+    REQUIRE(inferred);
+    CHECK(inferred->reproduced);
+    CHECK(same(CR::apply_view(inferred->view, inferred->solid), peg(0.)));
+}
+
+// ---- Names ---------------------------------------------------------------------------------
+
+namespace {
+// Equal pegs without anything else, moved by the user, so that only the numbers tell.
+struct Moved
+{
+    Project                    project;
+    std::vector<ModelVolume *> parts;
+    explicit Moved(const indexed_triangle_set &file)
+    {
+        parts = project.split(project.import("part", { file }));
+        forget(project);
+        for (size_t i = 0; i < parts.size(); ++i)
+            parts[i]->set_offset(parts[i]->get_offset() + Vec3d(0., 13. * double(i * i), 0.));
+    }
+    std::vector<double> bodies() const
+    {
+        std::vector<double> out;
+        for (const CR::Op &op : project.recipe.journal.ops)
+            for (const CR::Output &o : op.outputs)
+                out.push_back(o.gens.front().bodies.front().center.x());
+        return out;
+    }
+};
+indexed_triangle_set peg(double x) { return box({ x, 0., 0. }, { x + 8., 8., 10. }); }
+}
+
+TEST_CASE("The number in a name counts only for its own file", "[recut][split][names]")
+{
+    // Two files that hold the same pegs. One of the second file has a shape of its own that is in both.
+    const auto file = all_of({ peg(0.), peg(20.), peg(40.), box({ 60., 0., 0. }, { 75., 30., 4. }) });
+    Moved      s(file);
+    const auto others = s.project.split(s.project.import("other", { file }));
+    forget(s.project);
+    std::vector<ModelVolume *> all = s.parts;
+    all.insert(all.end(), others.begin(), others.end());
+    const std::string stem = GENERATE("other.stl", "other.step", "clip");
+    INFO(stem);
+    for (size_t i = 0; i < 4; ++i) {
+        s.parts[i]->name = "part.stl_" + std::to_string(i + 1);
+        others[i]->name  = stem + "_" + std::to_string(i + 1);
+        others[i]->set_offset(others[i]->get_offset() + Vec3d(0., 17. * double(i * i), 0.));
+    }
+    const CR::SplitParts r = CR::adopt_split(s.project.recipe, all, file, "part.stl");
+    CHECK(r.found.size() >= 4);
+    for (ModelVolume *v : s.parts)
+        CHECK(std::count(r.found.begin(), r.found.end(), v) == 1);
+    for (size_t i = 0; i < 4; ++i) {
+        INFO(others[i]->name);
+        // A part that was only renamed can be told by its shape, but not by a number. A file name says that it is from there.
+        if (i < 3 || stem != "clip")
+            CHECK(std::count(r.found.begin(), r.found.end(), others[i]) == 0);
+    }
+}
+
+TEST_CASE("Bodies that the program drops are not counted", "[recut][split][names]")
+{
+    const auto file = all_of({ box({ -20., 0., 0. }, { -19.9, 0.1, 0.1 }), peg(0.), peg(20.), peg(40.) });
+    Moved      s(file);
+    REQUIRE(s.parts.size() == 3);
+    REQUIRE(s.parts[0]->name == "part#0_1");
+    for (size_t i = 0; i < s.parts.size(); ++i)
+        s.parts[i]->name = "part.stl_" + std::to_string(i + 1);
+    const CR::SplitParts r = CR::adopt_split(s.project.recipe, s.parts, file, "part.stl");
+    if (!r.found.empty())
+        CHECK_THAT(s.bodies(), Catch::Approx(std::vector<double> { 4., 24., 44. }));
+}
+
+// ---- What the user is told, and what is kept ------------------------------------------------
+
+TEST_CASE("A body that is gone is told also when nothing else is left", "[recut][split][told]")
+{
+    const auto   file = all_of({ box({ 0., 0., 0. }, { 20., 30., 20. }), box({ 40., 0., 0. }, { 70., 10., 15. }), box({ 80., 0., 0. }, { 90., 10., 35. }) });
+    Project      project;
+    ModelObject *object = project.import("part", { file });
+    project.split(object);
+    object->delete_volume(1);
+    object->delete_volume(0);
+    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ box({ 0., 0., 0. }, { 20., 30., 20. }), box({ 40., 0., 0. }, { 70., 10., 15. }) }) } });
+    INFO(reasons(plan));
+    REQUIRE(plan.has(Reason::BodyGone));
+    const CR::Question q = CR::question(plan, project.recipe);
+    INFO(q.text);
+    CHECK(q.ask != CR::Ask::Nothing);
+    CHECK(q.ask != CR::Ask::Apply);
+}
+
+TEST_CASE("A support blocker in the hole of a connector stays when the connector is dropped", "[recut][connectors][drop]")
+{
+    const auto   old_mesh = box({ 0., 0., 0. }, { 60., 40., 20. }), narrow = box({ 0., 0., 0. }, { 60., 30., 20. });
+    Project      project;
+    ModelObject *object = project.import("part", { old_mesh });
+    CR::CutCall  call   = cut_at(*object, { 30., 20., 10. }, Vec3d::UnitX());
+    call.attributes = call.attributes | Attr::CreateDowels;
+    const Vec3d off = Vec3d(30., 20., 10.) - Vec3d(call.C.translation());
+    call.connectors = { connector(CutConnectorType::Dowel, Vec3d(30., 10., 10.) - off, 3., 6., 0.1), connector(CutConnectorType::Dowel, Vec3d(30., 34., 10.) - off, 3., 6., 0.1) };
+    CR::add_connector_volumes(*object, call.connectors, call.C);
+    int        op   = -1;
+    const auto live = project.cut(object, call, op);
+    REQUIRE(project.recorded.can_refresh);
+    // One that the user made is a bit larger than the hole. A new volume, as a copy would keep the id.
+    const ModelVolumeType type = GENERATE(ModelVolumeType::SUPPORT_BLOCKER, ModelVolumeType::SUPPORT_ENFORCER, ModelVolumeType::PARAMETER_MODIFIER, ModelVolumeType::NEGATIVE_VOLUME);
+    INFO("type " << int(type));
+    std::set<ObjectID>    mine;
+    const CR::SourceFiles files { { "part#0", narrow } };
+    CR::RefreshPlan       plan = CR::plan_refresh(project.model, project.recipe, files);
+    INFO(reasons(plan));
+    REQUIRE(plan.dropped.size() == 2);
+    const size_t before = plan.dropped.size();
+    for (const CR::DroppedConnector &d : plan.dropped) {
+        ModelObject &        o    = *project.model.objects[d.object];
+        // The matrix of a hole scales it, so go by where it is. It stands along x.
+        indexed_triangle_set hole = o.volumes[d.volume]->mesh().its;
+        its_transform(hole, o.volumes[d.volume]->get_matrix());
+        const BoundingBoxf3  at   = CR::used_bounding_box(hole);
+        REQUIRE(at.size().y() == Approx(6.2).margin(0.1));
+        ModelVolume *        v    = o.add_volume(TriangleMesh(moved(turned(moved(its_make_cylinder(3.5, 8., PI / 24.), Vec3d(0., 0., -4.)), 90., Vec3d::UnitY()), at.center())), type);
+        CHECK(v->mesh().bounding_box().transformed(v->get_matrix()).center().isApprox(at.center(), 1e-3));
+        v->name = "mine";
+        mine.insert(v->id());
+        REQUIRE(v->id() != d.volume_id);
+    }
+    plan = CR::plan_refresh(project.model, project.recipe, files);
+    CHECK(plan.dropped.size() == before);
+    for (const CR::DroppedConnector &d : plan.dropped) {
+        CHECK(mine.count(d.volume_id) == 0);
+    }
+    for (const CR::ConnectorPlan &c : plan.connectors)
+        CHECK(c.name != "mine");
+}
+
+TEST_CASE("A record that the program cannot have written is refused", "[recut][json][untrusted]")
+{
+    Project      project;
+    ModelObject *object = project.import("part", { all_of({ peg(0.), box({ 20., 0., 0. }, { 40., 30., 20. }) }) });
+    project.split(object);
+    int op = -1;
+    project.cut(object, cut_at(*object, { 20., 15., 5. }, Vec3d::UnitZ()), op);
+    REQUIRE(project.recipe.journal.ops.size() == 2);
+    const nlohmann::json good = nlohmann::json::parse(CR::to_json(project.recipe.journal));
+    REQUIRE(CR::from_json(good.dump()));
+    for (const char *list : { "inputs", "outputs" })
+        for (size_t i : { 0, 1 }) {
+            nlohmann::json bad = good;
+            REQUIRE(bad["ops"][i].contains(list));
+            bad["ops"][i][list] = nlohmann::json::array();
+            INFO(list << " of " << i);
+            CHECK_FALSE(CR::from_json(bad.dump()));
+        }
+    {
+        nlohmann::json bad       = good;
+        bad["ops"]               = nlohmann::json::array({ good["ops"][0] });
+        bad["ops"][0]["inputs"]  = nlohmann::json::array();
+        bad["ops"][0]["outputs"] = nlohmann::json::array();
+        CHECK_FALSE(CR::from_json(bad.dump()));
+    }
+    for (const char *matrix : { "I0", "X" }) {
+        nlohmann::json bad = good;
+        nlohmann::json &at = std::string(matrix) == "X" ? bad["ops"][1]["inputs"][0] : bad["ops"][1];
+        INFO(matrix);
+        REQUIRE(at.contains(matrix));
+        REQUIRE(at[matrix].size() == 12);
+        at[matrix] = std::vector<double>(12, 0.);
+        CHECK_FALSE(CR::from_json(bad.dump()));
+    }
+}
