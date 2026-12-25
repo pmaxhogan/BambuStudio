@@ -5,6 +5,7 @@
 #include "Verify.hpp"
 
 #include "libslic3r/onslicer/RecutDetail.hpp" // derive_view()
+#include "libslic3r/onslicer/RecutStore.hpp"
 
 #include <boost/filesystem.hpp>
 
@@ -295,8 +296,15 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
     if (!saved.ok)
         throw Error("cannot write the record of the cuts");
     out.metadata[saved.metadata_key] = model.model_info->metadata_items.at(saved.metadata_key);
+    const boost::filesystem::path folder(model.get_auxiliary_file_temp_path());
     for (const std::string &file : saved.files)
-        out.auxiliaries[file] = read_file((boost::filesystem::path(model.get_auxiliary_file_temp_path()) / file).string());
+        out.auxiliaries[file] = read_file((folder / file).string());
+    // Older versions that no piece has any more. The mesh files of links are up to remove_old_sources().
+    Recut::remove_unneeded_files(model);
+    const std::string prefix = std::string("Auxiliaries/") + Recut::SidecarFolder + "/";
+    for (const std::string &entry : project.zip().names())
+        if (entry.size() > prefix.size() && entry.compare(0, prefix.size(), prefix) == 0 && entry.back() != '/' && !boost::filesystem::exists(folder / entry.substr(12)))
+            out.removed.push_back(entry);
 
     for (size_t i = 0; i < applied.changed.size(); ++i) {
         const auto        [o, v] = applied.changed[i];
