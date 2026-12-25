@@ -2,6 +2,8 @@
 // Every old mesh is cut in the same five ways by rule, recorded, and refreshed from the new mesh.
 #include "recut_utils.hpp"
 
+#include "libslic3r/onslicer/RecutReload.hpp"
+
 #include <boost/filesystem.hpp>
 #include <cstdio>
 #include <cstdlib>
@@ -120,6 +122,63 @@ TEST_CASE("Pairs of old and new parts: level, fit and a new cut as reference", "
             std::printf("result %s %s %s fit %.3f changed %.3f moved %d dev %.4f stock-open %d open %zu |%s%s\n", pair.c_str(), plane.name.c_str(), CR::to_string(plan.level), plan.solids.empty() ? 1. : plan.solids[0].fit, plan.solids.empty() ? 0. : plan.solids[0].changed,
                         int(!plan.solids.empty() && plan.solids[0].moved), dev, stock_open, open, notes.empty() ? "" : (" recorded:" + notes).c_str(), reasons.c_str());
         }
+    }
+}
+
+static indexed_triangle_set at_origin(const indexed_triangle_set &mesh) { return CR::translated(mesh, -CR::used_bounding_box(mesh).center()); }
+
+// The same cuts, each half without a record: picks the old file, then reloads. "right": as with a record.
+TEST_CASE("Pairs of old and new parts: cuts without a record", "[recut][pairs][pairs_old]")
+{
+    const char *root = std::getenv("RECUT_PAIRS");
+    if (!root || !*root) {
+        std::printf("skipped: RECUT_PAIRS is not set\n");
+        return;
+    }
+    const char *only = std::getenv("RECUT_PAIRS_ONLY");
+    for (const auto &entry : boost::filesystem::directory_iterator(root)) {
+        const std::string pair = entry.path().filename().string();
+        if (only && pair != only)
+            continue;
+        TriangleMesh was, is;
+        REQUIRE(was.ReadSTLFile((entry.path() / "old.stl").string().c_str()));
+        REQUIRE(is.ReadSTLFile((entry.path() / "new.stl").string().c_str()));
+        for (const Plane &plane : planes_for(was.its))
+            for (const bool split : { false, true }) {
+                CR::CutCall call;
+                call.C          = plane_at(plane.point, rotation_to(plane.normal));
+                call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+                int          op = -1;
+                Project      project;
+                ModelObject *object = project.import("part", { was.its });
+                if (split && project.split(object).size() < 2)
+                    continue;
+                const auto            halves = project.cut(object, call, op);
+                const CR::SourceFiles files { { "part#0", is.its } };
+                const CR::RefreshPlan with = CR::plan_refresh(project.model, project.recipe, files);
+                project.recipe             = CR::Recipe();
+                std::vector<const ModelVolume *> volumes;
+                for (ModelObject *o : halves)
+                    for (ModelVolume *v : o->volumes)
+                        if (is_solid(*v)) {
+                            v->set_part_guid("");
+                            v->source            = ModelVolume::Source(); // as in a project of another program
+                            v->source.input_file = "old.3mf";
+                            volumes.push_back(v);
+                        }
+                const CR::OldPieces   old  = CR::adopt_old_pieces(project.model, project.recipe, volumes, "/x/part.stl", was.its, {});
+                const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { old.source, is.its } });
+                int                   right = 0;
+                for (const CR::PiecePlan &p : plan.pieces)
+                    right += std::any_of(with.pieces.begin(), with.pieces.end(), [&](const CR::PiecePlan &q) { return q.volume_id == p.volume_id && CR::compare(at_origin(p.mesh), at_origin(q.mesh)).within(5e-3, 1e-3); });
+                std::string reasons;
+                for (const CR::Finding &f : plan.findings)
+                    reasons += std::string(" ") + CR::to_string(f.reason);
+                for (const auto &[index, text] : CR::reading_choice(plan, project.recipe).readings)
+                    std::printf("  reading: %s\n", text.c_str());
+                std::printf("old %s %s split %d pieces %zu found %zu equal %zu missing %zu level %s (with a record %s) pieces %zu right %d |%s\n", pair.c_str(), plane.name.c_str(), int(split), volumes.size(), old.found.size(),
+                            old.equal.size(), old.missing.size(), CR::to_string(plan.level), CR::to_string(with.level), plan.pieces.size(), right, reasons.c_str());
+            }
     }
 }
 
