@@ -287,12 +287,12 @@ git fetch origin && git push origin $SHA:refs/heads/$TARGET
         cancelled)
           # onslicer-retry-lost-runner.yml re-runs the build when GitHub had no runner
           # for it, up to this many attempts. Until then there is nothing to report.
-          if [ "${GITHUB_RUN_ATTEMPT:-1}" -lt 20 ]; then
+          if [ "${GITHUB_RUN_ATTEMPT:-1}" -lt 6 ]; then
             echo "The build was cancelled or got no runner. Leaving the tracking issue as it is."
             output needs_person false
             exit 0
           fi
-          add "no-runner-$TAG" "$TAG could not be built: no runner" "GitHub had no macOS arm64 runner in 20 attempts. The next daily run tries again." ;;
+          add "no-runner-$TAG" "$TAG could not be built: no runner" "GitHub had no macOS arm64 runner in 6 attempts. The next daily run tries again." ;;
         *)
           set_status "$SHA" failure "Build or tests failed"
           add "red-$TAG" "$TAG does not build with the fork's changes" "Merged without conflicts, but the build or the tests failed. Fix it on \`$TARGET\` or on \`$BRANCH\`; the next sync picks it up." ;;

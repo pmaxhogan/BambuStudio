@@ -49,7 +49,7 @@ For macOS arm64 and Windows x64 it calls `onslicer-build.yml`, one job per OS:
 Skip the slow app build with `gh workflow run onslicer-ci.yml -f app=false`.
 
 GitHub often has no macOS arm64 runner free and then drops the job after about 15 minutes.
-`onslicer-retry-lost-runner.yml` re-runs such jobs, up to 20 attempts per run.
+`onslicer-retry-lost-runner.yml` re-runs such jobs, up to 6 attempts per run.
 
 CMake is pinned in `.github/actions/onslicer-toolchain`; the reasons are in that file.
 
@@ -64,7 +64,7 @@ CMake is pinned in `.github/actions/onslicer-toolchain`; the reasons are in that
 3. Runs the whole CI on that exact merge commit.
 4. Green: fast-forwards `onslicer` to the tested commit, which marks the PR as merged.
    Green means every CI job succeeded: Windows x64 and native macOS arm64. If GitHub had
-   no macOS runner, nothing is merged. The retry workflow tries up to 20 times, then the
+   no macOS runner, nothing is merged. The retry workflow makes up to 6 attempts, then the
    tracking issue is opened and the next daily run starts over.
 5. Conflict, red build or any other problem: the PR stays open with the label
    `needs-manual-merge`, and one issue, "Upstream sync needs attention", says what to do.
