@@ -768,7 +768,8 @@ private:
         CutAnswers out;
         for (const auto &[name, n] : m_options.readings)
             out.readings.push_back({ cut_file_of(name, "--reading"), n });
-        out.project = m_hash;
+        out.project  = m_hash;
+        out.is_other = [this](const std::string &file, const std::string &guid) { return m_links.is_not_this(m_links.find_key(Recut::file_name_of(file)), guid); };
         for (const auto &[name, answer] : m_options.same_parts)
             if (!out.same_parts.emplace(cut_file_of(name, "--same-part"), SamePart{ answer != "no", answer, name }).second)
                 throw Error("--same-part is there twice for " + name);
@@ -1983,7 +1984,7 @@ private:
             links.bind(link, parts);
             Json pieces = Json::array();
             for (const RecordedPiece &piece : journal.pieces)
-                if (guids.count(piece.guid) && (piece.file == m_links.id(link) || m_links.find_file(piece.file) == link))
+                if (guids.count(piece.guid) && !m_links.is_not_this(link, piece.guid) && (piece.file == m_links.id(link) || m_links.find_file(piece.file) == link))
                     pieces.push_back(Json{ { "guid", piece.guid }, { "journal_op", piece.op }, { "output", piece.output } });
             links.bind_pieces(link, pieces);
         }

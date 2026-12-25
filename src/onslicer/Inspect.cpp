@@ -238,7 +238,9 @@ Json inspect(const std::string &path, const InspectOptions &options)
             // A piece of a cut or a split belongs to a link, but its mesh is not the one of the link.
             const Json ref{ { "object_id", object.id }, { "part", index } };
             const std::string parent = cut_from != cuts.file_of_guid.end() ? cut_from->second : source["split_from"].is_null() ? std::string() : source["split_from"]["mesh"].get<std::string>();
-            if (!parent.empty() || object.is_cut()) {
+            if (links.is_left_out(part)) {
+                // see same_names
+            } else if (!parent.empty() || object.is_cut()) {
                 if (const int of = parent.empty() ? link : links.find_key(parent); of >= 0)
                     link_check.add_piece(of, ref);
             } else if (link >= 0 && part.type == "normal_part")

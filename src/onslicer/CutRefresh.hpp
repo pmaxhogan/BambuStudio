@@ -6,6 +6,7 @@
 
 #include "libslic3r/onslicer/Recut.hpp"
 
+#include <functional>
 #include <map>
 #include <set>
 
@@ -82,6 +83,8 @@ struct CutAnswers
     std::vector<ChosenReading>      readings;
     std::map<std::string, SamePart> same_parts; // file in the record -> answer
     std::string                     project;    // hash of the project file, for the ids
+    // Whether somebody has said that the part with this guid is not the one of this file, though it has its name.
+    std::function<bool(const std::string &file, const std::string &guid)> is_other;
 };
 
 // A piece after its cut was made again on the new mesh.
