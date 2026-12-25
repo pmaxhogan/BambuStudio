@@ -39,10 +39,10 @@ using ::Onslicer::HostMessage;
 const char *const OnshapePanel::TITLE = "Onshape";
 
 // The engine is packaged in Contents/Helpers on macOS and next to the app's own program elsewhere.
-// ONSLICER_ENGINE names another one, for development.
+// ONSLICER_ENGINE names another one, for development. Not with the normal settings folder, so an installed app ignores it.
 static fs::path engine_program()
 {
-    if (const char *other = boost::nowide::getenv("ONSLICER_ENGINE"))
+    if (const char *other = uses_normal_settings_folder() ? nullptr : boost::nowide::getenv("ONSLICER_ENGINE"))
         return other;
     const fs::path folder = into_path(wxStandardPaths::Get().GetExecutablePath()).parent_path();
 #if defined(_WIN32)
@@ -84,9 +84,9 @@ OnshapePanel::OnshapePanel(wxWindow *parent) : wxPanel(parent), m_timer(this)
 OnshapePanel::~OnshapePanel()
 {
     m_timer.Stop();
-    m_alive.reset();
     if (m_engine)
         m_engine->stop();
+    m_alive.reset(); // after the engine's thread has ended, which uses it too
     if (m_cookie_sender.joinable()) // ends at once now that the engine is gone
         m_cookie_sender.join();
 }
@@ -291,11 +291,11 @@ void OnshapePanel::handle(const HostMessage &message)
     case HostMessage::SaveTemplate: problem = save_template(message.path); break;
     case HostMessage::ReloadLinked:
     case HostMessage::AddParts:
-        problem = why_not(*wxGetApp().plater(), message);
+        problem = why_not(*wxGetApp().plater(), message, m_status.data_folder);
         if (problem.empty())
             later([this, message] {
                 Plater           &plater = *wxGetApp().plater();
-                const std::string late   = why_not(plater, message); // it may have changed since
+                const std::string late   = why_not(plater, message, m_status.data_folder); // it may have changed since
                 if (!late.empty()) {
                     std::vector<::Onslicer::LinkOutcome> outcomes;
                     for (const auto &update : message.updates)
@@ -403,6 +403,11 @@ void OnshapePanel::select_tab()
 
 void OnshapePanel::come_to_front()
 {
+    // Whatever the engine or the page asks for: not over a dialog, and not again and again while the user does something else.
+    const auto now = std::chrono::steady_clock::now();
+    if (a_dialog_is_open() || (m_was_in_front && now - *m_was_in_front < std::chrono::seconds(4)))
+        return;
+    m_was_in_front = now;
     select_tab();
     wxGetApp().plater()->bring_instance_forward();
 }
@@ -410,6 +415,8 @@ void OnshapePanel::come_to_front()
 std::string OnshapePanel::open_project(const std::string &path)
 {
     boost::system::error_code ec;
+    if (a_dialog_is_open())
+        return "Close the open window first.";
     if (!fs::is_regular_file(path, ec))
         return "The file does not exist.";
     if (wxGetApp().plater()->is_background_process_slicing())
@@ -460,6 +467,10 @@ void OnshapePanel::web_check(const HostMessage &message)
         answer(message.id, false, "The check is already open.");
         return;
     }
+    if (*m_sending_cookie) {
+        answer(message.id, false, "The answer to the last check is still on its way.");
+        return;
+    }
     select_tab();
     const std::string id = message.id;
     m_check              = new WebCheckDialog(this, message.url, message.cookie, [this, id](const std::string &cookie, const std::string &user_agent) {
@@ -471,14 +482,16 @@ void OnshapePanel::web_check(const HostMessage &message)
         // From here to the engine directly, so that the page never handles the cookie.
         const EngineStatus engine = m_status;
         if (m_cookie_sender.joinable())
-            m_cookie_sender.join();
+            m_cookie_sender.join(); // it has ended, see above
         nlohmann::json body = { { "cookie", cookie } };
         if (!user_agent.empty())
             body["userAgent"] = user_agent;
-        m_cookie_sender = std::thread([this, alive = std::weak_ptr<bool>(m_alive), engine, id, text = body.dump()] {
+        *m_sending_cookie = true;
+        m_cookie_sender   = std::thread([this, alive = std::weak_ptr<bool>(m_alive), sending = m_sending_cookie, engine, id, text = body.dump()] {
             std::string reply;
             const int   code = ::Onslicer::local_http(engine.port, "POST", "/api/host/web-check", engine.token,
                                                     text, std::chrono::seconds(10), reply);
+            *sending = false;
             wxGetApp().CallAfter([this, alive, id, code] {
                 if (!alive.expired())
                     answer(id, code >= 200 && code < 300, code == 409 ? "Onshape did not accept the check." : "The engine did not accept the answer.");

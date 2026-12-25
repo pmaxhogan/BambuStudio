@@ -1,8 +1,11 @@
 #ifndef slic3r_GUI_Onslicer_OnshapePanel_hpp_
 #define slic3r_GUI_Onslicer_OnshapePanel_hpp_
 
+#include <atomic>
+#include <chrono>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 
@@ -74,6 +77,8 @@ private:
     wxTimer                                  m_timer;
     WebCheckDialog                          *m_check = nullptr;
     std::thread                              m_cookie_sender;
+    std::shared_ptr<std::atomic<bool>>       m_sending_cookie = std::make_shared<std::atomic<bool>>(false);
+    std::optional<std::chrono::steady_clock::time_point> m_was_in_front; // when the engine or the page last asked for it
     ::Onslicer::UpdateNotice                 m_updates;
     bool                                     m_engine_counts = false; // the engine tells how many parts have a newer version
     int                                      m_to_front = 0; // what the engine said last

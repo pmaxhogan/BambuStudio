@@ -26,7 +26,9 @@ public:
     virtual bool write_line(const std::string &line) = 0;
     // False when the time is up or the program closed its stdout.
     virtual bool read_line(std::string &line, std::chrono::milliseconds timeout) = 0;
-    // Also throws away further output, so that the program never blocks on a full pipe.
+    // False once read_line() cannot succeed any more: the program closed its stdout, or wrote too much without a line end.
+    virtual bool can_read_line() const = 0;
+    // After the first line it also throws away further output, so that the program never blocks on a full pipe.
     virtual bool running() = 0;
     // Ends stdin, waits for the program to exit, and kills it when the time is up.
     virtual void stop(std::chrono::milliseconds grace) = 0;

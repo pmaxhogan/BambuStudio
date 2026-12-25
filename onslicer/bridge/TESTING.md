@@ -3,7 +3,7 @@
     ONSLICER_BRIDGE_SCRIPT=<file.js> <app> --datadir <empty folder>
 
 Runs the script once in the page of the Onshape tab, after the page has sent `host.ready`. It works with the real engine
-and with the stand-in (`ONSLICER_ENGINE=<program>` picks one). The option is ignored when the app runs on its normal
+and with the stand-in (`ONSLICER_ENGINE=<program>` picks one). Both variables are ignored when the app runs on its normal
 settings folder, so use `--datadir` or `ONSLICER_SETTINGS_ROOT`.
 
 `<settings folder>/log/onslicer-bridge.log` then gets one line per message, in both directions, and the lines of `log()`.
@@ -24,5 +24,6 @@ The script is the body of an async function. It can use:
     await send('host.openProject', {path: '/tmp/test/p.3mf'});
     log(await opened);
 
-The app does not offer to restore the last project, and it closes without a question about unsaved changes. Any other
-dialog of the app still needs a click, and an answer that waits for it ends with `no answer`.
+The app does not offer to restore the last project, and it closes without a question about unsaved changes, and it
+does not look for newer printer profiles. Any other dialog of the app still needs a click. While one is open, messages that
+open a project or change its parts are refused with `Close the open window first.`

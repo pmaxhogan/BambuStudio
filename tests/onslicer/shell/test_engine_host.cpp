@@ -215,14 +215,59 @@ TEST_CASE("Engines that do not start are reported", "[engine]")
     SECTION("dies") { config.command[1] = "die"; expected = "The engine stopped while starting."; }
     SECTION("says nothing") { config.command[1] = "silent"; config.start_timeout = milliseconds(300); expected = "The engine did not start in time."; }
     SECTION("says something else") { config.command[1] = "garbage"; expected = "The engine sent an unexpected answer."; }
+    SECTION("closes its output") { config.command[1] = "closed"; expected = "The engine sent an unexpected answer."; }
+    SECTION("writes without end") { config.command[1] = "endless"; expected = "The engine sent an unexpected answer."; }
+    SECTION("cannot prove that it got the token") { config.command[1] = "impostor"; config.start_timeout = milliseconds(500); expected = "The engine does not answer."; }
     SECTION("speaks another protocol") { config.command[1] = "other-protocol"; expected = "The engine does not fit this version of the app."; }
     SECTION("is not there") { config.command[0] += "-missing"; }
     EngineHost host(config, fixture.callback());
     host.start();
     const EngineStatus failed = fixture.wait(EngineStatus::Failed);
     CHECK_FALSE(failed.message.empty());
+    std::ifstream     log(fixture.log.string());
+    std::stringstream text;
+    text << log.rdbuf();
+    CHECK(text.str().find("got the token") == std::string::npos);
     if (!expected.empty())
         CHECK(failed.message == expected);
+}
+
+TEST_CASE("The first line may come in pieces", "[engine]")
+{
+    Fixture    fixture;
+    EngineHost host(fixture.config("two-pieces"), fixture.callback());
+    host.start();
+    CHECK(fixture.wait(EngineStatus::Running).data_folder == "/stub/data");
+    std::lock_guard<std::mutex> lock(fixture.mutex);
+    CHECK(fixture.seen.size() == 2); // started once
+}
+
+TEST_CASE("An engine that cannot prove itself yet still works", "[engine]")
+{
+    Fixture    fixture;
+    EngineHost host(fixture.config("old"), fixture.callback());
+    host.start();
+    CHECK(fixture.wait(EngineStatus::Running).data_folder.empty());
+}
+
+TEST_CASE("A closed output does not keep the processor busy", "[engine]")
+{
+    std::string error;
+    Fixture     fixture;
+    auto        child = ChildProcess::start({ ONSLICER_STUB_ENGINE, "closed" }, fixture.log, error);
+    REQUIRE(child);
+    REQUIRE(child->write_line(random_token()));
+    std::string line;
+    const auto  end = std::chrono::steady_clock::now() + milliseconds(5000);
+    while (child->can_read_line() && std::chrono::steady_clock::now() < end)
+        CHECK_FALSE(child->read_line(line, milliseconds(100)));
+    CHECK_FALSE(child->can_read_line());
+    CHECK(child->running());
+}
+
+TEST_CASE("The proof is the one of the contract", "[engine]")
+{
+    CHECK(engine_proof(std::string(64, 'a'), std::string(64, '0')) == "2539ae8a14bf0e20b297afe87d8270433dde47ab279dd9c3349d476b632d1f3d");
 }
 
 TEST_CASE("An engine that will not leave is killed", "[engine]")

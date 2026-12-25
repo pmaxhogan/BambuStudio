@@ -15,7 +15,8 @@ namespace Onslicer {
 bool can_change_parts();
 
 // Why this message cannot be carried out now, or an empty text.
-std::string why_not(Plater &plater, const ::Onslicer::HostMessage &message);
+// engine_folder: where the engine writes files for the app, or empty.
+std::string why_not(Plater &plater, const ::Onslicer::HostMessage &message, const std::string &engine_folder);
 
 // host.reloadLinked and host.addParts. Return the message host.applyResult. Each is one undo step. Main thread only, and not
 // from inside an event of a web view.

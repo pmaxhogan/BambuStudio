@@ -74,6 +74,7 @@ class WindowsProcess : public ChildProcess
 public:
     HANDLE      process = nullptr, job = nullptr, to_child = nullptr, from_child = nullptr;
     DWORD       pid = 0;
+    bool        open = true, had_line = false;
     std::string buffer;
 
     ~WindowsProcess() override
@@ -103,6 +104,8 @@ public:
             if (!::ReadFile(from_child, chunk, std::min<DWORD>(available, sizeof(chunk)), &got, nullptr) || got == 0)
                 return false;
             buffer.append(chunk, got);
+            if (buffer.size() > MAX_LINE) // the program may write faster than this reads
+                return true;
         }
         return false;
     }
@@ -111,19 +114,23 @@ public:
     {
         const auto deadline = Clock::now() + timeout;
         while (true) {
-            const bool open = read_available();
+            open = read_available() && open;
             if (take_line(buffer, line))
-                return true;
+                return had_line = true;
             if (!open || buffer.size() > MAX_LINE || Clock::now() >= deadline)
                 return false;
             ::Sleep(10);
         }
     }
 
+    bool can_read_line() const override { return open && buffer.size() <= MAX_LINE; }
+
     bool running() override
     {
-        read_available();
-        buffer.clear();
+        if (had_line) {
+            read_available();
+            buffer.clear();
+        }
         return ::WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
     }
 
@@ -216,7 +223,7 @@ class PosixProcess : public ChildProcess
 public:
     pid_t       pid = -1;
     int         to_child = -1, from_child = -1;
-    bool        exited = false;
+    bool        exited = false, open = true, had_line = false;
     std::string buffer;
 
     ~PosixProcess() override
@@ -280,19 +287,23 @@ public:
         const auto deadline = Clock::now() + timeout;
         while (true) {
             const auto left = std::chrono::duration_cast<milliseconds>(deadline - Clock::now()).count();
-            const bool open = read_available(int(std::max<long long>(0, left)));
+            open = read_available(int(std::max<long long>(0, left))) && open;
             if (take_line(buffer, line))
-                return true;
+                return had_line = true;
             if (!open || buffer.size() > MAX_LINE || Clock::now() >= deadline)
                 return false;
         }
     }
 
+    bool can_read_line() const override { return open && buffer.size() <= MAX_LINE; }
+
     bool running() override
     {
-        if (!read_available(0))
-            close_fd(from_child);
-        buffer.clear();
+        if (had_line) {
+            if (!read_available(0))
+                close_fd(from_child);
+            buffer.clear();
+        }
         return !has_exited();
     }
 

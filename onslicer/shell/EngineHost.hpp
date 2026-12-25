@@ -23,7 +23,7 @@ struct EngineConfig
     std::vector<std::string>  command; // program and its arguments
     boost::filesystem::path   log_file;
     std::chrono::milliseconds start_timeout{ 15000 };
-    std::chrono::milliseconds stop_grace{ 3000 };
+    std::chrono::milliseconds stop_grace{ 1500 };
     std::chrono::milliseconds poll{ 500 };
     // After running this long the engine may be started again once more.
     std::chrono::milliseconds stable_after{ 5 * 60 * 1000 };
@@ -35,6 +35,7 @@ struct EngineStatus
     enum State { Stopped, Starting, Running, Failed } state = Stopped;
     unsigned short port = 0;
     std::string    token;
+    std::string    data_folder; // where it writes files for the app; empty when it did not say
     std::string    message; // why it failed
 
     std::string page_url() const { return "http://127.0.0.1:" + std::to_string(port) + "/?embedded=1#token=" + token; }
@@ -79,6 +80,9 @@ private:
     std::string             m_last_count; // the last answer about newer parts, for m_thread only
     std::thread             m_thread;
 };
+
+// What an engine that got the token answers to a challenge: see "health" in onslicer/bridge/protocol.json.
+std::string engine_proof(const std::string &token, const std::string &challenge);
 
 // 32 random bytes as hex.
 std::string random_token();

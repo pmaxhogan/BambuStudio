@@ -7,7 +7,7 @@
 namespace Onslicer {
 
 int local_http(unsigned short port, const std::string &method, const std::string &target, const std::string &token,
-               const std::string &json_body, std::chrono::milliseconds timeout, std::string &reply)
+               const std::string &json_body, std::chrono::milliseconds timeout, std::string &reply, const std::string &challenge)
 {
     namespace beast = boost::beast;
     namespace http  = beast::http;
@@ -24,7 +24,10 @@ int local_http(unsigned short port, const std::string &method, const std::string
     request.method_string(method);
     request.target(target);
     request.set(http::field::host, "127.0.0.1:" + std::to_string(port));
-    request.set(http::field::authorization, "Bearer " + token);
+    if (!token.empty())
+        request.set(http::field::authorization, "Bearer " + token);
+    if (!challenge.empty())
+        request.set("X-Onslicer-Challenge", challenge);
     request.set(http::field::connection, "close");
     if (!json_body.empty()) {
         request.set(http::field::content_type, "application/json");

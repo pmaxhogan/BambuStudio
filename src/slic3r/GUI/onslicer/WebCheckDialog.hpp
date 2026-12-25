@@ -8,6 +8,7 @@
 #include <wx/dialog.h>
 #include <wx/timer.h>
 
+class wxStaticText;
 class wxWebView;
 
 namespace Slic3r { namespace GUI { namespace Onslicer {
@@ -23,13 +24,21 @@ public:
     ~WebCheckDialog() override;
 
 private:
+    void begin();
+    void on_page();
     void look();
     void finish(const std::string &value);
 
+    const wxString        m_url;
     const std::string     m_cookie;
     Done                  m_done;
     wxWebView            *m_browser = nullptr;
+    wxStaticText         *m_address = nullptr; // of the page that is shown
     wxTimer               m_timer;
+    bool                  m_begun   = false;
+    bool                  m_loading = false; // the old cookie is gone, so one that is found now is new
+    int                   m_waited  = 0;
+    int                   m_strayed = 0;
     std::shared_ptr<bool> m_alive = std::make_shared<bool>(true);
 };
 

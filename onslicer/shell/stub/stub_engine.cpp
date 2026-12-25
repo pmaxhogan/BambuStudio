@@ -19,6 +19,12 @@
 #include <boost/beast/core.hpp>
 #include <boost/beast/http.hpp>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+#include "onslicer/shell/EngineHost.hpp"
+
 namespace beast = boost::beast;
 namespace http  = beast::http;
 using tcp       = boost::asio::ip::tcp;
@@ -73,6 +79,17 @@ int main(int argc, char **argv)
     }).detach();
     if (mode == "silent")
         std::this_thread::sleep_for(std::chrono::hours(1));
+    if (mode == "endless") // no line end, as fast as it can
+        while (true)
+            std::cout << std::string(4096, 'x') << std::flush;
+    if (mode == "closed") {
+#ifdef _WIN32
+        CloseHandle(GetStdHandle(STD_OUTPUT_HANDLE));
+#else
+        close(1);
+#endif
+        std::this_thread::sleep_for(std::chrono::hours(1));
+    }
     if (mode == "garbage") {
         std::cout << "hello" << std::endl;
         std::this_thread::sleep_for(std::chrono::hours(1));
@@ -80,7 +97,10 @@ int main(int argc, char **argv)
 
     boost::asio::io_context context;
     tcp::acceptor           acceptor(context, { boost::asio::ip::address_v4::loopback(), 0 });
-    std::cout << "{\"protocol\":" << (mode == "other-protocol" ? 99 : 1) << ",\"port\":" << acceptor.local_endpoint().port()
+    std::cout << "{\"protocol\":" << (mode == "other-protocol" ? 99 : 1) << std::flush;
+    if (mode == "two-pieces")
+        std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    std::cout << ",\"port\":" << acceptor.local_endpoint().port() << (mode == "old" ? "" : ",\"proof\":true,\"dataDir\":\"/stub/data\"")
               << ",\"version\":\"stub\"}" << std::endl;
     std::atomic<bool> chat_done{ false };
     if (mode == "chatty") // far more than fits into a pipe
@@ -106,12 +126,17 @@ int main(int argc, char **argv)
             continue;
         const std::string target(request.target());
         const bool        allowed = request[http::field::authorization] == "Bearer " + token;
+        if (mode == "impostor" && allowed)
+            std::cerr << "got the token" << std::endl;
         reply.version(request.version());
         reply.keep_alive(false);
         reply.set(http::field::content_type, "application/json");
         if (target == "/" || target.rfind("/?", 0) == 0) {
             reply.set(http::field::content_type, "text/html; charset=utf-8");
             reply.body() = PAGE;
+        } else if (target == "/api/health" && !request["X-Onslicer-Challenge"].empty()) {
+            const std::string key = mode == "impostor" ? std::string(64, '0') : token; // that one did not get it
+            reply.body() = "{\"ok\":true,\"protocol\":1,\"proof\":\"" + Onslicer::engine_proof(key, std::string(request["X-Onslicer-Challenge"])) + "\"}";
         } else if (!allowed) {
             reply.result(http::status::unauthorized);
             reply.body() = "{}";

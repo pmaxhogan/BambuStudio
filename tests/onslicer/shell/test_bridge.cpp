@@ -1,5 +1,7 @@
 #include <catch2/catch.hpp>
 
+#include <boost/filesystem.hpp>
+
 #include <algorithm>
 #include <fstream>
 
@@ -109,6 +111,58 @@ TEST_CASE("Messages that are refused", "[bridge]")
     // The page must not be able to read other cookies, such as the sign-in, or those of other sites.
     CHECK(refused(parse("host.webCheck", { { "url", "https://cad.onshape.com/" }, { "cookie", "session" } })));
     CHECK(refused(parse("host.webCheck", { { "url", "https://example.com/" }, { "cookie", "aws-waf-token" } })));
+}
+
+TEST_CASE("Names with control characters are refused", "[bridge]")
+{
+    const auto add = [](const std::string &name, const std::string &file, const json &link) {
+        return parse("host.addParts", { { "projectPath", ROOT + "p.3mf" }, { "oneObject", name }, { "parts", { { { "file", ROOT + file }, { "link", link } } } } }).type == HostMessage::AddParts;
+    };
+    const json link = { { "id", "l_1" }, { "source", { { "name", "Lid" } } } };
+    CHECK(add("Bracket \xC3\xA4 \xE2\x82\xAC", "a.stl", link)); // other letters are fine
+    for (const std::string bad : { "\n", "\r", "\t", "\x01", "\x1F", "\x7F", "\xE2\x80\xA8", "\xE2\x80\xA9" }) {
+        CHECK_FALSE(add("a" + bad + "b", "a.stl", link));
+        CHECK_FALSE(add("a", "a" + bad + "b.stl", link));
+        CHECK_FALSE(add("a", "a.stl", { { "id", "l_1" }, { "source", { { "name", "a" + bad } } } }));
+        CHECK_FALSE(add("a", "a.stl", { { "id", "l_1" }, { "history", { { { "by", "a" + bad } } } } }));
+        CHECK_FALSE(add("a", "a.stl", { { "id", "l_1" + bad } }));
+    }
+    CHECK(add(std::string(200, 'x'), "a.stl", link));
+    CHECK_FALSE(add(std::string(201, 'x'), "a.stl", link));
+    CHECK_FALSE(add("a", std::string(201, 'x') + ".stl", link));
+    CHECK_FALSE(add("a", "a.stl", { { "id", "l_1" }, { "source", { { "name", std::string(201, 'x') } } } }));
+    CHECK(add("a", "a.stl", { { "id", "l_1" }, { "sig", std::string(300, 'x') } }));
+
+    json update = { { "projectPath", ROOT + "p.3mf" }, { "updates", { { { "linkId", "l_1" }, { "newFile", ROOT + "a.stl" }, { "link", { { "name", "a\nb" } } } } } } };
+    CHECK(parse("host.reloadLinked", update).type == HostMessage::Invalid);
+}
+
+TEST_CASE("Files on other computers and beside other projects", "[bridge]")
+{
+    for (const std::string path : { "//server/share/x.3mf", "\\\\server\\share\\x.3mf", "\\\\?\\C:\\x.3mf", "/\\server/x.3mf" })
+        CHECK(parse("host.openProject", { { "path", path } }).type == HostMessage::Invalid);
+    // A count only compares the path, and must not get lost for all other projects.
+    UpdateCount count;
+    CHECK(parse_update_count(json{ { "updatesAvailable", 1 }, { "perProject", { { { "path", "//server/share/x.3mf" }, { "count", 1 } } } } }.dump(), count));
+
+    namespace fs = boost::filesystem;
+    const fs::path root = fs::temp_directory_path() / fs::unique_path("onslicer-inside-%%%%%%%%");
+    fs::create_directories(root / "project" / "sub");
+    fs::create_directories(root / "project two");
+    const std::string folder = (root / "project").string();
+    CHECK(is_inside((root / "project" / "a.stl").string(), folder));
+    CHECK(is_inside((root / "project" / "sub" / "a.stl").string(), folder));
+    CHECK_FALSE(is_inside(folder, folder));
+    CHECK_FALSE(is_inside((root / "a.stl").string(), folder));
+    CHECK_FALSE(is_inside((root / "project two" / "a.stl").string(), folder));
+    CHECK_FALSE(is_inside((root / "project" / ".." / "a.stl").string(), folder));
+    CHECK_FALSE(is_inside((root / "project" / "a.stl").string(), ""));
+#ifndef _WIN32
+    fs::create_directory_symlink(root / "project two", root / "project" / "link");
+    CHECK_FALSE(is_inside((root / "project" / "link" / "a.stl").string(), folder));
+#endif
+    boost::system::error_code ec;
+    fs::remove_all(root, ec);
 }
 
 TEST_CASE("Pages", "[bridge]")

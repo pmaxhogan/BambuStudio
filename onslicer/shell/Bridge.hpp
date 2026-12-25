@@ -50,6 +50,11 @@ struct HostMessage
     std::string               url, cookie;        // WebCheck
 };
 
+// Also the two line separators of Unicode.
+bool has_line_or_control_character(const std::string &text);
+// Is the file below this folder, after links are followed? False for the folder itself.
+bool is_inside(const std::string &file, const std::string &folder);
+
 // Never throws. A message that asks for something the page may not ask for is Invalid.
 HostMessage parse_host_message(const std::string &text);
 

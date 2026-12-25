@@ -4,7 +4,7 @@
 
 #include <boost/algorithm/string/case_conv.hpp>
 #include <boost/algorithm/string/predicate.hpp>
-#include <boost/filesystem/path.hpp>
+#include <boost/filesystem/operations.hpp>
 
 namespace Onslicer {
 
@@ -13,6 +13,7 @@ using json = nlohmann::json;
 static const int    VERSION       = 1;
 static const size_t MAX_TEXT      = 500;
 static const int    MAX_COUNT     = 100000;
+static const size_t MAX_NAME      = 200; // bytes
 static const char  *TEMPLATE_NAME = "onslicer-template.3mf"; // the only file the page may have written
 static const char  *CHECK_COOKIE  = "aws-waf-token"; // the only cookie the page may ask for
 
@@ -24,7 +25,46 @@ static std::string text_field(const json &payload, const char *name)
     return field->get<std::string>();
 }
 
-static std::string file_field(const json &payload, const char *name, const char *extension)
+bool has_line_or_control_character(const std::string &text)
+{
+    for (size_t i = 0; i < text.size(); ++i) {
+        const auto c = static_cast<unsigned char>(text[i]);
+        if (c < 0x20 || c == 0x7f)
+            return true;
+        // U+2028 and U+2029, line and paragraph separator
+        if (c == 0xe2 && text.compare(i + 1, 1, "\x80") == 0 && (text.compare(i + 2, 1, "\xa8") == 0 || text.compare(i + 2, 1, "\xa9") == 0))
+            return true;
+    }
+    return false;
+}
+
+// Names are one line of plain text.
+static void check_name(const std::string &text, const char *what)
+{
+    if (has_line_or_control_character(text))
+        throw std::runtime_error(std::string("a name has a control character: ") + what);
+    if (text.size() > MAX_NAME)
+        throw std::runtime_error(std::string("a name is too long: ") + what);
+}
+
+// Every text in the entry for link.json. Its names have the same limit as other names.
+static void check_texts(const json &value, const std::string &key)
+{
+    if (value.is_string()) {
+        const std::string text = value.get<std::string>();
+        if (key == "name" || boost::ends_with(key, "_name") || boost::ends_with(key, "Name"))
+            check_name(text, key.c_str());
+        else if (has_line_or_control_character(text))
+            throw std::runtime_error("a text in the link has a control character: " + key);
+    } else if (value.is_object()) {
+        for (auto item = value.begin(); item != value.end(); ++item)
+            check_texts(*item, item.key());
+    } else if (value.is_array())
+        for (const json &item : value)
+            check_texts(item, key);
+}
+
+static std::string path_field(const json &payload, const char *name, const char *extension)
 {
     const std::string             text = text_field(payload, name);
     const boost::filesystem::path path(text);
@@ -36,12 +76,31 @@ static std::string file_field(const json &payload, const char *name, const char 
     return text;
 }
 
+// A path that the app opens or writes, not only compares.
+static std::string file_field(const json &payload, const char *name, const char *extension)
+{
+    const std::string text = path_field(payload, name, extension);
+    if (text.size() > 1 && (text[0] == '/' || text[0] == '\\') && (text[1] == '/' || text[1] == '\\')) // another computer, or a device
+        throw std::runtime_error(std::string("not a path on this computer: ") + name);
+    if (has_line_or_control_character(text))
+        throw std::runtime_error(std::string("a path has a control character: ") + name);
+    check_name(boost::filesystem::path(text).stem().string(), name);
+    return text;
+}
+
 static json object_field(const json &payload, const char *name)
 {
     const auto field = payload.find(name);
     if (field == payload.end() || !field->is_object())
         throw std::runtime_error(std::string("missing object: ") + name);
     return *field;
+}
+
+static json link_field(const json &payload, const char *name)
+{
+    const json link = object_field(payload, name);
+    check_texts(link, {});
+    return link;
 }
 
 static const json &list_field(const json &payload, const char *name)
@@ -93,7 +152,7 @@ static void read_payload(const std::string &type, const json &payload, HostMessa
         message.path = file_field(payload, "projectPath", ".3mf");
         for (const json &update : list_field(payload, "updates"))
             message.updates.push_back({ text_field(update, "linkId"), is_null(update, "oldFile") ? std::string() : file_field(update, "oldFile", ".stl"),
-                                        file_field(update, "newFile", ".stl"), object_field(update, "link") });
+                                        file_field(update, "newFile", ".stl"), link_field(update, "link") });
         if (!is_null(payload, "answers")) {
             const json answers          = object_field(payload, "answers");
             message.answers.when_moved  = choice_field(answers, "whenMoved", "stay", "follow");
@@ -104,10 +163,11 @@ static void read_payload(const std::string &type, const json &payload, HostMessa
         message.path = file_field(payload, "projectPath", ".3mf");
         for (const json &part : list_field(payload, "parts")) {
             text_field(object_field(part, "link"), "id");
-            message.parts.push_back({ file_field(part, "file", ".stl"), is_null(part, "copies") ? 1 : number_field(part, "copies", 1, 1000), object_field(part, "link") });
+            message.parts.push_back({ file_field(part, "file", ".stl"), is_null(part, "copies") ? 1 : number_field(part, "copies", 1, 1000), link_field(part, "link") });
         }
         if (!is_null(payload, "oneObject"))
             message.one_object = text_field(payload, "oneObject");
+        check_name(message.one_object, "oneObject");
         message.type = HostMessage::AddParts;
     } else if (type == "host.notify") {
         message.level = text_field(payload, "level");
@@ -122,7 +182,7 @@ static void read_payload(const std::string &type, const json &payload, HostMessa
         message.count = number_field(payload, "count", 0, MAX_COUNT);
         if (payload.contains("projects") && !payload["projects"].empty())
             for (const json &project : list_field(payload, "projects"))
-                message.projects[file_field(project, "path", ".3mf")] = number_field(project, "count", 0, MAX_COUNT);
+                message.projects[path_field(project, "path", ".3mf")] = number_field(project, "count", 0, MAX_COUNT);
         message.type  = HostMessage::UpdatesAvailable;
     } else if (type == "host.webCheck") {
         message.url    = text_field(payload, "url");
@@ -147,7 +207,7 @@ bool parse_update_count(const std::string &text, UpdateCount &count)
         count.projects.clear();
         if (root.contains("perProject") && !root["perProject"].empty())
             for (const json &project : list_field(root, "perProject"))
-                count.projects[file_field(project, "path", ".3mf")] = number_field(project, "count", 0, MAX_COUNT);
+                count.projects[path_field(project, "path", ".3mf")] = number_field(project, "count", 0, MAX_COUNT);
     } catch (const std::exception &) {
         return false;
     }
@@ -263,6 +323,21 @@ json theme_message(bool dark)
 std::string deliver_script(const json &message)
 {
     return "window.onslicerHost&&window.onslicerHost.receive(" + message.dump(-1, ' ', true, json::error_handler_t::replace) + ");";
+}
+
+bool is_inside(const std::string &file, const std::string &folder)
+{
+    namespace fs = boost::filesystem;
+    boost::system::error_code ec;
+    if (folder.empty() || !fs::path(folder).is_absolute())
+        return false;
+    // A file that is missing is still in its folder, so that the user reads that it is missing.
+    fs::path path = fs::path(file);
+    path          = fs::exists(fs::symlink_status(path, ec)) ? fs::canonical(path, ec) : fs::canonical(path.parent_path(), ec) / path.filename();
+    if (ec)
+        return false;
+    const fs::path relative = path.lexically_relative(fs::canonical(folder, ec));
+    return !ec && !relative.empty() && relative != "." && *relative.begin() != "..";
 }
 
 bool is_engine_page(const std::string &url, unsigned short port)
