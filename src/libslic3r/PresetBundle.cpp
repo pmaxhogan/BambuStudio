@@ -1260,6 +1260,7 @@ PresetsConfigSubstitutions PresetBundle::import_presets(std::vector<std::string>
             //create temp folder
             //std::string user_default_temp_dir = data_dir() + "/" + PRESET_USER_DIR + "/" + DEFAULT_USER_FOLDER_NAME + "/" + "temp";
             fs::path temp_folder(default_folder / "temp");
+            temp_folder = Onslicer::preset_temp_folder(temp_folder); // fork code
             std::string user_default_temp_dir = temp_folder.make_preferred().string();
             if (fs::exists(temp_folder)) fs::remove_all(temp_folder);
             fs::create_directory(temp_folder, ec);

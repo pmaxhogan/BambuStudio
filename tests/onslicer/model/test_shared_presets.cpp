@@ -152,3 +152,33 @@ TEST_CASE("What the user does to a shared preset happens, and the old file is ke
             kept.push_back(text.find("221") != std::string::npos ? "221" : text.find("233") != std::string::npos ? "233" : "other");
     CHECK(kept == std::vector<std::string>{ "221", "233" });
 }
+
+TEST_CASE("Importing a preset bundle leaves the temporary files of the official app alone", "[presets]")
+{
+    for (const bool shared : { true, false }) {
+        CAPTURE(shared);
+        UserFolder presets(shared);
+        // Both apps use these two names for the same purpose.
+        for (const char *folder : { "Temp", "default/temp" })
+            fs::create_directories(presets.user / folder);
+        presets.write("temp/of the other app.json", "{}");
+        const auto     before = look(presets.user);
+        const fs::path bundle = presets.root / "presets.bbscfg"; // an empty archive
+        fs::ofstream(bundle, std::ios::binary) << "PK\5\6" << std::string(18, '\0');
+
+        PresetBundle             bundles;
+        std::vector<std::string> files{ bundle.string() };
+        bundles.import_presets(files, [](const std::string &) { return 1; }, ForwardCompatibilitySubstitutionRule::Enable);
+        if (shared)
+            CHECK(look(presets.user) == before);
+        else
+            CHECK_FALSE(fs::exists(presets.user / "default" / "temp")); // as upstream does it
+
+        // The export has its folder from here.
+        const fs::path usual = fs::path(data_dir()) / "user" / "Temp", used = Slic3r::Onslicer::preset_temp_folder(usual);
+        CHECK((used == usual) == !shared);
+        CHECK(Slic3r::Onslicer::preset_temp_folder(usual / "a.json") == used / "a.json");
+        fs::create_directory(used);
+        CHECK(fs::canonical(used).string().find(fs::canonical(presets.user).string()) == (shared ? std::string::npos : 0));
+    }
+}
