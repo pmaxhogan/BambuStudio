@@ -728,7 +728,7 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
 
     if (doubt.moved) {
         char by[100];
-        std::snprintf(by, sizeof(by), "The part moved by %.2f mm in its CAD file.", moved);
+        std::snprintf(by, sizeof(by), "The part seems to have moved by %.2f mm in its CAD file.", moved);
         r.decision = "moved";
         return end(LinkStatus::NeedsDecision, text.empty() ? by : text);
     }
