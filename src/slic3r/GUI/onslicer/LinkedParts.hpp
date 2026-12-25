@@ -30,6 +30,15 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
 // The parts and cut pieces of a link in the open project.
 std::vector<LinkedVolume> find_link(Plater &plater, const std::string &link);
 
+// The links of the open project as they are now, also after undo and redo. Cheap when nothing changed since the last call,
+// so it can be asked again and again.
+struct LinkState
+{
+    std::string              links;        // the text of link.json, which the next save puts into the project; empty: none
+    std::vector<std::string> without_part; // ids, see Recut::links_without_part()
+};
+LinkState link_state(Plater &plater);
+
 // After the mesh file of a new link was loaded as an object, or as a part of one: puts the entry for links[], a JSON
 // text, into link.json and binds it to the parts of these objects that come from its mesh file. Call it while the undo
 // snapshot of the loading is still open. False with an error text: nothing was changed.

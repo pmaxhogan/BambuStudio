@@ -856,6 +856,39 @@ std::vector<LinkedVolume> find_link(Plater &plater, const std::string &link)
     return Recut::find_link(model, journal ? *journal : Recut::Journal(), Recut::read_link_file(model).value_or(""), link, model.get_auxiliary_file_temp_path());
 }
 
+LinkState link_state(Plater &plater)
+{
+    static LinkState   last;
+    static std::string last_key;
+    Model &            model = plater.model();
+    LinkState          out;
+    try {
+        out.links = Recut::read_link_file(model).value_or("");
+        if (out.links.empty())
+            return out;
+        // Everything that says which part belongs to a link. A volume with a new mesh has a new id.
+        std::string key = model.get_auxiliary_file_temp_path() + '\n' + out.links;
+        if (model.model_info)
+            if (const auto it = model.model_info->metadata_items.find(Recut::MetadataKey); it != model.model_info->metadata_items.end())
+                key += '\n' + std::to_string(std::hash<std::string>{}(it->second));
+        for (const ModelObject *object : model.objects) {
+            key += "\n" + std::to_string(object->id().id) + ' ' + object->name;
+            for (const ModelVolume *v : object->volumes)
+                key += "\n" + std::to_string(v->id().id) + ' ' + std::to_string(int(v->type())) + ' ' + v->part_guid() + ' ' + v->name + ' ' + v->source.input_file;
+        }
+        if (key != last_key) {
+            const Recut::Journal *journal = journal_of(model);
+            out.without_part = Recut::links_without_part(model, journal ? *journal : Recut::Journal(), out.links, model.get_auxiliary_file_temp_path(), refresh_options());
+            last     = out;
+            last_key = std::move(key);
+        }
+        return last;
+    } catch (const std::exception &e) {
+        BOOST_LOG_TRIVIAL(error) << "onslicer: the links cannot be listed: " << e.what();
+        return out;
+    }
+}
+
 bool set_link(Plater &plater, const std::string &entry, const std::vector<size_t> &objects, std::string &error)
 {
     try {
