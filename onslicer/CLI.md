@@ -1,8 +1,30 @@
-# onslicer-cli: contract, version 2
+# onslicer-cli: contract, version 3
 
 `onslicer-cli` reads, creates and updates Bambu Studio projects (.3mf) that are not open in the app. Other programs
 call it through what is written here. Things can be added, but nothing is renamed, removed or given another meaning.
-`onslicer-cli --version` prints `{"contract": 2}`; a later version adds to this one. What came with version 2 is marked (2).
+What came with version 2 is marked (2), what came with version 3 is marked (3).
+
+## Which version is it?
+
+- **Every JSON result starts with the field `contract`** (3), errors too. Results of versions 1 and 2 do not have it.
+- `onslicer-cli --version` prints `contract` and, since version 3, `features`, a list of names:
+  `{"contract": 3, "features": ["add", "one-object", "reading", "strip", "when-unsure"]}`
+- `onslicer-cli --supports <feature>` (3) prints `contract`, `feature` and `supported`. Exit code 0 means yes, any other one no: this version
+  ends with 1 for a name that it does not know, and older versions end with 2, because they do not know the option.
+
+| Version | New | `features` |
+|---|---|---|
+| 1 | `inspect`, `create`, `update` with `--part`, `--mesh`, `--old-part`, `--old-mesh`, `--when-moved` | - (no list) |
+| 2 | `update --add` | add |
+| 2 | `--one-object` | one-object |
+| 2 | `--when-unsure`, `cuts[]`, `skipped[]`, `readings[]`, exit code 4 about "unsure" | when-unsure |
+| 3 | `--reading`, `selectable` in `readings[]`, finding `cut-reading-chosen` | reading |
+| 3 | `strip` | strip |
+| 3 | `contract` in every result, `features`, `--supports` | - (always, from 3 on) |
+
+Two versions that can do different things never have the same number, once one of them was released. Names of features stay.
+A caller that needs a feature should ask at its start and say plainly when it is missing: an older version ends with exit code 2 for an
+option that it does not know, and writes nothing.
 
 Not part of the contract: the wording of `text`, `error`, `stay` and `follow`, the order of findings, and the names,
 default values and levels of the policy (`--set`, `--policy`, `policy`).
@@ -11,7 +33,7 @@ default values and levels of the policy (`--set`, `--policy`, `policy`).
     onslicer-cli create  <new.3mf> --template <project.3mf> --mesh <mesh.stl>[*copies]... [options]
     onslicer-cli update  <project.3mf> --part <part>=<mesh.stl>... [--add <mesh.stl>[*copies]]... [options]
     onslicer-cli strip   <project.3mf> [--output <new.3mf>] [--backup-dir <folder>] [--dry-run]
-    onslicer-cli --version | --help
+    onslicer-cli --version | --supports <feature> | --help
 
 Stdout always has exactly one JSON object, except for `--help`. A usage error also prints a line on stderr. Unknown
 fields, finding codes and actions must be ignored by the caller. Mesh files are STL, in millimeters.
@@ -22,7 +44,7 @@ fields, finding codes and actions must be ignored by the caller. Mesh files are 
 |---|---|---|
 | 0 | done, planned, or nothing to do; no warnings | `status` written, planned or unchanged (`inspect` has no `status`) |
 | 6 | the same as 0, with warnings | the same, see `findings` |
-| 1 | error | `{"status": "error", "code", "error"}` |
+| 1 | error | `{"contract", "status": "error", "code", "error"}` |
 | 2 | wrong usage | the same with `code` "usage" |
 | 3 | refused | `status` refused, see `findings` |
 | 4 | needs a decision (`update`) | `status` needs-decision, see `decision` |
@@ -93,12 +115,12 @@ holds for all cut parts of the call.
 |---|---|---|
 | `--part <part>=<file>` | update | see above |
 | `--mesh <file>` | update | see above |
-| `--output <file>`, `--backup-dir <folder>`, `--dry-run` | strip | (2) as for `update` |
+| `--output <file>`, `--backup-dir <folder>`, `--dry-run` | strip | (3) as for `update` |
 | `--mesh <file>[*n]` | create | one object per file, with n copies |
 | `--old-part <part>=<file>`, `--old-mesh <file>` | update | what the part was made from; only needed when the project has no copy of it |
 | `--when-moved stay` or `follow` | update | the answer to exit code 4 about "moved"; it holds for all parts of the call |
 | `--when-unsure apply` or `skip` | update | (2) the answer to exit code 4 about "unsure"; it holds for all parts of the call |
-| `--reading <link>=<n>` | update | (2) which reading of an old cut is right, see `decision`, "unsure"; can be given for several parts |
+| `--reading <link>=<n>` | update | (3) which reading of an old cut is right, see `decision`, "unsure"; can be given for several parts |
 | `--add <file>[*n]` | update | (2) a new object with n copies, on free space or on new plates; parts of the project stay where they are on their plates |
 | `--one-object <name>` | create, update | (2) all files of `--mesh` (create) or `--add` (update) become parts of one object, placed to each other as in the files; no copies |
 | `--output <file>` | update | write a new project and leave the original alone; must not exist |
@@ -140,7 +162,7 @@ new links, or their revision stays empty.
   along its normal, a range is where the part begins and ends there; all in mm, in the CAD file. What is not
   known is null. `readings[]` is empty, except when an old cut without a record can be read in several ways. Then it has these
   ways: `n` (from 1), `text` ("cut at x = 18.00 mm, part turned by 180 degrees"), `used` (`--when-unsure apply` takes this one),
-  `selectable` (`--reading` can take it), `planes[]` with `normal` and `offset`, `turn` (degrees between the file and the piece), `ways` (so many turns give the same
+  `selectable` ((3), `--reading` can take it), `planes[]` with `normal` and `offset`, `turn` (degrees between the file and the piece), `ways` (so many turns give the same
   planes), `matched` (0 to 1) and `pieces[]` (names). A cut turns nothing, so a reading is `used` when it is the only one without
   a turn. When the part was turned on the plate before it was cut, none is: nothing in the project says which one is right. There
   can be a single one with `ways` over 1: the plane is certain then, but not how the part was turned
@@ -184,7 +206,7 @@ cut may end up in the wrong place.
   is left alone and is in `skipped[]`, and the others are updated. `choices.skip`: these parts stay as they are, all others are
   updated. The result has the warning `cut-skipped`. The links of skipped parts keep the entry that the project had, so that
   a new revision is not recorded for a part that does not have it
-- `--reading <link>=<n>` answers for one part with the `n` of one of its `readings[]`: `link` from the same entry, or its
+- `--reading <link>=<n>` (3) answers for one part with the `n` of one of its `readings[]`: `link` from the same entry, or its
   `mesh_file` when `link` is null. The project keeps the answer, so nobody is asked again. The result has the finding
   `cut-reading-chosen` (info). Only the pieces in `pieces[]` of that reading are decided. If others of the same part still have a
   question, there is a new one, with new numbers: then give the option again behind the first one, in the order of the questions.
@@ -200,7 +222,7 @@ cut may end up in the wrong place.
 (2) `objects[].parts[]` has `name`, `guid`, `mesh_entry`, `triangles` and `center` of each part. For an object with several parts
 the same fields of the object itself are null.
 
-## Output of strip (2)
+## Output of strip (3)
 
 `strip` removes what Onslicer wrote into a project, for a project that is shared: with only one piece of a cut part in it, the
 whole part is still there, for later updates. What goes is everything below `Auxiliaries/Onshape/` and `Auxiliaries/.recut/`,
@@ -289,7 +311,7 @@ removed data is read, so `strip` also helps with a project whose link data is da
 | center-unverified | cannot prove where the old mesh was in its file; give it with `--old-part` |
 | paint-dropped | paint on the part is lost |
 | moved-in-file, cut-part-moved | see `decision` |
-| cut-reading-chosen | (2) somebody has said how the old cut is to be read, now or in an earlier update |
+| cut-reading-chosen | (3) somebody has said how the old cut is to be read, now or in an earlier update |
 | cut-large-change, cut-inferred-ambiguous | (2) see `decision`, "unsure" |
 | cut-skipped | (2) see `skipped` |
 | cut-another-part | like different-part, for a cut whose part is not named by guid |

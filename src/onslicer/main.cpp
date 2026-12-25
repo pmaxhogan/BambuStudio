@@ -47,8 +47,9 @@ create and update:
   --metadata <name>=<value>  of the model
   --auxiliary <path>=<file>  goes to Auxiliaries/<path>
 
-other programs: onslicer/CLI.md in the source code is the contract; --version prints its number, and parts are
-named with --part guid:<guid>, because --mesh cannot tell two files with the same name apart.
+other programs: onslicer/CLI.md in the source code is the contract. --version prints its number and what this program can
+do, --supports <feature> asks for one thing (exit code 0: yes). Parts are named with --part guid:<guid>, because
+--mesh cannot tell two files with the same name apart.
 
 all:
   --json                     accepted, this is the only format
@@ -60,6 +61,10 @@ nothing was written: 1 error; 2 wrong usage; 3 refused, see "findings"; 4 needs 
 )";
 
 namespace {
+
+// See onslicer/CLI.md. A new feature gets a new number, unless no version with the present one was given to anybody.
+constexpr int     Contract   = 3;
+const char *const Features[] = { "add", "one-object", "reading", "strip", "when-unsure" };
 
 struct UsageError : Error
 {
@@ -88,11 +93,27 @@ NewPart with_copies(const std::string &value)
     return out;
 }
 
+// The number comes first, so that a caller sees at once what it talks to.
+void print(const Json &result)
+{
+    Json out{ { "contract", Contract } };
+    for (const auto &[name, value] : result.items())
+        out[name] = value;
+    boost::nowide::cout << dump(out) << std::endl;
+}
+
 int run(int argc, char **argv)
 {
     if (argc == 2 && std::string(argv[1]) == "--version") {
-        boost::nowide::cout << dump(Json{ { "contract", 2 } }) << std::endl; // see onslicer/CLI.md
+        print({ { "features", Features } });
         return 0;
+    }
+    if (argc >= 2 && std::string(argv[1]) == "--supports") {
+        if (argc != 3)
+            throw UsageError("--supports needs one feature");
+        const bool yes = std::find(std::begin(Features), std::end(Features), std::string(argv[2])) != std::end(Features);
+        print({ { "feature", argv[2] }, { "supported", yes } });
+        return yes ? 0 : 1;
     }
     if (argc < 2)
         throw UsageError("a command is missing: inspect, create, update or strip");
@@ -252,7 +273,7 @@ int run(int argc, char **argv)
         update_options.temp_folders = temp_folders;
         out                         = update(project, update_options);
     }
-    boost::nowide::cout << dump(out) << std::endl;
+    print(out);
     const std::string status = out.value("status", "");
     return status == "project-open" ? 5 : status == "refused" ? 3 : status == "needs-decision" ? 4 : out.value("level", "") == "warn" ? 6 : 0;
 }
@@ -268,13 +289,13 @@ int main(int argc, char **argv)
         return run(argc, argv);
     } catch (const UsageError &e) {
         boost::nowide::cerr << e.what() << "\nonslicer-cli --help prints the options\n";
-        boost::nowide::cout << dump(Json{ { "status", "error" }, { "code", e.code() }, { "error", e.what() } }) << std::endl;
+        print({ { "status", "error" }, { "code", e.code() }, { "error", e.what() } });
         return 2;
     } catch (const Error &e) {
-        boost::nowide::cout << dump(Json{ { "status", "error" }, { "code", e.code() }, { "error", e.what() } }) << std::endl;
+        print({ { "status", "error" }, { "code", e.code() }, { "error", e.what() } });
         return std::string(e.code()) == "project-open" ? 5 : 1;
     } catch (const std::exception &e) {
-        boost::nowide::cout << dump(Json{ { "status", "error" }, { "code", "error" }, { "error", e.what() } }) << std::endl;
+        print({ { "status", "error" }, { "code", "error" }, { "error", e.what() } });
         return 1;
     }
 }
