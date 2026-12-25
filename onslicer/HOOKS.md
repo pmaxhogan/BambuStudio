@@ -6,7 +6,7 @@ merge, check that every line is still there and still in the same place in its f
 | File | Function | Line | Why |
 |---|---|---|---|
 | src/libslic3r/CMakeLists.txt | - | `include(onslicer/sources.cmake)` | Adds src/libslic3r/onslicer to the library. Before add_library(). |
-| tests/CMakeLists.txt | - | `add_subdirectory(onslicer/recut)` | Tests of the above. |
+| tests/CMakeLists.txt | - | `add_subdirectory(onslicer)` | Tests of the above. |
 | src/slic3r/CMakeLists.txt | - | `include(GUI/onslicer/sources.cmake)` | Adds src/slic3r/GUI/onslicer to the GUI library. Before add_library(). |
 | src/slic3r/GUI/Plater.cpp | include block | `#include "onslicer/RecutGui.hpp"` | |
 | src/slic3r/GUI/Plater.cpp | Plater::priv::reload_from_disk | `if (Onslicer::reload(*q, get_selection())) return;` | First line. Cuts the new file again for recorded pieces. The normal reload then sees only the other volumes. |
