@@ -245,6 +245,8 @@ jobs:
               exit 1
             fi
           fi
+          # From the package, because it needs the DLLs next to it.
+          if [ -f "$app/onslicer-cli.exe" ]; then "$app/onslicer-cli.exe" --version; fi
           # The app downloads the proprietary network plugin at run time. Never pack it.
           if find "install-dir" | grep -iE 'bambu_networking|BambuSource'; then
             echo "::error::The package contains the proprietary network plugin."
