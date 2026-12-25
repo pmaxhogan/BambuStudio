@@ -413,7 +413,8 @@ without a record go by the name alone.
   An entry that is passed without them keeps those that the project has, and one without `bind` keeps all of it.
 - `bind.left` (6): `guid` and `name` of pieces that an update left as they were while the link got the new mesh file, see the finding
   `split-part-left`. Every update of the link writes the list again; there is none when nothing is left. A piece can be gone since then, or cut or split
-  again: `links[].left[]` of `inspect` only has those that still count. A program should tell the user as long as there are any
+  again: `links[].left[]` of `inspect` only has those that still count. A left piece that is cut in the app gets new guids: the next
+  update puts its halves on the list. A program should tell the user as long as there are any
 - `project_id` is copied to the model metadata `OnslicerProjectId`.
 - When a mesh changes and no link data is passed, the revision fields of its link become null.
 - Two links with the same `id` or the same `mesh_file` (ignoring case) are an error, and so is a newer schema.
