@@ -218,6 +218,7 @@ Picked pick_bodies(const indexed_triangle_set &old_solid, const indexed_triangle
 // ---- Files ---------------------------------------------------------------------------------
 
 const char *const MetadataKey   = "OnslicerRecut";
+// The only place that names the folder.
 const char *const SidecarFolder = ".recut";
 
 std::string content_id(const indexed_triangle_set &its)

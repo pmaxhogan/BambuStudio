@@ -730,3 +730,57 @@ TEST_CASE("Bodies that touch are cut, recorded and refreshed", "[recut][plan]")
     CHECK_FALSE(next.has(Reason::StockCutBroken));
     CHECK(next.can_apply());
 }
+
+TEST_CASE("A large change away from the cut warns", "[recut][plan]")
+{
+    // The far end of a 60 x 40 x 20 plate grows by 1 mm. The cut at x = 30 and its surroundings stay.
+    const indexed_triangle_set plate = box({ 0., 0., 0. }, { 60., 40., 20. });
+    const indexed_triangle_set all_sides = plate + box({ 35., -1., -1. }, { 61., 41., 21. }), top_only = plate + box({ 35., 0., 0. }, { 60., 40., 21. });
+    Cut30 c({ plate });
+
+    const CR::RefreshPlan large = c.plan(all_sides);
+    CHECK(large.level == Level::Warn);
+    REQUIRE(large.findings.size() == 1);
+    CHECK(large.findings[0].reason == Reason::SurfaceChanged);
+    REQUIRE(large.solids.size() == 1);
+    // Four sides of 25 mm and the end, of 8800 mm2 in all.
+    CHECK(large.solids[0].changed == Approx((25. * 2. * (40. + 20.) + 800.) / 8800.).margin(0.02));
+    CHECK(large.findings[0].value == large.solids[0].changed);
+    CHECK(large.can_apply());
+
+    const CR::RefreshPlan small = c.plan(top_only);
+    CHECK(small.level == Level::Silent);
+    CHECK(small.solids[0].changed == Approx(1000. / 8800.).margin(0.02));
+
+    CR::Options strict, off;
+    strict.max_surface_change = 0.05;
+    off.max_surface_change    = 1.;
+    CHECK(c.plan(top_only, strict).has(Reason::SurfaceChanged));
+    CHECK(c.plan(all_sides, off).level == Level::Silent);
+}
+
+TEST_CASE("A plan says in words what changed", "[recut][plan]")
+{
+    const indexed_triangle_set plate = box({ 0., 0., 0. }, { 60., 40., 20. });
+    Cut30                 c({ plate });
+    const CR::RefreshPlan plan = c.plan(box({ 0., 0., 0. }, { 60., 112.5, 20. }));
+    REQUIRE(plan.level == Level::Refuse);
+    const auto it = std::find_if(plan.findings.begin(), plan.findings.end(), [](const CR::Finding &f) { return f.reason == Reason::AnotherPart; });
+    REQUIRE(it != plan.findings.end());
+    CHECK(CR::can_override(it->reason));
+    const std::string text = CR::describe(*it, plan);
+    INFO(text);
+    CHECK(text.find("Y: 40.0 mm before, 112.5 mm now") != std::string::npos);
+    CHECK(text.find("X:") == std::string::npos);
+    CHECK(text.find("Z:") == std::string::npos);
+    CHECK_FALSE(plan.has(Reason::SurfaceChanged)); // says the same, only weaker
+
+    // Every reason has a text of its own.
+    std::set<std::string> texts;
+    int                   count = 0;
+    for (int i = 0; std::string(CR::to_string(Reason(i))) != "unknown"; ++i, ++count)
+        texts.insert(CR::describe({ Reason(i) }, {}));
+    CHECK(count > 30);
+    CHECK(texts.size() == size_t(count));
+    CHECK(texts.count("") == 0);
+}

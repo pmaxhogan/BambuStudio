@@ -106,6 +106,8 @@ TEST_CASE("Pairs of old and new parts: level, fit and a new cut as reference", "
             }
             std::string reasons;
             for (const CR::Finding &f : plan.findings) {
+                if (plane.name == "x" && f.op < 0)
+                    std::printf("  %s: %s\n", CR::to_string(f.reason), CR::describe(f, plan).c_str());
                 char text[80];
                 std::snprintf(text, sizeof(text), " %s(%.3g)", CR::to_string(f.reason), f.value);
                 reasons += text;
@@ -115,7 +117,7 @@ TEST_CASE("Pairs of old and new parts: level, fit and a new cut as reference", "
                 open += p.signals.open_edges_new;
             const bool applied = plan.can_apply() && CR::apply_refresh(project.model, project.recipe, plan).ok;
             CHECK(applied == plan.can_apply());
-            std::printf("result %s %s %s fit %.3f moved %d dev %.4f stock-open %d open %zu |%s%s\n", pair.c_str(), plane.name.c_str(), CR::to_string(plan.level), plan.solids.empty() ? 1. : plan.solids[0].fit,
+            std::printf("result %s %s %s fit %.3f changed %.3f moved %d dev %.4f stock-open %d open %zu |%s%s\n", pair.c_str(), plane.name.c_str(), CR::to_string(plan.level), plan.solids.empty() ? 1. : plan.solids[0].fit, plan.solids.empty() ? 0. : plan.solids[0].changed,
                         int(!plan.solids.empty() && plan.solids[0].moved), dev, stock_open, open, notes.empty() ? "" : (" recorded:" + notes).c_str(), reasons.c_str());
         }
     }
