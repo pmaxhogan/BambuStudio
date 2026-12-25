@@ -96,16 +96,22 @@ PiecesFound find_pieces(const Journal &journal, const std::vector<const ModelVol
 
 // Cut or split by a program that records nothing, or in a project that did not know the file. The user picks the file.
 //
-// Quick enough for a menu. That the project does not know the file of a part says nothing about how it was made: only
-// adopt_old_pieces() finds that out.
+// Quick enough for a menu. A part that was opened with a project, and has the name of the project instead of its own file.
+// That says nothing about how it was made: only adopt_old_pieces() finds that out.
 bool lacks_file(const ModelVolume &volume);
+// After a cut or split that was not recorded, the pieces have no file at all. This gives them the project that the part
+// came from, as saving and opening would do.
+void keep_origin(const ModelObject &before, const std::vector<ModelVolume *> &pieces);
 
 struct OldPieces
 {
     std::string                      source;  // the name of the file in the recipe
     std::string                      file;    // the same for the user
     std::vector<ModelVolume *>       found;   // in the recipe now
-    std::vector<const ModelVolume *> missing; // selected, but not made from this file as it is now
+    std::vector<const ModelVolume *> missing; // selected, or of the same cut, but not made from this file as it is now
+    // Not empty: ask. A file that has grown since looks as if a piece had been cut where the part ended before. What tells
+    // it from a real cut is the piece on the other side, but the user may have deleted that.
+    std::string                      doubt;
     std::vector<ModelVolume *>       marked;  // that got a guid
 };
 // Works out how the selected parts were made from this file, and the other parts of the project that lack a file, too:
