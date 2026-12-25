@@ -31,6 +31,18 @@ static std::string text_at(const json &object, const char *key)
     return object.is_object() && it != object.end() && it->is_string() ? it->get<std::string>() : std::string();
 }
 
+std::string current_links(const std::string &link_data, const std::vector<std::string> &without_part)
+{
+    json links = json::array();
+    if (!link_data.empty()) {
+        const json data = json::parse(link_data, nullptr, false);
+        if (text_at(data, "schema") != "onslicer.link/1" || !data.contains("links") || !data["links"].is_array())
+            return {};
+        links = data["links"];
+    }
+    return json{ { "links", links }, { "withoutPart", without_part } }.dump(-1, ' ', false, json::error_handler_t::replace);
+}
+
 bool drop_replaced_links(const boost::filesystem::path &link_file, const std::vector<std::string> &new_entries, const std::function<bool(const std::string &)> &has_part)
 {
     std::set<std::string> keys, ids;
