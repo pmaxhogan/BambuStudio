@@ -44,7 +44,17 @@ TEST_CASE("Messages from the page", "[bridge]")
     CHECK(reload.updates[0].new_file == ROOT + "bracket.stl");
     CHECK(reload.updates[0].link["id"] == "l_1");
 
-    json added = { { "projectPath", ROOT + "p.3mf" }, { "parts", { { { "file", ROOT + "a.stl" }, { "copies", 3 }, { "link", json::object() } }, { { "file", ROOT + "b.stl" }, { "link", json::object() } } } } };
+    CHECK(reload.answers.when_moved.empty());
+    json again = { { "projectPath", ROOT + "p.3mf" },
+                   { "updates", { { { "linkId", "l_1" }, { "oldFile", nullptr }, { "newFile", ROOT + "bracket.stl" }, { "link", json::object() } } } },
+                   { "answers", { { "whenMoved", "follow" }, { "whenUnsure", nullptr } } } };
+    CHECK(parse("host.reloadLinked", again).updates[0].old_file.empty());
+    CHECK(parse("host.reloadLinked", again).answers.when_moved == "follow");
+    CHECK(parse("host.reloadLinked", again).answers.when_unsure.empty());
+    again["answers"]["whenUnsure"] = "maybe";
+    CHECK(parse("host.reloadLinked", again).type == HostMessage::Invalid);
+
+    json added = { { "projectPath", ROOT + "p.3mf" }, { "parts", { { { "file", ROOT + "a.stl" }, { "copies", 3 }, { "link", { { "id", "l_1" } } } }, { { "file", ROOT + "b.stl" }, { "link", { { "id", "l_2" } } } } } } };
     REQUIRE(parse("host.addParts", added).type == HostMessage::AddParts);
     CHECK(parse("host.addParts", added).parts.size() == 2);
     CHECK(parse("host.addParts", added).parts[0].copies == 3);
@@ -89,7 +99,8 @@ TEST_CASE("Messages that are refused", "[bridge]")
     CHECK(refused(parse("host.reloadLinked", { { "projectPath", ROOT + "p.3mf" }, { "updates", { 1 } } })));
     CHECK(refused(parse("host.addParts", { { "projectPath", ROOT + "p.3mf" }, { "parts", json::array() } })));
     CHECK(refused(parse("host.addParts", { { "projectPath", ROOT + "p.3mf" }, { "parts", { { { "file", ROOT + "a.stl" } } } } })));
-    CHECK(refused(parse("host.addParts", { { "projectPath", ROOT + "p.3mf" }, { "parts", { { { "file", ROOT + "a.txt" }, { "link", json::object() } } } } })));
+    CHECK(refused(parse("host.addParts", { { "projectPath", ROOT + "p.3mf" }, { "parts", { { { "file", ROOT + "a.txt" }, { "link", { { "id", "l_1" } } } } } } })));
+    CHECK(refused(parse("host.addParts", { { "projectPath", ROOT + "p.3mf" }, { "parts", { { { "file", ROOT + "a.stl" }, { "link", { { "id", 1 } } } } } } })));
     CHECK(refused(parse("host.notify", { { "level", "loud" }, { "title", "" }, { "text", "" } })));
     CHECK(refused(parse("host.notify", { { "level", "info" }, { "title", "" }, { "text", std::string(501, 'x') } })));
     CHECK(refused(parse("host.updatesAvailable", { { "count", -1 } })));
@@ -126,16 +137,32 @@ TEST_CASE("Messages to the page", "[bridge]")
     CHECK(project_changed_message("/a.3mf", "p_1", true)["payload"] == json{ { "path", "/a.3mf" }, { "projectId", "p_1" }, { "dirty", true } });
 
     // Messages that are only accepted, but not acted on yet, must not be listed.
-    const json ready = ready_message("p1");
+    const json ready = ready_message("p1", false);
     CHECK(ready["ok"] == true);
     CHECK(std::count(ready["methods"].begin(), ready["methods"].end(), "host.saveTemplate") == 1);
     CHECK(std::count(ready["methods"].begin(), ready["methods"].end(), "host.reloadLinked") == 0);
+    CHECK(ready_message("p1", true)["methods"].size() == ready["methods"].size() + 2);
     CHECK(theme_message(true)["payload"]["dark"] == true);
 
-    const json applied = apply_result_message("/p.3mf", { { "l_1", "updated", "" }, { "l_2", "declined", "" }, { "l_3", "failed", "bad" } });
+    const json applied = apply_result_message("/p.3mf", { { "l_1", "updated", "", { "w" } }, { "l_2", "declined", "" }, { "l_3", "refused", "bad", {}, "cut-not-recorded" } });
     CHECK(applied["payload"]["results"][0]["ok"] == true);
+    CHECK(applied["payload"]["results"][0]["warnings"] == json{ "w" });
     CHECK(applied["payload"]["results"][1]["ok"] == false);
+    CHECK(applied["payload"]["results"][1]["warnings"] == json::array());
     CHECK(applied["payload"]["results"][2]["error"] == "bad");
+    CHECK(applied["payload"]["results"][2]["code"] == "cut-not-recorded");
+
+    CHECK_FALSE(applied["payload"].contains("question"));
+
+    const json moved = question_message("/p.3mf", std::vector<MovedPart>{ { "l_1", "a.stl", true, "s", "f" } });
+    CHECK(moved["type"] == "host.applyResult");
+    CHECK(moved["payload"]["results"] == json::array());
+    CHECK(moved["payload"]["question"] == json{ { "kind", "moved" }, { "parts", { { { "linkId", "l_1" }, { "meshFile", "a.stl" }, { "cut", true }, { "stay", "s" }, { "follow", "f" } } } } });
+    const json unsure = question_message("/p.3mf", std::vector<UnsurePart>{ { "l_1", "a.stl", { 1, 2, 3 }, {}, -1 } });
+    CHECK(unsure["payload"]["question"]["kind"] == "unsure");
+    CHECK(unsure["payload"]["question"]["parts"][0]["sizeBefore"] == json{ 1.0, 2.0, 3.0 });
+    CHECK(unsure["payload"]["question"]["parts"][0]["sizeAfter"] == json::array());
+    CHECK(unsure["payload"]["question"]["parts"][0]["stayed"].is_null());
 
     // Line separators and broken text must not end the script early.
     const std::string script = deliver_script(result_message("p1", false, "a\xE2\x80\xA8" "b\xFF'\")"));

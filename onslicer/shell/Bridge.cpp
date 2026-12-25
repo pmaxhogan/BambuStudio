@@ -65,6 +65,16 @@ static int number_field(const json &payload, const char *name, int least, int mo
     return field->get<int>();
 }
 
+static std::string choice_field(const json &payload, const char *name, const char *one, const char *other)
+{
+    if (is_null(payload, name))
+        return {};
+    const std::string value = text_field(payload, name);
+    if (value != one && value != other)
+        throw std::runtime_error(std::string("unknown answer: ") + name);
+    return value;
+}
+
 static void read_payload(const std::string &type, const json &payload, HostMessage &message)
 {
     if (type == "host.ready")
@@ -84,11 +94,18 @@ static void read_payload(const std::string &type, const json &payload, HostMessa
         for (const json &update : list_field(payload, "updates"))
             message.updates.push_back({ text_field(update, "linkId"), is_null(update, "oldFile") ? std::string() : file_field(update, "oldFile", ".stl"),
                                         file_field(update, "newFile", ".stl"), object_field(update, "link") });
+        if (!is_null(payload, "answers")) {
+            const json answers          = object_field(payload, "answers");
+            message.answers.when_moved  = choice_field(answers, "whenMoved", "stay", "follow");
+            message.answers.when_unsure = choice_field(answers, "whenUnsure", "apply", "skip");
+        }
         message.type = HostMessage::ReloadLinked;
     } else if (type == "host.addParts") {
         message.path = file_field(payload, "projectPath", ".3mf");
-        for (const json &part : list_field(payload, "parts"))
+        for (const json &part : list_field(payload, "parts")) {
+            text_field(object_field(part, "link"), "id");
             message.parts.push_back({ file_field(part, "file", ".stl"), is_null(part, "copies") ? 1 : number_field(part, "copies", 1, 1000), object_field(part, "link") });
+        }
         if (!is_null(payload, "oneObject"))
             message.one_object = text_field(payload, "oneObject");
         message.type = HostMessage::AddParts;
@@ -158,10 +175,14 @@ json result_message(const std::string &id, bool ok, const std::string &error)
     return message;
 }
 
-json ready_message(const std::string &id)
+json ready_message(const std::string &id, bool parts)
 {
     json message       = result_message(id, true);
     message["methods"] = { "host.openProject", "host.saveTemplate", "host.notify", "host.focus", "host.updatesAvailable", "host.webCheck" };
+    if (parts) {
+        message["methods"].push_back("host.reloadLinked");
+        message["methods"].push_back("host.addParts");
+    }
     return message;
 }
 
@@ -179,10 +200,39 @@ json apply_result_message(const std::string &project, const std::vector<LinkOutc
         list.push_back({ { "linkId", result.link_id },
                          { "ok", result.status == "updated" || result.status == "unchanged" },
                          { "status", result.status },
-                         { "error", result.error } });
+                         { "error", result.error },
+                         { "warnings", result.warnings },
+                         { "code", result.code } });
     json message       = host_message("host.applyResult");
     message["payload"] = { { "projectPath", project }, { "results", list } };
     return message;
+}
+
+static json question(const std::string &project, const char *kind, json parts)
+{
+    json message                   = apply_result_message(project, {});
+    message["payload"]["question"] = { { "kind", kind }, { "parts", std::move(parts) } };
+    return message;
+}
+
+json question_message(const std::string &project, const std::vector<MovedPart> &parts)
+{
+    json list = json::array();
+    for (const MovedPart &part : parts)
+        list.push_back({ { "linkId", part.link_id }, { "meshFile", part.mesh_file }, { "cut", part.cut }, { "stay", part.stay }, { "follow", part.follow } });
+    return question(project, "moved", std::move(list));
+}
+
+json question_message(const std::string &project, const std::vector<UnsurePart> &parts)
+{
+    json list = json::array();
+    for (const UnsurePart &part : parts)
+        list.push_back({ { "linkId", part.link_id },
+                         { "meshFile", part.mesh_file },
+                         { "sizeBefore", part.size_before },
+                         { "sizeAfter", part.size_after },
+                         { "stayed", part.stayed < 0 ? json() : json(part.stayed) } });
+    return question(project, "unsure", std::move(list));
 }
 
 json theme_message(bool dark)

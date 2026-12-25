@@ -23,6 +23,8 @@ std::string save_template(const std::string &path)
         return "The folder does not exist.";
 
     PresetBundle         &presets = *wxGetApp().preset_bundle;
+    if (presets.printers.get_selected_preset().is_default)
+        return "Choose a printer first."; // else the project would be for a printer that does not exist
     std::vector<Preset *> project_presets;
     PlateDataPtrs         plates;
     bool                  saved = false;

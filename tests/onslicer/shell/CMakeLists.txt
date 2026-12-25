@@ -3,6 +3,7 @@ add_executable(onslicer_shell_tests
     ../../libslic3r/cut_mesh_catch_main.cpp
     test_bridge.cpp
     test_engine_host.cpp
+    test_free_place.cpp
     test_link_file.cpp
     test_settings_folder.cpp
     test_test_script.cpp
