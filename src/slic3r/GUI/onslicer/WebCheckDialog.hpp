@@ -1,0 +1,47 @@
+#ifndef slic3r_GUI_Onslicer_WebCheckDialog_hpp_
+#define slic3r_GUI_Onslicer_WebCheckDialog_hpp_
+
+#include <functional>
+#include <memory>
+#include <string>
+
+#include <wx/dialog.h>
+#include <wx/timer.h>
+
+class wxStaticText;
+class wxWebView;
+
+namespace Slic3r { namespace GUI { namespace Onslicer {
+
+// Onshape sometimes wants to know that a person is there. This window shows Onshape's own page, the user answers
+// it, and the window closes by itself once the page has set the cookie that says so. Nothing is answered for the
+// user. done gets the cookie and the user agent of the window, or an empty cookie when the user closed the window.
+class WebCheckDialog : public wxDialog
+{
+public:
+    using Done = std::function<void(const std::string &cookie, const std::string &user_agent)>;
+    WebCheckDialog(wxWindow *parent, const std::string &url, const std::string &cookie, Done done);
+    ~WebCheckDialog() override;
+
+private:
+    void begin();
+    void on_page();
+    void look();
+    void finish(const std::string &value);
+
+    const wxString        m_url;
+    const std::string     m_cookie;
+    Done                  m_done;
+    wxWebView            *m_browser = nullptr;
+    wxStaticText         *m_address = nullptr; // of the page that is shown
+    wxTimer               m_timer;
+    bool                  m_begun   = false;
+    bool                  m_loading = false; // the old cookie is gone, so one that is found now is new
+    int                   m_waited  = 0;
+    int                   m_strayed = 0;
+    std::shared_ptr<bool> m_alive = std::make_shared<bool>(true);
+};
+
+}}} // namespace Slic3r::GUI::Onslicer
+
+#endif

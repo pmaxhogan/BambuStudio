@@ -1,5 +1,6 @@
 #include "ExtrusionCalibration.hpp"
 #include "GUI_App.hpp"
+#include "onslicer/HandoffActions.hpp" // fork code
 #include "MsgDialog.hpp"
 #include "libslic3r/Preset.hpp"
 #include "I18N.hpp"
@@ -470,6 +471,7 @@ void ExtrusionCalibration::on_click_cali(wxCommandEvent& event)
                             max_volumetric_speed = speed_opt->get_at(0);
                             if (bed_temp >= 0 && nozzle_temp >= 0 && max_volumetric_speed >= 0) {
                                 int curr_tray_id = obj->GetFilaSystem()->GetTrayIdByAmsSlotId(m_ams_id, m_slot_id);
+                                return Onslicer::explain_no_print(this); // fork code
                                 obj->command_start_extrusion_cali(curr_tray_id, nozzle_temp, bed_temp, max_volumetric_speed, it->setting_id);
                                 return;
                             }

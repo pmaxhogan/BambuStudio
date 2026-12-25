@@ -9,6 +9,7 @@
 #include "Utils.hpp"
 #include "LocalesUtils.hpp"
 #include "Model.hpp"
+#include "onslicer/SharedPresets.hpp" // fork code
 #include "SupportRecommendedParams.hpp"
 #include "format.hpp"
 
@@ -1327,6 +1328,7 @@ bool PresetBundle::import_json_presets(PresetsConfigSubstitutions &            s
                                        int &                                   overwrite,
                                        std::vector<std::string> &              result)
 {
+    const Onslicer::PresetEdit edit; // fork code
     try {
         DynamicPrintConfig config;
         // BBS: change to json format
@@ -1482,6 +1484,7 @@ void PresetBundle::update_user_presets_directory(const std::string preset_folder
 
 void PresetBundle::remove_user_presets_directory(const std::string preset_folder)
 {
+    if (Onslicer::presets_shared()) return; // fork code
     const std::string dir_user_presets = data_dir() + "/" + PRESET_USER_DIR + "/" + preset_folder;
 
     if (preset_folder.empty()) {

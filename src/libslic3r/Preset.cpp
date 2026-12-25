@@ -4,6 +4,7 @@
 #include "Preset.hpp"
 #include "PresetBundle.hpp"
 #include "AppConfig.hpp"
+#include "onslicer/SharedPresets.hpp" // fork code
 
 #ifdef _MSC_VER
     #define WIN32_LEAN_AND_MEAN
@@ -612,6 +613,7 @@ void Preset::load_info(const std::string& file)
 
 void Preset::save_info(std::string file)
 {
+    if (!this->is_project_embedded && !Onslicer::may_change_preset(file.empty() ? this->file : file)) return; // fork code
     //BBS: add project embedded preset logic
     if (this->is_project_embedded)
         return;
@@ -647,6 +649,7 @@ void Preset::save_info(std::string file)
 
 void Preset::remove_files()
 {
+    if (!this->is_project_embedded && !Onslicer::may_change_preset(this->file)) return; // fork code
     //BBS: add project embedded preset logic
     if (this->is_project_embedded)
         return;
@@ -661,6 +664,7 @@ void Preset::remove_files()
 //BBS: add logic for only difference save
 bool Preset::save(DynamicPrintConfig* parent_config)
 {
+    if (!this->is_project_embedded && !Onslicer::may_change_preset(this->file)) return false; // fork code
     //BBS: add project embedded preset logic
     if (this->is_project_embedded)
         return false;
@@ -1424,6 +1428,7 @@ void PresetCollection::load_presets(
     const std::string &dir_path, const std::string &subdir,
     PresetsConfigSubstitutions& substitutions, ForwardCompatibilitySubstitutionRule substitution_rule)
 {
+    namespace fs = Onslicer::preset_fs; // fork code
     // Don't use boost::filesystem::canonical() on Windows, it is broken in regard to reparse points,
     // see https://github.com/prusa3d/PrusaSlicer/issues/732
     boost::filesystem::path dir = boost::filesystem::absolute(boost::filesystem::path(dir_path) / subdir).make_preferred();
@@ -1593,6 +1598,7 @@ void PresetCollection::load_presets(
                         fs::remove(file_path);
                 }
 
+                if (!preset.loaded && Onslicer::presets_shared()) continue; // fork code
                 presets_loaded.emplace_back(preset);
                 BOOST_LOG_TRIVIAL(info) << "load config successful and preset name is:" << preset.name;
             } catch (const std::runtime_error &err) {
@@ -2566,6 +2572,7 @@ Preset& PresetCollection::load_preset(const std::string &path, const std::string
 
 bool PresetCollection::clone_presets(std::vector<Preset const *> const &presets, std::vector<std::string> &failures, std::function<void(Preset &, Preset::Type &)> modifier, bool force_rewritten)
 {
+    const Onslicer::PresetEdit edit; // fork code
     std::vector<Preset> new_presets;
     for (auto curr_preset : presets) {
         new_presets.push_back(*curr_preset);
@@ -2676,6 +2683,7 @@ std::map<std::string, std::vector<Preset const *>> PresetCollection::get_filamen
 //BBS: add project embedded preset logic
 void PresetCollection::save_current_preset(const std::string &new_name, bool detach, bool save_to_project, Preset *_curr_preset, std::map<std::string, std::string> *extra_map)
 {
+    const Onslicer::PresetEdit edit; // fork code
     Preset curr_preset = _curr_preset ? *_curr_preset : m_edited_preset;
     //BBS: add lock logic for sync preset in background
     std::string final_inherits;
@@ -2798,6 +2806,7 @@ void PresetCollection::save_current_preset(const std::string &new_name, bool det
 
 bool PresetCollection::delete_current_preset()
 {
+    const Onslicer::PresetEdit edit; // fork code
     Preset &selected = this->get_selected_preset();
     if (selected.is_default)
         return false;
@@ -2832,6 +2841,7 @@ bool PresetCollection::delete_current_preset()
 
 bool PresetCollection::delete_preset(const std::string& name)
 {
+    const Onslicer::PresetEdit edit; // fork code
     auto it = this->find_preset_internal(name);
 
     Preset& preset = *it;

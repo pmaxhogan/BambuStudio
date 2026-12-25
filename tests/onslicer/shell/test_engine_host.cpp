@@ -1,0 +1,374 @@
+#include <catch2/catch.hpp>
+
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
+
+#include <boost/filesystem.hpp>
+
+#include "onslicer/shell/ChildProcess.hpp"
+#include "onslicer/shell/EngineHost.hpp"
+#include "onslicer/shell/LocalHttp.hpp"
+
+#ifndef _WIN32
+#include <csignal>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
+namespace fs = boost::filesystem;
+using namespace Onslicer;
+using std::chrono::milliseconds;
+
+namespace {
+
+struct Fixture
+{
+    fs::path                  log = fs::temp_directory_path() / fs::unique_path("onslicer-engine-%%%%%%%%.log");
+    std::mutex                mutex;
+    std::condition_variable   changed;
+    std::vector<EngineStatus> seen;
+
+    ~Fixture()
+    {
+        boost::system::error_code ec;
+        fs::remove(log, ec);
+    }
+
+    EngineConfig config(const std::string &mode)
+    {
+        EngineConfig config;
+        config.command       = { ONSLICER_STUB_ENGINE, mode };
+        config.log_file      = log;
+        config.poll          = milliseconds(20);
+        config.start_timeout = milliseconds(5000);
+        return config;
+    }
+    EngineHost::Callback callback()
+    {
+        return [this](const EngineStatus &status) {
+            std::lock_guard<std::mutex> lock(mutex);
+            seen.push_back(status);
+            changed.notify_all();
+        };
+    }
+    // Waits for the n-th report of this state.
+    EngineStatus wait(EngineStatus::State state, int n = 1)
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        EngineStatus                 found;
+        const bool                   ok = changed.wait_for(lock, std::chrono::seconds(20), [&] {
+            int count = 0;
+            for (const EngineStatus &status : seen)
+                if (status.state == state && ++count == n) {
+                    found = status;
+                    return true;
+                }
+            return false;
+        });
+        REQUIRE(ok);
+        return found;
+    }
+};
+
+int get(const EngineStatus &status, const std::string &target, const std::string &token)
+{
+    std::string reply;
+    return local_http(status.port, "GET", target, token, {}, milliseconds(3000), reply);
+}
+
+} // namespace
+
+TEST_CASE("Tokens are long and differ", "[engine]")
+{
+    const std::string token = random_token();
+    CHECK(token.size() == 64);
+    CHECK(token.find_first_not_of("0123456789abcdef") == std::string::npos);
+    CHECK(token != random_token());
+}
+
+TEST_CASE("The engine starts, answers and stops", "[engine]")
+{
+    Fixture      fixture;
+    EngineHost   host(fixture.config("serve"), fixture.callback());
+    host.start();
+    const EngineStatus running = fixture.wait(EngineStatus::Running);
+    CHECK(host.status().state == EngineStatus::Running);
+    CHECK(running.port != 0);
+    CHECK(running.page_url() == "http://127.0.0.1:" + std::to_string(running.port) + "/?embedded=1#token=" + running.token);
+    CHECK(get(running, "/api/health", running.token) == 200);
+    CHECK(get(running, "/api/health", "wrong") == 401);
+
+    std::string reply;
+    CHECK(local_http(running.port, "POST", "/api/host/web-check", running.token, "{\"cookie\":\"x\"}", milliseconds(3000), reply) == 200);
+    CHECK(reply == "{\"cookie\":\"x\"}");
+
+    const auto before = std::chrono::steady_clock::now();
+    host.stop();
+    CHECK(std::chrono::steady_clock::now() - before < milliseconds(2500)); // it left by itself, it was not killed
+    CHECK(host.status().state == EngineStatus::Stopped);
+    CHECK(get(running, "/api/health", running.token) == 0);
+
+    std::ifstream     log(fixture.log.string());
+    std::stringstream text;
+    text << log.rdbuf();
+    CHECK(text.str().find("stub engine started") != std::string::npos);
+    CHECK(text.str().find(running.token) == std::string::npos);
+
+    SECTION("and can be started again")
+    {
+        host.start();
+        const EngineStatus again = fixture.wait(EngineStatus::Running, 2);
+        CHECK(again.token != running.token);
+    }
+}
+
+TEST_CASE("A dead engine is started again once", "[engine]")
+{
+    Fixture    fixture;
+    EngineHost host(fixture.config("serve"), fixture.callback());
+    host.start();
+    const EngineStatus first = fixture.wait(EngineStatus::Running, 1);
+    get(first, "/crash", first.token);
+    const EngineStatus second = fixture.wait(EngineStatus::Running, 2);
+    CHECK(second.token != first.token);
+    get(second, "/crash", second.token);
+    CHECK(fixture.wait(EngineStatus::Failed).message == "The engine stopped.");
+    CHECK(host.status().state == EngineStatus::Failed);
+
+    host.start(); // the user asks for it
+    fixture.wait(EngineStatus::Running, 3);
+}
+
+TEST_CASE("An engine that ran for long may be started again more often", "[engine]")
+{
+    Fixture      fixture;
+    EngineConfig config = fixture.config("serve");
+    config.stable_after = milliseconds(0);
+    EngineHost host(config, fixture.callback());
+    host.start();
+    for (int i = 1; i <= 3; ++i) {
+        const EngineStatus status = fixture.wait(EngineStatus::Running, i);
+        get(status, "/crash", status.token);
+    }
+    fixture.wait(EngineStatus::Running, 4);
+}
+
+TEST_CASE("The engine is told the open project and asked for newer parts", "[engine]")
+{
+    Fixture                  fixture;
+    std::vector<UpdateCount> counts;
+    EngineConfig             config = fixture.config("serve");
+    config.count_every              = milliseconds(20);
+    const auto on_count             = [&](const UpdateCount &count) {
+        std::lock_guard<std::mutex> lock(fixture.mutex);
+        counts.push_back(count);
+        fixture.changed.notify_all();
+    };
+    const auto wait_total = [&](int total) {
+        std::unique_lock<std::mutex> lock(fixture.mutex);
+        REQUIRE(fixture.changed.wait_for(lock, std::chrono::seconds(20), [&] { return !counts.empty() && counts.back().total == total; }));
+        return counts.back();
+    };
+
+    const auto forget = [&] {
+        std::lock_guard<std::mutex> lock(fixture.mutex);
+        counts.clear();
+    };
+
+    SECTION("also after it was started again")
+    {
+        const std::string path = fs::temp_directory_path().root_path().generic_string() + "a/p.3mf";
+        EngineHost        host(config, fixture.callback(), on_count);
+        host.start();
+        CHECK(wait_total(0).projects.empty());
+        host.set_project(path, false, true);
+        CHECK(wait_total(1).projects == std::map<std::string, int>{ { path, 1 } });
+        std::this_thread::sleep_for(milliseconds(200));
+        CHECK(counts.size() == 2); // the same answer comes once
+        const EngineStatus first = host.status();
+        forget();
+        get(first, "/crash", first.token);
+        fixture.wait(EngineStatus::Running, 2);
+        CHECK(wait_total(1).projects.size() == 1);
+        host.set_project("", true, true);
+        wait_total(0);
+    }
+    SECTION("an engine that does not know these messages keeps running")
+    {
+        config.command[1] = "old";
+        EngineHost host(config, fixture.callback(), on_count);
+        host.start();
+        const EngineStatus running = fixture.wait(EngineStatus::Running);
+        host.set_project("", false, false);
+        std::this_thread::sleep_for(milliseconds(300));
+        CHECK(counts.empty());
+        CHECK(get(running, "/api/health", running.token) == 200);
+    }
+}
+
+TEST_CASE("Engines that do not start are reported", "[engine]")
+{
+    Fixture      fixture;
+    EngineConfig config = fixture.config("serve");
+    std::string  expected;
+    SECTION("dies") { config.command[1] = "die"; expected = "The engine stopped while starting."; }
+    SECTION("says nothing") { config.command[1] = "silent"; config.start_timeout = milliseconds(300); expected = "The engine did not start in time."; }
+    SECTION("says something else") { config.command[1] = "garbage"; expected = "The engine sent an unexpected answer."; }
+    SECTION("closes its output") { config.command[1] = "closed"; expected = "The engine sent an unexpected answer."; }
+    SECTION("writes without end") { config.command[1] = "endless"; expected = "The engine sent an unexpected answer."; }
+    SECTION("cannot prove that it got the token") { config.command[1] = "impostor"; config.start_timeout = milliseconds(500); expected = "The engine does not answer."; }
+    SECTION("speaks another protocol") { config.command[1] = "other-protocol"; expected = "The engine does not fit this version of the app."; }
+    SECTION("is not there") { config.command[0] += "-missing"; }
+    EngineHost host(config, fixture.callback());
+    host.start();
+    const EngineStatus failed = fixture.wait(EngineStatus::Failed);
+    CHECK_FALSE(failed.message.empty());
+    std::ifstream     log(fixture.log.string());
+    std::stringstream text;
+    text << log.rdbuf();
+    CHECK(text.str().find("got the token") == std::string::npos);
+    if (!expected.empty())
+        CHECK(failed.message == expected);
+}
+
+TEST_CASE("The first line may come in pieces", "[engine]")
+{
+    Fixture    fixture;
+    EngineHost host(fixture.config("two-pieces"), fixture.callback());
+    host.start();
+    CHECK(fixture.wait(EngineStatus::Running).data_folder == "/stub/data");
+    std::lock_guard<std::mutex> lock(fixture.mutex);
+    CHECK(fixture.seen.size() == 2); // started once
+}
+
+TEST_CASE("An engine that cannot prove itself yet still works", "[engine]")
+{
+    Fixture    fixture;
+    EngineHost host(fixture.config("old"), fixture.callback());
+    host.start();
+    CHECK(fixture.wait(EngineStatus::Running).data_folder.empty());
+}
+
+TEST_CASE("A closed output does not keep the processor busy", "[engine]")
+{
+    std::string error;
+    Fixture     fixture;
+    auto        child = ChildProcess::start({ ONSLICER_STUB_ENGINE, "closed" }, fixture.log, error);
+    REQUIRE(child);
+    REQUIRE(child->write_line(random_token()));
+    std::string line;
+    const auto  end = std::chrono::steady_clock::now() + milliseconds(5000);
+    while (child->can_read_line() && std::chrono::steady_clock::now() < end)
+        CHECK_FALSE(child->read_line(line, milliseconds(100)));
+    CHECK_FALSE(child->can_read_line());
+    CHECK(child->running());
+}
+
+TEST_CASE("The proof is the one of the contract", "[engine]")
+{
+    CHECK(engine_proof(std::string(64, 'a'), std::string(64, '0')) == "2539ae8a14bf0e20b297afe87d8270433dde47ab279dd9c3349d476b632d1f3d");
+}
+
+TEST_CASE("An engine that will not leave is killed", "[engine]")
+{
+    Fixture      fixture;
+    EngineConfig config = fixture.config("ignore-eof");
+    config.stop_grace   = milliseconds(200);
+    EngineHost host(config, fixture.callback());
+    host.start();
+    const EngineStatus running = fixture.wait(EngineStatus::Running);
+    host.stop();
+    CHECK(get(running, "/api/health", running.token) == 0);
+}
+
+TEST_CASE("Unexpected output does not block the engine", "[engine]")
+{
+    Fixture    fixture;
+    EngineHost host(fixture.config("chatty"), fixture.callback());
+    host.start();
+    const EngineStatus running = fixture.wait(EngineStatus::Running);
+    int                answer  = 0;
+    for (int i = 0; i < 200 && answer != 200; ++i) {
+        answer = get(running, "/chat-done", running.token);
+        std::this_thread::sleep_for(milliseconds(25));
+    }
+    CHECK(answer == 200);
+}
+
+TEST_CASE("The log names each stage of stopping", "[engine]")
+{
+    const bool               stubborn = GENERATE(false, true);
+    Fixture                  fixture;
+    std::mutex               mutex;
+    std::vector<std::string> lines;
+    EngineConfig             config = fixture.config(stubborn ? "ignore-eof" : "serve");
+    if (stubborn)
+        config.stop_grace = milliseconds(200);
+    config.log = [&](const std::string &text) {
+        std::lock_guard<std::mutex> lock(mutex);
+        lines.push_back(text);
+    };
+    EngineHost host(config, fixture.callback());
+    host.start();
+    fixture.wait(EngineStatus::Running);
+    host.stop();
+    host.stop(); // nothing more to do, nothing more to say
+    if (stubborn)
+        CHECK(lines == std::vector<std::string>{ "engine: asked to stop", "engine: input closed", "engine: did not exit in time, killing it", "engine: killed", "engine: its thread has ended" });
+    else
+        CHECK(lines == std::vector<std::string>{ "engine: asked to stop", "engine: input closed", "engine: exited", "engine: its thread has ended" });
+}
+
+TEST_CASE("Stopping while the engine starts", "[engine]")
+{
+    Fixture    fixture;
+    EngineHost host(fixture.config("silent"), fixture.callback());
+    host.start();
+    const auto before = std::chrono::steady_clock::now();
+    host.stop();
+    CHECK(std::chrono::steady_clock::now() - before < milliseconds(2500));
+    std::lock_guard<std::mutex> lock(fixture.mutex);
+    for (const EngineStatus &status : fixture.seen)
+        CHECK(status.state == EngineStatus::Starting);
+}
+
+#ifndef _WIN32
+TEST_CASE("The engine ends when the app is killed, even with another child of the app alive", "[engine]")
+{
+    Fixture fixture;
+    int     report[2];
+    REQUIRE(::pipe(report) == 0);
+    const pid_t app = ::fork();
+    REQUIRE(app >= 0);
+    if (app == 0) {
+        std::string error, line;
+        auto        engine = ChildProcess::start({ ONSLICER_STUB_ENGINE, "serve" }, fixture.log, error);
+        long        id     = -1;
+        if (engine && engine->write_line(random_token()) && engine->read_line(line, milliseconds(5000)))
+            id = engine->id();
+        // Started after the engine: must not hold on to the engine's stdin.
+        const pid_t other = ::fork();
+        if (other == 0) {
+            ::execl("/bin/sleep", "sleep", "10", static_cast<char *>(nullptr));
+            ::_exit(1);
+        }
+        ::usleep(300 * 1000);
+        const ssize_t count = ::write(report[1], &id, sizeof(id));
+        (void) count;
+        ::raise(SIGKILL);
+    }
+    long engine = -1;
+    REQUIRE(::read(report[0], &engine, sizeof(engine)) == ssize_t(sizeof(engine)));
+    ::waitpid(app, nullptr, 0);
+    REQUIRE(engine > 0);
+    bool gone = false;
+    for (int i = 0; i < 100 && !gone; ++i) {
+        gone = ::kill(pid_t(engine), 0) != 0;
+        ::usleep(50 * 1000);
+    }
+    CHECK(gone);
+    ::close(report[0]);
+    ::close(report[1]);
+}
+#endif
