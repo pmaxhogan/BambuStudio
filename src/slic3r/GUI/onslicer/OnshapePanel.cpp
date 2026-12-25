@@ -14,6 +14,7 @@
 #include "libslic3r/Model.hpp"
 #include "libslic3r/Utils.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
+#include "slic3r/GUI/GUI_ObjectList.hpp"
 #include "slic3r/GUI/I18N.hpp"
 #include "slic3r/GUI/MainFrame.hpp"
 #include "slic3r/GUI/Notebook.hpp"
@@ -381,6 +382,8 @@ void OnshapePanel::test_action(const std::string &id, const std::string &action)
         plater->undo();
     else if (action == "redo")
         plater->redo();
+    else if (action == "delete" && !plater->model().objects.empty()) // the last object
+        wxGetApp().obj_list()->delete_from_model_and_list(itObject, int(plater->model().objects.size()) - 1, 0); // as the Delete key does
     else if (action == "save" && !plater->get_project_filename(".3mf").empty()) // else it asks for a name
         plater->save_project();
     else if (action != "objects" && action != "links" && action != "updates")
