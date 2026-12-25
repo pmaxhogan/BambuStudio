@@ -47,7 +47,7 @@
       "projectPath": "absolute path of the open project",
       "parts": [{ "file": "absolute path of a mesh beside the project", "copies": 1, "link": { "note": "the entry for links[] in link.json" } }],
       "oneObject": "name of one object that gets all files as parts, or null for one object per file",
-      "note": "Ends with host.applyResult, as host.reloadLinked does. Each copy is an object of its own, and all copies belong to the link. A link that already has a part in the project is refused."
+      "note": "Ends with host.applyResult, as host.reloadLinked does. Each copy is an object of its own, and all copies belong to the link. A link that already has a part in the project is refused. A link of the project with the same request_key and no part is removed, in the same undo step. mesh_file must differ from that of every link that stays."
     },
     "host.notify": { "level": "info | warning | error", "title": "text", "text": "text" },
     "host.focus": { "note": "Nothing happens while a dialog is open, or when it was less than 4 seconds ago. The same is true for toFront." },

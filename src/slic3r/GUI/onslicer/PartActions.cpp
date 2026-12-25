@@ -9,6 +9,7 @@
 
 #include "libslic3r/Model.hpp"
 #include "onslicer/shell/FreePlace.hpp"
+#include "onslicer/shell/LinkFile.hpp"
 #include "slic3r/GUI/GLCanvas3D.hpp"
 #include "slic3r/GUI/GUI.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
@@ -195,6 +196,12 @@ json add_parts(Plater &plater, const HostMessage &message)
     {
         Plater::TakeSnapshot snapshot(&plater, "Add parts from Onshape");
         try {
+            // Before the new parts are there: a link without a part would be found again by the name of its file. In the undo step.
+            std::vector<std::string> entries;
+            for (const auto &part : message.parts)
+                entries.push_back(part.link.dump());
+            ::Onslicer::drop_replaced_links(::Onslicer::link_file(plater.model().get_auxiliary_file_temp_path()), entries,
+                                            [&plater](const std::string &id) { return !find_link(plater, id).empty(); });
             if (message.one_object.empty()) {
                 for (; at < models.size(); ++at)
                     if (!set_link(plater, message.parts[at].link.dump(), add_objects(plater, { models[at].objects.front() }, {}, message.parts[at].copies), error))
