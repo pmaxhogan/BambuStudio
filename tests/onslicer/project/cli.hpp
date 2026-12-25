@@ -76,7 +76,7 @@ inline Run run_exactly(const std::vector<std::string> &args)
     child.wait();
     const Run result{ child.exit_code(), Json::parse(text) };
     CHECK(result.json.begin().key() == "contract");
-    CHECK(result.json["contract"] == 5);
+    CHECK(result.json["contract"] == 6);
     return result;
 }
 inline Run run(std::vector<std::string> args, const Folder &folder)

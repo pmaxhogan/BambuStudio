@@ -6,9 +6,12 @@
 
 #include "libslic3r/onslicer/MeshFingerprint.hpp"
 
+#include <map>
 #include <set>
 
 namespace Onslicer {
+
+struct Part;
 
 extern const char *const ProjectIdName; // of the model metadata
 
@@ -33,12 +36,20 @@ public:
     {
         std::string guid, name;
     };
-    // Position in links, by a guid that is bound to it or else by the name of its mesh file. -1 = none.
-    int         find(const PartRef &part) const;
+    // Position in links: the one that was assigned, or by a guid that is bound to it, or else by the name of its mesh file.
+    // -1 = none.
+    int         find(const Part &part) const;
     int         find_bound(const std::string &guid) const; // only by guid
-    // This part has the name by chance: find() does not go by the name for it.
-    void        leave_out(const std::string &guid);
-    bool        is_left_out(const std::string &guid) const;
+    // For a part of the project, which must stay where it is in memory. leave_out(): it has the name by chance, so find()
+    // does not go by the name for it. assign(): it belongs to this link.
+    void        leave_out(const Part &part);
+    bool        is_left_out(const Part &part) const;
+    void        assign(const Part &part, int link);
+    // Somebody has said that the part with this guid is not the one of the link.
+    bool        is_not_this(int link, const std::string &guid) const;
+    void        add_not_this(int link, const std::string &guid);
+    bool        has_known_a_part(int link) const; // also one that is gone, or such an answer
+    void        forget_parts(int link);           // but not those answers
     int         find_file(const std::string &mesh_file) const;
     int         find_key(const std::string &id_or_mesh_file) const; // as in the record of a cut
     int         count() const { return m_managed && m_data.contains("links") ? int(m_data.at("links").size()) : 0; }
@@ -49,6 +60,8 @@ public:
     std::string new_source_entry(int link) const; // where a new copy goes
     // For links that do not say where the copy is: what `before`, the link data in the project, says. True if any did.
     bool        inherit_source_entries(const LinkData &before);
+    // The caller does not have to know which parts are not the one of a link. An entry without `bind` gets all of it.
+    bool        inherit_binding(const LinkData &before);
     // For links that are new to the project: until now it kept the mesh file under the name of the part. `entries` of the archive.
     bool        adopt_source_entries(const LinkData &before, const std::vector<std::string> &entries);
 
@@ -64,7 +77,8 @@ private:
 
     Json m_data;
     bool m_managed = false;
-    std::set<std::string> m_left_out; // guids in lower case
+    std::set<const Part *>      m_left_out;
+    std::map<const Part *, int> m_assigned;
 };
 
 } // namespace Onslicer

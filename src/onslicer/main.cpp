@@ -43,6 +43,8 @@ update:
   --when-unsure apply|skip   the answer when a part changed so much that its cut may be in the wrong place
   --same-part <link>=yes:<id>, or no
                              whether a new body is a part of a split that is gone, after a large change; id: replaced_id in the question
+  --same-name <link>=yes:<id>, or no:<id>
+                             whether a part that only has the name of a linked one is that part, for each part in the question
   --reading <link>=<n>       which of the listed readings of an old cut is right; without a link: <mesh file>=<n>
 
 create and update:
@@ -71,8 +73,8 @@ nothing was written: 1 error; 2 wrong usage; 3 refused, see "findings"; 4 needs 
 namespace {
 
 // See onslicer/CLI.md. A new feature gets a new number, unless no version with the present one was given to anybody.
-constexpr int     Contract   = 5;
-const char *const Features[] = { "add", "new-bodies", "old-splits", "one-object", "parent-pid", "reading", "same-part", "split", "strip", "when-unsure" };
+constexpr int     Contract   = 6;
+const char *const Features[] = { "add", "new-bodies", "old-splits", "one-object", "parent-pid", "reading", "same-name", "same-part", "split", "strip", "when-unsure" };
 
 struct UsageError : Error
 {
@@ -248,6 +250,14 @@ int run(int argc, char **argv)
             if (answer != "no" && !yes)
                 throw UsageError("--same-part needs <link>=no or <link>=yes:<id>, with replaced_id from the question");
             update_options.same_parts.emplace_back(part, yes ? answer.substr(4) : answer);
+        } else if (arg == "--same-name") {
+            only({ "update" });
+            const auto [link, answer] = split(arg, value(), true);
+            const bool yes            = answer.rfind("yes:", 0) == 0;
+            const std::string id      = yes ? answer.substr(4) : answer.rfind("no:", 0) == 0 ? answer.substr(3) : "";
+            if (id.size() != 16 || id.find_first_not_of("0123456789abcdef") != std::string::npos)
+                throw UsageError("--same-name needs <link>=yes:<id> or <link>=no:<id>, with the id of the part from the question");
+            update_options.same_names.push_back({ link, id, yes });
         } else if (arg == "--reading") {
             only({ "update" });
             const auto [part, number] = split(arg, value(), true);

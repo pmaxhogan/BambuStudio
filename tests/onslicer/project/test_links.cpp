@@ -169,7 +169,9 @@ TEST_CASE("Link data that is refused", "[onslicer][links]")
     CHECK_THROWS_WITH(LinkData(link_data({ make_link("l_a", "a.stl"), make_link("l_b", "A.stl") })), Catch::Contains("same mesh file"));
     CHECK_THROWS_WITH(LinkData(link_data({ make_link("l_a", "a.stl"), make_link("l_a", "b.stl") })), Catch::Contains("same id"));
     CHECK_FALSE(LinkData("{\"a\":1}").managed());
-    CHECK(LinkData(link_data({ make_link("l_a", "a.stl") })).find({ "", "A.STL" }) == 0);
+    Part part;
+    part.name = "A.STL";
+    CHECK(LinkData(link_data({ make_link("l_a", "a.stl") })).find(part) == 0);
 }
 
 TEST_CASE("The name of a source file is not a link", "[onslicer][links]")
@@ -382,8 +384,8 @@ TEST_CASE("A part that only has the name of a linked one is left alone and named
         left += f["code"] == "same-name-not-linked";
     CHECK(left == 1);
 
-    // When the link knows none of the parts, only the name is left.
-    bind({ "gone" });
+    // When the link never knew a part, only the name is left. See test_same_name.cpp for one that is gone.
+    bind(Json::array());
     CHECK(inspect(project, {})["links"][0]["parts"].size() == 4);
     CHECK(inspect(project, {})["links"][0]["same_name"].empty());
 }
