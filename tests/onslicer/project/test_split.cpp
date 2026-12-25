@@ -1302,3 +1302,76 @@ TEST_CASE("The link of a piece that stays as it is keeps its version when anothe
     if (new_data)
         CHECK(links[1]["applied"]["sig"] == "e:2");
 }
+
+TEST_CASE("A piece that stays does not hold back the link of parts that have the new shape already", "[onslicer][split][cuts][links]")
+{
+    // From a.stl the project has a recorded part, and both halves of a body that is in the file twice. Nobody recorded that cut.
+    const auto hook = [](double x) {
+        return RT::moved(RT::operator+(RT::operator+(RT::box({ 0., 0., 0. }, { 20., 12., 6. }), RT::box({ 0., 0., 3. }, { 5., 8., 30. })), RT::box({ 3., 0., 20. }, { 9., 4., 24. })), { x, 0., 0. });
+    };
+    const auto        file_of = [&](double height) { return all_of({ tall(height), hook(100.), hook(140.) }); };
+    const std::string key     = GENERATE(as<std::string>{}, "a.stl", "l_a"); // both can be in the record
+    const bool        newer   = GENERATE(false, true);                       // the recorded part changes as well
+    INFO("recorded as " << key << ", the recorded part changes " << newer);
+    const Folder     folder;
+    const TempFolder scratch;
+    set_temporary_dir(scratch.path());
+    RT::Project  project;
+    ModelObject *object           = project.import("a.stl", { file_of(20.) });
+    object->name                  = "a.stl";
+    object->volumes.front()->name = "a.stl";
+    object->instances.front()->set_offset(Vec3d(60., 60., 20.));
+    project.files = { { key, file_of(20.) } };
+    project.split(object);
+    REQUIRE(project.recorded.can_refresh);
+    while (object->volumes.size() > 1)
+        object->delete_volume(object->volumes.size() - 1);
+    REQUIRE(Recut::save_recipe(project.model, project.recipe).ok); // before the cut
+    project.files.clear();
+    for (const auto &[name, mesh, x] : { std::make_tuple("a.stl", hook(0.), 200.), std::make_tuple("b.stl", RT::bracket(), 130.) }) {
+        ModelObject *other           = project.import(name, { mesh });
+        other->name                  = name;
+        other->volumes.front()->name = name;
+        other->instances.front()->set_offset(Vec3d(x, 160., 20.));
+    }
+    Recut::CutCall call;
+    ModelObject   *whole = project.model.objects[1];
+    call.C               = RT::plane_at(whole->instance_bounding_box(0, true).center() - Vec3d(0., 0., 4.), Transform3d::Identity());
+    call.attributes      = RT::Attrs(RT::Attr::KeepUpper) | RT::Attr::KeepLower;
+    int op               = -1;
+    project.cut(whole, call, op);
+    REQUIRE(project.model.objects.size() == 4);
+
+    const auto data = [](const std::string &version) {
+        Json out{ { "schema", "onslicer.link/1" }, { "project_id", "p_1" }, { "links", Json::array() } };
+        for (const char *id : { "a", "b" })
+            out["links"].push_back(Json{ { "id", std::string("l_") + id }, { "mesh_file", std::string(id) + ".stl" }, { "applied", { { "sig", version } } } });
+        return out;
+    };
+    const std::string kept = "Auxiliaries/Onshape/src/l_a.stl", old = folder.stl("a.stl", file_of(20.), "old");
+    ZipChanges        changes;
+    Json              links                    = data("e:1");
+    links["links"][0]["applied"]["src_entry"] = kept;
+    changes.add[kept]                          = read_file(old);
+    changes.add[LinkDataEntry]                 = links.dump();
+    const std::string path                     = folder.file("p.3mf");
+    rewrite_zip(ZipReader(save(project.model, folder.file("app.3mf"))), path, changes);
+    REQUIRE(read_cut_record(Project(path)).files.count(key));
+
+    UpdateOptions     options;
+    const std::string stl    = folder.stl("a.stl", file_of(newer ? 26. : 20.), "new");
+    options.replacements     = { { stl, {} }, { folder.stl("b.stl", RT::operator+(RT::bracket(), RT::box({ 55., 8., 8. }, { 63., 18., 20. }))), {} } };
+    options.extras.link_data = data("e:2").dump();
+    const Json result        = update(path, options);
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    REQUIRE(finding_at(result, "split-part-left", "warn"));
+    const Project is(path);
+    const Json    after = Json::parse(is.zip().read(LinkDataEntry))["links"];
+    INFO(after.dump(1));
+    CHECK(after[0]["applied"]["sig"] == "e:2");
+    CHECK(after[0]["applied"].contains("fp"));
+    CHECK(after[1]["applied"]["sig"] == "e:2");
+    REQUIRE(is.zip().has(kept));
+    CHECK(is.zip().read(kept) == read_file(stl));
+}

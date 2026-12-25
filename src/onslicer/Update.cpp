@@ -648,11 +648,17 @@ private:
     }
 
     // A file whose pieces all stay as they are is not the one that they are made from now. So its link and the mesh that the
-    // project keeps for it stay, too: the next update needs them.
+    // project keeps for it stay, too: the next update needs them. Recorded parts of it that are not in the plan have the new
+    // shape already, and then the file is theirs.
     void forget_left_files()
     {
-        const auto is_left = [this](const CutFile &file) {
-            if (std::any_of(m_cuts.solids.begin(), m_cuts.solids.end(), [&file](const CutSummary &solid) { return solid.file == file.name; }))
+        std::set<std::string> recorded;
+        for (const Object &object : m_project.objects())
+            for (const Part &part : object.parts)
+                if (const auto known = m_record.file_of_guid.find(part.uuid); known != m_record.file_of_guid.end())
+                    recorded.insert(known->second);
+        const auto is_left = [this, &recorded](const CutFile &file) {
+            if (recorded.count(file.name) || std::any_of(m_cuts.solids.begin(), m_cuts.solids.end(), [&file](const CutSummary &solid) { return solid.file == file.name; }))
                 return false;
             bool any = false;
             for (const SelectedPiece &s : m_selected_pieces)
