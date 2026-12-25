@@ -72,7 +72,7 @@ InstallProblem install_problem(const std::filesystem::path &installed);
 // <folder of the app>/.onslicer-update. On the same disk as the app, because the exchange is a rename. Holds everything
 // an update needs, and the old app until the new one has come up.
 std::filesystem::path state_folder(const std::filesystem::path &installed);
-// Empties and creates it. Refuses a folder that was not made here.
+// Empties and creates it. Refuses a link and a folder that was not made here, except an empty one.
 bool prepare_state_folder(const std::filesystem::path &state, std::string &error);
 void remove_state_folder(const std::filesystem::path &state);
 
@@ -82,8 +82,9 @@ std::optional<std::filesystem::path> unpack(const std::filesystem::path &package
 // Runs the unpacked app with --help: it is complete and this system lets it start.
 bool starts(const std::filesystem::path &app, std::string &error);
 
-// Windows: what the user keeps in the app's folder would leave with the old app. Names of such files, else empty.
-std::string foreign_files(const std::filesystem::path &installed, const std::filesystem::path &fresh);
+// Its helper has this build number. An installed version cannot be repaired by a later release, so a package with another
+// build inside than the manifest says is refused.
+bool has_build(const std::filesystem::path &app, int build, std::string &error);
 
 // Copies the helper out of the app. Only the bytes: a copy with all attributes would keep the mark of a browser download,
 // and macOS could refuse to run it on its own.
@@ -92,12 +93,31 @@ bool copy_helper(const std::filesystem::path &from, const std::filesystem::path 
 // Everything between the click and the restart. The plan is ready for start_helper().
 std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release, const std::filesystem::path &installed, const Progress &progress, std::string &error);
 
+// How the new and the old app are started. They may have different names.
+void set_launch(SwapPlan &plan, const std::vector<std::string> &app_arguments);
+
 // Last action before the app quits. `app_arguments` are for the new app.
 bool start_helper(SwapPlan plan, const std::vector<std::string> &app_arguments, std::string &error);
 
-// At start: tells a waiting helper that this version is up. Returns the reason when the last update failed. Leaves the
-// folder, because the helper may still run: remove_state_folder() a while later.
-std::string report_started(const std::filesystem::path &installed);
+// The update is not done after all. report_started() of the next start returns the reason.
+void give_up(const SwapPlan &plan, const std::string &reason);
+
+// At start: tells a waiting helper that this build is up. Returns the reason when the last update failed, once. Leaves the
+// folder, because the helper may still run and the old version may still be needed.
+std::string report_started(const std::filesystem::path &installed, int own_build);
+
+// After an update the version before it is kept until the new one has lasted (90 seconds) in two sessions.
+void remember_previous(const std::filesystem::path &installed, int build);
+// At start. The number of the build before, when it is time to offer the way back: two starts ended before they had
+// lasted. Else 0.
+int  session_started(const std::filesystem::path &installed, int own_build);
+// The user quit before the session had lasted, or wants to keep this version: that start does not count.
+void session_ended(const std::filesystem::path &installed, int own_build);
+// True when the folder with the old version can go.
+bool session_lasted(const std::filesystem::path &installed, int own_build);
+// Nothing when there is no version to go back to. The helper has to be copied, see prepare_way_back().
+std::optional<SwapPlan> plan_to_go_back(const std::filesystem::path &installed, int own_build);
+std::optional<SwapPlan> prepare_way_back(const std::filesystem::path &installed, int own_build, std::string &error);
 
 }} // namespace Slic3r::Onslicer
 

@@ -1,9 +1,11 @@
 #include "Swap.hpp"
 
 #include "../process/Process.hpp"
+#include "FileList.hpp"
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -36,41 +38,85 @@ fs::path path_from_utf8(const std::string &text)
 #endif
 }
 
-bool swap_folders(const fs::path &installed, const fs::path &fresh, std::string &error)
+namespace {
+
+// Also true for something that cannot be looked at.
+bool is_there(const fs::path &path)
 {
     std::error_code ec;
-    if (!fs::is_directory(installed, ec) || !fs::is_directory(fresh, ec)) {
-        error = "a folder is missing";
-        return false;
-    }
-#ifdef __APPLE__
-    if (renamex_np(installed.c_str(), fresh.c_str(), RENAME_SWAP) == 0)
-        return true;
-    if (errno != ENOTSUP) { // else a disk format without this call
-        error = std::strerror(errno);
-        return false;
-    }
-#endif
+    return fs::symlink_status(path, ec).type() != fs::file_type::not_found;
+}
+
+fs::path aside_of(const fs::path &fresh)
+{
     fs::path aside = fresh;
     aside += ".old";
-    fs::rename(installed, aside, ec);
-    if (ec) {
-        error = "moving the old app: " + ec.message();
-        return false;
+    return aside;
+}
+
+// Again and again until `action` returns true or the time is over. At least once.
+template<class Action> bool within(double seconds, double pause, Action &&action)
+{
+    const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
+    while (!action()) {
+        if (std::chrono::steady_clock::now() >= end) return false;
+        sleep_seconds(pause);
     }
-    fs::rename(fresh, installed, ec);
-    if (ec) {
-        error = "moving the new app: " + ec.message();
-        std::error_code back;
-        for (int i = 0; i < 100; ++i) {
-            fs::rename(aside, installed, back);
-            if (!back) break;
-            sleep_seconds(0.1);
+    return true;
+}
+
+} // namespace
+
+bool swap_folders(const fs::path &installed, const fs::path &fresh, std::string &error, double patience, const Rename &given)
+{
+    const Rename    rename = given ? given : Rename([](const fs::path &from, const fs::path &to, std::error_code &ec) { fs::rename(from, to, ec); });
+    const fs::path  aside  = aside_of(fresh);
+    std::error_code ec;
+    // An earlier call stopped after the first rename: go on there.
+    const bool half_done = !is_there(installed) && is_there(aside) && is_there(fresh);
+    if (!half_done) {
+        // An earlier call stopped before the last rename.
+        if (is_there(aside) && is_there(installed) && !is_there(fresh)) rename(aside, fresh, ec);
+        else if (is_there(aside) && !is_there(installed)) rename(aside, installed, ec);
+        if (ec) {
+            error = "moving a folder: " + ec.message();
+            return false;
         }
-        if (back) error += "; the old app is in " + path_to_utf8(aside);
-        return false;
+        if (!fs::is_directory(installed, ec) || !fs::is_directory(fresh, ec)) {
+            error = "a folder is missing";
+            return false;
+        }
+#ifdef __APPLE__
+        if (!given) {
+            if (renamex_np(installed.c_str(), fresh.c_str(), RENAME_SWAP) == 0)
+                return true;
+            if (errno != ENOTSUP) { // else a disk format without this call
+                error = std::strerror(errno);
+                return false;
+            }
+        }
+#endif
+        rename(installed, aside, ec);
+        if (ec) {
+            error = "moving the installed app: " + ec.message();
+            return false;
+        }
     }
-    fs::rename(aside, fresh, ec);
+    // There is no app now. Either of the two may take the place.
+    bool done = false;
+    if (!within(patience, 0.1, [&] {
+            std::error_code back;
+            rename(fresh, installed, ec);
+            done = !ec;
+            if (ec) error = "moving the other app: " + ec.message();
+            if (ec) rename(aside, installed, back);
+            return !ec || !back;
+        }))
+        error += "; neither version could be moved back";
+    if (!done)
+        return false;
+    // Only the name. swap_folders() and its callers also know the other one.
+    within(std::min(patience, 2.), 0.1, [&] { rename(aside, fresh, ec); return !ec; });
     return true;
 }
 
@@ -88,44 +134,73 @@ bool run_swap(const SwapPlan &plan)
         return result == "updated";
     };
     const bool with_open = !plan.launch.empty() && plan.launch.front() == "/usr/bin/open"; // macOS: `open -W ...`, not the app itself
-    auto start_old = [&] {
+    // Not the helper's own folder, which is removed later.
+    const std::string folder    = path_to_utf8(plan.installed);
+    auto              start_old = [&] {
         std::string              error;
         ChildProcess             app;
         std::vector<std::string> launch = plan.launch;
         if (with_open) launch.erase(std::remove(launch.begin(), launch.end(), "-W"), launch.end()); // nobody waits for it
-        if (!app.start(launch, error)) log("the old app did not start: " + error);
+        if (!launch.empty()) launch.front() = plan.old_program;
+        if (!app.start(launch, error, folder)) log("the old app did not start: " + error);
+    };
+    std::string error;
+    auto        swap = [&] {
+        return within(plan.lock_timeout, 0.5, [&] { return swap_folders(plan.installed, plan.fresh, error, std::min(plan.lock_timeout, 10.), plan.rename); });
+    };
+    // The old app is not where it belongs, and only the user can change that now.
+    auto tell = [&](const std::string &what, const fs::path &old_app) {
+        const std::string text = what + " Your version from before is in this folder:\n\n" + path_to_utf8(old_app) + "\n\nIts place is:\n\n" + path_to_utf8(plan.installed) +
+                                 "\n\nClose other programs that use these folders and move it there, or restart the computer first. (" + error + ")";
+        log(text);
+        if (plan.tell) plan.tell(text);
     };
     std::error_code ec;
-    fs::remove(plan.state / STARTED_FILE, ec);
+    const fs::path  started = plan.state / STARTED_FILE;
     fs::remove(plan.state / RESULT_FILE, ec);
 
     log("waiting for process " + std::to_string(plan.pid));
-    for (double waited = 0.; process_is_running(plan.pid); waited += 0.1) {
-        if (waited > plan.quit_timeout) // Still in use: nothing may be touched, and nothing started.
-            return finish("failed: the app did not quit");
-        sleep_seconds(0.1);
+    if (!within(plan.quit_timeout, 0.1, [&] { return !process_is_running(plan.pid); })) // Still in use: nothing may be touched, and nothing started.
+        return finish("failed: the app did not quit");
+    // Another window, or the same app opened again while it quit. It would lose the files it runs from.
+    if (!within(plan.lock_timeout, 0.5, [&] { return processes_in(folder).empty(); }))
+        return finish("failed: another window of the app was open");
+    if (const std::string reason = why_not_replaceable(plan.installed); !reason.empty()) {
+        finish("failed: " + reason);
+        start_old();
+        return false;
     }
 
-    std::string error;
-    bool        swapped = swap_folders(plan.installed, plan.fresh, error);
-    for (double waited = 0.; !swapped && waited < plan.lock_timeout; waited += 0.5) {
-        sleep_seconds(0.5);
-        swapped = swap_folders(plan.installed, plan.fresh, error);
-    }
-    if (!swapped) {
-        const bool result = finish("failed: " + error);
-        start_old();
-        return result;
+    if (!swap()) {
+        // The old app may stand aside. It comes first now.
+        const fs::path aside  = aside_of(plan.fresh);
+        const Rename   rename = plan.rename ? plan.rename : Rename([](const fs::path &from, const fs::path &to, std::error_code &failed) { fs::rename(from, to, failed); });
+        auto           back   = [&] {
+            if (!is_there(plan.installed)) rename(aside, plan.installed, ec);
+            return is_there(plan.installed);
+        };
+        finish("failed: " + error);
+        if (!within(plan.lock_timeout, 0.5, back)) {
+            tell("The update did not work, and there is no app in its place now.", aside);
+            back(); // the message may have been open for a while
+        }
+        if (is_there(plan.installed)) start_old();
+        return false;
     }
     log("swapped");
 
+    auto is_up = [&] {
+        int build = 0;
+        return bool(std::ifstream(started) >> build) && build == plan.build;
+    };
+    fs::remove(started, ec);
     ChildProcess app;
     bool         up = false;
-    if (app.start(plan.launch, error)) {
-        while (!(up = fs::exists(plan.state / STARTED_FILE, ec)) && !app.poll())
+    if (app.start(plan.launch, error, folder)) {
+        while (!(up = is_up()) && !app.poll())
             sleep_seconds(0.2);
         // It may have come up and quit between the two looks.
-        up = up || fs::exists(plan.state / STARTED_FILE, ec);
+        up = up || is_up();
         if (!up) error = "the new version ended with code " + std::to_string(*app.poll()) + " before it was up";
     }
     if (up) {
@@ -134,35 +209,36 @@ bool run_swap(const SwapPlan &plan)
     }
 
     log(error);
-    std::string back;
-    bool        restored = swap_folders(plan.installed, plan.fresh, back);
-    for (double waited = 0.; !restored && waited < plan.lock_timeout; waited += 0.5) {
-        sleep_seconds(0.5);
-        restored = swap_folders(plan.installed, plan.fresh, back);
-    }
-    finish("failed: " + error + (restored ? "" : "; the old version could not be put back: " + back));
-    if (restored) start_old();
+    const std::string why = error;
+    const bool        restored = swap();
+    finish("failed: " + why + (restored ? "" : "; the old version could not be put back: " + error));
+    if (restored)
+        start_old();
+    else
+        tell("The new version does not start, and the old one could not be put back.", is_there(plan.fresh) ? plan.fresh : aside_of(plan.fresh));
     return false;
 }
 
 std::vector<std::string> to_arguments(const std::string &helper, const SwapPlan &plan)
 {
-    std::vector<std::string> out{ helper, std::to_string(plan.pid), path_to_utf8(plan.installed), path_to_utf8(plan.fresh), path_to_utf8(plan.state) };
+    std::vector<std::string> out{ helper, std::to_string(plan.pid), std::to_string(plan.build), path_to_utf8(plan.installed), path_to_utf8(plan.fresh), path_to_utf8(plan.state), plan.old_program };
     out.insert(out.end(), plan.launch.begin(), plan.launch.end());
     return out;
 }
 
 bool from_arguments(const std::vector<std::string> &argv, SwapPlan &plan)
 {
-    if (argv.size() < 6)
+    if (argv.size() < 8)
         return false;
-    char *end      = nullptr;
-    plan.pid       = std::strtol(argv[1].c_str(), &end, 10);
-    plan.installed = path_from_utf8(argv[2]);
-    plan.fresh     = path_from_utf8(argv[3]);
-    plan.state     = path_from_utf8(argv[4]);
-    plan.launch.assign(argv.begin() + 5, argv.end());
-    return *end == 0 && plan.pid > 1 && plan.installed.is_absolute() && plan.fresh.is_absolute() && plan.state.is_absolute();
+    char *end = nullptr, *build_end = nullptr;
+    plan.pid         = std::strtol(argv[1].c_str(), &end, 10);
+    plan.build       = int(std::strtol(argv[2].c_str(), &build_end, 10));
+    plan.installed   = path_from_utf8(argv[3]);
+    plan.fresh       = path_from_utf8(argv[4]);
+    plan.state       = path_from_utf8(argv[5]);
+    plan.old_program = argv[6];
+    plan.launch.assign(argv.begin() + 7, argv.end());
+    return *end == 0 && *build_end == 0 && plan.pid > 1 && plan.build > 0 && plan.installed.is_absolute() && plan.fresh.is_absolute() && plan.state.is_absolute();
 }
 
 }} // namespace Slic3r::Onslicer

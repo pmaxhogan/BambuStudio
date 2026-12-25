@@ -5,29 +5,42 @@
 // itself outside the app, because the app's own folder gets replaced.
 
 #include <filesystem>
+#include <functional>
 #include <string>
+#include <system_error>
 #include <vector>
 
 namespace Slic3r { namespace Onslicer {
 
-// Exchanges two folders on the same disk. macOS does it in one step, so there is no moment without an app. Windows
-// needs two renames; when the second fails, the first is undone. On failure both folders are as they were.
-bool swap_folders(const std::filesystem::path &installed, const std::filesystem::path &fresh, std::string &error);
+using Rename = std::function<void(const std::filesystem::path &from, const std::filesystem::path &to, std::error_code &ec)>;
+
+// Exchanges two folders on the same disk. macOS does it in one step, so there is no moment without an app. Windows needs
+// three renames, over <fresh>.old. When the second one fails, it and the way back are tried in turns for `patience`
+// seconds. A call that finds an exchange half done goes on with it.
+// Tests pass a `rename`; then macOS takes three steps too.
+bool swap_folders(const std::filesystem::path &installed, const std::filesystem::path &fresh, std::string &error, double patience = 10., const Rename &rename = {});
 
 struct SwapPlan
 {
-    long                     pid{0};     // the app that is quitting
-    std::filesystem::path    installed;  // what gets replaced
-    std::filesystem::path    fresh;      // what replaces it. Holds the old app afterwards.
-    std::filesystem::path    state;      // folder for the three files below
-    std::vector<std::string> launch;     // starts the installed app, and ends when that app ends
-    double                   quit_timeout{600.};
-    double                   lock_timeout{60.}; // Windows: other programs keep files open for a moment
+    long                     pid{0};       // the app that is quitting
+    int                      build{0};     // of `fresh`: what it writes into STARTED_FILE
+    std::filesystem::path    installed;    // what gets replaced
+    std::filesystem::path    fresh;        // what replaces it. Holds the old app afterwards.
+    std::filesystem::path    state;        // folder for the three files below
+    std::string              old_program;  // takes the place of launch[0] when the old app is started again
+    std::vector<std::string> launch;       // starts the new app, and ends when that app ends
+
+    // Not passed on the command line.
+    double                                   quit_timeout{600.};
+    double                                   lock_timeout{60.}; // other programs keep files open for a moment
+    Rename                                   rename;            // for tests
+    std::function<void(const std::string &)> tell;              // shows a message when the user has to put something right
 };
 
-// Written by the new app when it is up. Until then the update counts as not finished.
+// Written by the new app when it is up: its build number. Until then the update counts as not finished. An app of
+// another build that is opened in between does not count. Installed versions read and write this, so it has to stay.
 extern const char STARTED_FILE[]; // "started"
-// One line: "updated", or "failed: <why>". In every failure the old app is in place and started again.
+// One line: "updated", or "failed: <why>". In every failure the old app is in place, or `tell` said where it is.
 extern const char RESULT_FILE[]; // "result.txt"
 extern const char LOG_FILE[];    // "log.txt"
 
@@ -35,7 +48,7 @@ extern const char LOG_FILE[];    // "log.txt"
 // the old one. True when the update went through.
 bool run_swap(const SwapPlan &plan);
 
-// onslicer-updater <pid> <installed> <fresh> <state> <launch...>
+// onslicer-updater <pid> <build> <installed> <fresh> <state> <old program> <launch...>
 std::vector<std::string> to_arguments(const std::string &helper, const SwapPlan &plan);
 bool                     from_arguments(const std::vector<std::string> &argv, SwapPlan &plan);
 

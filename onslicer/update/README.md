@@ -5,9 +5,37 @@ package for this system, checks size and SHA-256, unpacks it next to the app, ru
 and quits. `onslicer-updater`, copied out of the running version, then exchanges the two app folders and starts the new
 one. If that one ends before its main window is up, the helper exchanges them again and starts the old one.
 
-Everything is in `.onslicer-update` next to the app until the exchange. The old version stays there until the new one
-has run for about two minutes. A download or an unpacking that is interrupted leaves the app as it was, and the next
-update clears the folder first.
+Everything is in `.onslicer-update` next to the app until the exchange. A download or an unpacking that is interrupted
+leaves the app as it was, and the next update clears the folder first.
+
+The old version stays in that folder until two sessions of the new one have lasted 90 seconds. When two starts ended
+earlier, and the user had not quit in the normal way, the next start offers to go back to the old version.
+
+Nothing is exchanged, and the next start says why, when
+
+- another window of the app is open, or any other program from the app's folder still runs after a minute;
+- the app's folder has files that are not on the list that came with that version (below). They belong to the user, and
+  an update would take them away. This is checked before the download and again right before the exchange;
+- the package has another build in it than the manifest says, no complete list of its files, or a link that leads out.
+
+If other programs keep the folders locked so that neither version can be put in its place, a message names the folder
+where the old version is.
+
+The key `check` in the section `update` of `onslicer/settings.json` in the settings folder turns the check off:
+`"update": { "check": false }`. Then there is no request to GitHub, except after a click on Help > Check for Update.
+
+## What installed versions rely on
+
+An installed version checks the next one, and a later release cannot repair it from outside. So these must stay:
+
+- `onslicer-updater --is-build <number>`: exit code 0 for its own number, else 1. `--version` prints
+  `onslicer-updater <version> build <number>`; the release script reads it.
+- The file `started`: the build number of the version that is up.
+- `onslicer-files.txt`, on macOS in Contents/Resources, else next to the program: UTF-8, one path per line, relative to
+  the app folder, with `/`. Written by `onslicer-updater --write-file-list <app folder>` as the last step before signing.
+  `--check-file-list` compares it with a folder and exits with 1 when a name is missing on either side. Folders named
+  `_CodeSignature` and the files that Finder and Explorer leave are not counted.
+- The hidden test `[github]` in tests/onslicer/update: the packaging runs it to try the certificates.
 
 Upstream's own version check, its question about beta versions and its window for a new version are off. Nothing here
 reads or changes anything of a printer. `onslicer-updater --version` prints its version and build number.
@@ -26,6 +54,9 @@ reads or changes anything of a printer. `onslicer-updater --version` prints its 
   the app's folder is missing. Both versions are then in `.onslicer-update\new`, the old one with `.old` at the end of
   its name. The same goes for a macOS disk that is not APFS.
 - A version that starts but hangs is left alone. When it ends without having come up, the old one returns.
+- A version that comes up once and later always ends before its main window cannot offer the way back. The old version is
+  then still in `.onslicer-update/new`.
+- A file that came with the app and that the user changed is replaced.
 - The app must be in a folder that the user can write to.
 
 ## Measured on macOS 27.2, arm64, app signed ad hoc
