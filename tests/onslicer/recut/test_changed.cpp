@@ -1,13 +1,13 @@
 // The source changed: is the plane still at its CAD position, and do unchanged points stay put?
-#include "cut_recipe_utils.hpp"
+#include "recut_utils.hpp"
 
 #include "libslic3r/TriangleMeshSlicer.hpp"
 #include "libslic3r/TriangleSelector.hpp"
 
 #include <cstdio>
 
-using namespace CutRecipeTest;
-namespace CR = Slic3r::CutRecipe;
+using namespace RecutTest;
+namespace CR = Slic3r::Recut;
 
 namespace {
 
@@ -84,14 +84,13 @@ void paint_everything(ModelVolume &v)
 
 } // namespace
 
-TEST_CASE("Unchanged CAD points keep their world position after a reload", "[cut_recipe][changed]")
+TEST_CASE("Unchanged CAD points keep their world position after a reload", "[recut][changed]")
 {
-    enum Mechanism { Replay, View };
     struct Tally { int updates { 0 }, points { 0 }, alone { 0 }, instance_changed_alone { 0 }, instance_changed_other { 0 }, volume_changed { 0 }; double moved { 0. }, plane { 0. }; };
-    Tally tally[2];
+    Tally t;
 
     const std::vector<Variant> all = variants();
-    for (Mechanism mechanism : { Replay, View })
+    {
         for (const Variant &variant : all)
             for (uint64_t seed = 0; seed < 12; ++seed) {
                 Rng          rng(seed);
@@ -132,14 +131,16 @@ TEST_CASE("Unchanged CAD points keep their world position after a reload", "[cut
                     }
                 }
 
-                CR::Sources changed;
-                changed[project.sources.begin()->first] = variant.mesh;
-                const CR::Pieces replayed = CR::replay(project.journal, changed);
-                const PointSet   old_cad(mapped_vertices(project.sources.begin()->second, Transform3d::Identity()));
+                CR::SourceFiles changed { { project.files.begin()->first, variant.mesh } };
+                CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, changed);
+                INFO(variant.name << ", seed " << seed);
+                REQUIRE(plan.can_apply() == (variant.name != "unchanged"));
+                REQUIRE(plan.pieces.size() == (plan.can_apply() ? 2 : 0));
+                const PointSet   old_cad(mapped_vertices(project.files.begin()->second, Transform3d::Identity()));
 
                 for (const LivePiece &p : live_pieces(project)) {
-                    INFO(variant.name << ", seed " << seed << ", mechanism " << int(mechanism) << ", output " << p.output);
-                    const CR::Output &out     = project.journal.ops[0].outputs[p.output];
+                    INFO(variant.name << ", seed " << seed << ", output " << p.output);
+                    const CR::Output &out     = project.recipe.journal.ops[0].outputs[p.output];
                     const Vec3d       c_old   = out.gens.back().c;
                     const std::string guid    = p.volume->part_guid(), name = p.volume->name;
                     const size_t      volumes = p.object->volumes.size();
@@ -156,14 +157,13 @@ TEST_CASE("Unchanged CAD points keep their world position after a reload", "[cut
                         before.emplace_back(world_vertices(*p.object, *p.volume, i));
 
                     ModelVolume *live = p.volume;
-                    if (mechanism == Replay) {
-                        const auto it = replayed.find({ 0, p.output });
-                        REQUIRE(it != replayed.end());
-                        live = CR::swap_volume(*p.object, index, it->second, c_old);
-                    } else
-                        CR::refresh_volume(*live, CR::apply_view(CR::derive_view(project.journal, 0, p.output), variant.mesh), c_old);
-
-                    Tally &t = tally[mechanism];
+                    if (plan.can_apply()) {
+                        // One piece at a time, so that the state before it is at hand.
+                        CR::RefreshPlan one = plan;
+                        one.pieces.erase(std::remove_if(one.pieces.begin(), one.pieces.end(), [&](const CR::PiecePlan &q) { return q.volume_id != p.volume->id(); }), one.pieces.end());
+                        CR::Recipe recipe = project.recipe;
+                        REQUIRE(CR::apply_refresh(project.model, recipe, one).ok);
+                    }
                     ++t.updates;
                     t.alone += volumes == 1;
                     bool instance_changed = false;
@@ -205,17 +205,15 @@ TEST_CASE("Unchanged CAD points keep their world position after a reload", "[cut
                     (volumes == 1 ? t.instance_changed_alone : t.instance_changed_other) += instance_changed;
                 }
             }
-    std::printf("\n%-10s %8s %8s %12s %12s %22s %22s %10s\n", "mechanism", "updates", "points", "max move mm", "plane off mm", "inst chg, one volume", "inst chg, more", "V chg");
-    for (int m : { 0, 1 }) {
-        std::printf("%-10s %8d %8d %12.2e %12.2e %12d of %6d %12d of %6d %10d\n", m ? "view" : "replay", tally[m].updates, tally[m].points, tally[m].moved, tally[m].plane, tally[m].instance_changed_alone, tally[m].alone, tally[m].instance_changed_other, tally[m].updates - tally[m].alone, tally[m].volume_changed);
-        CHECK(tally[m].points > 1000);
-        CHECK(tally[m].moved < 2e-3);
-        CHECK(tally[m].plane < 2e-3);
     }
-    CHECK(tally[View].instance_changed_alone + tally[View].instance_changed_other == 0);
+    std::printf("\n%d updates, %d points, largest move %.2e mm, plane off %.2e mm, instances changed %d, volume matrices changed %d\n", t.updates, t.points, t.moved, t.plane, t.instance_changed_alone + t.instance_changed_other, t.volume_changed);
+    CHECK(t.points > 1000);
+    CHECK(t.moved < 2e-3);
+    CHECK(t.plane < 2e-3);
+    CHECK(t.instance_changed_alone + t.instance_changed_other == 0);
 }
 
-TEST_CASE("A stale centering shift from before the cut does not spoil the record", "[cut_recipe][stale_offset]")
+TEST_CASE("A stale centering shift from before the cut does not spoil the record", "[recut][stale_offset]")
 {
     // Stock "Reload from disk" and probably "Replace with STL" put a new mesh into the volume and keep the old
     // source.mesh_offset. The user then cuts that part.
@@ -235,9 +233,9 @@ TEST_CASE("A stale centering shift from before the cut does not spoil the record
         Part grown;
         grown.y1 = 47.;
         for (const LivePiece &p : live_pieces(project)) {
-            const CR::View view = CR::derive_view(project.journal, 0, p.output);
+            const CR::View view = CR::derive_view(project.recipe.journal, 0, p.output);
             CHECK(std::abs(std::abs(view.cells[0][0].d) - 30.) < 1e-4); // the plane in CAD coordinates
-            CHECK(CR::compare(moved(p.volume->mesh().its, p.volume->source.mesh_offset), CR::apply_view(view, project.sources.begin()->second)).within(1e-3, 1e-4));
+            CHECK(CR::compare(moved(p.volume->mesh().its, p.volume->source.mesh_offset), CR::apply_view(view, project.files.begin()->second)).within(1e-3, 1e-4));
             CHECK(CR::mesh_volume(CR::apply_view(view, grown.mesh())) > CR::mesh_volume(p.volume->mesh().its) + 1000.);
         }
     }
@@ -246,16 +244,18 @@ TEST_CASE("A stale centering shift from before the cut does not spoil the record
     ModelObject *object = project.import("part", { Part().mesh() });
     Part         other;
     other.hole_x = 21.;
-    project.sources.begin()->second = other.mesh();
+    project.files.begin()->second = other.mesh();
     CR::CutCall call;
     call.C          = plane_at({ 30., 20., 10. }, rotation_to(Vec3d::UnitX()));
     call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
     int op = 0;
     project.cut(object, call, op);
     CHECK(op == -1);
+    CHECK(project.recorded.reasons == std::vector<CR::Reason> { CR::Reason::SourceNotFound });
+    CHECK(project.recipe.journal.solids.empty());
 }
 
-TEST_CASE("set_mesh_keep_paint alone leaves hull, shift and centering stale", "[cut_recipe][refresh]")
+TEST_CASE("set_mesh_keep_paint alone leaves hull, shift and centering stale", "[recut][refresh]")
 {
     Model        model;
     ModelObject *object = model.add_object();
@@ -285,7 +285,7 @@ TEST_CASE("set_mesh_keep_paint alone leaves hull, shift and centering stale", "[
     CHECK((turned->get_matrix() * Vec3d(8., 5., 5.) - corner).norm() == Approx(std::sqrt(18.)).margin(1e-4));
 }
 
-TEST_CASE("Paint survives a refresh on unchanged surfaces", "[cut_recipe][refresh][paint]")
+TEST_CASE("Paint survives a refresh on unchanged surfaces", "[recut][refresh][paint]")
 {
     for (const Variant &variant : variants()) {
         INFO(variant.name);
@@ -298,13 +298,19 @@ TEST_CASE("Paint survives a refresh on unchanged surfaces", "[cut_recipe][refres
         int op = -1;
         project.cut(object, call, op);
         REQUIRE(op == 0);
+        std::map<int, indexed_triangle_set> before;
         for (const LivePiece &p : live_pieces(project)) {
             paint_everything(*p.volume);
             const double old_area = CR::mesh_area(p.volume->mesh().its);
             REQUIRE(painted_area(*p.volume) == Approx(old_area).epsilon(1e-4));
-            const Vec3d c_old = p.volume->source.mesh_offset;
-            const indexed_triangle_set old_out = moved(p.volume->mesh().its, c_old);
-            CR::refresh_volume(*p.volume, CR::apply_view(CR::derive_view(project.journal, 0, p.output), variant.mesh), c_old);
+            before[p.output] = moved(p.volume->mesh().its, p.volume->source.mesh_offset);
+        }
+        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { project.files.begin()->first, variant.mesh } });
+        if (plan.has(CR::Reason::Unchanged))
+            continue;
+        REQUIRE(CR::apply_refresh(project.model, project.recipe, plan).changed.size() == 2);
+        for (const LivePiece &p : live_pieces(project)) {
+            const indexed_triangle_set &old_out = before[p.output];
             const indexed_triangle_set new_out  = moved(p.volume->mesh().its, p.volume->source.mesh_offset);
             const double               new_area = CR::mesh_area(new_out);
             const double               kept     = CR::surface_agreement(new_out, old_out, 1e-3) * new_area;
@@ -314,14 +320,14 @@ TEST_CASE("Paint survives a refresh on unchanged surfaces", "[cut_recipe][refres
     }
 }
 
-TEST_CASE("Cut plane on or next to a face of the mesh", "[cut_recipe][flush]")
+TEST_CASE("Cut plane on or next to a face of the mesh", "[recut][flush]")
 {
     // Block with a boss; the plane sits at the height of the top face of the block. The upstream cut
     // is only measured here: it returns broken caps when the face is next to the plane.
-    std::printf("\n%-10s %6s | %8s %8s %9s | %8s %9s | %8s %9s\n", "offset mm", "pieces", "raw bad", "raw open", "vol err", "A bad", "vol err", "B bad", "vol err");
+    std::printf("\n%-10s %6s | %8s %8s %9s | %8s %9s\n", "offset mm", "pieces", "raw bad", "raw open", "vol err", "bad", "vol err");
     int raw_bad = 0;
     for (double offset : { 0., 1e-6, -1e-6, 1e-5, -1e-5, 1e-4, -1e-4, 3e-4, -3e-4, 1e-3, -1e-3, 2e-3, -2e-3, 1e-2, -1e-2 }) {
-        struct Tally { int bad { 0 }, open { 0 }; double volume { 0. }; } raw, a, b;
+        struct Tally { int bad { 0 }, open { 0 }; double volume { 0. }; } raw, b;
         int pieces = 0;
         for (uint64_t seed = 0; seed < 24; ++seed) {
             Rng          rng(seed);
@@ -341,20 +347,18 @@ TEST_CASE("Cut plane on or next to a face of the mesh", "[cut_recipe][flush]")
             int op = -1;
             project.cut(object, call, op);
             REQUIRE(op == 0);
-            REQUIRE(project.journal.ops[0].outputs.size() == 2);
-            project.journal.ops[0].C = plane_at(pose * Vec3d(5., 5., top + offset), pose);
+            REQUIRE(project.recipe.journal.ops[0].outputs.size() == 2);
+            project.recipe.journal.ops[0].C = plane_at(pose * Vec3d(5., 5., top + offset), pose);
 
-            const indexed_triangle_set source = project.sources.begin()->second;
-            const CR::Pieces           replayed = CR::replay(project.journal, project.sources);
+            const indexed_triangle_set source = project.files.begin()->second;
             indexed_triangle_set       in_plane = source, up, down;
-            its_transform(in_plane, Transform3d(project.journal.ops[0].C.inverse() * pose));
+            its_transform(in_plane, Transform3d(project.recipe.journal.ops[0].C.inverse() * pose));
             cut_mesh(in_plane, 0.f, &up, &down);
             for (int i = 0; i < 2; ++i) {
-                const bool   upper    = project.journal.ops[0].outputs[i].upper;
+                const bool   upper    = project.recipe.journal.ops[0].outputs[i].upper;
                 const double expected = upper ? area * 7. : side * 30. * top;
                 auto measure = [&](const indexed_triangle_set &m, Tally &t) {
-                    // The slab between plane and face is at most 0.02 mm thick. This also accepts the film that the
-                    // moved plane of the replay can leave; the corpus test shows it as a wrong bounding box.
+                    // The slab between plane and face is at most 0.02 mm thick.
                     const double err = std::abs(CR::mesh_volume(m) - expected);
                     const bool   open = its_num_open_edges(m) > 0;
                     t.open += open;
@@ -364,14 +368,11 @@ TEST_CASE("Cut plane on or next to a face of the mesh", "[cut_recipe][flush]")
                 ++pieces;
                 // Off z = 0, or a doubled or missing cap would not show in the volume.
                 measure(moved(upper ? up : down, Vec3d(0., 0., 25.)), raw);
-                REQUIRE(replayed.count({ 0, i }) == 1);
-                measure(replayed.at({ 0, i }).mesh.its, a);
-                measure(CR::apply_view(CR::derive_view(project.journal, 0, i), source), b);
+                measure(CR::apply_view(CR::derive_view(project.recipe.journal, 0, i), source), b);
             }
         }
         raw_bad += raw.bad;
-        std::printf("%-10.0e %6d | %8d %8d %9.1e | %8d %9.1e | %8d %9.1e\n", offset, pieces, raw.bad, raw.open, raw.volume, a.bad, a.volume, b.bad, b.volume);
-        CHECK(a.bad == 0);
+        std::printf("%-10.0e %6d | %8d %8d %9.1e | %8d %9.1e\n", offset, pieces, raw.bad, raw.open, raw.volume, b.bad, b.volume);
         CHECK(b.bad == 0);
     }
     // When this fails, upstream has fixed cut_mesh() and the workarounds can go.
