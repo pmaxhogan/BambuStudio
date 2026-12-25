@@ -53,11 +53,31 @@ function readingOptions(part: UnsurePart): Option[] {
   ];
 }
 
+// Never proposes that it is the same: only the user can know.
+function sameOptions({ link, replaced, replacedId }: UnsurePart): Option[] {
+  const many = (replaced?.length ?? 0) > 1;
+  return [
+    {
+      label: many
+        ? "All are the same parts: take the new shapes"
+        : "The same part: take its new shape",
+      answers: { samePart: { [link]: replacedId ?? "" } },
+      first: false,
+    },
+    {
+      label: "Not the same: leave all parts from this file as they are",
+      answers: { leave: [link] },
+      first: true,
+    },
+  ];
+}
+
 export function addAnswers(all: Answers, more: Answers): Answers {
   return {
     ...all,
     ...more,
     readings: [...(all.readings ?? []), ...(more.readings ?? [])],
+    samePart: { ...all.samePart, ...more.samePart },
     leave: [...(all.leave ?? []), ...(more.leave ?? [])],
   };
 }
@@ -66,8 +86,14 @@ export function addAnswers(all: Answers, more: Answers): Answers {
 // first choice is the careful one.
 export function question(outcome: Outcome): Question | null {
   if (outcome.kind === "moved") {
+    // A cut part that only grew at one end looks the same to the tool.
+    const cut = outcome.parts.some((p) => p.cut);
     return {
-      text: "The whole part was moved inside its Onshape tab. Should it move on the plate as well?",
+      text:
+        "The part seems to have moved as a whole inside its Onshape tab. " +
+        (cut
+          ? "Should it, or its cut, move here as well? If it only grew at one end, keep the place."
+          : "Should it move on the plate as well?"),
       parts: outcome.parts.map((p) => ({
         name: partName(p.meshFile),
         lines: [`Keep: ${p.stay}`, `Move: ${p.follow}`],
@@ -79,41 +105,78 @@ export function question(outcome: Outcome): Question | null {
     };
   }
   // Before anything else about cuts: "Update anyway" would take the likely one.
-  const unclear = outcome.kind === "unsure" ? outcome.parts.filter((p) => p.unclear) : [];
-  if (unclear.length) {
+  const parts = outcome.kind === "unsure" ? outcome.parts : [];
+  const unclear = parts.filter((p) => p.unclear);
+  const replaced = parts.filter((p) => p.replaced?.length);
+  if (unclear.length || replaced.length) {
+    const where =
+      "This was cut in the slicer without a record of the cut, and the pieces fit more than " +
+      "one. Where was it cut? Positions are those in the Onshape part.";
+    const kept = replaced[0]?.backups;
+    const same =
+      "One body of a split part is gone in Onshape, and another one is new. Is it the same part " +
+      "after a large change? If not, delete the old one in the slicer and update again. " +
+      "A yes cannot be undone here, but the project from before is kept beside it, in " +
+      `.onslicer/backups${kept ? `, for the next ${plural(kept, "update")}` : ""}.`;
     return {
-      text:
-        "This was cut in the slicer without a record of the cut, and the pieces fit more than " +
-        "one. Where was it cut? Positions are those in the Onshape part.",
-      parts: unclear.map((p) => ({
-        name: partName(p.meshFile),
-        lines: p.stuck ? [p.stuck] : [],
-        options: readingOptions(p),
-      })),
+      text: [...(unclear.length ? [where] : []), ...(replaced.length ? [same] : [])].join("\n\n"),
+      parts: [
+        ...unclear.map((p) => ({
+          name: partName(p.meshFile),
+          lines: p.stuck ? [p.stuck] : [],
+          options: readingOptions(p),
+        })),
+        ...replaced.map((p) => ({
+          name: partName(p.meshFile),
+          lines: (p.replaced ?? []).map(
+            (r) => `${r.part}: ${size(r.sizeBefore)} before, ${size(r.sizeAfter)} now`,
+          ),
+          options: sameOptions(p),
+        })),
+      ],
       choices: [{ label: "Continue", answers: {} }],
     };
   }
   if (outcome.kind === "unsure") {
     const many = outcome.parts.length > 1;
+    // With a code the program around the page asks the rest itself, after "apply".
+    const asks = (p: UnsurePart) => Boolean(p.code);
+    const skip = {
+      label: many ? "Skip these parts" : "Skip this part",
+      answers: { whenUnsure: "skip" as const },
+    };
+    const apply = (label: string) => ({ label, answers: { whenUnsure: "apply" as const } });
+    if (outcome.parts.every(asks)) {
+      return {
+        text: "The slicer cannot tell how to update this. If you continue, it asks you about it.",
+        parts: outcome.parts.map((p) => ({
+          name: partName(p.meshFile),
+          lines: p.message ? [p.message] : [],
+        })),
+        choices: [skip, apply("Continue")],
+      };
+    }
     return {
       text:
         "You cut this in the slicer, and it changed a lot in Onshape since. " +
         "The cuts may end up in the wrong place.",
       parts: outcome.parts.map((p) => ({
         name: partName(p.meshFile),
-        lines: [
-          `Before: ${size(p.sizeBefore)}`,
-          `After: ${size(p.sizeAfter)}`,
-          ...(p.stayed === null
-            ? []
-            : [`${Math.round(p.stayed * 100)}% of the old surface is still there`]),
-        ],
+        lines: asks(p)
+          ? [p.message ?? "", "The slicer asks you about this one."].filter(Boolean)
+          : [
+              `Before: ${size(p.sizeBefore)}`,
+              `After: ${size(p.sizeAfter)}`,
+              ...(p.stayed === null
+                ? []
+                : [`${Math.round(p.stayed * 100)}% of the old surface is still there`]),
+            ],
       })),
       choices: [
-        { label: many ? "Skip these parts" : "Skip this part", answers: { whenUnsure: "skip" } },
+        skip,
         // Without a size the tool did not find the part in the new mesh at all.
-        ...(outcome.parts.some((p) => p.sizeAfter.length)
-          ? [{ label: "Update anyway", answers: { whenUnsure: "apply" as const } }]
+        ...(outcome.parts.some((p) => p.sizeAfter.length || asks(p))
+          ? [apply("Update anyway")]
           : []),
       ],
     };
@@ -122,11 +185,15 @@ export function question(outcome: Outcome): Question | null {
 }
 
 // What came of an update of a closed project; not for a question.
+// What was updated although the rest was not.
+export const closedText = (updated: number, name: string): string =>
+  `${plural(updated, "part")} updated in ${name}, the rest is as before`;
+
 export function updatedText(done: ProjectUpdate, name: string): { text: string; bad: boolean } {
   const why = problem(done.outcome);
   const left = done.skipped ? `${done.skipped} left as before` : "";
   const lines = why
-    ? [why]
+    ? [why, ...(done.updated ? [closedText(done.updated, name)] : [])]
     : left && !done.updated
       ? [`Nothing updated in ${name}, ${left}`]
       : [`${plural(done.updated, "part")} updated in ${name}${left && `, ${left}`}`];
@@ -140,10 +207,11 @@ const NOT_TAKEN: Partial<Record<ApplyResult["status"], string>> = {
   notFound: "not found in the open project",
 };
 
-// The host advises to import the new file, but that has no link to Onshape.
+// The host advises to import the new file, but that has no link to Onshape. A link
+// is only in the way of adding the part again while something of it is left.
 const EQUAL_BODIES =
   "it is one of several equal bodies of its mesh, and nothing says which one. " +
-  "Delete it, save, and add the part again here.";
+  "Delete all its parts and pieces, save, and add the part again here.";
 
 function notTaken(r: ApplyResult): string {
   if (r.code === "split-equal-bodies") return EQUAL_BODIES;
@@ -175,8 +243,8 @@ export function appliedText(
   return { text: lines.join("\n") || "Nothing changed", bad };
 }
 
-// Warnings about an open project, which stay until the user dismisses them:
-// some ask for something to be done on the plate, and are said only once.
+// Warnings about a project stay until the user dismisses them: most matter
+// before a print, and they are said only once.
 export interface Note {
   project: string;
   lines: string[];

@@ -1,16 +1,77 @@
 //! Running `onslicer-cli`, the program that writes closed project files. This
 //! app never writes a `.3mf` itself.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::future::Future;
 use std::path::PathBuf;
-use std::process::Stdio;
+use std::process::{Output, Stdio};
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
+use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::sync::{watch, OnceCell};
 
 const TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Set when this program ends. A tool that writes on would change a project
+/// that the user may have opened again by then.
+static ENDING: LazyLock<watch::Sender<bool>> = LazyLock::new(|| watch::channel(false).0);
+
+/// Stops the tool, and lets no other one start.
+pub fn end() {
+    ENDING.send_replace(true);
+}
+
+async fn ending() {
+    let _ = ENDING.subscribe().wait_for(|ending| *ending).await;
+}
+
+const CLOSED: &str = "the program was closed before the project tool was done";
+
+/// What `command` printed. It is not running any more when this returns.
+async fn output(
+    mut command: tokio::process::Command,
+    limit: Duration,
+    stop: impl Future<Output = ()>,
+) -> Result<Output, String> {
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("cannot start the project tool: {e}"))?;
+    let (mut out, mut err) = (child.stdout.take(), child.stderr.take());
+    let run = async {
+        let (mut stdout, mut stderr) = (vec![], vec![]);
+        let read = |e| format!("cannot read what the project tool says: {e}");
+        tokio::try_join!(all_of(&mut out, &mut stdout), all_of(&mut err, &mut stderr))
+            .map_err(read)?;
+        let status = child.wait().await.map_err(read)?;
+        Ok(Output {
+            status,
+            stdout,
+            stderr,
+        })
+    };
+    let stopped = tokio::select! {
+        biased;
+        () = stop => CLOSED,
+        done = run => return done,
+        () = tokio::time::sleep(limit) => "the project tool did not finish in 5 minutes",
+    };
+    let _ = child.kill().await;
+    Err(stopped.into())
+}
+
+async fn all_of(
+    from: &mut Option<impl AsyncRead + Unpin>,
+    to: &mut Vec<u8>,
+) -> std::io::Result<()> {
+    if let Some(from) = from {
+        from.read_to_end(to).await?;
+    }
+    Ok(())
+}
 
 pub trait Tool: Sync {
     /// The exit code and the JSON object the tool printed.
@@ -64,10 +125,18 @@ impl Cli {
 
 impl Tool for Cli {
     async fn run(&self, args: Vec<OsString>) -> Result<(i32, Value), String> {
-        let out = tokio::time::timeout(TIMEOUT, self.command().args(args).output())
-            .await
-            .map_err(|_| "the project tool did not finish in 5 minutes")?
-            .map_err(|e| format!("cannot start the project tool: {e}"))?;
+        if *ENDING.borrow() {
+            return Err(CLOSED.into());
+        }
+        let mut command = self.command();
+        command.args(args);
+        // Ours ends it, too (`end`), but not when it is killed itself.
+        static ABLE: OnceCell<Abilities> = OnceCell::const_new();
+        let able = ABLE.get_or_try_init(|| self.abilities()).await;
+        if able.is_ok_and(|a| a.parent_pid) {
+            command.args(["--parent-pid", &std::process::id().to_string()]);
+        }
+        let out = output(command, TIMEOUT, ending()).await?;
         let code = out.status.code().unwrap_or(-1);
         match serde_json::from_slice(&out.stdout) {
             Ok(json) => Ok((code, json)),
@@ -89,6 +158,10 @@ pub struct Abilities {
     pub group: bool,
     /// Take an answer to how an old cut is to be read.
     pub reading: bool,
+    /// Take an answer to whether a new body is the same part as an old one.
+    pub same_part: bool,
+    /// End when the program that started it is gone.
+    pub parent_pid: bool,
 }
 
 const TOO_OLD: &str = "This build's project tool is older than the app expects";
@@ -98,12 +171,14 @@ impl Abilities {
         let contract = version["contract"]
             .as_u64()
             .ok_or("the project tool is too old for this version")?;
+        let features = version["features"].as_array();
+        let has = |name: &str| features.is_some_and(|all| all.contains(&name.into()));
         Ok(Self {
             add: contract >= 2,
             group: contract >= 2,
-            reading: version["features"]
-                .as_array()
-                .is_some_and(|all| all.contains(&"reading".into())),
+            reading: has("reading"),
+            same_part: has("same-part"),
+            parent_pid: has("parent-pid"),
         })
     }
 
@@ -115,6 +190,10 @@ impl Abilities {
             (
                 self.reading,
                 "update a part whose old cut can be read in several ways",
+            ),
+            (
+                self.same_part,
+                "update a split part of which one body changed a lot",
             ),
         ];
         let not: Vec<_> = all.iter().filter(|(can, _)| !can).map(|a| a.1).collect();
@@ -149,7 +228,8 @@ pub enum Outcome {
     },
     /// Cut parts that changed so much that nobody can say whether the cuts are
     /// still in the right place, asked again with `--when-unsure apply|skip`,
-    /// or whose old cut can be read in several ways (`Unsure::unclear`).
+    /// or whose old cut can be read in several ways (`Unsure::unclear`), or
+    /// that may be another part now (`Unsure::replaced`).
     Unsure {
         parts: Vec<Unsure>,
     },
@@ -184,11 +264,28 @@ pub struct Unsure {
     pub readings: Vec<Reading>,
     /// Why there is no answer.
     pub stuck: Option<String>,
+    /// It has to be said whether they are the same parts, with `--same-part`.
+    /// Before that `--when-unsure` must not be given: it would take the likely
+    /// ones.
+    pub replaced: Vec<Replaced>,
+    /// Which question about `replaced` this is, to be named with a yes.
+    pub replaced_id: String,
+    /// How many of the projects from before an update are kept.
+    pub backups: Option<u64>,
     /// In mm, along x, y and z.
     pub size_before: Vec<f64>,
     pub size_after: Vec<f64>,
     /// The share of the old surface that is still there, 0 to 1.
     pub stayed: Option<f64>,
+}
+
+/// A body of a split part that is gone, and the new one in its place.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Replaced {
+    pub part: String,
+    pub size_before: Vec<f64>,
+    pub size_after: Vec<f64>,
 }
 
 /// One way to read an old cut that nobody recorded.
@@ -217,10 +314,13 @@ pub struct Answers {
     pub when_unsure: Option<String>,
     /// In the order of the questions.
     pub readings: Vec<Chosen>,
+    /// The links of which all of `Unsure::replaced` are the same parts, each
+    /// with the `Unsure::replaced_id` that the user has seen. Only the user
+    /// says so. When something changed since, the tool asks again.
+    pub same_part: BTreeMap<String, String>,
     /// The links of parts that stay as they are.
     pub leave: Vec<String>,
-    /// `Updated::project_state` of the question: `readings` are numbers in a
-    /// list, which can be another one after the project was saved.
+    /// `Updated::project_state` of the question: what the user was asked about.
     pub project_state: Option<String>,
 }
 
@@ -231,6 +331,16 @@ impl Answers {
             when_unsure: Some("skip".into()),
             ..Self::default()
         }
+    }
+
+    /// Whether the user decided something, which holds for what was asked about
+    /// and nothing else.
+    pub fn decided(&self) -> bool {
+        self.project_state.is_some()
+            || self.when_moved.is_some()
+            || self.when_unsure.as_deref() == Some("apply")
+            || !self.readings.is_empty()
+            || !self.same_part.is_empty()
     }
 }
 
@@ -245,30 +355,18 @@ fn refusal(finding: &Value, said: String) -> String {
         (Some("cut-body-added"), _) => {
             return said + " (This part was split. Open the project and update it there.)";
         }
-        // Not what comes after that: the new shape is not always added.
-        (Some("cut-body-replaced"), _) => {
-            let names = finding["parts"].as_array().into_iter().flatten();
-            let names: Vec<_> = names.filter_map(Value::as_str).collect();
-            let (which, what) = match names.len() {
-                0 | 1 => ("One part of this split", "that part"),
-                _ => ("Some parts of this split", "those parts"),
-            };
-            let names = match names.is_empty() {
-                true => String::new(),
-                false => format!(": {}", names.join(", ")),
-            };
-            return format!(
-                "{which} changed so much that the new shape cannot be matched{names}. Delete \
-                 {what} in the slicer, save, and update again. (Update in the open project \
-                 would keep the old part and add the new shape to it.)"
-            );
-        }
         (Some("old-mesh-differs"), _) | (Some("split-part"), Some("not-in-old-file")) => {
             "It no longer matches the mesh that it was made from"
         }
         (Some("split-part"), Some("no-old-file")) => "The mesh that it was made from is missing",
         (Some("split-part"), Some("equal-bodies")) => {
             "It is one of several equal bodies of its mesh, and nothing says which one"
+        }
+        // Only for a part without a guid, as an older version of the slicer saves it.
+        (Some("different-part"), _) => {
+            return "It changed a lot, and the project does not say for certain that it is this \
+                    part. Open the project, save it, close it, and update again."
+                .into();
         }
         // Tools before contract 4 give no reason.
         (Some("split-part"), _) => {
@@ -277,41 +375,50 @@ fn refusal(finding: &Value, said: String) -> String {
         _ => return said,
     };
     format!(
-        "{why}, so it cannot be updated. Delete it in the slicer, save, and add the part again."
+        "{why}, so it cannot be updated. Delete all its parts and pieces in the slicer, save, and \
+         add the part again."
     )
+}
+
+/// The part that a finding is about, as the user knows it. About a cut it can
+/// name a piece, or only the link.
+fn about(json: &Value, finding: &Value) -> Option<String> {
+    let named = ["name", "part", "piece"].iter().map(|key| &finding[key]);
+    if let Some(name) = named
+        .chain([&finding["first"]["name"]])
+        .find_map(Value::as_str)
+    {
+        return Some(name.into());
+    }
+    let link = finding["file"].as_str()?;
+    let lists = ["cuts", "skipped"]
+        .iter()
+        .filter_map(|key| json[key].as_array());
+    let mut entries = lists.flatten();
+    let entry = entries.find(|entry| entry["link"] == link)?;
+    entry["mesh_file"].as_str().map(String::from)
 }
 
 /// The findings of one of `levels`, with the part each is about.
 fn findings(json: &Value, levels: &[&str]) -> Vec<String> {
-    let all = json["findings"].as_array();
-    all.into_iter()
-        .flatten()
-        .filter(|f| levels.contains(&f["level"].as_str().unwrap_or_default()))
-        .map(|f| {
-            let mut said = text(&f["text"]);
-            if f["level"] == "refuse" {
-                said = refusal(f, said);
-            }
-            match f["name"].as_str() {
-                Some(part) => format!("{part}: {said}"),
-                None => said,
-            }
-        })
-        .collect()
-}
-
-/// What an update did that the user has to look at: bodies of a split part
-/// that came, went, or stayed as they were. The tool says it only once.
-pub fn notable(json: &Value) -> Vec<String> {
-    let codes = [
-        "cut-body-added",
-        "cut-body-gone",
-        "cut-body-left-out",
-        "split-part-left",
-    ];
-    let all = json["findings"].as_array().into_iter().flatten();
-    let some = all.filter(|f| codes.contains(&f["code"].as_str().unwrap_or_default()));
-    findings(&json!({ "findings": some.collect::<Vec<_>>() }), &["warn"])
+    let mut all = vec![];
+    for f in json["findings"].as_array().into_iter().flatten() {
+        if !levels.contains(&f["level"].as_str().unwrap_or_default()) {
+            continue;
+        }
+        let mut said = text(&f["text"]);
+        if f["level"] == "refuse" {
+            said = refusal(f, said);
+        }
+        if let Some(part) = about(json, f) {
+            said = format!("{part}: {said}");
+        }
+        // Copies of a part have the same name.
+        if !all.contains(&said) {
+            all.push(said);
+        }
+    }
+    all
 }
 
 /// The links whose parts were left as they were because the user said so.
@@ -320,9 +427,10 @@ pub fn skipped(json: &Value) -> Vec<String> {
     all.map(|s| text(&s["link"])).collect()
 }
 
-/// `current`: the tool says its contract in each result, as it does since
-/// it takes an answer to the question.
-fn unsure(u: &Value, current: bool) -> Unsure {
+/// `json`: the whole result. The tool says its contract in it since it takes an
+/// answer to the question.
+fn unsure(u: &Value, json: &Value) -> Unsure {
+    let current = json["contract"].is_u64();
     let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
     let sizes = |v: &Value| list(v).iter().filter_map(Value::as_f64).collect();
     let unclear = list(&u["reasons"]).contains(&"cut-inferred-ambiguous".into());
@@ -338,6 +446,14 @@ fn unsure(u: &Value, current: bool) -> Unsure {
             })
         })
         .collect();
+    let replaced: Vec<_> = list(&u["replaced"])
+        .iter()
+        .map(|r| Replaced {
+            part: text(&r["part"]),
+            size_before: sizes(&r["size_before"]),
+            size_after: sizes(&r["size_after"]),
+        })
+        .collect();
     let stuck = (unclear && readings.is_empty()).then(|| match current {
         true => {
             "It cannot be told how the part was turned, so its cut cannot be made again.".into()
@@ -350,6 +466,9 @@ fn unsure(u: &Value, current: bool) -> Unsure {
         unclear,
         readings,
         stuck,
+        replaced,
+        replaced_id: text(&u["replaced_id"]),
+        backups: json["policy"]["keep_backups"].as_u64(),
         size_before: sizes(&u["size_before"]),
         size_after: sizes(&u["size_after"]),
         stayed: u["stayed"].as_f64(),
@@ -384,13 +503,14 @@ pub fn outcome(code: i32, json: &Value) -> Outcome {
                 return Outcome::Moved { parts };
             }
             let all = json["decision"]["unsure"].as_array();
-            let parts: Vec<_> = {
-                let current = json["contract"].is_u64();
-                let all = all.into_iter().flatten();
-                all.map(|u| unsure(u, current)).collect()
-            };
+            let all = all.into_iter().flatten();
+            let parts: Vec<_> = all.map(|u| unsure(u, json)).collect();
             // Every part we name has a link, and the answer goes by it.
-            if parts.is_empty() || parts.iter().any(|p| p.unclear && p.link.is_empty()) {
+            let mute = |p: &Unsure| {
+                let replaced = !p.replaced.is_empty();
+                (p.unclear || replaced) && p.link.is_empty() || replaced && p.replaced_id.is_empty()
+            };
+            if parts.is_empty() || parts.iter().any(mute) {
                 let error = "the project tool asks something this version does not know".into();
                 return Outcome::Failed { error };
             }
@@ -404,8 +524,69 @@ pub fn outcome(code: i32, json: &Value) -> Outcome {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
 
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_tool_that_is_stopped_writes_nothing_more() {
+        let dir = crate::files::tests::TempDir::new();
+        let run = |script: &str, limit, stop| {
+            let mut command = tokio::process::Command::new("/bin/sh");
+            command.args(["-c", script]).current_dir(&dir.0);
+            command.stdout(Stdio::piped()).stderr(Stdio::piped());
+            output(command, Duration::from_millis(limit), async move {
+                tokio::time::sleep(Duration::from_millis(stop)).await;
+            })
+        };
+        let done = run("echo out; echo err >&2; exit 3", 60_000, 60_000)
+            .await
+            .unwrap();
+        assert_eq!(
+            (done.stdout, done.stderr),
+            (b"out\n".to_vec(), b"err\n".to_vec())
+        );
+        assert_eq!(done.status.code(), Some(3));
+
+        // Writes for as long as it lives.
+        let slow = "while :; do echo x >> log; done";
+        for (limit, stop, why) in [(60_000, 50, "was closed"), (50, 60_000, "5 minutes")] {
+            let e = run(slow, limit, stop).await.unwrap_err();
+            assert!(e.contains(why), "{e}");
+            let size = || std::fs::metadata(dir.0.join("log")).unwrap().len();
+            let before = size();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!(size(), before);
+        }
+    }
+
+    #[test]
+    fn a_question_says_how_many_projects_are_kept() {
+        let body = json!({ "part": "a_2", "size_before": [], "size_after": [] });
+        let asked =
+            json!({ "link": "l_1", "mesh_file": "a.stl", "replaced_id": "0f", "replaced": [body] });
+        let mut answer = json!({ "contract": 5, "decision": { "unsure": [asked] } });
+        for (policy, kept) in [(json!(null), None), (json!({ "keep_backups": 3 }), Some(3))] {
+            answer["policy"] = policy;
+            let Outcome::Unsure { parts } = outcome(4, &answer) else {
+                panic!("not a question");
+            };
+            assert_eq!(parts[0].backups, kept);
+        }
+    }
+
+    #[test]
+    fn a_part_that_is_not_named_for_certain_is_refused_with_a_way_out() {
+        let text = "name the part with --part guid:<guid>";
+        let no =
+            json!({ "level": "refuse", "code": "different-part", "name": "a.stl", "text": text });
+        let Outcome::Refused { reasons } = outcome(3, &json!({ "findings": [no] })) else {
+            panic!("not refused");
+        };
+        assert!(reasons[0].starts_with("a.stl: It changed a lot"));
+        assert!(reasons[0].contains("Open the project, save it"));
+    }
 
     #[test]
     fn exit_codes_say_what_happened() {
@@ -453,30 +634,48 @@ mod tests {
             assert!(text.starts_with("a.stl: ") && text.contains(said), "{text}");
             assert!(text.contains("add the part again"), "{text}");
         }
-        let replaced = |parts: Value| {
-            let finding = json!({ "level": "refuse", "code": "cut-body-replaced", "text": "no",
-                "parts": parts, "new_bodies": [[1, 2, 3]] });
-            findings(&json!({ "findings": [finding] }), &["refuse"]).join("")
-        };
-        let one = replaced(json!(["x.stl_3"]));
-        assert!(one.contains("matched: x.stl_3. Delete that part"), "{one}");
-        assert!(one.contains("would keep the old part") && !one.contains("Open the project"));
-        let two = replaced(json!(["x.stl_2", "x.stl_3"]));
-        assert!(
-            two.contains("x.stl_2, x.stl_3. Delete those parts"),
-            "{two}"
-        );
-        assert!(replaced(Value::Null).contains("matched. Delete that part"));
         assert_eq!(why("cut-bodies-merged", None), "a.stl: no");
         // Later tools only warn of it: they have done it themselves.
         let added = json!({ "level": "warn", "code": "cut-body-added", "text": "new" });
         let warnings = vec!["new".to_string()];
-        let other = json!({ "level": "warn", "code": "overlap", "text": "x" });
-        assert_eq!(notable(&json!({ "findings": [other, added] })), warnings);
         assert_eq!(
             outcome(0, &json!({ "contract": 4, "findings": [added] })),
             Outcome::Done { warnings }
         );
+    }
+
+    #[test]
+    fn a_warning_names_its_part_once() {
+        let warn = |mut about: Value| {
+            about["level"] = "warn".into();
+            about["text"] = "w".into();
+            about
+        };
+        let said = findings(
+            &json!({ "cuts": [{ "link": "l_0", "mesh_file": "lid.stl" }],
+                "skipped": [{ "link": "l_1", "mesh_file": "pin.stl" }], "findings": [
+                warn(json!({ "name": "a.stl", "part": 0 })),
+                warn(json!({ "file": "l_0", "piece": "lid.stl", "part": "lid.stl_2" })),
+                warn(json!({ "file": "l_0", "piece": "lid.stl_A" })),
+                warn(json!({ "file": "l_0" })),
+                warn(json!({ "file": "l_1" })),
+                warn(json!({ "first": { "name": "b.stl" }, "second": { "name": "b.stl" } })),
+                warn(json!({ "name": "a.stl", "part": 1 })),
+                warn(json!({ "file": "l_2" })),
+            ] }),
+            &["warn"],
+        );
+        let names = [
+            "a.stl",
+            "lid.stl_2",
+            "lid.stl_A",
+            "lid.stl",
+            "pin.stl",
+            "b.stl",
+        ];
+        let mut expected: Vec<_> = names.iter().map(|n| format!("{n}: w")).collect();
+        expected.push("w".into());
+        assert_eq!(said, expected);
     }
 
     #[test]
@@ -492,7 +691,7 @@ mod tests {
             said.contains("old cut") && !said.contains("add parts"),
             "{said}"
         );
-        let new = of(json!({ "contract": 4, "features": ["add", "reading", "x"] }));
+        let new = of(json!({ "contract": 5, "features": ["reading", "same-part", "x"] }));
         assert_eq!(new.unwrap().lacks(), None);
     }
 
@@ -509,7 +708,7 @@ mod tests {
         };
         let old = says(r#"{"contract": 2}"#).await.unwrap();
         assert!(old.contains("older than the app expects"), "{old}");
-        let new = says(r#"{"contract": 3, "features": ["reading"]}"#).await;
+        let new = says(r#"{"contract": 5, "features": ["reading", "same-part"]}"#).await;
         assert_eq!(new, None);
         assert!(says("").await.is_some());
         assert_eq!(problem(Err("missing".into())).await, Some("missing".into()));

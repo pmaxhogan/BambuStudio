@@ -299,9 +299,19 @@ export interface UnsurePart {
   readings: { n: number; text: string; likely: boolean; pieces: string[] }[];
   // Why there are none.
   stuck: string | null;
+  // Or whether these are the same parts after a large change. Also only for
+  // closed projects.
+  replaced?: { part: string; sizeBefore: number[]; sizeAfter: number[] }[];
+  replacedId?: string;
+  // How many of the projects from before an update are kept.
+  backups?: number | null;
   sizeBefore: number[];
   sizeAfter: number[];
   stayed: number | null;
+  // Only from the program around the page: what is unsure. With a code it asks
+  // the user itself after the answer "apply".
+  message?: string;
+  code?: string;
 }
 
 export type Outcome =
@@ -369,6 +379,8 @@ export interface ProjectUpdate {
   // Left as they were, as the user answered.
   skipped: number;
   outcome: Outcome;
+  // Also of what was written before a question.
+  warnings: string[];
   problems: string[];
   // To give back with the answers.
   projectState: string | null;
@@ -380,6 +392,9 @@ export interface Answers {
   whenUnsure?: "apply" | "skip";
   // In the order of the questions; a part can be asked about twice.
   readings?: { link: string; n: number }[];
+  // Links of which all of `replaced` are the same parts, with `replacedId`.
+  // Only when the user said so.
+  samePart?: Record<string, string>;
   // Links of parts that stay as they are.
   leave?: string[];
   projectState?: string | null;

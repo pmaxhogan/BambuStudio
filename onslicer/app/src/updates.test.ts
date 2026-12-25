@@ -86,8 +86,48 @@ describe("an old cut that can be read in several ways", () => {
         { link: "l_bar", n: 3 },
         { link: "l_bar", n: 1 },
       ],
+      samePart: {},
       leave: ["l_lid"],
     });
+  });
+});
+
+describe("a body of a split part that may be another one now", () => {
+  const body = (part: string) => ({ part, sizeBefore: [10, 15, 10], sizeAfter: [4, 4, 30] });
+  const lid = { ...unsure("lid"), replaced: [body("lid.stl_2")], replacedId: "0f", backups: 5 };
+  const ask = (...parts: UnsurePart[]) => question({ kind: "unsure", parts });
+
+  it("is never proposed to be the same, and comes before updating anyway", () => {
+    const asked = ask(unsure("pin"), lid);
+    expect(asked?.parts).toHaveLength(1);
+    expect(asked?.parts[0].lines).toEqual(["lid.stl_2: 10 x 15 x 10 mm before, 4 x 4 x 30 mm now"]);
+    expect(asked?.text).toContain("kept beside it, in .onslicer/backups, for the next 5 updates.");
+    expect(ask({ ...lid, backups: null })?.text).toContain("in .onslicer/backups.");
+    expect(asked?.choices.map((c) => c.answers)).toEqual([{}]);
+    const options = asked?.parts[0].options;
+    expect(options?.map((o) => o.first)).toEqual([false, true]);
+    expect(options?.map((o) => o.answers)).toEqual([
+      { samePart: { l_lid: "0f" } },
+      { leave: ["l_lid"] },
+    ]);
+  });
+
+  it("is answered anew when it is asked again", () => {
+    const again = addAnswers({ samePart: { l_lid: "0f" } }, { samePart: { l_lid: "a1" } });
+    expect(again.samePart).toEqual({ l_lid: "a1" });
+  });
+
+  it("is one answer for all bodies of a file", () => {
+    const two = ask({ ...lid, replaced: [body("lid.stl_2"), body("lid.stl_3")] });
+    expect(two?.parts[0].lines).toHaveLength(2);
+    expect(two?.parts[0].options?.[0].label).toContain("All");
+  });
+
+  it("is asked together with where an old cut was", () => {
+    const readings = [{ n: 1, text: "cut at x = 1", likely: false, pieces: [] }];
+    const both = ask({ ...lid, unclear: true, readings });
+    expect(both?.parts.map((p) => p.options?.length)).toEqual([2, 2]);
+    expect(both?.text).toMatch(/Where was it cut.*\n\n.*same part/s);
   });
 });
 
@@ -97,6 +137,10 @@ describe("question", () => {
     const asked = question({ kind: "moved", parts });
     expect(asked?.parts).toEqual([{ name: "lid", lines: ["Keep: s", "Move: f"] }]);
     expect(asked?.choices.map((c) => c.answers.whenMoved)).toEqual(["stay", "follow"]);
+    expect(asked?.text).toContain("seems to have moved");
+    expect(asked?.text).not.toContain("grew");
+    const cut = question({ kind: "moved", parts: [{ ...parts[0], cut: true }] });
+    expect(cut?.text).toContain("If it only grew at one end, keep the place.");
   });
 
   it("shows how much a cut part changed", () => {
@@ -112,6 +156,19 @@ describe("question", () => {
     const lost = question({ kind: "unsure", parts: [{ ...part, sizeAfter: [], stayed: null }] });
     expect(lost?.parts[0].lines[1]).toBe("After: not known");
     expect(lost?.choices).toHaveLength(1);
+    // The slicer asks about it itself.
+    const other = { ...part, sizeAfter: [], code: "cut-body-replaced", message: "Another body." };
+    const gone = question({ kind: "unsure", parts: [other] });
+    expect(gone?.text).toContain("asks you");
+    expect(gone?.parts[0].lines).toEqual(["Another body."]);
+    expect(gone?.choices.map((c) => [c.label, c.answers.whenUnsure])).toEqual([
+      ["Skip this part", "skip"],
+      ["Continue", "apply"],
+    ]);
+    const mixed = question({ kind: "unsure", parts: [{ ...part, code: "" }, other] });
+    expect(mixed?.text).toContain("wrong place");
+    expect(mixed?.parts[1].lines).toEqual(["Another body.", "The slicer asks you about this one."]);
+    expect(mixed?.choices.map((c) => c.label)).toEqual(["Skip these parts", "Update anyway"]);
     const two = question({ kind: "unsure", parts: [...parts, { ...part, stayed: null }] });
     expect(two?.parts[1].lines).toHaveLength(2);
     expect(two?.choices[0]).toEqual({
@@ -128,17 +185,28 @@ describe("question", () => {
 describe("updatedText", () => {
   it("counts the parts the user left out", () => {
     const outcome = { kind: "done" as const, warnings: [] };
-    const done = { updated: 1, skipped: 2, outcome, problems: [], projectState: null };
+    const done = {
+      updated: 1,
+      skipped: 2,
+      outcome,
+      warnings: [],
+      problems: [],
+      projectState: null,
+    };
     expect(updatedText(done, "box").text).toBe("1 part updated in box, 2 left as before");
     const none = updatedText({ ...done, updated: 0 }, "box");
     expect(none.text).toBe("Nothing updated in box, 2 left as before");
+    const stopped = { ...done, outcome: { kind: "failed" as const, error: "disk full" } };
+    expect(updatedText(stopped, "box").text).toBe(
+      "disk full\n1 part updated in box, the rest is as before",
+    );
   });
 
   it("says what was done and what was not", () => {
     const done = { kind: "done" as const, warnings: ["lid: paint lost"] };
     expect(
       updatedText(
-        { updated: 2, skipped: 0, outcome: done, problems: [], projectState: null },
+        { updated: 2, skipped: 0, outcome: done, warnings: [], problems: [], projectState: null },
         "box",
       ),
     ).toEqual({
@@ -146,13 +214,27 @@ describe("updatedText", () => {
       bad: false,
     });
     const partly = updatedText(
-      { updated: 1, skipped: 0, outcome: done, problems: ["pin: offline"], projectState: null },
+      {
+        updated: 1,
+        skipped: 0,
+        outcome: done,
+        warnings: [],
+        problems: ["pin: offline"],
+        projectState: null,
+      },
       "box",
     );
     expect(partly.bad).toBe(true);
     expect(partly.text).toContain("pin: offline");
     const open = updatedText(
-      { updated: 0, skipped: 0, outcome: { kind: "open" }, problems: [], projectState: null },
+      {
+        updated: 0,
+        skipped: 0,
+        outcome: { kind: "open" },
+        warnings: [],
+        problems: [],
+        projectState: null,
+      },
       "box",
     );
     expect(open.bad).toBe(true);
@@ -190,7 +272,9 @@ describe("appliedText", () => {
       const r = { linkId: "l_1", ok: false, status: "refused", error, code } as const;
       return appliedText([r], names, "updated").text;
     };
-    expect(refused("split-equal-bodies")).toMatch(/^lid: .*add the part again here/);
+    expect(refused("split-equal-bodies")).toMatch(
+      /^lid: .*Delete all its parts and pieces.*add the part again here/,
+    );
     expect(refused("split-not-recorded")).toBe("lid: Import the new file.");
   });
   it("gives the reason of the app, or at least the kind of failure", () => {

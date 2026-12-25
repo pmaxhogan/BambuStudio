@@ -13,6 +13,7 @@ import {
   type Note,
   readNotes,
   writeNotes,
+  closedText,
   updatedText,
   updateKeys,
   question,
@@ -109,6 +110,10 @@ const host = api.embedded
           const open = { path: now.path, dirty: now.dirty };
           void api
             .setOpenProject(open)
+            // As the library names it, which can be another path to the file.
+            .then((path) => {
+              if (hostProject === now && path) hostProject = { ...now, path };
+            })
             .catch(() => {})
             .then(loadProjects);
         },
@@ -482,6 +487,9 @@ async function applyToOpen(
   }
 }
 
+// Only its file says which parts were deleted.
+const SAVE_IF_DELETED = "If you deleted it, save the project and send it again.";
+
 async function addToOpen(sent: Sent, staged: AddParts): Promise<void> {
   const names = new Map(
     staged.parts.map((p) => [String(p.link.id), fileName(p.file).replace(/\.stl$/i, "")]),
@@ -491,7 +499,7 @@ async function addToOpen(sent: Sent, staged: AddParts): Promise<void> {
   keepWarnings(to, linkWarnings(results, names));
   const { text, bad } = appliedText(results, names, "added");
   const rest = [
-    ...sent.present.map((p) => `${p}: already there`),
+    ...sent.present.map((p) => `${p}: already there. ${SAVE_IF_DELETED}`),
     ...sent.failed.map((f) => `Not exported: ${f}`),
   ];
   toast([text, ...rest].join("\n"), bad || sent.failed.length > 0, 8000);
@@ -530,10 +538,18 @@ async function send(thenOpen: boolean): Promise<void> {
     if (sending === s) $<HTMLDialogElement>("#send").close();
     if (to.kind === "open") {
       if (sent.staged) await addToOpen(sent, sent.staged);
-      else toast(sentText(sent, "the open project"), sent.failed.length > 0, 6000);
+      else {
+        const text = sentText(sent, "the open project");
+        toast(
+          `${text}\n${sent.present.length ? SAVE_IF_DELETED : ""}`.trim(),
+          sent.failed.length > 0,
+          8000,
+        );
+      }
       return;
     }
     const name = fileName(sent.path).replace(/\.3mf$/i, "");
+    if (sent.outcome.kind === "done") keepWarnings(name, sent.outcome.warnings);
     const text = sentText(sent, name);
     toast(text, sent.failed.length > 0, text.includes("\n") ? 12000 : 5000);
     await loadProjects();
@@ -788,22 +804,30 @@ async function updateProject(p: ProjectView): Promise<void> {
   if (updating.has(p.path)) return;
   updating.add(p.path);
   renderView();
+  // What is refused is said again after each answer.
+  const warnings = new Set<string>();
   try {
     if (openInHost(p.path)) return await updateOpen(p);
     let answers: Answers = {};
     let done = await api.updateProject(p.path, answers);
     // There can be more questions; the tool wants all answers together.
+    done.warnings.forEach((w) => warnings.add(w));
     let { updated } = done;
     for (let asked; (asked = question(done.outcome));) {
       const answer = await askQuestion(p.name, asked);
-      if (!answer) return;
+      if (!answer) {
+        if (updated) toast(closedText(updated, p.name), false, 8000);
+        return;
+      }
       answers = { ...addAnswers(answers, answer), projectState: done.projectState };
       done = await api.updateProject(p.path, answers);
+      done.warnings.forEach((w) => warnings.add(w));
       updated += done.updated;
     }
     const { text, bad } = updatedText({ ...done, updated }, p.name);
     toast(text, bad, text.includes("\n") ? 12000 : 5000);
   } finally {
+    keepWarnings(p.name, [...warnings]);
     updating.delete(p.path);
     await loadProjects();
   }
