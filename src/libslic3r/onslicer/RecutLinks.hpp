@@ -7,6 +7,8 @@
 //   links[].bind.guids          the parts in one piece, by ModelVolume::part_guid()
 //   links[].bind.pieces[].guid  the pieces of recorded cuts
 //   links[].applied.cad_center  center of the mesh in its file
+//   links[].applied.src_entry   the mesh file, "Auxiliaries/Onshape/src/<link id>.<content>.stl". The content is in the
+//                               name, because undo brings back link.json and not the file.
 // No GUI types, so that tests reach all of it.
 
 #include "Recut.hpp"
@@ -36,8 +38,10 @@ std::vector<LinkedVolume> find_link(const Model &model, const Journal &journal, 
 
 // Puts the entry, the JSON text for links[], in place of the one with the same id or adds it, and binds it to the parts
 // of these objects that come from its mesh file. `link_data` may be empty; the project gets `project_id` then. False
-// with an error: nothing was changed.
-bool set_link(Model &model, const Journal &journal, std::string &link_data, const std::string &entry, const std::vector<size_t> &objects, const std::string &project_id, std::string &error);
+// with an error: nothing was changed. `auxiliaries`: folder of the project's auxiliary files, where the mesh file is
+// kept; may be empty.
+bool set_link(Model &model, const Journal &journal, std::string &link_data, const std::string &entry, const std::vector<size_t> &objects, const std::string &project_id, std::string &error,
+              const std::string &auxiliaries = {});
 
 // ---- Updates -------------------------------------------------------------------------------
 
@@ -64,12 +68,17 @@ enum class LinkStatus {
     NotFound,
     Failed
 };
+// LinkResult::code for a cut that this program did not make, e.g. in the official app. It cannot be made again in the
+// open project; onslicer-cli can do it when the project is closed.
+constexpr const char *CutNotRecorded = "cut-not-recorded";
+
 struct LinkResult
 {
     std::string              link;
     LinkStatus               status { LinkStatus::Failed };
     std::string              decision;       // NeedsDecision: "moved" or "unsure"
     std::string              message;        // plain English
+    std::string              code;           // Refused: CutNotRecorded, "converted-unit", or to_string() of a Reason
     std::vector<std::string> warnings;
     int                      parts { 0 }, pieces { 0 }; // volumes in one piece, and pieces of cuts
     // NeedsDecision
@@ -104,7 +113,7 @@ bool                  changes_model(const std::vector<LinkPlan> &plans);
 
 // Does what the plans say to the model, the recipe and the text of link.json, and returns the results. `changed` gets
 // the objects with a new mesh. The caller brings the objects down to the bed and stores the recipe and the text.
-std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &link_data, std::vector<LinkPlan> plans, std::set<ObjectID> &changed);
+std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &link_data, std::vector<LinkPlan> plans, std::set<ObjectID> &changed, const std::string &auxiliaries = {});
 
 // ---- Undo ----------------------------------------------------------------------------------
 
