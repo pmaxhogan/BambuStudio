@@ -51,6 +51,9 @@ std::string save(Model &model, const std::string &path)
 }
 
 // Cuts a bracket that lies turned on the plate, and saves the two pieces.
+// Written out and not drawn: where the pieces lie decides whether their boxes overlap, and that must not depend on the compiler.
+Transform3d turned(const Vec3d &axis, double angle) { return Transform3d(Eigen::AngleAxisd(angle, axis.normalized())); }
+
 std::string make_cut_project(const Folder &folder, const std::string &name, const indexed_triangle_set &mesh, const Cut2 &how = {})
 {
     const TempFolder scratch;
@@ -59,7 +62,7 @@ std::string make_cut_project(const Folder &folder, const std::string &name, cons
     ModelObject *object            = project.import(File, { mesh });
     object->volumes.front()->name  = File;
     project.files                  = { { how.file_key, mesh } };
-    Transform3d pose               = RT::Rng(7).rotation();
+    Transform3d pose               = turned({ 0.50977, 0.89860, -0.76517 }, 2.46246);
     pose.translation()             = Vec3d(100., 90., 40.);
     object->instances.front()->set_transformation(Geometry::Transformation(pose));
     Recut::CutCall call;
@@ -599,6 +602,12 @@ TEST_CASE("The tool asks about the same changes as the app", "[onslicer][cuts]")
                 out.insert(f["code"].get<std::string>());
         return out;
     };
+    // How far the boxes of the two pieces reach into each other, in mm. Below zero it is the gap.
+    const auto depth = [](const std::string &project) {
+        const Loaded        is(project);
+        const BoundingBoxf3 a = is.model.objects[0]->instance_bounding_box(0), b = is.model.objects[1]->instance_bounding_box(0);
+        return std::min(std::min(a.max.x(), b.max.x()) - std::max(a.min.x(), b.min.x()), std::min(a.max.y(), b.max.y()) - std::max(a.min.y(), b.min.y()));
+    };
     for (const ChangedPart::Case &c : ChangedPart::cases())
         for (const bool is_cut : { false, true }) {
             INFO(c.name << (is_cut ? ", cut" : ""));
@@ -607,6 +616,7 @@ TEST_CASE("The tool asks about the same changes as the app", "[onslicer][cuts]")
             how.dowel                 = false;
             how.at                    = c.cut;
             const std::string project = is_cut ? make_cut_project(folder, "p.3mf", c.before, how) : make_project(folder, "p.3mf", { { "part", { { File, c.before } }, { on_bed(c.before, place({ 60, 60, 0 })) } } });
+            const double      depth_before = is_cut ? depth(project) : 0.;
             const std::string guid    = "guid:" + Project(project).objects()[0].parts[0].uuid + "=";
             std::vector<std::string> args{ "update", project, "--part", guid + folder.stl(File, c.after) };
             if (!is_cut)
@@ -630,6 +640,13 @@ TEST_CASE("The tool asks about the same changes as the app", "[onslicer][cuts]")
                 CHECK(shown(result.json) == Codes{ "cut-large-change", "cut-section-changed", "cut-volume-changed" });
             }
             REQUIRE(result.json["status"] == "written");
+            if (is_cut) {
+                // The finding `overlap` is there when this passes the limit with the update. No case may come near it.
+                const double depth_after = depth(project);
+                printf("overlap of the two pieces: %8.4f mm before, %8.4f mm after, limit 0.01 mm: %s\n", depth_before, depth_after, c.name);
+                CHECK(std::abs(depth_before - 0.01) > 1.);
+                CHECK(std::abs(depth_after - 0.01) > 1.);
+            }
             const Loaded is(project);
             CHECK(volume_of(is, 0) + (is_cut ? volume_of(is, 1) : 0.) == Approx(std::abs(fingerprint(c.after).volume)).epsilon(2e-3));
         }
@@ -822,7 +839,7 @@ TEST_CASE("Connectors that no longer fit are removed", "[onslicer][cuts]")
     object->volumes.front()->name = File;
     object->config.set("extruder", 1);
     cut.files        = { { File, before } };
-    Transform3d pose = RT::Rng(5).rotation();
+    Transform3d pose = turned({ 0.34713, -0.92301, -0.54942 }, 1.10541);
     pose.translation() = Vec3d(100., 90., 40.);
     object->instances.front()->set_transformation(Geometry::Transformation(pose));
     const Transform3d to_cut = RT::without_offset(pose);

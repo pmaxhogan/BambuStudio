@@ -639,3 +639,20 @@ TEST_CASE("Nobody holds the project open when the new one takes its place", "[on
     CHECK(update(project, options)["status"] == "written");
     CHECK(calls == 1);
 }
+
+TEST_CASE("Boxes that overlap after the update are named, boxes that touch are not", "[onslicer][update]")
+{
+    // Two blocks of 20 mm, 5 mm apart. The first gets longer towards the second.
+    const Folder folder;
+    const auto   before = block({ 0, 0, 0 }, { 20, 20, 20 });
+    const auto [grown, found] = GENERATE(table<float, bool>({ { 24.9999f, false }, { 25.f, false }, { 25.0001f, false }, { 25.1f, true }, { 26.f, true } }));
+    INFO(grown);
+    const std::string project = make_project(folder, "p.3mf", { { "first", { { "first.stl", before } }, { on_bed(before, place({ 60, 60, 0 })) } }, { "second", { { "second.stl", before } }, { on_bed(before, place({ 85, 60, 0 })) } } });
+    const Json result = update(project, with({ folder.stl("first.stl", block({ 0, 0, 0 }, { grown, 20, 20 })) }));
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    size_t overlaps = 0;
+    for (const Json &f : result["findings"])
+        overlaps += f["code"] == "overlap";
+    CHECK(overlaps == (found ? 1 : 0));
+}

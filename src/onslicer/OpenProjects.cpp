@@ -135,6 +135,7 @@ std::vector<long> open_in(const std::string &project, const std::vector<std::str
             if (std::find(out.begin(), out.end(), open.pid) == out.end())
                 out.push_back(open.pid);
     }
+    std::sort(out.begin(), out.end()); // folders come in any order
     return out;
 }
 
