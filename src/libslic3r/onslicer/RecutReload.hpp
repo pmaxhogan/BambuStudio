@@ -56,6 +56,7 @@ enum class Ask {
     Unchanged,     // tell that nothing changed
     Apply,         // go ahead
     Confirm,       // show the text and ask
+    Choose,        // the part moved in its file: plan with KeepPlane and with FollowPart, show choice(), and ask which
     Override,      // refused, but the user may insist
     Refuse         // show the text
 };
@@ -65,6 +66,13 @@ struct Question
     std::string text;                        // plain English, several lines
 };
 Question    question(const RefreshPlan &plan, const Recipe &recipe);
+// What both alternatives of Ask::Choose lead to.
+struct Choice
+{
+    std::string moved;                       // "part.stl: The part moved by 5.0 mm in its CAD file."
+    std::string keep, follow;                // warnings and pieces before and after
+};
+Choice      choice(const RefreshPlan &keep, const RefreshPlan &follow, const Recipe &recipe);
 // Lets a refused plan pass as a warning, after the user insisted. Plan again with the result.
 Options     overridden(Options options, const RefreshPlan &plan);
 // "Reloaded bracket.stl: 2 cut pieces updated."
