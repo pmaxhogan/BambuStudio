@@ -1,7 +1,9 @@
 #include "SettingsFolder.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <set>
 #include <sstream>
 
@@ -92,8 +94,8 @@ static bool make_link(const fs::path &target, const fs::path &link)
     data->substitute_length  = WORD(substitute.size() * sizeof(WCHAR));
     data->print_offset       = WORD(data->substitute_length + sizeof(WCHAR));
     data->print_length       = WORD(print.size() * sizeof(WCHAR));
-    memcpy(data->path, substitute.c_str(), data->substitute_length);
-    memcpy(reinterpret_cast<char *>(data->path) + data->print_offset, print.c_str(), data->print_length);
+    std::memcpy(data->path, substitute.c_str(), data->substitute_length);
+    std::memcpy(reinterpret_cast<char *>(data->path) + data->print_offset, print.c_str(), data->print_length);
 
     HANDLE handle = ::CreateFileW(link.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
                                   FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
