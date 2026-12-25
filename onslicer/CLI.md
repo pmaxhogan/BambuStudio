@@ -233,6 +233,12 @@ the same fields of the object itself are null.
 - An open project is found by what the app writes down after it has read the file. A project that the app is still loading
   is not seen as open.
 - On Windows, finding open projects has not been tried with a running app yet.
+- On Windows, paths over 259 characters do not work: exit code 1, and nothing is changed. The names that an update writes are
+  longer than the one of the project: 19 characters more for a temporary file beside it, and 38 for the backup below
+  `.onslicer`. With a project path of more than 221 characters, give a short folder as `--backup-dir`; with more than 240, move
+  the project. The error says which path it is.
+- A project that another program than Bambu Studio holds open: on Windows an update can end with exit code 1 then, and the
+  project stays as it was. Exit code 5 only means "open in Bambu Studio".
 - When a cut was made before there was a record of cuts, its connectors are read off the pieces. A connector that does not
   stand on the cut face any more, because somebody moved it, is not found there and stays. The finding
   `connectors-unchecked` says so.
