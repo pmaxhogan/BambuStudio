@@ -473,6 +473,112 @@ TEST_CASE("A part whose body was deleted does not take the body of its neighbour
     }
 }
 
+TEST_CASE("Flat parts in one layer that change places are not taken for each other", "[recut][split][overlap]")
+{
+    // Top and bottom alone are more than half of the surface, and they lie on whatever is there now.
+    const auto frame = [](double x) { return box({ x, 0., 0. }, { x + 60., 60., 3. }) - box({ x + 15., 15., -1. }, { x + 45., 45., 4. }); };
+    const auto angle = [](double x) { return box({ x, 0., 0. }, { x + 60., 60., 3. }) - box({ x + 25., 25., -1. }, { x + 61., 61., 4. }); };
+    const auto base  = box({ 0., 0., -10. }, { 120., 80., -5. });
+    CR::ShellLinks links = CR::link_shells({ frame(0.), angle(70.) }, { angle(0.), frame(70.) });
+    CHECK(links.now[0] == std::vector<int> { 1 });
+    CHECK(links.now[1] == std::vector<int> { 0 });
+    CHECK(links.moved[0].isApprox(Vec3d(70., 0., 0.), 1e-3));
+    // The same next to a body that stays.
+    links = CR::link_shells({ base, frame(0.), angle(70.) }, { base, angle(0.), frame(70.) });
+    CHECK(links.now[0] == std::vector<int> { 0 });
+    CHECK(links.now[1] == std::vector<int> { 2 });
+    CHECK(links.now[2] == std::vector<int> { 1 });
+    // An edit in place stays what it was, also next to a copy of the old shape.
+    links = CR::link_shells({ frame(0.) }, { frame(0.) - box({ 2., 2., -1. }, { 6., 6., 4. }), frame(70.) });
+    CHECK(links.now[0] == std::vector<int> { 0 });
+    CHECK(bool(links.sure[0]));
+}
+
+TEST_CASE("A part that got the old size of its neighbour is still itself", "[recut][split][overlap]")
+{
+    const auto in_place = [](const std::vector<indexed_triangle_set> &old, const std::vector<indexed_triangle_set> &now) {
+        const CR::ShellLinks links = CR::link_shells(old, now);
+        for (size_t i = 0; i < old.size(); ++i) {
+            INFO(i);
+            CHECK(links.now[i] == std::vector<int> { int(i) });
+            CHECK(bool(links.sure[i]));
+            CHECK_FALSE(bool(links.guess[i]));
+        }
+    };
+    const auto post = [](double x, double height) { return box({ x, 0., 0. }, { x + 20., 20., height }); };
+    in_place({ post(0., 20.), post(40., 25.) }, { post(0., 25.), post(40., 30.) });
+    in_place({ post(0., 20.), post(40., 25.), post(80., 30.) }, { post(0., 25.), post(40., 30.), post(80., 35.) });
+    const auto frame = [](double x, double hole) { return box({ x, 0., 0. }, { x + 60., 60., 3. }) - box({ x + 30. - hole / 2., 30. - hole / 2., -1. }, { x + 30. + hole / 2., 30. + hole / 2., 4. }); };
+    in_place({ frame(0., 30.), frame(70., 20.) }, { frame(0., 20.), frame(70., 10.) });
+    // Also when a new part has the size that is free now.
+    const CR::ShellLinks links = CR::link_shells({ post(0., 20.), post(40., 25.) }, { post(0., 25.), post(40., 30.), post(80., 20.) });
+    CHECK(links.now[0] == std::vector<int> { 0 });
+    CHECK(links.now[1] == std::vector<int> { 1 });
+}
+
+TEST_CASE("A body in another size is a question when a body of another shape is there, too", "[recut][split][overlap]")
+{
+    // The block became a housing, and a battery lies in it now.
+    const auto plate = box({ -60., -60., -10. }, { 60., 60., -5. }), block = box({ -20., -20., 1. }, { 20., 20., 21. }), battery = box({ -18., -17., 3. }, { 18., 17., 19. });
+    const auto housing = box({ -21., -21., 0. }, { 21., 21., 22. }) - box({ -19., -19., 2. }, { 19., 19., 23. });
+    const CR::ShellLinks links = CR::link_shells({ block }, { housing, battery });
+    CHECK(bool(links.guess[0]));
+
+    Project    project;
+    const auto parts = project.split(project.import("part", { all_of({ plate, block }) }));
+    REQUIRE(parts.size() == 2);
+    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ plate, housing, battery }) } });
+    INFO(reasons(plan));
+    CHECK(plan.level == Level::Ask);
+    CHECK(plan.has(Reason::BodyReplaced));
+}
+
+TEST_CASE("Where the parts of a file touch, no reading of an old cut is lost", "[recut][infer][readings]")
+{
+    // Equal ends. One of them stands against a block, and the corners of that face are on both bodies.
+    const auto   bar   = box({ -30., 0., 0. }, { 30., 20., 12. }) - box({ -31., 7., 8. }, { 31., 13., 13. });
+    const auto   block = [](double x) { return box({ x, -10., -10. }, { x + 40., 30., 30. }); };
+    for (const double turn : { 0., PI }) {
+        Project      project;
+        ModelObject *object = project.import("bar", { bar });
+        object->instances[0]->set_rotation(Vec3d(0., 0., turn));
+        CR::CutCall call;
+        call.C          = plane_at(object->instance_bounding_box(0, true).center() + Vec3d(20., 0., 0.), rotation_to(Vec3d::UnitX()));
+        call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+        int        op   = -1;
+        const auto live = project.cut(object, call, op);
+        REQUIRE(live.size() == 2);
+        for (const ModelObject *o : live) {
+            const auto &piece = o->volumes[0]->mesh().its;
+            const auto  alone = CR::infer_view(piece, bar);
+            REQUIRE(alone);
+            CHECK(alone->readings.size() == 2);
+            for (const auto &file : { all_of({ block(30.), bar }), all_of({ bar, block(30.) }), all_of({ block(-70.), bar }), all_of({ bar, block(-70.) }) }) {
+                const auto next_to = CR::infer_view(piece, file);
+                REQUIRE(next_to);
+                INFO("turn " << turn << " size " << o->volumes[0]->mesh().bounding_box().size().x() << " equal " << next_to->equal_bodies << " poses " << next_to->poses);
+                CHECK(next_to->readings.size() == alone->readings.size());
+                CHECK(next_to->equal_bodies == 0);
+            }
+        }
+    }
+}
+
+TEST_CASE("A record that gets its id after the plan was made is not another record", "[recut][refresh]")
+{
+    // onslicer-cli writes no id. The app gives one to the project at the first reload, after the questions.
+    Project      project;
+    ModelObject *object = project.import("part", { box({ 0., 0., 0. }, { 40., 30., 20. }) });
+    int          op     = -1;
+    project.cut(object, cut_at(*object, { 20., 15., 10. }, Vec3d::UnitZ()), op);
+    REQUIRE(op == 0);
+    project.recipe.journal.id.clear();
+    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", box({ 0., 0., 0. }, { 40., 30., 24. }) } });
+    project.recipe.journal.id  = "11111111-2222-3333-4444-555555555555";
+    CHECK(CR::apply_refresh(project.model, project.recipe, plan).ok);
+    CHECK(project.recipe.journal.id == "11111111-2222-3333-4444-555555555555");
+}
+
 TEST_CASE("Half of a tube that equals a spacer in the same file can be both", "[recut][infer][equal]")
 {
     const auto   part = all_of({ tube(10., 6., 0., 60.), moved(tube(10., 6., 0., 30.), { 50., 0., 0. }) });

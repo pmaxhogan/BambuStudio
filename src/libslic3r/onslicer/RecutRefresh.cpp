@@ -971,7 +971,7 @@ SourceChange compare_source(const indexed_triangle_set &old_file, const indexed_
 RefreshPlan plan_refresh(const Model &model, const Recipe &recipe, const SourceFiles &files, const Options &options)
 {
     Planner planner { model, recipe, options, {}, {} };
-    planner.plan.journal = to_json(recipe.journal);
+    planner.plan.journal = state_of(recipe.journal);
     planner.live         = find_live(model, recipe.journal);
     for (const auto &[name, mesh] : files)
         if (!name.empty())
@@ -985,7 +985,7 @@ RefreshPlan open_readings(const Model &model, const Recipe &recipe, const Option
 {
     Planner        planner { model, recipe, options, {}, {} };
     const Journal &journal = recipe.journal;
-    planner.plan.journal   = to_json(journal);
+    planner.plan.journal   = state_of(journal);
     planner.live           = find_live(model, journal);
     for (const Live &l : planner.live)
         for (int op = l.match.op, output = l.match.output; op >= 0;) {
@@ -1015,7 +1015,7 @@ ApplyResult apply_refresh(Model &model, Recipe &recipe, const RefreshPlan &plan,
         return fail(Reason::PlanRefused);
     if (plan.pieces.empty())
         return fail(plan.has(Reason::Unchanged) ? Reason::Unchanged : Reason::NothingToRefresh);
-    if (to_json(recipe.journal) != plan.journal)
+    if (state_of(recipe.journal) != plan.journal)
         return fail(Reason::PlanOutdated);
 
     // Everything that can fail comes first and works on copies.
