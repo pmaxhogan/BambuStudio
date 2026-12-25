@@ -40,7 +40,7 @@ An installed version checks the next one, and a later release cannot repair it f
   the app folder, with `/`. Written by `onslicer-updater --write-file-list <app folder>` as the last step before signing.
   `--check-file-list` compares it with a folder and exits with 1 when a name is missing on either side. Folders named
   `_CodeSignature` and the files that Finder and Explorer leave are not counted.
-- The hidden test `[github]` in tests/onslicer/update: the packaging runs it to try the certificates.
+- The tests with the tag `[github]` in tests/onslicer/update: the packaging runs them to try the certificates.
 
 Upstream's own version check, its question about beta versions and its window for a new version are off. The notice for a
 project from a newer Bambu Studio stays, but its link and its button open the fork's releases. Nothing here reads or
