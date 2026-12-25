@@ -519,6 +519,110 @@ TEST_CASE("A call that is not about a link does not ask about its name", "[onsli
     CHECK_FALSE(entry_about(result, "findings", "same-name-other-shape"));
 }
 
+TEST_CASE("The pieces of a part that is not the linked one are left out like the part itself", "[onslicer][links][same-name][cuts]")
+{
+    const std::string cut = GENERATE(as<std::string>{}, "both", "the other one", "both, with one name in the record", "together");
+    INFO("cut: " << cut);
+    const bool       together = cut == "together", refused = together || cut == "both, with one name in the record";
+    const Folder     folder;
+    const TempFolder scratch;
+    set_temporary_dir(scratch.path());
+    const auto   mesh = RT::box({ 0., 0., 0. }, { 60., 20., 12. }), beside = RT::box({ 0., 0., 0. }, { 60., 20., 16. });
+    RT::Project  project;
+    ModelObject *linked            = project.import(File, { mesh });
+    linked->volumes.front()->name  = File;
+    linked->name                   = "linked";
+    linked->instances.front()->set_offset(Vec3d(60., 60., 6.));
+    ModelVolume *other = nullptr;
+    if (together) {
+        other = linked->add_volume(*linked->volumes.front());
+        other->set_offset(other->get_offset() + Vec3d(0., 40., 0.));
+    } else {
+        ModelObject *object = project.import("other", { beside });
+        object->instances.front()->set_offset(Vec3d(60., 150., 8.));
+        other                    = object->volumes.front();
+        other->name              = File;
+        other->source.input_file = File;
+    }
+    other->set_part_guid("");
+    const std::string is_linked = linked->volumes.front()->ensure_part_guid(), is_other = other->ensure_part_guid();
+    std::string       links     = link_json({ is_linked }, { is_other }, true);
+    const auto        halve     = [&](ModelObject *object, const indexed_triangle_set &its) {
+        Recut::CutSources sources{ { { File, its } } };
+        if (!refused)
+            Recut::name_apart(sources, *object, links, project.recipe.journal);
+        project.files = sources.files;
+        Recut::CutCall call;
+        call.C          = RT::plane_at(object->instance_bounding_box(0, true).center(), RT::rotation_to(Vec3d::UnitX()));
+        call.attributes = RT::Attrs(RT::Attr::KeepUpper) | RT::Attr::KeepLower;
+        int op          = -1;
+        project.cut(object, call, op);
+        REQUIRE(project.recorded.can_refresh);
+        CHECK(Recut::carry_not_this(links, { project.recorded }) == (object != linked || together));
+    };
+    ModelObject *others = other->get_object();
+    if (cut != "the other one")
+        halve(linked, mesh);
+    if (!together)
+        halve(others, beside);
+    REQUIRE(Recut::save_recipe(project.model, project.recipe).ok);
+    const std::string path = folder.file("p.3mf");
+    ZipChanges        changes;
+    changes.add[LinkDataEntry] = links;
+    changes.add[Kept]          = read_file(folder.stl("l_a.stl", mesh, "kept"));
+    rewrite_zip(ZipReader(save(project.model, folder.file("app.3mf"))), path, changes);
+
+    const Json seen = inspect(path, {})["links"][0];
+    INFO(seen.dump(1));
+    CHECK(seen["state"] == (cut == "the other one" ? "unverified" : "only-pieces"));
+    CHECK(seen["parts"].size() == (cut == "the other one" ? 1 : 0));
+    CHECK(seen["pieces"].size() == (cut == "the other one" ? 0 : 2));
+    CHECK(seen["same_name"].size() == 2);
+    CHECK(seen["undecided"].empty());
+
+    // By the name of the file, and as programs do it, by the guids of the parts of the link.
+    const bool    by_guid = GENERATE(true, false);
+    UpdateOptions options;
+    options.policy.apply("moved", "stay");
+    options.policy.apply("unsure", "apply");
+    options.replacements = { { folder.stl(File, RT::box({ 0., 0., 0. }, { 60., 20., 13. })), {} } };
+    if (by_guid) {
+        const std::string file = options.replacements[0].mesh_file;
+        options.replacements.clear();
+        const Project was(path);
+        for (const char *list : { "parts", "pieces" })
+            for (const Json &at : seen[list])
+                for (const Object &o : was.objects())
+                    if (at["object_id"] == o.id)
+                        options.replacements.push_back({ file, "guid:" + o.parts[at["part"].get<size_t>()].uuid });
+        REQUIRE(options.replacements.size() == (cut == "the other one" ? 1 : 2));
+    }
+    const auto old    = contents(path);
+    const Json result = update(path, options);
+    INFO(result.dump(1));
+    if (refused) {
+        CHECK(result["status"] == "refused");
+        REQUIRE(entry_about(result, "findings", "cut-with-another-part"));
+        CHECK((*entry_about(result, "findings", "cut-with-another-part"))["level"] == "refuse");
+        CHECK(contents(path) == old);
+        return;
+    }
+    REQUIRE(result["status"] == "written");
+    std::multiset<int> heights; // of the parts, in mm
+    const Project      now(path);
+    for (const Object &o : now.objects())
+        for (const Part &part : o.parts) {
+            const Vec3d size = box_of(to_its(now.mesh(part.mesh))).size();
+            heights.insert(int(std::lround(size.minCoeff())));
+        }
+    CHECK(heights.count(13) == (cut == "both" ? 2 : 1));
+    CHECK(heights.count(16) == 2);
+    CHECK(link_of(path)["bind"]["not_this"].size() == 3); // the part and both pieces
+    const Json again = inspect(path, {})["links"][0];
+    CHECK(again["same_name"].size() == 2);
+    CHECK(again["pieces"].size() == seen["pieces"].size());
+}
+
 // For programs that show the question: set ONSLICER_KEEP to a folder and run "[.sample]".
 TEST_CASE("Make the sample projects with the name of a linked part", "[.sample]")
 {

@@ -152,6 +152,7 @@ const std::map<std::string, std::string> &Findings::default_levels()
             { "cut-part", "refuse" },             // a piece of a cut whose cut is not known
             { "cut-record-unreadable", "refuse" },
             { "cut-skipped", "warn" },            // the answer was not to touch this part
+            { "cut-with-another-part", "refuse" },// one that only has the same name was cut together with it
             { "connectors-unchecked", "warn" },   // of a cut that was read off the pieces
             { "split-part", "refuse" },           // a body of a mesh that was split, which would become the whole mesh
             { "same-name-not-linked", "warn" },   // it is named and stays as it is
