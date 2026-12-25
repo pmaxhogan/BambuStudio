@@ -159,13 +159,14 @@ jobs:
           }
 
       # The command line tool alone, to try it on a real PC. A full build has it in the app.
+      # Also after failed tests, as long as the tool was built.
       - name: Pack onslicer-cli and check it the way a real PC does (Windows x64)
-        if: "!inputs.app && runner.os == 'Windows' && hashFiles('src/onslicer/CMakeLists.txt') != ''"
+        if: "!cancelled() && !inputs.app && hashFiles('build/src/onslicer/Release/onslicer-cli.exe') != ''"
         timeout-minutes: 15
         shell: bash
         run: onslicer/ci/pack-cli.sh
       - uses: actions/upload-artifact@v7
-        if: "!inputs.app && runner.os == 'Windows' && hashFiles('src/onslicer/CMakeLists.txt') != ''"
+        if: "!cancelled() && !inputs.app && hashFiles('build/src/onslicer/Release/onslicer-cli.exe') != ''"
         with:
           name: onslicer-cli-windows-x64
           path: cli-artifact
