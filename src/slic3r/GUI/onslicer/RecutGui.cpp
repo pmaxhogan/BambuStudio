@@ -455,7 +455,7 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
                 }
         }
         std::set<ObjectID> changed;
-        results = Recut::apply_links(model, recipe, links, std::move(plans), changed);
+        results = Recut::apply_links(model, recipe, links, std::move(plans), changed, model.get_auxiliary_file_temp_path());
         if (cuts) {
             ensure_id(recipe.journal);
             save(plater, recipe);
@@ -506,7 +506,7 @@ bool set_link(Plater &plater, const std::string &entry, const std::vector<size_t
         const std::string     before  = Recut::read_link_file(model).value_or("");
         std::string           links   = before;
         const Recut::Journal *journal = journal_of(model);
-        if (!Recut::set_link(model, journal ? *journal : Recut::Journal(), links, entry, objects, id, error))
+        if (!Recut::set_link(model, journal ? *journal : Recut::Journal(), links, entry, objects, id, error, model.get_auxiliary_file_temp_path()))
             return false;
         if (!Recut::write_link_file(model, links)) {
             error = "The links could not be stored in the project.";
