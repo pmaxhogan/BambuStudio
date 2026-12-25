@@ -173,13 +173,43 @@ struct Planner
         return n > 1 ? volume.name : std::string();
     }
     void add_readings(int solid, int op, const ModelVolume &volume);
+    // Does another piece have the other side of a plane of a later reading, and not of the first one? A piece whose ends
+    // are equal fits at both, but the piece next to it may have a hole that tells where the cut was.
+    bool speaks_against_first(int op, const ModelVolume &volume) const
+    {
+        const std::vector<Reading> &readings = recipe.journal.ops[op].readings;
+        std::vector<HalfSpace>      known;
+        for (const Live &l : live) {
+            int at = l.match.op;
+            if (l.v == &volume || !l.match.found() || recipe.journal.solids[root_solid(recipe.journal, op, 0)].file != recipe.journal.solids[root_solid(recipe.journal, l.match.op, l.match.output)].file ||
+                !has_view(recipe.journal, at, l.match.output))
+                continue;
+            // Only one that is sure of its own place.
+            bool sure = true;
+            for (int o = l.match.op, i = l.match.output; o >= 0;) {
+                sure &= recipe.journal.ops[o].readings.size() < 2;
+                const Input &in = recipe.journal.ops[o].inputs[recipe.journal.ops[o].outputs[i].input];
+                o               = in.op;
+                i               = in.output;
+            }
+            const View view = sure ? derive_view(recipe.journal, l.match.op, l.match.output) : View();
+            if (sure && view.cells.size() == 1)
+                known.insert(known.end(), view.cells.front().begin(), view.cells.front().end());
+        }
+        auto fitting = [&known](const Reading &r) {
+            return std::count_if(r.planes.begin(), r.planes.end(), [&known](const HalfSpace &h) {
+                return std::any_of(known.begin(), known.end(), [&h](const HalfSpace &o) { return o.n.dot(h.n) < -0.99999 && std::abs(o.d + h.d) < 0.05; }); // as in one_sided()
+            });
+        };
+        return !known.empty() && std::any_of(readings.begin() + std::min<size_t>(1, readings.size()), readings.end(), [&](const Reading &r) { return fitting(r) > fitting(readings.front()); });
+    }
     // An old cut that fits in several ways.
     void ask_reading(int solid, int op, int output, const ModelVolume &volume)
     {
         add_readings(solid, op, volume);
         std::optional<Level> level;
         if (options.levels.count(Reason::InferredAmbiguous) == 0)
-            level = has_likely(recipe.journal.ops[op].readings) ? Level::Warn : Level::Ask;
+            level = has_likely(recipe.journal.ops[op].readings) && !speaks_against_first(op, volume) ? Level::Warn : Level::Ask;
         find(Reason::InferredAmbiguous, solid, op, output, 0., 0., level);
     }
     // The version that the pieces were made from. The record is ahead of them when a refresh was undone by a program

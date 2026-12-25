@@ -350,6 +350,9 @@ struct Inferred
     std::optional<Vec3d> shift;
     indexed_triangle_set file;
     std::vector<Reading> readings;           // all that reproduce the piece, the most likely one first; `view` is that one
+    // Other bodies of the file that give the same piece. More than zero: nobody knows which one it was, and adopt_piece()
+    // refuses. The count ends at 16.
+    int                  equal_bodies { 0 };
 };
 std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const indexed_triangle_set &file, const Options &options = {});
 // Adds an inferred piece to the journal, so that plan_refresh() handles it. Only when `reproduced`, and only when

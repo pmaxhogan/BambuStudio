@@ -245,9 +245,14 @@ TEST_CASE("Which of several equal bodies a cut piece comes from is not guessed",
     CHECK(inferred->reproduced);
     INFO("readings " << inferred->readings.size() << " poses " << inferred->poses);
     INFO("solid at " << CR::used_bounding_box(inferred->solid).min.transpose());
-    // Either it says that it does not know, or it is the right one.
-    const bool right = std::abs(CR::used_bounding_box(inferred->solid).min.x() - 80.) < 0.01;
-    CHECK((inferred->readings.size() > 1 || right));
+    CHECK(inferred->equal_bodies == 2);
+    {
+        CR::Recipe             recipe;
+        const CR::RecordResult r = CR::adopt_piece(recipe, *upper[2], *inferred, "part.stl");
+        CHECK_FALSE(r.can_refresh);
+        CHECK(r.reasons == std::vector<Reason> { Reason::BodyAmbiguous });
+        CHECK(recipe.journal.ops.empty());
+    }
 
     std::vector<const ModelVolume *> selected { upper[2] };
     for (ModelVolume *v : upper)
@@ -257,15 +262,22 @@ TEST_CASE("Which of several equal bodies a cut piece comes from is not guessed",
             v->source.input_file = "old.3mf";
     const CR::OldPieces found = CR::adopt_old_pieces(project.model, project.recipe, selected, "/x/part.stl", hooks(), {});
     INFO("found " << found.found.size() << " equal " << found.equal.size() << " missing " << found.missing.size());
-    if (!found.found.empty()) {
-        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { found.source, hooks(36.) } });
-        INFO(reasons(plan));
-        std::map<ObjectID, double> now;
-        for (const CR::PiecePlan &p : plan.pieces)
-            now[p.volume_id] = CR::used_bounding_box(p.mesh).size().z();
-        const bool right_shapes = now.count(upper[2]->id()) && now[upper[2]->id()] == Approx(24.) && (!now.count(upper[0]->id()) || now[upper[0]->id()] == Approx(18.));
-        CHECK((plan.level >= Level::Ask || right_shapes));
-    }
+    CHECK(found.found.empty());
+    CHECK(found.equal.size() == 1); // without the selected one there is nothing to do, so no other is looked at
+    const std::string text = CR::describe(found);
+    INFO(text);
+    CHECK(text.find("equal to several parts of part.stl, and nothing tells which. So nothing was changed.") != std::string::npos);
+    CHECK(project.recipe.journal.ops.empty());
+    // The base is there only once.
+    ModelVolume *base = nullptr;
+    for (ModelObject *o : live)
+        for (ModelVolume *v : o->volumes)
+            if (v->mesh().bounding_box().size().x() == Approx(120.))
+                base = v;
+    REQUIRE(base);
+    const CR::OldPieces other = CR::adopt_old_pieces(project.model, project.recipe, { base }, "/x/part.stl", hooks(), {});
+    CHECK(other.found == std::vector<ModelVolume *> { base });
+    CHECK(other.equal.size() == 6);
 }
 
 TEST_CASE("A part whose body was deleted does not take the body of its neighbour", "[recut][split][overlap]")
@@ -313,15 +325,22 @@ TEST_CASE("Half of a tube that equals a spacer in the same file can be both", "[
     for (const ModelObject *o : live) {
         const auto inferred = CR::infer_view(o->volumes[0]->mesh().its, part);
         REQUIRE(inferred);
-        std::string planes;
-        bool        at_30 = false;
-        for (const CR::Reading &r : inferred->readings) {
-            planes += CR::describe(r) + "; ";
-            at_30 |= r.planes.size() == 1 && std::abs(std::abs(r.planes[0].d) - 30.) < 0.01;
-        }
-        INFO(planes);
-        CHECK(at_30);
+        INFO(inferred->readings.size());
+        CHECK(inferred->reproduced);
+        CHECK(inferred->equal_bodies == 1);
+        CR::Recipe recipe;
+        CHECK_FALSE(CR::adopt_piece(recipe, *o->volumes[0], *inferred, "part.stl").can_refresh);
     }
+    // The same with boxes. Alone, half of a box is not worked out at all.
+    const auto bar = box({ 0., 0., 0. }, { 10., 20., 60. }), block = box({ 0., 0., 0. }, { 10., 20., 30. });
+    CHECK_FALSE(CR::infer_view(block, bar));
+    const auto inferred = CR::infer_view(moved(block, { -5., -10., -15. }), all_of({ bar, moved(block, { 50., 0., 0. }) }));
+    REQUIRE(inferred);
+    CHECK(inferred->equal_bodies == 1);
+    // A spacer of another length is no doubt.
+    const auto clear = CR::infer_view(moved(block, { -5., -10., -15. }), all_of({ box({ 0., 0., 0. }, { 10., 20., 25. }), moved(block, { 50., 0., 0. }) }));
+    REQUIRE(clear);
+    CHECK(clear->equal_bodies == 0);
 }
 
 TEST_CASE("The other piece of a cut tells which reading is right", "[recut][infer][readings]")
@@ -355,7 +374,19 @@ TEST_CASE("The other piece of a cut tells which reading is right", "[recut][infe
     REQUIRE(at.size() == 2);
     const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { found.source, part + box({ 26., 8., 7. }, { 28., 12., 15. }) } });
     INFO(reasons(plan));
-    CHECK((std::abs(at[0] - at[1]) < 0.05 || plan.level >= Level::Ask));
+    REQUIRE(at[0] * at[1] == Approx(-400.).epsilon(1e-3)); // the likely reading of the short piece is the wrong one
+    CHECK(plan.level == Level::Ask);
+    CHECK(CR::question(plan, project.recipe).ask == CR::Ask::Reading);
+    const CR::ReadingChoice choice = CR::reading_choice(plan, project.recipe);
+    CHECK_FALSE(choice.likely);
+    REQUIRE(choice.readings.size() == 2);
+    // The other one fits the long piece: no question is left.
+    CR::Recipe right = project.recipe;
+    REQUIRE(CR::use_reading(right, plan, choice.readings[1].first));
+    const CR::RefreshPlan after = CR::plan_refresh(project.model, right, { { found.source, part + box({ 26., 8., 7. }, { 28., 12., 15. }) } });
+    INFO(reasons(after));
+    CHECK(after.level == Level::Warn);
+    CHECK(after.has(Reason::ReadingChosen));
 }
 
 TEST_CASE("An equal body around the origin is not taken with the place of another one", "[recut][infer][equal]")

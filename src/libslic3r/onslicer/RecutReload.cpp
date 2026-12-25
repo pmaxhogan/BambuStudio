@@ -369,7 +369,9 @@ OldPieces adopt_old_pieces(Model &model, Recipe &recipe, const std::vector<const
         for (ModelObject *object : model.objects)
             for (ModelVolume *volume : object->volumes)
                 if (is_selected(volume) == (round == 0) && is_old(*volume) && !is_in(split.found, volume) && !is_in(split.unsure, volume)) {
-                    if (const Inferred *inferred = made_from_file(*volume)) {
+                    if (const Inferred *inferred = made_from_file(*volume); inferred && inferred->equal_bodies > 0)
+                        out.equal.push_back(volume);
+                    else if (inferred) {
                         pieces.emplace_back(volume, inferred);
                         any = true;
                     } else if (round == 0)
