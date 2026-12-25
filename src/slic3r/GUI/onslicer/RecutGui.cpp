@@ -271,10 +271,7 @@ void explain_cut(ImGuiWrapper &imgui)
 }
 
 // Right after a cut or split. Without this the user would find out when the part has changed, weeks later.
-static void tell_not_recorded(Plater &plater, const std::string &why)
-{
-    notify(plater, _u8L("\"Reload from disk\" will not be available for these pieces:") + " " + why, true);
-}
+static void tell_not_recorded(Plater &plater, const std::string &text) { notify(plater, text, true); }
 
 // Finds the files behind `before` and stores what `record` adds to the recipe.
 template<class Record> static void record_step(Plater &plater, const char *what, const ModelObject &before, Record record)
@@ -284,7 +281,7 @@ template<class Record> static void record_step(Plater &plater, const char *what,
     Recut::Recipe recipe;
     if (Recut::load_recipe(model, recipe) == Recut::LoadStatus::Unreadable) {
         BOOST_LOG_TRIVIAL(warning) << "recut: the project holds cuts of another version, this " << what << " is not recorded";
-        tell_not_recorded(plater, _u8L("The record of cuts in this project is from a newer version of the program."));
+        tell_not_recorded(plater, Recut::cannot_reload(_u8L("the record of cuts in this project is from a newer version of the program.")));
         return;
     }
     ensure_id(recipe.journal);
@@ -310,7 +307,7 @@ template<class Record> static void record_step(Plater &plater, const char *what,
     const bool saved = Recut::save_recipe(model, recipe).ok;
     BOOST_LOG_TRIVIAL(info) << "recut: " << what << " recorded as " << first << ", saved: " << saved;
     if (!saved)
-        tell_not_recorded(plater, _u8L("The record could not be written."));
+        tell_not_recorded(plater, Recut::cannot_reload(_u8L("the record could not be written.")));
 }
 
 void record_cut(Plater &plater, size_t object, const ModelObjectPtrs &pieces)
@@ -326,7 +323,7 @@ void record_cut(Plater &plater, size_t object, const ModelObjectPtrs &pieces)
         s_note.reset();
     } catch (const std::exception &e) {
         BOOST_LOG_TRIVIAL(error) << "recut: the cut was not recorded: " << e.what();
-        tell_not_recorded(plater, e.what());
+        tell_not_recorded(plater, Recut::cannot_reload(_u8L("something went wrong when this was recorded.")));
     }
 }
 
@@ -349,7 +346,7 @@ SplitRecorder::~SplitRecorder()
         });
     } catch (const std::exception &e) {
         BOOST_LOG_TRIVIAL(error) << "recut: the split was not recorded: " << e.what();
-        tell_not_recorded(m_plater, e.what());
+        tell_not_recorded(m_plater, Recut::cannot_reload(_u8L("something went wrong when this was recorded.")));
     }
 }
 
@@ -384,19 +381,70 @@ void record_split_objects(Plater &plater, const ModelObject &before, const Model
         });
     } catch (const std::exception &e) {
         BOOST_LOG_TRIVIAL(error) << "recut: the split was not recorded: " << e.what();
-        tell_not_recorded(plater, e.what());
+        tell_not_recorded(plater, Recut::cannot_reload(_u8L("something went wrong when this was recorded.")));
     }
 }
 
 bool can_reload(const Model &model, const Selection &selection)
 {
     const Recut::Journal *journal = journal_of(model);
-    if (!journal)
-        return false;
     for (const ModelVolume *volume : selected_volumes(model, selection))
-        if (Recut::may_be_piece(*journal, *volume))
+        if ((journal && Recut::may_be_piece(*journal, *volume)) || Recut::lacks_file(*volume))
             return true;
     return false;
+}
+
+// Parts without a record, whose file the project does not know. The user picks the file, and how they were made goes into
+// the record, so that the next reload is a normal one. False when the user gave up, or when nothing was found.
+static bool find_origin(Plater &plater, Recut::Recipe &recipe, const std::vector<const ModelVolume *> &selected)
+{
+    const std::string project = project_file(plater);
+    const wxString    folder  = project.empty() ? from_u8(wxGetApp().app_config->get_last_dir()) : from_path(boost::filesystem::path(into_path(from_u8(project))).parent_path());
+    wxFileDialog      dialog(&plater, _L("Please select the file that this part was made from:"), folder, "", file_wildcards(FT_MODEL), wxFD_OPEN | wxFD_FILE_MUST_EXIST);
+    if (dialog.ShowModal() != wxID_OK)
+        return false;
+    const std::string           path = into_u8(dialog.GetPath());
+    std::optional<wxBusyCursor> wait(std::in_place);
+    const auto                  mesh = Recut::read_source(path, mesh_settings());
+    if (!mesh) {
+        wait.reset();
+        show_error(&plater, _L("Reload from:") + " " + from_u8(path) + "\n\n" + _L("The file cannot be read."));
+        return false;
+    }
+    const Recut::OldPieces old = Recut::adopt_old_pieces(plater.model(), recipe, selected, path, *mesh, Recut::known_paths(path_memory(), project, recipe.journal), refresh_options());
+    if (old.found.empty()) {
+        wait.reset();
+        show_error(&plater, from_u8(Recut::describe(old)));
+        return false;
+    }
+    // One question for each part that fits in several ways.
+    for (;;) {
+        const Recut::RefreshPlan   open   = Recut::open_readings(plater.model(), recipe, refresh_options());
+        const Recut::ReadingChoice choice = Recut::reading_choice(open, recipe);
+        if (choice.readings.empty())
+            break;
+        wait.reset();
+        const std::optional<size_t> reading = ask_reading(plater, choice);
+        if (!reading || !Recut::use_reading(recipe, open, *reading)) {
+            Recut::take_back(old);
+            return false;
+        }
+        wait.emplace();
+    }
+    ensure_id(recipe.journal);
+    Plater::TakeSnapshot snapshot(&plater, "Reload from disk");
+    if (!Recut::save_recipe(plater.model(), recipe).ok) {
+        tell_not_recorded(plater, Recut::cannot_reload(_u8L("the record could not be written.")));
+        return false;
+    }
+    std::vector<int> solids;
+    for (int i = 0; i < int(recipe.journal.solids.size()); ++i)
+        if (recipe.journal.solids[i].file == old.source)
+            solids.push_back(i);
+    Recut::remember_path(path_memory(), recipe.journal, solids, path);
+    plater.set_plater_dirty(true);
+    notify(plater, Recut::describe(old));
+    return true;
 }
 
 // True when nothing is left to do for the normal reload. `pieces` gets those that it must not see.
@@ -407,13 +455,24 @@ static bool reload_pieces(Plater &plater, const Selection &selection, std::vecto
         return false;
     try {
         Recut::Recipe recipe;
-        if (const Recut::LoadStatus status = Recut::load_recipe(model, recipe); status == Recut::LoadStatus::NoRecipe || status == Recut::LoadStatus::Unreadable)
+        if (Recut::load_recipe(model, recipe) == Recut::LoadStatus::Unreadable)
             return false;
-        const Recut::PiecesFound found = Recut::find_pieces(recipe.journal, selected_volumes(model, selection));
+        const std::vector<const ModelVolume *> selected = selected_volumes(model, selection);
+        const Recut::PiecesFound               found    = Recut::find_pieces(recipe.journal, selected);
+
+        pieces = found.volumes;
+        std::vector<const ModelVolume *> old;
+        for (const ModelVolume *volume : selected)
+            if (Recut::lacks_file(*volume) && std::count(found.volumes.begin(), found.volumes.end(), volume) == 0)
+                old.push_back(volume);
+        if (!old.empty()) {
+            pieces.insert(pieces.end(), old.begin(), old.end());
+            if (!find_origin(plater, recipe, old))
+                return true;
+        }
         if (found.volumes.empty())
             return false;
 
-        pieces = found.volumes;
         Recut::SourceFiles files;
         Recut::UsedFiles   paths;
         for (const auto &[name, solids] : found.solids) {
