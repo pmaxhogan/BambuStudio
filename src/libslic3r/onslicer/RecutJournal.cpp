@@ -25,6 +25,7 @@ const char *to_string(Reason reason)
     case Reason::AnchorNotSupported: return "anchor-not-supported";
     case Reason::AnchorUndecided: return "anchor-undecided";
     case Reason::InferredCut: return "inferred-cut";
+    case Reason::InferredSplit: return "inferred-split";
     case Reason::InferredAmbiguous: return "inferred-ambiguous";
     case Reason::StockCutBroken: return "stock-cut-broken";
     case Reason::AnotherPart: return "another-part";
@@ -67,6 +68,7 @@ Level default_level(Reason reason)
     case Reason::StockCutBroken: return Level::Silent;
     case Reason::AnchorUndecided:
     case Reason::InferredCut:
+    case Reason::InferredSplit:
     case Reason::SurfaceChanged:
     case Reason::PartMoved:
     case Reason::NewBodies:

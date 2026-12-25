@@ -1,6 +1,8 @@
 // "Split to parts" and "split to objects": each piece keeps following its own body of the file.
 #include "recut_utils.hpp"
 
+#include "libslic3r/onslicer/RecutReload.hpp"
+
 using namespace RecutTest;
 namespace CR = Slic3r::Recut;
 using CR::Level;
@@ -274,6 +276,7 @@ TEST_CASE("New bodies of a split part", "[recut][split][added]")
             CHECK(plan.has(Reason::BodyAdded));
             CHECK(plan.level == Level::Warn);
             REQUIRE(plan.new_bodies.size() == 1);
+            CHECK(CR::report(plan, s.project.recipe).find(" New parts: " + plan.new_bodies[0].name + ".") != std::string::npos);
             const auto result = s.apply(plan);
             REQUIRE(result.ok);
             CHECK(result.extended == std::set<size_t> { 0 });
@@ -391,4 +394,53 @@ TEST_CASE("Objects of a file with several parts follow after split to objects", 
     REQUIRE(CR::apply_refresh(project.model, project.recipe, plan).ok);
     CHECK(same(in_world(*made[0]->volumes[0]), block(24.)));
     CHECK(same(in_world(*made[1]->volumes[0]), ell(18.)));
+}
+
+TEST_CASE("Splits of old projects are read off the parts, and end where recorded ones do", "[recut][split][infer]")
+{
+    const Transform3d pose = a_pose();
+    // What a file can become: all bodies change, one moves, one is new, another order.
+    const std::vector<std::vector<indexed_triangle_set>> changes {
+        { block(24.), ell(17.), post(7.) },
+        { post(6.5), block(20.), ell(15.) },
+        { block(20.), ell(15.), post(6.), box({ 0., 60., 0. }, { 8., 66., 9. }) },
+    };
+    for (size_t c = 0; c < changes.size(); ++c) {
+        INFO("change " << c);
+        Split known(plate(), pose);
+        REQUIRE(known.apply(known.plan(all_of(changes[c]))).ok);
+
+        Split old(plate(), pose);
+        old.project.recipe = CR::Recipe(); // split by a program that records nothing
+        for (ModelVolume *v : old.parts) {
+            const auto inferred = CR::infer_view(v->mesh().its, plate());
+            REQUIRE(inferred);
+            REQUIRE(inferred->reproduced);
+            CHECK(inferred->view.cells.front().empty());
+            CHECK_FALSE(inferred->whole_file);
+            REQUIRE(CR::adopt_piece(old.project.recipe, *v, *inferred, "part#0").can_refresh);
+        }
+        const CR::RefreshPlan plan = old.plan(all_of(changes[c]));
+        for (const CR::Finding &f : plan.findings)
+            UNSCOPED_INFO(CR::to_string(f.reason) << " level " << int(f.level));
+        CHECK(plan.level <= Level::Warn);
+        if (!plan.has(Reason::Unchanged) || !plan.pieces.empty())
+            REQUIRE(old.apply(plan).ok);
+        for (size_t i = 0; i < 3; ++i) {
+            INFO("part " << i);
+            CHECK(same(in_world(*old.object->volumes[i]), in_world(*known.object->volumes[i])));
+        }
+    }
+}
+
+TEST_CASE("Equal bodies of an old split cannot be told apart", "[recut][split][infer]")
+{
+    const auto two = box({ 0., 0., 0. }, { 10., 10., 10. }) + box({ 50., 0., 0. }, { 60., 10., 10. });
+    Split      s(two);
+    s.project.recipe    = CR::Recipe();
+    const auto inferred = CR::infer_view(s.parts[1]->mesh().its, two);
+    REQUIRE(inferred);
+    CHECK(inferred->poses > 1);
+    const CR::RecordResult adopted = CR::adopt_piece(s.project.recipe, *s.parts[1], *inferred, "part#0");
+    CHECK((!adopted.can_refresh || s.plan(box({ 0., 0., 0. }, { 10., 10., 14. }) + box({ 50., 0., 0. }, { 60., 10., 12. })).has(Reason::InferredAmbiguous)));
 }
