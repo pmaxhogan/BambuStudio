@@ -564,6 +564,55 @@ TEST_CASE("Where the parts of a file touch, no reading of an old cut is lost", "
     }
 }
 
+TEST_CASE("Two cuts that cross lose no reading next to another part", "[recut][infer][readings]")
+{
+    // The second cut makes corners in the middle of the first cut face. They are inside the part and on no surface.
+    const auto bar = box({ -30., 0., 0. }, { 30., 20., 12. }) - box({ -31., 7., 8. }, { 31., 13., 13. }) + box({ -34., 8., 1. }, { -29., 12., 4. }) + box({ 29., 8., 1. }, { 34., 12., 4. });
+    const auto block = [](double x) { return box({ x, -10., -10. }, { x + 40., 30., 30. }); };
+    int        with_two = 0, with_inner = 0;
+    for (const double turn : { 0., PI })
+        for (const bool along_first : { true, false }) {
+            Project      project;
+            ModelObject *object = project.import("bar", { bar });
+            object->instances[0]->set_rotation(Vec3d(0., 0., turn));
+            auto cut = [&project](ModelObject *o, bool along) {
+                const BoundingBoxf3 box = o->instance_bounding_box(0, true);
+                CR::CutCall         call;
+                call.C          = along ? plane_at(Vec3d(box.center().x(), box.center().y(), box.min.z() + 5.), Transform3d::Identity()) : plane_at(box.center() + Vec3d(20., 0., 0.), rotation_to(Vec3d::UnitX()));
+                call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+                int op          = -1;
+                return project.cut(o, call, op);
+            };
+            std::vector<indexed_triangle_set> pieces;
+            for (ModelObject *half : cut(object, along_first))
+                for (const ModelObject *o : cut(half, !along_first))
+                    pieces.push_back(o->volumes[0]->mesh().its);
+            REQUIRE(pieces.size() == 4);
+            for (const indexed_triangle_set &piece : pieces) {
+                const auto alone = CR::infer_view(piece, bar);
+                REQUIRE(alone);
+                with_two += alone->readings.size() == 2;
+                const auto tree = CR::build_tree(bar);
+                for (const Vec3d &p : CR::points_of(piece))
+                    if (CR::distance_to(bar, tree, alone->view.M.inverse() * p) > 1.) {
+                        ++with_inner;
+                        break;
+                    }
+                for (const auto &file : { all_of({ block(84.), bar }), all_of({ bar, block(84.) }), all_of({ block(34.), bar }), all_of({ bar, block(34.) }) }) {
+                    const auto next_to = CR::infer_view(piece, file);
+                    REQUIRE(next_to);
+                    INFO("turn " << turn << " along first " << along_first << " size " << CR::used_bounding_box(piece).size().transpose() << " reproduced " << next_to->reproduced << " equal " << next_to->equal_bodies << " poses " << next_to->poses << " alone " << alone->poses);
+                    CHECK(next_to->reproduced == alone->reproduced);
+                    CHECK(next_to->readings.size() == alone->readings.size());
+                    CHECK(next_to->equal_bodies == 0);
+                }
+            }
+        }
+    CAPTURE(with_two, with_inner);
+    CHECK(with_two > 0);
+    CHECK(with_inner > 0);
+}
+
 TEST_CASE("A record that gets its id after the plan was made is not another record", "[recut][refresh]")
 {
     // onslicer-cli writes no id. The app gives one to the project at the first reload, after the questions.
