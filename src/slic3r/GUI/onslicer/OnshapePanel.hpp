@@ -1,0 +1,78 @@
+#ifndef slic3r_GUI_Onslicer_OnshapePanel_hpp_
+#define slic3r_GUI_Onslicer_OnshapePanel_hpp_
+
+#include <functional>
+#include <memory>
+#include <string>
+#include <thread>
+
+#include <wx/panel.h>
+#include <wx/timer.h>
+
+#include <nlohmann/json.hpp>
+
+#include "onslicer/shell/Bridge.hpp"
+#include "onslicer/shell/EngineHost.hpp"
+
+class wxButton;
+class wxStaticText;
+class wxWebView;
+class wxWebViewEvent;
+
+namespace Slic3r { namespace GUI { namespace Onslicer {
+
+class WebCheckDialog;
+
+// The Onshape tab. Runs the engine for as long as the main window exists and shows its page.
+// The contract with the engine and its page is onslicer/bridge/protocol.json.
+class OnshapePanel : public wxPanel
+{
+public:
+    static const char *const TITLE;
+
+    explicit OnshapePanel(wxWindow *parent);
+    ~OnshapePanel() override; // returns when the engine has exited
+
+private:
+    void start_engine();
+    void on_engine(const ::Onslicer::EngineStatus &status);
+    void show_text(const wxString &text, bool offer_retry);
+    void on_timer();
+
+    void on_navigating(wxWebViewEvent &event);
+    void on_message(wxWebViewEvent &event);
+    void handle(const ::Onslicer::HostMessage &message);
+    void send(const nlohmann::json &message);
+    void answer(const std::string &id, bool ok, const std::string &error = {});
+
+    std::string open_project(const std::string &path);
+    void        reload_linked(const ::Onslicer::HostMessage &message);
+    void        notify(const std::string &level, const std::string &title, const std::string &text);
+    void        show_update_count(int count);
+    void        web_check(const ::Onslicer::HostMessage &message);
+    void        select_tab();
+
+    // Runs action on the main thread, unless this panel is gone by then.
+    void later(std::function<void()> action);
+
+    std::shared_ptr<bool>                    m_alive = std::make_shared<bool>(true);
+    std::unique_ptr<::Onslicer::EngineHost> m_engine;
+    ::Onslicer::EngineStatus                m_status;
+    wxPanel                                 *m_message_panel = nullptr;
+    wxStaticText                            *m_message       = nullptr;
+    wxButton                                *m_retry         = nullptr;
+    wxWebView                               *m_browser       = nullptr;
+    wxTimer                                  m_timer;
+    WebCheckDialog                          *m_check = nullptr;
+    std::thread                              m_cookie_sender;
+    int                                      m_update_count = 0;
+    bool                                     m_page_ready   = false;
+    // What the page was told last.
+    std::string m_project_path;
+    bool        m_project_dirty = false;
+    bool        m_dark          = false;
+};
+
+}}} // namespace Slic3r::GUI::Onslicer
+
+#endif

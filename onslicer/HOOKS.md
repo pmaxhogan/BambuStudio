@@ -1,0 +1,28 @@
+# Changes to upstream files
+
+One row per change that this branch makes in an upstream file. All other code is in new files. After an upstream
+merge, check that every change is still there and still in the same place in its function.
+
+| File | Function | Change | Why |
+|---|---|---|---|
+| CMakeLists.txt | end of file | `include(onslicer/shell/identity.cmake)` | Bundle id, names, icons and the Windows exe name. Needs the targets, so it comes last. |
+| src/libslic3r/libslic3r.h | - | `SLIC3R_APP_FULL_NAME "Onslicer"` | Name in dialog titles and the About box. SLIC3R_APP_NAME and SLIC3R_APP_KEY stay, because project files and G-code depend on them. |
+| src/libslic3r/utils.cpp | user_path_layout | `Onslicer/user` in the macOS and Windows folder names | The log masks the user id by its position in the path. |
+| src/slic3r/CMakeLists.txt | - | `include(GUI/onslicer/sources.cmake)` | Adds src/slic3r/GUI/onslicer to the GUI library. Before add_library(). |
+| src/slic3r/GUI/GUI_App.cpp | include block | `#include "onslicer/Shell.hpp"` | |
+| src/slic3r/GUI/GUI_App.cpp | GUI_App::init_app_config | `data_dir = Onslicer::settings_folder(data_dir);` | The one place that picks the settings folder. Before the folder is created. Not reached with --datadir. |
+| src/slic3r/GUI/GUI_App.cpp | GUI_App::enable_user_preset_folder | `else if (!Onslicer::select_shared_presets(*this))` | Shared presets stay visible without a sign-in in the fork. |
+| src/slic3r/GUI/GUI_App.cpp | is_associate_files, associate_files, disassociate_files | program id ` Onslicer.1`, description `Onslicer` | Windows: the fork must not take over or delete the stock app's registration. |
+| src/slic3r/GUI/GUI_App.cpp | GUI_App::get_extra_header | `ONSLICER_CLIENT_NAME` | X-BBL-Client-Name names the fork, not the official client. |
+| src/slic3r/Utils/Http.cpp | include block, Http::priv::priv | `ONSLICER_USER_AGENT` | User agent of the app's own requests names the fork. |
+| src/slic3r/GUI/Widgets/WebView.cpp | include block, WebView::CreateWebView (2), WebView::RecreateAll | `ONSLICER_USER_AGENT` at the end of the user agent | The same for web pages. The `BBL-Slicer` part stays in front: web pages use it to tell that they run inside a slicer. |
+| src/slic3r/GUI/InstanceCheck.cpp | EnumWindowsProc | `L"Onslicer"` | Windows: finds the running copy by window title. Goes with the next row. |
+| src/slic3r/GUI/MainFrame.cpp | MainFrame::update_title | `" - Onslicer"` | Windows: window title. |
+| src/slic3r/GUI/MainFrame.cpp | include block | `#include "onslicer/Shell.hpp"` | |
+| src/slic3r/GUI/MainFrame.cpp | MainFrame::init_tabpanel | `Onslicer::add_onshape_tab(m_tabpanel);` | The Onshape tab. After the last upstream tab, because upstream finds its tabs by position. |
+| src/slic3r/GUI/WebDownPluginDlg.cpp | DownPluginFrame::OnScriptMessage | `data_dir()` in place of the default folder | "Open plugin folder" must show the fork's folder. |
+| src/slic3r/GUI/Widgets/WebView.cpp | WebView::BuildEdgeUserDataPath | `data_dir.Replace(SLIC3R_APP_KEY, "Onslicer");` | Windows: web page cookies of its own. macOS separates them by bundle id. |
+| src/slic3r/Utils/Process.cpp | start_new_slicer_or_gcodeviewer | `"onslicer.exe"`; on macOS the line that set the file name to `BambuStudio` is gone | "New window" must start this app under whatever name it is packaged. |
+
+The single-instance check needs no change of its own: its name is a hash of the program's path, and its lock file is
+in the settings folder.
