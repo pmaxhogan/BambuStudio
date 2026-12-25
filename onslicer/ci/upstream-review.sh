@@ -37,24 +37,37 @@ find_issue() {
     head -n 1
 }
 
+# Is the approval from this workflow? A label that a person set counts for nothing.
+label_is_ours() {
+  local who
+  who=$(gh api --paginate "repos/$repo/issues/$1/events?per_page=100" \
+    --jq ".[] | select(.event == \"labeled\" and .label.name == \"$approved\") | .actor.login" | tail -n 1) || return 1
+  [ "$who" = "github-actions[bot]" ]
+}
+
 cmd_check() {
-  local from=$HOOKS_WRITTEN_FOR list id rc=0 found number state ok old body cut=""
+  local from=$HOOKS_WRITTEN_FOR list id rc=0 found number state ok old body cut="" todo
   # Zero-padded, so a plain comparison of text is one of versions.
   if [[ ${1:-} =~ ^[0-9]{2}(\.[0-9]{2}){3}$ && $1 > $from ]]; then from=$1; fi
   if [ "$from" = "$version" ]; then return 0; fi
 
   list=$(python3 "$here/keep-hooks.py" --hold "v$from" "v$version" 2>&1) || rc=$?
   case $rc in
-    0) echo "Nothing new in $version (since $from) that prints, uploads or updates."; return 0 ;;
+    0)
+      echo "Nothing new in $version (since $from) that prints, uploads or updates."
+      # Left from a search that failed, or from other patterns.
+      read -r number state ok old <<< "$(find_issue)" || true
+      if [ "${state:-}" = open ]; then gh issue close "$number" --repo "$repo" --reason "not planned"; fi
+      return 0 ;;
     3) id=$(shasum -a 256 <<< "$list" | cut -c1-16) ;;
-    *) list="The search failed, so nobody knows. Compare the two versions by hand."$'\n'"$list"
-      id=failed$(shasum -a 256 <<< "$list" | cut -c1-16) ;;
+    # No list, so there is nothing that somebody could approve.
+    *) id=none ;;
   esac
   echo "$list"
 
   found=$(find_issue)
   read -r number state ok old <<< "${found:-}" || true
-  if [ -n "${number:-}" ] && [ "$ok" = true ] && [ "$old" = "$id" ]; then
+  if [ -n "${number:-}" ] && [ "$ok" = true ] && [ "$old" = "$id" ] && [ "$id" != none ] && label_is_ours "$number"; then
     echo "Somebody has looked at this list: issue #$number"
     return 0
   fi
@@ -62,7 +75,25 @@ cmd_check() {
   if [ "$(wc -l <<< "$list")" -gt 150 ]; then
     cut="**This is not all: $(($(wc -l <<< "$list") - 150)) more lines are cut off here.** For all of them: \`onslicer/ci/keep-hooks.py --hold v$from v$version\`"$'\n\n'
   fi
-  body="Upstream's version $version has new code that may print, upload, or update the official app. The changes of this fork may not stop it. So the release stays a draft, and the app does not offer it, until somebody has looked.
+  if [ "$id" = none ]; then
+    body="**The search failed.** So nobody knows whether upstream's version $version has new code that may print, upload, or update the official app. The release stays a draft, and the app does not offer it, until the search has worked. Nobody can approve this one."
+    todo="The error is above. When its cause is gone, build again. If the search then finds something, the list is here:
+
+\`\`\`
+gh workflow run onslicer-ci.yml --repo $repo --ref onslicer
+\`\`\`"
+  else
+    body="Upstream's version $version has new code that may print, upload, or update the official app. The changes of this fork may not stop it. So the release stays a draft, and the app does not offer it, until somebody has looked."
+    todo="1. For each line: can the app get there, and does a hook in \`onslicer/HOOKS.md\` stop it? If not, add a hook on \`onslicer\`.
+2. When all are fine, publish. This also closes the issue:
+
+\`\`\`
+gh workflow run $workflow --repo $repo -f version=$version -f list=$id
+\`\`\`
+
+The last word stands for exactly this list. If the list here changes, that command no longer publishes anything."
+  fi
+  body="$body
 
 \`\`\`
 $(tr -d '\`' <<< "$list" | cut -c1-240 | sed -n 1,150p)
@@ -72,14 +103,7 @@ ${cut}New since $from. The search only knows the patterns in \`onslicer/ci/new-c
 
 **What to do**
 
-1. For each line: can the app get there, and does a hook in \`onslicer/HOOKS.md\` stop it? If not, add a hook on \`onslicer\`.
-2. When all are fine, publish. This also closes the issue:
-
-\`\`\`
-gh workflow run $workflow --repo $repo -f version=$version -f list=$id
-\`\`\`
-
-The last word stands for exactly this list. If the list here changes, that command no longer publishes anything.
+$todo
 
 Closing this issue by hand does not publish anything.
 
@@ -93,9 +117,9 @@ Closing this issue by hand does not publish anything.
     gh issue create --repo "$repo" --title "$title" --label "$label" \
       --assignee "${repo%%/*}" --body "$body"
   else
-    # Another list than the one somebody approved.
+    # Another list than the one somebody approved, no list, or a label set by hand.
     if [ "$ok" = true ]; then gh issue edit "$number" --repo "$repo" --remove-label "$approved"; fi
-    if [ "$old" != "$id" ]; then gh issue edit "$number" --repo "$repo" --body "$body"; fi
+    if [ "$old" != "$id" ] || [ "$id" = none ]; then gh issue edit "$number" --repo "$repo" --body "$body"; fi
     if [ "$state" = closed ]; then gh issue reopen "$number" --repo "$repo"; fi
     echo "Issue #$number"
   fi
@@ -111,10 +135,16 @@ cmd_approve() {
   found=$(find_issue)
   read -r number state ok list <<< "${found:-}" || true
   [ -n "${number:-}" ] || { echo "::error::No release of $version waits for a look."; exit 1; }
+  if [ "$list" = none ]; then
+    echo "::error::The search for new code failed, so issue #$number has no list that somebody could approve."
+    exit 1
+  fi
   if [ -z "$seen" ] || [ "$seen" != "$list" ]; then
     echo "::error::Issue #$number has the list $list, not '$seen'. Look at it again."
     exit 1
   fi
+  # First off: a label that is there already, set by hand, would make no event with our name.
+  if [ "$ok" = true ]; then gh issue edit "$number" --repo "$repo" --remove-label "$approved"; fi
   gh issue edit "$number" --repo "$repo" --add-label "$approved"
 
   tag=$(gh release list --repo "$repo" --limit 100 --json tagName,isDraft \

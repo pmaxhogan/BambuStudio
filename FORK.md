@@ -81,6 +81,10 @@ running build cancels it, so only the newest commit is released. No release is m
 not on `onslicer`, when `onslicer` has a later commit that gets its own build, or when a later build is public already.
 Releases wait for each other.
 
+In two cases the script expects such a build and GitHub starts none: a later push with `[skip ci]` in a commit message, and
+one that changes more than 3000 files. Then nothing is released, the summary of the run says why, and the next normal push
+ends it, or a full build by hand: `gh workflow run onslicer-ci.yml --ref onslicer`.
+
 A release stays a draft, which only the owner sees, until all of these are true:
 
 - The repository variable `ONSLICER_PUBLISH` is exactly `yes`. It is not set by default. Only the owner sets it, when the
@@ -109,18 +113,21 @@ get 0. Never mark a release as a pre-release: the manifest URL would skip it.
 The fork must never send a print. Upstream can add a new way to print that merges without a conflict, and then no build or
 test shows it. So `onslicer/ci/upstream-review.sh` searches what a new upstream version adds. If it finds something, or if
 the search fails, the release stays a draft, the run stays green, and one issue per version lists the lines. The app does
-not offer a draft. After somebody has looked at every line:
+not offer a draft. When the search failed, there is no list, and nothing can be approved until a later search has worked.
+After somebody has looked at every line:
 
 ```
 gh workflow run onslicer-review-upstream.yml -f version=02.09.03.50 -f list=<id>
 ```
 
-The issue has the whole command. `list` stands for exactly the list that was in the issue: when it changes, the old command
-publishes nothing. If the publishing fails, the run is red and the draft stays; start it again.
+The issue has the whole command. It publishes the draft and closes the issue. `list` stands for exactly the list that was
+in the issue: when it changes, the old command publishes nothing. If the publishing fails, the run is red and the draft
+stays; start it again. Closing the issue by hand publishes nothing.
 
-Only the owner decides this, for each version. No Claude session starts it, or sets `ONSLICER_PUBLISH`, on its own judgment.
-That publishes the draft and closes the issue. Closing the issue by hand publishes nothing. The search only knows the patterns in `onslicer/ci/new-code-patterns.txt`: it lowers the risk and
-does not remove it.
+Only the owner decides this, for each version. No Claude session starts it, sets `ONSLICER_PUBLISH`, sets or removes the
+label `upstream-reviewed`, or edits or reopens such an issue. The label counts only when this workflow has set it.
+
+The search only knows the patterns in `onslicer/ci/new-code-patterns.txt`: it lowers the risk and does not remove it.
 
 ## Upstream sync
 
