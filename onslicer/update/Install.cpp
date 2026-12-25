@@ -1,6 +1,7 @@
 #include "Update.hpp"
 
 #include "../process/Process.hpp"
+#include "FileList.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -58,13 +59,38 @@ fs::path program_in(const fs::path &app)
         return folder / own;
     std::vector<fs::path> found;
     for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
-        if (it->path().filename() == HELPER || !it->is_regular_file(ec)) continue;
+        if (path_to_utf8(it->path().filename()).rfind("onslicer-", 0) == 0 || !it->is_regular_file(ec)) continue; // the helper and the command line tool
 #ifdef _WIN32
         if (it->path().filename() != "onslicer.exe" && it->path().filename() != "bambu-studio.exe") continue;
 #endif
         found.push_back(it->path());
     }
     return found.size() == 1 ? found.front() : fs::path();
+}
+
+// Programs started meanwhile inherit this: when a library is missing they end with an error code. Otherwise Windows shows a
+// window and waits for a click.
+struct NoErrorWindows
+{
+#ifdef _WIN32
+    UINT before = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
+    ~NoErrorWindows() { SetErrorMode(before); }
+#else
+    NoErrorWindows() {}
+#endif
+};
+
+// Does a link in the app lead out of it?
+bool leads_out(const fs::path &app)
+{
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(app, ec), end; !ec && it != end; it.increment(ec)) {
+        if (!it->is_symlink(ec)) continue;
+        const fs::path to       = fs::read_symlink(it->path(), ec);
+        const fs::path relative = (it->path().parent_path() / to).lexically_normal().lexically_relative(app.lexically_normal());
+        if (ec || to.is_absolute() || relative.empty() || *relative.begin() == "..") return true;
+    }
+    return bool(ec);
 }
 
 bool ignored(const fs::path &name) { return name == "__MACOSX" || name == ".DS_Store" || name == "Thumbs.db" || name == "desktop.ini"; }
@@ -140,12 +166,17 @@ InstallProblem install_problem(const fs::path &installed)
 
 fs::path state_folder(const fs::path &installed) { return installed.parent_path() / ".onslicer-update"; }
 
-void remove_state_folder(const fs::path &state)
+// Made here, or empty: a removal that was stopped at the very end leaves that. Not a link to such a folder.
+static bool is_ours(const fs::path &state)
 {
     std::error_code ec;
-    if (!fs::is_regular_file(state / OWNER_FILE, ec))
-        return;
-    // The owner file last: what an interrupted removal leaves can still be recognized.
+    return fs::is_directory(fs::symlink_status(state, ec)) && (fs::is_regular_file(state / OWNER_FILE, ec) || fs::is_empty(state, ec));
+}
+
+// All but the owner file, so that what an interrupted removal leaves can still be recognized.
+static bool empty_state_folder(const fs::path &state)
+{
+    std::error_code       ec;
     std::vector<fs::path> entries;
     for (fs::directory_iterator it(state, ec), end; !ec && it != end; it.increment(ec))
         if (it->path().filename() != OWNER_FILE) entries.push_back(it->path());
@@ -154,18 +185,32 @@ void remove_state_folder(const fs::path &state)
         fs::remove_all(entry, ec);
         all = all && !ec;
     }
-    if (all) fs::remove_all(state, ec);
+    return all;
+}
+
+void remove_state_folder(const fs::path &state)
+{
+    std::error_code ec;
+    if (is_ours(state) && empty_state_folder(state)) fs::remove_all(state, ec);
 }
 
 bool prepare_state_folder(const fs::path &state, std::string &error)
 {
     std::error_code ec;
-    remove_state_folder(state);
-    if (fs::exists(fs::symlink_status(state, ec))) {
+    // An existing folder is used again. Windows may refuse to make one right after one with the same name was removed.
+    if (is_ours(state)) {
+        if (!empty_state_folder(state)) {
+            error = path_to_utf8(state) + " cannot be emptied";
+            return false;
+        }
+    } else if (fs::exists(fs::symlink_status(state, ec))) {
         error = path_to_utf8(state) + " is in the way";
         return false;
+    } else if (!fs::create_directory(state, ec)) {
+        error = "the folder of the app cannot be written";
+        return false;
     }
-    if (!fs::create_directory(state, ec) || !(std::ofstream(state / OWNER_FILE) << "Made by the app's updater. Removed after the update.\n")) {
+    if (!(std::ofstream(state / OWNER_FILE, std::ios::binary) << "Made by the app's updater. Removed after the update.\n")) {
         error = "the folder of the app cannot be written";
         return false;
     }
@@ -213,6 +258,10 @@ std::optional<fs::path> unpack(const fs::path &package, const fs::path &state, s
         error = "the package does not contain the app";
         return std::nullopt;
     }
+    if (leads_out(entries.front())) {
+        error = "the package has a link that leads out of the app";
+        return std::nullopt;
+    }
     return entries.front();
 }
 
@@ -233,17 +282,9 @@ bool starts(const fs::path &app, std::string &error)
         error = "the package does not contain the app";
         return false;
     }
-    ChildProcess trial;
-#ifdef _WIN32
-    // The trial inherits this: when a library is missing it then ends with an error code. Otherwise Windows shows a window
-    // and waits for a click.
-    const UINT before = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
-#endif
-    const bool started = trial.start({ path_to_utf8(program), "--help" }, error, path_to_utf8(app.parent_path()), true);
-#ifdef _WIN32
-    SetErrorMode(before);
-#endif
-    if (!started)
+    const NoErrorWindows quiet;
+    ChildProcess         trial;
+    if (!trial.start({ path_to_utf8(program), "--help" }, error, path_to_utf8(app.parent_path()), true))
         return false;
     const std::optional<int> code = trial.wait(180.);
     if (code.value_or(-1) == 0)
@@ -253,24 +294,17 @@ bool starts(const fs::path &app, std::string &error)
     return false;
 }
 
-std::string foreign_files(const fs::path &installed, const fs::path &fresh)
+bool has_build(const fs::path &app, int build, std::string &error)
 {
-#ifdef __APPLE__
-    (void) installed, (void) fresh; // An app folder has nothing else in it.
-    return {};
-#else
-    std::string     out;
-    std::error_code ec, ignored_error;
-    for (fs::directory_iterator it(installed, ec), end; !ec && it != end; it.increment(ec)) {
-        const fs::path name = it->path().filename();
-        // A library or program that the new version no longer has is ours.
-        std::string extension = path_to_utf8(name.extension());
-        std::transform(extension.begin(), extension.end(), extension.begin(), [](char c) { return char(std::tolower((unsigned char) c)); });
-        if (ignored(name) || fs::exists(fresh / name, ignored_error) || extension == ".dll" || extension == ".exe") continue;
-        out += (out.empty() ? "" : ", ") + path_to_utf8(name);
-    }
-    return out;
-#endif
+    const NoErrorWindows quiet;
+    ChildProcess         helper;
+    if (!helper.start({ path_to_utf8(helper_in(app)), "--is-build", std::to_string(build) }, error, path_to_utf8(app.parent_path()), true))
+        return false;
+    if (helper.wait(60.).value_or(-1) == 0)
+        return true;
+    helper.kill();
+    error = "the package does not contain build " + std::to_string(build);
+    return false;
 }
 
 bool copy_helper(const fs::path &from, const fs::path &to, std::string &error)
@@ -294,6 +328,9 @@ std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release,
         error = "the app cannot be replaced where it is";
         return std::nullopt;
     }
+    // Asked before the download, and by the helper again right before the exchange.
+    if (error = why_not_replaceable(installed); !error.empty())
+        return std::nullopt;
     if (!prepare_state_folder(state, error))
         return std::nullopt;
     const auto result = [&]() -> std::optional<SwapPlan> {
@@ -307,16 +344,19 @@ std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release,
             return std::nullopt;
         const std::optional<fs::path> fresh = unpack(package, state, error);
         fs::remove(package, ec);
-        if (!fresh || !starts(*fresh, error))
+        if (!fresh || !starts(*fresh, error) || !has_build(*fresh, release.build, error))
             return std::nullopt;
-        if (const std::string names = foreign_files(installed, *fresh); !names.empty()) {
-            error = "the app's folder also has other files in it (" + names + "). Move them somewhere else first.";
+        // With a wrong list it could never be updated again.
+        if (error = why_not_replaceable(*fresh); !error.empty()) {
+            error = "the package is not complete: " + error;
             return std::nullopt;
         }
         // Its own copy, outside both apps. From the running version, which is known to work.
         if (!copy_helper(helper_in(installed), state / HELPER, error))
             return std::nullopt;
+        remember_previous(installed, build_number());
         SwapPlan plan;
+        plan.build     = release.build;
         plan.installed = installed;
         plan.fresh     = *fresh;
         plan.state     = state;
@@ -327,21 +367,40 @@ std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release,
     return result;
 }
 
-bool start_helper(SwapPlan plan, const std::vector<std::string> &app_arguments, std::string &error)
+std::optional<SwapPlan> prepare_way_back(const fs::path &installed, int own_build, std::string &error)
 {
-    plan.pid = this_process();
+    std::optional<SwapPlan> plan = plan_to_go_back(installed, own_build);
+    if (!plan)
+        error = "the version from before is not there any more";
+    // The helper that is there belongs to the version before and may want other arguments.
+    else if (error = why_not_replaceable(installed); !error.empty() || !copy_helper(helper_in(installed), plan->state / HELPER, error))
+        plan.reset();
+    return plan;
+}
+
+void set_launch(SwapPlan &plan, const std::vector<std::string> &app_arguments)
+{
 #ifdef __APPLE__
     // -n: without it the system may find the app that just quit and open nothing.
     plan.launch = { "/usr/bin/open", "-n", "-W", path_to_utf8(plan.installed) };
     if (!app_arguments.empty()) plan.launch.push_back("--args");
 #else
-    plan.launch = { path_to_utf8(plan.installed / program_in(plan.installed).filename()) };
+    plan.launch = { path_to_utf8(plan.installed / program_in(plan.fresh).filename()) };
 #endif
+    plan.program = path_to_utf8(program_in(plan.installed));
     plan.launch.insert(plan.launch.end(), app_arguments.begin(), app_arguments.end());
+}
+
+bool start_helper(SwapPlan plan, const std::vector<std::string> &app_arguments, std::string &error)
+{
+    plan.pid = this_process();
+    set_launch(plan, app_arguments);
     return ChildProcess().start(to_arguments(path_to_utf8(plan.state / HELPER), plan), error, path_to_utf8(plan.state), true);
 }
 
-std::string report_started(const fs::path &installed)
+void give_up(const SwapPlan &plan, const std::string &reason) { std::ofstream(plan.state / RESULT_FILE, std::ios::binary) << "failed: " << reason << "\n"; }
+
+std::string report_started(const fs::path &installed, int own_build)
 {
     const fs::path  state = state_folder(installed);
     std::error_code ec;
@@ -352,7 +411,7 @@ std::string report_started(const fs::path &installed)
     std::getline(in, result);
     in.close();
     if (result.empty()) { // the helper is waiting
-        std::ofstream(state / STARTED_FILE) << "\n";
+        std::ofstream(state / STARTED_FILE, std::ios::binary) << own_build << "\n";
         return {};
     }
     const std::string failed = "failed: ";

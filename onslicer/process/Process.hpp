@@ -41,6 +41,8 @@ bool process_is_running(long pid);
 
 // Ids of the other processes that run the program at this path.
 std::vector<long> other_processes_of(const std::string &program);
+// The same for all programs below this folder.
+std::vector<long> processes_in(const std::string &folder);
 
 // Full path of the running program.
 std::string this_program();

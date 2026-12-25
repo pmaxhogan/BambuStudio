@@ -39,7 +39,7 @@ in the settings folder.
 | src/libslic3r/utils.cpp | user_path_layout | `Onslicer/user` in the macOS and Windows folder names | The log masks the user id by its position in the path. |
 | src/slic3r/CMakeLists.txt | - | `include(GUI/onslicer/sources.cmake)` | Adds src/slic3r/GUI/onslicer to the GUI library. Before add_library(). |
 | src/slic3r/GUI/DeviceManager.cpp | MachineObject::command_start_extrusion_cali, command_start_pa_calibration, command_start_flow_ratio_calibration | `if (Slic3r::Onslicer::refuse_print("<function>")) return -1;` first | Second lock: these three commands print a calibration. The filament sync does not pass here. |
-| src/slic3r/GUI/ExtrusionCalibration.cpp | ExtrusionCalibration::on_click_cali | `return Onslicer::explain_no_print(this);` first | Upstream prints a flow test. The filament sync does not pass here. |
+| src/slic3r/GUI/ExtrusionCalibration.cpp | ExtrusionCalibration::on_click_cali | `return Onslicer::explain_no_print(this);` right before `command_start_extrusion_cali`, after the checks of the input | Upstream prints a flow test. The filament sync does not pass here. |
 | src/slic3r/GUI/GUI_App.cpp | GUI_App::check_new_version | `return Onslicer::check_for_update(by_user != 0);` first | The only way into upstream's version check: at start, and Help > Check for Update. The rest is not reached, so upstream's windows for a new version never come. |
 | src/slic3r/GUI/GUI_App.cpp | GUI_App::OnExit | `Onslicer::finish_update();` before `return wxApp::OnExit();` | Starts the helper that replaces the app, after the settings are saved. |
 | src/slic3r/GUI/GUI_App.cpp | GUI_App::init_app_config | `data_dir = Onslicer::settings_folder(data_dir);` | The one place that picks the settings folder. Before the folder is created. Not reached with --datadir. |
@@ -60,6 +60,8 @@ in the settings folder.
 | src/slic3r/GUI/MainFrame.cpp | MainFrame::show_sync_dialog | `if (Onslicer::presets_are_shared()) return;` | Do not offer that sync after a sign-in. |
 | src/slic3r/GUI/MainFrame.cpp | MainFrame::update_title | `" - Onslicer"` | Windows: window title. |
 | src/slic3r/GUI/MainFrame.cpp | MainFrame::init_tabpanel | `Onslicer::add_onshape_tab(m_tabpanel);` | The Onshape tab. After the last upstream tab, because upstream finds its tabs by position. |
+| src/slic3r/GUI/MsgDialog.cpp | Newer3mfVersionDialog::get_msg_sizer | `download_url = Onslicer::release_page();` before the link is made | The notice for a project from a newer version: its link opened the vendor's download page. |
+| src/slic3r/GUI/MsgDialog.cpp | Newer3mfVersionDialog::get_btn_sizer | `return (void) wxLaunchDefaultBrowser(Onslicer::release_page());` after `EndModal(wxID_OK)` | The same for its "Update" button. |
 | src/slic3r/GUI/Plater.cpp | include block | `#include "onslicer/RecutGui.hpp"` |  |
 | src/slic3r/GUI/Plater.cpp | Plater::priv::reload_from_disk | `Onslicer::Reload cut_parts(*q, get_selection()); if (cut_parts.done()) return;` | First line. Cuts the new file again for recorded pieces. The normal reload then sees only the other volumes, until the function ends. |
 | src/slic3r/GUI/Plater.cpp | Plater::priv::can_reload_from_disk | `if (Onslicer::can_reload(model, get_selection())) return true;` | First line. Upstream turns the menu item off for cut objects. |
@@ -77,9 +79,12 @@ in the settings folder.
 | src/slic3r/GUI/Plater.cpp | Plater::priv::on_action_print_plate_from_sdcard | `return Onslicer::explain_no_print(q);` first | Upstream prints a file that is on the printer. The filament sync does not pass here. |
 | src/slic3r/GUI/Plater.cpp | Plater::show_print_queue_dialog | `Onslicer::explain_no_print(this); return false;` first | Upstream prints from the cloud queue. The filament sync does not pass here. |
 | src/slic3r/GUI/Plater.cpp | Plater::priv::reload_from_disk | `if (Onslicer::reload(*q, get_selection())) return;` | First line. Cuts the new file again for recorded pieces. The normal reload then sees only the other volumes. |
+| src/slic3r/GUI/Plater.cpp | Plater::show_print_queue_dialog | `Onslicer::explain_no_print(this); return false;` after the check for a missing plater | Upstream prints from the cloud queue. The filament sync does not pass here. |
 | src/slic3r/GUI/Preferences.cpp | PreferencesDialog::create_general_tab | group "Onslicer" with the row "Send sliced plates to" | Choice of the target app. The filament sync does not pass here. |
 | src/slic3r/GUI/Preferences.cpp | PreferencesDialog::create_general_tab | in the group "Onslicer", the row from `Onslicer::create_sharing_row(scrolled)` | Turns sharing with Bambu Studio on or off, from the next start on. |
 | src/slic3r/GUI/Preferences.cpp | PreferencesDialog::create_general_tab | `item_beta_version_update->GetContainingWindow()->Hide();` after `SetSizer(sizer)` | The row does nothing any more. |
+| src/slic3r/GUI/Preferences.cpp | PreferencesDialog::create_general_tab | `sizer->Hide(...)` after the row "Support beta version update" | The row does nothing any more. |
+| src/slic3r/GUI/SendToPrinter.cpp | SendToPrinterDialog::on_ok | `if (Slic3r::Onslicer::refuse_print("SendToPrinterDialog::on_ok")) return;` first | Second lock: this dialog can upload over a channel of its own, past NetworkAgent. Nothing opens it now. The filament sync does not pass here. |
 | src/slic3r/GUI/VersionPolicyDialog.cpp | VersionPolicyDialog::UpdateByPolicyHits | `+ Onslicer::policy_note()` | One line below the vendor's messages: this is a fork, and its updates come from its own releases. |
 | src/slic3r/GUI/WebDownPluginDlg.cpp | DownPluginFrame::OnScriptMessage | `data_dir()` in place of the default folder | "Open plugin folder" must show the fork's folder. |
 | src/slic3r/GUI/Widgets/WebView.cpp | above EVT_WEBVIEW_RECREATED | `#include "slic3r/GUI/onslicer/WebUserAgent.hpp"` | From here on, `SetUserAgent(...)` puts the fork's name in the place of `BBL-Slicer` and `BBL-Language`: web pages must not take the fork for the official client. `(dark)` stays, because the bundled pages read it. Must stay below the classes that define `SetUserAgent` and above the calls. |

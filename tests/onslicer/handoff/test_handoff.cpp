@@ -105,6 +105,12 @@ TEST_CASE("A target is found, configured or missing", "[handoff]")
     CHECK(find_target(both, Target::Connect) == "/Applications/Bambu Connect.app");
     CHECK_FALSE(find_target(both, Target::Studio, "/opt/missing.app"));
     CHECK_FALSE(find_target(both, Target::Connect, "/opt/missing.app"));
+    CHECK(find_target(both, Target::Studio, "/opt/stub.app/") == "/opt/stub.app");
+    // Only an app, not a script or a folder.
+    for (const char *path : { "/opt/run.sh", "/opt", "/opt/stub.app.command", "C:\\stub.exe" }) CHECK_FALSE(find_target(both, Target::Studio, path));
+    const System windows = fake_system(Platform::Windows, {}, std::nullopt, &ran);
+    CHECK(find_target(windows, Target::Studio, "C:\\stub.EXE") == "C:\\stub.EXE");
+    for (const char *path : { "C:\\stub.cmd", "C:\\stub.bat", "C:\\stub", "C:\\stub.exe.cmd" }) CHECK_FALSE(find_target(windows, Target::Studio, path));
     // The fork itself is never the target, not even when the settings say so.
     CHECK_FALSE(find_target(both, Target::Studio, "/Applications/Fork.app"));
     CHECK(ran.empty());
@@ -133,6 +139,12 @@ TEST_CASE("Project names become file names", "[handoff]")
     CHECK(file_name_for("name. ", ".3mf") == "name.3mf");
     CHECK(file_name_for("CON", ".3mf") == "_CON.3mf");
     CHECK(file_name_for("nul.txt", ".3mf") == "_nul.txt.3mf");
+    for (const std::string name : { "con .txt", "conin$", "CONOUT$", "COM1", "lpt9 .x", "COM\xC2\xB9", "lpt\xC2\xB3.a" }) CHECK(file_name_for(name, ".3mf") == "_" + name + ".3mf");
+    for (const std::string name : { "console", "com", "com12", "comb", "context$" }) CHECK(file_name_for(name, ".3mf") == name + ".3mf");
+    // Marks that change the direction of the text.
+    CHECK(file_name_for("a\xE2\x80\xAE" "fm3.b\xE2\x81\xA6\xE2\x80\x8F\xD8\x9C", ".3mf") == "afm3.b.3mf");
+    CHECK(file_name_for("a\xE2\x80\x93" "b\xE2\x81\xB0", ".3mf") == "a\xE2\x80\x93" "b\xE2\x81\xB0.3mf");
+    CHECK(file_name_for("\xE2\x80", "") == "\xE2\x80");
     CHECK(file_name_for("Bracket.gcode.3mf", ".gcode.3mf") == "Bracket.gcode.3mf");
     // Cut to a length every file system takes, without half a character at the end.
     std::string umlauts;
@@ -149,13 +161,38 @@ TEST_CASE("Old hand-off folders go, new ones and foreign ones stay", "[handoff]"
     const fs::path    old = make_handoff_folder(temp.path, now - 30 * day), recent = make_handoff_folder(temp.path, now - day);
     CHECK(old != recent);
     CHECK(make_handoff_folder(temp.path, now) != make_handoff_folder(temp.path, now));
-    const fs::path foreign = old.parent_path() / "notes";
-    fs::create_directories(foreign);
+    std::vector<fs::path> foreign;
+    for (const char *name : { "notes", "2023-photos", "2023-1", "1500000000-photos", "1500000000-", "15000000000-1", "1500000000" }) {
+        foreign.push_back(old.parent_path() / name);
+        fs::create_directories(foreign.back());
+    }
     prune_handoff_folders(temp.path, now);
     CHECK_FALSE(fs::exists(old));
     CHECK(fs::is_directory(recent));
-    CHECK(fs::is_directory(foreign));
+    for (const fs::path &folder : foreign) CHECK(fs::is_directory(folder));
     prune_handoff_folders(temp.path / "nothing here", now);
+}
+
+#ifndef _WIN32
+TEST_CASE("A link in the place of the hand-off folder is not used", "[handoff]")
+{
+    TempFolder        temp;
+    const std::time_t now    = 1'800'000'000;
+    const fs::path    target = temp.path / "target" / "1500000000-1";
+    fs::create_directories(target);
+    fs::create_directory_symlink(target.parent_path(), temp.path / "onslicer-handoff");
+    prune_handoff_folders(temp.path, now);
+    CHECK(fs::is_directory(target));
+    CHECK_THROWS(make_handoff_folder(temp.path, now));
+}
+#endif
+
+TEST_CASE("A very long project name is cut in the URL too", "[handoff]")
+{
+    std::string name;
+    for (int i = 0; i < 3000; ++i) name += "\xE6\xBC\xA2";
+    const Command c = open_command(Platform::Windows, Target::Connect, "bambu-connect", "C:\\t\\a.gcode.3mf", name);
+    CHECK(c.arguments.front().size() < 1000);
 }
 
 TEST_CASE("Fork settings keep what others wrote", "[handoff][settings]")
@@ -171,6 +208,11 @@ TEST_CASE("Fork settings keep what others wrote", "[handoff][settings]")
     CHECK(ForkSettings(temp.path).get("handoff", "target", "ask") == "connect");
     CHECK(settings.get("onshape")["port"] == 1234);
     CHECK(settings.get("onshape", "port", "x") == "x"); // not a string
+    CHECK(settings.flag("update", "check", true));
+    CHECK(settings.set("update", "check", false));
+    CHECK_FALSE(settings.flag("update", "check", true));
+    CHECK(settings.set("update", "check", "no"));
+    CHECK(settings.flag("update", "check", true)); // not true or false
 
     { fs::ofstream(settings.file()) << "{ not json"; }
     CHECK(settings.get("handoff").empty());

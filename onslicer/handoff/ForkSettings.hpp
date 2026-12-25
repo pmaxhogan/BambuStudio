@@ -22,6 +22,8 @@ public:
     // An empty object when there is no file, no such key, or the file cannot be read.
     nlohmann::json get(const std::string &section) const;
     std::string    get(const std::string &section, const std::string &key, const std::string &fallback) const;
+    // true or false. Anything else reads as the fallback.
+    bool           flag(const std::string &section, const std::string &key, bool fallback) const;
 
     // Reads the file, changes one value and replaces the file in one step. A file that is not JSON is kept as
     // settings.json.broken. False when nothing was written.

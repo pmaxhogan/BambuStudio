@@ -17,6 +17,9 @@ void finish_update();
 // HTML below the vendor's own messages about a version: which app this is, and where its updates come from.
 wxString policy_note();
 
+// The web page with the fork's releases.
+const char *release_page();
+
 }}} // namespace Slic3r::GUI::Onslicer
 
 #endif // slic3r_GUI_onslicer_UpdateActions_hpp_
