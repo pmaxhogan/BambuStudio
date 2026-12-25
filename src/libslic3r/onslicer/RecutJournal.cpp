@@ -34,6 +34,7 @@ const char *to_string(Reason reason)
     case Reason::PartGrew: return "part-grew";
     case Reason::NewBodies: return "new-bodies";
     case Reason::BodyMissing: return "body-missing";
+    case Reason::BodyNotFound: return "body-not-found";
     case Reason::SourceNotClosed: return "source-not-closed";
     case Reason::OldSourceMissing: return "old-source-missing";
     case Reason::PieceEdited: return "piece-edited";
