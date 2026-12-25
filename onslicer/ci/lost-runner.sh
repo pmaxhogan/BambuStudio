@@ -71,6 +71,11 @@ is_newest() {
     map(select(key == \$mine)) | max_by(.id).id")" = "$3" ]
 }
 
+# Jobs that only look after the others. Without them, a failed request in one of them would
+# end the tries for a build that only waits for a Mac.
+BOOKKEEPING='^(Waiting for a runner\\?|Tracking issue|Mirror master)'
+real_failures() { cmd_failed "$1" "$2" | jq -r --arg skip "$BOOKKEEPING" 'select(.name | test($skip) | not) | .name'; }
+
 cap_for() { if [ "$1" = onslicer ]; then echo "$MAX_ATTEMPTS"; else echo "$MAX_ATTEMPTS_OTHER"; fi; }
 
 cmd_state() {
@@ -101,9 +106,15 @@ cmd_state() {
 
 cmd_quiet() {
   local run=$1 attempt=$2 failed
-  failed=$(cmd_failed "$run" "$attempt" | jq -r .name)
+  failed=$(real_failures "$run" "$attempt")
   if [ -n "$failed" ]; then
-    echo "The run stays red, because these jobs failed: $failed"
+    echo "These jobs failed: $failed"
+    # GitHub calls the whole run "cancelled" when nothing else failed (measured), and nobody
+    # would hear of it. So this job fails too.
+    if [[ $failed == *"(time limit)"* ]]; then
+      echo "::error::A job ran into its time limit: $failed"
+      exit 1
+    fi
     return
   fi
   if (cmd_state "$run" "$attempt"); then
@@ -142,7 +153,7 @@ cmd_retry() {
       fi
       if [ -z "$lost" ]; then
         echo "$workflow $id ($branch): $conclusion, but no job was dropped"
-      elif [ -n "$(cmd_failed "$id" "$attempt")" ]; then
+      elif [ -n "$(real_failures "$id" "$attempt")" ]; then
         echo "$workflow $id ($branch): a job was dropped, but another one failed. Not repeated"
       elif [ "$workflow" != onslicer-sync-upstream.yml ] && ! is_newest "$workflow" "$branch" "$id"; then
         # Asked again just before: the old run would cancel the new one.

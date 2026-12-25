@@ -35,15 +35,17 @@ fetch_upstream() {
     '+refs/heads/master:refs/remotes/upstream/master' "+refs/tags/$1:refs/tags/$1"
 }
 
-# Workflow files in commit $1 that neither the target nor the mirror had before. All others
-# are the fork's own, or known to GitHub and disabled.
+# Workflow files in commit $1 that are neither the fork's own nor disabled at GitHub. Its list
+# decides, not what was pushed before: a file that is not on the default branch and never ran
+# is not in the list (measured), so it cannot be disabled, and a new version of it may run.
 new_workflows() {
-  local ref
-  git fetch --quiet --no-tags origin "+refs/heads/$TARGET:refs/remotes/origin/$TARGET" 2> /dev/null || true
-  git fetch --quiet --no-tags origin '+refs/heads/master:refs/remotes/origin/master' 2> /dev/null || true
-  comm -13 <(for ref in "origin/$TARGET" origin/master; do
-    git ls-tree --name-only "refs/remotes/$ref" .github/workflows/ 2> /dev/null || true
-  done | sort -u) <(git ls-tree --name-only "$1" .github/workflows/ | sort)
+  local safe files
+  safe=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows?per_page=100" \
+    --jq '.workflows[] | select(.state | startswith("disabled")) | .path') || return 1
+  files=$(git ls-tree --name-only "refs/remotes/origin/$TARGET" .github/workflows/) || return 1
+  safe+=$'\n'$(grep '^\.github/workflows/onslicer-' <<< "$files" || true)
+  files=$(git ls-tree --name-only "$1" .github/workflows/) || return 1
+  grep -vxF -e "$safe" <<< "$files" || true
 }
 
 # Push without force. Sets PUSH_ERROR to none, workflows (no token here may touch
@@ -66,7 +68,11 @@ try_push() {
     echo "SYNC_TOKEN is not set; upstream changes that touch workflow files cannot be pushed." >> "$GITHUB_STEP_SUMMARY"
     return 1
   fi
-  new=$(new_workflows "${1%%:*}")
+  if ! new=$(new_workflows "${1%%:*}"); then
+    PUSH_ERROR=other
+    echo "GitHub did not say which workflows are disabled. Nothing is pushed with SYNC_TOKEN."
+    return 1
+  fi
   if [ -n "$new" ]; then
     PUSH_ERROR="new-workflows"
     printf 'Upstream added workflows. A person has to push them:\n%s\n' "$new" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -309,11 +315,12 @@ cmd_land() {
   disable_inherited
 }
 
-# Upstream may have added workflows. Only the fork's own may run here.
+# Upstream may have added workflows. Only the fork's own may run here, and GitHub's own ones
+# (dynamic/dependabot/... and the like).
 disable_inherited() {
   local i file
   gh workflow list --repo "$GITHUB_REPOSITORY" --json id,path \
-    --jq '.[] | select(.path | startswith(".github/workflows/onslicer-") | not) | "\(.id) \(.path)"' |
+    --jq '.[] | select(.path | startswith(".github/workflows/") and (startswith(".github/workflows/onslicer-") | not)) | "\(.id) \(.path)"' |
     while read -r i file; do
       echo "Disabling inherited workflow $file"
       gh workflow disable "$i" --repo "$GITHUB_REPOSITORY"
@@ -381,9 +388,14 @@ $(local_merge_steps)" ;;
     candidate)
       # When a job gets no runner, the job is "cancelled" but the result above it can be
       # "failure". When a job runs into its time limit, both are "cancelled".
+      # Only the jobs of the build count, not for example a failed "Mirror master".
+      local dropped=0
       if [ "$BUILD" = failure ] || [ "$BUILD" = cancelled ]; then
-        failed=$("$here/lost-runner.sh" failed "$GITHUB_RUN_ID" "${GITHUB_RUN_ATTEMPT:-1}")
-        if [ -n "$failed" ]; then BUILD=failure; else BUILD=cancelled; fi
+        failed=$("$here/lost-runner.sh" failed "$GITHUB_RUN_ID" "${GITHUB_RUN_ATTEMPT:-1}" |
+          jq -c 'select(.name | startswith("Build / "))')
+        "$here/lost-runner.sh" state "$GITHUB_RUN_ID" "${GITHUB_RUN_ATTEMPT:-1}" || dropped=$?
+        case $dropped in 0 | 3 | 4) ;; *) echo "::error::GitHub did not say why the build has no result."; exit 1 ;; esac
+        if [ -n "$failed" ]; then BUILD=failure; elif [ "$dropped" != 4 ]; then BUILD=cancelled; fi
       fi
       case "$BUILD" in
         success)
@@ -409,12 +421,9 @@ git fetch origin && git push origin $SHA:refs/heads/$TARGET
           # When GitHub had no runner, onslicer-retry-lost-runner.yml tries again. For the first
           # two days, and after a manual cancel, there is nothing to report. Counted from the
           # pull request, because every daily run starts its own count of tries.
-          local rc=0
-          "$here/lost-runner.sh" state "$GITHUB_RUN_ID" "${GITHUB_RUN_ATTEMPT:-1}" || rc=$?
           days=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json createdAt \
             --jq '(now - (.createdAt | fromdateiso8601)) / 86400 | floor')
-          case $rc in 0 | 3 | 4) ;; *) echo "::error::GitHub did not say why the build was cancelled."; exit 1 ;; esac
-          if [ "$rc" = 4 ] || { [ "$rc" = 0 ] && [ "$days" -lt 2 ]; }; then
+          if [ "$dropped" = 4 ] || { [ "$dropped" = 0 ] && [ "$days" -lt 2 ]; }; then
             echo "Leaving the tracking issue as it is."
             output needs_person false
             exit 0
