@@ -24,6 +24,9 @@ std::optional<indexed_triangle_set> read_source(const std::string &path, const M
 std::string source_name(const std::string &path);
 // Two files with the same name in one project get "part.stl" and "part.stl~2".
 std::string file_name_of(const std::string &source); // back to "part.stl"
+std::string file_name_of(const Journal &journal, const std::string &source); // also when `source` is the id of a link
+// Fills Journal::link_files from link.json, for solids that have the id of a link as their file. load_recipe() calls it.
+void name_links(Journal &journal, const std::string &link_data);
 
 struct SourcePath
 {
@@ -108,19 +111,22 @@ struct OldPieces
     std::string                      source;  // the name of the file in the recipe
     std::string                      file;    // the same for the user
     std::vector<ModelVolume *>       found;   // in the recipe now
-    std::vector<const ModelVolume *> missing; // selected, or of the same cut, but not made from this file as it is now
+    std::vector<const ModelVolume *> missing; // selected, or of the same cut or name as the others, but not worked out
     std::vector<const ModelVolume *> equal;   // to several bodies of the file, see SplitParts::unsure
     // Not empty: ask. A file that has grown since looks as if a piece had been cut where the part ended before. What tells
     // it from a real cut is the piece on the other side, but the user may have deleted that.
     std::string                      doubt;
+    std::string                      question; // the last line of that: Yes is right, No changes nothing
     std::vector<ModelVolume *>       marked;  // that got a guid
 };
 // Works out how the selected parts were made from this file, and the other parts of the project that lack a file, too:
 // the pieces of a part change together. Changes nothing when none of the selected ones is from the file.
 //   path, file   what the user picked, and what read_source() gave for it
 //   known        see known_paths()
+//   link_data    see read_link_file(). Parts of a link go into the record under the name of its mesh, whatever the name
+//                of the picked file is: the link finds them by that.
 OldPieces   adopt_old_pieces(Model &model, Recipe &recipe, const std::vector<const ModelVolume *> &selected, const std::string &path, const indexed_triangle_set &file,
-                             const std::map<std::string, std::string> &known = {}, const Options &options = {});
+                             const std::map<std::string, std::string> &known = {}, const Options &options = {}, const std::string &link_data = {});
 // When the user gives up after that. The recipe is a copy of the caller.
 void        take_back(const OldPieces &old);
 std::string describe(const OldPieces &old);
@@ -134,6 +140,7 @@ enum class Ask {
     Confirm,       // show the text and ask
     Choose,        // the part moved in its file: plan with KeepPlane and with FollowPart, show choice(), and ask which
     Reading,       // an old cut can be read in several ways: show reading_choice(), then use_reading(), and plan again
+    Replace,       // a new body may be a piece whose body is gone: show the text and ask whether it is the same part
     Override,      // refused or in doubt, but the user may insist
     Refuse         // show the text
 };
@@ -149,8 +156,9 @@ Question    question(const RefreshPlan &plan, const Recipe &recipe, const UsedFi
 // What both alternatives of Ask::Choose lead to.
 struct Choice
 {
-    std::string moved;                       // "part.stl: The part moved by 5.0 mm in its CAD file.", and the files
+    std::string moved;                       // "part.stl: The part seems to have moved by 5.0 mm in its CAD file.", and the files
     std::string keep, follow;                // warnings and pieces before and after
+    bool        possible { true };           // false: neither of them can be done
 };
 Choice      choice(const RefreshPlan &keep, const RefreshPlan &follow, const Recipe &recipe, const UsedFiles &files = {});
 // What the user picks from at Ask::Reading: the readings of one part. The next part, if any, is asked about after that.

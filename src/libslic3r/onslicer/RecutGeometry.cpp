@@ -193,6 +193,25 @@ bool has_view(const Journal &journal, int &op, int output)
 struct PlaneStep { Transform3d matrix; bool upper; };
 
 // The cells of one side. Mirrors the sequence of plane cuts in Cut::perform_with_groove().
+Chain chain_of(const Op &op, const std::vector<Chain> &earlier)
+{
+    Chain out { 1, 0 };
+    for (const Input &in : op.inputs)
+        if (in.op >= 0) {
+            out.cuts      = std::max(out.cuts, earlier[in.op].cuts + 1);
+            out.dovetails = std::max(out.dovetails, earlier[in.op].dovetails);
+        }
+    out.dovetails += op.mode == Mode::Groove ? 1 : 0;
+    return out;
+}
+Chain chain_of(const Op &op, const Journal &journal)
+{
+    std::vector<Chain> all;
+    for (const Op &o : journal.ops)
+        all.push_back(chain_of(o, all));
+    return chain_of(op, all);
+}
+
 static std::vector<std::vector<PlaneStep>> side_cells(const Op &op, bool upper)
 {
     if (op.mode == Mode::Split)
