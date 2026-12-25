@@ -28,8 +28,9 @@ enum class Exchange
 // Tests pass a `rename`; then macOS takes three steps too.
 bool swap_folders(const std::filesystem::path &installed, const std::filesystem::path &fresh, std::string &error, double patience = 10., const Rename &rename = {}, Exchange kind = Exchange::Update);
 
-// That text: `which`, for example "Your version from before", is in `folder`.
-void write_note(const std::filesystem::path &installed, const std::filesystem::path &folder, const std::string &which);
+// That text: `which`, for example "Your version from before", is in `folder`. True when it is on the disk, not only in the
+// system's memory: the computer may stop right after it. The exchange goes on without it.
+bool write_note(const std::filesystem::path &installed, const std::filesystem::path &folder, const std::string &which);
 // Removes it when the app is there. A computer that stopped at the wrong moment leaves it.
 void drop_note(const std::filesystem::path &installed);
 
