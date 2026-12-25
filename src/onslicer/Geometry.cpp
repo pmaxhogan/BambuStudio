@@ -19,7 +19,7 @@ using namespace Slic3r;
 
 namespace Onslicer {
 
-SourceMesh load_source(const std::string &path)
+TriangleMesh load_mesh_file(const std::string &path)
 {
     if (!boost::filesystem::is_regular_file(path))
         throw Error("there is no mesh file " + path);
@@ -28,7 +28,13 @@ SourceMesh load_source(const std::string &path)
     TriangleMesh mesh;
     if (!mesh.ReadSTLFile(path.c_str()) || mesh.empty())
         throw Error("cannot read the mesh file " + path);
-    SourceMesh out;
+    return mesh;
+}
+
+SourceMesh load_source(const std::string &path)
+{
+    TriangleMesh mesh = load_mesh_file(path);
+    SourceMesh   out;
     out.name            = boost::filesystem::path(path).filename().string();
     out.center          = mesh.bounding_box().center();
     out.volume          = mesh.volume();

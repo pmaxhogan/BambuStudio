@@ -19,7 +19,8 @@ onslicer-cli update <project.3mf> --mesh <mesh.stl>... [--part <part>=<mesh.stl>
 
 update:
   --mesh <file>              new mesh for the parts with the name of this file
-  --part <part>=<file>       new mesh for a part: its name, guid:<guid> or part:<object id>/<index>
+  --part <part>=<file>       new mesh for a part: its name, guid:<guid> or part:<object id>/<index>;
+                             cut:<name> = all pieces that were cut from the file recorded under this name
   --old-mesh <file>          what a part was made from before, same name as the part; more reliable than a guess
   --old-part <part>=<file>   the same for a part, named as in --part
   --output <file>            write a new project and leave this one alone

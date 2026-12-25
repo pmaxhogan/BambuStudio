@@ -1,6 +1,7 @@
 #include "Inspect.hpp"
 
 #include "Centers.hpp"
+#include "CutRefresh.hpp"
 #include "Files.hpp"
 #include "Geometry.hpp"
 #include "OpenProjects.hpp"
@@ -70,6 +71,9 @@ Json inspect(const std::string &path, const InspectOptions &options)
         out["plates"].push_back(Json{ { "index", plate.index }, { "name", plate.name }, { "instances", instances } });
     }
 
+    const CutRecord cuts = read_cut_record(project);
+    out["cut_record"]    = cuts.present ? Json{ { "readable", cuts.readable }, { "files", cuts.files } } : Json();
+
     std::map<MeshKey, Mesh> meshes;
     out["objects"] = Json::array();
     for (size_t position = 0; position < project.objects().size(); ++position) {
@@ -117,7 +121,9 @@ Json inspect(const std::string &path, const InspectOptions &options)
                         source["computed_offset"] = to_json(*center);
                         source["computed_from"]   = SourcesFolder + s->name;
                     }
-            p["source"]    = source;
+            const auto cut_from = cuts.file_of_guid.find(part.uuid);
+            source["cut_from"]  = cut_from == cuts.file_of_guid.end() ? Json() : Json(cut_from->second);
+            p["source"]         = source;
             p["settings"]  = settings_json(part.settings, { "name", "matrix", "source_file", "source_object_id", "source_volume_id", "source_offset_x", "source_offset_y", "source_offset_z" });
             p["transform"] = to_json(part.transform);
             p["world"]     = Json::array();

@@ -32,19 +32,11 @@ Expected describe(const Project &project)
     return out;
 }
 
-void verify_with_loader(const std::string &path, const Expected &expected)
-{
-    // The loader unpacks into this folder. It must not be the one where a running app keeps its open projects.
-    const TempFolder folder;
-    struct RestoreTemporaryDir
-    {
-        std::string before = temporary_dir();
-        ~RestoreTemporaryDir() { set_temporary_dir(before); }
-    } restore;
-    set_temporary_dir(folder.path());
+static void fail(const std::string &what) { throw Error("the written project does not load as planned: " + what); }
 
-    Model                     model;
-    DynamicPrintConfig        config;
+LoadedProject::LoadedProject(const std::string &path) : m_temporary_dir_before(temporary_dir())
+{
+    set_temporary_dir(m_folder.path());
     ConfigSubstitutionContext substitutions(ForwardCompatibilitySubstitutionRule::EnableSilent);
     PlateDataPtrs             plates;
     std::vector<Preset *>     presets;
@@ -55,9 +47,19 @@ void verify_with_loader(const std::string &path, const Expected &expected)
     release_PlateData_list(plates);
     for (Preset *preset : presets)
         delete preset;
-    auto fail = [](const std::string &what) { throw Error("the written project does not load as planned: " + what); };
-    if (!loaded || !is_bambu)
-        fail("the loader does not accept it");
+    if (!loaded || !is_bambu) {
+        set_temporary_dir(m_temporary_dir_before);
+        throw Error("the loader of the app does not accept this project");
+    }
+}
+
+LoadedProject::~LoadedProject() { set_temporary_dir(m_temporary_dir_before); }
+
+void verify_with_loader(const std::string &path, const Expected &expected)
+{
+    const LoadedProject       project(path);
+    const Model              &model  = project.model;
+    const DynamicPrintConfig &config = project.config;
     if (config.empty())
         fail("it has no print settings");
     if (model.objects.size() != expected.boxes.size())

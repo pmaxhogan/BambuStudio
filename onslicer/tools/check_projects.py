@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Checks `onslicer-cli update` on real projects, which stay on this computer.
+"""Checks `onslicer-cli update` and `create` on real projects, which stay on this computer.
 
-  ONSLICER_CORPUS=<folder>[:<folder>...] check_update.py --tool <onslicer-cli> --work <dir> [--official <app binary>]
+  ONSLICER_CORPUS=<folder>[:<folder>...] check_projects.py --tool <onslicer-cli> --work <dir> [--official <app binary>]
 
 Every distinct uncut mesh of every project gets a new mesh file, in three ways:
   same   the mesh that it has already. The result must mean the same in every detail.
   grow   half of the mesh moves away from the other half. The other half must keep its place on the plate and in the
          assembly view, and nothing but the changed parts may differ. The old mesh file is given.
-  guess  the same without the old mesh file. Here a refusal is a good answer, and so is a part that was placed by the
+  create a new project with the settings of this one and two parts, one of them twice. Every setting must have the
+         same bytes, and the parts must stand on their plate.
+  guess  the same as grow without the old mesh file. Here a refusal is a good answer, and so is a part that was placed by the
          wrong half when the project does not say where the part was ("center-from-geometry").
-Needs numpy: uv run --with numpy onslicer/tools/check_update.py ...
+Needs numpy: uv run --with numpy onslicer/tools/check_projects.py ...
 The results are read by fidelity.py, which shares no code with the tool. With --official the app itself also loads
 each result, without a window, with its own settings folder and a time limit.
 """
@@ -58,12 +60,65 @@ def assembly_matrix(archive, o, i, p, part):
     return instance and fidelity.multiply(instance[:12], own[:12] if own else part["matrix"])
 
 
+def app_problems(official, folder, project):
+    """The app loads the project and writes it again."""
+    app = os.path.join(folder, "app")
+    os.makedirs(app + "/tmp", exist_ok=True)
+    for old in glob.glob(app + "/app.3mf"):
+        os.remove(old)
+    try:
+        r = subprocess.run([official, "--datadir", app + "/data", "--debug", "1", "--outputdir", app, "--export-3mf", "app.3mf", project],
+                           env=dict(os.environ, TMPDIR=app + "/tmp/"), capture_output=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        return ["official app: timeout"]
+    if r.returncode != 0:
+        return ["official app: exit %d" % r.returncode]
+    fields = fidelity.compare(project, app + "/app.3mf").fields
+    return ["official app changed: " + f for f in ("object count and order", "instance count", "part type", "plate membership", "world position of vertices (over 0.0001 mm)") if fields.get(f)]
+
+
+def wedge(x, y, z):
+    p = [(3, 5, 7), (3 + x, 5, 7), (3, 5 + y, 7), (3, 5, 7 + z)]
+    return np.array([(p[0], p[2], p[1]), (p[0], p[1], p[3]), (p[0], p[3], p[2]), (p[1], p[2], p[3])], float)
+
+
+def check_create(tool, official, folder, template, digest):
+    names = [os.path.join(folder, n) for n in ("one.stl", "two.stl")]
+    write_stl(names[0], wedge(30, 20, 10))
+    write_stl(names[1], wedge(12, 25, 8))
+    out = os.path.join(folder, "out.3mf")
+    if os.path.exists(out):
+        os.remove(out)
+    r = subprocess.run([tool, "create", out, "--template", template, "--mesh", names[0], "--mesh", names[1] + "*2"], capture_output=True, timeout=300)
+    try:
+        result = json.loads(r.stdout)
+    except ValueError:
+        return digest, "crash %d" % r.returncode, {}, []
+    findings = collections.Counter(f["code"] for f in result.get("findings", []))
+    if result["status"] != "written":
+        return digest, result["status"] + " " + result.get("error", ""), findings, []
+    problems, before, after = [], zipfile.ZipFile(template), fidelity.Archive(out)
+    after.corners = {}
+    if before.read("Metadata/project_settings.config") != zipfile.ZipFile(out).read("Metadata/project_settings.config"):
+        problems.append("settings differ")
+    if [len(o["items"]) for o in after.objects] != [1, 2]:
+        problems.append("other parts")
+    for obj in after.objects:
+        for item in obj["items"]:
+            low = fidelity.apply_all(fidelity.multiply(item["matrix"], obj["parts"][0]["matrix"]), corners(after, obj["parts"][0]).reshape(-1, 3))[:, 2].min()
+            if abs(low) > 1e-3:
+                problems.append("a part is %.3g mm above the plate" % low)
+    return digest, "written", findings, problems + (app_problems(official, folder, out) if official else [])
+
+
 def check(job):
     tool, official, work, mode, path, digest = job
-    before = fidelity.Archive(path)
-    before.corners = {}
     folder = os.path.join(work, digest + "-" + mode)
     os.makedirs(folder, exist_ok=True)
+    if mode == "create":
+        return check_create(tool, official, folder, path, digest)
+    before = fidelity.Archive(path)
+    before.corners = {}
     text = before.text("Metadata/cut_information.xml") or b"<objects/>"
     cut = {int(o.get("id")) - 1 for o in fidelity.ET.fromstring(text) for c in o.findall("cut_id") if c.get("id") not in ("0", str(2**64 - 1))}
     meshes, args = {}, []
@@ -146,20 +201,7 @@ def check(job):
             if (count(before) == 0) != (count(after) == 0):
                 problems.append(name + " lost")
     if official:
-        app = os.path.join(folder, "app")
-        os.makedirs(app + "/tmp", exist_ok=True)
-        for old in glob.glob(app + "/app.3mf"):
-            os.remove(old)
-        try:
-            r = subprocess.run([official, "--datadir", app + "/data", "--debug", "1", "--outputdir", app, "--export-3mf", "app.3mf", out],
-                               env=dict(os.environ, TMPDIR=app + "/tmp/"), capture_output=True, timeout=60)
-            if r.returncode != 0:
-                problems.append("official app: exit %d" % r.returncode)
-            else:
-                bad = [f for f in ("object count and order", "instance count", "part type", "plate membership", "world position of vertices (over 0.0001 mm)") if fidelity.compare(out, app + "/app.3mf").fields.get(f)]
-                problems += ["official app changed: " + f for f in bad]
-        except subprocess.TimeoutExpired:
-            problems.append("official app: timeout")
+        problems += app_problems(official, folder, out)
     # Without the old mesh and without a position in the project nobody can know which half stood still.
     if mode == "guess" and findings["center-from-geometry"]:
         problems = [p for p in problems if not p.startswith("a vertex moved")]
@@ -172,7 +214,7 @@ def main():
     parser.add_argument("--work", required=True)
     parser.add_argument("--official")
     parser.add_argument("--jobs", type=int, default=6)
-    parser.add_argument("--modes", default="same,grow,guess")
+    parser.add_argument("--modes", default="same,grow,guess,create")
     args = parser.parse_args()
     jobs, seen = [], set()
     for folder in filter(None, os.environ.get("ONSLICER_CORPUS", "").split(os.pathsep)):

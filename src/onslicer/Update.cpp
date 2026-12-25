@@ -1,6 +1,7 @@
 #include "Update.hpp"
 
 #include "Centers.hpp"
+#include "CutRefresh.hpp"
 #include "Files.hpp"
 #include "Geometry.hpp"
 #include "OpenProjects.hpp"
@@ -117,6 +118,7 @@ struct MeshChange
 {
     MeshKey                                key;
     const SourceMesh                      *source = nullptr;
+    const CutPiece                        *cut    = nullptr; // set for a piece that was cut again
     std::string                            source_path;
     std::vector<std::pair<size_t, size_t>> parts; // object, part
     Mesh                                   old_mesh;
@@ -136,7 +138,7 @@ class Updater
 {
 public:
     Updater(const std::string &path, const UpdateOptions &options)
-        : m_path(path), m_options(options), m_policy(options.policy), m_hash(sha256(read_file(path))), m_project(path), m_findings(m_policy)
+        : m_path(path), m_options(options), m_policy(options.policy), m_hash(sha256(read_file(path))), m_project(path), m_findings(m_policy), m_record(read_cut_record(m_project))
     {}
 
     Json run()
@@ -147,8 +149,10 @@ public:
         if (m_open)
             m_findings.add("project-open", "Bambu Studio has this project open", Json{ { "pids", pids } });
         select_parts();
+        refresh_pieces();
         for (MeshChange &change : m_changes)
-            find_center(change);
+            if (!change.cut)
+                find_center(change);
 
         const bool changed = std::any_of(m_changes.begin(), m_changes.end(), [](const MeshChange &c) { return c.changed(); });
         Json       out{ { "schema", "onslicer.update/1" }, { "path", m_path }, { "sha256_before", m_hash } };
@@ -207,11 +211,23 @@ private:
             m_sources.push_back(load_source(r.mesh_file));
             const SourceMesh &source = m_sources.back();
             size_t            found  = 0;
+            if (r.part.rfind("cut:", 0) == 0) {
+                if (!m_record.files.count(r.part.substr(4)))
+                    throw Error("the project has no recorded cut of " + r.part.substr(4));
+                add_cut_file(r.part.substr(4), r.mesh_file);
+                continue;
+            }
+            if (r.part.empty() && m_record.files.count(source.name)) {
+                add_cut_file(source.name, r.mesh_file);
+                ++found;
+            }
             for (size_t o = 0; o < m_project.objects().size(); ++o)
                 for (size_t p = 0; p < object(o).parts.size(); ++p) {
                     if (!selects(r, source, object(o), p))
                         continue;
                     ++found;
+                    if (select_piece(r, source, o, p))
+                        continue;
                     const MeshKey &key = object(o).parts[p].mesh;
                     auto           it  = std::find_if(m_changes.begin(), m_changes.end(), [&key](const MeshChange &c) { return c.key == key; });
                     if (it == m_changes.end()) {
@@ -226,6 +242,95 @@ private:
             if (found == 0)
                 throw Error("the project has no part for " + (r.part.empty() ? source.name : r.part));
         }
+    }
+
+    void add_cut_file(const std::string &name, const std::string &path)
+    {
+        for (const CutFile &file : m_cut_files)
+            if (file.name == name) {
+                if (file.path != path)
+                    throw Error("two mesh files are meant for the same cut: " + name);
+                return;
+            }
+        m_cut_files.push_back({ name, path });
+    }
+
+    // True when the part is a piece of a cut, which gets a cut mesh and not the whole one.
+    bool select_piece(const Replacement &r, const SourceMesh &source, size_t o, size_t p)
+    {
+        const Part &part     = object(o).parts[p];
+        const auto  recorded = m_record.file_of_guid.find(part.uuid);
+        const bool  known = recorded != m_record.file_of_guid.end(), marked = known || object(o).is_cut() || is_named_as_piece(object(o), part);
+        std::optional<indexed_triangle_set> old;
+        if (!known)
+            for (size_t i = 0; i < m_old_sources.size() && !old; ++i)
+                if (selects(m_options.old_meshes[i], m_old_sources[i], object(o), p)) {
+                    // Without any mark it is a piece only if it is neither the old mesh nor the new one.
+                    const indexed_triangle_set its = marked ? indexed_triangle_set() : to_its(m_project.mesh(part.mesh));
+                    if (marked || (!center_in_file(its, m_old_sources[i], {}, m_policy.mesh_tolerance) && !center_in_file(its, source, {}, m_policy.mesh_tolerance)))
+                        old = load_mesh_file(m_options.old_meshes[i].mesh_file).its;
+                }
+        if (!marked && !old)
+            return false;
+        const std::string file = known ? recorded->second : source.name;
+        m_selected_pieces.push_back({ o, p, marked });
+        if (!known) {
+            if (!old)
+                if (const std::optional<SourceMesh> embedded = embedded_source(m_project, part)) {
+                    const TempFolder folder;
+                    write_file(folder.path() + "/old.stl", m_project.zip().read(SourcesFolder + embedded->name));
+                    old = load_mesh_file(folder.path() + "/old.stl").its;
+                }
+            if (old)
+                m_unrecorded.push_back({ o, p, file, std::move(*old) });
+            else if (!m_record.files.count(file))
+                return true; // nothing to go by, see refresh_pieces()
+        }
+        add_cut_file(file, r.mesh_file);
+        return true;
+    }
+
+    // A cut without connectors leaves no other trace than the names: "x.stl" in "x.stl_A", or in "x.stl_B_A" after two.
+    static bool is_named_as_piece(const Object &o, const Part &part)
+    {
+        if (part.name.empty() || o.name.size() <= part.name.size() || o.name.compare(0, part.name.size(), part.name) != 0 || (o.name.size() - part.name.size()) % 2 != 0)
+            return false;
+        for (size_t i = part.name.size(); i < o.name.size(); i += 2)
+            if (o.name[i] != '_' || (o.name[i + 1] != 'A' && o.name[i + 1] != 'B'))
+                return false;
+        return true;
+    }
+
+    // Makes the cuts again and adds the pieces to the changes.
+    void refresh_pieces()
+    {
+        if (m_record.present && !m_record.readable)
+            m_findings.add("cut-record-unreadable", "the record of the cuts is damaged or was written by a newer version");
+        else if (!m_cut_files.empty())
+            m_cuts = refresh_cuts(m_path, m_project, m_cut_files, m_unrecorded, m_policy, m_findings);
+
+        std::set<MeshKey> keys;
+        for (const CutPiece &piece : m_cuts.pieces)
+            keys.insert(object(piece.object).parts[piece.part].mesh);
+        // Found as a piece, even though neither its guid nor its object say so.
+        m_changes.erase(std::remove_if(m_changes.begin(), m_changes.end(), [&keys](const MeshChange &c) { return keys.count(c.key) > 0; }), m_changes.end());
+        for (const CutPiece &piece : m_cuts.pieces) {
+            const MeshKey &key = object(piece.object).parts[piece.part].mesh;
+            if (!keys.erase(key))
+                continue; // a copy
+            MeshChange change;
+            change.key        = key;
+            change.source     = &piece.mesh;
+            change.cut        = &piece;
+            change.old_mesh   = m_project.mesh(key);
+            change.old_its    = to_its(change.old_mesh);
+            change.write_mesh = true;
+            change.shift      = piece.shift;
+            change.new_center = piece.mesh.center;
+            change.old_center = piece.mesh.center - piece.shift;
+            change.old_center_from = "record of the cut";
+            m_changes.push_back(std::move(change));
+        }
         for (MeshChange &change : m_changes) {
             for (size_t o = 0; o < m_project.objects().size(); ++o)
                 for (size_t p = 0; p < object(o).parts.size(); ++p)
@@ -233,13 +338,39 @@ private:
                         change.parts.emplace_back(o, p);
                         if (object(o).nested)
                             m_findings.add("nested-part", "the part is inside of nested components", part_ref(object(o), p));
-                        if (object(o).is_cut())
-                            m_findings.add("cut-part", "the part was cut, so the new mesh has to be cut again", part_ref(object(o), p));
+                        const CutPiece *piece = piece_at(o, p);
+                        if (change.cut ? !piece || piece->xml != change.cut->xml || !piece->shift.isApprox(change.cut->shift, 1e-9) : object(o).is_cut())
+                            throw Error("a piece of a cut shares its mesh with another part: " + object(o).parts[p].name);
                     }
             if (change.parts.size() > 1)
                 m_findings.add("shared-mesh", "several parts share this mesh and all get the new one",
                                Json{ { "name", part_of(change).name }, { "count", change.parts.size() } });
+            if (change.cut)
+                check_paint(change);
         }
+        if (m_cuts.refused || (m_record.present && !m_record.readable))
+            return; // there are no pieces to look at
+        for (const SelectedPiece &s : m_selected_pieces)
+            if (const bool reproduced = !m_cuts.not_reproduced.count({ s.object, s.part }); !piece_at(s.object, s.part) && !(m_cuts.unchanged && reproduced))
+                m_findings.add(s.marked ? "cut-part" : "old-mesh-differs", !s.marked ? "the old mesh file is not what this part was made from, and the part is no piece of it either" : reproduced ? "the part was cut, and the project does not say how; give the old mesh file" : "the part was cut, but not from this old mesh file", part_ref(object(s.object), s.part));
+    }
+
+    const CutPiece *piece_at(size_t o, size_t p) const
+    {
+        for (const CutPiece &piece : m_cuts.pieces)
+            if (piece.object == o && piece.part == p)
+                return &piece;
+        return nullptr;
+    }
+
+    void check_paint(const MeshChange &c)
+    {
+        const Json        ref   = part_ref(object(c.parts.front().first), c.parts.front().second);
+        const PaintCount &paint = c.old_mesh.paint;
+        if (paint.any())
+            m_findings.add(m_policy.paint == "keep" ? "paint-moved" : "paint-dropped", m_policy.paint == "keep" ? "the paint was put on the nearest surface of the new mesh" : "the paint on this part is lost", ref);
+        if (paint.face_property)
+            m_findings.add("face-properties-dropped", "the face properties of this part are lost", ref);
     }
 
     const Part &part_of(const MeshChange &c) const { return object(c.parts.front().first).parts[c.parts.front().second]; }
@@ -316,7 +447,7 @@ private:
             } else if (unique && (m_policy.old_center == "geometry" || !stored)) {
                 center            = places.front().by + source.center;
                 c.old_center_from = "comparison with the new mesh";
-                m_findings.add("center-from-geometry", "the old position in the file was found by comparing the meshes; a move inside the file would go unnoticed", details);
+                m_findings.add("center-from-geometry", "the old position in the file was found by comparing the meshes; a move inside the file would go unnoticed, and so would a cut in the app", details);
             } else {
                 m_findings.add("center-unverified", "cannot tell where the old mesh was in its file, so the part could end up in another place; give the old mesh file", details);
                 // Go on for the sake of the other findings.
@@ -361,11 +492,7 @@ private:
             m_findings.add("volume-changed", "the volume changed a lot", with(Json{ { "old", old_volume }, { "new", new_volume } }));
         if (source.open_edges > its_num_open_edges(c.old_its))
             m_findings.add("open-edges", "the new mesh is not closed", with(Json{ { "open_edges", source.open_edges } }));
-        const PaintCount &paint = c.old_mesh.paint;
-        if (paint.any())
-            m_findings.add(m_policy.paint == "keep" ? "paint-moved" : "paint-dropped", m_policy.paint == "keep" ? "the paint was put on the nearest surface of the new mesh" : "the paint on this part is lost", ref);
-        if (paint.face_property)
-            m_findings.add("face-properties-dropped", "the face properties of this part are lost", ref);
+        check_paint(c);
     }
 
     // New transforms for everything that hangs on the changed parts.
@@ -484,13 +611,17 @@ private:
                 m.translation() += part_shift.at(p);
                 rows.emplace_back("matrix", matrix_to_config(m));
             }
-            if (!c->same_shape || !part.setting("source_file") || part.setting("source_file")->value != c->source->name) {
+            // A piece has no file of its own. The app does not store where it is either, unless it does have one.
+            if (c->cut) {
+                if (piece_at(size_t(&obj - m_project.objects().data()), p)->guid != part.uuid && m_edited_guids.insert(part.config).second)
+                    set_attribute(m_config_edits, text, *part.config, "uuid", piece_at(size_t(&obj - m_project.objects().data()), p)->guid);
+            } else if (!c->same_shape || !part.setting("source_file") || part.setting("source_file")->value != c->source->name) {
                 rows.emplace_back("source_file", c->source->name);
                 rows.emplace_back("source_object_id", "0");
                 rows.emplace_back("source_volume_id", "0");
             }
             const char *keys[] = { "source_offset_x", "source_offset_y", "source_offset_z" };
-            for (int axis = 0; axis < 3; ++axis)
+            for (int axis = 0; axis < 3 && (!c->cut || part.setting(keys[0])); ++axis)
                 rows.emplace_back(keys[axis], number_text(c->new_center[axis]));
             // Two parts can share one block, when it was found by id.
             if (m_edited_blocks.insert(part.config).second)
@@ -639,13 +770,13 @@ private:
             for (const auto &[o, p] : c.parts)
                 for (const Instance &i : object(o).instances)
                     plates.insert(i.plate);
-            if (m_policy.embed_sources && !m_options.extras.auxiliaries.count(SourcesFolder.substr(12) + c.source->name))
+            if (!c.cut && m_policy.embed_sources && !m_options.extras.auxiliaries.count(SourcesFolder.substr(12) + c.source->name))
                 m_zip.add[SourcesFolder + c.source->name] = read_file(c.source_path);
             if (!c.write_mesh)
                 continue;
             Span              whole, content;
             const std::string text    = m_project.mesh_entry_text(c.key, whole, content);
-            std::string       new_xml = c.old_mesh.paint.any() && m_policy.paint == "keep" ?
+            std::string       new_xml = c.cut ? c.cut->xml : c.old_mesh.paint.any() && m_policy.paint == "keep" ?
                                             mesh_to_xml_with_paint(c.source->its, c.old_mesh, read_paint(std::string_view(text).substr(content.begin, content.size())), c.old_center - c.new_center) :
                                             mesh_to_xml(c.source->its);
             if (c.key.entry == m_project.root_entry())
@@ -660,7 +791,12 @@ private:
             m_zip.replace[real_name(name)] = entry.second.apply(entry.first);
 
         remove_gcode(plates);
-        m_options.extras.add_metadata(m_project.root_text(), m_project.root(), m_root_edits);
+        Extras cut_record;
+        cut_record.metadata    = m_cuts.metadata;
+        cut_record.auxiliaries = m_cuts.auxiliaries;
+        for (const Extras *extras : { static_cast<const Extras *>(&cut_record), &m_options.extras })
+            extras->add_metadata(m_project.root_text(), m_project.root(), m_root_edits);
+        cut_record.add_to(m_zip);
         m_options.extras.add_to(m_zip);
         if (!m_root_edits.empty())
             m_zip.replace[real_name(m_project.root_entry())] = m_root_edits.apply(m_project.root_text());
@@ -725,7 +861,7 @@ private:
             for (const auto &[o, p] : c.parts)
                 parts.push_back(Json{ { "object_id", object(o).id }, { "part", p }, { "name", object(o).parts[p].name }, { "guid", object(o).parts[p].uuid } });
             out.push_back(Json{ { "mesh_file", c.source->name },
-                                { "action", !c.changed() ? "unchanged" : c.write_mesh ? "replace" : c.shift != Vec3d::Zero() ? "move" : "record" },
+                                { "action", !c.changed() ? "unchanged" : c.cut ? "cut" : c.write_mesh ? "replace" : c.shift != Vec3d::Zero() ? "move" : "record" },
                                 { "used_by", parts },
                                 { "triangles_before", c.old_its.indices.size() },
                                 { "triangles_after", c.write_mesh ? c.source->its.indices.size() : c.old_its.indices.size() },
@@ -733,6 +869,8 @@ private:
                                 { "old_center_from", c.old_center_from },
                                 { "new_center", to_json(c.new_center) },
                                 { "shift", to_json(c.shift) } });
+            if (c.cut)
+                out.back()["cut"] = c.cut->report;
         }
         return out;
     }
@@ -760,6 +898,8 @@ private:
             if (m_after.boxes.empty())
                 m_after = describe(m_project);
             verify_with_loader(finished, m_after);
+            if (!m_cuts.pieces.empty())
+                verify_cuts(finished, m_cut_files, m_policy);
             const std::string hash = sha256(read_file(finished));
             if (in_place) {
                 // The check at the start may be some seconds old.
@@ -787,12 +927,22 @@ private:
     const std::string    m_hash;
     const Project        m_project;
     Findings             m_findings;
+    const CutRecord      m_record;
 
     std::vector<SourceMesh>      m_sources, m_old_sources;
     std::vector<MeshChange>      m_changes;
+    struct SelectedPiece
+    {
+        size_t object, part;
+        bool   marked; // the project says that it is a piece
+    };
+    std::vector<SelectedPiece>   m_selected_pieces;
+    std::vector<CutFile>         m_cut_files;
+    std::vector<UnrecordedPiece> m_unrecorded;
+    CutRefresh                   m_cuts;
     Expected                     m_before, m_after;
     TextEdits                    m_root_edits, m_config_edits;
-    std::set<const XmlElement *> m_edited_blocks;
+    std::set<const XmlElement *> m_edited_blocks, m_edited_guids;
     ZipChanges                   m_zip;
     bool                         m_open = false; // at the start, and the policy allows it
     Json                         m_objects_json = Json::array();

@@ -3,6 +3,8 @@
 
 #include "Project.hpp"
 
+#include "libslic3r/onslicer/Recut.hpp"
+
 #include <map>
 #include <nlohmann/json.hpp>
 #include <string>
@@ -36,6 +38,13 @@ struct Policy
     double min_fit        = 0.7;  // below this it is another part
     double volume_change  = 0.5;  // relative
     double spacing        = 5;    // mm between new parts, and to the edge of the plate
+    // Parts that were cut. min_fit and volume_change count for them too.
+    std::string cut_plane      = "keep"; // when the part was moved inside its file: "keep" the plane, or let it "follow"
+    std::string cut_connectors = "keep"; // connectors that do not fit any more: "keep" or "refuse"
+    std::string cut_new_bodies = "auto"; // bodies that the file did not have before: "keep", "drop" or "auto"
+    double      cut_section_overlap     = 0.8; // of the old and the new cut face
+    double      cut_connector_clearance = 3;   // mm to the outline of the cut face
+
     int    keep_backups   = 5;    // 0 = all
 
     // Finding code -> "info", "warn" or "refuse".
@@ -51,7 +60,7 @@ class Findings
 {
 public:
     explicit Findings(const Policy &policy) : m_policy(policy) {}
-    void add(const std::string &code, const std::string &text, Json details = Json::object());
+    void add(const std::string &code, const std::string &text, Json details = Json::object(), std::string level = {}); // empty = by the policy
     bool refused() const { return m_refused; }
     const Json &json() const { return m_list; }
 
@@ -62,6 +71,11 @@ private:
     Json          m_list    = Json::array();
     bool          m_refused = false;
 };
+
+// What a plan for a cut part can say. The codes are those of Recut with "cut-" in front.
+const std::vector<Slic3r::Recut::Reason> &cut_reasons();
+std::string                               cut_code(Slic3r::Recut::Reason reason);
+std::string                               cut_text(Slic3r::Recut::Reason reason);
 
 Json        to_json(const Slic3r::Vec3d &v);
 Json        to_json(const Slic3r::Transform3d &m); // 3 rows of 4

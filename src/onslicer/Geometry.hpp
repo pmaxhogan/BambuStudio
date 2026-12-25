@@ -19,7 +19,8 @@ struct SourceMesh
     double               volume = 0;
     size_t               open_edges = 0;
 };
-SourceMesh load_source(const std::string &path); // STL only
+Slic3r::TriangleMesh load_mesh_file(const std::string &path); // as exported, STL only
+SourceMesh           load_source(const std::string &path);
 // The bytes of an STL file, for example one that is embedded in a project.
 SourceMesh load_source(const std::string &name, const std::string &content);
 

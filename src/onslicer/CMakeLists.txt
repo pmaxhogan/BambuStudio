@@ -5,6 +5,8 @@ add_library(onslicer_project STATIC EXCLUDE_FROM_ALL
     Centers.hpp
     Create.cpp
     Create.hpp
+    CutRefresh.cpp
+    CutRefresh.hpp
     Files.cpp
     Files.hpp
     Geometry.cpp
