@@ -274,7 +274,7 @@ void explain_cut(ImGuiWrapper &imgui)
 static void tell_not_recorded(Plater &plater, const std::string &text) { notify(plater, text, true); }
 
 // Finds the files behind `before` and stores what `record` adds to the recipe.
-template<class Record> static void record_step(Plater &plater, const char *what, const ModelObject &before, Record record)
+template<class Record> static void record_step(Plater &plater, const char *what, const ModelObject &before, const std::vector<ModelVolume *> &pieces, Record record)
 {
     wxBusyCursor  wait;
     Model &       model = plater.model();
@@ -295,8 +295,10 @@ template<class Record> static void record_step(Plater &plater, const char *what,
     for (const Recut::RecordResult &result : results)
         for (Recut::Reason reason : result.reasons)
             BOOST_LOG_TRIVIAL(info) << "recut: recording the " << what << ": " << Recut::to_string(reason);
-    if (const std::string why = Recut::not_recorded(before, results); !why.empty())
+    if (const std::string why = Recut::not_recorded(before, results); !why.empty()) {
+        Recut::keep_origin(before, pieces);
         tell_not_recorded(plater, why);
+    }
     if (recipe.journal.ops.size() == first)
         return;
     for (size_t op = first; op < recipe.journal.ops.size(); ++op)
@@ -317,7 +319,10 @@ void record_cut(Plater &plater, size_t object, const ModelObjectPtrs &pieces)
         if (!s_note || object >= model.objects.size() || model.objects[object]->id() != s_note->object)
             return;
         const ModelObject &before = *model.objects[object];
-        record_step(plater, "cut", before, [&](Recut::Recipe &recipe, const Recut::SourceFiles &files) {
+        std::vector<ModelVolume *> volumes;
+        for (ModelObject *piece : pieces)
+            volumes.insert(volumes.end(), piece->volumes.begin(), piece->volumes.end());
+        record_step(plater, "cut", before, volumes, [&](Recut::Recipe &recipe, const Recut::SourceFiles &files) {
             return std::vector<Recut::RecordResult> { Recut::record_cut(recipe, before, s_note->call, pieces, files, refresh_options()) };
         });
         s_note.reset();
@@ -341,7 +346,7 @@ SplitRecorder::~SplitRecorder()
             return; // it was not split
         const auto                       first = m_object->volumes.begin() + long(m_index);
         const std::vector<ModelVolume *> pieces(first, first + long(m_object->volumes.size() - before.volumes.size() + 1));
-        record_step(m_plater, "split", before, [&](Recut::Recipe &recipe, const Recut::SourceFiles &files) {
+        record_step(m_plater, "split", before, pieces, [&](Recut::Recipe &recipe, const Recut::SourceFiles &files) {
             return std::vector<Recut::RecordResult> { Recut::record_split(recipe, *before.volumes[m_index], pieces, files, refresh_options()) };
         });
     } catch (const std::exception &e) {
@@ -369,7 +374,7 @@ void record_split_objects(Plater &plater, const ModelObject &before, const Model
         const Recut::Journal *journal = journal_of(plater.model());
         if (journal && std::all_of(volumes.begin(), volumes.end(), [&](const ModelVolume *v) { return is_piece(*journal, *v); }))
             return;
-        record_step(plater, "split", before, [&](Recut::Recipe &recipe, const Recut::SourceFiles &files) {
+        record_step(plater, "split", before, volumes, [&](Recut::Recipe &recipe, const Recut::SourceFiles &files) {
             std::vector<Recut::RecordResult> out;
             if (parts.size() == 1)
                 out.push_back(Recut::record_split(recipe, *parts.front(), volumes, files, refresh_options()));
@@ -416,6 +421,15 @@ static bool find_origin(Plater &plater, Recut::Recipe &recipe, const std::vector
         wait.reset();
         show_error(&plater, from_u8(Recut::describe(old)));
         return false;
+    }
+    if (!old.doubt.empty()) {
+        wait.reset();
+        MessageDialog doubt(&plater, from_u8(old.doubt) + "\n\n" + _L("Did you delete the other side?"), _L("Reload parts"), wxYES_NO | wxNO_DEFAULT | wxICON_WARNING);
+        if (doubt.ShowModal() != wxID_YES) {
+            Recut::take_back(old);
+            return false;
+        }
+        wait.emplace();
     }
     // One question for each part that fits in several ways.
     for (;;) {
