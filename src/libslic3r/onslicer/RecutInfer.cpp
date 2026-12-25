@@ -261,6 +261,13 @@ std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const inde
             out->poses += ways;
         }
     }
+    // A box fits itself in many ways. "Split to parts" does not turn a mesh, so the way without a turn is the one.
+    if (out->view.cells.front().empty())
+        if (std::optional<Located> at = locate_in_file(normalized(piece), source, Vec3d::Zero(), options.same_vertex)) {
+            out->shift = at->shift;
+            out->file  = source;
+            out->solid = std::move(at->solid);
+        }
     return out;
 }
 

@@ -1,4 +1,5 @@
 // Names of reasons, their default levels, and the journal as text.
+#include "Json.hpp"
 #include "RecutDetail.hpp"
 
 #include <algorithm>
@@ -25,6 +26,7 @@ const char *to_string(Reason reason)
     case Reason::AnchorNotSupported: return "anchor-not-supported";
     case Reason::AnchorUndecided: return "anchor-undecided";
     case Reason::InferredCut: return "inferred-cut";
+    case Reason::InferredSplit: return "inferred-split";
     case Reason::InferredAmbiguous: return "inferred-ambiguous";
     case Reason::ReadingChosen: return "reading-chosen";
     case Reason::StockCutBroken: return "stock-cut-broken";
@@ -47,6 +49,13 @@ const char *to_string(Reason reason)
     case Reason::SectionChanged: return "section-changed";
     case Reason::ShellCount: return "shell-count";
     case Reason::VolumeChanged: return "volume-changed";
+    case Reason::BodyGone: return "body-gone";
+    case Reason::BodyDivided: return "body-divided";
+    case Reason::BodiesMerged: return "bodies-merged";
+    case Reason::BodyAmbiguous: return "body-ambiguous";
+    case Reason::BodyMoved: return "body-moved";
+    case Reason::BodyAdded: return "body-added";
+    case Reason::BodyLeftOut: return "body-left-out";
     case Reason::ConnectorSticksOut: return "connector-sticks-out";
     case Reason::ConnectorNearEdge: return "connector-near-edge";
     }
@@ -62,6 +71,7 @@ Level default_level(Reason reason)
     case Reason::StockCutBroken: return Level::Silent;
     case Reason::AnchorUndecided:
     case Reason::InferredCut:
+    case Reason::InferredSplit:
     case Reason::SurfaceChanged:
     case Reason::PartMoved:
     case Reason::NewBodies:
@@ -74,6 +84,11 @@ Level default_level(Reason reason)
     case Reason::SectionChanged:
     case Reason::ShellCount:
     case Reason::VolumeChanged:
+    case Reason::BodyGone:
+    case Reason::BodyDivided:
+    case Reason::BodyMoved:
+    case Reason::BodyAdded:
+    case Reason::BodyLeftOut:
     case Reason::ConnectorSticksOut:
     case Reason::ConnectorNearEdge: return Level::Warn;
     case Reason::InferredAmbiguous:
@@ -134,9 +149,18 @@ std::string to_json(const Journal &journal)
             inputs.push_back({ { "solid", in.solid }, { "op", in.op }, { "output", in.output }, { "X", to_j(in.X) } });
         for (const Output &out : op.outputs) {
             json gens = json::array();
-            for (const Generation &g : out.gens)
+            for (const Generation &g : out.gens) {
                 gens.push_back({ { "version", g.version }, { "c", to_j(g.c) }, { "facets", g.fp.facets }, { "volume", g.fp.volume }, { "area", g.fp.area }, { "min", to_j(g.fp.bb_min) },
                                  { "max", to_j(g.fp.bb_max) }, { "centroid", to_j(g.fp.centroid) }, { "moments", to_j(g.fp.second_moments) } });
+                if (op.mode != Mode::Split)
+                    continue;
+                json bodies = json::array();
+                for (const BodyMark &b : g.bodies)
+                    bodies.push_back({ { "center", to_j(b.center) }, { "area", b.area } });
+                gens.back()["bodies"] = bodies;
+                gens.back()["all"]    = g.all;
+                gens.back()["gone"]   = g.gone;
+            }
             outputs.push_back({ { "input", out.input }, { "upper", out.upper }, { "guid", out.guid }, { "object_name", out.object_name }, { "gens", gens } });
         }
         for (const ConnectorDef &c : op.connectors)
@@ -145,7 +169,7 @@ std::string to_json(const Journal &journal)
         json notes = json::array();
         for (Reason reason : op.notes)
             notes.push_back(to_string(reason));
-        json j = { { "mode", op.mode == Mode::Planar ? "planar" : op.mode == Mode::Groove ? "groove" : "unsupported" },
+        json j = { { "mode", op.mode == Mode::Planar ? "planar" : op.mode == Mode::Groove ? "groove" : op.mode == Mode::Split ? "split" : "unsupported" },
                    { "anchor", op.anchor == Anchor::Absolute ? "absolute" : op.anchor == Anchor::Ask ? "ask" : "proportional" }, { "notes", notes }, { "attributes", attributes }, { "I0", to_j(op.I0) }, { "C", to_j(op.C) },
                    { "inputs", inputs }, { "outputs", outputs }, { "connectors", connectors } };
         for (const Reading &r : op.readings) {
@@ -189,7 +213,7 @@ std::string to_json(const Journal &journal)
 std::optional<Journal> from_json(const std::string &text)
 {
     try {
-        const json root = json::parse(text);
+        const json root = parse_json(text);
         Journal    journal;
         journal.schema = root.at("schema").get<int>();
         journal.id     = root.value("id", "");
@@ -199,7 +223,9 @@ std::optional<Journal> from_json(const std::string &text)
             Solid solid { j.at("file").get<std::string>(), j.value("whole_file", true), {} };
             for (const json &v : j.at("versions"))
                 solid.versions.push_back({ v.at("id").get<std::string>(), v.contains("follow") ? vec_from(v["follow"]) : Vec3d(Vec3d::Zero()) });
-            // Ids become file names.
+            // Names and ids become paths, and the text may come from somebody else.
+            if (!is_file_name(solid.file))
+                return std::nullopt;
             for (const SolidVersion &v : solid.versions)
                 if (v.id.empty() || v.id.find_first_not_of("0123456789abcdef") != std::string::npos)
                     return std::nullopt;
@@ -211,7 +237,7 @@ std::optional<Journal> from_json(const std::string &text)
             Op                op;
             const std::string mode = j.at("mode").get<std::string>(), anchor = j.value("anchor", "absolute");
             // A mode or anchor of a later build has to be refused, not misread.
-            op.mode   = mode == "planar" ? Mode::Planar : mode == "groove" ? Mode::Groove : Mode::Unsupported;
+            op.mode   = mode == "planar" ? Mode::Planar : mode == "groove" ? Mode::Groove : mode == "split" ? Mode::Split : Mode::Unsupported;
             op.anchor = anchor == "absolute" ? Anchor::Absolute : anchor == "ask" ? Anchor::Ask : Anchor::Proportional;
             for (const json &n : j.value("notes", json::array()))
                 for (int reason = 0; reason <= int(Reason::ConnectorNearEdge); ++reason)
@@ -266,6 +292,12 @@ std::optional<Journal> from_json(const std::string &text)
                     gen.fp.bb_max         = vec_from(g.at("max"));
                     gen.fp.centroid       = vec_from(g.at("centroid"));
                     gen.fp.second_moments = vec_from(g.at("moments"));
+                    if (op.mode == Mode::Split) {
+                        for (const json &b : g.at("bodies"))
+                            gen.bodies.push_back({ vec_from(b.at("center")), b.at("area").get<double>() });
+                        gen.all  = g.value("all", false);
+                        gen.gone = g.value("gone", false);
+                    }
                     out.gens.push_back(gen);
                 }
                 op.outputs.push_back(std::move(out));
