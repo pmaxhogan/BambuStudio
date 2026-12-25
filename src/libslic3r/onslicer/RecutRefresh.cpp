@@ -213,19 +213,44 @@ void Planner::plan_file(const std::string &name, const indexed_triangle_set &giv
         return;
     const indexed_triangle_set file = normalized(given);
 
-    std::optional<Vec3d>  moved, grew;
-    std::set<std::string> ids;
-    indexed_triangle_set  all_old;
-    for (int i : solids)
-        if (const SolidVersion &v = journal.solids[i].versions[current_version(i)]; mesh_of(v) && ids.insert(v.id).second)
-            its_merge(all_old, *mesh_of(v));
-    if (ids.count(content_id(file)) == 0)
-        moved = frame_shift(all_old, file, options, &grew);
+    // Each solid has its own way to the new file: the same file can have been imported twice, before and after a move. Some
+    // bodies of a file say little about the whole, so they go with a solid that they lie on, or else together.
+    struct Group { indexed_triangle_set old; std::vector<int> solids; bool there { false }; std::optional<Vec3d> moved, grew; };
+    std::vector<Group> groups;
+    const std::string  file_id = content_id(file);
+    for (bool whole : { true, false }) {
+        const size_t given_by_whole = groups.size();
+        for (int i : solids) {
+            const SolidVersion &        v   = journal.solids[i].versions[current_version(i)];
+            const indexed_triangle_set *old = mesh_of(v);
+            if (journal.solids[i].whole_file != whole || !old)
+                continue;
+            auto to = groups.end();
+            if (!whole) {
+                to = std::find_if(groups.begin(), groups.begin() + given_by_whole, [&](const Group &g) { return surface_agreement(*old, g.old, options.stayed_distance) > 0.999; });
+                if (to == groups.begin() + given_by_whole && groups.size() > given_by_whole)
+                    to = groups.end() - 1;
+                else if (to == groups.begin() + given_by_whole)
+                    to = groups.end();
+            }
+            if (to == groups.end())
+                to = groups.insert(groups.end(), Group());
+            if (whole || size_t(to - groups.begin()) >= given_by_whole)
+                its_merge(to->old, *old);
+            to->solids.push_back(i);
+            to->there |= v.id == file_id;
+        }
+    }
+    for (Group &g : groups)
+        if (!g.there)
+            g.moved = frame_shift(g.old, file, options, &g.grew);
 
     for (int i : solids) {
         const Solid &       solid = journal.solids[i];
         const int           at    = current_version(i);
         const SolidVersion &last  = solid.versions[at];
+        const auto          group = std::find_if(groups.begin(), groups.end(), [i](const Group &g) { return std::count(g.solids.begin(), g.solids.end(), i) > 0; });
+        const std::optional<Vec3d> moved = group == groups.end() ? std::nullopt : group->moved, grew = group == groups.end() ? std::nullopt : group->grew;
         SolidPlan           next;
         next.solid  = i;
         next.moved  = moved;

@@ -205,9 +205,11 @@ std::optional<Vec3d> frame_shift(const indexed_triangle_set &old_source, const i
     if (old_source.indices.empty() || new_source.indices.empty())
         return {};
     auto agreement = [&](const Vec3d &by) { return surface_agreement(translated(old_source, by), new_source, options.moved_distance); };
-    // The usual case: most of the part is where it was, and no move can be better by enough.
-    const double stayed = agreement(Vec3d::Zero());
-    if (stayed + options.moved_min_gain >= 1.)
+    // The usual case: all of the part is where it was. Most of it is not enough: a flat part that slides in its own plane
+    // has nearly all of its surface on itself. Its rim is too small for the samples, so the size has a say, too.
+    const double        stayed = agreement(Vec3d::Zero());
+    const BoundingBoxf3 was = used_bounding_box(old_source), is = used_bounding_box(new_source);
+    if (stayed >= 1. && close_abs(was.min, is.min, options.moved_distance) && close_abs(was.max, is.max, options.moved_distance))
         return {};
     // Old vertices, drawn by the area around them: a finely tessellated hole must not outvote the rest of the part.
     std::vector<double> prefix;
@@ -261,15 +263,37 @@ std::optional<Vec3d> frame_shift(const indexed_triangle_set &old_source, const i
             shift = by;
         }
     }
-    if (best <= options.moved_min_agreement || best <= stayed + options.moved_min_gain)
+    if (best <= options.moved_min_agreement || best < stayed)
         return {};
+    // The votes are counted in cells. A plane that follows the part may lie on a face of it, so that is not enough: the
+    // vertices that were not edited have the shift. The median, as an edit can bring another vertex close.
+    auto exact = [&](const Vec3d &by) {
+        const PointGrid                    grid(points_of(new_source), 0.5);
+        std::array<std::vector<double>, 3> off;
+        for (const Vec3d &p : points_of(old_source))
+            if (const Vec3d *q = grid.find(p + by, 1.5 * Cell))
+                for (int axis = 0; axis < 3; ++axis)
+                    off[size_t(axis)].push_back((*q)[axis] - p[axis]);
+        Vec3d out = by;
+        if (off[0].size() >= 3)
+            for (int axis = 0; axis < 3; ++axis) {
+                std::vector<double> &all = off[size_t(axis)];
+                std::nth_element(all.begin(), all.begin() + all.size() / 2, all.end());
+                out[axis] = all[all.size() / 2];
+            }
+        return out;
+    };
+    // In a flat part far less of the surface can tell. Then both ends of the part have to have gone the same way, and
+    // the faces across the move have to be where it brings them.
+    const bool clear = best > stayed + options.moved_min_gain;
     // Walls along the shift lie on the new part with and without it, so the faces across the shift decide. When a part
     // got thicker, its top face and what stands on it go up, but the bottom stays, or goes the other way: it grew, it
     // did not move. In a regular pattern that moved by its pitch, many faces seem to have stayed, but both ends moved.
     const MoveEvidence evidence = move_evidence(old_source, new_source, shift, options);
-    if (evidence.ends_moved ? evidence.landed >= options.moved_min_landed : evidence.stayed <= options.moved_max_stayed && evidence.landed >= options.moved_clear_landed)
-        return shift;
-    if (grew)
+    if (clear ? (evidence.ends_moved ? evidence.landed >= options.moved_min_landed : evidence.stayed <= options.moved_max_stayed && evidence.landed >= options.moved_clear_landed) :
+                evidence.ends_moved && evidence.landed >= options.moved_clear_landed)
+        return exact(shift);
+    if (grew && clear)
         *grew = shift;
     return {};
 }
