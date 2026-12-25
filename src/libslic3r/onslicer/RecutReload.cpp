@@ -186,6 +186,8 @@ std::string file_of_part(const std::string &input_file, const std::string &proje
     return ours && is_full_path_of_file(input_file) ? input_file : find_source_file(project_file, source_name(input_file)).path;
 }
 
+std::string cannot_reload(const std::string &why) { return "\"Reload from disk\" will not work for these pieces: " + why; }
+
 std::string not_recorded(const ModelObject &before, const std::vector<RecordResult> &results)
 {
     for (const RecordResult &r : results) {
@@ -203,18 +205,18 @@ std::string not_recorded(const ModelObject &before, const std::vector<RecordResu
             if (!any([](const ModelVolume *v) { return !v->source.input_file.empty(); }))
                 continue;
             if (any([](const ModelVolume *v) { return v->source.is_converted_from_inches || v->source.is_converted_from_meters; }))
-                return "the part was converted from another unit.";
-            return "the project does not know which file the part comes from.";
+                return cannot_reload("the part was converted from another unit.");
+            return "These pieces are not recorded, as the project does not know which file the part comes from. \"Reload from disk\" will ask for that file.";
         }
         for (Reason reason : r.reasons)
             if (default_level(reason) == Level::Refuse) {
                 Finding f;
                 f.reason = reason;
-                return describe(f, {});
+                return cannot_reload(describe(f, {}));
             }
         Finding f;
         f.reason = Reason::SelfCheckFailed;
-        return describe(f, {});
+        return cannot_reload(describe(f, {}));
     }
     return {};
 }
@@ -251,6 +253,165 @@ PiecesFound find_pieces(const Journal &journal, const std::vector<const ModelVol
             out.solids[journal.solids[solid].file].push_back(solid);
     }
     return out;
+}
+
+// ---- Pieces without a record ---------------------------------------------------------------
+
+bool lacks_file(const ModelVolume &volume)
+{
+    return is_solid(volume) && !volume.source.is_from_builtin_objects && !volume.is_text() && !volume.is_svg() && !volume.source.input_file.empty() &&
+           source_name(volume.source.input_file).empty();
+}
+
+void keep_origin(const ModelObject &before, const std::vector<ModelVolume *> &pieces)
+{
+    const auto from = std::find_if(before.volumes.begin(), before.volumes.end(), [](const ModelVolume *v) { return lacks_file(*v); });
+    if (from != before.volumes.end())
+        for (ModelVolume *piece : pieces)
+            if (piece->source.input_file.empty())
+                piece->source.input_file = (*from)->source.input_file;
+}
+
+using InferredPieces = std::vector<std::pair<ModelVolume *, const Inferred *>>;
+
+// The cuts of a piece that no other piece has from the other side.
+static Cell one_sided(const InferredPieces &pieces, size_t index)
+{
+    auto other_side = [&](const HalfSpace &h) {
+        for (size_t i = 0; i < pieces.size(); ++i)
+            if (i != index)
+                for (const Reading &r : pieces[i].second->readings)
+                    for (const HalfSpace &o : r.planes)
+                        if (o.n.dot(h.n) < -0.99999 && std::abs(o.d + h.d) < 0.05) // as in same_planes()
+                            return true;
+        return false;
+    };
+    std::optional<Cell> least;
+    for (const Reading &r : pieces[index].second->readings) {
+        Cell open;
+        std::copy_if(r.planes.begin(), r.planes.end(), std::back_inserter(open), [&](const HalfSpace &h) { return !other_side(h); });
+        if (!least || open.size() < least->size())
+            least = std::move(open);
+    }
+    return least.value_or(Cell());
+}
+
+static std::string name_of(const ModelVolume &volume)
+{
+    const ModelObject &object = *volume.get_object();
+    const bool         alone  = std::count_if(object.volumes.begin(), object.volumes.end(), [](const ModelVolume *v) { return is_solid(*v); }) == 1;
+    return alone ? object.name : volume.name;
+}
+
+OldPieces adopt_old_pieces(Model &model, Recipe &recipe, const std::vector<const ModelVolume *> &selected, const std::string &path, const indexed_triangle_set &file,
+                           const std::map<std::string, std::string> &known, const Options &options)
+{
+    OldPieces         out;
+    const std::string id = content_id(normalized(file));
+    out.file             = source_name(path);
+    // Another file of the same name gets a number.
+    for (int n = 1; ; ++n) {
+        out.source       = n == 1 ? out.file : out.file + "~" + std::to_string(n);
+        const auto at    = known.find(out.source);
+        bool       taken = at != known.end(), same = taken && at->second == path;
+        for (const Solid &solid : recipe.journal.solids)
+            if (solid.file == out.source) {
+                taken = true;
+                same  = same || (at == known.end() && solid.versions.back().id == id);
+            }
+        if (!taken || same)
+            break;
+    }
+
+    // Copies of a piece have the same mesh.
+    std::map<std::string, std::optional<Inferred>> read;
+    auto                                           made_from_file = [&](const ModelVolume &volume) -> const Inferred * {
+        const auto [it, added] = read.try_emplace(content_id(volume.mesh().its));
+        if (added)
+            it->second = infer_view(volume.mesh().its, file, options);
+        return it->second && it->second->reproduced ? &*it->second : nullptr;
+    };
+    auto is_selected = [&selected](const ModelVolume *volume) { return std::find(selected.begin(), selected.end(), volume) != selected.end(); };
+    const std::vector<Live> live = find_live(model, recipe.journal);
+    auto is_old      = [&live](const ModelVolume &volume) { return lacks_file(volume) && std::none_of(live.begin(), live.end(), [&volume](const Live &l) { return l.v == &volume; }); };
+
+    auto same_cut    = [&selected](const ModelVolume &volume) {
+        const ModelObject &object = *volume.get_object();
+        return object.is_cut() && std::any_of(selected.begin(), selected.end(), [&object](const ModelVolume *v) { return v->get_object()->is_cut() && v->get_object()->cut_id.has_same_id(object.cut_id); });
+    };
+
+    // The parts of a split are told from each other all at once. A cut may have turned a piece, so there that proves nothing.
+    Recipe                     next = recipe;
+    std::vector<ModelVolume *> uncut;
+    for (ModelObject *object : model.objects)
+        for (ModelVolume *volume : object->volumes)
+            if (!object->is_cut() && is_old(*volume))
+                uncut.push_back(volume);
+    SplitParts split = adopt_split(next, uncut, file, out.source, options);
+    out.found        = split.found;
+    out.marked       = split.marked;
+    out.equal.assign(split.unsure.begin(), split.unsure.end());
+    auto is_in = [](const auto &list, const ModelVolume *volume) { return std::find(list.begin(), list.end(), volume) != list.end(); };
+
+    InferredPieces pieces;
+    bool           any = std::any_of(split.found.begin(), split.found.end(), is_selected);
+    for (int round = 0; round < 2 && (round == 0 || any); ++round) // the selected ones first: without them there is nothing to do
+        for (ModelObject *object : model.objects)
+            for (ModelVolume *volume : object->volumes)
+                if (is_selected(volume) == (round == 0) && is_old(*volume) && !is_in(split.found, volume) && !is_in(split.unsure, volume)) {
+                    if (const Inferred *inferred = made_from_file(*volume)) {
+                        pieces.emplace_back(volume, inferred);
+                        any = true;
+                    } else if (round == 0 || same_cut(*volume))
+                        out.missing.push_back(volume);
+                }
+    for (const auto &[volume, inferred] : pieces) {
+        const bool had = !volume->part_guid().empty();
+        if (adopt_piece(next, *volume, *inferred, out.source).can_refresh)
+            out.found.push_back(volume);
+        else if (is_selected(volume))
+            out.missing.push_back(volume);
+        if (!had && !volume->part_guid().empty())
+            out.marked.push_back(volume);
+    }
+    if (std::any_of(out.found.begin(), out.found.end(), is_selected)) {
+        recipe = std::move(next);
+        for (size_t i = 0; i < pieces.size(); ++i)
+            for (const HalfSpace &h : one_sided(pieces, i))
+                out.doubt += "- " + name_of(*pieces[i].first) + ": " + describe(Reading { { h }, 1, 0., 1., {} }) + "\n";
+        if (!out.doubt.empty())
+            out.doubt = out.file + " only fits with a cut whose other side was not found in this project:\n" + out.doubt +
+                        "\nIf you deleted the other side, this is right. If you did not, the file has changed since the cut. Then choose No: nothing is changed, and you can pick the file as it was when this part was cut.";
+    } else {
+        take_back(out);
+        out.found.clear();
+        out.marked.clear();
+    }
+    return out;
+}
+
+void take_back(const OldPieces &old)
+{
+    for (ModelVolume *volume : old.marked)
+        volume->set_part_guid("");
+}
+
+std::string describe(const OldPieces &old)
+{
+    auto names = [](const auto &volumes) {
+        std::string out;
+        for (const ModelVolume *volume : volumes)
+            out += (out.empty() ? "" : ", ") + name_of(*volume);
+        return out;
+    };
+    const std::string equal = old.equal.empty() ? "" : names(old.equal) + (old.equal.size() == 1 ? " is" : " are") + " equal to several parts of " + old.file + ", and nothing tells which.";
+    if (old.found.empty() && old.missing.empty())
+        return equal + " So nothing was changed.";
+    if (old.found.empty())
+        // The file can be the right one, too: of a plain box cut in half nobody can tell where the half was.
+        return "How " + names(old.missing) + (old.missing.size() == 1 ? " was" : " were") + " made cannot be worked out from " + old.file + ", most likely because the file no longer has the shape that was cut, so nothing was changed.";
+    return "Found in " + old.file + ": " + names(old.found) + ". The project now knows how they were made, so \"Reload from disk\" updates them when the file has changed." +
+           (old.missing.empty() ? "" : " Not found in it: " + names(old.missing) + ".") + (equal.empty() ? "" : " " + equal);
 }
 
 // ---- What to tell the user -----------------------------------------------------------------

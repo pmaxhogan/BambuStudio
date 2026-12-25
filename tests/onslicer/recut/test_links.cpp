@@ -676,3 +676,254 @@ TEST_CASE("A linked part that was split into its bodies", "[recut][links][split]
     CHECK(p.volume() == Approx(CR::mesh_volume(more)).epsilon(1e-4));
     CHECK(CR::find_link(p.project.model, p.project.recipe.journal, p.links, "l_a").size() == 3);
 }
+
+namespace {
+
+// A linked part of three bodies, split by a program that keeps no record, then saved and opened.
+struct SplitElsewhere : Stored
+{
+    enum class How { Parts, Objects, OldObjects };
+    Model &                    model;
+    std::vector<ModelVolume *> parts;
+
+    static indexed_triangle_set three(double h, double foot = 20.) { return box({ 0., 0., 0. }, { 60., 40., h }) + box({ 70., 0., 0. }, { 90., foot, 30. }) + box({ 70., 30., 0. }, { 82., 40., 9. }); }
+
+    explicit SplitElsewhere(How how, const indexed_triangle_set &mesh = three(20.)) : model(p.project.model)
+    {
+        ModelObject *object = p.add("l_c", "c.stl", mesh);
+        std::string  error;
+        object->volumes[0]->source.input_file = write("c", mesh);
+        CR::note_opened(object->volumes[0]->source.input_file);
+        REQUIRE(CR::set_link(model, p.project.recipe.journal, p.links, entry("l_c", "c.stl").dump(), { model.objects.size() - 1 }, "p_1", error, aux));
+        if (how != How::OldObjects) // before 1.10 the program did not split to parts first, and the parts kept the name
+            object->volumes[0]->split(16, 1.f);
+        if (how != How::Parts) {
+            ModelObjectPtrs made;
+            object->split(&made); // adds them to the model
+            model.delete_object(object);
+        }
+        for (ModelObject *o : model.objects)
+            for (ModelVolume *v : o->volumes)
+                if (v->name.rfind("c.stl", 0) == 0) {
+                    v->source            = ModelVolume::Source();
+                    v->source.input_file = "old.3mf";
+                    v->set_part_guid("");
+                    parts.push_back(v);
+                }
+        REQUIRE(parts.size() == 3);
+        CHECK(parts[2]->name == (how == How::OldObjects ? "c.stl" : "c.stl_3"));
+        store();
+    }
+    CR::LinkResult update(const indexed_triangle_set &mesh, const std::string &folder = {}, const std::string &fresh = {}, const std::vector<CR::LinkUpdate> &more = {})
+    {
+        std::set<ObjectID>                changed;
+        std::vector<CR::LinkUpdate>       updates { { "l_c", write("c", mesh), fresh } };
+        updates.insert(updates.end(), more.begin(), more.end());
+        CR::Recipe                        recipe = p.project.recipe;
+        const std::vector<ModelVolume *>  marked = CR::record_link_splits(model, recipe, p.links, updates, folder.empty() ? aux : folder);
+        std::vector<CR::LinkPlan>         plans  = CR::plan_links(model, recipe, p.links, updates, {}, [](const std::string &path) { return CR::read_source(path); }, folder.empty() ? aux : folder);
+        // As the program does it.
+        const bool stores = CR::stores_recipe(plans, p.project.recipe.journal, recipe.journal);
+        if (!stores) {
+            recipe = p.project.recipe;
+            for (ModelVolume *v : marked)
+                v->set_part_guid("");
+        }
+        results          = CR::apply_links(model, recipe, p.links, std::move(plans), changed, aux);
+        p.project.recipe = recipe;
+        return results.front();
+    }
+    std::vector<CR::LinkResult> results;
+    std::string state() const
+    {
+        std::string out = p.links + CR::to_json(p.project.recipe.journal);
+        for (const ModelObject *o : model.objects)
+            for (const ModelVolume *v : o->volumes)
+                out += v->name + " " + v->part_guid() + " " + CR::content_id(v->mesh().its) + "\n";
+        return out;
+    }
+};
+double height(const ModelVolume &v) { return v.mesh().bounding_box().size().z(); }
+
+} // namespace
+
+TEST_CASE("A linked part that was split without a record is updated", "[recut][links][split]")
+{
+    const auto how = GENERATE(SplitElsewhere::How::Parts, SplitElsewhere::How::Objects, SplitElsewhere::How::OldObjects);
+    INFO("way " << int(how));
+    SplitElsewhere s(how);
+
+    SECTION("each part gets its own body")
+    {
+        const std::string before = s.state();
+        CHECK(s.update(SplitElsewhere::three(20.)).status == LinkStatus::Unchanged);
+        CHECK(s.state() == before);
+        const CR::LinkResult r = s.update(SplitElsewhere::three(24.));
+        INFO(r.message);
+        CHECK(r.status == LinkStatus::Updated);
+        CHECK(r.parts == 0);
+        CHECK(r.pieces == 3);
+        CHECK(height(*s.parts[0]) == Approx(24.));
+        CHECK(height(*s.parts[1]) == Approx(30.));
+        CHECK(height(*s.parts[2]) == Approx(9.));
+        // From now on it is recorded.
+        CHECK(CR::find_link(s.model, s.p.project.recipe.journal, s.p.links, "l_c").size() == 3);
+        CHECK(s.update(SplitElsewhere::three(26.)).status == LinkStatus::Updated);
+        CHECK(height(*s.parts[0]) == Approx(26.));
+        for (const ModelVolume *v : s.parts)
+            CHECK(v->mesh().its.indices.size() == 12);
+    }
+    SECTION("a body that the user deleted does not come back")
+    {
+        if (how == SplitElsewhere::How::Parts)
+            s.parts[2]->get_object()->delete_volume(2);
+        else
+            s.model.delete_object(s.parts[2]->get_object());
+        s.parts.pop_back();
+        size_t volumes = 0, after = 0;
+        for (const ModelObject *o : s.model.objects)
+            volumes += o->volumes.size();
+        const CR::LinkResult r = s.update(SplitElsewhere::three(24.));
+        INFO(r.message);
+        CHECK(r.status == LinkStatus::Updated);
+        CHECK(r.pieces == 2);
+        CHECK(height(*s.parts[0]) == Approx(24.));
+        for (const ModelObject *o : s.model.objects)
+            after += o->volumes.size();
+        CHECK(after == volumes);
+    }
+    SECTION("a part that is no body of the kept mesh")
+    {
+        s.parts[1]->set_mesh(box({ -10., -10., -15. }, { 10., 9., 15. }));
+        s.parts[1]->get_object()->name = how == SplitElsewhere::How::Parts ? "c.stl" : "c.stl_2";
+        const std::string    before = s.state();
+        const CR::LinkResult r      = s.update(SplitElsewhere::three(24.));
+        INFO(r.message);
+        CHECK(r.status == LinkStatus::Refused);
+        CHECK(r.code == CR::SplitNotRecorded);
+        CHECK(r.message.find("c.stl_2") == 0);
+        CHECK(r.message.find("Reload from disk") != std::string::npos);
+        CHECK(s.state() == before);
+    }
+    SECTION("the project does not keep the old mesh")
+    {
+        const std::string    before = s.state();
+        const CR::LinkResult r      = s.update(SplitElsewhere::three(24.), (s.folder / "none").string());
+        INFO(r.message);
+        // Without it only the names tell.
+        if (how != SplitElsewhere::How::OldObjects)
+            CHECK(r.status == LinkStatus::Refused);
+        CHECK(r.code == CR::SplitNotRecorded);
+        CHECK(s.state() == before);
+    }
+}
+
+TEST_CASE("The record of a split is kept when something needs it", "[recut][links][split]")
+{
+    SplitElsewhere    s(GENERATE(SplitElsewhere::How::Parts, SplitElsewhere::How::Objects));
+    const std::string fresh = entry("l_c", "c.stl", "m9").dump();
+    auto              pieces = [&s] { return json::parse(s.p.links)["links"].back()["bind"]["pieces"].size(); };
+    SECTION("a newer revision with the same mesh names the parts")
+    {
+        const CR::LinkResult r = s.update(SplitElsewhere::three(20.), {}, fresh);
+        CHECK(r.status == LinkStatus::Unchanged);
+        CHECK(s.p.project.recipe.journal.ops.back().outputs.size() == 3);
+        CHECK(pieces() == 3);
+        const CR::LinkResult next = s.update(SplitElsewhere::three(24.));
+        INFO(next.message);
+        CHECK(next.status == LinkStatus::Updated);
+        CHECK(height(*s.parts[0]) == Approx(24.));
+    }
+    SECTION("another link of the call is updated, this one is not")
+    {
+        const size_t         ops = s.p.project.recipe.journal.ops.size();
+        const CR::LinkResult r   = s.update(SplitElsewhere::three(20.), {}, {}, { { "l_b", s.write("b", block(42.)), "" } });
+        CHECK(r.status == LinkStatus::Unchanged);
+        CHECK(s.results[1].status == LinkStatus::Updated);
+        CHECK(s.p.project.recipe.journal.ops.size() == ops + 1);
+        for (const ModelVolume *v : s.parts)
+            CHECK_FALSE(v->part_guid().empty());
+        CHECK(s.update(SplitElsewhere::three(24.)).status == LinkStatus::Updated);
+        CHECK(height(*s.parts[0]) == Approx(24.));
+    }
+    SECTION("another link of the call is refused")
+    {
+        const std::string before = s.state();
+        const CR::LinkResult r   = s.update(SplitElsewhere::three(20.), {}, {}, { { "l_b", "/nowhere/b.stl", "" } });
+        CHECK(r.status == LinkStatus::Unchanged);
+        CHECK(s.results[1].status == LinkStatus::Failed);
+        CHECK(s.state() == before);
+    }
+}
+
+TEST_CASE("Parts with other names next to a split without a record", "[recut][links][split]")
+{
+    SECTION("a renamed part of the same object")
+    {
+        SplitElsewhere s(SplitElsewhere::How::Parts);
+        s.parts[0]->name       = "lid";
+        const CR::LinkResult r = s.update(SplitElsewhere::three(24.));
+        INFO(r.message);
+        CHECK(r.pieces == 3);
+        CHECK(height(*s.parts[0]) == Approx(24.));
+    }
+    SECTION("equal bodies with other names")
+    {
+        const auto     two = [](double h) { return box({ 0., 0., 0. }, { 60., 40., 20. }) + box({ 70., 0., 0. }, { 80., 10., h }) + box({ 70., 30., 0. }, { 80., 40., 30. }); };
+        SplitElsewhere s(SplitElsewhere::How::Objects, two(30.));
+        SECTION("the numbers tell")
+        {
+            const CR::LinkResult r = s.update(two(34.));
+            INFO(r.message);
+            CHECK(r.status == LinkStatus::Updated);
+            CHECK(height(*s.parts[1]) == Approx(34.));
+            CHECK(height(*s.parts[2]) == Approx(30.));
+        }
+        SECTION("nothing tells")
+        {
+            for (size_t i : { 1, 2 }) {
+                s.parts[i]->name = "c.stl_7";
+                s.parts[i]->get_object()->instances.front()->set_offset(Vec3d(300. * double(i), 0., 0.));
+            }
+            const std::string    before = s.state();
+            const CR::LinkResult r      = s.update(two(34.));
+            INFO(r.message);
+            CHECK(r.status == LinkStatus::Refused);
+            CHECK(r.code == CR::SplitEqualBodies);
+            CHECK(r.message.find("equal to several parts") != std::string::npos);
+            CHECK(s.state() == before);
+        }
+    }
+    SECTION("a renamed object is named")
+    {
+        SplitElsewhere s(SplitElsewhere::How::Objects);
+        s.parts[0]->name = s.parts[0]->get_object()->name = "lid";
+        const CR::LinkResult r = s.update(SplitElsewhere::three(24.));
+        INFO(r.message);
+        CHECK(r.status == LinkStatus::Updated);
+        CHECK(r.pieces == 2);
+        CHECK(height(*s.parts[0]) == Approx(20.));
+        CHECK(std::any_of(r.warnings.begin(), r.warnings.end(), [](const std::string &w) { return w.rfind("lid", 0) == 0; }));
+    }
+    SECTION("the name of a split, but the file has one body")
+    {
+        Stored       s;
+        ModelObject *other = s.p.add("l_x", "a.stl_1", block(33.));
+        s.store();
+        s.update(42.);
+        CHECK(other->volumes[0]->mesh().bounding_box().size().x() == Approx(33.));
+    }
+    SECTION("cut after the split")
+    {
+        SplitElsewhere s(SplitElsewhere::How::Objects);
+        s.parts[0]->get_object()->name = "c.stl_1_A";
+        s.parts[0]->name               = "c.stl_1_A";
+        s.parts[0]->set_mesh(box({ -30., -20., -5. }, { 30., 20., 5. }));
+        const std::string    before = s.state();
+        const CR::LinkResult r      = s.update(SplitElsewhere::three(24.));
+        INFO(r.message);
+        CHECK(r.status == LinkStatus::Refused);
+        CHECK(r.code == CR::CutNotRecorded);
+        CHECK(s.state() == before);
+    }
+}
