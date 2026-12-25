@@ -2208,6 +2208,7 @@ bool CalibUtils::check_tpu_volume_type_before_cali(const CalibMode& cali_mode, c
 
 bool CalibUtils::process_and_store_3mf(Model *model, const DynamicPrintConfig &full_config, const Calib_Params &params, wxString &error_message)
 {
+    if (GUI::Onslicer::no_print(error_message)) return false; // fork code
     Pointfs bedfs         = full_config.opt<ConfigOptionPoints>("printable_area")->values;
     std::vector<Pointfs> extruder_areas = full_config.option<ConfigOptionPointsGroups>("extruder_printable_area")->values;
     std::vector<double> extruder_heights = full_config.option<ConfigOptionFloatsNullable>("extruder_printable_height")->values;
