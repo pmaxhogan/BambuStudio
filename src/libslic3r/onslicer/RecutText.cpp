@@ -44,6 +44,15 @@ static std::string new_bodies(const Finding &finding, const RefreshPlan &plan, b
     return out;
 }
 
+static std::string replaced_body(const Finding &finding, const RefreshPlan &plan)
+{
+    for (const ReplacedBody &r : plan.replaced)
+        if (r.op == finding.op && r.output == finding.output)
+            return text("%.1f x %.1f x %.1f mm before", r.size_old.x(), r.size_old.y(), r.size_old.z()) + text(", %.1f x %.1f x %.1f mm now", r.size_new.x(), r.size_new.y(), r.size_new.z()) +
+                   (r.likely ? "" : ", at another place");
+    return "";
+}
+
 // Without this a small negative number becomes "-0.00". `step` is the last digit that is printed.
 static double no_negative_zero(double value, double step) { return std::abs(value) < 0.5 * step ? 0. : value; }
 
@@ -115,7 +124,7 @@ std::string describe(const Finding &f, const RefreshPlan &plan)
     case Reason::LargeChange: return text("The part changed a lot: only %.0f%% of its surface is near where it was. The cut may no longer suit it.", percent) + size_change(f, plan);
     case Reason::SurfaceChanged: return text("%.0f%% of the old surface changed.", percent) + size_change(f, plan);
     case Reason::PartGrew: return text("The change was taken as the part growing by %.2f mm, not as a move. The cut stayed in place.", f.value);
-    case Reason::PartMoved: return text("The part moved by %.2f mm in its CAD file.", f.value);
+    case Reason::PartMoved: return text("The part seems to have moved by %.2f mm in its CAD file.", f.value);
     case Reason::NewBodies: return text("New separate bodies in the file: %.0f.", f.value);
     case Reason::BodyMissing: return text("Bodies that are no longer in the file: %.0f.", f.value);
     case Reason::BodyNotFound: return "It cannot be told which body of the new file this part is.";
@@ -136,6 +145,7 @@ std::string describe(const Finding &f, const RefreshPlan &plan)
     case Reason::BodyAmbiguous: return "Several equal bodies moved, so it is not clear which one this piece is.";
     case Reason::BodyMoved: return text("The body of this piece moved by %.2f mm within the part.", f.value);
     case Reason::BodyAdded: return text("New separate bodies in the part: %.0f. They are added as parts: ", f.value) + new_bodies(f, plan, true) + ".";
+    case Reason::BodyReplaced: return "The new file has no body like this one, but another one: " + replaced_body(f, plan) + ".";
     case Reason::BodyLeftOut: return text("New separate bodies in the part that are not in this project: %.0f ", f.value) + new_bodies(f, plan, false) + ".";
     case Reason::ConnectorSticksOut: return connector + text(" no longer fits, it would stick out by %.1f mm. It is removed from both pieces.", -f.value);
     case Reason::ConnectorNearEdge: return connector + text(" is only %.1f mm from the edge of the part.", f.value);

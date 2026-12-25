@@ -6,14 +6,45 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
+#include <set>
+#include <tuple>
+
+#include <boost/algorithm/string/case_conv.hpp>
+#include <boost/algorithm/string/predicate.hpp>
 
 namespace Slic3r { namespace Recut {
 
 using Geometry::translation_transform;
 
+// One number for the shape: a sum over the surface with weights that favour no axis and no direction, so that turning or
+// mirroring a body changes it. In mm, as the center.
+static double form_of(const indexed_triangle_set &shell, const Vec3d &center)
+{
+    const Vec3d along(0.4142, 0.7321, 0.2361), squares(0.6458, 0.3166, 0.8730), products(0.5826, 0.2915, 0.7446);
+    const double size = std::max(used_bounding_box(shell).size().norm(), 1e-9);
+    double       sum = 0., area = 0.;
+    for (const stl_triangle_vertex_indices &f : shell.indices) {
+        const Vec3d  p = shell.vertices[f[0]].cast<double>() - center, q = shell.vertices[f[1]].cast<double>() - center, r = shell.vertices[f[2]].cast<double>() - center;
+        const double a = face_area(shell, f);
+        // The middles of the edges give the exact integral of a square over a triangle.
+        for (const Vec3d &m : { Vec3d(0.5 * (p + q)), Vec3d(0.5 * (q + r)), Vec3d(0.5 * (r + p)) })
+            sum += a / 3. * (along.dot(m) + (squares.dot(m.cwiseProduct(m)) + products.dot(m.cwiseProduct(Vec3d(m.y(), m.z(), m.x())))) / size);
+        area += a;
+    }
+    return area > 0. ? sum / area : 0.;
+}
+static constexpr double SameForm = 0.001; // mm; rounding gives 0.00001 in 500 real bodies
+
 BodyMark mark_of(const indexed_triangle_set &shell)
 {
-    return { used_bounding_box(shell).center(), mesh_volume(shell) < 0. ? -mesh_area(shell) : mesh_area(shell) };
+    const Vec3d center = used_bounding_box(shell).center();
+    return { center, mesh_volume(shell) < 0. ? -mesh_area(shell) : mesh_area(shell), form_of(shell, center) };
+}
+
+bool same_mark(const BodyMark &a, const BodyMark &b)
+{
+    return close_abs(a.center, b.center, 1e-3) && close_rel(a.area, b.area, 1e-4) && (!a.form || !b.form || std::abs(*a.form - *b.form) < SameForm);
 }
 
 // ---- Pieces --------------------------------------------------------------------------------
@@ -53,19 +84,28 @@ const std::vector<int> &Pieces::chosen(OutputId id)
             out.push_back(int(i));
     else if (gen != gens.rend() && !gen->gone) {
         for (const BodyMark &m : gen->bodies) {
-            int    best = -1;
-            double at   = 0.02; // mm; the same mesh gives the same bodies, apart from rounding
+            struct Fit { int shell; double center, form; };
+            std::vector<Fit> fits;
             for (size_t i = 0; i < all.size(); ++i) {
                 const BodyMark n = mark_of(all[i]);
-                const double   d = (n.center - m.center).norm();
-                if (d < at && (n.area < 0.) == (m.area < 0.) && close_rel(n.area, m.area, 1e-3) && std::find(out.begin(), out.end(), int(i)) == out.end()) {
-                    best = int(i);
-                    at   = d;
+                // The same mesh gives the same bodies, apart from rounding.
+                if (const double d = (n.center - m.center).norm(); d < 0.02 && (n.area < 0.) == (m.area < 0.) && close_rel(n.area, m.area, 1e-3) && std::find(out.begin(), out.end(), int(i)) == out.end())
+                    fits.push_back({ int(i), d, m.form ? std::abs(*n.form - *m.form) : 0. });
+            }
+            if (fits.size() > 1 && !m.form && gen->bodies.size() == 1) {
+                // A record of an older build. The fingerprint of the part itself tells more.
+                for (Fit &f : fits) {
+                    const Fingerprint is = fingerprint(translated(all[size_t(f.shell)], -gen->c));
+                    f.form = (is.bb_max - gen->fp.bb_max).norm() + (is.centroid - gen->fp.centroid).norm() + (is.second_moments - gen->fp.second_moments).norm() / std::max(gen->fp.volume * gen->fp.bb_max.norm(), 1e-9);
                 }
             }
-            if (best < 0)
-                return m_chosen[id] = {}; // half a piece would be worse than none
-            out.push_back(best);
+            std::sort(fits.begin(), fits.end(), [](const Fit &a, const Fit &b) { return std::tie(a.form, a.center, a.shell) < std::tie(b.form, b.center, b.shell); });
+            // Half a piece would be worse than none, and so would the body of another part. Two that are the same in all of
+            // this are the same body twice, or nothing is left that could tell them apart.
+            if (fits.empty() || (m.form && fits.front().form > SameForm) ||
+                (fits.size() > 1 && fits[1].form - fits.front().form < SameForm && !compare(all[size_t(fits[0].shell)], all[size_t(fits[1].shell)]).within(2e-3, 2.)))
+                return m_chosen[id] = {};
+            out.push_back(fits.front().shell);
         }
     }
     std::sort(out.begin(), out.end());
@@ -135,6 +175,12 @@ static double shared_surface(const indexed_triangle_set &a, const indexed_triang
     return double(hits) / double(N);
 }
 
+double box_overlap(const BoundingBoxf3 &a, const BoundingBoxf3 &b)
+{
+    const double common = (a.max.cwiseMin(b.max) - a.min.cwiseMax(b.min)).cwiseMax(0.).prod();
+    return common / std::max(a.size().prod() + b.size().prod() - common, 1e-9);
+}
+
 ShellLinks link_shells(const std::vector<indexed_triangle_set> &old_shells, const std::vector<indexed_triangle_set> &new_shells)
 {
     constexpr double On = 0.05; // mm
@@ -151,6 +197,7 @@ ShellLinks link_shells(const std::vector<indexed_triangle_set> &old_shells, cons
     out.moved.assign(old.size(), Vec3d::Zero());
     out.ambiguous.assign(old.size(), 0);
     out.sure.assign(old.size(), 0);
+    out.guess.assign(old.size(), 0);
     std::vector<char> taken(now.size(), 0);
     auto              link = [&](size_t i, size_t j) { out.now[i].push_back(int(j)); taken[j] = 1; };
     auto              near_box = [&](const BoundingBoxf3 &a, const BoundingBoxf3 &b) {
@@ -163,22 +210,40 @@ ShellLinks link_shells(const std::vector<indexed_triangle_set> &old_shells, cons
             if (!taken[j] && old[i].is_void == now[j].is_void && old[i].fp.facets == now[j].fp.facets && close_rel(old[i].fp.volume, now[j].fp.volume, 1e-5) &&
                 close_abs(old[i].box.min, now[j].box.min, 1e-3) && close_abs(old[i].box.max, now[j].box.max, 1e-3) && close_abs(old[i].fp.centroid, now[j].fp.centroid, 1e-3))
                 link(i, j);
+    auto same = [&](size_t i, size_t j) {
+        return old[i].is_void == now[j].is_void && close_abs(old[i].box.size(), now[j].box.size(), 0.02) && close_rel(old[i].fp.volume, now[j].fp.volume, 1e-3) &&
+               close_rel(old[i].fp.area, now[j].fp.area, 1e-3) &&
+               close_abs(old[i].fp.centroid - old[i].box.center(), now[j].fp.centroid - now[j].box.center(), 0.02);
+    };
+    // When nothing was edited and the bodies only changed places, each belongs to its shape. Flat ones in one layer have more
+    // than half of their surface on each other then, and nobody would hear of it. With one edit among them this is no proof:
+    // a post can get the old size of its neighbour, which grew as well.
+    std::vector<int> only_of(now.size(), -1);
+    std::vector<int> wants(old.size(), 0);
+    bool             permuted = true;
+    for (size_t j = 0; j < now.size(); ++j) {
+        int fits = 0;
+        for (size_t i = 0; i < old.size() && !taken[j]; ++i)
+            if (out.now[i].empty() && same(i, j)) {
+                only_of[j] = int(i);
+                ++wants[i];
+                ++fits;
+            }
+        permuted &= taken[j] || fits == 1;
+    }
+    for (size_t i = 0; i < old.size(); ++i)
+        permuted &= !out.now[i].empty() || wants[i] == 1;
     // Half of its surface is where it was, or half of the new surface is old. One can become several and the reverse.
     const std::vector<char> settled = taken;
     for (size_t i = 0; i < old.size(); ++i) {
         if (!out.now[i].empty())
             continue;
         for (size_t j = 0; j < now.size(); ++j)
-            if (!settled[j] && old[i].is_void == now[j].is_void && near_box(old[i].box, now[j].box) &&
+            if (!settled[j] && (!permuted || only_of[j] == int(i)) && old[i].is_void == now[j].is_void && near_box(old[i].box, now[j].box) &&
                 (shared_surface(old_shells[i], new_shells[j], now[j].tree, On) >= 0.5 || shared_surface(new_shells[j], old_shells[i], old[i].tree, On) >= 0.5))
                 link(i, j);
     }
     // The same shape at another place.
-    auto same = [&](size_t i, size_t j) {
-        return old[i].is_void == now[j].is_void && close_abs(old[i].box.size(), now[j].box.size(), 0.02) && close_rel(old[i].fp.volume, now[j].fp.volume, 1e-3) &&
-               close_rel(old[i].fp.area, now[j].fp.area, 1e-3) &&
-               close_abs(old[i].fp.centroid - old[i].box.center(), now[j].fp.centroid - now[j].box.center(), 0.02);
-    };
     std::vector<std::vector<size_t>> twins(old.size());
     std::vector<int>                 wanted(now.size(), 0);
     for (size_t i = 0; i < old.size(); ++i)
@@ -197,27 +262,29 @@ ShellLinks link_shells(const std::vector<indexed_triangle_set> &old_shells, cons
     }
     for (size_t i = 0; i < old.size(); ++i)
         out.sure[i] = !out.now[i].empty();
-    // It changed all over, but it is still there: the best overlap, both ways.
-    auto overlap = [&](size_t i, size_t j) {
-        const Vec3d  common = (old[i].box.max.cwiseMin(now[j].box.max) - old[i].box.min.cwiseMax(now[j].box.min)).cwiseMax(0.);
-        const double v      = common.prod();
-        return v / std::max(old[i].box.size().prod() + now[j].box.size().prod() - v, 1e-9);
-    };
-    for (;;) {
-        double best = 0.2;
-        size_t bi = old.size(), bj = 0;
-        for (size_t i = 0; i < old.size(); ++i)
-            if (out.now[i].empty() && !out.ambiguous[i])
-                for (size_t j = 0; j < now.size(); ++j)
-                    if (!taken[j] && old[i].is_void == now[j].is_void)
-                        if (const double o = overlap(i, j); o > best) {
-                            best = o;
-                            bi   = i;
-                            bj   = j;
-                        }
-        if (bi == old.size())
-            break;
-        link(bi, bj);
+    // It changed all over, but it is still there: the best overlap, both ways. First the bodies that only have another
+    // size: a sleeve around a pin overlaps the thicker pin more than the old pin does. Another shape is always a guess:
+    // different bodies of one real file share up to 0.70 of their boxes, and versions of one body as little as 0.36.
+    constexpr double Alike = 0.9; // of a sleeve on a solid pin it is 0.73
+    struct Edge { size_t i, j; double overlap; bool alike; };
+    std::vector<Edge> edges;
+    for (size_t i = 0; i < old.size(); ++i)
+        if (out.now[i].empty() && !out.ambiguous[i])
+            for (size_t j = 0; j < now.size(); ++j)
+                if (!taken[j] && old[i].is_void == now[j].is_void)
+                    if (const double o = box_overlap(old[i].box, now[j].box); o > 0.2)
+                        edges.push_back({ i, j, o, stretched_fit(old_shells[i], new_shells[j], Options().fit_distance) >= Alike });
+    std::stable_sort(edges.begin(), edges.end(), [](const Edge &a, const Edge &b) { return a.overlap > b.overlap; });
+    for (bool alike : { true, false }) {
+        std::vector<Edge> open;
+        std::copy_if(edges.begin(), edges.end(), std::back_inserter(open), [&](const Edge &e) { return out.now[e.i].empty() && !taken[e.j]; });
+        for (const Edge &e : open)
+            if (e.alike == alike && out.now[e.i].empty() && !taken[e.j]) {
+                // Every other new body is a rival. Another old body is none when it has another shape, as that sleeve.
+                const bool rival = std::any_of(open.begin(), open.end(), [&e](const Edge &o) { return (o.i == e.i && o.j != e.j) || (o.i != e.i && o.j == e.j && o.alike == e.alike); });
+                out.guess[e.i]   = !old[e.i].is_void && (rival || !alike);
+                link(e.i, e.j);
+            }
     }
     return out;
 }
@@ -253,8 +320,21 @@ static Vec3d shift_of(const std::vector<BodyMark> &marks, const std::vector<int>
 
 // ---- Parts of a split without a record -----------------------------------------------------
 
-// 2 for "a.stl_2" when the file is "a.stl". Zero for "a.stl_1_2": that part was split again, and the number is about that.
-static int body_number(const ModelVolume &v, const std::string &file)
+static constexpr const char *MeshEndings[] = { ".stl", ".step", ".stp", ".obj", ".3mf", ".amf" };
+// "a.stl" and "a" for "a.stl".
+static bool is_name_of(const std::string &name, const std::string &file)
+{
+    return !file.empty() && (boost::algorithm::iequals(name, file) || boost::algorithm::iequals(name, file.substr(0, file.find_last_of('.'))));
+}
+static bool is_mesh_name(const std::string &name)
+{
+    return std::any_of(std::begin(MeshEndings), std::end(MeshEndings), [&name](const char *end) { return boost::algorithm::iends_with(name, end); });
+}
+namespace {
+struct NameParts { std::string stem; int number { 0 }; };
+}
+// "a.stl" and 2 for "a.stl_2". No number for "a.stl_1_2": that part was split again, and the number is about that.
+static NameParts name_parts(const ModelVolume &v, const std::string &file)
 {
     auto cut_number = [](std::string &name) {
         const size_t end = name.find_last_not_of("0123456789");
@@ -264,14 +344,24 @@ static int body_number(const ModelVolume &v, const std::string &file)
         name.resize(end);
         return out;
     };
-    auto number_in = [&](std::string name) {
-        const int out = cut_number(name);
-        return out > 0 && (name == file || name == file.substr(0, file.find_last_of('.')) || cut_number(name) == 0) ? out : 0;
+    auto parts_of = [&](std::string name) {
+        const int number = is_name_of(name, file) ? 0 : cut_number(name);
+        const bool once  = number > 0 && (is_name_of(name, file) || cut_number(name) == 0);
+        return NameParts { name, once ? number : 0 };
     };
     const ModelObject *object = v.get_object();
-    const int          own    = number_in(v.name);
+    const NameParts    own    = parts_of(v.name);
+    if (own.number > 0 || !object || object->volumes.size() != 1)
+        return own;
     // Before 1.10 the program gave the number only to the object.
-    return own == 0 && object && object->volumes.size() == 1 ? number_in(object->name) : own;
+    const NameParts of_object = parts_of(object->name);
+    return of_object.number > 0 ? of_object : own;
+}
+
+bool is_from_other_file(const ModelVolume &v, const std::string &file)
+{
+    const NameParts n = name_parts(v, file);
+    return !is_name_of(n.stem, file) && is_mesh_name(n.stem);
 }
 
 std::vector<BodyMatch> match_bodies(const std::vector<const ModelVolume *> &volumes, const indexed_triangle_set &file, const std::string &name)
@@ -283,20 +373,39 @@ std::vector<BodyMatch> match_bodies(const std::vector<const ModelVolume *> &volu
     // The program counts the bodies in the order of its_split().
     std::vector<int> counted;
     for (const indexed_triangle_set &s : its_split(file)) {
+        // TriangleMesh::split() leaves out the smallest ones.
+        if (std::abs(mesh_volume(s)) < 0.01)
+            continue;
         const BodyMark m    = mark_of(s);
         int            best = -1;
         for (size_t i = 0; i < marks.size() && best < 0; ++i)
-            if (std::find(counted.begin(), counted.end(), int(i)) == counted.end() && close_abs(marks[i].center, m.center, 1e-3) && close_rel(marks[i].area, m.area, 1e-4))
+            if (std::find(counted.begin(), counted.end(), int(i)) == counted.end() && same_mark(marks[i], m))
                 best = int(i);
         counted.push_back(best);
     }
 
     struct Way { std::vector<int> bodies; Vec3d shift; };
-    struct Part { const ModelVolume *v; std::vector<Way> ways; int number; int way; };
+    struct Part { const ModelVolume *v; std::vector<Way> ways; int number; int way; MatchedBy by; };
     std::vector<Part>       parts;
     const std::vector<char> none(shells.size(), 0);
+    // A number is about the file that the name begins with. When none has the name of this file, the user may have picked it
+    // under another name, so then the one name that all have will do.
+    std::set<std::string> stems;
+    bool                  known = false;
     for (const ModelVolume *v : volumes) {
-        Part                                    part { v, {}, body_number(*v, name), -1 };
+        const NameParts n = name_parts(*v, name);
+        known |= is_name_of(n.stem, name);
+        if (n.number > 0)
+            stems.insert(boost::algorithm::to_lower_copy(n.stem));
+    }
+    for (const ModelVolume *v : volumes) {
+        const NameParts n    = name_parts(*v, name);
+        const bool      mine = is_name_of(n.stem, name);
+        Part            part { v, {}, mine || (!known && stems.size() == 1) ? n.number : 0, -1, MatchedBy::Shape };
+        if (known && !mine && is_mesh_name(n.stem)) { // from another file, whatever its shape
+            parts.push_back(std::move(part));
+            continue;
+        }
         const std::vector<indexed_triangle_set> own = split_shells(normalized(v->mesh().its));
         const BodyMark                          lead = own.empty() ? BodyMark() : mark_of(own.front());
         for (size_t i = 0; i < shells.size() && !own.empty() && own.size() <= shells.size(); ++i)
@@ -317,8 +426,8 @@ std::vector<BodyMatch> match_bodies(const std::vector<const ModelVolume *> &volu
                     return int(w);
         return -1;
     };
-    // The numbers are of another file or were changed when they are wrong where the shape tells.
-    const bool numbers = std::none_of(parts.begin(), parts.end(), [&](const Part &p) { return p.way == 0 && p.number > 0 && counted_as(p) != 0; });
+    // The numbers are of another file or were changed when one is too high, or wrong where the shape tells.
+    const bool numbers = std::none_of(parts.begin(), parts.end(), [&](const Part &p) { return p.number > int(counted.size()) || (p.way == 0 && p.number > 0 && counted_as(p) != 0); });
 
     // Where the file would be. For parts that nobody moved since the split it is the same place.
     auto by_place = [&](bool world) {
@@ -360,13 +469,17 @@ std::vector<BodyMatch> match_bodies(const std::vector<const ModelVolume *> &volu
                 found[i] = -1;
         }
         for (size_t i = 0; i < parts.size(); ++i)
-            if (found[i] >= 0)
+            if (found[i] >= 0) {
                 parts[i].way = found[i];
+                parts[i].by  = world ? MatchedBy::ObjectPlace : MatchedBy::Place;
+            }
     };
     by_place(false);
     for (Part &p : parts)
-        if (p.way < 0 && numbers)
+        if (p.way < 0 && numbers) {
             p.way = counted_as(p);
+            p.by  = MatchedBy::Number;
+        }
     by_place(true); // the last, as the user moves objects
 
     std::vector<BodyMatch> out;
@@ -378,6 +491,7 @@ std::vector<BodyMatch> match_bodies(const std::vector<const ModelVolume *> &volu
             for (int i : w.bodies)
                 m.bodies.push_back(marks[size_t(i)]);
             m.shift = w.shift;
+            m.by    = p.by;
             m.whole = w.bodies.size() == shells.size();
         }
         out.push_back(std::move(m));
@@ -400,6 +514,11 @@ RecordResult record_split(Recipe &recipe, const ModelVolume &before, const std::
     in.X       = Transform3d::Identity();
     if (!known)
         return { -1, false, { Reason::SourceNotFound } };
+    if (Op with = op; true) {
+        with.inputs.push_back(in);
+        if (chain_of(with, next.journal).cuts > MaxChain)
+            return { -1, false, { Reason::SelfCheckFailed } };
+    }
     op.inputs.push_back(in);
 
     // The bodies as a refresh will see them.
