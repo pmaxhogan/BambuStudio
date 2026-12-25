@@ -252,6 +252,46 @@ SplitSearch find_split(Model &model, const UnrecordedSplit &split, const Policy 
     return out;
 }
 
+// A body that changed a lot counts as gone, and its new shape as a new body. The old part would stay, with the new body on
+// top of it. Returns the splits, by their number in the record.
+static std::set<int> replaced_bodies(const Recut::RefreshPlan &plan)
+{
+    std::set<int> gone, out;
+    for (const Recut::Finding &f : plan.findings)
+        if (f.reason == Recut::Reason::BodyGone)
+            gone.insert(f.op);
+    for (const Recut::Finding &f : plan.findings)
+        if (f.reason == Recut::Reason::BodyAdded && gone.count(f.op))
+            out.insert(f.op);
+    return out;
+}
+
+static void report_replaced_bodies(const Recut::Journal &journal, const Recut::RefreshPlan &plan, const std::set<int> &splits, Findings &findings)
+{
+    for (const int op : splits) {
+        Json        parts = Json::array(), bodies = Json::array();
+        std::string names, sizes, file;
+        for (const Recut::Finding &f : plan.findings)
+            if (f.op == op && f.reason == Recut::Reason::BodyGone) {
+                const std::string &name = f.part_name.empty() ? f.object_name : f.part_name;
+                parts.push_back(name);
+                names += (names.empty() ? "" : ", ") + name;
+                file = journal.solids[size_t(f.solid)].file;
+            }
+        for (const Recut::NewBody &body : plan.new_bodies)
+            if (body.op == op) {
+                const Vec3d size = box_of(body.mesh).size();
+                char        text[96];
+                std::snprintf(text, sizeof(text), "%.1f x %.1f x %.1f mm", size.x(), size.y(), size.z());
+                bodies.push_back(to_json(size));
+                sizes += (sizes.empty() ? "" : ", ") + std::string(text);
+            }
+        findings.add("cut-body-replaced", "the new mesh file has no body any more that looks like " + names + ", but another separate body (" + sizes +
+                                              "); it may be the same one after a large change, and that is not certain",
+                     Json{ { "file", file }, { "parts", parts }, { "new_bodies", bodies } });
+    }
+}
+
 CutRefresh refresh_cuts(const std::string &path, const Project &project, const std::vector<CutFile> &files, const std::vector<UnrecordedSplit> &splits, const std::vector<UnrecordedPiece> &unrecorded,
                         const std::vector<ChosenReading> &readings, const Policy &policy, Findings &findings)
 {
@@ -321,7 +361,11 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
     const auto is_question = [&policy](const Recut::Finding &f) { return policy.moved == "ask" && f.reason == Recut::Reason::PartMoved && f.level == Recut::Level::Ask; };
     const bool ask_moved   = std::any_of(plan.findings.begin(), plan.findings.end(), is_question);
     out.asks             = ask_moved || plan.level == Recut::Level::Ask;
+    const std::set<int> replaced     = replaced_bodies(plan);
+    const bool          is_refused   = !replaced.empty() && Findings::level_of("cut-body-replaced", policy) == "refuse";
     for (const Recut::Finding &f : plan.findings) {
+        if (is_refused && replaced.count(f.op) && (f.reason == Recut::Reason::BodyGone || f.reason == Recut::Reason::BodyAdded))
+            continue; // one text for both, and nothing is added
         // Only what the question is about. When the plan is refused, there is none.
         if (ask_moved ? !is_question(f) : out.asks && f.level != Recut::Level::Ask)
             continue;
@@ -379,7 +423,8 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
     if (out.asks)
         return out;
     report_unchecked_connectors(model, project, recipe.journal, plan, findings);
-    out.refused = plan.level == Recut::Level::Refuse && !plan.has(Recut::Reason::NothingToRefresh);
+    report_replaced_bodies(recipe.journal, plan, replaced, findings);
+    out.refused = is_refused || (plan.level == Recut::Level::Refuse && !plan.has(Recut::Reason::NothingToRefresh));
     for (size_t o = 0; o < model.objects.size(); ++o)
         for (size_t v = 0; v < model.objects[o]->volumes.size(); ++v) {
             const Recut::Match match = Recut::resolve(recipe.journal, *model.objects[o]->volumes[v]);
@@ -390,7 +435,7 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
         findings.add(cut_code(Recut::Reason::BodyNotFound), "none of the parts in this project has its body in the new mesh file any more, so there is nothing to update");
         out.refused = true;
     }
-    if (!plan.can_apply())
+    if (is_refused || !plan.can_apply())
         return out;
 
     for (const Recut::DroppedConnector &d : plan.dropped) {

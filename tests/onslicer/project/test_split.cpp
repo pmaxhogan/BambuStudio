@@ -612,6 +612,53 @@ TEST_CASE("Equal bodies of a split without a record are told apart by their plac
     CHECK(update(path, by_guid(path, options.replacements.front().mesh_file))["status"] == "unchanged");
 }
 
+TEST_CASE("A body that is gone while another one is new is no update, as it may be the same one", "[onslicer][split]")
+{
+    const Folder      folder;
+    const bool        parts   = GENERATE(true, false), recorded = GENERATE(true, false);
+    const How         how     = parts ? How::Parts : How::Objects;
+    const std::string project = recorded ? make_split_project(folder, how) : make_old_split(folder, how), hash = sha256(read_file(project));
+    const auto        before  = boxes(project);
+    // The small one is five times as large.
+    const indexed_triangle_set large = RT::box({ 80., 12., 0. }, { 125., 67., 35. });
+    UpdateOptions              options = by_guid(project, folder.stl(File, all_of({ tall(24.), flat(), large })));
+    for (const Replacement &r : options.replacements)
+        options.old_meshes.push_back({ folder.stl(File, all_of({ tall(), flat(), small() }), "old"), r.part });
+    const Json result = update(project, options);
+    INFO(result.dump(1));
+    if (!parts) { // objects get no new body, so nothing is on top of the old one
+        CHECK(result["status"] == "written");
+        CHECK(finding_at(result, "cut-body-gone", "warn"));
+        CHECK(finding_at(result, "cut-body-left-out", "warn"));
+        CHECK_FALSE(finding(result, "cut-body-replaced"));
+        return;
+    }
+    CHECK(result["status"] == "refused");
+    CHECK(sha256(read_file(project)) == hash);
+    REQUIRE(finding_at(result, "cut-body-replaced", "refuse"));
+    const Json &said = *finding(result, "cut-body-replaced");
+    CHECK(said["parts"] == Json::array({ File + "_3" }));
+    CHECK(said["text"] == "the new mesh file has no body any more that looks like part.stl_3, but another separate body (45.0 x 55.0 x 35.0 mm); it may be the same one after a large change, and that is not certain");
+    CHECK_FALSE(finding(result, "cut-body-gone"));
+    CHECK_FALSE(finding(result, "cut-body-added"));
+    // Whoever wants both says so.
+    options.policy.apply("levels.cut-body-replaced", "warn");
+    const Json both = update(project, options);
+    INFO(both.dump(1));
+    REQUIRE(both["status"] == "written");
+    CHECK(finding_at(both, "cut-body-replaced", "warn"));
+    CHECK(finding_at(both, "cut-body-gone", "warn"));
+    CHECK(both["new_parts"].size() == 1);
+    REQUIRE(boxes(project).size() == 4);
+    CHECK(same_box(boxes(project)[2], before[2]));
+    // The part that stayed is known now, and does not stand in the way of the next body.
+    const Json next = update(project, by_guid(project, folder.stl(File, all_of({ tall(24.), flat(), large, RT::box({ 0., 50., 0. }, { 12., 60., 9. }) }))));
+    INFO(next.dump(1));
+    CHECK(next["status"] == "written");
+    CHECK_FALSE(finding(next, "cut-body-replaced"));
+    CHECK(boxes(project).size() == 5);
+}
+
 TEST_CASE("Parts of an old split that were turned get their body where the file has it", "[onslicer][split]")
 {
     using RT::operator+;

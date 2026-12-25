@@ -101,6 +101,7 @@ Other reasons still stop the update of a part that is named by guid:
 | cut-inferred-ambiguous | 4 | an old cut can be read in several ways, see `--when-unsure` |
 | split-part | 3 | a body that the app split off, without a record of it, and no old mesh file shows which body it is (before 4: always) |
 | cut-body-added | 3 | only in version 3: the new file has a new body. From 4 on it is a warning, and the body is added |
+| cut-body-replaced | 3 | (4) parts of a split: a body is gone and another one is new, and nobody knows whether it is the same one; `parts` has the names, `new_bodies` the sizes in mm |
 | cut-body-ambiguous, cut-bodies-merged | 3 | (3) equal bodies moved and cannot be told apart, or the bodies of two parts are one now |
 | cut-part, cut-record-unreadable | 3 | it is a piece, and nobody knows of which cut; for the first one give the old file with `--old-part` |
 | center-unverified, old-mesh-differs | 3 | cannot prove where the old mesh was in its file, or the given old file is not the one in the project |
@@ -125,6 +126,8 @@ Each part gets its own body of the new file.
 - The file has a new body: when the parts are in one object, it becomes a new part at the end of that object, in its place next to the
   others, with the settings of a part of the same split. Warning `cut-body-added`, and `new_parts[]` in the result (4; version 3 ends with
   exit 3). When the parts are objects of their own, the body is left out with the warning `cut-body-left-out`, once.
+- One body is gone and another one is new in the same update: exit 3 with `cut-body-replaced`. It may be the same body after a large change,
+  and then the old part would stay with the new body on top of it. Not when the parts are objects of their own: they get no new body.
 - A body that was gone is in the file again: its old part gets it.
 - All bodies moved together: the parts stay on the plate. There is no question about it unless one of them was cut, too.
 
