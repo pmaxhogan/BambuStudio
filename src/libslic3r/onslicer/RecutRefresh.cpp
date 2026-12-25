@@ -118,7 +118,7 @@ struct Planner
         const auto n = std::count_if(live.begin(), live.end(), [&volume](const Live &l) { return l.match.op >= 0 && l.v->get_object() == volume.get_object(); });
         return n > 1 ? volume.name : std::string();
     }
-    void add_readings(int solid, const std::vector<Reading> &readings, const ModelVolume &volume);
+    void add_readings(int solid, int op, const ModelVolume &volume);
     // The version that the pieces were made from. The record is ahead of them when a refresh was undone by a program
     // that knows nothing about it. A piece that a refresh did not change passes for the newer version, so the oldest
     // of all pieces counts.
@@ -249,16 +249,18 @@ void Planner::plan_file(const std::string &name, const indexed_triangle_set &giv
     }
 }
 
-void Planner::add_readings(int solid, const std::vector<Reading> &readings, const ModelVolume &volume)
+void Planner::add_readings(int solid, int op, const ModelVolume &volume)
 {
+    const std::vector<Reading> &readings = recipe.journal.ops[op].readings;
     for (const Reading &r : readings) {
         auto it = std::find_if(plan.readings.begin(), plan.readings.end(), [&](const PlanReading &p) { return p.solid == solid && same_planes(p.reading.planes, r.planes); });
         if (it == plan.readings.end())
-            it = plan.readings.insert(it, { solid, r, false, {}, {} });
+            it = plan.readings.insert(it, { solid, r, false, {}, {}, {} });
         it->used |= &r == &readings.front();
         it->reading.turn = std::min(it->reading.turn, r.turn);
         it->reading.ways = std::max(it->reading.ways, r.ways);
         it->volumes.push_back(volume.id());
+        it->places.emplace_back(op, size_t(&r - readings.data()));
         if (const std::string &name = volume.get_object()->name; std::count(it->pieces.begin(), it->pieces.end(), name) == 0)
             it->pieces.push_back(name);
     }
@@ -311,8 +313,11 @@ void Planner::plan_pieces(const SolidPlan &solid)
                 std::optional<Level> level;
                 if (seen_before && (note == Reason::InferredCut || note == Reason::InferredSplit || note == Reason::InferredAmbiguous))
                     level = Level::Silent;
-                else if (note == Reason::InferredAmbiguous)
-                    add_readings(solid.solid, o.readings, *l.v);
+                else if (note == Reason::InferredAmbiguous) {
+                    add_readings(solid.solid, op, *l.v);
+                    if (options.levels.count(note) == 0)
+                        level = has_likely(o.readings) ? Level::Warn : Level::Ask;
+                }
                 find(note, solid.solid, op, output, 0., 0., level);
             }
             if (o.mode == Mode::Unsupported && o.notes.empty())

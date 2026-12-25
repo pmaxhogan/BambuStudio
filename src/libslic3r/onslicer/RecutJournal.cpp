@@ -1,4 +1,5 @@
 // Names of reasons, their default levels, and the journal as text.
+#include "Json.hpp"
 #include "RecutDetail.hpp"
 
 #include <algorithm>
@@ -27,6 +28,7 @@ const char *to_string(Reason reason)
     case Reason::InferredCut: return "inferred-cut";
     case Reason::InferredSplit: return "inferred-split";
     case Reason::InferredAmbiguous: return "inferred-ambiguous";
+    case Reason::ReadingChosen: return "reading-chosen";
     case Reason::StockCutBroken: return "stock-cut-broken";
     case Reason::AnotherPart: return "another-part";
     case Reason::LargeChange: return "large-change";
@@ -65,6 +67,7 @@ Level default_level(Reason reason)
     switch (reason) {
     case Reason::Unchanged:
     case Reason::PartGrew:
+    case Reason::ReadingChosen:
     case Reason::StockCutBroken: return Level::Silent;
     case Reason::AnchorUndecided:
     case Reason::InferredCut:
@@ -169,6 +172,14 @@ std::string to_json(const Journal &journal)
         json j = { { "mode", op.mode == Mode::Planar ? "planar" : op.mode == Mode::Groove ? "groove" : op.mode == Mode::Split ? "split" : "unsupported" },
                    { "anchor", op.anchor == Anchor::Absolute ? "absolute" : op.anchor == Anchor::Ask ? "ask" : "proportional" }, { "notes", notes }, { "attributes", attributes }, { "I0", to_j(op.I0) }, { "C", to_j(op.C) },
                    { "inputs", inputs }, { "outputs", outputs }, { "connectors", connectors } };
+        for (const Reading &r : op.readings) {
+            json planes = json::array();
+            for (const HalfSpace &h : r.planes)
+                planes.push_back({ h.n.x(), h.n.y(), h.n.z(), h.d, h.upper });
+            j["readings"].push_back({ { "planes", planes }, { "ways", r.ways }, { "turn", r.turn }, { "matched", r.matched } });
+            if (r.M)
+                j["readings"].back()["M"] = to_j(*r.M);
+        }
         if (op.mode == Mode::Groove) {
             j["rotation"] = to_j(op.rotation_m);
             j["groove"]   = { { "depth", op.groove.depth }, { "width", op.groove.width }, { "flaps_angle", op.groove.flaps_angle }, { "angle", op.groove.angle },
@@ -202,7 +213,7 @@ std::string to_json(const Journal &journal)
 std::optional<Journal> from_json(const std::string &text)
 {
     try {
-        const json root = json::parse(text);
+        const json root = parse_json(text);
         Journal    journal;
         journal.schema = root.at("schema").get<int>();
         journal.id     = root.value("id", "");
@@ -212,7 +223,9 @@ std::optional<Journal> from_json(const std::string &text)
             Solid solid { j.at("file").get<std::string>(), j.value("whole_file", true), {} };
             for (const json &v : j.at("versions"))
                 solid.versions.push_back({ v.at("id").get<std::string>(), v.contains("follow") ? vec_from(v["follow"]) : Vec3d(Vec3d::Zero()) });
-            // Ids become file names.
+            // Names and ids become paths, and the text may come from somebody else.
+            if (!is_file_name(solid.file))
+                return std::nullopt;
             for (const SolidVersion &v : solid.versions)
                 if (v.id.empty() || v.id.find_first_not_of("0123456789abcdef") != std::string::npos)
                     return std::nullopt;
@@ -230,6 +243,16 @@ std::optional<Journal> from_json(const std::string &text)
                 for (int reason = 0; reason <= int(Reason::ConnectorNearEdge); ++reason)
                     if (n.get<std::string>() == to_string(Reason(reason)))
                         op.notes.push_back(Reason(reason));
+            for (const json &r : j.value("readings", json::array())) {
+                Reading reading { {}, r.at("ways").get<int>(), r.at("turn").get<double>(), r.at("matched").get<double>() };
+                if (r.contains("M"))
+                    reading.M = trafo_from(r["M"]);
+                if (reading.M && !is_rigid(*reading.M))
+                    return std::nullopt;
+                for (const json &h : r.at("planes"))
+                    reading.planes.push_back({ vec_from(h), h.at(3).get<double>(), h.at(4).get<bool>() });
+                op.readings.push_back(std::move(reading));
+            }
             for (const json &a : j.at("attributes")) {
                 const int bit = a.get<int>();
                 for (ModelObjectCutAttribute known : AllAttributes)
