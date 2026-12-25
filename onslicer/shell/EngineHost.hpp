@@ -27,7 +27,7 @@ struct EngineConfig
     std::chrono::milliseconds poll{ 500 };
     // After running this long the engine may be started again once more.
     std::chrono::milliseconds stable_after{ 5 * 60 * 1000 };
-    std::chrono::milliseconds count_every{ 10000 };
+    std::chrono::milliseconds count_every{ 1000 };
 };
 
 struct EngineStatus
@@ -47,7 +47,8 @@ public:
     using CountCallback = std::function<void(const UpdateCount &)>;
 
     // The callbacks come from another thread, and not any more once stop() has returned. on_count: the engine told how many
-    // linked parts have a newer version, every count_every. Never called with an engine that cannot tell.
+    // linked parts have a newer version; it is asked every count_every, and this comes when the answer is another one than
+    // before. Never called with an engine that cannot tell.
     EngineHost(EngineConfig config, Callback on_change, CountCallback on_count = {});
     ~EngineHost();
 
@@ -75,6 +76,7 @@ private:
     bool                    m_stop = false;
     std::string             m_project; // the message for the engine
     bool                    m_project_sent = true;
+    std::string             m_last_count; // the last answer about newer parts, for m_thread only
     std::thread             m_thread;
 };
 

@@ -124,10 +124,14 @@ int main(int argc, char **argv)
             reply.body() = "{}";
         } else if (target == "/api/host/status" && mode != "old") {
             // Finds one newer part as soon as a project with a file is open.
+            // With ONSLICER_STUB_FRONT=<n> it wants to be shown from the n-th answer on.
+            static int   answers = 0;
+            const char * from    = std::getenv("ONSLICER_STUB_FRONT");
+            const std::string front = from != nullptr && ++answers >= std::atoi(from) ? ",\"toFront\":1" : ",\"toFront\":0";
             const size_t start = project.find("\"path\":\"");
             const size_t end   = start == std::string::npos ? start : project.find('"', start + 8);
-            reply.body()       = end == std::string::npos ? "{\"updatesAvailable\":0,\"perProject\":[]}" :
-                                                            "{\"updatesAvailable\":1,\"perProject\":[{" + project.substr(start, end - start + 1) + ",\"count\":1}]}";
+            reply.body()       = (end == std::string::npos ? "{\"updatesAvailable\":0,\"perProject\":[]" :
+                                                             "{\"updatesAvailable\":1,\"perProject\":[{" + project.substr(start, end - start + 1) + ",\"count\":1}]") + front + "}";
         } else if (target == "/api/stub/messages") {
             // For tests without a hand on the mouse: a JSON list of {type, payload} that the page sends by itself.
             const char *messages = std::getenv("ONSLICER_STUB_MESSAGES");

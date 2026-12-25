@@ -18,6 +18,8 @@ std::string settings_folder(const std::string &upstream_default);
 
 // False when the app runs on other folders than usual: --datadir or ONSLICER_SETTINGS_ROOT.
 bool uses_normal_settings_folder();
+// A script for the page of the Onshape tab, see onslicer/bridge/TESTING.md. Null with the normal settings folder.
+const char *test_script();
 
 // Without a sign-in upstream shows the presets in user/default. When presets are shared with the stock app this
 // selects the folder that the stock app uses instead, and returns true.

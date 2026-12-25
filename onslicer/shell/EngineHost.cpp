@@ -101,8 +101,10 @@ void EngineHost::read_count(const EngineStatus &status)
     std::string reply;
     UpdateCount count;
     if (m_on_count && local_http(status.port, "GET", "/api/host/status", status.token, {}, milliseconds(1000), reply) == 200 &&
-        parse_update_count(reply, count) && !wait_stop(milliseconds(0)))
+        reply != m_last_count && parse_update_count(reply, count) && !wait_stop(milliseconds(0))) {
+        m_last_count = reply;
         m_on_count(count);
+    }
 }
 
 void EngineHost::set(EngineStatus status)
@@ -201,6 +203,7 @@ bool EngineHost::run_once(std::string &problem, bool &was_stable)
         m_project_sent = m_project.empty(); // a new engine does not know it
     }
     auto next_count = started;
+    m_last_count.clear();
     while (!wait_stop(m_config.poll)) {
         if (!child->running()) {
             problem    = "The engine stopped.";
