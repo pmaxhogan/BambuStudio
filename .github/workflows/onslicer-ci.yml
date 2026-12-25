@@ -75,7 +75,8 @@ jobs:
   state:
     name: Waiting for a runner?
     needs: checks
-    if: always() && needs.checks.result != 'success' && needs.checks.result != 'skipped'
+    # Not always(): GitHub does not cancel such a job, and lost-runner.sh cancels the run.
+    if: "!cancelled() && needs.checks.result != 'success' && needs.checks.result != 'skipped'"
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
