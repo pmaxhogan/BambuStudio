@@ -168,8 +168,8 @@ TEST_CASE("Two different bodies with the same middle and the same area stay apar
 {
     REQUIRE((CR::mark_of(lap_x()).center - CR::mark_of(lap_y()).center).norm() < 1e-6);
     REQUIRE(CR::mark_of(lap_x()).area == Approx(CR::mark_of(lap_y()).area).epsilon(1e-6));
-    const bool   recorded = GENERATE(true, false), objects = GENERATE(false, true);
-    INFO("recorded " << recorded << ", to objects " << objects);
+    const bool   recorded = GENERATE(true, false), objects = GENERATE(false, true), older = GENERATE(false, true);
+    INFO("recorded " << recorded << ", to objects " << objects << ", by an older build " << older);
     Project      project;
     ModelObject *object = project.import("part", { all_of({ lap_x(), lap_y() }) });
     std::vector<ModelVolume *> parts = project.split(object);
@@ -185,6 +185,11 @@ TEST_CASE("Two different bodies with the same middle and the same area stay apar
         name = "part.stl";
         REQUIRE(CR::adopt_split(project.recipe, parts, all_of({ lap_x(), lap_y() }), name).found.size() == 2);
     }
+    if (older)
+        for (CR::Op &op : project.recipe.journal.ops)
+            for (CR::Output &out : op.outputs)
+                for (CR::BodyMark &m : out.gens.front().bodies)
+                    m.form.reset();
     // Twice, as the second one reads what the first one wrote.
     for (double up : { 2., 3. }) {
         // Taller, so that it is no mere move.
@@ -198,6 +203,20 @@ TEST_CASE("Two different bodies with the same middle and the same area stay apar
         REQUIRE(read);
         project.recipe.journal = *read;
     }
+}
+
+TEST_CASE("A body and its mirror image around the same middle stay apart", "[recut][split][marks]")
+{
+    // Two bars across each other, one left out in the middle. Size, volume, middle and moments are the same.
+    const auto bar = box({ -40., -4., 0. }, { 40., 4., 10. });
+    const auto one = turned(bar, 45.), other = turned(bar, -45.);
+    const CR::BodyMark a = CR::mark_of(one), b = CR::mark_of(other);
+    CHECK((a.center - b.center).norm() < 1e-4);
+    CHECK(a.area == Approx(b.area));
+    CHECK_FALSE(CR::same_mark(a, b));
+    CHECK(CR::same_mark(a, CR::mark_of(turned(bar, 45.))));
+    const auto read = CR::same_mark(a, { a.center, a.area, {} });
+    CHECK(read); // an older record does not know
 }
 
 namespace {

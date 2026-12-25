@@ -189,6 +189,8 @@ struct BodyMark                                                   // finds a bod
 {
     Vec3d  center { Vec3d::Zero() };                              // of its bounding box
     double area { 0. };                                           // negative for the surface of a void
+    // Tells bodies with the same center and area apart. Not in records of older builds.
+    std::optional<double> form;
 };
 struct Generation
 {

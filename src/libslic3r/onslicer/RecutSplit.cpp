@@ -6,14 +6,40 @@
 
 #include <algorithm>
 #include <cmath>
+#include <tuple>
 
 namespace Slic3r { namespace Recut {
 
 using Geometry::translation_transform;
 
+// One number for the shape: a sum over the surface with weights that favour no axis and no direction, so that turning or
+// mirroring a body changes it. In mm, as the center.
+static double form_of(const indexed_triangle_set &shell, const Vec3d &center)
+{
+    const Vec3d along(0.4142, 0.7321, 0.2361), squares(0.6458, 0.3166, 0.8730), products(0.5826, 0.2915, 0.7446);
+    const double size = std::max(used_bounding_box(shell).size().norm(), 1e-9);
+    double       sum = 0., area = 0.;
+    for (const stl_triangle_vertex_indices &f : shell.indices) {
+        const Vec3d  p = shell.vertices[f[0]].cast<double>() - center, q = shell.vertices[f[1]].cast<double>() - center, r = shell.vertices[f[2]].cast<double>() - center;
+        const double a = face_area(shell, f);
+        // The middles of the edges give the exact integral of a square over a triangle.
+        for (const Vec3d &m : { Vec3d(0.5 * (p + q)), Vec3d(0.5 * (q + r)), Vec3d(0.5 * (r + p)) })
+            sum += a / 3. * (along.dot(m) + (squares.dot(m.cwiseProduct(m)) + products.dot(m.cwiseProduct(Vec3d(m.y(), m.z(), m.x())))) / size);
+        area += a;
+    }
+    return area > 0. ? sum / area : 0.;
+}
+static constexpr double SameForm = 0.005; // mm
+
 BodyMark mark_of(const indexed_triangle_set &shell)
 {
-    return { used_bounding_box(shell).center(), mesh_volume(shell) < 0. ? -mesh_area(shell) : mesh_area(shell) };
+    const Vec3d center = used_bounding_box(shell).center();
+    return { center, mesh_volume(shell) < 0. ? -mesh_area(shell) : mesh_area(shell), form_of(shell, center) };
+}
+
+bool same_mark(const BodyMark &a, const BodyMark &b)
+{
+    return close_abs(a.center, b.center, 1e-3) && close_rel(a.area, b.area, 1e-4) && (!a.form || !b.form || std::abs(*a.form - *b.form) < SameForm);
 }
 
 // ---- Pieces --------------------------------------------------------------------------------
@@ -53,19 +79,28 @@ const std::vector<int> &Pieces::chosen(OutputId id)
             out.push_back(int(i));
     else if (gen != gens.rend() && !gen->gone) {
         for (const BodyMark &m : gen->bodies) {
-            int    best = -1;
-            double at   = 0.02; // mm; the same mesh gives the same bodies, apart from rounding
+            struct Fit { int shell; double center, form; };
+            std::vector<Fit> fits;
             for (size_t i = 0; i < all.size(); ++i) {
                 const BodyMark n = mark_of(all[i]);
-                const double   d = (n.center - m.center).norm();
-                if (d < at && (n.area < 0.) == (m.area < 0.) && close_rel(n.area, m.area, 1e-3) && std::find(out.begin(), out.end(), int(i)) == out.end()) {
-                    best = int(i);
-                    at   = d;
+                // The same mesh gives the same bodies, apart from rounding.
+                if (const double d = (n.center - m.center).norm(); d < 0.02 && (n.area < 0.) == (m.area < 0.) && close_rel(n.area, m.area, 1e-3) && std::find(out.begin(), out.end(), int(i)) == out.end())
+                    fits.push_back({ int(i), d, m.form ? std::abs(*n.form - *m.form) : 0. });
+            }
+            if (fits.size() > 1 && !m.form && gen->bodies.size() == 1) {
+                // A record of an older build. The fingerprint of the part itself tells more.
+                for (Fit &f : fits) {
+                    const Fingerprint is = fingerprint(translated(all[size_t(f.shell)], -gen->c));
+                    f.form = (is.bb_max - gen->fp.bb_max).norm() + (is.centroid - gen->fp.centroid).norm() + (is.second_moments - gen->fp.second_moments).norm() / std::max(gen->fp.volume * gen->fp.bb_max.norm(), 1e-9);
                 }
             }
-            if (best < 0)
-                return m_chosen[id] = {}; // half a piece would be worse than none
-            out.push_back(best);
+            std::sort(fits.begin(), fits.end(), [](const Fit &a, const Fit &b) { return std::tie(a.form, a.center, a.shell) < std::tie(b.form, b.center, b.shell); });
+            // Half a piece would be worse than none, and so would the body of another part. Two that are the same in all of
+            // this are the same body twice, or nothing is left that could tell them apart.
+            if (fits.empty() || (m.form && fits.front().form > 0.1) ||
+                (fits.size() > 1 && fits[1].form - fits.front().form < SameForm && !compare(all[size_t(fits[0].shell)], all[size_t(fits[1].shell)]).within(2e-3, 2.)))
+                return m_chosen[id] = {};
+            out.push_back(fits.front().shell);
         }
     }
     std::sort(out.begin(), out.end());
@@ -287,7 +322,7 @@ std::vector<BodyMatch> match_bodies(const std::vector<const ModelVolume *> &volu
         const BodyMark m    = mark_of(s);
         int            best = -1;
         for (size_t i = 0; i < marks.size() && best < 0; ++i)
-            if (std::find(counted.begin(), counted.end(), int(i)) == counted.end() && close_abs(marks[i].center, m.center, 1e-3) && close_rel(marks[i].area, m.area, 1e-4))
+            if (std::find(counted.begin(), counted.end(), int(i)) == counted.end() && same_mark(marks[i], m))
                 best = int(i);
         counted.push_back(best);
     }
