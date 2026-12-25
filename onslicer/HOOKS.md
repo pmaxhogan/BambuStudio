@@ -9,4 +9,5 @@ upstream file differs from the merged upstream tag and is not listed here (`onsl
 | deps/CMakeLists.txt | - | `CMAKE_OSX_DEPLOYMENT_TARGET` is only set when it is not given | `BuildMac.sh -t 11.0` must reach the deps: Xcode 27 rejects the 10.15 that upstream forces. Drop it when upstream fixes this. |
 | deps/FREETYPE/FREETYPE.cmake | - | passes the deployment target to the script below | Same reason. |
 | deps/FREETYPE/strip_libfreetype_zlib.sh | - | links with the given deployment target | Same reason. |
+| src/libslic3r/GCode.cpp | get_instance_name | the object name goes through `Onslicer::gcode_name()` | Object names are written to G-code as one token on one line: control characters are replaced. Usual names stay as they are. Test: tests/onslicer/model. |
 | tests/CMakeLists.txt | - | `target_link_options(test_common INTERFACE "LINKER:-dead_strip")` on macOS | Without it the headless tests do not link on macOS. |
