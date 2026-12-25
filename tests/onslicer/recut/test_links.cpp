@@ -1162,6 +1162,56 @@ TEST_CASE("A part that only has the name of a linked one follows only with the s
     boost::filesystem::remove_all(folder);
 }
 
+TEST_CASE("Pieces whose record names the link instead of the file", "[recut][links][names]")
+{
+    // onslicer-cli writes the id of the link. A new cut gives new guids, so only the record still tells whose they are.
+    const bool again = GENERATE(false, true), twin = GENERATE(false, true);
+    INFO("cut again " << again << " another link of the same file name " << twin);
+    Linked       p;
+    ModelObject *a      = p.add("l_a", "a.stl", block());
+    ModelObject *other  = twin ? p.add("l_b", "b.stl", block()) : nullptr;
+    auto         pieces = p.cut(a);
+    REQUIRE(pieces.size() == 2);
+    REQUIRE(p.project.recipe.journal.solids.size() == 1);
+    p.project.recipe.journal.solids[0].file = "l_a";
+    std::string error;
+    if (again) {
+        CR::CutCall call;
+        call.C          = plane_at(Vec3d(20., 8., 10.), rotation_to(Vec3d::UnitY()));
+        call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+        int        op   = -1;
+        const auto more = p.project.cut(pieces[0], call, op);
+        REQUIRE(more.size() == 2);
+        pieces = { more[0], more[1], pieces[1] };
+        for (ModelObject *piece : pieces)
+            CHECK_FALSE(piece->volumes[0]->part_guid().empty());
+    }
+    std::vector<ModelObject *> theirs;
+    if (other) { // the app does not make such a pair, but a project can hold one
+        theirs = p.cut(other);
+        json data = json::parse(p.links);
+        data["links"][1]["mesh_file"] = "a.stl";
+        p.links = data.dump();
+        p.project.recipe.journal.solids[1].file = "a.stl";
+        for (ModelObject *piece : theirs)
+            piece->volumes[0]->set_part_guid("");
+    }
+    const std::string links = p.links;
+    CHECK(CR::find_link(p.project.model, p.project.recipe.journal, p.links, "l_a").size() == pieces.size());
+    CHECK(p.project.recipe.journal.link_files.empty());
+    const std::vector<CR::LinkResult> r = p.run({ p.update("l_a", "a.stl", block(34.)) });
+    REQUIRE(r.size() == 1);
+    INFO(r[0].message);
+    CHECK(r[0].status == LinkStatus::Updated);
+    CHECK(r[0].pieces == int(pieces.size()));
+    CHECK(r[0].message.find("Reloaded a.stl: " + std::to_string(pieces.size()) + " pieces updated. a.stl: 22%") == 0);
+    CHECK(r[0].message.find("l_a") == std::string::npos);
+    for (const ModelObject *piece : theirs) // may belong to either link, so they stay
+        CHECK(p.changed.count(piece->id()) == 0);
+    CR::name_links(p.project.recipe.journal, links);
+    CHECK(CR::file_name_of(p.project.recipe.journal, "l_a") == "a.stl");
+}
+
 TEST_CASE("A part of the same name without a guid follows as before", "[recut][links][names]")
 {
     Linked       p;
