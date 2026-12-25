@@ -343,6 +343,50 @@ TEST_CASE("The old place in the file is found when the project has a wrong one",
     CHECK(CR::compare(in_world(*a), block(48.)).within(known ? 5e-3 : 0.04, 1e-3));
 }
 
+TEST_CASE("An old cut that can be read in several ways is left alone until somebody chooses", "[recut][links][readings]")
+{
+    // The bar was turned on the plate before the cut, so nothing says which end was cut off.
+    const auto bar = [](double y1) { return box({ -30., 0., 0. }, { 30., y1, 12. }) - box({ -31., 0.5 * y1 - 3., 8. }, { 31., 0.5 * y1 + 3., 13. }); };
+    Linked       p;
+    ModelObject *whole = p.add("l_a", "a.stl", block());
+    ModelObject *old   = p.add("l_b", "b.stl", bar(20.));
+    old->instances[0]->set_rotation(Vec3d(0.3, 0.2, 2.1));
+    const CR::Recipe none = p.project.recipe;
+    const auto pieces     = p.cut(old, old->instance_bounding_box(0, true).center().x() + 6.);
+    p.project.recipe      = none;
+    for (ModelObject *o : pieces) {
+        ModelVolume &v = *o->volumes[0];
+        v.set_part_guid("");
+        const auto inferred = CR::infer_view(v.mesh().its, bar(20.));
+        REQUIRE(inferred);
+        REQUIRE(inferred->readings.size() > 1);
+        REQUIRE(CR::adopt_piece(p.project.recipe, v, *inferred, "b.stl").can_refresh);
+    }
+    const std::vector<CR::LinkUpdate> updates { p.update("l_a", "a.stl", block(42.)), p.update("l_b", "b.stl", bar(23.)) };
+    const indexed_triangle_set        before = pieces[0]->volumes[0]->mesh().its;
+
+    const auto asked = p.run(updates);
+    CHECK(asked[1].status == LinkStatus::NeedsDecision);
+    CHECK(asked[1].decision == "unsure");
+    const auto r = p.run(updates, { WhenMoved::Stay, WhenUnsure::Apply });
+    CHECK(r[0].status == LinkStatus::Updated);
+    CHECK(same(whole->volumes[0]->mesh().its, moved(block(42.), -whole->volumes[0]->source.mesh_offset)));
+    CHECK(r[1].status == LinkStatus::Declined);
+    CHECK(r[1].code == CR::CutReadingUndecided);
+    INFO(r[1].message);
+    CHECK(r[1].message.find("It could be: cut at ") != std::string::npos);
+    CHECK(same(pieces[0]->volumes[0]->mesh().its, before));
+    CHECK(p.link(1)["applied"]["mid"] == "m1"); // still the old one, or the next check would find nothing to do
+
+    // Somebody chooses.
+    const CR::RefreshPlan plan = CR::plan_refresh(p.project.model, p.project.recipe, { { "b.stl", bar(23.) } });
+    REQUIRE(CR::use_reading(p.project.recipe, plan, 1));
+    const auto done = p.run({ updates[1] }, { WhenMoved::Stay, WhenUnsure::Apply });
+    INFO(done[0].message);
+    CHECK(done[0].status == LinkStatus::Updated);
+    CHECK(p.link(1)["applied"]["mid"] == "m2");
+}
+
 TEST_CASE("link.json is a file of the project", "[recut][links]")
 {
     const boost::filesystem::path folder = test_folder();
