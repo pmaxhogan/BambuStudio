@@ -1110,6 +1110,38 @@ TEST_CASE("The question about a move comes before the one about a doubt", "[onsl
     CHECK(update(project, options)["status"] == "written");
 }
 
+TEST_CASE("The answer about a whole part that was moved is enough when a cut has another question", "[onslicer][cuts]")
+{
+    const Folder      folder;
+    Cut2              how;
+    how.dowel                 = false;
+    const std::string project = make_cut_project(folder, "p.3mf", cut_block(), how);
+    UpdateOptions     add;
+    add.additions        = { { folder.stl("cube.stl", bracket()), 1 } };
+    add.extras.link_data = links_of({ File, "cube.stl" }, "e:old");
+    REQUIRE(update(project, add)["status"] == "written");
+    if (const char *const keep = std::getenv("ONSLICER_KEEP"))
+        write_file(std::string(keep) + "/two-questions.3mf", read_file(project));
+
+    auto twice = cut_block();
+    for (stl_vertex &v : twice.vertices)
+        v *= 2.f;
+    const Project before(project);
+    UpdateOptions options = replace(folder.stl(File, twice), "guid:" + before.objects()[0].parts[0].uuid);
+    options.replacements.push_back({ folder.stl("cube.stl", bracket(40, 10, Vec3f(13, 5, 7))), "guid:" + before.objects()[2].parts[0].uuid });
+    if (const char *const keep = std::getenv("ONSLICER_KEEP"))
+        for (const Replacement &r : options.replacements)
+            write_file(std::string(keep) + "/" + boost::filesystem::path(r.mesh_file).filename().string(), read_file(r.mesh_file));
+    CHECK(update(project, options)["decision"]["about"] == "moved");
+    options.policy.apply("moved", GENERATE("stay", "follow"));
+    const Json second = update(project, options);
+    INFO(second.dump(1));
+    REQUIRE(second["status"] == "needs-decision");
+    CHECK(second["decision"]["about"] == "unsure");
+    options.policy.apply("unsure", "apply");
+    CHECK(update(project, options)["status"] == "written");
+}
+
 TEST_CASE("A cut that does not meet the new part is refused", "[onslicer][cuts]")
 {
     const Folder      folder;

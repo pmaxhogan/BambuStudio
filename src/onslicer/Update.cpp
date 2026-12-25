@@ -917,7 +917,8 @@ private:
             const Vec3d by    = (exact - *moved).cwiseAbs().maxCoeff() < 0.05 ? exact : *moved;
             m_findings.add("moved-in-file", m_policy.moved == "stay" ? "the part was moved inside its file; it stays where it is on the plate" : m_policy.moved == "follow" ? "the part was moved inside its file and moves on the plate too" : "the part was moved inside its file",
                            with(Json{ { "by", to_json(by) }, { "share", best } }), m_policy.moved == "ask" ? "ask" : "");
-            m_moved.push_back(moved_json(link_of(c), source.name, by, false, c.parts));
+            if (m_policy.moved == "ask")
+                m_moved.push_back(moved_json(link_of(c), source.name, by, false, c.parts));
             if (m_policy.moved == "stay")
                 c.old_center += by;
         }
