@@ -44,6 +44,38 @@ static std::string new_bodies(const Finding &finding, const RefreshPlan &plan, b
     return out;
 }
 
+std::string describe(const Reading &reading)
+{
+    std::string out;
+    for (const HalfSpace &h : reading.planes) {
+        int axis = 0;
+        h.n.cwiseAbs().maxCoeff(&axis);
+        const double side = h.n[axis] < 0. ? -1. : 1.;
+        out += out.empty() ? "" : " and ";
+        if (std::abs(h.n[axis]) > 0.99999)
+            out += text("%c = %.2f mm", "xyz"[axis], side * h.d);
+        else
+            out += text("%.2f mm along (%.3f, %.3f, %.3f)", side * h.d, side * h.n.x(), side * h.n.y(), side * h.n.z());
+    }
+    out = "cut at " + out;
+    if (reading.turn > 0.05)
+        out += text(", part turned by %.0f degrees", reading.turn);
+    return out;
+}
+
+static std::string readings_of(const Finding &f, const RefreshPlan &plan)
+{
+    constexpr int Most = 4;
+    std::string   out;
+    int           n = 0;
+    for (const PlanReading &r : plan.readings)
+        if (r.solid == f.solid && std::count(r.pieces.begin(), r.pieces.end(), f.object_name) != 0 && ++n <= Most)
+            out += (n == 1 ? " Most likely: " : "; or: ") + describe(r.reading);
+    if (n > Most)
+        out += text("; and %d more", n - Most);
+    return out.empty() ? out : out + ".";
+}
+
 std::string describe(const Finding &f, const RefreshPlan &plan)
 {
     const double percent = 100. * f.value;
@@ -65,7 +97,7 @@ std::string describe(const Finding &f, const RefreshPlan &plan)
     case Reason::AnchorUndecided: return "The cut plane stays where it was in the CAD file. Please check that this is what you want.";
     case Reason::InferredSplit: return "The split was not recorded. The part was found among the bodies of the old file.";
     case Reason::InferredCut: return "The cut was not recorded. Its plane was read off the pieces.";
-    case Reason::InferredAmbiguous: return "The piece fits the part in several ways, so its cut could be put in the wrong place.";
+    case Reason::InferredAmbiguous: return "The piece fits the part in several ways, so its cut could be put in the wrong place." + readings_of(f, plan);
     case Reason::StockCutBroken: return "The original cut left a damaged mesh. The refresh repairs it.";
     case Reason::AnotherPart: return text("Only %.0f%% of the surface is near where it was. This may be another part, or it changed a lot.", percent) + size_change(f, plan);
     case Reason::LargeChange: return text("The part changed a lot: only %.0f%% of its surface is near where it was. The cut may no longer suit it.", percent) + size_change(f, plan);

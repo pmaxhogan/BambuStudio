@@ -109,6 +109,7 @@ struct Planner
     double                    bodies_found { 0. };
     // By split output: how far its body moved in the part.
     std::map<OutputId, Vec3d> body_moved;
+    void add_readings(int solid, const std::vector<Reading> &readings, const ModelVolume &volume);
     // The version that the pieces were made from. The record is ahead of them when a refresh was undone by a program
     // that knows nothing about it. A piece that a refresh did not change passes for the newer version, so the oldest
     // of all pieces counts.
@@ -239,6 +240,24 @@ void Planner::plan_file(const std::string &name, const indexed_triangle_set &giv
     }
 }
 
+void Planner::add_readings(int solid, const std::vector<Reading> &readings, const ModelVolume &volume)
+{
+    for (const Reading &r : readings) {
+        auto it = std::find_if(plan.readings.begin(), plan.readings.end(), [&](const PlanReading &p) { return p.solid == solid && same_planes(p.reading.planes, r.planes); });
+        if (it == plan.readings.end())
+            it = plan.readings.insert(it, { solid, r, false, {}, {} });
+        it->used |= &r == &readings.front();
+        it->reading.turn = std::min(it->reading.turn, r.turn);
+        it->reading.ways = std::max(it->reading.ways, r.ways);
+        it->volumes.push_back(volume.id());
+        if (const std::string &name = volume.get_object()->name; std::count(it->pieces.begin(), it->pieces.end(), name) == 0)
+            it->pieces.push_back(name);
+    }
+    std::stable_sort(plan.readings.begin(), plan.readings.end(), [](const PlanReading &a, const PlanReading &b) {
+        return std::make_tuple(a.solid, !a.used, -int(a.volumes.size()), a.reading.turn) < std::make_tuple(b.solid, !b.used, -int(b.volumes.size()), b.reading.turn);
+    });
+}
+
 void Planner::plan_pieces(const SolidPlan &solid)
 {
     const Journal &            journal = recipe.journal;
@@ -283,8 +302,8 @@ void Planner::plan_pieces(const SolidPlan &solid)
                 std::optional<Level> level;
                 if (seen_before && (note == Reason::InferredCut || note == Reason::InferredSplit || note == Reason::InferredAmbiguous))
                     level = Level::Silent;
-                else if (note == Reason::InferredAmbiguous && options.same_part && options.levels.count(note) == 0)
-                    level = Level::Ask;
+                else if (note == Reason::InferredAmbiguous)
+                    add_readings(solid.solid, o.readings, *l.v);
                 find(note, solid.solid, op, output, 0., 0., level);
             }
             if (o.mode == Mode::Unsupported && o.notes.empty())
