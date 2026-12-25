@@ -326,7 +326,7 @@ cut may end up in the wrong place; or (5) a body of a split is gone and another 
   in the same call, or nothing is written and the question comes again. So it does for an `id` that is not in the question, also with `--when-unsure`.
   To name such a part with `--part` is not an answer. "yes" gives the part the new mesh, and it is known by its guid from now on. "no" leaves it as it
   is, now and at later updates, because its guid goes to `bind.not_this`. That is written with a backup like all else, also when no mesh changes.
-  When a cut of the same link is left alone, a part with a "yes" stays as it is, too, but the project keeps the answer
+  When a cut of the same link is left alone, a part with a "yes" stays as it is, too, but the project keeps the answer.
   With `--when-unsure`, both "apply" and "skip" leave these parts alone, with the warning `same-name-other-shape`, and the next update asks again
 
 ## Output of create
