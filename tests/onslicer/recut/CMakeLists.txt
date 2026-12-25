@@ -11,6 +11,7 @@ add_executable(onslicer_recut_tests
     test_links.cpp
     test_mixed_up.cpp
     test_moved.cpp
+    test_sliced.cpp
     test_split.cpp
     test_corpus.cpp
     test_pairs.cpp
