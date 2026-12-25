@@ -56,6 +56,7 @@ private:
 
     // Tests only, see onslicer/bridge/TESTING.md.
     void run_test_script();
+    void test_action(const std::string &id, const std::string &action);
     void test_log(const char *who, const std::string &text);
 
     // Runs action on the main thread, unless this panel is gone by then.

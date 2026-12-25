@@ -18,9 +18,11 @@
 #include "slic3r/GUI/MainFrame.hpp"
 #include "slic3r/GUI/Notebook.hpp"
 #include "slic3r/GUI/NotificationManager.hpp"
+#include "slic3r/GUI/PartPlate.hpp"
 #include "slic3r/GUI/Plater.hpp"
 #include "slic3r/GUI/Widgets/WebView.hpp"
 
+#include "PartActions.hpp"
 #include "Shell.hpp"
 #include "TemplateFile.hpp"
 #include "WebCheckDialog.hpp"
@@ -234,6 +236,11 @@ void OnshapePanel::on_message(wxWebViewEvent &event)
         return;
     }
     test_log("page", raw);
+    std::string id;
+    if (!m_test_script.empty() && ::Onslicer::read_test_action(raw, id, note)) {
+        later([this, id, note] { test_action(id, note); });
+        return;
+    }
     const HostMessage message = ::Onslicer::parse_host_message(raw);
     // Not from inside the web view's own event: an action may show a dialog or replace the page.
     later([this, message] { handle(message); });
@@ -262,16 +269,33 @@ void OnshapePanel::handle(const HostMessage &message)
         break;
     case HostMessage::Ready:
         m_page_ready = true;
-        send(::Onslicer::ready_message(message.id));
+        send(::Onslicer::ready_message(message.id, can_change_parts()));
         send(::Onslicer::theme_message(m_dark));
         report_project(true);
         run_test_script();
         return;
     case HostMessage::OpenProject: problem = open_project(message.path); break;
     case HostMessage::SaveTemplate: problem = save_template(message.path); break;
-    // Not in the methods that ready_message() lists.
-    case HostMessage::ReloadLinked: problem = "This version of the app cannot update parts yet."; break;
-    case HostMessage::AddParts: problem = "This version of the app cannot add parts yet."; break;
+    case HostMessage::ReloadLinked:
+    case HostMessage::AddParts:
+        problem = why_not(*wxGetApp().plater(), message);
+        if (problem.empty())
+            later([this, message] {
+                Plater           &plater = *wxGetApp().plater();
+                const std::string late   = why_not(plater, message); // it may have changed since
+                if (!late.empty()) {
+                    std::vector<::Onslicer::LinkOutcome> outcomes;
+                    for (const auto &update : message.updates)
+                        outcomes.push_back({ update.link_id, "failed", late });
+                    for (const auto &part : message.parts)
+                        outcomes.push_back({ part.link["id"].get<std::string>(), "failed", late });
+                    send(::Onslicer::apply_result_message(message.path, outcomes));
+                    return;
+                }
+                send(message.type == HostMessage::AddParts ? add_parts(plater, message) : reload_linked(plater, message));
+                report_project(false);
+            });
+        break;
     case HostMessage::Notify: notify(message.level, message.title, message.text); break;
     case HostMessage::Focus:
         select_tab();
@@ -301,6 +325,41 @@ void OnshapePanel::run_test_script()
     }
     const std::string script((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     WebView::RunScript(m_browser, from_u8(::Onslicer::wrap_test_script(script)), true);
+}
+
+static nlohmann::json describe(Plater &plater)
+{
+    const Model   &model   = plater.model();
+    const auto     numbers = [](const Vec3d &v) { return nlohmann::json{ v.x(), v.y(), v.z() }; };
+    nlohmann::json objects = nlohmann::json::array();
+    for (size_t index = 0; index < model.objects.size(); ++index) {
+        const ModelObject *object = model.objects[index];
+        nlohmann::json parts = nlohmann::json::array(), copies = nlohmann::json::array();
+        for (const ModelVolume *volume : object->volumes)
+            parts.push_back({ { "name", volume->name }, { "offset", numbers(volume->get_offset()) }, { "size", numbers(volume->mesh().bounding_box().size()) }, { "inFile", numbers(volume->source.mesh_offset) } });
+        for (size_t i = 0; i < object->instances.size(); ++i) {
+            const BoundingBoxf3 box = object->instance_bounding_box(i);
+            copies.push_back({ { "min", numbers(box.min) }, { "max", numbers(box.max) }, { "plate", plater.get_partplate_list().find_instance(int(index), int(i)) } });
+        }
+        objects.push_back({ { "name", object->name }, { "parts", parts }, { "copies", copies } });
+    }
+    return objects;
+}
+
+void OnshapePanel::test_action(const std::string &id, const std::string &action)
+{
+    Plater        *plater = wxGetApp().plater();
+    nlohmann::json message = ::Onslicer::result_message(id, true);
+    if (action == "undo")
+        plater->undo();
+    else if (action == "redo")
+        plater->redo();
+    else if (action == "save" && !plater->get_project_filename(".3mf").empty()) // else it asks for a name
+        plater->save_project();
+    else if (action != "objects")
+        message = ::Onslicer::result_message(id, false, "unknown action, or not possible now");
+    message["value"] = describe(*plater);
+    send(message);
 }
 
 void OnshapePanel::test_log(const char *who, const std::string &text)

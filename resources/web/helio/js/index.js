@@ -1,5 +1,5 @@
 function IsInSlicer() {
-    let bMatch = navigator.userAgent.match(RegExp('Onslicer', 'i'));
+    let bMatch = navigator.userAgent.match(RegExp('Onslicer', 'i')); // fork code
 
     return bMatch;
 }
