@@ -28,7 +28,8 @@ namespace Slic3r { namespace Recut {
 
 // ---- Reasons and policy --------------------------------------------------------------------
 
-enum class Level { Silent, Warn, Refuse };
+// Ask: the user has to choose between two results. Plan again with the choice, see Options::moved_part.
+enum class Level { Silent, Warn, Ask, Refuse };
 
 // Why a plan warns or refuses, or a call failed. to_string() gives a stable code for logs and scripts.
 enum class Reason {
@@ -51,7 +52,8 @@ enum class Reason {
     // About the new source
     AnotherPart,          // too little of the surface is where it was: other part, frame or unit
     SurfaceChanged,       // still the same part, but much of its surface is not where it was
-    PartMoved,            // the part moved in its file
+    PartMoved,            // the part moved in its file; level Ask as long as Options::moved_part is Ask
+    PartGrew,             // looks like a move by `value` mm, but some of it stayed: taken as growth, the cut stays in place
     NewBodies,            // the file has bodies that the old solid did not have
     BodyMissing,          // a body of the old solid is gone
     SourceNotClosed,      // the new solid has open edges
@@ -66,15 +68,14 @@ enum class Reason {
     SectionChanged,       // the cut face covers another area
     ShellCount,           // the piece has another number of separate bodies
     VolumeChanged,
-    ConnectorSticksOut,
+    ConnectorSticksOut,   // it no longer fits into the cut face and is removed from both pieces
     ConnectorNearEdge,
-    ConnectorRelocate,    // ConnectorPolicy::Relocate is not implemented
 };
 const char *to_string(Reason reason);
 const char *to_string(Level level);
 
-enum class MovedPart { KeepPlane, FollowPart };           // the plane stays in CAD, or moves along with the part
-enum class ConnectorPolicy { Keep, Refuse, Relocate };    // for connectors that no longer fit
+// When the whole part moved in its file: the plane stays in CAD, or moves along with the part.
+enum class MovedPart { Ask, KeepPlane, FollowPart };
 // For bodies of the file that the old one did not have. Auto keeps them, unless the part is only recognized without them.
 enum class NewBodyPolicy { Auto, Keep, Drop };
 // Where a cut plane is when the part changed. Stored with every cut.
@@ -94,13 +95,14 @@ struct Options
     double moved_min_agreement { 0.6 };      // share of the old surface that lies on the new one after the move
     double moved_min_gain { 0.05 };          // and how much better than without a move
     double moved_distance { 0.05 };          // "on" for the two above
+    double moved_max_stayed { 0.02 };        // more than this of the faces across the move is where it was: it only grew
+    double stayed_distance { 0.01 };         // "where it was" for the above
     double body_min_agreement { 0.5 };       // share of the surface of a body that is on the old solid, to be part of it
     // Tolerances of the geometry
     double plane_snap { 0.0015 };            // vertices this close to a plane are moved onto it, see clip()
     double same_vertex { 1e-4 };             // import and export change vertices by float noise only
     // Behaviour
-    MovedPart       moved_part { MovedPart::KeepPlane };
-    ConnectorPolicy connectors { ConnectorPolicy::Keep };
+    MovedPart       moved_part { MovedPart::Ask };
     NewBodyPolicy   new_bodies { NewBodyPolicy::Auto };
     // Replaces default_level(). Silent keeps the finding in the plan. The reasons that make a refresh
     // impossible, see can_override(), stay at Refuse.
@@ -197,6 +199,7 @@ struct Journal
     int                schema { CurrentSchema };
     std::vector<Solid> solids;
     std::vector<Op>    ops;
+    std::string        id;                                       // random, tells projects apart; copies share it
 };
 // Everything a project stores. `solids` holds the exact meshes that were cut, in CAD coordinates, by content id.
 struct Recipe
@@ -317,6 +320,7 @@ struct Finding
     Reason      reason;
     Level       level { Level::Silent };
     int         solid { -1 }, op { -1 }, output { -1 };         // what it is about, or -1
+    int         connector { -1 };                               // index in Op::connectors
     double      value { 0. }, limit { 0. };                     // when the reason has a number
     std::string object_name;
 };
@@ -325,6 +329,7 @@ struct PiecePlan
 {
     ObjectID             object_id, volume_id;
     std::string          object_name;
+    int                  solid { -1 };
     int                  op { -1 }, output { -1 };
     int                  generation { -1 };                     // which one the volume shows now
     Fingerprint          current;                               // of the mesh that will be replaced
@@ -341,33 +346,55 @@ struct SolidPlan
     std::optional<Vec3d> moved;                                 // set when the part moved in its file
     Vec3d                follow { Vec3d::Zero() };
 };
+// A connector volume that a refresh removes. All volumes of a connector go together, in every copy of both
+// pieces. The dowels that are objects of their own stay.
+struct DroppedConnector
+{
+    ObjectID object_id, volume_id;
+    size_t   object { 0 }, volume { 0 };                        // indices in the model that was planned
+    size_t   finding { 0 };                                     // index in RefreshPlan::findings
+};
+// A connector that the project still has, next to the pieces that are refreshed.
+struct ConnectorPlan
+{
+    int         op { -1 }, connector { -1 };
+    std::string name;                                           // of its volume, "Connector-1"
+    bool        dropped { false };
+};
 struct RefreshPlan
 {
     Level                  level { Level::Silent };             // highest level of all findings
     std::vector<Finding>   findings;
     std::vector<SolidPlan> solids;                              // empty when nothing changed
     std::vector<PiecePlan> pieces;
+    std::vector<ConnectorPlan>    connectors;
+    std::vector<DroppedConnector> dropped;
     std::string            journal;                             // the journal this was planned with
     bool has(Reason reason) const;
-    bool can_apply() const { return level != Level::Refuse && !pieces.empty(); }
+    bool can_apply() const { return level < Level::Ask && !pieces.empty(); }
 };
 
+// The whole part moved in its file, edited or not: the displacement that puts clearly more of the old surface on the
+// new one than no displacement does. Nothing for a part that only grew. Also works for parts that were never cut.
+// `grew` is set to a displacement that was found and rejected because of that.
+std::optional<Vec3d> frame_shift(const indexed_triangle_set &old_solid, const indexed_triangle_set &new_file, const Options &options = {}, std::optional<Vec3d> *grew = nullptr);
+
 // Changes nothing. Plans every recorded solid that comes from one of `files`; the others are left alone.
-// A plan with level Refuse still has all pieces that could be computed, for a preview.
+// A plan with level Ask or Refuse still has all pieces that could be computed, for a preview.
 RefreshPlan plan_refresh(const Model &model, const Recipe &recipe, const SourceFiles &files, const Options &options = {});
 
 struct ApplyResult
 {
     bool                  ok { false };
     std::optional<Reason> error;
-    std::vector<std::pair<size_t, size_t>> changed;             // (object index, volume index)
+    std::vector<std::pair<size_t, size_t>> changed;             // (object index, volume index), as they were when planned
 };
 // One or two plain sentences for a dialog or a terminal, in English.
 std::string describe(const Finding &finding, const RefreshPlan &plan);
 
 // All pieces or none: when it fails, model and recipe are as before. Changes in a volume: mesh, matrix, paint,
-// source.mesh_offset, part guid when it had another one, ObjectID, convex hull. Objects, instances and the order of
-// objects and volumes stay as they are.
+// source.mesh_offset, part guid when it had another one, ObjectID, convex hull. The volumes in RefreshPlan::dropped
+// are removed. Objects, instances, all other volumes and their order stay as they are.
 ApplyResult apply_refresh(Model &model, Recipe &recipe, const RefreshPlan &plan, const Options &options = {});
 
 }} // namespace Slic3r::Recut

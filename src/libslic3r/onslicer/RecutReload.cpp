@@ -95,6 +95,31 @@ CutSources sources_at_cut(const ModelObject &before, const std::function<std::st
     return out;
 }
 
+bool is_full_path_of_file(const std::string &path)
+{
+    boost::system::error_code ec;
+    return !path.empty() && boost::filesystem::path(path).is_absolute() && boost::filesystem::is_regular_file(path, ec);
+}
+
+bool is_beside(const std::string &project_file, const std::string &path)
+{
+    if (project_file.empty() || path.empty())
+        return false;
+    boost::system::error_code ec;
+    return boost::filesystem::equivalent(boost::filesystem::path(project_file).parent_path(), boost::filesystem::path(path).parent_path(), ec) && !ec;
+}
+
+SourcePath find_source_file(const std::string &project_file, const std::string &source, const std::string &remembered)
+{
+    const std::string name = file_name_of(source);
+    if (!project_file.empty() && !name.empty())
+        if (const std::string path = (boost::filesystem::path(project_file).parent_path() / name).string(); is_full_path_of_file(path))
+            return { path, true };
+    if (is_full_path_of_file(remembered))
+        return { remembered, is_beside(project_file, remembered) };
+    return {};
+}
+
 // ---- Pieces --------------------------------------------------------------------------------
 
 bool may_be_piece(const Journal &journal, const ModelVolume &volume)
@@ -158,39 +183,79 @@ static std::string list(const std::vector<std::string> &lines, size_t most)
     return out;
 }
 
-Question question(const RefreshPlan &plan, const Recipe &recipe)
+// All findings of one level, each thing once.
+static std::vector<std::string> findings_of(const RefreshPlan &plan, const Recipe &recipe, Level level, std::optional<Reason> without = {})
 {
-    Question out;
-    // The worst level only, each thing once.
     std::vector<std::string> lines;
-    bool                     insist = true;
     for (const Finding &f : plan.findings) {
-        if (f.level != plan.level || (f.level == Level::Silent && f.reason != Reason::Unchanged))
+        if (f.level != level || (level == Level::Silent && f.reason != Reason::Unchanged) || (without && f.reason == *without))
             continue;
-        insist &= can_override(f.reason);
         if (std::string line = about(f, plan, recipe); std::find(lines.begin(), lines.end(), line) == lines.end())
             lines.push_back(std::move(line));
     }
+    return lines;
+}
 
-    if (plan.level == Level::Refuse) {
-        out.ask  = plan.has(Reason::NothingToRefresh) ? Ask::Nothing : insist ? Ask::Override : Ask::Refuse;
-        out.text = list(lines, 8);
-        return out;
-    }
-    if (plan.pieces.empty()) {
-        out.ask  = plan.has(Reason::Unchanged) ? Ask::Unchanged : Ask::Nothing;
-        out.text = list(lines, 8);
-        return out;
-    }
-    if (plan.level == Level::Silent) {
-        out.ask = Ask::Apply;
-        return out;
-    }
-    std::vector<std::string> pieces;
+static std::string pieces_of(const RefreshPlan &plan)
+{
+    std::vector<std::string> lines;
     for (const PiecePlan &p : plan.pieces)
-        pieces.push_back(p.object_name + ": " + size_of(p.current, p.mesh, p.signals.volume_new));
-    out.ask  = Ask::Confirm;
-    out.text = list(lines, 8) + "\nPieces:\n" + list(pieces, 8);
+        lines.push_back(p.object_name + ": " + size_of(p.current, p.mesh, p.signals.volume_new));
+    std::string kept, removed;
+    for (const ConnectorPlan &c : plan.connectors) {
+        std::string &names = c.dropped ? removed : kept;
+        names += (names.empty() ? "" : ", ") + c.name;
+    }
+    return std::string(plan.connectors.empty() ? "\nPieces:\n" : "\nPieces, without their connectors:\n") + list(lines, 8) +
+           (kept.empty() ? "" : "Connectors kept: " + kept + "\n") + (removed.empty() ? "" : "Connectors removed: " + removed + "\n");
+}
+
+static std::string from_elsewhere(const UsedFiles &files)
+{
+    std::vector<std::string> lines;
+    for (const auto &[name, file] : files)
+        if (!file.beside)
+            lines.push_back(file_name_of(name) + " is not in the folder of this project. This file is used: " + file.path);
+    return list(lines, 8);
+}
+
+Question question(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles &files)
+{
+    Question          out;
+    const std::string elsewhere = from_elsewhere(files), lines = elsewhere + list(findings_of(plan, recipe, plan.level), 8);
+    out.text = lines;
+    if (plan.level == Level::Refuse) {
+        const bool insist = std::all_of(plan.findings.begin(), plan.findings.end(), [](const Finding &f) { return f.level != Level::Refuse || can_override(f.reason); });
+        out.ask = plan.has(Reason::NothingToRefresh) ? Ask::Nothing : insist ? Ask::Override : Ask::Refuse;
+    } else if (plan.level == Level::Ask)
+        out.ask = Ask::Choose;
+    else if (plan.pieces.empty())
+        out.ask = plan.has(Reason::Unchanged) ? Ask::Unchanged : Ask::Nothing;
+    else if (plan.level == Level::Silent && elsewhere.empty())
+        out = { Ask::Apply, "" };
+    else
+        out = { Ask::Confirm, lines + pieces_of(plan) };
+    return out;
+}
+
+Choice choice(const RefreshPlan &keep, const RefreshPlan &follow, const Recipe &recipe, const UsedFiles &files)
+{
+    Choice out;
+    out.moved = from_elsewhere(files);
+    for (const Finding &f : keep.findings)
+        if (f.reason == Reason::PartMoved)
+            out.moved += about(f, keep, recipe) + "\n";
+    // Everything but the move, worst first: one of them may even be impossible.
+    auto text = [&recipe](const RefreshPlan &plan) {
+        std::vector<std::string> lines = findings_of(plan, recipe, Level::Refuse, Reason::PartMoved);
+        for (std::string &line : lines)
+            line = "Not possible: " + line;
+        for (std::string &line : findings_of(plan, recipe, Level::Warn, Reason::PartMoved))
+            lines.push_back(std::move(line));
+        return list(lines, 5) + pieces_of(plan);
+    };
+    out.keep   = text(keep);
+    out.follow = text(follow);
     return out;
 }
 
@@ -211,7 +276,16 @@ std::string report(const RefreshPlan &plan, const Recipe &recipe)
     for (const std::string &file : files)
         out += (out.empty() ? "Reloaded " : ", ") + file;
     const size_t n = plan.pieces.size();
-    return out + ": " + std::to_string(n) + (n == 1 ? " cut piece updated." : " cut pieces updated.");
+    out += ": " + std::to_string(n) + (n == 1 ? " cut piece updated." : " cut pieces updated.");
+    std::string removed;
+    for (const ConnectorPlan &c : plan.connectors)
+        if (c.dropped)
+            removed += (removed.empty() ? " Connectors removed: " : ", ") + c.name;
+    out += removed.empty() ? "" : removed + ".";
+    for (const Finding &f : plan.findings)
+        if (f.reason == Reason::PartGrew)
+            out += " " + about(f, plan, recipe);
+    return out;
 }
 
 }} // namespace Slic3r::Recut
