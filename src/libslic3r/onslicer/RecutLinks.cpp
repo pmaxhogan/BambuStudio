@@ -404,7 +404,11 @@ static bool has_bodies(const std::optional<indexed_triangle_set> &mesh) { return
 static bool is_body_of(const ModelVolume &v, const indexed_triangle_set &file, const Options &options)
 {
     const std::optional<Located> at = locate_in_file(v.mesh().its, file, Vec3d::Zero(), options.same_vertex);
-    return at && !at->whole_file;
+    if (at)
+        return !at->whole_file;
+    // One of several equal bodies.
+    const BodyMatch match = match_bodies({ &v }, file, "").front();
+    return match.unsure || (!match.bodies.empty() && !match.whole);
 }
 
 // The parts without a record that look split off from the file of the link. `kept` has several bodies, or is not known.

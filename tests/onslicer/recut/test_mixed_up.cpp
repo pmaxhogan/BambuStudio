@@ -482,8 +482,8 @@ TEST_CASE("A body that is gone is told also when nothing else is left", "[recut]
     REQUIRE(plan.has(Reason::BodyGone));
     const CR::Question q = CR::question(plan, project.recipe);
     INFO(q.text);
-    CHECK(q.ask != CR::Ask::Nothing);
-    CHECK(q.ask != CR::Ask::Apply);
+    CHECK(q.ask == CR::Ask::Refuse); // "The parts cannot be reloaded:"
+    CHECK(q.text.find("The body of this piece is no longer in the part.") != std::string::npos);
 }
 
 TEST_CASE("A support blocker in the hole of a connector stays when the connector is dropped", "[recut][connectors][drop]")
@@ -563,5 +563,24 @@ TEST_CASE("A record that the program cannot have written is refused", "[recut][j
         REQUIRE(at[matrix].size() == 12);
         at[matrix] = std::vector<double>(12, 0.);
         CHECK_FALSE(CR::from_json(bad.dump()));
+    }
+    // Each dovetail cut can make three cells of one.
+    for (const auto &[mode, length, fine] : { std::make_tuple("groove", 8, true), std::make_tuple("groove", 9, false), std::make_tuple("groove", 40, false), std::make_tuple("planar", 200, true),
+                                              std::make_tuple("planar", 201, false), std::make_tuple("planar", 100000, false) }) {
+        nlohmann::json bad = good, cut = good["ops"][1];
+        cut["mode"]        = mode;
+        cut["inputs"]      = nlohmann::json::array({ good["ops"][1]["inputs"][0] });
+        cut["outputs"]     = nlohmann::json::array({ good["ops"][1]["outputs"][0] });
+        cut["rotation"]    = std::vector<double> { 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0. };
+        cut["groove"]      = { { "depth", 5. }, { "width", 10. }, { "flaps_angle", 1. }, { "angle", 0. }, { "depth_tolerance", 0.1 }, { "width_tolerance", 0.1 } };
+        bad["ops"]         = nlohmann::json::array();
+        for (int i = 0; i < length; ++i) {
+            cut["inputs"][0]["solid"]  = i == 0 ? 0 : -1;
+            cut["inputs"][0]["op"]     = i - 1;
+            cut["inputs"][0]["output"] = i == 0 ? -1 : 0;
+            bad["ops"].push_back(cut);
+        }
+        INFO(mode << " " << length);
+        CHECK(CR::from_json(bad.dump()).has_value() == fine);
     }
 }
