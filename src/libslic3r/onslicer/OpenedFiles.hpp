@@ -1,9 +1,8 @@
 #ifndef slic3r_onslicer_OpenedFiles_hpp_
 #define slic3r_onslicer_OpenedFiles_hpp_
 
-// The model files that were opened since the program started. A project can name any path as the source of a part, also
-// one on somebody's server, and even to look whether that file exists contacts the server. So a path that is read
-// without a click that says so has to be one of these.
+// The model files that were opened since the program started. The fork's code reads a path that comes from a project only
+// when it is one of these, or when the user clicked for it.
 
 #include <string>
 
