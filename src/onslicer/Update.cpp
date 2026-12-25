@@ -1200,8 +1200,10 @@ private:
         for (size_t o = 0; o < m_project.objects().size(); ++o)
             for (size_t i = 0; i < object(o).instances.size(); ++i)
                 copies.push_back({ o, i, object_box(object(o), m_before.boxes[o][i]), object_box(object(o), m_after.boxes[o][i]) });
+        // Objects that touch, like the two halves of a straight cut, do not overlap, whichever way their numbers are rounded.
         const auto overlap = [](const BoundingBoxf3 &a, const BoundingBoxf3 &b) {
-            return a.min.x() < b.max.x() && b.min.x() < a.max.x() && a.min.y() < b.max.y() && b.min.y() < a.max.y();
+            constexpr double Touch = 0.01; // mm
+            return a.min.x() + Touch < b.max.x() && b.min.x() + Touch < a.max.x() && a.min.y() + Touch < b.max.y() && b.min.y() + Touch < a.max.y();
         };
         for (size_t a = 0; a < copies.size(); ++a) {
             const Copy &copy = copies[a];
