@@ -16,6 +16,7 @@ upstream file differs from the merged upstream tag and is not listed here (`onsl
 | src/slic3r/GUI/Plater.cpp | include block | `#include "onslicer/RecutGui.hpp"` | |
 | src/slic3r/GUI/Plater.cpp | Plater::priv::reload_from_disk | `Onslicer::Reload cut_parts(*q, get_selection()); if (cut_parts.done()) return;` | First line. Cuts the new file again for recorded pieces. The normal reload then sees only the other volumes, until the function ends. |
 | src/slic3r/GUI/Plater.cpp | Plater::priv::can_reload_from_disk | `if (Onslicer::can_reload(model, get_selection())) return true;` | First line. Upstream turns the menu item off for cut objects. |
+| src/slic3r/GUI/Plater.cpp | Plater::priv::replace_volume_with_stl | `Onslicer::PartsReplaced replaced(*q);` | First line. When the function ends, a plate whose parts changed is sliced again, and what the project says about the part follows to the new volume. |
 | src/slic3r/GUI/Plater.cpp | Plater::apply_cut_object_to_model | `Onslicer::record_cut(*this, obj_idx, cut_objects);` | First line, because the function then deletes the object that was cut. |
 | src/slic3r/GUI/Gizmos/GLGizmoAdvancedCut.cpp | include block | `#include "slic3r/GUI/onslicer/RecutGui.hpp"` | |
 | src/slic3r/GUI/Gizmos/GLGizmoAdvancedCut.cpp | GLGizmoAdvancedCut::perform_cut | `Onslicer::note_cut(...)` | Before apply_connectors_in_model(), which uses up the connectors. Only the gizmo knows the plane, the groove and the connectors. |

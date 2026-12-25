@@ -16005,6 +16005,7 @@ void Plater::priv::update_sla_scene()
 
 bool Plater::priv::replace_volume_with_stl(int object_idx, int volume_idx, const fs::path& new_path, const std::string& snapshot)
 {
+    Onslicer::PartsReplaced replaced(*q); // fork code
     const std::string path = new_path.string();
     wxBusyCursor wait;
 
