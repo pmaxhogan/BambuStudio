@@ -45,6 +45,8 @@ public:
 
     // `forget_revision`: nobody said which revision of the source the new mesh is.
     void set_applied(int link, const Json &fingerprint, const Slic3r::Vec3d &center, const std::string &source_entry, const std::string &by, bool forget_revision);
+    // Takes back what a caller says about a part that was not updated after all: the entry of `before`, if there is one.
+    void restore(int link, const LinkData &before);
     void bind(int link, const std::vector<PartRef> &parts);
     void bind_pieces(int link, const Json &pieces);
 

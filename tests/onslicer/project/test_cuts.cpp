@@ -1,9 +1,11 @@
 // Pieces that the cut of the app made, in projects that the app wrote.
 #include "fixtures.hpp"
 
+#include "../changed_part_cases.hpp"
 #include "../recut/recut_utils.hpp"
 
 #include "onslicer/Inspect.hpp"
+#include "onslicer/LinkData.hpp"
 #include "onslicer/Update.hpp"
 
 using namespace Fixtures;
@@ -19,6 +21,8 @@ struct Cut2
     std::string file_key = File;
     bool paint = false;
     bool dowel = true;
+    Vec3d at = { 42., 25., 6. }; // in the file
+    double lost = 0; // mm between the cut and its connectors, as after somebody moved them by hand
 };
 
 // As the app does.
@@ -49,7 +53,7 @@ std::string make_cut_project(const Folder &folder, const std::string &name, cons
     pose.translation()             = Vec3d(100., 90., 40.);
     object->instances.front()->set_transformation(Geometry::Transformation(pose));
     Recut::CutCall call;
-    call.C          = RT::plane_at(pose.linear() * Vec3d(42., 25., 6.), RT::without_offset(pose) * RT::rotation_to(Vec3d(1., 0.1, 0.2).normalized()));
+    call.C          = RT::plane_at(pose.linear() * how.at, RT::without_offset(pose) * RT::rotation_to(Vec3d(1., 0.1, 0.2).normalized()));
     call.attributes = RT::Attrs(RT::Attr::KeepUpper) | RT::Attr::KeepLower | RT::Attr::CreateDowels;
     if (how.dowel) {
         call.connectors = { RT::connector(CutConnectorType::Dowel, call.C * Vec3d(0., 0., 0.), 1., 3., 0.1) };
@@ -65,6 +69,10 @@ std::string make_cut_project(const Folder &folder, const std::string &name, cons
             for (int i = 0; i < int(o->volumes.front()->mesh().its.indices.size()); ++i)
                 o->volumes.front()->supported_facets.set_triangle_from_string(i, "4");
 
+    for (ModelObject *o : project.model.objects)
+        for (ModelVolume *v : o->volumes)
+            if (v->cut_info.is_connector && how.lost != 0)
+                v->translate(Vec3d(how.lost, how.lost, how.lost));
     return save(project.model, folder.file(name));
 }
 
@@ -210,6 +218,7 @@ TEST_CASE("Pieces without a record need the mesh that was cut", "[onslicer][cuts
     Cut2         how;
     how.recorded              = false;
     how.dowel                 = GENERATE(true, false); // without one the app does not mark the pieces
+    how.lost                  = how.dowel ? GENERATE(0., 4.) : 0.;
     const std::string project = make_cut_project(folder, "p.3mf", RT::bracket(), how);
     const auto        old     = contents(project);
     UpdateOptions     options = replace(folder.stl(File, changed_part()));
@@ -228,17 +237,17 @@ TEST_CASE("Pieces without a record need the mesh that was cut", "[onslicer][cuts
     INFO(result.dump(1));
     REQUIRE(result["status"] == "written");
     CHECK(finding(result, "cut-inferred-cut"));
-    CHECK((finding(result, "connectors-unchecked") != nullptr) == how.dowel);
+    CHECK((finding(result, "connectors-unchecked") != nullptr) == (how.lost > 0));
     check_pieces(folder, result["backup"], project, result, how);
-    // From now on there is a record, which still does not know the connectors.
+    // From now on there is a record.
     options.old_meshes.clear();
     result = update(project, options);
     CHECK(result["status"] == "unchanged");
     CHECK_FALSE(finding(result, "connectors-unchecked"));
     result = update(project, replace(folder.stl(File, RT::bracket(), "old")));
     CHECK(result["status"] == "written");
-    CHECK(finding(result, "cut-inferred-cut"));
-    CHECK((finding(result, "connectors-unchecked") != nullptr) == how.dowel);
+    CHECK((*finding(result, "cut-inferred-cut"))["level"] == "info"); // said once
+    CHECK((finding(result, "connectors-unchecked") != nullptr) == (how.lost > 0));
 }
 
 TEST_CASE("Links know the pieces that were cut from their mesh", "[onslicer][cuts]")
@@ -387,6 +396,205 @@ TEST_CASE("A cut part that was moved inside its file is a question", "[onslicer]
     const double same = volume_of(Loaded(make_cut_project(folder, "fresh.3mf", changed_part())), 0);
     CHECK(volumes[1] == Approx(same).epsilon(1e-3));
     CHECK(std::abs(volumes[0] - same) > 0.05 * same);
+}
+
+namespace {
+
+// A block around the cut plane of make_cut_project().
+indexed_triangle_set cut_block(double x = 60, double y = 40, double z = 20) { return RT::box({ 10., 5., 0. }, { 10. + x, 5. + y, z }); }
+
+std::string links_of(const std::vector<std::string> &files, const std::string &sig)
+{
+    Json links = Json::array();
+    for (const std::string &file : files)
+        links.push_back(Json{ { "id", "l_" + std::to_string(links.size()) }, { "mesh_file", file }, { "applied", { { "sig", sig } } } });
+    return Json{ { "schema", "onslicer.link/1" }, { "project_id", "p_1" }, { "links", links } }.dump();
+}
+
+} // namespace
+
+TEST_CASE("A clear edit of a cut part that is known by guid is no question", "[onslicer][cuts]")
+{
+    const Folder      folder;
+    Cut2              how;
+    how.dowel                 = false;
+    const std::string project = make_cut_project(folder, "p.3mf", cut_block(), how);
+    const std::string guid    = "guid:" + Project(project).objects()[0].parts[0].uuid;
+    // Thicker, longer, and with a hole. By the share of the surface that stayed some of them look like another part.
+    const auto        hole    = its_make_cylinder(4., 40., PI / 18.);
+    const auto        edit    = GENERATE_COPY(values<indexed_triangle_set>({ cut_block(60, 40, 22), cut_block(60, 48, 20), cut_block(66, 44, 22), RT::operator-(cut_block(), RT::moved(hole, Vec3d(20., 15., -5.))) }));
+    const Json        result  = update(project, replace(folder.stl(File, edit), guid));
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    REQUIRE(result["cuts"].size() == 1);
+    CHECK(result["cuts"][0]["reasons"].empty());
+    CHECK(result["cuts"][0]["parts"].size() == 2);
+    CHECK(volume_of(Loaded(project), 0) + volume_of(Loaded(project), 1) == Approx(std::abs(fingerprint(edit).volume)).epsilon(1e-3));
+}
+
+TEST_CASE("A cut part that changed very much is a question", "[onslicer][cuts]")
+{
+    const Folder      folder;
+    Cut2              how;
+    how.dowel                 = false;
+    const std::string project = make_cut_project(folder, "p.3mf", cut_block(), how);
+    const std::string guid    = "guid:" + Project(project).objects()[0].parts[0].uuid;
+    // Also a whole part, which nobody has to ask about.
+    UpdateOptions add;
+    add.additions        = { { folder.stl("cube.stl", block({ 0, 0, 0 }, { 20, 20, 20 })), 1 } };
+    add.extras.link_data = links_of({ File, "cube.stl" }, "e:old");
+    REQUIRE(update(project, add)["status"] == "written");
+    const Project     before(project);
+    const auto        old  = contents(project);
+    const Loaded      was(project);
+
+    auto twice = cut_block();
+    for (stl_vertex &v : twice.vertices)
+        v *= 2.f;
+    const std::string big = folder.stl(File, twice);
+    CHECK(update(project, replace(big))["status"] == "refused"); // the name alone may be a coincidence
+
+    UpdateOptions options    = replace(big, guid);
+    options.extras.link_data = links_of({ File, "cube.stl" }, "e:new");
+    options.replacements.push_back({ folder.stl("cube.stl", block({ 0, 0, 0 }, { 40, 40, 40 })), "guid:" + before.objects()[2].parts[0].uuid });
+    const Json result = update(project, options);
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "needs-decision");
+    CHECK(contents(project) == old);
+    const Json &decision = result["decision"];
+    CHECK(decision["about"] == "unsure");
+    CHECK(decision["option"] == "--when-unsure");
+    CHECK(decision["choices"]["apply"]["status"] == "planned");
+    CHECK(decision["choices"]["skip"]["status"] == "planned");
+    REQUIRE(decision["unsure"].size() == 1);
+    const Json &unsure = decision["unsure"][0];
+    CHECK(unsure["link"] == "l_0");
+    CHECK(unsure["mesh_file"] == File);
+    CHECK(unsure["reasons"] == Json::array({ "cut-large-change" }));
+    CHECK(unsure["parts"].size() == 2);
+    CHECK(unsure["size_before"][0].get<double>() == Approx(60.));
+    CHECK(unsure["size_after"][0].get<double>() == Approx(120.));
+    CHECK(unsure["stayed"].get<double>() < 0.7);
+    REQUIRE(unsure["planes"].size() >= 1);
+    for (const Json &plane : unsure["planes"]) {
+        CHECK(plane["offset_before"].get<double>() == Approx(plane["offset_after"].get<double>()));
+        for (const char *range : { "range_before", "range_after" }) {
+            CHECK(plane[range][0].get<double>() < plane["offset_before"].get<double>());
+            CHECK(plane[range][1].get<double>() > plane["offset_before"].get<double>());
+        }
+    }
+
+    const bool apply      = GENERATE(true, false);
+    options.policy.unsure = apply ? "apply" : "skip";
+    const Json answered   = update(project, options);
+    INFO(answered.dump(1));
+    REQUIRE(answered["status"] == "written");
+    CHECK(answered["level"] == "warn");
+    CHECK(answered.count("decision") == 0);
+    CHECK((finding(answered, "cut-large-change") != nullptr) == apply);
+    CHECK((finding(answered, "cut-skipped") != nullptr) == !apply);
+    CHECK(finding(answered, "different-part")); // the cube, which is replaced in both cases
+    const Loaded is(project);
+    CHECK(volume_of(is, 2) == Approx(64000.));
+    const double pieces = volume_of(is, 0) + volume_of(is, 1);
+    CHECK(pieces == Approx(apply ? 8 * 48000. : 48000.).epsilon(1e-3));
+    const Json links = Json::parse(contents(project).at(LinkDataEntry))["links"];
+    CHECK(links[0]["applied"]["sig"] == (apply ? "e:new" : "e:old"));
+    CHECK(links[1]["applied"]["sig"] == "e:new");
+    if (apply)
+        CHECK(answered["skipped"].empty());
+    else {
+        CHECK(answered["skipped"] == Json::array({ Json{ { "link", "l_0" }, { "mesh_file", File } } }));
+        CHECK(answered["cuts"].empty());
+        CHECK(world(is, 0) == world(was, 0));
+    }
+}
+
+TEST_CASE("The tool asks about the same changes as the app", "[onslicer][cuts]")
+{
+    for (const ChangedPart::Case &c : ChangedPart::cases())
+        for (const bool is_cut : { false, true }) {
+            INFO(c.name << (is_cut ? ", cut" : ""));
+            const Folder folder;
+            Cut2         how;
+            how.dowel                  = false;
+            how.at                     = c.cut;
+            const std::string project  = is_cut ? make_cut_project(folder, "p.3mf", c.before, how) : make_project(folder, "p.3mf", { { "part", { { File, c.before } }, { on_bed(c.before, place({ 60, 60, 0 })) } } });
+            UpdateOptions     options  = replace(folder.stl(File, c.after), "guid:" + Project(project).objects()[0].parts[0].uuid);
+            const Recut::Level expected = is_cut ? c.pieces : c.uncut;
+            if (!is_cut)
+                options.old_meshes = { { folder.stl(File, c.before, "old"), {} } };
+            Json result = update(project, options);
+            // Other warnings, such as a new volume, do not count here.
+            const Json *large = finding(result, is_cut ? "cut-large-change" : "different-part");
+            CHECK((large != nullptr) == (expected != Recut::Level::Silent));
+            CHECK(result["status"] == (expected == Recut::Level::Ask ? "needs-decision" : "written"));
+            if (expected == Recut::Level::Ask) {
+                options.policy.unsure = "apply";
+                result                = update(project, options);
+                CHECK(result["level"] == "warn");
+            }
+            INFO(result.dump(1));
+            REQUIRE(result["status"] == "written");
+            const Loaded is(project);
+            CHECK(volume_of(is, 0) + (is_cut ? volume_of(is, 1) : 0.) == Approx(std::abs(fingerprint(c.after).volume)).epsilon(2e-3));
+        }
+}
+
+TEST_CASE("Nothing is left to do when the only part is skipped", "[onslicer][cuts]")
+{
+    const Folder      folder;
+    Cut2              how;
+    how.dowel                 = false;
+    const std::string project = make_cut_project(folder, "p.3mf", cut_block(), how);
+    const auto        old     = contents(project);
+    UpdateOptions     options = replace(folder.stl(File, cut_block(200, 150, 90)), "guid:" + Project(project).objects()[0].parts[0].uuid);
+    options.policy.unsure     = "skip";
+    const Json result         = update(project, options);
+    INFO(result.dump(1));
+    CHECK(result["status"] == "unchanged");
+    CHECK(result["level"] == "warn");
+    CHECK(result["skipped"].size() == 1);
+    CHECK(contents(project) == old);
+}
+
+TEST_CASE("The question about a move comes before the one about a doubt", "[onslicer][cuts]")
+{
+    const Folder      folder;
+    Cut2              how;
+    how.dowel                 = false;
+    const std::string project = make_cut_project(folder, "p.3mf", RT::bracket(), how);
+    auto              moved   = changed_part();
+    its_transform(moved, Transform3d(Eigen::Translation3d(Vec3d(15, 0, 0))));
+    UpdateOptions options = replace(folder.stl(File, moved), "guid:" + Project(project).objects()[0].parts[0].uuid);
+    options.policy.apply("min_fit", "1"); // everything is doubtful
+    options.policy.apply("clear_change", "0");
+    Json result = update(project, options);
+    REQUIRE(result["status"] == "needs-decision");
+    CHECK(result["decision"]["about"] == "moved");
+    CHECK(result["decision"]["choices"]["follow"]["status"] == "planned");
+    options.policy.moved = "follow";
+    result               = update(project, options);
+    REQUIRE(result["status"] == "needs-decision");
+    CHECK(result["decision"]["about"] == "unsure");
+    options.policy.unsure = "apply";
+    CHECK(update(project, options)["status"] == "written");
+}
+
+TEST_CASE("A cut that does not meet the new part is refused", "[onslicer][cuts]")
+{
+    const Folder      folder;
+    Cut2              how;
+    how.dowel                 = false;
+    const std::string project = make_cut_project(folder, "p.3mf", cut_block(), how);
+    const auto        old     = contents(project);
+    UpdateOptions     options = replace(folder.stl(File, cut_block(12, 40, 20)), "guid:" + Project(project).objects()[0].parts[0].uuid);
+    options.policy.unsure     = GENERATE(as<std::string>{}, "ask", "apply");
+    const Json result         = update(project, options);
+    INFO(result.dump(1));
+    CHECK(result["status"] == "refused");
+    CHECK(finding(result, "cut-piece-empty"));
+    CHECK(contents(project) == old);
 }
 
 TEST_CASE("Connectors that no longer fit are removed", "[onslicer][cuts]")
