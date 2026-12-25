@@ -171,6 +171,7 @@ TEST_CASE("Pieces of a recorded cut are cut again", "[onslicer][cuts]")
     CHECK(result["parts"][0]["action"] == "cut");
     CHECK(result["parts"][0]["mesh_file"] == how.file_key);
     check_pieces(folder, result["backup"], project, result, how);
+    CHECK_FALSE(finding(result, "connectors-unchecked"));
 
     // Only the pieces, the record and the new solid.
     for (const std::string &entry : changed_entries(result["backup"], project)) {
@@ -227,11 +228,17 @@ TEST_CASE("Pieces without a record need the mesh that was cut", "[onslicer][cuts
     INFO(result.dump(1));
     REQUIRE(result["status"] == "written");
     CHECK(finding(result, "cut-inferred-cut"));
+    CHECK((finding(result, "connectors-unchecked") != nullptr) == how.dowel);
     check_pieces(folder, result["backup"], project, result, how);
-    // From now on there is a record.
+    // From now on there is a record, which still does not know the connectors.
     options.old_meshes.clear();
-    CHECK(update(project, options)["status"] == "unchanged");
-    CHECK(update(project, replace(folder.stl(File, RT::bracket(), "old")))["status"] == "written");
+    result = update(project, options);
+    CHECK(result["status"] == "unchanged");
+    CHECK_FALSE(finding(result, "connectors-unchecked"));
+    result = update(project, replace(folder.stl(File, RT::bracket(), "old")));
+    CHECK(result["status"] == "written");
+    CHECK(finding(result, "cut-inferred-cut"));
+    CHECK((finding(result, "connectors-unchecked") != nullptr) == how.dowel);
 }
 
 TEST_CASE("Links know the pieces that were cut from their mesh", "[onslicer][cuts]")
