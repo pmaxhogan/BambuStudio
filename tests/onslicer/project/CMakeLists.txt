@@ -23,6 +23,9 @@ set_property(TARGET onslicer_project_tests PROPERTY FOLDER "tests")
 add_test(NAME onslicer_project_tests COMMAND onslicer_project_tests ${CATCH_EXTRA_ARGS})
 
 add_dependencies(onslicer_project_tests onslicer-cli)
+if (TARGET onslicer_link_check)
+    add_dependencies(onslicer_project_tests onslicer_link_check)
+endif ()
 add_test(NAME onslicer_cli_starts COMMAND onslicer-cli --help)
 # On a project that was made on another computer. Both must end with exit code 0.
 add_test(NAME onslicer_cli_inspects COMMAND onslicer-cli inspect ${CMAKE_CURRENT_SOURCE_DIR}/sample/sample.3mf)
