@@ -65,7 +65,6 @@ Recut::Options options_of(const Policy &policy)
     out.new_bodies              = policy.cut_new_bodies == "keep" ? Recut::NewBodyPolicy::Keep : policy.cut_new_bodies == "drop" ? Recut::NewBodyPolicy::Drop : Recut::NewBodyPolicy::Auto;
     // The re-cut code decides how bad something is. Here are only the answers to its questions, and what the caller sets.
     out.levels[Recut::Reason::PartMoved] = Recut::Level::Silent; // the question is asked in refresh_cuts()
-    out.levels[Recut::Reason::BodyAdded] = Recut::Level::Refuse; // the project would need a new part
     // Without an answer both doubts are a question, also when one reading of an old cut is likely.
     for (const Recut::Reason reason : Doubts)
         out.levels[reason] = policy.unsure == "apply" ? Recut::Level::Warn : Recut::Level::Ask;
@@ -319,8 +318,6 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
                                     out.moved.back().pieces.emplace_back(o, v);
             }
         std::string words = f.reason == Recut::Reason::BodyNotFound ? "the changed part could not be matched to the cut part: it cannot be told which body of the new file it is" : Recut::describe(f, plan);
-        if (f.reason == Recut::Reason::BodyAdded)
-            words = "the new mesh file has new separate bodies (" + std::to_string(int(f.value)) + "), which would have to become parts of the object that was split; onslicer-cli cannot add them, so update this project in the app";
         // The one that was taken, by its number in `readings`.
         if (f.reason == Recut::Reason::InferredAmbiguous && !out.asks)
             for (const CutSummary &solid : out.solids)
@@ -360,9 +357,41 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
         for (const ModelVolume *volume : object->volumes)
             before.back().emplace_back(volume, volume->get_matrix());
     }
+    // In the order in which apply_refresh() adds them.
+    for (const Recut::NewBody &body : plan.new_bodies)
+        for (const auto &[object_id, volume_id] : body.next_to)
+            for (size_t o = 0; o < model.objects.size(); ++o)
+                for (size_t v = 0; model.objects[o]->id() == object_id && v < model.objects[o]->volumes.size(); ++v)
+                    if (model.objects[o]->volumes[v]->id() == volume_id) {
+                        out.added.emplace_back();
+                        out.added.back().object  = o;
+                        out.added.back().next_to = v;
+                        out.added.back().name    = body.name;
+                    }
+    std::set<size_t> extended;
+    for (const AddedBody &added : out.added)
+        extended.insert(added.object);
     const Recut::ApplyResult applied = Recut::apply_refresh(model, recipe, plan, options);
-    if (!applied.ok || applied.changed.size() != plan.pieces.size() || !applied.extended.empty())
+    if (!applied.ok || applied.changed.size() != plan.pieces.size() || applied.extended != extended)
         throw Error(std::string("cannot cut again: ") + (applied.error ? Recut::to_string(*applied.error) : "unexpected result"));
+    for (const size_t o : extended) {
+        const ModelVolumePtrs &volumes = model.objects[o]->volumes;
+        size_t                 at      = volumes.size() - size_t(std::count_if(out.added.begin(), out.added.end(), [o](const AddedBody &added) { return added.object == o; }));
+        for (AddedBody &added : out.added) {
+            if (added.object != o)
+                continue;
+            const ModelVolume &volume = *volumes.at(at++);
+            if (volume.name != added.name)
+                throw Error("cannot cut again: the new parts have another order");
+            added.guid            = volume.part_guid();
+            added.mesh.name       = volume.name;
+            added.mesh.its        = volume.mesh().its;
+            added.mesh.center     = volume.source.mesh_offset;
+            added.mesh.volume     = std::abs(fingerprint(added.mesh.its).volume);
+            added.mesh.open_edges = its_num_open_edges(added.mesh.its);
+            added.relative        = before[o][added.next_to].second.inverse() * volume.get_matrix();
+        }
+    }
     const Recut::SaveResult saved = Recut::save_recipe(model, recipe);
     if (!saved.ok)
         throw Error("cannot write the record of the cuts");

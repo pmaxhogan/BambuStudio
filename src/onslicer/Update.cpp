@@ -203,6 +203,7 @@ public:
             out["skipped"].back()["reason"]   = skipped.reason;
             out["skipped"].back()["readings"] = skipped.readings;
         }
+        out["new_parts"] = Json::array();
         out["added"]    = Json::array();
         out["policy"]   = m_policy.to_json();
         out["findings"] = m_findings.json();
@@ -228,6 +229,7 @@ public:
             // Also in a dry run, so that everything that can go wrong does.
             target().check_paths();
             write_entries();
+            out["new_parts"] = m_new_parts;
             out["added"]    = m_new.empty() ? Json::array() : new_objects_json(m_new, m_places, *m_grid);
             out["findings"] = m_findings.json();
             out["entries"]  = entries_json();
@@ -495,7 +497,7 @@ private:
                      { "follow", cut ? "The cut moves along with the part, so it goes through the same place of the part as before." : "The part moves on the plate as it did in the CAD file." } };
     }
 
-    static constexpr const char *ChoiceKeys[] = { "status", "level", "parts", "objects", "dropped_connectors", "cuts", "skipped", "added", "findings" };
+    static constexpr const char *ChoiceKeys[] = { "status", "level", "parts", "objects", "dropped_connectors", "cuts", "skipped", "new_parts", "added", "findings" };
 
     Json link_and_file(const std::string &recorded) const
     {
@@ -728,6 +730,8 @@ private:
                     by_object[o].emplace_back(p, &c);
         for (const DroppedConnector &d : m_cuts.dropped)
             by_object[d.object];
+        for (const AddedBody &a : m_cuts.added)
+            by_object[a.object];
         m_before = describe(m_project);
         m_after  = m_before;
         for (const Object &obj : m_project.objects()) {
@@ -756,7 +760,14 @@ private:
                 if (!is_dropped(o, p))
                     left.push_back(p);
             }
-            if (!single && left.size() == 1) {
+            // They lie where they do in the file, seen from their neighbour before it changed.
+            std::vector<AddedPart> added;
+            for (const AddedBody &a : m_cuts.added)
+                if (a.object == o)
+                    added.push_back({ &a, obj.parts.at(a.next_to).transform * a.relative });
+            if (single && !added.empty())
+                throw Error("a new body has no object to go to: " + obj.name);
+            if (!single && left.size() == 1 && added.empty()) {
                 frame = parts[left.front()].translation();
                 parts[left.front()].translation().setZero();
             }
@@ -775,6 +786,8 @@ private:
                 for (size_t p = 0; p < boxes.size(); ++p)
                     if (is_dropped(o, p))
                         boxes[p] = BoundingBoxf3();
+                for (const AddedPart &a : added)
+                    boxes.push_back(box_of(a.body->mesh.its, instances[i] * a.transform));
                 const auto [low_before, high_before] = heights_of(obj, m_before.boxes[o][i]);
                 const auto [low_after, high_after]   = heights_of(obj, boxes);
                 double raise                         = 0;
@@ -791,6 +804,9 @@ private:
             for (const auto &[p, c] : changes)
                 if (c->write_mesh)
                     m_after.triangles[o][p] = c->source->its.indices.size();
+            for (const AddedPart &a : added)
+                m_after.triangles[o].push_back(a.body->mesh.its.indices.size());
+            m_added_parts.insert(m_added_parts.end(), added.begin(), added.end());
 
             m_instances[o] = instances;
             // Root model: places of the parts.
@@ -933,6 +949,88 @@ private:
             m_findings.add("plates-moved", "with one more plate the app arranges the plates in another way, and the objects moved along with theirs", Json{ { "plates", m_grid->count } });
     }
 
+    void find_ids()
+    {
+        if (const XmlElement *resources = m_project.root().child("resources"))
+            for (const XmlElement *o : resources->all("object"))
+                m_ids.id = std::max(m_ids.id, std::atoi(o->value("id").c_str()) + 1);
+        for (const Object &o : m_project.objects()) {
+            for (const Part &part : o.parts)
+                m_ids.id = std::max(m_ids.id, part.id + 1);
+            for (const Instance &i : o.instances)
+                m_ids.identify = std::max(m_ids.identify, i.identify + 1);
+        }
+    }
+
+    bool is_taken(const std::string &entry) const { return m_project.zip().has(entry) || m_zip.add.count(entry) > 0; }
+
+    // New parts at the end of their objects, as the app would add them.
+    void write_added_parts()
+    {
+        const std::string &root_text = m_project.root_text(), &config_text = m_project.config_text();
+        std::map<std::string, MeshKey> meshes; // by guid
+        std::map<size_t, int>          count;
+        for (const AddedPart &added : m_added_parts) {
+            const AddedBody  &body       = *added.body;
+            const Object     &obj        = object(body.object);
+            const Part       &next_to    = obj.parts.at(body.next_to);
+            const XmlElement *components = obj.element ? obj.element->child("components") : nullptr;
+            if (!components || obj.nested || !next_to.config)
+                throw Error("cannot add a part to " + obj.name);
+            auto mesh = meshes.find(body.guid);
+            if (mesh == meshes.end()) {
+                MeshKey key{ {}, m_ids.id++ };
+                do
+                    key.entry = "3D/Objects/object_" + std::to_string(m_ids.entry++) + ".model";
+                while (is_taken(key.entry));
+                m_zip.add[key.entry] = mesh_model(key.id, mesh_to_xml(body.mesh.its));
+                m_relationships += relationship(key.entry, body.guid);
+                mesh = meshes.emplace(body.guid, key).first;
+            }
+            const std::string id = std::to_string(mesh->second.id);
+            append_to(m_root_edits, root_text, *components, "    <component p:path=\"/" + mesh->second.entry + "\" objectid=\"" + id + "\" p:UUID=\"" + new_uuid() + "\" transform=\"" + matrix_to_3mf(added.transform) + "\"/>\n");
+
+            std::string rows = "    <part id=\"" + id + "\" subtype=\"" + xml_escape(next_to.type) + "\" uuid=\"" + xml_escape(body.guid) + "\">\n      <metadata key=\"name\" value=\"" + xml_escape(body.name) +
+                               "\"/>\n      <metadata key=\"matrix\" value=\"" + matrix_to_config(added.transform) + "\"/>\n";
+            for (const Setting &s : next_to.settings)
+                if (s.key != "name" && s.key != "matrix" && s.key.rfind("source_", 0) != 0)
+                    rows += "      <metadata key=\"" + xml_escape(s.key) + "\" value=\"" + xml_escape(s.value) + "\"/>\n";
+            const std::string triangles = std::to_string(body.mesh.its.indices.size());
+            append_to(m_config_edits, config_text, *obj.config, rows + "      <mesh_stat face_count=\"" + triangles + "\" edges_fixed=\"0\" degenerate_facets=\"0\" facets_removed=\"0\" facets_reversed=\"0\" backwards_edges=\"0\"/>\n    </part>\n");
+
+            const size_t dropped  = size_t(std::count_if(m_cuts.dropped.begin(), m_cuts.dropped.end(), [&body](const DroppedConnector &d) { return d.object == body.object; }));
+            const size_t position = obj.parts.size() - dropped + size_t(count[body.object]++);
+            // The assembly view can have a place for each part. Without one, the part would stand apart from its neighbour there.
+            if (const XmlElement *assemble = m_project.config().child("assemble"))
+                for (const XmlElement *item : assemble->all("assemble_item"))
+                    if (std::atoi(item->value("object_id").c_str()) == obj.id && item->attribute("volume_id") && std::atoi(item->value("volume_id").c_str()) == int(body.next_to))
+                        append_to(m_config_edits, config_text, *assemble, "   <assemble_item object_id=\"" + std::to_string(obj.id) + "\" volume_id=\"" + std::to_string(position) + "\" transform=\"" +
+                                                                              matrix_to_3mf(matrix_from_3mf(item->value("transform")) * body.relative) + "\"/>\n  ");
+            m_new_parts.push_back(Json{ { "object_id", obj.id }, { "part", position }, { "name", body.name }, { "guid", body.guid }, { "next_to", next_to.uuid }, { "mesh_entry", mesh->second.entry },
+                                        { "triangles", body.mesh.its.indices.size() }, { "center", to_json(body.mesh.center) }, { "size", to_json(box_of(body.mesh.its).size()) } });
+        }
+    }
+
+    // After both kinds of new meshes.
+    void write_relationships()
+    {
+        if (m_relationships.empty())
+            return;
+        if (!m_project.root().attribute("xmlns:p")) { // the meshes are in the model itself
+            set_attribute(m_root_edits, m_project.root_text(), m_project.root(), "xmlns:p", "http://schemas.microsoft.com/3dmanufacturing/production/2015/06");
+            const std::string required = m_project.root().value("requiredextensions");
+            set_attribute(m_root_edits, m_project.root_text(), m_project.root(), "requiredextensions", required.empty() ? "p" : required + " p");
+        }
+        static const std::string Rels = "3D/_rels/3dmodel.model.rels";
+        if (m_project.zip().has(Rels)) {
+            const std::string rels = m_project.zip().read(Rels);
+            TextEdits         edits;
+            append_to(edits, rels, *parse_xml(rels), m_relationships);
+            m_zip.replace[real_name(Rels)] = edits.apply(rels);
+        } else
+            m_zip.add[Rels] = RelsHead + m_relationships + "</Relationships>\n";
+    }
+
     // Returns the plates from 1 that get something.
     std::set<int> write_additions()
     {
@@ -940,33 +1038,12 @@ private:
         const XmlElement  *resources = m_project.root().child("resources"), *build = m_project.root().child("build");
         if (!resources || !build)
             throw Error("the model has no resources or no build section");
-        NewIds ids;
-        for (const XmlElement *o : resources->all("object"))
-            ids.id = std::max(ids.id, std::atoi(o->value("id").c_str()) + 1);
-        for (const Object &o : m_project.objects()) {
-            for (const Part &part : o.parts)
-                ids.id = std::max(ids.id, part.id + 1);
-            for (const Instance &i : o.instances)
-                ids.identify = std::max(ids.identify, i.identify + 1);
-        }
-        const NewObjectsText text = write_new_objects(m_new, m_places, *m_grid, ids, [this](const std::string &entry) { return m_project.zip().has(entry); });
+        const NewObjectsText text = write_new_objects(m_new, m_places, *m_grid, m_ids, [this](const std::string &entry) { return is_taken(entry); });
         for (const auto &[name, data] : text.entries)
             m_zip.add[name] = data;
         append_to(m_root_edits, root_text, *resources, text.resources);
         append_to(m_root_edits, root_text, *build, text.build);
-        if (!m_project.root().attribute("xmlns:p")) { // the meshes are in the model itself
-            set_attribute(m_root_edits, root_text, m_project.root(), "xmlns:p", "http://schemas.microsoft.com/3dmanufacturing/production/2015/06");
-            const std::string required = m_project.root().value("requiredextensions");
-            set_attribute(m_root_edits, root_text, m_project.root(), "requiredextensions", required.empty() ? "p" : required + " p");
-        }
-        static const std::string Rels = "3D/_rels/3dmodel.model.rels";
-        if (m_project.zip().has(Rels)) {
-            const std::string rels = m_project.zip().read(Rels);
-            TextEdits         edits;
-            append_to(edits, rels, *parse_xml(rels), text.relationships);
-            m_zip.replace[real_name(Rels)] = edits.apply(rels);
-        } else
-            m_zip.add[Rels] = RelsHead + text.relationships + "</Relationships>\n";
+        m_relationships += text.relationships;
 
         const auto plates = m_project.config().all("plate");
         if (plates.empty())
@@ -996,18 +1073,30 @@ private:
         return out;
     }
 
-    static std::pair<double, double> heights_of(const Object &obj, const std::vector<BoundingBoxf3> &boxes)
+    std::pair<double, double> heights_of(const Object &obj, const std::vector<BoundingBoxf3> &boxes) const
     {
         const BoundingBoxf3 box = object_box(obj, boxes);
         return { box.min.z(), box.max.z() };
     }
 
+    // Also of a new part, which comes after the old ones.
+    const std::string &type_of(const Object &obj, size_t part) const
+    {
+        if (part < obj.parts.size())
+            return obj.parts[part].type;
+        size_t n = part - obj.parts.size();
+        for (const AddedBody &a : m_cuts.added)
+            if (&object(a.object) == &obj && n-- == 0)
+                return obj.parts.at(a.next_to).type;
+        throw Error("a part is missing in " + obj.name);
+    }
+
     // Of the parts that are printed.
-    static BoundingBoxf3 object_box(const Object &obj, const std::vector<BoundingBoxf3> &boxes)
+    BoundingBoxf3 object_box(const Object &obj, const std::vector<BoundingBoxf3> &boxes) const
     {
         BoundingBoxf3 out;
         for (size_t p = 0; p < boxes.size(); ++p)
-            if (obj.parts[p].type == "normal_part" && boxes[p].defined)
+            if (type_of(obj, p) == "normal_part" && boxes[p].defined)
                 out.merge(boxes[p]);
         if (!out.defined)
             for (const BoundingBoxf3 &box : boxes)
@@ -1021,6 +1110,11 @@ private:
         return std::any_of(m_cuts.dropped.begin(), m_cuts.dropped.end(), [&](const DroppedConnector &d) { return d.object == o && d.part == p; });
     }
 
+    bool has_added(size_t o) const
+    {
+        return std::any_of(m_cuts.added.begin(), m_cuts.added.end(), [o](const AddedBody &a) { return a.object == o; });
+    }
+
     // Takes the settings of parts out that are no longer in the object, and counts the others anew.
     void drop_parts(size_t o, const std::vector<size_t> &left)
     {
@@ -1031,7 +1125,7 @@ private:
                 m_config_edits.replace(config->whole, "");
         }
         // The loader forgets the filament of a part that is alone.
-        if (const Setting *own = left.size() == 1 ? obj.parts[left.front()].setting("extruder") : nullptr; own && std::atoi(own->value.c_str()) > 0)
+        if (const Setting *own = left.size() == 1 && !has_added(o) ? obj.parts[left.front()].setting("extruder") : nullptr; own && std::atoi(own->value.c_str()) > 0)
             set_rows(m_config_edits, m_project.config_text(), *obj.config, { { "extruder", own->value } });
 
         if (!m_project.zip().has(CutInformationEntry))
@@ -1105,6 +1199,9 @@ private:
         for (size_t p = 0; p < obj.parts.size(); ++p)
             if (is_dropped(position, p))
                 delta -= long(m_before.triangles[position][p]);
+        for (const AddedBody &a : m_cuts.added)
+            if (a.object == position)
+                delta += long(a.mesh.its.indices.size());
         if (delta != 0)
             for (const XmlElement *m : obj.config->all("metadata"))
                 if (const XmlAttribute *count = m->attribute("face_count"))
@@ -1289,8 +1386,14 @@ private:
         for (const auto &[name, entry] : entries)
             m_zip.replace[real_name(name)] = entry.second.apply(entry.first);
 
+        for (const AddedBody &a : m_cuts.added)
+            for (const Instance &i : object(a.object).instances)
+                plates.insert(i.plate);
+        find_ids();
+        write_added_parts();
         if (!m_new.empty())
             plates.merge(write_additions());
+        write_relationships();
         remove_gcode(plates);
         Extras given = m_options.extras;
         update_links(given);
@@ -1388,6 +1491,8 @@ private:
                     if (whole && (m_links.find({ part.uuid, part.name }) == link || is_changed_for(link, part.mesh)))
                         parts.push_back({ part.uuid, part.name });
                 }
+            for (const AddedBody &added : m_cuts.added)
+                guids.insert(added.guid);
             links.bind(link, parts);
             Json pieces = Json::array();
             for (const RecordedPiece &piece : journal.pieces)
@@ -1575,6 +1680,15 @@ private:
     Json                         m_objects_json = Json::array();
     std::vector<NewObject>       m_new;
     std::vector<Place>           m_places; // for each copy of them
+    struct AddedPart
+    {
+        const AddedBody *body;
+        Transform3d      transform; // in the object
+    };
+    std::vector<AddedPart>       m_added_parts;
+    Json                         m_new_parts = Json::array();
+    NewIds                       m_ids;
+    std::string                  m_relationships; // of the root model to new meshes
     std::optional<PlateGrid>     m_grid;   // with the new plates
 };
 

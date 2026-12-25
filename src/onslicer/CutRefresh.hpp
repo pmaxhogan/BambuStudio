@@ -61,6 +61,15 @@ struct CutPiece
     std::string   guid;
     Json          report;
 };
+// A body that the new mesh file has and the old one did not have, for an object whose parts are the bodies of one split.
+// The app puts it at the end of the object, with the settings of one of these parts.
+struct AddedBody
+{
+    size_t              object = 0, next_to = 0; // next_to: the part
+    std::string         name, guid;              // the copies of an object have parts with the same guid
+    SourceMesh          mesh;                    // centered
+    Slic3r::Transform3d relative = Slic3r::Transform3d::Identity(); // to the part before the update
+};
 // A solid that was moved as a whole inside its file.
 struct MovedCut
 {
@@ -96,6 +105,7 @@ struct CutRefresh
     std::vector<CutSummary>            solids;
     std::map<std::string, SkippedCut>  skipped; // by file in the record
     std::vector<CutPiece>              pieces; // empty when refused or unchanged
+    std::vector<AddedBody>             added;  // in the order of the parts they become
     std::set<std::pair<size_t, size_t>> kept;           // parts of a split whose body is gone; they stay as they are
     std::set<std::pair<size_t, size_t>> not_reproduced; // unrecorded pieces that do not come from their old mesh
     bool                               refused   = false; // the findings say why
