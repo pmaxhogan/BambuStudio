@@ -62,16 +62,16 @@ Recut::Options options_of(const Policy &policy)
     out.clear_stretch           = policy.clear_change;
     out.moved_part              = policy.moved == "follow" ? Recut::MovedPart::FollowPart : policy.moved == "stay" ? Recut::MovedPart::KeepPlane : Recut::MovedPart::Ask;
     out.new_bodies              = policy.cut_new_bodies == "keep" ? Recut::NewBodyPolicy::Keep : policy.cut_new_bodies == "drop" ? Recut::NewBodyPolicy::Drop : Recut::NewBodyPolicy::Auto;
-    for (const Recut::Reason reason : cut_reasons()) {
-        const std::string level = Findings::level_of(cut_code(reason), policy);
-        out.levels[reason]      = level == "info" ? Recut::Level::Silent : level == "warn" ? Recut::Level::Warn : Recut::Level::Refuse;
-    }
-    // Without a level of ours the re-cut code tells a part that was only stretched, which is no reason to warn.
-    if (!policy.levels.count(cut_code(Recut::Reason::SurfaceChanged)))
-        out.levels.erase(Recut::Reason::SurfaceChanged);
-    for (const Recut::Reason reason : Doubts)
-        if (!policy.levels.count(cut_code(reason)))
-            out.levels[reason] = policy.unsure == "apply" ? Recut::Level::Warn : Recut::Level::Ask;
+    // The re-cut code decides how bad something is. Here are only the answers to its questions, and what the caller sets.
+    out.levels[Recut::Reason::PartMoved] = Recut::Level::Silent; // the question is asked in refresh_cuts()
+    if (policy.unsure == "apply")
+        for (const Recut::Reason reason : Doubts)
+            out.levels[reason] = Recut::Level::Warn;
+    else // the program can ask here, because its caller sees all parts at once
+        out.levels[Recut::Reason::InferredAmbiguous] = Recut::Level::Ask;
+    for (const Recut::Reason reason : cut_reasons())
+        if (const auto set = policy.levels.find(cut_code(reason)); set != policy.levels.end())
+            out.levels[reason] = set->second == "info" ? Recut::Level::Silent : set->second == "warn" ? Recut::Level::Warn : Recut::Level::Refuse;
     return out;
 }
 
@@ -111,6 +111,12 @@ static void report_unchecked_connectors(const Model &model, const Project &proje
             findings.add("connectors-unchecked", "nobody checked whether the connectors of this piece still fit, and they stay as they are; look at the cut face",
                          Json{ { "object_id", project.objects()[o].id }, { "name", project.objects()[o].name }, { "count", present - checked } });
     }
+}
+
+// Then there is no new shape, and what else the plan says about its size means nothing.
+static bool is_lost(const Recut::RefreshPlan &plan, int solid)
+{
+    return std::any_of(plan.findings.begin(), plan.findings.end(), [solid](const Recut::Finding &f) { return f.solid == solid && f.reason == Recut::Reason::BodyNotFound; });
 }
 
 static std::vector<CutSummary> summarize(const Model &model, const Recut::Recipe &recipe, const Recut::RefreshPlan &plan)
@@ -166,7 +172,7 @@ static std::vector<CutSummary> summarize(const Model &model, const Recut::Recipe
                                 { "planes", planes } };
 
         for (const Recut::Finding &f : plan.findings)
-            if (f.solid == solid.solid && is_doubt(f) && std::count(summary.doubts.begin(), summary.doubts.end(), cut_code(f.reason)) == 0)
+            if (f.solid == solid.solid && is_doubt(f) && !is_lost(plan, f.solid) && std::count(summary.doubts.begin(), summary.doubts.end(), cut_code(f.reason)) == 0)
                 summary.doubts.push_back(cut_code(f.reason));
         out.push_back(std::move(summary));
     }
@@ -218,7 +224,7 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
             if (!out.skipped.insert(file).second)
                 continue;
             given.erase(file);
-            findings.add("cut-skipped", "the cut could end up in the wrong place, so this part stays as it is", Json{ { "file", file }, { "reason", cut_code(f.reason) } });
+            findings.add("cut-skipped", "the cut could end up in the wrong place, so this part stays as it is", Json{ { "file", file }, { "reason", cut_code(is_lost(plan, f.solid) ? Recut::Reason::BodyNotFound : f.reason) } });
         }
         if (!out.skipped.empty()) {
             if (given.empty()) {
@@ -238,6 +244,8 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
             continue;
         if (f.reason == Recut::Reason::Unchanged || f.reason == Recut::Reason::NothingToRefresh)
             continue; // the caller sees that from the pieces
+        if (f.reason == Recut::Reason::LargeChange && is_lost(plan, f.solid))
+            continue;
         Json details = Json::object();
         if (f.solid >= 0)
             details["file"] = recipe.journal.solids[size_t(f.solid)].file;
@@ -259,7 +267,8 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
                                 if (model.objects[o]->volumes[v]->id() == piece.volume_id)
                                     out.moved.back().pieces.emplace_back(o, v);
             }
-        findings.add(cut_code(f.reason), Recut::describe(f, plan), details, f.level == Recut::Level::Ask ? out.asks ? "ask" : "warn" : f.level == Recut::Level::Refuse ? "refuse" : f.level == Recut::Level::Warn ? "warn" : "info");
+        const std::string words = f.reason == Recut::Reason::BodyNotFound ? "the changed part could not be matched to the cut part: it cannot be told which body of the new file it is" : Recut::describe(f, plan);
+        findings.add(cut_code(f.reason), words, details, f.level == Recut::Level::Ask ? out.asks ? "ask" : "warn" : f.level == Recut::Level::Refuse ? "refuse" : f.level == Recut::Level::Warn ? "warn" : "info");
     }
     if (out.asks)
         return out;
