@@ -202,7 +202,7 @@ cmd_prepare() {
   cand=$(git -C "$worktree" rev-parse HEAD)
   output sha "$cand"
 
-  # The network plugin checks the version, so version.inc must stay upstream's.
+  # The fork has upstream's version, unchanged. See FORK.md.
   if [ "$(git rev-parse "$cand:version.inc")" != "$(git rev-parse "$tag_sha:version.inc")" ]; then
     output reason version
     finish_prepare blocked

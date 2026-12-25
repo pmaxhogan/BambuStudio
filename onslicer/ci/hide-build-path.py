@@ -3,15 +3,9 @@
 
   hide-build-path.py <package folder> [build folder]      default: the current folder
 
-The compiler puts it into messages, and OpenSSL uses it: from there it loads openssl.cnf,
-engines and modules at every start of the app, and all of them can name a DLL to run. On a
-PC, D:\\a\\... is a folder that any account may be able to create. The new path is directly
-below System32: only administrators can create a folder there. That is not true for all of
-C:\\Windows (Temp, Tasks, tracing and others are open to every account). It is as long as
-the old one, so nothing moves.
-OpenSSL's option no-autoload-config would not do: curl asks for the file by itself.
-deps/OpenSSL sets the folder of openssl.cnf too, but engines and modules follow --prefix.
-build-mac.sh does the same for macOS, and check-package.py looks at the result.
+The packages of the fork do not name the folder that they were built in. The new path is as
+long as the old one, so nothing moves. deps/OpenSSL sets one of the paths itself, this script
+does the rest. build-mac.sh does the same for macOS, and check-package.py looks at the result.
 """
 import os
 import re

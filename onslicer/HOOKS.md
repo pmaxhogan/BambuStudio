@@ -15,8 +15,8 @@ in the settings folder.
 | deps/CMakeLists.txt | - | `CMAKE_OSX_DEPLOYMENT_TARGET` is only set when it is not given | `BuildMac.sh -t 11.0` must reach the deps: Xcode 27 rejects the 10.15 that upstream forces. Drop it when upstream fixes this. |
 | deps/FREETYPE/FREETYPE.cmake | - | passes the deployment target to the script below | Same reason. |
 | deps/FREETYPE/strip_libfreetype_zlib.sh | - | links with the given deployment target | Same reason. |
-| deps/OpenSSL/OpenSSL.cmake | - | `--openssldir` is a folder that only administrators can create | OpenSSL loads its settings from there at every start of the app, and they can name a DLL to run. Upstream has the build folder there. |
-| deps/wxWidgets/wxWidgets.cmake | - | `GIT_TAG` is a commit, not `master` | Whoever can push to that branch would reach the users of our next release. When upstream changes the line, take its value only if it is a commit or a version tag (`onslicer/ci/FIX-SYNC.md`). |
+| deps/OpenSSL/OpenSSL.cmake | - | `--openssldir` is a folder of the fork's own choice | The fork's own value; on a sync keep ours. onslicer/ci/check-package.py checks it in the packages. |
+| deps/wxWidgets/wxWidgets.cmake | - | `GIT_TAG` is a commit that the fork chose | The fork builds every library from one fixed version. When upstream changes the line, take its value only if it is a commit or a version tag (`onslicer/ci/FIX-SYNC.md`). |
 | resources/web/guide/js/globalapi.js | IsInSlicer | `Onslicer` in place of `BBL-Slicer` | The bundled pages only talk to an app that they know by its user agent. |
 | resources/web/helio/js/index.js | IsInSlicer | `Onslicer` in place of `BBL-Slicer` | The bundled pages only talk to an app that they know by its user agent. |
 | resources/web/include/globalapi.js | IsInSlicer | `Onslicer` in place of `BBL-Slicer` | The bundled pages only talk to an app that they know by its user agent. |
@@ -27,7 +27,7 @@ in the settings folder.
 | src/libslic3r/CMakeLists.txt | - | `include(onslicer/sources.cmake)` | Adds src/libslic3r/onslicer to the library. Before add_library(). |
 | src/libslic3r/GCode.cpp | get_instance_name | the object name goes through `Onslicer::gcode_name()` | Object names are written to G-code as one token on one line: control characters are replaced. Usual names stay as they are. Test: tests/onslicer/model. |
 | src/libslic3r/Model.cpp | includes | `#include "onslicer/OpenedFiles.hpp"` | For the two rows below. |
-| src/libslic3r/Model.cpp | Model::read_from_step | `Recut::note_opened(input_file);` | First line. A cut reads the source of a part again, but only a file that the user opened: a project can name any path. All ways to import a part end in this function or the next. |
+| src/libslic3r/Model.cpp | Model::read_from_step | `Recut::note_opened(input_file);` | First line. The fork notes which files the user opened. Its cuts read only these again. All ways to import a part end in this function or the next. |
 | src/libslic3r/Model.cpp | Model::read_from_file | `Recut::note_opened(input_file);` | First line. Same reason. |
 | src/libslic3r/Model.cpp | Model::get_backup_path | one line that adds a number to the name of the folder | The name has the time in seconds only. Two new projects in one second got one folder, while another thread was still removing it: "Directory not empty", and at the start a crash in the box with that message. Measured: 63 to 94 failures in 300 tries, 0 with this line. Test: tests/onslicer/model. Drop it when upstream fixes this. |
 | src/libslic3r/Preset.cpp | Preset::save, save_info, remove_files | `if (!this->is_project_embedded && !Onslicer::may_change_preset(...)) return ...;` first | In shared mode the presets are the official app's files. What the app does by itself must not change or delete one; what the user does may, after a copy was kept. Every write of a preset file goes through these three. |

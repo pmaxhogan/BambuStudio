@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Every library in deps/ has to come from one fixed version of its source.
 
-A download needs a SHA-256. A git checkout needs a commit or a version tag. A branch is
-refused: whoever can push to it would reach the users of the next release.
+A download needs a SHA-256. A git checkout needs a commit or a version tag, not a branch, so
+that the same commit of the fork always builds the same libraries.
 """
 import pathlib
 import re

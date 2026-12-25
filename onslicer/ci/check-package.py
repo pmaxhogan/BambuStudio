@@ -4,9 +4,8 @@
   check-package.py paths    <zip>...                  no paths with a private account name
   check-package.py identity <zip>...                  the app is Onslicer, not the stock app
                                                       ("-macos-" in the name: the Mac app)
-  check-package.py openssl  <zip>...                  OpenSSL loads nothing from a folder that
-                                                      other accounts can create, and nothing
-                                                      names the build folder
+  check-package.py openssl  <zip>...                  OpenSSL's folders are the ones that the fork
+                                                      sets, and nothing names the build folder
   check-package.py build <version> <number> <zip>...  the updater in it says the same build
                                                       as the manifest. Needs the whole text
                                                       "<version> build <number>" in the file
@@ -25,7 +24,7 @@ WINDOWS_EXE = "onslicer.exe"
 
 # Accounts of GitHub's runners, and what build-mac.sh writes over the real one.
 HARMLESS = re.compile(rb"runner|runneradmin|x+", re.I)
-# Upstream ships these as finished files, with the paths of their makers.
+# Finished files that the fork does not build. Not searched.
 UPSTREAM_FILES = re.compile(r"/(av|sw)[a-z]+-\d+\.dll$|/resources/web/", re.I)
 HOME = re.compile(rb"(?:[A-Za-z]:[\\/]+Users[\\/]+|/Users/)([A-Za-z0-9._-]{1,40})[\\/]")
 
@@ -94,7 +93,7 @@ def check_identity_windows(path):
 
 def check_openssl(zips):
     # From deps/OpenSSL, or written over the path of the build folder by hide-build-path.py
-    # and build-mac.sh. Only administrators can create them.
+    # and build-mac.sh.
     safe = re.compile(rb"C:[\\/]Windows[\\/]System32[\\/]onslicerx*([\\/]|$)|/System/onslicer|/x+/", re.I)
     # GitHub builds in D:\a\<repository>\<repository>. In 8 and in 16 bit characters.
     folder_8 = rb"[A-Z]:[\\/]+a[\\/]+([\w.-]+)[\\/]+\1[\\/]"

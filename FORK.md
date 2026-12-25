@@ -24,9 +24,9 @@ Upstream cuts release tags on branches that are not all merged back to `master`
 2. Fork-owned paths: `FORK.md`, `onslicer/`, `.github/workflows/onslicer-*`,
    `.github/actions/onslicer-*`, and new directories named `onslicer` below `src/` or
    `tests/`. They are ASCII with LF line endings; CI checks the first four.
-3. **Never edit `version.inc`.** `SLIC3R_VERSION` stays byte-identical to upstream: the
-   closed network plugin requires the first 8 characters to match, and the version line
-   would conflict at every sync. The sync refuses a merge that changes it.
+3. **Never edit `version.inc`.** `SLIC3R_VERSION` stays byte-identical to upstream:
+   components that upstream ships for one version expect that version, and the line would
+   conflict at every sync. The sync refuses a merge that changes it.
 4. Never edit upstream's workflow files. They are disabled in this repository with
    `gh workflow disable`; the sync does the same for any that upstream adds.
 5. Do not add a root `.gitattributes`. It would renormalize upstream's files and make
@@ -103,8 +103,8 @@ Every full build ends with a dry run of the release (`release.sh --dry-run`, job
 manifest, but nothing on GitHub changes. A check that no package can pass turns that build red, not the first real release.
 Only the packages count there: a question that GitHub does not answer is a warning.
 
-What the package step checks: `check-package.py` (no account names, no build folder, OpenSSL's folders can only be created
-by administrators, the updater has the build number of the manifest), the app and its helpers start, the updater's list of
+What the package step checks: `check-package.py` (no account names, no build folder, OpenSSL's folders are the ones
+that the fork sets, the updater has the build number of the manifest), the app and its helpers start, the updater's list of
 files is complete, and on Windows a real HTTPS request.
 
 The build number is the number of fork commits (`onslicer/ci/build-number.sh`). It goes up with every push and every
