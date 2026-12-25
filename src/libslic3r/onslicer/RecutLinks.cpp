@@ -578,11 +578,13 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
     }
 
     // Pieces of recorded cuts.
+    const char *only_in_app = "";
     for (const std::string &source : found.sources)
         plan.files[source] = plan.mesh;
     if (!plan.files.empty()) {
         plan.options.moved_part = answers.moved == WhenMoved::Stay ? MovedPart::KeepPlane : answers.moved == WhenMoved::Follow ? MovedPart::FollowPart : MovedPart::Ask;
         plan.refresh            = plan_refresh(model, recipe, plan.files, plan.options);
+        // Nobody but the user can tell, in the app. WhenUnsure::Apply changes nothing then.
         const bool undecided    = std::any_of(plan.refresh.findings.begin(), plan.refresh.findings.end(), [](const Finding &f) { return f.reason == Reason::InferredAmbiguous && f.level == Level::Ask; });
         if (undecided && answers.unsure != WhenUnsure::Ask) {
             std::string message = "The part was left as it is.";
@@ -594,7 +596,9 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
             r.warnings.clear();
             return end(LinkStatus::Declined, message, CutReadingUndecided);
         }
-        if (answers.unsure == WhenUnsure::Apply && plan.refresh.level == Level::Ask && std::any_of(plan.refresh.replaced.begin(), plan.refresh.replaced.end(), [](const ReplacedBody &b) { return !b.likely; })) {
+        const bool replaced     = plan.refresh.level == Level::Ask && std::any_of(plan.refresh.replaced.begin(), plan.refresh.replaced.end(), [](const ReplacedBody &b) { return !b.likely; });
+        only_in_app             = undecided ? CutReadingUndecided : replaced ? BodyUndecided : "";
+        if (answers.unsure == WhenUnsure::Apply && replaced) {
             std::string message = "The part was left as it is.";
             for (const std::string &line : lines_of(plan.refresh, recipe, Level::Ask))
                 message += " " + line;
@@ -664,7 +668,7 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
             return end(LinkStatus::Declined, "The part was left as it is. " + text);
         }
         r.decision = "unsure";
-        return end(LinkStatus::NeedsDecision, text);
+        return end(LinkStatus::NeedsDecision, text, only_in_app);
     }
     if (plan.swaps.empty() && !plan.has_refresh)
         return end(LinkStatus::Unchanged, "The part is up to date.");

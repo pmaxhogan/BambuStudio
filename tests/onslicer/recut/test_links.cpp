@@ -370,6 +370,7 @@ TEST_CASE("An old cut that can be read in several ways is left alone until someb
     const auto asked = p.run(updates);
     CHECK(asked[1].status == LinkStatus::NeedsDecision);
     CHECK(asked[1].decision == "unsure");
+    CHECK(asked[1].code == CR::CutReadingUndecided); // so that nobody offers WhenUnsure::Apply
     const auto r = p.run(updates, { WhenMoved::Stay, WhenUnsure::Apply });
     CHECK(r[0].status == LinkStatus::Updated);
     CHECK(same(whole->volumes[0]->mesh().its, moved(block(42.), -whole->volumes[0]->source.mesh_offset)));
@@ -886,6 +887,7 @@ TEST_CASE("A body is gone and another one is new, by the link", "[recut][links][
     CHECK(r.decision == "unsure");
     CHECK(r.message.find("c.stl_3: The new file has no body like this one, but another one: 12.0 x 10.0 x 9.0 mm before, 34.0 x 34.0 x 16.0 mm now") != std::string::npos);
     CHECK(r.message.find("delete the old one") != std::string::npos);
+    CHECK(r.code == (near_it ? "" : CR::BodyUndecided)); // Apply would change nothing
     CHECK(s.state() == before);
     s.unsure = CR::WhenUnsure::Skip;
     CHECK(s.update(now).status == LinkStatus::Declined);
