@@ -587,6 +587,8 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
                 if ((ok = done.ok))
                     for (const auto &[object, volume] : done.changed)
                         changed.insert(model.objects[object]->id());
+                for (size_t object : done.extended)
+                    changed.insert(model.objects[object]->id());
             }
             for (const PartSwap &swap : plan.swaps)
                 if (ModelVolume *v = ok ? find_volume(model, swap) : nullptr; v && swap_mesh(*v, plan.mesh, swap.c_old, plan.update.file))

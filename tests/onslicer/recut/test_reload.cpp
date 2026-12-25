@@ -198,7 +198,7 @@ TEST_CASE("Cut, then reload the untouched file: nothing to do", "[reload]")
     const CR::RefreshPlan next = app.plan("part.stl", path);
     CHECK(next.level == Level::Silent);
     CHECK(CR::question(next, app.recipe).ask == Ask::Apply);
-    CHECK(CR::report(next, app.recipe) == "Reloaded part.stl: 2 cut pieces updated.");
+    CHECK(CR::report(next, app.recipe) == "Reloaded part.stl: 2 pieces updated.");
     CHECK(CR::apply_refresh(app.model, app.recipe, next).ok);
     CHECK(CR::question(app.plan("part.stl", path), app.recipe).ask == Ask::Unchanged);
 }
@@ -250,7 +250,7 @@ TEST_CASE("Two files with the same name are told apart", "[reload]")
     dir.write("two/part.stl", block(48., 12.));
     const CR::RefreshPlan plan = app.plan("part.stl~2", b);
     CHECK(plan.pieces.size() == 2);
-    CHECK(CR::report(plan, app.recipe) == "Reloaded part.stl: 2 cut pieces updated.");
+    CHECK(CR::report(plan, app.recipe) == "Reloaded part.stl: 2 pieces updated.");
 
     // The same file again keeps its name.
     app.cut(app.import(b), 1., { { "part.stl", a }, { "part.stl~2", b } });

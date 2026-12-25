@@ -54,7 +54,7 @@ std::string describe(const Finding &f, const RefreshPlan &plan)
     switch (f.reason) {
     case Reason::SourceNotFound: return "The object does not come from the given file.";
     case Reason::PlaneNotRigid: return "The cut plane is scaled or skewed.";
-    case Reason::NothingToRefresh: return "No cut piece in this project comes from the given file.";
+    case Reason::NothingToRefresh: return "No piece in this project comes from the given file.";
     case Reason::Unchanged: return "The file gives the same part as before.";
     case Reason::PlanOutdated: return "The project changed in the meantime.";
     case Reason::PlanRefused: return "The refresh was refused.";
@@ -63,6 +63,7 @@ std::string describe(const Finding &f, const RefreshPlan &plan)
     case Reason::SelfCheckFailed: return "The cut could not be reproduced when it was made, so it cannot be repeated.";
     case Reason::AnchorNotSupported: return "The cut plane is set to move with the size of the part. That is not supported yet.";
     case Reason::AnchorUndecided: return "The cut plane stays where it was in the CAD file. Please check that this is what you want.";
+    case Reason::InferredSplit: return "The split was not recorded. The part was found among the bodies of the old file.";
     case Reason::InferredCut: return "The cut was not recorded. Its plane was read off the pieces.";
     case Reason::InferredAmbiguous: return "The piece fits the part in several ways, so its cut could be put in the wrong place.";
     case Reason::StockCutBroken: return "The original cut left a damaged mesh. The refresh repairs it.";
