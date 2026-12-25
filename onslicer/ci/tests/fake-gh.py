@@ -76,7 +76,8 @@ if rest[0] == "api":
     query = rest[1].partition("?")[2]
     parts = url.split("/")[3:]  # without repos/<owner>/<name>
     if parts[:1] == ["issues"] and parts[2:] == ["events"]:
-        answer([i for i in state["issues"] if str(i["number"]) == parts[1]][0].get("events", []), jq)
+        # Newest first: GitHub's documentation names no order.
+        answer([i for i in state["issues"] if str(i["number"]) == parts[1]][0].get("events", [])[::-1], jq)
     elif parts[:1] == ["issues"]:
         answer([i for i in state["issues"] if "labels=" not in query or
                 query.split("labels=")[1].split("&")[0] in [l["name"] for l in i["labels"]]], jq)
@@ -176,7 +177,8 @@ elif what[0] == "issue":
                 if name not in before:
                     issue["labels"].append({"name": name})
                     issue.setdefault("events", []).append(
-                        {"event": "labeled", "label": {"name": name}, "actor": {"login": "github-actions[bot]"}})
+                        {"id": 1000 + len(issue.get("events", [])), "event": "labeled", "label": {"name": name},
+                         "actor": {"login": "github-actions[bot]"}})
         else:
             fail(f"fake-gh: unknown {rest}")
 elif what[0] == "pr":

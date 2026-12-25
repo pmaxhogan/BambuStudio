@@ -38,12 +38,14 @@ find_issue() {
     head -n 1
 }
 
-# Is the approval from this workflow? A label that a person set counts for nothing.
+# Is the approval from a workflow? A label that a person set counts for nothing. Workflows all
+# have the same name here, and only this one sets the label. The highest id is the newest event.
 label_is_ours() {
   local who
   who=$(gh api --paginate "repos/$repo/issues/$1/events?per_page=100" \
-    --jq ".[] | select(.event == \"labeled\" and .label.name == \"$approved\") | .actor.login" | tail -n 1) || exit 1
-  [ "$who" = "github-actions[bot]" ]
+    --jq ".[] | select(.event == \"labeled\" and .label.name == \"$approved\") | \"\(.id) \(.actor.login)\"" |
+    sort -n | tail -n 1) || exit 1
+  [ "${who#* }" = "github-actions[bot]" ]
 }
 
 cmd_check() {
@@ -59,7 +61,10 @@ cmd_check() {
       # Left from a search that failed, or from other patterns.
       found=$(find_issue)
       read -r number state ok old <<< "${found:-}" || true
-      if [ "${state:-}" = open ]; then gh issue close "$number" --repo "$repo" --reason "not planned"; fi
+      if [ "${state:-}" = open ]; then
+        gh issue close "$number" --repo "$repo" --reason "not planned" ||
+          echo "::warning::Issue #$number is not needed any more, but could not be closed."
+      fi
       return 0 ;;
     3) id=$(shasum -a 256 <<< "$list" | cut -c1-16) ;;
     # No list, so there is nothing that somebody could approve.

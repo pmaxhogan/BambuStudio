@@ -308,6 +308,35 @@ class NeedsBuild(unittest.TestCase):
         self.assertEqual(run.stdout.split(), [name for name, built in names.items() if built])
 
 
+    def result(self, old, new):
+        """What needs-build.py says when the list in the workflow has another text."""
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(root + "/onslicer/ci")
+            os.makedirs(root + "/.github/workflows")
+            shutil.copy(os.path.join(CI, "needs-build.py"), root + "/onslicer/ci")
+            with open(os.path.join(CI, "../../.github/workflows/onslicer-ci.yml")) as file:
+                text = file.read()
+            self.assertIn(old, text)
+            with open(root + "/.github/workflows/onslicer-ci.yml", "w") as file:
+                file.write(text.replace(old, new, 1))
+            run = subprocess.run(["python3", root + "/onslicer/ci/needs-build.py"], input="onslicer/ci/dlls.py\nFORK.md\n",
+                                 text=True, capture_output=True)
+            return run.returncode, run.stdout.split()
+
+    def test_a_line_that_it_does_not_understand_is_an_error(self):
+        line = '      - "onslicer/ci/install-cmake.sh"\n'
+        good = (0, ["onslicer/ci/dlls.py"])
+        self.assertEqual(self.result(line, line), good)
+        for new in ("\n" + line, "      # why\n" + line):
+            self.assertEqual(self.result(line, new), good, new)
+        for new in ("      - 'onslicer/ci/install-cmake.sh'\n", "      - onslicer/ci/install-cmake.sh\n",
+                    line.rstrip() + " # why\n", '      - "onslicer/ci/?.sh"\n', '      - "onslicer/ci/a+.sh"\n',
+                    '      - "onslicer/ci/[ab].sh"\n', '      - "**/x.sh"\n', '      - "a/**/x.sh"\n'):
+            code, built = self.result(line, new)
+            self.assertNotEqual(code, 0, new)
+            self.assertEqual(built, [], new)
+
+
 class Approval(Case):
     def held(self, functions=1):
         self.sha = self.new_upstream(functions)
@@ -335,8 +364,10 @@ class Approval(Case):
     def label_by_hand(self):
         issue = self.state["issues"][-1]
         issue["labels"].append({"name": "upstream-reviewed"})
-        issue.setdefault("events", []).append(
-            {"event": "labeled", "label": {"name": "upstream-reviewed"}, "actor": {"login": "owner"}})
+        issue.setdefault("events", [])
+        issue["events"].append(
+            {"id": 1000 + len(issue["events"]), "event": "labeled", "label": {"name": "upstream-reviewed"},
+             "actor": {"login": "owner"}})
 
     def test_4_a_label_set_by_hand_counts_for_nothing(self):
         self.held()
@@ -350,6 +381,30 @@ class Approval(Case):
         self.label_by_hand()
         self.assertEqual(self.approve(self.list_id()), 0, self.output)
         self.assertEqual(self.tags(False), [f"onslicer-v{NEW}-b8"])
+
+    def test_4_the_newest_event_of_the_label_decides(self):
+        self.held()
+        seen = self.list_id()
+        self.state["broken"] = ["release edit"]
+        self.approve(seen)  # a real approval, of which the publishing failed
+        self.state["broken"] = []
+        self.state["issues"][-1]["labels"] = [{"name": "upstream-review"}]
+        self.label_by_hand()
+        self.assertEqual(self.release(self.sha, NEW, 8), 0, self.output)
+        self.assertEqual(self.tags(False), [], self.output)
+
+    def test_7b_a_failed_question_only_postpones_an_approval(self):
+        self.held()
+        seen = self.list_id()
+        later = self.commit({"src/fork.cpp": "4\n"}, "feat: later")
+        self.push()
+        self.assertEqual(self.approve(seen), 0, self.output)
+        self.state["broken"] = ["/events"]
+        self.assertNotEqual(self.release(later, NEW, 9), 0, self.output)
+        self.assertEqual(self.state["issues"][-1]["state"], "closed")
+        self.state["broken"] = []
+        self.assertEqual(self.release(later, NEW, 9), 0, self.output)
+        self.assertEqual(self.tags(False), [f"onslicer-v{NEW}-b9"], self.output)
 
     def test_4_nobody_can_say_who_set_the_label(self):
         self.held()
@@ -385,13 +440,21 @@ class Approval(Case):
         self.assertEqual(self.approve(self.list_id()), 0, self.output)
         self.assertEqual(self.tags(False), [f"onslicer-v{NEW}-b8"])
 
-    def test_4_a_search_that_works_again_and_finds_nothing_closes_the_issue(self):
+    def test_7b_an_issue_that_does_not_close_holds_nothing_back(self):
+        self.test_4_a_search_that_works_again_and_finds_nothing_closes_the_issue("issue close")
+
+    def test_4_a_search_that_works_again_and_finds_nothing_closes_the_issue(self, broken=None):
         self.sha = self.new_upstream(0)
         self.push()
         self.break_the_search(True)
         self.release(self.sha, NEW, 8)
         self.assertEqual((self.tags(False), self.state["issues"][-1]["state"]), ([], "open"))
         self.break_the_search(False)
+        if broken:
+            self.state["broken"] = [broken]
+            self.assertEqual(self.release(self.sha, NEW, 8), 0, self.output)
+            self.assertEqual(self.tags(False), [f"onslicer-v{NEW}-b8"], "nothing to look at")
+            return
         self.assertEqual(self.release(self.sha, NEW, 8), 0, self.output)
         self.assertEqual((self.tags(False), self.state["issues"][-1]["state"]), ([f"onslicer-v{NEW}-b8"], "closed"))
 
