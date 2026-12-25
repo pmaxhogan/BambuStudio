@@ -128,7 +128,8 @@ TEST_CASE("What the user does to a shared preset happens, and the old file is ke
     bundle.filaments.get_edited_preset().config.set_deserialize_strict("nozzle_temperature", "233");
     bundle.filaments.save_current_preset("Mine @Some Printer");
     auto after = look(folder.user);
-    CHECK(after.at("default/filament/Mine @Some Printer.json").find("233") != std::string::npos);
+    // With the quotes: the time in front of the text has only digits.
+    CHECK(after.at("default/filament/Mine @Some Printer.json").find("\"233\"") != std::string::npos);
 
     // It stays the official app's file: no change without the user, and a copy before each change.
     after = look(folder.user);
@@ -147,9 +148,12 @@ TEST_CASE("What the user does to a shared preset happens, and the old file is ke
     CHECK(after.at("default/filament/half.json") == before.at("default/filament/half.json"));
 
     std::vector<std::string> kept;
+    for (const fs::directory_entry &entry : fs::recursive_directory_iterator(folder.own / "onslicer/replaced-presets"))
+        if (fs::is_regular_file(entry.path()))
+            fs::last_write_time(entry.path(), 1798221221); // the numbers below must not be found in it
     for (const auto &[name, text] : look(folder.own / "onslicer/replaced-presets"))
         if (fs::path(name).filename() == "Mine @Some Printer.json")
-            kept.push_back(text.find("221") != std::string::npos ? "221" : text.find("233") != std::string::npos ? "233" : "other");
+            kept.push_back(text.find("\"221\"") != std::string::npos ? "221" : text.find("\"233\"") != std::string::npos ? "233" : "other");
     CHECK(kept == std::vector<std::string>{ "221", "233" });
 }
 
