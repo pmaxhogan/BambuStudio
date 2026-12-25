@@ -1,0 +1,189 @@
+#include <catch2/catch.hpp>
+
+#include "onslicer/handoff/ForkSettings.hpp"
+#include "onslicer/handoff/Handoff.hpp"
+#include "onslicer/handoff/NoPrint.hpp"
+
+#include <boost/filesystem.hpp>
+#include <boost/filesystem/fstream.hpp>
+
+using namespace Slic3r::Onslicer;
+namespace fs = boost::filesystem;
+
+namespace {
+
+struct TempFolder
+{
+    fs::path path = fs::temp_directory_path() / fs::unique_path("onslicer-test-%%%%%%%%");
+    TempFolder() { fs::create_directories(path); }
+    ~TempFolder() { boost::system::error_code ec; fs::remove_all(path, ec); }
+};
+
+System fake_system(Platform platform, std::vector<StudioCandidate> studios, std::optional<std::string> connect, std::vector<Command> *ran)
+{
+    System s;
+    s.platform          = platform;
+    s.own_path          = "/Applications/Fork.app";
+    s.studio_candidates = [studios] { return studios; };
+    s.connect_app       = [connect] { return connect; };
+    s.exists            = [](const std::string &p) { return p.find("missing") == std::string::npos; };
+    s.run               = [ran](const Command &c, std::string &) { ran->push_back(c); return true; };
+    return s;
+}
+
+} // namespace
+
+TEST_CASE("The target setting survives a round trip", "[handoff]")
+{
+    for (Target t : { Target::Ask, Target::Studio, Target::Connect })
+        CHECK(target_from_string(to_string(t)) == t);
+    CHECK(target_from_string("") == Target::Ask);
+    CHECK(target_from_string("something else") == Target::Ask);
+}
+
+TEST_CASE("The Bambu Connect URL is the one on the vendor's page", "[handoff]")
+{
+    CHECK(connect_import_url("/tmp/cube.gcode.3mf", "Cube") == "bambu-connect://import-file?path=%2Ftmp%2Fcube.gcode.3mf&name=Cube&version=1.0.0");
+    CHECK(connect_import_url("C:\\Temp\\a b.gcode.3mf", "a&b=c?#") ==
+          "bambu-connect://import-file?path=C%3A%5CTemp%5Ca%20b.gcode.3mf&name=a%26b%3Dc%3F%23&version=1.0.0");
+}
+
+TEST_CASE("Text is encoded like encodeURIComponent()", "[handoff]")
+{
+    CHECK(encode_uri_component("AZaz09-_.!~*'()") == "AZaz09-_.!~*'()");
+    CHECK(encode_uri_component(" +/%&=;,:@$\"") == "%20%2B%2F%25%26%3D%3B%2C%3A%40%24%22");
+    CHECK(encode_uri_component("\xC3\xBC\xE2\x82\xAC") == "%C3%BC%E2%82%AC");
+}
+
+TEST_CASE("Only the official app is chosen", "[handoff]")
+{
+    const std::string own = "/Applications/Fork.app";
+    CHECK_FALSE(pick_studio({}, own));
+    // A local build has the same bundle id, and this app might too.
+    CHECK_FALSE(pick_studio({ { "/work/build/BambuStudio.app", false }, { own, true }, { own + "/", true } }, own));
+    CHECK(pick_studio({ { "/work/build/BambuStudio.app", false }, { "/Applications/BambuStudio.app", true } }, own) == "/Applications/BambuStudio.app");
+    // Not from a disk image or the trash.
+    CHECK_FALSE(pick_studio({ { "/Volumes/Bambu Studio/BambuStudio.app", true }, { "/Users/me/.Trash/BambuStudio.app", true } }, own));
+    CHECK(pick_studio({ { "/Users/me/Downloads/BambuStudio.app", true }, { "/Users/me/Applications/BambuStudio.app", true } }, own) == "/Users/me/Applications/BambuStudio.app");
+    CHECK(pick_studio({ { "/Users/me/Downloads/BambuStudio.app", true } }, own) == "/Users/me/Downloads/BambuStudio.app");
+    // Windows paths do not care about case or the kind of slash.
+    CHECK_FALSE(pick_studio({ { "c:/Tools/Fork/bambu-studio.exe", true } }, "C:\\tools\\fork\\Bambu-Studio.exe"));
+}
+
+TEST_CASE("The command names the app and passes the file as one argument", "[handoff]")
+{
+    const std::string file = "/tmp/it's a \"part\"; rm -rf.gcode.3mf";
+    Command c = open_command(Platform::MacOS, Target::Studio, "/Applications/BambuStudio.app", file, "n");
+    CHECK(c.program == "/usr/bin/open");
+    CHECK(c.arguments == std::vector<std::string>{ "-a", "/Applications/BambuStudio.app", file });
+
+    c = open_command(Platform::MacOS, Target::Connect, "/Applications/Bambu Connect.app", "/tmp/cube.gcode.3mf", "Cube");
+    CHECK(c.program == "/usr/bin/open");
+    CHECK(c.arguments == std::vector<std::string>{ "-a", "/Applications/Bambu Connect.app", connect_import_url("/tmp/cube.gcode.3mf", "Cube") });
+
+    c = open_command(Platform::Windows, Target::Studio, "C:\\Program Files\\Bambu Studio\\bambu-studio.exe", "C:\\t\\a.gcode.3mf", "a");
+    CHECK(c.program == "C:\\Program Files\\Bambu Studio\\bambu-studio.exe");
+    CHECK(c.arguments == std::vector<std::string>{ "C:\\t\\a.gcode.3mf" });
+
+    c = open_command(Platform::Windows, Target::Connect, "bambu-connect", "C:\\t\\a.gcode.3mf", "a");
+    CHECK(c.program.empty());
+    CHECK(c.arguments == std::vector<std::string>{ connect_import_url("C:\\t\\a.gcode.3mf", "a") });
+}
+
+TEST_CASE("A target is found, configured or missing", "[handoff]")
+{
+    std::vector<Command> ran;
+    const System none = fake_system(Platform::MacOS, {}, std::nullopt, &ran);
+    CHECK_FALSE(find_target(none, Target::Studio));
+    CHECK_FALSE(find_target(none, Target::Connect));
+    CHECK_FALSE(find_target(none, Target::Ask));
+    CHECK(find_target(none, Target::Studio, "/opt/stub.app") == "/opt/stub.app");
+    CHECK_FALSE(find_target(none, Target::Studio, "/opt/missing.app"));
+
+    const System both = fake_system(Platform::MacOS, { { "/Applications/BambuStudio.app", true } }, "/Applications/Bambu Connect.app", &ran);
+    CHECK(find_target(both, Target::Studio) == "/Applications/BambuStudio.app");
+    CHECK(find_target(both, Target::Connect) == "/Applications/Bambu Connect.app");
+    CHECK(find_target(both, Target::Studio, "/opt/missing.app") == "/Applications/BambuStudio.app");
+    // The fork itself is never the target, not even when the settings say so.
+    CHECK(find_target(both, Target::Studio, "/Applications/Fork.app") == "/Applications/BambuStudio.app");
+    CHECK(ran.empty());
+}
+
+TEST_CASE("Opening runs one command, and none for a file that is not there", "[handoff]")
+{
+    std::vector<Command> ran;
+    std::string          error;
+    const System system = fake_system(Platform::MacOS, {}, std::nullopt, &ran);
+    CHECK(open_in_target(system, Target::Studio, "/Applications/BambuStudio.app", "/tmp/a.gcode.3mf", "a", error));
+    REQUIRE(ran.size() == 1);
+    CHECK(ran[0].arguments.back() == "/tmp/a.gcode.3mf");
+    CHECK_FALSE(open_in_target(system, Target::Studio, "/Applications/BambuStudio.app", "/tmp/missing.gcode.3mf", "a", error));
+    CHECK_FALSE(error.empty());
+    CHECK_FALSE(open_in_target(system, Target::Ask, "/Applications/BambuStudio.app", "/tmp/a.gcode.3mf", "a", error));
+    CHECK(ran.size() == 1);
+}
+
+TEST_CASE("Project names become file names", "[handoff]")
+{
+    CHECK(file_name_for("Bracket", ".gcode.3mf") == "Bracket.gcode.3mf");
+    CHECK(file_name_for("a/b\\c:d*e?f\"g<h>i|j\nk", ".3mf") == "a_b_c_d_e_f_g_h_i_j_k.3mf");
+    CHECK(file_name_for("", ".3mf") == "project.3mf");
+    CHECK(file_name_for(" .. ", ".3mf") == "project.3mf");
+    CHECK(file_name_for("name. ", ".3mf") == "name.3mf");
+    CHECK(file_name_for("CON", ".3mf") == "_CON.3mf");
+    CHECK(file_name_for("nul.txt", ".3mf") == "_nul.txt.3mf");
+    CHECK(file_name_for("Bracket.gcode.3mf", ".gcode.3mf") == "Bracket.gcode.3mf");
+    // Cut to a length every file system takes, without half a character at the end.
+    std::string umlauts;
+    for (int i = 0; i < 200; ++i) umlauts += "\xC3\xBC";
+    const std::string cut = file_name_for(umlauts, ".3mf");
+    CHECK(cut.size() <= 160);
+    CHECK((unsigned char) cut[cut.size() - 5] == 0xBC);
+}
+
+TEST_CASE("Old hand-off folders go, new ones and foreign ones stay", "[handoff]")
+{
+    TempFolder        temp;
+    const std::time_t now = 1'800'000'000, day = 24 * 60 * 60;
+    const fs::path    old = make_handoff_folder(temp.path, now - 30 * day), recent = make_handoff_folder(temp.path, now - day);
+    CHECK(old != recent);
+    CHECK(make_handoff_folder(temp.path, now) != make_handoff_folder(temp.path, now));
+    const fs::path foreign = old.parent_path() / "notes";
+    fs::create_directories(foreign);
+    prune_handoff_folders(temp.path, now);
+    CHECK_FALSE(fs::exists(old));
+    CHECK(fs::is_directory(recent));
+    CHECK(fs::is_directory(foreign));
+    prune_handoff_folders(temp.path / "nothing here", now);
+}
+
+TEST_CASE("Fork settings keep what others wrote", "[handoff][settings]")
+{
+    TempFolder         temp;
+    const ForkSettings settings(temp.path);
+    CHECK(settings.get("handoff").empty());
+    CHECK(settings.get("handoff", "target", "ask") == "ask");
+
+    CHECK(settings.set("handoff", "target", "studio"));
+    CHECK(settings.set("onshape", "port", 1234));
+    CHECK(settings.set("handoff", "target", "connect"));
+    CHECK(ForkSettings(temp.path).get("handoff", "target", "ask") == "connect");
+    CHECK(settings.get("onshape")["port"] == 1234);
+    CHECK(settings.get("onshape", "port", "x") == "x"); // not a string
+
+    { fs::ofstream(settings.file()) << "{ not json"; }
+    CHECK(settings.get("handoff").empty());
+    CHECK(settings.set("handoff", "target", "studio"));
+    CHECK(settings.get("handoff", "target", "ask") == "studio");
+    CHECK(fs::exists(settings.file().string() + ".broken"));
+}
+
+TEST_CASE("Nothing is printed or uploaded, a LAN access code can still be checked", "[handoff][noprint]")
+{
+    CHECK(refuse_print("test"));
+    CHECK(refuse_upload("test", "Bracket", true));
+    CHECK(refuse_upload("test", "Bracket", false));
+    CHECK(refuse_upload("test", "", false));
+    CHECK(refuse_upload("test", "verify_job", true)); // a project that happens to have this name
+    CHECK_FALSE(refuse_upload("test", "verify_job", false));
+}

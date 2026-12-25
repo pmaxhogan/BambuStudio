@@ -843,6 +843,8 @@ if (UNIX AND NOT APPLE)
     )
 endif ()
 
+include(GUI/onslicer/sources.cmake) # fork code
+
 # MSVC+Ninja embeds debug info in every object (/Z7, see top-level CMakeLists),
 # which pushes a static libslic3r_gui.lib past the 4 GB .lib format limit
 # (LNK1248). An OBJECT library hands the objects straight to the linker and
