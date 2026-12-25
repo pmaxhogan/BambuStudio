@@ -291,6 +291,104 @@ TEST_CASE("Parts of the program, projects and parts in inches are not recorded",
     CHECK(app.recipe.journal.ops.empty());
 }
 
+TEST_CASE("A cut that is not recorded says so, and why", "[reload][text]")
+{
+    Folder            dir;
+    App               app;
+    ModelObject *     object = app.import(dir.write("part.stl", block(40.)));
+    ModelVolume &     volume = *object->volumes[0];
+    std::string       expected;
+    SECTION("recorded") {}
+    SECTION("made here: nobody expects a reload") { volume.source.input_file.clear(); }
+    SECTION("from a project")
+    {
+        volume.source.input_file = "/a/old.3mf";
+        expected                 = "the project does not know which file the part comes from.";
+    }
+    SECTION("inches")
+    {
+        volume.source.is_converted_from_inches = true;
+        expected                               = "the part was converted from another unit.";
+    }
+    Model              copy;
+    const ModelObject &before = *copy.add_object(*object);
+    app.cut(object, 2.);
+    CHECK(CR::not_recorded(before, { app.recorded }) == expected);
+    // Recorded, but it cannot be repeated.
+    CHECK(CR::not_recorded(before, { { 0, false, { Reason::StockCutBroken, Reason::ContourCut } } }) == "This was cut by its contours, with parts moved to the other side. Such a cut cannot be repeated.");
+    CHECK(CR::not_recorded(before, { { 0, true, { Reason::StockCutBroken } } }).empty());
+}
+
+TEST_CASE("One Yes for a file that is not beside the project", "[reload][files][untrusted]")
+{
+    Folder            dir;
+    App               app;
+    const std::string project = dir.file("projects/one.3mf"), path = dir.write("cad/part.stl", block(40.)), other = dir.write("other/part.stl", block(43.));
+    fs::create_directories(dir.path / "projects");
+    std::map<std::string, std::string> settings; // of this computer
+    const CR::PathMemory   memory { [&](const std::string &key) { return settings.count(key) ? settings[key] : std::string(); }, [&](const std::string &key, const std::string &value) { settings[key] = value; } };
+    const std::vector<int> solids = { 0 };
+    app.recipe.journal.id         = "0a";
+    app.cut(app.import(path), 2.);
+    REQUIRE(app.recorded.can_refresh);
+    CR::remember_path(memory, app.recipe.journal, solids, path);
+    const indexed_triangle_set next = block(40.) + box({ 50., 20., 20. }, { 54., 24., 25. }); // a small change, nothing else to ask about
+    dir.write("cad/part.stl", next);
+    const std::string name = app.recipe.journal.solids[0].file;
+    auto ask = [&](const CR::Recipe &recipe) {
+        const CR::SourcePath found = CR::find_source_file(memory, project, recipe.journal, name, solids);
+        REQUIRE_FALSE(found.path.empty());
+        return CR::question(CR::plan_refresh(app.model, recipe, { { name, *CR::read_source(found.path) } }), recipe, { { name, found } });
+    };
+
+    // To remember where the file is says nothing about a Yes.
+    CHECK(ask(app.recipe).ask == Ask::Confirm);
+    CHECK(ask(app.recipe).text.find(path) != std::string::npos);
+    CR::accept_path(memory, app.recipe.journal, solids, path);
+    INFO(ask(app.recipe).text);
+    CHECK(ask(app.recipe).ask == Ask::Apply);
+    // Instead, the message at the end has the path.
+    const CR::UsedFiles used = { { name, CR::find_source_file(memory, project, app.recipe.journal, name, solids) } };
+    CHECK(used.at(name).accepted);
+    CHECK(CR::report(app.plan(name, path), app.recipe, used) == "Reloaded part.stl: 2 cut pieces updated. File: " + path);
+    CHECK(CR::report(app.plan(name, path), app.recipe, { { name, { path, true } } }) == "Reloaded part.stl: 2 cut pieces updated.");
+    // A doubt about the part is a question as before, and does not mention the path.
+    dir.write("cad/part.stl", block(40., 40.));
+    CHECK(ask(app.recipe).ask != Ask::Apply);
+    CHECK(ask(app.recipe).text.find(path) == std::string::npos);
+    dir.write("cad/part.stl", next);
+
+    SECTION("another path")
+    {
+        CR::remember_path(memory, app.recipe.journal, solids, other);
+        CHECK(ask(app.recipe).text.find(other) != std::string::npos);
+        CHECK_FALSE(CR::is_accepted(memory, app.recipe.journal, solids, other));
+    }
+    SECTION("another project, with the same part")
+    {
+        CR::Recipe another = app.recipe;
+        another.journal.id = "0b";
+        CR::remember_path(memory, another.journal, solids, path);
+        CHECK(ask(another).ask == Ask::Confirm);
+    }
+    SECTION("a project that says that the path was accepted")
+    {
+        settings.erase(std::prev(settings.end()));
+        REQUIRE(settings.size() == 1);
+        std::string json = CR::to_json(app.recipe.journal);
+        const size_t at  = json.find("\"file\":");
+        REQUIRE(at != std::string::npos);
+        json.insert(at, "\"accepted\":true,\"beside\":true,\"remembered\":\"" + fs::path(path).generic_string() + "\",");
+        json.insert(1, "\"accepted\":true,\"onslicer_sources\":{\"0a\":\"yes\"},");
+        const auto journal = CR::from_json(json);
+        REQUIRE(journal);
+        CR::Recipe made_up = app.recipe;
+        made_up.journal    = *journal;
+        CHECK(ask(made_up).ask == Ask::Confirm);
+        CHECK(ask(made_up).text.find(path) != std::string::npos);
+    }
+}
+
 TEST_CASE("Two files with the same name are told apart", "[reload]")
 {
     Folder            dir;

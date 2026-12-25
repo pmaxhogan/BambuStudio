@@ -137,6 +137,16 @@ static void add_reason(std::vector<Reason> &reasons, Reason reason)
         reasons.push_back(reason);
 }
 
+static double scale_of(const View &view) { return std::max(1., view.M.linear().colwise().norm().maxCoeff()); }
+
+bool same_piece(const indexed_triangle_set &is, const indexed_triangle_set &want, const View &view)
+{
+    const double    scale = scale_of(view);
+    const Deviation dev   = compare(is, want);
+    // Snapping a corner of a shallow face to the plane moves the outline along the plane.
+    return dev.within(1.5e-3 * scale, 1e-4) || (dev.within(0.05 * scale, 1e-4) && deviation_off_planes(is, want, faces_in_out(view), AtPlane * scale) < 1.5e-3 * scale);
+}
+
 RecordResult record_cut(Recipe &recipe, const ModelObject &before, const CutCall &call, const ModelObjectPtrs &pieces, const SourceFiles &files, const Options &options)
 {
     if (!is_rigid(call.C))
@@ -246,12 +256,8 @@ RecordResult record_cut(Recipe &recipe, const ModelObject &before, const CutCall
             continue;
         }
         const indexed_triangle_set is = translated(l.volume->mesh().its, gen.c), want = apply_view(view, translated(source->second, -version.follow), options.plane_snap);
-        const double               scale = std::max(1., view.M.linear().colwise().norm().maxCoeff());
-        const Deviation            dev   = compare(is, want);
-        if (dev.within(1.5e-3 * scale, 1e-4))
-            continue;
-        // Snapping a corner of a shallow face to the plane moves the outline along the plane.
-        if (dev.within(0.05 * scale, 1e-4) && deviation_off_planes(is, want, faces_in_out(view), AtPlane * scale) < 1.5e-3 * scale)
+        const double               scale = scale_of(view);
+        if (same_piece(is, want, view))
             continue;
         if (broken && deviation_off_planes(is, want, faces_in_out(view), AtPlane * scale) < 2.5e-3 * scale)
             add_reason(op.notes, Reason::StockCutBroken);

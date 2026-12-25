@@ -29,6 +29,7 @@ struct SourcePath
 {
     std::string path;                        // in full; empty: not found
     bool        beside { false };            // in the folder of the project
+    bool        accepted { false };          // the user has said Yes to this path for this project, see accept_path()
 };
 // Where to read a source from. The folder of the project always wins: `remembered`, a full path that this computer
 // used for this project before, may belong to the original of a project that was copied. Names without a folder are
@@ -49,6 +50,11 @@ struct PathMemory
 // For the named solids of the recipe. A path is remembered when a cut was recorded with it, and when the user picked it
 // and the reload was done or found nothing to do. After that the project does not ask for it again.
 void remember_path(const PathMemory &memory, const Journal &journal, const std::vector<int> &solids, const std::string &path);
+// The user saw this path in a question and said Yes, and the reload was done: question() does not bring it up again,
+// report() names it instead. For another path, or another project, there is a question again. It lives on this computer
+// only: nothing in a project can say that a path was accepted.
+void accept_path(const PathMemory &memory, const Journal &journal, const std::vector<int> &solids, const std::string &path);
+bool is_accepted(const PathMemory &memory, const Journal &journal, const std::vector<int> &solids, const std::string &path);
 // find_source_file() with the path that is remembered for these solids. When it finds nothing, the user has to be asked.
 SourcePath find_source_file(const PathMemory &memory, const std::string &project_file, const Journal &journal, const std::string &source, const std::vector<int> &solids);
 // All sources of the recipe that can be found without asking, by name. For sources_at_cut() and file_of_part().
@@ -67,6 +73,10 @@ struct CutSources
 //   known      full paths of sources that the recipe has already, by name
 CutSources sources_at_cut(const ModelObject &before, const std::function<std::string(const std::string &)> &find_file = {},
                           const std::map<std::string, std::string> &known = {}, const MeshSettings &settings = {});
+
+// Why the pieces of a cut or split cannot be reloaded, for a message right after it. Empty when they can, and for a part
+// that was made in the program, as nobody expects it there. `before` as it was given to record_cut().
+std::string not_recorded(const ModelObject &before, const std::vector<RecordResult> &results);
 
 // ---- Pieces --------------------------------------------------------------------------------
 
@@ -124,7 +134,7 @@ Options     overridden(Options options, const RefreshPlan &plan, Level highest =
 // The findings of one level, each line once.
 std::vector<std::string> lines_of(const RefreshPlan &plan, const Recipe &recipe, Level level);
 // "Reloaded bracket.stl: 2 cut pieces updated."
-std::string report(const RefreshPlan &plan, const Recipe &recipe);
+std::string report(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles &files = {});
 
 }} // namespace Slic3r::Recut
 
