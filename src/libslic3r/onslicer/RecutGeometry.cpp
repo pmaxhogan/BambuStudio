@@ -310,6 +310,20 @@ indexed_triangle_set apply_view(const View &view, const indexed_triangle_set &so
     return out;
 }
 
+double deviation_off_planes(const indexed_triangle_set &a, const indexed_triangle_set &b, const Cell &faces, double at_plane)
+{
+    if (a.indices.empty() || b.indices.empty())
+        return a.indices.empty() == b.indices.empty() ? 0. : std::numeric_limits<double>::infinity();
+    double dev = 0.;
+    for (const auto &[from, to] : { std::make_pair(&a, &b), std::make_pair(&b, &a) }) {
+        const Tree tree = build_tree(*to);
+        for (const Vec3d &p : points_of(*from))
+            if (std::none_of(faces.begin(), faces.end(), [&](const HalfSpace &h) { return std::abs(h.n.dot(p) - h.d) <= at_plane; }))
+                dev = std::max(dev, distance_to(*to, tree, p));
+    }
+    return dev;
+}
+
 Cell faces_in_out(const View &view)
 {
     Cell              out;

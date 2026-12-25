@@ -2,6 +2,7 @@
 list(APPEND lisbslic3r_sources
     onslicer/MeshFingerprint.cpp
     onslicer/MeshFingerprint.hpp
+    onslicer/Random.hpp
     onslicer/Recut.hpp
     onslicer/RecutDetail.hpp
     onslicer/RecutGeometry.cpp

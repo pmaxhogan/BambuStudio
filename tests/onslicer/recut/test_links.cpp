@@ -344,7 +344,7 @@ TEST_CASE("The old place in the file is found when the project has a wrong one",
 
 TEST_CASE("link.json is a file of the project", "[recut][links]")
 {
-    const boost::filesystem::path folder = boost::filesystem::temp_directory_path() / boost::filesystem::unique_path("onslicer-links-%%%%%%%%");
+    const boost::filesystem::path folder = test_folder();
     {
         Model model;
         model.set_backup_path(folder.string());
@@ -366,7 +366,7 @@ namespace {
 // A project with a folder, one whole part and one that is cut, both with a link.
 struct Stored
 {
-    boost::filesystem::path folder { boost::filesystem::temp_directory_path() / boost::filesystem::unique_path("onslicer-links-%%%%%%%%") };
+    boost::filesystem::path folder { test_folder() };
     Linked                  p;
     std::string             aux;
 

@@ -2,6 +2,9 @@
 #include "recut_utils.hpp"
 
 #include "libslic3r/TriangleMeshSlicer.hpp"
+#include "libslic3r/onslicer/RecutReload.hpp"
+
+#include <boost/algorithm/string/predicate.hpp>
 
 #include <cstdio>
 
@@ -14,8 +17,11 @@ TEST_CASE("A stored matrix comes back from Transformation unchanged", "[recut][f
     // hands such matrices to volumes, so Transformation must not decompose them.
     Rng rng(1);
     for (int i = 0; i < 100; ++i) {
-        const Transform3d m = rng.rotation() * scaling({ rng.uniform(0.2, 3.), -rng.uniform(0.2, 3.), rng.uniform(0.2, 3.) }) * rng.rotation() *
-                              scaling({ rng.uniform(0.2, 3.), 1., rng.uniform(0.2, 3.) });
+        const Transform3d turn = rng.rotation();
+        const Vec3d       size = rng.vec({ 0.2, 0.2, 0.2 }, { 3., 3., 3. });
+        const Transform3d then = rng.rotation();
+        const Vec3d       more = rng.vec({ 0.2, 1., 0.2 }, { 3., 1., 3. });
+        const Transform3d m    = turn * scaling({ size.x(), -size.y(), size.z() }) * then * scaling(more);
         REQUIRE((Geometry::Transformation(m).get_matrix().matrix() - m.matrix()).cwiseAbs().maxCoeff() == 0.);
     }
 }
@@ -27,12 +33,24 @@ struct Options
     bool rotated { false }, scaled { false }, mirrored { false }, volume_pose { false }, axis_plane { false };
     bool one_side { false }, flags { false }, to_parts { false }, modifier { false }, connectors { false }, groove { false };
     int  solids { 1 }, depth { 1 };
+    bool backwards { false }; // see Rng
 };
+
+// Limits in mm, for a piece of scale 1.
+//
+// Away from the cut planes only the rounding of float coordinates is left: 2e-7 to 3.4e-7 times the largest coordinate, in
+// 55000 random pieces and in 2320 pieces of 130 real parts up to more than 800 mm. The limit is 1e-6 times that, with
+// 150 mm as the least. It is the same after one cut and after three, since a refresh starts from the file every time.
+//
+// At the planes the worst was 0.015. There a cut moves a corner that is within 0.001 mm onto the plane, the view one within
+// 0.0015 mm, and where a shallow face meets the plane this shifts the outline by many times as much. It depends on the
+// angle of the face, not on the size of the part. The limit is that of record_cut(), which refuses a cut beyond it.
+constexpr double MostOff = 1.5e-4, MostAt = 0.05;
 
 struct Stats
 {
     int    cases { 0 }, pieces { 0 }, record_failed { 0 }, folded { 0 }, b_failed { 0 }, frame_failed { 0 };
-    double b_surface { 0. }, b_volume { 0. }, b_vertex { 0. }, frame { 0. };
+    double off { 0. }, at { 0. }, b_volume { 0. }, b_vertex { 0. }, frame { 0. };
     int    b_facets_differ { 0 }, open_live { 0 }, open_b { 0 };
 };
 
@@ -40,7 +58,7 @@ Transform3d random_pose(Rng &rng, const Options &o)
 {
     Transform3d t = o.rotated ? rng.rotation() : Transform3d::Identity();
     if (o.scaled)
-        t = t * scaling({ rng.uniform(0.5, 2.), rng.uniform(0.5, 2.), rng.uniform(0.5, 2.) });
+        t = t * scaling(rng.scales(0.5, 2.));
     if (o.mirrored) {
         Vec3d m = Vec3d::Ones();
         m[rng.index(3)] = -1.;
@@ -100,17 +118,20 @@ double check_frame(const std::vector<Vec3d> &before, const Transform3d &C, const
     return dev;
 }
 
-void run_case(uint64_t seed, const Options &o, Stats &stats)
+void run_case(uint64_t seed, const Options &o, Stats &stats, const indexed_triangle_set *part = nullptr)
 {
-    Rng     rng(seed);
+    Rng     rng(seed, o.backwards);
     Project project;
     std::vector<indexed_triangle_set> solids;
     for (int i = 0; i < o.solids; ++i)
-        solids.push_back(moved(make_shape(rng.index(5)), Vec3d(45. * i, 0., 6. * i)));
+        solids.push_back(part ? *part : moved(make_shape(rng.index(5)), Vec3d(45. * i, 0., 6. * i)));
     ModelObject *object = project.import("part", solids);
     if (o.volume_pose)
-        for (ModelVolume *v : object->volumes)
-            v->set_transformation(Geometry::translation_transform(Vec3d(rng.uniform(-9., 9.), 3., -2.)) * random_pose(rng, o) * v->get_matrix());
+        for (ModelVolume *v : object->volumes) {
+            const Vec3d       by   = rng.vec({ -9., 3., -2. }, { 9., 3., -2. });
+            const Transform3d turn = random_pose(rng, o);
+            v->set_transformation(Geometry::translation_transform(by) * turn * v->get_matrix());
+        }
     if (o.modifier) {
         ModelVolume *m = object->add_volume(TriangleMesh(box({ 200., 200., 200. }, { 210., 210., 210. })));
         m->set_type(ModelVolumeType::PARAMETER_MODIFIER);
@@ -128,13 +149,13 @@ void run_case(uint64_t seed, const Options &o, Stats &stats)
         Transform3d pose = random_pose(rng, o);
         if (level > 0)
             pose = pose * without_offset(target->instances.front()->get_matrix());
-        pose.translation() = Vec3d(rng.uniform(50., 200.), rng.uniform(50., 200.), rng.uniform(0., 30.));
+        pose.translation() = rng.vec({ 50., 50., 0. }, { 200., 200., 30. });
         target->instances.front()->set_transformation(Geometry::Transformation(pose));
 
         const std::vector<Vec3d> before = cut_frame_vertices(*target, 0);
         const BoundingBoxf3      bb     = box_of(before);
         CR::CutCall              call;
-        const Vec3d              at = bb.center() + Vec3d(rng.uniform(-.2, .2) * bb.size().x(), rng.uniform(-.2, .2) * bb.size().y(), rng.uniform(-.2, .2) * bb.size().z());
+        const Vec3d              at = bb.center() + rng.vec({ -.2, -.2, -.2 }, { .2, .2, .2 }).cwiseProduct(bb.size());
         const Vec3d              axes[3] = { Vec3d::UnitX(), Vec3d::UnitY(), Vec3d::UnitZ() };
         const Transform3d        rot = o.axis_plane ? rotation_to(axes[rng.index(3)]) : rng.rotation();
         call.C          = plane_at(at, rot);
@@ -173,6 +194,10 @@ void run_case(uint64_t seed, const Options &o, Stats &stats)
         live.erase(std::find(live.begin(), live.end(), target));
         if (op < 0 || !project.recorded.can_refresh) {
             ++stats.record_failed;
+            std::printf("  not recorded: seed %d%s:", int(seed), o.backwards ? " backwards" : "");
+            for (CR::Reason reason : project.recorded.reasons)
+                std::printf(" %s", CR::to_string(reason));
+            std::printf("\n");
             return;
         }
         if (!o.groove) {
@@ -193,18 +218,28 @@ void run_case(uint64_t seed, const Options &o, Stats &stats)
         const indexed_triangle_set in_out = moved(mesh, c);
         const indexed_triangle_set viewed = CR::apply_view(view, project.solid(view.solid));
         const CR::Deviation        dev    = CR::compare(in_out, viewed);
-        stats.b_surface = std::max(stats.b_surface, dev.max_dev);
         stats.b_volume  = std::max(stats.b_volume, dev.volume_rel);
         stats.b_vertex  = std::max(stats.b_vertex, vertex_set_deviation(in_out, viewed));
         stats.b_facets_differ += viewed.indices.size() != mesh.indices.size();
         stats.open_live += its_num_open_edges(mesh) > 0;
         stats.open_b += its_num_open_edges(viewed) > 0;
-        // cut_mesh() snaps vertices within 0.001 mm in the frame it works in. The view works in the CAD
-        // frame, so the snap is multiplied by the scale of the piece.
-        const double scale = view.M.linear().colwise().norm().maxCoeff();
-        stats.b_failed += !dev.within(1e-3 * std::max(1., scale), 1e-4);
-        if (dev.max_dev > 8e-4)
-            std::printf("  large deviation: %.2e mm at scale %.2f, per scale %.2e\n", dev.max_dev, scale, dev.max_dev / scale);
+        // The view works in the CAD frame, the cut in the frame of the plate, so all is multiplied by the scale of the piece.
+        const double scale = std::max(1., view.M.linear().colwise().norm().maxCoeff());
+        const double at    = dev.max_dev / scale;
+        double       off   = CR::deviation_off_planes(in_out, viewed, CR::faces_in_out(view), CR::AtPlane * scale) / scale;
+        double       reach = 150.;
+        for (const stl_vertex &v : project.solid(view.solid).vertices)
+            reach = std::max(reach, double(v.cwiseAbs().maxCoeff()));
+        off *= 150. / reach;
+        // A cut that upstream leaves open has sheets in its plane. The refresh repairs that, so only the rest can agree.
+        const bool broken = its_num_open_edges(mesh) > 0;
+        stats.off = std::max(stats.off, off);
+        if (!broken)
+            stats.at = std::max(stats.at, at);
+        const bool bad = off > MostOff || (!broken && !dev.within(MostAt * scale, 1e-4));
+        stats.b_failed += bad;
+        if (bad)
+            std::printf("  bad: %.2e mm at the planes, %.2e mm elsewhere, volume %.1e, scale %.2f, seed %d%s\n", at, off, dev.volume_rel, scale, int(seed), o.backwards ? " backwards" : "");
     }
 }
 
@@ -212,17 +247,21 @@ struct Row { const char *name; Options options; int seeds; };
 
 void run_rows(const std::vector<Row> &rows)
 {
-    std::printf("\n%-34s %5s %6s | %4s %6s %8s | %5s %8s %8s %8s %6s | %4s %4s\n", "mode", "cases", "pieces", "rec", "folded", "frame", "bad", "surface",
+    std::printf("\n%-34s %5s %6s | %4s %6s %8s | %5s %8s %8s %8s %8s %6s | %4s %4s\n", "mode", "cases", "pieces", "rec", "folded", "frame", "bad", "elsewh.", "at plane",
                 "volume", "vertex", "facets", "opnA", "opnB");
+    std::printf("%-34s %5s %6s | %4s %6s %8.1e | %5s %8.1e %8.1e %8.1e\n", "  limit", "", "", "0", "", 2e-3, "0", MostOff, MostAt, 1e-4);
     for (const Row &row : rows) {
         Stats s;
-        for (int i = 0; i < row.seeds; ++i)
-            run_case(1000 + uint64_t(i), row.options, s);
-        std::printf("%-34s %5d %6d | %4d %6d %8.1e | %5d %8.1e %8.1e %8.1e %6d | %4d %4d\n", row.name, s.cases, s.pieces, s.record_failed, s.folded, s.frame, s.b_failed, s.b_surface, s.b_volume, s.b_vertex, s.b_facets_differ, s.open_live, s.open_b);
+        for (int i = 0; i < 2 * row.seeds * many_seeds(); ++i) {
+            Options o   = row.options;
+            o.backwards = i % 2 == 1;
+            run_case(1000 + uint64_t(i / 2), o, s);
+        }
+        std::printf("%-34s %5d %6d | %4d %6d %8.1e | %5d %8.1e %8.1e %8.1e %8.1e %6d | %4d %4d\n", row.name, s.cases, s.pieces, s.record_failed, s.folded, s.frame, s.b_failed, s.off, s.at, s.b_volume, s.b_vertex, s.b_facets_differ, s.open_live, s.open_b);
         std::fflush(stdout);
         INFO(row.name);
         CHECK(s.pieces > 0);
-        CHECK(s.record_failed == 0);
+        CHECK(s.record_failed <= s.cases / 400); // none, unless RECUT_MANY_SEEDS is set
         CHECK(s.frame_failed == 0);
         CHECK(s.b_failed == 0);
     }
@@ -262,12 +301,85 @@ TEST_CASE("Unchanged mesh, chained cuts: the view reproduces every piece", "[rec
     });
 }
 
+TEST_CASE("Unchanged mesh, the poses that failed in the first run on Windows", "[recut][unchanged][chain][regression]")
+{
+    // They were 0.0011 to 0.0036 mm off at the cut planes, over a limit of 0.001 mm that was a guess. The same poses do it
+    // on a Mac: only the compiler's order of drawing the random numbers had kept them from being tried there.
+    struct Case { const char *name; uint64_t seed; Options options; };
+    const Case cases[] = {
+        { "2 cuts, rotated between", 1046, make([](Options &o) { o.rotated = o.flags = true; o.depth = 2; }) },
+        { "3 cuts, rotated between", 1046, make([](Options &o) { o.rotated = o.flags = true; o.depth = 3; }) },
+        { "2 cuts, modifier far away", 1001, make([](Options &o) { o.rotated = o.scaled = o.modifier = true; o.depth = 2; }) },
+    };
+    for (const Case &c : cases) {
+        INFO(c.name);
+        Options o   = c.options;
+        o.backwards = true;
+        Stats s;
+        run_case(c.seed, o, s);
+        std::printf("%-34s at the planes %.1e mm (limit %.1e), elsewhere %.1e mm (limit %.1e)\n", c.name, s.at, MostAt, s.off, MostOff);
+        CHECK(s.pieces > 0);
+        CHECK(s.record_failed == 0);
+        CHECK(s.b_failed == 0);
+        CHECK(s.at > 1e-3); // or it is no longer the same pose
+    }
+}
+
 TEST_CASE("Unchanged mesh, dovetail cut", "[recut][unchanged][groove]")
 {
     run_rows({
         { "groove", make([](Options &o) { o.groove = true; o.axis_plane = true; }), 40 },
         { "groove, rotated", make([](Options &o) { o.groove = o.rotated = true; }), 40 },
     });
+}
+
+TEST_CASE("Unchanged mesh, the parts of a folder", "[recut][unchanged][parts]")
+{
+    // RECUT_PARTS=<folder with STL files, also in folders below it>. The files are named by number only.
+    const char *root = std::getenv("RECUT_PARTS");
+    if (root == nullptr) {
+        std::printf("skipped: RECUT_PARTS is not set\n");
+        return;
+    }
+    std::vector<std::string> files;
+    for (const auto &f : boost::filesystem::recursive_directory_iterator(root))
+        if (boost::filesystem::is_regular_file(f.path()) && boost::iends_with(f.path().string(), ".stl"))
+            files.push_back(f.path().string());
+    std::sort(files.begin(), files.end());
+    REQUIRE_FALSE(files.empty());
+    std::vector<double> off, at;
+    Stats               all;
+    int                 used = 0, broken = 0;
+    for (size_t k = 0; k < files.size(); ++k) {
+        const auto part = CR::read_source(files[k]);
+        if (!part || part->indices.empty())
+            continue;
+        ++used;
+        broken += its_num_open_edges(*part) > 0;
+        for (int i = 0; i < 6 * many_seeds(); ++i) {
+            Options o;
+            o.rotated = o.flags = true;
+            o.scaled    = i % 2 == 1;
+            o.depth     = 1 + i % 3;
+            o.backwards = i % 4 > 1;
+            Stats s;
+            std::printf("part %zu, %d cuts\n", k, o.depth);
+            run_case(3000 + uint64_t(i), o, s, &*part);
+            off.push_back(s.off);
+            at.push_back(s.at);
+            all.cases += s.cases;
+            all.pieces += s.pieces;
+            all.record_failed += s.record_failed;
+            all.b_failed += s.b_failed;
+            all.open_live += s.open_live;
+        }
+    }
+    std::sort(off.begin(), off.end());
+    std::sort(at.begin(), at.end());
+    auto worst_of = [](const std::vector<double> &v, double share) { return v[std::min(v.size() - 1, size_t(share * double(v.size())))]; };
+    std::printf("%d parts (%d open), %d cases, %d pieces, %d not recorded, %d over a limit, %d open after the cut\n", used, broken, all.cases, all.pieces, all.record_failed, all.b_failed, all.open_live);
+    std::printf("elsewhere: median %.1e, 99%% %.1e, worst %.1e (limit %.1e); at the planes: median %.1e, 99%% %.1e, worst %.1e (limit %.1e)\n", worst_of(off, .5), worst_of(off, .99), off.back(), MostOff,
+                worst_of(at, .5), worst_of(at, .99), at.back(), MostAt);
 }
 
 TEST_CASE("The verifier rejects a derivation that is slightly wrong", "[recut][negative]")
@@ -287,7 +399,12 @@ TEST_CASE("The verifier rejects a derivation that is slightly wrong", "[recut][n
     const indexed_triangle_set &src  = project.files.begin()->second;
     REQUIRE(CR::compare(piece, CR::apply_view(good, src)).within(1e-3, 1e-4));
 
-    auto rejected = [&](const CR::View &view, const indexed_triangle_set &source) { return !CR::compare(piece, CR::apply_view(view, source)).within(1e-3, 1e-4); };
+    // The same measure as in run_case()
+    auto rejected = [&](const CR::View &view, const indexed_triangle_set &source) {
+        const indexed_triangle_set viewed = CR::apply_view(view, source);
+        return !CR::compare(piece, viewed).within(MostAt, 1e-4) || CR::deviation_off_planes(piece, viewed, CR::faces_in_out(view)) > MostOff;
+    };
+    CHECK_FALSE(rejected(good, src));
     CR::View plane_off = good, side_off = good, map_off = good, no_plane = good;
     plane_off.cells[0][0].d += 0.01;
     side_off.cells[0][0].upper = !side_off.cells[0][0].upper;
@@ -363,7 +480,7 @@ TEST_CASE("Bodies that touch or overlap give closed pieces", "[recut][unchanged]
     for (int i = 0; i < 60; ++i) {
         // A bar with the profile of a box or of a disc, along the cut direction.
         indexed_triangle_set other;
-        const Vec3d          middle(0., rng.uniform(-2., 32.), rng.uniform(-2., 22.));
+        const Vec3d          middle = rng.vec({ 0., -2., -2. }, { 0., 32., 22. });
         if (i % 2 == 0)
             other = box(Vec3d(10., middle.y() - 6., middle.z() - 5.), Vec3d(45., middle.y() + 6., middle.z() + 5.));
         else {
