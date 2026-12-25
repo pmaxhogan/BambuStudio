@@ -27,6 +27,8 @@ update clears the folder first.
 | `codesign --verify --deep --strict` after the exchange | Valid |
 | `spctl -a` | Rejected, as for every app without a Developer ID. macOS asks it only for files marked as downloaded. |
 | New version that macOS cannot open | Old version back and opened again within a second |
+| New version that crashes 2 seconds after it was opened | Old version back and opened again |
+| App killed with `kill -9` while it unpacked the new version | Old version intact. The next try updated it. |
 
 The helper is copied byte by byte. A normal file copy keeps the mark of a browser download (measured), and macOS could
 then refuse to run the helper on its own.
