@@ -169,3 +169,17 @@ jobs:
           name: windows-tests
           path: windows-tests.txt
           retention-days: 14
+
+      # Also after failed tests: the program may be fine for a look on a PC.
+      - name: Pack onslicer-cli and check it the way a real PC does
+        if: "!cancelled() && steps.build.outcome == 'success' && hashFiles('src/onslicer/CMakeLists.txt') != ''"
+        timeout-minutes: 15
+        shell: bash
+        run: .ci-tools/onslicer/ci/pack-cli.sh
+      - uses: actions/upload-artifact@v7
+        if: "!cancelled() && steps.build.outcome == 'success' && hashFiles('src/onslicer/CMakeLists.txt') != ''"
+        with:
+          name: onslicer-cli-windows-x64
+          path: cli-artifact
+          if-no-files-found: error
+          retention-days: 14
