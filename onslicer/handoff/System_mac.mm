@@ -1,17 +1,11 @@
 // What is installed on this Mac, and how to start it.
 #include "Handoff.hpp"
+#include "../process/Process.hpp"
 
 #include <boost/filesystem/operations.hpp>
 
 #import <AppKit/AppKit.h>
 #import <Security/Security.h>
-
-#include <cerrno>
-#include <cstring>
-#include <spawn.h>
-#include <sys/wait.h>
-
-extern char **environ;
 
 namespace Slic3r { namespace Onslicer {
 
@@ -64,22 +58,16 @@ std::optional<std::string> connect_app()
 
 bool run(const Command &command, std::string &error)
 {
-    std::vector<char *> argv{ const_cast<char *>(command.program.c_str()) };
-    for (const std::string &argument : command.arguments)
-        argv.push_back(const_cast<char *>(argument.c_str()));
-    argv.push_back(nullptr);
-    pid_t     pid    = 0;
-    const int result = posix_spawn(&pid, command.program.c_str(), nullptr, nullptr, argv.data(), environ);
-    if (result != 0) {
-        error = std::strerror(result);
+    std::vector<std::string> argv{ command.program };
+    argv.insert(argv.end(), command.arguments.begin(), command.arguments.end());
+    ChildProcess open;
+    if (!open.start(argv, error))
         return false;
-    }
     // `open` returns as soon as the other app has taken the file.
-    int status = 0;
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-    if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
+    const std::optional<int> code = open.wait(30.);
+    if (code.value_or(0) == 0)
         return true;
-    error = "open failed with status " + std::to_string(status);
+    error = "open failed with code " + std::to_string(*code);
     return false;
 }
 

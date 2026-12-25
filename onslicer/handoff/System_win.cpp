@@ -1,8 +1,8 @@
 // What is installed on this Windows computer, and how to start it.
 #include "Handoff.hpp"
+#include "../process/Process.hpp"
 
 #include <boost/filesystem/operations.hpp>
-#include <boost/nowide/convert.hpp>
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -10,11 +10,11 @@
 #include <windows.h>
 #include <shellapi.h>
 
+#include <algorithm>
+
 namespace Slic3r { namespace Onslicer {
 
 namespace fs = boost::filesystem;
-using boost::nowide::narrow;
-using boost::nowide::widen;
 
 namespace {
 
@@ -49,7 +49,7 @@ void add(std::vector<StudioCandidate> &out, const fs::path &folder)
     boost::system::error_code ec;
     const fs::path            exe = folder / STUDIO_EXE;
     if (!folder.empty() && fs::is_regular_file(exe, ec))
-        out.push_back({ narrow(exe.wstring()), true });
+        out.push_back({ narrow_utf8(exe.wstring()), true });
 }
 
 // The vendor's installer leaves an uninstall entry. The fork is a zip and leaves none, so whatever is found is official.
@@ -91,46 +91,19 @@ std::optional<std::string> connect_app()
     return std::string("bambu-connect");
 }
 
-// The quoting rules of CommandLineToArgvW().
-std::wstring quoted(const std::wstring &argument)
-{
-    std::wstring out = L"\"";
-    size_t       slashes = 0;
-    for (const wchar_t c : argument) {
-        if (c == L'"')
-            out.append(slashes + 1, L'\\');
-        slashes = c == L'\\' ? slashes + 1 : 0;
-        out += c;
-    }
-    out.append(slashes, L'\\');
-    return out + L"\"";
-}
-
 bool run(const Command &command, std::string &error)
 {
     if (command.program.empty()) {
-        const std::wstring url = widen(command.arguments.front());
+        const std::wstring url = widen_utf8(command.arguments.front());
         if ((INT_PTR) ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL) > 32)
             return true;
         error = "ShellExecute failed with error " + std::to_string(GetLastError());
         return false;
     }
-    const std::wstring program = widen(command.program);
-    std::wstring       line    = quoted(program);
-    for (const std::string &argument : command.arguments)
-        line += L" " + quoted(widen(argument));
-    // Not this app's folder: a program that runs in it would block the next update.
-    const std::wstring  folder = fs::path(program).parent_path().wstring();
-    STARTUPINFOW        startup{};
-    PROCESS_INFORMATION process{};
-    startup.cb = sizeof(startup);
-    if (!CreateProcessW(program.c_str(), line.data(), nullptr, nullptr, FALSE, 0, nullptr, folder.c_str(), &startup, &process)) {
-        error = "CreateProcess failed with error " + std::to_string(GetLastError());
-        return false;
-    }
-    CloseHandle(process.hThread);
-    CloseHandle(process.hProcess);
-    return true;
+    std::vector<std::string> argv{ command.program };
+    argv.insert(argv.end(), command.arguments.begin(), command.arguments.end());
+    // Not in this app's folder: a program that runs there would block the next update.
+    return ChildProcess().start(argv, error, narrow_utf8(fs::path(widen_utf8(command.program)).parent_path().wstring()));
 }
 
 } // namespace
@@ -139,12 +112,10 @@ System this_computer()
 {
     System system;
     system.platform = Platform::Windows;
-    wchar_t own[32768];
-    if (const DWORD n = GetModuleFileNameW(nullptr, own, 32768); n > 0 && n < 32768)
-        system.own_path = narrow(std::wstring(own, n));
+    system.own_path = this_program();
     system.studio_candidates = studio_candidates;
     system.connect_app       = connect_app;
-    system.exists            = [](const std::string &path) { boost::system::error_code ec; return fs::exists(fs::path(widen(path)), ec); };
+    system.exists            = [](const std::string &path) { boost::system::error_code ec; return fs::exists(fs::path(widen_utf8(path)), ec); };
     system.run               = run;
     return system;
 }

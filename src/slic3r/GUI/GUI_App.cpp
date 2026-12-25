@@ -76,6 +76,7 @@
 #include "libslic3r/Model.hpp"
 #include "libslic3r/I18N.hpp"
 #include "libslic3r/Log.hpp"
+#include "onslicer/UpdateActions.hpp" // fork code
 #include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/Thread.hpp"
 #include "libslic3r/miniz_extension.hpp"
@@ -3144,6 +3145,7 @@ int GUI_App::OnExit()
     if (app_config && app_config->dirty())
         app_config->save();
 
+    Onslicer::finish_update(); // fork code
     return wxApp::OnExit();
 }
 
@@ -6462,6 +6464,8 @@ bool GUI_App::check_send_print_version_policy()
 
 void GUI_App::check_new_version(bool show_tips, int by_user)
 {
+    return Onslicer::check_for_update(by_user != 0); // fork code
+
     std::string platform = "windows";
 
 #ifdef __WINDOWS__
