@@ -882,7 +882,10 @@ TEST_CASE("A call that leaves its only part alone writes nothing", "[onslicer][s
     REQUIRE(update(project, first)["status"] == "written");
     const std::string before = read_file(project);
     options.policy.apply("unsure", "skip");
+    REQUIRE(nlohmann::json(data).dump() != data.dump());
     for (int i = 0; i < 2; ++i) {
+        if (i == 1)
+            options.extras.link_data = nlohmann::json(data).dump(); // the keys in alphabetical order
         const Json result = update(project, options);
         INFO(result.dump(1));
         CHECK(result["status"] == "unchanged");

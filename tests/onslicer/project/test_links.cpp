@@ -320,7 +320,7 @@ TEST_CASE("A part that only has the name of a linked one is left alone and named
 {
     const Folder folder;
     // The linked part, a copy of it as the app pastes it, an older version kept for comparison, and something else.
-    const std::string project = make_project(folder, "p.3mf", { { "linked", { { "part.stl", bracket() } }, { place({ 40, 40, 5 }) } }, { "copy", { { "part.stl", bracket() } }, { place({ 100, 40, 5 }) } },
+    const std::string project = make_project(folder, "p.3mf", { { "linked", { { "part.stl", bracket() } }, { place({ 40, 40, 5 }) } }, { "copy", { { "part.stl", bracket() } }, { place({ 100, 40, 5 }, { 0, 0, 30 }, { -1.5, 1, 1 }) } },
                                                                 { "older", { { "part.stl", bracket(36) } }, { place({ 40, 100, 5 }) } }, { "other", { { "part.stl", block({ 0, 0, 0 }, { 15, 12, 40 }) } }, { place({ 120, 120, 20 }) } } });
     const auto guid = [&](size_t object) { return Project(project).objects()[object].parts[0].uuid; };
     const auto bind = [&](const Json &guids) {
@@ -371,6 +371,16 @@ TEST_CASE("A part that only has the name of a linked one is left alone and named
     INFO(chosen.dump(1));
     CHECK(chosen["status"] == "written");
     CHECK(sizes(options.output) == std::vector<int>{ 48, 40, 48, 15 });
+
+    // One that got the new shape in the app is up to date.
+    options.output       = folder.file("out3.3mf");
+    options.replacements = { { folder.stl("part.stl", bracket(36), "older"), {} } };
+    const Json reloaded  = update(project, options);
+    INFO(reloaded.dump(1));
+    size_t left = 0;
+    for (const Json &f : reloaded["findings"])
+        left += f["code"] == "same-name-not-linked";
+    CHECK(left == 1);
 
     // When the link knows none of the parts, only the name is left.
     bind({ "gone" });
