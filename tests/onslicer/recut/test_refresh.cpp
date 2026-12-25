@@ -1025,3 +1025,12 @@ TEST_CASE("A plan says in words what changed", "[recut][plan]")
     CHECK(texts.size() == size_t(count));
     CHECK(texts.count("") == 0);
 }
+
+TEST_CASE("The text of a reading has no negative zero", "[refresh][text]")
+{
+    CR::Reading reading;
+    reading.planes = { { Vec3d(-0.921, 0.389, 1e-9).normalized(), 13.89 } };
+    CHECK(CR::describe(reading) == "cut at -13.89 mm along (0.921, -0.389, 0.000)");
+    reading.planes = { { Vec3d(-1., 0., 0.), 0.001 } };
+    CHECK(CR::describe(reading) == "cut at x = 0.00 mm");
+}
