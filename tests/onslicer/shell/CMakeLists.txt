@@ -26,3 +26,8 @@ target_compile_definitions(onslicer_shell_tests PRIVATE
     "ONSLICER_PROTOCOL_FILE=\"${CMAKE_SOURCE_DIR}/onslicer/bridge/protocol.json\"")
 set_property(TARGET onslicer_shell_tests PROPERTY FOLDER "tests")
 add_test(NAME onslicer_shell_tests COMMAND onslicer_shell_tests ${CATCH_EXTRA_ARGS})
+if (WIN32)
+    # By itself, because ctest does not show the warnings of a test that passed: "Skipped" says that no picker was checked.
+    add_test(NAME onslicer_file_picker COMMAND onslicer_shell_tests "[github]")
+    set_tests_properties(onslicer_file_picker PROPERTIES SKIP_REGULAR_EXPRESSION "Left out:;Not checked:")
+endif ()
