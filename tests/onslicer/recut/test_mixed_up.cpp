@@ -647,6 +647,43 @@ TEST_CASE("A body in another size is a question when a body of another shape is 
     CHECK(plan.has(Reason::BodyReplaced));
 }
 
+TEST_CASE("An old cut piece whose body is gone does not take a similar body elsewhere without a question", "[recut][infer][elsewhere]")
+{
+    const auto profile = [](double x, double side, double wall) { return box({ x, 0., 0. }, { x + side, side, 30. }) - box({ x + wall, wall, -1. }, { x + side + 1., side + 1., 31. }); };
+    const auto base    = box({ 0., 40., 0. }, { 120., 80., 5. });
+    const auto file    = all_of({ base, profile(0., 20., 4.), profile(40., 24., 5.) });
+    Project      project;
+    ModelObject *object = project.import("part", { file });
+    const auto   parts  = project.split(object);
+    REQUIRE(parts.size() == 3);
+    int        op   = -1;
+    const auto live = project.cut(object, cut_at(*object, { 60., 40., 10. }, Vec3d::UnitZ()), op);
+    forget(project);
+    for (ModelObject *o : live)
+        for (ModelVolume *v : o->volumes) {
+            const Vec3d size = v->mesh().bounding_box().size();
+            if (std::abs(size.x() - 20.) > 0.01)
+                continue;
+            const auto inferred = CR::infer_view(v->mesh().its, file);
+            REQUIRE(inferred);
+            REQUIRE(CR::adopt_piece(project.recipe, *v, *inferred, "part.stl").can_refresh);
+        }
+    REQUIRE_FALSE(project.recipe.journal.ops.empty());
+    CR::Options linked;
+    linked.same_part = true;
+    const auto plan_with = [&](const indexed_triangle_set &now) { return CR::plan_refresh(project.model, project.recipe, { { "part.stl", now } }, linked); };
+    for (const auto &now : { all_of({ base, profile(40., 24., 5.) }), profile(40., 24., 5.) }) {
+        const CR::RefreshPlan plan = plan_with(now);
+        INFO(reasons(plan));
+        CHECK(plan.level >= Level::Ask);
+    }
+    // In its place it may change its size without one.
+    const CR::RefreshPlan plan = plan_with(all_of({ base, profile(0., 22., 4.4), profile(40., 24., 5.) }));
+    INFO(reasons(plan));
+    CHECK(plan.level < Level::Ask);
+    CHECK(plan.pieces.size() == 2);
+}
+
 TEST_CASE("Where the parts of a file touch, no reading of an old cut is lost", "[recut][infer][readings]")
 {
     // Equal ends. One of them stands against a block, and the corners of that face are on both bodies.
