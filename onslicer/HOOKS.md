@@ -39,3 +39,5 @@ upstream file differs from the merged upstream tag and is not listed here (`onsl
 
 The single-instance check needs no change of its own: its name is a hash of the program's path, and its lock file is
 in the settings folder.
+| src/libslic3r/CMakeLists.txt | - | `include(onslicer/sources.cmake)` before the library is made | Adds the re-cut code to libslic3r. The list of files is in the included file. |
+| tests/CMakeLists.txt | - | `add_subdirectory(onslicer)` | Adds the fork's tests. |

@@ -507,9 +507,27 @@ TEST_CASE("Policies decide what the plan does", "[recut][plan][policy]")
         const Vec3d                by(5., -3., 2.);
         Cut30                      c({ block() });
         const indexed_triangle_set old_piece = in_out(*c.pieces[0]->volumes[0]);
-        const CR::RefreshPlan      keep      = c.plan(moved(block(), by));
+        // Undecided by default: both results are there to look at, neither can be applied.
+        const CR::RefreshPlan ask = c.plan(moved(block(), by));
+        CHECK(ask.level == Level::Ask);
+        CHECK(ask.pieces.size() == 2);
+        CHECK_FALSE(ask.can_apply());
+        const State before(c.project.model, c.project.recipe);
+        CHECK(c.apply(ask).error == Reason::PlanRefused);
+        CHECK(before == State(c.project.model, c.project.recipe));
+        CR::Options quiet; // a level cannot take the decision away
+        quiet.levels[Reason::PartMoved] = Level::Silent;
+        CHECK(c.plan(moved(block(), by), quiet).level == Level::Ask);
+        // A refusal is stronger.
+        CHECK(c.plan(moved(box({ 0., 0., 0. }, { 29., 40., 20. }), Vec3d(0., 500., 0.))).level == Level::Refuse);
+
+        CR::Options stay;
+        stay.moved_part            = CR::MovedPart::KeepPlane;
+        const CR::RefreshPlan keep = c.plan(moved(block(), by), stay);
         CHECK(keep.has(Reason::PartMoved));
         CHECK(keep.level == Level::Warn);
+        CHECK(keep.can_apply());
+        CHECK(keep.pieces[0].solid == 0);
         REQUIRE(keep.solids.size() == 1);
         REQUIRE(keep.solids[0].moved);
         CHECK((*keep.solids[0].moved - by).norm() < 0.03);
@@ -536,16 +554,15 @@ TEST_CASE("Policies decide what the plan does", "[recut][plan][policy]")
         REQUIRE(c.project.recorded.can_refresh);
         const indexed_triangle_set narrow = block(35.);
         CR::Options                options;
-        const CR::RefreshPlan      keep = c.plan(narrow);
-        CHECK(keep.has(Reason::ConnectorSticksOut));
-        CHECK(keep.level == Level::Warn);
-        options.connectors = CR::ConnectorPolicy::Refuse;
-        CHECK(c.plan(narrow, options).level == Level::Refuse);
-        options.connectors = CR::ConnectorPolicy::Relocate;
-        CHECK(c.plan(narrow, options).has(Reason::ConnectorRelocate));
-        CHECK(c.plan(block(41.), options).level == Level::Silent);
+        const CR::RefreshPlan      drop = c.plan(narrow);
+        CHECK(drop.has(Reason::ConnectorSticksOut));
+        CHECK(drop.level == Level::Warn);
+        CHECK(drop.dropped.size() == 2);
+        CHECK(c.plan(block(41.)).level == Level::Silent);
+        CHECK(c.plan(block(41.)).dropped.empty());
         const CR::RefreshPlan edge = c.plan(block(38.));
         CHECK(edge.has(Reason::ConnectorNearEdge));
+        CHECK(edge.dropped.empty());
         options                         = CR::Options();
         options.min_connector_clearance = 1.;
         CHECK(c.plan(block(38.), options).level == Level::Silent);
@@ -559,6 +576,12 @@ TEST_CASE("Policies decide what the plan does", "[recut][plan][policy]")
         REQUIRE(c.project.recorded.can_refresh);
         const CR::RefreshPlan deep = c.plan(narrow);
         CHECK(std::any_of(deep.findings.begin(), deep.findings.end(), [](const CR::Finding &f) { return f.reason == Reason::ConnectorSticksOut && f.op == 0; }));
+        // Upstream keeps a connector only in the halves that it touches, so one volume here and one in the other piece.
+        size_t in_model = 0;
+        for (const ModelObject *o : c.project.model.objects)
+            in_model += size_t(std::count_if(o->volumes.begin(), o->volumes.end(), [](const ModelVolume *v) { return !is_solid(*v); }));
+        CHECK(deep.dropped.size() == in_model);
+        CHECK(in_model == 2);
     }
     SECTION("anchor")
     {
@@ -590,7 +613,7 @@ TEST_CASE("Policies decide what the plan does", "[recut][plan][policy]")
         bold.levels[Reason::PieceEmpty] = Level::Silent;
         CHECK(c.plan(half, bold).has(Reason::PieceEmpty));
         CHECK(c.plan(half, bold).level == Level::Refuse);
-        for (int r = 0; r <= int(Reason::ConnectorRelocate); ++r)
+        for (int r = 0; r <= int(Reason::ConnectorNearEdge); ++r)
             CHECK(std::string(CR::to_string(Reason(r))) != "unknown");
     }
     SECTION("the old solid is lost")
@@ -748,9 +771,9 @@ TEST_CASE("A large change away from the cut warns", "[recut][plan]")
     CHECK(large.findings[0].value == large.solids[0].changed);
     CHECK(large.can_apply());
 
-    const CR::RefreshPlan small = c.plan(top_only);
-    CHECK(small.level == Level::Silent);
-    CHECK(small.solids[0].changed == Approx(1000. / 8800.).margin(0.02));
+    const CR::RefreshPlan minor = c.plan(top_only);
+    CHECK(minor.level == Level::Silent);
+    CHECK(minor.solids[0].changed == Approx(1000. / 8800.).margin(0.02));
 
     CR::Options strict, off;
     strict.max_surface_change = 0.05;
