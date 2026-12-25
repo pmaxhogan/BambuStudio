@@ -34,7 +34,7 @@ static double form_of(const indexed_triangle_set &shell, const Vec3d &center)
     }
     return area > 0. ? sum / area : 0.;
 }
-static constexpr double SameForm = 0.005; // mm
+static constexpr double SameForm = 0.001; // mm; rounding gives 0.00001 in 500 real bodies
 
 BodyMark mark_of(const indexed_triangle_set &shell)
 {
@@ -102,7 +102,7 @@ const std::vector<int> &Pieces::chosen(OutputId id)
             std::sort(fits.begin(), fits.end(), [](const Fit &a, const Fit &b) { return std::tie(a.form, a.center, a.shell) < std::tie(b.form, b.center, b.shell); });
             // Half a piece would be worse than none, and so would the body of another part. Two that are the same in all of
             // this are the same body twice, or nothing is left that could tell them apart.
-            if (fits.empty() || (m.form && fits.front().form > 0.1) ||
+            if (fits.empty() || (m.form && fits.front().form > SameForm) ||
                 (fits.size() > 1 && fits[1].form - fits.front().form < SameForm && !compare(all[size_t(fits[0].shell)], all[size_t(fits[1].shell)]).within(2e-3, 2.)))
                 return m_chosen[id] = {};
             out.push_back(fits.front().shell);
@@ -336,6 +336,12 @@ static NameParts name_parts(const ModelVolume &v, const std::string &file)
     // Before 1.10 the program gave the number only to the object.
     const NameParts of_object = parts_of(object->name);
     return of_object.number > 0 ? of_object : own;
+}
+
+bool is_from_other_file(const ModelVolume &v, const std::string &file)
+{
+    const NameParts n = name_parts(v, file);
+    return !is_name_of(n.stem, file) && is_mesh_name(n.stem);
 }
 
 std::vector<BodyMatch> match_bodies(const std::vector<const ModelVolume *> &volumes, const indexed_triangle_set &file, const std::string &name)

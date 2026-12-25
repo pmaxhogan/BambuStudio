@@ -152,6 +152,7 @@ struct Found
     std::vector<LinkedVolume> volumes;
     std::set<std::string>     sources;       // names of the pieces' source in the journal
     std::vector<LinkedVolume> others;        // that only have the name
+    bool                      compared { true }; // false: nothing is left of the old shape, so nobody knows about the others
 };
 
 // Apart from a shift, and from what the matrix of the volume does.
@@ -202,12 +203,14 @@ static Found find_entry(const Model &model, const Journal &journal, const json &
             return kept && is_same_mesh(volume(c), *kept);
         };
         std::vector<Candidate> mine;
+        const bool             whole = std::any_of(all.begin(), all.end(), [](const Candidate &c) { return c.bound && !c.at.piece; });
         for (const Candidate &c : all)
             if (stays(c))
                 mine.push_back(c);
             else
                 out.others.push_back(c.at);
-        all = std::move(mine);
+        all          = std::move(mine);
+        out.compared = whole || kept;
     }
     // Two sources can have the same file name, "a.stl" and "a.stl~2". Then the bound pieces tell which one it is.
     std::set<std::string> bound, named;
@@ -468,7 +471,7 @@ static std::vector<ModelVolume *> split_off(const Model &model, const Journal &j
             any |= split;
             if (split)
                 out.push_back(v);
-            else if (kept && source_name(v->source.input_file).empty() && is_body_of(*v, *kept, options))
+            else if (kept && source_name(v->source.input_file).empty() && !is_from_other_file(*v, mesh_file) && is_body_of(*v, *kept, options))
                 others.push_back(v); // renamed
         }
         if (any)
@@ -714,10 +717,12 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
         r.pieces         = int(plan.refresh.pieces.size());
         for (const std::string &line : lines_of(plan.refresh, recipe, Level::Warn))
             r.warnings.push_back(line);
+        // One with the shape of a piece is not that piece when another part is.
+        const std::vector<Live> live = many && plan.has_refresh ? find_live(model, recipe.journal) : std::vector<Live>();
         if (many && plan.has_refresh)
             for (const ModelObject *object : model.objects)
                 for (const ModelVolume *v : object->volumes)
-                    if (is_solid(*v) && resolve(recipe.journal, *v).op < 0 && source_name(v->source.input_file).empty() && !v->source.input_file.empty() && is_body_of(*v, *kept, options))
+                    if (is_solid(*v) && std::none_of(live.begin(), live.end(), [v](const Live &l) { return l.v == v && l.match.op >= 0; }) && source_name(v->source.input_file).empty() && !v->source.input_file.empty() && is_body_of(*v, *kept, options))
                         r.warnings.push_back(name_of(*v) + ": It has the shape of a part of the old " + mesh_file + ", but another name, so it was not updated.");
     }
 
@@ -740,7 +745,7 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
         return end(LinkStatus::NeedsDecision, text, unsure_code);
     }
     if (another)
-        r.warnings.push_back("Another part named " + mesh_file + " has a different shape and was not updated.");
+        r.warnings.push_back("Another part named " + mesh_file + (found.compared ? " has a different shape and was not updated." : " was not updated, because nothing tells whether it is the same part."));
     if (plan.swaps.empty() && !plan.has_refresh)
         return end(LinkStatus::Unchanged, "The part is up to date.");
     if (plan.has_refresh)

@@ -218,8 +218,9 @@ std::string to_json(const Journal &journal)
 
 static bool can_be_inverted(const Transform3d &t)
 {
-    const double det = t.linear().determinant(), size = t.matrix().cwiseAbs().maxCoeff();
-    return std::isfinite(size) && size < 1e9 && std::abs(det) > 1e-9;
+    // Relative to its size, as a part can be scaled to a thousandth.
+    const double det = t.linear().determinant(), scale = t.linear().cwiseAbs().maxCoeff();
+    return std::isfinite(det) && t.matrix().cwiseAbs().maxCoeff() < 1e9 && scale > 1e-6 && std::abs(det) > 1e-9 * scale * scale * scale;
 }
 std::optional<Journal> from_json(const std::string &text)
 {
