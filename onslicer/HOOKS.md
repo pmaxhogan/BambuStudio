@@ -15,6 +15,8 @@ in the settings folder.
 | deps/CMakeLists.txt | - | `CMAKE_OSX_DEPLOYMENT_TARGET` is only set when it is not given | `BuildMac.sh -t 11.0` must reach the deps: Xcode 27 rejects the 10.15 that upstream forces. Drop it when upstream fixes this. |
 | deps/FREETYPE/FREETYPE.cmake | - | passes the deployment target to the script below | Same reason. |
 | deps/FREETYPE/strip_libfreetype_zlib.sh | - | links with the given deployment target | Same reason. |
+| deps/OpenSSL/OpenSSL.cmake | - | `--openssldir` is a folder that only administrators can create | OpenSSL loads its settings from there at every start of the app, and they can name a DLL to run. Upstream has the build folder there. |
+| deps/wxWidgets/wxWidgets.cmake | - | `GIT_TAG` is a commit, not `master` | Whoever can push to that branch would reach the users of our next release. When upstream changes the line, take its value only if it is a commit or a version tag (`onslicer/ci/FIX-SYNC.md`). |
 | resources/web/guide/js/globalapi.js | IsInSlicer | `Onslicer` in place of `BBL-Slicer` | The bundled pages only talk to an app that they know by its user agent. |
 | resources/web/helio/js/index.js | IsInSlicer | `Onslicer` in place of `BBL-Slicer` | The bundled pages only talk to an app that they know by its user agent. |
 | resources/web/include/globalapi.js | IsInSlicer | `Onslicer` in place of `BBL-Slicer` | The bundled pages only talk to an app that they know by its user agent. |
@@ -77,13 +79,10 @@ in the settings folder.
 | src/slic3r/GUI/Plater.cpp | Plater::priv::on_action_send_to_multi_machine | `return Onslicer::send_to(q, false);` first | Upstream prints on several printers. The filament sync does not pass here. |
 | src/slic3r/GUI/Plater.cpp | Plater::send_gcode_legacy | `return Onslicer::send_to(this, false);` first | Upstream uploads to a print server of another vendor. The filament sync does not pass here. |
 | src/slic3r/GUI/Plater.cpp | Plater::priv::on_action_print_plate_from_sdcard | `return Onslicer::explain_no_print(q);` first | Upstream prints a file that is on the printer. The filament sync does not pass here. |
-| src/slic3r/GUI/Plater.cpp | Plater::show_print_queue_dialog | `Onslicer::explain_no_print(this); return false;` first | Upstream prints from the cloud queue. The filament sync does not pass here. |
-| src/slic3r/GUI/Plater.cpp | Plater::priv::reload_from_disk | `if (Onslicer::reload(*q, get_selection())) return;` | First line. Cuts the new file again for recorded pieces. The normal reload then sees only the other volumes. |
 | src/slic3r/GUI/Plater.cpp | Plater::show_print_queue_dialog | `Onslicer::explain_no_print(this); return false;` after the check for a missing plater | Upstream prints from the cloud queue. The filament sync does not pass here. |
 | src/slic3r/GUI/Preferences.cpp | PreferencesDialog::create_general_tab | group "Onslicer" with the row "Send sliced plates to" | Choice of the target app. The filament sync does not pass here. |
 | src/slic3r/GUI/Preferences.cpp | PreferencesDialog::create_general_tab | in the group "Onslicer", the row from `Onslicer::create_sharing_row(scrolled)` | Turns sharing with Bambu Studio on or off, from the next start on. |
 | src/slic3r/GUI/Preferences.cpp | PreferencesDialog::create_general_tab | `item_beta_version_update->GetContainingWindow()->Hide();` after `SetSizer(sizer)` | The row does nothing any more. |
-| src/slic3r/GUI/Preferences.cpp | PreferencesDialog::create_general_tab | `sizer->Hide(...)` after the row "Support beta version update" | The row does nothing any more. |
 | src/slic3r/GUI/SendToPrinter.cpp | SendToPrinterDialog::on_ok | `if (Slic3r::Onslicer::refuse_print("SendToPrinterDialog::on_ok")) return;` first | Second lock: this dialog can upload over a channel of its own, past NetworkAgent. Nothing opens it now. The filament sync does not pass here. |
 | src/slic3r/GUI/VersionPolicyDialog.cpp | VersionPolicyDialog::UpdateByPolicyHits | `+ Onslicer::policy_note()` | One line below the vendor's messages: this is a fork, and its updates come from its own releases. |
 | src/slic3r/GUI/WebDownPluginDlg.cpp | DownPluginFrame::OnScriptMessage | `data_dir()` in place of the default folder | "Open plugin folder" must show the fork's folder. |
@@ -96,7 +95,4 @@ in the settings folder.
 | src/slic3r/Utils/PrintHost.cpp | PrintHostJobQueue::enqueue | `if (Onslicer::refuse_print("PrintHostJobQueue::enqueue")) return;` first | Second lock against uploads to a print server of another vendor. The filament sync does not pass here. |
 | src/slic3r/Utils/Process.cpp | start_new_slicer_or_gcodeviewer | `"onslicer.exe"`; on macOS the line that set the file name to `BambuStudio` is gone | "New window" must start this app under whatever name it is packaged. |
 | src/slic3r/Utils/UndoRedo.hpp | SnapshotData | `std::shared_ptr<const void> onslicer_record;` | The record of cuts, link.json and their mesh files are not part of undo. |
-| tests/CMakeLists.txt | - | `target_link_options(test_common INTERFACE "LINKER:-dead_strip")` on macOS | Without it the headless tests do not link on macOS. |
-| tests/CMakeLists.txt | - | `add_subdirectory(onslicer)` | Tests of the fork's code. |
-| tests/CMakeLists.txt | - | `target_link_libraries(test_common INTERFACE bcrypt)` on Windows | The id of a new part comes from the Windows random generator. Without the library, `/FORCE:UNRESOLVED` links it to address 0 and every test that makes a part crashes. |
-| tests/CMakeLists.txt | - | `include(${PROJECT_SOURCE_DIR}/onslicer/cmake/test-symbols.cmake)` after test_gui is made | The tests link completely, without `/FORCE:UNRESOLVED`, so a missing function fails the build instead of crashing a test. |
+| tests/CMakeLists.txt | - | `add_subdirectory(onslicer)` after `set_property(GLOBAL PROPERTY USE_FOLDERS ON)` | Tests of the fork's code, and what upstream's test_common needs for the fork (tests/onslicer/CMakeLists.txt). |

@@ -43,6 +43,7 @@ Upstream cuts release tags on branches that are not all merged back to `master`
 | `onslicer-sync-upstream.yml` | daily, by hand | See "Upstream sync". |
 | `onslicer-macos-intel.yml` | push to `onslicer` that changes the engine code | Fills the Intel deps cache that the branch checks use. |
 | `onslicer-retry-lost-runner.yml` | after a run | See below. |
+| `onslicer-review-upstream.yml` | by hand | Publishes a release that waited, see "New upstream code". |
 
 GitHub takes a workflow from the pushed branch, so a work branch gets its checks only after it merged `onslicer`.
 A full app from a work branch: `gh workflow run onslicer-ci.yml --ref <branch>`.
@@ -50,8 +51,8 @@ A full app from a work branch: `gh workflow run onslicer-ci.yml --ref <branch>`.
 The full checks (`onslicer-checks.yml`) are "Fork files and hooks" (ASCII, LF, `onslicer/HOOKS.md`) and one job
 per OS, macOS arm64 and Windows x64 (`onslicer-build.yml`):
 
-1. **Deps**: built once, then cached. The key holds the runner image, the CMake version,
-   the wxWidgets commit and the hash of `deps/`.
+1. **Deps**: built once, then cached. The key holds the runner image, the CMake version and the hash of `deps/`.
+   `onslicer/ci/check-deps.py` makes sure that every library comes from one fixed version.
 2. **Tests**: builds and runs `libslic3r_cut_mesh_tests` and everything in `tests/onslicer` that is registered with
    `add_test`. The full `libslic3r_tests` does not compile upstream either.
 3. **App**: the full app as an artifact, kept for 30 days. macOS: a zipped `.app` with an
@@ -63,7 +64,8 @@ These parts switch on when their files exist: `onslicer/app/ci/build-helper.sh` 
 `onslicer/package-macos.sh` (renames and signs the bundle).
 
 GitHub often has no macOS arm64 runner free and then drops the job after about 15 minutes.
-`onslicer-retry-lost-runner.yml` starts such jobs again every hour, up to 48 times on `onslicer` (6 on other branches).
+`onslicer-retry-lost-runner.yml` starts such jobs again every hour, up to 48 times on `onslicer` (6 on other branches,
+and only for the newest commit there).
 Finished jobs keep their results. The summary of the run says since when it is waiting. A green Intel job says nothing about
 arm64; the sync and the releases need the arm64 one.
 
@@ -76,17 +78,43 @@ Every green build of `onslicer` is published as `onslicer-v<upstream version>-b<
 <https://github.com/pmaxhogan/BambuStudio/releases/latest/download/onslicer-update.json>. A push that replaces a
 running build cancels it, so only the newest commit is released.
 
-A release stays a draft, which only the owner sees, until both are true:
+A release stays a draft, which only the owner sees, until all of these are true:
 
 - The repository variable `ONSLICER_PUBLISH` is exactly `yes`. It is not set by default. Only the owner sets it, when the
   fork is ready for others: `gh variable set ONSLICER_PUBLISH --body yes`. Deleting it stops publishing again.
 - The packages carry the fork's own name and bundle id (`onslicer/ci/check-package.py`).
+- Upstream added no code that may print, upload or update since the last public release, or somebody has looked at it.
+  See "New upstream code".
 
-The summary of the run says why a release is a draft.
+The summary of the run says why a release is a draft. Every release starts as a draft and is only published after GitHub
+has stored the same files that were built. If not, the run fails and the draft stays.
+
+Every full build ends with a dry run of the release (`release.sh --dry-run`, job "Dry run of the release"): all checks and the
+manifest, but nothing on GitHub changes. A check that no package can pass turns that build red, not the first real release.
+
+What the package step checks: `check-package.py` (no account names, no build folder, OpenSSL's folders can only be created
+by administrators, the updater has the build number of the manifest), the app and its helpers start, the updater's list of
+files is complete, and on Windows a real HTTPS request.
 
 The build number is the number of fork commits (`onslicer/ci/build-number.sh`). It goes up with every push and every
 upstream merge, as long as nobody force-pushes `onslicer`. CMake gets it as `ONSLICER_BUILD_NUMBER`; other builds
 get 0. Never mark a release as a pre-release: the manifest URL would skip it.
+
+### New upstream code
+
+The fork must never send a print. Upstream can add a new way to print that merges without a conflict, and then no build or
+test shows it. So `onslicer/ci/upstream-review.sh` searches what a new upstream version adds. If it finds something, or if
+the search fails, the release stays a draft, the run stays green, and one issue per version lists the lines. The app does
+not offer a draft. After somebody has looked at every line:
+
+```
+gh workflow run onslicer-review-upstream.yml -f version=02.09.03.50
+```
+
+Only the owner decides this, for each version. No Claude session starts it, or sets `ONSLICER_PUBLISH`, on its own judgment.
+That publishes the draft and closes the issue. Closing the issue by hand publishes nothing. An approval counts for exactly
+the list in the issue. The search only knows the patterns in `onslicer/ci/new-code-patterns.txt`: it lowers the risk and
+does not remove it.
 
 ## Upstream sync
 

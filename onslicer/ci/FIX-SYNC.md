@@ -60,14 +60,22 @@ onslicer/ci/merge-tag.sh <tag>              # lists the conflicting files and le
 
 Not `git merge <tag>`: that also conflicts between upstream's own releases (see `FORK.md`).
 
-For each conflicting file:
+```
+onslicer/ci/keep-hooks.py                   # solves the conflicts where the fork only added lines
+```
 
-1. Find its rows in `onslicer/HOOKS.md`. They list every change the fork makes there, the function, and why.
-2. Take upstream's version of the file: `git checkout <tag> -- <file>`.
-3. Apply each listed change again, in the same function. If upstream moved the code, follow it. If the function is
-   gone, find what replaced it: `git log -S'<name>' <base_tag>..<tag> -- <file>`.
+It prints one line per place. **solved**: read it anyway. Does the hook still come before the thing that it must prevent?
+**OPEN**: yours. The markers now have three parts: the fork's text, the old release, the new release.
+
+For each open place:
+
+1. Find the rows of the file in `onslicer/HOOKS.md`: the function, and why the change is there. The exact lines are in
+   `git diff <base_tag> origin/onslicer -- <file>`.
+2. Start from the text of the new release and make the fork's change again. Edit only between the markers. Do not take the
+   whole file from upstream: that also drops the hooks that merged without a conflict.
+3. If upstream moved the code, follow it. If the function is gone, find what replaced it:
+   `git log -S'<name>' <base_tag>..<tag> -- <file>`.
 4. If upstream now does the same thing itself, drop the change and its row.
-5. Compare: `git diff <tag> -- <file>` must show only what `HOOKS.md` describes.
 
 A file without rows in `HOOKS.md` is the fork's own, or the row was forgotten. Look at
 `git log <base_tag>..origin/onslicer -- <file>` to see what the change was for, and add the row.
@@ -75,7 +83,16 @@ A file without rows in `HOOKS.md` is the fork's own, or the row was forgotten. L
 ```
 git add -A && git commit      # keep the prepared subject, explain in the body (step 5)
 onslicer/ci/check-hooks.sh    # must pass
+onslicer/ci/keep-hooks.py --check <base_tag> <tag>    # lines of the fork that are GONE or NEW. Explain each one
+onslicer/ci/keep-hooks.py --new <base_tag> <tag>      # new code of upstream that may need a hook. Also after a clean merge
 ```
+
+No conflict, build or test shows most of what the last command lists, for example a new way to start a print. Look at each
+line. A new hook needs a row in `HOOKS.md`. The search knows only the patterns in `new-code-patterns.txt`. If you find
+another way to print, add a pattern.
+
+The release of such a version waits as a draft ("New upstream code" in `FORK.md`). Do not publish it yourself. Report what
+you found for each line, and leave the decision to the owner.
 
 ## 3. Red build
 
@@ -90,6 +107,11 @@ gh run view <run id> --repo pmaxhogan/BambuStudio --log-failed
 - A compile error in fork code usually means that an upstream signature changed. Fix the fork's file.
 - A compile error in upstream code often means that a hook is in the wrong place. Go through its rows in `HOOKS.md`.
 - `Fork files and hooks` names the file and the rule.
+- wxWidgets: upstream builds with the newest commit of its `master`, we pin one in `deps/wxWidgets/wxWidgets.cmake`
+  (`onslicer/ci/check-deps.py` refuses a branch). If `src/` needs something that our wxWidgets does not have, or that
+  line is the conflict, look at the commits since our pin
+  (<https://github.com/bambulab/wxWidgets/commits/master>) and pin the newest one that you have looked at. Never put
+  the branch name back.
 - A download or runner error is not a code problem: run the sync again with `-f force=true`.
 
 Commit the fix on top with a conventional subject, for example `fix(sync): follow the renamed cut API`.

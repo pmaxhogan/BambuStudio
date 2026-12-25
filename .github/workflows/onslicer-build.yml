@@ -42,7 +42,7 @@ jobs:
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 355
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
@@ -50,22 +50,11 @@ jobs:
       - uses: ./.github/actions/onslicer-toolchain
         id: toolchain
 
-      # deps/wxWidgets clones a branch, not a tag, so hashFiles() alone would not
-      # notice a new wxWidgets commit.
-      - name: Resolve the wxWidgets commit
-        id: wx
-        shell: bash
-        run: |
-          sha="$(git ls-remote https://github.com/bambulab/wxWidgets refs/heads/master | cut -f1)"
-          test -n "$sha"
-          echo "wxWidgets master: $sha"
-          echo "short=${sha:0:9}" >> "$GITHUB_OUTPUT"
-
       - name: Cache key and path
         id: vars
         shell: bash
         env:
-          KEY: onslicer-deps-${{ inputs.runner }}-${{ inputs.arch }}-cmake${{ steps.toolchain.outputs.cmake-version }}-wx${{ steps.wx.outputs.short }}-${{ hashFiles('deps/**') }}
+          KEY: onslicer-deps-${{ inputs.runner }}-${{ inputs.arch }}-cmake${{ steps.toolchain.outputs.cmake-version }}-${{ hashFiles('deps/**') }}
           DEPS_PATH: ${{ runner.os == 'Windows' && 'deps/build/BambuStudio_dep' || format('deps/build/{0}/BambuStudio_deps', inputs.arch) }}
         run: |
           echo "key=$KEY" >> "$GITHUB_OUTPUT"
@@ -73,7 +62,7 @@ jobs:
 
       - name: Restore cached deps
         id: cache
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.vars.outputs.path }}
           key: ${{ steps.vars.outputs.key }}
@@ -91,7 +80,7 @@ jobs:
           onslicer/ci/build-mac.sh deps
           brew link zstd
 
-      - uses: microsoft/setup-msbuild@v3
+      - uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3.0.0
         if: runner.os == 'Windows'
 
       - name: Build deps (Windows x64)
@@ -106,7 +95,7 @@ jobs:
 
       - name: Save deps
         if: steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.vars.outputs.path }}
           key: ${{ steps.vars.outputs.key }}
@@ -158,14 +147,15 @@ jobs:
             if ($failed) { throw "Failed: $($failed -join ', ')" }
           }
 
-      # The command line tool alone, to try it on a real PC. A full build has it in the app.
-      # Also after failed tests, as long as the tool was built.
+      # The command line tool alone, to try it on a real PC. Its check also has to pass before
+      # a release. Also after failed tests, as long as the tool was built.
       - name: Pack onslicer-cli and check it the way a real PC does (Windows x64)
-        if: "!cancelled() && !inputs.app && hashFiles('build/src/onslicer/Release/onslicer-cli.exe') != ''"
+        if: "!cancelled() && hashFiles('build/src/onslicer/Release/onslicer-cli.exe') != ''"
         timeout-minutes: 15
         shell: bash
         run: onslicer/ci/pack-cli.sh
-      - uses: actions/upload-artifact@v7
+      # A full build has the tool in the app.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: "!cancelled() && !inputs.app && hashFiles('build/src/onslicer/Release/onslicer-cli.exe') != ''"
         with:
           name: onslicer-cli-windows-x64
@@ -184,13 +174,13 @@ jobs:
           echo "base=onslicer-$ver-$id" >> "$GITHUB_OUTPUT"
 
       # The Onshape engine, a helper program of the app (see onslicer/ci/build-engine.sh).
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: inputs.app && hashFiles('onslicer/app/ci/build-helper.sh') != ''
         with:
           node-version-file: onslicer/app/.node-version
           cache: npm
           cache-dependency-path: onslicer/app/package-lock.json
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: inputs.app && hashFiles('onslicer/app/ci/build-helper.sh') != ''
         with:
           path: |
@@ -249,12 +239,21 @@ jobs:
             mkdir -p "$app/resources/onslicer"
             cp -R helpers/resources/. "$app/resources/onslicer/"
           fi
+          python onslicer/ci/hide-build-path.py "$app"
           ls "$app"
           exe="$app/onslicer.exe"
           [ -f "$exe" ] || exe="$app/bambu-studio.exe"
           test -f "$exe"
+          # With folders of its own, should --help ever read or write settings.
           code=0
-          timeout 120 "$exe" --help > help.txt 2>&1 || code=$?
+          own="$(mktemp -d)"
+          (
+            program="$PWD/$exe"
+            cd "$own"
+            TMPDIR="$own" TMP="$(cygpath -w "$own")" TEMP="$(cygpath -w "$own")" \
+              ONSLICER_SETTINGS_ROOT="$(cygpath -w "$own")" timeout 120 "$program" --help
+          ) > help.txt 2>&1 || code=$?
+          rm -rf "$own"
           echo "$exe --help: exit code $code, $(wc -l < help.txt) lines of output"
           head -n 5 help.txt
           if [ -f onslicer/update/app.cmake ]; then
@@ -268,16 +267,45 @@ jobs:
           fi
           python onslicer/ci/dlls.py check "$app"
           onslicer/ci/check-helpers.sh "$app"
+          # TLS with the same OpenSSL and the same change to it: a good certificate is
+          # accepted, a bad one is refused. No program in the package can do this alone.
+          if [ -f onslicer/update/app.cmake ]; then
+            mkdir tls-check
+            cp build/tests/onslicer/update/Release/onslicer_update_tests.exe tls-check/
+            cp "$app"/*.dll tls-check/
+            python onslicer/ci/hide-build-path.py tls-check
+            for attempt in 1 2 3; do
+              tls-check/onslicer_update_tests.exe "[github]" && break
+              if [ "$attempt" = 3 ]; then exit 1; fi
+              sleep 20
+            done
+          fi
           # The app downloads the proprietary network plugin at run time. Never pack it.
           if find "install-dir" | grep -iE 'bambu_networking|BambuSource'; then
             echo "::error::The package contains the proprietary network plugin."
             exit 1
           fi
+          if [ -f onslicer/update/FileList.cpp ]; then
+            # The updater deletes only what is in this list. Last change to the folder.
+            "$app/onslicer-updater.exe" --write-file-list "$(cygpath -w "$PWD/$app")"
+          fi
           cd install-dir
           7z a -tzip -bso0 "../$ZIP" BambuStudio
+          if [ -f ../onslicer/update/FileList.cpp ]; then
+            # Unpacked the way the updater does it. A wrong list would stop every later update.
+            mkdir ../unpacked
+            "$(cygpath -S)/tar.exe" -xf "$(cygpath -w "$PWD/../$ZIP")" -C "$(cygpath -w "$PWD/../unpacked")"
+            BambuStudio/onslicer-updater.exe --check-file-list "$(cygpath -w "$PWD/../unpacked/BambuStudio")" | cat
+          fi
           python ../onslicer/ci/check-package.py paths "../$ZIP"
+          python ../onslicer/ci/check-package.py openssl "../$ZIP"
+          if [ -f ../onslicer/update/app.cmake ]; then
+            # release.sh checks this again, on a system that cannot start the updater.
+            version="$(sed -n 's/^set(SLIC3R_VERSION "\(.*\)").*/\1/p' ../version.inc)"
+            python ../onslicer/ci/check-package.py build "$version" "$BUILD_NUMBER" "../$ZIP"
+          fi
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: inputs.app
         with:
           path: ${{ steps.name.outputs.base }}-*.zip

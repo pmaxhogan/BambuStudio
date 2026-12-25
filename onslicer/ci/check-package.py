@@ -2,7 +2,14 @@
 """Look into the two zips of a release before anybody can download them.
 
   check-package.py paths    <zip>...                  no paths with a private account name
-  check-package.py identity <mac.zip> <windows.zip>   the app is Onslicer, not the stock app
+  check-package.py identity <zip>...                  the app is Onslicer, not the stock app
+                                                      ("-macos-" in the name: the Mac app)
+  check-package.py openssl  <zip>...                  OpenSSL loads nothing from a folder that
+                                                      other accounts can create, and nothing
+                                                      names the build folder
+  check-package.py build <version> <number> <zip>...  the updater in it says the same build
+                                                      as the manifest. Needs the whole text
+                                                      "<version> build <number>" in the file
 
 Exits with 1 and says why if something is wrong. The names must match
 onslicer/shell/identity.cmake and onslicer/package-macos.sh.
@@ -45,9 +52,9 @@ def check_paths(zips):
     return problems
 
 
-def check_identity(mac, windows):
+def check_identity_mac(path):
     problems = []
-    with zipfile.ZipFile(mac) as package:
+    with zipfile.ZipFile(path) as package:
         names = package.namelist()
         apps = {name.split("/")[0] for name in names if not name.startswith("__MACOSX")}
         if apps != {f"{NAME}.app"}:
@@ -65,8 +72,12 @@ def check_identity(mac, windows):
                 problems.append(f"macOS: {key} is {info.get(key)!r}, not {value!r}")
         if "bambustudioopen" in repr(info.get("CFBundleURLTypes")):
             problems.append("macOS: it takes over the links of the stock app")
+    return problems
 
-    with zipfile.ZipFile(windows) as package:
+
+def check_identity_windows(path):
+    problems = []
+    with zipfile.ZipFile(path) as package:
         programs = {name.split("/")[-1].lower(): name for name in package.namelist() if name.lower().endswith(".exe")}
         if "bambu-studio.exe" in programs:
             problems.append("Windows: bambu-studio.exe is in the package")
@@ -81,11 +92,55 @@ def check_identity(mac, windows):
     return problems
 
 
+def check_openssl(zips):
+    # From deps/OpenSSL, or written over the path of the build folder by hide-build-path.py
+    # and build-mac.sh. Only administrators can create them.
+    safe = re.compile(rb"C:[\\/]Windows[\\/]System32[\\/]onslicerx*([\\/]|$)|/System/onslicer|/x+/", re.I)
+    # GitHub builds in D:\a\<repository>\<repository>. In 8 and in 16 bit characters.
+    folder_8 = rb"[A-Z]:[\\/]+a[\\/]+([\w.-]+)[\\/]+\1[\\/]"
+    folder_16 = rb"[A-Z]\0:\0(?:[\\/]\0)+a\0(?:[\\/]\0)+((?:[\w.-]\0)+)(?:[\\/]\0)+\1[\\/]\0"
+    build_folder = re.compile(folder_8 + b"|" + folder_16.replace(rb"\1", rb"\2"), re.I)
+    problems = []
+    for path in zips:
+        found = 0
+        with zipfile.ZipFile(path) as package:
+            for entry in package.infolist():
+                data = b"" if entry.is_dir() else package.read(entry)
+                if build_folder.search(data):
+                    problems.append(f"{entry.filename}: names the folder of the build machine")
+                for kind, folder in re.findall(rb'(OPENSSLDIR|ENGINESDIR|MODULESDIR): "([^"\0]*)"', data):
+                    found += 1
+                    if not safe.match(folder):
+                        problems.append(f"{entry.filename}: {kind.decode()} is a path of the build machine")
+        if not found:
+            problems.append(f"{path}: no program with OpenSSL. This check no longer understands the package.")
+    return problems
+
+
+def check_build(version, number, zips):
+    wanted = rb"(?<!\d)" + re.escape(f"{version} build {number}".encode()) + rb"(?!\d)"
+    problems = []
+    for path in zips:
+        with zipfile.ZipFile(path) as package:
+            helpers = [name for name in package.namelist() if re.search(r"/onslicer-updater(\.exe)?$", name)]
+            if len(helpers) != 1:
+                problems.append(f"{path}: {len(helpers)} times onslicer-updater, not once")
+            elif not re.search(wanted, package.read(helpers[0])):
+                problems.append(f"{helpers[0]} is not {version} build {number}")
+    return problems
+
+
 def main():
     if sys.argv[1:2] == ["paths"] and len(sys.argv) > 2:
         problems = check_paths(sys.argv[2:])
-    elif sys.argv[1:2] == ["identity"] and len(sys.argv) == 4:
-        problems = check_identity(*sys.argv[2:])
+    elif sys.argv[1:2] == ["identity"] and len(sys.argv) > 2:
+        problems = []
+        for path in sys.argv[2:]:
+            problems += check_identity_mac(path) if "-macos-" in path.split("/")[-1] else check_identity_windows(path)
+    elif sys.argv[1:2] == ["openssl"] and len(sys.argv) > 2:
+        problems = check_openssl(sys.argv[2:])
+    elif sys.argv[1:2] == ["build"] and len(sys.argv) > 4:
+        problems = check_build(sys.argv[2], sys.argv[3], sys.argv[4:])
     else:
         sys.exit(__doc__)
     for problem in problems:

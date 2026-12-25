@@ -59,7 +59,7 @@ jobs:
     outputs:
       result: ${{ steps.run.outputs.result }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           filter: blob:none
@@ -95,7 +95,7 @@ jobs:
         run: |
           if [ "$TARGET" = onslicer ]; then CHECKS=full; fi
           echo "pretend=${CHECKS#full}" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           filter: blob:none
@@ -139,7 +139,7 @@ jobs:
     outputs:
       result: ${{ steps.run.outputs.result }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           filter: blob:none
@@ -162,6 +162,7 @@ jobs:
       (inputs.target || 'onslicer') == 'onslicer'
     permissions:
       contents: write
+      issues: write
     uses: ./.github/workflows/onslicer-release.yml
     with:
       ref: ${{ needs.prepare.outputs.sha }}
@@ -187,7 +188,7 @@ jobs:
       kind: ${{ steps.run.outputs.kind }}
       issue: ${{ steps.run.outputs.issue }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - id: run

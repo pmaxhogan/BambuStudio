@@ -42,16 +42,37 @@ jobs:
       app: false
       stand_in: true
 
+  # Without this, a missing Mac runner makes the run red and sends an email.
+  state:
+    name: Waiting for a runner?
+    needs: [checks, engine]
+    # Not always(): GitHub does not cancel such a job, and lost-runner.sh cancels the run.
+    if: "!cancelled() && !inputs.tests_of && needs.checks.result != 'success'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # to end the run as cancelled
+      checks: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: onslicer/ci
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: onslicer/ci/lost-runner.sh quiet "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+
   engine:
     name: Onshape engine tests
     if: "!inputs.tests_of"
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: hashFiles('onslicer/app/ci/test.sh') != ''
         with:
           node-version-file: onslicer/app/.node-version
@@ -70,12 +91,12 @@ jobs:
     runs-on: windows-2025-vs2026
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tests_of }}
           persist-credentials: false
       # The tools of this workflow's own commit, so that the tested branch needs none.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: .ci-tools
           sparse-checkout: |
@@ -93,25 +114,23 @@ jobs:
           DEPS: ${{ hashFiles('deps/**') }}
           CMAKE_VERSION: ${{ steps.toolchain.outputs.cmake-version }}
         run: |
-          wx="$(git ls-remote https://github.com/bambulab/wxWidgets refs/heads/master | cut -f1)"
-          test -n "$wx"
           version="$(sed -n 's/^set(SLIC3R_VERSION "\(.*\)").*/\1/p' version.inc)"
           test -n "$version"
-          deps="onslicer-deps-windows-2025-vs2026-x64-cmake$CMAKE_VERSION-wx${wx:0:9}-$DEPS"
+          deps="onslicer-deps-windows-2025-vs2026-x64-cmake$CMAKE_VERSION-$DEPS"
           {
             echo "deps=$deps"
             echo "tree=onslicer-tests-tree-1-$version-image$ImageVersion-$deps"
           } | tee -a "$GITHUB_OUTPUT"
           git log -1 --format='Testing %H %s' | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Restore cached deps
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: deps/build/BambuStudio_dep
           key: ${{ steps.vars.outputs.deps }}
           fail-on-cache-miss: true
       - name: Restore the saved build
         id: tree
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build
           key: ${{ steps.vars.outputs.tree }}
@@ -154,7 +173,7 @@ jobs:
         run: python .ci-tools/onslicer/ci/source-times.py save build
       - name: Save the build
         if: steps.tree.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build
           key: ${{ steps.vars.outputs.tree }}
@@ -176,7 +195,7 @@ jobs:
           "## $title", '```', ($result -match "tests passed|\*\*\*"), '```' | ForEach-Object { $_ } >> $env:GITHUB_STEP_SUMMARY
           if ($code -ne 0) { "::error::$title, see the summary and the artifact windows-tests" }
           exit 0
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: "!cancelled() && steps.tests.outcome == 'success'"
         with:
           name: windows-tests
@@ -188,8 +207,10 @@ jobs:
         if: "!cancelled() && steps.tests.outcome == 'success' && hashFiles('build/src/onslicer/onslicer-cli.exe') != ''"
         timeout-minutes: 15
         shell: bash
+        env:
+          KIT_ONLY_WARNS: "yes" # a quick look is never red for a failed test
         run: .ci-tools/onslicer/ci/pack-cli.sh
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: "!cancelled() && steps.tests.outcome == 'success' && hashFiles('build/src/onslicer/onslicer-cli.exe') != ''"
         with:
           name: onslicer-cli-windows-x64

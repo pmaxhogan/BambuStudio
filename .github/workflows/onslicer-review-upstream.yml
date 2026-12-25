@@ -1,0 +1,42 @@
+name: onslicer publish after a look
+
+# A release waits as a draft when upstream added code that may print, upload or update. Its
+# issue shows the lines. Start this by hand when all of them are fine. Only people with write
+# access to the repository can. See "New upstream code" in FORK.md.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Upstream's version, for example 02.09.03.50. You have looked at the list in its issue.
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  publish:
+    name: Publish
+    if: github.ref == 'refs/heads/onslicer'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Not at the same time as another release.
+    concurrency: onslicer-release
+    permissions:
+      contents: write
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: tree:0
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH: ${{ vars.ONSLICER_PUBLISH }}
+          UPSTREAM_VERSION: ${{ inputs.version }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          git remote add upstream https://github.com/bambulab/BambuStudio.git
+          git fetch --quiet --no-tags --filter=tree:0 upstream '+refs/tags/v*:refs/tags/v*'
+          onslicer/ci/upstream-review.sh approve "$UPSTREAM_VERSION"
