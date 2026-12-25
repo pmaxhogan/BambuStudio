@@ -110,6 +110,8 @@ void give_up(const SwapPlan &plan, const std::string &reason);
 // At start: tells a waiting helper that this build is up. Returns the reason when the last update failed, once. Leaves the
 // folder, because the helper may still run and the old version may still be needed.
 std::string report_started(const std::filesystem::path &installed, int own_build);
+// For the user, with that reason. It names the build that runs: which one that is does not follow from the failure.
+std::string failure_message(int own_build, const std::string &reason);
 
 // After an update the version before it is kept until the new one has lasted (90 seconds) in two sessions.
 void remember_previous(const std::filesystem::path &installed, int build);

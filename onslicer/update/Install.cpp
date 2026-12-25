@@ -462,4 +462,9 @@ std::string report_started(const fs::path &installed, int own_build)
     return result.rfind(failed, 0) == 0 ? result.substr(failed.size()) : std::string();
 }
 
+std::string failure_message(int own_build, const std::string &reason)
+{
+    return "Changing to the other version did not work as planned. This is build " + std::to_string(own_build) + ".\n" + reason;
+}
+
 }} // namespace Slic3r::Onslicer

@@ -25,8 +25,8 @@ enum class Exchange
 // Exchanges two folders on the same disk. macOS does it in one step, so there is no moment without an app. Windows needs
 // three renames, over <fresh>.old. When the second one fails, it and the way back are tried in turns for `patience`
 // seconds. A call that finds an exchange half done goes on with it.
-// Tests pass a `rename`; then macOS takes three steps too.
-bool swap_folders(const std::filesystem::path &installed, const std::filesystem::path &fresh, std::string &error, double patience = 10., const Rename &rename = {}, Exchange kind = Exchange::Update);
+// Tests pass a `rename`; then macOS takes three steps too. `noted` becomes false when the text could not be written.
+bool swap_folders(const std::filesystem::path &installed, const std::filesystem::path &fresh, std::string &error, double patience = 10., const Rename &rename = {}, Exchange kind = Exchange::Update, bool *noted = nullptr);
 
 // That text: `which`, for example "Your version from before", is in `folder`. True when it is on the disk, not only in the
 // system's memory: the computer may stop right after it. The exchange goes on without it.
