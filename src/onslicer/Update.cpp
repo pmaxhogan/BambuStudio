@@ -210,6 +210,15 @@ public:
             out["skipped"].back()["readings"] = skipped.readings;
             out["skipped"].back()["replaced"] = skipped.replaced;
         }
+        for (const std::string &file : m_left_files) {
+            const Json left = link_and_file(file);
+            if (is_updated(left["link"].is_null() ? -1 : m_links.find_key(file)))
+                continue; // by other parts of it
+            out["skipped"].push_back(left);
+            out["skipped"].back()["reason"]   = "split-part-left";
+            out["skipped"].back()["readings"] = Json::array();
+            out["skipped"].back()["replaced"] = Json::array();
+        }
         out["new_parts"] = Json::array();
         out["added"]    = Json::array();
         out["policy"]   = m_policy.to_json();
@@ -1671,6 +1680,13 @@ private:
         return -1;
     }
 
+    // Whether this call brings the link to a new mesh file.
+    bool is_updated(int link) const
+    {
+        return link >= 0 && (std::any_of(m_changes.begin(), m_changes.end(), [&](const MeshChange &c) { return !c.cut && link_of(c) == link; }) ||
+                             std::any_of(m_cut_files.begin(), m_cut_files.end(), [&](const CutFile &file) { return m_links.find_key(file.name) == link; }));
+    }
+
     bool is_changed_for(int link, const MeshKey &mesh) const
     {
         for (const MeshChange &c : m_changes)
@@ -1709,7 +1725,7 @@ private:
         if (from_caller && !not_updated.empty()) {
             const LinkData before(m_project.zip().has(LinkDataEntry) ? m_project.zip().read(LinkDataEntry) : std::string());
             for (const std::string &file : not_updated)
-                if (const int link = links.find_key(file); link >= 0 && (!m_left_files.count(file) || !files.count(link))) {
+                if (const int link = links.find_key(file); link >= 0 && (!m_left_files.count(file) || !is_updated(link))) {
                     links.restore(link, before);
                     restored = true;
                 }

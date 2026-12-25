@@ -1282,6 +1282,8 @@ TEST_CASE("The link of a piece that stays as it is keeps its version when anothe
     REQUIRE(finding_at(result, "split-part-left", "warn"));
     CHECK((*finding(result, "split-part-left"))["name"] == "a.stl");
     CHECK(result["objects"].size() == 1);
+    const Json left = Json{ { "link", linked ? Json("l_a") : Json() }, { "mesh_file", "a.stl" }, { "reason", "split-part-left" }, { "readings", Json::array() }, { "replaced", Json::array() } };
+    CHECK(result["skipped"] == Json::array({ left }));
     const Project is(path);
     REQUIRE(is.zip().has(kept));
     CHECK(is.zip().read(kept) == old_a);
@@ -1366,6 +1368,7 @@ TEST_CASE("A piece that stays does not hold back the link of parts that have the
     INFO(result.dump(1));
     REQUIRE(result["status"] == "written");
     REQUIRE(finding_at(result, "split-part-left", "warn"));
+    CHECK(result["skipped"].empty()); // the link has the new version
     const Project is(path);
     const Json    after = Json::parse(is.zip().read(LinkDataEntry))["links"];
     INFO(after.dump(1));
