@@ -366,6 +366,63 @@ TEST_CASE("An old cut with several readings is a question that lists them", "[on
     CHECK(result["cuts"][0]["readings"].empty());
 }
 
+TEST_CASE("A body that touches the cut one in its file hides no reading of an old cut", "[onslicer][cuts]")
+{
+    using RT::operator-;
+    using RT::operator+;
+    const bool twice = GENERATE(false, true), turned = GENERATE(false, true);
+    INFO("cut twice " << twice << ", turned " << turned);
+    // It is the same when it is turned around, so each piece fits in two ways.
+    const auto bar   = RT::box({ -30., 0., 0. }, { 30., 20., 12. }) - RT::box({ -31., 7., 8. }, { 31., 13., 13. });
+    const auto now   = bar + RT::box({ 10., 2., 11. }, { 16., 5., 16. });
+    const auto block = [](double x) { return RT::box({ x, -10., -10. }, { x + 40., 30., 30. }); };
+    const auto both  = [](indexed_triangle_set a, const indexed_triangle_set &b) {
+        its_merge(a, b);
+        return a;
+    };
+
+    const Folder      folder;
+    const TempFolder  scratch;
+    set_temporary_dir(scratch.path());
+    RT::Project  project;
+    ModelObject *object           = project.import(File, { bar });
+    object->volumes.front()->name = File;
+    object->instances.front()->set_offset(Vec3d(100., 100., 6.));
+    object->instances.front()->set_rotation(Vec3d(0., 0., turned ? PI : 0.));
+    const auto cut = [&project](ModelObject *o, bool along) {
+        const BoundingBoxf3 box = o->instance_bounding_box(0, true);
+        Recut::CutCall      call;
+        call.C          = along ? RT::plane_at(Vec3d(box.center().x(), box.center().y(), box.min.z() + 5.), Transform3d::Identity()) : RT::plane_at(box.center() + Vec3d(20., 0., 0.), RT::rotation_to(Vec3d::UnitX()));
+        call.attributes = RT::Attrs(RT::Attr::KeepUpper) | RT::Attr::KeepLower;
+        int op          = -1;
+        return project.cut(o, call, op);
+    };
+    const auto halves = cut(object, false);
+    if (twice)
+        for (ModelObject *half : halves)
+            cut(half, true);
+    REQUIRE(project.model.objects.size() == (twice ? 4 : 2));
+    const std::string path = save(project.model, folder.file("p.3mf")); // without a record
+
+    const auto readings = [&](const std::string &name, const indexed_triangle_set &before, const indexed_triangle_set &after) {
+        UpdateOptions options = replace(folder.stl(File, after, name + "-new"));
+        options.old_meshes    = { { folder.stl(File, before, name + "-old"), {} } };
+        options.dry_run       = true;
+        const Json result     = update(path, options);
+        INFO(name << " " << result.dump(1));
+        CHECK(result["status"] == "needs-decision");
+        const Json *decision = result.contains("decision") ? &result["decision"] : nullptr;
+        return decision && decision->contains("unsure") && !(*decision)["unsure"].empty() ? (*decision)["unsure"][0]["readings"].size() : size_t(0);
+    };
+    const size_t alone = readings("alone", bar, now);
+    CHECK(alone >= 2);
+    for (const double x : { 30., -70. }) {
+        const std::string at = std::to_string(int(x));
+        CHECK(readings("block first " + at, both(block(x), bar), both(block(x), now)) == alone);
+        CHECK(readings("block last " + at, both(bar, block(x)), both(now, block(x))) == alone);
+    }
+}
+
 TEST_CASE("Somebody says how an old cut is to be read", "[onslicer][cuts]")
 {
     using RT::operator-;
