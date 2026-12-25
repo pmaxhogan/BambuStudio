@@ -7,6 +7,9 @@
 #include <boost/filesystem.hpp>
 #include <boost/nowide/cstdio.hpp>
 #include <boost/nowide/fstream.hpp>
+#include <cerrno>
+#include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <iterator>
 #include <openssl/sha.h>
@@ -60,9 +63,26 @@ std::string sha256(const std::string &content)
     return out;
 }
 
+static const char *const TempFolderPattern = "onslicer-%%%%-%%%%-%%%%-%%%%";
+static const char *const FinishedPattern   = ".%%%%%%%%.onslicer-tmp";
+static const char *const StampPattern      = "########T######Z-##"; // of a backup, before its extension
+
+// "%" is a hexadecimal digit, "#" a decimal one, and the rest stands for itself.
+static bool matches(const std::string &text, const std::string &pattern)
+{
+    return text.size() == pattern.size() && std::equal(text.begin(), text.end(), pattern.begin(), [](char c, char p) {
+               const bool digit = c >= '0' && c <= '9';
+               return p == '#' ? digit : p == '%' ? digit || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') : c == p;
+           });
+}
+static bool matches(const std::string &text, const std::string &start, const std::string &pattern)
+{
+    return text.compare(0, start.size(), start) == 0 && matches(text.substr(std::min(start.size(), text.size())), pattern);
+}
+
 TempFolder::TempFolder()
 {
-    const fs::path path = fs::temp_directory_path() / fs::unique_path("onslicer-%%%%-%%%%-%%%%-%%%%");
+    const fs::path path = fs::temp_directory_path() / fs::unique_path(TempFolderPattern);
     if (!fs::create_directory(path))
         throw Error("cannot create a temporary folder");
     fs::permissions(path, fs::owner_all);
@@ -78,7 +98,7 @@ TempFolder::~TempFolder()
 std::string temporary_name(const std::string &project)
 {
     const fs::path path(project);
-    return (path.parent_path() / ("." + path.stem().string() + fs::unique_path(".%%%%%%%%.onslicer-tmp").string())).string();
+    return (path.parent_path() / ("." + path.stem().string() + fs::unique_path(FinishedPattern).string())).string();
 }
 
 // In UTF-16 units, which is what Windows counts: two for each character with four bytes in UTF-8, one for all others.
@@ -115,8 +135,8 @@ void check_paths_to_write(const std::string &project, bool in_place, const std::
         return;
     const fs::path target(project);
     const fs::path folder = backup_folder.empty() ? target.parent_path() / ".onslicer" / "backups" : fs::path(backup_folder);
-    // <stem>.20260102T030405Z-00.3mf, and a folder must leave room for a name of 12 characters.
-    const size_t length = std::max(length_of(folder) + 1 + utf16_length(target.stem().string()) + 24, length_of(folder) + 12);
+    // <stem>.20260102T030405Z-00.3mf, see also backup_prefix(). And a folder must leave room for a name of 12 characters.
+    const size_t length = std::max(length_of(folder) + 1 + utf16_length(target.stem().string()) + (backup_folder.empty() ? 24 : 33), length_of(folder) + 12);
     if (length > limit)
         throw Error(too_long("the path of the backup", length, limit) + ": give a folder with a shorter path as --backup-dir, or move the project");
 }
@@ -139,59 +159,141 @@ static void flush_to_disk(const std::string &path)
         throw Error("cannot flush " + path);
 }
 
-std::string replace_project(const std::string &finished, const std::string &project, const std::string &expected_sha256, const SaveOptions &options)
+static bool rename_new(const std::string &from, const std::string &to)
 {
-    const fs::path target = fs::canonical(project); // a link stays a link
-    const fs::path folder = options.backup_folder.empty() ? target.parent_path() / ".onslicer" / "backups" : fs::path(options.backup_folder);
-    fs::create_directories(folder);
+#ifdef _WIN32
+    if (MoveFileExW(fs::path(from).wstring().c_str(), fs::path(to).wstring().c_str(), MOVEFILE_WRITE_THROUGH))
+        return true;
+    if (const DWORD error = GetLastError(); error != ERROR_ALREADY_EXISTS && error != ERROR_FILE_EXISTS)
+        throw Error("cannot write " + to);
+    return false;
+#else
+    if (::link(from.c_str(), to.c_str()) == 0) {
+        ::unlink(from.c_str());
+        return true;
+    }
+    if (errno == EEXIST)
+        return false;
+    // Not every file system can do that.
+    if (fs::exists(to))
+        return false;
+    fs::rename(from, to);
+    return true;
+#endif
+}
 
+void place_new_project(const std::string &finished, const std::string &output)
+{
+    flush_to_disk(finished);
+    if (!rename_new(finished, output))
+        throw Error("the output file exists already");
+}
+
+static fs::path backups_of(const fs::path &target, const std::string &backup_folder)
+{
+    return backup_folder.empty() ? target.parent_path() / ".onslicer" / "backups" : fs::path(backup_folder);
+}
+
+// Projects with the same name from several folders can share a folder that the caller gives.
+static std::string backup_prefix(const fs::path &target, const std::string &backup_folder)
+{
+    return target.stem().string() + "." + (backup_folder.empty() ? "" : sha256(target.parent_path().string()).substr(0, 8) + ".");
+}
+
+static std::vector<fs::path> entries_of(const fs::path &folder, const std::function<bool(const std::string &)> &is_wanted)
+{
+    std::vector<fs::path>     out;
+    boost::system::error_code ec;
+    for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec))
+        if (is_wanted(it->path().filename().string()))
+            out.push_back(it->path());
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+// A backup has its name only when it is complete. A full disk must not leave something that looks like one.
+static std::string write_backup(const fs::path &folder, const std::string &prefix, const std::string &content)
+{
     char              stamp[32];
     const std::time_t now = std::time(nullptr);
     std::strftime(stamp, sizeof(stamp), "%Y%m%dT%H%M%SZ", std::gmtime(&now));
-    const std::string prefix = target.stem().string() + ".";
-    // One second can see two updates.
-    fs::path backup;
-    for (int i = 0; backup.empty() || fs::exists(backup); ++i)
-        backup = folder / (prefix + stamp + "-" + (i < 10 ? "0" : "") + std::to_string(i) + ".3mf");
+    // One second can see several updates. The number goes on after the last one, as the names say which backup is older.
+    const std::vector<fs::path> same = entries_of(folder, [&](const std::string &name) { return matches(name, prefix + stamp, "-##.3mf"); });
+    for (int i = same.empty() ? 0 : std::atoi(same.back().stem().string().substr(prefix.size() + std::strlen(stamp) + 1).c_str()) + 1; i < 100; ++i) {
+        const std::string name = (folder / (prefix + stamp + "-" + (i < 10 ? "0" : "") + std::to_string(i))).string(), part = name + ".tmp";
+        if (fs::exists(name + ".3mf") || fs::exists(part))
+            continue;
+        try {
+            write_file(part, content);
+            flush_to_disk(part);
+            if (read_file(part) != content)
+                throw Error("cannot write " + part);
+            if (rename_new(part, name + ".3mf"))
+                return name + ".3mf";
+            fs::remove(part);
+        } catch (...) {
+            boost::system::error_code ec;
+            fs::remove(part, ec);
+            throw;
+        }
+    }
+    throw Error("there are too many backups of this second in " + folder.string());
+}
 
+void remove_leftovers(const std::string &project, const std::string &backup_folder)
+{
+    const auto remove_old = [](const std::vector<fs::path> &found, fs::file_type type) {
+        for (const fs::path &path : found) {
+            boost::system::error_code ec;
+            const bool                right = fs::symlink_status(path, ec).type() == type;
+            const std::time_t         time  = fs::last_write_time(path, ec);
+            if (right && !ec && time < std::time(nullptr) - 24 * 3600)
+                fs::remove_all(path, ec);
+        }
+    };
+    const fs::path    target(project);
+    const std::string prefix = backup_prefix(target, backup_folder);
+    remove_old(entries_of(target.parent_path().empty() ? "." : target.parent_path(), [&](const std::string &name) { return matches(name, "." + target.stem().string(), FinishedPattern); }), fs::regular_file);
+    remove_old(entries_of(backups_of(target, backup_folder), [&](const std::string &name) { return matches(name, prefix, std::string(StampPattern) + ".tmp"); }), fs::regular_file);
+    boost::system::error_code ec;
+    if (const fs::path temp = fs::temp_directory_path(ec); !ec)
+        remove_old(entries_of(temp, [](const std::string &name) { return matches(name, TempFolderPattern); }), fs::directory_file);
+}
+
+std::string replace_project(const std::string &finished, const std::string &project, const std::string &expected_sha256, const SaveOptions &options)
+{
+    const fs::path target = fs::canonical(project); // a link stays a link
+    const fs::path folder = backups_of(target, options.backup_folder);
+    fs::create_directories(folder);
     fs::permissions(finished, fs::status(target).permissions());
     flush_to_disk(finished);
     const std::string content = read_file(target.string());
     if (sha256(content) != expected_sha256)
         throw ProjectChangedError();
-    write_file(backup.string(), content);
-    flush_to_disk(backup.string());
-    if (options.before_replace)
-        options.before_replace();
-    // To write the backup can take a moment, too.
-    if (read_file(target.string()) != content)
-        throw ProjectChangedError();
-    fs::rename(finished, target);
+    const std::string prefix = backup_prefix(target, options.backup_folder);
+    const std::string backup = write_backup(folder, prefix, content);
+    try {
+        if (options.before_replace)
+            options.before_replace();
+        // To write the backup can take a moment, too.
+        if (read_file(target.string()) != content)
+            throw ProjectChangedError();
+        fs::rename(finished, target);
+    } catch (...) {
+        // Or failures would push out the backups of real updates.
+        boost::system::error_code ec;
+        fs::remove(backup, ec);
+        throw;
+    }
 
     if (options.keep_backups > 0) {
-        std::vector<fs::path>     old;
-        boost::system::error_code ec;
-        for (fs::directory_iterator it(folder, ec), end; it != end; it.increment(ec)) {
-            if (ec)
-                break;
-            // Exactly the names made above: <stem>.20260102T030405Z-00.3mf
-            const std::string name = it->path().filename().string();
-            if (name.size() != prefix.size() + 23 || name.compare(0, prefix.size(), prefix) != 0)
-                continue;
-            const std::string pattern = "########T######Z-##.3mf";
-            bool              match   = true;
-            for (size_t i = 0; i < pattern.size(); ++i) {
-                const char c = name[prefix.size() + i];
-                match &= pattern[i] == '#' ? c >= '0' && c <= '9' : c == pattern[i];
-            }
-            if (match)
-                old.push_back(it->path());
-        }
-        std::sort(old.begin(), old.end());
+        const std::vector<fs::path> old = entries_of(folder, [&](const std::string &name) { return matches(name, prefix, std::string(StampPattern) + ".3mf"); });
+        boost::system::error_code   ec;
         for (size_t i = 0; i + size_t(options.keep_backups) < old.size(); ++i)
-            fs::remove(old[i], ec);
+            if (old[i] != backup) // the clock may have been set back
+                fs::remove(old[i], ec);
     }
-    return backup.string();
+    return backup;
 }
 
 } // namespace Onslicer

@@ -176,6 +176,8 @@ void Project::read_objects()
             const Todo todo = queue[i];
             if (todo.depth > 16)
                 throw Error("the components are nested too deeply");
+            if (queue.size() > 100000)
+                throw Error("an object has too many components"); // or it is a component of itself
             const XmlElement *components = todo.element ? todo.element->child("components") : nullptr;
             if (components && !components->children.empty()) {
                 object.nested |= todo.depth > 0;
@@ -391,6 +393,17 @@ Mesh parse_mesh(std::string_view content)
         if (t.minCoeff() < 0 || size_t(t.maxCoeff()) >= out.vertices.size())
             throw Error("a triangle names a vertex that does not exist");
     return out;
+}
+
+// A cut without connectors leaves no other trace than the names: "x.stl" in "x.stl_A", or in "x.stl_B_A" after two.
+bool is_named_as_piece(const Object &o, const Part &part)
+{
+    if (part.name.empty() || o.name.size() <= part.name.size() || o.name.compare(0, part.name.size(), part.name) != 0 || (o.name.size() - part.name.size()) % 2 != 0)
+        return false;
+    for (size_t i = part.name.size(); i < o.name.size(); i += 2)
+        if (o.name[i] != '_' || (o.name[i + 1] != 'A' && o.name[i + 1] != 'B'))
+            return false;
+    return true;
 }
 
 } // namespace Onslicer

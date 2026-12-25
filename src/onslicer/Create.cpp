@@ -97,14 +97,13 @@ Json create(const std::string &output, const CreateOptions &options)
               { "objects", new_objects_json(objects, places, *grid) }, { "policy", options.policy.to_json() }, { "findings", findings.json() } };
     if (findings.refused() || options.dry_run)
         return out;
+    remove_leftovers(output, {});
     const std::string finished = temporary_name(output);
     try {
         rewrite_zip(base.zip(), finished, zip);
         verify_with_loader(finished, expected);
         out["sha256_after"] = sha256(read_file(finished));
-        if (fs::exists(output))
-            throw Error("the output file exists already");
-        fs::rename(finished, output);
+        place_new_project(finished, output);
     } catch (...) {
         boost::system::error_code ec;
         fs::remove(finished, ec);

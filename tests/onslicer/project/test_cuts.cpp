@@ -8,6 +8,8 @@
 #include "onslicer/LinkData.hpp"
 #include "onslicer/Update.hpp"
 
+#include "libslic3r/onslicer/RecutLinks.hpp"
+
 using namespace Fixtures;
 
 namespace {
@@ -195,6 +197,80 @@ TEST_CASE("The guid of a piece is enough to make its cut again", "[onslicer][cut
     check_pieces(folder, result["backup"], project, result);
     options.replacements.front().part = "guid:gone";
     CHECK_THROWS_AS(update(project, options), Error);
+}
+
+TEST_CASE("An old mesh that is wrong, for a project that keeps the right one", "[onslicer][cuts][links]")
+{
+    const Folder folder;
+    Cut2         how;
+    how.recorded              = GENERATE(true, false);
+    const std::string cut     = make_cut_project(folder, "cut.3mf", RT::bracket(), how);
+    const std::string whole   = make_project(folder, "whole.3mf", { { "o", { { File, RT::bracket() } }, { place({ 50, 50, 5 }) } } });
+    const std::string old     = folder.stl(File, RT::bracket(), "old"), wrong = folder.stl(File, RT::box({ 0., 0., 0. }, { 20., 31., 9. }), "wrong");
+    UpdateOptions     options = replace(folder.stl(File, changed_part()));
+    options.dry_run           = true;
+    for (const std::string &project : { cut, whole }) {
+        add_link(project, File, old);
+        options.old_meshes.clear();
+        CHECK(update(project, options)["status"] == "planned");
+        options.old_meshes = { { wrong, {} } };
+        const Json result  = update(project, options);
+        INFO(result.dump(1));
+        if (project == cut && how.recorded)
+            CHECK(result["status"] == "planned"); // the record is enough
+        else {
+            CHECK(result["status"] == "refused"); // no guess which of the two files is right
+            const Json *why = finding(result, project == cut ? "cut-part" : "old-mesh-differs");
+            REQUIRE(why);
+            CHECK((*why)["level"] == "refuse");
+        }
+    }
+}
+
+TEST_CASE("An old cut that the open app leaves undecided has its readings once the project is closed", "[onslicer][cuts][links]")
+{
+    using RT::operator-;
+    const auto   bar = [](double y) { return RT::box({ -30., 0., 0. }, { 30., y, 12. }) - RT::box({ -31., 0.5 * y - 3., 8. }, { 31., 0.5 * y + 3., 13. }); };
+    const Folder folder;
+    Cut2         how;
+    how.recorded           = false;
+    how.dowel              = false;
+    how.turned             = true;
+    how.at                 = { 15., 10., 6. };
+    const std::string open = make_cut_project(folder, "open.3mf", bar(20.), how), project = folder.file("saved.3mf"), mesh = folder.stl(File, bar(21.));
+    add_link(open, File, folder.stl(File, bar(20.), "old"));
+    const bool        known = GENERATE(true, false); // whether a "Reload from disk" has given the old cut a record before
+    if (known) {
+        LoadedProject app(open);
+        Recut::Recipe recipe;
+        for (ModelObject *object : app.model.objects) {
+            const std::optional<Recut::Inferred> is = Recut::infer_view(object->volumes.front()->mesh().its, bar(20.));
+            REQUIRE((is && is->reproduced));
+            REQUIRE(Recut::adopt_piece(recipe, *object->volumes.front(), *is, File));
+        }
+        REQUIRE(Recut::save_recipe(app.model, recipe).ok);
+        save(app.model, open);
+    }
+
+    const Recut::LinkResult app = update_in_app(open, mesh, project);
+    INFO(app.message);
+    CHECK(app.status == (known ? Recut::LinkStatus::Declined : Recut::LinkStatus::Refused));
+    CHECK(app.code == (known ? Recut::CutReadingUndecided : Recut::CutNotRecorded));
+
+    UpdateOptions options = replace(mesh);
+    const Json    asked   = update(project, options);
+    INFO(asked.dump(1));
+    REQUIRE(asked["status"] == "needs-decision");
+    REQUIRE(asked["decision"]["unsure"].size() == 1);
+    CHECK(asked["decision"]["unsure"][0]["link"] == "l_0");
+    CHECK(asked["decision"]["unsure"][0]["reasons"] == Json::array({ "cut-inferred-ambiguous" }));
+    REQUIRE(asked["decision"]["unsure"][0]["readings"].size() == 2);
+    CHECK(asked["decision"]["unsure"][0]["readings"][1]["selectable"] == true);
+    options.readings  = { { "l_0", 2 } };
+    const Json result = update(project, options);
+    INFO(result.dump(1));
+    CHECK(result["status"] == "written");
+    CHECK(finding(result, "cut-reading-chosen"));
 }
 
 TEST_CASE("An old cut with several readings is a question that lists them", "[onslicer][cuts]")
@@ -414,6 +490,61 @@ TEST_CASE("Links know the pieces that were cut from their mesh", "[onslicer][cut
     CHECK(link["bind"]["guids"].empty());
     CHECK(link["applied"]["src_entry"] == "Auxiliaries/Onshape/src/l_a.stl");
     CHECK(is.metadata("OnslicerProjectId") == "p_1");
+}
+
+TEST_CASE("The app still knows the pieces of a link after it has cut them again", "[onslicer][cuts][links]")
+{
+    // An old cut of the app that this tool gave a record, under the id of the link. Every cut in the app gives new guids.
+    const Folder folder;
+    Cut2         how;
+    how.recorded              = false;
+    how.dowel                 = false;
+    const std::string project = make_cut_project(folder, "p.3mf", RT::bracket(), how);
+    UpdateOptions     options = replace(folder.stl(File, changed_part()));
+    options.old_meshes        = { { folder.stl(File, RT::bracket(), "old"), {} } };
+    options.extras.link_data  = Json{ { "schema", "onslicer.link/1" }, { "project_id", "p_1" }, { "links", { { { "id", "l_a" }, { "mesh_file", File } } } } }.dump();
+    REQUIRE(update(project, options)["status"] == "written");
+
+    const LoadedProject loaded(project);
+    const std::string   links = Project(project).zip().read(LinkDataEntry);
+    const TempFolder    scratch;
+    set_temporary_dir(scratch.path());
+    RT::Project app;
+    app.model = loaded.model;
+    REQUIRE(Recut::load_recipe(app.model, app.recipe) != Recut::LoadStatus::Unreadable);
+    REQUIRE(Recut::find_link(app.model, app.recipe.journal, links, "l_a").size() == 2);
+    app.files                = { { app.recipe.journal.solids.front().file, changed_part() } };
+    const size_t        again = GENERATE(1, 2);
+    std::vector<ModelObject *> objects(app.model.objects.begin(), app.model.objects.begin() + again);
+    for (ModelObject *object : objects) {
+        Recut::CutCall call;
+        call.C          = RT::plane_at(object->instance_bounding_box(0, true).center(), RT::rotation_to(Vec3d::UnitX()));
+        call.attributes = RT::Attrs(RT::Attr::KeepUpper) | RT::Attr::KeepLower;
+        int op          = -1;
+        app.cut(object, call, op);
+        REQUIRE(app.recorded.can_refresh);
+    }
+    REQUIRE(app.model.objects.size() == 2 + again);
+    CHECK(Recut::find_link(app.model, app.recipe.journal, links, "l_a").size() == 2 + again);
+
+    // And so does this tool, with what the app saves then. In older versions the app lost the link when all pieces were cut
+    // again, and an update of the closed project was the way around.
+    REQUIRE(Recut::save_recipe(app.model, app.recipe).ok);
+    ZipChanges changes;
+    changes.add[LinkDataEntry] = links;
+    rewrite_zip(ZipReader(save(app.model, folder.file("cut.3mf"))), folder.file("again.3mf"), changes);
+    const Json result = update(folder.file("again.3mf"), replace(folder.stl(File, RT::bracket())));
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    CHECK(Json::parse(Project(folder.file("again.3mf")).zip().read(LinkDataEntry))["links"][0]["bind"]["pieces"].size() == 2 + again);
+    // All pieces together are the new part.
+    const Loaded now(folder.file("again.3mf"));
+    REQUIRE(now.model.objects.size() == 2 + again);
+    double volume = 0;
+    for (size_t o = 0; o < now.model.objects.size(); ++o)
+        volume += volume_of(now, o);
+    CHECK(volume == Approx(std::abs(fingerprint(RT::bracket()).volume)).epsilon(1e-4));
+    CHECK(volume != Approx(std::abs(fingerprint(changed_part()).volume)).epsilon(1e-3));
 }
 
 TEST_CASE("A piece without any mark is found when the old mesh is given", "[onslicer][cuts]")
@@ -640,7 +771,7 @@ TEST_CASE("A cut part that changed very much is a question", "[onslicer][cuts]")
     if (apply)
         CHECK(answered["skipped"].empty());
     else {
-        CHECK(answered["skipped"] == Json::array({ Json{ { "link", "l_0" }, { "mesh_file", File }, { "reason", "cut-large-change" }, { "readings", Json::array() } } }));
+        CHECK(answered["skipped"] == Json::array({ Json{ { "link", "l_0" }, { "mesh_file", File }, { "reason", "cut-large-change" }, { "readings", Json::array() }, { "replaced", Json::array() } } }));
         CHECK(answered["cuts"].empty());
         CHECK(world(is, 0) == world(was, 0));
     }

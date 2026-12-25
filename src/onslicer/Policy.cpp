@@ -66,7 +66,11 @@ void Policy::apply(const Json &values)
             spacing = number(name, value);
         else if (name == "cut_new_bodies")
             cut_new_bodies = one_of(name, value, { "auto", "keep", "drop" });
-        else if (name == "cut_section_overlap")
+        else if (name == "cut_pair_bodies") {
+            if (!value.is_boolean())
+                throw Error("policy cut_pair_bodies must be true or false");
+            cut_pair_bodies = value.get<bool>();
+        } else if (name == "cut_section_overlap")
             cut_section_overlap = number(name, value);
         else if (name == "cut_surface_change")
             cut_surface_change = number(name, value);
@@ -126,6 +130,7 @@ Json Policy::to_json() const
               { "volume_change", volume_change },
               { "spacing", spacing },
               { "cut_new_bodies", cut_new_bodies },
+              { "cut_pair_bodies", cut_pair_bodies },
               { "cut_section_overlap", cut_section_overlap },
               { "cut_surface_change", cut_surface_change },
               { "cut_surface_distance", cut_surface_distance },
@@ -149,8 +154,10 @@ const std::map<std::string, std::string> &Findings::default_levels()
             { "cut-skipped", "warn" },            // the answer was not to touch this part
             { "connectors-unchecked", "warn" },   // of a cut that was read off the pieces
             { "split-part", "refuse" },           // a body of a mesh that was split, which would become the whole mesh
+            { "same-name-not-linked", "warn" },   // it is named and stays as it is
             { "split-part-left", "warn" },        // the same, but it was not asked for and stays as it is
-            { "cut-body-replaced", "refuse" },    // a body of a split is gone and another one is new; maybe it is the same one
+            { "split-by-place", "info" },         // several bodies are equal, and the place of the part tells which one it is
+            { "split-by-number", "warn" },        // several bodies are equal, and only the number in the name of the part tells which one it is
             { "nested-part", "refuse" },          // components of components
             { "old-mesh-differs", "refuse" },     // the old mesh file is not the mesh in the project
             { "center-unverified", "refuse" },    // see Policy::old_center
@@ -181,7 +188,7 @@ const std::map<std::string, std::string> &Findings::default_levels()
         }
         out[cut_code(Recut::Reason::PartMoved)] = "info"; // like moved-in-file
         // See Policy::unsure; somebody has decided.
-        for (const Recut::Reason reason : { Recut::Reason::LargeChange, Recut::Reason::InferredAmbiguous })
+        for (const Recut::Reason reason : { Recut::Reason::LargeChange, Recut::Reason::InferredAmbiguous, Recut::Reason::BodyReplaced })
             out[cut_code(reason)] = "warn";
         return out;
     }();
@@ -194,7 +201,8 @@ const std::vector<Recut::Reason> &cut_reasons()
     static const std::vector<R> reasons{ R::ContourCut,      R::SelfCheckFailed, R::AnchorNotSupported, R::AnchorUndecided, R::InferredCut,     R::InferredAmbiguous, R::ReadingChosen, R::StockCutBroken,  R::AnotherPart, R::LargeChange, R::SurfaceChanged,
                                          R::PartMoved,       R::PartGrew,        R::NewBodies,       R::BodyMissing,        R::BodyNotFound,    R::SourceNotClosed, R::OldSourceMissing, R::PieceEdited,      R::PieceAmbiguous,  R::PieceMissing,
                                          R::PieceEmpty,      R::PieceNotClosed,  R::SectionOutline,     R::SectionChanged,  R::ShellCount,      R::VolumeChanged,     R::ConnectorSticksOut, R::ConnectorNearEdge,
-                                         R::InferredSplit,   R::BodyGone,        R::BodyDivided,     R::BodiesMerged,       R::BodyAmbiguous,   R::BodyMoved,       R::BodyAdded,         R::BodyLeftOut };
+                                         R::InferredSplit,   R::BodyGone,        R::BodyDivided,     R::BodiesMerged,       R::BodyAmbiguous,   R::BodyMoved,       R::BodyAdded,         R::BodyLeftOut,
+                                         R::BodyReplaced };
     return reasons;
 }
 
