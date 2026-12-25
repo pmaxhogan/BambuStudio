@@ -4,15 +4,14 @@
 #include "Geometry.hpp"
 #include "Policy.hpp"
 
+#include "libslic3r/onslicer/MeshFingerprint.hpp"
+
 namespace Onslicer {
 
 extern const char *const ProjectIdName; // of the model metadata
 
-// The fingerprint "tri-set/1" of a mesh file: two hashes that do not depend on the order of the triangles, and some
-// measures. "cad" is about the triangles in the file as they are. "local" is about the mesh that a project gets from
-// it, which is centered, and in which the import turned over triangles that faced the wrong way.
-Json        triangle_set(const std::string &mesh_file);
-std::string triangle_set_hash(const indexed_triangle_set &its); // 32 hex digits
+using Slic3r::Recut::triangle_set_hash;
+Json triangle_set(const std::string &mesh_file); // mesh_fingerprint(), or an error
 
 // Auxiliaries/Onshape/link.json with the schema onslicer.link/1. The caller owns what it says about the source of a
 // part. What only the writer of a project knows is filled in here: which mesh the project has now, where its center
