@@ -116,16 +116,20 @@ std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const inde
     // Four are no more than a doubt about a better one.
     if (poses.empty() || poses.front().matched * double(sample.size()) < 5.5)
         return {};
-    std::vector<Transform3d> distinct;
+    std::vector<Transform3d> distinct, fewer;
     const Vec3d              last_point = piece_points.front();
     const Tree               tree       = build_tree(source);
     for (const Pose &p : poses) {
-        if (std::any_of(distinct.begin(), distinct.end(), [&](const Transform3d &t) { return (t.linear() - p.to_cad.linear()).cwiseAbs().maxCoeff() < 1e-2 && (t * last_point - p.to_cad * last_point).norm() < 0.1; }))
+        auto same = [&](const Transform3d &t) { return (t.linear() - p.to_cad.linear()).cwiseAbs().maxCoeff() < 1e-2 && (t * last_point - p.to_cad * last_point).norm() < 0.1; };
+        if (std::any_of(distinct.begin(), distinct.end(), same) || std::any_of(fewer.begin(), fewer.end(), same))
             continue;
         // A piece can equal another body of the file, and then that one matches more corners than the body it was cut
-        // from. The corners of a cut face are on the surface of that body, though, and a wrong pose has some elsewhere.
-        if (p.matched > poses.front().matched - 0.01 || std::all_of(sample.begin(), sample.end(), [&](const Vec3d &q) { return distance_to(source, tree, p.to_cad * q) < 0.05; }))
+        // from. The corners of a cut face are on the surface of that body, though, and a wrong pose has some elsewhere. In
+        // the same body such a pose only finds odd planes along curved faces, so it is no reading.
+        if (p.matched > poses.front().matched - 0.01)
             distinct.push_back(p.to_cad);
+        else if (std::all_of(sample.begin(), sample.end(), [&](const Vec3d &q) { return distance_to(source, tree, p.to_cad * q) < 0.05; }))
+            fewer.push_back(p.to_cad);
     }
 
     // One triangle fixes the pose only roughly at the far end of the part; all shared vertices do better.
@@ -255,6 +259,9 @@ std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const inde
     struct Group { Cell planes; std::vector<Transform3d> poses; };
     std::vector<Group>              groups { { out->view.cells.front(), { distinct[first] } } };
     std::map<std::set<size_t>, int> elsewhere; // other bodies that the piece could be of, and how often that was tried
+    const size_t                    full = distinct.size();
+    if (bodies.size() > 1)
+        distinct.insert(distinct.end(), fewer.begin(), fewer.end());
     for (size_t i = 0; i < distinct.size(); ++i) {
         Transform3d pose = distinct[i];
         if (i == first || !refine(pose, sample))
@@ -272,7 +279,7 @@ std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const inde
                 }
                 continue;
             }
-        if (i < first)
+        if (i < first || i >= full)
             continue;
         const Cell planes = planes_at(pose);
         auto       same   = std::find_if(groups.begin(), groups.end(), [&planes](const Group &g) { return same_planes(g.planes, planes); });

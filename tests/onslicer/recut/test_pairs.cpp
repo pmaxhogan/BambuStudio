@@ -125,6 +125,8 @@ TEST_CASE("Pairs of old and new parts: level, fit and a new cut as reference", "
     }
 }
 
+static indexed_triangle_set at_origin(const indexed_triangle_set &mesh) { return CR::translated(mesh, -CR::used_bounding_box(mesh).center()); }
+
 // The same cuts, each half without a record: picks the old file, then reloads. "right": as with a record.
 TEST_CASE("Pairs of old and new parts: cuts without a record", "[recut][pairs][pairs_old]")
 {
@@ -168,10 +170,12 @@ TEST_CASE("Pairs of old and new parts: cuts without a record", "[recut][pairs][p
                 const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { old.source, is.its } });
                 int                   right = 0;
                 for (const CR::PiecePlan &p : plan.pieces)
-                    right += std::any_of(with.pieces.begin(), with.pieces.end(), [&](const CR::PiecePlan &q) { return q.volume_id == p.volume_id && CR::compare(p.mesh, q.mesh).within(5e-3, 1e-3); });
+                    right += std::any_of(with.pieces.begin(), with.pieces.end(), [&](const CR::PiecePlan &q) { return q.volume_id == p.volume_id && CR::compare(at_origin(p.mesh), at_origin(q.mesh)).within(5e-3, 1e-3); });
                 std::string reasons;
                 for (const CR::Finding &f : plan.findings)
                     reasons += std::string(" ") + CR::to_string(f.reason);
+                for (const auto &[index, text] : CR::reading_choice(plan, project.recipe).readings)
+                    std::printf("  reading: %s\n", text.c_str());
                 std::printf("old %s %s split %d pieces %zu found %zu equal %zu missing %zu level %s (with a record %s) pieces %zu right %d |%s\n", pair.c_str(), plane.name.c_str(), int(split), volumes.size(), old.found.size(),
                             old.equal.size(), old.missing.size(), CR::to_string(plan.level), CR::to_string(with.level), plan.pieces.size(), right, reasons.c_str());
             }
