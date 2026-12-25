@@ -122,6 +122,7 @@ int main(int argc, char **argv)
             // For tests without a hand on the mouse: a JSON list of {type, payload} that the page sends by itself.
             const char *messages = std::getenv("ONSLICER_STUB_MESSAGES");
             reply.body()         = messages == nullptr ? "[]" : messages;
+            std::cerr << "page is shown by " << request[http::field::user_agent] << std::endl;
         } else if (target == "/api/stub/log") {
             std::cerr << "page got " << request.body() << std::endl;
             reply.body() = "{}";

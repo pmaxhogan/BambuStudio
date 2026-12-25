@@ -35,6 +35,8 @@ bool select_shared_presets(GUI_App &app)
     return true;
 }
 
+bool presets_are_shared() { return !::Onslicer::shared_preset_folder().empty(); }
+
 void add_onshape_tab(Notebook *tabs)
 {
     if (!wxGetApp().is_editor())

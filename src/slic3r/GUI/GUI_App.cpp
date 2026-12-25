@@ -7238,6 +7238,7 @@ void GUI_App::sync_preset(Preset* preset)
 void GUI_App::start_sync_user_preset(bool with_progress_dlg)
 {
     if (!m_agent || !m_agent->is_user_login()) return;
+    if (Onslicer::presets_are_shared()) return;
 
     // has already start sync
     if (m_user_sync_token) return;

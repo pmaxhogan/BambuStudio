@@ -5047,6 +5047,7 @@ void MainFrame::update_ui_from_settings()
 
 void MainFrame::show_sync_dialog()
 {
+    if (Onslicer::presets_are_shared()) return;
     SimpleEvent* evt = new SimpleEvent(EVT_SYNC_CLOUD_PRESET);
     wxQueueEvent(this, evt);
 }

@@ -7,6 +7,6 @@
 #include "libslic3r_version.h"
 
 #define ONSLICER_CLIENT_NAME "Onslicer"
-#define ONSLICER_USER_AGENT ONSLICER_CLIENT_NAME "/" SLIC3R_VERSION " (fork of Bambu Studio)"
+#define ONSLICER_USER_AGENT ONSLICER_CLIENT_NAME "/" SLIC3R_VERSION " (fork of Bambu Studio " SLIC3R_VERSION ")"
 
 #endif
