@@ -1,0 +1,86 @@
+#ifndef ONSLICER_CUT_REFRESH_HPP
+#define ONSLICER_CUT_REFRESH_HPP
+
+#include "Geometry.hpp"
+#include "Policy.hpp"
+
+#include <map>
+#include <set>
+
+namespace Onslicer {
+
+// What a project says about its cuts: which part, by guid, was cut from which mesh file. A file has the name that
+// was used when the cut was recorded, for example a file name or a link id.
+struct RecordedPiece
+{
+    std::string guid, file;
+    int         op = 0, output = 0; // in the record
+};
+struct CutRecord
+{
+    bool                               present = false, readable = false;
+    std::set<std::string>              files;
+    std::map<std::string, std::string> file_of_guid;
+    std::vector<RecordedPiece>         pieces; // also those that were cut once more
+};
+CutRecord parse_cut_record(const std::string &text);
+CutRecord read_cut_record(const Project &project);
+
+struct CutFile
+{
+    std::string name; // in the record
+    std::string path;
+};
+// A piece without a record, with the mesh it was cut from. The cut is read off the piece.
+struct UnrecordedPiece
+{
+    size_t               object = 0, part = 0;
+    std::string          file; // name for the record
+    indexed_triangle_set old_mesh; // as exported
+};
+
+// A piece after its cut was made again on the new mesh.
+struct CutPiece
+{
+    size_t        object = 0, part = 0;
+    SourceMesh    mesh;  // centered; what the project gets
+    std::string   xml;   // content of <mesh>, with paint if the policy keeps it
+    Slic3r::Vec3d shift = Slic3r::Vec3d::Zero(); // of the center, in the frame of the mesh
+    std::string   guid;
+    Json          report;
+};
+// A solid that was moved as a whole inside its file.
+struct MovedCut
+{
+    std::string                            file; // in the record
+    Slic3r::Vec3d                          by = Slic3r::Vec3d::Zero();
+    std::vector<std::pair<size_t, size_t>> pieces; // object, part
+};
+// The volume of a connector that no longer fits into the cut face.
+struct DroppedConnector
+{
+    size_t object = 0, part = 0; // as in the project before the update
+    int    connector = 0;        // number in the cut, from 1
+    double sticks_out = 0;       // mm
+};
+struct CutRefresh
+{
+    std::vector<DroppedConnector>      dropped;
+    std::vector<MovedCut>              moved;
+    std::vector<CutPiece>              pieces; // empty when refused or unchanged
+    std::set<std::pair<size_t, size_t>> not_reproduced; // unrecorded pieces that do not come from their old mesh
+    bool                               refused   = false; // the findings say why
+    bool                               asks      = false; // see `moved`; all other findings depend on the answer and are left out
+    bool                               unchanged = false; // at least one of the files has the solid that was cut
+    std::map<std::string, std::string> metadata;    // of the model
+    std::map<std::string, std::string> auxiliaries; // path below Auxiliaries/ -> content
+};
+// Loads the project with the loader of the app, and cuts again in memory. Nothing is written.
+CutRefresh refresh_cuts(const std::string &path, const Project &project, const std::vector<CutFile> &files, const std::vector<UnrecordedPiece> &unrecorded, const Policy &policy, Findings &findings);
+
+// Throws unless a written project has a record that knows these files as current.
+void verify_cuts(const std::string &path, const std::vector<CutFile> &files, const Policy &policy);
+
+} // namespace Onslicer
+
+#endif

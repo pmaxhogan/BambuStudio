@@ -1,0 +1,225 @@
+#include "Create.hpp"
+#include "Files.hpp"
+#include "Inspect.hpp"
+#include "OpenProjects.hpp"
+#include "Update.hpp"
+
+#include "libslic3r/Log.hpp"
+
+#include <boost/nowide/args.hpp>
+#include <boost/nowide/filesystem.hpp>
+#include <boost/nowide/iostream.hpp>
+
+using namespace Onslicer;
+
+static const char *const Usage = R"(Works on closed Bambu Studio projects without the app. Prints one JSON object.
+
+onslicer-cli inspect <project.3mf> [--source <mesh.stl>]...
+onslicer-cli create <new.3mf> --template <project.3mf> --mesh <mesh.stl>[*copies]... [common options]
+onslicer-cli update <project.3mf> --mesh <mesh.stl>... [--part <part>=<mesh.stl>]... [common options]
+
+update:
+  --mesh <file>              new mesh for the parts with the name of this file
+  --part <part>=<file>       new mesh for a part: its name, guid:<guid> or part:<object id>/<index>;
+                             cut:<name> = all pieces that were cut from the file recorded under this name
+  --old-mesh <file>          what a part was made from before, same name as the part; more reliable than a guess
+  --old-part <part>=<file>   the same for a part, named as in --part
+  --output <file>            write a new project and leave this one alone
+  --backup-dir <folder>      default: .onslicer/backups beside the project
+  --when-moved stay|follow   the answer when a part was moved as a whole inside its file; without it: exit code 4
+
+create and update:
+  --dry-run                  print the plan, write nothing
+  --set <name>=<value>       one policy value, for example --set paint=keep or --set levels.overlap=refuse
+  --policy <file.json>       policy values from a file; the names are in the output of a dry run
+  --link-data <file.json>    goes to Auxiliaries/Onshape/link.json
+  --metadata <name>=<value>  of the model
+  --auxiliary <path>=<file>  goes to Auxiliaries/<path>
+
+other programs: onslicer/CLI.md in the source code is the contract; --version prints its number, and parts are
+named with --part guid:<guid>, because --mesh cannot tell two files with the same name apart.
+
+all:
+  --json                     accepted, this is the only format
+  --temp-dir <folder>        where running apps keep their open projects; default: found automatically
+
+Exit code: 0 done, planned or nothing to do; 6 the same with warnings, see "findings";
+nothing was written: 1 error; 2 wrong usage; 3 refused, see "findings"; 4 needs a decision, see "decision";
+5 Bambu Studio has the project open.
+)";
+
+namespace {
+
+struct UsageError : Error
+{
+    using Error::Error;
+    const char *code() const override { return "usage"; }
+};
+
+std::pair<std::string, std::string> split(const std::string &option, const std::string &value, bool last = false)
+{
+    const size_t at = last ? value.rfind('=') : value.find('=');
+    if (at == std::string::npos || at == 0)
+        throw UsageError(option + " needs <name>=<value>");
+    return { value.substr(0, at), value.substr(at + 1) };
+}
+
+int run(int argc, char **argv)
+{
+    if (argc == 2 && std::string(argv[1]) == "--version") {
+        boost::nowide::cout << dump(Json{ { "contract", 1 } }) << std::endl; // see onslicer/CLI.md
+        return 0;
+    }
+    if (argc < 2)
+        throw UsageError("a command is missing: inspect, create or update");
+    if (std::string(argv[1]) == "--help" || std::string(argv[1]) == "help") {
+        boost::nowide::cout << Usage;
+        return 0;
+    }
+    const std::string command = argv[1];
+    if (command != "inspect" && command != "create" && command != "update")
+        throw UsageError("there is no command " + command);
+
+    std::string              project, template_project;
+    std::vector<std::string> temp_folders;
+    InspectOptions           inspect_options;
+    CreateOptions            create_options;
+    UpdateOptions            update_options;
+    Extras                   extras;
+    Policy                   policy;
+    std::vector<std::pair<std::string, std::string>> policy_values; // stronger than the file, wherever they are
+    bool                     dry_run = false;
+    for (int i = 2; i < argc; ++i) {
+        const std::string arg = argv[i];
+        const auto        only = [&](std::initializer_list<const char *> commands) {
+            if (std::none_of(commands.begin(), commands.end(), [&command](const char *c) { return command == c; }))
+                throw UsageError(command + " has no option " + arg);
+        };
+        const auto value = [&] {
+            if (i + 1 >= argc)
+                throw UsageError(arg + " needs a value");
+            return std::string(argv[++i]);
+        };
+        if (arg.rfind("--", 0) != 0) {
+            if (!project.empty())
+                throw UsageError("one project at a time");
+            project = arg;
+        } else if (arg == "--json") {
+        } else if (arg == "--temp-dir")
+            temp_folders.push_back(value());
+        else if (arg == "--source") {
+            only({ "inspect" });
+            inspect_options.sources.push_back(value());
+        } else if (arg == "--mesh") {
+            only({ "create", "update" });
+            NewPart part{ value(), 1 };
+            if (const size_t star = part.mesh_file.rfind('*'); command == "create" && star != std::string::npos) {
+                part.copies = std::atoi(part.mesh_file.substr(star + 1).c_str());
+                part.mesh_file.resize(star);
+            }
+            create_options.parts.push_back(part);
+            update_options.replacements.push_back({ part.mesh_file, {} });
+        } else if (arg == "--template") {
+            only({ "create" });
+            create_options.template_project = value();
+        } else if (arg == "--part") {
+            only({ "update" });
+            const auto [part, file] = split(arg, value(), true);
+            update_options.replacements.push_back({ file, part });
+        } else if (arg == "--old-mesh") {
+            only({ "update" });
+            update_options.old_meshes.push_back({ value(), {} });
+        } else if (arg == "--old-part") {
+            only({ "update" });
+            const auto [part, file] = split(arg, value(), true);
+            update_options.old_meshes.push_back({ file, part });
+        } else if (arg == "--output") {
+            only({ "update" });
+            update_options.output = value();
+        } else if (arg == "--backup-dir") {
+            only({ "update" });
+            update_options.backup_folder = value();
+        } else if (arg == "--when-moved") {
+            only({ "update" });
+            const std::string answer = value();
+            if (answer != "stay" && answer != "follow")
+                throw UsageError("--when-moved needs stay or follow");
+            policy_values.emplace_back("moved", answer);
+        } else if (arg == "--rewrite-unchanged") { // for tests, not in the help
+            only({ "update" });
+            update_options.rewrite_unchanged = true;
+        } else {
+            only({ "create", "update" });
+            if (arg == "--dry-run")
+                dry_run = true;
+            else if (arg == "--set")
+                policy_values.push_back(split(arg, value()));
+            else if (arg == "--policy") {
+                const Json values = Json::parse(read_file(value()), nullptr, false);
+                if (values.is_discarded())
+                    throw Error("the policy file is not JSON");
+                policy.apply(values);
+            } else if (arg == "--link-data")
+                extras.link_data = read_file(value());
+            else if (arg == "--metadata")
+                extras.metadata.insert(split(arg, value()));
+            else if (arg == "--auxiliary") {
+                const auto [name, file]  = split(arg, value());
+                extras.auxiliaries[name] = read_file(file);
+            } else
+                throw UsageError("there is no option " + arg);
+        }
+    }
+    if (project.empty())
+        throw UsageError(command + " needs a project file");
+    for (const auto &[name, value] : policy_values)
+        policy.apply(name, value);
+    if (temp_folders.empty())
+        temp_folders = bambu_temp_folders();
+
+    Json out;
+    if (command == "inspect") {
+        inspect_options.temp_folders = temp_folders;
+        out                          = inspect(project, inspect_options);
+    } else if (command == "create") {
+        if (create_options.template_project.empty())
+            throw UsageError("create needs --template");
+        create_options.extras  = extras;
+        create_options.policy  = policy;
+        create_options.dry_run = dry_run;
+        out                    = create(project, create_options);
+    } else {
+        if (update_options.replacements.empty() && extras.empty())
+            throw UsageError("update needs --mesh or --part");
+        update_options.extras       = extras;
+        update_options.policy       = policy;
+        update_options.dry_run      = dry_run;
+        update_options.temp_folders = temp_folders;
+        out                         = update(project, update_options);
+    }
+    boost::nowide::cout << dump(out) << std::endl;
+    const std::string status = out.value("status", "");
+    return status == "project-open" ? 5 : status == "refused" ? 3 : status == "needs-decision" ? 4 : out.value("level", "") == "warn" ? 6 : 0;
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+    boost::nowide::args utf8(argc, argv);
+    boost::nowide::nowide_filesystem(); // paths are UTF-8 on Windows too
+    Slic3r::set_logging_level(0);
+    try {
+        return run(argc, argv);
+    } catch (const UsageError &e) {
+        boost::nowide::cerr << e.what() << "\nonslicer-cli --help prints the options\n";
+        boost::nowide::cout << dump(Json{ { "status", "error" }, { "code", e.code() }, { "error", e.what() } }) << std::endl;
+        return 2;
+    } catch (const Error &e) {
+        boost::nowide::cout << dump(Json{ { "status", "error" }, { "code", e.code() }, { "error", e.what() } }) << std::endl;
+        return std::string(e.code()) == "project-open" ? 5 : 1;
+    } catch (const std::exception &e) {
+        boost::nowide::cout << dump(Json{ { "status", "error" }, { "code", "error" }, { "error", e.what() } }) << std::endl;
+        return 1;
+    }
+}
