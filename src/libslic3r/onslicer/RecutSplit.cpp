@@ -144,18 +144,42 @@ const indexed_triangle_set *Pieces::mesh(OutputId id)
 
 // ---- Which body is which -------------------------------------------------------------------
 
-// Share of the surface of `a` that lies on `b` and looks the same way. The common face of two touching bodies looks
-// the other way in each.
-static double shared_surface(const indexed_triangle_set &a, const indexed_triangle_set &b, const Tree &tree, double limit)
+static Vec3d normal(const indexed_triangle_set &its, size_t f)
 {
-    auto normal = [](const indexed_triangle_set &its, size_t f) {
-        const Vec3d p = its.vertices[its.indices[f][0]].cast<double>(), q = its.vertices[its.indices[f][1]].cast<double>(), r = its.vertices[its.indices[f][2]].cast<double>();
-        return Vec3d((q - p).cross(r - p).normalized());
-    };
+    const Vec3d p = its.vertices[its.indices[f][0]].cast<double>(), q = its.vertices[its.indices[f][1]].cast<double>(), r = its.vertices[its.indices[f][2]].cast<double>();
+    return Vec3d((q - p).cross(r - p).normalized());
+}
+
+// Across a flat body: its top and bottom are at least half of its surface.
+static std::optional<Vec3d> flat_direction(const indexed_triangle_set &its)
+{
+    size_t largest = 0;
+    double most = 0., total = 0., along = 0.;
+    for (size_t f = 0; f < its.indices.size(); ++f) {
+        const double area = face_area(its, its.indices[f]);
+        total += area;
+        if (area > most) {
+            most    = area;
+            largest = f;
+        }
+    }
+    if (total <= 0.)
+        return {};
+    const Vec3d up = normal(its, largest);
+    for (size_t f = 0; f < its.indices.size(); ++f)
+        if (std::abs(normal(its, f).dot(up)) > 0.99)
+            along += face_area(its, its.indices[f]);
+    return along >= 0.5 * total ? std::optional<Vec3d>(up) : std::nullopt;
+}
+
+// Share of the surface of `a` that lies on `b` and looks the same way. The common face of two touching bodies looks
+// the other way in each. With `flat`, only the faces around a flat body count.
+static double shared_surface(const indexed_triangle_set &a, const indexed_triangle_set &b, const Tree &tree, double limit, const std::optional<Vec3d> &flat = {})
+{
     std::vector<double> prefix;
     double              total = 0.;
-    for (const stl_triangle_vertex_indices &f : a.indices)
-        prefix.push_back(total += face_area(a, f));
+    for (size_t f = 0; f < a.indices.size(); ++f)
+        prefix.push_back(total += flat && std::abs(normal(a, f).dot(*flat)) > 0.99 ? 0. : face_area(a, a.indices[f]));
     if (total <= 0.)
         return 0.;
     constexpr size_t N = 1000;
@@ -183,7 +207,8 @@ double box_overlap(const BoundingBoxf3 &a, const BoundingBoxf3 &b)
 
 ShellLinks link_shells(const std::vector<indexed_triangle_set> &old_shells, const std::vector<indexed_triangle_set> &new_shells)
 {
-    constexpr double On = 0.05; // mm
+    constexpr double On    = 0.05; // mm
+    constexpr double Alike = 0.9;  // the same shape in another size; of a sleeve on a solid pin it is 0.73
     struct Shell { BoundingBoxf3 box; Fingerprint fp; Tree tree; bool is_void; };
     auto measure = [](const std::vector<indexed_triangle_set> &all) {
         std::vector<Shell> out;
@@ -215,34 +240,54 @@ ShellLinks link_shells(const std::vector<indexed_triangle_set> &old_shells, cons
                close_rel(old[i].fp.area, now[j].fp.area, 1e-3) &&
                close_abs(old[i].fp.centroid - old[i].box.center(), now[j].fp.centroid - now[j].box.center(), 0.02);
     };
-    // When nothing was edited and the bodies only changed places, each belongs to its shape. Flat ones in one layer have more
-    // than half of their surface on each other then, and nobody would hear of it. With one edit among them this is no proof:
-    // a post can get the old size of its neighbour, which grew as well.
-    std::vector<int> only_of(now.size(), -1);
-    std::vector<int> wants(old.size(), 0);
-    bool             permuted = true;
-    for (size_t j = 0; j < now.size(); ++j) {
-        int fits = 0;
-        for (size_t i = 0; i < old.size() && !taken[j]; ++i)
-            if (out.now[i].empty() && same(i, j)) {
-                only_of[j] = int(i);
-                ++wants[i];
-                ++fits;
-            }
-        permuted &= taken[j] || fits == 1;
-    }
-    for (size_t i = 0; i < old.size(); ++i)
-        permuted &= !out.now[i].empty() || wants[i] == 1;
     // Half of its surface is where it was, or half of the new surface is old. One can become several and the reverse.
-    const std::vector<char> settled = taken;
+    std::vector<std::vector<char>> on(old.size(), std::vector<char>(now.size(), 0)), twin = on;
+    for (size_t i = 0; i < old.size(); ++i)
+        for (size_t j = 0; j < now.size() && out.now[i].empty(); ++j)
+            if (!taken[j] && old[i].is_void == now[j].is_void) {
+                twin[i][j] = same(i, j);
+                on[i][j]   = near_box(old[i].box, now[j].box) && (shared_surface(old_shells[i], new_shells[j], now[j].tree, On) >= 0.5 || shared_surface(new_shells[j], old_shells[i], old[i].tree, On) >= 0.5);
+            }
+    // Flat bodies in one layer have more than half of their surface on whatever is there now, and nobody would hear of it.
+    // Two things tell more. First: an old shape that is there unchanged at another place has moved there. But a post can
+    // also get the old size of its neighbour, which grew as well. So whatever is where the old one was has to have moved there, too.
+    std::vector<char> left(old.size(), 0); // is at another place
+    auto              arrived = [&](size_t j) {
+        bool any = false;
+        for (size_t i = 0; i < old.size(); ++i) {
+            if (twin[i][j] && !left[i])
+                return false;
+            any |= bool(twin[i][j]);
+        }
+        return any;
+    };
     for (size_t i = 0; i < old.size(); ++i) {
-        if (!out.now[i].empty())
-            continue;
-        for (size_t j = 0; j < now.size(); ++j)
-            if (!settled[j] && (!permuted || only_of[j] == int(i)) && old[i].is_void == now[j].is_void && near_box(old[i].box, now[j].box) &&
-                (shared_surface(old_shells[i], new_shells[j], now[j].tree, On) >= 0.5 || shared_surface(new_shells[j], old_shells[i], old[i].tree, On) >= 0.5))
-                link(i, j);
+        const auto j = std::find(twin[i].begin(), twin[i].end(), 1);
+        left[i]      = j != twin[i].end() && std::count(twin[i].begin(), twin[i].end(), 1) == std::count_if(twin.begin(), twin.end(), [&](const auto &t) { return t[size_t(j - twin[i].begin())] != 0; });
     }
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (size_t i = 0; i < old.size(); ++i)
+            for (size_t j = 0; j < now.size() && left[i]; ++j) {
+                bool stays = (on[i][j] || twin[i][j]) && !arrived(j);
+                // The body that was there can have got this size, and then it is this one that is gone.
+                for (size_t k = 0; k < old.size() && twin[i][j] && !stays; ++k)
+                    stays = !left[k] && on[k][j] && stretched_fit(old_shells[k], new_shells[j], Options().fit_distance) >= Alike;
+                if (stays) {
+                    left[i] = 0;
+                    changed = true;
+                }
+            }
+    }
+    // Second: an edit leaves some of the outline where it was. In real parts it was 0.75 and more.
+    auto outline_stayed = [&](size_t i, size_t j) {
+        const std::optional<Vec3d> was = flat_direction(old_shells[i]), is = flat_direction(new_shells[j]);
+        return !was || !is || shared_surface(old_shells[i], new_shells[j], now[j].tree, On, was) >= 0.25 || shared_surface(new_shells[j], old_shells[i], old[i].tree, On, is) >= 0.25;
+    };
+    for (size_t i = 0; i < old.size(); ++i)
+        for (size_t j = 0; j < now.size(); ++j)
+            if (on[i][j] && (twin[i][j] || (!left[i] && !arrived(j) && outline_stayed(i, j))))
+                link(i, j);
     // The same shape at another place.
     std::vector<std::vector<size_t>> twins(old.size());
     std::vector<int>                 wanted(now.size(), 0);
@@ -265,7 +310,6 @@ ShellLinks link_shells(const std::vector<indexed_triangle_set> &old_shells, cons
     // It changed all over, but it is still there: the best overlap, both ways. First the bodies that only have another
     // size: a sleeve around a pin overlaps the thicker pin more than the old pin does. Another shape is always a guess:
     // different bodies of one real file share up to 0.70 of their boxes, and versions of one body as little as 0.36.
-    constexpr double Alike = 0.9; // of a sleeve on a solid pin it is 0.73
     struct Edge { size_t i, j; double overlap; bool alike; };
     std::vector<Edge> edges;
     for (size_t i = 0; i < old.size(); ++i)
