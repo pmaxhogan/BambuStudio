@@ -211,8 +211,10 @@ std::string            to_json(const Journal &journal);
 // same schema added are ignored; missing ones get their default.
 std::optional<Journal> from_json(const std::string &text);
 
-// The journal goes into the model metadata, the solids into a folder of the auxiliary files (SidecarFolder in RecutSource.cpp). Both reach the project file only
-// when it is written without SaveStrategy::SkipAuxiliary, and come back only with LoadStrategy::LoadAuxiliary.
+// The journal goes into the model metadata, the solids into a folder of the auxiliary files (SidecarFolder in
+// RecutSource.cpp). Both reach the project file only when it is written without SaveStrategy::SkipAuxiliary, and
+// come back only with LoadStrategy::LoadAuxiliary.
+extern const char *const MetadataKey;            // in ModelInfo::metadata_items
 struct SaveResult
 {
     bool                     ok { false };
