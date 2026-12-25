@@ -1,0 +1,11 @@
+# Which app a print is handed to, and how that app is started. No GUI.
+include(${CMAKE_SOURCE_DIR}/onslicer/handoff/sources.cmake)
+add_executable(onslicer_handoff_tests main.cpp test_handoff.cpp test_hooks.cpp ${ONSLICER_HANDOFF_SOURCES})
+target_link_libraries(onslicer_handoff_tests test_common boost_libs)
+target_compile_definitions(onslicer_handoff_tests PRIVATE ONSLICER_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_include_directories(onslicer_handoff_tests PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
+if (APPLE)
+    target_link_libraries(onslicer_handoff_tests "-framework AppKit" "-framework Security")
+endif ()
+set_property(TARGET onslicer_handoff_tests PROPERTY FOLDER "tests")
+add_test(onslicer_handoff_tests onslicer_handoff_tests)

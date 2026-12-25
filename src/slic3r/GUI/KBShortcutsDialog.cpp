@@ -183,7 +183,7 @@ void KBShortcutsDialog::fill_shortcuts()
             // Slice plate
             { ctrl + "R", L("Slice plate")},
             // Send to Print
-            { ctrl+ "Shift+G", L("Print plate")},
+            { ctrl+ "Shift+G", L("Send plate to Bambu Studio or Bambu Connect")}, // fork code
 
             // Edit
             { ctrl + "X", L("Cut") },
