@@ -1,0 +1,1537 @@
+//! Making projects and adding parts to them: the meshes and the link data are
+//! written here, the `.3mf` by the project tool (tool.rs). Nothing is left
+//! behind when the tool refuses.
+
+use std::collections::HashSet;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use serde::Serialize;
+use serde_json::{json, Value};
+use tokio::sync::Mutex as AsyncMutex;
+
+use crate::files;
+use crate::library::ObjectLayout;
+use crate::link;
+use crate::model::sanitize;
+use crate::pinned::{self, Pinned, Snapshots};
+use crate::settings::now_iso;
+use crate::source::{sig16, Kind, Source};
+use crate::tool::{outcome, skipped, Answers, Outcome, Tool};
+
+/// One write at a time, so that two sends cannot pick the same names.
+static WRITING: LazyLock<AsyncMutex<()>> = LazyLock::new(|| AsyncMutex::new(()));
+
+/// A mesh on its way into a project.
+#[derive(Clone, Debug)]
+pub struct NewPart {
+    pub pinned: Pinned,
+    /// The source's whole signature, also of the assembly it was picked from.
+    pub sig: String,
+}
+
+impl NewPart {
+    pub fn new(pinned: Pinned, snapshots: &Snapshots) -> Self {
+        let sig = pinned::current_signature(&pinned.export.source, snapshots)
+            .unwrap_or_else(|| pinned.export.sig.clone());
+        Self { pinned, sig }
+    }
+
+    pub fn source(&self) -> &Source {
+        &self.pinned.export.source
+    }
+
+    /// As many as the assembly had.
+    fn copies(&self) -> usize {
+        let seen = self.source().assembly.as_ref().map(|a| a.count_seen);
+        seen.unwrap_or(1).max(1)
+    }
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Written {
+    /// Of the project; only there if it was written.
+    pub path: Option<PathBuf>,
+    pub added: usize,
+    /// Parts the project already has.
+    pub present: Vec<String>,
+    pub outcome: Outcome,
+}
+
+/// Unique for good: 5 bits per character, from the system's random source.
+fn new_id(prefix: &str, len: usize) -> Result<String, String> {
+    const LETTERS: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+    let mut random = vec![0; len];
+    getrandom::fill(&mut random).map_err(|e| format!("no random numbers: {e}"))?;
+    let id: String = random
+        .iter()
+        .map(|b| char::from(LETTERS[usize::from(b % 32)]))
+        .collect();
+    Ok(format!("{prefix}{id}"))
+}
+
+/// A name for a file or folder that Windows accepts too.
+fn safe_name(name: &str) -> String {
+    let name = sanitize(name);
+    let name = name.trim_start_matches('.').trim_start();
+    let stem = name.split('.').next().unwrap_or_default().trim_end();
+    let numbered = |word: &str| {
+        let rest = stem.get(..3).filter(|s| s.eq_ignore_ascii_case(word));
+        rest.is_some() && stem.len() == 4 && stem.ends_with(|c: char| c.is_ascii_digit())
+    };
+    let reserved = ["con", "prn", "aux", "nul"]
+        .iter()
+        .any(|r| stem.eq_ignore_ascii_case(r));
+    if name.is_empty() {
+        "model".into()
+    } else if reserved || numbered("com") || numbered("lpt") {
+        format!("_{name}")
+    } else {
+        name.into()
+    }
+}
+
+/// `name`, or `name 2`, `name 3`... until it is not `taken`.
+fn free_name(name: &str, mut taken: impl FnMut(&str) -> bool) -> String {
+    let mut free = name.to_string();
+    let mut n = 2;
+    while taken(&free) {
+        free = format!("{name} {n}");
+        n += 1;
+    }
+    free
+}
+
+/// The mesh file's name is also the part's name in the slicer, and stays the
+/// same for good: the slicer finds the file again by it. `used` holds the
+/// names of the project in lower case, and gets the new one.
+fn mesh_name(source: &Source, used: &mut HashSet<String>) -> String {
+    let name = match source.configuration_label.as_str() {
+        "" => source.part_name.clone(),
+        label => format!("{} - {label}", source.part_name),
+    };
+    let lower = |stem: &str| format!("{stem}.stl").to_lowercase();
+    let stem = free_name(&safe_name(&name), |stem| used.contains(&lower(stem)));
+    used.insert(lower(&stem));
+    format!("{stem}.stl")
+}
+
+/// The mesh with a header that says which link and revision it is, so that a
+/// file beside a project can be recognized. 80 bytes.
+fn stamped(mut mesh: Vec<u8>, link: &str, sig: &str, cad: &str) -> Vec<u8> {
+    let cad = cad.get(..16).unwrap_or(cad);
+    let text = format!("onslicer/1 l={link} s={} h={cad}", sig16(sig));
+    if let Some(header) = mesh.get_mut(..80) {
+        header.fill(b' ');
+        for (to, from) in header.iter_mut().zip(text.bytes()) {
+            *to = from;
+        }
+    }
+    mesh
+}
+
+/// What this app knows about the mesh a link has now; the project tool adds
+/// the rest (`fp`, `cad_center`, ...).
+fn applied(part: &NewPart) -> Value {
+    let export = &part.pinned.export;
+    json!({
+        "sig": part.sig,
+        "sig16": sig16(&part.sig),
+        "mid": export.mid,
+        "route_id": export.route.id,
+        "exported_at": export.exported_at,
+    })
+}
+
+fn new_link(id: &str, mesh_file: &str, part: &NewPart, now: &str) -> Value {
+    let export = &part.pinned.export;
+    json!({
+        "id": id,
+        "source": export.source,
+        "route": export.route,
+        "request_key": export.request_key,
+        "mesh_file": mesh_file,
+        "placement": "free",
+        "applied": applied(part),
+        "bind": { "guids": [], "object_names": [], "pieces": [] },
+        "relink": null,
+        "review": null,
+        "detached": false,
+        "history": [
+            { "at": now, "event": "created", "part_id": export.source.part_id },
+        ],
+    })
+}
+
+fn sign(data: &mut Value, now: &str) {
+    data["written_at"] = json!(now);
+    data["written_by"] = json!(format!(
+        "onslicer {} ({})",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS
+    ));
+}
+
+/// Writes the meshes of `parts` to `folder` and adds their links to `data`.
+/// The names of the files, also of those before an error, go to `files`.
+async fn place(
+    folder: &Path,
+    parts: &[&NewPart],
+    used: &mut HashSet<String>,
+    data: &mut Value,
+    files: &mut Vec<(PathBuf, usize)>,
+) -> Result<(), String> {
+    let now = now_iso();
+    let links = data["links"]
+        .as_array_mut()
+        .ok_or("its Onshape links are not readable")?;
+    for part in parts {
+        let id = new_id("l_", 10)?;
+        let name = mesh_name(part.source(), used);
+        let from = &part.pinned.file;
+        let mesh = tokio::fs::read(from)
+            .await
+            .map_err(|e| format!("cannot read {}: {e}", from.display()))?;
+        let mesh = stamped(mesh, &id, &part.sig, &part.pinned.export.fp.cad);
+        let to = folder.join(&name);
+        files.push((to.clone(), part.copies()));
+        files::write(&to, mesh).await?;
+        links.push(new_link(&id, &name, part, &now));
+    }
+    sign(data, &now);
+    Ok(())
+}
+
+/// `one_object`: the name of the object that all files become parts of. The
+/// tool then takes no copies, they would be of the whole object.
+fn mesh_args(option: &str, files: &[(PathBuf, usize)], one_object: Option<&str>) -> Vec<OsString> {
+    let mut args = vec![];
+    for (file, copies) in files {
+        args.push(option.into());
+        let mut mesh = file.clone().into_os_string();
+        if one_object.is_none() {
+            // Always with the number: a folder may have a * in its name.
+            mesh.push(format!("*{copies}"));
+        }
+        args.push(mesh);
+    }
+    if let Some(name) = one_object {
+        args.extend(["--one-object".into(), name.into()]);
+    }
+    args
+}
+
+/// Parts of one studio keep their places in one object. Instances do not: each
+/// is in the coordinates of its own studio, so they would sit in each other.
+fn in_one_object(layout: ObjectLayout, parts: &[&NewPart]) -> bool {
+    layout == ObjectLayout::OneObject
+        && parts.len() > 1
+        && parts.iter().all(|p| p.source().kind == Kind::Part)
+}
+
+fn distinct(parts: &[NewPart], mut have: HashSet<String>) -> (Vec<&NewPart>, Vec<String>) {
+    let mut present = vec![];
+    let new = parts
+        .iter()
+        .filter(|p| {
+            let new = have.insert(p.pinned.export.request_key.clone());
+            if !new {
+                present.push(p.source().part_name.clone());
+            }
+            new
+        })
+        .collect();
+    (new, present)
+}
+
+// ---------- new meshes for parts a project has ----------
+
+/// The newest state of a linked part.
+#[derive(Clone, Debug)]
+pub struct Change {
+    pub link: String,
+    pub part: NewPart,
+}
+
+/// Replaced meshes kept per link: the slicer side compares with them, and an
+/// update can be taken back by hand.
+const KEEP_OLD: usize = 3;
+const MAX_HISTORY: usize = 20;
+
+/// A file name and nothing else. It comes out of a project file, which may be
+/// from anywhere, and gets written to.
+fn plain_name(name: &str) -> Result<&str, String> {
+    let odd = |c: char| c.is_control() || r#"/\:*?"<>|"#.contains(c);
+    let stl = name.len() > 4 && name.to_ascii_lowercase().ends_with(".stl");
+    if stl && !name.starts_with('.') && !name.contains(odd) {
+        Ok(name)
+    } else {
+        Err(format!(
+            "the project names a mesh file {name:?}, which cannot be used"
+        ))
+    }
+}
+
+/// The same for what becomes part of a file name.
+fn plain_id(id: &str) -> Result<&str, String> {
+    let plain = !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    plain.then_some(id).ok_or(format!("bad link id {id:?}"))
+}
+
+/// A mesh beside a project that was replaced or added, and what to do if the
+/// project does not take it.
+#[derive(Clone, Debug)]
+pub struct Swap {
+    pub link: String,
+    pub file: PathBuf,
+    /// The one before, if there was one.
+    pub old: Option<PathBuf>,
+}
+
+impl Swap {
+    async fn undo(&self) {
+        let undone = match &self.old {
+            Some(old) => tokio::fs::copy(old, &self.file).await.map(|_| ()),
+            None => tokio::fs::remove_file(&self.file).await,
+        };
+        if let Err(e) = undone {
+            eprintln!("cannot put {} back: {e}", self.file.display());
+        }
+    }
+}
+
+pub async fn undo(swaps: &[Swap]) {
+    for swap in swaps {
+        swap.undo().await;
+    }
+}
+
+/// Puts the new mesh beside the project, under the name the old one had.
+async fn swap(folder: &Path, entry: &Value, change: &Change) -> Result<Swap, String> {
+    let name = plain_name(entry["mesh_file"].as_str().unwrap_or_default())?;
+    let id = plain_id(&change.link)?;
+    let file = folder.join(name);
+    let export = &change.part.pinned.export;
+    let from = &change.part.pinned.file;
+    let mesh = tokio::fs::read(from)
+        .await
+        .map_err(|e| format!("cannot read {}: {e}", from.display()))?;
+    let mut old = None;
+    if let Ok(bytes) = tokio::fs::read(&file).await {
+        let sig = entry["applied"]["sig"].as_str().map(sig16);
+        let name = sig.as_deref().unwrap_or("unknown");
+        let kept = folder
+            .join(".onslicer/prev")
+            .join(format!("{id}.{name}.stl"));
+        // One that is there is the right one: the file beside the project is
+        // already newer if the slicer took it and was closed without saving.
+        if sig.is_none() || !kept.is_file() {
+            files::write(&kept, bytes).await?;
+        }
+        drop_oldest(&kept, id).await;
+        old = Some(kept);
+    }
+    files::write(&file, stamped(mesh, id, &change.part.sig, &export.fp.cad)).await?;
+    Ok(Swap {
+        link: change.link.clone(),
+        file,
+        old,
+    })
+}
+
+/// Keeps the newest replaced meshes of a link, always the `current` one.
+async fn drop_oldest(current: &Path, id: &str) {
+    let Some(entries) = current.parent().and_then(|d| std::fs::read_dir(d).ok()) else {
+        return;
+    };
+    let mut old: Vec<_> = entries
+        .flatten()
+        .filter(|e| e.path() != current)
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{id}."))
+        })
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    old.sort();
+    let extra = (old.len() + 1).saturating_sub(KEEP_OLD);
+    for (_, path) in &old[..extra] {
+        let _ = tokio::fs::remove_file(path).await;
+    }
+}
+
+/// Makes `entry` the link of the new mesh. What describes the mesh in the
+/// project (`fp`, `src_entry`, ...) stays: the slicer side finds the old mesh
+/// by it, and then replaces it.
+fn change_entry(entry: &mut Value, change: &Change, now: &str) {
+    let export = &change.part.pinned.export;
+    let mut event = json!({
+        "at": now,
+        "event": "updated",
+        "from": entry["applied"]["sig16"],
+        "to": sig16(&change.part.sig),
+    });
+    if entry["source"]["part_id"] != export.source.part_id.as_str() {
+        event["from_part_id"] = entry["source"]["part_id"].take();
+        event["to_part_id"] = json!(export.source.part_id);
+        entry["source"]["part_id"] = json!(export.source.part_id);
+        entry["request_key"] = json!(export.request_key);
+    }
+    entry["route"] = json!(export.route);
+    if !entry["applied"].is_object() {
+        entry["applied"] = json!({});
+    }
+    if let (Some(to), Value::Object(new)) =
+        (entry["applied"].as_object_mut(), applied(&change.part))
+    {
+        // Written by whoever swaps the mesh, unless given.
+        to.remove("applied_at");
+        to.remove("by");
+        to.extend(new);
+    }
+    if !entry["history"].is_array() {
+        entry["history"] = json!([]);
+    }
+    if let Some(history) = entry["history"].as_array_mut() {
+        history.push(event);
+        let extra = history.len().saturating_sub(MAX_HISTORY);
+        history.drain(..extra);
+    }
+}
+
+/// Swaps the mesh files of `changes` and changes their links in `data`. All or
+/// nothing; the ids that are not in the project any more are left out.
+async fn swap_all(
+    project: &Path,
+    changes: &[Change],
+    data: &mut Value,
+) -> Result<Vec<Swap>, String> {
+    let folder = project.parent().ok_or("not a project file")?;
+    let now = now_iso();
+    let mut swaps = vec![];
+    for change in changes {
+        let links = data["links"].as_array_mut();
+        let entry = links.and_then(|l| l.iter_mut().find(|l| l["id"] == change.link.as_str()));
+        let Some(entry) = entry else { continue };
+        match swap(folder, entry, change).await {
+            Ok(done) => swaps.push(done),
+            Err(e) => {
+                undo(&swaps).await;
+                return Err(e);
+            }
+        }
+        change_entry(entry, change, &now);
+    }
+    sign(data, &now);
+    Ok(swaps)
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Updated {
+    pub updated: usize,
+    /// Left as they were, as the user answered.
+    pub skipped: usize,
+    pub outcome: Outcome,
+}
+
+/// How the tool is told which parts get the mesh of a link: by what `inspect`
+/// finds now, since the app gives new guids to the pieces of a cut.
+#[derive(Default, Debug, PartialEq)]
+struct Target {
+    guids: Vec<String>,
+    /// The project has no copy of the old mesh, so the tool needs it.
+    needs_old: bool,
+}
+
+fn target(seen: &Value, link: &str) -> Target {
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let links = list(&seen["links"]);
+    let Some(entry) = links.iter().find(|l| l["id"] == link) else {
+        return Target::default();
+    };
+    let objects = list(&seen["objects"]);
+    let find = |at: &Value| {
+        let object = objects.iter().find(|o| o["id"] == at["object_id"])?;
+        let parts = object["parts"].as_array()?;
+        parts.iter().find(|p| p["index"] == at["part"]).cloned()
+    };
+    let whole: Vec<Value> = list(&entry["parts"]).iter().filter_map(find).collect();
+    let pieces: Vec<Value> = list(&entry["pieces"]).iter().filter_map(find).collect();
+    let cut = pieces.iter().filter(|p| !p["source"]["cut_from"].is_null());
+    let mut parts: Vec<&Value> = whole.iter().chain(cut).collect();
+    if parts.is_empty() {
+        // Split off: the tool says what it cannot do with them.
+        parts = pieces.iter().collect();
+    }
+    Target {
+        guids: parts
+            .iter()
+            .filter_map(|p| Some(p["guid"].as_str()?.to_string()))
+            .collect(),
+        needs_old: entry["state"] == "unverified",
+    }
+}
+
+/// Puts the new meshes into a closed project. `when_moved`: the answer to
+/// `Outcome::Moved` or `Outcome::Unsure`.
+pub async fn update(
+    tool: &impl Tool,
+    project: &Path,
+    changes: &[Change],
+    answers: &Answers,
+) -> Result<Updated, String> {
+    let _guard = WRITING.lock().await;
+    let all = update_again(tool, project, changes, answers).await?;
+    if changes.len() < 2 || !matches!(all.outcome, Outcome::Refused { .. }) {
+        return Ok(all);
+    }
+    // One part that cannot be updated does not hold up the others.
+    let (mut updated, mut skipped) = (0, 0);
+    let (mut refused, mut said, mut moved, mut unsure) = (vec![], vec![], vec![], vec![]);
+    for change in changes {
+        let one = std::slice::from_ref(change);
+        let done = update_again(tool, project, one, answers).await?;
+        updated += done.updated;
+        skipped += done.skipped;
+        match done.outcome {
+            Outcome::Done { warnings } => said.extend(warnings),
+            Outcome::Refused { reasons } => refused.extend(reasons),
+            Outcome::Moved { parts } => moved.extend(parts),
+            Outcome::Unsure { parts } => unsure.extend(parts),
+            outcome => {
+                return Ok(Updated {
+                    updated,
+                    skipped,
+                    outcome,
+                })
+            }
+        }
+    }
+    // One question at a time: what is not answered yet is asked again.
+    let outcome = if !moved.is_empty() {
+        Outcome::Moved { parts: moved }
+    } else if !unsure.is_empty() {
+        Outcome::Unsure { parts: unsure }
+    } else if updated + skipped == 0 {
+        Outcome::Refused { reasons: refused }
+    } else {
+        said.extend(refused);
+        Outcome::Done { warnings: said }
+    };
+    Ok(Updated {
+        updated,
+        skipped,
+        outcome,
+    })
+}
+
+/// A second time if somebody saved the project in between.
+async fn update_again(
+    tool: &impl Tool,
+    project: &Path,
+    changes: &[Change],
+    answers: &Answers,
+) -> Result<Updated, String> {
+    let done = update_once(tool, project, changes, answers).await?;
+    if done.outcome != Outcome::Changed {
+        return Ok(done);
+    }
+    update_once(tool, project, changes, answers).await
+}
+
+fn part_arg(guid: &str, file: &Path) -> OsString {
+    let mut arg = OsString::from(format!("guid:{guid}="));
+    arg.push(file);
+    arg
+}
+
+async fn update_once(
+    tool: &impl Tool,
+    project: &Path,
+    changes: &[Change],
+    answers: &Answers,
+) -> Result<Updated, String> {
+    let folder = project.parent().ok_or("not a project file")?;
+    let (code, seen) = tool.run(vec!["inspect".into(), project.into()]).await?;
+    if code != 0 && code != 6 {
+        let outcome = outcome(code, &seen);
+        return Ok(Updated {
+            updated: 0,
+            skipped: 0,
+            outcome,
+        });
+    }
+    let (here, away): (Vec<_>, Vec<_>) = changes
+        .iter()
+        .cloned()
+        .partition(|c| !target(&seen, &c.link).guids.is_empty());
+    let away: Vec<_> = away
+        .iter()
+        .map(|c| {
+            let name = &c.part.source().part_name;
+            format!("{name}: the project has no part of it any more")
+        })
+        .collect();
+    if here.is_empty() {
+        return Ok(Updated {
+            updated: 0,
+            skipped: 0,
+            outcome: Outcome::Refused { reasons: away },
+        });
+    }
+    let (mut data, _) = read_links(project).await?;
+    let swaps = swap_all(project, &here, &mut data).await?;
+    if swaps.is_empty() {
+        return Err("nothing to update".into());
+    }
+    let link_data = folder
+        .join(".onslicer")
+        .join(format!("{}.json", new_id("link-", 6)?));
+    let run = async {
+        json_file(&link_data, &data).await?;
+        let mut args: Vec<OsString> = vec![
+            "update".into(),
+            project.into(),
+            "--link-data".into(),
+            link_data.clone().into(),
+        ];
+        for swap in &swaps {
+            let to = target(&seen, &swap.link);
+            for guid in &to.guids {
+                args.extend(["--part".into(), part_arg(guid, &swap.file)]);
+                if let Some(old) = swap.old.as_ref().filter(|_| to.needs_old) {
+                    args.extend(["--old-part".into(), part_arg(guid, old)]);
+                }
+            }
+        }
+        for (flag, answer) in [
+            ("--when-moved", &answers.when_moved),
+            ("--when-unsure", &answers.when_unsure),
+        ] {
+            if let Some(answer) = answer {
+                args.extend([flag.into(), answer.into()]);
+            }
+        }
+        let (code, answer) = tool.run(args).await?;
+        Ok::<_, String>((outcome(code, &answer), skipped(&answer)))
+    }
+    .await;
+    let _ = tokio::fs::remove_file(&link_data).await;
+    let (kept, back) = match &run {
+        // The tool kept the link entries of those, so the old meshes stay too.
+        Ok((Outcome::Done { .. }, skipped)) => swaps
+            .into_iter()
+            .partition(|swap| !skipped.contains(&swap.link)),
+        _ => (vec![], swaps),
+    };
+    undo(&back).await;
+    let (mut outcome, _) = run?;
+    if let Outcome::Done { warnings } = &mut outcome {
+        warnings.extend(away);
+    }
+    Ok(Updated {
+        updated: kept.len(),
+        skipped: match outcome {
+            Outcome::Done { .. } => back.len(),
+            _ => 0,
+        },
+        outcome,
+    })
+}
+
+// ---------- a project that is open in the program around the page ----------
+
+/// New meshes that wait for that program to take them.
+pub struct Staged {
+    pub swaps: Vec<Swap>,
+    /// The new link entries, in the order of `swaps`.
+    pub links: Vec<Value>,
+}
+
+fn entries(data: &Value, swaps: &[Swap]) -> Vec<Value> {
+    let links = data["links"].as_array();
+    let find = |s: &Swap| links?.iter().find(|l| l["id"] == s.link.as_str()).cloned();
+    swaps.iter().filter_map(find).collect()
+}
+
+pub async fn stage_update(project: &Path, changes: &[Change]) -> Result<Staged, String> {
+    let _guard = WRITING.lock().await;
+    let (mut data, _) = read_links(project).await?;
+    let swaps = swap_all(project, changes, &mut data).await?;
+    let links = entries(&data, &swaps);
+    Ok(Staged { swaps, links })
+}
+
+/// What `add` does, for a project that is open.
+pub struct StagedParts {
+    pub staged: Staged,
+    pub copies: Vec<usize>,
+    /// The name of the object that all parts become one of.
+    pub one_object: Option<String>,
+    pub present: Vec<String>,
+}
+
+pub async fn stage_add(
+    project: &Path,
+    parts: &[NewPart],
+    layout: ObjectLayout,
+) -> Result<StagedParts, String> {
+    let _guard = WRITING.lock().await;
+    let folder = project.parent().ok_or("not a project file")?;
+    let (mut data, mut used) = read_links(project).await?;
+    let (parts, present) = distinct(parts, request_keys(&data));
+    used.extend(names_in(folder));
+    let before = data["links"].as_array().map_or(0, Vec::len);
+    let mut files = vec![];
+    let placed = place(folder, &parts, &mut used, &mut data, &mut files).await;
+    if let Err(e) = placed {
+        for (file, _) in &files {
+            let _ = tokio::fs::remove_file(file).await;
+        }
+        return Err(e);
+    }
+    let links = data["links"].as_array().map_or(&[][..], |l| &l[before..]);
+    let swaps = files.iter().zip(links).map(|((file, _), link)| Swap {
+        link: link["id"].as_str().unwrap_or_default().into(),
+        file: file.clone(),
+        old: None,
+    });
+    let one = in_one_object(layout, &parts);
+    Ok(StagedParts {
+        staged: Staged {
+            swaps: swaps.collect(),
+            links: links.to_vec(),
+        },
+        copies: files.iter().map(|(_, n)| *n).collect(),
+        one_object: one.then(|| parts[0].source().element_name.clone()),
+        present,
+    })
+}
+
+fn request_keys(data: &Value) -> HashSet<String> {
+    let links = data["links"].as_array().into_iter().flatten();
+    links
+        .filter_map(|l| Some(l["request_key"].as_str()?.to_string()))
+        .collect()
+}
+
+/// Also other files of the owner must not be written over.
+fn names_in(folder: &Path) -> Vec<String> {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    entries
+        .map(|e| e.file_name().to_string_lossy().to_lowercase())
+        .collect()
+}
+
+async fn json_file(path: &Path, data: &Value) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(data).map_err(|e| e.to_string())?;
+    files::write(path, bytes).await
+}
+
+/// Makes `<library>/<name>/<name>.3mf` with the settings of `template`.
+pub async fn create(
+    tool: &impl Tool,
+    library: &Path,
+    name: &str,
+    template: &Path,
+    parts: &[NewPart],
+    layout: ObjectLayout,
+) -> Result<Written, String> {
+    let _guard = WRITING.lock().await;
+    let (parts, present) = distinct(parts, HashSet::new());
+    if parts.is_empty() {
+        return Err("no parts to send".into());
+    }
+    let name = free_name(&safe_name(name), |n| library.join(n).exists());
+    // Complete or not there at all: made under a hidden name, then renamed.
+    let staging = library.join(format!(".{}", new_id("new-", 10)?));
+    let made = make(tool, &staging, &name, template, &parts, layout).await;
+    let written = matches!(made, Ok(Outcome::Done { .. }));
+    let folder = library.join(&name);
+    let moved = match written {
+        true => files::rename_dir(&staging, &folder).await,
+        false => Ok(()),
+    };
+    if !written || moved.is_err() {
+        let _ = tokio::fs::remove_dir_all(&staging).await;
+    }
+    moved?;
+    Ok(Written {
+        path: written.then(|| folder.join(format!("{name}.3mf"))),
+        added: if written { parts.len() } else { 0 },
+        present,
+        outcome: made?,
+    })
+}
+
+async fn make(
+    tool: &impl Tool,
+    folder: &Path,
+    name: &str,
+    template: &Path,
+    parts: &[&NewPart],
+    layout: ObjectLayout,
+) -> Result<Outcome, String> {
+    let mut data = json!({
+        "schema": link::SCHEMA,
+        "project_id": new_id("p_", 16)?,
+        "name": name,
+        "created_at": now_iso(),
+        "copied_from": null,
+        "origin": { "kind": "own" },
+        "scope": null,
+        "links": [],
+    });
+    let mut files = vec![];
+    place(folder, parts, &mut HashSet::new(), &mut data, &mut files).await?;
+    let link_data = folder.join(".onslicer").join("link.json");
+    json_file(&link_data, &data).await?;
+    let mut args: Vec<OsString> = vec![
+        "create".into(),
+        folder.join(format!("{name}.3mf")).into(),
+        "--template".into(),
+        template.into(),
+        "--link-data".into(),
+        link_data.clone().into(),
+    ];
+    let one = in_one_object(layout, parts).then_some(name);
+    args.extend(mesh_args("--mesh", &files, one));
+    let (code, answer) = tool.run(args).await?;
+    let _ = tokio::fs::remove_file(&link_data).await;
+    Ok(outcome(code, &answer))
+}
+
+/// Adds the parts that `project` does not have yet.
+pub async fn add(
+    tool: &impl Tool,
+    project: &Path,
+    parts: &[NewPart],
+    layout: ObjectLayout,
+) -> Result<Written, String> {
+    let _guard = WRITING.lock().await;
+    let mut done = add_once(tool, project, parts, layout).await?;
+    if done.outcome == Outcome::Changed {
+        done = add_once(tool, project, parts, layout).await?;
+    }
+    Ok(done)
+}
+
+/// The link data of a project, and the mesh names it uses, in lower case.
+pub async fn read_links(project: &Path) -> Result<(Value, HashSet<String>), String> {
+    let file = project.to_path_buf();
+    let data = tauri::async_runtime::spawn_blocking(move || link::read_data(&file))
+        .await
+        .map_err(|e| format!("reading the project failed: {e}"))??
+        .ok_or("this project has no Onshape links")?;
+    link::parse(&data)?;
+    let names = data["links"].as_array().into_iter().flatten();
+    let used = names
+        .filter_map(|l| l["mesh_file"].as_str())
+        .map(str::to_lowercase)
+        .collect();
+    Ok((data, used))
+}
+
+async fn add_once(
+    tool: &impl Tool,
+    project: &Path,
+    parts: &[NewPart],
+    layout: ObjectLayout,
+) -> Result<Written, String> {
+    let folder = project.parent().ok_or("not a project file")?;
+    let (mut data, mut used) = read_links(project).await?;
+    let (parts, present) = distinct(parts, request_keys(&data));
+    if parts.is_empty() {
+        return Ok(Written {
+            path: Some(project.into()),
+            added: 0,
+            present,
+            outcome: Outcome::Done { warnings: vec![] },
+        });
+    }
+    used.extend(names_in(folder));
+    let mut files = vec![];
+    let link_data = folder
+        .join(".onslicer")
+        .join(format!("{}.json", new_id("link-", 6)?));
+    let run = async {
+        place(folder, &parts, &mut used, &mut data, &mut files).await?;
+        json_file(&link_data, &data).await?;
+        let mut args: Vec<OsString> = vec![
+            "update".into(),
+            project.into(),
+            "--link-data".into(),
+            link_data.clone().into(),
+        ];
+        let name = parts[0].source().element_name.as_str();
+        let one = in_one_object(layout, &parts).then_some(name);
+        args.extend(mesh_args("--add", &files, one));
+        let (code, answer) = tool.run(args).await?;
+        Ok::<_, String>(outcome(code, &answer))
+    }
+    .await;
+    let _ = tokio::fs::remove_file(&link_data).await;
+    let written = matches!(run, Ok(Outcome::Done { .. }));
+    if !written {
+        for (file, _) in &files {
+            let _ = tokio::fs::remove_file(file).await;
+        }
+    }
+    Ok(Written {
+        path: Some(project.into()),
+        added: if written { parts.len() } else { 0 },
+        present,
+        outcome: run?,
+    })
+}
+
+#[cfg(test)]
+pub mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::files::tests::TempDir;
+    use crate::link::tests::write_zip;
+    use crate::link::{parse, read_data, LinkedProject, LINK_ENTRY};
+    use crate::pinned::tests::{sources, state, Fake};
+    use crate::source::InAssembly;
+
+    /// Stands in for the project tool: writes a file with the link data it was
+    /// given and answers with the next of `answers` (0 when there is none).
+    #[derive(Default)]
+    pub struct FakeTool {
+        pub calls: Mutex<Vec<Vec<String>>>,
+        pub answers: Mutex<Vec<(i32, Value)>>,
+    }
+
+    impl FakeTool {
+        pub fn answering(answers: Vec<(i32, Value)>) -> Self {
+            Self {
+                answers: Mutex::new(answers),
+                ..Self::default()
+            }
+        }
+    }
+
+    impl Tool for FakeTool {
+        async fn run(&self, args: Vec<OsString>) -> Result<(i32, Value), String> {
+            let args: Vec<String> = args.into_iter().map(|a| a.into_string().unwrap()).collect();
+            self.calls.lock().unwrap().push(args.clone());
+            if args[0] == "inspect" {
+                return Ok((0, seen(Path::new(&args[1]))));
+            }
+            let mut answers = self.answers.lock().unwrap();
+            let answer = match answers.is_empty() {
+                true => (0, json!({ "findings": [] })),
+                false => answers.remove(0),
+            };
+            if matches!(answer.0, 0 | 6) {
+                let at = args.iter().position(|a| a == "--link-data").unwrap();
+                let data = std::fs::read(&args[at + 1]).unwrap();
+                for pair in args
+                    .windows(2)
+                    .filter(|p| p[0] == "--mesh" || p[0] == "--add")
+                {
+                    let file = pair[1].rsplit_once('*').map_or(pair[1].as_str(), |p| p.0);
+                    assert!(Path::new(file).is_file(), "{file}");
+                }
+                write_zip(Path::new(&args[1]), &[(LINK_ENTRY, &data)]);
+            }
+            Ok(answer)
+        }
+    }
+
+    /// `inspect` of a project with one part per link, "g-" and the link's id.
+    fn seen(project: &Path) -> Value {
+        let links = linked(project).links;
+        let at = |i: usize| json!({ "object_id": i, "part": 0 });
+        let link = |(i, l): (usize, &crate::link::Link)| json!({ "id": l.id, "state": "applied", "parts": [at(i)], "pieces": [] });
+        let object = |(i, l): (usize, &crate::link::Link)| {
+            let guid = format!("g-{}", l.id);
+            json!({ "id": i, "parts": [{ "index": 0, "guid": guid, "source": {} }] })
+        };
+        json!({
+            "links": links.iter().enumerate().map(link).collect::<Vec<_>>(),
+            "objects": links.iter().enumerate().map(object).collect::<Vec<_>>(),
+        })
+    }
+
+    pub async fn parts(cache: &Path, sources: &[Source]) -> Vec<NewPart> {
+        let fake = Fake::new();
+        let snapshots = state(&fake, cache, "t").await;
+        let exports = pinned::export_all(&fake, cache, sources, &snapshots).await;
+        exports
+            .into_iter()
+            .map(|p| NewPart::new(p.unwrap(), &snapshots))
+            .collect()
+    }
+
+    fn linked(project: &Path) -> LinkedProject {
+        parse(&read_data(project).unwrap().unwrap()).unwrap()
+    }
+
+    fn listing(dir: &Path) -> Vec<String> {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return vec![];
+        };
+        let mut names: Vec<_> = entries
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    const PER_PART: ObjectLayout = ObjectLayout::PerPart;
+
+    #[test]
+    fn names_work_on_windows_and_stay_unique() {
+        assert_eq!(safe_name("a/b: c"), "a_b_ c");
+        assert_eq!(safe_name("CON"), "_CON");
+        assert_eq!(safe_name("com1.x"), "_com1.x");
+        assert_eq!(safe_name("comb"), "comb");
+        assert_eq!(safe_name(".hidden"), "hidden");
+        assert_eq!(safe_name("..."), "model");
+        let mut used = HashSet::new();
+        let mut s = sources("e1", &["JHD"]).remove(0);
+        s.part_name = "Lid".into();
+        assert_eq!(mesh_name(&s, &mut used), "Lid.stl");
+        s.part_name = "lid".into();
+        assert_eq!(mesh_name(&s, &mut used), "lid 2.stl");
+        s.configuration_label = "wall 2 mm".into();
+        assert_eq!(mesh_name(&s, &mut used), "lid - wall 2 mm.stl");
+    }
+
+    #[test]
+    fn ids_have_the_agreed_form() {
+        let id = new_id("l_", 10).unwrap();
+        assert_eq!(id.len(), 12);
+        assert_ne!(id, new_id("l_", 10).unwrap());
+    }
+
+    #[test]
+    fn the_stamp_fills_the_header_and_leaves_the_mesh() {
+        let mut mesh = vec![7; 200];
+        mesh = stamped(mesh, "l_abcdefghij", "e:t1", &"a".repeat(32));
+        assert_eq!(mesh.len(), 200);
+        assert!(mesh[80..].iter().all(|b| *b == 7));
+        let header = String::from_utf8(mesh[..80].to_vec()).unwrap();
+        let s = sig16("e:t1");
+        let expected = format!("onslicer/1 l=l_abcdefghij s={s} h={}", "a".repeat(16));
+        assert_eq!(header.trim_end(), expected);
+    }
+
+    #[tokio::test]
+    async fn a_new_project_has_its_folder_meshes_and_links() {
+        let dir = TempDir::new();
+        let library = dir.0.join("lib");
+        let mut from = sources("e1", &["JHD", "JFD"]);
+        from[1].kind = Kind::Instance;
+        from[1].assembly = Some(InAssembly {
+            document_id: "doc1".into(),
+            wvm: "w".into(),
+            wvm_id: "ws1".into(),
+            element_id: "e2".into(),
+            element_name: "asm".into(),
+            instance_path: vec!["i1".into()],
+            count_seen: 3,
+        });
+        let new = parts(&dir.0.join("cache"), &from).await;
+        let tool = FakeTool::default();
+        let template = dir.0.join("template.3mf");
+        let made = create(&tool, &library, "my: box", &template, &new, PER_PART).await;
+        let made = made.unwrap();
+        let project = library.join("my_ box/my_ box.3mf");
+        assert_eq!(made.path.as_ref(), Some(&project));
+        assert_eq!(made.added, 2);
+        assert_eq!(listing(&library), ["my_ box"]);
+        let folder = project.parent().unwrap();
+        assert_eq!(
+            listing(folder),
+            [".onslicer", "JFD.stl", "JHD.stl", "my_ box.3mf"]
+        );
+        assert!(listing(&folder.join(".onslicer")).is_empty());
+
+        let p = linked(&project);
+        assert_eq!(p.links.len(), 2);
+        assert_eq!(p.links[0].sig.as_deref(), Some("e:t1"));
+        assert_eq!(p.links[1].sig.as_deref(), Some("e:t1|a:t1"));
+        let stamp = std::fs::read(folder.join("JFD.stl")).unwrap();
+        let stamp = String::from_utf8_lossy(&stamp[..80]).into_owned();
+        assert!(stamp.contains(&p.links[1].id) && stamp.contains(&sig16("e:t1|a:t1")));
+
+        let calls = tool.calls.lock().unwrap();
+        assert!(calls[0].contains(&template.to_string_lossy().into_owned()));
+        assert!(calls[0].iter().any(|a| a.ends_with("JHD.stl*1")));
+        assert!(calls[0].iter().any(|a| a.ends_with("JFD.stl*3")));
+        assert!(!calls[0].iter().any(|a| a == "--one-object"));
+    }
+
+    #[tokio::test]
+    async fn a_second_project_of_a_name_gets_a_number() {
+        let dir = TempDir::new();
+        let new = parts(&dir.0.join("cache"), &sources("e1", &["JHD", "JFD"])).await;
+        let (tool, lib) = (FakeTool::default(), dir.0.join("lib"));
+        for expected in ["box", "box 2"] {
+            let layout = ObjectLayout::OneObject;
+            let made = create(&tool, &lib, "box", &dir.0, &new, layout).await;
+            let path = lib.join(expected).join(format!("{expected}.3mf"));
+            assert_eq!(made.unwrap().path, Some(path));
+        }
+        let calls = tool.calls.lock().unwrap();
+        assert!(calls[1].windows(2).any(|a| a == ["--one-object", "box 2"]));
+        assert!(calls[1].iter().any(|a| a.ends_with("JHD.stl")));
+    }
+
+    #[tokio::test]
+    async fn only_parts_of_one_studio_share_an_object() {
+        let dir = TempDir::new();
+        let new = parts(&dir.0, &sources("e1", &["JHD", "JFD"])).await;
+        let one = |parts: &[&NewPart]| in_one_object(ObjectLayout::OneObject, parts);
+        assert!(one(&[&new[0], &new[1]]));
+        assert!(!one(&[&new[0]]));
+        assert!(!in_one_object(PER_PART, &[&new[0], &new[1]]));
+        let mut instance = new[1].clone();
+        instance.pinned.export.source.kind = Kind::Instance;
+        assert!(!one(&[&new[0], &instance]));
+    }
+
+    #[tokio::test]
+    async fn a_refused_project_leaves_nothing() {
+        let dir = TempDir::new();
+        let new = parts(&dir.0.join("cache"), &sources("e1", &["JHD"])).await;
+        let refused = json!({ "findings": [{ "level": "refuse", "text": "too big" }] });
+        let tool = FakeTool::answering(vec![(3, refused)]);
+        let lib = dir.0.join("lib");
+        let made = create(&tool, &lib, "box", &dir.0, &new, PER_PART).await;
+        let made = made.unwrap();
+        assert_eq!((made.path, made.added), (None, 0));
+        let reasons = vec!["too big".to_string()];
+        assert_eq!(made.outcome, Outcome::Refused { reasons });
+        assert!(listing(&lib).is_empty());
+    }
+
+    #[tokio::test]
+    async fn parts_are_added_once_and_unknown_fields_stay() {
+        let dir = TempDir::new();
+        let cache = dir.0.join("cache");
+        let both = parts(&cache, &sources("e1", &["JHD", "JFD"])).await;
+        let tool = FakeTool::default();
+        let lib = dir.0.join("lib");
+        let made = create(&tool, &lib, "box", &dir.0, &both[..1], PER_PART).await;
+        let project = made.unwrap().path.unwrap();
+        let folder = project.parent().unwrap().to_path_buf();
+        let mut data = read_data(&project).unwrap().unwrap();
+        data["links"][0]["of_a_later_version"] = json!(1);
+        write_zip(&project, &[(LINK_ENTRY, data.to_string().as_bytes())]);
+        // Something of the owner's that has the name the mesh would get.
+        std::fs::write(folder.join("jfd.stl"), b"mine").unwrap();
+
+        // The file changes under the first try.
+        let changed = (1, json!({ "code": "project-changed" }));
+        tool.answers.lock().unwrap().push(changed);
+        let added = add(&tool, &project, &both, PER_PART).await.unwrap();
+        assert_eq!((added.added, added.present), (1, vec!["JHD".to_string()]));
+        assert_eq!(std::fs::read(folder.join("jfd.stl")).unwrap(), b"mine");
+        let data = read_data(&project).unwrap().unwrap();
+        assert_eq!(data["links"][0]["of_a_later_version"], 1);
+        assert_eq!(data["links"][1]["mesh_file"], "JFD 2.stl");
+        assert!(folder.join("JFD 2.stl").is_file());
+
+        // Nothing new: the tool is not even started.
+        let calls = tool.calls.lock().unwrap().len();
+        let again = add(&tool, &project, &both, PER_PART).await.unwrap();
+        assert_eq!((again.added, again.present.len()), (0, 2));
+        assert_eq!(tool.calls.lock().unwrap().len(), calls);
+    }
+
+    #[tokio::test]
+    async fn an_open_project_stays_as_it_is() {
+        let dir = TempDir::new();
+        let cache = dir.0.join("cache");
+        let both = parts(&cache, &sources("e1", &["JHD", "JFD"])).await;
+        let tool = FakeTool::default();
+        let lib = dir.0.join("lib");
+        let made = create(&tool, &lib, "box", &dir.0, &both[..1], PER_PART).await;
+        let project = made.unwrap().path.unwrap();
+        let folder = project.parent().unwrap();
+        let before = (listing(folder), std::fs::read(&project).unwrap());
+        tool.answers.lock().unwrap().push((5, json!({})));
+        let added = add(&tool, &project, &both, PER_PART).await.unwrap();
+        assert_eq!((added.added, added.outcome), (0, Outcome::Open));
+        assert_eq!((listing(folder), std::fs::read(&project).unwrap()), before);
+        assert!(listing(&folder.join(".onslicer")).is_empty());
+    }
+
+    fn change(link: &str, part: &NewPart) -> Change {
+        Change {
+            link: link.into(),
+            part: part.clone(),
+        }
+    }
+
+    /// A project with the parts JHD and JFD, and JHD as it is after an edit
+    /// that also gave it another id.
+    async fn with_update(dir: &Path, tool: &FakeTool) -> (PathBuf, Change) {
+        let cache = dir.join("cache");
+        let fake = Fake::new();
+        let from = sources("e1", &["JHD", "JFD"]);
+        let s = state(&fake, &cache, "1").await;
+        let mut old = vec![];
+        for source in &from {
+            let export = pinned::export(&fake, &cache, source, &s).await.unwrap();
+            old.push(NewPart::new(export, &s));
+        }
+        let lib = dir.join("lib");
+        let made = create(tool, &lib, "box", dir, &old, PER_PART).await;
+        let project = made.unwrap().path.unwrap();
+        fake.change("mid2", &[("e1", "t2")], 8.0);
+        let s = state(&fake, &cache, "2").await;
+        let mut source = from[0].clone();
+        source.part_id = "KKD".into();
+        let new = pinned::export(&fake, &cache, &source, &s).await.unwrap();
+        let id = linked(&project).links[0].id.clone();
+        (project, change(&id, &NewPart::new(new, &s)))
+    }
+
+    #[tokio::test]
+    async fn an_update_swaps_the_mesh_and_keeps_the_old_one() {
+        let dir = TempDir::new();
+        let tool = FakeTool::default();
+        let (project, change) = with_update(&dir.0, &tool).await;
+        let folder = project.parent().unwrap();
+        let before = std::fs::read(folder.join("JHD.stl")).unwrap();
+        let other = std::fs::read(folder.join("JFD.stl")).unwrap();
+        // As the real tool leaves it.
+        let mut data = read_data(&project).unwrap().unwrap();
+        data["links"][0]["applied"]["src_entry"] = json!("Auxiliaries/x.stl");
+        data["links"][0]["applied"]["by"] = json!("create");
+        write_zip(&project, &[(LINK_ENTRY, data.to_string().as_bytes())]);
+
+        let done = update(
+            &tool,
+            &project,
+            std::slice::from_ref(&change),
+            &Answers::default(),
+        )
+        .await;
+        let done = done.unwrap();
+        assert_eq!(done.updated, 1);
+        let calls = tool.calls.lock().unwrap().last().unwrap().clone();
+        let mesh = folder.join("JHD.stl");
+        let part = format!("guid:g-{}={}", change.link, mesh.display());
+        assert!(calls.windows(2).any(|a| a == ["--part", part.as_str()]));
+        assert!(!calls
+            .iter()
+            .any(|a| a.ends_with("JFD.stl") || a == "--when-moved" || a == "--old-part"));
+
+        let after = std::fs::read(folder.join("JHD.stl")).unwrap();
+        assert_ne!(after[80..], before[80..]);
+        assert_eq!(std::fs::read(folder.join("JFD.stl")).unwrap(), other);
+        let kept = format!(".onslicer/prev/{}.{}.stl", change.link, sig16("e:t1"));
+        assert_eq!(std::fs::read(folder.join(kept)).unwrap(), before);
+
+        let data = read_data(&project).unwrap().unwrap();
+        let link = &data["links"][0];
+        assert_eq!(link["applied"]["sig"], "e:t2");
+        assert_eq!(link["applied"]["src_entry"], "Auxiliaries/x.stl");
+        assert!(link["applied"]["by"].is_null());
+        assert_eq!(link["source"]["part_id"], "KKD");
+        assert_eq!(link["request_key"], change.part.pinned.export.request_key);
+        assert_eq!(link["history"][1]["from_part_id"], "JHD");
+        assert_eq!(data["links"][1]["applied"]["sig"], "e:t1");
+    }
+
+    #[tokio::test]
+    async fn an_update_that_is_not_taken_changes_no_file() {
+        let dir = TempDir::new();
+        let tool = FakeTool::default();
+        let (project, change) = with_update(&dir.0, &tool).await;
+        let mesh = project.with_file_name("JHD.stl");
+        let before = (
+            std::fs::read(&mesh).unwrap(),
+            std::fs::read(&project).unwrap(),
+        );
+        let moved = json!({ "mesh_file": "JHD.stl" });
+        let question = (4, json!({ "decision": { "moved": [moved] } }));
+        for answer in [question, (5, json!({})), (3, json!({}))] {
+            tool.answers.lock().unwrap().push(answer);
+            let done = update(
+                &tool,
+                &project,
+                std::slice::from_ref(&change),
+                &Answers::default(),
+            )
+            .await;
+            assert_eq!(done.unwrap().updated, 0);
+            let now = (
+                std::fs::read(&mesh).unwrap(),
+                std::fs::read(&project).unwrap(),
+            );
+            assert!(now == before);
+        }
+        // The same again with the answer.
+        let follow = Answers {
+            when_moved: Some("follow".into()),
+            ..Answers::default()
+        };
+        let done = update(&tool, &project, &[change], &follow).await;
+        assert_eq!(done.unwrap().updated, 1);
+        let calls = tool.calls.lock().unwrap();
+        let last = calls.last().unwrap();
+        assert!(last.windows(2).any(|a| a == ["--when-moved", "follow"]));
+    }
+
+    #[tokio::test]
+    async fn a_part_the_user_skips_keeps_its_old_mesh() {
+        let dir = TempDir::new();
+        let tool = FakeTool::default();
+        let (project, first) = with_update(&dir.0, &tool).await;
+        let second = change(&linked(&project).links[1].id, &first.part);
+        let old = std::fs::read(project.with_file_name("JHD.stl")).unwrap();
+        let skipped = json!({ "skipped": [{ "link": first.link, "mesh_file": "JHD.stl" }] });
+        *tool.answers.lock().unwrap() = vec![(6, skipped)];
+        let answers = Answers {
+            when_moved: Some("stay".into()),
+            when_unsure: Some("skip".into()),
+        };
+        let done = update(&tool, &project, &[first, second], &answers).await;
+        let done = done.unwrap();
+        assert_eq!((done.updated, done.skipped), (1, 1));
+        let now = |name| std::fs::read(project.with_file_name(name)).unwrap();
+        assert!(now("JHD.stl") == old);
+        assert!(now("JFD.stl")[80..] != old[80..]);
+        let calls = tool.calls.lock().unwrap();
+        let last = calls.last().unwrap();
+        for flag in [["--when-moved", "stay"], ["--when-unsure", "skip"]] {
+            assert!(last.windows(2).any(|a| a == flag));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_part_that_is_refused_does_not_hold_up_the_others() {
+        let dir = TempDir::new();
+        let tool = FakeTool::default();
+        let (project, first) = with_update(&dir.0, &tool).await;
+        let second = change(&linked(&project).links[1].id, &first.part);
+        let no = json!({ "findings": [{ "level": "refuse", "text": "no" }] });
+        let ok = json!({ "findings": [] });
+        *tool.answers.lock().unwrap() = vec![(3, no.clone()), (3, no), (0, ok)];
+        let done = update(&tool, &project, &[first, second], &Answers::default()).await;
+        let done = done.unwrap();
+        assert_eq!(done.updated, 1);
+        let warnings = vec!["no".to_string()];
+        assert_eq!(done.outcome, Outcome::Done { warnings });
+        let p = linked(&project);
+        let sigs: Vec<_> = p.links.iter().map(|l| l.sig.as_deref()).collect();
+        assert_eq!(sigs, [Some("e:t1"), Some("e:t2")]);
+    }
+
+    #[test]
+    fn parts_are_named_by_what_the_project_has_now() {
+        let part = |i: u32, guid: &str, cut: Value| json!({ "index": i, "guid": guid, "source": { "cut_from": cut } });
+        let link = |state: &str, parts: Value, pieces: Value| json!({ "id": "l_1", "state": state, "parts": parts, "pieces": pieces });
+        let at = |i: u32| json!({ "object_id": 7, "part": i });
+        let of = |link: Value| {
+            let parts = [part(0, "a", json!(null)), part(1, "b", json!("lid.stl"))];
+            let seen = json!({ "links": [link], "objects": [{ "id": 7, "parts": parts }] });
+            let t = target(&seen, "l_1");
+            (t.guids.join(","), t.needs_old)
+        };
+        assert_eq!(
+            of(link("applied", json!([at(0)]), json!([at(1)]))),
+            ("a,b".into(), false)
+        );
+        assert_eq!(
+            of(link("unverified", json!([at(0)]), json!([]))),
+            ("a".into(), true)
+        );
+        // Nothing but a split-off body: the tool is asked, and says no.
+        assert_eq!(
+            of(link("only-pieces", json!([]), json!([at(0)]))),
+            ("a".into(), false)
+        );
+        assert_eq!(
+            of(link("no-part", json!([]), json!([]))),
+            (String::new(), false)
+        );
+        assert_eq!(target(&json!({}), "l_1"), Target::default());
+    }
+
+    #[tokio::test]
+    async fn a_mesh_the_slicer_took_without_saving_is_not_kept_as_the_old_one() {
+        let dir = TempDir::new();
+        let tool = FakeTool::default();
+        let (project, change) = with_update(&dir.0, &tool).await;
+        let before = std::fs::read(project.with_file_name("JHD.stl")).unwrap();
+        for _ in 0..2 {
+            let staged = stage_update(&project, std::slice::from_ref(&change))
+                .await
+                .unwrap();
+            let old = staged.swaps[0].old.as_ref().unwrap();
+            assert!(std::fs::read(old).unwrap() == before);
+        }
+    }
+
+    #[tokio::test]
+    async fn parts_for_an_open_project_leave_its_file_alone() {
+        let dir = TempDir::new();
+        let tool = FakeTool::default();
+        let cache = dir.0.join("cache");
+        let new = parts(&cache, &sources("e1", &["JHD", "JFD"])).await;
+        let lib = dir.0.join("lib");
+        let made = create(&tool, &lib, "box", &dir.0, &new[..1], PER_PART).await;
+        let project = made.unwrap().path.unwrap();
+        let before = std::fs::read(&project).unwrap();
+        let added = stage_add(&project, &new, PER_PART).await.unwrap();
+        assert_eq!(added.present, ["JHD"]);
+        assert_eq!((added.copies, added.one_object), (vec![1], None));
+        assert_eq!(added.staged.links[0]["mesh_file"], "JFD.stl");
+        assert!(std::fs::read(&project).unwrap() == before);
+        let mesh = project.with_file_name("JFD.stl");
+        assert!(mesh.is_file());
+        undo(&added.staged.swaps).await;
+        assert!(!mesh.exists());
+    }
+
+    #[tokio::test]
+    async fn an_open_project_gets_files_and_links_and_can_give_them_back() {
+        let dir = TempDir::new();
+        let tool = FakeTool::default();
+        let (project, change) = with_update(&dir.0, &tool).await;
+        let mesh = project.with_file_name("JHD.stl");
+        let before = (
+            std::fs::read(&mesh).unwrap(),
+            std::fs::read(&project).unwrap(),
+        );
+        let staged = stage_update(&project, &[change]).await.unwrap();
+        assert_eq!(staged.swaps[0].file, mesh);
+        assert_eq!(staged.links[0]["applied"]["sig"], "e:t2");
+        assert_ne!(std::fs::read(&mesh).unwrap(), before.0);
+        assert!(std::fs::read(&project).unwrap() == before.1);
+        undo(&staged.swaps).await;
+        assert!(std::fs::read(&mesh).unwrap() == before.0);
+    }
+
+    #[test]
+    fn a_project_file_cannot_name_files_elsewhere() {
+        assert!(plain_name("lid - wall 2 mm.stl").is_ok());
+        for bad in [
+            "../x.stl", "/x.stl", "a\\b.stl", "C:x.stl", ".stl", "x.exe", "",
+        ] {
+            assert!(plain_name(bad).is_err(), "{bad}");
+        }
+        assert!(plain_id("l_abc234").is_ok());
+        assert!(plain_id("../l").is_err() && plain_id("").is_err());
+    }
+
+    /// With the real tool: `ONSLICER_CLI` and `ONSLICER_TEMPLATE` (any project
+    /// saved by Bambu Studio).
+    #[tokio::test]
+    #[ignore = "needs onslicer-cli"]
+    async fn the_real_tool_makes_a_project() {
+        let tool = crate::tool::Cli::find().unwrap();
+        let template = PathBuf::from(std::env::var_os("ONSLICER_TEMPLATE").unwrap());
+        let dir = TempDir::new();
+        let new = parts(&dir.0.join("cache"), &sources("e1", &["JHD", "JFD"])).await;
+        let lib = dir.0.join("lib");
+        let made = create(&tool, &lib, "box", &template, &new, PER_PART).await;
+        let made = made.unwrap();
+        assert!(matches!(made.outcome, Outcome::Done { .. }), "{made:?}");
+        let project = made.path.unwrap();
+        let p = linked(&project);
+        assert_eq!((p.links.len(), p.unreadable), (2, 0));
+        for (link, part) in p.links.iter().zip(&new) {
+            assert_eq!(link.sig.as_deref(), Some(part.sig.as_str()));
+            // Both programs hash the mesh the same way.
+            assert_eq!(link.fp_cad.as_ref(), Some(&part.pinned.export.fp.cad));
+        }
+
+        // And takes an update of the first part, twice.
+        for (tab, size) in [("t2", 5.1), ("t3", 5.2)] {
+            let fake = Fake::new();
+            fake.change(tab, &[("e1", tab)], size);
+            let cache = dir.0.join("cache");
+            let s = state(&fake, &cache, tab).await;
+            let source = sources("e1", &["JHD"]).remove(0);
+            let new = pinned::export(&fake, &cache, &source, &s).await.unwrap();
+            let change = change(&p.links[0].id, &NewPart::new(new, &s));
+            let done = update(
+                &tool,
+                &project,
+                std::slice::from_ref(&change),
+                &Answers::default(),
+            )
+            .await
+            .unwrap();
+            assert!(matches!(done.outcome, Outcome::Done { .. }), "{done:?}");
+            let now = linked(&project);
+            assert_eq!(now.links[0].sig, Some(format!("e:{tab}")));
+            assert_eq!(
+                now.links[0].fp_cad.as_ref(),
+                Some(&change.part.pinned.export.fp.cad)
+            );
+            assert_eq!(now.links[1].sig, p.links[1].sig);
+        }
+    }
+
+    /// Needs contract 2.
+    #[tokio::test]
+    #[ignore = "needs onslicer-cli"]
+    async fn the_real_tool_adds_parts_and_groups_them() {
+        let tool = crate::tool::Cli::find().unwrap();
+        let template = PathBuf::from(std::env::var_os("ONSLICER_TEMPLATE").unwrap());
+        let dir = TempDir::new();
+        let cache = dir.0.join("cache");
+        let first = parts(&cache, &sources("e1", &["JHD"])).await;
+        let made = create(&tool, &dir.0, "box", &template, &first, PER_PART).await;
+        let project = made.unwrap().path.unwrap();
+        // One that is there already, and one that is not.
+        let both = parts(&cache, &sources("e1", &["JHD", "JFD"])).await;
+        let done = add(&tool, &project, &both, PER_PART).await.unwrap();
+        assert!(matches!(done.outcome, Outcome::Done { .. }), "{done:?}");
+        assert_eq!((done.added, done.present.len()), (1, 1));
+        let group = parts(&cache, &sources("e2", &["JHD", "JFD"])).await;
+        let one = ObjectLayout::OneObject;
+        let done = add(&tool, &project, &group, one).await.unwrap();
+        assert!(matches!(done.outcome, Outcome::Done { .. }), "{done:?}");
+        assert_eq!(linked(&project).links.len(), 4);
+
+        let (code, seen) = tool
+            .run(vec!["inspect".into(), project.clone().into()])
+            .await
+            .unwrap();
+        assert_eq!(code, 0, "{seen}");
+        let objects = seen["objects"].as_array().unwrap();
+        let sizes: Vec<_> = objects
+            .iter()
+            .map(|o| o["parts"].as_array().unwrap().len())
+            .collect();
+        assert_eq!(sizes, [1, 1, 2]);
+        for link in seen["links"].as_array().unwrap() {
+            assert_eq!(link["parts"].as_array().unwrap().len(), 1, "{link}");
+        }
+
+        // A part inside the group takes an update of its own.
+        let fake = Fake::new();
+        fake.change("t2", &[("e2", "t2")], 5.1);
+        let s = state(&fake, &cache, "t2").await;
+        let source = sources("e2", &["JFD"]).remove(0);
+        let new = pinned::export(&fake, &cache, &source, &s).await.unwrap();
+        let links = linked(&project).links;
+        let change = change(&links[3].id, &NewPart::new(new, &s));
+        let done = update(&tool, &project, &[change], &Answers::default()).await;
+        let done = done.unwrap();
+        assert!(matches!(done.outcome, Outcome::Done { .. }), "{done:?}");
+        let sigs: Vec<_> = linked(&project)
+            .links
+            .iter()
+            .map(|l| l.sig.clone())
+            .collect();
+        assert_eq!(sigs[3].as_deref(), Some("e:t2"));
+        assert_eq!(sigs[2], links[2].sig);
+    }
+}
