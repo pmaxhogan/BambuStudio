@@ -180,7 +180,7 @@ static std::vector<CutSummary> summarize(const Model &model, const Recut::Recipe
                 Json cut_at = Json::array();
                 for (const Recut::HalfSpace &half : r.reading.planes)
                     cut_at.push_back(Json{ { "normal", to_json(half.n) }, { "offset", half.d } });
-                readings.push_back(Json{ { "n", readings.size() + 1 }, { "text", Recut::describe(r.reading) }, { "used", r.used && likely }, { "planes", cut_at }, { "turn", r.reading.turn }, { "ways", r.reading.ways }, { "matched", r.reading.matched }, { "pieces", r.pieces } });
+                readings.push_back(Json{ { "n", readings.size() + 1 }, { "text", Recut::describe(r.reading) }, { "used", r.used && likely }, { "selectable", r.reading.M.has_value() }, { "planes", cut_at }, { "turn", r.reading.turn }, { "ways", r.reading.ways }, { "matched", r.reading.matched }, { "pieces", r.pieces } });
             }
         summary.details = Json{ { "size_before", before ? to_json(box_of(*before).size()) : Json() },
                                 { "size_after", solid.mesh.vertices.empty() ? Json() : to_json(box_of(solid.mesh).size()) },
@@ -197,6 +197,19 @@ static std::vector<CutSummary> summarize(const Model &model, const Recut::Recipe
     return out;
 }
 
+// The recipe keeps the choice, so it is in the record of the written project and nobody is asked again.
+static void choose_reading(Recut::Recipe &recipe, const Recut::RefreshPlan &plan, const ChosenReading &choice)
+{
+    int n = 0;
+    for (size_t i = 0; i < plan.readings.size(); ++i)
+        if (recipe.journal.solids.at(size_t(plan.readings[i].solid)).file == choice.file && ++n == choice.n) {
+            if (!Recut::use_reading(recipe, plan, i))
+                throw Error("reading " + std::to_string(n) + " of " + choice.file + " cannot be chosen");
+            return;
+        }
+    throw Error(n == 0 ? "there are no readings to choose from for " + choice.file : choice.file + " has only " + std::to_string(n) + " readings, there is no number " + std::to_string(choice.n));
+}
+
 static Json report_of(const Recut::PieceSignals &s)
 {
     return Json{ { "volume_before", s.volume_old },     { "volume_after", s.volume_new },   { "section_overlap", s.section_iou }, { "outlines_before", s.outlines_old },
@@ -204,7 +217,8 @@ static Json report_of(const Recut::PieceSignals &s)
                  { "bodies_after", s.shells_new },      { "open_edges", s.open_edges_new } };
 }
 
-CutRefresh refresh_cuts(const std::string &path, const Project &project, const std::vector<CutFile> &files, const std::vector<UnrecordedPiece> &unrecorded, const Policy &policy, Findings &findings)
+CutRefresh refresh_cuts(const std::string &path, const Project &project, const std::vector<CutFile> &files, const std::vector<UnrecordedPiece> &unrecorded, const std::vector<ChosenReading> &readings,
+                        const Policy &policy, Findings &findings)
 {
     CutRefresh    out;
     LoadedProject loaded(path);
@@ -233,6 +247,10 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
 
     Recut::SourceFiles  given = read_files(files);
     Recut::RefreshPlan  plan  = Recut::plan_refresh(model, recipe, given, options);
+    for (const ChosenReading &choice : readings) {
+        choose_reading(recipe, plan, choice);
+        plan = Recut::plan_refresh(model, recipe, given, options);
+    }
     out.solids                = summarize(model, recipe, plan);
     if (policy.unsure != "ask") {
         for (const Recut::Finding &f : plan.findings) {

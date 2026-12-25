@@ -44,6 +44,13 @@ struct UnrecordedPiece
     indexed_triangle_set old_mesh; // as exported
 };
 
+// The answer to the question how an old cut is to be read.
+struct ChosenReading
+{
+    std::string file;  // in the record
+    int         n = 0; // as in CutSummary::details
+};
+
 // A piece after its cut was made again on the new mesh.
 struct CutPiece
 {
@@ -98,7 +105,8 @@ struct CutRefresh
     std::vector<std::string>           removed;     // entries that the record does not need any more
 };
 // Loads the project with the loader of the app, and cuts again in memory. Nothing is written.
-CutRefresh refresh_cuts(const std::string &path, const Project &project, const std::vector<CutFile> &files, const std::vector<UnrecordedPiece> &unrecorded, const Policy &policy, Findings &findings);
+CutRefresh refresh_cuts(const std::string &path, const Project &project, const std::vector<CutFile> &files, const std::vector<UnrecordedPiece> &unrecorded, const std::vector<ChosenReading> &readings,
+                        const Policy &policy, Findings &findings);
 
 // Throws unless a written project has a record that knows these files as current.
 void verify_cuts(const std::string &path, const std::vector<CutFile> &files, const Policy &policy);
