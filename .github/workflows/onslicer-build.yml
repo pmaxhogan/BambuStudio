@@ -305,6 +305,16 @@ jobs:
             python ../onslicer/ci/check-package.py build "$version" "$BUILD_NUMBER" "../$ZIP"
           fi
 
+      # What the app does all day: the engine lets onslicer-cli write the projects. Both from
+      # this commit, onslicer-cli as it is in the package.
+      - name: Test the engine with the packaged onslicer-cli
+        if: inputs.app && hashFiles('onslicer/app/ci/build-helper.sh') != ''
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then folder="$(echo package/*.app)/Contents/Helpers"; else folder=install-dir/BambuStudio; fi
+          onslicer/ci/check-engine.sh "$folder"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: inputs.app
         with:

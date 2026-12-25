@@ -361,7 +361,7 @@ class NeedsBuild(unittest.TestCase):
     def test_the_paths_of_the_workflow(self):
         names = {"src/a/b.cpp": 1, "deps/CMakeLists.txt": 1, "version.inc": 1, "FORK.md": 0, "src/x/README.md": 0,
                  "onslicer/ci/release.sh": 0, "onslicer/ci/tests/a.py": 0, "onslicer/ci/build-number.sh": 1,
-                 "onslicer/ci/dlls.py": 1, "onslicer/app/a.ts": 1, ".github/workflows/onslicer-build.yml": 1,
+                 "onslicer/ci/dlls.py": 1, "onslicer/ci/check-engine.sh": 1, "onslicer/app/a.ts": 1, ".github/workflows/onslicer-build.yml": 1,
                  ".github/workflows/onslicer-branch-checks.yml": 0}
         run = subprocess.run(["python3", os.path.join(CI, "needs-build.py")], input="\n".join(names), text=True,
                              capture_output=True, check=True)
@@ -819,6 +819,46 @@ class Retry(Case):
         self.state["runs"][0]["conclusion"] = "failure"
         self.run_script("lost-runner.sh", "retry")
         self.assertEqual(self.reruns(), [])
+
+
+class Engine(Case):
+    """check-engine.sh with a cargo that only prints a result."""
+
+    def check(self, passed=10, there=10, ignored=0, code=0, folder="package"):
+        sample = "tests/onslicer/project/sample/sample.3mf"
+        tests = "".join(f"    async fn the_real_tool_does_{i}() {{\n" for i in range(there))
+        self.commit({sample: "x", "package/onslicer-cli": "x", "onslicer/app/src-tauri/src/project.rs": tests}, "feat: engine")
+        cargo = os.path.join(self.root, "bin/cargo")
+        with open(cargo, "w") as file:
+            file.write(f'#!/bin/sh\necho "$PWD|$*|$ONSLICER_CLI|$ONSLICER_SAMPLE|$ONSLICER_TEMPLATE" > "{self.root}/cargo-call"\n'
+                       f'echo "test result: ok. {passed} passed; 0 failed; {ignored} ignored; 0 measured; 200 filtered out; '
+                       f'finished in 1.00s"\nexit {code}\n')
+        os.chmod(cargo, 0o755)
+        return self.run_script("check-engine.sh", folder)
+
+    def test_all_tests_ran_with_the_tool_of_the_package(self):
+        self.assertEqual(self.check(), 0, self.output)
+        with open(os.path.join(self.root, "cargo-call")) as file:
+            where, call, *paths = file.read().strip().split("|")
+        work = os.path.realpath(self.work)
+        self.assertEqual(os.path.realpath(where), work + "/onslicer/app/src-tauri")
+        self.assertEqual(call, "test --locked --lib -- --include-ignored the_real_tool_")
+        sample = work + "/tests/onslicer/project/sample"
+        self.assertEqual([os.path.realpath(path) for path in paths], [work + "/package/onslicer-cli", sample, sample + "/sample.3mf"])
+        self.assertEqual(self.check(passed=11, there=11), 0, self.output)
+
+    def test_a_failed_test_is_red(self):
+        self.assertNotEqual(self.check(code=101), 0)
+        self.assertIn("::error::", self.output)
+
+    def test_too_few_tests_are_red(self):
+        for numbers in ({"passed": 0}, {"passed": 9}, {"passed": 9, "there": 9}, {"passed": 10, "there": 11},
+                        {"ignored": 1}):
+            self.assertNotEqual(self.check(**numbers), 0, numbers)
+            self.assertIn("::error::", self.output, numbers)
+
+    def test_a_package_without_the_tool_is_red(self):
+        self.assertNotEqual(self.check(folder="onslicer"), 0)
 
 
 if __name__ == "__main__":
