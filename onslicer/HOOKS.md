@@ -24,7 +24,6 @@ in the settings folder.
 | src/BambuStudio.cpp | CLI::print_help | `Usage: onslicer` in place of `Usage: bambu-studio` | Own name. |
 | src/CMakeLists.txt | - | `add_subdirectory(onslicer)` | Builds onslicer-cli, the tool for projects that are not open. After add_subdirectory(libslic3r). |
 | src/CMakeLists.txt | - | last line: `include(${CMAKE_SOURCE_DIR}/onslicer/update/app.cmake)` | Builds onslicer-updater and puts it next to the app's program. |
-| src/libslic3r/CMakeLists.txt | - | `include(onslicer/sources.cmake)` before the library is made | Adds the re-cut code to libslic3r. The list of files is in the included file. |
 | src/libslic3r/CMakeLists.txt | - | `include(onslicer/sources.cmake)` | Adds src/libslic3r/onslicer to the library. Before add_library(). |
 | src/libslic3r/GCode.cpp | get_instance_name | the object name goes through `Onslicer::gcode_name()` | Object names are written to G-code as one token on one line: control characters are replaced. Usual names stay as they are. Test: tests/onslicer/model. |
 | src/libslic3r/Model.cpp | includes | `#include "onslicer/OpenedFiles.hpp"` | For the two rows below. |
@@ -53,7 +52,6 @@ in the settings folder.
 | src/slic3r/GUI/GUI_App.cpp | associate_files, disassociate_files | `if (!Onslicer::uses_normal_settings_folder()) return;` first | Windows: a test on another settings folder leaves the file types of the user alone. |
 | src/slic3r/GUI/GUI_App.cpp | GUI_App::get_extra_header | `ONSLICER_CLIENT_NAME` | X-BBL-Client-Name names the fork, not the official client. |
 | src/slic3r/GUI/GUI_ObjectList.cpp | ObjectList::split | `{ Onslicer::SplitRecorder record(...); volume->split(filament_cnt, scale_det); }` | Around the upstream call. Records which body of the file each part is, so that "Reload from disk" works after "Split to parts". |
-| src/slic3r/GUI/Gizmos/GLGizmoAdvancedCut.cpp | include block | `#include "slic3r/GUI/onslicer/RecutGui.hpp"` |  |
 | src/slic3r/GUI/Gizmos/GLGizmoAdvancedCut.cpp | GLGizmoAdvancedCut::perform_cut | `Onslicer::note_cut(...)` | Before apply_connectors_in_model(), which uses up the connectors. Only the gizmo knows the plane, the groove and the connectors. |
 | src/slic3r/GUI/Gizmos/GLGizmoAdvancedCut.cpp | GLGizmoAdvancedCut::render_cut_plane_input_window | `Onslicer::explain_cut(*m_imgui);` | Right after the block of the button "Perform cut", which it asks about. The tooltip says that the project file keeps the original shape of the whole part. |
 | src/slic3r/GUI/HintNotification.cpp | write_used_binary, read_used_binary | without `/ "user"` | The list of hints that were shown is not a preset. It must not go into the shared folder. |
