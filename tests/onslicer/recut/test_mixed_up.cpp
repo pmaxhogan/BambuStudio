@@ -129,6 +129,109 @@ TEST_CASE("A move of one of two solids from one file name is asked about", "[rec
     CHECK(both.at(1) == Approx(7.).margin(0.03));
 }
 
+TEST_CASE("Some bodies of a file that all moved are asked about", "[recut][moved][files]")
+{
+    // The parts of one file as volumes of their own, as from a STEP file: none is the whole file.
+    const auto first = box({ 0., 0., 0. }, { 100., 40., 20. }), second = box({ 0., 50., 0. }, { 100., 80., 20. });
+    const auto file  = [&](double x) { return all_of({ moved(first, { x, 0., 0. }), moved(second, { x, 0., 0. }) }); };
+    Project    project;
+    int        op  = -1;
+    const auto add = [&](double x) {
+        ModelObject *object = project.import("part", { moved(first, { x, 0., 0. }), moved(second, { x, 0., 0. }) });
+        for (ModelVolume *v : object->volumes)
+            v->name = "part#0";
+        project.files = { { "part#0", file(x) } };
+        project.cut(object, cut_at(*object, { 50. + x, 40., 10. }, Vec3d::UnitX()), op);
+        REQUIRE(project.recorded.can_refresh);
+    };
+    const auto moves = [&](const indexed_triangle_set &now) {
+        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", now } });
+        UNSCOPED_INFO(reasons(plan));
+        std::map<int, double> out;
+        for (const CR::Finding &f : plan.findings)
+            if (f.reason == Reason::PartMoved && f.level == Level::Ask)
+                out[f.solid] = f.value;
+        return out;
+    };
+    add(0.);
+    REQUIRE(project.recipe.journal.solids.size() == 2);
+    REQUIRE_FALSE(project.recipe.journal.solids[0].whole_file);
+    CHECK(moves(file(5.)).size() == 2);
+
+    // The new version is in the project, too.
+    add(5.);
+    REQUIRE(project.recipe.journal.solids.size() == 4);
+    const auto old = moves(file(5.));
+    CHECK(old.size() == 2);
+    for (int solid : { 0, 1 }) {
+        REQUIRE(old.count(solid) == 1);
+        CHECK(old.at(solid) == Approx(5.).margin(0.03));
+    }
+    const auto all = moves(file(12.));
+    REQUIRE(all.size() == 4);
+    CHECK(all.at(0) == Approx(12.).margin(0.03));
+    CHECK(all.at(3) == Approx(7.).margin(0.03));
+}
+
+TEST_CASE("A flat body that moved is asked about next to a body that is not in the project", "[recut][moved][files][flat]")
+{
+    const auto plate = box({ 0., 0., 0. }, { 200., 200., 2. }), clip = box({ -30., 0., 0. }, { -20., 20., 2. });
+    Project    project;
+    ModelObject *object = project.import("part", { plate });
+    object->volumes.front()->name = "part#0";
+    project.files = { { "part#0", all_of({ plate, clip }) } };
+    int op = -1;
+    project.cut(object, cut_at(*object, { 100., 100., 1. }, Vec3d::UnitX()), op);
+    REQUIRE(project.recorded.can_refresh);
+    REQUIRE_FALSE(project.recipe.journal.solids[0].whole_file);
+    const auto plan_with = [&](const indexed_triangle_set &now) { return CR::plan_refresh(project.model, project.recipe, { { "part#0", now } }); };
+    const CR::RefreshPlan plan = plan_with(moved(all_of({ plate, clip }), { 5., 0., 0. }));
+    INFO(reasons(plan));
+    CHECK(plan.level == Level::Ask);
+    CHECK(plan.has(Reason::PartMoved));
+    // Only the clip moved, or the plate got longer: the plate stayed.
+    CHECK_FALSE(plan_with(all_of({ plate, moved(clip, { -5., 0., 0. }) })).has(Reason::PartMoved));
+    CHECK_FALSE(plan_with(all_of({ box({ 0., 0., 0. }, { 210., 200., 2. }), clip })).has(Reason::PartMoved));
+}
+
+TEST_CASE("One of several equal bodies did not move to the place of the next", "[recut][moved][files]")
+{
+    const auto post = [](double x, double height) { return box({ x, 0., 0. }, { x + 20., 20., height }); };
+    const auto row  = [&](double height) { return all_of({ post(0., height), post(50., height), post(100., height) }); };
+    Project    project;
+    ModelObject *object = project.import("part", { post(0., 40.) });
+    object->volumes.front()->name = "part#0";
+    project.files = { { "part#0", row(40.) } };
+    int op = -1;
+    project.cut(object, cut_at(*object, { 10., 10., 15. }, Vec3d::UnitZ()), op);
+    REQUIRE(project.recorded.can_refresh);
+    for (const double height : { 40., 46., 60. }) {
+        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", row(height) } });
+        INFO(height << " " << reasons(plan));
+        CHECK_FALSE(plan.has(Reason::PartMoved));
+    }
+}
+
+TEST_CASE("A flat part that moved and got longer: the result says how it was taken", "[recut][moved][flat]")
+{
+    const auto plate = [](double from, double to, double holes) {
+        indexed_triangle_set out = box({ from, 0., 0. }, { to, 200., 2. });
+        for (const Vec3d &at : { Vec3d(20., 20., -1.), Vec3d(180., 20., -1.), Vec3d(20., 180., -1.), Vec3d(180., 180., -1.) })
+            out = out - moved(its_make_cylinder(5., 4., PI / 18.), Vec3d(at.x() + holes, at.y(), at.z()));
+        return out;
+    };
+    std::optional<Vec3d> grew;
+    CHECK_FALSE(CR::frame_shift(plate(0., 200., 0.), plate(5., 215., 5.), {}, &grew));
+    REQUIRE(grew);
+    CHECK((*grew - Vec3d(5., 0., 0.)).norm() < 0.03);
+    // Only longer: nothing to say.
+    for (const auto &now : { plate(0., 210., 0.), plate(-10., 200., 0.) }) {
+        grew.reset();
+        CHECK_FALSE(CR::frame_shift(plate(0., 200., 0.), now, {}, &grew));
+        CHECK_FALSE(grew);
+    }
+}
+
 TEST_CASE("A plane that follows the part is exactly where it was in the part", "[recut][moved][exact]")
 {
     // The plane lies on a step. Beside it, one of the pieces would get a skin.
@@ -439,6 +542,59 @@ TEST_CASE("A part whose body was deleted earlier does not take a new one at its 
     }
 }
 
+TEST_CASE("Of two parts whose bodies were deleted earlier, none takes a new body that suits both", "[recut][split][overlap][back]")
+{
+    const auto plate = box({ -100., -100., -5. }, { 100., 100., 0. });
+    Project    project;
+    const auto parts = project.split(project.import("part", { all_of({ plate, box({ 0., 0., 0. }, { 20., 20., 20. }), box({ 21., 0., 0. }, { 41., 20., 20. }) }) }));
+    REQUIRE(parts.size() == 3);
+    const CR::RefreshPlan gone = CR::plan_refresh(project.model, project.recipe, { { "part#0", plate } });
+    REQUIRE(CR::apply_refresh(project.model, project.recipe, gone).ok);
+    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ plate, box({ 8., 1., 1. }, { 36., 19., 17. }) }) } });
+    INFO(reasons(plan));
+    for (const CR::PiecePlan &p : plan.pieces)
+        CHECK(p.volume_id == parts[0]->id());
+    CHECK(plan.has(Reason::BodyAdded));
+    // Both come back as they were.
+    const CR::RefreshPlan back = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ plate, box({ 0., 0., 0. }, { 20., 20., 20. }), box({ 21., 0., 0. }, { 41., 20., 20. }) }) } });
+    INFO(reasons(back));
+    for (size_t i : { 1, 2 })
+        CHECK(std::any_of(back.pieces.begin(), back.pieces.end(), [&](const CR::PiecePlan &p) { return p.volume_id == parts[i]->id(); }));
+}
+
+TEST_CASE("A cavity does not tell which body a part has", "[recut][split][overlap][cavity]")
+{
+    const auto plate = box({ -100., -100., -5. }, { 100., 100., 0. }), post = box({ -10., -10., 10. }, { 10., 10., 30. });
+    const auto pocket = [](double x) { return box({ x - 4., -4., 16. }, { x + 4., 4., 24. }); };
+    const auto other = box({ -9.5, -9.5, 10.5 }, { 9.5, 9.5, 29.5 }) - moved(its_make_cylinder(3., 40., PI / 24.), Vec3d(-6., 6., 0.));
+    Project    project;
+    const auto parts = project.split(project.import("part", { all_of({ plate, post }) }));
+    REQUIRE(parts.size() == 2);
+    const CR::RefreshPlan with = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ plate, post - pocket(0.) }) } });
+    INFO(reasons(with));
+    REQUIRE(CR::apply_refresh(project.model, project.recipe, with).ok);
+    REQUIRE(CR::mesh_volume(parts[1]->mesh().its) == Approx(8000. - 512.));
+
+    SECTION("another body with a pocket at the same place")
+    {
+        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ plate, other - pocket(1.) }) } });
+        INFO(reasons(plan));
+        CHECK(plan.level == Level::Ask);
+        CHECK(plan.has(Reason::BodyReplaced));
+    }
+    SECTION("the same after the body was gone")
+    {
+        REQUIRE(CR::apply_refresh(project.model, project.recipe, CR::plan_refresh(project.model, project.recipe, { { "part#0", plate } })).ok);
+        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ plate, other - pocket(1.) }) } });
+        INFO(reasons(plan));
+        for (const CR::PiecePlan &p : plan.pieces)
+            CHECK(p.volume_id != parts[1]->id());
+        const CR::RefreshPlan back = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ plate, post - pocket(0.) }) } });
+        INFO(reasons(back));
+        REQUIRE(std::any_of(back.pieces.begin(), back.pieces.end(), [&](const CR::PiecePlan &p) { return p.volume_id == parts[1]->id() && std::abs(CR::mesh_volume(p.mesh) - (8000. - 512.)) < 1.; }));
+    }
+}
+
 TEST_CASE("A part whose body was deleted does not take the body of its neighbour", "[recut][split][overlap]")
 {
     const auto plate  = box({ -100., -100., -5. }, { 100., 100., 0. });
@@ -494,6 +650,67 @@ TEST_CASE("Flat parts in one layer that change places are not taken for each oth
     CHECK(bool(links.sure[0]));
 }
 
+namespace {
+// Flat parts of 60 x 60 x 3 in one layer.
+indexed_triangle_set flat_frame(double x) { return box({ x, 0., 0. }, { x + 60., 60., 3. }) - box({ x + 15., 15., -1. }, { x + 45., 45., 4. }); }
+indexed_triangle_set flat_angle(double x) { return box({ x, 0., 0. }, { x + 60., 60., 3. }) - box({ x + 25., 25., -1. }, { x + 61., 61., 4. }); }
+}
+
+TEST_CASE("A flat part that took the place of a deleted one is still itself", "[recut][split][overlap][places]")
+{
+    const CR::ShellLinks links = CR::link_shells({ flat_frame(0.), flat_angle(70.) }, { flat_angle(0.) });
+    CHECK(links.now[0].empty());
+    CHECK(links.now[1] == std::vector<int> { 0 });
+    CHECK(links.moved[1].isApprox(Vec3d(-70., 0., 0.), 1e-3));
+
+    Project    project;
+    const auto base  = box({ 0., 0., -10. }, { 120., 80., -5. });
+    const auto parts = project.split(project.import("part", { all_of({ base, flat_frame(0.), flat_angle(70.) }) }));
+    REQUIRE(parts.size() == 3);
+    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ base, flat_angle(0.) }) } });
+    INFO(reasons(plan));
+    CHECK(plan.has(Reason::BodyGone));
+    CHECK(plan.has(Reason::BodyMoved));
+    for (const CR::PiecePlan &p : plan.pieces)
+        CHECK(p.volume_id != parts[1]->id());
+}
+
+TEST_CASE("Flat parts that change places are told apart next to other edits and equal parts", "[recut][split][overlap][places]")
+{
+    const auto post = [](double height) { return box({ 0., 100., 0. }, { 20., 120., height }); };
+    CR::ShellLinks links = CR::link_shells({ flat_frame(0.), flat_angle(70.), post(20.) }, { flat_angle(0.), flat_frame(70.), post(25.) });
+    CHECK(links.now[0] == std::vector<int> { 1 });
+    CHECK(links.now[1] == std::vector<int> { 0 });
+    CHECK(links.now[2] == std::vector<int> { 2 });
+    // Two of them are equal, and one of these slid a little.
+    links = CR::link_shells({ flat_frame(0.), flat_frame(140.), flat_angle(70.) }, { flat_angle(0.), flat_frame(70.), flat_frame(141.) });
+    CHECK(links.now[0] == std::vector<int> { 1 });
+    CHECK(links.now[1] == std::vector<int> { 2 });
+    CHECK(links.now[2] == std::vector<int> { 0 });
+}
+
+TEST_CASE("Another flat part in the place of a deleted one is a question", "[recut][split][overlap][places]")
+{
+    // It lies in the same layer, but no part of its outline is where the old one was.
+    const auto base  = box({ 0., 0., -10. }, { 120., 80., -5. });
+    const auto other = box({ 4., 3., 0. }, { 55., 57., 3. }) - box({ 30., 30., -1. }, { 61., 61., 4. });
+    Project    project;
+    const auto parts = project.split(project.import("part", { all_of({ base, flat_frame(0.) }) }));
+    REQUIRE(parts.size() == 2);
+    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ base, other }) } });
+    INFO(reasons(plan));
+    CHECK(plan.level == Level::Ask);
+    CHECK(plan.has(Reason::BodyReplaced));
+    // An edit leaves some of the outline: another hole, a longer end, a corner that is cut off.
+    for (const auto &now : { box({ 0., 0., 0. }, { 60., 60., 3. }) - box({ 20., 10., -1. }, { 50., 50., 4. }), box({ 0., 0., 0. }, { 75., 60., 3. }) - box({ 15., 15., -1. }, { 45., 45., 4. }),
+                             flat_frame(0.) - box({ 50., 50., -1. }, { 61., 61., 4. }) }) {
+        const CR::RefreshPlan edit = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ base, now }) } });
+        INFO(reasons(edit));
+        CHECK(edit.level < Level::Ask);
+        CHECK(edit.pieces.size() == 2);
+    }
+}
+
 TEST_CASE("A part that got the old size of its neighbour is still itself", "[recut][split][overlap]")
 {
     const auto in_place = [](const std::vector<indexed_triangle_set> &old, const std::vector<indexed_triangle_set> &now) {
@@ -531,6 +748,43 @@ TEST_CASE("A body in another size is a question when a body of another shape is 
     INFO(reasons(plan));
     CHECK(plan.level == Level::Ask);
     CHECK(plan.has(Reason::BodyReplaced));
+}
+
+TEST_CASE("An old cut piece whose body is gone does not take a similar body elsewhere without a question", "[recut][infer][elsewhere]")
+{
+    const auto profile = [](double x, double side, double wall) { return box({ x, 0., 0. }, { x + side, side, 30. }) - box({ x + wall, wall, -1. }, { x + side + 1., side + 1., 31. }); };
+    const auto base    = box({ 0., 40., 0. }, { 120., 80., 5. });
+    const auto file    = all_of({ base, profile(0., 20., 4.), profile(40., 24., 5.) });
+    Project      project;
+    ModelObject *object = project.import("part", { file });
+    const auto   parts  = project.split(object);
+    REQUIRE(parts.size() == 3);
+    int        op   = -1;
+    const auto live = project.cut(object, cut_at(*object, { 60., 40., 10. }, Vec3d::UnitZ()), op);
+    forget(project);
+    for (ModelObject *o : live)
+        for (ModelVolume *v : o->volumes) {
+            const Vec3d size = v->mesh().bounding_box().size();
+            if (std::abs(size.x() - 20.) > 0.01)
+                continue;
+            const auto inferred = CR::infer_view(v->mesh().its, file);
+            REQUIRE(inferred);
+            REQUIRE(CR::adopt_piece(project.recipe, *v, *inferred, "part.stl").can_refresh);
+        }
+    REQUIRE_FALSE(project.recipe.journal.ops.empty());
+    CR::Options linked;
+    linked.same_part = true;
+    const auto plan_with = [&](const indexed_triangle_set &now) { return CR::plan_refresh(project.model, project.recipe, { { "part.stl", now } }, linked); };
+    for (const auto &now : { all_of({ base, profile(40., 24., 5.) }), profile(40., 24., 5.) }) {
+        const CR::RefreshPlan plan = plan_with(now);
+        INFO(reasons(plan));
+        CHECK(plan.level >= Level::Ask);
+    }
+    // In its place it may change its size without one.
+    const CR::RefreshPlan plan = plan_with(all_of({ base, profile(0., 22., 4.4), profile(40., 24., 5.) }));
+    INFO(reasons(plan));
+    CHECK(plan.level < Level::Ask);
+    CHECK(plan.pieces.size() == 2);
 }
 
 TEST_CASE("Where the parts of a file touch, no reading of an old cut is lost", "[recut][infer][readings]")

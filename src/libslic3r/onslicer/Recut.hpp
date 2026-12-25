@@ -505,7 +505,9 @@ struct RefreshPlan
 // The whole part moved in its file, edited or not: the displacement that puts clearly more of the old surface on the
 // new one than no displacement does. Nothing for a part that only grew. Also works for parts that were never cut.
 // `grew` is set to a displacement that was found and rejected because of that.
-std::optional<Vec3d> frame_shift(const indexed_triangle_set &old_solid, const indexed_triangle_set &new_file, const Options &options = {}, std::optional<Vec3d> *grew = nullptr);
+// `bodies` of the new file: give them when the old solid is only some bodies of its file.
+std::optional<Vec3d> frame_shift(const indexed_triangle_set &old_solid, const indexed_triangle_set &new_file, const Options &options = {}, std::optional<Vec3d> *grew = nullptr,
+                                 const std::vector<indexed_triangle_set> *bodies = nullptr);
 
 // For a part that was not cut: how much a file changed. With Options::same_part it can always be put in; a large
 // change is a warning then.
