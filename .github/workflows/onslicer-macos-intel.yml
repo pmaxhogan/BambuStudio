@@ -1,0 +1,35 @@
+name: onslicer macOS Intel stand-in (not required)
+
+# NOT an arm64 result. Runs the deps and the headless tests natively on x86_64, because
+# Intel runners are available when macOS arm64 runners are not. It covers the macOS
+# toolchain and the macOS-only code. The upstream sync does not look at it.
+
+on:
+  push:
+    branches: [onslicer]
+    paths:
+      - "src/libslic3r/**"
+      - "tests/**"
+      - "deps/**"
+      - "**/CMakeLists.txt"
+      - "cmake/**"
+      - ".github/workflows/onslicer-macos-intel.yml"
+      - ".github/actions/onslicer-toolchain/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: onslicer-macos-intel-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: macOS x86_64 (Intel, tests only)
+    uses: ./.github/workflows/onslicer-build.yml
+    with:
+      runner: macos-15-intel
+      arch: x86_64
+      ref: ${{ github.sha }}
+      app: false
