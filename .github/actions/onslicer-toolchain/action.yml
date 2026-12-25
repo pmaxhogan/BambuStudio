@@ -31,9 +31,12 @@ runs:
       if: runner.os == 'Windows'
       shell: bash
       run: |
-        for pkg in strawberryperl pkgconfiglite; do
+        installed="$(choco list --limit-output)"
+        for pkg in strawberryperl/5.42.0.1 pkgconfiglite/0.28.0; do
+          # The image may bring it, perhaps in a newer version.
+          if grep -qi "^${pkg%/*}|" <<< "$installed"; then continue; fi
           for attempt in 1 2 3; do
-            choco install "$pkg" --no-progress -y && break
+            choco install "${pkg%/*}" --version "${pkg#*/}" --no-progress -y && break
             [ "$attempt" = 3 ] && exit 1
             sleep 20
           done

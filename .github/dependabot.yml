@@ -1,0 +1,19 @@
+# Keeps the pinned GitHub Actions of the fork's own workflows current: at most one pull
+# request a month. On a fork this needs the switch Settings > Advanced Security >
+# Dependabot version updates.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories: ["/", "/.github/actions/onslicer-toolchain"]
+    # Upstream's workflows do not run here, and a change in them would conflict at every sync.
+    exclude-paths: [".github/workflows/build_*.yml", ".github/workflows/cd-*.yml", ".github/workflows/winget_*.yml"]
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 14
+    open-pull-requests-limit: 1
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: ci

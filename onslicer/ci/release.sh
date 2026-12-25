@@ -40,6 +40,10 @@ for file in "$mac" "$win"; do
 done
 
 checker="$(dirname "$0")/check-package.py"
+python3 "$checker" openssl "$dist/$mac" "$dist/$win"
+if git cat-file -e "$SHA:onslicer/update/app.cmake" 2> /dev/null; then
+  python3 "$checker" build "$VERSION" "$BUILD" "$dist/$mac" "$dist/$win"
+fi
 DRAFT=false
 stay_draft() {
   echo "::notice::$1 The release stays a draft."
@@ -93,18 +97,23 @@ The macOS app is not notarized. After a download with a browser: \`xattr -dr com
 
 The Windows app needs Microsoft's Visual C++ runtime. If it does not start and names VCRUNTIME140.dll or MSVCP140.dll, install https://aka.ms/vc14/vc_redist.x64.exe.
 BODY
-# gh uploads to a draft and publishes last, so nobody sees a half release.
-draft=()
-if [ "$DRAFT" = true ]; then draft=(--draft); fi
+# Always a draft first: nobody gets a file that GitHub did not store as we made it.
 gh release create "$tag" "$dist/$mac" "$dist/$win" "$manifest" --repo "$repo" --target "$SHA" \
-  --title "Onslicer $VERSION build $BUILD" --notes-file "$body" --latest="$latest" ${draft[@]+"${draft[@]}"}
+  --title "Onslicer $VERSION build $BUILD" --notes-file "$body" --draft
 
-# What GitHub stored must be what the manifest promises.
-stored=$(gh release view "$tag" --repo "$repo" --json assets --jq '.assets[] | "\(.name) \(.size) \(.digest)"' | grep '\.zip ' | sort)
-wanted=$(jq -r '.assets[] | "\(.name) \(.size) sha256:\(.sha256)"' "$manifest" | sort)
+stored=$(gh release view "$tag" --repo "$repo" --json assets --jq '.assets[] | "\(.name) \(.size) \(.digest)"' | sort)
+wanted=$({
+  jq -r '.assets[] | "\(.name) \(.size) sha256:\(.sha256)"' "$manifest"
+  asset "$(basename "$manifest")" | jq -r '"\(.name) \(.size) sha256:\(.sha256)"'
+} | sort)
 if [ "$stored" != "$wanted" ]; then
-  echo "::error::The uploaded files do not match the manifest."
+  echo "::error::The uploaded files are not the ones that were built. The release stays a draft."
   printf 'stored:\n%s\nwanted:\n%s\n' "$stored" "$wanted"
   exit 1
 fi
-if [ "$DRAFT" = true ]; then echo "Made the draft $tag"; else echo "Published $tag (latest: $latest)"; fi
+if [ "$DRAFT" = true ]; then
+  echo "Made the draft $tag"
+else
+  gh release edit "$tag" --repo "$repo" --draft=false --latest="$latest"
+  echo "Published $tag (latest: $latest)"
+fi
