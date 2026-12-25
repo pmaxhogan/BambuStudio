@@ -53,6 +53,12 @@ std::string file_name_of(const std::string &source)
     return source.substr(0, at);
 }
 
+std::string file_name_of(const Journal &journal, const std::string &source)
+{
+    const auto it = journal.link_files.find(source);
+    return it == journal.link_files.end() ? file_name_of(source) : it->second;
+}
+
 CutSources sources_at_cut(const ModelObject &before, const std::function<std::string(const std::string &)> &find_file, const std::map<std::string, std::string> &known, const MeshSettings &settings)
 {
     // Volumes of the same file belong together.
@@ -110,8 +116,8 @@ bool is_beside(const std::string &project_file, const std::string &path)
 
 SourcePath find_source_file(const std::string &project_file, const std::string &source, const std::string &remembered, const Journal &journal)
 {
-    const std::string name = is_file_name(source) ? file_name_of(source) : std::string();
-    const bool        twin = std::any_of(journal.solids.begin(), journal.solids.end(), [&](const Solid &s) { return s.file != source && file_name_of(s.file) == name; });
+    const std::string file = file_name_of(journal, source), name = is_file_name(source) && is_file_name(file) ? file : std::string();
+    const bool        twin = std::any_of(journal.solids.begin(), journal.solids.end(), [&](const Solid &s) { return s.file != source && file_name_of(journal, s.file) == name; });
     if (twin && is_full_path_of_file(remembered))
         return { remembered, is_beside(project_file, remembered) };
     if (!project_file.empty() && !name.empty())
@@ -439,7 +445,7 @@ static std::string about(const Finding &f, const RefreshPlan &plan, const Recipe
 {
     std::string who = f.part_name.empty() ? f.object_name : f.part_name;
     if (who.empty() && f.solid >= 0)
-        who = file_name_of(recipe.journal.solids[f.solid].file);
+        who = file_name_of(recipe.journal, recipe.journal.solids[f.solid].file);
     return (who.empty() ? "" : who + ": ") + describe(f, plan);
 }
 
@@ -491,12 +497,12 @@ static std::string pieces_of(const RefreshPlan &plan)
            (kept.empty() ? "" : "Connectors kept: " + kept + "\n") + (removed.empty() ? "" : "Connectors removed: " + removed + "\n");
 }
 
-static std::string from_elsewhere(const UsedFiles &files)
+static std::string from_elsewhere(const Journal &journal, const UsedFiles &files)
 {
     std::vector<std::string> lines;
     for (const auto &[name, file] : files)
         if (!file.beside && !file.accepted)
-            lines.push_back(file_name_of(name) + " is not in the folder of this project. This file is used: " + file.path);
+            lines.push_back(file_name_of(journal, name) + " is not in the folder of this project. This file is used: " + file.path);
     return list(lines, 8);
 }
 
@@ -508,7 +514,7 @@ static std::string about_replaced(const RefreshPlan &plan)
 Question question(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles &files)
 {
     Question          out;
-    const std::string elsewhere = from_elsewhere(files), lines = elsewhere + list(findings_of(plan, recipe, plan.level), 8);
+    const std::string elsewhere = from_elsewhere(recipe.journal, files), lines = elsewhere + list(findings_of(plan, recipe, plan.level), 8);
     out.text = lines;
     if (plan.level == Level::Refuse) {
         const bool insist = std::all_of(plan.findings.begin(), plan.findings.end(), [](const Finding &f) { return f.level != Level::Refuse || can_override(f.reason); });
@@ -556,7 +562,7 @@ ReadingChoice reading_choice(const RefreshPlan &plan, const Recipe &recipe)
         for (const auto &[index, i] : order)
             out.readings.emplace_back(i, describe(plan.readings[i].reading));
         out.likely = f.level < Level::Ask;
-        out.about  = f.solid < 0 ? std::string() : file_name_of(recipe.journal.solids[f.solid].file) + ": ";
+        out.about  = f.solid < 0 ? std::string() : file_name_of(recipe.journal, recipe.journal.solids[f.solid].file) + ": ";
         out.about += "The cut was not recorded, and the pieces fit the file in " + std::to_string(out.readings.size()) + " ways.";
         return out;
     }
@@ -566,7 +572,7 @@ ReadingChoice reading_choice(const RefreshPlan &plan, const Recipe &recipe)
 Choice choice(const RefreshPlan &keep, const RefreshPlan &follow, const Recipe &recipe, const UsedFiles &files)
 {
     Choice out;
-    out.moved = from_elsewhere(files);
+    out.moved = from_elsewhere(recipe.journal, files);
     for (const Finding &f : keep.findings)
         if (f.reason == Reason::PartMoved)
             out.moved += about(f, keep, recipe) + "\n";
@@ -597,7 +603,7 @@ std::string report(const RefreshPlan &plan, const Recipe &recipe, const UsedFile
 {
     std::set<std::string> files;
     for (const SolidPlan &s : plan.solids)
-        files.insert(file_name_of(recipe.journal.solids[s.solid].file));
+        files.insert(file_name_of(recipe.journal, recipe.journal.solids[s.solid].file));
     std::string out;
     for (const std::string &file : files)
         out += (out.empty() ? "Reloaded " : ", ") + file;
