@@ -352,6 +352,19 @@ std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const inde
 // InferredSplit, as a warning until the first refresh.
 RecordResult            adopt_piece(Recipe &recipe, ModelVolume &volume, const Inferred &inferred, const std::string &file);
 
+// Parts that were split off without a record. Bodies can be equal, so all parts of the split belong into one call: their
+// places to each other in an object tell which is which, then the number in the name, then the places of the objects.
+struct SplitParts
+{
+    std::vector<ModelVolume *> found;        // in the recipe now
+    std::vector<ModelVolume *> other;        // not some of the bodies of this file
+    std::vector<ModelVolume *> unsure;       // equal to several bodies, and nothing tells which
+    std::vector<ModelVolume *> marked;       // that got a guid; no guid is ever changed, the assembly view goes by it
+};
+//   file, name   the file as it was when the part was split, and its name in the recipe
+// The recipe changes only by what is found. Copies of a part are found, too.
+SplitParts              adopt_split(Recipe &recipe, const std::vector<ModelVolume *> &volumes, const indexed_triangle_set &file, const std::string &name, const Options &options = {});
+
 struct RefreshPlan;
 // Only the question how old cuts were made, without a new file: `readings` and the findings that go with them. For
 // use_reading(), right after adopt_piece().

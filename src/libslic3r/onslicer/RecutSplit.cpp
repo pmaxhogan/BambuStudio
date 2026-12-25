@@ -222,6 +222,169 @@ ShellLinks link_shells(const std::vector<indexed_triangle_set> &old_shells, cons
     return out;
 }
 
+// The shells that a volume is made of when its mesh is moved by c.
+static std::vector<int> claim_shells(const std::vector<indexed_triangle_set> &shells, const std::vector<BodyMark> &marks, const std::vector<char> &taken, const std::vector<indexed_triangle_set> &parts, const Vec3d &c)
+{
+    std::vector<int> out;
+    for (const indexed_triangle_set &part : parts) {
+        const BodyMark m    = mark_of(part);
+        int            best = -1;
+        for (size_t i = 0; i < shells.size() && best < 0; ++i)
+            if (!taken[i] && std::find(out.begin(), out.end(), int(i)) == out.end() && close_rel(std::abs(marks[i].area), std::abs(m.area), 1e-4) && close_abs(marks[i].center, m.center + c, 5e-3) &&
+                compare(translated(part, c), shells[i]).within(2e-3, 2.)) // the volume may have the other sign
+                best = int(i);
+        if (best < 0)
+            return {};
+        out.push_back(best);
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+// The exact shift, free of the rounding in the volume matrices.
+static Vec3d shift_of(const std::vector<BodyMark> &marks, const std::vector<int> &mine, const std::vector<indexed_triangle_set> &parts)
+{
+    Vec3d out = Vec3d::Zero();
+    for (int i : mine)
+        out += marks[size_t(i)].center / double(mine.size());
+    for (const indexed_triangle_set &p : parts)
+        out -= mark_of(p).center / double(parts.size());
+    return out;
+}
+
+// ---- Parts of a split without a record -----------------------------------------------------
+
+// 2 for "a.stl_2" when the file is "a.stl". Zero for "a.stl_1_2": that part was split again, and the number is about that.
+static int body_number(const ModelVolume &v, const std::string &file)
+{
+    auto cut_number = [](std::string &name) {
+        const size_t end = name.find_last_not_of("0123456789");
+        if (end == std::string::npos || end + 1 >= name.size() || name.size() - end > 7 || end == 0 || name[end] != '_')
+            return 0;
+        const int out = std::atoi(name.c_str() + end + 1);
+        name.resize(end);
+        return out;
+    };
+    auto number_in = [&](std::string name) {
+        const int out = cut_number(name);
+        return out > 0 && (name == file || name == file.substr(0, file.find_last_of('.')) || cut_number(name) == 0) ? out : 0;
+    };
+    const ModelObject *object = v.get_object();
+    const int          own    = number_in(v.name);
+    // Before 1.10 the program gave the number only to the object.
+    return own == 0 && object && object->volumes.size() == 1 ? number_in(object->name) : own;
+}
+
+std::vector<BodyMatch> match_bodies(const std::vector<const ModelVolume *> &volumes, const indexed_triangle_set &file, const std::string &name)
+{
+    const std::vector<indexed_triangle_set> shells = split_shells(normalized(file));
+    std::vector<BodyMark>                   marks;
+    for (const indexed_triangle_set &s : shells)
+        marks.push_back(mark_of(s));
+    // The program counts the bodies in the order of its_split().
+    std::vector<int> counted;
+    for (const indexed_triangle_set &s : its_split(file)) {
+        const BodyMark m    = mark_of(s);
+        int            best = -1;
+        for (size_t i = 0; i < marks.size() && best < 0; ++i)
+            if (std::find(counted.begin(), counted.end(), int(i)) == counted.end() && close_abs(marks[i].center, m.center, 1e-3) && close_rel(marks[i].area, m.area, 1e-4))
+                best = int(i);
+        counted.push_back(best);
+    }
+
+    struct Way { std::vector<int> bodies; Vec3d shift; };
+    struct Part { const ModelVolume *v; std::vector<Way> ways; int number; int way; };
+    std::vector<Part>       parts;
+    const std::vector<char> none(shells.size(), 0);
+    for (const ModelVolume *v : volumes) {
+        Part                                    part { v, {}, body_number(*v, name), -1 };
+        const std::vector<indexed_triangle_set> own = split_shells(normalized(v->mesh().its));
+        const BodyMark                          lead = own.empty() ? BodyMark() : mark_of(own.front());
+        for (size_t i = 0; i < shells.size() && !own.empty() && own.size() <= shells.size(); ++i)
+            if (close_rel(std::abs(marks[i].area), std::abs(lead.area), 1e-4))
+                if (std::vector<int> mine = claim_shells(shells, marks, none, own, marks[i].center - lead.center);
+                    !mine.empty() && std::none_of(part.ways.begin(), part.ways.end(), [&mine](const Way &w) { return w.bodies == mine; })) {
+                    const Vec3d shift = shift_of(marks, mine, own);
+                    part.ways.push_back({ std::move(mine), shift });
+                }
+        if (part.ways.size() == 1)
+            part.way = 0;
+        parts.push_back(std::move(part));
+    }
+    auto counted_as = [&](const Part &p) {
+        if (p.number > 0 && p.number <= int(counted.size()))
+            for (size_t w = 0; w < p.ways.size(); ++w)
+                if (p.ways[w].bodies == std::vector<int> { counted[size_t(p.number - 1)] })
+                    return int(w);
+        return -1;
+    };
+    // The numbers are of another file or were changed when they are wrong where the shape tells.
+    const bool numbers = std::none_of(parts.begin(), parts.end(), [&](const Part &p) { return p.way == 0 && p.number > 0 && counted_as(p) != 0; });
+
+    // Where the file would be. For parts that nobody moved since the split it is the same place.
+    auto by_place = [&](bool world) {
+        auto file_at = [world](const Part &p, const Way &w) {
+            const ModelObject *object = p.v->get_object();
+            return Transform3d((world && object && !object->instances.empty() ? object->instances.front()->get_matrix() : Transform3d(Transform3d::Identity())) * p.v->get_matrix() * translation_transform(-w.shift));
+        };
+        std::vector<int> found(parts.size(), -1);
+        for (size_t i = 0; i < parts.size(); ++i) {
+            if (parts[i].way >= 0 || parts[i].ways.empty())
+                continue;
+            size_t most  = 0;
+            bool   twice = false;
+            for (size_t w = 0; w < parts[i].ways.size(); ++w) {
+                const Transform3d at = file_at(parts[i], parts[i].ways[w]);
+                size_t            n  = 0;
+                for (size_t k = 0; k < parts.size(); ++k) {
+                    const bool together = parts[k].v->get_object() == parts[i].v->get_object();
+                    if (k == i || together == world)
+                        continue;
+                    for (size_t x = 0; x < parts[k].ways.size(); ++x)
+                        if (parts[k].way < 0 || parts[k].way == int(x)) {
+                            const Transform3d other = file_at(parts[k], parts[k].ways[x]);
+                            // Another body: a copy at the same place says nothing.
+                            if (parts[k].ways[x].bodies != parts[i].ways[w].bodies && (other.linear() - at.linear()).cwiseAbs().maxCoeff() < 1e-5 && close_abs(other.translation(), at.translation(), 0.01)) {
+                                ++n;
+                                break;
+                            }
+                        }
+                }
+                if (n > most) {
+                    most     = n;
+                    found[i] = int(w);
+                    twice    = false;
+                } else if (n == most && n > 0)
+                    twice = true;
+            }
+            if (twice)
+                found[i] = -1;
+        }
+        for (size_t i = 0; i < parts.size(); ++i)
+            if (found[i] >= 0)
+                parts[i].way = found[i];
+    };
+    by_place(false);
+    for (Part &p : parts)
+        if (p.way < 0 && numbers)
+            p.way = counted_as(p);
+    by_place(true); // the last, as the user moves objects
+
+    std::vector<BodyMatch> out;
+    for (const Part &p : parts) {
+        BodyMatch m;
+        m.unsure = p.way < 0 && !p.ways.empty();
+        if (p.way >= 0) {
+            const Way &w = p.ways[size_t(p.way)];
+            for (int i : w.bodies)
+                m.bodies.push_back(marks[size_t(i)]);
+            m.shift = w.shift;
+            m.whole = w.bodies.size() == shells.size();
+        }
+        out.push_back(std::move(m));
+    }
+    return out;
+}
+
 // ---- Recording -----------------------------------------------------------------------------
 
 RecordResult record_split(Recipe &recipe, const ModelVolume &before, const std::vector<ModelVolume *> &pieces, const SourceFiles &files, const Options &options)
@@ -267,23 +430,6 @@ RecordResult record_split(Recipe &recipe, const ModelVolume &before, const std::
         marks.push_back(mark_of(s));
     }
     std::vector<char> taken(shells.size(), 0);
-    // The shells that a volume is made of when its mesh is moved by c.
-    auto claim = [&](const std::vector<indexed_triangle_set> &parts, const Vec3d &c) {
-        std::vector<int> out;
-        for (const indexed_triangle_set &part : parts) {
-            const BodyMark m    = mark_of(part);
-            int            best = -1;
-            for (size_t i = 0; i < shells.size() && best < 0; ++i)
-                if (!taken[i] && std::find(out.begin(), out.end(), int(i)) == out.end() && close_rel(std::abs(marks[i].area), std::abs(m.area), 1e-4) && close_abs(marks[i].center, m.center + c, 5e-3) &&
-                    compare(translated(part, c), shells[i]).within(2e-3, 2.)) // the volume may have the other sign
-                    best = int(i);
-            if (best < 0)
-                return std::vector<int>();
-            out.push_back(best);
-        }
-        std::sort(out.begin(), out.end());
-        return out;
-    };
     bool ok = !shells.empty();
     for (const ModelVolume *v : pieces) {
         const std::vector<indexed_triangle_set> parts = split_shells(normalized(v->mesh().its));
@@ -299,13 +445,8 @@ RecordResult record_split(Recipe &recipe, const ModelVolume &before, const std::
                 if (!taken[i] && close_rel(std::abs(marks[i].area), std::abs(lead.area), 1e-4))
                     tries.push_back(marks[i].center - lead.center);
             for (const Vec3d &c : tries)
-                if (mine = claim(parts, c); !mine.empty()) {
-                    // The exact shift, free of the rounding in the volume matrices.
-                    gen.c = Vec3d::Zero();
-                    for (int i : mine)
-                        gen.c += marks[size_t(i)].center / double(mine.size());
-                    for (const indexed_triangle_set &p : parts)
-                        gen.c -= mark_of(p).center / double(parts.size());
+                if (mine = claim_shells(shells, marks, taken, parts, c); !mine.empty()) {
+                    gen.c = shift_of(marks, mine, parts);
                     break;
                 }
         }

@@ -109,6 +109,7 @@ struct OldPieces
     std::string                      file;    // the same for the user
     std::vector<ModelVolume *>       found;   // in the recipe now
     std::vector<const ModelVolume *> missing; // selected, or of the same cut, but not made from this file as it is now
+    std::vector<const ModelVolume *> equal;   // to several bodies of the file, see SplitParts::unsure
     // Not empty: ask. A file that has grown since looks as if a piece had been cut where the part ended before. What tells
     // it from a real cut is the piece on the other side, but the user may have deleted that.
     std::string                      doubt;
