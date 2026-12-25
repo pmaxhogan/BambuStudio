@@ -863,6 +863,39 @@ class Hooks(Case):
         self.git("fetch", "-q", "origin")
         self.assertEqual(self.run_script("check-hooks.sh"), 0, self.output)
 
+    def test_the_merge_of_a_new_upstream_version_is_fine(self):
+        """Upstream has no such table. A session that solves a conflict changes rows in the merge itself."""
+        changed = self.A.replace("Why.", "Better.")
+        self.commit({"onslicer/HOOKS.md": self.HEAD + self.A + self.B}, "docs: table")
+        self.git("checkout", "-q", "-b", "upstream", "v" + OLD)
+        self.commit({"version.inc": f'set(SLIC3R_VERSION "{NEW}")\n', "src/new.cpp": "1\n"}, "upstream new")
+        self.git("tag", "v" + NEW)
+        self.git("checkout", "-q", "onslicer")
+        self.git("merge", "-q", "--no-commit", "--no-ff", "-X", "theirs", "v" + NEW)
+        self.commit({"onslicer/HOOKS.md": self.HEAD + changed}, "chore: merge upstream")
+        self.assertEqual(len(self.git("show", "-s", "--format=%P").split()), 2)
+        self.assertEqual(self.run_script("check-hooks.sh"), 0, self.output)
+        self.assertNotRegex(self.output, "old row|both about|Not searched")
+
+    def test_a_shallow_clone_is_not_red(self):
+        self.merge(self.A + self.B, self.A + self.B + self.C, self.A.replace("one", "more") + self.B)
+        self.push()
+        for depth in "1", "2", "3":
+            with self.subTest(depth=depth):
+                clone = os.path.join(self.root, "clone" + depth)
+                self.git("clone", "-q", "--depth", depth, "file://" + self.origin, clone)
+                run = subprocess.run(["python3", os.path.join(CI, "hooks-merges.py"), "HEAD"], cwd=clone, env=self.env,
+                                     text=True, capture_output=True)
+                self.assertEqual((run.returncode, run.stderr), (0, ""), run.stdout)
+
+    def test_a_failed_download_is_only_a_warning(self):
+        self.merge(self.A + self.B, self.B, self.A + self.C + self.B)
+        for command in "rev-list", "ls-tree":
+            with self.subTest(command=command):
+                self.break_git(command)
+                self.assertEqual(self.run_script("check-hooks.sh"), 0, self.output)
+                self.assertRegex(self.output, "::warning .*Not searched .*could not fetch")
+
     def test_two_changes_of_one_function_are_only_named(self):
         more = self.A.replace("one", "another")
         self.assertEqual(self.merge(self.B, self.A + self.B, more + self.B), 0, self.output)
