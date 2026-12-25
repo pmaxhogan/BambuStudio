@@ -154,6 +154,52 @@ TEST_CASE("An engine that ran for long may be started again more often", "[engin
     fixture.wait(EngineStatus::Running, 4);
 }
 
+TEST_CASE("The engine is told the open project and asked for newer parts", "[engine]")
+{
+    Fixture                  fixture;
+    std::vector<UpdateCount> counts;
+    EngineConfig             config = fixture.config("serve");
+    config.count_every              = milliseconds(20);
+    const auto on_count             = [&](const UpdateCount &count) {
+        std::lock_guard<std::mutex> lock(fixture.mutex);
+        counts.push_back(count);
+        fixture.changed.notify_all();
+    };
+    const auto wait_total = [&](int total) {
+        std::unique_lock<std::mutex> lock(fixture.mutex);
+        counts.clear();
+        REQUIRE(fixture.changed.wait_for(lock, std::chrono::seconds(20), [&] { return !counts.empty() && counts.back().total == total; }));
+        return counts.back();
+    };
+
+    SECTION("also after it was started again")
+    {
+        const std::string path = fs::temp_directory_path().root_path().generic_string() + "a/p.3mf";
+        EngineHost        host(config, fixture.callback(), on_count);
+        host.start();
+        CHECK(wait_total(0).projects.empty());
+        host.set_project(path, false, true);
+        CHECK(wait_total(1).projects == std::map<std::string, int>{ { path, 1 } });
+        const EngineStatus first = host.status();
+        get(first, "/crash", first.token);
+        fixture.wait(EngineStatus::Running, 2);
+        CHECK(wait_total(1).projects.size() == 1);
+        host.set_project("", true, true);
+        wait_total(0);
+    }
+    SECTION("an engine that does not know these messages keeps running")
+    {
+        config.command[1] = "old";
+        EngineHost host(config, fixture.callback(), on_count);
+        host.start();
+        const EngineStatus running = fixture.wait(EngineStatus::Running);
+        host.set_project("", false, false);
+        std::this_thread::sleep_for(milliseconds(300));
+        CHECK(counts.empty());
+        CHECK(get(running, "/api/health", running.token) == 200);
+    }
+}
+
 TEST_CASE("Engines that do not start are reported", "[engine]")
 {
     Fixture      fixture;

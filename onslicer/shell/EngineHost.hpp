@@ -12,6 +12,8 @@
 #include <thread>
 #include <vector>
 
+#include "Bridge.hpp"
+
 #include <boost/filesystem/path.hpp>
 
 namespace Onslicer {
@@ -25,6 +27,7 @@ struct EngineConfig
     std::chrono::milliseconds poll{ 500 };
     // After running this long the engine may be started again once more.
     std::chrono::milliseconds stable_after{ 5 * 60 * 1000 };
+    std::chrono::milliseconds count_every{ 10000 };
 };
 
 struct EngineStatus
@@ -40,28 +43,38 @@ struct EngineStatus
 class EngineHost
 {
 public:
-    using Callback = std::function<void(const EngineStatus &)>;
+    using Callback      = std::function<void(const EngineStatus &)>;
+    using CountCallback = std::function<void(const UpdateCount &)>;
 
-    // on_change is called from another thread, and not any more once stop() has returned.
-    EngineHost(EngineConfig config, Callback on_change);
+    // The callbacks come from another thread, and not any more once stop() has returned. on_count: the engine told how many
+    // linked parts have a newer version, every count_every. Never called with an engine that cannot tell.
+    EngineHost(EngineConfig config, Callback on_change, CountCallback on_count = {});
     ~EngineHost();
 
     void         start(); // does nothing while the engine runs or starts
     void         stop();  // returns when the engine has exited
     EngineStatus status() const;
+    // The project that is open in the app; an empty path is one without a file. active: the app is in front. Does not wait
+    // for the engine, and does nothing when it is the same as last time.
+    void set_project(const std::string &path, bool dirty, bool active);
 
 private:
     void run();
     bool run_once(std::string &problem, bool &was_stable);
     void set(EngineStatus status);
     bool wait_stop(std::chrono::milliseconds time);
+    void send_project(const EngineStatus &status);
+    void read_count(const EngineStatus &status);
 
     const EngineConfig      m_config;
     const Callback          m_on_change;
+    const CountCallback     m_on_count;
     mutable std::mutex      m_mutex;
     std::condition_variable m_wake;
     EngineStatus            m_status;
     bool                    m_stop = false;
+    std::string             m_project; // the message for the engine
+    bool                    m_project_sent = true;
     std::thread             m_thread;
 };
 

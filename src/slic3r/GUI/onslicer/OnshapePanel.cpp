@@ -126,6 +126,11 @@ void OnshapePanel::start_engine()
         fs::create_directories(config.log_file.parent_path(), ec);
         m_engine = std::make_unique<::Onslicer::EngineHost>(config, [this](const EngineStatus &status) {
             later([this, status] { on_engine(status); });
+        }, [this](const ::Onslicer::UpdateCount &count) {
+            later([this, count] {
+                m_engine_counts = true;
+                show_updates(count);
+            });
         });
     }
     m_engine->start();
@@ -185,6 +190,9 @@ void OnshapePanel::on_timer()
 {
     if (!m_engine && m_status.state == EngineStatus::Stopped)
         start_engine();
+    // The engine wants to know this also while the page is not there.
+    if (const Plater *plater = wxGetApp().plater(); m_engine && plater != nullptr)
+        m_engine->set_project(into_u8(plater->get_project_filename(".3mf")), plater->is_project_dirty(), wxGetApp().IsActive());
     if (!m_page_ready)
         return;
     report_project(false);
@@ -302,8 +310,9 @@ void OnshapePanel::handle(const HostMessage &message)
         wxGetApp().plater()->bring_instance_forward();
         break;
     case HostMessage::UpdatesAvailable:
-        tell(m_updates.counted(message.count, message.projects));
-        show_update_count();
+        // The page stands still while the tab is hidden. So this counts only with an engine that cannot tell by itself.
+        if (!m_engine_counts)
+            show_updates({ message.count, message.projects });
         break;
     case HostMessage::WebCheck: web_check(message); return;
     }
@@ -356,9 +365,15 @@ void OnshapePanel::test_action(const std::string &id, const std::string &action)
         plater->redo();
     else if (action == "save" && !plater->get_project_filename(".3mf").empty()) // else it asks for a name
         plater->save_project();
-    else if (action != "objects")
+    else if (action != "objects" && action != "links")
         message = ::Onslicer::result_message(id, false, "unknown action, or not possible now");
     message["value"] = describe(*plater);
+    if (action == "links") {
+        boost::nowide::ifstream file(::Onslicer::link_file(plater->model().get_auxiliary_file_temp_path()).string(), std::ios::binary);
+        message["value"] = nlohmann::json::parse(file, nullptr, false);
+        if (message["value"].is_discarded())
+            message["value"] = nullptr;
+    }
     send(message);
 }
 
@@ -399,12 +414,14 @@ void OnshapePanel::notify(const std::string &level, const std::string &title, co
     wxGetApp().plater()->get_notification_manager()->push_notification(NotificationType::CustomNotification, shown, title.empty() ? text : title + "\n" + text);
 }
 
-void OnshapePanel::show_update_count()
+void OnshapePanel::show_updates(const ::Onslicer::UpdateCount &count)
 {
+    tell(m_updates.counted(count.total, count.projects));
     auto     *tabs  = static_cast<Notebook *>(GetParent());
     const int index = tabs->FindPage(this);
-    if (index != wxNOT_FOUND)
-        tabs->SetPageText(index, m_updates.total() > 0 ? wxString::Format("%s (%d)", TITLE, m_updates.total()) : wxString(TITLE));
+    const wxString title = m_updates.total() > 0 ? wxString::Format("%s (%d)", TITLE, m_updates.total()) : wxString(TITLE);
+    if (index != wxNOT_FOUND && tabs->GetPageText(index) != title)
+        tabs->SetPageText(index, title);
 }
 
 // Only tells. The parts change when the user clicks Update in the tab.

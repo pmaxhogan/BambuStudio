@@ -171,6 +171,19 @@ TEST_CASE("Messages to the page", "[bridge]")
     CHECK(script.find("\\u2028") != std::string::npos);
 }
 
+TEST_CASE("The engine tells how many parts have a newer version", "[bridge]")
+{
+    UpdateCount count;
+    REQUIRE(parse_update_count(json{ { "version", 7 }, { "updatesAvailable", 3 }, { "perProject", { { { "path", ROOT + "p.3mf" }, { "count", 3 } } } }, { "lastCheck", nullptr } }.dump(), count));
+    CHECK(count.total == 3);
+    CHECK(count.projects == std::map<std::string, int>{ { ROOT + "p.3mf", 3 } });
+    REQUIRE(parse_update_count(R"({"updatesAvailable":0,"perProject":[]})", count));
+    CHECK((count.total == 0 && count.projects.empty()));
+    CHECK_FALSE(parse_update_count("{}", count));
+    CHECK_FALSE(parse_update_count("no json", count));
+    CHECK_FALSE(parse_update_count(R"({"updatesAvailable":-1})", count));
+}
+
 TEST_CASE("The contract file is valid and names every message", "[bridge]")
 {
     std::ifstream file(ONSLICER_PROTOCOL_FILE);
