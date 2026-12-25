@@ -1,6 +1,9 @@
 // Finding what was cut inside a CAD file, and storing the recipe in a project.
 #include "RecutDetail.hpp"
 
+#include <numeric>
+#include <tuple>
+#include <unordered_map>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -20,6 +23,87 @@ indexed_triangle_set normalized(indexed_triangle_set its)
     return its;
 }
 
+std::vector<indexed_triangle_set> split_shells(const indexed_triangle_set &its)
+{
+    struct Edge { int a, b, face, corner; bool forward; };
+    const int         faces = int(its.indices.size());
+    std::vector<Edge> edges;
+    edges.reserve(size_t(faces) * 3);
+    for (int f = 0; f < faces; ++f)
+        for (int c = 0; c < 3; ++c) {
+            const int a = its.indices[f][c], b = its.indices[f][(c + 1) % 3];
+            edges.push_back({ std::min(a, b), std::max(a, b), f, c, a < b });
+        }
+    std::sort(edges.begin(), edges.end(), [](const Edge &l, const Edge &r) { return std::tie(l.a, l.b, l.face, l.corner) < std::tie(r.a, r.b, r.face, r.corner); });
+
+    std::vector<int> parent(faces);
+    std::iota(parent.begin(), parent.end(), 0);
+    auto root = [&parent](int f) {
+        while (parent[f] != f)
+            f = parent[f] = parent[parent[f]];
+        return f;
+    };
+    auto join = [&](int f, int g) {
+        const int l = root(f), r = root(g);
+        parent[std::max(l, r)] = std::min(l, r);
+    };
+    for (size_t begin = 0, end = 0; begin < edges.size(); begin = end) {
+        while (end < edges.size() && edges[end].a == edges[begin].a && edges[end].b == edges[begin].b)
+            ++end;
+        if (end - begin == 2)
+            join(edges[begin].face, edges[begin + 1].face);
+        if (end - begin <= 2)
+            continue;
+        // Several bodies meet here. A face belongs with the first one that is met when turning around the edge through
+        // the material behind it. A face at the same angle is the other side of a contact, so it comes last.
+        const Vec3d p = its.vertices[edges[begin].a].cast<double>(), axis = (its.vertices[edges[begin].b].cast<double>() - p).normalized();
+        const Vec3d x = axis.unitOrthogonal(), y = axis.cross(x);
+        auto        angle = [&](const Edge &e) {
+            const Vec3d w = its.vertices[its.indices[e.face][(e.corner + 2) % 3]].cast<double>() - p;
+            return std::atan2(w.dot(y), w.dot(x));
+        };
+        struct Pair { double turn; size_t f, g; };
+        std::vector<Pair> pairs;
+        for (size_t f = begin; f < end; ++f)
+            for (size_t g = begin; g < end; ++g)
+                if (edges[f].forward && !edges[g].forward) {
+                    double turn = std::fmod(angle(edges[f]) - angle(edges[g]) + 4. * PI, 2. * PI);
+                    if (turn < 0.01) // rounding turns the small triangles of a contact by up to 0.001
+                        turn += 2. * PI;
+                    pairs.push_back({ turn, f, g });
+                }
+        std::sort(pairs.begin(), pairs.end(), [](const Pair &l, const Pair &r) { return std::tie(l.turn, l.f, l.g) < std::tie(r.turn, r.f, r.g); });
+        std::vector<char> used(end - begin, 0);
+        for (const Pair &pair : pairs)
+            if (!used[pair.f - begin] && !used[pair.g - begin]) {
+                used[pair.f - begin] = used[pair.g - begin] = 1;
+                join(edges[pair.f].face, edges[pair.g].face);
+            }
+    }
+
+    std::vector<int>                  shell_of(faces, -1);
+    std::vector<indexed_triangle_set>        shells;
+    std::vector<std::unordered_map<int, int>> vertices;
+    for (int f = 0; f < faces; ++f) {
+        const int r = root(f);
+        if (shell_of[r] < 0) {
+            shell_of[r] = int(shells.size());
+            shells.emplace_back();
+            vertices.emplace_back();
+        }
+        indexed_triangle_set &shell = shells[shell_of[r]];
+        Vec3i                 face;
+        for (int c = 0; c < 3; ++c) {
+            const auto [it, added] = vertices[shell_of[r]].emplace(its.indices[f][c], int(shell.vertices.size()));
+            if (added)
+                shell.vertices.push_back(its.vertices[its.indices[f][c]]);
+            face[c] = it->second;
+        }
+        shell.indices.push_back(face);
+    }
+    return shells;
+}
+
 namespace {
 // A closed outer shell with the voids inside it.
 struct Body { indexed_triangle_set mesh; BoundingBoxf3 box; };
@@ -28,7 +112,7 @@ std::vector<Body> split_bodies(const indexed_triangle_set &its)
 {
     std::vector<Body>                 bodies;
     std::vector<indexed_triangle_set> voids;
-    for (indexed_triangle_set &shell : its_split(its))
+    for (indexed_triangle_set &shell : split_shells(its))
         if (mesh_volume(shell) < 0.)
             voids.push_back(std::move(shell));
         else
@@ -49,6 +133,14 @@ std::vector<Body> split_bodies(const indexed_triangle_set &its)
     return bodies;
 }
 } // namespace
+
+std::vector<indexed_triangle_set> split_solid(const indexed_triangle_set &its)
+{
+    std::vector<indexed_triangle_set> out;
+    for (Body &b : split_bodies(its))
+        out.push_back(std::move(b.mesh));
+    return out;
+}
 
 std::optional<Located> locate_in_file(const indexed_triangle_set &mesh, const indexed_triangle_set &file, const Vec3d &hint, double same)
 {

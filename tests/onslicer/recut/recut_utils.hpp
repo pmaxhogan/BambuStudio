@@ -56,6 +56,9 @@ inline indexed_triangle_set box(const Vec3d &min, const Vec3d &max)
 inline indexed_triangle_set operator+(indexed_triangle_set a, const indexed_triangle_set &b) { MeshBoolean::cgal::plus(a, b); return a; }
 inline indexed_triangle_set operator-(indexed_triangle_set a, const indexed_triangle_set &b) { MeshBoolean::cgal::minus(a, b); return a; }
 
+// Several bodies in one mesh, as they are, touching or not.
+inline indexed_triangle_set together(indexed_triangle_set a, const indexed_triangle_set &b) { its_merge(a, b); its_merge_vertices(a); return a; }
+
 // 60 x 40 x 30 bracket with a leg, a boss and a through hole. Not symmetric in any axis.
 inline indexed_triangle_set bracket()
 {
