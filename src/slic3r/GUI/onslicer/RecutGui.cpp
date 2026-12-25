@@ -154,7 +154,7 @@ Recut::SourcePath find_source(Plater &plater, const Recut::Journal &journal, con
     const std::string project = project_file(plater);
     if (Recut::SourcePath found = Recut::find_source_file(path_memory(), project, journal, name, solids); !found.path.empty())
         return found;
-    const std::string file = Recut::file_name_of(name);
+    const std::string file = Recut::file_name_of(journal, name);
     wxFileDialog dialog(&plater, _L("Please select a file") + " (" + from_u8(file) + "):", from_u8(wxGetApp().app_config->get_last_dir()), from_u8(file), file_wildcards(FT_MODEL), wxFD_OPEN | wxFD_FILE_MUST_EXIST);
     if (dialog.ShowModal() != wxID_OK)
         return {};
