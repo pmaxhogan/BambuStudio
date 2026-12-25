@@ -213,6 +213,35 @@ struct Project
         return live;
     }
 
+    // "Split to parts" of one volume, as ObjectList::split() does.
+    std::vector<ModelVolume *> split(ModelObject *object, size_t volume = 0)
+    {
+        Model        keep;
+        ModelObject *before = keep.add_object(*object);
+        const size_t n      = object->volumes.size();
+        object->volumes[volume]->split(16, 1.f);
+        std::vector<ModelVolume *> out(object->volumes.begin() + volume, object->volumes.begin() + volume + 1 + (object->volumes.size() - n));
+        recorded = Recut::record_split(recipe, *before->volumes[volume], out, files);
+        return out;
+    }
+
+    // "Split to objects" of an object with several parts, as Plater::priv::split_object() does.
+    std::vector<ModelObject *> split_to_objects(ModelObject *object)
+    {
+        // Of a copy: the program adds the results to the model of the object.
+        Model           copy = model;
+        ModelObjectPtrs made;
+        copy.objects[size_t(std::find(model.objects.begin(), model.objects.end(), object) - model.objects.begin())]->split(&made);
+        std::vector<ModelObject *> out;
+        for (size_t i = 0; i < made.size(); ++i) {
+            out.push_back(model.add_object(*made[i]));
+            if (!Recut::resolve(recipe.journal, *out.back()->volumes.front()).found())
+                recorded = Recut::record_split(recipe, *object->volumes[i], { out.back()->volumes.front() }, files);
+        }
+        model.delete_object(object);
+        return out;
+    }
+
     const indexed_triangle_set &solid(int index) const { return recipe.solids.at(recipe.journal.solids[index].versions.back().id); }
 
     static size_t solids(const std::vector<ModelObject *> &objects)

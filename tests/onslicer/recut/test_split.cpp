@@ -1,0 +1,451 @@
+// "Split to parts" and "split to objects": each piece keeps following its own body of the file.
+#include "recut_utils.hpp"
+
+#include "libslic3r/onslicer/RecutReload.hpp"
+
+using namespace RecutTest;
+namespace CR = Slic3r::Recut;
+using CR::Level;
+using CR::Reason;
+
+namespace {
+
+// Three bodies that cannot be mixed up. Heights and places change by the arguments.
+indexed_triangle_set block(double z = 20.) { return box({ 0., 0., 0. }, { 20., 30., z }); }
+indexed_triangle_set ell(double z = 15.) { return box({ 30., 0., 0. }, { 60., 10., z }) + box({ 30., 0., 0. }, { 40., 25., z }); }
+indexed_triangle_set post(double r = 6.) { return moved(its_make_cylinder(r, 35., PI / 24.), Vec3d(80., 12., 0.)); }
+indexed_triangle_set all_of(const std::vector<indexed_triangle_set> &bodies)
+{
+    indexed_triangle_set out;
+    for (const indexed_triangle_set &b : bodies)
+        its_merge(out, b);
+    return out;
+}
+indexed_triangle_set plate() { return all_of({ block(), ell(), post() }); }
+
+Transform3d a_pose()
+{
+    Transform3d t = Geometry::translation_transform({ 40., -25., 7. });
+    t.linear() = Eigen::AngleAxisd(0.7, Vec3d(1., 2., 3.).normalized()).toRotationMatrix();
+    return t;
+}
+
+struct Split
+{
+    Project                    project;
+    ModelObject *              object;
+    std::vector<ModelVolume *> parts;
+    explicit Split(const indexed_triangle_set &solid = plate(), const Transform3d &pose = Transform3d::Identity())
+    {
+        object = project.import("part", { solid });
+        object->instances.front()->set_transformation(Geometry::Transformation(pose));
+        parts = project.split(object);
+    }
+    CR::RefreshPlan plan(const indexed_triangle_set &now, const CR::Options &options = {}) const { return CR::plan_refresh(project.model, project.recipe, { { "part#0", now } }, options); }
+    CR::ApplyResult apply(const CR::RefreshPlan &plan, const CR::Options &options = {})
+    {
+        const CR::ApplyResult out = CR::apply_refresh(project.model, project.recipe, plan, options);
+        if (!out.ok)
+            for (const CR::Finding &f : plan.findings)
+                UNSCOPED_INFO(CR::to_string(f.reason) << " level " << int(f.level) << " op " << f.op << " output " << f.output << " value " << f.value);
+        return out;
+    }
+};
+
+// Where a volume is in the world, seen from the file: free of all centering.
+indexed_triangle_set in_world(const ModelVolume &v)
+{
+    indexed_triangle_set its = v.mesh().its;
+    its_transform(its, v.get_object()->instances.front()->get_matrix() * v.get_matrix());
+    return its;
+}
+indexed_triangle_set at(indexed_triangle_set its, const Transform3d &pose)
+{
+    its_transform(its, pose);
+    return its;
+}
+bool same(const indexed_triangle_set &a, const indexed_triangle_set &b) { return CR::compare(a, b).within(5e-3, 1e-3); }
+
+// Import centers the mesh and leaves the shift in the volume matrix, so the file frame is the object frame.
+void check_places(const ModelObject &object, const std::vector<indexed_triangle_set> &want, const Transform3d &pose = Transform3d::Identity())
+{
+    REQUIRE(object.volumes.size() == want.size());
+    for (size_t i = 0; i < want.size(); ++i) {
+        INFO("part " << i << " " << object.volumes[i]->name);
+        CHECK(same(in_world(*object.volumes[i]), at(want[i], pose)));
+    }
+}
+
+} // namespace
+
+TEST_CASE("A split is recorded, and an unchanged file changes nothing", "[recut][split]")
+{
+    for (const Transform3d &pose : { Transform3d(Transform3d::Identity()), a_pose() }) {
+        Split s(plate(), pose);
+        REQUIRE(s.project.recorded.op == 0);
+        CHECK(s.project.recorded.can_refresh);
+        REQUIRE(s.parts.size() == 3);
+        const CR::Journal &journal = s.project.recipe.journal;
+        REQUIRE(journal.ops.size() == 1);
+        CHECK(journal.ops[0].mode == CR::Mode::Split);
+        REQUIRE(journal.ops[0].outputs.size() == 3);
+        std::set<std::string> guids;
+        for (size_t i = 0; i < 3; ++i) {
+            const CR::Match m = CR::resolve(journal, *s.parts[i]);
+            CHECK(m.found());
+            CHECK(m.output == int(i));
+            CHECK(journal.ops[0].outputs[i].gens[0].bodies.size() == 1);
+            guids.insert(s.parts[i]->part_guid());
+        }
+        CHECK(guids.size() == 3);
+        CHECK(guids.count("") == 0);
+        check_places(*s.object, { block(), ell(), post() }, pose);
+        CHECK(s.plan(plate()).has(Reason::Unchanged));
+    }
+}
+
+TEST_CASE("Each part of a split follows its own body", "[recut][split]")
+{
+    for (const Transform3d &pose : { Transform3d(Transform3d::Identity()), a_pose() }) {
+        Split                 s(plate(), pose);
+        const CR::RefreshPlan plan = s.plan(all_of({ block(24.), ell(), post(7.) }));
+        for (const CR::Finding &f : plan.findings)
+            INFO(CR::to_string(f.reason));
+        CHECK(plan.level <= Level::Warn);
+        REQUIRE(plan.pieces.size() == 3);
+        REQUIRE(s.apply(plan).ok);
+        check_places(*s.object, { block(24.), ell(), post(7.) }, pose);
+        // The order of the bodies in the file means nothing.
+        REQUIRE(s.apply(s.plan(all_of({ post(6.5), block(25.), ell(16.) }))).ok);
+        check_places(*s.object, { block(25.), ell(16.), post(6.5) }, pose);
+    }
+}
+
+TEST_CASE("Split, cut one part, refresh twice, with an undo in between", "[recut][split][chain]")
+{
+    Split                 s;
+    ModelObject *         object = s.object;
+    CR::CutCall           call;
+    call.C          = plane_at(Vec3d(0., 0., 8.), Transform3d::Identity());
+    call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+    // The block alone, as an object of its own.
+    const std::vector<ModelObject *> objects = s.project.split_to_objects(object);
+    REQUIRE(objects.size() == 3);
+    int  op     = -1;
+    auto pieces = s.project.cut(objects[0], call, op);
+    REQUIRE(s.project.recorded.can_refresh);
+    REQUIRE(op == 1);
+    CHECK(s.project.recipe.journal.ops[1].inputs[0].op == 0);
+
+    auto check = [&](double z, double r) {
+        double volume = 0.;
+        int    halves = 0, posts = 0;
+        for (const LivePiece &p : live_pieces(s.project)) {
+            if (p.op == 1) {
+                volume += CR::mesh_volume(p.volume->mesh().its);
+                ++halves;
+            } else if (p.output == 2) {
+                CHECK(CR::mesh_volume(p.volume->mesh().its) == Approx(CR::mesh_volume(post(r))).epsilon(1e-4));
+                ++posts;
+            }
+        }
+        CHECK(halves == 2);
+        CHECK(posts == 1);
+        CHECK(volume == Approx(20. * 30. * z).epsilon(1e-4));
+    };
+    check(20., 6.);
+    REQUIRE(s.apply(s.plan(all_of({ block(24.), ell(), post(7.) }))).ok);
+    check(24., 7.);
+    // Undo puts back the model and the text of the journal.
+    const std::string journal = CR::to_json(s.project.recipe.journal);
+    const Model       model   = s.project.model;
+    REQUIRE(s.apply(s.plan(all_of({ block(27.), ell(), post(5.) }))).ok);
+    check(27., 5.);
+    s.project.model          = model;
+    s.project.recipe.journal = *CR::from_json(journal);
+    check(24., 7.);
+    REQUIRE(s.apply(s.plan(all_of({ ell(17.), block(29.), post(6.) }))).ok);
+    check(29., 6.);
+    REQUIRE(s.apply(s.plan(all_of({ block(31.), ell(17.), post(6.) }))).ok);
+    check(31., 6.);
+}
+
+TEST_CASE("Cut, then split a half", "[recut][split][chain]")
+{
+    // A U: above z = 10 there are two towers.
+    auto u = [](double left, double right) { return box({ 0., 0., 0. }, { 60., 20., 10. }) + box({ 0., 0., 5. }, { 15., 20., left }) + box({ 40., 0., 5. }, { 60., 20., right }); };
+    Project      project;
+    ModelObject *object = project.import("part", { u(30., 40.) });
+    CR::CutCall  call;
+    call.C          = plane_at(Vec3d(0., 0., 15.), Transform3d::Identity());
+    call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+    int  op     = -1;
+    auto pieces = project.cut(object, call, op);
+    REQUIRE(pieces.size() == 2);
+    ModelObject *upper = CR::split_shells(pieces[0]->volumes[0]->mesh().its).size() == 2 ? pieces[0] : pieces[1];
+    auto         parts = project.split(upper);
+    REQUIRE(parts.size() == 2);
+    REQUIRE(project.recorded.can_refresh);
+    CHECK(project.recipe.journal.ops[1].inputs[0].op == 0);
+    const auto plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", u(33., 44.) } });
+    REQUIRE(plan.pieces.size() == 3);
+    REQUIRE(CR::apply_refresh(project.model, project.recipe, plan).ok);
+    std::multiset<int> volumes;
+    for (const ModelVolume *v : upper->volumes)
+        volumes.insert(int(std::lround(CR::mesh_volume(v->mesh().its))));
+    CHECK(volumes == std::multiset<int> { 15 * 20 * 18, 20 * 20 * 29 });
+}
+
+TEST_CASE("What happens when the bodies change", "[recut][split][bodies]")
+{
+    SECTION("one is gone: a warning, and the part stays; when it is back it follows again") {
+        Split      s;
+        const auto plan = s.plan(all_of({ block(24.), post() }));
+        CHECK(plan.has(Reason::BodyGone));
+        CHECK(plan.level == Level::Warn);
+        REQUIRE(s.apply(plan).ok);
+        check_places(*s.object, { block(24.), ell(), post() });
+        REQUIRE(s.apply(s.plan(all_of({ block(25.), post() }))).ok);
+        check_places(*s.object, { block(25.), ell(), post() });
+        REQUIRE(s.apply(s.plan(all_of({ block(25.), ell(18.), post() }))).ok);
+        check_places(*s.object, { block(25.), ell(18.), post() });
+    }
+    SECTION("one became two: the part holds both") {
+        Split      s;
+        const auto two  = box({ 0., 0., 0. }, { 20., 13., 20. });
+        const auto rest = box({ 0., 17., 0. }, { 20., 30., 20. });
+        const auto plan = s.plan(all_of({ two, rest, ell(), post() }));
+        CHECK(plan.has(Reason::BodyDivided));
+        CHECK(plan.level == Level::Warn);
+        REQUIRE(s.apply(plan).ok);
+        check_places(*s.object, { all_of({ two, rest }), ell(), post() });
+        REQUIRE(s.apply(s.plan(plate())).ok);
+        check_places(*s.object, { block(), ell(), post() });
+    }
+    SECTION("two became one: refused") {
+        Split      s;
+        const auto plan = s.plan(all_of({ block() + ell() + box({ 15., 2., 2. }, { 35., 8., 12. }), post() }));
+        CHECK(plan.has(Reason::BodiesMerged));
+        CHECK(plan.level == Level::Refuse);
+        CHECK_FALSE(CR::can_override(Reason::BodiesMerged));
+        CHECK_FALSE(s.apply(plan).ok);
+        check_places(*s.object, { block(), ell(), post() });
+    }
+    SECTION("one moved: parts follow, an object of its own stays") {
+        const Vec3d by(4., 50., 0.);
+        for (bool objects : { false, true }) {
+            Split                      s;
+            std::vector<ModelObject *> own;
+            if (objects)
+                own = s.project.split_to_objects(s.object);
+            const auto plan = s.plan(all_of({ block(), moved(ell(), by), post() }));
+            CHECK(plan.has(Reason::BodyMoved));
+            CHECK(plan.level == Level::Warn);
+            REQUIRE(s.apply(plan).ok);
+            if (objects)
+                CHECK(same(in_world(*own[1]->volumes[0]), ell()));
+            else
+                check_places(*s.object, { block(), moved(ell(), by), post() });
+        }
+    }
+    SECTION("equal bodies that all moved: refused") {
+        const auto cube = [](double x) { return box({ x, 0., 0. }, { x + 10., 10., 10. }); };
+        Split      s(all_of({ cube(0.), cube(20.), post() }));
+        const auto plan = s.plan(all_of({ cube(-105.), cube(-135.), post() }));
+        CHECK(plan.has(Reason::BodyAmbiguous));
+        CHECK(plan.level == Level::Refuse);
+    }
+    SECTION("the whole part moved: nothing was cut, so there is nothing to ask") {
+        Split      s;
+        const auto plan = s.plan(moved(plate(), { 12., -7., 3. }));
+        CHECK(plan.level < Level::Ask);
+        REQUIRE(s.apply(plan).ok);
+        CHECK(s.object->volumes.size() == 3);
+    }
+}
+
+TEST_CASE("New bodies of a split part", "[recut][split][added]")
+{
+    const auto fresh = [](double z) { return box({ 0., 50., 0. }, { 12., 60., z }); };
+    SECTION("split to parts: a new part next to the others, that follows from then on") {
+        for (const Transform3d &pose : { Transform3d(Transform3d::Identity()), a_pose() }) {
+            Split s(plate(), pose);
+            const ModelInstance *copy = s.object->add_instance(*s.object->instances.front());
+            REQUIRE(copy != nullptr);
+            const auto plan = s.plan(all_of({ fresh(9.), block(24.), ell(), post() }));
+            CHECK(plan.has(Reason::BodyAdded));
+            CHECK(plan.level == Level::Warn);
+            REQUIRE(plan.new_bodies.size() == 1);
+            const std::string text = CR::question(plan, s.project.recipe, {}).text;
+            INFO(text);
+            for (const ModelVolume *v : s.parts) // the object has one name for all of them
+                CHECK(text.find("- " + v->name + ": ") != std::string::npos);
+            CHECK(CR::report(plan, s.project.recipe).find(" New parts: " + plan.new_bodies[0].name + ".") != std::string::npos);
+            const auto result = s.apply(plan);
+            REQUIRE(result.ok);
+            CHECK(result.extended == std::set<size_t> { 0 });
+            check_places(*s.object, { block(24.), ell(), post(), fresh(9.) }, pose);
+            CHECK(s.object->volumes[3]->name == plan.new_bodies[0].name);
+            CHECK(CR::resolve(s.project.recipe.journal, *s.object->volumes[3]).output == 3);
+            REQUIRE(s.apply(s.plan(all_of({ block(24.), ell(), post(), fresh(14.) }))).ok);
+            check_places(*s.object, { block(24.), ell(), post(), fresh(14.) }, pose);
+        }
+    }
+    SECTION("split to objects: only told, once") {
+        Split s;
+        s.project.split_to_objects(s.object);
+        const auto now  = all_of({ block(), ell(), post(), fresh(9.) });
+        const auto plan = s.plan(now);
+        CHECK(plan.has(Reason::BodyLeftOut));
+        CHECK(plan.level == Level::Warn);
+        CHECK(CR::question(plan, s.project.recipe, {}).text.find("not in this project: 1 (12.0 x 10.0 x 9.0 mm).") != std::string::npos);
+        REQUIRE(s.apply(plan).ok);
+        CHECK(s.project.model.objects.size() == 3);
+        CHECK_FALSE(s.plan(all_of({ block(22.), ell(), post(), fresh(9.) })).has(Reason::BodyLeftOut));
+    }
+    SECTION("undo of an apply takes the new part and its record back") {
+        Split             s;
+        const std::string journal = CR::to_json(s.project.recipe.journal);
+        const Model       model   = s.project.model;
+        const auto        now     = all_of({ block(), ell(), post(), fresh(9.) });
+        REQUIRE(s.apply(s.plan(now)).ok);
+        s.project.model          = model;
+        s.project.recipe.journal = *CR::from_json(journal);
+        REQUIRE(s.apply(s.plan(now)).ok);
+        check_places(*s.project.model.objects[0], { block(), ell(), post(), fresh(9.) });
+    }
+}
+
+TEST_CASE("Voids, deleted parts, copies and the text of the journal", "[recut][split]")
+{
+    SECTION("a hollow body becomes two parts, and both follow") {
+        auto hollow = [](double z) {
+            indexed_triangle_set out = box({ 0., 0., 0. }, { 30., 30., z }), in = box({ 5., 5., 5. }, { 25., 25., z - 5. });
+            its_flip_triangles(in);
+            its_merge(out, in);
+            its_merge(out, post());
+            return out;
+        };
+        Split s(hollow(30.));
+        INFO(CR::to_json(s.project.recipe.journal));
+        REQUIRE(s.project.recorded.can_refresh);
+        REQUIRE(s.parts.size() == 3);
+        REQUIRE(s.apply(s.plan(hollow(34.))).ok);
+        std::multiset<int> volumes;
+        for (const ModelVolume *v : s.object->volumes)
+            volumes.insert(int(std::lround(CR::mesh_volume(v->mesh().its))));
+        CHECK(volumes.count(30 * 30 * 34) == 1);
+        CHECK(volumes.count(20 * 20 * 24) == 1);
+    }
+    SECTION("a deleted part is no reason to warn") {
+        Split s;
+        s.object->delete_volume(1);
+        const auto plan = s.plan(all_of({ block(24.), ell(), post() }));
+        CHECK(plan.level == Level::Silent);
+        REQUIRE(s.apply(plan).ok);
+        check_places(*s.object, { block(24.), post() });
+        CHECK(s.object->volumes.size() == 2);
+    }
+    SECTION("a copy of the object is refreshed and extended too") {
+        Split        s;
+        ModelObject *copy = s.project.model.add_object(*s.object);
+        const auto   now  = all_of({ block(24.), ell(), post(), box({ 0., 50., 0. }, { 12., 60., 9. }) });
+        const auto   res  = s.apply(s.plan(now));
+        REQUIRE(res.ok);
+        CHECK(res.extended == std::set<size_t> { 0, 1 });
+        for (const ModelObject *o : { s.object, copy })
+            check_places(*o, { block(24.), ell(), post(), box({ 0., 50., 0. }, { 12., 60., 9. }) });
+    }
+    SECTION("text") {
+        Split             s;
+        REQUIRE(s.apply(s.plan(all_of({ block(24.), post() }))).ok);
+        const std::string text = CR::to_json(s.project.recipe.journal);
+        const auto        back = CR::from_json(text);
+        REQUIRE(back);
+        CHECK(CR::to_json(*back) == text);
+        CHECK(back->ops[0].outputs[1].gens.back().gone);
+        CHECK(back->ops[0].outputs[0].gens.back().bodies.size() == 1);
+    }
+}
+
+TEST_CASE("Paint stays on the surfaces of a split part", "[recut][split][paint]")
+{
+    for (const Vec3d &by : { Vec3d(0., 0., 0.), Vec3d(4., 50., 0.) }) {
+        Split s;
+        for (size_t f = 0; f < s.parts[1]->mesh().its.indices.size(); ++f)
+            s.parts[1]->supported_facets.set_triangle_from_string(int(f), "4");
+        const auto now = all_of({ block(24.), moved(ell(), by), post() });
+        REQUIRE(s.apply(s.plan(now)).ok);
+        size_t painted = 0;
+        for (size_t f = 0; f < s.object->volumes[1]->mesh().its.indices.size(); ++f)
+            painted += !s.object->volumes[1]->supported_facets.get_triangle_as_string(int(f)).empty();
+        CHECK(painted == s.object->volumes[1]->mesh().its.indices.size());
+    }
+}
+
+TEST_CASE("Objects of a file with several parts follow after split to objects", "[recut][split][files]")
+{
+    Project      project;
+    ModelObject *object = project.import("part", { block(), ell() });
+    const auto   made   = project.split_to_objects(object);
+    REQUIRE(made.size() == 2);
+    REQUIRE(project.recipe.journal.ops.size() == 2);
+    for (const CR::Op &op : project.recipe.journal.ops) {
+        CHECK(op.mode == CR::Mode::Split);
+        CHECK(op.outputs[0].gens[0].all);
+    }
+    const auto plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", block(24.) }, { "part#1", ell(18.) } });
+    REQUIRE(plan.pieces.size() == 2);
+    REQUIRE(CR::apply_refresh(project.model, project.recipe, plan).ok);
+    CHECK(same(in_world(*made[0]->volumes[0]), block(24.)));
+    CHECK(same(in_world(*made[1]->volumes[0]), ell(18.)));
+}
+
+TEST_CASE("Splits of old projects are read off the parts, and end where recorded ones do", "[recut][split][infer]")
+{
+    const Transform3d pose = a_pose();
+    // What a file can become: all bodies change, one moves, one is new, another order.
+    const std::vector<std::vector<indexed_triangle_set>> changes {
+        { block(24.), ell(17.), post(7.) },
+        { post(6.5), block(20.), ell(15.) },
+        { block(20.), ell(15.), post(6.), box({ 0., 60., 0. }, { 8., 66., 9. }) },
+    };
+    for (size_t c = 0; c < changes.size(); ++c) {
+        INFO("change " << c);
+        Split known(plate(), pose);
+        REQUIRE(known.apply(known.plan(all_of(changes[c]))).ok);
+
+        Split old(plate(), pose);
+        old.project.recipe = CR::Recipe(); // split by a program that records nothing
+        for (ModelVolume *v : old.parts) {
+            const auto inferred = CR::infer_view(v->mesh().its, plate());
+            REQUIRE(inferred);
+            REQUIRE(inferred->reproduced);
+            CHECK(inferred->view.cells.front().empty());
+            CHECK_FALSE(inferred->whole_file);
+            REQUIRE(CR::adopt_piece(old.project.recipe, *v, *inferred, "part#0").can_refresh);
+        }
+        const CR::RefreshPlan plan = old.plan(all_of(changes[c]));
+        for (const CR::Finding &f : plan.findings)
+            UNSCOPED_INFO(CR::to_string(f.reason) << " level " << int(f.level));
+        CHECK(plan.level <= Level::Warn);
+        if (!plan.has(Reason::Unchanged) || !plan.pieces.empty())
+            REQUIRE(old.apply(plan).ok);
+        for (size_t i = 0; i < 3; ++i) {
+            INFO("part " << i);
+            CHECK(same(in_world(*old.object->volumes[i]), in_world(*known.object->volumes[i])));
+        }
+    }
+}
+
+TEST_CASE("Equal bodies of an old split cannot be told apart", "[recut][split][infer]")
+{
+    const auto two = box({ 0., 0., 0. }, { 10., 10., 10. }) + box({ 50., 0., 0. }, { 60., 10., 10. });
+    Split      s(two);
+    s.project.recipe    = CR::Recipe();
+    const auto inferred = CR::infer_view(s.parts[1]->mesh().its, two);
+    REQUIRE(inferred);
+    CHECK(inferred->poses > 1);
+    const CR::RecordResult adopted = CR::adopt_piece(s.project.recipe, *s.parts[1], *inferred, "part#0");
+    CHECK((!adopted.can_refresh || s.plan(box({ 0., 0., 0. }, { 10., 10., 14. }) + box({ 50., 0., 0. }, { 60., 10., 12. })).has(Reason::InferredAmbiguous)));
+}

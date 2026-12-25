@@ -1,5 +1,5 @@
 // What a finding means, in words.
-#include "Recut.hpp"
+#include "RecutDetail.hpp"
 
 #include <cstdarg>
 #include <cstdio>
@@ -33,18 +33,33 @@ static std::string size_change(const Finding &finding, const RefreshPlan &plan)
     return "";
 }
 
+static std::string new_bodies(const Finding &finding, const RefreshPlan &plan, bool added)
+{
+    std::string out;
+    for (const NewBody &b : plan.new_bodies)
+        if (b.op == finding.op && b.next_to.empty() != added) {
+            const Vec3d size = used_bounding_box(b.mesh).size();
+            out += (out.empty() ? "" : ", ") + (added ? b.name + " " : std::string()) + text("(%.1f x %.1f x %.1f mm)", size.x(), size.y(), size.z());
+        }
+    return out;
+}
+
+// Without this a small negative number becomes "-0.00". `step` is the last digit that is printed.
+static double no_negative_zero(double value, double step) { return std::abs(value) < 0.5 * step ? 0. : value; }
+
 std::string describe(const Reading &reading)
 {
     std::string out;
     for (const HalfSpace &h : reading.planes) {
         int axis = 0;
         h.n.cwiseAbs().maxCoeff(&axis);
-        const double side = h.n[axis] < 0. ? -1. : 1.;
+        const Vec3d  n = (h.n[axis] < 0. ? -1. : 1.) * h.n;
+        const double d = no_negative_zero((h.n[axis] < 0. ? -1. : 1.) * h.d, 0.01);
         out += out.empty() ? "" : " and ";
         if (std::abs(h.n[axis]) > 0.99999)
-            out += text("%c = %.2f mm", "xyz"[axis], side * h.d);
+            out += text("%c = %.2f mm", "xyz"[axis], d);
         else
-            out += text("%.2f mm along (%.3f, %.3f, %.3f)", side * h.d, side * h.n.x(), side * h.n.y(), side * h.n.z());
+            out += text("%.2f mm along (%.3f, %.3f, %.3f)", d, no_negative_zero(n.x(), 0.001), no_negative_zero(n.y(), 0.001), no_negative_zero(n.z(), 0.001));
     }
     out = "cut at " + out;
     if (reading.turn > 0.05)
@@ -82,7 +97,7 @@ std::string describe(const Finding &f, const RefreshPlan &plan)
     switch (f.reason) {
     case Reason::SourceNotFound: return "The object does not come from the given file.";
     case Reason::PlaneNotRigid: return "The cut plane is scaled or skewed.";
-    case Reason::NothingToRefresh: return "No cut piece in this project comes from the given file.";
+    case Reason::NothingToRefresh: return "No piece in this project comes from the given file.";
     case Reason::Unchanged: return "The file gives the same part as before.";
     case Reason::PlanOutdated: return "The project changed in the meantime.";
     case Reason::PlanRefused: return "The refresh was refused.";
@@ -91,6 +106,7 @@ std::string describe(const Finding &f, const RefreshPlan &plan)
     case Reason::SelfCheckFailed: return "The cut could not be reproduced when it was made, so it cannot be repeated.";
     case Reason::AnchorNotSupported: return "The cut plane is set to move with the size of the part. That is not supported yet.";
     case Reason::AnchorUndecided: return "The cut plane stays where it was in the CAD file. Please check that this is what you want.";
+    case Reason::InferredSplit: return "The split was not recorded. The part was found among the bodies of the old file.";
     case Reason::InferredCut: return "The cut was not recorded. Its plane was read off the pieces.";
     case Reason::InferredAmbiguous: return "The piece fits the part in several ways, so its cut could be put in the wrong place." + readings_of(f, plan);
     case Reason::ReadingChosen: return "The piece fits the part in several ways, and one of them was chosen.";
@@ -114,6 +130,13 @@ std::string describe(const Finding &f, const RefreshPlan &plan)
     case Reason::SectionChanged: return text("The old and new cut face overlap by only %.0f%%.", percent);
     case Reason::ShellCount: return text("The piece has another number of separate bodies: %.0f before, %.0f now.", f.limit, f.value);
     case Reason::VolumeChanged: return text("The volume of the piece changed by %.0f%%.", percent);
+    case Reason::BodyGone: return "The body of this piece is no longer in the part. The piece stays as it is.";
+    case Reason::BodyDivided: return text("The body of this piece is now %.0f separate bodies. The piece holds all of them.", f.value);
+    case Reason::BodiesMerged: return "Two bodies that are pieces of their own are now one body.";
+    case Reason::BodyAmbiguous: return "Several equal bodies moved, so it is not clear which one this piece is.";
+    case Reason::BodyMoved: return text("The body of this piece moved by %.2f mm within the part.", f.value);
+    case Reason::BodyAdded: return text("New separate bodies in the part: %.0f. They are added as parts: ", f.value) + new_bodies(f, plan, true) + ".";
+    case Reason::BodyLeftOut: return text("New separate bodies in the part that are not in this project: %.0f ", f.value) + new_bodies(f, plan, false) + ".";
     case Reason::ConnectorSticksOut: return connector + text(" no longer fits, it would stick out by %.1f mm. It is removed from both pieces.", -f.value);
     case Reason::ConnectorNearEdge: return connector + text(" is only %.1f mm from the edge of the part.", f.value);
     }
