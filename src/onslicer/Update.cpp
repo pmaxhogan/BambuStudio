@@ -341,14 +341,19 @@ private:
     // Parts with the name of a link of this call that do not belong to it. The user can link them, or knows that they are others.
     void name_others()
     {
-        std::set<int> links;
+        std::map<int, std::string> links; // link -> new mesh file
         for (const MeshChange &c : m_changes)
-            links.insert(link_of(c));
+            if (!c.cut)
+                links.emplace(link_of(c), c.source_path);
         for (const CutFile &file : m_cut_files)
-            links.insert(m_links.find_key(file.name));
+            links.emplace(m_links.find_key(file.name), file.path);
         for (const SameName &other : m_same_names) {
             const bool is_named = std::any_of(m_changes.begin(), m_changes.end(), [&](const MeshChange &c) { return std::find(c.parts.begin(), c.parts.end(), PartAt(other.object, other.part)) != c.parts.end(); });
-            if (!links.count(other.link) || is_named)
+            const auto link     = links.find(other.link);
+            if (link == links.end() || is_named)
+                continue;
+            // Somebody has given it the new shape already, by a reload in the app.
+            if (center_in_file(to_its(m_project.mesh(object(other.object).parts[other.part].mesh)), load_source(link->second), {}, m_policy.mesh_tolerance))
                 continue;
             Json ref    = part_ref(object(other.object), other.part);
             ref["guid"] = object(other.object).parts[other.part].uuid;
@@ -1586,7 +1591,7 @@ private:
                 m_findings.add("stale-thumbnails", "the pictures show the old part until the project is saved in the app", Json{ { "plate", plate } });
     }
 
-    // What the project has already. Link data can have other line breaks.
+    // What the project has already. Link data can have other line breaks and another order.
     void drop_same_entries()
     {
         const auto drop = [this](std::map<std::string, std::string> &entries) {
@@ -1597,7 +1602,7 @@ private:
                     same                     = before == it->second;
                     if (!same && it->first == LinkDataEntry) {
                         const Json a = parse_json(before), b = parse_json(it->second);
-                        same = !a.is_discarded() && !b.is_discarded() && a == b;
+                        same = !a.is_discarded() && !b.is_discarded() && nlohmann::json(a) == nlohmann::json(b); // in any order
                     }
                 }
                 it = same ? entries.erase(it) : std::next(it);

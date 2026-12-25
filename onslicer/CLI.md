@@ -206,7 +206,7 @@ new links, or their revision stays empty.
 
 - `status`: written, planned, unchanged, refused, needs-decision or project-open. Unchanged (5): no entry of the project would be
   another one, so nothing is written and there is no `backup`, also with `--link-data` when all parts of the call were skipped (exit
-  code 6 then). Line breaks in the link data do not count
+  code 6 then). Line breaks and the order of the keys in the link data do not count
 - `level`: the highest level of all findings: silent, warn, ask or refuse
 - `schema`: "onslicer.update/1"; `path`; `sha256_before`
 - `parts[]`: `mesh_file`; `action` (unchanged, replace, move, record, cut); `used_by[]` with `object_id`, `part`, `name`,
@@ -341,7 +341,8 @@ removed data is read, so `strip` also helps with a project whose link data is da
 Which parts belong to a link (5): those whose guid is in its `bind`, and those with the name `mesh_file`, as the app gives a new guid
 to a pasted copy. But names repeat. While a part with a bound guid is in the project, another one with that name only belongs to the link
 when it has the same mesh as such a part or as the mesh file of the link. An update leaves the others alone, also with `--mesh`,
-and names each one in a warning `same-name-not-linked`. Parts without a guid and pieces of a cut without a record go by the name alone.
+and names each one in a warning `same-name-not-linked`, unless it has the new shape already. The size, the turn and the mirroring that a
+copy got on the plate do not count. Parts without a guid and pieces of a cut without a record go by the name alone.
 
 | `links[].state` | Meaning |
 |---|---|
