@@ -118,8 +118,10 @@ TEST_CASE("Unchanged CAD points keep their world position after a reload", "[rec
                 // What a user does next: move, turn and scale a piece, and copy it.
                 for (ModelObject *o : project.model.objects) {
                     if (rng.chance(.6)) {
-                        Transform3d t   = rng.rotation() * without_offset(o->instances.front()->get_matrix()) * scaling({ rng.uniform(.6, 1.5), rng.uniform(.6, 1.5), rng.uniform(.6, 1.5) });
-                        t.translation() = Vec3d(rng.uniform(0., 200.), rng.uniform(0., 200.), rng.uniform(0., 20.));
+                        const Transform3d turn = rng.rotation();
+                        const Vec3d       size = rng.scales(0.6, 1.5);
+                        Transform3d       t    = turn * without_offset(o->instances.front()->get_matrix()) * scaling(size);
+                        t.translation()        = rng.vec({ 0., 0., 0. }, { 200., 200., 20. });
                         o->instances.front()->set_transformation(Geometry::Transformation(t));
                     }
                     ModelInstance *copy = o->add_instance(*o->instances.front());
