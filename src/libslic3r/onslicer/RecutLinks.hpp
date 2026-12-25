@@ -41,6 +41,10 @@ struct LinkedVolume
 // link. `auxiliaries`: folder of the project's auxiliary files, for that file; may be empty.
 std::vector<LinkedVolume> find_link(const Model &model, const Journal &journal, const std::string &link_data, const std::string &link, const std::string &auxiliaries = {});
 
+// The ids of the links that an update could do nothing for, because their part is not in the project. Parts that somebody
+// split without a record are there. Empty when the links cannot be read. May read mesh files of the project.
+std::vector<std::string> links_without_part(const Model &model, const Journal &journal, const std::string &link_data, const std::string &auxiliaries, const Options &options = {});
+
 // Puts the entry, the JSON text for links[], in place of the one with the same id or adds it, and binds it to the parts
 // of these objects that come from its mesh file. `link_data` may be empty; the project gets `project_id` then. False
 // with an error: nothing was changed. `auxiliaries`: folder of the project's auxiliary files, where the mesh file is

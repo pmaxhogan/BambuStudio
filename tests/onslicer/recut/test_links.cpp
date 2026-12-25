@@ -825,6 +825,24 @@ TEST_CASE("A linked part that was split without a record is updated", "[recut][l
     }
 }
 
+TEST_CASE("Links whose part is gone, and links whose part was split", "[recut][links][split][gone]")
+{
+    const auto how = GENERATE(SplitElsewhere::How::Parts, SplitElsewhere::How::Objects, SplitElsewhere::How::OldObjects);
+    INFO("way " << int(how));
+    SplitElsewhere s(how);
+    const auto     gone = [&s](const std::string &folder) { return CR::links_without_part(s.model, s.p.project.recipe.journal, s.p.links, folder); };
+    if (how != SplitElsewhere::How::OldObjects) // these still have the name of the file
+        REQUIRE(CR::find_link(s.model, s.p.project.recipe.journal, s.p.links, "l_c", s.aux).empty());
+    CHECK(gone(s.aux).empty());
+    CHECK(gone((s.folder / "none").string()).empty()); // by the names alone
+    CHECK(CR::links_without_part(s.model, s.p.project.recipe.journal, "no links", s.aux).empty());
+    // With a record.
+    REQUIRE(s.update(SplitElsewhere::three(24.)).status == LinkStatus::Updated);
+    CHECK(gone(s.aux).empty());
+    s.model.clear_objects();
+    CHECK(gone(s.aux) == std::vector<std::string> { "l_a", "l_b", "l_c" });
+}
+
 TEST_CASE("After the user picked the old file under another name, the link still has its part", "[recut][links][split][reload]")
 {
     const auto how = GENERATE(SplitElsewhere::How::Parts, SplitElsewhere::How::Objects, SplitElsewhere::How::OldObjects);
