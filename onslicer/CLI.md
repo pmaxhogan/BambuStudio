@@ -133,10 +133,11 @@ Each part gets its own body of the new file.
 - The file has a new body: when the parts are in one object, it becomes a new part at the end of that object, in its place next to the
   others, with the settings of a part of the same split. Warning `cut-body-added`, and `new_parts[]` in the result (4; version 3 ends with
   exit 3). When the parts are objects of their own, the body is left out with the warning `cut-body-left-out`, once.
-- (5) One body is gone and another one is new in the same update: it may be the same part after a large change. That is a question, also
-  when the new one has another shape and is in the same place; a body that only has another size there is no question. Exit 4 with `cut-body-replaced`, also when the parts are objects of their own. `--same-part <link>=yes:<id>` gives the old part the new shape,
-  `no` changes nothing from this mesh file. `--when-unsure apply` is a yes only when that is likely for all bodies of the file: the box
-  around each of the two bodies holds the middle of the other one. The policy `levels.cut-body-replaced=warn` answers this question the
+- (5) One body is gone and another one is new in the same update: it may be the same part after a large change. That is a question, exit 4
+  with `cut-body-replaced`, also when the parts are objects of their own. There is no question when at least half of the surface, of the old
+  body or of the new one, is still where it was, or when the body only has another size at its place.
+  `--same-part <link>=yes:<id>` gives the old part the new shape, `no` changes nothing from this mesh file. `--when-unsure apply` is a yes
+  only when that is likely for all bodies of the file: the box around each of the two bodies holds the middle of the other one. The policy `levels.cut-body-replaced=warn` answers this question the
   same way and leaves the others open. To the rest only a person can say yes, there is no other way. `cut_pair_bodies=false` asks nothing:
   the old part stays, and the new body is added or left out as above. Several bodies that are gone and several that are new are only paired
   where they overlap.
