@@ -92,7 +92,7 @@ struct LinkResult
     LinkStatus               status { LinkStatus::Failed };
     std::string              decision;       // NeedsDecision: "moved" or "unsure"
     std::string              message;        // plain English
-    std::string              code;           // Refused: CutNotRecorded, SplitNotRecorded, SplitEqualBodies, "converted-unit", or to_string() of a Reason; Declined: CutReadingUndecided, BodyUndecided
+    std::string              code;           // Refused: CutNotRecorded, SplitNotRecorded, SplitEqualBodies, "converted-unit", or to_string() of a Reason; Declined: CutReadingUndecided, BodyUndecided; NeedsDecision "unsure": one of these two when WhenUnsure::Apply would be Declined
     std::vector<std::string> warnings;
     int                      parts { 0 }, pieces { 0 }; // volumes in one piece, and pieces of cuts
     // NeedsDecision

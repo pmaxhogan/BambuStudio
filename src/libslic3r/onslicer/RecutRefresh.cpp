@@ -81,9 +81,33 @@ struct Planner
                     f.part_name   = part_name(*l.v);
                     break;
                 }
+            if (recipe.journal.ops[op].mode == Mode::Split && std::none_of(live.begin(), live.end(), [&](const Live &l) { return l.match.op == op && l.match.output == output; }))
+                f.part_name = names_below(op, output);
         }
         plan.level = std::max(plan.level, level);
         plan.findings.push_back(std::move(f));
+    }
+
+    // What the user sees of an output that was cut or split again: "a_A, a_B".
+    std::string names_below(int op, int output) const
+    {
+        std::vector<std::string> names;
+        for (const Live &l : live)
+            for (int a = l.match.op, b = l.match.output; a >= 0;) {
+                if (a == op && b == output) {
+                    const std::string part = part_name(*l.v), &name = part.empty() ? model.objects[l.object]->name : part;
+                    if (std::find(names.begin(), names.end(), name) == names.end())
+                        names.push_back(name);
+                    break;
+                }
+                const Input &in = recipe.journal.ops[a].inputs[recipe.journal.ops[a].outputs[b].input];
+                a               = in.op;
+                b               = in.output;
+            }
+        std::string out;
+        for (size_t i = 0; i < std::min<size_t>(names.size(), 4); ++i)
+            out += (i == 0 ? "" : ", ") + names[i];
+        return names.size() > 4 ? out + ", ..." : out;
     }
 
     const indexed_triangle_set *mesh_of(const SolidVersion &version) const
