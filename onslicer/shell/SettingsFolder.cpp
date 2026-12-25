@@ -177,7 +177,9 @@ void unlink_presets(const SettingsFolders &folders)
 static bool is_private(const std::string &section, const std::string &key)
 {
     // Sections that make sense in one app only.
-    static const std::set<std::string> sections = { "header", "recent_projects", "upgrade" };
+    static const std::set<std::string> sections = { "header", "recent_projects", "upgrade",
+        // Printer credentials. The fork gets its own when the user signs in there or types them in.
+        "access_code", "user_access_code", "ip_address" };
     static const std::set<std::string> app_keys = {
         "version",               // decides whether upstream code deletes its plugin folder
         "last_backup_path",      // the live backup of a running stock app: the fork would offer to restore or delete it
@@ -191,10 +193,11 @@ static bool is_private(const std::string &section, const std::string &key)
     };
     if (sections.count(section) != 0)
         return true;
-    return section == "app" && (app_keys.count(key) != 0 || boost::starts_with(key, "associate_"));
+    return section == "app" && (app_keys.count(key) != 0 || boost::starts_with(key, "associate_") ||
+                                boost::starts_with(key, "helio_api_")); // key of another web service
 }
 
-// FNV-1a, 64 bit. Only to notice a change without keeping a second copy of access codes on disk.
+// FNV-1a, 64 bit. Only to notice a change without keeping a second copy of the settings on disk.
 static std::string fingerprint(const std::string &text)
 {
     std::uint64_t hash = 14695981039346656037ull;

@@ -205,13 +205,26 @@ TEST_CASE("Settings that belong to one app are never imported", "[settings]")
     CHECK(own["app"]["sync_user_preset"] == false);
 }
 
+TEST_CASE("Credentials are never imported", "[settings]")
+{
+    std::map<std::string, std::string> seen;
+    json own   = json::object();
+    json stock = { { "access_code", { { "printer", "topsecret" } } },
+                   { "user_access_code", { { "printer", "topsecret" } } },
+                   { "ip_address", { { "printer", "topsecret" } } },
+                   { "app", { { "helio_api_other", "topsecret" } } } };
+    import_settings(own, stock, seen);
+    CHECK(own.dump().find("topsecret") == std::string::npos);
+    CHECK(seen.empty());
+}
+
 TEST_CASE("Fingerprints do not reveal settings", "[settings]")
 {
     std::map<std::string, std::string> seen;
     json own   = json::object();
-    json stock = { { "access_code", { { "printer", "topsecret" } } } };
+    json stock = { { "app", { { "download_path", "topsecret" } } } };
     import_settings(own, stock, seen);
-    CHECK(own["access_code"]["printer"] == "topsecret");
+    CHECK(own["app"]["download_path"] == "topsecret");
     for (const auto &entry : seen)
         CHECK(entry.second.find("topsecret") == std::string::npos);
 }
