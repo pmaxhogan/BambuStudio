@@ -17,7 +17,7 @@
     "checks": "The engine checks the Host header and refuses foreign Origins.",
     "page": "/?embedded=1#token=<token>",
     "health": { "request": "GET /api/health", "reply": { "ok": true, "protocol": 1, "version": "..." } },
-    "web_check": { "request": "POST /api/host/web-check", "body": { "cookie": "<value>" }, "reply": "2xx when accepted" }
+    "web_check": { "request": "POST /api/host/web-check", "body": { "cookie": "<value>", "userAgent": "<optional: that of the page the user answered; it names this app>" }, "reply": "2xx when accepted, 409 when Onshape turned this cookie down before or no check is open" }
   },
 
   "page_to_host": {

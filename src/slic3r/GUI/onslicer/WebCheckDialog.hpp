@@ -14,11 +14,11 @@ namespace Slic3r { namespace GUI { namespace Onslicer {
 
 // Onshape sometimes wants to know that a person is there. This window shows Onshape's own page, the user answers
 // it, and the window closes by itself once the page has set the cookie that says so. Nothing is answered for the
-// user. done gets the cookie, or an empty text when the user closed the window.
+// user. done gets the cookie and the user agent of the window, or an empty cookie when the user closed the window.
 class WebCheckDialog : public wxDialog
 {
 public:
-    using Done = std::function<void(const std::string &cookie)>;
+    using Done = std::function<void(const std::string &cookie, const std::string &user_agent)>;
     WebCheckDialog(wxWindow *parent, const std::string &url, const std::string &cookie, Done done);
     ~WebCheckDialog() override;
 
