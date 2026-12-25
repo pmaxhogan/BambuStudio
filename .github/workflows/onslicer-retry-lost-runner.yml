@@ -9,7 +9,7 @@ name: onslicer retry lost runner
 # step with cmd_report in onslicer/ci/sync-upstream.sh.
 #
 # SECURITY: workflow_run runs the default branch's version of this file. It checks out
-# nothing and uses no data from the triggering run except its id and attempt number.
+# nothing, and passes data of the triggering run only through environment variables.
 
 on:
   workflow_run:
@@ -33,9 +33,21 @@ jobs:
       GH_REPO: ${{ github.repository }}
       RUN_ID: ${{ github.event.workflow_run.id }}
       ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+      WORKFLOW: ${{ github.event.workflow_run.name }}
+      BRANCH: ${{ github.event.workflow_run.head_branch }}
+      EVENT: ${{ github.event.workflow_run.event }}
     steps:
       - name: Re-run jobs that never got a runner
         run: |
+          # A newer push to the same branch replaces a CI run. Do not bring the old one back.
+          if [ "$WORKFLOW" = "onslicer CI" ]; then
+            newest="$(gh run list --workflow "$WORKFLOW" --branch "$BRANCH" --event "$EVENT" \
+              --limit 1 --json databaseId --jq '.[0].databaseId')"
+            if [ "$newest" != "$RUN_ID" ]; then
+              echo "Run $newest replaced this one. Nothing to do."
+              exit 0
+            fi
+          fi
           jobs="$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" \
             --jq '.jobs[] | select(.conclusion == "cancelled" and (.steps | length) == 0) | .id')"
           for job in $jobs; do
