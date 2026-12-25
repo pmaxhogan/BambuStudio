@@ -139,8 +139,15 @@ The old mesh file proves which body each part is, and from then on they are part
 So a file is needed only when `split_from.by` is "name" and not "mesh", and a wrong one does no harm when the project has the right one.
 
 One part is enough. The others of the same split get their record and their body in the same call, because the old file is gone
-afterwards. Warning `cut-inferred-split` for each, once. A part that cannot be told from another one, as with two equal bodies, stays as
-it is, with the warning `split-part-left`; when that is so for all, or when there is no old file, exit 3 with `split-part`.
+afterwards. Warning `cut-inferred-split` for each, once. A part that was cut after the split follows, too, when its cut can be read
+off its shape, as for any old cut (`cut-inferred-cut`). A part that cannot follow stays as it is, with the warning `split-part-left`; when
+that is so for all, exit 3 with `split-part`. Both have a `reason`:
+
+| `reason` | Meaning |
+|---|---|
+| no-old-file | the old mesh file was not given, and the project has no copy |
+| not-in-old-file | the part is no body of the old file: it is another version, or the part was changed or cut in a way that cannot be read |
+| equal-bodies | the old file has two equal bodies, and nothing says which one the part is |
 
 ## Options
 
@@ -340,10 +347,10 @@ removed data is read, so `strip` also helps with a project whose link data is da
 
 | Code | Meaning |
 |---|---|
-| split-part | the part is one body that the app split off from its file, and nobody knows which one; give the old file with `--old-part` |
+| split-part | the part is one body that the app split off from its file, and nobody knows which one; the field `reason` says why, see "Without a record" |
 | cut-inferred-split | (4) the split was not recorded, and the old mesh file has shown which body the part is; once |
 | cut-body-added | a new body is a new part now, see `new_parts`; the text names it and its object |
-| split-part-left | such a part is in the project, its body is not known, and it stays as it is |
+| split-part-left | such a part is in the project, its body is not known, and it stays as it is; `reason` as in split-part |
 | cut-part | a piece of a cut that is not known; give the file that was cut with `--old-part` |
 | different-part | the part changed a lot (`size_before`, `size_after`, `fit`); a warning for a part that is named by guid, else refused |
 | center-unverified | cannot prove where the old mesh was in its file; give it with `--old-part` |
