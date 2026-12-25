@@ -36,6 +36,10 @@ static std::string size_change(const Finding &finding, const RefreshPlan &plan)
 std::string describe(const Finding &f, const RefreshPlan &plan)
 {
     const double percent = 100. * f.value;
+    std::string  connector = "Connector " + std::to_string(f.connector + 1);
+    for (const ConnectorPlan &c : plan.connectors)
+        if (c.op == f.op && c.connector == f.connector && !c.name.empty())
+            connector = c.name;
     switch (f.reason) {
     case Reason::SourceNotFound: return "The object does not come from the given file.";
     case Reason::PlaneNotRigid: return "The cut plane is scaled or skewed.";
@@ -53,6 +57,7 @@ std::string describe(const Finding &f, const RefreshPlan &plan)
     case Reason::StockCutBroken: return "The original cut left a damaged mesh. The refresh repairs it.";
     case Reason::AnotherPart: return text("Only %.0f%% of the surface is near where it was. This may be another part, or it changed a lot.", percent) + size_change(f, plan);
     case Reason::SurfaceChanged: return text("%.0f%% of the old surface changed.", percent) + size_change(f, plan);
+    case Reason::PartGrew: return text("The change was taken as the part growing by %.2f mm, not as a move. The cut stayed in place.", f.value);
     case Reason::PartMoved: return text("The part moved by %.2f mm in its CAD file.", f.value);
     case Reason::NewBodies: return text("New separate bodies in the file: %.0f.", f.value);
     case Reason::BodyMissing: return text("Bodies that are no longer in the file: %.0f.", f.value);
@@ -67,8 +72,8 @@ std::string describe(const Finding &f, const RefreshPlan &plan)
     case Reason::SectionChanged: return text("The old and new cut face overlap by only %.0f%%.", percent);
     case Reason::ShellCount: return text("The piece has another number of separate bodies: %.0f before, %.0f now.", f.limit, f.value);
     case Reason::VolumeChanged: return text("The volume of the piece changed by %.0f%%.", percent);
-    case Reason::ConnectorSticksOut: return text("Connector %d no longer fits, it would stick out by %.1f mm. It is removed from both pieces.", f.connector + 1, -f.value);
-    case Reason::ConnectorNearEdge: return text("Connector %d is only %.1f mm from the edge of the part.", f.connector + 1, f.value);
+    case Reason::ConnectorSticksOut: return connector + text(" no longer fits, it would stick out by %.1f mm. It is removed from both pieces.", -f.value);
+    case Reason::ConnectorNearEdge: return connector + text(" is only %.1f mm from the edge of the part.", f.value);
     }
     return "";
 }

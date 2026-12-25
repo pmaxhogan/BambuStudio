@@ -177,7 +177,7 @@ double share_that_stayed(const indexed_triangle_set &old_source, const indexed_t
     return double(stayed) / double(N);
 }
 
-std::optional<Vec3d> frame_shift(const indexed_triangle_set &old_source, const indexed_triangle_set &new_source, const Options &options)
+std::optional<Vec3d> frame_shift(const indexed_triangle_set &old_source, const indexed_triangle_set &new_source, const Options &options, std::optional<Vec3d> *grew)
 {
     constexpr double Cell = 0.02; // mm
     if (old_source.indices.empty() || new_source.indices.empty())
@@ -244,7 +244,11 @@ std::optional<Vec3d> frame_shift(const indexed_triangle_set &old_source, const i
         return {};
     // Walls along the shift lie on the new part with and without it, so the faces across the shift decide. When a part
     // got thicker, its top face and what stands on it go up, but the bottom stays: it grew, it did not move.
-    return share_that_stayed(old_source, new_source, shift, options.stayed_distance) <= options.moved_max_stayed ? std::optional<Vec3d>(shift) : std::nullopt;
+    if (share_that_stayed(old_source, new_source, shift, options.stayed_distance) <= options.moved_max_stayed)
+        return shift;
+    if (grew)
+        *grew = shift;
+    return {};
 }
 
 double source_fit(const indexed_triangle_set &old_source, const indexed_triangle_set &new_source, double distance)
