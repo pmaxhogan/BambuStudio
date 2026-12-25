@@ -65,9 +65,9 @@ Recut::Options options_of(const Policy &policy)
     out.new_bodies              = policy.cut_new_bodies == "keep" ? Recut::NewBodyPolicy::Keep : policy.cut_new_bodies == "drop" ? Recut::NewBodyPolicy::Drop : Recut::NewBodyPolicy::Auto;
     // The re-cut code decides how bad something is. Here are only the answers to its questions, and what the caller sets.
     out.levels[Recut::Reason::PartMoved] = Recut::Level::Silent; // the question is asked in refresh_cuts()
-    if (policy.unsure == "apply")
-        for (const Recut::Reason reason : Doubts)
-            out.levels[reason] = Recut::Level::Warn;
+    // Without an answer both doubts are a question, also when one reading of an old cut is likely.
+    for (const Recut::Reason reason : Doubts)
+        out.levels[reason] = policy.unsure == "apply" ? Recut::Level::Warn : Recut::Level::Ask;
     for (const Recut::Reason reason : cut_reasons())
         if (const auto set = policy.levels.find(cut_code(reason)); set != policy.levels.end())
             out.levels[reason] = set->second == "info" ? Recut::Level::Silent : set->second == "warn" ? Recut::Level::Warn : Recut::Level::Refuse;
@@ -118,17 +118,12 @@ static bool is_lost(const Recut::RefreshPlan &plan, int solid)
     return std::any_of(plan.findings.begin(), plan.findings.end(), [solid](const Recut::Finding &f) { return f.solid == solid && f.reason == Recut::Reason::BodyNotFound; });
 }
 
-// Whether one reading of an old cut is clearly the right one, for all pieces of the solid. A cut turns nothing, so that is the
-// only one without a turn between the file and the piece. There is none when the part was turned on the plate before the cut.
-static bool has_likely_reading(const Recut::RefreshPlan &plan, int solid)
+// Whether one reading of an old cut is clearly the right one, for all pieces of the solid.
+static bool has_likely_reading(const Recut::Journal &journal, const Recut::RefreshPlan &plan, int solid)
 {
-    constexpr double         NoTurn = 0.05; // degrees
-    std::map<ObjectID, int>  likely;
-    for (const Recut::PlanReading &r : plan.readings)
-        if (r.solid == solid)
-            for (const ObjectID &volume : r.volumes)
-                likely[volume] += r.reading.turn >= NoTurn ? 0 : r.used ? 1 : 2; // 2: not the one that would be taken
-    return std::all_of(likely.begin(), likely.end(), [](const auto &l) { return l.second == 1; });
+    return std::all_of(plan.readings.begin(), plan.readings.end(), [&](const Recut::PlanReading &r) {
+        return r.solid != solid || std::all_of(r.places.begin(), r.places.end(), [&journal](const auto &place) { return Recut::has_likely(journal.ops.at(size_t(place.first)).readings); });
+    });
 }
 
 static std::vector<CutSummary> summarize(const Model &model, const Recut::Recipe &recipe, const Recut::RefreshPlan &plan)
@@ -179,7 +174,7 @@ static std::vector<CutSummary> summarize(const Model &model, const Recut::Recipe
                     }
         // The ways to read a cut that nobody recorded, when there are several.
         Json       readings = Json::array();
-        const bool likely   = has_likely_reading(plan, solid.solid);
+        const bool likely   = has_likely_reading(recipe.journal, plan, solid.solid);
         for (const Recut::PlanReading &r : plan.readings)
             if (r.solid == solid.solid) {
                 Json cut_at = Json::array();
@@ -242,7 +237,7 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
     if (policy.unsure != "ask") {
         for (const Recut::Finding &f : plan.findings) {
             // Also with "apply" nobody guesses where a cut was.
-            const bool unclear = f.reason == Recut::Reason::InferredAmbiguous && f.level >= Recut::Level::Warn && !has_likely_reading(plan, f.solid);
+            const bool unclear = f.reason == Recut::Reason::InferredAmbiguous && f.level >= Recut::Level::Warn && !has_likely_reading(recipe.journal, plan, f.solid);
             if (policy.unsure == "skip" ? !is_doubt(f) || f.level != Recut::Level::Ask : !unclear)
                 continue;
             const std::string &file = recipe.journal.solids.at(size_t(f.solid)).file;
