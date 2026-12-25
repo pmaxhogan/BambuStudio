@@ -46,6 +46,6 @@ if [ ! -d "$bin" ]; then
   fi
   rm "$file"
 fi
-"$bin/cmake" --version | grep -qF "cmake version $version"
+grep -qF "cmake version $version" <<< "$("$bin/cmake" --version)"
 echo "$version"
 echo "$PWD/$bin"

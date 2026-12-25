@@ -66,6 +66,11 @@ GitHub often has no macOS arm64 runner free and then drops the job after about 1
 `onslicer-retry-lost-runner.yml` re-runs such jobs, up to 6 attempts per run. A green Intel job says nothing about
 arm64; the sync and the releases need the arm64 one.
 
+The fallback is `onslicer/ci/local-mac-build.sh` on the owner's Mac: it builds and tests arm64 with the same scripts
+for a commit whose Windows job is green, sets the commit status `onslicer/macos-arm64-local`, and publishes the
+release or lets the sync land the merge. When GitHub delivered the arm64 build, it does nothing. There is a launchd
+timer for it (`install` / `uninstall`); read the top of the script first.
+
 CMake is pinned in `.github/actions/onslicer-toolchain`; the reasons are in that file.
 
 ## Releases
@@ -90,7 +95,8 @@ get 0. Never mark a release as a pre-release: the manifest URL would skip it.
 3. Runs the whole CI on that exact merge commit.
 4. Green: fast-forwards `onslicer` to the tested commit, which marks the PR as merged, and
    publishes that build as a release.
-   Green means every CI job succeeded: Windows x64 and native macOS arm64. If GitHub had
+   Green means Windows x64 and native macOS arm64 both succeeded, the latter on GitHub or
+   with the local builder. If GitHub had
    no macOS runner, nothing is merged. The retry workflow makes up to 6 attempts, then the
    tracking issue is opened and the next daily run starts over.
 5. Conflict, red build or any other problem: the PR stays open with the label

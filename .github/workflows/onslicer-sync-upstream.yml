@@ -87,6 +87,8 @@ jobs:
       sha: ${{ steps.run.outputs.sha }}
       pr: ${{ steps.run.outputs.pr }}
       pretend: ${{ steps.mode.outputs.pretend }}
+      built: ${{ steps.run.outputs.built }}
+      skipped: ${{ steps.run.outputs.skipped }}
     steps:
       - id: mode
         env:
@@ -112,7 +114,9 @@ jobs:
   build:
     name: Build
     needs: prepare
-    if: needs.prepare.outputs.state == 'candidate' && needs.prepare.outputs.pretend == ''
+    if: >-
+      needs.prepare.outputs.state == 'candidate' && needs.prepare.outputs.pretend == '' &&
+      needs.prepare.outputs.built != 'true'
     permissions:
       contents: read
       statuses: write
@@ -127,7 +131,8 @@ jobs:
     needs: [prepare, build]
     if: >-
       !cancelled() && needs.prepare.outputs.state == 'candidate' &&
-      (needs.build.result == 'success' || needs.prepare.outputs.pretend == 'pretend-pass')
+      (needs.build.result == 'success' || needs.prepare.outputs.built == 'true' ||
+      needs.prepare.outputs.pretend == 'pretend-pass')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -201,7 +206,11 @@ jobs:
           BRANCH: ${{ needs.prepare.outputs.branch }}
           SHA: ${{ needs.prepare.outputs.sha }}
           PR: ${{ needs.prepare.outputs.pr }}
-          BUILD: ${{ needs.prepare.outputs.pretend == 'pretend-pass' && 'success' || needs.build.result }}
+          BUILT: ${{ needs.prepare.outputs.built }}
+          SKIPPED: ${{ needs.prepare.outputs.skipped }}
+          BUILD: >-
+            ${{ (needs.prepare.outputs.pretend == 'pretend-pass' || needs.prepare.outputs.built == 'true') &&
+            'success' || needs.build.result }}
           LAND: ${{ needs.land.outputs.result }}
         run: onslicer/ci/sync-upstream.sh report
 

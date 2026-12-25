@@ -28,11 +28,13 @@ jobs:
     permissions:
       actions: write
       checks: read
+      statuses: read
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       RUN_ID: ${{ github.event.workflow_run.id }}
       ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+      SHA: ${{ github.event.workflow_run.head_sha }}
       WORKFLOW: ${{ github.event.workflow_run.name }}
       BRANCH: ${{ github.event.workflow_run.head_branch }}
       EVENT: ${{ github.event.workflow_run.event }}
@@ -45,6 +47,12 @@ jobs:
               --limit 1 --json databaseId --jq '.[0].databaseId')"
             if [ "$newest" != "$RUN_ID" ]; then
               echo "Run $newest replaced this one. Nothing to do."
+              exit 0
+            fi
+            # onslicer/ci/local-mac-build.sh may have built this commit in the meantime.
+            results="$(gh api "repos/$GH_REPO/commits/$SHA/status?per_page=100" --jq '.statuses[] | "\(.context) \(.state)"')"
+            if [[ $results == *"onslicer/macos-arm64-local success"* ]]; then
+              echo "The local builder has the arm64 result."
               exit 0
             fi
           fi
