@@ -1,11 +1,11 @@
 // Parts that were split into their bodies: which body is which, and recording a split.
+#include "Random.hpp"
 #include "RecutDetail.hpp"
 
 #include "../Geometry.hpp"
 
 #include <algorithm>
 #include <cmath>
-#include <random>
 
 namespace Slic3r { namespace Recut {
 
@@ -118,13 +118,13 @@ static double shared_surface(const indexed_triangle_set &a, const indexed_triang
         prefix.push_back(total += face_area(a, f));
     if (total <= 0.)
         return 0.;
-    constexpr size_t                       N = 1000;
-    std::mt19937                           rng(1);
-    std::uniform_real_distribution<double> uniform(0., 1.);
-    size_t                                 hits = 0;
+    constexpr size_t N = 1000;
+    Random           rng(1);
+    size_t           hits = 0;
     for (size_t i = 0; i < N; ++i) {
-        const size_t f = std::min(size_t(std::upper_bound(prefix.begin(), prefix.end(), (double(i) + uniform(rng)) / double(N) * total) - prefix.begin()), prefix.size() - 1);
-        double       u = uniform(rng), v = uniform(rng);
+        const size_t f = std::min(size_t(std::upper_bound(prefix.begin(), prefix.end(), (double(i) + rng.unit()) / double(N) * total) - prefix.begin()), prefix.size() - 1);
+        double       u = rng.unit();
+        double       v = rng.unit();
         if (u + v > 1.) { u = 1. - u; v = 1. - v; }
         const Vec3d  p0 = a.vertices[a.indices[f][0]].cast<double>(), p1 = a.vertices[a.indices[f][1]].cast<double>(), p2 = a.vertices[a.indices[f][2]].cast<double>();
         size_t       hit = 0;

@@ -1,4 +1,5 @@
 #include "RecutStore.hpp"
+#include "Json.hpp"
 #include "RecutDetail.hpp"
 #include "RecutLinks.hpp"
 #include "RecutReload.hpp"
@@ -6,11 +7,13 @@
 #include "libslic3r/Model.hpp"
 
 #include <boost/algorithm/string/case_conv.hpp>
+#include <boost/algorithm/string/predicate.hpp>
 #include <boost/filesystem.hpp>
 #include <boost/log/trivial.hpp>
 #include <boost/nowide/fstream.hpp>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <filesystem>
 #include <iterator>
 #include <set>
@@ -77,13 +80,22 @@ static std::optional<Stamp> stamp_of(const fs::path &path)
 
 static std::string solid_file(const std::string &id) { return std::string(SidecarFolder) + "/src-" + id + ".stl"; }
 
+bool is_file_name(const std::string &name) { return name.find_first_of("/\\") == std::string::npos && name != "." && name != ".."; }
+
+std::string stored_mesh(const std::string &src_entry)
+{
+    static const std::string In = std::string("Auxiliaries/") + LinkSources + "/";
+    const std::string        name = src_entry.compare(0, In.size(), In) == 0 ? src_entry.substr(In.size()) : std::string();
+    // On Windows a colon makes it a path on another drive.
+    return name.empty() || !is_file_name(name) || name.find(':') != std::string::npos ? std::string() : std::string(LinkSources) + "/" + name;
+}
+
 // The mesh files that link.json names, by path below Auxiliaries. Nothing when it cannot be understood.
 static std::optional<std::set<std::string>> named_by(const std::optional<std::string> &links)
 {
     if (!links)
         return std::set<std::string>();
-    static const std::string In = "Auxiliaries/";
-    const json               data = json::parse(*links, nullptr, false);
+    const json data = parse_json(*links);
     if (!data.is_object() || !data.contains("schema") || data["schema"] != LinkSchema || (data.contains("links") && !data["links"].is_array()))
         return {};
     std::set<std::string> out;
@@ -94,11 +106,8 @@ static std::optional<std::set<std::string>> named_by(const std::optional<std::st
             const json applied = link["applied"];
             if (!applied.contains("src_entry") || !applied["src_entry"].is_string())
                 continue;
-            const std::string entry = applied["src_entry"].get<std::string>();
-            // Only files in our folder: the text may come from a project of somebody else.
-            if (entry.compare(0, In.size(), In) == 0 && entry.compare(In.size(), std::string(LinkSources).size(), LinkSources) == 0 &&
-                entry.find_first_of("/\\", In.size() + std::string(LinkSources).size() + 1) == std::string::npos && entry.find("..") == std::string::npos)
-                out.insert(entry.substr(In.size()));
+            if (std::string name = stored_mesh(applied["src_entry"].get<std::string>()); !name.empty())
+                out.insert(std::move(name));
         }
     return out;
 }
@@ -221,7 +230,7 @@ template<class Keep> static size_t remove_others(Model &model, const std::string
 static std::set<std::string> names_without_link(const Model &model, const Journal &journal, const std::string &links)
 {
     std::set<const ModelVolume *> linked;
-    const json                    data = json::parse(links, nullptr, false);
+    const json                    data = parse_json(links);
     if (data.is_object() && data.contains("links"))
         for (const json &link : data["links"])
             if (link.is_object() && link.contains("id") && link["id"].is_string())
@@ -268,6 +277,54 @@ size_t remove_unneeded_files(Model &model)
                     keep.insert(fs::path(solid_file(solid.versions[journal->ops[m.op].outputs[m.output].gens[m.generation].version].id)).filename().string());
                 }
     return removed + remove_others(model, SidecarFolder, [&keep](const std::string &name) { return keep.count(name) != 0; });
+}
+
+// ---- What is ours --------------------------------------------------------------------------
+
+bool is_own_auxiliary(const std::string &path)
+{
+    std::string name = boost::algorithm::to_lower_copy(path);
+    std::replace(name.begin(), name.end(), '\\', '/');
+    name.erase(0, name.find_first_not_of('/'));
+    if (static const std::string In = "auxiliaries/"; name.compare(0, In.size(), In) == 0)
+        name.erase(0, In.size());
+    for (const std::string folder : { std::string("Onshape/"), std::string(SidecarFolder) + "/" })
+        if (name.compare(0, folder.size(), boost::algorithm::to_lower_copy(folder)) == 0)
+            return true;
+    return false;
+}
+
+bool is_own_metadata(const std::string &key) { return boost::algorithm::istarts_with(key, "Onslicer"); }
+
+RemovedData remove_own_data(Model &model)
+{
+    RemovedData               out;
+    std::vector<fs::path>     folders;
+    boost::system::error_code ec;
+    const fs::path            root = in_project(model, "");
+    for (fs::directory_iterator top(root, ec), end; !ec && top != end; top.increment(ec))
+        if (boost::system::error_code no; fs::is_directory(top->path(), no) && is_own_auxiliary(top->path().filename().string() + "/"))
+            folders.push_back(top->path());
+    for (const fs::path &folder : folders) {
+        std::vector<fs::path> files;
+        for (fs::recursive_directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec))
+            if (boost::system::error_code no; !fs::is_directory(it->path(), no))
+                files.push_back(it->path());
+        std::sort(files.begin(), files.end());
+        for (const fs::path &file : files) {
+            fs::remove(file, ec);
+            (ec ? out.failed : out.removed).push_back("Auxiliaries/" + fs::relative(file, root, ec).generic_string());
+        }
+        fs::remove_all(folder, ec);
+    }
+    if (model.model_info)
+        for (auto it = model.model_info->metadata_items.begin(); it != model.model_info->metadata_items.end();)
+            if (is_own_metadata(it->first)) {
+                out.removed.push_back(it->first);
+                it = model.model_info->metadata_items.erase(it);
+            } else
+                ++it;
+    return out;
 }
 
 }} // namespace Slic3r::Recut

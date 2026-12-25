@@ -18,12 +18,12 @@ namespace {
 
 struct Folder
 {
-    fs::path path { fs::temp_directory_path() / fs::unique_path("reload-%%%%%%%%") };
+    fs::path path { test_folder() };
     Folder() { fs::create_directories(path); set_temporary_dir(path.string()); }
     ~Folder() { boost::system::error_code ec; fs::remove_all(path, ec); }
     std::string write(const std::string &name, const indexed_triangle_set &its) const
     {
-        const fs::path file = path / name;
+        const fs::path file = (path / name).make_preferred(); // as the code returns it, also on Windows
         fs::create_directories(file.parent_path());
         REQUIRE(CR::write_solid(file.string(), its));
         return file.string();
@@ -54,7 +54,7 @@ struct App
         CR::CutCall call;
         call.C          = plane_at(Vec3d(0., 0., z), Rng(3).rotation());
         call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
-        sources         = CR::sources_at_cut(*object, {}, known);
+        sources         = CR::sources_at_cut(*object, [&known](const std::string &file) { return CR::file_of_part(file, "", known); }, known);
         Cut             tool(object, 0, call.C, call.attributes);
         ModelObjectPtrs live;
         for (const ModelObject *r : tool.perform_with_plane())

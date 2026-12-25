@@ -26,3 +26,6 @@ upstream file differs from the merged upstream tag and is not listed here (`onsl
 | src/slic3r/GUI/Plater.cpp | Plater::priv::undo_redo_to(iterator) | `Onslicer::restore_record(model, snapshot_copy.snapshot_data.onslicer_record);` | First line after the jump succeeded. |
 | src/slic3r/GUI/GUI_ObjectList.cpp | ObjectList::split | `{ Onslicer::SplitRecorder record(...); volume->split(filament_cnt, scale_det); }` | Around the upstream call. Records which body of the file each part is, so that "Reload from disk" works after "Split to parts". |
 | src/slic3r/GUI/Plater.cpp | Plater::priv::split_object | `Onslicer::record_split_objects(*q, *model.objects[obj_idx], new_objects);` | Below the snapshot "Split to Objects" and before the object is removed. The same for "Split to objects". |
+| src/libslic3r/Model.cpp | includes | `#include "onslicer/OpenedFiles.hpp"` | For the two rows below. |
+| src/libslic3r/Model.cpp | Model::read_from_step | `Recut::note_opened(input_file);` | First line. A cut reads the source of a part again, but only a file that the user opened: a project can name any path. All ways to import a part end in this function or the next. |
+| src/libslic3r/Model.cpp | Model::read_from_file | `Recut::note_opened(input_file);` | First line. Same reason. |

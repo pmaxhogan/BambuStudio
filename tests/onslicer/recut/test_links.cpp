@@ -1,6 +1,8 @@
 // New meshes for parts that are known by their link: found without a selection, whole or cut, and link.json kept in step.
 #include "recut_utils.hpp"
 
+#include "libslic3r/onslicer/MeshFingerprint.hpp"
+#include "libslic3r/onslicer/OpenedFiles.hpp"
 #include "libslic3r/onslicer/RecutLinks.hpp"
 #include "libslic3r/onslicer/RecutReload.hpp"
 #include "libslic3r/onslicer/RecutStore.hpp"
@@ -342,9 +344,53 @@ TEST_CASE("The old place in the file is found when the project has a wrong one",
     CHECK(CR::compare(in_world(*a), block(48.)).within(known ? 5e-3 : 0.04, 1e-3));
 }
 
+TEST_CASE("An old cut that can be read in several ways is left alone until somebody chooses", "[recut][links][readings]")
+{
+    // The bar was turned on the plate before the cut, so nothing says which end was cut off.
+    const auto bar = [](double y1) { return box({ -30., 0., 0. }, { 30., y1, 12. }) - box({ -31., 0.5 * y1 - 3., 8. }, { 31., 0.5 * y1 + 3., 13. }); };
+    Linked       p;
+    ModelObject *whole = p.add("l_a", "a.stl", block());
+    ModelObject *old   = p.add("l_b", "b.stl", bar(20.));
+    old->instances[0]->set_rotation(Vec3d(0.3, 0.2, 2.1));
+    const CR::Recipe none = p.project.recipe;
+    const auto pieces     = p.cut(old, old->instance_bounding_box(0, true).center().x() + 6.);
+    p.project.recipe      = none;
+    for (ModelObject *o : pieces) {
+        ModelVolume &v = *o->volumes[0];
+        v.set_part_guid("");
+        const auto inferred = CR::infer_view(v.mesh().its, bar(20.));
+        REQUIRE(inferred);
+        REQUIRE(inferred->readings.size() > 1);
+        REQUIRE(CR::adopt_piece(p.project.recipe, v, *inferred, "b.stl").can_refresh);
+    }
+    const std::vector<CR::LinkUpdate> updates { p.update("l_a", "a.stl", block(42.)), p.update("l_b", "b.stl", bar(23.)) };
+    const indexed_triangle_set        before = pieces[0]->volumes[0]->mesh().its;
+
+    const auto asked = p.run(updates);
+    CHECK(asked[1].status == LinkStatus::NeedsDecision);
+    CHECK(asked[1].decision == "unsure");
+    const auto r = p.run(updates, { WhenMoved::Stay, WhenUnsure::Apply });
+    CHECK(r[0].status == LinkStatus::Updated);
+    CHECK(same(whole->volumes[0]->mesh().its, moved(block(42.), -whole->volumes[0]->source.mesh_offset)));
+    CHECK(r[1].status == LinkStatus::Declined);
+    CHECK(r[1].code == CR::CutReadingUndecided);
+    INFO(r[1].message);
+    CHECK(r[1].message.find("It could be: cut at ") != std::string::npos);
+    CHECK(same(pieces[0]->volumes[0]->mesh().its, before));
+    CHECK(p.link(1)["applied"]["mid"] == "m1"); // still the old one, or the next check would find nothing to do
+
+    // Somebody chooses.
+    const CR::RefreshPlan plan = CR::plan_refresh(p.project.model, p.project.recipe, { { "b.stl", bar(23.) } });
+    REQUIRE(CR::use_reading(p.project.recipe, plan, 1));
+    const auto done = p.run({ updates[1] }, { WhenMoved::Stay, WhenUnsure::Apply });
+    INFO(done[0].message);
+    CHECK(done[0].status == LinkStatus::Updated);
+    CHECK(p.link(1)["applied"]["mid"] == "m2");
+}
+
 TEST_CASE("link.json is a file of the project", "[recut][links]")
 {
-    const boost::filesystem::path folder = boost::filesystem::temp_directory_path() / boost::filesystem::unique_path("onslicer-links-%%%%%%%%");
+    const boost::filesystem::path folder = test_folder();
     {
         Model model;
         model.set_backup_path(folder.string());
@@ -366,7 +412,7 @@ namespace {
 // A project with a folder, one whole part and one that is cut, both with a link.
 struct Stored
 {
-    boost::filesystem::path folder { boost::filesystem::temp_directory_path() / boost::filesystem::unique_path("onslicer-links-%%%%%%%%") };
+    boost::filesystem::path folder { test_folder() };
     Linked                  p;
     std::string             aux;
 
@@ -378,6 +424,7 @@ struct Stored
         for (const char *name : { "a", "b" }) {
             ModelObject *object = p.add(std::string("l_") + name, std::string(name) + ".stl", block());
             object->volumes[0]->source.input_file = write(name, block());
+            CR::note_opened(object->volumes[0]->source.input_file); // as an import does
             REQUIRE(CR::set_link(p.project.model, p.project.recipe.journal, p.links, entry(std::string("l_") + name, std::string(name) + ".stl").dump(), { p.project.model.objects.size() - 1 }, "p_1", error, aux));
             object->volumes[0]->source.input_file = std::string(name) + ".stl";
         }
@@ -404,7 +451,8 @@ struct Stored
         Model &model = p.project.model;
         REQUIRE(CR::load_recipe(model, p.project.recipe) == CR::LoadStatus::Loaded);
         p.links = CR::read_link_file(model).value();
-        const std::vector<CR::LinkUpdate> updates { { "l_a", write("a", block(x)), "" }, { "l_b", write("b", block(x)), "" } };
+        // One with a new entry, which has a fingerprint of something else, and one without.
+        const std::vector<CR::LinkUpdate> updates { { "l_a", write("a", block(x)), "" }, { "l_b", write("b", block(x)), entry("l_b", "b.stl", "m9").dump() } };
         std::set<ObjectID>                changed;
         const auto r = CR::apply_links(model, p.project.recipe, p.links, CR::plan_links(model, p.project.recipe, p.links, updates, {}, [](const std::string &path) { return CR::read_source(path); }, aux), changed, aux);
         for (const CR::LinkResult &one : r) {
@@ -428,7 +476,15 @@ struct Stored
         INFO("size " << x);
         const json links = json::parse(CR::read_link_file(const_cast<Model &>(p.project.model)).value())["links"];
         for (size_t i = 0; i < 2; ++i)
-            CHECK(links[i]["applied"]["src_entry"] == std::string("Auxiliaries/Onshape/src/") + (i == 0 ? "l_a" : "l_b") + ".stl");
+        {
+            const std::string name = std::string(i == 0 ? "l_a" : "l_b") + ".stl";
+            CHECK(links[i]["applied"]["src_entry"] == "Auxiliaries/Onshape/src/" + name);
+            // Of this mesh, not of an older one: with that, a change back to the older shape would not be noticed.
+            const json fp = links[i]["applied"]["fp"];
+            REQUIRE(fp.is_object());
+            CHECK(fp == json(CR::mesh_fingerprint((boost::filesystem::path(aux) / CR::LinkSources / name).string())));
+            CHECK(fp["bbox_max"][0].get<double>() - fp["bbox_min"][0].get<double>() == Approx(x));
+        }
         CHECK(same(kept("l_a"), block(x)));
         CHECK(same(kept("l_b"), block(x)));
     }

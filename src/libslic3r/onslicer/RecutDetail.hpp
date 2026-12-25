@@ -70,6 +70,10 @@ indexed_triangle_set apply_view(const View &view, const indexed_triangle_set &so
 Transform3d          plane_frame(const HalfSpace &h); // CAD -> frame with the plane at z = 0
 bool                 same_planes(const Cell &a, const Cell &b); // whichever side is kept
 Cell                 faces_in_out(const View &view);  // the planes of a view in its OUT frame
+// Largest distance of the vertices that are not at one of these planes. A cut moves a corner that is this close onto
+// its plane. Where a shallow face meets the plane, that shifts the outline along the plane by many times as much.
+constexpr double     AtPlane = 3e-3; // mm
+double               deviation_off_planes(const indexed_triangle_set &a, const indexed_triangle_set &b, const Cell &faces, double at_plane = AtPlane);
 
 // ---- Sources and solids --------------------------------------------------------------------
 
@@ -108,6 +112,10 @@ std::optional<indexed_triangle_set> read_solid(const std::string &path);
 extern const char *const SidecarFolder;
 // To another name first: a half written file must not take the place of a good one.
 bool write_bytes(const std::string &path, const std::string &bytes);
+// For names that come out of a project: no folder in it, and not a folder itself.
+bool is_file_name(const std::string &name);
+// "Onshape/src/a.stl" for "Auxiliaries/Onshape/src/a.stl"; nothing for anything outside of that folder.
+std::string stored_mesh(const std::string &src_entry);
 
 // ---- Pieces ----------------------------------------------------------------------------------
 

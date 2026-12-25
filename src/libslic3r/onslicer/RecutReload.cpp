@@ -1,5 +1,6 @@
 // Around the plan: files, selections and texts.
 #include "RecutReload.hpp"
+#include "OpenedFiles.hpp"
 #include "RecutDetail.hpp"
 
 #include <boost/algorithm/string/predicate.hpp>
@@ -67,8 +68,6 @@ CutSources sources_at_cut(const ModelObject &before, const std::function<std::st
         std::string path;
         if (find_file)
             path = find_file(input_file);
-        else if (boost::system::error_code ec; boost::filesystem::is_regular_file(input_file, ec))
-            path = input_file;
 
         std::string name = source_name(input_file);
         for (int n = 2; ; ++n) {
@@ -111,16 +110,23 @@ bool is_beside(const std::string &project_file, const std::string &path)
 
 SourcePath find_source_file(const std::string &project_file, const std::string &source, const std::string &remembered, const Journal &journal)
 {
-    const std::string name = file_name_of(source);
+    const std::string name = is_file_name(source) ? file_name_of(source) : std::string();
     const bool        twin = std::any_of(journal.solids.begin(), journal.solids.end(), [&](const Solid &s) { return s.file != source && file_name_of(s.file) == name; });
     if (twin && is_full_path_of_file(remembered))
         return { remembered, is_beside(project_file, remembered) };
     if (!project_file.empty() && !name.empty())
-        if (const std::string path = (boost::filesystem::path(project_file).parent_path() / name).string(); is_full_path_of_file(path))
+        if (const std::string path = (boost::filesystem::path(project_file).parent_path() / name).string(); is_full_path_of_file(path) && is_beside(project_file, path))
             return { path, true };
     if (is_full_path_of_file(remembered))
         return { remembered, is_beside(project_file, remembered) };
     return {};
+}
+
+std::string file_of_part(const std::string &input_file, const std::string &project_file, const std::map<std::string, std::string> &known)
+{
+    // The order matters: to look at a path on a server contacts it.
+    const bool ours = was_opened(input_file) || std::any_of(known.begin(), known.end(), [&input_file](const auto &k) { return k.second == input_file; });
+    return ours && is_full_path_of_file(input_file) ? input_file : find_source_file(project_file, source_name(input_file)).path;
 }
 
 // ---- Pieces --------------------------------------------------------------------------------
@@ -232,6 +238,9 @@ Question question(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles
     if (plan.level == Level::Refuse) {
         const bool insist = std::all_of(plan.findings.begin(), plan.findings.end(), [](const Finding &f) { return f.level != Level::Refuse || can_override(f.reason); });
         out.ask = plan.has(Reason::NothingToRefresh) ? Ask::Nothing : insist ? Ask::Override : Ask::Refuse;
+    } else if (!reading_choice(plan, recipe).readings.empty()) {
+        // First of all: how far a plane is from an edge, or what moved, depends on the reading.
+        out.ask = Ask::Reading;
     } else if (plan.level == Level::Ask) {
         const bool where = std::any_of(plan.findings.begin(), plan.findings.end(), [](const Finding &f) { return f.reason == Reason::PartMoved && f.level == Level::Ask; });
         out.ask          = where ? Ask::Choose : Ask::Override;
@@ -244,6 +253,34 @@ Question question(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles
     else
         out = { Ask::Confirm, lines + pieces_of(plan) };
     return out;
+}
+
+ReadingChoice reading_choice(const RefreshPlan &plan, const Recipe &recipe)
+{
+    for (const Finding &f : plan.findings) {
+        if (f.reason != Reason::InferredAmbiguous || f.level == Level::Silent) // silent: a reload was confirmed with it
+            continue;
+        ReadingChoice                          out;
+        std::vector<std::pair<size_t, size_t>> order; // place among the readings of the piece, index in the plan
+        bool                                   all = true;
+        for (size_t i = 0; i < plan.readings.size(); ++i)
+            for (const auto &[op, index] : plan.readings[i].places)
+                if (op == f.op) {
+                    order.emplace_back(index, i);
+                    all = all && plan.readings[i].reading.M;
+                    break;
+                }
+        if (!all || order.size() < 2)
+            continue;
+        std::sort(order.begin(), order.end());
+        for (const auto &[index, i] : order)
+            out.readings.emplace_back(i, describe(plan.readings[i].reading));
+        out.likely = f.level < Level::Ask;
+        out.about  = f.solid < 0 ? std::string() : file_name_of(recipe.journal.solids[f.solid].file) + ": ";
+        out.about += "The cut was not recorded, and the pieces fit the file in " + std::to_string(out.readings.size()) + " ways.";
+        return out;
+    }
+    return {};
 }
 
 Choice choice(const RefreshPlan &keep, const RefreshPlan &follow, const Recipe &recipe, const UsedFiles &files)
