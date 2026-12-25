@@ -1,5 +1,7 @@
 // Finding what was cut inside a CAD file, and storing the recipe in a project.
 #include "RecutDetail.hpp"
+#include "RecutLinks.hpp"
+#include "RecutReload.hpp"
 
 #include <numeric>
 #include <tuple>
@@ -359,6 +361,7 @@ LoadStatus load_recipe(Model &model, Recipe &out)
     if (!journal)
         return LoadStatus::Unreadable;
     out.journal = std::move(*journal);
+    name_links(out.journal, read_link_file(model).value_or(""));
     bool missing = false;
     const boost::filesystem::path folder = sidecar(model);
     for (const Solid &solid : out.journal.solids)
