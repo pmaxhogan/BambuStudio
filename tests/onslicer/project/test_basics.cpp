@@ -1,0 +1,101 @@
+#include <catch2/catch.hpp>
+
+#include "fixtures.hpp"
+
+#include "onslicer/Policy.hpp"
+#include "onslicer/Xml.hpp"
+
+using namespace Fixtures;
+
+TEST_CASE("XML keeps byte positions", "[onslicer][xml]")
+{
+    const std::string text = "<?xml version=\"1.0\"?>\n<!-- <x> -->\n<a b='1 &lt; 2' c=\"\"><d/><d e=\"f\">t&amp;<g></g></d></a>\n";
+    const auto        root = parse_xml(text);
+    CHECK(root->value("b") == "1 < 2");
+    REQUIRE(root->all("d").size() == 2);
+    const XmlElement *d = root->all("d")[1];
+    CHECK(text.substr(d->whole.begin, d->whole.size()) == "<d e=\"f\">t&amp;<g></g></d>");
+    TextEdits edits;
+    edits.replace(d->attribute("e")->value_span, "new");
+    edits.insert(root->all("d")[0]->whole.end, "<n/>");
+    CHECK(edits.apply(text) == "<?xml version=\"1.0\"?>\n<!-- <x> -->\n<a b='1 &lt; 2' c=\"\"><d/><n/><d e=\"new\">t&amp;<g></g></d></a>\n");
+    CHECK(Onslicer::xml_unescape(Onslicer::xml_escape("<a & \"b\" 'c'>\n")) == "<a & \"b\" 'c'>\n");
+    for (const char *broken : { "", "<a>", "<a></b>", "<a b=\"></a>", "<a b=1/>" })
+        CHECK_THROWS_AS(parse_xml(broken), Error);
+}
+
+TEST_CASE("Copying an archive keeps every entry", "[onslicer][zip]")
+{
+    const Folder folder;
+    std::map<std::string, std::string> entries{ { "a.txt", "one" }, { "b/c.bin", std::string(5000, '\1') }, { "empty", "" } };
+    write_zip(folder.file("a.zip"), entries);
+    ZipChanges changes;
+    changes.replace["a.txt"] = "two";
+    changes.add["new"]       = "x";
+    changes.remove           = { "empty" };
+    rewrite_zip(ZipReader(folder.file("a.zip")), folder.file("b.zip"), changes);
+    CHECK(ZipReader(folder.file("b.zip")).names() == std::vector<std::string>{ "a.txt", "b/c.bin", "new" });
+    CHECK(changed_entries(folder.file("a.zip"), folder.file("b.zip")) == std::vector<std::string>{ "+new", "-empty", "a.txt" });
+    changes.replace["missing"] = "x";
+    CHECK_THROWS_AS(rewrite_zip(ZipReader(folder.file("a.zip")), folder.file("c.zip"), changes), Error);
+    CHECK_FALSE(boost::filesystem::exists(folder.file("c.zip")));
+}
+
+TEST_CASE("Comparing meshes", "[onslicer][geometry]")
+{
+    const auto a = bracket();
+    auto       b = bracket(40, 10, { 13, 5, 7 });
+    std::reverse(b.indices.begin(), b.indices.end());
+    for (auto &t : b.indices)
+        t = stl_triangle_vertex_indices(t[1], t[2], t[0]);
+    CHECK(same_mesh(a, b, { 10, 0, 0 }, 1e-3));
+    CHECK_FALSE(same_mesh(a, b, { 10, 0.01, 0 }, 1e-3));
+    CHECK_FALSE(same_mesh(a, bracket(41), Vec3d::Zero(), 1e-3));
+    its_flip_triangles(b);
+    CHECK_FALSE(same_mesh(a, b, { 10, 0, 0 }, 1e-3));
+    // Not welded, as in some projects.
+    indexed_triangle_set soup;
+    for (const auto &t : a.indices) {
+        const int n = int(soup.vertices.size());
+        for (int k = 0; k < 3; ++k)
+            soup.vertices.push_back(a.vertices[size_t(t[k])]);
+        soup.indices.emplace_back(n, n + 1, n + 2);
+    }
+    CHECK(same_mesh(soup, a, Vec3d::Zero(), 1e-3));
+    CHECK(same_mesh(a, soup, Vec3d::Zero(), 1e-3));
+
+    const auto found = displacements(a, bracket(60, 10, { 4.123f, 5, 7 }), {}, 1e-3);
+    REQUIRE_FALSE(found.empty());
+    CHECK(found.front().by.x() == Approx(1.123).margin(1e-4));
+}
+
+TEST_CASE("Every reason of the cuts has a level", "[onslicer][policy]")
+{
+    // These are about a call and not about a project. A new reason has to go here or into cut_reasons().
+    using R = Recut::Reason;
+    const std::set<R> about_the_call{ R::SourceNotFound, R::PlaneNotRigid, R::NothingToRefresh, R::Unchanged, R::PlanOutdated, R::PlanRefused, R::Canceled };
+    const Json        levels = Policy().to_json()["levels"];
+    int               known  = 0;
+    for (int i = 0; std::string(Recut::to_string(R(i))) != "unknown"; ++i, ++known) {
+        INFO(Recut::to_string(R(i)));
+        CHECK(levels.contains(cut_code(R(i))) == (about_the_call.count(R(i)) == 0));
+    }
+    CHECK(known == int(cut_reasons().size() + about_the_call.size()));
+}
+
+TEST_CASE("Policies are checked", "[onslicer][policy]")
+{
+    Policy policy;
+    policy.apply("paint", "keep");
+    policy.apply("min_fit", "0.4");
+    policy.apply("embed_sources", "false");
+    policy.apply("levels.overlap", "refuse");
+    CHECK(policy.to_json()["min_fit"] == 0.4);
+    CHECK(policy.to_json()["levels"]["overlap"] == "refuse");
+    CHECK_FALSE(policy.embed_sources);
+    Policy copy;
+    copy.apply(policy.to_json());
+    CHECK(copy.to_json() == policy.to_json());
+    for (const auto &[name, value] : std::map<std::string, std::string>{ { "paint", "maybe" }, { "nothing", "1" }, { "min_fit", "x" }, { "levels.nothing", "warn" }, { "levels.overlap", "bad" }, { "vote_share", "-1" } })
+        CHECK_THROWS_AS(policy.apply(name, value), Error);
+}

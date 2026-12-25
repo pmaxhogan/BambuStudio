@@ -28,11 +28,13 @@ const char *to_string(Reason reason)
     case Reason::InferredAmbiguous: return "inferred-ambiguous";
     case Reason::StockCutBroken: return "stock-cut-broken";
     case Reason::AnotherPart: return "another-part";
+    case Reason::LargeChange: return "large-change";
     case Reason::SurfaceChanged: return "surface-changed";
     case Reason::PartMoved: return "part-moved";
     case Reason::PartGrew: return "part-grew";
     case Reason::NewBodies: return "new-bodies";
     case Reason::BodyMissing: return "body-missing";
+    case Reason::BodyNotFound: return "body-not-found";
     case Reason::SourceNotClosed: return "source-not-closed";
     case Reason::OldSourceMissing: return "old-source-missing";
     case Reason::PieceEdited: return "piece-edited";
@@ -72,6 +74,7 @@ Level default_level(Reason reason)
     case Reason::VolumeChanged:
     case Reason::ConnectorSticksOut:
     case Reason::ConnectorNearEdge: return Level::Warn;
+    case Reason::LargeChange: return Level::Ask;
     default: return Level::Refuse;
     }
 }

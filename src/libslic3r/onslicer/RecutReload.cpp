@@ -199,6 +199,8 @@ static std::vector<std::string> findings_of(const RefreshPlan &plan, const Recip
     return lines;
 }
 
+std::vector<std::string> lines_of(const RefreshPlan &plan, const Recipe &recipe, Level level) { return findings_of(plan, recipe, level); }
+
 static std::string pieces_of(const RefreshPlan &plan)
 {
     std::vector<std::string> lines;
@@ -230,8 +232,11 @@ Question question(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles
     if (plan.level == Level::Refuse) {
         const bool insist = std::all_of(plan.findings.begin(), plan.findings.end(), [](const Finding &f) { return f.level != Level::Refuse || can_override(f.reason); });
         out.ask = plan.has(Reason::NothingToRefresh) ? Ask::Nothing : insist ? Ask::Override : Ask::Refuse;
-    } else if (plan.level == Level::Ask)
-        out.ask = Ask::Choose;
+    } else if (plan.level == Level::Ask) {
+        const bool where = std::any_of(plan.findings.begin(), plan.findings.end(), [](const Finding &f) { return f.reason == Reason::PartMoved && f.level == Level::Ask; });
+        out.ask          = where ? Ask::Choose : Ask::Override;
+        out.text += list(findings_of(plan, recipe, Level::Warn), 5) + pieces_of(plan);
+    }
     else if (plan.pieces.empty())
         out.ask = plan.has(Reason::Unchanged) ? Ask::Unchanged : Ask::Nothing;
     else if (plan.level == Level::Silent && elsewhere.empty())
@@ -253,8 +258,9 @@ Choice choice(const RefreshPlan &keep, const RefreshPlan &follow, const Recipe &
         std::vector<std::string> lines = findings_of(plan, recipe, Level::Refuse, Reason::PartMoved);
         for (std::string &line : lines)
             line = "Not possible: " + line;
-        for (std::string &line : findings_of(plan, recipe, Level::Warn, Reason::PartMoved))
-            lines.push_back(std::move(line));
+        for (Level level : { Level::Ask, Level::Warn })
+            for (std::string &line : findings_of(plan, recipe, level, Reason::PartMoved))
+                lines.push_back(std::move(line));
         return list(lines, 5) + pieces_of(plan);
     };
     out.keep   = text(keep);
@@ -262,10 +268,10 @@ Choice choice(const RefreshPlan &keep, const RefreshPlan &follow, const Recipe &
     return out;
 }
 
-Options overridden(Options options, const RefreshPlan &plan)
+Options overridden(Options options, const RefreshPlan &plan, Level highest)
 {
     for (const Finding &f : plan.findings)
-        if (f.level == Level::Refuse && can_override(f.reason))
+        if (f.level >= Level::Ask && f.level <= highest && f.reason != Reason::PartMoved && can_override(f.reason))
             options.levels[f.reason] = Level::Warn;
     return options;
 }
@@ -286,7 +292,8 @@ std::string report(const RefreshPlan &plan, const Recipe &recipe)
             removed += (removed.empty() ? " Connectors removed: " : ", ") + c.name;
     out += removed.empty() ? "" : removed + ".";
     for (const Finding &f : plan.findings)
-        if (f.reason == Reason::PartGrew)
+        // What nobody was asked about, although it is not small.
+        if (f.reason == Reason::PartGrew || (f.reason == Reason::SurfaceChanged && f.level == Level::Silent))
             out += " " + about(f, plan, recipe);
     return out;
 }

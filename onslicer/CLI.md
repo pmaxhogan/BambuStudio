@@ -1,0 +1,264 @@
+# onslicer-cli: contract, version 2
+
+`onslicer-cli` reads, creates and updates Bambu Studio projects (.3mf) that are not open in the app. Other programs
+call it through what is written here. Things can be added, but nothing is renamed, removed or given another meaning.
+`onslicer-cli --version` prints `{"contract": 2}`; a later version adds to this one. What came with version 2 is marked (2).
+
+Not part of the contract: the wording of `text`, `error`, `stay` and `follow`, the order of findings, and the names,
+default values and levels of the policy (`--set`, `--policy`, `policy`).
+
+    onslicer-cli inspect <project.3mf> [--source <mesh.stl>]...
+    onslicer-cli create  <new.3mf> --template <project.3mf> --mesh <mesh.stl>[*copies]... [options]
+    onslicer-cli update  <project.3mf> --part <part>=<mesh.stl>... [--add <mesh.stl>[*copies]]... [options]
+    onslicer-cli --version | --help
+
+Stdout always has exactly one JSON object, except for `--help`. A usage error also prints a line on stderr. Unknown
+fields, finding codes and actions must be ignored by the caller. Mesh files are STL, in millimeters.
+
+## Exit codes
+
+| Exit | Meaning | JSON |
+|---|---|---|
+| 0 | done, planned, or nothing to do; no warnings | `status` written, planned or unchanged (`inspect` has no `status`) |
+| 6 | the same as 0, with warnings | the same, see `findings` |
+| 1 | error | `{"status": "error", "code", "error"}` |
+| 2 | wrong usage | the same with `code` "usage" |
+| 3 | refused | `status` refused, see `findings` |
+| 4 | needs a decision (`update`) | `status` needs-decision, see `decision` |
+| 5 | Bambu Studio has the project open (`update`) | `status` project-open, or an error with `code` "project-open" when it was opened during the update |
+
+With 1 to 5 nothing was written. When several apply, 5 comes before 3, and 3 before 4. The `code` of an error is
+"project-changed" (somebody saved the project during the update: inspect it again and retry), "project-open", "usage"
+or "error". Treat an unknown `code` as "error" and an unknown exit code as 1.
+
+## Naming parts
+
+`--part <part>=<file>` puts a new mesh into one part. `<part>` is
+
+- `guid:<guid>`: **the way for programs.** A name can also belong to a part from another document.
+- `part:<object id>/<position>`, as printed by `inspect`
+- `cut:<name>`: all pieces of the recorded cut of this file (`cut_record.files` of `inspect`)
+- anything else: the name of the part
+
+`--mesh <file>` takes all parts that have the name of the file. **It is for use by hand only**: it cannot tell two files with
+the same name apart.
+
+Take the guids from `inspect` right before the update, not from an older copy of the link data: `links[]` says which parts
+and pieces belong to a link now, and `objects[].parts[].guid` has their guids. The app gives new guids to pieces when a
+part is cut. Give one `--part` for each part of the link, with the same file; for pieces of a recorded cut one of them is
+enough, and more do no harm. A guid that is not in the project is an error. The file should have the name `mesh_file` of
+the link, because the app looks for that name when it reloads.
+
+## Is it still the same part? (2)
+
+A part that is named by `guid:` is the same part, whatever its new shape is. A change of shape alone is never a reason to refuse it,
+with two exceptions for a cut part: its cut does not meet the new part any more (`cut-piece-empty`), or nobody can tell which
+body of the new file it is (`cut-body-not-found`). The only body of a file is always the part, whatever its size.
+`--when-unsure skip` leaves a part that was not found alone and updates the others.
+
+| Change | A whole part | A part that was cut |
+|---|---|---|
+| small, or only stretched by up to 25 percent along X, Y or Z | replaced, no warning about the shape, exit 0 | cut again, no warning about the shape, exit 0 |
+| large | replaced, warning `different-part` with the sizes, exit 6 | question, exit 4, see `--when-unsure` |
+| the cut does not meet the new part any more | - | refused, `cut-piece-empty`, exit 3 |
+| the new file has several bodies, and it cannot be told which one is the part | - | refused, `cut-body-not-found`, exit 3 |
+
+"Exit 0" is about the shape: a lost paint, for example, is still a warning and exit 6. How much of the surface is in another place
+is in `cut-surface-changed`; for a part that was only stretched it has the level info. When a cut part changed in another
+way and more than a fifth of its surface is gone, it is a warning, so such a small change ends with exit 6.
+
+Other reasons still stop the update of a part that is named by guid:
+
+| Stop | Exit | Why |
+|---|---|---|
+| moved-in-file, cut-part-moved | 4 | it was moved inside its file, see `--when-moved` |
+| cut-inferred-ambiguous | 4 | an old cut can be read in several ways, see `--when-unsure` |
+| split-part | 3 | a body that the app split off cannot be updated yet |
+| cut-part, cut-record-unreadable | 3 | it is a piece, and nobody knows of which cut; for the first one give the old file with `--old-part` |
+| center-unverified, old-mesh-differs | 3 | cannot prove where the old mesh was in its file, or the given old file is not the one in the project |
+| nested-part | 3 | components inside of components |
+| cut-piece-edited, cut-piece-ambiguous | 3 | a piece was changed in the app after the cut, or two pieces cannot be told apart |
+| cut-contour-cut, cut-self-check-failed, cut-anchor-not-supported | 3 | a kind of cut that cannot be made again |
+| too-large | 3 | only for new parts (`create`, `--add`): it fits on no plate. An updated part that leaves its plate is the warning `off-plate` |
+| project-open | 5 | the app has the project open |
+
+With every other way to name a part, a large change is refused, because the file may be a wrong one: `different-part`, or
+`cut-another-part` for a cut. When one call names some cut parts by guid and others in another way, this strict rule
+holds for all cut parts of the call.
+
+## Options
+
+| Option | For | Meaning |
+|---|---|---|
+| `--part <part>=<file>` | update | see above |
+| `--mesh <file>` | update | see above |
+| `--mesh <file>[*n]` | create | one object per file, with n copies |
+| `--old-part <part>=<file>`, `--old-mesh <file>` | update | what the part was made from; only needed when the project has no copy of it |
+| `--when-moved stay` or `follow` | update | the answer to exit code 4 about "moved"; it holds for all parts of the call |
+| `--when-unsure apply` or `skip` | update | (2) the answer to exit code 4 about "unsure"; it holds for all parts of the call |
+| `--add <file>[*n]` | update | (2) a new object with n copies, on free space or on new plates; parts of the project stay where they are on their plates |
+| `--one-object <name>` | create, update | (2) all files of `--mesh` (create) or `--add` (update) become parts of one object, placed to each other as in the files; no copies |
+| `--output <file>` | update | write a new project and leave the original alone; must not exist |
+| `--backup-dir <folder>` | update | default: `.onslicer/backups` beside the project |
+| `--template <project>` | create | gives printer, filaments and print settings; its objects are not taken |
+| `--link-data <file.json>` | create, update | a complete link.json, see below |
+| `--metadata <name>=<value>` | create, update | model metadata |
+| `--auxiliary <path>=<file>` | create, update | a file for `Auxiliaries/<path>` |
+| `--dry-run` | create, update | the full plan, nothing is written; same exit codes |
+| `--set <name>=<value>`, `--policy <file.json>` | create, update | policy; `--set` wins |
+| `--source <file>` | inspect | mesh files to compare the parts with |
+| `--temp-dir <folder>` | all | where running apps keep their open projects; found automatically |
+| `--json` | all | accepted, changes nothing |
+
+`create` never overwrites a file. `update` without any mesh is allowed when it brings link data, metadata or auxiliary files.
+
+`--add` works with and without `--part` in the same call. A file name that a part of the project already has is an error, as
+in `create`. New parts keep a distance to the boxes of all others; a locked plate gets none. Pass link data that has the
+new links, or their revision stays empty.
+
+## Output of update
+
+- `status`: written, planned, unchanged, refused, needs-decision or project-open
+- `level`: the highest level of all findings: silent, warn, ask or refuse
+- `schema`: "onslicer.update/1"; `path`; `sha256_before`
+- `parts[]`: `mesh_file`; `action` (unchanged, replace, move, record, cut); `used_by[]` with `object_id`, `part`, `name`,
+  `guid`; `triangles_before`, `triangles_after`; `old_center`, `old_center_from`, `new_center`, `shift`. With the action cut
+  also `cut`: `volume_before`, `volume_after`, `section_overlap`, `open_edges`, and `outlines`, `holes` and `bodies`, each
+  with `_before` and `_after`
+  In version 2 also `size_before`, `size_after` and `fit` (null for a cut)
+- `objects[]`: `object_id`, `name`, and one value per copy in `raised[]`, `world_before[]` and `world_after[]`
+- `dropped_connectors[]`: connectors that no longer fit into the cut face and are removed: `object_id`, `part`, `name`,
+  `guid`, `connector` (number in the cut, from 1), `sticks_out` (mm). Each piece lists its own. Dowels that are objects
+  of their own stay
+- `cuts[]` (2): one per file that is cut again: `link` (id or null), `mesh_file`, `parts[]` (the pieces), `reasons[]` (codes of
+  the findings that make it doubtful, mostly none), `size_before` and `size_after` (the whole part, X, Y and Z), `fit` (share of
+  the surface that is near the other version, 0 to 1), `stayed` (share of the old surface that is still in its place), and
+  `planes[]` with `normal`, `offset_before`, `offset_after`, `range_before` and `range_after`. An offset is where the plane is
+  along its normal, a range is where the part begins and ends there; all in mm, in the CAD file. What is not
+  known is null
+- `skipped[]` (2): `link` and `mesh_file` of the parts that `--when-unsure skip` left alone
+- `added[]` (2): the new objects, with the fields of `objects[]` of `create`
+- `findings[]`: `code`, `level` (info, warn, ask, refuse), `text`, and details that depend on the code
+- `policy`: all values that were used
+- `entries`: `replaced`, `added`, `removed`; for written and planned
+- `backup` (not with `--output`), `output`, `sha256_after`; for written
+
+Positions of parts are those before the update.
+
+### decision
+
+Only for needs-decision. `about` says what the question is, `option` which option answers it, and `choices` has the plan for
+each answer: `status`, `level`, `parts`, `objects`, `dropped_connectors`, `findings`, and (2) `cuts`, `skipped` and `added`.
+One of them can be refused; when all are, the result is "refused" and there is no question. `parts` and `objects` of the
+main output are empty then. When different parts need different answers, call `update` once for each.
+
+There is one question at a time, "moved" first. After its answer the next call can end with 4 again, about "unsure". Give both
+options then.
+
+**`about` "moved"**, `option` "--when-moved": a part was moved as a whole inside its file, and nobody has said what that means
+for the plate.
+
+- `moved[]`: `link` (id or null), `mesh_file`, `cut`, `by` (mm, in the CAD file), `parts[]`, `stay` and `follow` (a sentence
+  each about what this answer does). With `cut` false it is about a whole part: it stays on the plate, or moves on the plate
+  as it did in the file. With `cut` true it is about the plane of a cut: it stays in the file, or moves along with the part
+- `choices.stay` and `choices.follow`
+
+**`about` "unsure"** (2), `option` "--when-unsure": a part changed so much, or its old cut can be read in so many ways, that the
+cut may end up in the wrong place.
+
+- `unsure[]`: the parts in doubt, with the fields of `cuts[]`; `reasons[]` is `cut-large-change` or `cut-inferred-ambiguous`.
+  `size_after` is null when nothing in the new file was recognized as the part; "apply" is refused then
+- `choices.apply`: the same cut on the new part, with a warning. `choices.skip`: these parts stay as they are, all others are
+  updated. The result has the warning `cut-skipped`. The links of skipped parts keep the entry that the project had, so that
+  a new revision is not recorded for a part that does not have it
+
+## Output of create
+
+`status` (written, planned, refused), `level`, `schema` ("onslicer.create/1"), `output`, `plates`, `objects[]` (`object_id`,
+`name`, `guid`, `mesh_entry`, `triangles`, `center`, `instances[]` with `plate` and `world`), `policy`, `findings[]`, and
+`sha256_after` when written.
+
+(2) `objects[].parts[]` has `name`, `guid`, `mesh_entry`, `triangles` and `center` of each part. For an object with several parts
+the same fields of the object itself are null.
+
+## Output of inspect
+
+- `schema`: "onslicer.inspect/1"; `path`; `sha256`; `open` with `open` and `pids[]`; `metadata`
+- `presets`: `printer_settings_id`, `printer_model`, `print_settings_id`, `filament_settings_id[]`, `version`; each only when
+  the project has it
+- `link_data`: link.json parsed and printed again, or null; `auxiliaries[]` with `name` and `size`; `has_gcode`
+- `plates[]`: `index`, `name`, `instances[]`; `cut_record`: null, or `readable` and `files[]`
+- `objects[]`: `id`, `position`, `name`, `cut`, `connectors[]`, `settings`, `instances[]`, `parts[]`
+- `objects[].parts[]`: `index`, `id`, `type`, `name`, `guid`, `mesh`, `paint`, `source`, `settings`, `transform`, `world[]`
+- `parts[].mesh`: `entry`, `id`, `users`, `vertices`, `triangles`, `hash`, `volume`, `size`, `box_center`
+- `parts[].source`: `file` (the stored name, only a hint), `file_kind` (mesh, project, other, null), `stored_offset` (can be
+  wrong), `computed_offset` and `computed_from` (proved with a mesh file), `link` (id or null), `cut_from`, `split_from`
+  (null, or `mesh`, `by` (mesh or name), `bodies[]` from 1, `of`)
+- `links[]`: `id`, `mesh_file`, `state`, `by` (hash, vertices, null), `parts[]` and `pieces[]` with `object_id` and `part`
+
+| `links[].state` | Meaning |
+|---|---|
+| applied | the project has the mesh that the link speaks of |
+| differs | it has another one, for example after a reload by hand |
+| unverified | the project has no copy of the mesh to compare with |
+| only-pieces | only pieces of it are left, from cuts or splits |
+| no-part | nothing in the project belongs to this link |
+
+## link.json
+
+`Auxiliaries/Onshape/link.json`, schema `onslicer.link/1`. Pass the complete file with `create` and `update`.
+
+- The caller owns `schema`, `project_id`, and for each link `id`, `source`, `route`, `request_key`, `mesh_file`,
+  `applied.sig`, `applied.sig16`, `applied.mid`, `applied.exported_at`, `history`, and all fields unknown to the tool.
+- The tool fills in `applied.fp`, `applied.cad_center`, `applied.src_entry` and `bind`, for the links whose mesh is part of
+  the call, and `applied.applied_at` and `applied.by` when they are missing.
+- A project has one mesh file for each link, the one that the present shape was made from: `Auxiliaries/Onshape/src/<link id>.stl`,
+  named by `applied.src_entry`. An update replaces it and removes the files in that folder that no link names. Files of parts
+  without a link stay, under the name of the mesh file. `Auxiliaries/.recut/` has the solids that recorded cuts were made
+  from, also one for each part, and an update removes the older ones. An entry that is passed without `src_entry` keeps the one that the
+  project has.
+- `project_id` is copied to the model metadata `OnslicerProjectId`.
+- When a mesh changes and no link data is passed, the revision fields of its link become null.
+- Two links with the same `id` or the same `mesh_file` (ignoring case) are an error, and so is a newer schema.
+
+`tests/onslicer/project/tri_set/` has mesh files with their fingerprints, for other implementations of `applied.fp.cad`.
+
+## Known limits
+
+- An open project is found by what the app writes down after it has read the file. A project that the app is still loading
+  is not seen as open.
+- On Windows, finding open projects has not been tried with a running app yet.
+- When a cut was made before there was a record of cuts, its connectors are read off the pieces. A connector that does not
+  stand on the cut face any more, because somebody moved it, is not found there and stays. The finding
+  `connectors-unchecked` says so.
+- A move of a part inside its file by less than about half a millimeter can be taken for a change of its shape. Nobody is asked
+  then: a whole part moves on the plate as it did in the file, and the plane of a cut stays where it is in the file.
+- `--add` looks at the boxes of the parts only. It does not leave room for a prime tower, or the larger distance that
+  printing by object needs. There can be 36 plates at most.
+
+## Findings to handle by code
+
+| Code | Meaning |
+|---|---|
+| split-part | the part is one body that the app split off from its file; it cannot be updated yet |
+| split-part-left | such a part is in the project and stays as it is |
+| cut-part | a piece of a cut that is not known; give the file that was cut with `--old-part` |
+| different-part | the part changed a lot (`size_before`, `size_after`, `fit`); a warning for a part that is named by guid, else refused |
+| center-unverified | cannot prove where the old mesh was in its file; give it with `--old-part` |
+| paint-dropped | paint on the part is lost |
+| moved-in-file, cut-part-moved | see `decision` |
+| cut-large-change, cut-inferred-ambiguous | (2) see `decision`, "unsure" |
+| cut-skipped | (2) see `skipped` |
+| cut-another-part | like different-part, for a cut whose part is not named by guid |
+| cut-piece-empty | the cut does not meet the new part any more |
+| cut-body-not-found | (2) the new file has several bodies, and it cannot be told which one is the part |
+| plates-moved | (2) a new plate changed the grid of plates, and everything moved along with its plate |
+| loose-object | (2) an object that was on no plate is on a new one now, because the new plate is where it was |
+| settings-incomplete | (2) the project, or the template, lacks print settings (`missing[]`) without which the command line of the official Bambu Studio can crash |
+| too-large | a new part does not fit on any plate |
+| cut-connector-sticks-out | see `dropped_connectors` |
+| cut-surface-changed | share of the surface that is in another place (`value`); info for a part that was only stretched, else a warning |
+| connectors-unchecked | the cut was worked out from its pieces, and nobody checked whether all connectors still fit; they stay |
+
+Codes that begin with `cut-` and are not in this table are reasons of the re-cut engine (`Recut::to_string`). A dry run
+lists all codes with their levels in `policy.levels`.

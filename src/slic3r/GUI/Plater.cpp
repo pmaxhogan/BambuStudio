@@ -118,6 +118,7 @@
 #include "GLCanvas3D.hpp"
 #include "OpenGLManager.hpp"
 #include "Selection.hpp"
+#include "onslicer/RecutGui.hpp" // fork code
 #include "GLToolbar.hpp"
 #include "GUI_Preview.hpp"
 #include "3DBed.hpp"
@@ -228,6 +229,7 @@
 
 #include "HelioReleaseNote.hpp"
 #include "libslic3r/Log.hpp"
+#include "onslicer/HandoffActions.hpp" // fork code
 
 using boost::optional;
 namespace fs = boost::filesystem;
@@ -16189,6 +16191,7 @@ static std::vector<std::pair<int, int>> reloadable_volumes(const Model &model, c
 
 void Plater::priv::reload_from_disk()
 {
+    if (Onslicer::reload(*q, get_selection())) return; // fork code
 #if ENABLE_RELOAD_FROM_DISK_REWORK
     // collect selected reloadable ModelVolumes
     std::vector<std::pair<int, int>> selected_volumes = reloadable_volumes(model, get_selection());
@@ -20533,6 +20536,8 @@ void Plater::priv::on_action_print_plate(SimpleEvent&)
 
     if (!wxGetApp().check_send_print_version_policy()) return;
 
+    return Onslicer::send_to(q, false); // fork code
+
     if (q->only_gcode_mode()) {
         if (confirm_send_only_gcode())
             q->send_to_printer();
@@ -20562,6 +20567,7 @@ bool Plater::priv::confirm_send_only_gcode()
 
 void Plater::priv::on_action_send_to_multi_machine(SimpleEvent&)
 {
+    return Onslicer::send_to(q, false); // fork code
     if (!m_send_multi_dlg)
         m_send_multi_dlg = new SendMultiMachinePage(q);
     m_send_multi_dlg->prepare(partplate_list.get_curr_plate_index());
@@ -20629,6 +20635,7 @@ void Plater::priv::do_send_to_multi_app(bool isall)
 
 void Plater::priv::on_action_print_plate_from_sdcard(SimpleEvent&)
 {
+    return Onslicer::explain_no_print(q); // fork code
     if (q != nullptr) {
         BOOST_LOG_TRIVIAL(debug) << "received print plate event\n";
     }
@@ -20645,6 +20652,7 @@ void Plater::priv::on_action_print_plate_from_sdcard(SimpleEvent&)
 bool Plater::show_print_queue_dialog(std::shared_ptr<QueuePrintContext> context, std::function<void()> on_opened)
 {
     if (!context || !p) return false;
+    Onslicer::explain_no_print(this); return false; // fork code
     if (!wxGetApp().check_send_print_version_policy()) return false;
     if (!p->m_select_machine_dlg) p->m_select_machine_dlg = new SelectMachineDialog(p->q);
     if (!p->m_select_machine_dlg->set_queue_print_context(std::move(context))) return false;
@@ -20670,6 +20678,8 @@ int Plater::priv::update_print_required_data(Slic3r::DynamicPrintConfig config, 
 void Plater::priv::on_action_send_to_printer(bool isall)
 {
     if (!wxGetApp().check_send_print_version_policy()) return;
+
+    return Onslicer::send_to(q, isall); // fork code
 
 	if (!m_send_to_sdcard_dlg) m_send_to_sdcard_dlg = new SendToPrinterDialog(q);
     if (isall) {
@@ -20698,6 +20708,8 @@ void Plater::priv::on_action_print_all(SimpleEvent&)
     }
 
     if (!wxGetApp().check_send_print_version_policy()) return;
+
+    return Onslicer::send_to(q, true); // fork code
 
     if (q->only_gcode_mode()) {
         if (confirm_send_only_gcode())
@@ -22555,6 +22567,7 @@ bool Plater::priv::can_replace_with_stl() const
 
 bool Plater::priv::can_reload_from_disk() const
 {
+    if (Onslicer::can_reload(model, get_selection())) return true; // fork code
     if (sidebar->obj_list()->has_selected_cut_object())
         return false;
 
@@ -24080,6 +24093,7 @@ void Plater::priv::take_snapshot(const std::string& snapshot_name, const UndoRed
     if (m_single && !m_single->check(snapshot_modifies_project(snapshot_type) && (snapshot_name.empty() || snapshot_name.back() != '!')))
         return;
     UndoRedo::SnapshotData snapshot_data;
+    snapshot_data.onslicer_record = Onslicer::record_for_undo(model); // fork code
     snapshot_data.snapshot_type      = snapshot_type;
     snapshot_data.printer_technology = this->printer_technology;
     if (this->view3D->is_layers_editing_enabled())
@@ -24256,6 +24270,7 @@ void Plater::priv::undo_redo_to(std::vector<UndoRedo::Snapshot>::const_iterator 
     // Flags made of Snapshot::Flags enum values.
     unsigned int new_flags = it_snapshot->snapshot_data.flags;
     UndoRedo::SnapshotData top_snapshot_data;
+    top_snapshot_data.onslicer_record = Onslicer::record_for_undo(model); // fork code
     top_snapshot_data.printer_technology = this->printer_technology;
     if (this->view3D->is_layers_editing_enabled())
         top_snapshot_data.flags |= UndoRedo::SnapshotData::VARIABLE_LAYER_EDITING_ACTIVE;
@@ -24287,6 +24302,7 @@ void Plater::priv::undo_redo_to(std::vector<UndoRedo::Snapshot>::const_iterator 
     if (it_snapshot->timestamp < this->undo_redo_stack().active_snapshot_time() ?
         this->undo_redo_stack().undo(model, get_current_canvas3D()->get_canvas_type() == GLCanvas3D::CanvasAssembleView ? assemble_view->get_canvas3d()->get_selection() : this->view3D->get_canvas3d()->get_selection(), get_current_canvas3D()->get_canvas_type() == GLCanvas3D::CanvasAssembleView ? assemble_view->get_canvas3d()->get_gizmos_manager() : this->view3D->get_canvas3d()->get_gizmos_manager(), this->partplate_list, top_snapshot_data, it_snapshot->timestamp) :
         this->undo_redo_stack().redo(model, get_current_canvas3D()->get_canvas_type() == GLCanvas3D::CanvasAssembleView ? assemble_view->get_canvas3d()->get_gizmos_manager() : this->view3D->get_canvas3d()->get_gizmos_manager(), this->partplate_list, it_snapshot->timestamp)) {
+        Onslicer::restore_record(model, snapshot_copy.snapshot_data.onslicer_record); // fork code
         if (printer_technology_changed) {
             // Switch to the other printer technology. Switch to the last printer active for that particular technology.
             AppConfig *app_config = wxGetApp().app_config;
@@ -27784,6 +27800,7 @@ void Plater::segment(size_t obj_idx, size_t instance_idx, double smoothing_alpha
 
 void Plater::apply_cut_object_to_model(size_t obj_idx, const ModelObjectPtrs &cut_objects)
 {
+    Onslicer::record_cut(*this, obj_idx, cut_objects); // fork code
     // The GLVolumes of the scene stay on screen until load_model_objects() refreshes it at its very
     // end, and the steps in between pump the event loop, so they do get rendered against the Model
     // rewritten below. Bring their indices forward before it changes under them.
@@ -28565,6 +28582,7 @@ int Plater::export_3mf(const boost::filesystem::path& output_path, SaveStrategy 
     p->sync_assemble_steps_to_main_model();
     // take care about private data stored into .3mf
     // modify model
+    if (!(strategy & SaveStrategy::Backup)) Onslicer::before_save(p->model); // fork code
     publish(p->model, strategy);
 
     DynamicPrintConfig cfg = wxGetApp().preset_bundle->full_config_for_3mf();
@@ -29465,6 +29483,7 @@ void Plater::reslice_SLA_until_step(SLAPrintObjectStep step, const ModelObject &
 }
 void Plater::send_gcode_legacy(int plate_idx, Export3mfProgressFn proFn)
 {
+    return Onslicer::send_to(this, false); // fork code
     // if physical_printer is selected, send gcode for this printer
     // DynamicPrintConfig* physical_printer_config = wxGetApp().preset_bundle->physical_printers.get_selected_printer_config();
     DynamicPrintConfig* physical_printer_config = &Slic3r::GUI::wxGetApp().preset_bundle->printers.get_edited_preset().config;

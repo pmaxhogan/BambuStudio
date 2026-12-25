@@ -28,7 +28,8 @@ namespace Slic3r { namespace Recut {
 
 // ---- Reasons and policy --------------------------------------------------------------------
 
-// Ask: the user has to choose between two results. Plan again with the choice, see Options::moved_part.
+// Ask: the user has to decide. When the part moved, between two results: plan again with Options::moved_part.
+// Otherwise whether to go on: plan again with overridden().
 enum class Level { Silent, Warn, Ask, Refuse };
 
 // Why a plan warns or refuses, or a call failed. to_string() gives a stable code for logs and scripts.
@@ -51,11 +52,13 @@ enum class Reason {
     StockCutBroken,       // the live piece has open edges or a wrong volume from the stock cut; a refresh repairs it
     // About the new source
     AnotherPart,          // too little of the surface is where it was: other part, frame or unit
+    LargeChange,          // instead of AnotherPart when Options::same_part: it is the part, but the cut may no longer suit it
     SurfaceChanged,       // still the same part, but much of its surface is not where it was
     PartMoved,            // the part moved in its file; level Ask as long as Options::moved_part is Ask
     PartGrew,             // looks like a move by `value` mm, but some of it stayed: taken as growth, the cut stays in place
     NewBodies,            // the file has bodies that the old solid did not have
     BodyMissing,          // a body of the old solid is gone
+    BodyNotFound,         // none of the bodies of the file can be taken for the old solid, or several can
     SourceNotClosed,      // the new solid has open edges
     OldSourceMissing,     // the recipe lost the old solid; the live pieces are compared instead
     // About one piece
@@ -86,6 +89,7 @@ struct Options
     // Limits
     double min_fit { 0.7 };                  // share of the surface that has to be near the other solid
     double fit_distance { 0.02 };            // "near" for min_fit, as share of the part diagonal
+    double clear_stretch { 0.25 };           // same_part: only stretched by up to this along X, Y or Z needs no question
     // PROVISIONAL: 0.2 is a first guess, not derived from examples.
     double max_surface_change { 0.2 };       // share of the old surface that may be gone without a warning
     double surface_distance { 0.05 };        // "gone" for max_surface_change
@@ -97,11 +101,17 @@ struct Options
     double moved_distance { 0.05 };          // "on" for the two above
     double moved_max_stayed { 0.02 };        // more than this of the faces across the move is where it was: it only grew
     double stayed_distance { 0.01 };         // "where it was" for the above
+    // Of the faces that look along the move, and of those that look against it, this share has to arrive:
+    double moved_min_landed { 0.1 };         // when both ends of the part went the same way
+    double moved_clear_landed { 0.8 };       // when they did not: a part that grew to both sides looks almost like this
     double body_min_agreement { 0.5 };       // share of the surface of a body that is on the old solid, to be part of it
     // Tolerances of the geometry
     double plane_snap { 0.0015 };            // vertices this close to a plane are moved onto it, see clip()
     double same_vertex { 1e-4 };             // import and export change vertices by float noise only
     // Behaviour
+    // The caller knows that the files hold the same parts as before, e.g. by their link to a CAD document. Then no
+    // change is refused for its size. Leave it off for a file that was only found by its name or picked by hand.
+    bool            same_part { false };
     MovedPart       moved_part { MovedPart::Ask };
     NewBodyPolicy   new_bodies { NewBodyPolicy::Auto };
     // Replaces default_level(). Silent keeps the finding in the plan. The reasons that make a refresh
@@ -224,7 +234,7 @@ struct SaveResult
     std::string              metadata_key;        // in Model::model_info->metadata_items
     std::vector<std::string> files;               // written by this call, relative to the auxiliary folder
 };
-// Writes only files that are not there yet and removes none: an older journal may still need them.
+// Writes only files that are not there yet and removes none. See remove_unneeded_files() in RecutStore.hpp.
 SaveResult save_recipe(Model &model, const Recipe &recipe);
 enum class LoadStatus { NoRecipe, Loaded, SolidsMissing, Unreadable }; // after Unreadable, do not save over it
 LoadStatus load_recipe(Model &model, Recipe &out);
@@ -291,7 +301,8 @@ struct Inferred
 };
 std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const indexed_triangle_set &file, const Options &options = {});
 // Adds an inferred piece to the journal, so that plan_refresh() handles it. Only when `reproduced`, and only when
-// the volume is not a recorded piece already. Every later plan carries Reason::InferredCut.
+// the volume is not a recorded piece already. Takes its connectors along. Plans carry Reason::InferredCut, as a
+// warning until the first refresh.
 RecordResult            adopt_piece(Recipe &recipe, ModelVolume &volume, const Inferred &inferred, const std::string &file);
 
 // ---- Refresh -------------------------------------------------------------------------------
@@ -378,6 +389,20 @@ struct RefreshPlan
 // new one than no displacement does. Nothing for a part that only grew. Also works for parts that were never cut.
 // `grew` is set to a displacement that was found and rejected because of that.
 std::optional<Vec3d> frame_shift(const indexed_triangle_set &old_solid, const indexed_triangle_set &new_file, const Options &options = {}, std::optional<Vec3d> *grew = nullptr);
+
+// For a part that was not cut: how much a file changed. With Options::same_part it can always be put in; a large
+// change is a warning then.
+struct SourceChange
+{
+    bool                  unchanged { false };
+    std::optional<Reason> reason;                               // LargeChange, AnotherPart, SurfaceChanged; none: small
+    Level                 level { Level::Silent };
+    double                fit { 0. };                           // share of the surface that is near the other solid
+    double                changed { 0. };                       // share of the old surface that is gone
+    Vec3d                 size_old { Vec3d::Zero() }, size_new { Vec3d::Zero() };
+    std::optional<Vec3d>  moved, grew;                          // see Reason::PartMoved and PartGrew
+};
+SourceChange compare_source(const indexed_triangle_set &old_file, const indexed_triangle_set &new_file, const Options &options = {});
 
 // Changes nothing. Plans every recorded solid that comes from one of `files`; the others are left alone.
 // A plan with level Ask or Refuse still has all pieces that could be computed, for a preview.

@@ -89,6 +89,7 @@
 #include <slic3r/GUI/CreatePresetsDialog.hpp>
 #include "libslic3r/Log.hpp"
 #include "libslic3r/Utils.hpp"
+#include "onslicer/HandoffActions.hpp" // fork code
 
 
 namespace Slic3r {
@@ -2217,7 +2218,7 @@ wxBoxSizer* MainFrame::create_side_tools()
 
     m_slice_btn = new SideButton(slice_panel, _L("Slice plate"), "");
     m_slice_option_btn = new SideButton(slice_panel, "", "sidebutton_dropdown", 0, FromDIP(14));
-    m_print_btn = new SideButton(print_panel, _L("Print plate"), "");
+    m_print_btn = new SideButton(print_panel, Onslicer::send_label(false), ""); // fork code
     m_print_option_btn = new SideButton(print_panel, "", "sidebutton_dropdown", 0, FromDIP(14));
 
     auto slice_sizer = new wxBoxSizer(wxHORIZONTAL);
@@ -2459,6 +2460,16 @@ wxBoxSizer* MainFrame::create_side_tools()
 
     m_print_option_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent& event)
         {
+            // fork code: this menu instead of the one below
+            PresetBundle *bundle = wxGetApp().preset_bundle;
+            return Onslicer::show_send_menu(this, m_print_btn, !bundle || bundle->printers.get_edited_preset().is_bbl_vendor_preset(bundle),
+                [this](int type, const wxString &label) {
+                    m_print_btn->SetLabel(label);
+                    m_print_select = type;
+                    m_print_enable = get_enable_print_status();
+                    m_print_btn->Enable(m_print_enable);
+                    Layout();
+                });
             SidePopup* p = new SidePopup(this);
 
             if (wxGetApp().preset_bundle
@@ -3257,6 +3268,9 @@ void MainFrame::init_menubar_as_editor()
                 const wxString filename = m_plater->get_project_filename(".3mf");
                 return !filename.IsEmpty() && wxFileExists(filename);
             }, this);
+        append_menu_item(fileMenu, wxID_ANY, _L("Open Project in Bambu Studio"), _L("Save the project and open it in the official Bambu Studio"),
+            [this](wxCommandEvent&) { Onslicer::open_project_in_studio(m_plater); }, "", nullptr,
+            [this]() { return m_plater != nullptr && !m_plater->model().objects.empty(); }, this); // fork code
 
 
         fileMenu->AppendSeparator();
@@ -4659,8 +4673,9 @@ void MainFrame::on_config_changed(DynamicPrintConfig* config) const
 
 void MainFrame::set_print_button_to_default(PrintSelectType select_type)
 {
+    if (select_type == eSendGcode) select_type = ePrintPlate; // fork code
     if (select_type == PrintSelectType::ePrintPlate) {
-        m_print_btn->SetLabel(_L("Print plate"));
+        m_print_btn->SetLabel(Onslicer::send_label(false)); // fork code
         m_print_select = ePrintPlate;
         if (m_print_enable)
             m_print_enable = get_enable_print_status();

@@ -43,6 +43,21 @@ std::vector<Live> find_live(const Model &model, const Journal &journal)
     return out;
 }
 
+// What to say about the size of a change. Without a finding it is a small one.
+static std::optional<Finding> judge_change(double fit, double changed, bool clear, const Options &options)
+{
+    Finding out { Reason::SurfaceChanged };
+    if (fit < options.min_fit && !clear)
+        out = { options.same_part ? Reason::LargeChange : Reason::AnotherPart, Level::Silent, -1, -1, -1, -1, fit, options.min_fit, {} };
+    else if (changed > options.max_surface_change)
+        out = { Reason::SurfaceChanged, Level::Silent, -1, -1, -1, -1, changed, options.max_surface_change, {} };
+    else
+        return {};
+    const auto it = options.levels.find(out.reason);
+    out.level     = it != options.levels.end() ? it->second : out.reason == Reason::SurfaceChanged && clear ? Level::Silent : default_level(out.reason);
+    return out;
+}
+
 struct Planner
 {
     const Model &      model;
@@ -148,7 +163,9 @@ void Planner::plan_file(const std::string &name, const indexed_triangle_set &giv
                 next.size_new = used_bounding_box(next.mesh).size();
                 if (solid.whole_file && picked.new_bodies > 0)
                     find(Reason::NewBodies, i, -1, -1, picked.new_bodies);
-                if (picked.missing_bodies > 0)
+                if (next.mesh.indices.empty())
+                    find(Reason::BodyNotFound, i);
+                else if (picked.missing_bodies > 0)
                     find(Reason::BodyMissing, i, -1, -1, picked.missing_bodies);
             }
             const bool same = content_id(next.mesh) == last.id && next.follow == last.follow &&
@@ -187,10 +204,10 @@ void Planner::plan_file(const std::string &name, const indexed_triangle_set &giv
                     next.fit = std::min({ next.fit, surface_agreement(old, p.mesh, fit_range, cut), surface_agreement(p.mesh, old, fit_range, cut) });
                 }
         }
-        if (next.fit < options.min_fit)
-            find(Reason::AnotherPart, i, -1, -1, next.fit, options.min_fit);
-        else if (next.changed > options.max_surface_change)
-            find(Reason::SurfaceChanged, i, -1, -1, next.changed, options.max_surface_change);
+        const bool clear = options.same_part && mesh_of(last) && (next.fit < options.min_fit || next.changed > options.max_surface_change) &&
+                           is_clear_change(translated(*mesh_of(last), moved.value_or(Vec3d::Zero())), next.mesh, options);
+        if (const std::optional<Finding> f = judge_change(next.fit, next.changed, clear, options))
+            find(f->reason, i, -1, -1, f->value, f->limit, f->level);
         plan.solids.push_back(std::move(next));
     }
 }
@@ -217,8 +234,16 @@ void Planner::plan_pieces(const SolidPlan &solid)
         // What the recorded cuts say about themselves.
         for (int op = l.match.op, output = l.match.output; op >= 0;) {
             const Op &o = journal.ops[op];
-            for (Reason note : o.notes)
-                find(note, solid.solid, op, output);
+            // That a cut was inferred matters once. After the first refresh the user has seen the result.
+            const bool seen_before = o.outputs[output].gens.size() > 1;
+            for (Reason note : o.notes) {
+                std::optional<Level> level;
+                if (seen_before && (note == Reason::InferredCut || note == Reason::InferredAmbiguous))
+                    level = Level::Silent;
+                else if (note == Reason::InferredAmbiguous && options.same_part && options.levels.count(note) == 0)
+                    level = Level::Ask;
+                find(note, solid.solid, op, output, 0., 0., level);
+            }
             if (o.mode == Mode::Unsupported && o.notes.empty())
                 find(Reason::SelfCheckFailed, solid.solid, op, output);
             if (o.anchor == Anchor::Ask)
@@ -329,33 +354,47 @@ void Planner::judge(const PieceSignals &s, int solid, int op, int output, bool i
 
 void Planner::judge_connectors(int solid)
 {
+    // The two sides of an old cut were inferred one by one, so each has the connector in a cut of its own.
+    struct Found { int op, connector; Fit fit; Vec3d pos, axis; bool drop; std::vector<DroppedConnector> volumes; };
+    std::vector<Found> all;
     for (const auto &[key, fit] : connector_fit) {
         const auto [op, connector] = key;
-        const bool drop = fit.is < 0. && fit.was >= 0.;
         // It may be gone already: deleted by the user, or by an earlier refresh.
         std::vector<DroppedConnector> volumes = connector_volumes(op, connector);
-        if (volumes.empty())
+        int                           at      = op;
+        if (volumes.empty() || !has_view(recipe.journal, at, fit.output))
             continue;
-        std::string name = model.objects[volumes.front().object]->volumes[volumes.front().volume]->name;
-        if (name.size() > 2 && recipe.journal.ops[op].connectors[connector].type == int(CutConnectorType::Dowel))
-            if (const std::string end = name.substr(name.size() - 2); end == "_A" || end == "_B") // halves of the hole
-                name.resize(name.size() - 2);
-        if (std::none_of(plan.connectors.begin(), plan.connectors.end(), [op = op, connector = connector](const ConnectorPlan &c) { return c.op == op && c.connector == connector; }))
-            plan.connectors.push_back({ op, connector, name, drop });
-        if (!drop) {
-            if (fit.is >= options.min_connector_clearance || fit.is >= fit.was - 0.05)
-                continue;
-            find(Reason::ConnectorNearEdge, solid, op, fit.output, fit.is, options.min_connector_clearance, {}, connector);
+        const Transform3d to_cad = derive_view(recipe.journal, op, fit.output).M.inverse();
+        const Op &        o      = recipe.journal.ops[op];
+        Found             found { op, connector, fit, to_cad * o.connectors[connector].pos, (to_cad.linear() * o.C.linear() * Vec3d::UnitZ()).normalized(), fit.is < 0. && fit.was >= 0., std::move(volumes) };
+        const auto        twin = std::find_if(all.begin(), all.end(), [&found](const Found &f) { return (f.pos - found.pos).norm() < 0.1 && std::abs(f.axis.dot(found.axis)) > 0.9999; });
+        if (twin == all.end()) {
+            all.push_back(std::move(found));
             continue;
         }
-        find(Reason::ConnectorSticksOut, solid, op, fit.output, fit.is, 0., {}, connector);
-        for (DroppedConnector &d : volumes) {
+        if (found.drop > twin->drop || (found.drop == twin->drop && found.fit.is < twin->fit.is))
+            std::swap(found, *twin);
+        twin->volumes.insert(twin->volumes.end(), found.volumes.begin(), found.volumes.end());
+    }
+    connector_fit.clear();
+    for (Found &f : all) {
+        std::string name = model.objects[f.volumes.front().object]->volumes[f.volumes.front().volume]->name;
+        if (name.size() > 2 && recipe.journal.ops[f.op].connectors[f.connector].type == int(CutConnectorType::Dowel))
+            if (const std::string end = name.substr(name.size() - 2); end == "_A" || end == "_B") // halves of the hole
+                name.resize(name.size() - 2);
+        plan.connectors.push_back({ f.op, f.connector, name, f.drop });
+        if (!f.drop) {
+            if (f.fit.is < options.min_connector_clearance && f.fit.is < f.fit.was - 0.05)
+                find(Reason::ConnectorNearEdge, solid, f.op, f.fit.output, f.fit.is, options.min_connector_clearance, {}, f.connector);
+            continue;
+        }
+        find(Reason::ConnectorSticksOut, solid, f.op, f.fit.output, f.fit.is, 0., {}, f.connector);
+        for (DroppedConnector &d : f.volumes) {
             d.finding = plan.findings.size() - 1;
             if (std::none_of(plan.dropped.begin(), plan.dropped.end(), [&d](const DroppedConnector &o) { return o.volume_id == d.volume_id; }))
                 plan.dropped.push_back(d);
         }
     }
-    connector_fit.clear();
 }
 
 // The live volumes of a connector, found by their place on the cut face: their names can be changed.
@@ -404,6 +443,31 @@ std::vector<DroppedConnector> Planner::connector_volumes(int op_idx, int connect
 }
 
 } // namespace
+
+SourceChange compare_source(const indexed_triangle_set &old_file, const indexed_triangle_set &new_file, const Options &options)
+{
+    SourceChange               out;
+    const indexed_triangle_set was = normalized(old_file), is = normalized(new_file);
+    out.size_old = used_bounding_box(was).size();
+    out.size_new = used_bounding_box(is).size();
+    if (content_id(was) == content_id(is)) {
+        out.fit       = 1.;
+        out.unchanged = true;
+        return out;
+    }
+    out.moved                      = frame_shift(was, is, options, &out.grew);
+    const indexed_triangle_set old = translated(was, out.moved.value_or(Vec3d::Zero()));
+    out.fit                        = source_fit(old, is, options.fit_distance);
+    out.changed                    = 1. - surface_agreement(old, is, options.surface_distance);
+    if (const std::optional<Finding> f = judge_change(out.fit, out.changed, options.same_part && is_clear_change(old, is, options), options)) {
+        out.reason = f->reason;
+        // Nothing depends on the old shape of an uncut part, so there is nothing to decide.
+        out.level  = f->reason == Reason::LargeChange ? std::min(f->level, Level::Warn) : f->level;
+        if (f->reason == Reason::SurfaceChanged && options.same_part)
+            out.level = Level::Silent; // that is about cuts
+    }
+    return out;
+}
 
 RefreshPlan plan_refresh(const Model &model, const Recipe &recipe, const SourceFiles &files, const Options &options)
 {
@@ -499,6 +563,9 @@ ApplyResult apply_refresh(Model &model, Recipe &recipe, const RefreshPlan &plan,
         const Transform3d matrix = other ? other->get_matrix() : Transform3d::Identity();
         object->delete_volume(size_t(it - object->volumes.begin()));
         if (other) {
+            // The settings of a single part belong to its object. A project file keeps them nowhere else.
+            object->config.apply(other->config);
+            other->config.reset();
             other->set_transformation(matrix);
             for (size_t i = 0; i < instances.size(); ++i)
                 object->instances[i]->set_transformation(Geometry::Transformation(instances[i]));

@@ -1,0 +1,63 @@
+#ifndef ONSLICER_LINK_DATA_HPP
+#define ONSLICER_LINK_DATA_HPP
+
+#include "Geometry.hpp"
+#include "Policy.hpp"
+
+#include "libslic3r/onslicer/MeshFingerprint.hpp"
+
+namespace Onslicer {
+
+extern const char *const ProjectIdName; // of the model metadata
+
+using Slic3r::Recut::triangle_set_hash;
+Json triangle_set(const std::string &mesh_file); // mesh_fingerprint(), or an error
+
+// Auxiliaries/Onshape/link.json with the schema onslicer.link/1. The caller owns what it says about the source of a
+// part. What only the writer of a project knows is filled in here: which mesh the project has now, where its center
+// was, and which parts it is. Everything else stays as it is, known or not.
+class LinkData
+{
+public:
+    LinkData() = default;
+    // Throws when the text is not JSON or has a newer major version. JSON with another schema, or none, is carried along.
+    explicit LinkData(const std::string &text);
+
+    bool        managed() const { return m_managed; }
+    std::string project_id() const;
+    std::string dump() const { return m_data.dump(2, ' ', false, Json::error_handler_t::replace) + "\n"; }
+
+    struct PartRef
+    {
+        std::string guid, name;
+    };
+    // Position in links, by a guid that is bound to it or else by the name of its mesh file. -1 = none.
+    int         find(const PartRef &part) const;
+    int         find_file(const std::string &mesh_file) const;
+    int         find_key(const std::string &id_or_mesh_file) const; // as in the record of a cut
+    int         count() const { return m_managed && m_data.contains("links") ? int(m_data.at("links").size()) : 0; }
+    std::string id(int link) const;
+    std::string mesh_file(int link) const;
+    Json        applied_fingerprint(int link) const; // null when there is none
+    std::string source_entry(int link) const;     // where the project has a copy of the mesh file, or empty
+    std::string new_source_entry(int link) const; // where a new copy goes
+    // For links that do not say where the copy is: what `before`, the link data in the project, says. True if any did.
+    bool        inherit_source_entries(const LinkData &before);
+
+    // `forget_revision`: nobody said which revision of the source the new mesh is.
+    void set_applied(int link, const Json &fingerprint, const Slic3r::Vec3d &center, const std::string &source_entry, const std::string &by, bool forget_revision);
+    // Takes back what a caller says about a part that was not updated after all: the entry of `before`, if there is one.
+    void restore(int link, const LinkData &before);
+    void bind(int link, const std::vector<PartRef> &parts);
+    void bind_pieces(int link, const Json &pieces);
+
+private:
+    Json &link(int i) { return m_data["links"][size_t(i)]; }
+
+    Json m_data;
+    bool m_managed = false;
+};
+
+} // namespace Onslicer
+
+#endif
