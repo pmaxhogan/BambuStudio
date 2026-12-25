@@ -597,6 +597,33 @@ TEST_CASE("A cut that does not meet the new part is refused", "[onslicer][cuts]"
     CHECK(contents(project) == old);
 }
 
+TEST_CASE("A part that is not found in its new file is refused in words", "[onslicer][cuts]")
+{
+    const Folder folder;
+    Cut2         how;
+    how.recorded              = false;
+    const std::string project = make_cut_project(folder, "p.3mf", RT::bracket(), how);
+    const auto        old     = contents(project);
+    auto              twice   = RT::bracket();
+    for (stl_vertex &v : twice.vertices)
+        v *= 2.f;
+    // The file has two bodies now, and neither is like the one that was cut.
+    UpdateOptions options = replace(folder.stl(File, RT::operator+(twice, RT::box({ 200, 0, 0 }, { 220, 20, 20 }))), "guid:" + Project(project).objects()[0].parts[0].uuid);
+    options.old_meshes    = { { folder.stl(File, RT::operator+(RT::bracket(), RT::box({ 200, 0, 0 }, { 220, 20, 20 })), "old"), {} } };
+    Json result           = update(project, options);
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "needs-decision");
+    CHECK(result["decision"]["unsure"][0]["size_after"].is_null());
+    CHECK(result["decision"]["choices"]["apply"]["status"] == "refused");
+    options.policy.unsure = "apply";
+    result                = update(project, options);
+    CHECK(result["status"] == "refused");
+    REQUIRE(finding(result, "cut-piece-empty"));
+    CHECK((*finding(result, "cut-piece-empty"))["text"].get<std::string>().find("could not be matched") != std::string::npos);
+    CHECK_FALSE(finding(result, "cut-part"));
+    CHECK(contents(project) == old);
+}
+
 TEST_CASE("Connectors that no longer fit are removed", "[onslicer][cuts]")
 {
     // The second connector is near the side that goes away, and later the first one as well.
