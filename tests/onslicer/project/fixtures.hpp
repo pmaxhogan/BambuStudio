@@ -182,11 +182,15 @@ inline std::string make_project(const Folder &folder, const std::string &name, c
 }
 
 // The project as the app loads it.
-struct Loaded
+class Loaded
 {
+    TempFolder m_scratch; // first, so that it goes last
+
+public:
     Model              model;
     DynamicPrintConfig config;
 
+    ~Loaded() { model.set_backup_path("detach"); } // or a thread in the background deletes the folder too, see LoadedProject
     explicit Loaded(const std::string &path)
     {
         set_temporary_dir(m_scratch.path());
@@ -224,9 +228,6 @@ struct Loaded
                 out = std::min(out, box_of(v->mesh().its, o.instances[copy]->get_matrix() * v->get_matrix()).min.z());
         return out;
     }
-
-private:
-    TempFolder m_scratch;
 };
 
 inline std::map<std::string, std::string> contents(const std::string &path)

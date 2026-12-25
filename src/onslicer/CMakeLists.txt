@@ -54,6 +54,10 @@ add_library(onslicer_gui_symbols STATIC EXCLUDE_FROM_ALL
     ../slic3r/Utils/BBLUtil.cpp
     )
 target_link_libraries(onslicer_gui_symbols PUBLIC libslic3r OpenSSL::Crypto)
+if (MSVC)
+    # OpenSSL needs it. Other programs get it from libcurl.
+    target_link_libraries(onslicer_gui_symbols PUBLIC crypt32)
+endif ()
 
 add_executable(onslicer-cli EXCLUDE_FROM_ALL main.cpp)
 target_link_libraries(onslicer-cli PRIVATE onslicer_project onslicer_gui_symbols OpenSSL::Crypto)

@@ -36,6 +36,8 @@ const LIST_AWAY: Duration = Duration::from_secs(5 * 60);
 const AWAY: Duration = Duration::from_secs(10 * 60);
 const ALL: Duration = Duration::from_secs(15 * 60);
 const LONGEST: Duration = Duration::from_secs(30 * 60);
+/// A web page can cause what brings the app to the front.
+const FRONT: Duration = Duration::from_secs(5);
 /// Exports saved again side by side, so that a slow one does not hold up all.
 const SAVES: usize = 3;
 
@@ -154,6 +156,9 @@ pub struct Status {
     done: Option<String>,
     /// Exports whose tab changed.
     stale: Vec<String>,
+    /// How often something came up that the user should see now. When it grows,
+    /// the host shows the page in front: a page that is not shown cannot ask.
+    to_front: u64,
 }
 
 /// What the program around the page has open.
@@ -173,6 +178,7 @@ pub type Taken = (PathBuf, String, Option<String>);
 #[derive(Default)]
 struct State {
     schedule: Schedule,
+    front_at: Option<Instant>,
     open: Open,
     /// The host itself says what is open, so the page need not.
     host_tells: bool,
@@ -273,6 +279,19 @@ impl Checks {
             s.changed = per_project.iter().map(|p| p.changed).sum();
             s.per_project = per_project;
         });
+        // Up to date by now, so nothing is left to say about it.
+        let waiting: BTreeSet<_> = view.updates().map(|(path, ..)| path).collect();
+        let retain = |path: &PathBuf, _: &mut String| waiting.contains(path);
+        self.state().not_updated.retain(retain);
+        self.show_error();
+    }
+
+    pub fn to_front(&self, now: Instant) {
+        let before = self.state().front_at;
+        if before.is_none_or(|t| now >= t + FRONT) {
+            self.state().front_at = Some(now);
+            self.show(|s| s.to_front += 1);
+        }
     }
 
     /// Something that decides about the next check may be different now.
@@ -444,8 +463,6 @@ pub async fn check(app: &AppHandle, all: bool, background: bool) -> Result<Libra
             }
             Err(e) => state.problems = vec![e.clone()],
         }
-        let waiting: BTreeSet<_> = view.updates().map(|(path, ..)| path.clone()).collect();
-        state.not_updated.retain(|path, _| waiting.contains(path));
     }
     checks.show_error();
     let found = result?;
@@ -735,5 +752,27 @@ mod tests {
             assert!(json.get(name).is_some(), "{name}");
         }
         assert_eq!(json["perProject"][0]["path"], "/a");
+    }
+
+    #[test]
+    fn a_project_that_is_up_to_date_has_nothing_to_decide() {
+        let checks = Checks::new();
+        let text = "box: an update needs a decision".to_string();
+        checks.state().not_updated.insert("/box.3mf".into(), text);
+        checks.show_error();
+        assert!(checks.status.borrow().error.is_some());
+        checks.count(&LibraryView::default());
+        assert_eq!(checks.status.borrow().error, None);
+    }
+
+    #[test]
+    fn the_app_does_not_come_to_the_front_again_and_again() {
+        let checks = Checks::new();
+        let start = Instant::now();
+        let fronts = [0, 1, 4, 5, 9, 30].map(|s| {
+            checks.to_front(start + Duration::from_secs(s));
+            checks.status.borrow().to_front
+        });
+        assert_eq!(fronts, [1, 1, 1, 2, 2, 3]);
     }
 }

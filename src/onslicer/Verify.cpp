@@ -34,7 +34,7 @@ Expected describe(const Project &project)
 
 static void fail(const std::string &what) { throw Error("the written project does not load as planned: " + what); }
 
-LoadedProject::LoadedProject(const std::string &path) : m_temporary_dir_before(temporary_dir())
+LoadedProject::LoadedProject(const std::string &path) : m_leave{ model, temporary_dir() }
 {
     set_temporary_dir(m_folder.path());
     ConfigSubstitutionContext substitutions(ForwardCompatibilitySubstitutionRule::EnableSilent);
@@ -47,13 +47,17 @@ LoadedProject::LoadedProject(const std::string &path) : m_temporary_dir_before(t
     release_PlateData_list(plates);
     for (Preset *preset : presets)
         delete preset;
-    if (!loaded || !is_bambu) {
-        set_temporary_dir(m_temporary_dir_before);
+    if (!loaded || !is_bambu)
         throw Error("the loader of the app does not accept this project");
-    }
 }
 
-LoadedProject::~LoadedProject() { set_temporary_dir(m_temporary_dir_before); }
+LoadedProject::Leave::~Leave()
+{
+    // A model has its folder deleted by a thread in the background. m_folder does it too, and when both are at it, each can
+    // fail and the folder stays.
+    model.set_backup_path("detach");
+    set_temporary_dir(temporary_dir_before);
+}
 
 void verify_with_loader(const std::string &path, const Expected &expected)
 {

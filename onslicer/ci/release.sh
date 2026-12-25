@@ -82,6 +82,8 @@ Bambu Studio $VERSION with the changes of this fork, build $BUILD. Personal buil
 $notes
 
 The macOS app is not notarized. After a download with a browser: \`xattr -dr com.apple.quarantine <app>\`.
+
+The Windows app needs Microsoft's Visual C++ runtime. If it does not start and names VCRUNTIME140.dll or MSVCP140.dll, install https://aka.ms/vc14/vc_redist.x64.exe.
 BODY
 # gh uploads to a draft and publishes last, so nobody sees a half release.
 draft=()
