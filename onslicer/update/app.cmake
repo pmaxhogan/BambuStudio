@@ -3,6 +3,7 @@
 include(${CMAKE_SOURCE_DIR}/onslicer/update/sources.cmake)
 add_executable(onslicer_updater WIN32 ${CMAKE_SOURCE_DIR}/onslicer/update/helper.cpp ${ONSLICER_SWAP_SOURCES})
 set_target_properties(onslicer_updater PROPERTIES OUTPUT_NAME "onslicer-updater" MACOSX_BUNDLE OFF)
+target_compile_definitions(onslicer_updater PRIVATE "ONSLICER_UPDATER_VERSION=\"${SLIC3R_VERSION} build ${ONSLICER_BUILD_NUMBER}\"")
 if (MSVC)
     # It runs from a folder without the app's DLLs.
     target_compile_options(onslicer_updater PRIVATE $<IF:$<CONFIG:Debug>,/MTd,/MT>)

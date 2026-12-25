@@ -124,6 +124,23 @@ struct Apps
 
 } // namespace
 
+TEST_CASE("The helper tells its version", "[update][helper]")
+{
+    FILE *pipe = popen("\"" ONSLICER_HELPER "\" --version", "r");
+    REQUIRE(pipe);
+    char       text[200] = "";
+    const bool read      = std::fgets(text, sizeof(text), pipe) != nullptr;
+    CHECK(pclose(pipe) == 0);
+    REQUIRE(read);
+    CHECK(std::string(text).rfind("onslicer-updater ", 0) == 0);
+    CHECK(std::string(text).find(" build ") != std::string::npos);
+    // Anything else that is not a whole plan does nothing.
+    ChildProcess helper;
+    std::string  error;
+    REQUIRE(helper.start({ ONSLICER_HELPER, "--help" }, error));
+    CHECK(helper.wait(10.) == 2);
+}
+
 TEST_CASE("The new version comes up and stays", "[update][swap][helper]")
 {
     Apps apps("");
