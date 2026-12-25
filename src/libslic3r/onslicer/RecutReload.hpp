@@ -39,6 +39,20 @@ SourcePath find_source_file(const std::string &project_file, const std::string &
 // the part was read from there, but only if this program opened that file, now or, by `known`, earlier. Any other path
 // comes from a project, and a cut does not say that it opens files: of that only the name counts, beside the project.
 std::string file_of_part(const std::string &input_file, const std::string &project_file, const std::map<std::string, std::string> &known = {});
+// The paths that this computer remembers, for example in the settings of the app. They are not in the project, where
+// they would be nobody's business. By project and part: two projects can start from the same file and go separate ways.
+struct PathMemory
+{
+    std::function<std::string(const std::string &key)>                    get; // empty: nothing is known
+    std::function<void(const std::string &key, const std::string &path)>  set;
+};
+// For the named solids of the recipe. A path is remembered when a cut was recorded with it, and when the user picked it
+// and the reload was done or found nothing to do. After that the project does not ask for it again.
+void remember_path(const PathMemory &memory, const Journal &journal, const std::vector<int> &solids, const std::string &path);
+// find_source_file() with the path that is remembered for these solids. When it finds nothing, the user has to be asked.
+SourcePath find_source_file(const PathMemory &memory, const std::string &project_file, const Journal &journal, const std::string &source, const std::vector<int> &solids);
+// All sources of the recipe that can be found without asking, by name. For sources_at_cut() and file_of_part().
+std::map<std::string, std::string> known_paths(const PathMemory &memory, const std::string &project_file, const Journal &journal);
 bool       is_beside(const std::string &project_file, const std::string &path);
 bool       is_full_path_of_file(const std::string &path);
 
@@ -74,6 +88,7 @@ enum class Ask {
     Apply,         // go ahead
     Confirm,       // show the text and ask
     Choose,        // the part moved in its file: plan with KeepPlane and with FollowPart, show choice(), and ask which
+    Reading,       // an old cut can be read in several ways: show reading_choice(), then use_reading(), and plan again
     Override,      // refused or in doubt, but the user may insist
     Refuse         // show the text
 };
@@ -93,13 +108,22 @@ struct Choice
     std::string keep, follow;                // warnings and pieces before and after
 };
 Choice      choice(const RefreshPlan &keep, const RefreshPlan &follow, const Recipe &recipe, const UsedFiles &files = {});
+// What the user picks from at Ask::Reading: the readings of one part. The next part, if any, is asked about after that.
+struct ReadingChoice
+{
+    std::string about;                                    // "bar.stl: The cut was not recorded, and ..."
+    std::vector<std::pair<size_t, std::string>> readings; // index in plan.readings and what it means; the one in use first
+    bool        likely { false };                         // the first one probably is right
+};
+// Empty when there is nothing to pick, or when one of the readings cannot be chosen (see Reading::M).
+ReadingChoice reading_choice(const RefreshPlan &plan, const Recipe &recipe);
 // Lets what a plan refused or asked about pass as a warning, after the user insisted. Plan again with the result. The
 // question whether a moved part keeps its cut is not answered by that. With Level::Ask only what was asked passes: for
 // the plan of choice() that the user took, as its text says those things too.
 Options     overridden(Options options, const RefreshPlan &plan, Level highest = Level::Refuse);
 // The findings of one level, each line once.
 std::vector<std::string> lines_of(const RefreshPlan &plan, const Recipe &recipe, Level level);
-// "Reloaded bracket.stl: 2 cut pieces updated."
+// "Reloaded bracket.stl: 2 pieces updated."
 std::string report(const RefreshPlan &plan, const Recipe &recipe);
 
 }} // namespace Slic3r::Recut

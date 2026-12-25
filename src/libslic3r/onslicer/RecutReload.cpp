@@ -122,6 +122,39 @@ SourcePath find_source_file(const std::string &project_file, const std::string &
     return {};
 }
 
+static std::string path_key(const Journal &journal, int solid)
+{
+    const std::vector<SolidVersion> &versions = journal.solids[solid].versions;
+    return journal.id.empty() || versions.empty() ? std::string() : journal.id + "-" + versions.front().id;
+}
+
+void remember_path(const PathMemory &memory, const Journal &journal, const std::vector<int> &solids, const std::string &path)
+{
+    if (is_full_path_of_file(path))
+        for (int i : solids)
+            if (const std::string key = path_key(journal, i); !key.empty())
+                memory.set(key, path);
+}
+
+SourcePath find_source_file(const PathMemory &memory, const std::string &project_file, const Journal &journal, const std::string &source, const std::vector<int> &solids)
+{
+    std::string remembered;
+    for (int i : solids)
+        if (const std::string key = path_key(journal, i); !key.empty())
+            if (const std::string path = memory.get(key); is_full_path_of_file(path))
+                remembered = path;
+    return find_source_file(project_file, source, remembered, journal);
+}
+
+std::map<std::string, std::string> known_paths(const PathMemory &memory, const std::string &project_file, const Journal &journal)
+{
+    std::map<std::string, std::string> out;
+    for (size_t i = 0; i < journal.solids.size(); ++i)
+        if (const SourcePath found = find_source_file(memory, project_file, journal, journal.solids[i].file, { int(i) }); !found.path.empty())
+            out[journal.solids[i].file] = found.path;
+    return out;
+}
+
 std::string file_of_part(const std::string &input_file, const std::string &project_file, const std::map<std::string, std::string> &known)
 {
     // The order matters: to look at a path on a server contacts it.
@@ -167,7 +200,7 @@ PiecesFound find_pieces(const Journal &journal, const std::vector<const ModelVol
 
 static std::string about(const Finding &f, const RefreshPlan &plan, const Recipe &recipe)
 {
-    std::string who = f.object_name;
+    std::string who = f.part_name.empty() ? f.object_name : f.part_name;
     if (who.empty() && f.solid >= 0)
         who = file_name_of(recipe.journal.solids[f.solid].file);
     return (who.empty() ? "" : who + ": ") + describe(f, plan);
@@ -211,7 +244,7 @@ static std::string pieces_of(const RefreshPlan &plan)
 {
     std::vector<std::string> lines;
     for (const PiecePlan &p : plan.pieces)
-        lines.push_back(p.object_name + ": " + size_of(p.current, p.mesh, p.signals.volume_new));
+        lines.push_back((p.part_name.empty() ? p.object_name : p.part_name) + ": " + size_of(p.current, p.mesh, p.signals.volume_new));
     std::string kept, removed;
     for (const ConnectorPlan &c : plan.connectors) {
         std::string &names = c.dropped ? removed : kept;
@@ -238,6 +271,9 @@ Question question(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles
     if (plan.level == Level::Refuse) {
         const bool insist = std::all_of(plan.findings.begin(), plan.findings.end(), [](const Finding &f) { return f.level != Level::Refuse || can_override(f.reason); });
         out.ask = plan.has(Reason::NothingToRefresh) ? Ask::Nothing : insist ? Ask::Override : Ask::Refuse;
+    } else if (!reading_choice(plan, recipe).readings.empty()) {
+        // First of all: how far a plane is from an edge, or what moved, depends on the reading.
+        out.ask = Ask::Reading;
     } else if (plan.level == Level::Ask) {
         const bool where = std::any_of(plan.findings.begin(), plan.findings.end(), [](const Finding &f) { return f.reason == Reason::PartMoved && f.level == Level::Ask; });
         out.ask          = where ? Ask::Choose : Ask::Override;
@@ -250,6 +286,34 @@ Question question(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles
     else
         out = { Ask::Confirm, lines + pieces_of(plan) };
     return out;
+}
+
+ReadingChoice reading_choice(const RefreshPlan &plan, const Recipe &recipe)
+{
+    for (const Finding &f : plan.findings) {
+        if (f.reason != Reason::InferredAmbiguous || f.level == Level::Silent) // silent: a reload was confirmed with it
+            continue;
+        ReadingChoice                          out;
+        std::vector<std::pair<size_t, size_t>> order; // place among the readings of the piece, index in the plan
+        bool                                   all = true;
+        for (size_t i = 0; i < plan.readings.size(); ++i)
+            for (const auto &[op, index] : plan.readings[i].places)
+                if (op == f.op) {
+                    order.emplace_back(index, i);
+                    all = all && plan.readings[i].reading.M;
+                    break;
+                }
+        if (!all || order.size() < 2)
+            continue;
+        std::sort(order.begin(), order.end());
+        for (const auto &[index, i] : order)
+            out.readings.emplace_back(i, describe(plan.readings[i].reading));
+        out.likely = f.level < Level::Ask;
+        out.about  = f.solid < 0 ? std::string() : file_name_of(recipe.journal.solids[f.solid].file) + ": ";
+        out.about += "The cut was not recorded, and the pieces fit the file in " + std::to_string(out.readings.size()) + " ways.";
+        return out;
+    }
+    return {};
 }
 
 Choice choice(const RefreshPlan &keep, const RefreshPlan &follow, const Recipe &recipe, const UsedFiles &files)
@@ -291,8 +355,12 @@ std::string report(const RefreshPlan &plan, const Recipe &recipe)
     for (const std::string &file : files)
         out += (out.empty() ? "Reloaded " : ", ") + file;
     const size_t n = plan.pieces.size();
-    out += ": " + std::to_string(n) + (n == 1 ? " cut piece updated." : " cut pieces updated.");
-    std::string removed;
+    out += ": " + std::to_string(n) + (n == 1 ? " piece updated." : " pieces updated.");
+    std::string added, removed;
+    for (const NewBody &b : plan.new_bodies)
+        if (!b.next_to.empty())
+            added += (added.empty() ? " New parts: " : ", ") + b.name;
+    out += added.empty() ? "" : added + ".";
     for (const ConnectorPlan &c : plan.connectors)
         if (c.dropped)
             removed += (removed.empty() ? " Connectors removed: " : ", ") + c.name;

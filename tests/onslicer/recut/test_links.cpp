@@ -613,6 +613,30 @@ TEST_CASE("A saved project loses no mesh that something still needs", "[recut][l
     }
 }
 
+TEST_CASE("The mesh file of a part without a link stays when the part was cut", "[recut][links][store]")
+{
+    // A piece knows neither the name nor the file of its part. The record of cuts does.
+    Stored       s;
+    Model &      model  = s.p.project.model;
+    ModelObject *object = s.p.project.import("Own.stl", { block(30.) });
+    object->volumes[0]->name = object->volumes[0]->source.input_file = "Own.stl";
+    s.p.project.files["Own.stl"] = block(30.);
+    s.p.cut(object, 20.);
+    for (ModelObject *o : model.objects)
+        for (ModelVolume *v : o->volumes)
+            if (v->name == "Own.stl") {
+                v->name = "renamed";
+                v->source.input_file.clear();
+            }
+    s.store();
+    const auto file = boost::filesystem::path(s.aux) / CR::LinkSources / "own.stl", other = file.parent_path() / "other.stl";
+    for (const auto &f : { file, other })
+        REQUIRE(CR::write_solid(f.string(), block()));
+    CR::remove_unneeded_files(model);
+    CHECK(boost::filesystem::exists(file));
+    CHECK_FALSE(boost::filesystem::exists(other));
+}
+
 TEST_CASE("The stored mesh file proves where a part was", "[recut][links][store]")
 {
     Stored s;
@@ -620,4 +644,35 @@ TEST_CASE("The stored mesh file proves where a part was", "[recut][links][store]
     s.p.project.model.objects[0]->volumes[0]->source.mesh_offset = Vec3d(3., 3., 3.);
     s.update(48.);
     CHECK(same(in_world(*s.p.project.model.objects[0]), block(48.)));
+}
+
+TEST_CASE("A linked part that was split into its bodies", "[recut][links][split]")
+{
+    auto bodies = [](double z, double r) { return box({ 0., 0., 0. }, { 20., 30., z }) + moved(its_make_cylinder(r, 35., PI / 24.), Vec3d(60., 12., 0.)); };
+    Linked       p;
+    ModelObject *object = p.add("l_a", "a.stl", bodies(20., 6.));
+    const CR::SourceFiles all = p.project.files;
+    REQUIRE(p.project.split(object).size() == 2);
+    REQUIRE(p.project.recorded.can_refresh);
+    const auto found = CR::find_link(p.project.model, p.project.recipe.journal, p.links, "l_a");
+    REQUIRE(found.size() == 2);
+    CHECK(found[0].piece);
+
+    auto r = p.run({ p.update("l_a", "a.stl", bodies(26., 7.)) });
+    REQUIRE(r.size() == 1);
+    INFO(r[0].message);
+    CHECK(r[0].status == LinkStatus::Updated);
+    CHECK(r[0].pieces == 2);
+    CHECK(p.volume() == Approx(CR::mesh_volume(bodies(26., 7.))).epsilon(1e-4));
+    CHECK(p.link(0)["bind"]["pieces"].size() == 2);
+
+    // A new body becomes a part. The program has to hear of the object even when nothing else changed.
+    const auto more = bodies(26., 7.) + box({ 100., 0., 0. }, { 110., 10., 10. });
+    r               = p.run({ p.update("l_a", "a.stl", more) });
+    INFO(r[0].message);
+    CHECK(r[0].status == LinkStatus::Updated);
+    CHECK(object->volumes.size() == 3);
+    CHECK(p.changed == std::set<ObjectID> { object->id() });
+    CHECK(p.volume() == Approx(CR::mesh_volume(more)).epsilon(1e-4));
+    CHECK(CR::find_link(p.project.model, p.project.recipe.journal, p.links, "l_a").size() == 3);
 }

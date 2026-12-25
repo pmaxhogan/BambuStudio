@@ -2,6 +2,7 @@
 #include "recut_utils.hpp"
 #include "../changed_part_cases.hpp"
 
+#include "libslic3r/onslicer/OpenedFiles.hpp"
 #include "libslic3r/onslicer/RecutReload.hpp"
 #include "libslic3r/Utils.hpp"
 
@@ -21,9 +22,10 @@ struct Folder
     fs::path path { test_folder() };
     Folder() { fs::create_directories(path); set_temporary_dir(path.string()); }
     ~Folder() { boost::system::error_code ec; fs::remove_all(path, ec); }
+    std::string file(const std::string &name) const { return (path / name).make_preferred().string(); } // as the code returns it, also on Windows
     std::string write(const std::string &name, const indexed_triangle_set &its) const
     {
-        const fs::path file = (path / name).make_preferred(); // as the code returns it, also on Windows
+        const fs::path file = this->file(name);
         fs::create_directories(file.parent_path());
         REQUIRE(CR::write_solid(file.string(), its));
         return file.string();
@@ -122,6 +124,60 @@ TEST_CASE("Where a source is read from", "[reload][files]")
     fs::current_path(before);
 }
 
+TEST_CASE("The user is asked once for a file, not once per session", "[reload][files][untrusted]")
+{
+    // Imported from a folder, saved elsewhere, opened again the next day: this program has not opened the file since.
+    Folder            dir;
+    App               app;
+    const std::string project = dir.file("projects/one.3mf");
+    fs::create_directories(dir.path / "projects");
+    const std::string path = dir.file("cad/part.stl"), other = dir.file("cad/other.stl");
+    std::map<std::string, std::string> settings; // of this computer
+    const CR::PathMemory memory { [&](const std::string &key) { return settings.count(key) ? settings[key] : std::string(); }, [&](const std::string &key, const std::string &value) { settings[key] = value; } };
+
+    dir.write("cad/part.stl", block(40.));
+    Model        model; // as it is read from the project
+    ModelObject *object = model.add_object();
+    ModelVolume *volume = object->add_volume(TriangleMesh(block(40.)));
+    volume->source.input_file = path;
+    object->center_around_origin();
+    object->add_instance();
+    app.recipe.journal.id = "0a";
+    ModelObject *part     = app.model.add_object(*object);
+    CHECK_FALSE(CR::was_opened(path));
+    const auto live = app.cut(part, 2., CR::known_paths(memory, project, app.recipe.journal));
+    CHECK(app.sources.paths.empty()); // not read, but recorded
+    REQUIRE(app.recorded.can_refresh);
+
+    // The first reload finds nothing, so the user picks the file. It is the same as before.
+    const std::string      name   = app.recipe.journal.solids[0].file;
+    const std::vector<int> solids = { 0 };
+    CHECK(CR::find_source_file(memory, project, app.recipe.journal, name, solids).path.empty());
+    CHECK(CR::question(app.plan(name, path), app.recipe).ask == Ask::Unchanged);
+    CR::remember_path(memory, app.recipe.journal, solids, path);
+    CHECK(settings.size() == 1);
+
+    // From now on nobody asks: for a reload, also after the part changed, and for a second cut.
+    CHECK(CR::find_source_file(memory, project, app.recipe.journal, name, solids).path == path);
+    dir.write("cad/part.stl", block(43.));
+    REQUIRE(CR::apply_refresh(app.model, app.recipe, app.plan(name, path)).ok);
+    CHECK(CR::find_source_file(memory, project, app.recipe.journal, name, solids).path == path);
+    const auto known = CR::known_paths(memory, project, app.recipe.journal);
+    CHECK(known == std::map<std::string, std::string> { { "part.stl", path } });
+    CHECK(CR::file_of_part(path, project, known) == path);
+    // Only this file, and only for this project.
+    dir.write("cad/other.stl", block(41.));
+    CHECK(CR::file_of_part(other, project, known).empty());
+    CR::Journal another = app.recipe.journal;
+    another.id          = "0b";
+    CHECK(CR::known_paths(memory, project, another).empty());
+    // A file beside the project still wins, and a file that is gone is not remembered.
+    const std::string beside = dir.write("projects/part.stl", block(44.));
+    CHECK(CR::find_source_file(memory, project, app.recipe.journal, name, solids).path == beside);
+    CR::remember_path(memory, app.recipe.journal, solids, dir.file("cad/gone.stl"));
+    CHECK(settings.begin()->second == path);
+}
+
 TEST_CASE("A file from elsewhere is never applied without a question", "[reload][files]")
 {
     Folder            dir;
@@ -198,7 +254,7 @@ TEST_CASE("Cut, then reload the untouched file: nothing to do", "[reload]")
     const CR::RefreshPlan next = app.plan("part.stl", path);
     CHECK(next.level == Level::Silent);
     CHECK(CR::question(next, app.recipe).ask == Ask::Apply);
-    CHECK(CR::report(next, app.recipe) == "Reloaded part.stl: 2 cut pieces updated.");
+    CHECK(CR::report(next, app.recipe) == "Reloaded part.stl: 2 pieces updated.");
     CHECK(CR::apply_refresh(app.model, app.recipe, next).ok);
     CHECK(CR::question(app.plan("part.stl", path), app.recipe).ask == Ask::Unchanged);
 }
@@ -250,7 +306,7 @@ TEST_CASE("Two files with the same name are told apart", "[reload]")
     dir.write("two/part.stl", block(48., 12.));
     const CR::RefreshPlan plan = app.plan("part.stl~2", b);
     CHECK(plan.pieces.size() == 2);
-    CHECK(CR::report(plan, app.recipe) == "Reloaded part.stl: 2 cut pieces updated.");
+    CHECK(CR::report(plan, app.recipe) == "Reloaded part.stl: 2 pieces updated.");
 
     // The same file again keeps its name.
     app.cut(app.import(b), 1., { { "part.stl", a }, { "part.stl~2", b } });
