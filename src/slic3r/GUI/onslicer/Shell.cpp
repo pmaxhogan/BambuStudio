@@ -9,6 +9,7 @@
 
 #include "libslic3r/AppConfig.hpp"
 #include "libslic3r/PresetBundle.hpp"
+#include "libslic3r/onslicer/SharedPresets.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
 #include "slic3r/GUI/I18N.hpp"
 #include "slic3r/GUI/Notebook.hpp"
@@ -23,7 +24,9 @@ static bool s_normal_folder = false;
 std::string settings_folder(const std::string &upstream_default)
 {
     s_normal_folder = boost::nowide::getenv("ONSLICER_SETTINGS_ROOT") == nullptr;
-    return ::Onslicer::prepare_settings_folder(upstream_default);
+    const std::string folder = ::Onslicer::prepare_settings_folder(upstream_default);
+    Slic3r::Onslicer::set_presets_shared(::Onslicer::presets_are_linked());
+    return folder;
 }
 
 bool uses_normal_settings_folder() { return s_normal_folder; }
@@ -64,7 +67,7 @@ bool select_shared_presets(GUI_App &app)
     return true;
 }
 
-bool presets_are_shared() { return !::Onslicer::shared_preset_folder().empty(); }
+bool presets_are_shared() { return Slic3r::Onslicer::presets_shared(); }
 
 void add_onshape_tab(Notebook *tabs)
 {

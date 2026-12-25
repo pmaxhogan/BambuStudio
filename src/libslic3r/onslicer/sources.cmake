@@ -18,4 +18,6 @@ list(APPEND lisbslic3r_sources
     onslicer/RecutStore.cpp
     onslicer/RecutStore.hpp
     onslicer/RecutText.cpp
+    onslicer/SharedPresets.cpp
+    onslicer/SharedPresets.hpp
 )

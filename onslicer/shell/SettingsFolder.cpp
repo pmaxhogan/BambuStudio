@@ -40,6 +40,7 @@ static const char *const PARKED_NAME     = "user.own";
 static const char *const DEFAULT_PRESETS = "default";          // DEFAULT_USER_FOLDER_NAME
 
 static std::string s_shared_preset_folder;
+static bool        s_presets_linked = false;
 
 SettingsMode parse_settings_mode(const char *value, SettingsMode default_mode)
 {
@@ -333,14 +334,20 @@ std::string prepare_settings_folder(const std::string &upstream_default)
             unlink_presets(folders);
         else if (link_presets(folders) == LinkResult::Linked) {
             s_shared_preset_folder = stock_preset_folder(folders.stock);
-            import_settings_file(folders);
+            if (s_shared_preset_folder.empty())
+                unlink_presets(folders); // not known which presets are his: use the fork's own ones
+            else
+                import_settings_file(folders);
         }
     } catch (const std::exception &) {
         // The log is not open yet. The fork starts with what is in its own folder.
     }
+    s_presets_linked = is_link(folders.own / PRESETS_NAME);
     return folders.own.string();
 }
 
 const std::string &shared_preset_folder() { return s_shared_preset_folder; }
+
+bool presets_are_linked() { return s_presets_linked; }
 
 } // namespace Onslicer
