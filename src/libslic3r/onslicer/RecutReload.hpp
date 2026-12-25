@@ -70,7 +70,7 @@ enum class Ask {
     Apply,         // go ahead
     Confirm,       // show the text and ask
     Choose,        // the part moved in its file: plan with KeepPlane and with FollowPart, show choice(), and ask which
-    Override,      // refused, but the user may insist
+    Override,      // refused or in doubt, but the user may insist
     Refuse         // show the text
 };
 struct Question
@@ -89,8 +89,12 @@ struct Choice
     std::string keep, follow;                // warnings and pieces before and after
 };
 Choice      choice(const RefreshPlan &keep, const RefreshPlan &follow, const Recipe &recipe, const UsedFiles &files = {});
-// Lets a refused plan pass as a warning, after the user insisted. Plan again with the result.
-Options     overridden(Options options, const RefreshPlan &plan);
+// Lets what a plan refused or asked about pass as a warning, after the user insisted. Plan again with the result. The
+// question whether a moved part keeps its cut is not answered by that. With Level::Ask only what was asked passes: for
+// the plan of choice() that the user took, as its text says those things too.
+Options     overridden(Options options, const RefreshPlan &plan, Level highest = Level::Refuse);
+// The findings of one level, each line once.
+std::vector<std::string> lines_of(const RefreshPlan &plan, const Recipe &recipe, Level level);
 // "Reloaded bracket.stl: 2 cut pieces updated."
 std::string report(const RefreshPlan &plan, const Recipe &recipe);
 

@@ -1,0 +1,193 @@
+#include "LinkData.hpp"
+
+#include "Files.hpp"
+
+#include <algorithm>
+#include <boost/algorithm/string/case_conv.hpp>
+#include <boost/algorithm/string/predicate.hpp>
+#include <ctime>
+#include <set>
+
+using namespace Slic3r;
+
+namespace Onslicer {
+
+const char *const ProjectIdName = "OnslicerProjectId";
+
+static const std::string Schema = "onslicer.link/";
+
+Json triangle_set(const std::string &mesh_file)
+{
+    load_mesh_file(mesh_file); // says what is wrong
+    return Slic3r::Recut::mesh_fingerprint(mesh_file);
+}
+
+static std::string text_at(const Json &object, const char *key)
+{
+    const auto it = object.is_object() ? object.find(key) : object.end();
+    return object.is_object() && it != object.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+
+static const Json &child(const Json &object, const char *key)
+{
+    static const Json none;
+    return object.is_object() && object.contains(key) ? object.at(key) : none;
+}
+
+// Gives an object under the key, also when there is null or nothing.
+static Json &object_at(Json &object, const char *key)
+{
+    Json &out = object[key];
+    if (!out.is_object())
+        out = Json::object();
+    return out;
+}
+
+LinkData::LinkData(const std::string &text)
+{
+    if (text.empty())
+        return;
+    m_data = Json::parse(text, nullptr, false);
+    if (m_data.is_discarded())
+        throw Error("the link data is not JSON");
+    const std::string schema = text_at(m_data, "schema");
+    if (schema.compare(0, Schema.size(), Schema) != 0)
+        return;
+    if (schema != Schema + "1")
+        throw Error("the link data was made by a newer version: " + schema);
+    m_managed = true;
+    if (!m_data.contains("links"))
+        return;
+    if (!m_data["links"].is_array())
+        throw Error("the links in the link data are not a list");
+    std::set<std::string> ids, files;
+    for (const Json &l : m_data["links"]) {
+        const std::string id = text_at(l, "id");
+        // It becomes part of a file name.
+        if (id.empty() || !std::all_of(id.begin(), id.end(), [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'; }))
+            throw Error("a link has no usable id");
+        // Parts and recorded cuts are found by these names.
+        const std::string file = boost::algorithm::to_lower_copy(text_at(l, "mesh_file"));
+        if (!ids.insert(id).second || (!file.empty() && !files.insert(file).second))
+            throw Error("two links have the same id or the same mesh file: " + id);
+    }
+}
+
+std::string LinkData::project_id() const { return m_managed ? text_at(m_data, "project_id") : std::string(); }
+
+int LinkData::find(const PartRef &part) const
+{
+    if (!m_managed || part.guid.empty())
+        return m_managed ? find_file(part.name) : -1;
+    const Json &links = child(m_data, "links");
+    for (size_t i = 0; i < links.size(); ++i) {
+        const Json &bind = child(links[i], "bind");
+        for (const Json &guid : child(bind, "guids"))
+            if (guid.is_string() && boost::algorithm::iequals(guid.get<std::string>(), part.guid))
+                return int(i);
+        for (const Json &piece : child(bind, "pieces"))
+            if (boost::algorithm::iequals(text_at(piece, "guid"), part.guid))
+                return int(i);
+    }
+    return find_file(part.name);
+}
+
+int LinkData::find_file(const std::string &mesh_file) const
+{
+    const Json &links = child(m_data, "links");
+    if (m_managed && !mesh_file.empty())
+        for (size_t i = 0; i < links.size(); ++i)
+            if (boost::algorithm::iequals(text_at(links[i], "mesh_file"), mesh_file))
+                return int(i);
+    return -1;
+}
+
+int LinkData::find_key(const std::string &id_or_mesh_file) const
+{
+    for (int i = 0; i < count(); ++i)
+        if (id(i) == id_or_mesh_file)
+            return i;
+    return find_file(id_or_mesh_file);
+}
+
+std::string LinkData::id(int link) const { return link < 0 ? std::string() : text_at(m_data.at("links").at(size_t(link)), "id"); }
+
+std::string LinkData::source_entry(int link) const { return link < 0 ? std::string() : text_at(child(m_data.at("links").at(size_t(link)), "applied"), "src_entry"); }
+
+std::string LinkData::mesh_file(int link) const { return link < 0 ? std::string() : text_at(m_data.at("links").at(size_t(link)), "mesh_file"); }
+
+Json LinkData::applied_fingerprint(int link) const { return link < 0 ? Json() : child(child(m_data.at("links").at(size_t(link)), "applied"), "fp"); }
+
+std::string LinkData::new_source_entry(int link) const { return "Auxiliaries/Onshape/src/" + id(link) + ".stl"; }
+
+bool LinkData::inherit_source_entries(const LinkData &before)
+{
+    bool any = false;
+    for (int i = 0; i < count(); ++i) {
+        const std::string id = this->id(i);
+        for (int old = 0; old < before.count(); ++old)
+            if (source_entry(i).empty() && before.id(old) == id && !before.source_entry(old).empty()) {
+                object_at(link(i), "applied")["src_entry"] = before.source_entry(old);
+                any = true;
+            }
+    }
+    return any;
+}
+
+static std::string utc_now()
+{
+    char              text[32];
+    const std::time_t now = std::time(nullptr);
+    std::strftime(text, sizeof(text), "%Y-%m-%dT%H:%M:%SZ", std::gmtime(&now));
+    return text;
+}
+
+void LinkData::set_applied(int link, const Json &fingerprint, const Vec3d &center, const std::string &source_entry, const std::string &by, bool forget_revision)
+{
+    Json &applied = object_at(this->link(link), "applied");
+    if (forget_revision) {
+        for (const char *key : { "sig", "sig16", "mid", "exported_at" })
+            applied[key] = nullptr;
+        applied["applied_at"] = utc_now();
+        applied["by"]         = by;
+    }
+    // A caller that knows the revision may leave these two to us.
+    if (text_at(applied, "applied_at").empty())
+        applied["applied_at"] = utc_now();
+    if (text_at(applied, "by").empty())
+        applied["by"] = by;
+    applied["cad_center"] = to_json(center);
+    applied["fp"]         = fingerprint;
+    applied["src_entry"]  = source_entry.empty() ? Json() : Json(source_entry);
+}
+
+void LinkData::restore(int link, const LinkData &before)
+{
+    const int old = before.find_key(id(link));
+    if (old >= 0)
+        this->link(link) = before.m_data.at("links").at(size_t(old));
+    else
+        for (const char *key : { "sig", "sig16", "mid", "exported_at", "applied_at", "by" })
+            object_at(this->link(link), "applied")[key] = nullptr;
+}
+
+void LinkData::bind(int link, const std::vector<PartRef> &parts)
+{
+    Json guids = Json::array(), names = Json::array();
+    for (const PartRef &p : parts) {
+        if (!p.guid.empty() && std::find(guids.begin(), guids.end(), Json(p.guid)) == guids.end())
+            guids.push_back(p.guid);
+        if (std::find(names.begin(), names.end(), Json(p.name)) == names.end())
+            names.push_back(p.name);
+    }
+    Json &bind           = object_at(this->link(link), "bind");
+    bind["guids"]        = guids;
+    if (!names.empty() || !bind.contains("object_names"))
+        bind["object_names"] = names;
+    if (!bind.contains("pieces"))
+        bind["pieces"] = Json::array();
+}
+
+void LinkData::bind_pieces(int link, const Json &pieces) { object_at(this->link(link), "bind")["pieces"] = pieces; }
+
+} // namespace Onslicer

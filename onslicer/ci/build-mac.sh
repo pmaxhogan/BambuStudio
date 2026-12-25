@@ -110,6 +110,7 @@ case "${1:-}" in
     exe="$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")"
     help="$("$app/Contents/MacOS/$exe" --help)"
     head -n 5 <<< "$help"
+    onslicer/ci/check-helpers.sh "$app/Contents/Helpers"
     # The app downloads the proprietary network plugin at run time. Never pack it.
     if find "$app" | grep -iE 'bambu_networking|BambuSource'; then
       echo "::error::The package contains the proprietary network plugin."

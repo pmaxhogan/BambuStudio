@@ -1,0 +1,1147 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>onslicer</title>
+    <style>
+      :root {
+        --bg: #16181d;
+        --panel: #1f2229;
+        --panel-2: #262a33;
+        --border: #333845;
+        --text: #e8eaf0;
+        --muted: #9aa1b0;
+        --accent: #00ae42;
+        --accent-2: #00c94d;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font:
+          15px/1.5 "Segoe UI",
+          system-ui,
+          sans-serif;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 14px 22px;
+        border-bottom: 1px solid var(--border);
+        position: sticky;
+        top: 0;
+        background: var(--bg);
+        z-index: 5;
+      }
+      header h1 {
+        font-size: 18px;
+        margin: 0;
+        font-weight: 600;
+      }
+      header h1 span {
+        color: var(--accent);
+      }
+      #meta {
+        color: var(--muted);
+        font-size: 12.5px;
+        margin-left: auto;
+        text-align: right;
+      }
+      button {
+        background: var(--panel-2);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 7px;
+        padding: 6px 13px;
+        font: inherit;
+        font-size: 13.5px;
+        cursor: pointer;
+      }
+      button:hover {
+        border-color: var(--muted);
+      }
+      button.primary {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #fff;
+        font-weight: 600;
+      }
+      button.primary:hover {
+        background: var(--accent-2);
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      #autosave {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        font-size: 13.5px;
+        color: var(--muted);
+        cursor: pointer;
+        user-select: none;
+        white-space: nowrap;
+      }
+      #autosave input {
+        appearance: none;
+        position: relative;
+        width: 30px;
+        height: 17px;
+        margin: 0;
+        border-radius: 9px;
+        background: var(--panel-2);
+        border: 1px solid var(--border);
+        cursor: pointer;
+        transition: background 0.12s;
+      }
+      #autosave input::after {
+        content: "";
+        position: absolute;
+        top: 2px;
+        left: 2px;
+        width: 11px;
+        height: 11px;
+        border-radius: 50%;
+        background: var(--muted);
+        transition: transform 0.12s;
+      }
+      #autosave input:checked {
+        background: var(--accent);
+        border-color: var(--accent);
+      }
+      #autosave input:checked::after {
+        background: #fff;
+        transform: translateX(13px);
+      }
+      #autosave input:focus-visible {
+        outline: 2px solid var(--accent-2);
+        outline-offset: 2px;
+      }
+      #autosave:has(input:checked) {
+        color: var(--text);
+      }
+      #search,
+      #dlg-filter {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        color: var(--text);
+        border-radius: 7px;
+        padding: 6px 12px;
+        font: inherit;
+        font-size: 13.5px;
+        width: 220px;
+      }
+      #dlg-filter {
+        width: 180px;
+        background: var(--panel-2);
+        padding: 5px 10px;
+        font-size: 13px;
+      }
+      #note {
+        max-width: 1400px;
+        margin: 14px auto 0;
+        padding: 10px 22px;
+      }
+      #note .inner {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 9px;
+        padding: 10px 14px;
+        color: var(--muted);
+        font-size: 12.5px;
+        line-height: 1.65;
+      }
+      #note-close {
+        float: right;
+        margin-left: 12px;
+        padding: 0 6px;
+      }
+      #note b {
+        color: var(--text);
+        font-weight: 600;
+      }
+      #update-banner {
+        max-width: 1400px;
+        margin: 14px auto 0;
+        padding: 0 22px;
+        display: none;
+      }
+      #update-banner .inner {
+        background: var(--panel);
+        border: 1px solid var(--accent);
+        border-radius: 9px;
+        padding: 10px 14px;
+        font-size: 13.5px;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+      }
+      .embedded .own-window,
+      .embedded #slicer-banner,
+      .embedded #pick-library,
+      .embedded h1 {
+        /* Above the layout rules of single dialogs. */
+        display: none !important;
+      }
+      #grid[hidden] {
+        display: none;
+      }
+      #set-library {
+        flex: 1;
+        min-width: 0;
+      }
+      #views {
+        display: flex;
+        gap: 4px;
+      }
+      #views button {
+        background: none;
+        border-color: transparent;
+        color: var(--muted);
+      }
+      #views button.on {
+        background: var(--panel-2);
+        border-color: var(--border);
+        color: var(--text);
+      }
+      #update-count {
+        margin-left: 6px;
+        padding: 0 7px;
+        border-radius: 9px;
+        background: #f1c40f;
+        color: #16181d;
+        font-size: 12px;
+        font-weight: 600;
+      }
+      #projects {
+        max-width: 1100px;
+        margin: 0 auto;
+        padding: 20px 22px;
+      }
+      #no-projects {
+        padding: 60px 0;
+        text-align: center;
+        color: var(--muted);
+      }
+      #doc-filter {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 12px;
+        color: var(--muted);
+      }
+      #doc-filter[hidden] {
+        display: none;
+      }
+      .project {
+        display: flex;
+        gap: 14px;
+        margin-bottom: 12px;
+        padding: 12px;
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+      }
+      .project img,
+      .project .noimg {
+        flex: none;
+        width: 110px;
+        height: 84px;
+        object-fit: contain;
+        border-radius: 7px;
+        background: var(--panel-2);
+        color: var(--muted);
+        font-size: 12px;
+        line-height: 84px;
+        text-align: center;
+      }
+      .project-main {
+        flex: 1;
+        min-width: 0;
+      }
+      .project-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+      .project .name {
+        font-weight: 600;
+      }
+      .project .date,
+      .project .hint {
+        color: var(--muted);
+        font-size: 12.5px;
+      }
+      .project .error {
+        color: #e74c3c;
+        font-size: 13px;
+      }
+      .project .links {
+        margin: 8px 0 0;
+        padding: 0;
+        list-style: none;
+        font-size: 13px;
+      }
+      .project .links li {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        padding: 3px 0;
+      }
+      .project .link {
+        padding: 0;
+        border: 0;
+        background: none;
+        color: var(--muted);
+        font-size: 12.5px;
+        text-decoration: underline;
+      }
+      #project-problems {
+        margin-bottom: 12px;
+        color: #e74c3c;
+        font-size: 13px;
+        white-space: pre-line;
+      }
+      #question-parts dt {
+        margin-top: 8px;
+        font-weight: 600;
+      }
+      #question-parts dd {
+        margin: 2px 0 0;
+        color: var(--muted);
+        font-size: 13px;
+      }
+      .project-actions {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .chip {
+        padding: 1px 8px;
+        border: 1px solid var(--border);
+        border-radius: 9px;
+        color: var(--muted);
+        font-size: 11.5px;
+        white-space: nowrap;
+      }
+      .chip.updateAvailable {
+        border-color: #f1c40f;
+        color: #f1c40f;
+      }
+      .chip.sourceMissing {
+        border-color: #e74c3c;
+        color: #e74c3c;
+      }
+      .card .in-projects {
+        padding: 0;
+        border: 0;
+        background: none;
+        color: var(--accent-2);
+        font-size: 12px;
+        text-decoration: underline;
+      }
+      #grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+        gap: 14px;
+        padding: 20px 22px;
+        max-width: 1400px;
+        margin: 0 auto;
+      }
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        overflow: hidden;
+        cursor: pointer;
+        transition:
+          border-color 0.12s,
+          transform 0.12s;
+      }
+      .card:hover {
+        border-color: var(--accent);
+        transform: translateY(-1px);
+      }
+      .card img {
+        width: 100%;
+        aspect-ratio: 300/170;
+        object-fit: cover;
+        display: block;
+        background: #fff;
+      }
+      .card .noimg {
+        width: 100%;
+        aspect-ratio: 300/170;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: var(--muted);
+        background: var(--panel-2);
+      }
+      .card .info {
+        padding: 10px 12px;
+      }
+      .card .name {
+        font-weight: 600;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .card .date,
+      .card .sub {
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .card .sub {
+        overflow-wrap: anywhere;
+      }
+      .card .desig {
+        color: var(--accent);
+        font-size: 13px;
+        font-weight: 600;
+        overflow-wrap: anywhere;
+      }
+      dialog {
+        background: var(--panel);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 0;
+        width: min(560px, 92vw);
+      }
+      dialog::backdrop {
+        background: rgba(0, 0, 0, 0.55);
+      }
+      .dlg-head {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 14px 18px;
+        border-bottom: 1px solid var(--border);
+      }
+      .dlg-head h2 {
+        font-size: 16px;
+        margin: 0;
+        flex: 1;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .dlg-body {
+        padding: 10px 18px 16px;
+        max-height: 60vh;
+        overflow-y: auto;
+      }
+      #dlg {
+        width: min(1100px, 94vw);
+      }
+      #dlg .dlg-body {
+        max-height: 76vh;
+        padding-top: 16px;
+      }
+      .dgrid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+        gap: 12px;
+      }
+      .folder {
+        grid-column: 1 / -1;
+      }
+      .folder > .dgrid {
+        margin: 10px 0 4px 9px;
+        padding-left: 14px;
+        border-left: 2px solid var(--border);
+      }
+      .folder-head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        text-align: left;
+        padding: 7px 10px;
+        font-size: 14px;
+      }
+      .folder-head .caret::before {
+        content: "\25b8";
+        display: inline-block;
+        width: 10px;
+      }
+      .folder.open > .folder-head .caret::before {
+        content: "\25be";
+      }
+      .folder-head svg {
+        color: var(--muted);
+        flex: none;
+      }
+      .folder-head .fname {
+        flex: 1;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .folder-head .count {
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .pgrid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+        gap: 10px;
+      }
+      .card.item {
+        cursor: default;
+        display: flex;
+        flex-direction: column;
+      }
+      .card.item:hover {
+        border-color: var(--border);
+        transform: none;
+      }
+      .card.item.clickable {
+        cursor: pointer;
+      }
+      .card.item.clickable:hover,
+      .card.item.open {
+        border-color: var(--accent);
+      }
+      .card.dim .thumb {
+        opacity: 0.55;
+      }
+      .card.dim .name {
+        color: var(--muted);
+      }
+      .card .thumb {
+        position: relative;
+      }
+      .card .badge {
+        position: absolute;
+        top: 6px;
+        left: 6px;
+        font-size: 11px;
+        background: rgba(22, 24, 29, 0.82);
+        border-radius: 5px;
+        padding: 1px 7px;
+        white-space: nowrap;
+      }
+      .card.item .info {
+        padding: 8px 10px 6px;
+        flex: 1;
+      }
+      .card .actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 0 10px 10px;
+      }
+      .card .actions .grow {
+        flex: 1;
+      }
+      .card .actions button {
+        padding: 4px 10px;
+        font-size: 12.5px;
+      }
+      .card .actions .save {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 5px 8px;
+      }
+      .card .actions .save svg {
+        display: block;
+      }
+      .card .actions .save.stale {
+        color: #f1c40f;
+        border-color: #f1c40f;
+        background: rgba(241, 196, 15, 0.12);
+      }
+      .parts {
+        grid-column: 1 / -1;
+        background: var(--bg);
+        border: 1px solid var(--accent);
+        border-radius: 10px;
+        padding: 12px;
+      }
+      .card .actions .pair {
+        display: inline-flex;
+        gap: 6px;
+      }
+      .card .configure {
+        display: block;
+        max-width: 100%;
+        margin-top: 3px;
+        padding: 0;
+        border: 0;
+        background: none;
+        color: var(--muted);
+        font-size: 12px;
+        text-align: left;
+        text-decoration: underline;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .card .configure.on {
+        color: var(--accent-2);
+      }
+      .config {
+        grid-column: 1 / -1;
+        background: var(--bg);
+        border: 1px solid var(--accent);
+        border-radius: 10px;
+        padding: 12px;
+      }
+      .config-form {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+        gap: 10px 18px;
+        font-size: 13px;
+      }
+      .config-form .field {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        color: var(--muted);
+      }
+      .config-form .control {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-height: 34px;
+      }
+      .config-form select,
+      .config-form input[type="text"] {
+        flex: 1;
+        min-width: 0;
+        background: var(--panel-2);
+        border: 1px solid var(--border);
+        color: var(--text);
+        border-radius: 7px;
+        padding: 6px 10px;
+        font: inherit;
+      }
+      .config-form .hint,
+      .config-form .error,
+      .config-actions {
+        grid-column: 1 / -1;
+      }
+      .config-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        color: var(--muted);
+      }
+      .parts .card {
+        background: var(--panel);
+      }
+      .parts .card .name {
+        font-size: 13.5px;
+      }
+      .dlg-note {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 10px;
+        padding: 12px 4px 2px;
+        color: var(--muted);
+        font-size: 12.5px;
+      }
+      .dlg-note button {
+        font-size: 12px;
+        padding: 4px 9px;
+      }
+      dialog.form .dlg-body {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      #send-parts {
+        max-height: 34vh;
+        overflow-y: auto;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 4px 10px;
+        margin: 6px 0 4px;
+      }
+      #send-all-row,
+      #send-parts label {
+        display: flex;
+        flex-direction: row;
+        gap: 8px;
+        align-items: center;
+        margin: 5px 0;
+        color: var(--text);
+        overflow-wrap: anywhere;
+      }
+      #send-all-row input,
+      #send-parts input {
+        width: auto;
+      }
+      .send-actions {
+        display: flex;
+        gap: 8px;
+        margin-top: 14px;
+      }
+      #send .error,
+      #toast {
+        white-space: pre-line;
+      }
+      dialog.form label {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        font-size: 13px;
+        color: var(--muted);
+      }
+      dialog.form input,
+      dialog.form select,
+      dialog.form textarea {
+        background: var(--panel-2);
+        border: 1px solid var(--border);
+        color: var(--text);
+        border-radius: 7px;
+        padding: 7px 11px;
+        font: inherit;
+        font-size: 13.5px;
+      }
+      #settings textarea {
+        resize: vertical;
+      }
+      #settings h3 {
+        font-size: 14px;
+        font-weight: 600;
+        margin: 4px 0 0;
+        color: var(--text);
+      }
+      #settings h3 ~ h3 {
+        border-top: 1px solid var(--border);
+        padding-top: 14px;
+        margin-top: 6px;
+      }
+      #settings .mode-fields {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      dialog.form .row {
+        display: flex;
+        gap: 8px;
+      }
+      dialog.form .row input,
+      dialog.form .row select {
+        flex: 1;
+        min-width: 0;
+      }
+      #settings .path {
+        word-break: break-all;
+      }
+      dialog.form .error {
+        color: #e74c3c;
+        font-size: 13px;
+      }
+      #check-banner,
+      #slicer-banner {
+        max-width: 1400px;
+        margin: 14px auto 0;
+        padding: 0 22px;
+      }
+      #check-banner .inner,
+      #slicer-banner .inner {
+        background: var(--panel);
+        border: 1px solid #c0392b;
+        border-radius: 9px;
+        padding: 10px 14px;
+        font-size: 13.5px;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+      }
+      #check-banner .inner span,
+      #slicer-banner .inner span {
+        flex: 1;
+      }
+      #settings .hint {
+        font-size: 12px;
+        color: var(--muted);
+        line-height: 1.5;
+      }
+      #tracked summary {
+        cursor: pointer;
+        font-size: 13px;
+      }
+      #tracked-list {
+        max-height: 260px;
+        overflow-y: auto;
+        margin-top: 8px;
+      }
+      #tracked-list .item {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 4px 0;
+        font-size: 13px;
+      }
+      #tracked-list .item span {
+        flex: 1;
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+      #tracked-list .gone span {
+        color: #e74c3c;
+      }
+      #settings .hint a {
+        color: var(--accent);
+      }
+      #toast {
+        position: fixed;
+        bottom: 22px;
+        left: 50%;
+        transform: translateX(-50%);
+        background: var(--panel-2);
+        border: 1px solid var(--border);
+        border-radius: 9px;
+        padding: 10px 18px;
+        font-size: 14px;
+        opacity: 0;
+        transition: opacity 0.2s;
+        pointer-events: none;
+        z-index: 20;
+      }
+      #toast.show {
+        opacity: 1;
+      }
+      #toast.err {
+        border-color: #c0392b;
+      }
+      .spin {
+        display: inline-block;
+        width: 13px;
+        height: 13px;
+        border: 2px solid var(--muted);
+        border-top-color: transparent;
+        border-radius: 50%;
+        animation: sp 0.7s linear infinite;
+        vertical-align: -2px;
+      }
+      @keyframes sp {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      #empty {
+        color: var(--muted);
+        text-align: center;
+        padding: 60px 20px;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>on<span>slicer</span></h1>
+      <nav id="views">
+        <button id="view-docs" class="on">Documents</button>
+        <button id="view-projects">Projects<span id="update-count" hidden></span></button>
+      </nav>
+      <label
+        id="autosave"
+        title="Re-export every saved or printed file whose tab changed in Onshape, overwriting it in place. onslicer looks every minute or so; with API keys only when you click Refresh in Projects"
+      >
+        <input id="autosave-toggle" type="checkbox" role="switch" />
+        Auto-save
+      </label>
+      <input
+        id="search"
+        type="search"
+        placeholder="Filter, or paste a link..."
+        title="Filters the list. The link of a tab in Onshape opens that tab here"
+      />
+      <button
+        id="refresh"
+        title="Fetch new/changed documents (usually 1 API call, plus 1 per changed thumbnail). Shift+click: full re-list, also drops deleted docs"
+      >
+        &#x27F3; Refresh
+      </button>
+      <button id="open-settings" title="Settings">&#x2699;</button>
+      <div id="meta"></div>
+    </header>
+
+    <div id="slicer-banner" hidden>
+      <div class="inner">
+        <span
+          ><b>No slicer found.</b> Install one (Bambu Studio, OrcaSlicer, PrusaSlicer, ...) and
+          rescan, or pick its executable with Other... in Settings. Saving still works.</span
+        >
+        <button id="slicer-banner-settings" class="primary">Open settings</button>
+      </div>
+    </div>
+
+    <div id="check-banner" hidden>
+      <div class="inner">
+        <span id="check-text"></span>
+        <button id="check-start" class="primary">Open the check</button>
+        <button id="check-here" hidden>Try in a separate window</button>
+        <button id="check-cancel">Not now</button>
+      </div>
+    </div>
+
+    <div id="update-banner">
+      <div class="inner">
+        <span id="update-text">Update installed.</span>
+        <button id="update-restart" class="primary">Restart now</button>
+      </div>
+    </div>
+
+    <div id="note">
+      <div class="inner">
+        <button id="note-close" title="Hide this for good" aria-label="Hide">&#x2715;</button>
+        <b>When to refresh:</b>
+        <b>Edited a part's geometry?</b> Nothing - Print always exports live from Onshape. &middot;
+        <b>Created or edited a document?</b> &#x27F3; Refresh up top - changed docs then refetch
+        their tabs when opened. &middot; <b>Still missing a part or tab?</b> &#x27F3; inside that
+        document's dialog. &middot; <b>Deleted a document?</b> Shift+click &#x27F3; Refresh for a
+        full re-list.
+      </div>
+    </div>
+
+    <div id="grid"></div>
+    <div id="projects" hidden>
+      <div id="doc-filter" hidden>
+        <span></span>
+        <button aria-label="Show all projects">&#x2715;</button>
+      </div>
+      <div id="project-problems" class="error" hidden></div>
+      <div id="project-list"></div>
+      <div id="no-projects" hidden></div>
+    </div>
+    <div id="empty" hidden>No documents. Hit &#x27F3; Refresh to fetch from Onshape.</div>
+
+    <dialog id="dlg">
+      <div class="dlg-head">
+        <h2 id="dlg-title"></h2>
+        <button id="dlg-projects" hidden></button>
+        <input
+          id="dlg-filter"
+          type="text"
+          placeholder="Filter tabs & parts&hellip;"
+          autocomplete="off"
+          spellcheck="false"
+          title="Matches tab names, and part names in part studios whose parts have been listed (&#x25B8; parts)"
+        />
+        <button
+          id="dlg-refresh"
+          title="Re-fetch tabs (1 API call, plus 1 per changed thumbnail shown); keeps part lists of unchanged part studios. Shift+click: also drop every cached part list"
+        >
+          &#x27F3;
+        </button>
+        <button id="dlg-close">&#x2715;</button>
+      </div>
+      <div class="dlg-body" id="dlg-body"></div>
+    </dialog>
+
+    <dialog id="send" class="form">
+      <div class="dlg-head">
+        <h2 id="send-title"></h2>
+        <button id="send-close" aria-label="Close">&#x2715;</button>
+      </div>
+      <form class="dlg-body" id="send-form">
+        <label id="send-all-row"><input id="send-all" type="checkbox" /> All parts</label>
+        <div id="send-parts"></div>
+        <label>
+          Project
+          <select id="send-target"></select>
+        </label>
+        <label id="send-name-row">
+          Name
+          <input id="send-name" type="text" autocomplete="off" spellcheck="false" />
+        </label>
+        <label id="send-template-row">
+          Printer and print settings
+          <select id="send-template"></select>
+        </label>
+        <label id="send-file-row" hidden>
+          Project file to take them from
+          <span class="row">
+            <input id="send-file" type="text" autocomplete="off" spellcheck="false" />
+            <button id="send-pick" type="button">Choose...</button>
+          </span>
+        </label>
+        <div id="send-error" class="error" hidden></div>
+        <div class="send-actions">
+          <button id="send-open" type="submit" class="primary"></button>
+          <button id="send-only" type="button"></button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="question" class="form">
+      <div class="dlg-head">
+        <h2 id="question-title"></h2>
+        <button id="question-close" aria-label="Close">&#x2715;</button>
+      </div>
+      <div class="dlg-body">
+        <div id="question-text"></div>
+        <div id="question-parts"></div>
+        <div class="send-actions">
+          <button id="question-0" class="primary"></button>
+          <button id="question-1"></button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="settings" class="form">
+      <div class="dlg-head">
+        <h2>Settings</h2>
+        <button id="settings-close">&#x2715;</button>
+      </div>
+      <div class="dlg-body">
+        <h3>Onshape sign-in</h3>
+        <label
+          >Sign in with
+          <select id="set-mode">
+            <option value="password">Email + password</option>
+            <option value="session">Browser session</option>
+            <option value="apiKey">API keys (limited number of calls)</option>
+          </select>
+        </label>
+        <div class="mode-fields" data-mode="password">
+          <div class="hint">
+            Not for accounts with two-factor or company sign-in: use the browser session for those.
+          </div>
+          <label
+            >Email
+            <input id="set-username" type="email" autocomplete="off" spellcheck="false" />
+          </label>
+          <label
+            >Password
+            <input id="set-password" type="password" autocomplete="off" placeholder="password" />
+          </label>
+        </div>
+        <div class="mode-fields" data-mode="session">
+          <div class="hint">
+            Paste the Cookie header of a request to cad.onshape.com from your browser's developer
+            tools while signed in.
+          </div>
+          <label
+            >Session cookie
+            <textarea
+              id="set-session"
+              rows="3"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="cookie"
+            ></textarea>
+          </label>
+        </div>
+        <div class="mode-fields" data-mode="apiKey">
+          <div class="hint">
+            Only for accounts that cannot sign in the other ways. Create an API key in the
+            <a href="https://cad.onshape.com/appstore/dev-portal" target="_blank" rel="noreferrer"
+              >Onshape developer portal</a
+            >.
+          </div>
+          <label
+            >Access key
+            <input
+              id="set-access"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="on_&hellip;"
+            />
+          </label>
+          <label
+            >Secret key
+            <input id="set-secret" type="password" autocomplete="off" placeholder="secret" />
+          </label>
+          <label
+            >API calls a year your Onshape plan allows
+            <input id="set-limit" type="number" min="1" step="1" />
+          </label>
+          <div id="key-usage" class="hint"></div>
+          <div class="hint">
+            Only calls made with API keys use this up (2,500 per user on Free, 5,000 on
+            Professional). To leave them for your exports, onslicer looks for changes only when you
+            click Refresh. The count is this computer's own: if you use keys on more than one, enter
+            each one's share of the limit. Onshape's count:
+            <a href="https://cad.onshape.com/user/developer" target="_blank" rel="noreferrer"
+              >cad.onshape.com/user/developer</a
+            >.
+          </div>
+        </div>
+        <div class="hint">
+          Secrets are stored in the Windows Credential Manager or the macOS Keychain and only ever
+          sent to onshape.com.
+        </div>
+        <div id="set-error" class="error" hidden></div>
+        <div><button id="settings-save" class="primary">Save</button></div>
+
+        <h3 class="own-window">Slicer</h3>
+        <label class="own-window"
+          >Open prints in
+          <span class="row">
+            <select id="set-slicer"></select>
+            <button
+              id="slicer-rescan"
+              title="Scan the install locations of common slicers again"
+              aria-label="Rescan for slicers"
+            >
+              &#x27F3;
+            </button>
+          </span>
+        </label>
+        <div id="slicer-path" class="hint path own-window"></div>
+        <div id="slicer-error" class="error own-window" hidden></div>
+
+        <h3>Projects</h3>
+        <label
+          >Folder
+          <span class="row">
+            <input id="set-library" readonly />
+            <button id="pick-library">Change...</button>
+          </span>
+        </label>
+        <label
+          >When a part changed in Onshape
+          <select id="set-updates">
+            <option value="onClick">Fetch it, and update the project when I click</option>
+            <option value="automatic">Fetch it and update the project</option>
+            <option value="manual">Do nothing until I ask</option>
+          </select>
+        </label>
+        <div id="checks" class="hint"></div>
+        <label id="set-objects-row" hidden
+          >Parts sent together become
+          <select id="set-objects">
+            <option value="perPart">One object each</option>
+            <option value="oneObject">One object with several parts</option>
+          </select>
+        </label>
+        <div id="projects-error" class="error" hidden></div>
+
+        <h3>Tracked exports</h3>
+        <div class="hint">
+          Every file you saved or printed is watched for changes in Onshape, and with Auto-save on,
+          kept up to date. Removing one here keeps its file.
+        </div>
+        <div><button id="open-exports">Open export folder</button></div>
+        <details id="tracked">
+          <summary id="tracked-summary"></summary>
+          <div id="tracked-list"></div>
+        </details>
+        <div id="tracked-error" class="error" hidden></div>
+      </div>
+    </dialog>
+
+    <div id="toast"></div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

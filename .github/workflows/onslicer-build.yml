@@ -245,6 +245,7 @@ jobs:
               exit 1
             fi
           fi
+          onslicer/ci/check-helpers.sh "$app"
           # The app downloads the proprietary network plugin at run time. Never pack it.
           if find "install-dir" | grep -iE 'bambu_networking|BambuSource'; then
             echo "::error::The package contains the proprietary network plugin."

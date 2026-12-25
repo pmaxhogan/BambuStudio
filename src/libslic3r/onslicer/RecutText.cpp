@@ -56,11 +56,13 @@ std::string describe(const Finding &f, const RefreshPlan &plan)
     case Reason::InferredAmbiguous: return "The piece fits the part in several ways, so its cut could be put in the wrong place.";
     case Reason::StockCutBroken: return "The original cut left a damaged mesh. The refresh repairs it.";
     case Reason::AnotherPart: return text("Only %.0f%% of the surface is near where it was. This may be another part, or it changed a lot.", percent) + size_change(f, plan);
+    case Reason::LargeChange: return text("The part changed a lot: only %.0f%% of its surface is near where it was. The cut may no longer suit it.", percent) + size_change(f, plan);
     case Reason::SurfaceChanged: return text("%.0f%% of the old surface changed.", percent) + size_change(f, plan);
     case Reason::PartGrew: return text("The change was taken as the part growing by %.2f mm, not as a move. The cut stayed in place.", f.value);
     case Reason::PartMoved: return text("The part moved by %.2f mm in its CAD file.", f.value);
     case Reason::NewBodies: return text("New separate bodies in the file: %.0f.", f.value);
     case Reason::BodyMissing: return text("Bodies that are no longer in the file: %.0f.", f.value);
+    case Reason::BodyNotFound: return "It cannot be told which body of the new file this part is.";
     case Reason::SourceNotClosed: return text("The new part is not closed. Open edges: %.0f.", f.value);
     case Reason::OldSourceMissing: return "The project lost its copy of the old part, so the change could only be judged by the pieces.";
     case Reason::PieceEdited: return "The piece was changed after the cut. A refresh would lose that change.";

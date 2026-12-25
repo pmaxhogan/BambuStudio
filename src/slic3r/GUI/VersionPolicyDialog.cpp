@@ -4,6 +4,7 @@
  */
 
 #include "VersionPolicyDialog.hpp"
+#include "onslicer/UpdateActions.hpp" // fork code
 
 #include <cctype>
 #include <sstream>
@@ -491,7 +492,7 @@ void VersionPolicyDialog::UpdateByPolicyHits(const PolicyCheckResult &result)
     const wxString foreground = html_color(ThemeColor::TextMuted);
     const wxString link       = html_color(ThemeColor::Link);
     m_body->SetPage("<html><body bgcolor=\"" + background + "\" text=\"" + foreground + "\" link=\"" + link + "\">" +
-                    from_u8(build_html(result.all_hits)) + "</body></html>");
+                    from_u8(build_html(result.all_hits)) + Onslicer::policy_note() + "</body></html>"); // fork code
 
     Layout();
     Fit();

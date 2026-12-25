@@ -1,0 +1,273 @@
+#include <catch2/catch.hpp>
+
+#include "fixtures.hpp"
+
+#include "onslicer/Create.hpp"
+#include "onslicer/Inspect.hpp"
+#include "onslicer/LinkData.hpp"
+
+using namespace Fixtures;
+
+namespace {
+
+Json make_link(const std::string &id, const std::string &mesh_file)
+{
+    return Json{ { "id", id }, { "future", Json{ { "kept", 1 } } }, { "source", { { "part_id", "JHD" } } }, { "mesh_file", mesh_file },
+                 { "applied", { { "sig", "e:1" }, { "sig16", "0011223344556677" }, { "mid", "m1" }, { "exported_at", "2027-01-01T00:00:00Z" } } } };
+}
+
+std::string link_data(const std::vector<Json> &links) { return Json{ { "schema", "onslicer.link/1" }, { "project_id", "p_7k2m" }, { "unknown", true }, { "links", links } }.dump(); }
+
+Json links_of(const std::string &project) { return Json::parse(Project(project).zip().read(LinkDataEntry)); }
+
+} // namespace
+
+TEST_CASE("The fingerprint does not depend on the order of the triangles", "[onslicer][links]")
+{
+    const auto           a = bracket();
+    indexed_triangle_set b = a;
+    std::reverse(b.indices.begin(), b.indices.end());
+    for (Vec3i &t : b.indices)
+        t = Vec3i(t[1], t[2], t[0]);
+    CHECK(triangle_set_hash(a) == triangle_set_hash(b));
+    std::swap(b.indices[0][0], b.indices[0][1]); // turned over
+    CHECK(triangle_set_hash(a) != triangle_set_hash(b));
+
+    // One triangle, by hand: the corner with the lowest bytes first, floats in little-endian.
+    indexed_triangle_set one;
+    one.vertices = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+    one.indices  = { { 0, 1, 2 } };
+    const std::string I("\x00\x00\x80\x3f", 4), O(4, '\0');
+    CHECK(triangle_set_hash(one) == sha256(O + O + I + I + O + O + O + I + O).substr(0, 32));
+
+    // A triangle that faces the wrong way counts in the file, and is turned over in the project.
+    const Folder         folder;
+    indexed_triangle_set wrong = a;
+    std::swap(wrong.indices[0][0], wrong.indices[0][1]);
+    const Json fp = triangle_set(folder.stl("a.stl", a)), other = triangle_set(folder.stl("wrong.stl", wrong));
+    CHECK(fp["cad"] == triangle_set_hash(a));
+    CHECK(other["cad"] == triangle_set_hash(wrong));
+    CHECK(other["local"] == fp["local"]);
+    CHECK(fp["tris"] == a.indices.size());
+    CHECK(fp["verts"] == 12);
+    CHECK(fp["volume"].get<double>() == Approx((40 * 6 + 8 * 19) * 10));
+    CHECK(fp["bbox_min"] == Json::array({ 3., 5., 7. }));
+}
+
+TEST_CASE("Links of a new and of an updated project", "[onslicer][links]")
+{
+    const Folder      folder;
+    const auto        cube = block({ 0, 0, 0 }, { 20, 30, 10 });
+    const std::string base = make_project(folder, "template.3mf", { { "old", { { "old.stl", cube } }, { place({ 50, 50, 5 }) } } });
+    CreateOptions     options;
+    options.template_project = base;
+    options.parts            = { { folder.stl("part.stl", bracket()), 2 }, { folder.stl("cube.stl", cube), 1 }, { folder.stl("free.stl", cube), 1 } };
+    options.extras.link_data = link_data({ make_link("l_a", "part.stl"), make_link("l_b", "CUBE.stl"), make_link("l_c", "elsewhere.stl") });
+    const std::string project = folder.file("new.3mf");
+    REQUIRE(create(project, options)["status"] == "written");
+
+    const Json made = links_of(project);
+    const Project is(project);
+    CHECK(is.metadata("OnslicerProjectId") == "p_7k2m");
+    CHECK(made["unknown"] == true);
+    CHECK(made["links"][0]["future"]["kept"] == 1);
+    const Json &applied = made["links"][0]["applied"];
+    CHECK(applied["sig"] == "e:1");
+    CHECK(applied["by"] == "create");
+    CHECK(applied["src_entry"] == "Auxiliaries/Onshape/src/l_a.stl");
+    CHECK(applied["fp"] == triangle_set(folder.file("new/part.stl")));
+    CHECK(applied["cad_center"] == Onslicer::to_json(center_of(bracket())));
+    CHECK(made["links"][0]["bind"]["guids"] == Json::array({ is.objects()[0].parts[0].uuid }));
+    CHECK(made["links"][0]["bind"]["object_names"] == Json::array({ "part.stl" }));
+    CHECK(made["links"][1]["applied"]["src_entry"] == "Auxiliaries/Onshape/src/l_b.stl");
+    CHECK(made["links"][2] == make_link("l_c", "elsewhere.stl")); // not touched
+    CHECK(is.zip().has("Auxiliaries/Onshape/src/l_a.stl"));
+    CHECK(is.zip().has("Auxiliaries/Onshape/src/free.stl"));
+    const Json shown = inspect(project, {});
+    CHECK(shown["objects"][0]["parts"][0]["source"]["link"] == "l_a");
+    CHECK(shown["objects"][0]["parts"][0]["source"]["computed_from"] == "Auxiliaries/Onshape/src/l_a.stl");
+    CHECK(shown["objects"][0]["parts"][0]["mesh"]["hash"] == applied["fp"]["local"]); // the mesh in the project proves the revision
+    CHECK(shown["objects"][2]["parts"][0]["source"]["link"].is_null());
+
+    // Without new link data nobody knows the revision of the new mesh.
+    UpdateOptions change;
+    change.replacements = { { folder.stl("part.stl", bracket(60)), {} } };
+    Json result         = update(project, change);
+    REQUIRE(result["status"] == "written");
+    CHECK(result["parts"][0]["old_center_from"] == "mesh file in the project");
+    Json now = links_of(project);
+    CHECK(now["links"][0]["applied"]["sig"].is_null());
+    CHECK(now["links"][0]["applied"]["mid"].is_null());
+    CHECK(now["links"][0]["applied"]["by"] == "patch");
+    CHECK(now["links"][0]["applied"]["fp"]["cad"] == triangle_set_hash(bracket(60)));
+    CHECK(now["links"][0]["future"]["kept"] == 1);
+    CHECK(now["links"][0]["bind"] == made["links"][0]["bind"]);
+    CHECK(now["links"][1] == made["links"][1]);
+    CHECK(Project(project).zip().read("Auxiliaries/Onshape/src/l_a.stl") == read_file(folder.file("new/part.stl")));
+    CHECK(update(project, change)["status"] == "unchanged");
+
+    // With new link data the caller knows it.
+    now["links"][0]["applied"]["sig"] = "e:2";
+    change.replacements               = { { folder.stl("part.stl", bracket(50)), {} } };
+    change.extras.link_data           = now.dump();
+    REQUIRE(update(project, change)["status"] == "written");
+    now = links_of(project);
+    CHECK(now["links"][0]["applied"]["sig"] == "e:2");
+    CHECK(now["links"][0]["applied"]["fp"]["cad"] == triangle_set_hash(bracket(50)));
+}
+
+TEST_CASE("Link data that is refused", "[onslicer][links]")
+{
+    INFO(link_data({ make_link("l_a", "a.stl") }));
+    CHECK_THROWS_WITH(LinkData("{\"schema\":\"onslicer.link/2\"}"), Catch::Contains("newer version"));
+    CHECK_THROWS_AS(LinkData("{"), Error);
+    CHECK_THROWS_WITH(LinkData(link_data({ make_link("../../x", "a.stl") })), Catch::Contains("no usable id"));
+    CHECK_THROWS_WITH(LinkData(link_data({ make_link("l_a", "a.stl"), make_link("l_b", "A.stl") })), Catch::Contains("same mesh file"));
+    CHECK_THROWS_WITH(LinkData(link_data({ make_link("l_a", "a.stl"), make_link("l_a", "b.stl") })), Catch::Contains("same id"));
+    CHECK_FALSE(LinkData("{\"a\":1}").managed());
+    CHECK(LinkData(link_data({ make_link("l_a", "a.stl") })).find({ "", "A.STL" }) == 0);
+}
+
+TEST_CASE("The name of a source file is not a link", "[onslicer][links]")
+{
+    const Folder      folder;
+    const auto        cube    = block({ 0, 0, 0 }, { 20, 30, 10 });
+    const std::string project = make_project(folder, "p.3mf", { { "a", { { "a.stl", cube }, { "p.3mf", cube }, { "a.STEP", cube }, { "text", cube } }, { place({ 50, 50, 5 }) } } });
+    const Json        parts   = inspect(project, {})["objects"][0]["parts"];
+    CHECK(parts[0]["source"]["file_kind"] == "mesh");
+    CHECK(parts[1]["source"]["file_kind"] == "project"); // the app does this to pieces of a cut
+    CHECK(parts[2]["source"]["file_kind"] == "mesh");
+    CHECK(parts[3]["source"]["file_kind"] == "other");
+    for (const Json &p : parts) {
+        CHECK(p["source"]["link"].is_null());
+        CHECK_FALSE(p["source"].contains("computed_from"));
+    }
+}
+
+// For other programs that compute the same hashes. "cad" in expected.json comes from another implementation.
+TEST_CASE("The fingerprints of the example files", "[onslicer][links]")
+{
+    const std::string folder = ONSLICER_TRI_SET_DIR;
+    const Json        all    = Json::parse(read_file(folder + "/expected.json"));
+    CHECK(all.size() == 4);
+    for (const auto &[file, expected] : all.items()) {
+        INFO(file);
+        const Json is = triangle_set(folder + "/" + file);
+        CHECK(is["cad"] == expected["cad"]);
+        CHECK(is["local"] == expected["local"]);
+    }
+    CHECK(all["other-order.stl"] == all["tetrahedron.stl"]);
+    CHECK(all["turned-over.stl"]["cad"] != all["tetrahedron.stl"]["cad"]);
+    CHECK(all["turned-over.stl"]["local"] == all["tetrahedron.stl"]["local"]);
+}
+
+TEST_CASE("A project has one mesh file for each link", "[onslicer][links]")
+{
+    // As `inspect` shows them.
+    const auto files = [](const std::string &project) {
+        std::vector<std::string> out;
+        const Json               shown = inspect(project, {});
+        for (const Json &a : shown["auxiliaries"])
+            if (const std::string name = a["name"]; name.rfind("Auxiliaries/Onshape/src/", 0) == 0)
+                out.push_back(name.substr(24));
+        std::sort(out.begin(), out.end());
+        return out;
+    };
+    using Names = std::vector<std::string>;
+    const std::string Src = "Auxiliaries/Onshape/src/";
+    const Folder      folder;
+    const auto        cube = block({ 0, 0, 0 }, { 20, 30, 10 });
+    CreateOptions     options;
+    options.template_project  = make_project(folder, "template.3mf", { { "old", { { "old.stl", cube } }, { place({ 50, 50, 5 }) } } });
+    options.parts             = { { folder.stl("part.stl", bracket()), 1 }, { folder.stl("cube.stl", cube), 1 }, { folder.stl("free.stl", cube), 1 } };
+    options.extras.link_data  = link_data({ make_link("l_a", "part.stl"), make_link("l_b", "cube.stl") });
+    const std::string project = folder.file("new.3mf");
+    REQUIRE(create(project, options)["status"] == "written");
+    REQUIRE(files(project) == Names{ "free.stl", "l_a.stl", "l_b.stl" });
+
+    // As if another program had stored them: under another name, with a file that nothing names any more.
+    auto entries = contents(project);
+    Json data    = links_of(project);
+    entries[Src + "l_a.0011223344556677.stl"] = entries[Src + "l_a.stl"];
+    entries[Src + "l_a.8899aabbccddeeff.stl"] = entries[Src + "l_b.stl"];
+    entries.erase(Src + "l_a.stl");
+    data["links"][0]["applied"]["src_entry"] = Src + "l_a.0011223344556677.stl";
+    entries["Auxiliaries/Onshape/link.json"] = data.dump();
+    write_zip(project, entries);
+
+    for (const double length : { 60., 50., 70. }) {
+        UpdateOptions change;
+        change.replacements = { { folder.stl("part.stl", bracket(length)), {} } };
+        if (length == 50.) // a caller that says nothing about the files, not even of the part that it does not update
+            change.extras.link_data = link_data({ make_link("l_a", "part.stl"), make_link("l_b", "cube.stl") });
+        const Json result = update(project, change);
+        INFO(result.dump(1));
+        REQUIRE(result["status"] == "written");
+        CHECK(result["parts"][0]["old_center_from"] == "mesh file in the project");
+        CHECK(files(project) == Names{ "free.stl", "l_a.stl", "l_b.stl" });
+        const Json links = links_of(project)["links"];
+        CHECK(links[0]["applied"]["src_entry"] == Src + "l_a.stl");
+        CHECK(links[1]["applied"]["src_entry"] == Src + "l_b.stl");
+        CHECK(Project(project).zip().read(Src + "l_a.stl") == read_file(change.replacements[0].mesh_file));
+    }
+
+    // The part without a link can still be updated from its own file.
+    UpdateOptions free;
+    free.replacements = { { folder.stl("free.stl", block({ 0, 0, 0 }, { 20, 30, 12 })), {} } };
+    const Json result = update(project, free);
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    CHECK(result["parts"][0]["old_center_from"] == "mesh file in the project");
+    CHECK(files(project) == Names{ "free.stl", "l_a.stl", "l_b.stl" });
+}
+
+TEST_CASE("What a project still has of its links", "[onslicer][links]")
+{
+    const Folder  folder;
+    const auto    cube = block({ 0, 0, 0 }, { 20, 30, 10 });
+    CreateOptions options;
+    options.template_project  = make_project(folder, "template.3mf", { { "old", { { "old.stl", cube } }, { place({ 50, 50, 5 }) } } });
+    options.parts             = { { folder.stl("part.stl", bracket()), 1 }, { folder.stl("cube.stl", cube), 1 } };
+    options.extras.link_data  = link_data({ make_link("l_a", "part.stl"), make_link("l_b", "cube.stl"), make_link("l_c", "gone.stl") });
+    const std::string project = folder.file("new.3mf");
+    REQUIRE(create(project, options)["status"] == "written");
+    const auto states = [&project] {
+        std::vector<std::string> out;
+        const Json               links = inspect(project, {})["links"];
+        for (const Json &l : links)
+            out.push_back(l["id"].get<std::string>() + " " + l["state"].get<std::string>() + (l["by"].is_null() ? "" : " " + l["by"].get<std::string>()));
+        return out;
+    };
+    CHECK(states() == std::vector<std::string>{ "l_a applied hash", "l_b applied hash", "l_c no-part" });
+
+    // Saved by the app: a vertex moved by a rounding error. Edited: it moved more than that.
+    const auto rewrite = [&project](const std::string &entry, const std::function<void(std::string &)> &edit, bool remove = false) {
+        ZipChanges  changes;
+        std::string text = Project(project).zip().read(entry);
+        if (remove)
+            changes.remove.push_back(entry);
+        else {
+            edit(text);
+            changes.replace[entry] = text;
+        }
+        rewrite_zip(ZipReader(project), project + ".new", changes);
+        boost::filesystem::rename(project + ".new", project);
+    };
+    const auto move = [](const char *to) {
+        return [to](std::string &text) {
+            const size_t at = text.find("x=\"") + 3;
+            text.replace(at, text.find('"', at) - at, to);
+        };
+    };
+    const std::string mesh  = Project(project).objects()[1].parts[0].mesh.entry;
+    const std::string first = Project(project).zip().read(mesh);
+    const size_t      at    = first.find("x=\"") + 3;
+    const double      x     = std::stod(first.substr(at));
+    rewrite(mesh, move(std::to_string(x + 1e-4).c_str()));
+    CHECK(states()[1] == "l_b applied vertices");
+    rewrite(mesh, move(std::to_string(x + 0.5).c_str()));
+    CHECK(states()[1] == "l_b differs vertices");
+    rewrite("Auxiliaries/Onshape/src/l_b.stl", {}, true);
+    CHECK(states()[1] == "l_b unverified");
+    CHECK(states()[0] == "l_a applied hash");
+}

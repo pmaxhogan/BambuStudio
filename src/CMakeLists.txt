@@ -42,6 +42,7 @@ add_subdirectory(libnest2d)
 find_package(libnoise REQUIRED)
 
 add_subdirectory(libslic3r)
+add_subdirectory(onslicer) # fork code
 
 if (SLIC3R_GUI)
     add_subdirectory(imgui)
@@ -361,3 +362,5 @@ else ()
         install(DIRECTORY "${_bbl_dsym_install}" DESTINATION "${CMAKE_INSTALL_BINDIR}")
     endif ()
 endif ()
+
+include(${CMAKE_SOURCE_DIR}/onslicer/update/app.cmake) # fork code

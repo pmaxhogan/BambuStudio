@@ -26,6 +26,7 @@ target_link_libraries(test_common INTERFACE Catch2::Catch2)
 target_link_libraries(test_common INTERFACE libcurl OpenSSL::SSL OpenSSL::Crypto)
 if (MSVC)
     target_link_options(test_common INTERFACE /FORCE:UNRESOLVED)
+    target_link_libraries(test_common INTERFACE bcrypt) # fork code: random_generator needs it, see onslicer/HOOKS.md
 elseif (APPLE)
     # ld only reports undefined symbols that live code references, so stripping unreachable
     # code is enough here; a symbol a test really needs still fails the link.
@@ -47,6 +48,8 @@ target_link_libraries(test_gui INTERFACE test_common libslic3r_gui libslic3r)
 if (MSVC)
     target_link_libraries(test_gui INTERFACE Setupapi.lib)
 endif ()
+
+include(${PROJECT_SOURCE_DIR}/onslicer/cmake/test-symbols.cmake) # fork code
 
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 
