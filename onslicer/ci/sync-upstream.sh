@@ -206,8 +206,8 @@ cmd_prepare() {
       finish_prepare known-red
     fi
     if has "onslicer/files success" && has "onslicer/windows-x64 success" &&
-        { has "onslicer/macos-arm64 success" || has "onslicer/macos-arm64-local success"; }; then
-      echo "$cand has all its results already."
+        has "onslicer/macos-arm64-local success"; then
+      echo "$cand has all its results already, arm64 from the local builder."
       output built true
     fi
   fi

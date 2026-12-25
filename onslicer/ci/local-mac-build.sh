@@ -7,9 +7,8 @@
 #   onslicer/ci/local-mac-build.sh install        run a pass every 30 minutes (launchd)
 #   onslicer/ci/local-mac-build.sh uninstall      stop that and remove the launchd file
 #
-# A pass looks at the newest commit of onslicer, then at the newest open sync merge. It
-# builds one when GitHub's Windows job for that commit is green and GitHub has no arm64
-# result. Same steps and checks as CI (build-mac.sh). Then:
+# A pass looks at the newest commit of onslicer with a green Windows job on GitHub, then at
+# the newest open sync merge. It builds one if GitHub has no arm64 result for it. Same steps and checks as CI (build-mac.sh). Then:
 # - onslicer: publishes the release with the Windows zip from CI (release.sh). Never a
 #   half release, and never a commit that is not on origin/onslicer.
 # - sync merge: starts the sync again, which now finds all results and lands the merge.
@@ -65,14 +64,14 @@ decide() {
     echo "skip already released"
   elif [[ $files != success* || $windows != success* ]]; then
     echo "skip waiting for GitHub's Windows job and file checks"
-  elif [[ $github == success* ]]; then
-    echo "skip GitHub built arm64"
-  elif [[ $here_result == failure* && $FORCE != true ]]; then
-    echo "skip failed here before (--force tries again)"
   elif [[ $here_result == success* && $kind == sync ]]; then
     echo "skip built here, waiting for the sync to land it"
   elif [[ $here_result == success* ]] && ls "$HOME_DIR/out/$sha/"*-macos-arm64.zip > /dev/null 2>&1; then
     echo "publish $run"
+  elif [[ $github == success* ]]; then
+    echo "skip GitHub built arm64"
+  elif [[ $here_result == failure* && $FORCE != true ]]; then
+    echo "skip failed here before (--force tries again)"
   else
     busy=$(gh api "repos/$REPO/actions/runs/$run/jobs?per_page=100" \
       --jq '[.jobs[] | select((.name | contains("macOS arm64")) and .status == "in_progress")] | length') || busy=unknown
@@ -187,8 +186,22 @@ handle() {
   fi
 }
 
+# The newest commit of onslicer that GitHub built for Windows. Commits that only change
+# documents get no build, so the newest commit of all is not always the one.
+newest_windows() {
+  local sha contexts
+  while read -r sha; do
+    contexts=$(gh api "repos/$REPO/commits/$sha/status?per_page=100" \
+      --jq '.statuses[] | select(.state == "success") | .context') || return 1
+    if grep -qxF onslicer/windows-x64 <<< "$contexts"; then
+      echo "$sha"
+      return 0
+    fi
+  done < <(git -C "$SRC" rev-list --first-parent --max-count=20 "$1")
+}
+
 one_pass() {
-  local head sync tmp rc=0
+  local head ready sync tmp rc=0
   if ! power_ok; then
     say "on battery below $MIN_BATTERY%, not now"
     return 0
@@ -211,7 +224,8 @@ one_pass() {
   git -C "$SRC" archive "$head" onslicer/ci | tar -x -C "$tmp"
   export SCRIPTS="$tmp/onslicer/ci"
 
-  handle "$head" onslicer || rc=1
+  ready=$(newest_windows "$head")
+  if [ -n "$ready" ]; then handle "$ready" onslicer || rc=1; else say "onslicer: no green Windows job yet"; fi
   sync=$(git -C "$SRC" for-each-ref --sort=-refname --count=1 --format='%(objectname)' refs/remotes/origin/onslicer-sync/)
   if [ "$SPENT" = false ] && [ -n "$sync" ] && ! git -C "$SRC" merge-base --is-ancestor "$sync" "$head"; then
     handle "$sync" sync || rc=1
