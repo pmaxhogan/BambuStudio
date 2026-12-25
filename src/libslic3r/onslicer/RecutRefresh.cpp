@@ -76,8 +76,12 @@ struct Planner
             level = it->second;
         level = policy.value_or(level);
         Finding f { reason, level, solid, op, output, connector, value, limit, {} };
-        if (op >= 0 && output >= 0)
+        if (op >= 0 && output >= 0) {
             f.object_name = recipe.journal.ops[op].outputs[output].object_name;
+            for (const Live &l : live)
+                if (l.match.op == op && l.match.output == output)
+                    f.part_name = part_name(*l.v);
+        }
         plan.level = std::max(plan.level, level);
         plan.findings.push_back(std::move(f));
     }
@@ -109,6 +113,11 @@ struct Planner
     double                    bodies_found { 0. };
     // By split output: how far its body moved in the part.
     std::map<OutputId, Vec3d> body_moved;
+    std::string part_name(const ModelVolume &volume) const
+    {
+        const auto n = std::count_if(live.begin(), live.end(), [&volume](const Live &l) { return l.match.op >= 0 && l.v->get_object() == volume.get_object(); });
+        return n > 1 ? volume.name : std::string();
+    }
     void add_readings(int solid, const std::vector<Reading> &readings, const ModelVolume &volume);
     // The version that the pieces were made from. The record is ahead of them when a refresh was undone by a program
     // that knows nothing about it. A piece that a refresh did not change passes for the newer version, so the oldest
@@ -368,6 +377,7 @@ void Planner::plan_pieces(const SolidPlan &solid)
         p.object_id   = model.objects[l.object]->id();
         p.volume_id   = l.v->id();
         p.object_name = model.objects[l.object]->name;
+        p.part_name   = part_name(*l.v);
         p.generation  = l.match.generation;
         p.current     = fingerprint(l.v->mesh().its);
         // Parts of one object move with their bodies. An object of its own stays where the user put it.
