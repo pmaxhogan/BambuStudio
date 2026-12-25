@@ -13,6 +13,8 @@
 
 namespace Slic3r { namespace Recut {
 
+using OutputId = std::pair<int, int>;              // op, output
+
 // ---- Mesh measurements ---------------------------------------------------------------------
 
 using Tree = AABBTreeIndirect::Tree<3, float>;
@@ -58,7 +60,9 @@ private:
 
 // False when the piece depends on a cut with Mode::Unsupported; `op` is then that cut.
 bool                 has_view(const Journal &journal, int &op, int output);
-View                 derive_view(const Journal &journal, int op, int output);
+// All cuts of a chain, seen from the CAD file. A split adds nothing to it, so for a piece of a split that is not the
+// whole answer: see Pieces. With `from`, a piece of the same chain, only the cuts after it, and its OUT frame for CAD.
+View                 derive_view(const Journal &journal, int op, int output, OutputId from = { -1, -1 });
 // Bodies that touch are clipped one by one when their common outline cannot be capped.
 indexed_triangle_set clip(const indexed_triangle_set &mesh, const Cell &cell, double snap = Options().plane_snap);
 // The piece in its OUT frame, not centered. `solid` is in the CAD frame.
@@ -70,6 +74,8 @@ Cell                 faces_in_out(const View &view);  // the planes of a view in
 // its plane. Where a shallow face meets the plane, that shifts the outline along the plane by many times as much.
 constexpr double     AtPlane = 3e-3; // mm
 double               deviation_off_planes(const indexed_triangle_set &a, const indexed_triangle_set &b, const Cell &faces, double at_plane = AtPlane);
+// Is this what the view gives, apart from rounding? Both in the OUT frame.
+bool                 same_piece(const indexed_triangle_set &is, const indexed_triangle_set &want, const View &view);
 
 // ---- Sources and solids --------------------------------------------------------------------
 
@@ -108,6 +114,57 @@ std::optional<indexed_triangle_set> read_solid(const std::string &path);
 extern const char *const SidecarFolder;
 // To another name first: a half written file must not take the place of a good one.
 bool write_bytes(const std::string &path, const std::string &bytes);
+// For names that come out of a project: no folder in it, and not a folder itself.
+bool is_file_name(const std::string &name);
+// "Onshape/src/a.stl" for "Auxiliaries/Onshape/src/a.stl"; nothing for anything outside of that folder.
+std::string stored_mesh(const std::string &src_entry);
+
+// ---- Pieces ----------------------------------------------------------------------------------
+
+// All pieces of one version of a solid, computed when asked for. A split takes the bodies that the journal names for
+// that version, or those given to choose().
+class Pieces
+{
+public:
+    // `placed` is the solid in the CAD frame, without SolidVersion::follow.
+    Pieces(const Journal &journal, indexed_triangle_set placed, int version, double snap) : m_journal(journal), m_placed(std::move(placed)), m_version(version), m_snap(snap) {}
+    // OUT frame, not centered. Nothing when its body is gone or cannot be found; empty when the cut left nothing.
+    const indexed_triangle_set *             mesh(OutputId id);
+    // The bodies and voids that went into a split.
+    const std::vector<indexed_triangle_set> &shells(int split);
+    // Indices of shells().
+    const std::vector<int> &                 chosen(OutputId id);
+    void                                     choose(OutputId id, std::vector<int> shells) { m_chosen[id] = std::move(shells); }
+private:
+    const Journal &                                    m_journal;
+    indexed_triangle_set                               m_placed;
+    int                                                m_version;
+    double                                             m_snap;
+    std::map<OutputId, std::optional<indexed_triangle_set>> m_meshes;
+    std::map<int, std::vector<indexed_triangle_set>>   m_shells;
+    std::map<OutputId, std::vector<int>>               m_chosen;
+};
+BodyMark             mark_of(const indexed_triangle_set &shell);
+// Which bodies of the file a volume is, by geometry and place, see adopt_split().
+struct BodyMatch
+{
+    std::vector<BodyMark> bodies;                  // empty: it is not made of them
+    Vec3d                 shift { Vec3d::Zero() }; // file = mesh + shift
+    bool                  whole { false };         // all of them
+    bool                  unsure { false };        // equal to several
+};
+std::vector<BodyMatch> match_bodies(const std::vector<const ModelVolume *> &volumes, const indexed_triangle_set &file, const std::string &name);
+// Which new bodies the old ones became.
+struct ShellLinks
+{
+    std::vector<std::vector<int>> now;             // by old shell: indices of new ones
+    std::vector<Vec3d>            moved;           // by old shell
+    std::vector<char>             ambiguous;       // by old shell
+    std::vector<char>             sure;            // by old shell: not only near it, but the same surface or shape
+};
+ShellLinks           link_shells(const std::vector<indexed_triangle_set> &old_shells, const std::vector<indexed_triangle_set> &new_shells);
+// What a volume is for the next operation: a recorded piece, bodies of a file (`known`), or neither. Adds solids.
+Input                input_of(Recipe &recipe, const ModelVolume &volume, const SourceFiles &files, const Options &options, bool &known, Vec3d *shift = nullptr);
 
 // ---- Record-time check ---------------------------------------------------------------------
 
@@ -137,9 +194,13 @@ struct Match
     int op { -1 }, output { -1 }, generation { -1 };
     bool found() const { return how == How::Guid || how == How::Shape || how == How::MeshOffset || how == How::ObjectName; }
 };
-using OutputId = std::pair<int, int>;              // op, output
 // `taken` are outputs that other volumes were found for; only a guid can still match those.
+// The mesh was centered anew: moves the volume by that, on the plate and in the assembly view. In the frame of the mesh.
+void  shift_volume(ModelVolume &volume, const Vec3d &by);
 Match resolve(const Journal &journal, const ModelVolume &volume, const std::set<OutputId> &taken = {});
+// The volumes of the project that come from the journal, in the order of the model.
+struct Live { size_t object, volume; const ModelVolume *v; Match match; };
+std::vector<Live> find_live(const Model &model, const Journal &journal);
 // The solid a piece goes back to, over all earlier cuts.
 int   root_solid(const Journal &journal, int op, int output);
 

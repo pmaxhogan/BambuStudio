@@ -1,5 +1,6 @@
 // Around the plan: files, selections and texts.
 #include "RecutReload.hpp"
+#include "OpenedFiles.hpp"
 #include "RecutDetail.hpp"
 
 #include <boost/algorithm/string/predicate.hpp>
@@ -67,8 +68,6 @@ CutSources sources_at_cut(const ModelObject &before, const std::function<std::st
         std::string path;
         if (find_file)
             path = find_file(input_file);
-        else if (boost::system::error_code ec; boost::filesystem::is_regular_file(input_file, ec))
-            path = input_file;
 
         std::string name = source_name(input_file);
         for (int n = 2; ; ++n) {
@@ -111,15 +110,114 @@ bool is_beside(const std::string &project_file, const std::string &path)
 
 SourcePath find_source_file(const std::string &project_file, const std::string &source, const std::string &remembered, const Journal &journal)
 {
-    const std::string name = file_name_of(source);
+    const std::string name = is_file_name(source) ? file_name_of(source) : std::string();
     const bool        twin = std::any_of(journal.solids.begin(), journal.solids.end(), [&](const Solid &s) { return s.file != source && file_name_of(s.file) == name; });
     if (twin && is_full_path_of_file(remembered))
         return { remembered, is_beside(project_file, remembered) };
     if (!project_file.empty() && !name.empty())
-        if (const std::string path = (boost::filesystem::path(project_file).parent_path() / name).string(); is_full_path_of_file(path))
+        if (const std::string path = (boost::filesystem::path(project_file).parent_path() / name).string(); is_full_path_of_file(path) && is_beside(project_file, path))
             return { path, true };
     if (is_full_path_of_file(remembered))
         return { remembered, is_beside(project_file, remembered) };
+    return {};
+}
+
+static std::string path_key(const Journal &journal, int solid)
+{
+    const std::vector<SolidVersion> &versions = journal.solids[solid].versions;
+    return journal.id.empty() || versions.empty() ? std::string() : journal.id + "-" + versions.front().id;
+}
+
+void remember_path(const PathMemory &memory, const Journal &journal, const std::vector<int> &solids, const std::string &path)
+{
+    if (is_full_path_of_file(path))
+        for (int i : solids)
+            if (const std::string key = path_key(journal, i); !key.empty())
+                memory.set(key, path);
+}
+
+SourcePath find_source_file(const PathMemory &memory, const std::string &project_file, const Journal &journal, const std::string &source, const std::vector<int> &solids)
+{
+    std::string remembered;
+    for (int i : solids)
+        if (const std::string key = path_key(journal, i); !key.empty())
+            if (const std::string path = memory.get(key); is_full_path_of_file(path))
+                remembered = path;
+    SourcePath found = find_source_file(project_file, source, remembered, journal);
+    found.accepted   = is_accepted(memory, journal, solids, found.path);
+    return found;
+}
+
+static std::string yes_key(const Journal &journal, int solid)
+{
+    const std::string key = path_key(journal, solid);
+    return key.empty() ? key : key + "-accepted";
+}
+
+void accept_path(const PathMemory &memory, const Journal &journal, const std::vector<int> &solids, const std::string &path)
+{
+    if (is_full_path_of_file(path))
+        for (int i : solids)
+            if (const std::string key = yes_key(journal, i); !key.empty())
+                memory.set(key, path);
+}
+
+bool is_accepted(const PathMemory &memory, const Journal &journal, const std::vector<int> &solids, const std::string &path)
+{
+    return !path.empty() && !solids.empty() && std::all_of(solids.begin(), solids.end(), [&](int i) {
+        const std::string key = yes_key(journal, i);
+        return !key.empty() && memory.get(key) == path;
+    });
+}
+
+std::map<std::string, std::string> known_paths(const PathMemory &memory, const std::string &project_file, const Journal &journal)
+{
+    std::map<std::string, std::string> out;
+    for (size_t i = 0; i < journal.solids.size(); ++i)
+        if (const SourcePath found = find_source_file(memory, project_file, journal, journal.solids[i].file, { int(i) }); !found.path.empty())
+            out[journal.solids[i].file] = found.path;
+    return out;
+}
+
+std::string file_of_part(const std::string &input_file, const std::string &project_file, const std::map<std::string, std::string> &known)
+{
+    // The order matters: to look at a path on a server contacts it.
+    const bool ours = was_opened(input_file) || std::any_of(known.begin(), known.end(), [&input_file](const auto &k) { return k.second == input_file; });
+    return ours && is_full_path_of_file(input_file) ? input_file : find_source_file(project_file, source_name(input_file)).path;
+}
+
+std::string cannot_reload(const std::string &why) { return "\"Reload from disk\" will not work for these pieces: " + why; }
+
+std::string not_recorded(const ModelObject &before, const std::vector<RecordResult> &results)
+{
+    for (const RecordResult &r : results) {
+        if (r.can_refresh)
+            continue;
+        const std::vector<const ModelVolume *> parts = [&before] {
+            std::vector<const ModelVolume *> out;
+            for (const ModelVolume *v : before.volumes)
+                if (is_solid(*v))
+                    out.push_back(v);
+            return out;
+        }();
+        const auto any = [&parts](auto is) { return std::any_of(parts.begin(), parts.end(), is); };
+        if (r.op < 0 && std::count(r.reasons.begin(), r.reasons.end(), Reason::SourceNotFound) != 0) {
+            if (!any([](const ModelVolume *v) { return !v->source.input_file.empty(); }))
+                continue;
+            if (any([](const ModelVolume *v) { return v->source.is_converted_from_inches || v->source.is_converted_from_meters; }))
+                return cannot_reload("the part was converted from another unit.");
+            return "These pieces are not recorded, as the project does not know which file the part comes from. \"Reload from disk\" will ask for that file.";
+        }
+        for (Reason reason : r.reasons)
+            if (default_level(reason) == Level::Refuse) {
+                Finding f;
+                f.reason = reason;
+                return cannot_reload(describe(f, {}));
+            }
+        Finding f;
+        f.reason = Reason::SelfCheckFailed;
+        return cannot_reload(describe(f, {}));
+    }
     return {};
 }
 
@@ -157,11 +255,170 @@ PiecesFound find_pieces(const Journal &journal, const std::vector<const ModelVol
     return out;
 }
 
+// ---- Pieces without a record ---------------------------------------------------------------
+
+bool lacks_file(const ModelVolume &volume)
+{
+    return is_solid(volume) && !volume.source.is_from_builtin_objects && !volume.is_text() && !volume.is_svg() && !volume.source.input_file.empty() &&
+           source_name(volume.source.input_file).empty();
+}
+
+void keep_origin(const ModelObject &before, const std::vector<ModelVolume *> &pieces)
+{
+    const auto from = std::find_if(before.volumes.begin(), before.volumes.end(), [](const ModelVolume *v) { return lacks_file(*v); });
+    if (from != before.volumes.end())
+        for (ModelVolume *piece : pieces)
+            if (piece->source.input_file.empty())
+                piece->source.input_file = (*from)->source.input_file;
+}
+
+using InferredPieces = std::vector<std::pair<ModelVolume *, const Inferred *>>;
+
+// The cuts of a piece that no other piece has from the other side.
+static Cell one_sided(const InferredPieces &pieces, size_t index)
+{
+    auto other_side = [&](const HalfSpace &h) {
+        for (size_t i = 0; i < pieces.size(); ++i)
+            if (i != index)
+                for (const Reading &r : pieces[i].second->readings)
+                    for (const HalfSpace &o : r.planes)
+                        if (o.n.dot(h.n) < -0.99999 && std::abs(o.d + h.d) < 0.05) // as in same_planes()
+                            return true;
+        return false;
+    };
+    std::optional<Cell> least;
+    for (const Reading &r : pieces[index].second->readings) {
+        Cell open;
+        std::copy_if(r.planes.begin(), r.planes.end(), std::back_inserter(open), [&](const HalfSpace &h) { return !other_side(h); });
+        if (!least || open.size() < least->size())
+            least = std::move(open);
+    }
+    return least.value_or(Cell());
+}
+
+static std::string name_of(const ModelVolume &volume)
+{
+    const ModelObject &object = *volume.get_object();
+    const bool         alone  = std::count_if(object.volumes.begin(), object.volumes.end(), [](const ModelVolume *v) { return is_solid(*v); }) == 1;
+    return alone ? object.name : volume.name;
+}
+
+OldPieces adopt_old_pieces(Model &model, Recipe &recipe, const std::vector<const ModelVolume *> &selected, const std::string &path, const indexed_triangle_set &file,
+                           const std::map<std::string, std::string> &known, const Options &options)
+{
+    OldPieces         out;
+    const std::string id = content_id(normalized(file));
+    out.file             = source_name(path);
+    // Another file of the same name gets a number.
+    for (int n = 1; ; ++n) {
+        out.source       = n == 1 ? out.file : out.file + "~" + std::to_string(n);
+        const auto at    = known.find(out.source);
+        bool       taken = at != known.end(), same = taken && at->second == path;
+        for (const Solid &solid : recipe.journal.solids)
+            if (solid.file == out.source) {
+                taken = true;
+                same  = same || (at == known.end() && solid.versions.back().id == id);
+            }
+        if (!taken || same)
+            break;
+    }
+
+    // Copies of a piece have the same mesh.
+    std::map<std::string, std::optional<Inferred>> read;
+    auto                                           made_from_file = [&](const ModelVolume &volume) -> const Inferred * {
+        const auto [it, added] = read.try_emplace(content_id(volume.mesh().its));
+        if (added)
+            it->second = infer_view(volume.mesh().its, file, options);
+        return it->second && it->second->reproduced ? &*it->second : nullptr;
+    };
+    auto is_selected = [&selected](const ModelVolume *volume) { return std::find(selected.begin(), selected.end(), volume) != selected.end(); };
+    const std::vector<Live> live = find_live(model, recipe.journal);
+    auto is_old      = [&live](const ModelVolume &volume) { return lacks_file(volume) && std::none_of(live.begin(), live.end(), [&volume](const Live &l) { return l.v == &volume; }); };
+
+    auto same_cut    = [&selected](const ModelVolume &volume) {
+        const ModelObject &object = *volume.get_object();
+        return object.is_cut() && std::any_of(selected.begin(), selected.end(), [&object](const ModelVolume *v) { return v->get_object()->is_cut() && v->get_object()->cut_id.has_same_id(object.cut_id); });
+    };
+
+    // The parts of a split are told from each other all at once. A cut may have turned a piece, so there that proves nothing.
+    Recipe                     next = recipe;
+    std::vector<ModelVolume *> uncut;
+    for (ModelObject *object : model.objects)
+        for (ModelVolume *volume : object->volumes)
+            if (!object->is_cut() && is_old(*volume))
+                uncut.push_back(volume);
+    SplitParts split = adopt_split(next, uncut, file, out.source, options);
+    out.found        = split.found;
+    out.marked       = split.marked;
+    out.equal.assign(split.unsure.begin(), split.unsure.end());
+    auto is_in = [](const auto &list, const ModelVolume *volume) { return std::find(list.begin(), list.end(), volume) != list.end(); };
+
+    InferredPieces pieces;
+    bool           any = std::any_of(split.found.begin(), split.found.end(), is_selected);
+    for (int round = 0; round < 2 && (round == 0 || any); ++round) // the selected ones first: without them there is nothing to do
+        for (ModelObject *object : model.objects)
+            for (ModelVolume *volume : object->volumes)
+                if (is_selected(volume) == (round == 0) && is_old(*volume) && !is_in(split.found, volume) && !is_in(split.unsure, volume)) {
+                    if (const Inferred *inferred = made_from_file(*volume)) {
+                        pieces.emplace_back(volume, inferred);
+                        any = true;
+                    } else if (round == 0 || same_cut(*volume))
+                        out.missing.push_back(volume);
+                }
+    for (const auto &[volume, inferred] : pieces) {
+        const bool had = !volume->part_guid().empty();
+        if (adopt_piece(next, *volume, *inferred, out.source).can_refresh)
+            out.found.push_back(volume);
+        else if (is_selected(volume))
+            out.missing.push_back(volume);
+        if (!had && !volume->part_guid().empty())
+            out.marked.push_back(volume);
+    }
+    if (std::any_of(out.found.begin(), out.found.end(), is_selected)) {
+        recipe = std::move(next);
+        for (size_t i = 0; i < pieces.size(); ++i)
+            for (const HalfSpace &h : one_sided(pieces, i))
+                out.doubt += "- " + name_of(*pieces[i].first) + ": " + describe(Reading { { h }, 1, 0., 1., {} }) + "\n";
+        if (!out.doubt.empty())
+            out.doubt = out.file + " only fits with a cut whose other side was not found in this project:\n" + out.doubt +
+                        "\nIf you deleted the other side, this is right. If you did not, the file has changed since the cut. Then choose No: nothing is changed, and you can pick the file as it was when this part was cut.";
+    } else {
+        take_back(out);
+        out.found.clear();
+        out.marked.clear();
+    }
+    return out;
+}
+
+void take_back(const OldPieces &old)
+{
+    for (ModelVolume *volume : old.marked)
+        volume->set_part_guid("");
+}
+
+std::string describe(const OldPieces &old)
+{
+    auto names = [](const auto &volumes) {
+        std::string out;
+        for (const ModelVolume *volume : volumes)
+            out += (out.empty() ? "" : ", ") + name_of(*volume);
+        return out;
+    };
+    const std::string equal = old.equal.empty() ? "" : names(old.equal) + (old.equal.size() == 1 ? " is" : " are") + " equal to several parts of " + old.file + ", and nothing tells which.";
+    if (old.found.empty() && old.missing.empty())
+        return equal + " So nothing was changed.";
+    if (old.found.empty())
+        // The file can be the right one, too: of a plain box cut in half nobody can tell where the half was.
+        return "How " + names(old.missing) + (old.missing.size() == 1 ? " was" : " were") + " made cannot be worked out from " + old.file + ", most likely because the file no longer has the shape that was cut, so nothing was changed.";
+    return "Found in " + old.file + ": " + names(old.found) + ". The project now knows how they were made, so \"Reload from disk\" updates them when the file has changed." +
+           (old.missing.empty() ? "" : " Not found in it: " + names(old.missing) + ".") + (equal.empty() ? "" : " " + equal);
+}
+
 // ---- What to tell the user -----------------------------------------------------------------
 
 static std::string about(const Finding &f, const RefreshPlan &plan, const Recipe &recipe)
 {
-    std::string who = f.object_name;
+    std::string who = f.part_name.empty() ? f.object_name : f.part_name;
     if (who.empty() && f.solid >= 0)
         who = file_name_of(recipe.journal.solids[f.solid].file);
     return (who.empty() ? "" : who + ": ") + describe(f, plan);
@@ -205,7 +462,7 @@ static std::string pieces_of(const RefreshPlan &plan)
 {
     std::vector<std::string> lines;
     for (const PiecePlan &p : plan.pieces)
-        lines.push_back(p.object_name + ": " + size_of(p.current, p.mesh, p.signals.volume_new));
+        lines.push_back((p.part_name.empty() ? p.object_name : p.part_name) + ": " + size_of(p.current, p.mesh, p.signals.volume_new));
     std::string kept, removed;
     for (const ConnectorPlan &c : plan.connectors) {
         std::string &names = c.dropped ? removed : kept;
@@ -219,7 +476,7 @@ static std::string from_elsewhere(const UsedFiles &files)
 {
     std::vector<std::string> lines;
     for (const auto &[name, file] : files)
-        if (!file.beside)
+        if (!file.beside && !file.accepted)
             lines.push_back(file_name_of(name) + " is not in the folder of this project. This file is used: " + file.path);
     return list(lines, 8);
 }
@@ -232,6 +489,9 @@ Question question(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles
     if (plan.level == Level::Refuse) {
         const bool insist = std::all_of(plan.findings.begin(), plan.findings.end(), [](const Finding &f) { return f.level != Level::Refuse || can_override(f.reason); });
         out.ask = plan.has(Reason::NothingToRefresh) ? Ask::Nothing : insist ? Ask::Override : Ask::Refuse;
+    } else if (!reading_choice(plan, recipe).readings.empty()) {
+        // First of all: how far a plane is from an edge, or what moved, depends on the reading.
+        out.ask = Ask::Reading;
     } else if (plan.level == Level::Ask) {
         const bool where = std::any_of(plan.findings.begin(), plan.findings.end(), [](const Finding &f) { return f.reason == Reason::PartMoved && f.level == Level::Ask; });
         out.ask          = where ? Ask::Choose : Ask::Override;
@@ -244,6 +504,34 @@ Question question(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles
     else
         out = { Ask::Confirm, lines + pieces_of(plan) };
     return out;
+}
+
+ReadingChoice reading_choice(const RefreshPlan &plan, const Recipe &recipe)
+{
+    for (const Finding &f : plan.findings) {
+        if (f.reason != Reason::InferredAmbiguous || f.level == Level::Silent) // silent: a reload was confirmed with it
+            continue;
+        ReadingChoice                          out;
+        std::vector<std::pair<size_t, size_t>> order; // place among the readings of the piece, index in the plan
+        bool                                   all = true;
+        for (size_t i = 0; i < plan.readings.size(); ++i)
+            for (const auto &[op, index] : plan.readings[i].places)
+                if (op == f.op) {
+                    order.emplace_back(index, i);
+                    all = all && plan.readings[i].reading.M;
+                    break;
+                }
+        if (!all || order.size() < 2)
+            continue;
+        std::sort(order.begin(), order.end());
+        for (const auto &[index, i] : order)
+            out.readings.emplace_back(i, describe(plan.readings[i].reading));
+        out.likely = f.level < Level::Ask;
+        out.about  = f.solid < 0 ? std::string() : file_name_of(recipe.journal.solids[f.solid].file) + ": ";
+        out.about += "The cut was not recorded, and the pieces fit the file in " + std::to_string(out.readings.size()) + " ways.";
+        return out;
+    }
+    return {};
 }
 
 Choice choice(const RefreshPlan &keep, const RefreshPlan &follow, const Recipe &recipe, const UsedFiles &files)
@@ -276,7 +564,7 @@ Options overridden(Options options, const RefreshPlan &plan, Level highest)
     return options;
 }
 
-std::string report(const RefreshPlan &plan, const Recipe &recipe)
+std::string report(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles &used)
 {
     std::set<std::string> files;
     for (const SolidPlan &s : plan.solids)
@@ -285,8 +573,12 @@ std::string report(const RefreshPlan &plan, const Recipe &recipe)
     for (const std::string &file : files)
         out += (out.empty() ? "Reloaded " : ", ") + file;
     const size_t n = plan.pieces.size();
-    out += ": " + std::to_string(n) + (n == 1 ? " cut piece updated." : " cut pieces updated.");
-    std::string removed;
+    out += ": " + std::to_string(n) + (n == 1 ? " piece updated." : " pieces updated.");
+    std::string added, removed;
+    for (const NewBody &b : plan.new_bodies)
+        if (!b.next_to.empty())
+            added += (added.empty() ? " New parts: " : ", ") + b.name;
+    out += added.empty() ? "" : added + ".";
     for (const ConnectorPlan &c : plan.connectors)
         if (c.dropped)
             removed += (removed.empty() ? " Connectors removed: " : ", ") + c.name;
@@ -295,7 +587,17 @@ std::string report(const RefreshPlan &plan, const Recipe &recipe)
         // What nobody was asked about, although it is not small.
         if (f.reason == Reason::PartGrew || (f.reason == Reason::SurfaceChanged && f.level == Level::Silent))
             out += " " + about(f, plan, recipe);
-    return out;
+    std::string repaired;
+    for (const Finding &f : plan.findings)
+        if (f.reason == Reason::StockCutBroken && std::none_of(plan.findings.begin(), plan.findings.end(), [&f](const Finding &g) { return g.reason == Reason::PieceNotClosed && g.op == f.op && g.output == f.output; }))
+            repaired += (repaired.empty() ? " Repaired, as the cut had left it damaged: " : ", ") + (f.part_name.empty() ? f.object_name : f.part_name);
+    out += repaired.empty() ? "" : repaired + ".";
+    // At the end, so that nothing follows a path.
+    std::string paths;
+    for (const auto &[name, file] : used)
+        if (!file.beside && !file.path.empty())
+            paths += (paths.empty() ? " File: " : ", ") + file.path;
+    return out + paths;
 }
 
 }} // namespace Slic3r::Recut

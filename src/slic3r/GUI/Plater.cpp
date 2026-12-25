@@ -118,6 +118,7 @@
 #include "GLCanvas3D.hpp"
 #include "OpenGLManager.hpp"
 #include "Selection.hpp"
+#include "onslicer/RecutGui.hpp" // fork code
 #include "GLToolbar.hpp"
 #include "GUI_Preview.hpp"
 #include "3DBed.hpp"
@@ -15243,6 +15244,7 @@ void Plater::priv::split_object(ModelObject *mo, bool ignore_warning)
         //        _u8L("All non-solid parts (modifiers) were deleted"));
 
         Plater::TakeSnapshot snapshot(q, "Split to Objects");
+        Onslicer::record_split_objects(*q, *model.objects[obj_idx], new_objects); // fork code
 
         // split removes the original prepare object and re-adds the per-volume products. That internal
         // remove must not propagate as a delete to the assembly model: the products keep the source
@@ -16189,6 +16191,7 @@ static std::vector<std::pair<int, int>> reloadable_volumes(const Model &model, c
 
 void Plater::priv::reload_from_disk()
 {
+    Onslicer::Reload cut_parts(*q, get_selection()); if (cut_parts.done()) return; // fork code
 #if ENABLE_RELOAD_FROM_DISK_REWORK
     // collect selected reloadable ModelVolumes
     std::vector<std::pair<int, int>> selected_volumes = reloadable_volumes(model, get_selection());
@@ -22555,6 +22558,7 @@ bool Plater::priv::can_replace_with_stl() const
 
 bool Plater::priv::can_reload_from_disk() const
 {
+    if (Onslicer::can_reload(model, get_selection())) return true; // fork code
     if (sidebar->obj_list()->has_selected_cut_object())
         return false;
 
@@ -24080,6 +24084,7 @@ void Plater::priv::take_snapshot(const std::string& snapshot_name, const UndoRed
     if (m_single && !m_single->check(snapshot_modifies_project(snapshot_type) && (snapshot_name.empty() || snapshot_name.back() != '!')))
         return;
     UndoRedo::SnapshotData snapshot_data;
+    snapshot_data.onslicer_record = Onslicer::record_for_undo(model); // fork code
     snapshot_data.snapshot_type      = snapshot_type;
     snapshot_data.printer_technology = this->printer_technology;
     if (this->view3D->is_layers_editing_enabled())
@@ -24256,6 +24261,7 @@ void Plater::priv::undo_redo_to(std::vector<UndoRedo::Snapshot>::const_iterator 
     // Flags made of Snapshot::Flags enum values.
     unsigned int new_flags = it_snapshot->snapshot_data.flags;
     UndoRedo::SnapshotData top_snapshot_data;
+    top_snapshot_data.onslicer_record = Onslicer::record_for_undo(model); // fork code
     top_snapshot_data.printer_technology = this->printer_technology;
     if (this->view3D->is_layers_editing_enabled())
         top_snapshot_data.flags |= UndoRedo::SnapshotData::VARIABLE_LAYER_EDITING_ACTIVE;
@@ -24287,6 +24293,7 @@ void Plater::priv::undo_redo_to(std::vector<UndoRedo::Snapshot>::const_iterator 
     if (it_snapshot->timestamp < this->undo_redo_stack().active_snapshot_time() ?
         this->undo_redo_stack().undo(model, get_current_canvas3D()->get_canvas_type() == GLCanvas3D::CanvasAssembleView ? assemble_view->get_canvas3d()->get_selection() : this->view3D->get_canvas3d()->get_selection(), get_current_canvas3D()->get_canvas_type() == GLCanvas3D::CanvasAssembleView ? assemble_view->get_canvas3d()->get_gizmos_manager() : this->view3D->get_canvas3d()->get_gizmos_manager(), this->partplate_list, top_snapshot_data, it_snapshot->timestamp) :
         this->undo_redo_stack().redo(model, get_current_canvas3D()->get_canvas_type() == GLCanvas3D::CanvasAssembleView ? assemble_view->get_canvas3d()->get_gizmos_manager() : this->view3D->get_canvas3d()->get_gizmos_manager(), this->partplate_list, it_snapshot->timestamp)) {
+        Onslicer::restore_record(model, snapshot_copy.snapshot_data.onslicer_record); // fork code
         if (printer_technology_changed) {
             // Switch to the other printer technology. Switch to the last printer active for that particular technology.
             AppConfig *app_config = wxGetApp().app_config;
@@ -27784,6 +27791,7 @@ void Plater::segment(size_t obj_idx, size_t instance_idx, double smoothing_alpha
 
 void Plater::apply_cut_object_to_model(size_t obj_idx, const ModelObjectPtrs &cut_objects)
 {
+    Onslicer::record_cut(*this, obj_idx, cut_objects); // fork code
     // The GLVolumes of the scene stay on screen until load_model_objects() refreshes it at its very
     // end, and the steps in between pump the event loop, so they do get rendered against the Model
     // rewritten below. Bring their indices forward before it changes under them.
@@ -28565,6 +28573,7 @@ int Plater::export_3mf(const boost::filesystem::path& output_path, SaveStrategy 
     p->sync_assemble_steps_to_main_model();
     // take care about private data stored into .3mf
     // modify model
+    if (!(strategy & SaveStrategy::Backup)) Onslicer::before_save(p->model); // fork code
     publish(p->model, strategy);
 
     DynamicPrintConfig cfg = wxGetApp().preset_bundle->full_config_for_3mf();
