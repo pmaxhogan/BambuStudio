@@ -1,0 +1,72 @@
+name: onslicer CI
+
+on:
+  push:
+    branches: [onslicer]
+    paths-ignore:
+      - "**.md"
+      - ".github/workflows/onslicer-sync-upstream.yml"
+      - "onslicer/ci/sync-upstream.sh"
+  pull_request:
+    branches: [onslicer]
+  workflow_dispatch:
+    inputs:
+      app:
+        description: Build and upload the full app too (slow)
+        type: boolean
+        default: true
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to build (the sync workflow passes its merge commit).
+        required: true
+        type: string
+      app:
+        description: Build and upload the full app too.
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: onslicer-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  hygiene:
+    name: Fork file hygiene
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - name: Fork-owned files are ASCII with LF line endings
+        run: |
+          files="$(git ls-files FORK.md 'onslicer/*' '.github/workflows/onslicer-*' '.github/actions/onslicer-*')"
+          bad="$(xargs -r grep -lP '[^\x00-\x7F]|\r' <<< "$files" || true)"
+          if [ -n "$bad" ]; then
+            echo "::error::Non-ASCII characters or CRLF in: $bad"
+            exit 1
+          fi
+
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS arm64
+            runner: macos-15
+            arch: arm64
+          - name: Windows x64
+            runner: windows-2025-vs2026
+            arch: x64
+    uses: ./.github/workflows/onslicer-build.yml
+    with:
+      runner: ${{ matrix.runner }}
+      arch: ${{ matrix.arch }}
+      ref: ${{ inputs.ref || github.sha }}
+      app: ${{ github.event_name == 'push' || github.event_name == 'pull_request' || inputs.app }}
