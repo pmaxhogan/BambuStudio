@@ -51,6 +51,10 @@ Skip the slow app build with `gh workflow run onslicer-ci.yml -f app=false`.
 GitHub often has no macOS arm64 runner free and then drops the job after about 15 minutes.
 `onslicer-retry-lost-runner.yml` re-runs such jobs, up to 6 attempts per run.
 
+`onslicer-macos-intel.yml` runs the deps and the tests natively on an Intel macOS runner,
+which is always available. It is a stand-in while arm64 runners are scarce: it says nothing
+about arm64, publishes no app, and the sync does not look at it.
+
 CMake is pinned in `.github/actions/onslicer-toolchain`; the reasons are in that file.
 
 ## Upstream sync
