@@ -20,6 +20,7 @@
 #include "libslic3r/libslic3r.h"
 #include "libslic3r/Utils.hpp"
 #include "GUI.hpp"
+#include "onslicer/UpdateActions.hpp" // fork code
 #include "I18N.hpp"
 //#include "ConfigWizard.hpp"
 #include "wxExtensions.hpp"
@@ -872,6 +873,7 @@ wxBoxSizer *Newer3mfVersionDialog::get_msg_sizer()
         if (!cloud_url.empty())
             download_url = cloud_url;
     }
+    download_url = Onslicer::release_page(); // fork code
     wxStaticText *   text2         = new wxStaticText(this, wxID_ANY,
         _L("Importing a newer 3mf file may cause compatibility issues. We recommend downloading the latest version before use. Please click"));
     wxHyperlinkCtrl *download_link = new wxHyperlinkCtrl(this, wxID_ANY, _L("Download Latest Version"), download_url);
@@ -909,6 +911,7 @@ wxBoxSizer *Newer3mfVersionDialog::get_btn_sizer()
 
         m_update_btn->Bind(wxEVT_LEFT_DOWN, [this](wxMouseEvent &e) {
             EndModal(wxID_OK);
+            return (void) wxLaunchDefaultBrowser(Onslicer::release_page()); // fork code
             if (wxGetApp().app_config->has("app", "cloud_software_url")) {
                 std::string download_url = wxGetApp().app_config->get("app", "cloud_software_url");
                 wxLaunchDefaultBrowser(download_url);
