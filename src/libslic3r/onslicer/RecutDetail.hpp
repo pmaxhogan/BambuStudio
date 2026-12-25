@@ -101,6 +101,8 @@ std::string            content_id(const indexed_triangle_set &its);
 bool                   write_solid(const std::string &path, const indexed_triangle_set &its);
 std::optional<indexed_triangle_set> read_solid(const std::string &path);
 extern const char *const SidecarFolder;
+// To another name first: a half written file must not take the place of a good one.
+bool write_bytes(const std::string &path, const std::string &bytes);
 
 // ---- Record-time check ---------------------------------------------------------------------
 
