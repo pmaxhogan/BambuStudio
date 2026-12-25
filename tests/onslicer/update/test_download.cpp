@@ -3,10 +3,16 @@
 #include "test_utils.hpp"
 
 #include <boost/asio.hpp>
+#include <boost/asio/ssl.hpp>
+#include <curl/curl.h>
+#include <openssl/ec.h>
+#include <openssl/evp.h>
 #include <openssl/sha.h>
+#include <openssl/x509v3.h>
 
 #include <atomic>
 #include <map>
+#include <memory>
 #include <sstream>
 #include <thread>
 
@@ -54,6 +60,76 @@ private:
     tcp::acceptor           m_acceptor;
     std::atomic<bool>       m_stop{ false };
     std::thread             m_thread;
+};
+
+// Answers every https request on 127.0.0.1 with "secret". Its certificate is for this address and valid today, but nobody
+// vouches for it.
+class SelfSignedServer
+{
+public:
+    SelfSignedServer() : m_acceptor(m_io, tcp::endpoint(boost::asio::ip::address_v4::loopback(), 0))
+    {
+        EVP_PKEY     *key = nullptr;
+        EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_id(EVP_PKEY_EC, nullptr);
+        REQUIRE(EVP_PKEY_keygen_init(ctx) == 1);
+        REQUIRE(EVP_PKEY_CTX_set_ec_paramgen_curve_nid(ctx, NID_secp384r1) == 1);
+        REQUIRE(EVP_PKEY_CTX_set_ec_param_enc(ctx, OPENSSL_EC_NAMED_CURVE) == 1);
+        REQUIRE(EVP_PKEY_keygen(ctx, &key) == 1);
+        X509 *certificate = X509_new();
+        X509_set_version(certificate, 2);
+        ASN1_INTEGER_set(X509_get_serialNumber(certificate), 1);
+        X509_gmtime_adj(X509_getm_notBefore(certificate), -3600);
+        X509_gmtime_adj(X509_getm_notAfter(certificate), 3600);
+        X509_set_pubkey(certificate, key);
+        X509_NAME *name = X509_NAME_new();
+        X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char *>("127.0.0.1"), -1, -1, 0);
+        X509_set_subject_name(certificate, name);
+        X509_set_issuer_name(certificate, name);
+        X509_EXTENSION *address = X509V3_EXT_conf_nid(nullptr, nullptr, NID_subject_alt_name, "IP:127.0.0.1");
+        REQUIRE(address != nullptr);
+        X509_add_ext(certificate, address, -1);
+        REQUIRE(X509_sign(certificate, key, EVP_sha384()) > 0);
+        REQUIRE(SSL_CTX_use_certificate(m_tls.native_handle(), certificate) == 1);
+        REQUIRE(SSL_CTX_use_PrivateKey(m_tls.native_handle(), key) == 1);
+        X509_EXTENSION_free(address);
+        X509_NAME_free(name);
+        X509_free(certificate);
+        EVP_PKEY_free(key);
+        EVP_PKEY_CTX_free(ctx);
+        m_thread = std::thread([this] { run(); });
+    }
+    ~SelfSignedServer()
+    {
+        m_stop = true;
+        boost::system::error_code ec;
+        tcp::socket               wake(m_io);
+        wake.connect(m_acceptor.local_endpoint(), ec);
+        m_thread.join();
+    }
+    std::string url() const { return "https://127.0.0.1:" + std::to_string(m_acceptor.local_endpoint().port()) + "/"; }
+
+private:
+    void run()
+    {
+        while (true) {
+            boost::system::error_code              ec;
+            boost::asio::ssl::stream<tcp::socket> stream(m_io, m_tls);
+            m_acceptor.accept(stream.next_layer(), ec);
+            if (m_stop) return;
+            stream.handshake(boost::asio::ssl::stream_base::server, ec);
+            if (ec) continue;
+            boost::asio::streambuf request;
+            boost::asio::read_until(stream, request, "\r\n\r\n", ec);
+            boost::asio::write(stream, boost::asio::buffer(std::string("HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nsecret")), ec);
+            stream.shutdown(ec);
+        }
+    }
+
+    boost::asio::io_context   m_io;
+    boost::asio::ssl::context m_tls{ boost::asio::ssl::context::tls_server };
+    tcp::acceptor             m_acceptor;
+    std::atomic<bool>         m_stop{ false };
+    std::thread               m_thread;
 };
 
 std::string ok(const std::string &body, size_t length) { return "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(length) + "\r\nConnection: close\r\n\r\n" + body; }
@@ -155,6 +231,39 @@ TEST_CASE("The check reads the manifest from the server", "[update][download]")
     CHECK(check(feed, 6).error.empty());
 }
 
+// Not hidden, it needs no network. With the tag [github] the packaging runs it as well.
+TEST_CASE("A server with a certificate that nobody vouches for is refused", "[update][download][github]")
+{
+    // What the computer does not allow says nothing about the updater. The system picks a free port, so none is taken.
+    std::unique_ptr<SelfSignedServer> server;
+    try {
+        server = std::make_unique<SelfSignedServer>();
+    } catch (const std::exception &e) {
+        FAIL("inconclusive: this computer did not let the test open a port of its own: " << e.what());
+    }
+    // The server answers one who does not look at the certificate. Else a dead server would pass for a refused one.
+    std::string unchecked;
+    CURL       *curl = curl_easy_init();
+    REQUIRE(curl != nullptr);
+    curl_easy_setopt(curl, CURLOPT_URL, server->url().c_str());
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 20L);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &unchecked);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, +[](char *data, size_t size, size_t count, void *out) -> size_t {
+        static_cast<std::string *>(out)->append(data, size * count);
+        return size * count;
+    });
+    const CURLcode code = curl_easy_perform(curl);
+    curl_easy_cleanup(curl);
+    if (unchecked != "secret") FAIL("inconclusive: this computer (firewall, proxy, load) did not let the test reach its own server: " << curl_easy_strerror(code));
+
+    std::string out, error;
+    if (fetch_text(release_feed(), server->url(), 100'000, out, error)) FAIL("connected to a server with a bad certificate");
+    CHECK(out.empty());
+    if (error.find("certificate") == std::string::npos) FAIL("inconclusive: the request ended before the certificate was looked at, probably because of this computer (firewall, proxy, load): " << error);
+}
+
 // Needs the network, so it is not run by default: onslicer_update_tests "[github]"
 TEST_CASE("The certificates of this computer are found", "[.][github]")
 {
@@ -163,6 +272,4 @@ TEST_CASE("The certificates of this computer are found", "[.][github]")
     INFO(error);
     CHECK(ok);
     CHECK_FALSE(out.empty());
-    CHECK_FALSE(fetch_text(release_feed(), "https://self-signed.badssl.com/", 100'000, out, error));
-    WARN(error);
 }
