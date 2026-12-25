@@ -23,6 +23,10 @@ bool uses_normal_settings_folder();
 // selects the folder that the stock app uses instead, and returns true.
 bool select_shared_presets(GUI_App &app);
 
+// True when the preset folder is the one of the stock app. Then only the stock app may sync it with the cloud: a sync
+// deletes the files of presets that it does not find there, and two apps must not do that in one folder.
+bool presets_are_shared();
+
 // Adds the Onshape tab behind the tabs that are there. In the G-code viewer it does nothing.
 void add_onshape_tab(Notebook *tabs);
 
