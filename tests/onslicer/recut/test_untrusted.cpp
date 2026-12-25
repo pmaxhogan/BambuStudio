@@ -221,3 +221,50 @@ TEST_CASE("Link data that is far too long is not read, and not lost", "[untruste
     CHECK(CR::restore_project_state(p.model, state.get()));
     CHECK(fs::file_size(fs::path(p.aux) / "Onshape" / "link.json") == links.size());
 }
+
+TEST_CASE("Everything that the fork wrote can be taken out of a project", "[untrusted][own]")
+{
+    for (const char *own : { "Auxiliaries/Onshape/link.json", "Auxiliaries/Onshape/src/l_1.stl", "Onshape/link.json", "/Auxiliaries/.recut/src-1.stl", "auxiliaries\\ONSHAPE\\link.json", ".recut/src-1.stl" }) {
+        INFO(own);
+        CHECK(CR::is_own_auxiliary(own));
+    }
+    for (const char *other : { "", "Auxiliaries/", "Auxiliaries/Model Pictures/a.png", "Auxiliaries/Onshape.txt", "Auxiliaries/Others/Onshape/a.txt", "Onshape", "3D/3dmodel.model", "Auxiliaries/.recuts/a.stl" }) {
+        INFO(other);
+        CHECK_FALSE(CR::is_own_auxiliary(other));
+    }
+    CHECK(CR::is_own_metadata("OnslicerRecut"));
+    CHECK(CR::is_own_metadata("OnslicerProjectId"));
+    CHECK_FALSE(CR::is_own_metadata("Title"));
+    CHECK_FALSE(CR::is_own_metadata(""));
+
+    CutProject     p;
+    const fs::path aux  = p.aux;
+    const auto     put  = [&aux](const std::string &name) {
+        fs::create_directories((aux / name).parent_path());
+        boost::nowide::ofstream((aux / name).string()) << "x";
+    };
+    put("Onshape/src/l_1.stl");
+    put("Onshape/a/b/later.bin");
+    put("Model Pictures/a.png");
+    put("Onshape.txt");
+    REQUIRE(CR::write_link_file(p.model, std::string("{}")));
+    p.model.model_info->metadata_items["OnslicerProjectId"] = "1";
+    p.model.model_info->metadata_items["Title"]             = "mine";
+    const std::string solid = "Auxiliaries/.recut/src-" + p.recipe.journal.solids[0].versions[0].id + ".stl";
+
+    const CR::RemovedData done = CR::remove_own_data(p.model);
+    CHECK(done.failed.empty());
+    std::set<std::string> removed(done.removed.begin(), done.removed.end());
+    CHECK(removed == std::set<std::string> { "Auxiliaries/Onshape/link.json", "Auxiliaries/Onshape/src/l_1.stl", "Auxiliaries/Onshape/a/b/later.bin", solid, "OnslicerRecut", "OnslicerProjectId" });
+    CHECK(fs::exists(aux / "Model Pictures" / "a.png"));
+    CHECK(fs::exists(aux / "Onshape.txt"));
+    CHECK_FALSE(fs::exists(aux / "Onshape"));
+    CHECK_FALSE(fs::exists(aux / ".recut"));
+    CHECK(p.model.model_info->metadata_items.size() == 1);
+    CHECK_FALSE(CR::project_state(p.model));
+    CR::Recipe recipe;
+    CHECK(CR::load_recipe(p.model, recipe) == CR::LoadStatus::NoRecipe);
+    // The parts stay as they are.
+    CHECK(p.model.objects.size() == 2);
+    CHECK(CR::remove_own_data(p.model).removed.empty());
+}

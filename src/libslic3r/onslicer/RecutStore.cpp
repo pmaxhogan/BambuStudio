@@ -7,11 +7,13 @@
 #include "libslic3r/Model.hpp"
 
 #include <boost/algorithm/string/case_conv.hpp>
+#include <boost/algorithm/string/predicate.hpp>
 #include <boost/filesystem.hpp>
 #include <boost/log/trivial.hpp>
 #include <boost/nowide/fstream.hpp>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <filesystem>
 #include <iterator>
 #include <set>
@@ -275,6 +277,54 @@ size_t remove_unneeded_files(Model &model)
                     keep.insert(fs::path(solid_file(solid.versions[journal->ops[m.op].outputs[m.output].gens[m.generation].version].id)).filename().string());
                 }
     return removed + remove_others(model, SidecarFolder, [&keep](const std::string &name) { return keep.count(name) != 0; });
+}
+
+// ---- What is ours --------------------------------------------------------------------------
+
+bool is_own_auxiliary(const std::string &path)
+{
+    std::string name = boost::algorithm::to_lower_copy(path);
+    std::replace(name.begin(), name.end(), '\\', '/');
+    name.erase(0, name.find_first_not_of('/'));
+    if (static const std::string In = "auxiliaries/"; name.compare(0, In.size(), In) == 0)
+        name.erase(0, In.size());
+    for (const std::string folder : { std::string("Onshape/"), std::string(SidecarFolder) + "/" })
+        if (name.compare(0, folder.size(), boost::algorithm::to_lower_copy(folder)) == 0)
+            return true;
+    return false;
+}
+
+bool is_own_metadata(const std::string &key) { return boost::algorithm::istarts_with(key, "Onslicer"); }
+
+RemovedData remove_own_data(Model &model)
+{
+    RemovedData               out;
+    std::vector<fs::path>     folders;
+    boost::system::error_code ec;
+    const fs::path            root = in_project(model, "");
+    for (fs::directory_iterator top(root, ec), end; !ec && top != end; top.increment(ec))
+        if (boost::system::error_code no; fs::is_directory(top->path(), no) && is_own_auxiliary(top->path().filename().string() + "/"))
+            folders.push_back(top->path());
+    for (const fs::path &folder : folders) {
+        std::vector<fs::path> files;
+        for (fs::recursive_directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec))
+            if (boost::system::error_code no; !fs::is_directory(it->path(), no))
+                files.push_back(it->path());
+        std::sort(files.begin(), files.end());
+        for (const fs::path &file : files) {
+            fs::remove(file, ec);
+            (ec ? out.failed : out.removed).push_back("Auxiliaries/" + fs::relative(file, root, ec).generic_string());
+        }
+        fs::remove_all(folder, ec);
+    }
+    if (model.model_info)
+        for (auto it = model.model_info->metadata_items.begin(); it != model.model_info->metadata_items.end();)
+            if (is_own_metadata(it->first)) {
+                out.removed.push_back(it->first);
+                it = model.model_info->metadata_items.erase(it);
+            } else
+                ++it;
+    return out;
 }
 
 }} // namespace Slic3r::Recut
