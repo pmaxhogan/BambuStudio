@@ -14,8 +14,9 @@ namespace Onslicer {
 // Where it is in the folder with the auxiliary files of an open project.
 boost::filesystem::path link_file(const boost::filesystem::path &auxiliaries);
 
-// The id of the project, or an empty text when there is no link data that this version knows. Never throws.
-std::string read_project_id(const boost::filesystem::path &link_file);
+// The id of the project, or an empty text when there is no link data that this version knows. `last` when the file is there
+// but cannot be read now: another program may have it open for a moment. Never throws.
+std::string read_project_id(const boost::filesystem::path &link_file, const std::string &last = {});
 
 // For parts that are added again after the user deleted them: takes out each link that asks Onshape for the same as one of
 // these new entries for links[] (the same request_key) and has no part any more. Two links for the same thing are fine as

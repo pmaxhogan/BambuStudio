@@ -67,6 +67,12 @@ TEST_CASE("Project id in the link data", "[linkfile]")
     CHECK(id_of("[1]").empty());
     CHECK(id_of("{ broken").empty());
     CHECK(id_of("").empty());
+    CHECK(read_project_id(file, "p_0").empty());
+    fs::remove(file);
+    CHECK(read_project_id(file, "p_0").empty());
+
+    fs::create_directory(file); // it is there, and no file that can be read
+    CHECK(read_project_id(file, "p_0") == "p_0");
     fs::remove_all(folder);
 }
 
