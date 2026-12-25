@@ -35,6 +35,10 @@ struct SourcePath
 // not looked up, as that would depend on where the program was started. When the project has two sources of the same
 // file name, the folder cannot hold both, so there the remembered path comes first.
 SourcePath find_source_file(const std::string &project_file, const std::string &source, const std::string &remembered = {}, const Journal &journal = {});
+// Where to read a part from while it is cut, given its ModelVolume::source::input_file. The full path comes first, as
+// the part was read from there, but only if this program opened that file, now or, by `known`, earlier. Any other path
+// comes from a project, and a cut does not say that it opens files: of that only the name counts, beside the project.
+std::string file_of_part(const std::string &input_file, const std::string &project_file, const std::map<std::string, std::string> &known = {});
 bool       is_beside(const std::string &project_file, const std::string &path);
 bool       is_full_path_of_file(const std::string &path);
 
@@ -45,7 +49,7 @@ struct CutSources
 };
 // For record_cut(). When a file is gone, or no longer holds the mesh that is about to be cut, the mesh itself is
 // taken, moved back to where the file had it.
-//   find_file  gives the full path for ModelVolume::source::input_file, or nothing. May be empty.
+//   find_file  gives the full path for ModelVolume::source::input_file, or nothing, see file_of_part(). Without it no file is read.
 //   known      full paths of sources that the recipe has already, by name
 CutSources sources_at_cut(const ModelObject &before, const std::function<std::string(const std::string &)> &find_file = {},
                           const std::map<std::string, std::string> &known = {}, const MeshSettings &settings = {});

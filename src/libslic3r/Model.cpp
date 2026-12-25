@@ -1,4 +1,5 @@
 #include "Model.hpp"
+#include "onslicer/OpenedFiles.hpp" // fork code
 #include "PerfTrace.hpp"
 #include "libslic3r.h"
 #include "BuildVolume.hpp"
@@ -234,6 +235,7 @@ Model Model::read_from_step(const std::string&                                  
                             std::function<void(const std::vector<std::string>&)>    open_shell_warn_fn,
                             bool*                                                   has_unit)
 {
+    Recut::note_opened(input_file); // fork code
     Model model;
     bool result = false;
     bool is_cb_cancel = false;
@@ -320,6 +322,7 @@ Model Model::read_from_file(const std::string&                                  
                             int                                                 plate_id,
                             bool*                                               has_unit)
 {
+    Recut::note_opened(input_file); // fork code
     Model model;
 
     DynamicPrintConfig temp_config;
