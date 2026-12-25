@@ -12,7 +12,7 @@ namespace {
 
 const std::string Mesh1 = "3D/Objects/object_1.model", Root = "3D/3dmodel.model", Config = "Metadata/model_settings.config";
 
-bool near(const Vec3d &a, const Vec3d &b, double tolerance = 1e-3)
+bool same_place(const Vec3d &a, const Vec3d &b, double tolerance = 1e-3)
 {
     INFO(a.transpose() << "  against  " << b.transpose());
     CHECK((a - b).cwiseAbs().maxCoeff() < tolerance);
@@ -68,7 +68,7 @@ TEST_CASE("A longer part keeps its unchanged corner in place", "[onslicer][updat
     const Loaded is(project);
     for (size_t copy = 0; copy < copies.size(); ++copy) {
         const double raise = result["objects"][0]["raised"][copy];
-        near(is.world(0, 0, copy, after, Corner), was.world(0, 0, copy, before, Corner) + Vec3d(0, 0, raise));
+        same_place(is.world(0, 0, copy, after, Corner), was.world(0, 0, copy, before, Corner) + Vec3d(0, 0, raise));
         CHECK(std::abs(is.lowest(0, copy)) < 1e-3);
     }
     CHECK(result["objects"][0]["raised"][0] == 0.); // it grew upwards
@@ -84,7 +84,7 @@ TEST_CASE("A longer part keeps its unchanged corner in place", "[onslicer][updat
         CHECK(b.objects()[o].parts[0].setting("wall_loops")->value == "5");
         CHECK(b.objects()[o].instances[0].identify == a.objects()[o].instances[0].identify);
     }
-    near(*stored_center(b.objects()[0].parts[0]), center_of(after), 1e-5);
+    same_place(*stored_center(b.objects()[0].parts[0]), center_of(after), 1e-5);
     CHECK(b.config_text().find("face_count=\"" + std::to_string(after.indices.size()) + "\"") != std::string::npos);
 
     // The mesh file is in the project now, so the next time nothing has to be guessed.
@@ -97,7 +97,7 @@ TEST_CASE("A longer part keeps its unchanged corner in place", "[onslicer][updat
     const Loaded returned(project);
     for (size_t copy = 0; copy < copies.size(); ++copy) {
         const Vec3d a0 = returned.world(0, 0, copy, before, Corner), b0 = was.world(0, 0, copy, before, Corner);
-        near(a0, b0);
+        same_place(a0, b0);
     }
 }
 
@@ -116,14 +116,14 @@ TEST_CASE("A part of an object moves in the frame of the object", "[onslicer][up
     REQUIRE(result["status"] == "written");
     CHECK(found(result, "brim-ears"));
     const Loaded is(project);
-    near(is.world(0, 1, 0, after, Corner), was.world(0, 1, 0, before, Corner));
-    near(is.world(0, 0, 0, base, { 0, 0, 0 }), was.world(0, 0, 0, base, { 0, 0, 0 }));
-    near(is.assembled(0, 1, 0, after, Corner), was.assembled(0, 1, 0, before, Corner));
+    same_place(is.world(0, 1, 0, after, Corner), was.world(0, 1, 0, before, Corner));
+    same_place(is.world(0, 0, 0, base, { 0, 0, 0 }), was.world(0, 0, 0, base, { 0, 0, 0 }));
+    same_place(is.assembled(0, 1, 0, after, Corner), was.assembled(0, 1, 0, before, Corner));
     // Ears are in the frame of the centered mesh of their part.
     const auto &ears_was = was.model.objects[0]->brim_points, &ears_is = is.model.objects[0]->brim_points;
     REQUIRE(ears_is.size() == 2);
-    near(ears_is[0].pos.cast<double>(), ears_was[0].pos.cast<double>());
-    near(ears_is[1].pos.cast<double>() + center_of(after), ears_was[1].pos.cast<double>() + center_of(before));
+    same_place(ears_is[0].pos.cast<double>(), ears_was[0].pos.cast<double>());
+    same_place(ears_is[1].pos.cast<double>() + center_of(after), ears_was[1].pos.cast<double>() + center_of(before));
 }
 
 TEST_CASE("The only part of an object keeps its place in the assembly view", "[onslicer][update]")
@@ -140,9 +140,9 @@ TEST_CASE("The only part of an object keeps its place in the assembly view", "[o
     const Loaded was(project);
     REQUIRE(update(project, with({ folder.stl("bracket.stl", after) }))["status"] == "written");
     const Loaded is(project);
-    near(is.world(0, 0, 0, after, Corner), was.world(0, 0, 0, before, Corner));
-    near(is.assembled(0, 0, 0, after, Corner), was.assembled(0, 0, 0, before, Corner));
-    near(is.model.objects[0]->instances[0]->get_matrix() * is.model.objects[0]->brim_points[0].pos.cast<double>(),
+    same_place(is.world(0, 0, 0, after, Corner), was.world(0, 0, 0, before, Corner));
+    same_place(is.assembled(0, 0, 0, after, Corner), was.assembled(0, 0, 0, before, Corner));
+    same_place(is.model.objects[0]->instances[0]->get_matrix() * is.model.objects[0]->brim_points[0].pos.cast<double>(),
          was.model.objects[0]->instances[0]->get_matrix() * was.model.objects[0]->brim_points[0].pos.cast<double>());
 }
 
@@ -168,7 +168,7 @@ TEST_CASE("All parts with a shared mesh change together", "[onslicer][update]")
     CHECK(result["parts"][0]["used_by"].size() == 2);
     const Loaded is(project);
     for (size_t part : { 0, 1 }) {
-        near(is.world(0, part, 0, after, Corner), was.world(0, part, 0, before, Corner));
+        same_place(is.world(0, part, 0, after, Corner), was.world(0, part, 0, before, Corner));
         CHECK(is.model.objects[0]->volumes[part]->mesh().its.indices.size() == after.indices.size());
     }
 }
@@ -190,7 +190,7 @@ TEST_CASE("The same mesh changes nothing", "[onslicer][update]")
     options.policy.paint      = "keep";
     REQUIRE(update(project, options)["status"] == "written");
     const Loaded is(project);
-    near(is.world(0, 0, 0, its, Corner), was.world(0, 0, 0, its, Corner), 1e-5);
+    same_place(is.world(0, 0, 0, its, Corner), was.world(0, 0, 0, its, Corner), 1e-5);
     CHECK_FALSE(is.model.objects[0]->volumes[0]->supported_facets.empty());
 }
 
@@ -211,7 +211,7 @@ TEST_CASE("A part that was moved inside its file", "[onslicer][update]")
         CHECK(found(result, "moved-in-file"));
         CHECK(result["parts"][0]["action"] == "move");
         const Loaded is(project);
-        near(is.world(0, 0, 0, moved, new_corner), corner + Vec3d(0, 20, 0)); // turned by 90 degrees
+        same_place(is.world(0, 0, 0, moved, new_corner), corner + Vec3d(0, 20, 0)); // turned by 90 degrees
         CHECK_FALSE(is.model.objects[0]->volumes[0]->mmu_segmentation_facets.empty()); // same shape, so the paint is still right
     }
     SECTION("is a question at first")
@@ -234,7 +234,7 @@ TEST_CASE("A part that was moved inside its file", "[onslicer][update]")
         CHECK(decision["moved"][0]["mesh_file"] == "bracket.stl");
         CHECK(decision["moved"][0]["cut"] == false);
         CHECK(decision["moved"][0]["parts"][0]["name"] == "bracket.stl");
-        near(Vec3d(decision["moved"][0]["by"][0], decision["moved"][0]["by"][1], decision["moved"][0]["by"][2]), Vec3d(20, 0, 0), 1e-4);
+        same_place(Vec3d(decision["moved"][0]["by"][0], decision["moved"][0]["by"][1], decision["moved"][0]["by"][2]), Vec3d(20, 0, 0), 1e-4);
 
         // Each answer does what its plan said.
         for (const std::string choice : { "stay", "follow" }) {
@@ -247,7 +247,7 @@ TEST_CASE("A part that was moved inside its file", "[onslicer][update]")
             REQUIRE(done["status"] == "written");
             for (const char *key : { "level", "parts", "objects", "findings" })
                 CHECK(plan[key] == done[key]);
-            near(Loaded(answer.output).world(0, 0, 0, mesh, new_corner), choice == "stay" ? corner : Vec3d(corner + Vec3d(0, 20, 0)));
+            same_place(Loaded(answer.output).world(0, 0, 0, mesh, new_corner), choice == "stay" ? corner : Vec3d(corner + Vec3d(0, 20, 0)));
         }
     }
     SECTION("a refusal comes before the question")
@@ -264,8 +264,8 @@ TEST_CASE("A part that was moved inside its file", "[onslicer][update]")
         UpdateOptions options = with({ folder.stl("bracket.stl", mesh) }, { folder.stl("bracket.stl", before, "old") });
         options.policy.moved  = "stay";
         REQUIRE(update(project, options)["status"] == "written");
-        near(Loaded(project).world(0, 0, 0, mesh, new_corner), corner);
-        near(*stored_center(Project(project).objects()[0].parts[0]), center_of(mesh), 1e-5);
+        same_place(Loaded(project).world(0, 0, 0, mesh, new_corner), corner);
+        same_place(*stored_center(Project(project).objects()[0].parts[0]), center_of(mesh), 1e-5);
         CHECK(update(project, options)["status"] == "unchanged");
     }
     SECTION("is refused without the old mesh file, unless the policy picks a side")
@@ -277,12 +277,12 @@ TEST_CASE("A part that was moved inside its file", "[onslicer][update]")
         options.policy.old_center = "geometry";
         options.output            = folder.file("geometry.3mf");
         REQUIRE(update(project, options)["status"] == "written");
-        near(Loaded(options.output).world(0, 0, 0, moved_and_longer, new_corner), corner);
+        same_place(Loaded(options.output).world(0, 0, 0, moved_and_longer, new_corner), corner);
         options.policy.old_center = "stored";
         options.policy.moved      = "follow";
         options.output            = folder.file("stored.3mf");
         REQUIRE(update(project, options)["status"] == "written");
-        near(Loaded(options.output).world(0, 0, 0, moved_and_longer, new_corner), corner + Vec3d(0, 20, 0));
+        same_place(Loaded(options.output).world(0, 0, 0, moved_and_longer, new_corner), corner + Vec3d(0, 20, 0));
     }
 }
 
@@ -310,7 +310,7 @@ TEST_CASE("A part that grew on one side did not move", "[onslicer][update]")
     REQUIRE(result["status"] == "written");
     CHECK_FALSE(found(result, "moved-in-file"));
     const Vec3d corner = at.cast<double>(); // of the underside
-    near(Loaded(project).world(0, 0, 0, grown, corner), was.world(0, 0, 0, before, corner));
+    same_place(Loaded(project).world(0, 0, 0, grown, corner), was.world(0, 0, 0, before, corner));
 
     // The same part, moved, and also with another base.
     options.policy.moved = "ask";
@@ -335,7 +335,7 @@ TEST_CASE("A stale position in the project is not believed", "[onslicer][update]
     const Loaded was(project);
     const Json   result = update(project, with({ folder.stl("bracket.stl", after) }, { folder.stl("bracket.stl", before, "old") }));
     REQUIRE(result["status"] == "written");
-    near(Loaded(project).world(0, 0, 0, after, Corner), was.world(0, 0, 0, before, Corner));
+    same_place(Loaded(project).world(0, 0, 0, after, Corner), was.world(0, 0, 0, before, Corner));
     // An old file that is not the mesh in the project proves nothing.
     CHECK(found(update(project, with({ folder.stl("bracket.stl", before) }, { folder.stl("bracket.stl", bracket(33), "wrong") })), "old-mesh-differs"));
 }
@@ -357,7 +357,7 @@ TEST_CASE("One side of a part moves against the other", "[onslicer][update]")
     const Json        result = update(project, with({ folder.stl("comb.stl", after) }, old ? std::vector<std::string>{ folder.stl("comb.stl", before, "old") } : std::vector<std::string>{}));
     REQUIRE(result["status"] == "written");
     CHECK_FALSE(found(result, "moved-in-file"));
-    near(Loaded(project).world(0, 0, 0, after, { 0, 0, 0 }), was.world(0, 0, 0, before, { 0, 0, 0 }));
+    same_place(Loaded(project).world(0, 0, 0, after, { 0, 0, 0 }), was.world(0, 0, 0, before, { 0, 0, 0 }));
 }
 
 TEST_CASE("Paint on a changed part", "[onslicer][update]")
@@ -458,6 +458,27 @@ TEST_CASE("Things that stop an update", "[onslicer][update]")
         const Json result = update(project, with({ folder.stl("bracket.stl", mesh) }));
         CHECK(result["status"] == "refused");
         CHECK(found(result, "different-part"));
+    }
+    SECTION("a simple part changes a lot, and the caller knows that it is the same one")
+    {
+        struct Edit { Vec3f before, after; };
+        const Edit        edit = GENERATE(Edit{ { 30, 20, 5 }, { 30, 20, 6 } }, Edit{ { 40, 30, 20 }, { 40, 30, 35 } }, Edit{ { 20, 20, 20 }, { 22, 22, 22 } });
+        const auto        was  = block(Vec3f::Zero(), edit.before), is = block(Vec3f::Zero(), edit.after);
+        const std::string simple = make_project(folder, "simple.3mf", { { "plate", { { "plate.stl", was } }, { on_bed(was, place({ 60, 60, 0 })) } } });
+        UpdateOptions     options = with({ folder.stl("plate.stl", is) }, { folder.stl("plate.stl", was, "old") });
+        Json              result  = update(simple, options);
+        CHECK(result["status"] == "refused");
+        CHECK(found(result, "different-part"));
+        options.replacements.front().part = "guid:guid-plate-0";
+        options.policy.apply("levels.different-part", "refuse"); // the policy still wins
+        CHECK(update(simple, options)["status"] == "refused");
+        options.policy.levels.clear();
+        const Loaded before(simple);
+        result = update(simple, options);
+        REQUIRE(result["status"] == "written");
+        CHECK(result["level"] == "warn");
+        CHECK(found(result, "different-part"));
+        same_place(Loaded(simple).world(0, 0, 0, is, Vec3d::Zero()), before.world(0, 0, 0, was, Vec3d::Zero()));
     }
     SECTION("the edit is too large, unless the policy allows it")
     {

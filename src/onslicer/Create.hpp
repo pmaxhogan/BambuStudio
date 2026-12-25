@@ -1,20 +1,15 @@
 #ifndef ONSLICER_CREATE_HPP
 #define ONSLICER_CREATE_HPP
 
-#include "Update.hpp"
+#include "NewObjects.hpp"
 
 namespace Onslicer {
-
-struct NewPart
-{
-    std::string mesh_file;
-    int         copies = 1;
-};
 
 struct CreateOptions
 {
     std::string          template_project; // gives the printer, the filaments and all print settings
     std::vector<NewPart> parts;
+    std::string          one_object; // its name when all files become parts of one object
     Extras               extras;
     Policy               policy;
     bool                 dry_run = false;

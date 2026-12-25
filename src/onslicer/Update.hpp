@@ -27,10 +27,18 @@ struct Replacement
     std::string part;
 };
 
+struct NewPart
+{
+    std::string mesh_file;
+    int         copies = 1;
+};
+
 struct UpdateOptions
 {
     std::vector<Replacement> replacements;
     std::vector<Replacement> old_meshes; // what the parts were made from
+    std::vector<NewPart>     additions;  // new objects
+    std::string              one_object; // the name of the one that all additions become parts of; empty = one object each
     Extras                   extras;
     Policy                   policy;
     std::vector<std::string> temp_folders; // where to look for open projects

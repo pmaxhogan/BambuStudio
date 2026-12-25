@@ -95,7 +95,7 @@ TEST_CASE("Plates are where the app puts them", "[onslicer][plates]")
     CHECK(grid.origin(2) == Vec2d(240, 0));
     CHECK(grid.origin(3) == Vec2d(0, -60));
     grid.excluded.push_back(BoundingBoxf(Vec2d(0, 0), Vec2d(18, 28)));
-    const auto places = place_in_rows({ { 30, 20, 1 }, { 30, 20, 1 }, { 30, 20, 1 }, { 200, 1, 1 } }, grid, 1);
+    const auto places = place_on_plates({ { 30, 20, 1 }, { 30, 20, 1 }, { 30, 20, 1 }, { 200, 1, 1 } }, grid, {}, 1);
     CHECK(places[0].corner.x() == Approx(19));
     CHECK(places[1].corner.x() == Approx(50));
     CHECK(places[2].plate == 0);
