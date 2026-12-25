@@ -9,6 +9,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace Slic3r {
 class Model;
@@ -28,6 +29,24 @@ bool   restore_project_state(Model &model, const ProjectState *state);
 // Before the project is saved: removes the mesh files that nothing in it needs, which are older versions and those of
 // links that are gone. A file with the name of a part that has no link stays. The number of removed files.
 size_t remove_unneeded_files(Model &model);
+
+// ---- What is ours --------------------------------------------------------------------------
+
+// A project holds the whole shape of a part before its cut, also when one half of it is all that is shared. So there
+// has to be a way to take everything out that the fork writes. Reloading a cut part, updating a link and undoing the
+// removal by hand are not possible after that.
+
+// A file by its path in the project or below Auxiliaries, with either kind of slash.
+bool is_own_auxiliary(const std::string &path);
+// A key of ModelInfo::metadata_items.
+bool is_own_metadata(const std::string &key);
+
+struct RemovedData
+{
+    std::vector<std::string> removed;  // "Auxiliaries/Onshape/link.json", "OnslicerRecut"
+    std::vector<std::string> failed;   // files that are still there
+};
+RemovedData remove_own_data(Model &model);
 
 }} // namespace Slic3r::Recut
 
