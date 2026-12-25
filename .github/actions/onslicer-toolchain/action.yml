@@ -1,74 +1,28 @@
 name: onslicer toolchain
 description: Install the pinned CMake (from Kitware, checksum verified) and the Windows build helpers.
 
-# Why CMake is pinned here instead of using upstream's steps:
-# - macOS: upstream pins 3.31.0 through `brew extract`, which fails on current
-#   runner images because homebrew/core is not tapped. Same version, direct download.
-# - Windows: the "Visual Studio 18 2026" generator needs CMake 4.2 or newer, and
-#   CMake 4.5 rejects a source_group() call in Boost 1.84 (libs/locale). 4.2.x is
-#   the oldest line that has the generator.
-# The version is part of the deps cache key, so changing it rebuilds the deps.
-
 outputs:
   cmake-version:
     description: The pinned CMake version for this OS.
-    value: ${{ steps.pin.outputs.version }}
+    value: ${{ steps.cmake.outputs.version }}
 
 runs:
   using: composite
   steps:
-    - name: Select CMake pin
-      id: pin
-      shell: bash
-      run: |
-        case "$RUNNER_OS" in
-          macOS)
-            version=3.31.0
-            file="cmake-$version-macos-universal.tar.gz"
-            sha=50d5b9f370e71c8eee87c123b7fb9272caf2bf2b372ea7c9423f10f1cd52813b
-            ;;
-          Windows)
-            version=4.2.5
-            file="cmake-$version-windows-x86_64.zip"
-            sha=7eca5a76046d1b2fa2ba9e64b161e6d016c78470d9dfc6491a9f9ee666c7e2b4
-            ;;
-          *)
-            echo "::error::Unsupported runner OS: $RUNNER_OS"
-            exit 1
-            ;;
-        esac
-        {
-          echo "version=$version"
-          echo "file=$file"
-          echo "sha=$sha"
-        } >> "$GITHUB_OUTPUT"
-
     - name: Install CMake
+      id: cmake
       shell: bash
-      env:
-        VERSION: ${{ steps.pin.outputs.version }}
-        FILE: ${{ steps.pin.outputs.file }}
-        SHA: ${{ steps.pin.outputs.sha }}
       run: |
-        dir="$RUNNER_TEMP/onslicer-cmake"
-        mkdir -p "$dir"
-        cd "$dir"
-        curl -fsSL --retry 5 --retry-all-errors -o "$FILE" \
-          "https://github.com/Kitware/CMake/releases/download/v$VERSION/$FILE"
-        if [ "$RUNNER_OS" = "Windows" ]; then
-          echo "$SHA *$FILE" | sha256sum -c -
-          7z x -bso0 "$FILE"
-          cygpath -w "$dir/${FILE%.zip}/bin" >> "$GITHUB_PATH"
-        else
-          echo "$SHA  $FILE" | shasum -a 256 -c -
-          tar -xzf "$FILE"
-          echo "$dir/${FILE%.tar.gz}/CMake.app/Contents/bin" >> "$GITHUB_PATH"
-        fi
+        out="$(onslicer/ci/install-cmake.sh "$RUNNER_TEMP/onslicer-cmake")"
+        echo "version=$(sed -n 1p <<< "$out")" >> "$GITHUB_OUTPUT"
+        bin="$(sed -n 2p <<< "$out")"
+        if [ "$RUNNER_OS" = Windows ]; then bin="$(cygpath -w "$bin")"; fi
+        echo "$bin" >> "$GITHUB_PATH"
 
     - name: Check CMake
       shell: bash
       env:
-        VERSION: ${{ steps.pin.outputs.version }}
+        VERSION: ${{ steps.cmake.outputs.version }}
       run: |
         cmake --version
         cmake --version | grep -qF "cmake version $VERSION"

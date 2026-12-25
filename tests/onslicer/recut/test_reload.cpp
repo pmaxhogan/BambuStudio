@@ -100,9 +100,9 @@ TEST_CASE("Where a source is read from", "[reload][files]")
     CHECK(CR::find_source_file(in_b, "part.stl~2", original).path == copy);
 
     // Its own file is gone: the remembered one, marked as coming from elsewhere.
-    const CR::SourcePath far = CR::find_source_file(in_c, "part.stl", original);
-    CHECK(far.path == original);
-    CHECK_FALSE(far.beside);
+    const CR::SourcePath elsewhere = CR::find_source_file(in_c, "part.stl", original);
+    CHECK(elsewhere.path == original);
+    CHECK_FALSE(elsewhere.beside);
     CHECK_FALSE(CR::find_source_file("", "part.stl", original).beside); // a project that was never saved
 
     // Two sources with the same file name in one project.
