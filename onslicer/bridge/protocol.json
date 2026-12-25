@@ -30,7 +30,7 @@
     "how": "window.wx.postMessage(JSON.stringify({v:1, id, type, payload})). Every message with an id gets one host.result.",
     "names": "oneObject, the names of files, and every text in link are refused when they have a character below 0x20, 0x7f, U+2028 or U+2029. oneObject, the name of a file without its extension, and each name in link have at most 200 bytes.",
     "paths": "A path that starts with two slashes or backslashes is refused. The mesh files of parts are in or below the folder of the project, or of dataDir.",
-    "busy": "host.openProject, host.reloadLinked and host.addParts are refused while a dialog is open or a project is loading.",
+    "busy": "host.openProject, host.reloadLinked and host.addParts are refused while a dialog is open or a project is loading. All three are refused while the app is slicing. The last two close an open tool, such as painting.",
     "host.ready": {},
     "host.openProject": { "path": "absolute path of a .3mf file" },
     "host.saveTemplate": {

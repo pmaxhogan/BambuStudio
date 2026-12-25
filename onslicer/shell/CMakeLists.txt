@@ -13,6 +13,8 @@ add_library(onslicer_shell STATIC
     LinkFile.hpp
     LocalHttp.cpp
     LocalHttp.hpp
+    NativeDialog.cpp
+    NativeDialog.hpp
     PlainLog.cpp
     PlainLog.hpp
     SettingsFolder.cpp
