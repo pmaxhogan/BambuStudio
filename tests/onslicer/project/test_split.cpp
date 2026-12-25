@@ -651,20 +651,40 @@ TEST_CASE("Whether a new body is one that is gone is a question", "[onslicer][sp
 
     // The answer never guesses.
     options.policy.apply("unsure", "apply");
+    UpdateOptions by_level = options;
+    by_level.dry_run       = true;
+    by_level.policy.apply("unsure", "ask");
+    by_level.policy.apply("levels.cut-body-replaced", "warn");
+    const Json level    = update(project, by_level);
     const Json answered = update(project, options);
     INFO(answered.dump(1));
     if (likely) {
         CHECK(answered["status"] == "written");
-        CHECK(finding_at(answered, "cut-body-replaced", "warn"));
+        CHECK(level["status"] == "planned");
+        for (const Json &result : { answered, level }) {
+            const Json *paired = finding_at(result, "cut-body-replaced", "warn");
+            REQUIRE(paired);
+            CHECK((*paired)["answered"] == false); // only a person makes it true
+        }
     } else {
         CHECK(answered["status"] == "unchanged");
         CHECK(sha256(read_file(project)) == hash);
         REQUIRE(answered["skipped"].size() == 1);
         CHECK(answered["skipped"][0]["reason"] == "cut-body-replaced");
         CHECK(answered["skipped"][0]["replaced"].size() == 1);
-        // Somebody who knows that it is the same part says so by the level.
-        options.policy.apply("levels.cut-body-replaced", "warn");
-        const Json same = update(project, options);
+        // The policy does not know more than that, only a person does.
+        for (const char *unsure : { "ask", "apply", "skip" })
+            for (const char *level : { "warn", "info" }) {
+                options.policy.apply("unsure", unsure);
+                options.policy.apply("levels.cut-body-replaced", level);
+                const Json by_policy = update(project, options);
+                INFO(by_policy.dump(1));
+                CHECK(by_policy["status"] == "unchanged");
+                CHECK(by_policy["skipped"].size() == 1);
+                CHECK_FALSE(finding(by_policy, "cut-body-replaced"));
+            }
+        options.same_parts = { { unsure[0]["link"].is_null() ? File : unsure[0]["link"].get<std::string>(), unsure[0]["replaced_id"].get<std::string>() } };
+        const Json same    = update(project, options);
         INFO(same.dump(1));
         CHECK(same["status"] == "written");
     }

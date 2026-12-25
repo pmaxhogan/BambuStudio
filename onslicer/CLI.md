@@ -136,8 +136,8 @@ Each part gets its own body of the new file.
 - (5) One body is gone and another one is new in the same update: it may be the same part after a large change. That is a question,
   exit 4 with `cut-body-replaced`, also when the parts are objects of their own. `--same-part <link>=yes:<id>` gives the old part the new shape,
   `no` changes nothing from this mesh file. `--when-unsure apply` is a yes only when that is likely for all bodies of the file: the box
-  around each of the two bodies holds the middle of the other one. The policy `levels.cut-body-replaced=warn` is a yes for all files, and
-  `cut_pair_bodies=false` asks nothing: the old part stays, and the new body is added or left out as above. Several bodies that are gone and
+  around each of the two bodies holds the middle of the other one. The policy `levels.cut-body-replaced=warn` answers this question the
+  same way and leaves the others open. To the rest only a person can say yes, there is no other way. `cut_pair_bodies=false` asks nothing: the old part stays, and the new body is added or left out as above. Several bodies that are gone and
   several that are new are only paired where they overlap.
 - A body that was gone is in the file again: its old part gets it.
 - All bodies moved together: the parts stay on the plate. There is no question about it unless one of them was cut, too.

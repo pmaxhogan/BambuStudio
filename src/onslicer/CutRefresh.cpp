@@ -328,7 +328,8 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
     Recut::SourceFiles  given = read_files(files);
     const auto          file_of_solid = [&recipe](const Recut::Finding &f) { return recipe.journal.solids.at(size_t(f.solid)).file; };
     // The answers are for one file each, and the levels of the re-cut code for all. So the question about new bodies is asked here.
-    const bool decided   = policy.levels.count(cut_code(Recut::Reason::BodyReplaced)) > 0;
+    // Without a person only likely ones are paired, whatever the policy says.
+    const bool only_likely = policy.unsure == "apply" || policy.levels.count(cut_code(Recut::Reason::BodyReplaced)) > 0;
     std::map<std::string, std::string> ids; // of that question, for each file that has one
     const auto answer_for = [&](const std::string &file) -> const SamePart * {
         const auto it = answers.same_parts.find(file);
@@ -346,7 +347,7 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
             const SamePart   *answer = answer_for(file);
             if (is_outdated(answer, file))
                 out.outdated.insert(answer->option);
-            else if (decided || policy.unsure == "apply" || answer)
+            else if (only_likely || answer)
                 continue;
             f.level   = Recut::Level::Ask;
             now.level = std::max(now.level, f.level);
@@ -378,7 +379,7 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
             const SamePart *answer = replaced ? answer_for(file_of_solid(f)) : nullptr;
             const bool outdated = replaced && is_outdated(answer, file_of_solid(f)); // then it is asked again in any case
             const bool answered = answer && !outdated;
-            const bool other    = replaced && !outdated && (answered ? !answer->same : policy.unsure == "apply" && !decided && !has_likely_bodies(recipe.journal, plan, f.solid));
+            const bool other    = replaced && !outdated && (answered ? !answer->same : only_likely && !has_likely_bodies(recipe.journal, plan, f.solid));
             const bool skip     = policy.unsure == "skip" && !outdated && is_doubt(f) && f.level == Recut::Level::Ask;
             if (!skip && !(unclear && policy.unsure == "apply") && !other)
                 continue;
