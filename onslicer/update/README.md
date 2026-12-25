@@ -9,6 +9,17 @@ Everything is in `.onslicer-update` next to the app until the exchange. The old 
 has run for about two minutes. A download or an unpacking that is interrupted leaves the app as it was, and the next
 update clears the folder first.
 
+Upstream's own version check, its question about beta versions and its window for a new version are off. Nothing here
+reads or changes anything of a printer. `onslicer-updater --version` prints its version and build number.
+
+## Left as upstream has it, on purpose
+
+- The version policy (VersionPolicyManager). With it the vendor warns about a version of Bambu Studio or stops it. The
+  fork neither switches it off nor changes its text. The updater does not read it, so it is never taken for an update.
+- The notice for a project from a newer Bambu Studio (Newer3mfVersionDialog). It has a download link only if the
+  settings hold `cloud_software_url`, and nothing writes that any more: the code in PresetUpdater.cpp is in `#if 0`.
+- Updates of presets, of the network plugin and of printer firmware.
+
 ## Limits
 
 - Windows has no call that exchanges two folders at once, so there are two renames. If the computer stops between them,
