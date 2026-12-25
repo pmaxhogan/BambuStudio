@@ -4,6 +4,26 @@ using namespace Slic3r;
 
 namespace Onslicer {
 
+Json parse_json(const std::string &text)
+{
+    constexpr int MaxDepth = 64;
+    int           depth = 0;
+    bool          quoted = false;
+    for (size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        if (quoted) {
+            i += c == '\\';
+            quoted = c != '"';
+        } else if (c == '"')
+            quoted = true;
+        else if (c == ']' || c == '}')
+            --depth;
+        else if ((c == '[' || c == '{') && ++depth > MaxDepth)
+            return Json(Json::value_t::discarded);
+    }
+    return Json::parse(text, nullptr, false);
+}
+
 static std::string one_of(const std::string &name, const Json &value, const std::vector<std::string> &allowed)
 {
     if (value.is_string())
@@ -97,7 +117,7 @@ void Policy::apply(const Json &values)
 void Policy::apply(const std::string &name, const std::string &value)
 {
     // Numbers and booleans as they are, everything else is text.
-    Json parsed = Json::parse(value, nullptr, false);
+    Json parsed = parse_json(value);
     if (parsed.is_discarded() || parsed.is_structured())
         parsed = value;
     if (name.rfind("levels.", 0) == 0)
@@ -206,7 +226,7 @@ std::string Findings::level_of(const std::string &code, const Policy &policy)
 
 void check_settings(const std::string &project_settings, Findings &findings)
 {
-    const Json settings = Json::parse(project_settings, nullptr, false);
+    const Json settings = parse_json(project_settings);
     Json       missing  = Json::array();
     for (const char *key : { "printer_settings_id", "print_settings_id", "filament_settings_id", "filament_diameter", "nozzle_diameter", "printable_height" }) {
         const auto value = settings.is_object() ? settings.find(key) : settings.end();
