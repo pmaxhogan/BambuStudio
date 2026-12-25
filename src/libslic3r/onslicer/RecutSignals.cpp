@@ -284,14 +284,14 @@ std::optional<Vec3d> frame_shift(const indexed_triangle_set &old_source, const i
         return out;
     };
     // In a flat part far less of the surface can tell. Then both ends of the part have to have gone the same way, and
-    // the faces across the move have to be where it brings them.
+    // the faces across the move have to be where it brings them, or else the whole surface.
     const bool clear = best > stayed + options.moved_min_gain;
     // Walls along the shift lie on the new part with and without it, so the faces across the shift decide. When a part
     // got thicker, its top face and what stands on it go up, but the bottom stays, or goes the other way: it grew, it
     // did not move. In a regular pattern that moved by its pitch, many faces seem to have stayed, but both ends moved.
     const MoveEvidence evidence = move_evidence(old_source, new_source, shift, options);
     if (clear ? (evidence.ends_moved ? evidence.landed >= options.moved_min_landed : evidence.stayed <= options.moved_max_stayed && evidence.landed >= options.moved_clear_landed) :
-                evidence.ends_moved && evidence.landed >= options.moved_clear_landed)
+                evidence.ends_moved && (evidence.landed >= options.moved_clear_landed || best >= 1.))
         return exact(shift);
     if (grew && clear)
         *grew = shift;

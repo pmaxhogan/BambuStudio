@@ -97,6 +97,10 @@ std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const inde
             n += grid.find(to_cad * p, limit) != nullptr;
         return double(n) / double(points.size());
     };
+    const std::vector<indexed_triangle_set> bodies = split_shells(source);
+    // Three points always fit. A deeply cut piece keeps few others, and a wrong pose fails to reproduce anyway. With
+    // several bodies four, as half of a box, are a doubt about a better pose.
+    const double enough = 5.5, least = bodies.size() > 1 ? 3.5 : enough;
     struct Pose { Transform3d to_cad; double matched; };
     std::vector<Pose> poses;
     int               tried = 0;
@@ -107,14 +111,12 @@ std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const inde
                 break;
             const Transform3d to_cad  = frame_of(corner(source, e.face, e.first), corner(source, e.face, e.first + 1), corner(source, e.face, e.first + 2)) * from.inverse();
             const double      matched = share(sample, to_cad, 0.05);
-            // Three points always fit. A deeply cut piece keeps few others, and a wrong pose fails to reproduce anyway.
-            if (matched * double(sample.size()) > 3.5) // four, as half of a box
+            if (matched * double(sample.size()) > least)
                 poses.push_back({ to_cad, matched });
         }
     }
     std::stable_sort(poses.begin(), poses.end(), [](const Pose &a, const Pose &b) { return a.matched > b.matched; });
-    // Four are no more than a doubt about a better one.
-    if (poses.empty() || poses.front().matched * double(sample.size()) < 5.5)
+    if (poses.empty() || poses.front().matched * double(sample.size()) <= enough)
         return {};
     std::vector<Transform3d> distinct, fewer;
     const Vec3d              last_point = piece_points.front();
@@ -128,7 +130,7 @@ std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const inde
         // the same body such a pose only finds odd planes along curved faces, so it is no reading.
         if (p.matched > poses.front().matched - 0.01)
             distinct.push_back(p.to_cad);
-        else if (std::all_of(sample.begin(), sample.end(), [&](const Vec3d &q) { return distance_to(source, tree, p.to_cad * q) < 0.05; }))
+        else if (bodies.size() > 1 && std::all_of(sample.begin(), sample.end(), [&](const Vec3d &q) { return distance_to(source, tree, p.to_cad * q) < 0.05; }))
             fewer.push_back(p.to_cad);
     }
 
@@ -151,7 +153,6 @@ std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const inde
         }
         return true;
     };
-    const std::vector<indexed_triangle_set> bodies = split_shells(source);
     auto read = [&](Transform3d to_cad) -> std::optional<Inferred> {
         if (!refine(to_cad, piece_points))
             return {};

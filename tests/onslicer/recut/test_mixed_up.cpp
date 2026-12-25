@@ -219,6 +219,67 @@ TEST_CASE("A body and its mirror image around the same middle stay apart", "[rec
     CHECK(read); // an older record does not know
 }
 
+// Optional: RECUT_STLS as in test_moved.cpp. The numbers behind the limits for telling bodies apart, without names.
+TEST_CASE("Marks and shapes of the bodies of given files", "[recut][split][marks_files]")
+{
+    const char *root = std::getenv("RECUT_STLS");
+    if (!root || !*root) {
+        std::printf("skipped: RECUT_STLS is not set\n");
+        return;
+    }
+    int    bodies = 0, twins = 0, pairs = 0, mirrored = 0, alike = 0;
+    double noise = 0., flipped = 1e9, resized = 1., other = 0.;
+    for (const auto &entry : boost::filesystem::recursive_directory_iterator(root)) {
+        TriangleMesh mesh;
+        if (const std::string ext = entry.path().extension().string(); (ext != ".stl" && ext != ".STL") || !mesh.ReadSTLFile(entry.path().string().c_str()) || mesh.its.indices.size() > 60000)
+            continue;
+        std::vector<indexed_triangle_set> shells = CR::split_shells(CR::normalized(mesh.its));
+        if (shells.size() > 40)
+            shells.resize(40);
+        for (const indexed_triangle_set &s : shells) {
+            const Vec3d size = CR::used_bounding_box(s).size();
+            if (size.minCoeff() < 0.5)
+                continue;
+            ++bodies;
+            const double form = *CR::mark_of(s).form;
+            // Centered and put back, in floats.
+            for (const Vec3d &by : { Vec3d(-CR::used_bounding_box(s).center()), Vec3d(123.456, -78.9, 1000.) })
+                noise = std::max(noise, std::abs(*CR::mark_of(moved(moved(s, by), -by)).form - form));
+            for (int axis = 0; axis < 3; ++axis) {
+                indexed_triangle_set flip = s;
+                const double         mid  = CR::used_bounding_box(s).center()[axis];
+                for (stl_vertex &v : flip.vertices)
+                    v[axis] = float(2. * mid - v[axis]);
+                its_flip_triangles(flip);
+                // Only where the mirrored one is another shape.
+                if (CR::compare(s, flip).max_dev > 0.5) {
+                    ++mirrored;
+                    const double d = std::abs(*CR::mark_of(flip).form - form);
+                    flipped        = std::min(flipped, d);
+                    twins += d < 0.001;
+                }
+            }
+            Vec3d scale(1.4, 0.7, 1.2);
+            indexed_triangle_set now = s;
+            for (stl_vertex &v : now.vertices)
+                v = v.cast<double>().cwiseProduct(scale).cast<float>();
+            resized = std::min(resized, CR::stretched_fit(s, now, CR::Options().fit_distance));
+        }
+        for (size_t i = 0; i < shells.size(); ++i)
+            for (size_t k = 0; k < shells.size(); ++k)
+                if (i != k && CR::used_bounding_box(shells[i]).size().minCoeff() > 0.5 && CR::used_bounding_box(shells[k]).size().minCoeff() > 0.5 && !CR::same_shape(CR::fingerprint(moved(shells[i], -CR::used_bounding_box(shells[i]).center())), CR::fingerprint(moved(shells[k], -CR::used_bounding_box(shells[k]).center())))) {
+                    ++pairs;
+                    const double fit = CR::stretched_fit(shells[i], shells[k], CR::Options().fit_distance);
+                    alike += fit >= 0.9;
+                    if (fit < 0.9)
+                        other = std::max(other, fit);
+                }
+    }
+    std::printf("bodies %d: the form changes by %.6f at most from rounding, limit 0.001\n", bodies, noise);
+    std::printf("mirrored %d: smallest change of the form %.6f, %d below the limit\n", mirrored, flipped, twins);
+    std::printf("the same body in another size fits by %.3f at least, limit 0.9; of %d pairs of different bodies %d are above, the next one has %.3f\n", resized, pairs, alike, other);
+}
+
 namespace {
 // No symmetry at all.
 indexed_triangle_set hook(double x, double h = 30.) { return moved(box({ 0., 0., 0. }, { 20., 12., 6. }) + box({ 0., 0., 3. }, { 5., 8., h }) + box({ 3., 0., 20. }, { 9., 4., 24. }), { x, 0., 0. }); }
@@ -563,6 +624,12 @@ TEST_CASE("A record that the program cannot have written is refused", "[recut][j
         REQUIRE(at[matrix].size() == 12);
         at[matrix] = std::vector<double>(12, 0.);
         CHECK_FALSE(CR::from_json(bad.dump()));
+    }
+    // A part can be scaled a lot.
+    for (double scale : { 1e-3, 1e3 }) {
+        nlohmann::json other = good;
+        other["ops"][1]["I0"] = std::vector<double> { scale, 0., 0., 0., 0., scale, 0., 0., 0., 0., scale, 0. };
+        CHECK(CR::from_json(other.dump()));
     }
     // Each dovetail cut can make three cells of one.
     for (const auto &[mode, length, fine] : { std::make_tuple("groove", 8, true), std::make_tuple("groove", 9, false), std::make_tuple("groove", 40, false), std::make_tuple("planar", 200, true),

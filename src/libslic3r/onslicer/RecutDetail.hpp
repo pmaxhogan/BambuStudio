@@ -167,6 +167,8 @@ struct BodyMatch
     bool                  unsure { false };        // equal to several
     MatchedBy             by { MatchedBy::Shape };
 };
+// By its name: "b.stl_2" when `file` is "a.stl".
+bool                   is_from_other_file(const ModelVolume &v, const std::string &file);
 std::vector<BodyMatch> match_bodies(const std::vector<const ModelVolume *> &volumes, const indexed_triangle_set &file, const std::string &name);
 // Share of the boxes that they have in common.
 double box_overlap(const BoundingBoxf3 &a, const BoundingBoxf3 &b);

@@ -1044,6 +1044,18 @@ TEST_CASE("Parts with other names next to a split without a record", "[recut][li
         CHECK(height(*s.parts[1]) == Approx(34.));
         CHECK((height(*s.parts[2]) == Approx(34.) || r.status != LinkStatus::Updated || std::any_of(r.warnings.begin(), r.warnings.end(), [](const std::string &w) { return w.find("clip") != std::string::npos; })));
     }
+    SECTION("a part of another file in the same object does not block the update")
+    {
+        const auto     two = [](double h) { return box({ 0., 0., 0. }, { 60., 40., 20. }) + box({ 70., 0., 0. }, { 80., 10., h }) + box({ 70., 30., 0. }, { 80., 40., h }); };
+        SplitElsewhere s(SplitElsewhere::How::Parts, two(30.));
+        s.parts[2]->name       = "other.stl_1"; // moved here from the parts of another file that has the same pin
+        const CR::LinkResult r = s.update(two(34.));
+        INFO(r.message);
+        CHECK(r.status == LinkStatus::Updated);
+        CHECK(height(*s.parts[1]) == Approx(34.));
+        CHECK(height(*s.parts[2]) == Approx(30.));
+        CHECK(std::any_of(r.warnings.begin(), r.warnings.end(), [](const std::string &w) { return w.find("other.stl_1") != std::string::npos; }));
+    }
     SECTION("a renamed object is named")
     {
         SplitElsewhere s(SplitElsewhere::How::Objects);
@@ -1131,7 +1143,7 @@ TEST_CASE("A part that only has the name of a linked one follows only with the s
     int named = 0;
     for (const std::string &w : r[0].warnings) {
         INFO(w);
-        named += w.find("Another part named a.stl has a different shape and was not updated") != std::string::npos;
+        named += w == (known ? "Another part named a.stl has a different shape and was not updated." : "Another part named a.stl was not updated, because nothing tells whether it is the same part.");
         CHECK(w.find("newer") == std::string::npos);
     }
     CHECK(named == 1); // one sentence, however many there are
