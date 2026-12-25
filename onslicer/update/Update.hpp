@@ -57,7 +57,7 @@ CheckResult read_manifest(const std::string &json, const Feed &feed, int current
 CheckResult check(const Feed &feed, int current_build, const Progress &progress = {});
 
 // Up to `limit` bytes.
-bool fetch_text(const Feed &feed, const std::string &url, size_t limit, std::string &out, std::string &error, const Progress &progress = {});
+bool fetch_text(const Feed &feed, const std::string &url, size_t limit, std::string &out, std::string &error, const Progress &progress = {}, long *http_status = nullptr);
 // The file has the right size and checksum, or it is not there.
 bool download(const Feed &feed, const Release &release, const std::filesystem::path &file, const Progress &progress, std::string &error);
 

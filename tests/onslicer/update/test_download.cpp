@@ -146,9 +146,13 @@ TEST_CASE("The check reads the manifest from the server", "[update][download]")
     CHECK(check(feed, 6).release);
     CHECK_FALSE(check(feed, 7).release);
     CHECK(check(feed, 7).error.empty());
-    server.answers.clear();
+    server.answers["/m"] = "HTTP/1.1 500 Oops\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
     CHECK_FALSE(check(feed, 6).release);
     CHECK_FALSE(check(feed, 6).error.empty());
+    // No public release yet: nothing to offer, and not an error.
+    server.answers.clear();
+    CHECK_FALSE(check(feed, 6).release);
+    CHECK(check(feed, 6).error.empty());
 }
 
 // Needs the network, so it is not run by default: onslicer_update_tests "[github]"
