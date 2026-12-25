@@ -1,5 +1,6 @@
 // Parts that the app split into their bodies, and that the record knows. Each one follows its own body of the file.
 #include "app_project.hpp"
+#include "libslic3r/onslicer/RecutReload.hpp"
 #include "cli.hpp"
 
 #include "onslicer/CutRefresh.hpp"
@@ -1098,6 +1099,52 @@ TEST_CASE("A piece that an update leaves behind stays noted in its link", "[onsl
     options.extras.link_data.clear();
     REQUIRE(update(without, options)["status"] == "written");
     CHECK_FALSE(link(without)["bind"].contains("left"));
+}
+
+TEST_CASE("The halves of a piece that was left behind are named by the next update", "[onslicer][split][links]")
+{
+    // The app gives them new guids at the cut, so the note says nothing about them until then.
+    const auto       both = [](float height) { return all_of({ RT::box({ 0., 0., 0. }, { 20., 12., height }), RT::box({ 40., 0., 0. }, { 60., 12., height }) }); };
+    const Folder     folder;
+    const TempFolder scratch;
+    set_temporary_dir(scratch.path());
+    Json links                                = Json::parse(links_of({ File }, "e:1"));
+    links["links"][0]["applied"]["src_entry"] = "Auxiliaries/Onshape/src/l_0.stl";
+    std::vector<FixtureObject> objects{ { "whole", { { File, both(8.f) } }, { place({ 60, 60, 4 }) } } };
+    objects.push_back({ "part.stl_7", { { "part.stl_7", RT::box({ 0., 0., 0. }, { 20., 12., 8. }), Transform3d::Identity(), "normal_part", "", -1, false } }, { place({ 60, 150, 4 }) } });
+    const std::string path  = make_project(folder, "p.3mf", objects, { { LinkDataEntry, links.dump() }, { "Auxiliaries/Onshape/src/l_0.stl", read_file(folder.stl("l_0.stl", both(8.f), "kept")) } });
+    const std::string whole = "guid:" + Project(path).objects()[0].parts[0].uuid;
+    UpdateOptions options;
+    options.replacements = { { folder.stl(File, both(10.f)), whole } };
+    REQUIRE(finding(update(path, options), "split-part-left"));
+    REQUIRE(inspect(path, {})["links"][0]["left"].size() == 1);
+
+    const std::string saved = folder.file("cut.3mf");
+    {
+        LoadedProject  app(path);
+        ModelObject   *object = app.model.objects[1];
+        Recut::CutCall call;
+        call.C          = RT::plane_at(object->instance_bounding_box(0, true).center(), RT::rotation_to(Vec3d::UnitX()));
+        call.attributes = RT::Attrs(RT::Attr::KeepUpper) | RT::Attr::KeepLower;
+        const Recut::CutSources sources = Recut::sources_at_cut(*object);
+        Cut                     cut(object, call.instance, call.C, call.attributes);
+        cut.set_offset_for_two_part = true;
+        ModelObjectPtrs halves;
+        for (const ModelObject *half : cut.perform_with_plane())
+            halves.push_back(app.model.add_object(*half));
+        Recut::Recipe recipe;
+        CHECK_FALSE(Recut::record_cut(recipe, *object, call, halves, sources.files).can_refresh); // nothing says which file it is from
+        app.model.delete_object(size_t(1));
+        save(app.model, saved);
+    }
+    CHECK(inspect(saved, {})["links"][0]["left"].empty());
+
+    options.replacements = { { folder.stl(File, both(12.f)), GENERATE(true, false) ? whole : "" } };
+    const Json result    = update(saved, options);
+    INFO(result.dump(1));
+    CHECK(result["status"] == "written");
+    CHECK(std::count_if(result["findings"].begin(), result["findings"].end(), [](const Json &f) { return f["code"] == "split-part-left"; }) == 2);
+    CHECK(inspect(saved, {})["links"][0]["left"].size() == 2);
 }
 
 TEST_CASE("Old pieces of a cut are not taken for new ones when the project has the new mesh file already", "[onslicer][split][cuts][links]")
