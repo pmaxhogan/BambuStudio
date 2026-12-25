@@ -578,10 +578,13 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
     }
 
     // Pieces of recorded cuts.
+    const char *unsure_code = "";
     for (const std::string &source : found.sources)
         plan.files[source] = plan.mesh;
     if (!plan.files.empty()) {
         plan.options.moved_part = answers.moved == WhenMoved::Stay ? MovedPart::KeepPlane : answers.moved == WhenMoved::Follow ? MovedPart::FollowPart : MovedPart::Ask;
+        if (plan.update.body_is_same)
+            plan.options.levels[Reason::BodyReplaced] = Level::Warn;
         plan.refresh            = plan_refresh(model, recipe, plan.files, plan.options);
         const bool undecided    = std::any_of(plan.refresh.findings.begin(), plan.refresh.findings.end(), [](const Finding &f) { return f.reason == Reason::InferredAmbiguous && f.level == Level::Ask; });
         if (undecided && answers.unsure != WhenUnsure::Ask) {
@@ -594,14 +597,16 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
             r.warnings.clear();
             return end(LinkStatus::Declined, message, CutReadingUndecided);
         }
-        if (answers.unsure == WhenUnsure::Apply && plan.refresh.level == Level::Ask && std::any_of(plan.refresh.replaced.begin(), plan.refresh.replaced.end(), [](const ReplacedBody &b) { return !b.likely; })) {
+        const bool replaced     = !plan.update.body_is_same && plan.refresh.level == Level::Ask && std::any_of(plan.refresh.replaced.begin(), plan.refresh.replaced.end(), [](const ReplacedBody &b) { return !b.likely; });
+        unsure_code             = replaced ? BodyUndecided : "";
+        if (answers.unsure == WhenUnsure::Apply && replaced) {
             std::string message = "The part was left as it is.";
             for (const std::string &line : lines_of(plan.refresh, recipe, Level::Ask))
                 message += " " + line;
             plan.swaps.clear();
             r.parts = 0;
             r.warnings.clear();
-            return end(LinkStatus::Declined, message + " Right-click the part and choose \"Reload from disk\", which asks whether it is the same part.", BodyUndecided);
+            return end(LinkStatus::Declined, message + " If they are different parts, delete the old one and update again.", BodyUndecided);
         }
         if (answers.unsure == WhenUnsure::Apply && plan.refresh.level == Level::Ask) {
             plan.options = overridden(plan.options, plan.refresh, Level::Ask);
@@ -664,7 +669,7 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
             return end(LinkStatus::Declined, "The part was left as it is. " + text);
         }
         r.decision = "unsure";
-        return end(LinkStatus::NeedsDecision, text);
+        return end(LinkStatus::NeedsDecision, text, unsure_code);
     }
     if (plan.swaps.empty() && !plan.has_refresh)
         return end(LinkStatus::Unchanged, "The part is up to date.");
