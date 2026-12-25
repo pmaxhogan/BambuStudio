@@ -691,17 +691,15 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
                         paths.emplace_back(source, plan.update.file);
                 }
         }
-        // A new entry names the parts, so it needs the record of their split.
-        const bool noted = Recut::to_json(recipe.journal) != Recut::to_json(known.journal) &&
-                           std::any_of(plans.begin(), plans.end(), [](const Recut::LinkPlan &p) { return p.result.status == LinkStatus::Unchanged && !p.update.entry.empty(); });
-        if (!cuts && !chosen && !noted) {
+        const bool stores = chosen || Recut::stores_recipe(plans, known.journal, recipe.journal);
+        if (!stores) {
             recipe = known;
             for (ModelVolume *volume : marked)
                 volume->set_part_guid("");
         }
         std::set<ObjectID> changed;
         results = Recut::apply_links(model, recipe, links, std::move(plans), changed, model.get_auxiliary_file_temp_path());
-        if (cuts || chosen || noted) {
+        if (stores) {
             ensure_id(recipe.journal);
             save(plater, recipe);
             for (const auto &[source, path] : paths)
