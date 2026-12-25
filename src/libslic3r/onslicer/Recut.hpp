@@ -1,0 +1,373 @@
+#ifndef slic3r_onslicer_Recut_hpp_
+#define slic3r_onslicer_Recut_hpp_
+
+// Re-applies recorded cuts after the CAD model changed. No GUI types; nothing here shows or asks anything.
+//
+//   at the cut:   record_cut(), then save_recipe()
+//   at a reload:  load_recipe(), plan_refresh(), show the plan if you like, apply_refresh(), save_recipe()
+//   old projects: infer_view(), then adopt_piece()
+//
+// A piece is a view of its source solid: the solid, clipped by the recorded planes, mapped by one matrix.
+// A refresh clips the new solid and puts the mesh into the live volume. The volume keeps its place, settings,
+// paint and connectors.
+//
+// Frames. CAD: coordinates of the source file. OBJ: object frame of the object being cut. OUT(k): object
+// frame of the pieces made by cut k; it equals OBJ mapped by the instance matrix without its offset. MESH:
+// vertices as stored in a volume, so out = mesh + c, c = centering shift. All lengths are mm.
+
+#include "../CutUtils.hpp"
+#include "../Model.hpp"
+
+#include <functional>
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace Slic3r { namespace Recut {
+
+// ---- Reasons and policy --------------------------------------------------------------------
+
+enum class Level { Silent, Warn, Refuse };
+
+// Why a plan warns or refuses, or a call failed. to_string() gives a stable code for logs and scripts.
+enum class Reason {
+    // About the call
+    SourceNotFound,       // record: no solid of the object is in any of the given files
+    PlaneNotRigid,        // record: the cut matrix has scale or skew
+    NothingToRefresh,     // no recorded solid comes from the given files
+    Unchanged,            // the new file gives the same solid
+    PlanOutdated,         // apply: project or recipe changed since the plan was made
+    PlanRefused,          // apply: the plan has level Refuse
+    Canceled,             // apply: the cancel callback returned true; nothing was changed
+    // About the recorded cut
+    ContourCut,           // cut by contour with parts moved to the other side
+    SelfCheckFailed,      // the record did not reproduce the live pieces
+    AnchorNotSupported,   // only Anchor::Absolute is implemented
+    AnchorUndecided,      // Anchor::Ask: planned as Absolute, the user has to confirm
+    InferredCut,          // the planes were read off the piece, not recorded
+    InferredAmbiguous,    // the piece fits its source in several poses
+    StockCutBroken,       // the live piece has open edges or a wrong volume from the stock cut; a refresh repairs it
+    // About the new source
+    AnotherPart,          // too little of the surface is where it was: other part, frame or unit
+    SurfaceChanged,       // still the same part, but much of its surface is not where it was
+    PartMoved,            // the part moved in its file
+    NewBodies,            // the file has bodies that the old solid did not have
+    BodyMissing,          // a body of the old solid is gone
+    SourceNotClosed,      // the new solid has open edges
+    OldSourceMissing,     // the recipe lost the old solid; the live pieces are compared instead
+    // About one piece
+    PieceEdited,          // the live mesh is not the recorded one
+    PieceAmbiguous,       // several recorded pieces look like this volume
+    PieceMissing,         // a recorded piece is no longer in the project
+    PieceEmpty,           // nothing of the new solid is left on this side
+    PieceNotClosed,       // the new piece has open edges although its solid is closed
+    SectionOutline,       // the cut face has another number of outlines or holes
+    SectionChanged,       // the cut face covers another area
+    ShellCount,           // the piece has another number of separate bodies
+    VolumeChanged,
+    ConnectorSticksOut,
+    ConnectorNearEdge,
+    ConnectorRelocate,    // ConnectorPolicy::Relocate is not implemented
+};
+const char *to_string(Reason reason);
+const char *to_string(Level level);
+
+enum class MovedPart { KeepPlane, FollowPart };           // the plane stays in CAD, or moves along with the part
+enum class ConnectorPolicy { Keep, Refuse, Relocate };    // for connectors that no longer fit
+// For bodies of the file that the old one did not have. Auto keeps them, unless the part is only recognized without them.
+enum class NewBodyPolicy { Auto, Keep, Drop };
+// Where a cut plane is when the part changed. Stored with every cut.
+enum class Anchor { Absolute, Proportional, Ask };
+
+struct Options
+{
+    // Limits
+    double min_fit { 0.7 };                  // share of the surface that has to be near the other solid
+    double fit_distance { 0.02 };            // "near" for min_fit, as share of the part diagonal
+    // PROVISIONAL: 0.2 is a first guess, not derived from examples.
+    double max_surface_change { 0.2 };       // share of the old surface that may be gone without a warning
+    double surface_distance { 0.05 };        // "gone" for max_surface_change
+    double min_section_iou { 0.8 };          // overlap of old and new cut face
+    double max_volume_change { 0.5 };        // of one piece, relative
+    double min_connector_clearance { 3. };   // from connector to the outline of the cut face
+    double moved_min_agreement { 0.6 };      // share of the old surface that lies on the new one after the move
+    double moved_min_gain { 0.05 };          // and how much better than without a move
+    double moved_distance { 0.05 };          // "on" for the two above
+    double body_min_agreement { 0.5 };       // share of the surface of a body that is on the old solid, to be part of it
+    // Tolerances of the geometry
+    double plane_snap { 0.0015 };            // vertices this close to a plane are moved onto it, see clip()
+    double same_vertex { 1e-4 };             // import and export change vertices by float noise only
+    // Behaviour
+    MovedPart       moved_part { MovedPart::KeepPlane };
+    ConnectorPolicy connectors { ConnectorPolicy::Keep };
+    NewBodyPolicy   new_bodies { NewBodyPolicy::Auto };
+    // Replaces default_level(). Silent keeps the finding in the plan. The reasons that make a refresh
+    // impossible, see can_override(), stay at Refuse.
+    std::map<Reason, Level> levels;
+    // Called between steps of apply_refresh(). May be empty.
+    std::function<bool()>   cancel;
+};
+Level default_level(Reason reason);
+bool  can_override(Reason reason);
+
+// ---- The recipe ----------------------------------------------------------------------------
+
+// CAD files as exported now, not centered, by a name of the caller's choice: a path or a link id. The recipe
+// stores that name, so it has to be the same at the cut and at each reload.
+using SourceFiles = std::map<std::string, indexed_triangle_set>;
+
+// Tolerant description of a mesh. Not a hash: a project file may move vertices by an ulp.
+struct Fingerprint
+{
+    size_t facets { 0 };
+    double volume { 0. };
+    double area { 0. };
+    Vec3d  bb_min { Vec3d::Zero() };
+    Vec3d  bb_max { Vec3d::Zero() };
+    Vec3d  centroid { Vec3d::Zero() };       // separates mirrored halves
+    Vec3d  second_moments { Vec3d::Zero() }; // integral of x^2, y^2, z^2 over the volume
+};
+
+struct SolidVersion
+{
+    std::string id;                          // key in Recipe::solids
+    Vec3d       follow { Vec3d::Zero() };    // the plane was moved along by this much, see MovedPart::FollowPart
+};
+// One solid that was cut: a whole file, or some of its bodies.
+struct Solid
+{
+    std::string               file;          // key in SourceFiles; empty when it came from no known file
+    bool                      whole_file { true }; // false: some bodies of the file; the others were not cut
+    std::vector<SolidVersion> versions;      // the last one is current
+};
+
+struct ConnectorDef
+{
+    int    type { 0 }, style { 0 }, shape { 0 };                  // CutConnectorType, -Style, -Shape
+    Vec3d  pos { Vec3d::Zero() };                                 // on the plane, frame of the cut matrix
+    double radius { 0. }, height { 0. };
+    double radius_tolerance { 0. }, height_tolerance { 0. };      // added to radius and height
+    double snap_space { 0. }, snap_bulge { 0. };
+};
+
+// One solid that entered the cut.
+struct Input
+{
+    int         solid { -1 };                                     // index in Journal::solids, or -1
+    int         op { -1 }, output { -1 };                         // the piece of an earlier cut, or -1
+    Transform3d X { Transform3d::Identity() };                    // CAD, or OUT of the earlier cut -> OBJ
+};
+struct Generation
+{
+    int         version { 0 };                                    // index in Solid::versions
+    Vec3d       c { Vec3d::Zero() };
+    Fingerprint fp;
+};
+struct Output
+{
+    int                     input { -1 };
+    bool                    upper { true };
+    std::string             guid, object_name;
+    std::vector<Generation> gens;                                 // appended by each refresh, never edited
+};
+
+enum class Mode {
+    Planar,
+    Groove,
+    Unsupported          // kept so that a refresh refuses with a reason instead of missing the piece
+};
+struct Op
+{
+    Mode                      mode { Mode::Planar };
+    Anchor                    anchor { Anchor::Absolute };
+    std::vector<Reason>       notes;                              // set when recording, repeated by every plan
+    ModelObjectCutAttributes  attributes;                         // informative
+    Transform3d               I0 { Transform3d::Identity() };     // instance without offset
+    Transform3d               C { Transform3d::Identity() };      // cut matrix, rigid
+    Transform3d               rotation_m { Transform3d::Identity() }; // groove only
+    Groove                    groove;
+    std::vector<Input>        inputs;
+    std::vector<Output>       outputs;
+    std::vector<ConnectorDef> connectors;
+};
+struct Journal
+{
+    static constexpr int CurrentSchema = 1;
+    int                schema { CurrentSchema };
+    std::vector<Solid> solids;
+    std::vector<Op>    ops;
+};
+// Everything a project stores. `solids` holds the exact meshes that were cut, in CAD coordinates, by content id.
+struct Recipe
+{
+    Journal                                     journal;
+    std::map<std::string, indexed_triangle_set> solids;
+};
+
+// ASCII only and free of '&', '<' and '>', so that XML escaping never touches it.
+std::string            to_json(const Journal &journal);
+// Empty when the text is damaged or its schema is newer than this build knows. Fields that a later build of the
+// same schema added are ignored; missing ones get their default.
+std::optional<Journal> from_json(const std::string &text);
+
+// The journal goes into the model metadata, the solids into a folder of the auxiliary files (SidecarFolder in RecutSource.cpp). Both reach the project file only
+// when it is written without SaveStrategy::SkipAuxiliary, and come back only with LoadStrategy::LoadAuxiliary.
+struct SaveResult
+{
+    bool                     ok { false };
+    std::string              metadata_key;        // in Model::model_info->metadata_items
+    std::vector<std::string> files;               // written by this call, relative to the auxiliary folder
+};
+// Writes only files that are not there yet and removes none: an older journal may still need them.
+SaveResult save_recipe(Model &model, const Recipe &recipe);
+enum class LoadStatus { NoRecipe, Loaded, SolidsMissing, Unreadable }; // after Unreadable, do not save over it
+LoadStatus load_recipe(Model &model, Recipe &out);
+
+// ---- Recording -----------------------------------------------------------------------------
+
+// The arguments that were given to Slic3r::Cut.
+struct CutCall
+{
+    int                       instance { 0 };
+    Transform3d               C { Transform3d::Identity() };
+    ModelObjectCutAttributes  attributes;
+    const Groove             *groove { nullptr };                 // perform_with_groove()
+    Transform3d               rotation_m { Transform3d::Identity() };
+    bool                      by_contour { false };               // perform_by_contour()
+    std::vector<ConnectorDef> connectors;
+    Anchor                    anchor { Anchor::Absolute };
+};
+
+struct RecordResult
+{
+    int                   op { -1 };              // index in the journal, or -1 when nothing was recorded
+    bool                  can_refresh { false };  // false: recorded as Mode::Unsupported, or not at all
+    std::vector<Reason>   reasons;
+    explicit operator bool() const { return can_refresh; }
+};
+// `before` is the object as it was given to Cut, connectors included. `pieces` are the resulting objects that are
+// in the project now. Their volumes get a part guid. The cut is repeated at once and compared with the pieces.
+RecordResult record_cut(Recipe &recipe, const ModelObject &before, const CutCall &call, const ModelObjectPtrs &pieces, const SourceFiles &files, const Options &options = {});
+
+// The connectors of an object that is about to be cut, in the form CutCall wants. Call it before
+// add_connector_volumes() and before the gizmo prepares them.
+std::vector<ConnectorDef> connector_defs(const ModelObject &object);
+// What GLGizmoAdvancedCut::apply_connectors_in_model() does: turns connector definitions into volumes that
+// Slic3r::Cut distributes. Returns the number of dowels.
+int                       add_connector_volumes(ModelObject &object, const std::vector<ConnectorDef> &defs, const Transform3d &C, const std::string &name = "Connector");
+
+// ---- Pieces without a record ---------------------------------------------------------------
+
+struct HalfSpace
+{
+    Vec3d  n { Vec3d::UnitZ() };             // unit normal, CAD frame
+    double d { 0. };
+    bool   upper { true };                   // keep n.x >= d, else n.x <= d
+};
+using Cell = std::vector<HalfSpace>;
+struct View
+{
+    int               solid { -1 };          // index in Journal::solids
+    Transform3d       M { Transform3d::Identity() }; // CAD -> OUT of the cut that made the piece
+    std::vector<Cell> cells;                 // the piece is the concatenation of all cells
+};
+
+// A guess from geometry alone: planar cuts, piece not scaled. A recorded cut always wins over it, and a
+// symmetric part can be reproduced by a wrong pose that would cut a changed part in the wrong place.
+struct Inferred
+{
+    View                 view;
+    indexed_triangle_set solid;              // the bodies of the file that the piece is made of
+    bool                 whole_file { true };
+    double               matched { 0. };     // share of the piece vertices that are source vertices
+    int                  poses { 0 };        // more than one: the triangles of the part are symmetric, too
+    bool                 reproduced { false };
+};
+std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const indexed_triangle_set &file, const Options &options = {});
+// Adds an inferred piece to the journal, so that plan_refresh() handles it. Only when `reproduced`, and only when
+// the volume is not a recorded piece already. Every later plan carries Reason::InferredCut.
+RecordResult            adopt_piece(Recipe &recipe, ModelVolume &volume, const Inferred &inferred, const std::string &file);
+
+// ---- Refresh -------------------------------------------------------------------------------
+
+struct ConnectorCheck                        // distance to the outline of the section; negative: it sticks out
+{
+    double on_plane { 0. };
+    double along_depth { 0. };               // smallest value from the plane to the tip
+};
+struct PieceSignals
+{
+    double agreement { 0. };                 // share of the old surface, cut faces excluded, within 0.05 mm of the new one
+    double volume_old { 0. }, volume_new { 0. }, volume_change { 0. };
+    double section_iou { 1. };
+    double section_old { 0. }, section_new { 0. };
+    int    outlines_old { 0 }, outlines_new { 0 };
+    int    holes_old { 0 }, holes_new { 0 };
+    int    shells_old { 0 }, shells_new { 0 };
+    size_t open_edges_old { 0 }, open_edges_new { 0 };
+    bool   empty { false };
+    std::vector<ConnectorCheck> connectors_old, connectors_new; // in the order of Op::connectors
+};
+
+struct Finding
+{
+    Reason      reason;
+    Level       level { Level::Silent };
+    int         solid { -1 }, op { -1 }, output { -1 };         // what it is about, or -1
+    double      value { 0. }, limit { 0. };                     // when the reason has a number
+    std::string object_name;
+};
+// One live volume. A copied piece has one entry per copy.
+struct PiecePlan
+{
+    ObjectID             object_id, volume_id;
+    std::string          object_name;
+    int                  op { -1 }, output { -1 };
+    int                  generation { -1 };                     // which one the volume shows now
+    Fingerprint          current;                               // of the mesh that will be replaced
+    indexed_triangle_set mesh;                                  // the new piece, OUT frame
+    PieceSignals         signals;
+};
+struct SolidPlan
+{
+    int                  solid { -1 };
+    indexed_triangle_set mesh;                                  // the new solid, CAD frame
+    double               fit { 1. };
+    double               changed { 0. };                        // share of the old surface that is gone
+    Vec3d                size_old { Vec3d::Zero() }, size_new { Vec3d::Zero() }; // zero when the old solid is missing
+    std::optional<Vec3d> moved;                                 // set when the part moved in its file
+    Vec3d                follow { Vec3d::Zero() };
+};
+struct RefreshPlan
+{
+    Level                  level { Level::Silent };             // highest level of all findings
+    std::vector<Finding>   findings;
+    std::vector<SolidPlan> solids;                              // empty when nothing changed
+    std::vector<PiecePlan> pieces;
+    std::string            journal;                             // the journal this was planned with
+    bool has(Reason reason) const;
+    bool can_apply() const { return level != Level::Refuse && !pieces.empty(); }
+};
+
+// Changes nothing. Plans every recorded solid that comes from one of `files`; the others are left alone.
+// A plan with level Refuse still has all pieces that could be computed, for a preview.
+RefreshPlan plan_refresh(const Model &model, const Recipe &recipe, const SourceFiles &files, const Options &options = {});
+
+struct ApplyResult
+{
+    bool                  ok { false };
+    std::optional<Reason> error;
+    std::vector<std::pair<size_t, size_t>> changed;             // (object index, volume index)
+};
+// One or two plain sentences for a dialog or a terminal, in English.
+std::string describe(const Finding &finding, const RefreshPlan &plan);
+
+// All pieces or none: when it fails, model and recipe are as before. Changes in a volume: mesh, matrix, paint,
+// source.mesh_offset, part guid when it had another one, ObjectID, convex hull. Objects, instances and the order of
+// objects and volumes stay as they are.
+ApplyResult apply_refresh(Model &model, Recipe &recipe, const RefreshPlan &plan, const Options &options = {});
+
+}} // namespace Slic3r::Recut
+
+#endif // slic3r_onslicer_Recut_hpp_
