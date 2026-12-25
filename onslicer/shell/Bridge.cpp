@@ -136,6 +136,23 @@ static void read_payload(const std::string &type, const json &payload, HostMessa
         throw std::runtime_error("unknown type");
 }
 
+bool parse_update_count(const std::string &text, UpdateCount &count)
+{
+    const json root = json::parse(text, nullptr, false);
+    if (!root.is_object())
+        return false;
+    try {
+        count.total = number_field(root, "updatesAvailable", 0, MAX_COUNT);
+        count.projects.clear();
+        if (root.contains("perProject") && !root["perProject"].empty())
+            for (const json &project : list_field(root, "perProject"))
+                count.projects[file_field(project, "path", ".3mf")] = number_field(project, "count", 0, MAX_COUNT);
+    } catch (const std::exception &) {
+        return false;
+    }
+    return true;
+}
+
 HostMessage parse_host_message(const std::string &text)
 {
     HostMessage message;

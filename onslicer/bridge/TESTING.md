@@ -15,7 +15,7 @@ The script is the body of an async function. It can use:
 |---|---|
 | `await send(type, payload, seconds)` | sends a message as the page does and returns its `host.result` |
 | `await wait(type, seconds)` | returns the next message of this type from the app, such as `host.applyResult`; call it before the `send` that causes it |
-| `await app(action)` | `objects`, `undo`, `redo` or `save` in the app. Returns all objects with the names, positions and sizes of their parts, and the box and the plate (from 0; -1: none) of each copy. `save` works for a project that has a file |
+| `await app(action)` | `objects`, `undo`, `redo` or `save` in the app. Returns all objects with the names, positions and sizes of their parts, and the box and the plate (from 0; -1: none) of each copy. `save` works for a project that has a file. `links` returns the link data of the open project instead |
 | `await sleep(seconds)` | waits |
 | `log(value)` | writes a line |
 

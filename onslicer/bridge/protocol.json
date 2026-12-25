@@ -17,6 +17,8 @@
     "checks": "The engine checks the Host header and refuses foreign Origins.",
     "page": "/?embedded=1#token=<token>",
     "health": { "request": "GET /api/health", "reply": { "ok": true, "protocol": 1, "version": "..." } },
+    "open_project": { "request": "POST /api/host/open-project", "body": { "path": "absolute path or null", "dirty": false, "active": true }, "note": "Once at the start and at each change. active: the app is in front." },
+    "status": { "request": "GET /api/host/status", "reply": { "updatesAvailable": 3, "perProject": [{ "path": "absolute path", "count": 3 }] }, "note": "How many linked parts have a newer version. The host asks every 10 s while the engine runs. Then it ignores host.updatesAvailable: the page stands still while its tab is hidden." },
     "web_check": { "request": "POST /api/host/web-check", "body": { "cookie": "<value>", "userAgent": "<optional: that of the page the user answered; it names this app>" }, "reply": "2xx when accepted, 409 when Onshape turned this cookie down before or no check is open" }
   },
 

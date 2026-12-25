@@ -53,6 +53,15 @@ struct HostMessage
 // Never throws. A message that asks for something the page may not ask for is Invalid.
 HostMessage parse_host_message(const std::string &text);
 
+// How many linked parts have a newer version, in all projects and per project file.
+struct UpdateCount
+{
+    int                        total = 0;
+    std::map<std::string, int> projects;
+};
+// The answer of the engine to GET /api/host/status. False when it is something else.
+bool parse_update_count(const std::string &text, UpdateCount &count);
+
 struct LinkOutcome
 {
     std::string link_id;
