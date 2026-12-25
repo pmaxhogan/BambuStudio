@@ -183,8 +183,8 @@ void Planner::plan_file(const std::string &name, const indexed_triangle_set &giv
                     const auto                 it   = std::find_if(live.begin(), live.end(), [&](const Live &l) { return l.v->id() == p.volume_id; });
                     const indexed_triangle_set old  = translated(it->v->mesh().its, gen.c);
                     const Cell                 cut  = faces_in_out(derive_view(journal, p.op, p.output));
-                    const double               near = options.fit_distance * used_bounding_box(old).size().norm();
-                    next.fit = std::min({ next.fit, surface_agreement(old, p.mesh, near, cut), surface_agreement(p.mesh, old, near, cut) });
+                    const double               fit_range = options.fit_distance * used_bounding_box(old).size().norm();
+                    next.fit = std::min({ next.fit, surface_agreement(old, p.mesh, fit_range, cut), surface_agreement(p.mesh, old, fit_range, cut) });
                 }
         }
         if (next.fit < options.min_fit)

@@ -32,8 +32,9 @@ struct SourcePath
 };
 // Where to read a source from. The folder of the project always wins: `remembered`, a full path that this computer
 // used for this project before, may belong to the original of a project that was copied. Names without a folder are
-// not looked up, as that would depend on where the program was started.
-SourcePath find_source_file(const std::string &project_file, const std::string &source, const std::string &remembered = {});
+// not looked up, as that would depend on where the program was started. When the project has two sources of the same
+// file name, the folder cannot hold both, so there the remembered path comes first.
+SourcePath find_source_file(const std::string &project_file, const std::string &source, const std::string &remembered = {}, const Journal &journal = {});
 bool       is_beside(const std::string &project_file, const std::string &path);
 bool       is_full_path_of_file(const std::string &path);
 
