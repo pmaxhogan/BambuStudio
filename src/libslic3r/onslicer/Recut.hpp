@@ -352,6 +352,11 @@ std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const inde
 // InferredSplit, as a warning until the first refresh.
 RecordResult            adopt_piece(Recipe &recipe, ModelVolume &volume, const Inferred &inferred, const std::string &file);
 
+struct RefreshPlan;
+// Only the question how old cuts were made, without a new file: `readings` and the findings that go with them. For
+// use_reading(), right after adopt_piece().
+RefreshPlan             open_readings(const Model &model, const Recipe &recipe, const Options &options = {});
+
 // ---- Refresh -------------------------------------------------------------------------------
 
 struct ConnectorCheck                        // distance to the outline of the section; negative: it sticks out
