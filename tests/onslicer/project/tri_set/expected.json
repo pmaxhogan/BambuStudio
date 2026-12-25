@@ -1,0 +1,18 @@
+{
+  "tetrahedron.stl": {
+    "cad": "e592abb059584f6d825808ae1f0b385c",
+    "local": "9cd046422a374406fec3d62eadb8f283"
+  },
+  "other-order.stl": {
+    "cad": "e592abb059584f6d825808ae1f0b385c",
+    "local": "9cd046422a374406fec3d62eadb8f283"
+  },
+  "turned-over.stl": {
+    "cad": "68a7c6fb9c737ab47309e93260df52ef",
+    "local": "9cd046422a374406fec3d62eadb8f283"
+  },
+  "negative-zero.stl": {
+    "cad": "1888867b6ea114fcd49798be4ba87e42",
+    "local": "14c7c90eb72d4d47739f01c8206da41d"
+  }
+}

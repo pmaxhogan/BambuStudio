@@ -35,8 +35,11 @@ public:
     // Position in links, by a guid that is bound to it or else by the name of its mesh file. -1 = none.
     int         find(const PartRef &part) const;
     int         find_file(const std::string &mesh_file) const;
+    int         find_key(const std::string &id_or_mesh_file) const; // as in the record of a cut
     int         count() const { return m_managed && m_data.contains("links") ? int(m_data.at("links").size()) : 0; }
     std::string id(int link) const;
+    std::string mesh_file(int link) const;
+    Json        applied_fingerprint(int link) const; // null when there is none
     std::string source_entry(int link) const;     // where the project has a copy of the mesh file, or empty
     std::string new_source_entry(int link) const; // where a new copy goes
 

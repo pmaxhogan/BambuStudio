@@ -6,7 +6,9 @@
 #include "Geometry.hpp"
 #include "LinkData.hpp"
 #include "OpenProjects.hpp"
+#include "Splits.hpp"
 
+#include <boost/algorithm/string/predicate.hpp>
 #include <set>
 
 using namespace Slic3r;
@@ -27,6 +29,83 @@ static Json parse_or_text(const std::string &text)
     Json out = Json::parse(text, nullptr, false);
     return out.is_discarded() ? Json(text) : out;
 }
+
+static Json file_kind(const Setting *source_file)
+{
+    if (!source_file || source_file->value.empty())
+        return {};
+    const std::string &name = source_file->value;
+    for (const char *mesh : { ".stl", ".obj", ".amf", ".step", ".stp" })
+        if (boost::algorithm::iends_with(name, mesh))
+            return "mesh";
+    return boost::algorithm::iends_with(name, ".3mf") ? "project" : "other";
+}
+
+// Whether the project still has the meshes that its links speak of.
+class LinkCheck
+{
+public:
+    LinkCheck(const Project &project, const LinkData &links, double tolerance) : m_project(project), m_links(links), m_tolerance(tolerance), m_states(size_t(links.count())) {}
+
+    void add(int link, const Json &ref, const indexed_triangle_set &its, const std::string &hash)
+    {
+        State &state = m_states[size_t(link)];
+        state.parts.push_back(ref);
+        const Json fp = m_links.applied_fingerprint(link);
+        if (fp.is_object() && fp.value("local", Json()) == Json(hash))
+            return;
+        // The app can move vertices by a rounding error when it saves, so the hash alone does not say much.
+        state.by = "vertices";
+        if (const SourceMesh *source = source_of(link, fp); !source)
+            state.unverified = true;
+        else if (!center_in_file(its, *source, {}, m_tolerance))
+            state.differs = true;
+    }
+    void add_piece(int link, const Json &ref) { m_states[size_t(link)].pieces.push_back(ref); }
+
+    Json json() const
+    {
+        Json out = Json::array();
+        for (size_t i = 0; i < m_states.size(); ++i) {
+            const State      &s     = m_states[i];
+            const char *const state = s.parts.empty() ? (s.pieces.empty() ? "no-part" : "only-pieces") : s.differs ? "differs" : s.unverified ? "unverified" : "applied";
+            out.push_back(Json{ { "id", m_links.id(int(i)) }, { "mesh_file", m_links.mesh_file(int(i)) }, { "state", state }, { "by", s.parts.empty() || s.unverified ? Json() : Json(s.by) }, { "parts", s.parts }, { "pieces", s.pieces } });
+        }
+        return out;
+    }
+
+private:
+    struct State
+    {
+        Json        parts = Json::array(), pieces = Json::array();
+        const char *by = "hash";
+        bool        differs = false, unverified = false;
+    };
+
+    // The copy of the mesh file, if it is the one that the link speaks of.
+    const SourceMesh *source_of(int link, const Json &fp)
+    {
+        auto it = m_sources.find(link);
+        if (it == m_sources.end()) {
+            it                      = m_sources.emplace(link, std::nullopt).first;
+            const std::string entry = m_links.source_entry(link);
+            if (!entry.empty() && m_project.zip().has(entry) && fp.is_object()) {
+                const TempFolder  folder;
+                const std::string file = folder.path() + "/source.stl";
+                write_file(file, m_project.zip().read(entry));
+                if (triangle_set(file)["cad"] == fp.value("cad", Json()))
+                    it->second = load_source(file);
+            }
+        }
+        return it->second ? &*it->second : nullptr;
+    }
+
+    const Project                           &m_project;
+    const LinkData                          &m_links;
+    const double                             m_tolerance;
+    std::vector<State>                       m_states;
+    std::map<int, std::optional<SourceMesh>> m_sources;
+};
 
 Json inspect(const std::string &path, const InspectOptions &options)
 {
@@ -81,6 +160,7 @@ Json inspect(const std::string &path, const InspectOptions &options)
     const CutRecord cuts = read_cut_record(project);
     out["cut_record"]    = cuts.present ? Json{ { "readable", cuts.readable }, { "files", cuts.files } } : Json();
 
+    LinkCheck               link_check(project, links, options.mesh_tolerance);
     std::map<MeshKey, Mesh> meshes;
     out["objects"] = Json::array();
     for (size_t position = 0; position < project.objects().size(); ++position) {
@@ -112,6 +192,8 @@ Json inspect(const std::string &path, const InspectOptions &options)
             for (const char *key : { "source_file", "source_object_id", "source_volume_id" })
                 if (const Setting *s = part.setting(key))
                     source[std::string(key).substr(7)] = s->value;
+            // A name is not a link. The app also puts the name of the project itself here, for pieces of a cut.
+            source["file_kind"] = file_kind(part.setting("source_file"));
             const std::optional<Vec3d> stored = stored_center(part);
             // Only a hint: a reload inside the app does not update it.
             source["stored_offset"]   = stored ? to_json(*stored) : Json();
@@ -132,6 +214,33 @@ Json inspect(const std::string &path, const InspectOptions &options)
             source["cut_from"]  = cut_from == cuts.file_of_guid.end() ? Json() : Json(cut_from->second);
             const int link      = links.find({ part.uuid, part.name });
             source["link"]      = link < 0 ? Json() : Json(links.id(link));
+            source["split_from"] = Json();
+            if (source["computed_offset"].is_null() && part.type == "normal_part" && !part.setting("source_file")) {
+                const std::string parent = split_parent(project, part);
+                const auto        look   = [&](const SourceMesh &file, const std::string &from) {
+                    const SplitBodies found = find_bodies(its, file, options.mesh_tolerance);
+                    if (found.bodies.empty() || !source["split_from"].is_null())
+                        return;
+                    source["split_from"]      = Json{ { "mesh", parent.empty() ? file.name : parent }, { "by", "mesh" }, { "bodies", found.bodies }, { "of", found.count } };
+                    source["computed_offset"] = found.center ? to_json(*found.center) : Json();
+                    source["computed_from"]   = from;
+                };
+                for (const SourceMesh &file : sources)
+                    look(file, file.name);
+                if (!parent.empty())
+                    if (const std::optional<EmbeddedSource> file = embedded_source_file(project, links, parent))
+                        look(file->mesh, file->entry);
+                if (!parent.empty() && source["split_from"].is_null())
+                    source["split_from"] = Json{ { "mesh", parent }, { "by", "name" }, { "bodies", Json::array() }, { "of", Json() } };
+            }
+            // A piece of a cut or a split belongs to a link, but its mesh is not the one of the link.
+            const Json ref{ { "object_id", object.id }, { "part", index } };
+            const std::string parent = cut_from != cuts.file_of_guid.end() ? cut_from->second : source["split_from"].is_null() ? std::string() : source["split_from"]["mesh"].get<std::string>();
+            if (!parent.empty() || object.is_cut()) {
+                if (const int of = parent.empty() ? link : links.find_key(parent); of >= 0)
+                    link_check.add_piece(of, ref);
+            } else if (link >= 0 && part.type == "normal_part")
+                link_check.add(link, ref, its, p["mesh"]["hash"].get<std::string>());
             p["source"]         = source;
             p["settings"]  = settings_json(part.settings, { "name", "matrix", "source_file", "source_object_id", "source_volume_id", "source_offset_x", "source_offset_y", "source_offset_z" });
             p["transform"] = to_json(part.transform);
@@ -142,6 +251,7 @@ Json inspect(const std::string &path, const InspectOptions &options)
         }
         out["objects"].push_back(std::move(o));
     }
+    out["links"] = link_check.json();
     return out;
 }
 

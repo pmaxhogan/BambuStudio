@@ -4,9 +4,11 @@
 
 #include <algorithm>
 #include <array>
+#include <boost/algorithm/string/case_conv.hpp>
 #include <boost/algorithm/string/predicate.hpp>
 #include <cstring>
 #include <ctime>
+#include <set>
 
 using namespace Slic3r;
 
@@ -122,11 +124,16 @@ LinkData::LinkData(const std::string &text)
         return;
     if (!m_data["links"].is_array())
         throw Error("the links in the link data are not a list");
+    std::set<std::string> ids, files;
     for (const Json &l : m_data["links"]) {
         const std::string id = text_at(l, "id");
         // It becomes part of a file name.
         if (id.empty() || !std::all_of(id.begin(), id.end(), [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'; }))
             throw Error("a link has no usable id");
+        // Parts and recorded cuts are found by these names.
+        const std::string file = boost::algorithm::to_lower_copy(text_at(l, "mesh_file"));
+        if (!ids.insert(id).second || (!file.empty() && !files.insert(file).second))
+            throw Error("two links have the same id or the same mesh file: " + id);
     }
 }
 
@@ -159,9 +166,21 @@ int LinkData::find_file(const std::string &mesh_file) const
     return -1;
 }
 
+int LinkData::find_key(const std::string &id_or_mesh_file) const
+{
+    for (int i = 0; i < count(); ++i)
+        if (id(i) == id_or_mesh_file)
+            return i;
+    return find_file(id_or_mesh_file);
+}
+
 std::string LinkData::id(int link) const { return link < 0 ? std::string() : text_at(m_data.at("links").at(size_t(link)), "id"); }
 
 std::string LinkData::source_entry(int link) const { return link < 0 ? std::string() : text_at(child(m_data.at("links").at(size_t(link)), "applied"), "src_entry"); }
+
+std::string LinkData::mesh_file(int link) const { return link < 0 ? std::string() : text_at(m_data.at("links").at(size_t(link)), "mesh_file"); }
+
+Json LinkData::applied_fingerprint(int link) const { return link < 0 ? Json() : child(child(m_data.at("links").at(size_t(link)), "applied"), "fp"); }
 
 std::string LinkData::new_source_entry(int link) const { return "Auxiliaries/Onshape/src/" + id(link) + ".stl"; }
 

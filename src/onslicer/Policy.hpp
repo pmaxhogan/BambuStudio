@@ -43,6 +43,8 @@ struct Policy
     std::string cut_connectors = "keep"; // connectors that do not fit any more: "keep" or "refuse"
     std::string cut_new_bodies = "auto"; // bodies that the file did not have before: "keep", "drop" or "auto"
     double      cut_section_overlap     = 0.8; // of the old and the new cut face
+    double      cut_surface_change      = 0.2; // share of the old surface that may change without a warning
+    double      cut_surface_distance    = 0.05; // mm, surface that moved more than this has changed
     double      cut_connector_clearance = 3;   // mm to the outline of the cut face
 
     int    keep_backups   = 5;    // 0 = all
@@ -62,6 +64,7 @@ public:
     explicit Findings(const Policy &policy) : m_policy(policy) {}
     void add(const std::string &code, const std::string &text, Json details = Json::object(), std::string level = {}); // empty = by the policy
     bool refused() const { return m_refused; }
+    bool refuses(const std::string &code) const; // by the policy
     const Json &json() const { return m_list; }
 
     static const std::map<std::string, std::string> &default_levels();
@@ -75,7 +78,6 @@ private:
 // What a plan for a cut part can say. The codes are those of Recut with "cut-" in front.
 const std::vector<Slic3r::Recut::Reason> &cut_reasons();
 std::string                               cut_code(Slic3r::Recut::Reason reason);
-std::string                               cut_text(Slic3r::Recut::Reason reason);
 
 Json        to_json(const Slic3r::Vec3d &v);
 Json        to_json(const Slic3r::Transform3d &m); // 3 rows of 4

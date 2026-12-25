@@ -38,15 +38,6 @@ bool found(const Json &result, const std::string &code)
 }
 
 // On the bed in every pose: the lowest point of the fixture part is put at 0.
-Transform3d on_bed(const indexed_triangle_set &its, Transform3d pose, const Transform3d &part = Transform3d::Identity())
-{
-    indexed_triangle_set centered = its;
-    for (stl_vertex &v : centered.vertices)
-        v -= center_of(its).cast<float>();
-    pose.translation().z() -= box_of(centered, pose * part).min.z();
-    return pose;
-}
-
 const Vec3d Corner(3, 5, 7); // of the bracket, does not move when the arm grows
 
 } // namespace

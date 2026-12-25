@@ -9,7 +9,8 @@ Every distinct uncut mesh of every project gets a new mesh file, in three ways:
          assembly view, and nothing but the changed parts may differ. The old mesh file is given.
   create a new project with the settings of this one and two parts, one of them twice. Every setting must have the
          same bytes, and the parts must stand on their plate.
-  guess  the same as grow without the old mesh file. Here a refusal is a good answer, and so is a part that was placed by the
+  guess  the same as grow without the old mesh file. Here a refusal is a good answer ("split-part" for a body that the
+         app split off a mesh), and so is a part that was placed by the
          wrong half when the project does not say where the part was ("center-from-geometry").
 Needs numpy: uv run --with numpy onslicer/tools/check_projects.py ...
 The results are read by fidelity.py, which shares no code with the tool. With --official the app itself also loads
@@ -233,7 +234,7 @@ def main():
             totals[job[3]][outcome.split(",")[0]] += 1
             for code, n in findings.items():
                 totals[job[3] + " findings (projects)"][code] += 1
-            if problems or not outcome.startswith(("written", "nothing") + (("refused center-unverified",) if job[3] == "guess" else ())):
+            if problems or not outcome.startswith(("written", "nothing") + (("refused center-unverified", "refused split-part") if job[3] == "guess" else ())):
                 failed += 1
                 print(digest, job[3], outcome, problems)
     for name in sorted(totals):

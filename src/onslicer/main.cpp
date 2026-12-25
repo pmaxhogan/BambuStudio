@@ -46,6 +46,7 @@ namespace {
 struct UsageError : Error
 {
     using Error::Error;
+    const char *code() const override { return "usage"; }
 };
 
 std::pair<std::string, std::string> split(const std::string &option, const std::string &value, bool last = false)
@@ -191,10 +192,13 @@ int main(int argc, char **argv)
         return run(argc, argv);
     } catch (const UsageError &e) {
         boost::nowide::cerr << e.what() << "\nonslicer-cli --help prints the options\n";
-        boost::nowide::cout << dump(Json{ { "status", "error" }, { "error", e.what() } }) << std::endl;
+        boost::nowide::cout << dump(Json{ { "status", "error" }, { "code", e.code() }, { "error", e.what() } }) << std::endl;
         return 2;
+    } catch (const Error &e) {
+        boost::nowide::cout << dump(Json{ { "status", "error" }, { "code", e.code() }, { "error", e.what() } }) << std::endl;
+        return 1;
     } catch (const std::exception &e) {
-        boost::nowide::cout << dump(Json{ { "status", "error" }, { "error", e.what() } }) << std::endl;
+        boost::nowide::cout << dump(Json{ { "status", "error" }, { "code", "error" }, { "error", e.what() } }) << std::endl;
         return 1;
     }
 }

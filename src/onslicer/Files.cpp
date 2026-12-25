@@ -113,7 +113,7 @@ std::string replace_project(const std::string &finished, const std::string &proj
     flush_to_disk(finished);
     const std::string content = read_file(target.string());
     if (sha256(content) != expected_sha256)
-        throw Error("the project was changed by someone else in the meantime");
+        throw ProjectChangedError();
     write_file(backup.string(), content);
     flush_to_disk(backup.string());
     fs::rename(finished, target);

@@ -11,6 +11,12 @@ namespace Onslicer {
 struct Error : std::runtime_error
 {
     using std::runtime_error::runtime_error;
+    virtual const char *code() const { return "error"; } // for programs
+};
+struct ProjectChangedError : Error
+{
+    ProjectChangedError() : Error("the project was changed by someone else in the meantime") {}
+    const char *code() const override { return "project-changed"; }
 };
 
 // Entries of an archive in their stored order. Contents are read on demand.
