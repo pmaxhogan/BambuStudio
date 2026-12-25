@@ -173,6 +173,11 @@ jobs:
         run: |
           app="build/$ARCH/BambuStudio/BambuStudio.app"
           test ! -L "$app/Contents/Resources"
+          # Anything but system libraries would exist only on the build machine.
+          if otool -L "$app/Contents/MacOS/BambuStudio" | tail -n +2 | grep -vE '^[[:space:]]+(/usr/lib/|/System/)'; then
+            echo "::error::The app links libraries that are not part of macOS."
+            exit 1
+          fi
           codesign --force --deep --sign - "$app"
           codesign --verify --deep --strict "$app"
           "$app/Contents/MacOS/BambuStudio" --help > "$RUNNER_TEMP/help.txt"
