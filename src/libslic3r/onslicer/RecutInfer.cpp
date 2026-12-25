@@ -96,10 +96,10 @@ std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const inde
     std::stable_sort(poses.begin(), poses.end(), [](const Pose &a, const Pose &b) { return a.matched > b.matched; });
     Inferred out;
     std::vector<Transform3d> distinct;
-    const Vec3d              far = piece_points.front();
+    const Vec3d              last_point = piece_points.front();
     for (const Pose &p : poses)
         if (p.matched > poses.front().matched - 0.01 &&
-            std::none_of(distinct.begin(), distinct.end(), [&](const Transform3d &t) { return (t.linear() - p.to_cad.linear()).cwiseAbs().maxCoeff() < 1e-2 && (t * far - p.to_cad * far).norm() < 0.1; }))
+            std::none_of(distinct.begin(), distinct.end(), [&](const Transform3d &t) { return (t.linear() - p.to_cad.linear()).cwiseAbs().maxCoeff() < 1e-2 && (t * last_point - p.to_cad * last_point).norm() < 0.1; }))
             distinct.push_back(p.to_cad);
     out.poses = int(distinct.size());
 

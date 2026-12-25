@@ -135,46 +135,66 @@ ConnectorCheck check_connector(const ConnectorDef &c, const Op &op, bool upper, 
     return check;
 }
 
-double share_that_stayed(const indexed_triangle_set &old_source, const indexed_triangle_set &new_source, const Vec3d &shift, double distance)
+MoveEvidence move_evidence(const indexed_triangle_set &old_source, const indexed_triangle_set &new_source, const Vec3d &shift, const Options &options)
 {
     auto normal = [](const indexed_triangle_set &its, const stl_triangle_vertex_indices &f) {
         const Vec3d a = its.vertices[f[0]].cast<double>(), b = its.vertices[f[1]].cast<double>(), c = its.vertices[f[2]].cast<double>();
         return Vec3d((b - a).cross(c - a).normalized());
     };
+    MoveEvidence out;
     if (old_source.indices.empty() || new_source.indices.empty() || shift.norm() == 0.)
-        return 1.;
-    const Vec3d         along = shift.normalized();
-    std::vector<int>    across;
-    std::vector<double> prefix;
-    double              total = 0.;
-    for (size_t f = 0; f < old_source.indices.size(); ++f)
-        if (std::abs(normal(old_source, old_source.indices[f]).dot(along)) > 0.5) {
-            across.push_back(int(f));
-            prefix.push_back(total += face_area(old_source, old_source.indices[f]));
-        }
-    if (total <= 0.)
-        return 1.;
-    // Less than the distance by which the shift moves the least inclined of these faces.
-    const double     near = std::min(distance, 0.25 * shift.norm());
-    const Tree       tree = build_tree(new_source);
-    constexpr size_t N    = 4000;
-    std::mt19937     rng(1);
-    std::uniform_real_distribution<double> uniform(0., 1.);
-    size_t stayed = 0;
-    for (size_t i = 0; i < N; ++i) {
-        const double at   = (double(i) + uniform(rng)) / double(N) * total;
-        const size_t face = std::min(size_t(std::upper_bound(prefix.begin(), prefix.end(), at) - prefix.begin()), prefix.size() - 1);
-        const stl_triangle_vertex_indices &f = old_source.indices[across[face]];
-        double u = uniform(rng), v = uniform(rng);
-        if (u + v > 1.) { u = 1. - u; v = 1. - v; }
-        const Vec3d p0 = old_source.vertices[f[0]].cast<double>(), p1 = old_source.vertices[f[1]].cast<double>(), p2 = old_source.vertices[f[2]].cast<double>();
-        size_t hit = 0;
-        Vec3d  on;
-        const double d2 = AABBTreeIndirect::squared_distance_to_indexed_triangle_set(new_source.vertices, new_source.indices, tree, Vec3d(p0 + u * (p1 - p0) + v * (p2 - p0)), hit, on);
-        // A plate of 2 mm that moved by 2 mm has its new bottom where its old top was. That face did not stay.
-        stayed += d2 >= 0. && d2 <= near * near && normal(new_source, new_source.indices[hit]).dot(normal(old_source, f)) > 0.9;
+        return out;
+    const BoundingBoxf3 was = used_bounding_box(old_source), is = used_bounding_box(new_source);
+    for (int axis = 0; axis < 3; ++axis) {
+        const double low = is.min[axis] - was.min[axis], high = is.max[axis] - was.max[axis], by = shift[axis];
+        // The same way as the shift, at both ends.
+        out.ends_moved |= std::abs(by) > options.moved_distance && low * by > 0. && high * by > 0. && std::min(std::abs(low), std::abs(high)) > 0.5 * std::abs(by);
     }
-    return double(stayed) / double(N);
+    const Vec3d      along = shift.normalized();
+    const Tree       tree  = build_tree(new_source);
+    constexpr size_t N     = 2000;
+    // Less than the distance by which the shift moves the least inclined of these faces.
+    const double     stay_range = std::min(options.stayed_distance, 0.25 * shift.norm());
+    double           stayed_area = 0., all_area = 0.;
+    out.landed = 1.;
+    for (double side : { 1., -1. }) { // faces that look along the shift, and against it
+        std::vector<int>    across;
+        std::vector<double> prefix;
+        double              total = 0.;
+        for (size_t f = 0; f < old_source.indices.size(); ++f)
+            if (side * normal(old_source, old_source.indices[f]).dot(along) > 0.5) {
+                across.push_back(int(f));
+                prefix.push_back(total += face_area(old_source, old_source.indices[f]));
+            }
+        if (total <= 0.)
+            continue;
+        std::mt19937                           rng(1);
+        std::uniform_real_distribution<double> uniform(0., 1.);
+        size_t stayed = 0, landed = 0;
+        for (size_t i = 0; i < N; ++i) {
+            const double at   = (double(i) + uniform(rng)) / double(N) * total;
+            const size_t face = std::min(size_t(std::upper_bound(prefix.begin(), prefix.end(), at) - prefix.begin()), prefix.size() - 1);
+            const stl_triangle_vertex_indices &f = old_source.indices[across[face]];
+            double u = uniform(rng), v = uniform(rng);
+            if (u + v > 1.) { u = 1. - u; v = 1. - v; }
+            const Vec3d p0 = old_source.vertices[f[0]].cast<double>(), p1 = old_source.vertices[f[1]].cast<double>(), p2 = old_source.vertices[f[2]].cast<double>();
+            const Vec3d p = p0 + u * (p1 - p0) + v * (p2 - p0), n = normal(old_source, f);
+            // A plate of 2 mm that moved by 2 mm has its new bottom where its old top was. That face did not stay.
+            auto on_new = [&](const Vec3d &q, double limit) {
+                size_t       hit = 0;
+                Vec3d        point;
+                const double d2 = AABBTreeIndirect::squared_distance_to_indexed_triangle_set(new_source.vertices, new_source.indices, tree, q, hit, point);
+                return d2 >= 0. && d2 <= limit * limit && normal(new_source, new_source.indices[hit]).dot(n) > 0.9;
+            };
+            stayed += on_new(p, stay_range);
+            landed += on_new(p + shift, options.moved_distance);
+        }
+        stayed_area += total * double(stayed) / double(N);
+        all_area += total;
+        out.landed = std::min(out.landed, double(landed) / double(N));
+    }
+    out.stayed = all_area > 0. ? stayed_area / all_area : 1.;
+    return out;
 }
 
 std::optional<Vec3d> frame_shift(const indexed_triangle_set &old_source, const indexed_triangle_set &new_source, const Options &options, std::optional<Vec3d> *grew)
@@ -243,8 +263,10 @@ std::optional<Vec3d> frame_shift(const indexed_triangle_set &old_source, const i
     if (best <= options.moved_min_agreement || best <= stayed + options.moved_min_gain)
         return {};
     // Walls along the shift lie on the new part with and without it, so the faces across the shift decide. When a part
-    // got thicker, its top face and what stands on it go up, but the bottom stays: it grew, it did not move.
-    if (share_that_stayed(old_source, new_source, shift, options.stayed_distance) <= options.moved_max_stayed)
+    // got thicker, its top face and what stands on it go up, but the bottom stays, or goes the other way: it grew, it
+    // did not move. In a regular pattern that moved by its pitch, many faces seem to have stayed, but both ends moved.
+    const MoveEvidence evidence = move_evidence(old_source, new_source, shift, options);
+    if (evidence.ends_moved ? evidence.landed >= options.moved_min_landed : evidence.stayed <= options.moved_max_stayed && evidence.landed >= options.moved_clear_landed)
         return shift;
     if (grew)
         *grew = shift;
