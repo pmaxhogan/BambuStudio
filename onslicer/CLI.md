@@ -214,7 +214,8 @@ the same fields of the object itself are null.
   the call, and `applied.applied_at` and `applied.by` when they are missing.
 - A project has one mesh file for each link, the one that the present shape was made from: `Auxiliaries/Onshape/src/<link id>.stl`,
   named by `applied.src_entry`. An update replaces it and removes the files in that folder that no link names. Files of parts
-  without a link stay, under the name of the mesh file. An entry that is passed without `src_entry` keeps the one that the
+  without a link stay, under the name of the mesh file. `Auxiliaries/.recut/` has the solids that recorded cuts were made
+  from, also one for each part, and an update removes the older ones. An entry that is passed without `src_entry` keeps the one that the
   project has.
 - `project_id` is copied to the model metadata `OnslicerProjectId`.
 - When a mesh changes and no link data is passed, the revision fields of its link become null.
