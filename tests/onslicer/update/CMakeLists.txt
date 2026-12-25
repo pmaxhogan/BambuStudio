@@ -7,4 +7,4 @@ target_include_directories(onslicer_update_tests PRIVATE ${CMAKE_SOURCE_DIR} ${C
 add_dependencies(onslicer_update_tests onslicer_updater)
 target_compile_definitions(onslicer_update_tests PRIVATE ONSLICER_HELPER="$<TARGET_FILE:onslicer_updater>")
 set_property(TARGET onslicer_update_tests PROPERTY FOLDER "tests")
-add_test(onslicer_update_tests onslicer_update_tests)
+add_test(NAME onslicer_update_tests COMMAND onslicer_update_tests ${CATCH_EXTRA_ARGS})
