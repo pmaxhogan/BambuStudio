@@ -28,6 +28,7 @@ const char *to_string(Reason reason)
     case Reason::InferredAmbiguous: return "inferred-ambiguous";
     case Reason::StockCutBroken: return "stock-cut-broken";
     case Reason::AnotherPart: return "another-part";
+    case Reason::SurfaceChanged: return "surface-changed";
     case Reason::PartMoved: return "part-moved";
     case Reason::NewBodies: return "new-bodies";
     case Reason::BodyMissing: return "body-missing";
@@ -56,6 +57,7 @@ Level default_level(Reason reason)
     case Reason::StockCutBroken: return Level::Silent;
     case Reason::AnchorUndecided:
     case Reason::InferredCut:
+    case Reason::SurfaceChanged:
     case Reason::PartMoved:
     case Reason::NewBodies:
     case Reason::BodyMissing:

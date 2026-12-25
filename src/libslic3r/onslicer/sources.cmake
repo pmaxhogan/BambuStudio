@@ -9,4 +9,5 @@ list(APPEND lisbslic3r_sources
     onslicer/RecutRefresh.cpp
     onslicer/RecutSignals.cpp
     onslicer/RecutSource.cpp
+    onslicer/RecutText.cpp
 )
