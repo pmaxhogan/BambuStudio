@@ -10,6 +10,7 @@ A few checks also run on files of your own. They print one line, `skipped: <vari
 | RECUT_PAIRS | folders with old.stl and new.stl; RECUT_PAIRS_ONLY picks one |
 | RECUT_STLS | a folder with STL files, for the rule that tells a moved part from one that grew; RECUT_PART=2/8 runs a share of them |
 | RECUT_PROJECT, RECUT_SOURCES | a project with cut objects, and the STL files they come from, separated by `\|` |
+| RECUT_SAMPLES | an empty folder that gets sample projects for tests of the app by hand |
 
 Windows headers define `near` and `far` as empty macros and `small` and `interface` as types. No variable, member or
 function may have one of these names, here and in src/libslic3r/onslicer.

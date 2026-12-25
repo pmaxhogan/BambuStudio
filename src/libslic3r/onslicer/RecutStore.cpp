@@ -239,10 +239,13 @@ static std::set<std::string> names_without_link(const Model &model, const Journa
     std::set<std::string> out;
     for (const ModelObject *object : model.objects)
         for (const ModelVolume *volume : object->volumes)
-            if (linked.count(volume) == 0)
-                for (const std::string &name : { volume->name, source_name(volume->source.input_file) })
+            if (linked.count(volume) == 0) {
+                // A piece of a cut may know neither name. The record of cuts has the file.
+                const Match piece = may_be_piece(journal, *volume) ? resolve(journal, *volume) : Match();
+                for (const std::string &name : { volume->name, source_name(volume->source.input_file), piece.op < 0 ? std::string() : file_name_of(journal.solids[root_solid(journal, piece.op, piece.output)].file) })
                     if (!name.empty())
                         out.insert(boost::algorithm::to_lower_copy(name));
+            }
     return out;
 }
 
