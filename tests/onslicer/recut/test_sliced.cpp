@@ -1,6 +1,7 @@
 #include "recut_utils.hpp"
 
 #include "libslic3r/onslicer/RecutStore.hpp"
+#include "libslic3r/Print.hpp"
 #include "libslic3r/TriangleSelector.hpp"
 
 using namespace RecutTest;
@@ -194,4 +195,68 @@ TEST_CASE("A plate stays sliced as long as its own parts are the same", "[recut]
         plates.printed.clear();
         CHECK(plates.same(Model()));
     }
+}
+
+TEST_CASE("Nothing that the user can set makes a plate look changed right after Print took it over", "[recut][undo]")
+{
+    Plates       plates;
+    Model &      model = plates.model;
+    ModelObject &first = *model.objects[0];
+    ModelVolume &part  = *first.volumes[0];
+    model.objects.pop_back(); // one plate
+    const std::string what = GENERATE(as<std::string> {}, "nothing", "paint", "paint of the part's color", "a setting of the part", "a range of layers", "a height profile", "brim points", "a copy", "a copy that is not printed",
+                                      "an object that is not printed", "a modifier", "a blocker", "a mirrored copy", "a turned copy");
+    INFO(what);
+    TriangleSelector painter(part.mesh());
+    painter.set_facet(0, EnforcerBlockerType::ENFORCER);
+    if (what == "paint")
+        for (FacetsAnnotation *paint : { &part.supported_facets, &part.seam_facets, &part.fuzzy_skin_facets })
+            paint->set(painter);
+    if (what == "paint of the part's color")
+        part.mmu_segmentation_facets.set(painter);
+    if (what == "a setting of the part")
+        part.config.set_key_value("sparse_infill_density", new ConfigOptionPercent(33));
+    if (what == "a range of layers") {
+        first.layer_config_ranges[{ 3., 6. }].set_key_value("layer_height", new ConfigOptionFloat(0.12));
+        first.layer_config_ranges[{ 3., 6. }].set_key_value("extruder", new ConfigOptionInt(1));
+    }
+    if (what == "a height profile")
+        first.layer_height_profile.set({ 0., 0.2, 5., 0.2, 10., 0.12, 30., 0.12 });
+    if (what == "brim points")
+        first.brim_points.emplace_back(Vec3f(0.f, 0.f, 0.f), 5.f);
+    if (what == "a copy" || what == "a copy that is not printed" || what == "a mirrored copy" || what == "a turned copy") {
+        ModelInstance *copy = first.add_instance(*first.instances[0]);
+        copy->set_offset(Vec3d(50., 100., 15.));
+        copy->printable = what != "a copy that is not printed";
+        if (what == "a mirrored copy")
+            copy->set_mirror(Vec3d(-1., 1., 1.));
+        if (what == "a turned copy")
+            copy->set_rotation(Vec3d(0., 0., 0.7));
+        plates.on_plate.insert({ 0, 1 });
+    }
+    if (what == "an object that is not printed")
+        model.objects[1]->instances[0]->printable = false;
+    if (what == "a modifier" || what == "a blocker") {
+        ModelVolume &other = *first.add_volume(TriangleMesh(box(Vec3d::Zero(), Vec3d::Ones())), what == "a modifier" ? ModelVolumeType::PARAMETER_MODIFIER : ModelVolumeType::SUPPORT_BLOCKER);
+        other.config.set("extruder", 1);
+    }
+    Print print;
+    for (ModelObject *object : model.objects)
+        for (ModelInstance *instance : object->instances)
+            instance->print_volume_state = ModelInstancePVS_Inside;
+    print.apply(model, DynamicPrintConfig::full_print_config());
+    const auto same = [&] {
+        std::set<ObjectID> printed;
+        for (const PrintObject *object : print.objects())
+            for (const PrintInstance &instance : object->instances())
+                printed.insert(instance.model_instance->id());
+        CHECK(printed.size() == model.objects.size() + first.instances.size() - 1 - (what.find("not printed") != std::string::npos));
+        return CR::is_as_sliced(print.model(), printed, model, plates.on_plate);
+    };
+    CHECK(same());
+    // Set after the first time, as when the user goes on.
+    part.config.set_key_value("wall_loops", new ConfigOptionInt(5));
+    CHECK_FALSE(same());
+    print.apply(model, DynamicPrintConfig::full_print_config());
+    CHECK(same());
 }
