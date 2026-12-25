@@ -120,6 +120,14 @@ void LinkData::assign(const Part &part, int link)
 
 bool LinkData::is_not_this(int link, const std::string &guid) const { return link >= 0 && !guid.empty() && has_guid(child(child(m_data.at("links").at(size_t(link)), "bind"), "not_this"), guid); }
 
+void LinkData::add_guid(int link, const std::string &guid)
+{
+    Json &list = object_at(this->link(link), "bind")["guids"];
+    if (!list.is_array())
+        list = Json::array();
+    if (std::find(list.begin(), list.end(), Json(guid)) == list.end())
+        list.push_back(guid);
+}
 void LinkData::add_not_this(int link, const std::string &guid)
 {
     if (is_not_this(link, guid))

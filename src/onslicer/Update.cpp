@@ -788,6 +788,16 @@ private:
         m_cut_files.erase(std::remove_if(m_cut_files.begin(), m_cut_files.end(), [&](const CutFile &file) { return skipped.count(file.name) > 0; }), m_cut_files.end());
         m_selected_pieces.erase(std::remove_if(m_selected_pieces.begin(), m_selected_pieces.end(), [&](const SelectedPiece &s) { return skipped.count(s.file) > 0; }), m_selected_pieces.end());
 
+        // The parts of a link stay together, or the project would have two versions of it. The app does the same.
+        std::set<MeshKey> left;
+        for (const auto &[file, why] : skipped)
+            if (const int link = m_links.find_key(file); link >= 0)
+                for (const Object &o : m_project.objects())
+                    for (const Part &part : o.parts)
+                        if (m_links.find(part) == link)
+                            left.insert(part.mesh);
+        m_changes.erase(std::remove_if(m_changes.begin(), m_changes.end(), [&left](const MeshChange &c) { return !c.cut && left.count(c.key); }), m_changes.end());
+
         // Only for parts that get their body now.
         for (const CutPiece &piece : m_cuts.pieces)
             if (const auto by = m_split_matched.find({ piece.object, piece.part }); by != m_split_matched.end()) {
@@ -1978,7 +1988,9 @@ private:
             links.bind_pieces(link, pieces);
         }
         for (const Named &n : m_same_names)
-            if (n.is.said_no && n.answered) {
+            if (n.taken && !files.count(n.is.link))
+                links.add_guid(n.is.link, guid_of(part_of(n))); // it was left alone with the others
+            else if (n.is.said_no && n.answered) {
                 links.add_not_this(n.is.link, guid_of(part_of(n)));
                 if (!files.count(n.is.link) && !n.is.bound)
                     links.forget_parts(n.is.link); // all of them are gone

@@ -47,6 +47,7 @@ public:
     void        assign(const Part &part, int link);
     // Somebody has said that the part with this guid is not the one of the link.
     bool        is_not_this(int link, const std::string &guid) const;
+    void        add_guid(int link, const std::string &guid); // of its part
     void        add_not_this(int link, const std::string &guid);
     bool        has_known_a_part(int link) const; // also one that is gone, or such an answer
     void        forget_parts(int link);           // but not those answers
