@@ -162,9 +162,21 @@ static bool is_same_mesh(const ModelVolume &v, const indexed_triangle_set &mesh)
     return at && at->whole_file;
 }
 
+void name_links(Journal &journal, const std::string &link_data)
+{
+    journal.link_files.clear();
+    const std::optional<json> data = parse_links(link_data);
+    if (!data)
+        return;
+    for (const json &entry : child(*data, "links"))
+        if (const std::string id = text_at(entry, "id"), file = text_at(entry, "mesh_file"); !id.empty() && !file.empty())
+            if (std::any_of(journal.solids.begin(), journal.solids.end(), [&id](const Solid &s) { return s.file == id; }))
+                journal.link_files[id] = file;
+}
+
 static Found find_entry(const Model &model, const Journal &journal, const json &data, const json &entry, const std::string &auxiliaries)
 {
-    const std::string mesh_file = text_at(entry, "mesh_file");
+    const std::string mesh_file = text_at(entry, "mesh_file"), id = text_at(entry, "id");
     Found             out;
     struct Candidate { LinkedVolume at; std::string guid, source; bool bound, named; };
     std::vector<Candidate> all;
@@ -183,6 +195,8 @@ static Found find_entry(const Model &model, const Journal &journal, const json &
             bool elsewhere = false;
             for (const json &other : child(data, "links"))
                 elsewhere |= !c.guid.empty() && text_at(other, "id") != text_at(entry, "id") && is_bound(other, c.guid);
+            // The id is as good as a guid, and stays when a piece is cut again.
+            c.bound |= !elsewhere && !id.empty() && c.source == id;
             c.named = !elsewhere && (c.at.piece ? iequals(file_name_of(c.source), mesh_file) : has_name(v, mesh_file));
             if (c.bound || c.named)
                 all.push_back(std::move(c));
@@ -217,7 +231,13 @@ static Found find_entry(const Model &model, const Journal &journal, const json &
     for (const Candidate &c : all)
         if (c.at.piece)
             (c.bound ? bound : named).insert(c.source);
+    // The id tells nothing about pieces with the file name. They belong here unless another link has the same file name.
+    const bool by_id = bound.erase(id) > 0;
+    if (const json links = child(data, "links"); by_id && bound.empty() && std::any_of(links.begin(), links.end(), [&](const json &l) { return text_at(l, "id") != id && iequals(text_at(l, "mesh_file"), mesh_file); }))
+        named.clear();
     out.sources = !bound.empty() ? bound : named.size() > 1 && named.count(mesh_file) > 0 ? std::set<std::string> { mesh_file } : named;
+    if (by_id)
+        out.sources.insert(id);
     for (const Candidate &c : all)
         if (!c.at.piece || out.sources.count(c.source) > 0)
             out.volumes.push_back(c.at);
@@ -755,9 +775,13 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
     end(LinkStatus::Updated, text);
 }
 
-std::vector<LinkPlan> plan_links(const Model &model, const Recipe &recipe, const std::string &link_data, const std::vector<LinkUpdate> &updates, const UpdateAnswers &answers, const MeshReader &read,
+std::vector<LinkPlan> plan_links(const Model &model, const Recipe &given, const std::string &link_data, const std::vector<LinkUpdate> &updates, const UpdateAnswers &answers, const MeshReader &read,
                                  const std::string &auxiliaries, const Options &options)
 {
+    Journal named = given.journal;
+    name_links(named, link_data);
+    const Recipe with_names = named.link_files == given.journal.link_files ? Recipe() : Recipe { named, given.solids };
+    const Recipe &recipe    = named.link_files == given.journal.link_files ? given : with_names;
     const std::optional<json> data = parse_links(link_data);
     std::vector<LinkPlan>     out;
     std::set<std::string>     seen;

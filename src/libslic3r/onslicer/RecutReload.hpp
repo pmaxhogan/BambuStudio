@@ -24,6 +24,9 @@ std::optional<indexed_triangle_set> read_source(const std::string &path, const M
 std::string source_name(const std::string &path);
 // Two files with the same name in one project get "part.stl" and "part.stl~2".
 std::string file_name_of(const std::string &source); // back to "part.stl"
+std::string file_name_of(const Journal &journal, const std::string &source); // also when `source` is the id of a link
+// Fills Journal::link_files from link.json, for solids that have the id of a link as their file. load_recipe() calls it.
+void name_links(Journal &journal, const std::string &link_data);
 
 struct SourcePath
 {

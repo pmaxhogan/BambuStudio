@@ -260,6 +260,8 @@ struct Journal
     std::vector<Solid> solids;
     std::vector<Op>    ops;
     std::string        id;                                       // random, tells projects apart; copies share it
+    // Not stored, see name_links(): onslicer-cli names the solids of a part with a link by the id of the link.
+    std::map<std::string, std::string> link_files;
 };
 // Everything a project stores. `solids` holds the exact meshes that were cut, in CAD coordinates, by content id.
 struct Recipe
