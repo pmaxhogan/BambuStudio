@@ -40,6 +40,9 @@ mv "$app/Contents/MacOS/$old_name" "$app/Contents/MacOS/Onslicer"
 /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable Onslicer" "$plist"
 cp -R "$here/shell/branding/" "$app/Contents/Resources/"
 
+# The last change before signing. The updater only updates an app that names its own files.
+"$app/Contents/MacOS/onslicer-updater" --write-file-list "$app"
+
 # Other programs in Contents/MacOS are signed along with the bundle.
 find "$app/Contents/MacOS" -type f -perm +111 ! -name Onslicer -exec codesign --force -s - {} \;
 codesign --force -s - "$app"
