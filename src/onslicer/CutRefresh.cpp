@@ -84,6 +84,33 @@ static Recut::SourceFiles read_files(const std::vector<CutFile> &files)
     return out;
 }
 
+// The record of a cut that was read off its pieces has no connectors, so nobody looks whether they still fit.
+static void report_unchecked_connectors(const Model &model, const Project &project, const Recut::Journal &journal, const Recut::RefreshPlan &plan, Findings &findings)
+{
+    for (size_t o = 0; o < model.objects.size(); ++o) {
+        const ModelObject &object = *model.objects[o];
+        std::set<int>      cuts; // all that made the pieces in this object
+        for (const Recut::PiecePlan &piece : plan.pieces)
+            if (piece.object_id == object.id())
+                for (int op = piece.op, output = piece.output; op >= 0;) {
+                    cuts.insert(op);
+                    const Recut::Op    &cut   = journal.ops.at(size_t(op));
+                    const Recut::Input &input = cut.inputs.at(size_t(cut.outputs.at(size_t(output)).input));
+                    op                        = input.op;
+                    output                    = input.output;
+                }
+        const bool inferred = std::any_of(cuts.begin(), cuts.end(), [&journal](int op) {
+            const std::vector<Recut::Reason> &notes = journal.ops[size_t(op)].notes;
+            return std::find(notes.begin(), notes.end(), Recut::Reason::InferredCut) != notes.end();
+        });
+        const auto present = std::count_if(object.volumes.begin(), object.volumes.end(), [](const ModelVolume *v) { return v->cut_info.is_connector; });
+        const auto checked = std::count_if(plan.connectors.begin(), plan.connectors.end(), [&cuts](const Recut::ConnectorPlan &c) { return cuts.count(c.op) > 0; });
+        if (inferred && present > checked)
+            findings.add("connectors-unchecked", "nobody checked whether the connectors of this piece still fit, and they stay as they are; look at the cut face",
+                         Json{ { "object_id", project.objects()[o].id }, { "name", project.objects()[o].name }, { "count", present - checked } });
+    }
+}
+
 static Json report_of(const Recut::PieceSignals &s)
 {
     return Json{ { "volume_before", s.volume_old },     { "volume_after", s.volume_new },   { "section_overlap", s.section_iou }, { "outlines_before", s.outlines_old },
@@ -150,6 +177,7 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
     }
     if (out.asks)
         return out;
+    report_unchecked_connectors(model, project, recipe.journal, plan, findings);
     out.refused = plan.level == Recut::Level::Refuse && !plan.has(Recut::Reason::NothingToRefresh);
     if (!plan.can_apply())
         return out;
