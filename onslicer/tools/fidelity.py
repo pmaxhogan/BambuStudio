@@ -9,11 +9,14 @@ of them, without file names. The details per project go to <work>/<mode>.json. T
 the reader below, which shares no code with libslic3r: a comparison of two loaded models would not show what the
 first load already dropped.
 
+Needs numpy: uv run --with numpy onslicer/tools/fidelity.py ...
+
 Objects are matched by their order in the build section and parts by their position, because a rewrite may
 give out new ids.
 """
 import argparse, collections, concurrent.futures, hashlib, json, os, re, subprocess, sys, tempfile, zipfile
 import xml.etree.ElementTree as ET
+import numpy as np
 
 CORE = "{http://schemas.microsoft.com/3dmanufacturing/core/2015/02}"
 PROD = "{http://schemas.microsoft.com/3dmanufacturing/production/2015/06}"
@@ -38,6 +41,11 @@ def multiply(a, b):
         v = b[3 * c : 3 * c + 3]
         out += [a[0 + r] * v[0] + a[3 + r] * v[1] + a[6 + r] * v[2] for r in range(3)]
     return out + list(apply(a, b[9:12]))
+
+
+def apply_all(m, points):
+    m = np.asarray(m, float).reshape(4, 3)
+    return np.asarray(points, float).reshape(-1, 3) @ m[:3] + m[3]
 
 
 def close(a, b, tolerance=1e-6):
@@ -179,8 +187,9 @@ def compare(before, after):
             worst = 0.0
             for i, j in zip(x["items"], y["items"]):
                 m, n = multiply(i["matrix"], p["matrix"]), multiply(j["matrix"], q["matrix"])
-                for u, v in zip(va, vb):
-                    worst = max(worst, max(abs(s - t) for s, t in zip(apply(m, u), apply(n, v))))
+                count = min(len(va), len(vb))
+                if count:
+                    worst = max(worst, float(np.abs(apply_all(m, va[:count]) - apply_all(n, vb[:count])).max()))
             r.worst = max(getattr(r, "worst", 0.0), worst)
             r.add("world position of vertices (over %g mm)" % TOLERANCE, True, ["moved %.3g" % worst] if worst > TOLERANCE else [])
             for name in PAINT + ("face_property",):

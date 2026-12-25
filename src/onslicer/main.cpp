@@ -21,6 +21,7 @@ update:
   --mesh <file>              new mesh for the parts with the name of this file
   --part <part>=<file>       new mesh for a part: its name, guid:<guid> or part:<object id>/<index>
   --old-mesh <file>          what a part was made from before, same name as the part; more reliable than a guess
+  --old-part <part>=<file>   the same for a part, named as in --part
   --output <file>            write a new project and leave this one alone
   --backup-dir <folder>      default: .onslicer/backups beside the project
 
@@ -112,7 +113,11 @@ int run(int argc, char **argv)
             update_options.replacements.push_back({ file, part });
         } else if (arg == "--old-mesh") {
             only({ "update" });
-            update_options.old_mesh_files.push_back(value());
+            update_options.old_meshes.push_back({ value(), {} });
+        } else if (arg == "--old-part") {
+            only({ "update" });
+            const auto [part, file] = split(arg, value(), true);
+            update_options.old_meshes.push_back({ file, part });
         } else if (arg == "--output") {
             only({ "update" });
             update_options.output = value();

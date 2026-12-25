@@ -24,7 +24,8 @@ UpdateOptions with(const std::vector<std::string> &meshes, const std::vector<std
     UpdateOptions out;
     for (const std::string &m : meshes)
         out.replacements.push_back({ m, {} });
-    out.old_mesh_files = old;
+    for (const std::string &m : old)
+        out.old_meshes.push_back({ m, {} });
     return out;
 }
 
@@ -251,6 +252,26 @@ TEST_CASE("A stale position in the project is not believed", "[onslicer][update]
     near(Loaded(project).world(0, 0, 0, after, Corner), was.world(0, 0, 0, before, Corner));
     // An old file that is not the mesh in the project proves nothing.
     CHECK(found(update(project, with({ folder.stl("bracket.stl", before) }, { folder.stl("bracket.stl", bracket(33), "wrong") })), "old-mesh-differs"));
+}
+
+TEST_CASE("One side of a part moves against the other", "[onslicer][update]")
+{
+    // The far end with its many vertices moves, and the near end, which is smaller, has to stay.
+    const Folder folder;
+    auto         comb = [](float x) {
+        indexed_triangle_set out = block({ 0, 0, 0 }, { 10, 30, 5 });
+        for (int i = 0; i < 3; ++i)
+            its_merge(out, block({ x, float(10 * i), 0 }, { x + 10, float(10 * i + 7), 5 }));
+        return out;
+    };
+    const auto        before = comb(20), after = comb(24);
+    const std::string project = make_project(folder, "p.3mf", { { "comb", { { "comb.stl", before } }, { on_bed(before, place({ 60, 60, 0 })) } } });
+    const Loaded      was(project);
+    const auto        old = GENERATE(false, true);
+    const Json        result = update(project, with({ folder.stl("comb.stl", after) }, old ? std::vector<std::string>{ folder.stl("comb.stl", before, "old") } : std::vector<std::string>{}));
+    REQUIRE(result["status"] == "written");
+    CHECK_FALSE(found(result, "moved-in-file"));
+    near(Loaded(project).world(0, 0, 0, after, { 0, 0, 0 }), was.world(0, 0, 0, before, { 0, 0, 0 }));
 }
 
 TEST_CASE("Paint on a changed part", "[onslicer][update]")

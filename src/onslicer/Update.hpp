@@ -29,7 +29,7 @@ struct Replacement
 struct UpdateOptions
 {
     std::vector<Replacement> replacements;
-    std::vector<std::string> old_mesh_files; // what the parts were made from, found by name
+    std::vector<Replacement> old_meshes; // what the parts were made from
     Extras                   extras;
     Policy                   policy;
     std::vector<std::string> temp_folders; // where to look for open projects
