@@ -192,6 +192,7 @@ ShellLinks link_shells(const std::vector<indexed_triangle_set> &old_shells, cons
     out.moved.assign(old.size(), Vec3d::Zero());
     out.ambiguous.assign(old.size(), 0);
     out.sure.assign(old.size(), 0);
+    out.guess.assign(old.size(), 0);
     std::vector<char> taken(now.size(), 0);
     auto              link = [&](size_t i, size_t j) { out.now[i].push_back(int(j)); taken[j] = 1; };
     auto              near_box = [&](const BoundingBoxf3 &a, const BoundingBoxf3 &b) {
@@ -238,22 +239,27 @@ ShellLinks link_shells(const std::vector<indexed_triangle_set> &old_shells, cons
     }
     for (size_t i = 0; i < old.size(); ++i)
         out.sure[i] = !out.now[i].empty();
-    // It changed all over, but it is still there: the best overlap, both ways.
-    for (;;) {
-        double best = 0.2;
-        size_t bi = old.size(), bj = 0;
-        for (size_t i = 0; i < old.size(); ++i)
-            if (out.now[i].empty() && !out.ambiguous[i])
-                for (size_t j = 0; j < now.size(); ++j)
-                    if (!taken[j] && old[i].is_void == now[j].is_void)
-                        if (const double o = box_overlap(old[i].box, now[j].box); o > best) {
-                            best = o;
-                            bi   = i;
-                            bj   = j;
-                        }
-        if (bi == old.size())
-            break;
-        link(bi, bj);
+    // It changed all over, but it is still there: the best overlap, both ways. First the bodies that only have another
+    // size: a sleeve around a pin overlaps the thicker pin more than the old pin does.
+    constexpr double Alike = 0.9; // of a sleeve on a solid pin it is 0.73
+    struct Edge { size_t i, j; double overlap; bool alike; };
+    std::vector<Edge> edges;
+    for (size_t i = 0; i < old.size(); ++i)
+        if (out.now[i].empty() && !out.ambiguous[i])
+            for (size_t j = 0; j < now.size(); ++j)
+                if (!taken[j] && old[i].is_void == now[j].is_void)
+                    if (const double o = box_overlap(old[i].box, now[j].box); o > 0.2)
+                        edges.push_back({ i, j, o, stretched_fit(old_shells[i], new_shells[j], Options().fit_distance) >= Alike });
+    std::stable_sort(edges.begin(), edges.end(), [](const Edge &a, const Edge &b) { return a.overlap > b.overlap; });
+    for (bool alike : { true, false }) {
+        std::vector<Edge> open;
+        std::copy_if(edges.begin(), edges.end(), std::back_inserter(open), [&](const Edge &e) { return e.alike == alike && out.now[e.i].empty() && !taken[e.j]; });
+        for (const Edge &e : open)
+            if (out.now[e.i].empty() && !taken[e.j]) {
+                const bool rival = std::any_of(open.begin(), open.end(), [&e](const Edge &o) { return (o.i == e.i) != (o.j == e.j); });
+                out.guess[e.i]   = !old[e.i].is_void && (rival || (!alike && e.overlap < 0.5));
+                link(e.i, e.j);
+            }
     }
     return out;
 }

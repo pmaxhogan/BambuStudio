@@ -567,10 +567,19 @@ void Planner::plan_splits(const SolidPlan &solid, int version, Pieces &old, Piec
             }
         if (area > 0.)
             bodies_found = std::max(bodies_found, found / area);
+        // A part that nothing else is left of gets no other body without a question. That comes below: one is gone, one is new.
+        auto only_guessed = [&](size_t i) {
+            for (size_t k = 0; k < was.size(); ++k)
+                if (owner[k] == owner[i] && !links.now[k].empty() && !links.guess[k])
+                    return false;
+            return bool(links.guess[i]);
+        };
         for (size_t i = 0; i < was.size(); ++i) {
             const int o = owner[i];
             if (o >= 0 && links.ambiguous[i])
                 find(Reason::BodyAmbiguous, solid.solid, s, o);
+            if (o >= 0 && only_guessed(i))
+                continue;
             if (o >= 0)
                 for (int j : links.now[i]) {
                     for (int other = 0; other < n; ++other)
@@ -679,7 +688,13 @@ void Planner::plan_splits(const SolidPlan &solid, int version, Pieces &old, Piec
                 if (best <= 0. && (gone.size() > 1 || added.size() > 1))
                     break;
                 const BoundingBoxf3 before = box_of(gone[g]), after = used_bounding_box(is[size_t(added[a])]);
-                pair(g, a, after.contains(before.center()) && before.contains(after.center()));
+                auto       overlaps = [&](size_t i, size_t k) { return box_overlap(box_of(gone[i]), used_bounding_box(is[size_t(added[k])])) > 0.2; };
+                bool       rival    = false;
+                for (size_t i = 0; i < gone.size(); ++i)
+                    rival |= i != g && overlaps(i, a);
+                for (size_t k = 0; k < added.size(); ++k)
+                    rival |= k != a && overlaps(g, k);
+                pair(g, a, !rival && after.contains(before.center()) && before.contains(after.center()));
             }
             std::sort(plan.replaced.begin(), plan.replaced.end(), [](const ReplacedBody &a, const ReplacedBody &b) { return std::tie(a.op, a.output) < std::tie(b.op, b.output); });
             for (const ReplacedBody &r : plan.replaced)

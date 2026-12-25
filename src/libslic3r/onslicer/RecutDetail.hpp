@@ -171,6 +171,7 @@ struct ShellLinks
     std::vector<Vec3d>            moved;           // by old shell
     std::vector<char>             ambiguous;       // by old shell
     std::vector<char>             sure;            // by old shell: not only near it, but the same surface or shape
+    std::vector<char>             guess;           // by old shell: only near it, and another one is as well, or it looks different
 };
 ShellLinks           link_shells(const std::vector<indexed_triangle_set> &old_shells, const std::vector<indexed_triangle_set> &new_shells);
 // What a volume is for the next operation: a recorded piece, bodies of a file (`known`), or neither. Adds solids.
