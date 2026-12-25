@@ -58,13 +58,29 @@ case "${1:-}" in
     if [ -d helpers/bin ]; then
       mkdir -p "$app/Contents/Helpers"
       cp -R helpers/bin/. "$app/Contents/Helpers/"
-      # Nested code has to be signed before the bundle.
-      find "$app/Contents/Helpers" -type f -exec codesign --force --sign - {} \;
     fi
     if [ -d helpers/resources ]; then
       mkdir -p "$app/Contents/Resources/onslicer"
       cp -R helpers/resources/. "$app/Contents/Resources/onslicer/"
     fi
+    # The compilers put full source paths into the programs, with the name of the account.
+    # That is nobody's business. Same length, so that nothing in the files moves.
+    exe="$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")"
+    rpaths="$(otool -l "$app/Contents/MacOS/$exe" | sed -n "s|^ *path \($PWD/.*\) (offset.*|\1|p")"
+    while IFS= read -r rpath; do
+      if [ -n "$rpath" ]; then install_name_tool -delete_rpath "$rpath" "$app/Contents/MacOS/$exe"; fi
+    done <<< "$rpaths"
+    { grep -rlF "$HOME/" "$app" || true; } | while IFS= read -r file; do
+      FROM="$HOME/" perl -pi -e 'BEGIN { $f = $ENV{FROM}; $t = "/" . "x" x (length($f) - 2) . "/" } s/\Q$f\E/$t/g' "$file"
+    done
+    if grep -rlF "$HOME/" "$app"; then
+      echo "::error::These files still contain paths of the build machine."
+      exit 1
+    fi
+    # Nested code has to be signed before the bundle.
+    for program in "$app"/Contents/Helpers/* "$app"/Contents/MacOS/*; do
+      if [ -f "$program" ] && [ "$(basename "$program")" != "$exe" ]; then codesign --force --sign - "$program"; fi
+    done
     # Anything but system libraries would exist only on the build machine.
     for program in "$app"/Contents/MacOS/* "$app"/Contents/Helpers/*; do
       [ -f "$program" ] || continue
@@ -84,6 +100,11 @@ case "${1:-}" in
       codesign --force --deep --sign - "$app"
     fi
     codesign --verify --deep --strict "$app"
+    if [ -f onslicer/update/app.cmake ]; then
+      # Without it, the app could never install an update.
+      test -x "$app/Contents/MacOS/onslicer-updater"
+      codesign --verify --strict "$app/Contents/MacOS/onslicer-updater"
+    fi
     exe="$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")"
     help="$("$app/Contents/MacOS/$exe" --help)"
     head -n 5 <<< "$help"
