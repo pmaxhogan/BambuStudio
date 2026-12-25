@@ -399,7 +399,7 @@ std::string report_started(const fs::path &installed, int own_build)
     std::getline(in, result);
     in.close();
     if (result.empty()) { // the helper is waiting
-        std::ofstream(state / STARTED_FILE) << own_build << "\n";
+        std::ofstream(state / STARTED_FILE, std::ios::binary) << own_build << "\n";
         return {};
     }
     const std::string failed = "failed: ";

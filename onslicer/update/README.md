@@ -71,6 +71,13 @@ reads or changes anything of a printer. `onslicer-updater --version` prints its 
 | New version that macOS cannot open | Old version back and opened again within a second |
 | New version that crashes 2 seconds after it was opened | Old version back and opened again |
 | App killed with `kill -9` while it unpacked the new version | Old version intact. The next try updated it. |
+| New version killed twice within seconds of its start, then opened again | Went back to the old version, opened it, and does not offer the newer build again |
+| Package with build 2 in it, manifest says 3 | Refused after the download. Old version and its folder as before. |
+| `--check-file-list` on both versions after they had run | No file that is not on the list |
+| `"check": false` | No request |
+
+On Windows only the tests in tests/onslicer/update have run, on the CI runner. They exchange folders with the real helper
+and a small program in the place of the app, also with files that are held open, so that a folder cannot be renamed.
 
 The helper is copied byte by byte. A normal file copy keeps the mark of a browser download (measured), and macOS could
 then refuse to run the helper on its own.
