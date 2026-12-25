@@ -234,6 +234,8 @@ jobs:
           if [ -d helpers/bin ]; then
             mkdir -p "$app/Contents/Helpers"
             cp -R helpers/bin/. "$app/Contents/Helpers/"
+            # Nested code has to be signed before the bundle.
+            find "$app/Contents/Helpers" -type f -exec codesign --force --sign - {} \;
           fi
           if [ -d helpers/resources ]; then
             mkdir -p "$app/Contents/Resources/onslicer"
