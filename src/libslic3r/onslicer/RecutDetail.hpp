@@ -144,6 +144,8 @@ private:
     std::map<int, std::vector<indexed_triangle_set>>   m_shells;
     std::map<OutputId, std::vector<int>>               m_chosen;
 };
+// A name that the program made for a piece of `whole`, see RecutLinks.cpp.
+bool                 is_piece_name(const std::string &name, const std::string &whole);
 BodyMark             mark_of(const indexed_triangle_set &shell);
 // Which bodies of the file a volume is, by geometry and place, see adopt_split().
 struct BodyMatch
