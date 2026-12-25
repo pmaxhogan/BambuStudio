@@ -2,6 +2,7 @@
 add_executable(onslicer_model_tests
     ../../libslic3r/cut_mesh_catch_main.cpp
     test_backup_folder.cpp
+    test_gcode_name.cpp
     test_shared_presets.cpp
 )
 target_include_directories(onslicer_model_tests PRIVATE ${CMAKE_SOURCE_DIR}/tests)
