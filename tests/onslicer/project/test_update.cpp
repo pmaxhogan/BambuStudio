@@ -363,9 +363,14 @@ TEST_CASE("A part that grew on one side did not move", "[onslicer][update]")
 
 TEST_CASE("A part that got thicker on both sides is asked about", "[onslicer][update]")
 {
-    // It could also have been moved and made longer at one end.
+    // It could also have been moved and made longer at one end. (Of a thin plate too little stays the same for that.)
+    const auto base = [](float x, float low, float high) {
+        indexed_triangle_set out = block({ 0, 0, low }, { x, 40, high });
+        its_merge(out, block({ 5, 5, high }, { 20, 23, high + 8 }));
+        return out;
+    };
     const Folder      folder;
-    const auto        before = block({ 0, 0, 0 }, { 40, 30, 4 }), thicker = block({ 0, 0, -1 }, { 40, 30, 5 });
+    const auto        before = base(60, 0, 20), thicker = base(60, -1, 21);
     const std::string links   = Json{ { "schema", "onslicer.link/1" }, { "links", { { { "id", "l_a" }, { "mesh_file", "plate.stl" } } } } }.dump();
     const std::string project = make_project(folder, "p.3mf", { { "plate", { { "plate.stl", before } }, { on_bed(before, place({ 60, 60, 0 })) } } }, { { LinkDataEntry, links } });
     UpdateOptions     options = with({ folder.stl("plate.stl", thicker) }, { folder.stl("plate.stl", before, "old") });
@@ -386,11 +391,11 @@ TEST_CASE("A part that got thicker on both sides is asked about", "[onslicer][up
     const Loaded        is(project);
     const BoundingBoxf3 box = is.model.objects[0]->instance_bounding_box(0);
     CHECK(box.min.z() == Approx(0.).margin(1e-3));
-    CHECK(box.size().z() == Approx(6.).margin(1e-3));
+    CHECK(box.size().z() == Approx(30.).margin(1e-3));
     CHECK(update(project, options)["status"] == "unchanged");
 
     // Longer at one end only: nothing to ask.
-    UpdateOptions longer = with({ folder.stl("plate.stl", block({ 0, 0, -1 }, { 44, 30, 5 })) });
+    UpdateOptions longer = with({ folder.stl("plate.stl", base(66, -1, 21)) });
     CHECK(update(project, longer)["status"] == "written");
 }
 

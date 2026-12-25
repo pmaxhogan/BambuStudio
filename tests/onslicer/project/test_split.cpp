@@ -1105,12 +1105,13 @@ TEST_CASE("The note about a piece that was left behind stays when the app update
 {
     const auto   both = [](float height) { return all_of({ RT::box({ 0., 0., 0. }, { 20., 12., height }), RT::box({ 40., 0., 0. }, { 60., 12., height }) }); };
     const Folder folder;
-    const Json   note                         = Json::array({ Json{ { "guid", "guid-part.stl_7-0" }, { "name", "part.stl_7" } } });
+    // Under its old name the app would ask for the file that it is from before it updates the link.
+    const Json   note                         = Json::array({ Json{ { "guid", "guid-renamed-0" }, { "name", "part.stl_7" } } });
     Json         links                        = Json::parse(links_of({ File }, "e:2"));
     links["links"][0]["applied"]["src_entry"] = "Auxiliaries/Onshape/src/l_0.stl";
     links["links"][0]["bind"]                 = { { "guids", { "guid-whole-0" } }, { "pieces", Json::array() }, { "left", note } };
     std::vector<FixtureObject> objects{ { "whole", { { File, both(8.f) } }, { place({ 60, 60, 4 }) } } };
-    objects.push_back({ "part.stl_7", { { "part.stl_7", RT::box({ 0., 0., 0. }, { 20., 12., 7. }), Transform3d::Identity(), "normal_part", "", -1, false } }, { place({ 60, 150, 4 }) } });
+    objects.push_back({ "renamed", { { "renamed", RT::box({ 0., 0., 0. }, { 20., 12., 7. }), Transform3d::Identity(), "normal_part", "", -1, false } }, { place({ 60, 150, 4 }) } });
     const std::string path  = make_project(folder, "p.3mf", objects, { { LinkDataEntry, links.dump() }, { "Auxiliaries/Onshape/src/l_0.stl", read_file(folder.stl("l_0.stl", both(8.f), "kept")) } });
     REQUIRE(inspect(path, {})["links"][0]["left"].size() == 1);
     Json entry = Json::parse(links_of({ File }, "e:3"))["links"][0]; // the page does not know of the note
