@@ -115,6 +115,7 @@ jobs:
     if: needs.prepare.outputs.state == 'candidate' && needs.prepare.outputs.pretend == ''
     permissions:
       contents: read
+      statuses: write
     uses: ./.github/workflows/onslicer-checks.yml
     with:
       ref: ${{ needs.prepare.outputs.sha }}
