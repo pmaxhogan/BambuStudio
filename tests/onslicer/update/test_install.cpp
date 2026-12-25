@@ -66,6 +66,7 @@ TEST_CASE("The folder for updates is only touched when it is ours", "[update][in
     write_file(state / "new" / "x", "1");
     REQUIRE(prepare_state_folder(state, error));
     CHECK_FALSE(fs::exists(state / "new"));
+    CHECK(files_in(state) == 1);
     remove_state_folder(state);
     CHECK_FALSE(fs::exists(state));
 
@@ -84,13 +85,17 @@ TEST_CASE("An empty folder that could not be removed does not block the next upd
     // Somebody has it as working folder.
     ChildProcess holder;
     REQUIRE(holder.start({ ONSLICER_TEST_APP, "--sleep", "20" }, error, path_to_utf8(state)));
+    sleep_seconds(1.);
 #endif
     CHECK(prepare_state_folder(state, error));
     CHECK(files_in(state) == 1);
 #ifdef _WIN32
     remove_state_folder(state);
     CHECK(fs::exists(state));
-    CHECK(prepare_state_folder(state, error));
+    CHECK(files_in(state) == 0);
+    const bool prepared = prepare_state_folder(state, error);
+    INFO(error);
+    CHECK(prepared);
     holder.kill();
     CHECK(holder.wait(5.));
 #endif
@@ -212,11 +217,10 @@ TEST_CASE("The new version is started under its own name, the old one under its 
     set_launch(plan, { "--datadir", "x" });
 #ifdef __APPLE__
     CHECK(plan.launch == std::vector<std::string>{ "/usr/bin/open", "-n", "-W", path_to_utf8(plan.installed), "--args", "--datadir", "x" });
-    CHECK(plan.old_program == "/usr/bin/open");
 #else
     CHECK(plan.launch == std::vector<std::string>{ path_to_utf8(plan.installed / RENAMED), "--datadir", "x" });
-    CHECK(plan.old_program == path_to_utf8(plan.installed / PROGRAM));
 #endif
+    CHECK(plan.program == path_to_utf8(plan.installed / PROGRAMS / PROGRAM));
 }
 
 TEST_CASE("The app tells the helper which build is up, and hears about a failure once", "[update][install]")

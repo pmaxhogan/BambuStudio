@@ -105,7 +105,7 @@ struct Apps
         plan.fresh       = fresh;
         plan.state       = state;
         plan.launch      = { path_to_utf8(app / RUN), "argument" };
-        plan.old_program = plan.launch.front();
+        plan.program     = plan.launch.front();
         plan.tell        = [this](const std::string &text) { told.push_back(text); };
     }
     // The app that quits is a process that nobody has to collect.
@@ -267,7 +267,7 @@ TEST_CASE("Arguments of the helper", "[update][swap]")
     plan.installed   = temp.path / path_from_utf8("My \"App\" \xC3\xBC.app");
     plan.fresh       = temp.path / "b";
     plan.state       = temp.path / "c";
-    plan.old_program = "/usr/bin/old";
+    plan.program     = "/usr/bin/old";
     plan.launch      = { "/usr/bin/open", "a b" };
     REQUIRE(from_arguments(to_arguments("helper", plan), back));
     CHECK(back.pid == plan.pid);
@@ -275,7 +275,7 @@ TEST_CASE("Arguments of the helper", "[update][swap]")
     CHECK(back.installed == plan.installed);
     CHECK(back.fresh == plan.fresh);
     CHECK(back.state == plan.state);
-    CHECK(back.old_program == plan.old_program);
+    CHECK(back.program == plan.program);
     CHECK(back.launch == plan.launch);
     const std::string a = path_to_utf8(plan.fresh);
     CHECK_FALSE(from_arguments({ "helper" }, back));
@@ -341,6 +341,23 @@ TEST_CASE("Nothing is exchanged while another window is open", "[update][swap][h
     CHECK(report_started(apps.app, 1) == "another window of the app was open");
     window.kill();
     CHECK(window.wait(5.));
+}
+
+TEST_CASE("A program that the app left running does not get exchanged, and the app opens again", "[update][swap][helper]")
+{
+    Apps         apps("");
+    ChildProcess left;
+    std::string  error;
+    fs::copy_file(apps.app / RUN, apps.app / OTHER_NAME);
+    REQUIRE(left.start({ path_to_utf8(apps.app / OTHER_NAME), "--sleep", "20" }, error));
+    apps.plan.pid          = apps.quitting("0.1");
+    apps.plan.lock_timeout = 1.;
+    CHECK_FALSE(run_swap(apps.plan));
+    CHECK(apps.installed() == "old");
+    CHECK(apps.starts("old argument\n") == "old argument\n");
+    CHECK(report_started(apps.app, 1).find("still running") != std::string::npos);
+    left.kill();
+    CHECK(left.wait(5.));
 }
 
 TEST_CASE("Files that came into the app's folder after the click stop the exchange", "[update][swap][helper]")

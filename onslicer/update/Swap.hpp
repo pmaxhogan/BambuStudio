@@ -27,7 +27,7 @@ struct SwapPlan
     std::filesystem::path    installed;    // what gets replaced
     std::filesystem::path    fresh;        // what replaces it. Holds the old app afterwards.
     std::filesystem::path    state;        // folder for the three files below
-    std::string              old_program;  // takes the place of launch[0] when the old app is started again
+    std::string              program;      // the app's program before the exchange. The old app is started with it, except through `open`.
     std::vector<std::string> launch;       // starts the new app, and ends when that app ends
 
     // Not passed on the command line.
@@ -48,7 +48,7 @@ extern const char LOG_FILE[];    // "log.txt"
 // the old one. True when the update went through.
 bool run_swap(const SwapPlan &plan);
 
-// onslicer-updater <pid> <build> <installed> <fresh> <state> <old program> <launch...>
+// onslicer-updater <pid> <build> <installed> <fresh> <state> <program> <launch...>
 std::vector<std::string> to_arguments(const std::string &helper, const SwapPlan &plan);
 bool                     from_arguments(const std::vector<std::string> &argv, SwapPlan &plan);
 
