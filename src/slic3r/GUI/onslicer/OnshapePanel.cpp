@@ -320,7 +320,7 @@ void OnshapePanel::handle(const HostMessage &message)
                     send(::Onslicer::apply_result_message(message.path, outcomes));
                     return;
                 }
-                send(message.type == HostMessage::AddParts ? add_parts(plater, message) : reload_linked(plater, message));
+                send(message.type == HostMessage::AddParts ? add_parts(plater, message) : reload_linked(plater, message, m_status.data_folder));
                 report_project(false);
             });
         break;

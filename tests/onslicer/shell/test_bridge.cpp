@@ -1,6 +1,7 @@
 #include <catch2/catch.hpp>
 
 #include <boost/filesystem.hpp>
+#include <boost/nowide/fstream.hpp>
 
 #include <algorithm>
 #include <fstream>
@@ -157,6 +158,16 @@ TEST_CASE("Files on other computers and beside other projects", "[bridge]")
     CHECK_FALSE(is_inside((root / "project two" / "a.stl").string(), folder));
     CHECK_FALSE(is_inside((root / "project" / ".." / "a.stl").string(), folder));
     CHECK_FALSE(is_inside((root / "project" / "a.stl").string(), ""));
+
+    const std::string old_file = (root / "project" / "sub" / "old.stl").string(), outside = (root / "old.stl").string(), other = (root / "project two").string();
+    CHECK(usable_old_file(old_file, { other, folder }).empty()); // not there
+    for (const std::string &file : { old_file, outside })
+        boost::nowide::ofstream(file, std::ios::binary) << "solid";
+    CHECK(usable_old_file(old_file, { other, folder }) == old_file);
+    CHECK(usable_old_file(old_file, { other }).empty());
+    CHECK(usable_old_file(outside, { other, folder, "" }).empty());
+    CHECK(usable_old_file("", { folder }).empty());
+    CHECK(usable_old_file((root / "project" / "sub").string(), { folder }).empty());
 #ifndef _WIN32
     fs::create_directory_symlink(root / "project two", root / "project" / "link");
     CHECK_FALSE(is_inside((root / "project" / "link" / "a.stl").string(), folder));
@@ -218,6 +229,10 @@ TEST_CASE("Messages to the page", "[bridge]")
     CHECK(unsure["payload"]["question"]["parts"][0]["sizeBefore"] == json{ 1.0, 2.0, 3.0 });
     CHECK(unsure["payload"]["question"]["parts"][0]["sizeAfter"] == json::array());
     CHECK(unsure["payload"]["question"]["parts"][0]["stayed"].is_null());
+    CHECK(unsure["payload"]["question"]["parts"][0]["code"] == "");
+    const json replaced = question_message("/p.3mf", std::vector<UnsurePart>{ { "l_1", "a.stl", {}, {}, -1, "A body is gone.", "cut-body-replaced" } });
+    CHECK(replaced["payload"]["question"]["parts"][0]["message"] == "A body is gone.");
+    CHECK(replaced["payload"]["question"]["parts"][0]["code"] == "cut-body-replaced");
 
     // Line separators and broken text must not end the script early.
     const std::string script = deliver_script(result_message("p1", false, "a\xE2\x80\xA8" "b\xFF'\")"));
