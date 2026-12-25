@@ -87,7 +87,6 @@ jobs:
       sha: ${{ steps.run.outputs.sha }}
       pr: ${{ steps.run.outputs.pr }}
       pretend: ${{ steps.mode.outputs.pretend }}
-      built: ${{ steps.run.outputs.built }}
       skipped: ${{ steps.run.outputs.skipped }}
     steps:
       - id: mode
@@ -115,11 +114,9 @@ jobs:
     name: Build
     needs: prepare
     if: >-
-      needs.prepare.outputs.state == 'candidate' && needs.prepare.outputs.pretend == '' &&
-      needs.prepare.outputs.built != 'true'
+      needs.prepare.outputs.state == 'candidate' && needs.prepare.outputs.pretend == ''
     permissions:
       contents: read
-      statuses: write
     uses: ./.github/workflows/onslicer-checks.yml
     with:
       ref: ${{ needs.prepare.outputs.sha }}
@@ -131,8 +128,7 @@ jobs:
     needs: [prepare, build]
     if: >-
       !cancelled() && needs.prepare.outputs.state == 'candidate' &&
-      (needs.build.result == 'success' || needs.prepare.outputs.built == 'true' ||
-      needs.prepare.outputs.pretend == 'pretend-pass')
+      (needs.build.result == 'success' || needs.prepare.outputs.pretend == 'pretend-pass')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -180,6 +176,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       actions: read
+      checks: read
       contents: read
       issues: write
       pull-requests: write
@@ -206,11 +203,8 @@ jobs:
           BRANCH: ${{ needs.prepare.outputs.branch }}
           SHA: ${{ needs.prepare.outputs.sha }}
           PR: ${{ needs.prepare.outputs.pr }}
-          BUILT: ${{ needs.prepare.outputs.built }}
           SKIPPED: ${{ needs.prepare.outputs.skipped }}
-          BUILD: >-
-            ${{ (needs.prepare.outputs.pretend == 'pretend-pass' || needs.prepare.outputs.built == 'true') &&
-            'success' || needs.build.result }}
+          BUILD: ${{ needs.prepare.outputs.pretend == 'pretend-pass' && 'success' || needs.build.result }}
           LAND: ${{ needs.land.outputs.result }}
         run: onslicer/ci/sync-upstream.sh report
 
