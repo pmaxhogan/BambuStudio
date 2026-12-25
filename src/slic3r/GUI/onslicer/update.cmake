@@ -14,7 +14,7 @@ if (ONSLICER_TEST_FEED)
 endif ()
 set_source_files_properties(${CMAKE_SOURCE_DIR}/onslicer/update/BuildNumber.cpp PROPERTIES COMPILE_DEFINITIONS "${_onslicer_build_definitions}")
 
-add_library(onslicer_update STATIC ${ONSLICER_UPDATE_SOURCES} ${CMAKE_SOURCE_DIR}/onslicer/update/Swap.cpp ${CMAKE_SOURCE_DIR}/onslicer/update/Swap.hpp)
+add_library(onslicer_update STATIC ${ONSLICER_UPDATE_SOURCES} ${ONSLICER_FILE_SOURCES})
 target_include_directories(onslicer_update PUBLIC ${CMAKE_SOURCE_DIR} PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(onslicer_update onslicer_handoff libcurl OpenSSL::SSL OpenSSL::Crypto)
 cmake_language(DEFER CALL target_link_libraries libslic3r_gui onslicer_update)

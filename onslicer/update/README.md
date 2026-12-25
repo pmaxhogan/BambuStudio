@@ -5,19 +5,51 @@ package for this system, checks size and SHA-256, unpacks it next to the app, ru
 and quits. `onslicer-updater`, copied out of the running version, then exchanges the two app folders and starts the new
 one. If that one ends before its main window is up, the helper exchanges them again and starts the old one.
 
-Everything is in `.onslicer-update` next to the app until the exchange. The old version stays there until the new one
-has run for about two minutes. A download or an unpacking that is interrupted leaves the app as it was, and the next
-update clears the folder first.
+Everything is in `.onslicer-update` next to the app until the exchange. A download or an unpacking that is interrupted
+leaves the app as it was, and the next update clears the folder first.
 
-Upstream's own version check, its question about beta versions and its window for a new version are off. Nothing here
-reads or changes anything of a printer. `onslicer-updater --version` prints its version and build number.
+The old version stays in that folder until two sessions of the new one have lasted 90 seconds. When two starts ended
+earlier, and the user had not quit in the normal way, the next start offers to go back to the old version.
+
+Nothing is exchanged, and the next start says why, when
+
+- another window of the app is open, or any other program from the app's folder still runs a minute after the app has quit.
+  Only in the second case the app opens again;
+- the app's folder has files that are not on the list that came with that version (below). They belong to the user, and
+  an update would take them away. This is checked before the download and again right before the exchange. The list has
+  only names: a file that came with the app and that the user edited is replaced, as with any updater;
+- the package has another build in it than the manifest says, no complete list of its files, or a link that leads out.
+
+If other programs keep the folders locked so that neither version can be put in its place, a message names the folder
+where the old version is.
+
+The key `check` in the section `update` of `onslicer/settings.json` in the settings folder turns the check off:
+`"update": { "check": false }`. Then there is no request to GitHub, except after a click on Help > Check for Update.
+
+## What installed versions rely on
+
+An installed version checks the next one, and a later release cannot repair it from outside. So these must stay:
+
+- `onslicer-updater --is-build <number>`: exit code 0 for its own number, else 1. `--version` prints
+  `onslicer-updater <version> build <number>`. Both take the number from one line of text in helper.cpp, which is in the
+  program's file in one piece: onslicer/ci/check-package.py looks for `<version> build <number>` there before a release.
+- In `.onslicer-update`: `started` has the build number of the version that is up. `result.txt` is one line, `updated` or
+  `failed: <reason>`. `previous.txt` has three numbers: the build that is kept, starts that ended early, sessions that
+  lasted. The kept version is the only folder in `new`.
+- `onslicer-files.txt`, on macOS in Contents/Resources, else next to the program: UTF-8, one path per line, relative to
+  the app folder, with `/`. Written by `onslicer-updater --write-file-list <app folder>` as the last step before signing.
+  `--check-file-list` compares it with a folder and exits with 1 when a name is missing on either side. Folders named
+  `_CodeSignature` and the files that Finder and Explorer leave are not counted.
+- The hidden test `[github]` in tests/onslicer/update: the packaging runs it to try the certificates.
+
+Upstream's own version check, its question about beta versions and its window for a new version are off. The notice for a
+project from a newer Bambu Studio stays, but its link and its button open the fork's releases. Nothing here reads or
+changes anything of a printer. `onslicer-updater --version` prints its version and build number.
 
 ## Left as upstream has it, on purpose
 
 - The version policy (VersionPolicyManager). With it the vendor warns about a version of Bambu Studio or stops it. The
   fork neither switches it off nor changes its text. The updater does not read it, so it is never taken for an update.
-- The notice for a project from a newer Bambu Studio (Newer3mfVersionDialog). It has a download link only if the
-  settings hold `cloud_software_url`, and nothing writes that any more: the code in PresetUpdater.cpp is in `#if 0`.
 - Updates of presets, of the network plugin and of printer firmware.
 
 ## Limits
@@ -26,6 +58,8 @@ reads or changes anything of a printer. `onslicer-updater --version` prints its 
   the app's folder is missing. Both versions are then in `.onslicer-update\new`, the old one with `.old` at the end of
   its name. The same goes for a macOS disk that is not APFS.
 - A version that starts but hangs is left alone. When it ends without having come up, the old one returns.
+- A version that comes up once and later always ends before its main window cannot offer the way back. The old version is
+  then still in `.onslicer-update/new`.
 - The app must be in a folder that the user can write to.
 
 ## Measured on macOS 27.2, arm64, app signed ad hoc
@@ -40,6 +74,13 @@ reads or changes anything of a printer. `onslicer-updater --version` prints its 
 | New version that macOS cannot open | Old version back and opened again within a second |
 | New version that crashes 2 seconds after it was opened | Old version back and opened again |
 | App killed with `kill -9` while it unpacked the new version | Old version intact. The next try updated it. |
+| New version killed twice within seconds of its start, then opened again | Went back to the old version, opened it, and does not offer the newer build again |
+| Package with build 2 in it, manifest says 3 | Refused after the download. Old version and its folder as before. |
+| `--check-file-list` on both versions after they had run | No file that is not on the list |
+| `"check": false` | No request |
+
+On Windows only the tests in tests/onslicer/update have run, on the CI runner. They exchange folders with the real helper
+and a small program in the place of the app, also with files that are held open, so that a folder cannot be renamed.
 
 The helper is copied byte by byte. A normal file copy keeps the mark of a browser download (measured), and macOS could
 then refuse to run the helper on its own.

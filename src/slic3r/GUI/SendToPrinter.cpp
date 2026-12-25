@@ -26,6 +26,7 @@
 #include "DeviceCore/DevStorage.h"
 #include "slic3r/Utils/FileTransferUtils.hpp"
 #include "libslic3r/Log.hpp"
+#include "onslicer/handoff/NoPrint.hpp" // fork code
 
 
 namespace Slic3r {
@@ -831,6 +832,7 @@ void SendToPrinterDialog::on_cancel(wxCloseEvent &event)
 
 void SendToPrinterDialog::on_ok(wxCommandEvent &event)
 {
+    if (Slic3r::Onslicer::refuse_print("SendToPrinterDialog::on_ok")) return; // fork code
     BOOST_LOG_TRIVIAL(info) << "print_job: on_ok to send !";
     m_is_canceled = false;
     Enable_Send_Button(false);

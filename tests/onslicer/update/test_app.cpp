@@ -1,0 +1,44 @@
+// Stands in for the app in the tests, on every system. what.txt next to it says what it does, one step per line:
+//   add|<file>|<text>     appends the text and the first argument
+//   write|<file>|<text>
+//   sleep|<seconds>
+//   exit|<code>
+// Two uses without what.txt: --sleep <seconds>, and --orphan <seconds> <file>, which leaves a process behind that is not a
+// child of the test and writes its id to the file.
+#include "onslicer/process/Process.hpp"
+#include "onslicer/update/Swap.hpp"
+
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
+
+using namespace Slic3r::Onslicer;
+
+int main()
+{
+    const std::vector<std::string> argv = this_arguments();
+    if (argv.size() == 2 && argv[0] == "--sleep") {
+        sleep_seconds(std::atof(argv[1].c_str()));
+        return 0;
+    }
+    if (argv.size() == 3 && argv[0] == "--orphan") {
+        ChildProcess orphan;
+        std::string  error;
+        if (!orphan.start({ this_program(), "--sleep", argv[1] }, error)) return 1;
+        std::ofstream(path_from_utf8(argv[2])) << orphan.pid();
+        return 0;
+    }
+    std::ifstream what(path_from_utf8(this_program()).parent_path() / "what.txt");
+    for (std::string line; std::getline(what, line);) {
+        std::istringstream in(line);
+        std::string        step, first, text;
+        std::getline(in, step, '|');
+        std::getline(in, first, '|');
+        std::getline(in, text);
+        if (step == "add") std::ofstream(path_from_utf8(first), std::ios::app | std::ios::binary) << text << ' ' << (argv.empty() ? "" : argv[0]) << '\n';
+        if (step == "write") std::ofstream(path_from_utf8(first), std::ios::binary) << text << '\n';
+        if (step == "sleep") sleep_seconds(std::atof(first.c_str()));
+        if (step == "exit") return std::atoi(first.c_str());
+    }
+    return 0;
+}

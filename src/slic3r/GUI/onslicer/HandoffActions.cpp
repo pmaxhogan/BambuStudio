@@ -67,6 +67,10 @@ Target ask_target(wxWindow *parent)
     dialog.AddMessage(_L("Which app should open the sliced file? You choose the AMS slots and start the print there."));
     if (!studio || !connect)
         dialog.AddNote(wxString::Format(_L("%s is not installed on this computer."), name_of(studio ? Target::Connect : Target::Studio)));
+    // Set by hand, and not checked for the vendor's signature: say what will be started.
+    for (const Target target : { Target::Studio, Target::Connect })
+        if (const std::string path = configured_path(target); !path.empty() && (target == Target::Studio ? studio : connect))
+            dialog.AddNote(wxString::Format(_L("For %s your settings name this program: %s"), name_of(target), from_u8(path)));
     if (studio) dialog.AddButton(wxID_YES, name_of(Target::Studio), true);
     if (connect) dialog.AddButton(wxID_NO, name_of(Target::Connect), !studio);
     dialog.AddButton(wxID_CANCEL, _L("Cancel"));
