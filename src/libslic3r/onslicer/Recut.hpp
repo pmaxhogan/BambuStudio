@@ -189,6 +189,22 @@ enum class Mode {
     Groove,
     Unsupported          // kept so that a refresh refuses with a reason instead of missing the piece
 };
+struct HalfSpace
+{
+    Vec3d  n { Vec3d::UnitZ() };             // unit normal, CAD frame
+    double d { 0. };
+    bool   upper { true };                   // keep n.x >= d, else n.x <= d
+};
+using Cell = std::vector<HalfSpace>;
+// One way to read a piece that nobody recorded: where its part was cut.
+struct Reading
+{
+    Cell   planes;                           // CAD frame
+    int    ways { 1 };                       // so many turns of the part give these same planes
+    double turn { 0. };                      // degrees between file and piece. A cut turns nothing, so less is more likely.
+    double matched { 0. };                   // share of the piece vertices that are source vertices
+};
+
 struct Op
 {
     Mode                      mode { Mode::Planar };
@@ -202,6 +218,7 @@ struct Op
     std::vector<Input>        inputs;
     std::vector<Output>       outputs;
     std::vector<ConnectorDef> connectors;
+    std::vector<Reading>      readings;                           // of an inferred cut. Not stored: asked before the first refresh only
 };
 struct Journal
 {
@@ -274,13 +291,6 @@ int                       add_connector_volumes(ModelObject &object, const std::
 
 // ---- Pieces without a record ---------------------------------------------------------------
 
-struct HalfSpace
-{
-    Vec3d  n { Vec3d::UnitZ() };             // unit normal, CAD frame
-    double d { 0. };
-    bool   upper { true };                   // keep n.x >= d, else n.x <= d
-};
-using Cell = std::vector<HalfSpace>;
 struct View
 {
     int               solid { -1 };          // index in Journal::solids
@@ -298,6 +308,7 @@ struct Inferred
     double               matched { 0. };     // share of the piece vertices that are source vertices
     int                  poses { 0 };        // more than one: the triangles of the part are symmetric, too
     bool                 reproduced { false };
+    std::vector<Reading> readings;           // all that reproduce the piece, the most likely one first; `view` is that one
 };
 std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const indexed_triangle_set &file, const Options &options = {});
 // Adds an inferred piece to the journal, so that plan_refresh() handles it. Only when `reproduced`, and only when
@@ -372,6 +383,15 @@ struct ConnectorPlan
     std::string name;                                           // of its volume, "Connector-1"
     bool        dropped { false };
 };
+// Reason::InferredAmbiguous: what the question is about. Pieces on both sides of a plane share an entry.
+struct PlanReading
+{
+    int                      solid { -1 };
+    Reading                  reading;
+    bool                     used { false };                    // applying the plan takes this one
+    std::vector<ObjectID>    volumes;                           // that can be read like this
+    std::vector<std::string> pieces;                            // the names of their objects
+};
 struct RefreshPlan
 {
     Level                  level { Level::Silent };             // highest level of all findings
@@ -380,6 +400,7 @@ struct RefreshPlan
     std::vector<PiecePlan> pieces;
     std::vector<ConnectorPlan>    connectors;
     std::vector<DroppedConnector> dropped;
+    std::vector<PlanReading>      readings;                     // the most likely one of each solid first
     std::string            journal;                             // the journal this was planned with
     bool has(Reason reason) const;
     bool can_apply() const { return level < Level::Ask && !pieces.empty(); }
@@ -416,6 +437,7 @@ struct ApplyResult
 };
 // One or two plain sentences for a dialog or a terminal, in English.
 std::string describe(const Finding &finding, const RefreshPlan &plan);
+std::string describe(const Reading &reading);                  // "cut at x = 18.00 mm, part turned by 180 degrees"
 
 // All pieces or none: when it fails, model and recipe are as before. Changes in a volume: mesh, matrix, paint,
 // source.mesh_offset, part guid when it had another one, ObjectID, convex hull. The volumes in RefreshPlan::dropped

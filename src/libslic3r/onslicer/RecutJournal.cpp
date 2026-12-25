@@ -74,6 +74,7 @@ Level default_level(Reason reason)
     case Reason::VolumeChanged:
     case Reason::ConnectorSticksOut:
     case Reason::ConnectorNearEdge: return Level::Warn;
+    case Reason::InferredAmbiguous:
     case Reason::LargeChange: return Level::Ask;
     default: return Level::Refuse;
     }
@@ -82,7 +83,7 @@ Level default_level(Reason reason)
 bool can_override(Reason reason)
 {
     // The others leave no mesh to put in, or no known place to put it.
-    return default_level(reason) != Level::Refuse || reason == Reason::AnotherPart || reason == Reason::InferredAmbiguous;
+    return default_level(reason) != Level::Refuse || reason == Reason::AnotherPart;
 }
 
 // ---- Journal text --------------------------------------------------------------------------
