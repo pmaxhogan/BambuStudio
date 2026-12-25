@@ -139,14 +139,15 @@ std::shared_ptr<const ProjectState> project_state(Model &model)
     static std::string                                last_folder;
     static std::map<std::string, std::optional<Stamp>> last_stamps;
 
-    std::optional<std::string> record = record_of(model), links = read_link_file(model);
+    bool                       links_known = true;
+    std::optional<std::string> record      = record_of(model), links = read_link_file(model, &links_known);
     const std::vector<std::string> stored = files_in(model, LinkSources); // also those of parts without a link
     if (!record && !links && stored.empty())
         return {};
     const std::string                         folder = model.get_auxiliary_file_temp_path();
     const std::shared_ptr<const ProjectState> before = last_folder == folder ? last.lock() : nullptr;
     std::map<std::string, std::optional<Stamp>> stamps;
-    const bool                                same_text = before && before->record == record && before->links == links;
+    const bool                                same_text = before && before->record == record && before->links == links && before->links_known == links_known;
     if (same_text)
         for (const auto &[name, stamp] : last_stamps)
             stamps[name];
@@ -169,6 +170,7 @@ std::shared_ptr<const ProjectState> project_state(Model &model)
     auto out    = std::make_shared<ProjectState>();
     out->record = std::move(record);
     out->links  = std::move(links);
+    out->links_known = links_known;
     for (const auto &[name, stamp] : stamps) {
         if (!stamp)
             continue;
@@ -210,7 +212,7 @@ bool restore_project_state(Model &model, const ProjectState *state)
         model.model_info->metadata_items[MetadataKey] = *to.record;
     } else if (model.model_info)
         model.model_info->metadata_items.erase(MetadataKey);
-    if (read_link_file(model) != to.links)
+    if (to.links_known && read_link_file(model) != to.links)
         ok = write_link_file(model, to.links) && ok;
     return ok;
 }
@@ -243,7 +245,7 @@ bool is_as_sliced(const Model &sliced, const std::set<ObjectID> &printed, const 
 {
     if (sliced.objects.empty())
         return true;
-    std::set<ObjectID> here;
+    std::set<ObjectID> objects, copies;
     for (const auto &[o, i] : on_plate) {
         if (o < 0 || size_t(o) >= now.objects.size() || i < 0 || size_t(i) >= now.objects[o]->instances.size())
             return false;
@@ -254,10 +256,11 @@ bool is_as_sliced(const Model &sliced, const std::set<ObjectID> &printed, const 
             return false;
         if (std::none_of((*was)->instances.begin(), (*was)->instances.end(), [&instance](const ModelInstance *x) { return x->id() == instance.id() && x->printable == instance.printable && x->get_matrix().isApprox(instance.get_matrix(), 1e-9); }))
             return false;
-        if (here.insert(object.id()).second && !is_same_object(object, **was))
+        if (objects.insert(object.id()).second && !is_same_object(object, **was))
             return false;
+        copies.insert(instance.id());
     }
-    return std::includes(here.begin(), here.end(), printed.begin(), printed.end());
+    return std::includes(copies.begin(), copies.end(), printed.begin(), printed.end());
 }
 
 // onslicer-cli stores the mesh file of a part without a link too, under its own name.

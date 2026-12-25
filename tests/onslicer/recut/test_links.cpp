@@ -843,6 +843,26 @@ TEST_CASE("Links whose part is gone, and links whose part was split", "[recut][l
     CHECK(gone(s.aux) == std::vector<std::string> { "l_a", "l_b", "l_c" });
 }
 
+TEST_CASE("A split part whose bodies all have other names is still there", "[recut][links][split][gone]")
+{
+    const auto how = GENERATE(SplitElsewhere::How::Parts, SplitElsewhere::How::Objects, SplitElsewhere::How::OldObjects);
+    INFO("way " << int(how));
+    SplitElsewhere s(how);
+    const auto     gone = [&s](const std::string &folder) { return CR::links_without_part(s.model, s.p.project.recipe.journal, s.p.links, folder); };
+    int            n    = 0;
+    for (ModelVolume *v : s.parts) {
+        v->name = "Leg " + std::to_string(++n);
+        if (how != SplitElsewhere::How::Parts)
+            v->get_object()->name = v->name;
+    }
+    CHECK(gone(s.aux).empty());
+    // Nothing proves it without the kept file, and another shape is another part.
+    CHECK(gone((s.folder / "none").string()) == std::vector<std::string> { "l_c" });
+    for (ModelVolume *v : s.parts)
+        v->set_mesh(TriangleMesh(box({ 0., 0., 0. }, { 11., 12., 13. })));
+    CHECK(gone(s.aux) == std::vector<std::string> { "l_c" });
+}
+
 TEST_CASE("After the user picked the old file under another name, the link still has its part", "[recut][links][split][reload]")
 {
     const auto how = GENERATE(SplitElsewhere::How::Parts, SplitElsewhere::How::Objects, SplitElsewhere::How::OldObjects);
