@@ -163,7 +163,7 @@ TEST_CASE("A plate stays sliced as long as its own parts are the same", "[recut]
         const auto  same = [&] { return CR::is_as_sliced(sliced, plates.printed, model, plates.on_plate, stride); };
         CHECK(same());
         for (size_t i : { 0, 1 })
-            model.objects[i]->instances[0]->set_offset(model.objects[i]->instances[0]->get_offset() + Vec3d(120., -260., 0.));
+            model.objects[i]->instances[0]->set_offset(model.objects[i]->instances[0]->get_offset() + Vec3d(120.00003, -260.00006, 0.)); // the program rounds
         CHECK(same());
         CHECK_FALSE(plates.same(sliced)); // without the size of the plates nobody knows
         // One of them moved on it.
