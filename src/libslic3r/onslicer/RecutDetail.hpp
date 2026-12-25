@@ -58,6 +58,12 @@ private:
 
 // ---- View ----------------------------------------------------------------------------------
 
+// The longest way from a cut down to a solid. Everything follows it by recursion, and each dovetail cut can make three
+// cells of one, so there is a limit. Nobody comes near it, but the text of a journal may come from somebody else.
+struct Chain { int cuts { 1 }, dovetails { 0 }; };
+constexpr int        MaxChain = 200, MaxDovetails = 8;
+Chain                chain_of(const Op &op, const std::vector<Chain> &earlier);
+Chain                chain_of(const Op &op, const Journal &journal); // `op` is not in it yet
 // False when the piece depends on a cut with Mode::Unsupported; `op` is then that cut.
 bool                 has_view(const Journal &journal, int &op, int output);
 // All cuts of a chain, seen from the CAD file. A split adds nothing to it, so for a piece of a split that is not the
@@ -116,6 +122,9 @@ extern const char *const SidecarFolder;
 bool write_bytes(const std::string &path, const std::string &bytes);
 // For names that come out of a project: no folder in it, and not a folder itself.
 bool is_file_name(const std::string &name);
+// links[].mesh_file of the link that all these parts belong to; empty when there is none, or not the same for all. `old`:
+// the mesh that they may be from.
+std::string linked_mesh_file(const Model &model, const Journal &journal, const std::string &link_data, const std::vector<const ModelVolume *> &parts, const indexed_triangle_set &old, const Options &options);
 // "Onshape/src/a.stl" for "Auxiliaries/Onshape/src/a.stl"; nothing for anything outside of that folder.
 std::string stored_mesh(const std::string &src_entry);
 
@@ -144,7 +153,11 @@ private:
     std::map<int, std::vector<indexed_triangle_set>>   m_shells;
     std::map<OutputId, std::vector<int>>               m_chosen;
 };
+// A name that the program made for a piece of `whole`, see RecutLinks.cpp.
+bool                 is_piece_name(const std::string &name, const std::string &whole);
 BodyMark             mark_of(const indexed_triangle_set &shell);
+// Apart from rounding. Marks without a form say less, so then this can be true for different bodies.
+bool                 same_mark(const BodyMark &a, const BodyMark &b);
 // Which bodies of the file a volume is, by geometry and place, see adopt_split().
 struct BodyMatch
 {
@@ -152,8 +165,15 @@ struct BodyMatch
     Vec3d                 shift { Vec3d::Zero() }; // file = mesh + shift
     bool                  whole { false };         // all of them
     bool                  unsure { false };        // equal to several
+    MatchedBy             by { MatchedBy::Shape };
 };
+// By its name: "b.stl_2" when `file` is "a.stl".
+bool                   is_from_other_file(const ModelVolume &v, const std::string &file);
 std::vector<BodyMatch> match_bodies(const std::vector<const ModelVolume *> &volumes, const indexed_triangle_set &file, const std::string &name);
+// Share of the boxes that they have in common.
+double box_overlap(const BoundingBoxf3 &a, const BoundingBoxf3 &b);
+// What a plan was made for. The id only names the project; it can come later, as onslicer-cli writes none.
+std::string state_of(Journal journal);
 // Which new bodies the old ones became.
 struct ShellLinks
 {
@@ -161,6 +181,7 @@ struct ShellLinks
     std::vector<Vec3d>            moved;           // by old shell
     std::vector<char>             ambiguous;       // by old shell
     std::vector<char>             sure;            // by old shell: not only near it, but the same surface or shape
+    std::vector<char>             guess;           // by old shell: only near it, and another one is as well, or it looks different
 };
 ShellLinks           link_shells(const std::vector<indexed_triangle_set> &old_shells, const std::vector<indexed_triangle_set> &new_shells);
 // What a volume is for the next operation: a recorded piece, bodies of a file (`known`), or neither. Adds solids.
