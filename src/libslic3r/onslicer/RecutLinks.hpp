@@ -66,7 +66,7 @@ enum class LinkStatus {
     Unchanged,                               // the project has this mesh already; the entry is still replaced
     NeedsDecision,                           // see LinkResult::decision; nothing of the whole call was done
     Waiting,                                 // not done because another update of the call needs a decision
-    Declined,                                // WhenUnsure::Skip
+    Declined,                                // WhenUnsure::Skip, or CutReadingUndecided
     Refused,
     NotFound,
     Failed
@@ -74,6 +74,9 @@ enum class LinkStatus {
 // LinkResult::code for a cut that this program did not make, e.g. in the official app. It cannot be made again in the
 // open project; onslicer-cli can do it when the project is closed.
 constexpr const char *CutNotRecorded = "cut-not-recorded";
+// LinkResult::code, Declined: the old cut of the part can be read in several ways, none is likely, and nobody chose one
+// with use_reading(). WhenUnsure::Apply does not choose one.
+constexpr const char *CutReadingUndecided = "cut-reading-undecided";
 
 struct LinkResult
 {
@@ -81,7 +84,7 @@ struct LinkResult
     LinkStatus               status { LinkStatus::Failed };
     std::string              decision;       // NeedsDecision: "moved" or "unsure"
     std::string              message;        // plain English
-    std::string              code;           // Refused: CutNotRecorded, "converted-unit", or to_string() of a Reason
+    std::string              code;           // Refused: CutNotRecorded, "converted-unit", or to_string() of a Reason; Declined: CutReadingUndecided
     std::vector<std::string> warnings;
     int                      parts { 0 }, pieces { 0 }; // volumes in one piece, and pieces of cuts
     // NeedsDecision
