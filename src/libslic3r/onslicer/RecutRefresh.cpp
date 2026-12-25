@@ -17,7 +17,7 @@ bool RefreshPlan::has(Reason reason) const
     return std::any_of(findings.begin(), findings.end(), [reason](const Finding &f) { return f.reason == reason; });
 }
 
-std::vector<Live> find_live(const Model &model, const Journal &journal)
+std::vector<Live> find_live(const Model &model, const Journal &journal, Shapes *shapes)
 {
     std::vector<Live>  out;
     std::set<OutputId> taken;
@@ -28,7 +28,7 @@ std::vector<Live> find_live(const Model &model, const Journal &journal)
                 const ModelVolume *v = model.objects[o]->volumes[i];
                 if (std::any_of(out.begin(), out.end(), [v](const Live &l) { return l.v == v; }))
                     continue;
-                const Match match = resolve(journal, *v, taken);
+                const Match match = resolve(journal, *v, taken, shapes);
                 const bool  guid  = match.how == Match::How::Guid || match.how == Match::How::Stale;
                 if (match.how == Match::How::None || guid != by_guid)
                     continue;

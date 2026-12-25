@@ -13,6 +13,8 @@
 
 namespace Slic3r { namespace Recut {
 
+class Shapes; // see RecutRemember.hpp
+
 using OutputId = std::pair<int, int>;              // op, output
 
 // ---- Mesh measurements ---------------------------------------------------------------------
@@ -218,10 +220,13 @@ struct Match
 // `taken` are outputs that other volumes were found for; only a guid can still match those.
 // The mesh was centered anew: moves the volume by that, on the plate and in the assembly view. In the frame of the mesh.
 void  shift_volume(ModelVolume &volume, const Vec3d &by);
-Match resolve(const Journal &journal, const ModelVolume &volume, const std::set<OutputId> &taken = {});
+// `shapes` remembers the fingerprints.
+Match resolve(const Journal &journal, const ModelVolume &volume, const std::set<OutputId> &taken = {}, Shapes *shapes = nullptr);
+// Is the mesh of the volume one of several bodies of the file, or some of them? Its name and place do not count.
+bool  is_body_of(const ModelVolume &v, const indexed_triangle_set &file, const Options &options);
 // The volumes of the project that come from the journal, in the order of the model.
 struct Live { size_t object, volume; const ModelVolume *v; Match match; };
-std::vector<Live> find_live(const Model &model, const Journal &journal);
+std::vector<Live> find_live(const Model &model, const Journal &journal, Shapes *shapes = nullptr);
 // The solid a piece goes back to, over all earlier cuts.
 int   root_solid(const Journal &journal, int op, int output);
 

@@ -3,6 +3,7 @@
 #include "RecutDetail.hpp"
 #include "RecutLinks.hpp"
 #include "RecutReload.hpp"
+#include "RecutRemember.hpp"
 
 #include "libslic3r/Model.hpp"
 
@@ -38,6 +39,7 @@ static std::shared_ptr<const std::string> read_bytes(const fs::path &path)
 
 bool write_bytes(const std::string &to, const std::string &bytes)
 {
+    count_write();
     const fs::path            path = to, part = to + ".part";
     boost::system::error_code ec;
     fs::create_directories(path.parent_path(), ec);
