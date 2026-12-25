@@ -96,6 +96,47 @@ UpdateOptions longer(const Folder &folder, float arm = 48)
     return options;
 }
 
+// A linked part that was cut in the app with a record, and in the object "other" a part in one piece with its name.
+std::string make_cut_beside(const Folder &folder, const indexed_triangle_set &beside, bool has_guid, std::string &piece)
+{
+    const auto   mesh = RT::box({ 0., 0., 0. }, { 60., 20., 12. });
+    RT::Project  project;
+    ModelObject *object           = project.import(File, { mesh });
+    object->volumes.front()->name = File;
+    object->instances.front()->set_offset(Vec3d(60., 60., 6.));
+    ModelObject *other = project.import("other", { beside });
+    other->volumes.front()->name               = File;
+    other->volumes.front()->source.input_file  = File;
+    other->volumes.front()->source.mesh_offset = bounding_box(beside).center().cast<double>();
+    other->instances.front()->set_offset(Vec3d(150., 150., 20.));
+    project.files = { { File, mesh } };
+    Recut::CutCall call;
+    call.C          = RT::plane_at(object->instance_bounding_box(0, true).center(), RT::rotation_to(Vec3d::UnitX()));
+    call.attributes = RT::Attrs(RT::Attr::KeepUpper) | RT::Attr::KeepLower;
+    int op          = -1;
+    project.cut(object, call, op);
+    REQUIRE(project.recorded.can_refresh);
+    REQUIRE(Recut::save_recipe(project.model, project.recipe).ok);
+    const std::string path = save(project.model, folder.file("p.3mf"));
+    add_link(path, File, folder.stl(File, mesh, "old"));
+    std::string config = Project(path).config_text();
+    const Project was(path);
+    for (const Object &o : was.objects())
+        if (o.name == "other") {
+            if (has_guid)
+                continue;
+            const std::string uuid = " uuid=\"" + o.parts[0].uuid + "\"";
+            REQUIRE(config.find(uuid) != std::string::npos);
+            config.erase(config.find(uuid), uuid.size());
+        } else
+            piece = o.parts[0].uuid;
+    ZipChanges changes;
+    changes.replace[ModelSettingsEntry] = config;
+    const std::string ready             = folder.file("q.3mf");
+    rewrite_zip(ZipReader(path), ready, changes);
+    return ready;
+}
+
 } // namespace
 
 TEST_CASE("Which parts with the name of a linked part belong to the link", "[onslicer][links][same-name]")
@@ -363,40 +404,12 @@ TEST_CASE("One link can have a question about its cut and one about a name", "[o
     const Folder     folder;
     const TempFolder scratch;
     set_temporary_dir(scratch.path());
-    const auto   mesh = RT::box({ 0., 0., 0. }, { 60., 20., 12. }), big = RT::box({ 0., 0., 0. }, { 120., 40., 24. });
-    RT::Project  project;
-    ModelObject *object           = project.import(File, { mesh });
-    object->volumes.front()->name = File;
-    object->instances.front()->set_offset(Vec3d(60., 60., 6.));
-    ModelObject *other = project.import("other", { RT::box({ 0., 0., 0. }, { 15., 12., 40. }) });
-    other->volumes.front()->name = File;
-    other->instances.front()->set_offset(Vec3d(150., 150., 20.));
-    project.files = { { File, mesh } };
-    Recut::CutCall call;
-    call.C          = RT::plane_at(object->instance_bounding_box(0, true).center(), RT::rotation_to(Vec3d::UnitX()));
-    call.attributes = RT::Attrs(RT::Attr::KeepUpper) | RT::Attr::KeepLower;
-    int op          = -1;
-    project.cut(object, call, op);
-    REQUIRE(project.recorded.can_refresh);
-    REQUIRE(Recut::save_recipe(project.model, project.recipe).ok);
-    const std::string path = save(project.model, folder.file("p.3mf"));
-    add_link(path, File, folder.stl(File, mesh, "old"));
-    std::string is_piece, config = Project(path).config_text();
-    const Project was(path);
-    for (const Object &o : was.objects())
-        if (o.name == "other") {
-            const std::string uuid = " uuid=\"" + o.parts[0].uuid + "\"";
-            REQUIRE(config.find(uuid) != std::string::npos);
-            config.erase(config.find(uuid), uuid.size());
-        } else
-            is_piece = o.parts[0].uuid;
-    ZipChanges changes;
-    changes.replace[ModelSettingsEntry] = config;
-    const std::string ready             = folder.file("q.3mf");
-    rewrite_zip(ZipReader(path), ready, changes);
+    std::string       piece;
+    const std::string ready = make_cut_beside(folder, RT::box({ 0., 0., 0. }, { 15., 12., 40. }), false, piece);
+    const auto        big   = RT::box({ 0., 0., 0. }, { 120., 40., 24. });
 
     UpdateOptions options;
-    options.replacements = { { folder.stl(File, big), "guid:" + is_piece } };
+    options.replacements = { { folder.stl(File, big), "guid:" + piece } };
     const Json asked     = update(ready, options);
     INFO(asked.dump(1));
     REQUIRE(asked["status"] == "needs-decision");
@@ -420,6 +433,78 @@ TEST_CASE("One link can have a question about its cut and one about a name", "[o
         CHECK(done["skipped"][0]["reason"] == "cut-large-change");
     CHECK(link_of(ready)["bind"]["not_this"].size() == 1);
     CHECK(inspect(ready, {})["links"][0]["pieces"].size() == 2);
+}
+
+TEST_CASE("The parts of a link stay together when its cut is left alone", "[onslicer][links][same-name][cuts]")
+{
+    const Folder     folder;
+    const TempFolder scratch;
+    set_temporary_dir(scratch.path());
+    std::string       piece;
+    const bool        copy     = GENERATE(true, false); // of the linked part, else one that somebody says yes to
+    const bool        new_data = GENERATE(true, false);
+    const auto        mesh = RT::box({ 0., 0., 0. }, { 60., 20., 12. }), big = RT::box({ 0., 0., 0. }, { 120., 40., 24. });
+    const std::string project = make_cut_beside(folder, copy ? mesh : RT::box({ 0., 0., 0. }, { 15., 12., 40. }), copy, piece);
+    INFO("copy " << copy << ", new link data " << new_data);
+    const Json   link   = link_of(project);
+    const size_t others = [&] { const Project p(project); size_t i = 0; while (p.objects().at(i).name != "other") ++i; return i; }();
+    const auto   length = length_of(project, others);
+
+    UpdateOptions options;
+    options.replacements  = { { folder.stl(File, big), "guid:" + piece } };
+    options.backup_folder = folder.file("backups");
+    const auto name_other = [&] { options.replacements.push_back({ options.replacements[0].mesh_file, "guid:" + Project(project).objects().at(others).parts[0].uuid }); };
+    if (copy)
+        name_other();
+    if (new_data) {
+        Json data                          = Json::parse(Project(project).zip().read(LinkDataEntry));
+        data["links"][0]["applied"]["sig"] = "e:2";
+        options.extras.link_data           = data.dump();
+    }
+    const std::string kept = Project(project).zip().read(link["applied"]["src_entry"].get<std::string>());
+    if (!copy) {
+        const Json asked   = update(project, options);
+        options.same_names = { { "l_0", asked["decision"]["unsure"][0]["same_name"][0]["id"], true } };
+    }
+    options.policy.apply("unsure", "skip");
+    auto       old  = contents(project);
+    const Json left = update(project, options);
+    INFO(left.dump(1));
+    CHECK(left["status"] == (copy && !new_data ? "unchanged" : "written")); // for the answer, or for the id in the link data
+    if (copy) {
+        auto now = contents(project);
+        old.erase("3D/3dmodel.model"), now.erase("3D/3dmodel.model");
+        CHECK(now == old);
+    }
+    CHECK(left["parts"].empty());
+    CHECK(left["objects"].empty());
+    REQUIRE(left["skipped"].size() == 1);
+    CHECK(left["skipped"][0]["reason"] == "cut-large-change");
+    CHECK(length_of(project, others) == length);
+    CHECK(link_of(project)["applied"] == link["applied"]);
+    CHECK(Project(project).zip().read(link["applied"]["src_entry"].get<std::string>()) == kept);
+    if (copy)
+        CHECK(link_of(project) == link);
+    else
+        CHECK(link_of(project)["bind"]["guids"].size() == 1);
+
+    // Nobody is asked about the name again, and then all of them get the new shape.
+    options.same_names.clear();
+    if (!copy)
+        name_other();
+    options.policy.apply("unsure", "ask");
+    const Json again = update(project, options);
+    INFO(again.dump(1));
+    REQUIRE(again["status"] == "needs-decision");
+    CHECK(again["decision"]["unsure"][0]["reasons"] == Json::array({ "cut-large-change" }));
+    options.policy.apply("unsure", "apply");
+    const Json done = update(project, options);
+    INFO(done.dump(1));
+    CHECK(done["status"] == "written");
+    CHECK(done["objects"].size() == 3);
+    CHECK(length_of(project, others) == 120);
+    if (new_data)
+        CHECK(link_of(project)["applied"]["sig"] == "e:2");
 }
 
 TEST_CASE("A call that is not about a link does not ask about its name", "[onslicer][links][same-name]")

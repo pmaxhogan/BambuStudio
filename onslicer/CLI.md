@@ -30,6 +30,7 @@ What came with version 2 is marked (2), what came with version 3 is marked (3).
 | 5 | an update that would change no entry is "unchanged" and makes no backup; an empty `guid:` is wrong usage | - |
 | 6 | a part that only has the name of a linked part can be a question, exit 4 about "unsure"; `--same-name`; `bound` and `same_name[]` in `unsure[]`; `links[].undecided[]` and the state "undecided"; `bind.not_this`; finding `same-name-other-shape` | same-name |
 | 6 | `skipped[]` also has links with nothing updated for the reasons `split-part-left` and `same-name-other-shape` | - |
+| 6 | `--when-unsure skip` leaves all parts of a link alone when its cut is left, not only the cut pieces | - |
 | 6 | the first link data of a project takes over the mesh files that it has | - |
 
 Two versions that can do different things never have the same number, once one of them was released. Names of features stay.
@@ -298,7 +299,9 @@ cut may end up in the wrong place; or (5) a body of a split is gone and another 
 - `choices.apply`: the same cut on the new part, with a warning. An old cut without a `used` reading is not guessed: that part
   is left alone and is in `skipped[]`, and the others are updated. `choices.skip`: these parts stay as they are, all others are
   updated. The result has the warning `cut-skipped`. The links of skipped parts keep the entry that the project had, so that
-  a new revision is not recorded for a part that does not have it
+  a new revision is not recorded for a part that does not have it. (6) All parts of such a link stay as they are, with "apply" as well as with "skip", also
+  its parts in one piece, and the project keeps the mesh file that it had for the link. So the next update asks about the cut again. Version 5 and
+  older gave the parts in one piece the new mesh, and the entry got its `fp` and `src_entry`
 - `--reading <link>=<n>` (3) answers for one part with the `n` of one of its `readings[]`: `link` from the same entry, or its
   `mesh_file` when `link` is null. The project keeps the answer, so nobody is asked again. The result has the finding
   `cut-reading-chosen` (info). Only the pieces in `pieces[]` of that reading are decided. If others of the same part still have a
@@ -323,6 +326,7 @@ cut may end up in the wrong place; or (5) a body of a split is gone and another 
   in the same call, or nothing is written and the question comes again. So it does for an `id` that is not in the question, also with `--when-unsure`.
   To name such a part with `--part` is not an answer. "yes" gives the part the new mesh, and it is known by its guid from now on. "no" leaves it as it
   is, now and at later updates, because its guid goes to `bind.not_this`. That is written with a backup like all else, also when no mesh changes.
+  When a cut of the same link is left alone, a part with a "yes" stays as it is, too, but the project keeps the answer
   With `--when-unsure`, both "apply" and "skip" leave these parts alone, with the warning `same-name-other-shape`, and the next update asks again
 
 ## Output of create
