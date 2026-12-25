@@ -23,7 +23,8 @@
 #endif
 
 // The one switch between a settings folder of the fork's own and settings shared with the stock app.
-// ONSLICER_SETTINGS=own|shared in the environment overrides it.
+// The user's choice in the preferences comes first: share_with_stock() below. On a test folder (ONSLICER_SETTINGS_ROOT)
+// ONSLICER_SETTINGS=own|shared comes before both.
 #ifndef ONSLICER_SETTINGS_DEFAULT
 #define ONSLICER_SETTINGS_DEFAULT Own
 #endif
@@ -192,6 +193,7 @@ static bool is_private(const std::string &section, const std::string &key)
         "preset_folder",         // follows the sign-in, see shared_preset_folder()
         "sync_user_preset",      // see import_settings()
         "cloud_version", "cloud_software_url", "skip_version",
+        "enable_webview_devtools", "internal_developer_mode", // open the pages of this app to inspection
         "single_instance", "window_mainframe", "window_layout"
     };
     if (sections.count(section) != 0)
@@ -321,11 +323,27 @@ std::string stock_preset_folder(const fs::path &stock)
 
 // ---- app start ----
 
+static const char *const SETTINGS_SECTION = "settings";
+static const char *const SHARE_KEY        = "share_with_stock";
+
+const char *share_setting_section() { return SETTINGS_SECTION; }
+const char *share_setting_key() { return SHARE_KEY; }
+
+SettingsMode chosen_settings_mode(const fs::path &own, SettingsMode default_mode)
+{
+    json all;
+    if (!read_json(own / "onslicer" / "settings.json", all) || !all.contains(SETTINGS_SECTION) || !all[SETTINGS_SECTION].is_object())
+        return default_mode;
+    const json value = all[SETTINGS_SECTION].value(SHARE_KEY, json());
+    return !value.is_boolean() ? default_mode : value.get<bool>() ? SettingsMode::Shared : SettingsMode::Own;
+}
+
 std::string prepare_settings_folder(const std::string &upstream_default)
 {
     const char           *root    = boost::nowide::getenv("ONSLICER_SETTINGS_ROOT");
-    const SettingsMode    mode    = parse_settings_mode(boost::nowide::getenv("ONSLICER_SETTINGS"), SettingsMode::ONSLICER_SETTINGS_DEFAULT);
     const SettingsFolders folders = settings_folders(upstream_default, root == nullptr ? std::string() : std::string(root));
+    const SettingsMode    chosen  = chosen_settings_mode(folders.own, SettingsMode::ONSLICER_SETTINGS_DEFAULT);
+    const SettingsMode    mode    = root == nullptr ? chosen : parse_settings_mode(boost::nowide::getenv("ONSLICER_SETTINGS"), chosen);
 
     s_shared_preset_folder.clear();
     try {

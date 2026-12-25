@@ -13,8 +13,17 @@
 #include "slic3r/GUI/GUI_App.hpp"
 #include "slic3r/GUI/I18N.hpp"
 #include "slic3r/GUI/Notebook.hpp"
+#include "slic3r/GUI/Plater.hpp"
+#include "slic3r/GUI/Widgets/CheckBox.hpp"
+#include "slic3r/GUI/Widgets/Label.hpp"
+#include "slic3r/GUI/Widgets/ProgressDialog.hpp"
+#include "slic3r/GUI/Widgets/StateColor.hpp"
+
+#include <wx/dialog.h>
+#include <wx/sizer.h>
 
 #include "OnshapePanel.hpp"
+#include "onslicer/handoff/ForkSettings.hpp"
 #include "onslicer/shell/SettingsFolder.hpp"
 
 namespace Slic3r { namespace GUI { namespace Onslicer {
@@ -53,6 +62,7 @@ static void answer_questions_of_a_test(GUI_App &app)
 #endif
     app.app_config->set("app", "last_backup_path", "");
     app.app_config->set("save_project_choise", "no");
+    app.app_config->set("sync_system_preset", "false"); // it would ask whether to install newer printer profiles
 }
 
 bool select_shared_presets(GUI_App &app)
@@ -68,6 +78,47 @@ bool select_shared_presets(GUI_App &app)
 }
 
 bool presets_are_shared() { return Slic3r::Onslicer::presets_shared(); }
+
+wxSizer *create_sharing_row(wxWindow *parent)
+{
+    // The measures of the other rows, see the top of Preferences.cpp.
+    const wxString tooltip = _L("On: your own presets are the same files in both apps, and settings that you change in Bambu Studio are taken over when this app starts. "
+                                "Off: this app has presets and settings of its own.");
+    auto *row = new wxBoxSizer(wxHORIZONTAL);
+    row->AddSpacer(parent->FromDIP(64));
+    row->SetMinSize(wxSize(-1, parent->FromDIP(24)));
+    auto *title = new ::Label(parent, ::Label::Body_14, _L("Share presets and settings with Bambu Studio (from the next start on)"));
+    title->SetForegroundColour(ThemeColor::TextPrimary);
+    title->SetToolTip(tooltip);
+    row->Add(title, wxSizerFlags().CenterVertical().Proportion(1).Border(wxRIGHT, parent->FromDIP(20)));
+
+    auto *box = new ::CheckBox(parent);
+    box->SetToolTip(tooltip);
+    const boost::filesystem::path own = data_dir();
+    box->SetValue(::Onslicer::chosen_settings_mode(own, presets_are_shared() ? ::Onslicer::SettingsMode::Shared : ::Onslicer::SettingsMode::Own) == ::Onslicer::SettingsMode::Shared);
+    box->Bind(wxEVT_TOGGLEBUTTON, [box, own](wxCommandEvent &event) {
+        if (!Slic3r::Onslicer::ForkSettings(own).set(::Onslicer::share_setting_section(), ::Onslicer::share_setting_key(), box->GetValue()))
+            box->SetValue(!box->GetValue()); // it was not saved
+        event.Skip();
+    });
+    row->Add(box, wxSizerFlags().CenterVertical().Border(wxRIGHT, parent->FromDIP(24)));
+    return row;
+}
+
+bool a_dialog_is_open()
+{
+    if (const Plater *plater = wxGetApp().plater(); plater != nullptr && plater->is_loading_project())
+        return true;
+    for (wxWindow *window : wxTopLevelWindows) {
+        const wxDialog *dialog = dynamic_cast<wxDialog *>(window);
+        // A progress window stops the others without being modal.
+        if (dialog != nullptr && (dialog->IsModal() || (dialog->IsShown() && dynamic_cast<const ProgressDialog *>(dialog) != nullptr))) {
+            BOOST_LOG_TRIVIAL(info) << "onslicer: a dialog is open: " << dialog->GetTitle().ToUTF8().data();
+            return true;
+        }
+    }
+    return false;
+}
 
 void add_onshape_tab(Notebook *tabs)
 {

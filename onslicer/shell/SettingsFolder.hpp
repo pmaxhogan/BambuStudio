@@ -25,6 +25,12 @@ enum class SettingsMode { Own, Shared };
 // "own" and "shared" select a mode. Not set means the compile-time default. Anything else means Own.
 SettingsMode parse_settings_mode(const char *value, SettingsMode default_mode);
 
+// What the user chose in the preferences, or default_mode when that is not known. It is a boolean in the fork's own
+// settings, <own>/onslicer/settings.json (onslicer/handoff/ForkSettings.hpp), and counts from the next start on.
+SettingsMode chosen_settings_mode(const boost::filesystem::path &own, SettingsMode default_mode);
+const char  *share_setting_section();
+const char  *share_setting_key();
+
 struct SettingsFolders
 {
     boost::filesystem::path own;
