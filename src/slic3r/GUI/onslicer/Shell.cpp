@@ -24,6 +24,7 @@
 #include <wx/sizer.h>
 
 #include "OnshapePanel.hpp"
+#include "PickerIsOpen.hpp"
 #include "onslicer/handoff/ForkSettings.hpp"
 #include "onslicer/shell/NativeDialog.hpp"
 #include "onslicer/shell/SettingsFolder.hpp"
@@ -120,6 +121,10 @@ bool a_dialog_is_open()
 {
     if (const Plater *plater = wxGetApp().plater(); plater != nullptr && plater->is_loading_project())
         return true;
+    if (PickerIsOpen::any()) {
+        BOOST_LOG_TRIVIAL(info) << "onslicer: a file picker is open";
+        return true;
+    }
     if (const MainFrame *frame = wxGetApp().mainframe; frame != nullptr && ::Onslicer::is_blocked_by_dialog(frame->GetHandle())) {
         BOOST_LOG_TRIVIAL(info) << "onslicer: a dialog of the system is open";
         return true;

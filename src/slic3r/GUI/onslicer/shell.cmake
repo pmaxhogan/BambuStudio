@@ -8,6 +8,7 @@ list(APPEND SLIC3R_GUI_SOURCES
     GUI/onslicer/OwnTraces.hpp
     GUI/onslicer/PartActions.cpp
     GUI/onslicer/PartActions.hpp
+    GUI/onslicer/PickerIsOpen.hpp
     GUI/onslicer/Shell.cpp
     GUI/onslicer/Shell.hpp
     GUI/onslicer/TemplateFile.cpp
