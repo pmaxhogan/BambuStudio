@@ -72,3 +72,4 @@ in the settings folder.
 | tests/CMakeLists.txt | - | `add_subdirectory(onslicer)` | Tests of the fork's code. |
 | tests/CMakeLists.txt | - | `target_link_options(test_common INTERFACE "LINKER:-dead_strip")` on macOS | Without it the headless tests do not link on macOS. |
 | tests/CMakeLists.txt | - | `target_link_libraries(test_common INTERFACE bcrypt)` on Windows | The id of a new part comes from the Windows random generator. Without the library, `/FORCE:UNRESOLVED` links it to address 0 and every test that makes a part crashes. |
+| tests/CMakeLists.txt | - | `include(${PROJECT_SOURCE_DIR}/onslicer/cmake/test-symbols.cmake)` after test_gui is made | The tests link completely, without `/FORCE:UNRESOLVED`, so a missing function fails the build instead of crashing a test. |
