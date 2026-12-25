@@ -44,18 +44,22 @@ static std::string new_bodies(const Finding &finding, const RefreshPlan &plan, b
     return out;
 }
 
+// Without this a small negative number becomes "-0.00". `step` is the last digit that is printed.
+static double no_negative_zero(double value, double step) { return std::abs(value) < 0.5 * step ? 0. : value; }
+
 std::string describe(const Reading &reading)
 {
     std::string out;
     for (const HalfSpace &h : reading.planes) {
         int axis = 0;
         h.n.cwiseAbs().maxCoeff(&axis);
-        const double side = h.n[axis] < 0. ? -1. : 1.;
+        const Vec3d  n = (h.n[axis] < 0. ? -1. : 1.) * h.n;
+        const double d = no_negative_zero((h.n[axis] < 0. ? -1. : 1.) * h.d, 0.01);
         out += out.empty() ? "" : " and ";
         if (std::abs(h.n[axis]) > 0.99999)
-            out += text("%c = %.2f mm", "xyz"[axis], side * h.d);
+            out += text("%c = %.2f mm", "xyz"[axis], d);
         else
-            out += text("%.2f mm along (%.3f, %.3f, %.3f)", side * h.d, side * h.n.x(), side * h.n.y(), side * h.n.z());
+            out += text("%.2f mm along (%.3f, %.3f, %.3f)", d, no_negative_zero(n.x(), 0.001), no_negative_zero(n.y(), 0.001), no_negative_zero(n.z(), 0.001));
     }
     out = "cut at " + out;
     if (reading.turn > 0.05)
