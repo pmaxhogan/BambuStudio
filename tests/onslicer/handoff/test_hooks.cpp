@@ -63,6 +63,12 @@ TEST_CASE("Every action that would print or upload is rerouted", "[handoff][hook
     check_hook(plater, "void Plater::send_gcode_legacy(", "return Onslicer::send_to(this, false);", "PrintHostJob");
     check_hook("GUI/ExtrusionCalibration.cpp", "void ExtrusionCalibration::on_click_cali(", "return Onslicer::explain_no_print(this);", "command_start_extrusion_cali");
     check_hook("Utils/CalibUtils.cpp", "void CalibUtils::send_to_print(", "no_print(error_message)) return;", "print_job", 2);
+    // Every calibration that is sliced: refused before its files are written to the folder that the official app uses too.
+    for (const std::string later : { "export_gcode(temp_gcode_path", "store_bbs_3mf(" })
+        check_hook("Utils/CalibUtils.cpp", "bool CalibUtils::process_and_store_3mf(", "no_print(error_message)) return false;", later);
+    // The pages for these three look at the message only after `false`.
+    for (const std::string fn : { "calib_flowrate(", "calib_generic_PA(", "calib_generic_auto_pa_cali(" })
+        check_hook("Utils/CalibUtils.cpp", "bool CalibUtils::" + fn, "if (!process_and_store_3mf(&model, full_config, params, error_message))\n        return false;", "send_to_print(");
     check_hook("Utils/CalibUtils.cpp", "void CalibUtils::calib_PA(", "no_print(error_message)) return;", "command_start_pa_calibration");
     check_hook("Utils/CalibUtils.cpp", "void CalibUtils::calib_flowrate_X1C(", "no_print(error_message)) return;", "command_start_flow_ratio_calibration");
 }
