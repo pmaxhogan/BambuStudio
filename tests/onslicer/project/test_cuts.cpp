@@ -100,14 +100,6 @@ UpdateOptions replace(const std::string &file, const std::string &part = {})
     return out;
 }
 
-const Json *finding(const Json &result, const std::string &code)
-{
-    for (const Json &f : result["findings"])
-        if (f["code"] == code)
-            return &f;
-    return nullptr;
-}
-
 const ModelVolume &solid_of(const Loaded &project, size_t object)
 {
     for (const ModelVolume *v : project.model.objects[object]->volumes)
@@ -816,6 +808,74 @@ TEST_CASE("Make the sample project with a cut", "[.sample]")
     options.output        = dir + "cut.3mf";
     options.extras.link_data = links_of({ File }, "e:1");
     REQUIRE(update(make_cut_project(folder, "p.3mf", cut_block(), how), options)["status"] == "written");
+}
+
+// A bar that fits its old pieces in two ways, because it is the same when it is turned around. x: its length to one side.
+static indexed_triangle_set sample_bar(double x = 30.)
+{
+    using RT::operator-;
+    return RT::box({ -30., 0., 0. }, { x, 20., 12. }) - RT::box({ -31., 7., 8. }, { x + 1., 13., 13. });
+}
+
+// The same for sample/readings.3mf (turned on the plate before the cut, so nothing says which reading is right) and
+// sample/readings-likely.3mf. As after a cut in the official app: the project has the link and the mesh file, but no record.
+TEST_CASE("Make the sample projects with an old cut", "[.sample]")
+{
+    const char *const keep = std::getenv("ONSLICER_KEEP");
+    REQUIRE(keep);
+    const std::string dir = std::string(keep) + "/", mesh = dir + "readings/" + File;
+    boost::filesystem::create_directories(dir + "readings/longer");
+    REQUIRE(its_write_stl_binary(mesh.c_str(), "", sample_bar()));
+    REQUIRE(its_write_stl_binary((dir + "readings/longer/" + File).c_str(), "", sample_bar(34.)));
+    Json links                                    = Json::parse(links_of({ File }, "e:1"));
+    links["links"][0]["applied"]["src_entry"]     = "Auxiliaries/Onshape/src/l_0.stl";
+    links["links"][0]["applied"]["fp"]            = triangle_set(mesh);
+    for (const bool turned : { true, false }) {
+        const Folder folder;
+        Cut2         how;
+        how.recorded = false;
+        how.dowel    = false;
+        how.turned   = turned;
+        how.at       = { 15., 10., 6. };
+        UpdateOptions options;
+        options.output                                = dir + (turned ? "readings.3mf" : "readings-likely.3mf");
+        options.extras.link_data                      = links.dump();
+        options.extras.auxiliaries["Onshape/src/l_0.stl"] = read_file(mesh);
+        REQUIRE(update(make_cut_project(folder, "p.3mf", sample_bar(), how), options)["status"] == "written");
+    }
+}
+
+TEST_CASE("The sample projects with an old cut ask how it is to be read", "[onslicer][cuts]")
+{
+    const bool        likely = GENERATE(false, true);
+    const Folder      folder;
+    const std::string project = folder.file("p.3mf"), dir = std::string(ONSLICER_SAMPLE_DIR) + "/", longer = dir + "readings/longer/" + File;
+    write_file(project, read_file(dir + (likely ? "readings-likely.3mf" : "readings.3mf")));
+    const Json shown = inspect(project, {});
+    CHECK(shown["cut_record"].is_null());
+    REQUIRE(shown["links"].size() == 1);
+    for (const Json &object : shown["objects"])
+        CHECK(object["parts"][0]["source"]["link"] == "l_0");
+    CHECK(update(project, replace(dir + "readings/" + File))["status"] != "written"); // nothing changed
+
+    Json result = update(project, replace(longer));
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "needs-decision");
+    const Json unsure = result["decision"]["unsure"];
+    REQUIRE(unsure.size() == 1);
+    CHECK(unsure[0]["link"] == "l_0");
+    REQUIRE(unsure[0]["readings"].size() == 2);
+    CHECK(unsure[0]["readings"][0]["used"] == likely);
+    for (const int n : { 1, 2 }) {
+        UpdateOptions options = replace(longer);
+        options.output        = folder.file(std::to_string(n) + ".3mf");
+        options.readings      = { { "l_0", n } };
+        REQUIRE(update(project, options)["status"] == "written");
+        CHECK(update(options.output, replace(longer))["status"] == "unchanged");
+        result = update(options.output, replace(dir + "readings/" + File)); // back, without a question
+        INFO(result.dump(1));
+        CHECK(result["status"] == "written");
+    }
 }
 
 TEST_CASE("The sample project with a cut asks both questions", "[onslicer][cuts]")
