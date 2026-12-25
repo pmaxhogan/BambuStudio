@@ -6,7 +6,7 @@ on:
     paths-ignore:
       - "**.md"
       - ".github/workflows/onslicer-sync-upstream.yml"
-      - "onslicer/ci/sync-upstream.sh"
+      - "onslicer/ci/**"
   pull_request:
     branches: [onslicer]
   workflow_dispatch:
