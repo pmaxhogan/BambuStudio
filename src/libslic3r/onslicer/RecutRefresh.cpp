@@ -641,9 +641,10 @@ void Planner::plan_splits(const SolidPlan &solid, int version, Pieces &old, Piec
                         fresh.push_back(is[j]);
                         index.push_back(int(j));
                     }
-                for (const std::vector<int> &back : link_shells(lost, fresh).now)
-                    for (int j : back)
-                        if (!taken[size_t(index[size_t(j)])]) {
+                const ShellLinks back = link_shells(lost, fresh);
+                for (size_t i = 0; i < lost.size(); ++i)
+                    for (int j : back.now[i])
+                        if (!back.guess[i] && !taken[size_t(index[size_t(j)])]) {
                             taken[size_t(index[size_t(j)])] = 1;
                             mine[size_t(o)].push_back(index[size_t(j)]);
                         }

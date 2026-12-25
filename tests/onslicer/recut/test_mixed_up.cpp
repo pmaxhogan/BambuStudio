@@ -219,6 +219,63 @@ TEST_CASE("A body and its mirror image around the same middle stay apart", "[rec
     CHECK(read); // an older record does not know
 }
 
+// Optional: RECUT_STLS as above, RECUT_PAIRS as in test_pairs.cpp. How much of their boxes two bodies share: different
+// bodies of one file, and one body in two versions of a file. Only counts and shares, no names.
+TEST_CASE("Boxes of the bodies of given files", "[recut][split][overlap_files]")
+{
+    const char *root = std::getenv("RECUT_STLS"), *pairs = std::getenv("RECUT_PAIRS");
+    if (!root || !*root || !pairs || !*pairs) {
+        std::printf("skipped: RECUT_STLS or RECUT_PAIRS is not set\n");
+        return;
+    }
+    auto shells_of = [](const boost::filesystem::path &path) {
+        TriangleMesh mesh;
+        return mesh.ReadSTLFile(path.string().c_str()) ? CR::split_shells(CR::normalized(mesh.its)) : std::vector<indexed_triangle_set>();
+    };
+    auto share = [](const indexed_triangle_set &a, const indexed_triangle_set &b) { return CR::box_overlap(CR::used_bounding_box(a), CR::used_bounding_box(b)); };
+    auto alike = [](const indexed_triangle_set &a, const indexed_triangle_set &b) { return CR::stretched_fit(a, b, CR::Options().fit_distance) >= 0.9; };
+    std::set<std::string> seen;
+    size_t                all = 0, close = 0;
+    for (const auto &entry : boost::filesystem::recursive_directory_iterator(root)) {
+        if (const std::string ext = entry.path().extension().string(); ext != ".stl" && ext != ".STL")
+            continue;
+        const auto shells = shells_of(entry.path());
+        if (shells.size() < 2 || shells.size() > 200)
+            continue;
+        std::string id;
+        for (const auto &s : shells)
+            id += CR::content_id(s);
+        if (!seen.insert(id).second)
+            continue;
+        for (size_t i = 0; i < shells.size(); ++i)
+            for (size_t k = i + 1; k < shells.size(); ++k)
+                if (CR::mesh_volume(shells[i]) > 0.01 && CR::mesh_volume(shells[k]) > 0.01) {
+                    ++all;
+                    if (const double o = share(shells[i], shells[k]); o > 0.05) {
+                        ++close;
+                        std::printf("neighbours file %zu bodies %zu %zu of %zu share %.3f alike %d\n", seen.size(), i, k, shells.size(), o, int(alike(shells[i], shells[k]) || alike(shells[k], shells[i])));
+                    }
+                }
+    }
+    std::printf("files with several bodies %zu, pairs of their bodies %zu, share more than 0.05: %zu\n", seen.size(), all, close);
+    size_t file = 0;
+    for (const auto &entry : boost::filesystem::directory_iterator(pairs)) {
+        const auto old = shells_of(entry.path() / "old.stl"), now = shells_of(entry.path() / "new.stl");
+        const CR::ShellLinks links = CR::link_shells(old, now);
+        ++file;
+        for (size_t i = 0; i < old.size(); ++i)
+            if (CR::mesh_volume(old[i]) > 0.01) {
+                std::printf("versions %zu body %zu of %zu (%zu) links %zu", file, i, old.size(), now.size(), links.now[i].size());
+                if (links.now[i].size() == 1) {
+                    const auto &is = now[size_t(links.now[i].front())];
+                    std::printf(" share %.3f alike %d sure %d guess %d moved %.2f", share(old[i], is), int(alike(old[i], is)), int(links.sure[i]), int(links.guess[i]), links.moved[i].norm());
+                } else if (old.size() == 1 && now.size() == 1)
+                    std::printf(" share %.3f alike %d not linked", share(old[0], now[0]), int(alike(old[0], now[0])));
+                std::printf("\n");
+            }
+    }
+}
+
 // Optional: RECUT_STLS as in test_moved.cpp. The numbers behind the limits for telling bodies apart, without names.
 TEST_CASE("Marks and shapes of the bodies of given files", "[recut][split][marks_files]")
 {
@@ -339,6 +396,47 @@ TEST_CASE("Which of several equal bodies a cut piece comes from is not guessed",
     const CR::OldPieces other = CR::adopt_old_pieces(project.model, project.recipe, { base }, "/x/part.stl", hooks(), {});
     CHECK(other.found == std::vector<ModelVolume *> { base });
     CHECK(other.equal.size() == 6);
+}
+
+TEST_CASE("A body of another shape is never taken without a question, however much of the box it shares", "[recut][split][overlap]")
+{
+    const auto plate = box({ -100., -100., -5. }, { 100., 100., 0. }), post = box({ -10., -10., 10. }, { 10., 10., 30. });
+    // Shares 0.49, 0.51 and 0.86 of the box, and nothing of the surface.
+    for (const double end : { 1.4, 1.9, 9.5 }) {
+        const auto            now  = box({ -9.5, -9.5, 10.5 }, { end, 9.5, 29.5 }) - moved(its_make_cylinder(4., 40., PI / 24.), Vec3d(-5., 0., 0.));
+        const CR::ShellLinks  links = CR::link_shells({ post }, { now });
+        Project               project;
+        const auto            parts = project.split(project.import("part", { all_of({ plate, post }) }));
+        REQUIRE(parts.size() == 2);
+        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ plate, now }) } });
+        INFO("share " << CR::box_overlap(CR::used_bounding_box(post), CR::used_bounding_box(now)) << " " << reasons(plan));
+        CHECK_FALSE(bool(links.sure[0]));
+        CHECK(plan.level == Level::Ask);
+        CHECK(plan.has(Reason::BodyReplaced));
+    }
+}
+
+TEST_CASE("A part whose body was deleted earlier does not take a new one at its place", "[recut][split][overlap]")
+{
+    const auto plate = box({ -100., -100., -5. }, { 100., 100., 0. }), post = box({ -10., -10., 10. }, { 10., 10., 30. });
+    // Shares 0.27 of the box, and nothing of the surface.
+    const auto other = box({ -4., -7., 11. }, { 12., 4., 24. }) + box({ -4., -7., 11. }, { 3., 12., 16. });
+    Project    project;
+    const std::vector<ModelVolume *> parts = project.split(project.import("part", { all_of({ plate, post }) }));
+    REQUIRE(parts.size() == 2);
+    const CR::RefreshPlan gone = CR::plan_refresh(project.model, project.recipe, { { "part#0", plate } });
+    REQUIRE(gone.has(Reason::BodyGone));
+    REQUIRE(CR::apply_refresh(project.model, project.recipe, gone).ok);
+    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ plate, other }) } });
+    INFO(reasons(plan));
+    for (const CR::PiecePlan &p : plan.pieces)
+        CHECK((p.volume_id != parts[1]->id() || plan.level >= Level::Ask));
+    // The old one still comes back, also in another size.
+    for (const auto &back : { post, box({ -11., -11., 10. }, { 11., 11., 34. }) }) {
+        const CR::RefreshPlan again = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ plate, back }) } });
+        INFO(reasons(again));
+        CHECK(std::any_of(again.pieces.begin(), again.pieces.end(), [&](const CR::PiecePlan &p) { return p.volume_id == parts[1]->id(); }));
+    }
 }
 
 TEST_CASE("A part whose body was deleted does not take the body of its neighbour", "[recut][split][overlap]")
