@@ -1,4 +1,5 @@
 #include "RecutStore.hpp"
+#include "Json.hpp"
 #include "RecutDetail.hpp"
 #include "RecutLinks.hpp"
 #include "RecutReload.hpp"
@@ -77,13 +78,22 @@ static std::optional<Stamp> stamp_of(const fs::path &path)
 
 static std::string solid_file(const std::string &id) { return std::string(SidecarFolder) + "/src-" + id + ".stl"; }
 
+bool is_file_name(const std::string &name) { return name.find_first_of("/\\") == std::string::npos && name != "." && name != ".."; }
+
+std::string stored_mesh(const std::string &src_entry)
+{
+    static const std::string In = std::string("Auxiliaries/") + LinkSources + "/";
+    const std::string        name = src_entry.compare(0, In.size(), In) == 0 ? src_entry.substr(In.size()) : std::string();
+    // On Windows a colon makes it a path on another drive.
+    return name.empty() || !is_file_name(name) || name.find(':') != std::string::npos ? std::string() : std::string(LinkSources) + "/" + name;
+}
+
 // The mesh files that link.json names, by path below Auxiliaries. Nothing when it cannot be understood.
 static std::optional<std::set<std::string>> named_by(const std::optional<std::string> &links)
 {
     if (!links)
         return std::set<std::string>();
-    static const std::string In = "Auxiliaries/";
-    const json               data = json::parse(*links, nullptr, false);
+    const json data = parse_json(*links);
     if (!data.is_object() || !data.contains("schema") || data["schema"] != LinkSchema || (data.contains("links") && !data["links"].is_array()))
         return {};
     std::set<std::string> out;
@@ -94,11 +104,8 @@ static std::optional<std::set<std::string>> named_by(const std::optional<std::st
             const json applied = link["applied"];
             if (!applied.contains("src_entry") || !applied["src_entry"].is_string())
                 continue;
-            const std::string entry = applied["src_entry"].get<std::string>();
-            // Only files in our folder: the text may come from a project of somebody else.
-            if (entry.compare(0, In.size(), In) == 0 && entry.compare(In.size(), std::string(LinkSources).size(), LinkSources) == 0 &&
-                entry.find_first_of("/\\", In.size() + std::string(LinkSources).size() + 1) == std::string::npos && entry.find("..") == std::string::npos)
-                out.insert(entry.substr(In.size()));
+            if (std::string name = stored_mesh(applied["src_entry"].get<std::string>()); !name.empty())
+                out.insert(std::move(name));
         }
     return out;
 }
@@ -221,7 +228,7 @@ template<class Keep> static size_t remove_others(Model &model, const std::string
 static std::set<std::string> names_without_link(const Model &model, const Journal &journal, const std::string &links)
 {
     std::set<const ModelVolume *> linked;
-    const json                    data = json::parse(links, nullptr, false);
+    const json                    data = parse_json(links);
     if (data.is_object() && data.contains("links"))
         for (const json &link : data["links"])
             if (link.is_object() && link.contains("id") && link["id"].is_string())

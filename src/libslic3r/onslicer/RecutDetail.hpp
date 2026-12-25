@@ -108,6 +108,10 @@ std::optional<indexed_triangle_set> read_solid(const std::string &path);
 extern const char *const SidecarFolder;
 // To another name first: a half written file must not take the place of a good one.
 bool write_bytes(const std::string &path, const std::string &bytes);
+// For names that come out of a project: no folder in it, and not a folder itself.
+bool is_file_name(const std::string &name);
+// "Onshape/src/a.stl" for "Auxiliaries/Onshape/src/a.stl"; nothing for anything outside of that folder.
+std::string stored_mesh(const std::string &src_entry);
 
 // ---- Record-time check ---------------------------------------------------------------------
 
