@@ -155,6 +155,29 @@ class Release(Case):
         self.assertEqual(self.release(old, OLD, 5), 0, self.output)
         self.assertEqual(self.latest(), [f"onslicer-v{OLD}-b5"])
 
+    def test_1_a_source_file_renamed_to_a_document_counts_as_a_change(self):
+        old = self.git("rev-parse", "HEAD")
+        self.git("mv", "src/fork.cpp", "src/fork.md")
+        self.commit({}, "chore: rename")
+        self.push()
+        self.assertEqual(self.release(old, OLD, 5), 0, self.output)
+        self.assertEqual(self.state["releases"], [], self.output)
+
+    def test_1_a_document_with_an_accent_does_not_matter(self):
+        old = self.git("rev-parse", "HEAD")
+        self.commit({"doc/caf\u00e9.md": "x\n"}, "docs: later")
+        self.push()
+        self.assertEqual(self.release(old, OLD, 5), 0, self.output)
+        self.assertEqual(self.latest(), [f"onslicer-v{OLD}-b5"], self.output)
+
+    def test_1_a_change_that_was_taken_back_does_not_matter(self):
+        old = self.git("rev-parse", "HEAD")
+        self.commit({"src/fork.cpp": "9\n"}, "feat: later")
+        self.git("revert", "--no-edit", "HEAD")
+        self.push()
+        self.assertEqual(self.release(old, OLD, 5), 0, self.output)
+        self.assertEqual(self.latest(), [f"onslicer-v{OLD}-b5"], self.output)
+
     def test_1_commit_from_elsewhere_makes_nothing(self):
         self.push()
         self.git("checkout", "-q", "-b", "work")

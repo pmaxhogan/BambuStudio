@@ -61,7 +61,7 @@ git cat-file -e "$head^{commit}" 2> /dev/null || git fetch --quiet --no-tags ori
 if ! git merge-base --is-ancestor "$SHA" "$head"; then
   refuse "The commit $SHA is not on onslicer."
 else
-  later=$(git diff --name-only "$SHA" "$head" | python3 "$(dirname "$0")/needs-build.py")
+  later=$(git -c core.quotePath=false diff --name-only --no-renames "$SHA" "$head" | python3 "$(dirname "$0")/needs-build.py")
   if [ -n "$later" ]; then refuse "onslicer has a later commit that gets its own build."; fi
 fi
 
