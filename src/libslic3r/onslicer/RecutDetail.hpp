@@ -142,9 +142,8 @@ int   root_solid(const Journal &journal, int op, int output);
 double               surface_agreement(const indexed_triangle_set &a, const indexed_triangle_set &b, double limit, const Cell &skip = {});
 // Lower of both directions, `distance` as share of the part diagonal.
 double               source_fit(const indexed_triangle_set &old_solid, const indexed_triangle_set &new_solid, double distance = Options().fit_distance);
-// The part moved in its file, edited or not: the displacement that puts clearly more of the old surface on the
-// new one than no displacement does.
-std::optional<Vec3d> frame_shift(const indexed_triangle_set &old_solid, const indexed_triangle_set &new_file, const Options &options = {});
+// Share of the old faces across a shift that are still where they were, facing the same way.
+double               share_that_stayed(const indexed_triangle_set &old_solid, const indexed_triangle_set &new_file, const Vec3d &shift, double distance);
 // Both meshes in the OUT frame of `op`. `faces` are the cut planes that bound the piece, in that frame.
 PieceSignals         piece_signals(const indexed_triangle_set &old_piece, const indexed_triangle_set &new_piece, const Op &op, bool upper, const Cell &faces);
 ConnectorCheck       check_connector(const ConnectorDef &connector, const Op &op, bool upper, const indexed_triangle_set &piece_out);

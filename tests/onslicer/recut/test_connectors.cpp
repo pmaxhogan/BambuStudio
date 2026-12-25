@@ -1,6 +1,8 @@
 // Connectors next to a refreshed solid.
 #include "recut_utils.hpp"
 
+#include "libslic3r/onslicer/RecutReload.hpp"
+
 #include <cstdio>
 
 using namespace RecutTest;
@@ -152,4 +154,97 @@ TEST_CASE("Connector fit follows the changed section", "[recut][connectors]")
     CHECK(fit(40., 4.).along_depth < 0.); // the piece is shorter than the plug
     // On the lower side a plug needs only the face it stands on.
     CHECK(CR::check_connector(plug, op, false, box({ 28., 0., 0. }, { 30., 40., 20. })).along_depth == Approx(7.).margin(1e-3));
+}
+
+TEST_CASE("A connector that no longer fits is removed from both pieces, the others stay", "[recut][connectors][drop]")
+{
+    const indexed_triangle_set old_mesh = box({ 0., 0., 0. }, { 60., 40., 20. }), narrow = box({ 0., 0., 0. }, { 60., 30., 20. });
+    for (CutConnectorType type : { CutConnectorType::Plug, CutConnectorType::Dowel, CutConnectorType::Snap })
+        for (CutConnectorShape shape : { CutConnectorShape::Circle, CutConnectorShape::Triangle }) {
+            INFO("type " << int(type) << " shape " << int(shape));
+            Project      project;
+            ModelObject *object = project.import("part", { old_mesh });
+            Transform3d  pose   = Rng(5).rotation();
+            pose.translation()  = Vec3d(100., 80., 12.);
+            object->instances.front()->set_transformation(Geometry::Transformation(pose));
+            const Transform3d to_cut = without_offset(pose);
+            CR::CutCall       call;
+            call.C          = plane_at(to_cut * Vec3d(30., 20., 10.), to_cut * rotation_to(Vec3d::UnitX()));
+            call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower | Attr::CreateDowels;
+            call.connectors = { connector(type, to_cut * Vec3d(30., 10., 10.), 3., 6., 0.1), connector(type, to_cut * Vec3d(30., 34., 10.), 3., 6., 0.1) };
+            for (CR::ConnectorDef &d : call.connectors) {
+                d.shape      = int(shape);
+                d.snap_space = 0.3;
+                d.snap_bulge = 0.15;
+            }
+            CR::add_connector_volumes(*object, call.connectors, call.C);
+            int  op   = -1;
+            auto live = project.cut(object, call, op);
+            REQUIRE(project.recorded.can_refresh);
+            // A copy of one piece, renamed. Its connector goes as well.
+            ModelObject *copy = project.model.add_object(*live[1]);
+            for (ModelVolume *v : copy->volumes)
+                v->name = "renamed";
+            const std::vector<ModelObject *> pieces { live[0], live[1], copy };
+            const auto                       before    = connector_volumes(pieces);
+            const size_t                     n_objects = project.model.objects.size();
+            REQUIRE(before.size() == 6);
+
+            const CR::SourceFiles files { { "part#0", narrow } };
+            const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, files);
+            CHECK(plan.level == CR::Level::Warn);
+            REQUIRE(plan.dropped.size() == 3);
+            for (const CR::DroppedConnector &d : plan.dropped) {
+                CHECK(plan.findings[d.finding].reason == CR::Reason::ConnectorSticksOut);
+                CHECK(plan.findings[d.finding].connector == 1);
+                CHECK(project.model.objects[d.object]->volumes[d.volume]->id() == d.volume_id);
+            }
+            CHECK(CR::describe(plan.findings[plan.dropped[0].finding], plan).find("Connector-2 ") == 0);
+            REQUIRE(plan.connectors.size() == 2);
+            CHECK(plan.connectors[0].name == "Connector-1");
+            CHECK_FALSE(plan.connectors[0].dropped);
+            CHECK(plan.connectors[1].dropped);
+            const std::string text = CR::question(plan, project.recipe).text;
+            CHECK(text.find("without their connectors") != std::string::npos);
+            CHECK(text.find("Connectors kept: Connector-1\nConnectors removed: Connector-2\n") != std::string::npos);
+            CHECK(CR::report(plan, project.recipe).find("Connectors removed: Connector-2.") != std::string::npos);
+
+            std::vector<Transform3d> poses;
+            for (const ModelObject *o : pieces)
+                poses.push_back(o->instances[0]->get_matrix());
+            const CR::ApplyResult result = CR::apply_refresh(project.model, project.recipe, plan);
+            REQUIRE(result.ok);
+            CHECK(project.model.objects.size() == n_objects); // the dowels stay
+            const auto after = connector_volumes(pieces);
+            REQUIRE(after.size() == 3);
+            for (size_t i = 0; i < 3; ++i) {
+                CHECK(poses[i].matrix() == pieces[i]->instances[0]->get_matrix().matrix());
+                CHECK(difference({ before[2 * i] }, { after[i] }) == 0.);
+            }
+
+            // The other one goes, too. One volume is left, and it does not move.
+            const CR::SourceFiles none { { "part#0", box({ 0., 14., 0. }, { 60., 30., 20. }) } };
+            CR::Options           bold;
+            bold.moved_part                      = CR::MovedPart::KeepPlane;
+            bold.levels[CR::Reason::AnotherPart] = CR::Level::Warn;
+            const CR::RefreshPlan last           = CR::plan_refresh(project.model, project.recipe, none, bold);
+            CHECK(last.dropped.size() == 3);
+            REQUIRE(CR::apply_refresh(project.model, project.recipe, last).ok);
+            for (size_t i = 0; i < 3; ++i) {
+                REQUIRE(pieces[i]->volumes.size() == 1);
+                CHECK(poses[i].matrix() == pieces[i]->instances[0]->get_matrix().matrix());
+                indexed_triangle_set its = pieces[i]->volumes[0]->mesh().its;
+                its_transform(its, pieces[i]->volumes[0]->get_matrix());
+                const LivePiece *p = nullptr;
+                const auto       all = live_pieces(project);
+                for (const LivePiece &l : all)
+                    if (l.object == pieces[i])
+                        p = &l;
+                REQUIRE(p);
+                CHECK(CR::compare(its, last.pieces[i].mesh).max_dev < 1e-4);
+            }
+            // What is gone is not mentioned again, also when the part grows back.
+            CHECK(CR::plan_refresh(project.model, project.recipe, files, bold).dropped.empty());
+            CHECK_FALSE(CR::plan_refresh(project.model, project.recipe, files, bold).has(CR::Reason::ConnectorSticksOut));
+        }
 }
