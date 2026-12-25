@@ -1,4 +1,4 @@
-# onslicer-cli: contract, version 3
+# onslicer-cli: contract, version 5
 
 `onslicer-cli` reads, creates and updates Bambu Studio projects (.3mf) that are not open in the app. Other programs
 call it through what is written here. Things can be added, but nothing is renamed, removed or given another meaning.
@@ -6,9 +6,9 @@ What came with version 2 is marked (2), what came with version 3 is marked (3).
 
 ## Which version is it?
 
-- **Every JSON result starts with the field `contract`** (4), errors too. Results of versions 1 and 2 do not have it.
+- **Every JSON result starts with the field `contract`** (5), errors too. Results of versions 1 and 2 do not have it.
 - `onslicer-cli --version` prints `contract` and, since version 3, `features`, a list of names:
-  `{"contract": 4, "features": ["add", "new-bodies", "old-splits", "one-object", "reading", "split", "strip", "when-unsure"]}`
+  `{"contract": 5, "features": ["add", "new-bodies", "old-splits", "one-object", "reading", "same-part", "split", "strip", "when-unsure"]}`
 - `onslicer-cli --supports <feature>` (3) prints `contract`, `feature` and `supported`. Exit code 0 means yes, any other one no: this version
   ends with 1 for a name that it does not know, and older versions end with 2, because they do not know the option.
 
@@ -24,6 +24,8 @@ What came with version 2 is marked (2), what came with version 3 is marked (3).
 | 3 | `contract` in every result, `features`, `--supports` | - (always, from 3 on) |
 | 4 | a new body of a split part becomes a new part, `new_parts[]`; `cut-body-added` is a warning and no refusal any more | new-bodies |
 | 4 | `update` of parts from a split without a record, when their old mesh file is known; finding `cut-inferred-split` | old-splits |
+| 4 | `cut-body-replaced`, exit 3: in a split, one body is gone and another one is new | - |
+| 5 | the same is a question, exit 4 about "unsure"; `--same-part`; `replaced[]` in `cuts[]`, `unsure[]` and `skipped[]`; policy `cut_pair_bodies`; findings `split-by-number` and `split-by-place` | same-part |
 
 Two versions that can do different things never have the same number, once one of them was released. Names of features stay.
 A caller that needs a feature should ask at its start and say plainly when it is missing: an older version ends with exit code 2 for an
@@ -99,9 +101,9 @@ Other reasons still stop the update of a part that is named by guid:
 |---|---|---|
 | moved-in-file, cut-part-moved | 4 | it was moved inside its file, see `--when-moved` |
 | cut-inferred-ambiguous | 4 | an old cut can be read in several ways, see `--when-unsure` |
+| cut-body-replaced | 4 | (5) in a split, a body is gone and another one is new: is it the same part after a large change? See `--when-unsure`. Exit 3 in version 4 |
 | split-part | 3 | a body that the app split off, without a record of it, and no old mesh file shows which body it is (before 4: always) |
 | cut-body-added | 3 | only in version 3: the new file has a new body. From 4 on it is a warning, and the body is added |
-| cut-body-replaced | 3 | (4) parts of a split: a body is gone and another one is new, and nobody knows whether it is the same one; `parts` has the names, `new_bodies` the sizes in mm |
 | cut-body-ambiguous, cut-bodies-merged | 3 | (3) equal bodies moved and cannot be told apart, or the bodies of two parts are one now |
 | cut-part, cut-record-unreadable | 3 | it is a piece, and nobody knows of which cut; for the first one give the old file with `--old-part` |
 | center-unverified, old-mesh-differs | 3 | cannot prove where the old mesh was in its file, or the given old file is not the one in the project |
@@ -126,8 +128,12 @@ Each part gets its own body of the new file.
 - The file has a new body: when the parts are in one object, it becomes a new part at the end of that object, in its place next to the
   others, with the settings of a part of the same split. Warning `cut-body-added`, and `new_parts[]` in the result (4; version 3 ends with
   exit 3). When the parts are objects of their own, the body is left out with the warning `cut-body-left-out`, once.
-- One body is gone and another one is new in the same update: exit 3 with `cut-body-replaced`. It may be the same body after a large change,
-  and then the old part would stay with the new body on top of it. Not when the parts are objects of their own: they get no new body.
+- (5) One body is gone and another one is new in the same update: it may be the same part after a large change. That is a question,
+  exit 4 with `cut-body-replaced`, also when the parts are objects of their own. `--same-part <link>=yes` gives the old part the new shape,
+  `no` changes nothing from this mesh file. `--when-unsure apply` is a yes only when that is likely for all bodies of the file: the box
+  around each of the two bodies holds the middle of the other one. The policy `levels.cut-body-replaced=warn` is a yes for all files, and
+  `cut_pair_bodies=false` asks nothing: the old part stays, and the new body is added or left out as above. Several bodies that are gone and
+  several that are new are only paired where they overlap.
 - A body that was gone is in the file again: its old part gets it.
 - All bodies moved together: the parts stay on the plate. There is no question about it unless one of them was cut, too.
 
@@ -154,7 +160,8 @@ that is so for all, exit 3 with `split-part`. Both have a `reason`:
 
 Equal bodies are told apart by their places to each other inside an object, then by the number in the name (`x.stl_2`), then by the places
 of the objects. A part is `equal-bodies` when all three fail, for example when parts were renamed and their objects moved. Copies of a part
-follow, too, and keep their guids.
+follow, too, and keep their guids. (5) Where that was needed, the result says what decided, in `matched_by`: "place" or "object-place" with the
+finding `split-by-place` (info), "number" with the warning `split-by-number`. A number is wrong when somebody has given the parts each other's names.
 
 ## Options
 
@@ -167,6 +174,7 @@ follow, too, and keep their guids.
 | `--old-part <part>=<file>`, `--old-mesh <file>` | update | what the part was made from; only needed when the project has no copy of it |
 | `--when-moved stay` or `follow` | update | the answer to exit code 4 about "moved"; it holds for all parts of the call |
 | `--when-unsure apply` or `skip` | update | (2) the answer to exit code 4 about "unsure"; it holds for all parts of the call |
+| `--same-part <link>=yes` or `no` | update | (5) whether the new bodies in `replaced[]` are the parts whose bodies are gone, see `decision`, "unsure"; can be given for several parts |
 | `--reading <link>=<n>` | update | (3) which reading of an old cut is right, see `decision`, "unsure"; can be given for several parts |
 | `--add <file>[*n]` | update | (2) a new object with n copies, on free space or on new plates; parts of the project stay where they are on their plates |
 | `--one-object <name>` | create, update | (2) all files of `--mesh` (create) or `--add` (update) become parts of one object, placed to each other as in the files; no copies |
@@ -212,10 +220,11 @@ new links, or their revision stays empty.
   `selectable` ((3), `--reading` can take it), `planes[]` with `normal` and `offset`, `turn` (degrees between the file and the piece), `ways` (so many turns give the same
   planes), `matched` (0 to 1) and `pieces[]` (names). A cut turns nothing, so a reading is `used` when it is the only one without
   a turn. When the part was turned on the plate before it was cut, none is: nothing in the project says which one is right. There
-  can be a single one with `ways` over 1: the plane is certain then, but not how the part was turned
-- `skipped[]` (2): the parts that were left alone because of a doubt: `link`, `mesh_file`, `reason` and `readings[]`. `reason` is
+  can be a single one with `ways` over 1: the plane is certain then, but not how the part was turned. `replaced[]` (5): parts of a split
+  whose body is gone, with the new body that may be the same one: `part` (name), `guid`, `size_before`, `size_after` (X, Y and Z in mm) and `likely`
+- `skipped[]` (2): the parts that were left alone because of a doubt: `link`, `mesh_file`, `reason`, `readings[]` and (5) `replaced[]`. `reason` is
   `cut-large-change`, `cut-body-not-found`, `cut-inferred-ambiguous`, or `cut-reading-undecided`: no reading is `used`. Only then
-  `readings[]` has them, as in `cuts[]`
+  `readings[]` has them, as in `cuts[]`. (5) Also `cut-body-replaced`; when "apply" was the answer, `replaced[]` has the bodies, as in `cuts[]`
 - `new_parts[]` (4): bodies that became new parts of an object: `object_id`, `part` (its position), `name`, `guid`, `next_to` (guid of the
   part whose settings it got), `mesh_entry`, `triangles`, `center`, `size`. Objects with the same split share the guid and the mesh. With link
   data the new part is in `bind.pieces` of its link
@@ -246,11 +255,14 @@ for the plate.
 - `choices.stay` and `choices.follow`
 
 **`about` "unsure"** (2), `option` "--when-unsure": a part changed so much, or its old cut can be read in so many ways, that the
-cut may end up in the wrong place.
+cut may end up in the wrong place; or (5) a body of a split is gone and another one is new, so that nobody knows whether it is the same part.
   This is a question also when one reading is likely, while the app takes that one with a warning: the tool writes into a closed
   project, where nobody sees the result before the print and there is no undo.
 
-- `unsure[]`: the parts in doubt, with the fields of `cuts[]`; `reasons[]` is `cut-large-change` or `cut-inferred-ambiguous`.
+- `unsure[]`: the parts in doubt, with the fields of `cuts[]`; `reasons[]` is `cut-large-change`, `cut-inferred-ambiguous` or (5)
+  `cut-body-replaced`, or several of them. For the last one see `replaced[]`: "apply" does nothing for a file where one of them is not `likely`.
+  The code `cut-body-replaced` in `findings[]` is the question (level ask) or a new shape that was taken (warn). A part that was left alone has the
+  code `cut-skipped` there, and `cut-body-replaced` is only its `reason`
   `size_after` is null when nothing in the new file was recognized as the part; "apply" is refused then
 - `choices.apply`: the same cut on the new part, with a warning. An old cut without a `used` reading is not guessed: that part
   is left alone and is in `skipped[]`, and the others are updated. `choices.skip`: these parts stay as they are, all others are
@@ -262,6 +274,10 @@ cut may end up in the wrong place.
   question, there is a new one, with new numbers: then give the option again behind the first one, in the order of the questions.
   A number that is not listed, a reading that is not `selectable`, or a part without this question is an error (exit code 1). The
   other doubt, `cut-large-change`, still needs `--when-unsure`
+- `--same-part <link>=yes` or `no` (5) answers for all of `replaced[]` of one part, with `link` as above, and counts more than
+  `--when-unsure`. "yes" also takes bodies that are not `likely`. "no" leaves all that comes from this mesh file as it is, with the
+  warning `cut-skipped`; to keep the old part and get the other changes, delete it in the app, save, and update again. Both options can
+  be given in one call, for the same part, too. A part without this question is an error (exit code 1)
 
 ## Output of create
 
@@ -365,6 +381,8 @@ removed data is read, so `strip` also helps with a project whose link data is da
 | moved-in-file, cut-part-moved | see `decision` |
 | cut-reading-chosen | (3) somebody has said how the old cut is to be read, now or in an earlier update |
 | cut-large-change, cut-inferred-ambiguous | (2) see `decision`, "unsure" |
+| cut-body-replaced | (5) the part got a new body that may be another part: `size_before`, `size_after`, `likely` |
+| split-by-number, split-by-place | (5) several bodies of the old file are equal; `matched_by` says what told which one the part is |
 | cut-skipped | (2) see `skipped` |
 | cut-another-part | like different-part, for a cut whose part is not named by guid |
 | cut-piece-empty | the cut does not meet the new part any more |

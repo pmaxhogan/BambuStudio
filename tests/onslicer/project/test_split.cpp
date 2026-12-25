@@ -590,6 +590,12 @@ TEST_CASE("Equal bodies of a split without a record are told apart by their plac
     REQUIRE(after.size() == 3);
     CHECK(after[0].size().z() == Approx(24.));
     CHECK(same_box(after[1], before[1]));
+    const auto by_number = std::count_if(result["findings"].begin(), result["findings"].end(), [](const Json &f) { return f["code"] == "split-by-number"; });
+    CHECK(by_number == (how == "number" ? 2 : 0));
+    const Json *by_place = finding_at(result, "split-by-place", "info");
+    REQUIRE((by_place != nullptr) == (how == "place"));
+    if (by_place)
+        CHECK((*by_place)["matched_by"] == "place");
     const Json *left = finding_at(result, "split-part-left", "warn");
     REQUIRE((left != nullptr) == (how == "nothing"));
     if (left) {
@@ -612,51 +618,153 @@ TEST_CASE("Equal bodies of a split without a record are told apart by their plac
     CHECK(update(path, by_guid(path, options.replacements.front().mesh_file))["status"] == "unchanged");
 }
 
-TEST_CASE("A body that is gone while another one is new is no update, as it may be the same one", "[onslicer][split]")
+TEST_CASE("Whether a new body is one that is gone is a question", "[onslicer][split]")
 {
     const Folder      folder;
-    const bool        parts   = GENERATE(true, false), recorded = GENERATE(true, false);
+    const bool        parts   = GENERATE(true, false), recorded = GENERATE(true, false), likely = GENERATE(true, false);
     const How         how     = parts ? How::Parts : How::Objects;
     const std::string project = recorded ? make_split_project(folder, how) : make_old_split(folder, how), hash = sha256(read_file(project));
     const auto        before  = boxes(project);
-    // The small one is five times as large.
-    const indexed_triangle_set large = RT::box({ 80., 12., 0. }, { 125., 67., 35. });
+    // The small one is five times as large, around its middle or beside its old place.
+    const Vec3d at = box_of(small()).center() + Vec3d(likely ? 0. : 26., 0., 0.), half(22.5, 27.5, 17.5);
+    const indexed_triangle_set large = RT::box(at - half, at + half);
     UpdateOptions              options = by_guid(project, folder.stl(File, all_of({ tall(24.), flat(), large })));
     for (const Replacement &r : options.replacements)
         options.old_meshes.push_back({ folder.stl(File, all_of({ tall(), flat(), small() }), "old"), r.part });
     const Json result = update(project, options);
     INFO(result.dump(1));
-    if (!parts) { // objects get no new body, so nothing is on top of the old one
-        CHECK(result["status"] == "written");
-        CHECK(finding_at(result, "cut-body-gone", "warn"));
-        CHECK(finding_at(result, "cut-body-left-out", "warn"));
-        CHECK_FALSE(finding(result, "cut-body-replaced"));
-        return;
-    }
-    CHECK(result["status"] == "refused");
+    REQUIRE(result["status"] == "needs-decision");
     CHECK(sha256(read_file(project)) == hash);
-    REQUIRE(finding_at(result, "cut-body-replaced", "refuse"));
-    const Json &said = *finding(result, "cut-body-replaced");
-    CHECK(said["parts"] == Json::array({ File + "_3" }));
-    CHECK(said["text"] == "the new mesh file has no body any more that looks like part.stl_3, but another separate body (45.0 x 55.0 x 35.0 mm); it may be the same one after a large change, and that is not certain");
-    CHECK_FALSE(finding(result, "cut-body-gone"));
-    CHECK_FALSE(finding(result, "cut-body-added"));
-    // Whoever wants both says so.
-    options.policy.apply("levels.cut-body-replaced", "warn");
+    const Json *asked = finding_at(result, "cut-body-replaced", "ask");
+    REQUIRE(asked);
+    CHECK((*asked)["likely"] == likely);
+    CHECK((*asked)["size_after"][0].get<double>() == Approx(45.));
+    CHECK(result["decision"]["about"] == "unsure");
+    const Json &unsure = result["decision"]["unsure"];
+    REQUIRE(unsure.size() == 1);
+    CHECK(unsure[0]["reasons"] == Json::array({ "cut-body-replaced" }));
+    REQUIRE(unsure[0]["replaced"].size() == 1);
+    CHECK(unsure[0]["replaced"][0]["size_before"][0].get<double>() == Approx(9.));
+    const Json &choices = result["decision"]["choices"];
+    CHECK(choices["apply"]["status"] == (likely ? "planned" : "unchanged"));
+    CHECK(choices["skip"]["status"] == "unchanged");
+
+    // The answer never guesses.
+    options.policy.apply("unsure", "apply");
+    const Json answered = update(project, options);
+    INFO(answered.dump(1));
+    if (likely) {
+        CHECK(answered["status"] == "written");
+        CHECK(finding_at(answered, "cut-body-replaced", "warn"));
+    } else {
+        CHECK(answered["status"] == "unchanged");
+        CHECK(sha256(read_file(project)) == hash);
+        REQUIRE(answered["skipped"].size() == 1);
+        CHECK(answered["skipped"][0]["reason"] == "cut-body-replaced");
+        CHECK(answered["skipped"][0]["replaced"].size() == 1);
+        // Somebody who knows that it is the same part says so by the level.
+        options.policy.apply("levels.cut-body-replaced", "warn");
+        const Json same = update(project, options);
+        INFO(same.dump(1));
+        CHECK(same["status"] == "written");
+    }
+    const auto after = boxes(project);
+    REQUIRE(after.size() == before.size());
+    CHECK(after[2].size().x() == Approx(45.));
+    CHECK(update(project, by_guid(project, options.replacements.front().mesh_file))["status"] == "unchanged");
+}
+
+TEST_CASE("Each split part has its own answer whether a new body is the same part", "[onslicer][split]")
+{
+    const Folder     folder;
+    const TempFolder scratch;
+    set_temporary_dir(scratch.path());
+    RT::Project                    project;
+    const std::vector<std::string> names{ "one.stl", "two.stl" };
+    const auto                     mesh = all_of({ tall(), flat(), small() });
+    for (const std::string &name : names) {
+        ModelObject *object           = project.import(name, { mesh });
+        object->volumes.front()->name = name;
+        project.files[name]           = mesh;
+        project.split(object);
+        if (name == "two.stl")
+            object->instances.front()->set_offset(object->instances.front()->get_offset() + Vec3d(0., 90., 0.));
+    }
+    const std::string path = save(project.model, folder.file("p.3mf"));
+    const auto        before = boxes(path);
+    REQUIRE(before.size() == 6);
+    // The new body is beside the old place, so nobody would guess.
+    const auto    now = all_of({ tall(24.), flat(), RT::box({ 80., 40., 0. }, { 125., 95., 35. }) });
+    UpdateOptions options;
+    for (const std::string &name : names) {
+        options.replacements.push_back({ folder.stl(name, now), {} });
+        options.old_meshes.push_back({ folder.stl(name, mesh, "old"), {} });
+    }
+    const auto asked = [](const Json &result) {
+        std::set<std::string> out;
+        if (result["status"] == "needs-decision")
+            for (const Json &part : result["decision"]["unsure"]) {
+                CHECK(part["reasons"] == Json::array({ "cut-body-replaced" }));
+                CHECK(part["replaced"].size() == 1);
+                CHECK(part["replaced"][0]["guid"].get<std::string>().size() == 36);
+                CHECK(part["replaced"][0]["part"].get<std::string>() == part["mesh_file"].get<std::string>() + "_3");
+                out.insert(part["mesh_file"].get<std::string>());
+            }
+        return out;
+    };
+    CHECK(asked(update(path, options)) == std::set<std::string>{ "one.stl", "two.stl" });
+    options.same_parts = { { "one.stl", true } };
+    const Json half    = update(path, options);
+    INFO(half.dump(1));
+    CHECK(asked(half) == std::set<std::string>{ "two.stl" });
+    CHECK(half["findings"].size() == 1);
+
+    // An answer counts more than --when-unsure.
+    options.policy.apply("unsure", GENERATE(as<std::string>(), "ask", "apply", "skip"));
+    options.same_parts.emplace_back("two.stl", false);
+    const Json result = update(path, options);
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    CHECK(finding_at(result, "cut-body-replaced", "warn"));
+    REQUIRE(result["skipped"].size() == 1);
+    CHECK(result["skipped"][0]["mesh_file"] == "two.stl");
+    CHECK(result["skipped"][0]["reason"] == "cut-body-replaced");
+    const auto after = boxes(path);
+    REQUIRE(after.size() == 6);
+    CHECK(after[0].size().z() == Approx(24.));
+    CHECK(after[2].size().x() == Approx(45.));
+    for (size_t i = 3; i < 6; ++i)
+        CHECK(same_box(after[i], before[i]));
+
+    // There is nothing to answer about the first one any more, and one part cannot have two answers.
+    CHECK_THROWS(update(path, options));
+    options.same_parts = { { "two.stl", true }, { "two.stl", false } };
+    CHECK_THROWS(update(path, options));
+}
+
+TEST_CASE("Somebody can say that a new body is another part", "[onslicer][split]")
+{
+    const Folder               folder;
+    const bool                 parts   = GENERATE(true, false);
+    const std::string          project = make_split_project(folder, parts ? How::Parts : How::Objects);
+    const auto                 before  = boxes(project);
+    const indexed_triangle_set large   = RT::box({ 80., 12., 0. }, { 125., 67., 35. });
+    UpdateOptions              options = by_guid(project, folder.stl(File, all_of({ tall(24.), flat(), large })));
+    options.policy.apply("cut_pair_bodies", "false");
     const Json both = update(project, options);
     INFO(both.dump(1));
     REQUIRE(both["status"] == "written");
-    CHECK(finding_at(both, "cut-body-replaced", "warn"));
+    CHECK_FALSE(finding(both, "cut-body-replaced"));
     CHECK(finding_at(both, "cut-body-gone", "warn"));
-    CHECK(both["new_parts"].size() == 1);
-    REQUIRE(boxes(project).size() == 4);
+    CHECK(finding_at(both, parts ? "cut-body-added" : "cut-body-left-out", "warn"));
+    REQUIRE(boxes(project).size() == (parts ? 4 : 3));
     CHECK(same_box(boxes(project)[2], before[2]));
     // The part that stayed is known now, and does not stand in the way of the next body.
     const Json next = update(project, by_guid(project, folder.stl(File, all_of({ tall(24.), flat(), large, RT::box({ 0., 50., 0. }, { 12., 60., 9. }) }))));
     INFO(next.dump(1));
     CHECK(next["status"] == "written");
     CHECK_FALSE(finding(next, "cut-body-replaced"));
-    CHECK(boxes(project).size() == 5);
+    CHECK_THROWS(options.policy.apply("cut_pair_bodies", "maybe"));
 }
 
 TEST_CASE("Parts of an old split that were turned get their body where the file has it", "[onslicer][split]")

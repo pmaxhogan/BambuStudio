@@ -46,7 +46,7 @@ CutRecord parse_cut_record(const std::string &text)
 }
 
 // See Policy::unsure.
-static constexpr Recut::Reason Doubts[] = { Recut::Reason::LargeChange, Recut::Reason::InferredAmbiguous };
+static constexpr Recut::Reason Doubts[] = { Recut::Reason::LargeChange, Recut::Reason::InferredAmbiguous, Recut::Reason::BodyReplaced };
 
 static bool is_doubt(const Recut::Finding &f) { return f.level >= Recut::Level::Warn && std::find(std::begin(Doubts), std::end(Doubts), f.reason) != std::end(Doubts); }
 
@@ -65,9 +65,11 @@ Recut::Options options_of(const Policy &policy)
     out.new_bodies              = policy.cut_new_bodies == "keep" ? Recut::NewBodyPolicy::Keep : policy.cut_new_bodies == "drop" ? Recut::NewBodyPolicy::Drop : Recut::NewBodyPolicy::Auto;
     // The re-cut code decides how bad something is. Here are only the answers to its questions, and what the caller sets.
     out.levels[Recut::Reason::PartMoved] = Recut::Level::Silent; // the question is asked in refresh_cuts()
-    // Without an answer both doubts are a question, also when one reading of an old cut is likely.
+    out.pair_bodies             = policy.cut_pair_bodies;
+    // Without an answer every doubt is a question, also when one answer is likely.
     for (const Recut::Reason reason : Doubts)
         out.levels[reason] = policy.unsure == "apply" ? Recut::Level::Warn : Recut::Level::Ask;
+    out.levels[Recut::Reason::BodyReplaced] = Recut::Level::Warn; // this question, too, is asked in refresh_cuts()
     for (const Recut::Reason reason : cut_reasons())
         if (const auto set = policy.levels.find(cut_code(reason)); set != policy.levels.end())
             out.levels[reason] = set->second == "info" ? Recut::Level::Silent : set->second == "warn" ? Recut::Level::Warn : Recut::Level::Refuse;
@@ -126,8 +128,17 @@ static bool has_likely_reading(const Recut::Journal &journal, const Recut::Refre
     });
 }
 
+// Whether the new body of every part that is gone in this solid is likely the same part.
+static bool has_likely_bodies(const Recut::Journal &journal, const Recut::RefreshPlan &plan, int solid)
+{
+    return std::all_of(plan.replaced.begin(), plan.replaced.end(), [&](const Recut::ReplacedBody &r) { return r.likely || Recut::root_solid(journal, r.op, r.output) != solid; });
+}
+
+static Json replaced_json(const Recut::ReplacedBody &r) { return Json{ { "size_before", to_json(r.size_old) }, { "size_after", to_json(r.size_new) }, { "likely", r.likely } }; }
+
 static std::vector<CutSummary> summarize(const Model &model, const Recut::Recipe &recipe, const Recut::RefreshPlan &plan)
 {
+    const auto is_answered = [&plan](const Recut::Finding &f) { return f.reason == Recut::Reason::BodyReplaced && plan.level == Recut::Level::Ask && f.level < Recut::Level::Ask; };
     std::vector<CutSummary> out;
     const auto              range = [](const indexed_triangle_set &its, const Vec3d &n) -> Json {
         if (its.vertices.empty())
@@ -182,15 +193,23 @@ static std::vector<CutSummary> summarize(const Model &model, const Recut::Recipe
                     cut_at.push_back(Json{ { "normal", to_json(half.n) }, { "offset", half.d } });
                 readings.push_back(Json{ { "n", readings.size() + 1 }, { "text", Recut::describe(r.reading) }, { "used", r.used && likely }, { "selectable", r.reading.M.has_value() }, { "planes", cut_at }, { "turn", r.reading.turn }, { "ways", r.reading.ways }, { "matched", r.reading.matched }, { "pieces", r.pieces } });
             }
+        Json replaced = Json::array(); // parts whose body is gone, with the new body that may be the same one
+        for (const Recut::Finding &f : plan.findings)
+            for (const Recut::ReplacedBody &r : plan.replaced)
+                if (f.reason == Recut::Reason::BodyReplaced && f.solid == solid.solid && f.op == r.op && f.output == r.output) {
+                    replaced.push_back(Json{ { "part", f.part_name.empty() ? f.object_name : f.part_name }, { "guid", recipe.journal.ops.at(size_t(r.op)).outputs.at(size_t(r.output)).guid } });
+                    replaced.back().update(replaced_json(r));
+                }
         summary.details = Json{ { "size_before", before ? to_json(box_of(*before).size()) : Json() },
                                 { "size_after", solid.mesh.vertices.empty() ? Json() : to_json(box_of(solid.mesh).size()) },
                                 { "fit", solid.fit },
                                 { "stayed", before ? Json(1. - solid.changed) : Json() },
                                 { "planes", planes },
-                                { "readings", readings } };
+                                { "readings", readings },
+                                { "replaced", replaced } };
 
         for (const Recut::Finding &f : plan.findings)
-            if (f.solid == solid.solid && is_doubt(f) && !is_lost(plan, f.solid) && std::count(summary.doubts.begin(), summary.doubts.end(), cut_code(f.reason)) == 0)
+            if (f.solid == solid.solid && is_doubt(f) && !is_lost(plan, f.solid) && !is_answered(f) && std::count(summary.doubts.begin(), summary.doubts.end(), cut_code(f.reason)) == 0)
                 summary.doubts.push_back(cut_code(f.reason));
         out.push_back(std::move(summary));
     }
@@ -244,56 +263,19 @@ SplitSearch find_split(Model &model, const UnrecordedSplit &split, const Policy 
     SplitSearch out;
     for (const auto &[o, p] : split.parts) {
         const ModelVolume *volume = model.objects[o]->volumes[p];
-        if (std::find(is.found.begin(), is.found.end(), volume) != is.found.end())
+        if (const auto at = std::find(is.found.begin(), is.found.end(), volume); at != is.found.end()) {
             out.found.insert({ o, p });
-        else if (std::find(is.unsure.begin(), is.unsure.end(), volume) != is.unsure.end())
+            const Recut::MatchedBy by = is.by.at(size_t(at - is.found.begin()));
+            if (by == Recut::MatchedBy::Place || by == Recut::MatchedBy::Number || by == Recut::MatchedBy::ObjectPlace)
+                out.matched_by[{ o, p }] = by == Recut::MatchedBy::Place ? "place" : by == Recut::MatchedBy::Number ? "number" : "object-place";
+        } else if (std::find(is.unsure.begin(), is.unsure.end(), volume) != is.unsure.end())
             out.unsure.insert({ o, p });
     }
     return out;
 }
 
-// A body that changed a lot counts as gone, and its new shape as a new body. The old part would stay, with the new body on
-// top of it. Returns the splits, by their number in the record.
-static std::set<int> replaced_bodies(const Recut::RefreshPlan &plan)
-{
-    std::set<int> gone, out;
-    for (const Recut::Finding &f : plan.findings)
-        if (f.reason == Recut::Reason::BodyGone)
-            gone.insert(f.op);
-    for (const Recut::Finding &f : plan.findings)
-        if (f.reason == Recut::Reason::BodyAdded && gone.count(f.op))
-            out.insert(f.op);
-    return out;
-}
-
-static void report_replaced_bodies(const Recut::Journal &journal, const Recut::RefreshPlan &plan, const std::set<int> &splits, Findings &findings)
-{
-    for (const int op : splits) {
-        Json        parts = Json::array(), bodies = Json::array();
-        std::string names, sizes, file;
-        for (const Recut::Finding &f : plan.findings)
-            if (f.op == op && f.reason == Recut::Reason::BodyGone) {
-                const std::string &name = f.part_name.empty() ? f.object_name : f.part_name;
-                parts.push_back(name);
-                names += (names.empty() ? "" : ", ") + name;
-                file = journal.solids[size_t(f.solid)].file;
-            }
-        for (const Recut::NewBody &body : plan.new_bodies)
-            if (body.op == op) {
-                const Vec3d size = box_of(body.mesh).size();
-                char        text[96];
-                std::snprintf(text, sizeof(text), "%.1f x %.1f x %.1f mm", size.x(), size.y(), size.z());
-                bodies.push_back(to_json(size));
-                sizes += (sizes.empty() ? "" : ", ") + std::string(text);
-            }
-        findings.add("cut-body-replaced", "the new mesh file has no body any more that looks like " + names + ", but another separate body (" + sizes +
-                                              "); it may be the same one after a large change, and that is not certain",
-                     Json{ { "file", file }, { "parts", parts }, { "new_bodies", bodies } });
-    }
-}
-
 CutRefresh refresh_cuts(const std::string &path, const Project &project, const std::vector<CutFile> &files, const std::vector<UnrecordedSplit> &splits, const std::vector<UnrecordedPiece> &unrecorded,
-                        const std::vector<ChosenReading> &readings, const Policy &policy, Findings &findings)
+                        const CutAnswers &answers, const Policy &policy, Findings &findings)
 {
     CutRefresh    out;
     LoadedProject loaded(path);
@@ -323,28 +305,52 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
     }
 
     Recut::SourceFiles  given = read_files(files);
-    Recut::RefreshPlan  plan  = Recut::plan_refresh(model, recipe, given, options);
-    for (const ChosenReading &choice : readings) {
+    const auto          file_of_solid = [&recipe](const Recut::Finding &f) { return recipe.journal.solids.at(size_t(f.solid)).file; };
+    // The answers are for one file each, and the levels of the re-cut code for all. So the question about new bodies is asked here.
+    const bool decided   = policy.levels.count(cut_code(Recut::Reason::BodyReplaced)) > 0;
+    const auto make_plan = [&] {
+        Recut::RefreshPlan out = Recut::plan_refresh(model, recipe, given, options);
+        for (Recut::Finding &f : out.findings)
+            if (f.reason == Recut::Reason::BodyReplaced && !decided && policy.unsure != "apply" && !answers.same_parts.count(file_of_solid(f))) {
+                f.level   = Recut::Level::Ask;
+                out.level = std::max(out.level, f.level);
+            }
+        return out;
+    };
+    Recut::RefreshPlan plan = make_plan();
+    for (const ChosenReading &choice : answers.readings) {
         choose_reading(recipe, plan, choice);
-        plan = Recut::plan_refresh(model, recipe, given, options);
+        plan = make_plan();
     }
+    for (const auto &[file, same] : answers.same_parts)
+        if (std::none_of(plan.findings.begin(), plan.findings.end(), [&, &file = file](const Recut::Finding &f) { return f.reason == Recut::Reason::BodyReplaced && file_of_solid(f) == file; }))
+            throw Error("there is no question whether a new body is the same part for " + file);
     out.solids                = summarize(model, recipe, plan);
-    if (policy.unsure != "ask") {
+    {
         for (const Recut::Finding &f : plan.findings) {
             // Also with "apply" nobody guesses where a cut was.
-            const bool unclear = f.reason == Recut::Reason::InferredAmbiguous && f.level >= Recut::Level::Warn && !has_likely_reading(recipe.journal, plan, f.solid);
-            if (policy.unsure == "skip" ? !is_doubt(f) || f.level != Recut::Level::Ask : !unclear)
+            const bool unclear = policy.unsure != "ask" && f.reason == Recut::Reason::InferredAmbiguous && f.level >= Recut::Level::Warn && !has_likely_reading(recipe.journal, plan, f.solid);
+            // Nor whether two bodies that are not at the same place are the same part.
+            const bool replaced = f.reason == Recut::Reason::BodyReplaced;
+            const auto answer   = replaced ? answers.same_parts.find(file_of_solid(f)) : answers.same_parts.end();
+            const bool answered = answer != answers.same_parts.end();
+            const bool other    = replaced && (answered ? !answer->second : policy.unsure == "apply" && !decided && !has_likely_bodies(recipe.journal, plan, f.solid));
+            const bool skip     = policy.unsure == "skip" && is_doubt(f) && f.level == Recut::Level::Ask;
+            if (!skip && !(unclear && policy.unsure == "apply") && !other)
                 continue;
             const std::string &file = recipe.journal.solids.at(size_t(f.solid)).file;
             SkippedCut         skipped{ unclear ? "cut-reading-undecided" : cut_code(is_lost(plan, f.solid) ? Recut::Reason::BodyNotFound : f.reason) };
-            if (unclear)
-                for (const CutSummary &solid : out.solids)
-                    if (solid.file == file)
-                        skipped.readings = solid.details["readings"];
+            for (const CutSummary &solid : out.solids)
+                if (solid.file == file && unclear)
+                    skipped.readings = solid.details["readings"];
+                else if (solid.file == file && other)
+                    skipped.replaced = solid.details["replaced"];
             if (!out.skipped.emplace(file, skipped).second)
                 continue;
             given.erase(file);
-            findings.add("cut-skipped", unclear ? "the old cut can be read in several ways, and nothing says which one is right, so this part stays as it is" : "the cut could end up in the wrong place, so this part stays as it is",
+            findings.add("cut-skipped", unclear ? "the old cut can be read in several ways, and nothing says which one is right, so this part stays as it is" :
+                                        answered ? "a body of the split is gone and another one is new, and somebody has said that they are different parts, so nothing from this file is changed" :
+                                        replaced ? "a part changed so much that nobody knows whether it is still the same one, so nothing from this file is changed" : "the cut could end up in the wrong place, so this part stays as it is",
                          Json{ { "file", file }, { "reason", skipped.reason } });
         }
         if (!out.skipped.empty()) {
@@ -352,7 +358,7 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
                 out.solids.clear();
                 return out;
             }
-            plan       = Recut::plan_refresh(model, recipe, given, options);
+            plan       = make_plan();
             out.solids = summarize(model, recipe, plan);
         }
     }
@@ -361,11 +367,7 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
     const auto is_question = [&policy](const Recut::Finding &f) { return policy.moved == "ask" && f.reason == Recut::Reason::PartMoved && f.level == Recut::Level::Ask; };
     const bool ask_moved   = std::any_of(plan.findings.begin(), plan.findings.end(), is_question);
     out.asks             = ask_moved || plan.level == Recut::Level::Ask;
-    const std::set<int> replaced     = replaced_bodies(plan);
-    const bool          is_refused   = !replaced.empty() && Findings::level_of("cut-body-replaced", policy) == "refuse";
     for (const Recut::Finding &f : plan.findings) {
-        if (is_refused && replaced.count(f.op) && (f.reason == Recut::Reason::BodyGone || f.reason == Recut::Reason::BodyAdded))
-            continue; // one text for both, and nothing is added
         // Only what the question is about. When the plan is refused, there is none.
         if (ask_moved ? !is_question(f) : out.asks && f.level != Recut::Level::Ask)
             continue;
@@ -384,6 +386,9 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
             details.update(Json{ { "value", f.value }, { "limit", f.limit } });
         if (f.connector >= 0)
             details["connector"] = f.connector + 1;
+        for (const Recut::ReplacedBody &r : plan.replaced)
+            if (f.reason == Recut::Reason::BodyReplaced && f.op == r.op && f.output == r.output)
+                details.update(replaced_json(r));
         const bool moved = f.reason == Recut::Reason::PartMoved;
         for (const Recut::SolidPlan &solid : plan.solids)
             if (moved && solid.solid == f.solid && solid.moved) {
@@ -423,8 +428,7 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
     if (out.asks)
         return out;
     report_unchecked_connectors(model, project, recipe.journal, plan, findings);
-    report_replaced_bodies(recipe.journal, plan, replaced, findings);
-    out.refused = is_refused || (plan.level == Recut::Level::Refuse && !plan.has(Recut::Reason::NothingToRefresh));
+    out.refused = plan.level == Recut::Level::Refuse && !plan.has(Recut::Reason::NothingToRefresh);
     for (size_t o = 0; o < model.objects.size(); ++o)
         for (size_t v = 0; v < model.objects[o]->volumes.size(); ++v) {
             const Recut::Match match = Recut::resolve(recipe.journal, *model.objects[o]->volumes[v]);
@@ -435,7 +439,7 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
         findings.add(cut_code(Recut::Reason::BodyNotFound), "none of the parts in this project has its body in the new mesh file any more, so there is nothing to update");
         out.refused = true;
     }
-    if (is_refused || !plan.can_apply())
+    if (!plan.can_apply())
         return out;
 
     for (const Recut::DroppedConnector &d : plan.dropped) {
