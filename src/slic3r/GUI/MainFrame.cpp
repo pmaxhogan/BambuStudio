@@ -36,6 +36,7 @@
 #include "Mouse3DController.hpp"
 //#include "RemovableDriveManager.hpp"
 #include "InstanceCheck.hpp"
+#include "onslicer/Shell.hpp"
 #include "I18N.hpp"
 #include "GLCanvas3D.hpp"
 #include "Plater.hpp"
@@ -1350,7 +1351,7 @@ void MainFrame::update_title()
         m_topbar->SetTitle(title);
     // Also reflect the "*" in the window/taskbar title, which set_project_name builds
     // as "<name> - BambuStudio".
-    SetTitle(title + " - BambuStudio");
+    SetTitle(title + " - Onslicer");
 #else
     SetTitle(title);
 #ifdef __APPLE__
@@ -1711,6 +1712,8 @@ void MainFrame::init_tabpanel()
         m_web_device = new DeviceWebPage(m_tabpanel);
         m_tabpanel->AddPage(m_web_device, _L("Filament Manager"), std::string("tab_filament_active"), std::string("tab_filament_active"), false);
     }
+
+    Onslicer::add_onshape_tab(m_tabpanel);
 
     if (m_plater) {
         // Skip sync on_config_change here: GUI_App suspends it across MainFrame
@@ -5044,6 +5047,7 @@ void MainFrame::update_ui_from_settings()
 
 void MainFrame::show_sync_dialog()
 {
+    if (Onslicer::presets_are_shared()) return;
     SimpleEvent* evt = new SimpleEvent(EVT_SYNC_CLOUD_PRESET);
     wxQueueEvent(this, evt);
 }

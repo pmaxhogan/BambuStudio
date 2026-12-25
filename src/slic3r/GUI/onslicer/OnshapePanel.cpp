@@ -1,0 +1,364 @@
+#include "OnshapePanel.hpp"
+
+#include <boost/filesystem.hpp>
+#include <boost/log/trivial.hpp>
+#include <boost/nowide/cstdlib.hpp>
+
+#include <wx/button.h>
+#include <wx/sizer.h>
+#include <wx/stattext.h>
+#include <wx/stdpaths.h>
+#include <wx/webview.h>
+
+#include "libslic3r/Model.hpp"
+#include "libslic3r/Utils.hpp"
+#include "slic3r/GUI/GUI_App.hpp"
+#include "slic3r/GUI/I18N.hpp"
+#include "slic3r/GUI/MainFrame.hpp"
+#include "slic3r/GUI/Notebook.hpp"
+#include "slic3r/GUI/NotificationManager.hpp"
+#include "slic3r/GUI/Plater.hpp"
+#include "slic3r/GUI/Widgets/WebView.hpp"
+
+#include "Shell.hpp"
+#include "TemplateFile.hpp"
+#include "WebCheckDialog.hpp"
+#include "onslicer/shell/LinkFile.hpp"
+#include "onslicer/shell/LocalHttp.hpp"
+
+namespace Slic3r { namespace GUI { namespace Onslicer {
+
+namespace fs = boost::filesystem;
+using ::Onslicer::EngineStatus;
+using ::Onslicer::HostMessage;
+
+const char *const OnshapePanel::TITLE = "Onshape";
+
+// The engine is packaged in Contents/Helpers on macOS and next to the app's own program elsewhere.
+// ONSLICER_ENGINE names another one, for development.
+static fs::path engine_program()
+{
+    if (const char *other = boost::nowide::getenv("ONSLICER_ENGINE"))
+        return other;
+    const fs::path folder = into_path(wxStandardPaths::Get().GetExecutablePath()).parent_path();
+#if defined(_WIN32)
+    return folder / "onslicer-engine.exe";
+#elif defined(__APPLE__)
+    return folder.parent_path() / "Helpers" / "onslicer-engine";
+#else
+    return folder / "onslicer-engine";
+#endif
+}
+
+OnshapePanel::OnshapePanel(wxWindow *parent) : wxPanel(parent), m_timer(this)
+{
+    SetBackgroundColour(*wxWHITE);
+    m_message_panel = new wxPanel(this);
+    m_message       = new wxStaticText(m_message_panel, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxALIGN_CENTRE_HORIZONTAL);
+    m_retry         = new wxButton(m_message_panel, wxID_ANY, _L("Try again"));
+    m_retry->Bind(wxEVT_BUTTON, [this](wxCommandEvent &) { start_engine(); });
+    auto *lines = new wxBoxSizer(wxVERTICAL);
+    lines->AddStretchSpacer();
+    lines->Add(m_message, 0, wxALIGN_CENTRE_HORIZONTAL | wxALL, FromDIP(12));
+    lines->Add(m_retry, 0, wxALIGN_CENTRE_HORIZONTAL);
+    lines->AddStretchSpacer();
+    m_message_panel->SetSizer(lines);
+    auto *sizer = new wxBoxSizer(wxVERTICAL);
+    sizer->Add(m_message_panel, 1, wxEXPAND);
+    SetSizer(sizer);
+    show_text(_L("Starting..."), false);
+
+    m_dark = wxGetApp().dark_mode();
+    Bind(wxEVT_TIMER, [this](wxTimerEvent &) { on_timer(); });
+    // The first tick comes when the main window is up. The engine is started there, so it does not slow the start.
+    m_timer.Start(1000);
+}
+
+OnshapePanel::~OnshapePanel()
+{
+    m_timer.Stop();
+    m_alive.reset();
+    if (m_engine)
+        m_engine->stop();
+    if (m_cookie_sender.joinable()) // ends at once now that the engine is gone
+        m_cookie_sender.join();
+}
+
+void OnshapePanel::later(std::function<void()> action)
+{
+    std::weak_ptr<bool> alive = m_alive;
+    wxGetApp().CallAfter([alive, action] {
+        if (!alive.expired())
+            action();
+    });
+}
+
+// ---- engine ----
+
+void OnshapePanel::start_engine()
+{
+    const fs::path            program = engine_program();
+    boost::system::error_code ec;
+    if (!fs::exists(program, ec)) {
+        BOOST_LOG_TRIVIAL(warning) << "onslicer: no engine next to the app";
+        m_status       = {};
+        m_status.state = EngineStatus::Failed;
+        show_text(_L("The Onshape part of the app is missing. Please install the app again."), true);
+        return;
+    }
+    if (!m_engine) {
+        ::Onslicer::EngineConfig config;
+        config.command = { program.string(), "serve", "--port", "0" };
+        // An app that runs with a settings folder of its own, such as a test, must not touch the normal library.
+        if (!uses_normal_settings_folder()) {
+            config.command.push_back("--data-dir");
+            config.command.push_back((fs::path(data_dir()) / "onslicer" / "engine").string());
+        }
+        config.log_file = fs::path(data_dir()) / "log" / "onslicer-engine.log";
+        fs::create_directories(config.log_file.parent_path(), ec);
+        m_engine = std::make_unique<::Onslicer::EngineHost>(config, [this](const EngineStatus &status) {
+            later([this, status] { on_engine(status); });
+        });
+    }
+    m_engine->start();
+}
+
+void OnshapePanel::on_engine(const EngineStatus &status)
+{
+    m_status     = status;
+    m_page_ready = false;
+    switch (status.state) {
+    case EngineStatus::Starting: show_text(_L("Starting..."), false); break;
+    case EngineStatus::Failed:
+        BOOST_LOG_TRIVIAL(error) << "onslicer: engine failed: " << status.message;
+        show_text(_L("The Onshape part of the app does not run.") + "\n" + from_u8(status.message), true);
+        break;
+    case EngineStatus::Running: {
+        BOOST_LOG_TRIVIAL(info) << "onslicer: engine runs";
+        const wxString url = from_u8(status.page_url());
+        if (m_browser == nullptr) {
+            m_browser = WebView::CreateWebView(this, url, "Onshape");
+            if (m_browser == nullptr) {
+                show_text(_L("The page could not be shown."), true);
+                return;
+            }
+            GetSizer()->Add(m_browser, 1, wxEXPAND);
+            m_browser->Bind(wxEVT_WEBVIEW_NAVIGATING, &OnshapePanel::on_navigating, this);
+            m_browser->Bind(wxEVT_WEBVIEW_SCRIPT_MESSAGE_RECEIVED, &OnshapePanel::on_message, this);
+            m_browser->Bind(wxEVT_WEBVIEW_NEWWINDOW, [](wxWebViewEvent &event) {
+                const wxString target = event.GetURL();
+                event.Veto();
+                if (target.StartsWith("https://"))
+                    wxLaunchDefaultBrowser(target);
+            });
+        } else
+            WebView::LoadUrl(m_browser, url);
+        m_message_panel->Hide();
+        m_browser->Show();
+        Layout();
+        break;
+    }
+    case EngineStatus::Stopped: break;
+    }
+}
+
+void OnshapePanel::show_text(const wxString &text, bool offer_retry)
+{
+    m_message->SetLabel(text);
+    m_retry->Show(offer_retry);
+    if (m_browser != nullptr)
+        m_browser->Hide();
+    m_message_panel->Show();
+    m_message_panel->Layout();
+    Layout();
+}
+
+void OnshapePanel::on_timer()
+{
+    if (!m_engine && m_status.state == EngineStatus::Stopped)
+        start_engine();
+    if (!m_page_ready)
+        return;
+    report_project(false);
+    if (wxGetApp().dark_mode() != m_dark) {
+        m_dark = !m_dark;
+        send(::Onslicer::theme_message(m_dark));
+    }
+}
+
+void OnshapePanel::report_project(bool always)
+{
+    Plater *plater = wxGetApp().plater();
+    if (plater == nullptr)
+        return;
+    const std::string path  = into_u8(plater->get_project_filename(".3mf"));
+    const std::string id    = ::Onslicer::read_project_id(::Onslicer::link_file(plater->model().get_auxiliary_file_temp_path()));
+    const bool        dirty = plater->is_project_dirty();
+    if (!always && path == m_project_path && id == m_project_id && dirty == m_project_dirty)
+        return;
+    m_project_path  = path;
+    m_project_id    = id;
+    m_project_dirty = dirty;
+    send(::Onslicer::project_changed_message(path, id, dirty));
+    tell(m_updates.opened(path));
+}
+
+// ---- page ----
+
+void OnshapePanel::on_navigating(wxWebViewEvent &event)
+{
+    const wxString url = event.GetURL();
+    if (::Onslicer::is_engine_page(into_u8(url), m_status.port) || url.StartsWith("about:"))
+        return;
+    event.Veto();
+    if (url.StartsWith("https://"))
+        wxLaunchDefaultBrowser(url);
+}
+
+void OnshapePanel::on_message(wxWebViewEvent &event)
+{
+    if (m_status.state != EngineStatus::Running || !::Onslicer::is_engine_page(into_u8(m_browser->GetCurrentURL()), m_status.port)) {
+        BOOST_LOG_TRIVIAL(warning) << "onslicer: message from a page that may not send any";
+        return;
+    }
+    const HostMessage message = ::Onslicer::parse_host_message(into_u8(event.GetString()));
+    // Not from inside the web view's own event: an action may show a dialog or replace the page.
+    later([this, message] { handle(message); });
+}
+
+void OnshapePanel::send(const nlohmann::json &message)
+{
+    if (m_browser != nullptr)
+        WebView::RunScript(m_browser, from_u8(::Onslicer::deliver_script(message)), true);
+}
+
+void OnshapePanel::answer(const std::string &id, bool ok, const std::string &error)
+{
+    if (!id.empty())
+        send(::Onslicer::result_message(id, ok, error));
+}
+
+void OnshapePanel::handle(const HostMessage &message)
+{
+    std::string problem;
+    switch (message.type) {
+    case HostMessage::Invalid:
+        BOOST_LOG_TRIVIAL(warning) << "onslicer: message refused: " << message.error;
+        problem = message.error;
+        break;
+    case HostMessage::Ready:
+        m_page_ready = true;
+        send(::Onslicer::ready_message(message.id));
+        send(::Onslicer::theme_message(m_dark));
+        report_project(true);
+        return;
+    case HostMessage::OpenProject: problem = open_project(message.path); break;
+    case HostMessage::SaveTemplate: problem = save_template(message.path); break;
+    // Not in the methods that ready_message() lists.
+    case HostMessage::ReloadLinked: problem = "This version of the app cannot update parts yet."; break;
+    case HostMessage::AddParts: problem = "This version of the app cannot add parts yet."; break;
+    case HostMessage::Notify: notify(message.level, message.title, message.text); break;
+    case HostMessage::Focus:
+        select_tab();
+        wxGetApp().plater()->bring_instance_forward();
+        break;
+    case HostMessage::UpdatesAvailable:
+        tell(m_updates.counted(message.count, message.projects));
+        show_update_count();
+        break;
+    case HostMessage::WebCheck: web_check(message); return;
+    }
+    answer(message.id, problem.empty(), problem);
+}
+
+// ---- actions ----
+
+void OnshapePanel::select_tab()
+{
+    auto     *tabs  = static_cast<Notebook *>(GetParent());
+    const int index = tabs->FindPage(this);
+    if (index != wxNOT_FOUND)
+        tabs->SetSelection(index);
+}
+
+std::string OnshapePanel::open_project(const std::string &path)
+{
+    boost::system::error_code ec;
+    if (!fs::is_regular_file(path, ec))
+        return "The file does not exist.";
+    if (wxGetApp().plater()->is_background_process_slicing())
+        return "The app is slicing.";
+    // The same way as a click on a recent project: asks about unsaved changes, then shows the project.
+    wxGetApp().request_open_project(path);
+    return {};
+}
+
+void OnshapePanel::notify(const std::string &level, const std::string &title, const std::string &text)
+{
+    using Level = NotificationManager::NotificationLevel;
+    const Level shown = level == "error" ? Level::ErrorNotificationLevel : level == "warning" ? Level::WarningNotificationLevel : Level::RegularNotificationLevel;
+    wxGetApp().plater()->get_notification_manager()->push_notification(NotificationType::CustomNotification, shown, title.empty() ? text : title + "\n" + text);
+}
+
+void OnshapePanel::show_update_count()
+{
+    auto     *tabs  = static_cast<Notebook *>(GetParent());
+    const int index = tabs->FindPage(this);
+    if (index != wxNOT_FOUND)
+        tabs->SetPageText(index, m_updates.total() > 0 ? wxString::Format("%s (%d)", TITLE, m_updates.total()) : wxString(TITLE));
+}
+
+// Only tells. The parts change when the user clicks Update in the tab.
+void OnshapePanel::tell(const ::Onslicer::UpdateNotice::Notice &notice)
+{
+    if (notice.count == 0)
+        return;
+    const wxString text = notice.open_project ?
+        wxString::Format(_L_PLURAL("%d part in this project has a newer version in Onshape.", "%d parts in this project have a newer version in Onshape.", notice.count), notice.count) :
+        wxString::Format(_L_PLURAL("%d linked part has a newer version in Onshape.", "%d linked parts have a newer version in Onshape.", notice.count), notice.count);
+    std::weak_ptr<bool> alive = m_alive;
+    wxGetApp().plater()->get_notification_manager()->push_notification(
+        NotificationType::CustomNotification, NotificationManager::NotificationLevel::ImportantNotificationLevel, into_u8(text), into_u8(_L("Show")),
+        [this, alive](wxEvtHandler *) {
+            if (!alive.expired())
+                later([this] { select_tab(); });
+            return true;
+        });
+}
+
+void OnshapePanel::web_check(const HostMessage &message)
+{
+    if (m_check != nullptr) {
+        answer(message.id, false, "The check is already open.");
+        return;
+    }
+    select_tab();
+    const std::string id = message.id;
+    m_check              = new WebCheckDialog(this, message.url, message.cookie, [this, id](const std::string &cookie, const std::string &user_agent) {
+        m_check = nullptr;
+        if (cookie.empty()) {
+            answer(id, false, "The check was closed.");
+            return;
+        }
+        // From here to the engine directly, so that the page never handles the cookie.
+        const EngineStatus engine = m_status;
+        if (m_cookie_sender.joinable())
+            m_cookie_sender.join();
+        nlohmann::json body = { { "cookie", cookie } };
+        if (!user_agent.empty())
+            body["userAgent"] = user_agent;
+        m_cookie_sender = std::thread([this, alive = std::weak_ptr<bool>(m_alive), engine, id, text = body.dump()] {
+            std::string reply;
+            const int   code = ::Onslicer::local_http(engine.port, "POST", "/api/host/web-check", engine.token,
+                                                    text, std::chrono::seconds(10), reply);
+            wxGetApp().CallAfter([this, alive, id, code] {
+                if (!alive.expired())
+                    answer(id, code >= 200 && code < 300, code == 409 ? "Onshape did not accept the check." : "The engine did not accept the answer.");
+            });
+        });
+    });
+    m_check->Show();
+    m_check->Raise();
+}
+
+}}} // namespace Slic3r::GUI::Onslicer

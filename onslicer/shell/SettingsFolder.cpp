@@ -1,0 +1,346 @@
+#include "SettingsFolder.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <set>
+#include <sstream>
+
+#include <boost/algorithm/string/predicate.hpp>
+#include <boost/filesystem.hpp>
+#include <boost/log/trivial.hpp>
+#include <boost/nowide/cstdlib.hpp>
+#include <boost/nowide/fstream.hpp>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <winioctl.h>
+#include <vector>
+#endif
+
+// The one switch between a settings folder of the fork's own and settings shared with the stock app.
+// ONSLICER_SETTINGS=own|shared in the environment overrides it.
+#ifndef ONSLICER_SETTINGS_DEFAULT
+#define ONSLICER_SETTINGS_DEFAULT Own
+#endif
+
+namespace Onslicer {
+
+namespace fs = boost::filesystem;
+using json   = nlohmann::json;
+
+static const char *const OWN_FOLDER_NAME = "Onslicer";
+static const char *const CONF_NAME       = "BambuStudio.conf"; // SLIC3R_APP_KEY ".conf", in both folders
+static const char *const PRESETS_NAME    = "user";             // PRESET_USER_DIR
+static const char *const PARKED_NAME     = "user.own";
+static const char *const DEFAULT_PRESETS = "default";          // DEFAULT_USER_FOLDER_NAME
+
+static std::string s_shared_preset_folder;
+
+SettingsMode parse_settings_mode(const char *value, SettingsMode default_mode)
+{
+    if (value == nullptr || *value == 0)
+        return default_mode;
+    return std::string(value) == "shared" ? SettingsMode::Shared : SettingsMode::Own;
+}
+
+SettingsFolders settings_folders(const fs::path &upstream_default, const std::string &root)
+{
+    const fs::path parent = root.empty() ? upstream_default.parent_path() : fs::path(root);
+    return { parent / OWN_FOLDER_NAME, parent / upstream_default.filename() };
+}
+
+// ---- links ----
+
+#ifdef _WIN32
+
+bool is_link(const fs::path &path)
+{
+    const DWORD attributes = ::GetFileAttributesW(path.c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+}
+
+static bool remove_link(const fs::path &path) { return ::RemoveDirectoryW(path.c_str()) != 0; }
+
+// A junction, because a symbolic link needs administrator rights or developer mode.
+static bool make_link(const fs::path &target, const fs::path &link)
+{
+    struct MountPoint
+    {
+        DWORD  tag;
+        WORD   data_length;
+        WORD   reserved;
+        WORD   substitute_offset;
+        WORD   substitute_length;
+        WORD   print_offset;
+        WORD   print_length;
+        WCHAR  path[1];
+    };
+    const std::wstring print      = fs::absolute(target).make_preferred().wstring();
+    const std::wstring substitute = L"\\??\\" + print;
+    const size_t       path_bytes = (substitute.size() + 1 + print.size() + 1) * sizeof(WCHAR);
+    const size_t       head_bytes = offsetof(MountPoint, path);
+    if (head_bytes + path_bytes > MAXIMUM_REPARSE_DATA_BUFFER_SIZE || !::CreateDirectoryW(link.c_str(), nullptr))
+        return false;
+
+    std::vector<char> buffer(head_bytes + path_bytes, 0);
+    auto             *data   = reinterpret_cast<MountPoint *>(buffer.data());
+    data->tag                = IO_REPARSE_TAG_MOUNT_POINT;
+    data->data_length        = WORD(buffer.size() - offsetof(MountPoint, substitute_offset));
+    data->substitute_length  = WORD(substitute.size() * sizeof(WCHAR));
+    data->print_offset       = WORD(data->substitute_length + sizeof(WCHAR));
+    data->print_length       = WORD(print.size() * sizeof(WCHAR));
+    std::memcpy(data->path, substitute.c_str(), data->substitute_length);
+    std::memcpy(reinterpret_cast<char *>(data->path) + data->print_offset, print.c_str(), data->print_length);
+
+    HANDLE handle = ::CreateFileW(link.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                                  FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    DWORD  returned = 0;
+    const bool ok = handle != INVALID_HANDLE_VALUE &&
+                    ::DeviceIoControl(handle, FSCTL_SET_REPARSE_POINT, buffer.data(), DWORD(buffer.size()), nullptr, 0, &returned, nullptr) != 0;
+    if (handle != INVALID_HANDLE_VALUE)
+        ::CloseHandle(handle);
+    if (!ok)
+        ::RemoveDirectoryW(link.c_str());
+    return ok;
+}
+
+#else
+
+bool is_link(const fs::path &path)
+{
+    boost::system::error_code ec;
+    return fs::is_symlink(fs::symlink_status(path, ec));
+}
+
+static bool remove_link(const fs::path &path)
+{
+    boost::system::error_code ec;
+    return fs::remove(path, ec);
+}
+
+static bool make_link(const fs::path &target, const fs::path &link)
+{
+    boost::system::error_code ec;
+    fs::create_directory_symlink(fs::absolute(target), link, ec);
+    return !ec;
+}
+
+#endif
+
+LinkResult link_presets(const SettingsFolders &folders)
+{
+    const fs::path            link   = folders.own / PRESETS_NAME;
+    const fs::path            target = folders.stock / PRESETS_NAME;
+    const fs::path            parked = folders.own / PARKED_NAME;
+    boost::system::error_code ec;
+
+    if (!fs::is_directory(target, ec)) {
+        if (is_link(link))
+            unlink_presets(folders);
+        return LinkResult::NoStockPresets;
+    }
+    if (is_link(link)) {
+        if (fs::equivalent(link, target, ec) && !ec)
+            return LinkResult::Linked;
+        if (!remove_link(link))
+            return LinkResult::Failed;
+    } else if (fs::exists(link, ec)) {
+        if (fs::exists(parked, ec)) // two sets of own presets: do not choose between them
+            return LinkResult::Failed;
+        fs::rename(link, parked, ec);
+        if (ec)
+            return LinkResult::Failed;
+    }
+    if (make_link(target, link))
+        return LinkResult::Linked;
+    if (fs::exists(parked, ec))
+        fs::rename(parked, link, ec);
+    return LinkResult::Failed;
+}
+
+void unlink_presets(const SettingsFolders &folders)
+{
+    const fs::path            link   = folders.own / PRESETS_NAME;
+    const fs::path            parked = folders.own / PARKED_NAME;
+    boost::system::error_code ec;
+    if (is_link(link))
+        remove_link(link);
+    if (!fs::exists(fs::symlink_status(link, ec)) && fs::exists(parked, ec))
+        fs::rename(parked, link, ec);
+}
+
+// ---- app settings ----
+
+static bool is_private(const std::string &section, const std::string &key)
+{
+    // Sections that make sense in one app only.
+    static const std::set<std::string> sections = { "header", "recent_projects", "upgrade",
+        // Printer credentials. The fork gets its own when the user signs in there or types them in.
+        "access_code", "user_access_code", "ip_address" };
+    static const std::set<std::string> app_keys = {
+        "version",               // decides whether upstream code deletes its plugin folder
+        "last_backup_path",      // the live backup of a running stock app: the fork would offer to restore or delete it
+        "slicer_uuid",           // identifies one installation to the cloud
+        "installed_networking",  // these two are about the plugin folder, which is not shared
+        "update_network_plugin",
+        "preset_folder",         // follows the sign-in, see shared_preset_folder()
+        "sync_user_preset",      // see import_settings()
+        "cloud_version", "cloud_software_url", "skip_version",
+        "single_instance", "window_mainframe", "window_layout"
+    };
+    if (sections.count(section) != 0)
+        return true;
+    return section == "app" && (app_keys.count(key) != 0 || boost::starts_with(key, "associate_") ||
+                                boost::starts_with(key, "helio_api_")); // key of another web service
+}
+
+// FNV-1a, 64 bit. Only to notice a change without keeping a second copy of the settings on disk.
+static std::string fingerprint(const std::string &text)
+{
+    std::uint64_t hash = 14695981039346656037ull;
+    for (const char c : text)
+        hash = (hash ^ static_cast<unsigned char>(c)) * 1099511628211ull;
+    std::ostringstream out;
+    out << std::hex << hash;
+    return out.str();
+}
+
+void import_settings(json &own, const json &stock, std::map<std::string, std::string> &seen)
+{
+    const auto is_new = [&seen](const std::string &name, const json &value) {
+        std::string  now  = fingerprint(value.dump(-1, ' ', false, json::error_handler_t::replace));
+        std::string &last = seen[name];
+        if (last == now)
+            return false;
+        last = std::move(now);
+        return true;
+    };
+
+    if (!own.is_object())
+        own = json::object();
+    for (auto section = stock.begin(); section != stock.end(); ++section) {
+        if (is_private(section.key(), {}))
+            continue;
+        if (!section->is_object()) {
+            if (is_new(section.key(), *section))
+                own[section.key()] = *section;
+            continue;
+        }
+        for (auto item = section->begin(); item != section->end(); ++item)
+            if (!is_private(section.key(), item.key()) && is_new(section.key() + "/" + item.key(), *item))
+                own[section.key()][item.key()] = *item;
+    }
+    // The stock app keeps the shared presets in step with the cloud. Two apps doing that with the same files at
+    // the same time can upload a new preset twice. The user can still turn it on in the fork.
+    if (!own["app"].contains("sync_user_preset"))
+        own["app"]["sync_user_preset"] = false;
+}
+
+static bool read_json(const fs::path &file, json &out)
+{
+    boost::nowide::ifstream in(file.string(), std::ios::binary);
+    if (!in.is_open())
+        return false;
+    std::stringstream text;
+    text << in.rdbuf();
+    const std::string all = text.str();
+    // The Windows build writes a checksum line after the JSON.
+    const size_t end = all.find_last_of('}');
+    if (end == std::string::npos)
+        return false;
+    out = json::parse(all.begin(), all.begin() + end + 1, nullptr, false);
+    return out.is_object();
+}
+
+static bool write_json(const fs::path &file, const json &value)
+{
+    const fs::path            temporary = file.string() + ".new";
+    boost::system::error_code ec;
+    {
+        boost::nowide::ofstream out(temporary.string(), std::ios::binary | std::ios::trunc);
+        out << value.dump(4, ' ', false, json::error_handler_t::replace) << "\n";
+        out.flush();
+        if (!out.good())
+            ec = boost::system::errc::make_error_code(boost::system::errc::io_error);
+    }
+    if (!ec)
+        fs::rename(temporary, file, ec);
+    if (ec) {
+        boost::system::error_code ignored;
+        fs::remove(temporary, ignored);
+        return false;
+    }
+    return true;
+}
+
+bool import_settings_file(const SettingsFolders &folders)
+{
+    boost::system::error_code ec;
+    const fs::path            own_file  = folders.own / CONF_NAME;
+    const fs::path            seen_file = folders.own / "onslicer" / "stock-settings-seen.json";
+
+    json stock, own = json::object(), seen_json;
+    if (!read_json(folders.stock / CONF_NAME, stock))
+        return false;
+    if (fs::exists(own_file, ec) && !read_json(own_file, own))
+        return false;
+
+    std::map<std::string, std::string> seen;
+    if (read_json(seen_file, seen_json))
+        for (auto item = seen_json.begin(); item != seen_json.end(); ++item)
+            if (item->is_string())
+                seen[item.key()] = item->get<std::string>();
+
+    const json before = own;
+    import_settings(own, stock, seen);
+    if (own != before && !write_json(own_file, own))
+        return false;
+    fs::create_directories(seen_file.parent_path(), ec);
+    return write_json(seen_file, json(seen));
+}
+
+std::string stock_preset_folder(const fs::path &stock)
+{
+    json conf;
+    if (!read_json(stock / CONF_NAME, conf) || !conf.contains("app") || !conf["app"].is_object())
+        return {};
+    std::string name = conf["app"].value("preset_folder", json("")).is_string() ? conf["app"].value("preset_folder", std::string()) : std::string();
+    if (name.empty())
+        name = DEFAULT_PRESETS;
+    boost::system::error_code ec;
+    if (name == "." || name == ".." || name.find_first_of("/\\") != std::string::npos || !fs::is_directory(stock / PRESETS_NAME / name, ec))
+        return {};
+    return name;
+}
+
+// ---- app start ----
+
+std::string prepare_settings_folder(const std::string &upstream_default)
+{
+    const char           *root    = boost::nowide::getenv("ONSLICER_SETTINGS_ROOT");
+    const SettingsMode    mode    = parse_settings_mode(boost::nowide::getenv("ONSLICER_SETTINGS"), SettingsMode::ONSLICER_SETTINGS_DEFAULT);
+    const SettingsFolders folders = settings_folders(upstream_default, root == nullptr ? std::string() : std::string(root));
+
+    s_shared_preset_folder.clear();
+    try {
+        fs::create_directories(folders.own);
+        if (mode == SettingsMode::Own)
+            unlink_presets(folders);
+        else if (link_presets(folders) == LinkResult::Linked) {
+            s_shared_preset_folder = stock_preset_folder(folders.stock);
+            import_settings_file(folders);
+        }
+    } catch (const std::exception &) {
+        // The log is not open yet. The fork starts with what is in its own folder.
+    }
+    return folders.own.string();
+}
+
+const std::string &shared_preset_folder() { return s_shared_preset_folder; }
+
+} // namespace Onslicer

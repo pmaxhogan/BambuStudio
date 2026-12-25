@@ -1,0 +1,17 @@
+# Fork shell: settings folder, helper process, host bridge. Headless, without libslic3r.
+add_executable(onslicer_shell_tests
+    ../../libslic3r/cut_mesh_catch_main.cpp
+    test_bridge.cpp
+    test_engine_host.cpp
+    test_link_file.cpp
+    test_settings_folder.cpp
+    test_update_notice.cpp
+    test_user_names.cpp
+    )
+target_link_libraries(onslicer_shell_tests PRIVATE test_common onslicer_shell)
+add_dependencies(onslicer_shell_tests onslicer_stub_engine)
+target_compile_definitions(onslicer_shell_tests PRIVATE
+    "ONSLICER_STUB_ENGINE=\"$<TARGET_FILE:onslicer_stub_engine>\""
+    "ONSLICER_PROTOCOL_FILE=\"${CMAKE_SOURCE_DIR}/onslicer/bridge/protocol.json\"")
+set_property(TARGET onslicer_shell_tests PROPERTY FOLDER "tests")
+add_test(NAME onslicer_shell_tests COMMAND onslicer_shell_tests ${CATCH_EXTRA_ARGS})
