@@ -1,5 +1,6 @@
 // What the app does around a cut and a reload, without the app.
 #include "recut_utils.hpp"
+#include "../changed_part_cases.hpp"
 
 #include "libslic3r/onslicer/RecutReload.hpp"
 #include "libslic3r/Utils.hpp"
@@ -488,4 +489,110 @@ TEST_CASE("How much a part that was not cut changed", "[recut][reload][same_part
     const CR::SourceChange shifted = CR::compare_source(size(20.), moved(size(20.), Vec3d(0., 0., 5.)), linked);
     CHECK(shifted.moved);
     CHECK_FALSE(shifted.reason);
+}
+
+TEST_CASE("The table of changed parts that is shared with onslicer-cli", "[recut][reload][same_part]")
+{
+    for (const ChangedPart::Case &c : ChangedPart::cases()) {
+        INFO(c.name);
+        CR::Options linked;
+        linked.same_part = true;
+        CHECK(CR::compare_source(c.before, c.after, linked).level == c.uncut);
+
+        for (bool extra_void : { false, true }) {
+            // A void does not make a part of one body two.
+            auto with_void = [&](indexed_triangle_set part) {
+                if (extra_void) {
+                    const Vec3d          at = c.cut + Vec3d(4., 0., 0.);
+                    indexed_triangle_set in = box(at - Vec3d(0.5, 0.5, 0.5), at + Vec3d(0.5, 0.5, 0.5));
+                    its_flip_triangles(in);
+                    its_merge(part, in);
+                }
+                return part;
+            };
+            Project      project;
+            ModelObject *object = project.import("part", { with_void(c.before) });
+            CR::CutCall  call;
+            call.C          = plane_at(c.cut, rotation_to(Vec3d(1., 0.02, 0.01).normalized()));
+            call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+            int op          = -1;
+            project.cut(object, call, op);
+            REQUIRE(project.recorded.can_refresh);
+            const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", c.after } }, linked);
+            std::string           why;
+            for (const CR::Finding &f : plan.findings)
+                why += std::string(CR::to_string(f.reason)) + " " + std::to_string(int(f.level)) + " " + std::to_string(f.value) + "\n";
+            INFO(why << (extra_void ? "with a void" : ""));
+            if (!extra_void)
+                CHECK(plan.level == c.pieces);
+            if (c.pieces != Level::Ask)
+                continue;
+            // "Apply anyway" makes the cut.
+            const CR::Options     insist = CR::overridden(linked, plan, Level::Ask);
+            const CR::RefreshPlan again  = CR::plan_refresh(project.model, project.recipe, { { "part#0", c.after } }, insist);
+            CHECK(again.pieces.size() == 2);
+            CHECK(again.level == Level::Warn);
+            CHECK(CR::apply_refresh(project.model, project.recipe, again, insist).ok);
+            double volume = 0.;
+            for (const LivePiece &p : live_pieces(project))
+                volume += CR::mesh_volume(p.volume->mesh().its);
+            CHECK(volume == Approx(CR::mesh_volume(c.after)).epsilon(1e-3));
+        }
+    }
+}
+
+TEST_CASE("A body that is found by its shape when it has another size", "[recut][reload][same_part]")
+{
+    // The project has one body of a file with several.
+    const indexed_triangle_set mine = bracket(), other = moved(make_shape(4), { 200., 0., 0. });
+    auto file = [](std::vector<indexed_triangle_set> bodies) {
+        indexed_triangle_set out;
+        for (const indexed_triangle_set &b : bodies)
+            its_merge(out, b);
+        return out;
+    };
+    Project      project;
+    ModelObject *object = project.import("part", { mine });
+    project.files["part#0"] = file({ other, mine });
+    CR::CutCall call;
+    call.C          = plane_at({ 42., 25., 6. }, rotation_to(Vec3d::UnitX()));
+    call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+    int op          = -1;
+    project.cut(object, call, op);
+    REQUIRE(project.recorded.can_refresh);
+    REQUIRE_FALSE(project.recipe.journal.solids[0].whole_file);
+    CR::Options linked;
+    linked.same_part  = true;
+    linked.moved_part = CR::MovedPart::KeepPlane;
+    auto plan = [&](const indexed_triangle_set &now, const CR::Options &options) { return CR::plan_refresh(project.model, project.recipe, { { "part#0", now } }, options); };
+
+    for (double by : { 1.45, 1.6, 2. }) {
+        INFO("scaled by " << by);
+        const auto now = ChangedPart::scaled(file({ other, mine }), by);
+        const auto one = ChangedPart::scaled(mine, by);
+        for (const auto &given : { now, one }) {
+            const CR::RefreshPlan first = plan(given, linked);
+            CHECK(first.has(Reason::LargeChange));
+            CHECK_FALSE(first.has(Reason::BodyNotFound));
+            CHECK_FALSE(first.has(Reason::BodyMissing));
+            REQUIRE(first.solids.size() == 1);
+            CHECK(CR::mesh_volume(first.solids[0].mesh) == Approx(CR::mesh_volume(one)).epsilon(1e-3));
+        }
+        // Around its own center the part still meets the cut.
+        CHECK(plan(one, linked).level == Level::Ask);
+        CHECK(plan(one, CR::overridden(linked, plan(one, linked), Level::Ask)).pieces.size() == 2);
+        // By name only it stays refused.
+        CHECK(plan(now, {}).level == Level::Refuse);
+    }
+    // Two look alike, or none does: refused in words, and "anyway" does not help.
+    const auto twice = ChangedPart::scaled(mine, 2.);
+    for (const auto &now : { file({ twice, moved(twice, { 300., 0., 0. }) }), file({ moved(make_shape(1), { 300., 0., 0. }), moved(make_shape(2), { 500., 0., 0. }) }) }) {
+        const CR::RefreshPlan none = plan(now, linked);
+        CHECK(none.level == Level::Refuse);
+        CHECK(none.has(Reason::BodyNotFound));
+        const CR::Question q = CR::question(none, project.recipe);
+        CHECK(q.ask == Ask::Refuse);
+        CHECK(q.text.find("which body") != std::string::npos);
+        CHECK(plan(now, CR::overridden(linked, none)).level == Level::Refuse);
+    }
 }

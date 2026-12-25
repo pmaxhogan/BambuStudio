@@ -163,7 +163,9 @@ void Planner::plan_file(const std::string &name, const indexed_triangle_set &giv
                 next.size_new = used_bounding_box(next.mesh).size();
                 if (solid.whole_file && picked.new_bodies > 0)
                     find(Reason::NewBodies, i, -1, -1, picked.new_bodies);
-                if (picked.missing_bodies > 0)
+                if (next.mesh.indices.empty())
+                    find(Reason::BodyNotFound, i);
+                else if (picked.missing_bodies > 0)
                     find(Reason::BodyMissing, i, -1, -1, picked.missing_bodies);
             }
             const bool same = content_id(next.mesh) == last.id && next.follow == last.follow &&
@@ -461,6 +463,8 @@ SourceChange compare_source(const indexed_triangle_set &old_file, const indexed_
         out.reason = f->reason;
         // Nothing depends on the old shape of an uncut part, so there is nothing to decide.
         out.level  = f->reason == Reason::LargeChange ? std::min(f->level, Level::Warn) : f->level;
+        if (f->reason == Reason::SurfaceChanged && options.same_part)
+            out.level = Level::Silent; // that is about cuts
     }
     return out;
 }
