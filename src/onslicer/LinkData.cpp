@@ -145,6 +145,16 @@ bool LinkData::has_known_a_part(int link) const
     return any("guids") || any("pieces") || any("not_this");
 }
 
+void LinkData::set_left(int link, const Json &pieces)
+{
+    Json &bind = object_at(this->link(link), "bind");
+    if (pieces.empty())
+        bind.erase("left");
+    else
+        bind["left"] = pieces;
+}
+const Json &LinkData::left(int link) const { return child(child(m_data.at("links").at(size_t(link)), "bind"), "left"); }
+
 void LinkData::forget_parts(int link)
 {
     Json &bind = object_at(this->link(link), "bind");
@@ -206,6 +216,10 @@ bool LinkData::inherit_binding(const LinkData &before)
                 link(i)["bind"] = bind;
                 any             = true;
                 continue;
+            }
+            if (bind.contains("left") && link(i)["bind"].is_object() && !link(i)["bind"].contains("left")) {
+                link(i)["bind"]["left"] = bind["left"];
+                any                     = true;
             }
             for (const Json &guid : child(bind, "not_this"))
                 if (guid.is_string() && !is_not_this(i, guid.get<std::string>())) {
