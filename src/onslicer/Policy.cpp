@@ -150,6 +150,7 @@ const std::map<std::string, std::string> &Findings::default_levels()
             { "connectors-unchecked", "warn" },   // of a cut that was read off the pieces
             { "split-part", "refuse" },           // a body of a mesh that was split, which would become the whole mesh
             { "split-part-left", "warn" },        // the same, but it was not asked for and stays as it is
+            { "cut-body-replaced", "refuse" },    // a body of a split is gone and another one is new; maybe it is the same one
             { "nested-part", "refuse" },          // components of components
             { "old-mesh-differs", "refuse" },     // the old mesh file is not the mesh in the project
             { "center-unverified", "refuse" },    // see Policy::old_center
