@@ -505,6 +505,29 @@ TEST_CASE("Equal bodies of an old split cannot be told apart", "[recut][split][i
     CHECK((!adopted.can_refresh || s.plan(box({ 0., 0., 0. }, { 10., 10., 14. }) + box({ 50., 0., 0. }, { 60., 10., 12. })).has(Reason::InferredAmbiguous)));
 }
 
+// The assembly view has places of its own for the parts, around the same centered mesh.
+TEST_CASE("Parts keep their place in the assembly view", "[recut][split]")
+{
+    Split              s;
+    const Transform3d  apart = Geometry::translation_transform({ 7., 90., 3. }) * Eigen::AngleAxisd(0.4, Vec3d::UnitZ()) * Eigen::Scaling(Vec3d(1.5, 1.5, 1.5));
+    const auto         corner = [](const ModelVolume &v) { return Vec3d(v.get_assemble_transformation().get_matrix() * v.mesh().bounding_box().min); };
+    const bool         posed  = GENERATE(true, false);
+    if (posed)
+        for (ModelVolume *v : s.parts)
+            v->set_assemble_from_transform(apart * v->get_matrix());
+    const Vec3d block_at = corner(*s.parts[0]), ell_at = corner(*s.parts[1]);
+    const CR::RefreshPlan plan = s.plan(all_of({ block(26.), ell(), post(), box({ 0., 50., 0. }, { 12., 60., 9. }) }));
+    REQUIRE(s.apply(plan).ok);
+    REQUIRE(s.object->volumes.size() == 4);
+    CHECK((corner(*s.parts[0]) - block_at).norm() < 1e-4);
+    CHECK((corner(*s.parts[1]) - ell_at).norm() < 1e-4);
+    const auto fresh = std::find_if(s.object->volumes.begin(), s.object->volumes.end(), [&](const ModelVolume *v) { return std::count(s.parts.begin(), s.parts.end(), v) == 0; });
+    REQUIRE(fresh != s.object->volumes.end());
+    // 50 mm behind the corner of the block, as in the file.
+    CHECK((corner(**fresh) - (block_at + (posed ? apart.linear() : Matrix3d(Matrix3d::Identity())) * Vec3d(0., 50., 0.))).norm() < 1e-4);
+    CHECK((*fresh)->is_assemble_initialized() == posed);
+}
+
 // ---- Parts of a split without a record -----------------------------------------------------
 
 namespace {

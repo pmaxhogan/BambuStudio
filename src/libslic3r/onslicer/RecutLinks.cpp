@@ -716,7 +716,7 @@ static bool swap_mesh(ModelVolume &v, const indexed_triangle_set &file, const Ve
         return false;
     prepared.mesh = TriangleMesh(translated(file, -c_new));
     v.commit_mesh_keep_paint(std::move(prepared));
-    v.set_transformation(v.get_matrix() * translation_transform(c_new - c_old));
+    shift_volume(v, c_new - c_old);
     v.source.mesh_offset = c_new;
     v.source.input_file  = path; // for a later cut, or "Reload from disk"
     v.calculate_convex_hull();
