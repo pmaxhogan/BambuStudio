@@ -72,9 +72,8 @@ OnshapePanel::OnshapePanel(wxWindow *parent) : wxPanel(parent), m_timer(this)
     SetSizer(sizer);
     show_text(_L("Starting..."), false);
 
-    const char *test_script = boost::nowide::getenv("ONSLICER_BRIDGE_SCRIPT");
-    if (test_script != nullptr && !uses_normal_settings_folder())
-        m_test_script = test_script;
+    if (test_script() != nullptr)
+        m_test_script = test_script();
 
     m_dark = wxGetApp().dark_mode();
     Bind(wxEVT_TIMER, [this](wxTimerEvent &) { on_timer(); });
@@ -130,6 +129,9 @@ void OnshapePanel::start_engine()
             later([this, count] {
                 m_engine_counts = true;
                 show_updates(count);
+                if (count.to_front > m_to_front)
+                    come_to_front();
+                m_to_front = count.to_front;
             });
         });
     }
@@ -141,7 +143,10 @@ void OnshapePanel::on_engine(const EngineStatus &status)
     m_status     = status;
     m_page_ready = false;
     switch (status.state) {
-    case EngineStatus::Starting: show_text(_L("Starting..."), false); break;
+    case EngineStatus::Starting:
+        m_to_front = 0; // each engine counts from 0
+        show_text(_L("Starting..."), false);
+        break;
     case EngineStatus::Failed:
         BOOST_LOG_TRIVIAL(error) << "onslicer: engine failed: " << status.message;
         show_text(_L("The Onshape part of the app does not run.") + "\n" + from_u8(status.message), true);
@@ -306,8 +311,7 @@ void OnshapePanel::handle(const HostMessage &message)
         break;
     case HostMessage::Notify: notify(message.level, message.title, message.text); break;
     case HostMessage::Focus:
-        select_tab();
-        wxGetApp().plater()->bring_instance_forward();
+        come_to_front();
         break;
     case HostMessage::UpdatesAvailable:
         // The page stands still while the tab is hidden. So this counts only with an engine that cannot tell by itself.
@@ -375,7 +379,7 @@ void OnshapePanel::test_action(const std::string &id, const std::string &action)
             message["value"] = nullptr;
     }
     if (action == "updates")
-        message["value"] = { { "fromEngine", m_engine_counts }, { "total", m_updates.total() }, { "active", wxGetApp().IsActive() } };
+        message["value"] = { { "fromEngine", m_engine_counts }, { "total", m_updates.total() }, { "toFront", m_to_front }, { "tabShown", IsShown() }, { "active", wxGetApp().IsActive() } };
     send(message);
 }
 
@@ -395,6 +399,12 @@ void OnshapePanel::select_tab()
     const int index = tabs->FindPage(this);
     if (index != wxNOT_FOUND)
         tabs->SetSelection(index);
+}
+
+void OnshapePanel::come_to_front()
+{
+    select_tab();
+    wxGetApp().plater()->bring_instance_forward();
 }
 
 std::string OnshapePanel::open_project(const std::string &path)

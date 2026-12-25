@@ -24,4 +24,5 @@ The script is the body of an async function. It can use:
     await send('host.openProject', {path: '/tmp/test/p.3mf'});
     log(await opened);
 
-A dialog of the app still needs a click, and an answer that waits for it ends with `no answer`.
+The app does not offer to restore the last project, and it closes without a question about unsaved changes. Any other
+dialog of the app still needs a click, and an answer that waits for it ends with `no answer`.

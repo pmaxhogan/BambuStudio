@@ -167,9 +167,13 @@ TEST_CASE("The engine is told the open project and asked for newer parts", "[eng
     };
     const auto wait_total = [&](int total) {
         std::unique_lock<std::mutex> lock(fixture.mutex);
-        counts.clear();
         REQUIRE(fixture.changed.wait_for(lock, std::chrono::seconds(20), [&] { return !counts.empty() && counts.back().total == total; }));
         return counts.back();
+    };
+
+    const auto forget = [&] {
+        std::lock_guard<std::mutex> lock(fixture.mutex);
+        counts.clear();
     };
 
     SECTION("also after it was started again")
@@ -180,7 +184,10 @@ TEST_CASE("The engine is told the open project and asked for newer parts", "[eng
         CHECK(wait_total(0).projects.empty());
         host.set_project(path, false, true);
         CHECK(wait_total(1).projects == std::map<std::string, int>{ { path, 1 } });
+        std::this_thread::sleep_for(milliseconds(200));
+        CHECK(counts.size() == 2); // the same answer comes once
         const EngineStatus first = host.status();
+        forget();
         get(first, "/crash", first.token);
         fixture.wait(EngineStatus::Running, 2);
         CHECK(wait_total(1).projects.size() == 1);

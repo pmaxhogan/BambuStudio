@@ -19,11 +19,14 @@ in the settings folder.
 | resources/web/helio/js/index.js | IsInSlicer | `Onslicer` in place of `BBL-Slicer` | The bundled pages only talk to an app that they know by its user agent. |
 | resources/web/include/globalapi.js | IsInSlicer | `Onslicer` in place of `BBL-Slicer` | The bundled pages only talk to an app that they know by its user agent. |
 | resources/web/login/js/globalapi.js | IsInSlicer | `Onslicer` in place of `BBL-Slicer` | The bundled pages only talk to an app that they know by its user agent. |
+| src/BambuStudio.cpp | CLI::print_help | `Usage: onslicer` in place of `Usage: bambu-studio` | Own name. |
 | src/CMakeLists.txt | - | last line: `include(${CMAKE_SOURCE_DIR}/onslicer/update/app.cmake)` | Builds onslicer-updater and puts it next to the app's program. |
 | src/CMakeLists.txt | - | `add_subdirectory(onslicer)` | Builds onslicer-cli, the tool for projects that are not open. After add_subdirectory(libslic3r). |
 | src/libslic3r/CMakeLists.txt | - | `include(onslicer/sources.cmake)` | Adds src/libslic3r/onslicer to the library. Before add_library(). |
 | src/libslic3r/Model.cpp | Model::get_backup_path | one line that adds a number to the name of the folder | The name has the time in seconds only. Two new projects in one second got one folder, while another thread was still removing it: "Directory not empty", and at the start a crash in the box with that message. Test: tests/onslicer/model. |
 | src/libslic3r/libslic3r.h | - | `SLIC3R_APP_FULL_NAME "Onslicer"` | Name in dialog titles and the About box. SLIC3R_APP_NAME and SLIC3R_APP_KEY stay, because project files and G-code depend on them. |
+| src/libslic3r/libslic3r.h | - | `SLIC3R_APP_FULL_NAME "Onslicer"` | Name in dialog titles and the About box. SLIC3R_APP_NAME and SLIC3R_APP_KEY stay, because project files and G-code depend on them. |
+| src/libslic3r/Model.cpp | Model::get_backup_path | one line that adds a number to the name of the folder | The name has the time in seconds only. Two new projects in one second got one folder, while another thread was still removing it: "Directory not empty", and at the start a crash in the box with that message. Measured: 63 to 94 failures in 300 tries, 0 with this line. Test: tests/onslicer/model. Drop it when upstream fixes this. |
 | src/libslic3r/utils.cpp | user_path_layout | `Onslicer/user` in the macOS and Windows folder names | The log masks the user id by its position in the path. |
 | src/slic3r/CMakeLists.txt | - | `include(GUI/onslicer/sources.cmake)` | Adds src/slic3r/GUI/onslicer to the GUI library. Before add_library(). |
 | src/slic3r/GUI/DeviceManager.cpp | MachineObject::command_start_extrusion_cali, command_start_pa_calibration, command_start_flow_ratio_calibration | `if (Slic3r::Onslicer::refuse_print("<function>")) return -1;` first | Second lock: these three commands print a calibration. The filament sync does not pass here. |
