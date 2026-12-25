@@ -116,7 +116,9 @@ struct Options
     double stayed_distance { 0.01 };         // "where it was" for the above
     // Of the faces that look along the move, and of those that look against it, this share has to arrive:
     double moved_min_landed { 0.1 };         // when both ends of the part went the same way
-    double moved_clear_landed { 0.8 };       // when they did not: a part that grew to both sides looks almost like this
+    // When they did not. A part that got thicker on both sides looks like one that moved and got longer at one end, so
+    // with 0 the user is asked about both. 0.8: such a part is taken as grown, without a question.
+    double moved_clear_landed { 0. };
     double body_min_agreement { 0.5 };       // share of the surface of a body that is on the old solid, to be part of it
     // Tolerances of the geometry
     double plane_snap { 0.0015 };            // vertices this close to a plane are moved onto it, see clip()
