@@ -7,9 +7,11 @@
 #                                             the next try, 3 = gave up, 1 = not dropped
 #   lost-runner.sh quiet <run id> <attempt>   call it last, in the run itself: if only
 #                                             dropped jobs are missing and another try
-#                                             follows, end the run as cancelled. A failed
-#                                             run would send an email, and that every hour
-#   lost-runner.sh retry                      run the dropped jobs again (hourly, from
+#                                             follows, start onslicer-retry-lost-runner.yml,
+#                                             which waits, and end the run as cancelled. A
+#                                             failed run would send an email, and that every
+#                                             hour
+#   lost-runner.sh retry                      run the dropped jobs again (from
 #                                             onslicer-retry-lost-runner.yml)
 #
 # A retry repeats only the jobs that are missing; finished ones keep their results and zips.
@@ -19,6 +21,7 @@ set -euo pipefail
 # One try per hour, so about 48 hours. GitHub allows 50 re-runs of a run.
 MAX_ATTEMPTS=48
 MAX_ATTEMPTS_OTHER=6 # other branches than onslicer
+WAIT_MINUTES=55
 repo=$GITHUB_REPOSITORY
 
 # Names of the jobs that never got a runner.
@@ -70,6 +73,10 @@ cmd_quiet() {
     return
   fi
   if (cmd_state "$run" "$attempt"); then
+    # GITHUB_TOKEN may start a workflow this way, but not through other events. If it fails,
+    # the clock of that workflow is left.
+    gh workflow run onslicer-retry-lost-runner.yml --repo "$repo" -f "wait=$WAIT_MINUTES" ||
+      echo "::warning::The next try could not be planned. The hourly one is left."
     gh run cancel "$run" --repo "$repo"
     sleep 240 # this job is part of the run and ends with it
   fi
