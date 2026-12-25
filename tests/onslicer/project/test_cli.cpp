@@ -1,34 +1,12 @@
 // The exit codes, which other programs rely on.
 #include <catch2/catch.hpp>
 
-#include "fixtures.hpp"
+#include "cli.hpp"
 
 #include "onslicer/Files.hpp"
 #include "onslicer/Inspect.hpp"
 
-#include <boost/process.hpp>
-
 using namespace Fixtures;
-
-namespace {
-
-struct Run
-{
-    int  code;
-    Json json;
-};
-
-Run run(std::vector<std::string> args, const Folder &folder)
-{
-    args.insert(args.end(), { "--temp-dir", folder.folder("tmp") });
-    boost::process::ipstream out;
-    boost::process::child    child(ONSLICER_CLI, boost::process::args(args), boost::process::std_out > out, boost::process::std_err > boost::process::null);
-    const std::string        text{ std::istreambuf_iterator<char>(out), std::istreambuf_iterator<char>() };
-    child.wait();
-    return { child.exit_code(), Json::parse(text) };
-}
-
-} // namespace
 
 TEST_CASE("The exit code tells the outcome", "[onslicer][cli]")
 {
