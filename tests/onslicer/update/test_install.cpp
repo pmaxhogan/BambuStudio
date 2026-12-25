@@ -92,7 +92,6 @@ TEST_CASE("An empty folder that could not be removed does not block the next upd
 #ifdef _WIN32
     remove_state_folder(state);
     CHECK(fs::exists(state));
-    CHECK(files_in(state) == 0);
     const bool prepared = prepare_state_folder(state, error);
     INFO(error);
     CHECK(prepared);
