@@ -202,6 +202,19 @@ Picked pick_bodies(const indexed_triangle_set &old_solid, const indexed_triangle
         if (std::any_of(ours.begin(), ours.end(), [](char c) { return c != 0; }))
             break;
     }
+    // Nothing is where it was. The caller says that it is the part all the same, so the only body is it, or else the only
+    // one with the same shape. That it changed a lot is another question.
+    if (options.same_part && !all && std::none_of(ours.begin(), ours.end(), [](char c) { return c != 0; })) {
+        std::vector<size_t> alike;
+        for (size_t i = 0; i < now.size(); ++i)
+            if (now.size() == 1 || stretched_fit(old_solid, now[i].mesh, options.fit_distance) >= options.min_fit)
+                alike.push_back(i);
+        if (alike.size() == 1) {
+            out.solid      = normalized(now[alike.front()].mesh);
+            out.new_bodies = int(now.size()) - 1;
+            return out;
+        }
+    }
     indexed_triangle_set matched;
     for (size_t i = 0; i < now.size(); ++i) {
         if (ours[i])
