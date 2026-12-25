@@ -864,6 +864,28 @@ TEST_CASE("A part that is known by its link is never refused for a large change"
         // To insist on the size does not say where the cut should be.
         CHECK(CR::question(plan(now, CR::overridden(linked, both)), app.recipe).ask == Ask::Choose);
     }
+    SECTION("moved past the cut: staying is impossible, moving along is not")
+    {
+        const auto            now  = moved(box({ 0., 0., 0. }, { 40., 30., 20. }), Vec3d(60. * (Rng(3).rotation() * Vec3d::UnitZ())));
+        const CR::RefreshPlan both = plan(now, linked);
+        std::string           why;
+        for (const CR::Finding &f : both.findings)
+            why += std::string(" ") + CR::to_string(f.reason) + " " + CR::to_string(f.level);
+        INFO(why);
+        REQUIRE(both.level == Level::Refuse);
+        CHECK(CR::question(both, app.recipe).ask == Ask::Choose);
+        CR::Options stay = linked, follow = linked;
+        stay.moved_part   = CR::MovedPart::KeepPlane;
+        follow.moved_part = CR::MovedPart::FollowPart;
+        const CR::RefreshPlan kept = plan(now, stay), followed = plan(now, follow);
+        const CR::Choice      c    = CR::choice(kept, followed, app.recipe);
+        CHECK(c.possible);
+        CHECK(c.keep.find("Not possible: ") != std::string::npos);
+        CHECK(c.follow.find("Not possible: ") == std::string::npos);
+        CHECK(CR::question(kept, app.recipe).ask == Ask::Refuse);
+        CHECK(followed.can_apply());
+        CHECK_FALSE(CR::choice(kept, kept, app.recipe).possible);
+    }
     SECTION("no part on one side of the cut: impossible, and the reason says so")
     {
         CR::Options stay = linked;

@@ -153,7 +153,7 @@ std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const inde
         }
         return true;
     };
-    auto read = [&](Transform3d to_cad) -> std::optional<Inferred> {
+    auto read = [&](Transform3d to_cad, std::vector<size_t> *used = nullptr) -> std::optional<Inferred> {
         if (!refine(to_cad, piece_points))
             return {};
         Inferred out;
@@ -193,11 +193,16 @@ std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const inde
 
         // The planes say nothing about other bodies of the file: only those that show in the piece were cut.
         const size_t whole = source.indices.size();
+        if (used)
+            used->clear();
         if (bodies.size() > 1) {
-            for (const indexed_triangle_set &body : bodies) {
-                const indexed_triangle_set part = clip(body, cell, options.plane_snap);
-                if (!part.indices.empty() && surface_agreement(part, in_cad, 0.05) >= options.body_min_agreement)
-                    its_merge(out.solid, body);
+            for (size_t b = 0; b < bodies.size(); ++b) {
+                const indexed_triangle_set part = clip(bodies[b], cell, options.plane_snap);
+                if (!part.indices.empty() && surface_agreement(part, in_cad, 0.05) >= options.body_min_agreement) {
+                    its_merge(out.solid, bodies[b]);
+                    if (used)
+                        used->push_back(b);
+                }
             }
             out.solid = normalized(std::move(out.solid));
         } else
@@ -216,12 +221,13 @@ std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const inde
     std::stable_sort(distinct.begin(), distinct.end(), [&](const Transform3d &a, const Transform3d &b) { return std::lround(turn_of(a) * 10.) < std::lround(turn_of(b) * 10.); });
     constexpr size_t        MostTries = 16; // each costs a cut and a comparison
     std::optional<Inferred> out;
+    std::vector<size_t>     own_bodies; // those that `out` was cut from
     size_t                  first = 0;
     for (; first < std::min(distinct.size(), MostTries); ++first)
-        if (out = read(distinct[first]); out && out->reproduced)
+        if (out = read(distinct[first], &own_bodies); out && out->reproduced)
             break;
     if (!out || !out->reproduced) {
-        out = read(best);
+        out = read(best, &own_bodies);
         if (!out || !out->reproduced)
             return out;
         first = size_t(std::find_if(distinct.begin(), distinct.end(), [&best](const Transform3d &t) { return t.matrix() == best.matrix(); }) - distinct.begin());
@@ -255,7 +261,12 @@ std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const inde
         }
         return on;
     };
-    const std::set<size_t> own_bodies = bodies.size() > 1 ? bodies_at(distinct[first]) : std::set<size_t>();
+    // Where two bodies touch, a corner is on both. So a pose is at another body only when the own ones do not explain it.
+    auto is_elsewhere = [&](const Transform3d &to_cad) {
+        return std::any_of(sample.begin(), sample.end(), [&](const Vec3d &p) {
+            return std::none_of(own_bodies.begin(), own_bodies.end(), [&](size_t b) { return distance_to(bodies[b], body_trees[b], to_cad * p) < 0.05; });
+        });
+    };
 
     struct Group { Cell planes; std::vector<Transform3d> poses; };
     std::vector<Group>              groups { { out->view.cells.front(), { distinct[first] } } };
@@ -267,19 +278,18 @@ std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const inde
         Transform3d pose = distinct[i];
         if (i == first || !refine(pose, sample))
             continue;
-        if (bodies.size() > 1)
-            if (const std::set<size_t> on = bodies_at(pose); on != own_bodies) {
-                // A turn is no hint here, so those before the first one count as well. After one that fits, or a few that
-                // do not, the rest is the same symmetry again.
-                int &tried_here = elsewhere[on];
-                if (tried_here >= 0 && tried_here < 4 && out->equal_bodies < int(MostTries)) {
-                    const std::optional<Inferred> other = read(pose);
-                    const bool                    fits  = other && other->reproduced && (other->solid.indices != out->solid.indices || other->solid.vertices != out->solid.vertices);
-                    out->equal_bodies += fits;
-                    tried_here = fits ? -1 : tried_here + 1;
-                }
-                continue;
+        if (bodies.size() > 1 && is_elsewhere(pose)) {
+            // A turn is no hint here, so those before the first one count as well. After one that fits, or a few that do not,
+            // the rest is the same symmetry again.
+            int &tried_here = elsewhere[bodies_at(pose)];
+            if (tried_here >= 0 && tried_here < 4 && out->equal_bodies < int(MostTries)) {
+                const std::optional<Inferred> other = read(pose);
+                const bool                    fits  = other && other->reproduced && (other->solid.indices != out->solid.indices || other->solid.vertices != out->solid.vertices);
+                out->equal_bodies += fits;
+                tried_here = fits ? -1 : tried_here + 1;
             }
+            continue;
+        }
         if (i < first || i >= full)
             continue;
         const Cell planes = planes_at(pose);
