@@ -59,6 +59,7 @@ private:
 // False when the piece depends on a cut with Mode::Unsupported; `op` is then that cut.
 bool                 has_view(const Journal &journal, int &op, int output);
 View                 derive_view(const Journal &journal, int op, int output);
+// Bodies that touch are clipped one by one when their common outline cannot be capped.
 indexed_triangle_set clip(const indexed_triangle_set &mesh, const Cell &cell, double snap = Options().plane_snap);
 // The piece in its OUT frame, not centered. `solid` is in the CAD frame.
 indexed_triangle_set apply_view(const View &view, const indexed_triangle_set &solid, double snap = Options().plane_snap);
@@ -66,6 +67,11 @@ Transform3d          plane_frame(const HalfSpace &h); // CAD -> frame with the p
 Cell                 faces_in_out(const View &view);  // the planes of a view in its OUT frame
 
 // ---- Sources and solids --------------------------------------------------------------------
+
+// Connected surfaces. Unlike its_split() it keeps bodies apart that share edges or faces.
+std::vector<indexed_triangle_set> split_shells(const indexed_triangle_set &its);
+// Closed bodies, each with the voids inside it.
+std::vector<indexed_triangle_set> split_solid(const indexed_triangle_set &its);
 
 struct Located
 {

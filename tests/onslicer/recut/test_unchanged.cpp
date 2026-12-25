@@ -1,6 +1,8 @@
 // The source did not change: does the record explain every piece the upstream cut made?
 #include "recut_utils.hpp"
 
+#include "libslic3r/TriangleMeshSlicer.hpp"
+
 #include <cstdio>
 
 using namespace RecutTest;
@@ -323,4 +325,103 @@ TEST_CASE("A dovetail piece is not one half-space of the source", "[recut][negat
         CHECK(naive.max_dev > 1.);
         CHECK(cells.within(1e-3, 1e-4));
     }
+}
+
+TEST_CASE("Bodies that share faces or edges are told apart", "[recut][unchanged]")
+{
+    const indexed_triangle_set cube = box({ 0., 0., 0. }, { 10., 10., 10. });
+    struct Neighbor { Vec3d shift; const char *what; };
+    for (const Neighbor &n : { Neighbor { { 10., 0., 0. }, "face" }, Neighbor { { 10., 10., 0. }, "edge" }, Neighbor { { 10., 10., 10. }, "corner" }, Neighbor { { 15., 0., 0. }, "nothing" } }) {
+        INFO(n.what);
+        const std::vector<indexed_triangle_set> shells = CR::split_shells(together(cube, moved(cube, n.shift)));
+        REQUIRE(shells.size() == 2);
+        for (const indexed_triangle_set &shell : shells) {
+            CHECK(its_num_open_edges(shell) == 0);
+            CHECK(CR::mesh_volume(shell) == Approx(1000.));
+        }
+    }
+    // A bore and the pin that fills it, and a stack of plates.
+    const indexed_triangle_set pin   = moved(its_make_cylinder(3., 10., PI / 12.), Vec3d(5., 5., 0.));
+    indexed_triangle_set       plates;
+    double                     volume = 0.;
+    for (int i = 0; i < 5; ++i)
+        plates = together(plates, moved(cube, Vec3d(0., 0., 10. * i)));
+    CHECK(CR::split_shells(plates).size() == 5);
+    for (const indexed_triangle_set &shell : CR::split_shells(together(cube - pin, pin))) {
+        CHECK(CR::mesh_volume(shell) > 100.);
+        volume += CR::mesh_volume(shell);
+    }
+    CHECK(volume == Approx(1000.));
+}
+
+TEST_CASE("Bodies that touch or overlap give closed pieces", "[recut][unchanged]")
+{
+    // Outlines that overlap or share part of an edge can leave edges with three faces when they are triangulated together.
+    const indexed_triangle_set base = box({ 0., 0., 0. }, { 40., 30., 20. });
+    Rng                        rng(11);
+    int                        open_before = 0;
+    for (int i = 0; i < 60; ++i) {
+        // A bar with the profile of a box or of a disc, along the cut direction.
+        indexed_triangle_set other;
+        const Vec3d          middle(0., rng.uniform(-2., 32.), rng.uniform(-2., 22.));
+        if (i % 2 == 0)
+            other = box(Vec3d(10., middle.y() - 6., middle.z() - 5.), Vec3d(45., middle.y() + 6., middle.z() + 5.));
+        else {
+            other = its_make_cylinder(7., 35., PI / 12.);
+            its_transform(other, rotation_to(Vec3d::UnitX()));
+            other = moved(other, middle + Vec3d(5., 0., 0.));
+        }
+        // Overlapping, or in a groove that fits: then both have the same points where they touch.
+        const indexed_triangle_set around = i % 4 < 2 ? base : base - other, solid = together(around, other);
+        if (its_num_open_edges(solid) > 0)
+            continue;
+        for (bool upper : { true, false }) {
+            const CR::Cell cell { { Vec3d::UnitX(), 20., upper } };
+            CHECK(its_num_open_edges(CR::clip(solid, cell)) == 0);
+            indexed_triangle_set plain;
+            indexed_triangle_set turned = moved(solid, Vec3d(-20., 0., 0.));
+            its_transform(turned, Transform3d(rotation_to(Vec3d::UnitX())).inverse());
+            cut_mesh(turned, 0.f, upper ? &plain : nullptr, upper ? nullptr : &plain);
+            if (its_num_open_edges(plain) > 0) {
+                ++open_before;
+                CHECK(CR::mesh_volume(CR::clip(solid, cell)) == Approx(CR::mesh_volume(CR::clip(around, cell)) + CR::mesh_volume(CR::clip(other, cell))));
+            }
+        }
+    }
+    std::printf("overlapping bodies: %d plain cuts with open edges\n", open_before);
+    CHECK(open_before > 0);
+    // A void stays a hole in the body around it.
+    const indexed_triangle_set hollow = together(base - box({ 15., 10., 5. }, { 25., 20., 15. }), box({ 0., 30., 0. }, { 40., 40., 20. }));
+    CHECK(CR::mesh_volume(CR::clip(hollow, { { Vec3d::UnitX(), 20., true } })) == Approx(0.5 * CR::mesh_volume(hollow)));
+}
+
+TEST_CASE("A corner of a shallow face next to the plane does not stop the recording", "[recut][unchanged]")
+{
+    // Snapping the corner to the plane moves the outline by five times its distance.
+    const double                             corner = 5.0012;
+    const std::vector<std::pair<double, double>> outline { { 0., 0. }, { 40., 0. }, { 40., 10. }, { 20., 10. }, { 20., corner }, { 0., 1. } };
+    const int                                n = int(outline.size());
+    indexed_triangle_set                     mesh;
+    for (double z : { 0., 12. }) {
+        for (const auto &p : outline)
+            mesh.vertices.push_back(Vec3f(float(p.first), float(p.second), float(z)));
+        mesh.vertices.push_back(Vec3f(30.f, 0.5f, float(z)));
+    }
+    for (int i = 0; i < n; ++i) {
+        const int j = (i + 1) % n, up = n + 1;
+        mesh.indices.push_back({ n, j, i });
+        mesh.indices.push_back({ up + n, up + i, up + j });
+        mesh.indices.push_back({ i, j, up + j });
+        mesh.indices.push_back({ i, up + j, up + i });
+    }
+    REQUIRE(its_num_open_edges(mesh) == 0);
+    REQUIRE(CR::mesh_volume(mesh) > 0.);
+    CR::CutCall call;
+    call.C          = plane_at(Vec3d(20., 5., 6.), rotation_to(Vec3d::UnitY()));
+    call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+    Project project;
+    int     op = -1;
+    project.cut(project.import("part", { mesh }), call, op);
+    CHECK(project.recorded.can_refresh);
+    CHECK(project.recorded.reasons.empty());
 }

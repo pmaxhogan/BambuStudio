@@ -264,7 +264,11 @@ RecordResult record_cut(Recipe &recipe, const ModelObject &before, const CutCall
         }
         const indexed_triangle_set is = translated(l.volume->mesh().its, gen.c), want = apply_view(view, translated(source->second, -version.follow), options.plane_snap);
         const double               scale = std::max(1., view.M.linear().colwise().norm().maxCoeff());
-        if (compare(is, want).within(1.5e-3 * scale, 1e-4))
+        const Deviation            dev   = compare(is, want);
+        if (dev.within(1.5e-3 * scale, 1e-4))
+            continue;
+        // Snapping a corner of a shallow face to the plane moves the outline along the plane.
+        if (dev.within(0.05 * scale, 1e-4) && deviation_off_plane(is, want, op.C) < 1.5e-3 * scale)
             continue;
         if (broken && deviation_off_plane(is, want, op.C) < 2.5e-3 * scale)
             add_reason(op.notes, Reason::StockCutBroken);

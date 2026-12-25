@@ -8,6 +8,7 @@ add_executable(onslicer_recut_tests
     test_connectors.cpp
     test_refresh.cpp
     test_corpus.cpp
+    test_pairs.cpp
     )
 target_include_directories(onslicer_recut_tests PRIVATE ${CMAKE_SOURCE_DIR}/tests)
 target_link_libraries(onslicer_recut_tests PRIVATE test_common libslic3r)
