@@ -67,9 +67,8 @@ std::string describe(const Finding &f, const RefreshPlan &plan)
     case Reason::SectionChanged: return text("The old and new cut face overlap by only %.0f%%.", percent);
     case Reason::ShellCount: return text("The piece has another number of separate bodies: %.0f before, %.0f now.", f.limit, f.value);
     case Reason::VolumeChanged: return text("The volume of the piece changed by %.0f%%.", percent);
-    case Reason::ConnectorSticksOut: return text("A connector sticks out of the part by %.1f mm.", -f.value);
-    case Reason::ConnectorNearEdge: return text("A connector is only %.1f mm from the edge of the part.", f.value);
-    case Reason::ConnectorRelocate: return "Moving a connector to a better place is not supported yet.";
+    case Reason::ConnectorSticksOut: return text("Connector %d no longer fits, it would stick out by %.1f mm. It is removed from both pieces.", f.connector + 1, -f.value);
+    case Reason::ConnectorNearEdge: return text("Connector %d is only %.1f mm from the edge of the part.", f.connector + 1, f.value);
     }
     return "";
 }

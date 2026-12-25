@@ -51,15 +51,16 @@ struct Planner
     RefreshPlan        plan;
     std::vector<Live>  live;
 
-    void find(Reason reason, int solid, int op = -1, int output = -1, double value = 0., double limit = 0., std::optional<Level> policy = {})
+    void find(Reason reason, int solid, int op = -1, int output = -1, double value = 0., double limit = 0., std::optional<Level> policy = {}, int connector = -1)
     {
         for (const Finding &f : plan.findings)
-            if (f.reason == reason && f.solid == solid && f.op == op && f.output == output)
+            if (f.reason == reason && f.solid == solid && f.op == op && f.output == output && f.connector == connector)
                 return;
-        Level level = policy.value_or(default_level(reason));
+        Level level = default_level(reason);
         if (const auto it = options.levels.find(reason); it != options.levels.end() && can_override(reason))
             level = it->second;
-        Finding f { reason, level, solid, op, output, value, limit, {} };
+        level = policy.value_or(level);
+        Finding f { reason, level, solid, op, output, connector, value, limit, {} };
         if (op >= 0 && output >= 0)
             f.object_name = recipe.journal.ops[op].outputs[output].object_name;
         plan.level = std::max(plan.level, level);
@@ -75,6 +76,12 @@ struct Planner
     void plan_file(const std::string &name, const indexed_triangle_set &given);
     void plan_pieces(const SolidPlan &solid);
     void judge(const PieceSignals &s, int solid, int op, int output, bool is_live);
+    void judge_connectors(int solid);
+    std::vector<DroppedConnector> connector_volumes(int op, int connector) const;
+
+    // Smallest value of both sides, by cut and connector.
+    struct Fit { double was, is; int output; };
+    std::map<std::pair<int, int>, Fit> connector_fit;
 };
 
 void Planner::plan_file(const std::string &name, const indexed_triangle_set &given)
@@ -142,7 +149,7 @@ void Planner::plan_file(const std::string &name, const indexed_triangle_set &giv
                 continue;
             }
             if (moved)
-                find(Reason::PartMoved, i, -1, -1, moved->norm());
+                find(Reason::PartMoved, i, -1, -1, moved->norm(), 0., options.moved_part == MovedPart::Ask ? std::optional<Level>(Level::Ask) : std::nullopt);
             if (its_num_open_edges(next.mesh) > 0 && its_num_open_edges(*stored) == 0)
                 find(Reason::SourceNotClosed, i, -1, -1, double(its_num_open_edges(next.mesh)));
         } else {
@@ -220,6 +227,7 @@ void Planner::plan_pieces(const SolidPlan &solid)
         if (it == computed.end()) {
             PiecePlan  p;
             const View view = derive_view(journal, id.first, id.second);
+            p.solid         = solid.solid;
             p.op            = id.first;
             p.output        = id.second;
             p.mesh          = apply_view(view, placed, options.plane_snap);
@@ -251,6 +259,8 @@ void Planner::plan_pieces(const SolidPlan &solid)
         p.current     = fingerprint(l.v->mesh().its);
         plan.pieces.push_back(std::move(p));
     }
+    judge_connectors(solid.solid);
+
     // Undo removes a cut from the project, but not from the journal. So only a cut that something is left of can
     // miss a piece. A piece that was cut again is there as long as one of its own pieces is.
     std::set<OutputId> there;
@@ -293,15 +303,84 @@ void Planner::judge(const PieceSignals &s, int solid, int op, int output, bool i
         if (s.open_edges_new > 0 && s.open_edges_old == 0 && !plan.has(Reason::SourceNotClosed))
             find(Reason::PieceNotClosed, solid, op, output, double(s.open_edges_new));
     }
+    // The side where a connector fits worse decides, unless it did not fit there before either.
     for (size_t i = 0; i < s.connectors_new.size(); ++i) {
-        const double was = s.connectors_old[i].along_depth, is = s.connectors_new[i].along_depth;
-        if (is < 0. && was >= 0.) {
-            find(Reason::ConnectorSticksOut, solid, op, output, is, 0., options.connectors == ConnectorPolicy::Refuse ? std::optional<Level>(Level::Refuse) : std::nullopt);
-            if (options.connectors == ConnectorPolicy::Relocate)
-                find(Reason::ConnectorRelocate, solid, op, output, is);
-        } else if (is < options.min_connector_clearance && is < was - 0.05)
-            find(Reason::ConnectorNearEdge, solid, op, output, is, options.min_connector_clearance);
+        const Fit  fit { s.connectors_old[i].along_depth, s.connectors_new[i].along_depth, output };
+        const auto [it, first] = connector_fit.insert({ { op, int(i) }, fit });
+        const bool was_bad = it->second.was < 0., is_bad = fit.was < 0.;
+        if (!first && (was_bad != is_bad ? was_bad : fit.is < it->second.is))
+            it->second = fit;
     }
+}
+
+void Planner::judge_connectors(int solid)
+{
+    for (const auto &[key, fit] : connector_fit) {
+        const auto [op, connector] = key;
+        const bool drop = fit.is < 0. && fit.was >= 0.;
+        if (!drop && !(fit.is < options.min_connector_clearance && fit.is < fit.was - 0.05))
+            continue;
+        // It may be gone already: deleted by the user, or by an earlier refresh.
+        std::vector<DroppedConnector> volumes = connector_volumes(op, connector);
+        if (volumes.empty())
+            continue;
+        if (!drop) {
+            find(Reason::ConnectorNearEdge, solid, op, fit.output, fit.is, options.min_connector_clearance, {}, connector);
+            continue;
+        }
+        find(Reason::ConnectorSticksOut, solid, op, fit.output, fit.is, 0., {}, connector);
+        for (DroppedConnector &d : volumes) {
+            d.finding = plan.findings.size() - 1;
+            if (std::none_of(plan.dropped.begin(), plan.dropped.end(), [&d](const DroppedConnector &o) { return o.volume_id == d.volume_id; }))
+                plan.dropped.push_back(d);
+        }
+    }
+    connector_fit.clear();
+}
+
+// The live volumes of a connector, found by their place on the cut face: their names can be changed.
+std::vector<DroppedConnector> Planner::connector_volumes(int op_idx, int connector) const
+{
+    const Journal &               journal = recipe.journal;
+    const Op &                    op      = journal.ops[op_idx];
+    const ConnectorDef &          def     = op.connectors[connector];
+    const Vec3d                   center  = op.C.inverse() * def.pos;
+    const double                  radius = def.radius + def.radius_tolerance, height = def.height + def.height_tolerance;
+    std::vector<DroppedConnector> out;
+    for (const Live &l : live) {
+        if (!l.match.found())
+            continue;
+        // The piece itself, or one that was cut from it.
+        int o = l.match.op, i = l.match.output;
+        while (o >= 0 && o != op_idx) {
+            const Input &in = journal.ops[o].inputs[journal.ops[o].outputs[i].input];
+            o               = in.op;
+            i               = in.output;
+        }
+        int at = l.match.op;
+        if (o < 0 || !has_view(journal, at, l.match.output))
+            continue;
+        const Generation &gen = journal.ops[l.match.op].outputs[l.match.output].gens[l.match.generation];
+        // Object frame -> OUT of the piece -> CAD -> OUT of the cut -> cut plane
+        const Transform3d to_plane = op.C.inverse() * derive_view(journal, o, i).M * derive_view(journal, l.match.op, l.match.output).M.inverse() * translation_transform(gen.c) * l.v->get_matrix().inverse();
+        const ModelObject &object  = *model.objects[l.object];
+        for (size_t v = 0; v < object.volumes.size(); ++v) {
+            const ModelVolume &volume = *object.volumes[v];
+            if (is_solid(volume) || volume.mesh().empty())
+                continue;
+            const Transform3d t        = to_plane * volume.get_matrix();
+            double            farthest = 0., depth = 0.;
+            for (const Vec3d &p : points_of(volume.mesh().its)) {
+                const Vec3d q = t * p - center;
+                farthest      = std::max(farthest, q.head<2>().norm());
+                depth         = std::max(depth, std::abs(q.z()));
+            }
+            // The bulge of a snap reaches a bit beyond the radius.
+            if (farthest > 0.7 * def.radius && farthest < 1.35 * radius + 0.15 && depth < 2. * height + 0.5)
+                out.push_back({ object.id(), volume.id(), l.object, v, 0 });
+        }
+    }
+    return out;
 }
 
 } // namespace
@@ -323,7 +402,7 @@ ApplyResult apply_refresh(Model &model, Recipe &recipe, const RefreshPlan &plan,
 {
     ApplyResult result;
     auto        fail = [&result](Reason reason) { result.error = reason; return result; };
-    if (plan.level == Level::Refuse)
+    if (plan.level >= Level::Ask)
         return fail(Reason::PlanRefused);
     if (plan.pieces.empty())
         return fail(plan.has(Reason::Unchanged) ? Reason::Unchanged : Reason::NothingToRefresh);
@@ -369,6 +448,14 @@ ApplyResult apply_refresh(Model &model, Recipe &recipe, const RefreshPlan &plan,
         ready.push_back(std::move(r));
     }
 
+    std::vector<std::pair<ModelObject *, ObjectID>> drop;
+    for (const DroppedConnector &d : plan.dropped) {
+        const auto object = std::find_if(model.objects.begin(), model.objects.end(), [&d](const ModelObject *o) { return o->id() == d.object_id; });
+        if (object == model.objects.end() || std::none_of((*object)->volumes.begin(), (*object)->volumes.end(), [&d](const ModelVolume *v) { return v->id() == d.volume_id; }))
+            return fail(Reason::PlanOutdated);
+        drop.emplace_back(*object, d.volume_id);
+    }
+
     for (size_t i = 0; i < ready.size(); ++i) {
         ModelVolume &volume = *ready[i].volume;
         volume.commit_mesh_keep_paint(std::move(ready[i].prepared));
@@ -381,6 +468,21 @@ ApplyResult apply_refresh(Model &model, Recipe &recipe, const RefreshPlan &plan,
         volume.invalidate_convex_hull_2d();
         volume.set_new_unique_id();
         volume.get_object()->invalidate_bounding_box();
+    }
+    for (const auto &[object, id] : drop) {
+        const auto it = std::find_if(object->volumes.begin(), object->volumes.end(), [id = id](const ModelVolume *v) { return v->id() == id; });
+        // When one volume is left, upstream moves its matrix into the instances. The piece shall keep both.
+        std::vector<Transform3d> instances;
+        for (const ModelInstance *instance : object->instances)
+            instances.push_back(instance->get_matrix());
+        ModelVolume *     other = object->volumes.size() == 2 ? object->volumes[it == object->volumes.begin() ? 1 : 0] : nullptr;
+        const Transform3d matrix = other ? other->get_matrix() : Transform3d::Identity();
+        object->delete_volume(size_t(it - object->volumes.begin()));
+        if (other) {
+            other->set_transformation(matrix);
+            for (size_t i = 0; i < instances.size(); ++i)
+                object->instances[i]->set_transformation(Geometry::Transformation(instances[i]));
+        }
     }
     recipe    = std::move(next);
     result.ok = true;
