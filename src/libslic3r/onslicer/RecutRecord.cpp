@@ -481,7 +481,7 @@ SplitParts adopt_split(Recipe &recipe, const std::vector<ModelVolume *> &volumes
 
 bool use_reading(Recipe &recipe, const RefreshPlan &plan, size_t reading)
 {
-    if (reading >= plan.readings.size() || plan.journal != to_json(recipe.journal))
+    if (reading >= plan.readings.size() || plan.journal != state_of(recipe.journal))
         return false;
     Journal next = recipe.journal;
     for (const auto &[at, index] : std::set<std::pair<int, size_t>>(plan.readings[reading].places.begin(), plan.readings[reading].places.end())) {

@@ -515,15 +515,16 @@ Question question(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles
 {
     Question          out;
     const std::string elsewhere = from_elsewhere(recipe.journal, files), lines = elsewhere + list(findings_of(plan, recipe, plan.level), 8);
+    const bool        where = std::any_of(plan.findings.begin(), plan.findings.end(), [](const Finding &f) { return f.reason == Reason::PartMoved && f.level == Level::Ask; });
     out.text = lines;
     if (plan.level == Level::Refuse) {
         const bool insist = std::all_of(plan.findings.begin(), plan.findings.end(), [](const Finding &f) { return f.level != Level::Refuse || can_override(f.reason); });
-        out.ask = plan.has(Reason::NothingToRefresh) ? Ask::Nothing : insist ? Ask::Override : Ask::Refuse;
+        // Until the user answers, the plan is the one that stays. What cannot be done then may be possible along with the part.
+        out.ask = plan.has(Reason::NothingToRefresh) ? Ask::Nothing : insist ? Ask::Override : where ? Ask::Choose : Ask::Refuse;
     } else if (!reading_choice(plan, recipe).readings.empty()) {
         // First of all: how far a plane is from an edge, or what moved, depends on the reading.
         out.ask = Ask::Reading;
     } else if (plan.level == Level::Ask) {
-        const bool where = std::any_of(plan.findings.begin(), plan.findings.end(), [](const Finding &f) { return f.reason == Reason::PartMoved && f.level == Level::Ask; });
         const bool same  = std::all_of(plan.findings.begin(), plan.findings.end(), [](const Finding &f) { return f.reason == Reason::BodyReplaced || f.level != Level::Ask; });
         out.ask          = where ? Ask::Choose : same ? Ask::Replace : Ask::Override;
         out.text += list(findings_of(plan, recipe, Level::Warn), 5) + pieces_of(plan);
@@ -588,6 +589,8 @@ Choice choice(const RefreshPlan &keep, const RefreshPlan &follow, const Recipe &
     };
     out.keep   = text(keep);
     out.follow = text(follow);
+    auto impossible = [](const RefreshPlan &plan) { return std::any_of(plan.findings.begin(), plan.findings.end(), [](const Finding &f) { return f.level == Level::Refuse && !can_override(f.reason); }); };
+    out.possible    = !impossible(keep) || !impossible(follow);
     return out;
 }
 
