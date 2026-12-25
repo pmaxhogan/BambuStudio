@@ -4,7 +4,8 @@
 #
 #   onslicer/ci/upstream-review.sh check <version> [<public version>]
 #       May the release go out? <public version> is upstream's version in the newest public
-#       release. Exit code 0 = yes. Anything else = no, and one issue per version says why.
+#       release. Exit code 0 = yes. 3 = no, and one issue per version says why. Anything else =
+#       GitHub did not answer.
 #   onslicer/ci/upstream-review.sh approve <version> <id of the list>
 #       Somebody has looked at the list with this id. Marks the issue and publishes the draft
 #       that waited, after all checks of release.sh. Run by onslicer-review-upstream.yml, which
@@ -41,7 +42,7 @@ find_issue() {
 label_is_ours() {
   local who
   who=$(gh api --paginate "repos/$repo/issues/$1/events?per_page=100" \
-    --jq ".[] | select(.event == \"labeled\" and .label.name == \"$approved\") | .actor.login" | tail -n 1) || return 1
+    --jq ".[] | select(.event == \"labeled\" and .label.name == \"$approved\") | .actor.login" | tail -n 1) || exit 1
   [ "$who" = "github-actions[bot]" ]
 }
 
@@ -56,7 +57,8 @@ cmd_check() {
     0)
       echo "Nothing new in $version (since $from) that prints, uploads or updates."
       # Left from a search that failed, or from other patterns.
-      read -r number state ok old <<< "$(find_issue)" || true
+      found=$(find_issue)
+      read -r number state ok old <<< "${found:-}" || true
       if [ "${state:-}" = open ]; then gh issue close "$number" --repo "$repo" --reason "not planned"; fi
       return 0 ;;
     3) id=$(shasum -a 256 <<< "$list" | cut -c1-16) ;;
@@ -123,11 +125,11 @@ Closing this issue by hand does not publish anything.
     if [ "$state" = closed ]; then gh issue reopen "$number" --repo "$repo"; fi
     echo "Issue #$number"
   fi
-  return 1
+  return 3
 }
 
 cmd_approve() {
-  local seen=$1 found number state ok list tag dist commit file result="has looked at the list"
+  local seen=$1 found number state ok list tag tags dist commit rc=0 result="has looked at the list"
   if [ "${PUBLISH:-}" != yes ]; then
     echo "::error::Nothing was approved or published: the repository variable ONSLICER_PUBLISH is not \"yes\"."
     exit 1
@@ -143,41 +145,35 @@ cmd_approve() {
     echo "::error::Issue #$number has the list $list, not '$seen'. Look at it again."
     exit 1
   fi
+  # No answer is not the same as no draft. Without set -e in $(...), so in two steps.
+  tags=$(gh release list --repo "$repo" --limit 100 --json tagName,isDraft --jq '.[] | select(.isDraft) | .tagName')
+  tag=$(grep -E "^onslicer-v${version//./\\.}-b[1-9][0-9]*$" <<< "$tags" | sort -t b -k 2 -n | tail -n 1 || true)
+  if [ -z "$tag" ]; then
+    echo "::error::There is no draft of $version, so nothing was approved. This makes one: gh workflow run onslicer-ci.yml --ref onslicer"
+    exit 1
+  fi
+  dist=$(mktemp -d)
+  gh release download "$tag" --repo "$repo" --dir "$dist" --pattern onslicer-update.json
+  commit=$(jq -r .commit "$dist/onslicer-update.json")
+  if ! [[ $commit =~ ^[0-9a-f]{40}$ ]] || ! git merge-base --is-ancestor "$commit" HEAD; then
+    echo "::error::$tag was not built from a commit of this branch."
+    exit 1
+  fi
+
   # First off: a label that is there already, set by hand, would make no event with our name.
   if [ "$ok" = true ]; then gh issue edit "$number" --repo "$repo" --remove-label "$approved"; fi
   gh issue edit "$number" --repo "$repo" --add-label "$approved"
-
-  tag=$(gh release list --repo "$repo" --limit 100 --json tagName,isDraft \
-    --jq '.[] | select(.isDraft) | .tagName' | grep -E "^onslicer-v${version//./\\.}-b[1-9][0-9]*$" |
-    sort -t b -k 2 -n | tail -n 1 || true)
-  if [ -z "$tag" ]; then
-    echo "::notice::There is no draft of $version. Its next green build is published."
-  else
-    dist=$(mktemp -d)
-    gh release download "$tag" --repo "$repo" --dir "$dist"
-    commit=$(jq -r .commit "$dist/onslicer-update.json")
-    if ! [[ $commit =~ ^[0-9a-f]{40}$ ]] || ! git merge-base --is-ancestor "$commit" HEAD; then
-      echo "::error::$tag was not built from a commit of this branch."
-      exit 1
-    fi
-    while read -r file; do
-      [ "$(jq -r --arg name "$file" '.assets[] | select(.name == $name) | .sha256' "$dist/onslicer-update.json")" = \
-        "$(shasum -a 256 "$dist/$file" | cut -d' ' -f1)" ] || { echo "::error::$file is not the file that was built."; exit 1; }
-    done < <(jq -r '.assets[].name' "$dist/onslicer-update.json")
-    # All checks again. The draft stays as it is until it is published.
-    DRAFT_ONLY=yes SHA=$commit VERSION=$version BUILD=${tag##*-b} "$here/release.sh" "$dist"
-    # release.sh takes the label away when the list is not the one in the issue any more.
-    found=$(find_issue)
-    if [[ $found != "$number "*" true "* ]]; then
-      echo "::error::The list has changed. Look at issue #$number again."
-      exit 1
-    fi
-    if [ "$(gh release view "$tag" --repo "$repo" --json isDraft --jq .isDraft)" = true ]; then
-      # Only when a later commit of onslicer gets its own build, or a later one is public.
+  # All conditions and checks again. The draft stays as it is until it is published.
+  SHA=$commit VERSION=$version BUILD=${tag##*-b} "$here/release.sh" --draft || rc=$?
+  case $rc in
+    0) ;;
+    4)
       echo "::warning::$tag was not published, see above. The approval counts for the next green build, if its list is the same."
-      result="$result. $tag is too old and stays a draft; the next green build is published"
-    fi
-  fi
+      result="$result. $tag is too old and stays a draft; the next green build is published" ;;
+    *)
+      echo "::error::$tag is not public. It is still there as a draft. When the cause is gone, start this again."
+      exit 1 ;;
+  esac
   gh issue close "$number" --repo "$repo" --reason completed \
     --comment "${GITHUB_ACTOR:-Somebody} $result: ${RUN_URL:-}"
 }

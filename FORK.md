@@ -64,11 +64,12 @@ These parts switch on when their files exist: `onslicer/app/ci/build-helper.sh` 
 `onslicer/package-macos.sh` (renames and signs the bundle).
 
 GitHub often has no macOS arm64 runner free and then drops the job after about 15 minutes.
-The run then starts `onslicer-retry-lost-runner.yml`, which waits about an hour and starts such jobs again, up to 48 times on
-`onslicer` (6 on other branches, and only for the newest commit there). It repeats nothing when another job really failed. To try at once, start that
-workflow by hand. It also has an hourly schedule, but GitHub can run schedules of a fork many hours late.
-Finished jobs keep their results. The summary of the run says since when it is waiting. A green Intel job says nothing about
-arm64; the sync and the releases need the arm64 one.
+The run then starts `onslicer-retry-lost-runner.yml`, which waits about an hour and starts such jobs again, up to 48
+times on `onslicer` (6 on other branches, and only for the newest commit there). It repeats nothing when another job
+really failed. To try at once, start that workflow by hand. A build that runs into its time limit makes the run red;
+GitHub alone would only call it cancelled. It also has an hourly schedule, but GitHub can run schedules of a fork many
+hours late. Finished jobs keep their results. The summary of the run says since when it is waiting. A green Intel job
+says nothing about arm64; the sync and the releases need the arm64 one.
 
 CMake is pinned in `.github/actions/onslicer-toolchain`; the reasons are in that file.
 
@@ -79,7 +80,7 @@ Every green build of `onslicer` is published as `onslicer-v<upstream version>-b<
 <https://github.com/pmaxhogan/BambuStudio/releases/latest/download/onslicer-update.json>. A push that replaces a
 running build cancels it, so only the newest commit is released. No release is made, not even a draft, when the commit is
 not on `onslicer`, when `onslicer` has a later commit that gets its own build, or when a later build is public already.
-Releases wait for each other.
+Releases wait for each other. When GitHub does not answer a question, nothing is released and the job is red; repeat it.
 
 In two cases the script expects such a build and GitHub starts none: a later push with `[skip ci]` in a commit message, and
 one that changes more than 3000 files. Then nothing is released, the summary of the run says why, and the next normal push
@@ -94,11 +95,13 @@ A release stays a draft, which only the owner sees, until all of these are true:
   See "New upstream code".
 
 The summary of the run says why a release is a draft. Every release starts as a draft and is only published after GitHub
-has stored the same files that were built. If not, the run fails and the draft stays. Never repeat a run from before
+has stored the same files that were built. If not, the run fails and the draft stays. A complete draft is never deleted: a
+repeated job uses its files. Never repeat a run from before
 December 26, 2026 by hand: a repeated run uses the scripts of its own commit, and those do not know the rules above.
 
 Every full build ends with a dry run of the release (`release.sh --dry-run`, job "Dry run of the release"): all checks and the
 manifest, but nothing on GitHub changes. A check that no package can pass turns that build red, not the first real release.
+Only the packages count there: a question that GitHub does not answer is a warning.
 
 What the package step checks: `check-package.py` (no account names, no build folder, OpenSSL's folders can only be created
 by administrators, the updater has the build number of the manifest), the app and its helpers start, the updater's list of
@@ -164,7 +167,8 @@ GitHub does not let the built-in `GITHUB_TOKEN` push commits that change
 `.github/workflows`. The sync then uses the repository secret `SYNC_TOKEN`: a fine-grained
 personal access token for this repository only, with read and write access to Contents and
 Workflows. The sync never pushes a new workflow file of upstream, also not with this token: the push could
-start it, and GitHub cannot disable a file that it has not seen. The issue then asks a person.
+start it, and GitHub cannot disable a file that it does not list. That is so for a file that is
+not on the default branch and never ran. The issue then asks a person.
 All workflows of upstream are disabled, and the sync checks that every day.
 When a person pushes a tested merge, `onslicer-ci.yml` builds it once more and releases it.
 When the token is missing or expired, the sync still works for all other releases, and

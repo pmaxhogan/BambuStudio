@@ -56,10 +56,16 @@ for broken in state.get("broken", []):
     if broken in " ".join(args):
         fail("gh: Server Error (HTTP 502)")
 
+for name, left in state.get("break_after", {}).items():
+    if any(name in arg for arg in args):
+        state["break_after"][name] = left - 1
+        if left == 0:  # this one call fails, the later ones work again
+            fail("gh: Server Error (HTTP 502)")
+
 opts, rest = options(
     ["--jq", "--repo", "--json", "--title", "--body", "--label", "--add-label", "--remove-label", "--assignee", "--color",
      "--description", "--limit", "--state", "--target", "--notes-file", "--dir", "--reason", "--comment", "--base",
-     "--head", "-f", "--reviewer"],
+     "--head", "-f", "--reviewer", "--pattern"],
     ["--paginate", "--silent", "--force", "--draft", "--yes", "--failed"],
 )
 jq = (opts["--jq"] or [""])[0]
@@ -85,6 +91,8 @@ if rest[0] == "api":
         answer({"commit": {"sha": state["branches"].get("/".join(parts[1:]), "")}}, jq)
     elif parts[:1] == ["check-runs"]:
         answer([{"message": m} for m in state["annotations"].get(parts[1], [])], jq)
+    elif parts == ["actions", "workflows"]:
+        answer({"workflows": state["workflows"]}, jq)
     elif parts[:2] == ["actions", "workflows"]:
         runs = [r for r in state["runs"] if r["path"].endswith(parts[2])]
         for want in query.split("&"):
@@ -124,7 +132,7 @@ elif what[0] == "release":
         state["releases"].remove(found[0])
     elif what[1] == "download":
         folder = os.path.join(os.path.dirname(path), "stored", rest[2])
-        for name in os.listdir(folder):
+        for name in [n for n in os.listdir(folder) if n in (opts["--pattern"] or [n])]:
             with open(os.path.join(folder, name), "rb") as file, open(os.path.join(opts["--dir"][0], name), "wb") as to:
                 to.write(file.read())
     elif what[1] == "edit":
