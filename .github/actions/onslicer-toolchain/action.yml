@@ -57,7 +57,7 @@ runs:
           "https://github.com/Kitware/CMake/releases/download/v$VERSION/$FILE"
         if [ "$RUNNER_OS" = "Windows" ]; then
           echo "$SHA *$FILE" | sha256sum -c -
-          unzip -q "$FILE"
+          7z x -bso0 "$FILE"
           cygpath -w "$dir/${FILE%.zip}/bin" >> "$GITHUB_PATH"
         else
           echo "$SHA  $FILE" | shasum -a 256 -c -

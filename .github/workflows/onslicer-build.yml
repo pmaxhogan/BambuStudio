@@ -44,11 +44,22 @@ jobs:
       - uses: ./.github/actions/onslicer-toolchain
         id: toolchain
 
+      # deps/wxWidgets clones a branch, not a tag, so hashFiles() alone would not
+      # notice a new wxWidgets commit.
+      - name: Resolve the wxWidgets commit
+        id: wx
+        shell: bash
+        run: |
+          sha="$(git ls-remote https://github.com/bambulab/wxWidgets refs/heads/master | cut -f1)"
+          test -n "$sha"
+          echo "wxWidgets master: $sha"
+          echo "short=${sha:0:9}" >> "$GITHUB_OUTPUT"
+
       - name: Cache key and path
         id: vars
         shell: bash
         env:
-          KEY: onslicer-deps-${{ inputs.runner }}-${{ inputs.arch }}-cmake${{ steps.toolchain.outputs.cmake-version }}-${{ hashFiles('deps/**') }}
+          KEY: onslicer-deps-${{ inputs.runner }}-${{ inputs.arch }}-cmake${{ steps.toolchain.outputs.cmake-version }}-wx${{ steps.wx.outputs.short }}-${{ hashFiles('deps/**') }}
           DEPS_PATH: ${{ runner.os == 'Windows' && 'deps/build/BambuStudio_dep' || 'deps/build/arm64/BambuStudio_deps' }}
         run: |
           echo "key=$KEY" >> "$GITHUB_OUTPUT"
@@ -71,7 +82,7 @@ jobs:
         run: |
           brew install automake texinfo nasm yasm x264
           brew unlink zstd
-          ./BuildMac.sh -d -x -a arm64 -t 10.15
+          ./BuildMac.sh -d -x -a arm64 -t 11.0
           brew link zstd
 
       - uses: microsoft/setup-msbuild@v3
@@ -127,7 +138,7 @@ jobs:
             -DCMAKE_PREFIX_PATH="$PWD/deps/build/arm64/BambuStudio_deps/usr/local" \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_MACOSX_RPATH=ON -DCMAKE_MACOSX_BUNDLE=ON \
-            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=10.15
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
           cmake --build build/onslicer-tests --target libslic3r_cut_mesh_tests
           exe="$(find build/onslicer-tests -type f -perm -u+x -name libslic3r_cut_mesh_tests | head -n 1)"
           "$exe"
@@ -182,7 +193,7 @@ jobs:
         if: runner.os == 'macOS'
         env:
           CMAKE_BUILD_PARALLEL_LEVEL: 3 # cores; the runner has only 7 GB
-        run: ./BuildMac.sh -s -x -a arm64 -t 10.15
+        run: ./BuildMac.sh -s -x -a arm64 -t 11.0
 
       - name: Sign ad hoc, smoke test and pack (macOS arm64)
         if: runner.os == 'macOS'
@@ -195,6 +206,11 @@ jobs:
           codesign --verify --deep --strict "$app"
           "$app/Contents/MacOS/BambuStudio" --help > "$RUNNER_TEMP/help.txt"
           head -n 5 "$RUNNER_TEMP/help.txt"
+          # The app downloads the proprietary network plugin at run time. Never pack it.
+          if find "$app" | grep -iE 'bambu_networking|BambuSource'; then
+            echo "::error::The package contains the proprietary network plugin."
+            exit 1
+          fi
           # ditto keeps the bundle's symlinks and signature; zip -r does not.
           ditto -c -k --keepParent "$app" "$ZIP"
 
@@ -218,19 +234,13 @@ jobs:
         run: |
           ls install-dir/BambuStudio
           test -f install-dir/BambuStudio/bambu-studio.exe
-          cd install-dir
-          7z a -tzip -bso0 "../$ZIP" BambuStudio
-
-      # The proprietary network plugin is downloaded by the app at run time and must
-      # never be redistributed from here.
-      - name: Check that no network plugin is packed
-        shell: bash
-        run: |
-          listing="$(unzip -l ./onslicer-V*.zip)"
-          if grep -iE 'bambu_networking|BambuSource' <<< "$listing"; then
+          # The app downloads the proprietary network plugin at run time. Never pack it.
+          if find "install-dir" | grep -iE 'bambu_networking|BambuSource'; then
             echo "::error::The package contains the proprietary network plugin."
             exit 1
           fi
+          cd install-dir
+          7z a -tzip -bso0 "../$ZIP" BambuStudio
 
       - uses: actions/upload-artifact@v7
         with:
