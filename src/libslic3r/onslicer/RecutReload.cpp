@@ -332,26 +332,39 @@ OldPieces adopt_old_pieces(Model &model, Recipe &recipe, const std::vector<const
         return it->second && it->second->reproduced ? &*it->second : nullptr;
     };
     auto is_selected = [&selected](const ModelVolume *volume) { return std::find(selected.begin(), selected.end(), volume) != selected.end(); };
-    auto is_old      = [&recipe](const ModelVolume &volume) { return lacks_file(volume) && resolve(recipe.journal, volume).op < 0; };
+    const std::vector<Live> live = find_live(model, recipe.journal);
+    auto is_old      = [&live](const ModelVolume &volume) { return lacks_file(volume) && std::none_of(live.begin(), live.end(), [&volume](const Live &l) { return l.v == &volume; }); };
 
     auto same_cut    = [&selected](const ModelVolume &volume) {
         const ModelObject &object = *volume.get_object();
         return object.is_cut() && std::any_of(selected.begin(), selected.end(), [&object](const ModelVolume *v) { return v->get_object()->is_cut() && v->get_object()->cut_id.has_same_id(object.cut_id); });
     };
 
+    // The parts of a split are told from each other all at once. A cut may have turned a piece, so there that proves nothing.
+    Recipe                     next = recipe;
+    std::vector<ModelVolume *> uncut;
+    for (ModelObject *object : model.objects)
+        for (ModelVolume *volume : object->volumes)
+            if (!object->is_cut() && is_old(*volume))
+                uncut.push_back(volume);
+    SplitParts split = adopt_split(next, uncut, file, out.source, options);
+    out.found        = split.found;
+    out.marked       = split.marked;
+    out.equal.assign(split.unsure.begin(), split.unsure.end());
+    auto is_in = [](const auto &list, const ModelVolume *volume) { return std::find(list.begin(), list.end(), volume) != list.end(); };
+
     InferredPieces pieces;
-    bool           any = false;
+    bool           any = std::any_of(split.found.begin(), split.found.end(), is_selected);
     for (int round = 0; round < 2 && (round == 0 || any); ++round) // the selected ones first: without them there is nothing to do
         for (ModelObject *object : model.objects)
             for (ModelVolume *volume : object->volumes)
-                if (is_selected(volume) == (round == 0) && is_old(*volume)) {
+                if (is_selected(volume) == (round == 0) && is_old(*volume) && !is_in(split.found, volume) && !is_in(split.unsure, volume)) {
                     if (const Inferred *inferred = made_from_file(*volume)) {
                         pieces.emplace_back(volume, inferred);
                         any = true;
                     } else if (round == 0 || same_cut(*volume))
                         out.missing.push_back(volume);
                 }
-    Recipe next = recipe;
     for (const auto &[volume, inferred] : pieces) {
         const bool had = !volume->part_guid().empty();
         if (adopt_piece(next, *volume, *inferred, out.source).can_refresh)
@@ -368,7 +381,7 @@ OldPieces adopt_old_pieces(Model &model, Recipe &recipe, const std::vector<const
                 out.doubt += "- " + name_of(*pieces[i].first) + ": " + describe(Reading { { h }, 1, 0., 1., {} }) + "\n";
         if (!out.doubt.empty())
             out.doubt = out.file + " only fits with a cut whose other side was not found in this project:\n" + out.doubt +
-                        "\nThat is right if you deleted the other side. If you did not, the file has changed since the cut, and it is not the right one.";
+                        "\nIf you deleted the other side, this is right. If you did not, the file has changed since the cut. Then choose No: nothing is changed, and you can pick the file as it was when this part was cut.";
     } else {
         take_back(out);
         out.found.clear();
@@ -391,11 +404,14 @@ std::string describe(const OldPieces &old)
             out += (out.empty() ? "" : ", ") + name_of(*volume);
         return out;
     };
+    const std::string equal = old.equal.empty() ? "" : names(old.equal) + (old.equal.size() == 1 ? " is" : " are") + " equal to several parts of " + old.file + ", and nothing tells which.";
+    if (old.found.empty() && old.missing.empty())
+        return equal + " So nothing was changed.";
     if (old.found.empty())
         // The file can be the right one, too: of a plain box cut in half nobody can tell where the half was.
         return "How " + names(old.missing) + (old.missing.size() == 1 ? " was" : " were") + " made cannot be worked out from " + old.file + ", most likely because the file no longer has the shape that was cut, so nothing was changed.";
     return "Found in " + old.file + ": " + names(old.found) + ". The project now knows how they were made, so \"Reload from disk\" updates them when the file has changed." +
-           (old.missing.empty() ? "" : " Not found in it: " + names(old.missing) + ".");
+           (old.missing.empty() ? "" : " Not found in it: " + names(old.missing) + ".") + (equal.empty() ? "" : " " + equal);
 }
 
 // ---- What to tell the user -----------------------------------------------------------------
