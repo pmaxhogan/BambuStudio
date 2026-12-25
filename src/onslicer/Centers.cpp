@@ -25,17 +25,28 @@ bool is_source_of(const std::string &file_name, const Part &part)
     return source && boost::algorithm::iequals(source->value, file_name);
 }
 
+static EmbeddedSource read_embedded(const Project &project, const std::string &entry)
+{
+    return EmbeddedSource{ entry, load_source(entry.substr(entry.rfind('/') + 1), project.zip().read(entry)) };
+}
+
+std::optional<EmbeddedSource> embedded_source_file(const Project &project, const LinkData &links, const std::string &file_name)
+{
+    if (const std::string linked = links.source_entry(links.find_file(file_name)); !linked.empty() && project.zip().has(linked))
+        return read_embedded(project, linked);
+    for (const std::string &entry : project.zip().names())
+        if (boost::algorithm::iequals(entry, SourcesFolder + file_name))
+            return read_embedded(project, entry);
+    return {};
+}
+
 std::optional<EmbeddedSource> embedded_source(const Project &project, const LinkData &links, const Part &part)
 {
-    const auto read = [&project](const std::string &entry) {
-        const std::string name = entry.substr(entry.rfind('/') + 1);
-        return EmbeddedSource{ entry, load_source(name, project.zip().read(entry)) };
-    };
     if (const std::string linked = links.source_entry(links.find({ part.uuid, part.name })); !linked.empty() && project.zip().has(linked))
-        return read(linked);
+        return read_embedded(project, linked);
     for (const std::string &entry : project.zip().names())
         if (entry.size() > SourcesFolder.size() && entry.compare(0, SourcesFolder.size(), SourcesFolder) == 0 && is_source_of(entry.substr(SourcesFolder.size()), part))
-            return read(entry);
+            return read_embedded(project, entry);
     return {};
 }
 

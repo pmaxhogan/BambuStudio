@@ -5,6 +5,7 @@
 #include "Files.hpp"
 #include "Geometry.hpp"
 #include "LinkData.hpp"
+#include "Splits.hpp"
 #include "OpenProjects.hpp"
 #include "Paint.hpp"
 #include "Plates.hpp"
@@ -219,9 +220,9 @@ private:
                 continue;
             }
             if (r.part.empty())
-                for (const std::string &name : { source.name, m_links.id(m_links.find_file(source.name)) })
-                    if (m_record.files.count(name)) {
-                        add_cut_file(name, r.mesh_file);
+                for (const std::string &recorded : m_record.files)
+                    if (boost::algorithm::iequals(recorded, source.name) || recorded == m_links.id(m_links.find_file(source.name))) {
+                        add_cut_file(recorded, r.mesh_file);
                         ++found;
                     }
             for (size_t o = 0; o < m_project.objects().size(); ++o)
@@ -242,7 +243,18 @@ private:
                     } else if (it->source != &source)
                         throw Error("two mesh files are meant for the same part: " + object(o).parts[p].name);
                 }
-            if (found == 0)
+            // Bodies of this file, which the app made to parts of their own.
+            bool split_only = false;
+            if (r.part.empty())
+                for (size_t o = 0; o < m_project.objects().size(); ++o)
+                    for (size_t p = 0; p < object(o).parts.size(); ++p)
+                        if (boost::algorithm::iequals(split_parent(m_project, object(o).parts[p]), source.name) && !m_record.file_of_guid.count(object(o).parts[p].uuid)) {
+                            m_findings.add(found ? "split-part-left" : "split-part",
+                                           found ? "the part was split off from an earlier version of this mesh file and stays as it is" : "the part is one body that was split off from this mesh file; it can not be updated yet",
+                                           part_ref(object(o), p));
+                            split_only |= found == 0;
+                        }
+            if (found == 0 && !split_only)
                 throw Error("the project has no part for " + (r.part.empty() ? source.name : r.part));
         }
     }
@@ -268,9 +280,10 @@ private:
         if (!known)
             for (size_t i = 0; i < m_old_sources.size() && !old; ++i)
                 if (selects(m_options.old_meshes[i], m_old_sources[i], object(o), p)) {
-                    // Without any mark it is a piece only if it is neither the old mesh nor the new one.
+                    // Without any mark it is a piece only if it is neither the old mesh, nor a whole body of it, nor the new one.
                     const indexed_triangle_set its = marked ? indexed_triangle_set() : to_its(m_project.mesh(part.mesh));
-                    if (marked || (!center_in_file(its, m_old_sources[i], {}, m_policy.mesh_tolerance) && !center_in_file(its, source, {}, m_policy.mesh_tolerance)))
+                    if (marked || (!center_in_file(its, m_old_sources[i], {}, m_policy.mesh_tolerance) && !center_in_file(its, source, {}, m_policy.mesh_tolerance) &&
+                                   find_bodies(its, m_old_sources[i], m_policy.mesh_tolerance).bodies.empty()))
                         old = load_mesh_file(m_options.old_meshes[i].mesh_file).its;
                 }
         if (!marked && !old)
@@ -379,6 +392,28 @@ private:
 
     const Part &part_of(const MeshChange &c) const { return object(c.parts.front().first).parts[c.parts.front().second]; }
 
+    // One body of a mesh that has several. The names say so, unless the part is all of a mesh file that is known.
+    bool is_split_off(const MeshChange &c, const std::optional<Vec3d> &stored) const
+    {
+        const Part             &part = part_of(c);
+        std::vector<SourceMesh> olds;
+        for (size_t i = 0; i < m_old_sources.size(); ++i)
+            if (selects(m_options.old_meshes[i], m_old_sources[i], object(c.parts.front().first), c.parts.front().second))
+                olds.push_back(m_old_sources[i]);
+        if (const std::optional<EmbeddedSource> old = embedded_source(m_project, m_links, part))
+            olds.push_back(old->mesh);
+        // Not a body of the new file: a part can get a second body next to an unchanged first one.
+        if (center_in_file(c.old_its, *c.source, stored, m_policy.mesh_tolerance))
+            return false;
+        for (const SourceMesh &file : olds)
+            if (center_in_file(c.old_its, file, stored, m_policy.mesh_tolerance))
+                return false;
+        for (const SourceMesh &file : olds)
+            if (!find_bodies(c.old_its, file, m_policy.mesh_tolerance).bodies.empty())
+                return true;
+        return !split_parent(m_project, part).empty();
+    }
+
     // Finds out where the old mesh was in its file, and from that how far the new one has to move.
     void find_center(MeshChange &c)
     {
@@ -393,6 +428,11 @@ private:
         const std::optional<Vec3d> stored = stored_center(part);
         const SourceMesh          &source = *c.source;
         std::optional<Vec3d>       center;
+        if (is_split_off(c, stored)) {
+            m_findings.add("split-part", "the part is one body that was split off from a mesh file; it can not be updated yet, and the whole mesh would be wrong", ref);
+            if (m_findings.refuses("split-part"))
+                return;
+        }
         for (size_t i = 0; i < m_old_sources.size() && !center; ++i)
             if (const SourceMesh &old = m_old_sources[i]; selects(m_options.old_meshes[i], old, object(c.parts.front().first), c.parts.front().second)) {
                 center = center_in_file(c.old_its, old, stored, m_policy.mesh_tolerance);
@@ -844,13 +884,7 @@ private:
                     changed.insert(link);
             }
         for (const CutFile &file : m_cut_files) {
-            const auto by_id = [&] {
-                for (int i = 0; i < m_links.count(); ++i)
-                    if (m_links.id(i) == file.name)
-                        return i;
-                return m_links.find_file(file.name);
-            };
-            if (const int link = by_id(); link >= 0) {
+            if (const int link = m_links.find_key(file.name); link >= 0) {
                 files[link] = file.path;
                 if (!m_cuts.pieces.empty())
                     changed.insert(link);

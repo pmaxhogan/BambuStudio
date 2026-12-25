@@ -58,6 +58,8 @@ static Recut::Options options_of(const Policy &policy)
     out.min_fit                 = policy.min_fit;
     out.max_volume_change       = policy.volume_change;
     out.min_section_iou         = policy.cut_section_overlap;
+    out.max_surface_change      = policy.cut_surface_change;
+    out.surface_distance        = policy.cut_surface_distance;
     out.min_connector_clearance = policy.cut_connector_clearance;
     out.moved_part              = policy.cut_plane == "follow" ? Recut::MovedPart::FollowPart : Recut::MovedPart::KeepPlane;
     out.connectors              = policy.cut_connectors == "refuse" ? Recut::ConnectorPolicy::Refuse : Recut::ConnectorPolicy::Keep;
@@ -121,7 +123,7 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
             details["piece"] = f.object_name;
         if (f.value != 0. || f.limit != 0.)
             details.update(Json{ { "value", f.value }, { "limit", f.limit } });
-        findings.add(cut_code(f.reason), cut_text(f.reason), details, f.level == Recut::Level::Refuse ? "refuse" : f.level == Recut::Level::Warn ? "warn" : "info");
+        findings.add(cut_code(f.reason), Recut::describe(f, plan), details, f.level == Recut::Level::Refuse ? "refuse" : f.level == Recut::Level::Warn ? "warn" : "info");
     }
     out.refused = plan.level == Recut::Level::Refuse && !plan.has(Recut::Reason::NothingToRefresh);
     if (!plan.can_apply())

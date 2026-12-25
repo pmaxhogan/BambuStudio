@@ -122,6 +122,92 @@ TEST_CASE("Link data that is refused", "[onslicer][links]")
     CHECK_THROWS_WITH(LinkData("{\"schema\":\"onslicer.link/2\"}"), Catch::Contains("newer version"));
     CHECK_THROWS_AS(LinkData("{"), Error);
     CHECK_THROWS_WITH(LinkData(link_data({ make_link("../../x", "a.stl") })), Catch::Contains("no usable id"));
+    CHECK_THROWS_WITH(LinkData(link_data({ make_link("l_a", "a.stl"), make_link("l_b", "A.stl") })), Catch::Contains("same mesh file"));
+    CHECK_THROWS_WITH(LinkData(link_data({ make_link("l_a", "a.stl"), make_link("l_a", "b.stl") })), Catch::Contains("same id"));
     CHECK_FALSE(LinkData("{\"a\":1}").managed());
     CHECK(LinkData(link_data({ make_link("l_a", "a.stl") })).find({ "", "A.STL" }) == 0);
+}
+
+TEST_CASE("The name of a source file is not a link", "[onslicer][links]")
+{
+    const Folder      folder;
+    const auto        cube    = block({ 0, 0, 0 }, { 20, 30, 10 });
+    const std::string project = make_project(folder, "p.3mf", { { "a", { { "a.stl", cube }, { "p.3mf", cube }, { "a.STEP", cube }, { "text", cube } }, { place({ 50, 50, 5 }) } } });
+    const Json        parts   = inspect(project, {})["objects"][0]["parts"];
+    CHECK(parts[0]["source"]["file_kind"] == "mesh");
+    CHECK(parts[1]["source"]["file_kind"] == "project"); // the app does this to pieces of a cut
+    CHECK(parts[2]["source"]["file_kind"] == "mesh");
+    CHECK(parts[3]["source"]["file_kind"] == "other");
+    for (const Json &p : parts) {
+        CHECK(p["source"]["link"].is_null());
+        CHECK_FALSE(p["source"].contains("computed_from"));
+    }
+}
+
+// For other programs that compute the same hashes. "cad" in expected.json comes from another implementation.
+TEST_CASE("The fingerprints of the example files", "[onslicer][links]")
+{
+    const std::string folder = ONSLICER_TRI_SET_DIR;
+    const Json        all    = Json::parse(read_file(folder + "/expected.json"));
+    CHECK(all.size() == 4);
+    for (const auto &[file, expected] : all.items()) {
+        INFO(file);
+        const Json is = triangle_set(folder + "/" + file);
+        CHECK(is["cad"] == expected["cad"]);
+        CHECK(is["local"] == expected["local"]);
+    }
+    CHECK(all["other-order.stl"] == all["tetrahedron.stl"]);
+    CHECK(all["turned-over.stl"]["cad"] != all["tetrahedron.stl"]["cad"]);
+    CHECK(all["turned-over.stl"]["local"] == all["tetrahedron.stl"]["local"]);
+}
+
+TEST_CASE("What a project still has of its links", "[onslicer][links]")
+{
+    const Folder  folder;
+    const auto    cube = block({ 0, 0, 0 }, { 20, 30, 10 });
+    CreateOptions options;
+    options.template_project  = make_project(folder, "template.3mf", { { "old", { { "old.stl", cube } }, { place({ 50, 50, 5 }) } } });
+    options.parts             = { { folder.stl("part.stl", bracket()), 1 }, { folder.stl("cube.stl", cube), 1 } };
+    options.extras.link_data  = link_data({ make_link("l_a", "part.stl"), make_link("l_b", "cube.stl"), make_link("l_c", "gone.stl") });
+    const std::string project = folder.file("new.3mf");
+    REQUIRE(create(project, options)["status"] == "written");
+    const auto states = [&project] {
+        std::vector<std::string> out;
+        const Json               links = inspect(project, {})["links"];
+        for (const Json &l : links)
+            out.push_back(l["id"].get<std::string>() + " " + l["state"].get<std::string>() + (l["by"].is_null() ? "" : " " + l["by"].get<std::string>()));
+        return out;
+    };
+    CHECK(states() == std::vector<std::string>{ "l_a applied hash", "l_b applied hash", "l_c no-part" });
+
+    // Saved by the app: a vertex moved by a rounding error. Edited: it moved more than that.
+    const auto rewrite = [&project](const std::string &entry, const std::function<void(std::string &)> &edit, bool remove = false) {
+        ZipChanges  changes;
+        std::string text = Project(project).zip().read(entry);
+        if (remove)
+            changes.remove.push_back(entry);
+        else {
+            edit(text);
+            changes.replace[entry] = text;
+        }
+        rewrite_zip(ZipReader(project), project + ".new", changes);
+        boost::filesystem::rename(project + ".new", project);
+    };
+    const auto move = [](const char *to) {
+        return [to](std::string &text) {
+            const size_t at = text.find("x=\"") + 3;
+            text.replace(at, text.find('"', at) - at, to);
+        };
+    };
+    const std::string mesh  = Project(project).objects()[1].parts[0].mesh.entry;
+    const std::string first = Project(project).zip().read(mesh);
+    const size_t      at    = first.find("x=\"") + 3;
+    const double      x     = std::stod(first.substr(at));
+    rewrite(mesh, move(std::to_string(x + 1e-4).c_str()));
+    CHECK(states()[1] == "l_b applied vertices");
+    rewrite(mesh, move(std::to_string(x + 0.5).c_str()));
+    CHECK(states()[1] == "l_b differs vertices");
+    rewrite("Auxiliaries/Onshape/src/l_b.stl", {}, true);
+    CHECK(states()[1] == "l_b unverified");
+    CHECK(states()[0] == "l_a applied hash");
 }

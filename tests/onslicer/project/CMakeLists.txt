@@ -11,6 +11,7 @@ add_executable(onslicer_project_tests
     test_create.cpp
     test_cuts.cpp
     test_links.cpp
+    test_splits.cpp
     test_update.cpp
     )
 target_include_directories(onslicer_project_tests PRIVATE ${CMAKE_SOURCE_DIR}/tests)
@@ -20,3 +21,5 @@ add_test(NAME onslicer_project_tests COMMAND onslicer_project_tests ${CATCH_EXTR
 
 add_dependencies(onslicer_project_tests onslicer-cli)
 add_test(NAME onslicer_cli_starts COMMAND onslicer-cli --help)
+
+target_compile_definitions(onslicer_project_tests PRIVATE ONSLICER_TRI_SET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tri_set")

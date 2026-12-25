@@ -283,6 +283,16 @@ TEST_CASE("A cut that can not be made again changes nothing", "[onslicer][cuts]"
     CHECK(result["status"] == "refused");
     REQUIRE(finding(result, "cut-section-changed"));
     CHECK((*finding(result, "cut-section-changed"))["level"] == "refuse");
+    UpdateOptions surface = replace(folder.stl(File, changed_part()));
+    surface.policy.apply("cut_surface_change", "0"); // any change is too much
+    surface.policy.apply("levels.cut-surface-changed", "refuse");
+    result = update(project, surface);
+    CHECK(result["status"] == "refused");
+    REQUIRE(finding(result, "cut-surface-changed"));
+    CHECK((*finding(result, "cut-surface-changed"))["value"].get<double>() > 0);
+    surface.policy.apply("cut_surface_distance", "1000"); // nothing moved that far
+    surface.dry_run = true;
+    CHECK_FALSE(finding(update(project, surface), "cut-surface-changed"));
     CHECK_THROWS_WITH(strict.policy.apply("levels.cut-piece-empty", "warn"), Catch::Contains("has to stay"));
     CHECK(contents(project) == old);
 

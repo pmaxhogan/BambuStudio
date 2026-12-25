@@ -66,6 +66,10 @@ void Policy::apply(const Json &values)
             cut_new_bodies = one_of(name, value, { "auto", "keep", "drop" });
         else if (name == "cut_section_overlap")
             cut_section_overlap = number(name, value);
+        else if (name == "cut_surface_change")
+            cut_surface_change = number(name, value);
+        else if (name == "cut_surface_distance")
+            cut_surface_distance = number(name, value);
         else if (name == "cut_connector_clearance")
             cut_connector_clearance = number(name, value);
         else if (name == "keep_backups")
@@ -118,6 +122,8 @@ Json Policy::to_json() const
               { "cut_connectors", cut_connectors },
               { "cut_new_bodies", cut_new_bodies },
               { "cut_section_overlap", cut_section_overlap },
+              { "cut_surface_change", cut_surface_change },
+              { "cut_surface_distance", cut_surface_distance },
               { "cut_connector_clearance", cut_connector_clearance },
               { "keep_backups", keep_backups },
               { "levels", Json::object() } };
@@ -135,6 +141,8 @@ const std::map<std::string, std::string> &Findings::default_levels()
             { "project-open", "refuse" },         // a running Bambu Studio has the project open
             { "cut-part", "refuse" },             // a piece of a cut whose cut is not known
             { "cut-record-unreadable", "refuse" },
+            { "split-part", "refuse" },           // a body of a mesh that was split, which would become the whole mesh
+            { "split-part-left", "warn" },        // the same, but it was not asked for and stays as it is
             { "nested-part", "refuse" },          // components of components
             { "old-mesh-differs", "refuse" },     // the old mesh file is not the mesh in the project
             { "center-unverified", "refuse" },    // see Policy::old_center
@@ -168,7 +176,7 @@ const std::map<std::string, std::string> &Findings::default_levels()
 const std::vector<Recut::Reason> &cut_reasons()
 {
     using R = Recut::Reason;
-    static const std::vector<R> reasons{ R::ContourCut,      R::SelfCheckFailed, R::AnchorNotSupported, R::AnchorUndecided, R::InferredCut,     R::InferredAmbiguous, R::StockCutBroken,  R::AnotherPart,
+    static const std::vector<R> reasons{ R::ContourCut,      R::SelfCheckFailed, R::AnchorNotSupported, R::AnchorUndecided, R::InferredCut,     R::InferredAmbiguous, R::StockCutBroken,  R::AnotherPart, R::SurfaceChanged,
                                          R::PartMoved,       R::NewBodies,       R::BodyMissing,        R::SourceNotClosed, R::OldSourceMissing, R::PieceEdited,      R::PieceAmbiguous,  R::PieceMissing,
                                          R::PieceEmpty,      R::PieceNotClosed,  R::SectionOutline,     R::SectionChanged,  R::ShellCount,      R::VolumeChanged,     R::ConnectorSticksOut, R::ConnectorNearEdge,
                                          R::ConnectorRelocate };
@@ -177,37 +185,10 @@ const std::vector<Recut::Reason> &cut_reasons()
 
 std::string cut_code(Recut::Reason reason) { return std::string("cut-") + Recut::to_string(reason); }
 
-std::string cut_text(Recut::Reason reason)
+bool Findings::refuses(const std::string &code) const
 {
-    using R = Recut::Reason;
-    switch (reason) {
-    case R::ContourCut: return "a cut by contour with parts moved to the other side can not be repeated";
-    case R::SelfCheckFailed: return "the record of the cut did not reproduce the pieces when it was made";
-    case R::AnchorNotSupported: return "this kind of anchor for the cut plane is not supported";
-    case R::AnchorUndecided: return "the cut plane stayed at its place in the file; somebody should confirm that";
-    case R::InferredCut: return "the cut was not recorded but read off the piece";
-    case R::InferredAmbiguous: return "the piece fits its old mesh in several poses";
-    case R::StockCutBroken: return "the old piece had open edges or a wrong volume from the cut in the app; this repairs it";
-    case R::AnotherPart: return "the new mesh does not look like a new version of the one that was cut";
-    case R::PartMoved: return "the part was moved inside its file";
-    case R::NewBodies: return "the file has bodies that it did not have before";
-    case R::BodyMissing: return "a body that was cut is not in the file any more";
-    case R::SourceNotClosed: return "the new mesh is not closed";
-    case R::OldSourceMissing: return "the project lost the mesh that was cut; the pieces are compared instead";
-    case R::PieceEdited: return "a piece was edited after the cut";
-    case R::PieceAmbiguous: return "several recorded pieces look like this one";
-    case R::PieceMissing: return "a recorded piece is not in the project any more";
-    case R::PieceEmpty: return "nothing of the new mesh is left on this side of the cut";
-    case R::PieceNotClosed: return "the new piece is not closed";
-    case R::SectionOutline: return "the cut face has another number of outlines or holes";
-    case R::SectionChanged: return "the cut face covers another area";
-    case R::ShellCount: return "the piece has another number of separate bodies";
-    case R::VolumeChanged: return "the volume of the piece changed a lot";
-    case R::ConnectorSticksOut: return "a connector sticks out of the new piece";
-    case R::ConnectorNearEdge: return "a connector is close to the edge of the cut face";
-    case R::ConnectorRelocate: return "moving connectors is not supported";
-    default: return Recut::to_string(reason);
-    }
+    const auto set = m_policy.levels.find(code);
+    return (set != m_policy.levels.end() ? set->second : default_levels().at(code)) == "refuse";
 }
 
 void Findings::add(const std::string &code, const std::string &text, Json details, std::string level)

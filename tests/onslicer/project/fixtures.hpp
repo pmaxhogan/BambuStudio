@@ -253,6 +253,15 @@ inline std::vector<std::string> changed_entries(const std::string &before, const
     return out;
 }
 
+inline Transform3d on_bed(const indexed_triangle_set &its, Transform3d pose, const Transform3d &part = Transform3d::Identity())
+{
+    indexed_triangle_set centered = its;
+    for (stl_vertex &v : centered.vertices)
+        v -= center_of(its).cast<float>();
+    pose.translation().z() -= box_of(centered, pose * part).min.z();
+    return pose;
+}
+
 } // namespace Fixtures
 
 #endif

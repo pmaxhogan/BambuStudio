@@ -25,6 +25,7 @@ struct EmbeddedSource
     std::string entry;
     SourceMesh  mesh;
 };
+std::optional<EmbeddedSource> embedded_source_file(const Project &project, const LinkData &links, const std::string &file_name);
 std::optional<EmbeddedSource> embedded_source(const Project &project, const LinkData &links, const Part &part);
 
 // Computed from the mesh file. Nothing when the file has another mesh than the project.
