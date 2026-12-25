@@ -215,24 +215,31 @@ ShellLinks link_shells(const std::vector<indexed_triangle_set> &old_shells, cons
                close_rel(old[i].fp.area, now[j].fp.area, 1e-3) &&
                close_abs(old[i].fp.centroid - old[i].box.center(), now[j].fp.centroid - now[j].box.center(), 0.02);
     };
-    // A new body that has the shape of exactly one old body, and the reverse, is that body. Flat parts in one layer that
-    // changed places have more than half of their surface on each other, and nobody would hear of it.
+    // When nothing was edited and the bodies only changed places, each belongs to its shape. Flat ones in one layer have more
+    // than half of their surface on each other then, and nobody would hear of it. With one edit among them this is no proof:
+    // a post can get the old size of its neighbour, which grew as well.
     std::vector<int> only_of(now.size(), -1);
-    for (size_t j = 0; j < now.size(); ++j)
+    std::vector<int> wants(old.size(), 0);
+    bool             permuted = true;
+    for (size_t j = 0; j < now.size(); ++j) {
+        int fits = 0;
         for (size_t i = 0; i < old.size() && !taken[j]; ++i)
-            if (out.now[i].empty() && same(i, j))
-                only_of[j] = only_of[j] == -1 ? int(i) : -2;
-    for (size_t j = 0; j < now.size(); ++j)
-        for (size_t k = 0; k < now.size() && only_of[j] >= 0; ++k)
-            if (k != j && !taken[k] && same(size_t(only_of[j]), k))
-                only_of[j] = -2;
+            if (out.now[i].empty() && same(i, j)) {
+                only_of[j] = int(i);
+                ++wants[i];
+                ++fits;
+            }
+        permuted &= taken[j] || fits == 1;
+    }
+    for (size_t i = 0; i < old.size(); ++i)
+        permuted &= !out.now[i].empty() || wants[i] == 1;
     // Half of its surface is where it was, or half of the new surface is old. One can become several and the reverse.
     const std::vector<char> settled = taken;
     for (size_t i = 0; i < old.size(); ++i) {
         if (!out.now[i].empty())
             continue;
         for (size_t j = 0; j < now.size(); ++j)
-            if (!settled[j] && (only_of[j] < 0 || only_of[j] == int(i)) && old[i].is_void == now[j].is_void && near_box(old[i].box, now[j].box) &&
+            if (!settled[j] && (!permuted || only_of[j] == int(i)) && old[i].is_void == now[j].is_void && near_box(old[i].box, now[j].box) &&
                 (shared_surface(old_shells[i], new_shells[j], now[j].tree, On) >= 0.5 || shared_surface(new_shells[j], old_shells[i], old[i].tree, On) >= 0.5))
                 link(i, j);
     }
