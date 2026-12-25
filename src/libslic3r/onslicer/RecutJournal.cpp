@@ -8,7 +8,7 @@
 
 namespace Slic3r { namespace Recut {
 
-const char *to_string(Level level) { return level == Level::Silent ? "silent" : level == Level::Warn ? "warn" : "refuse"; }
+const char *to_string(Level level) { return level == Level::Silent ? "silent" : level == Level::Warn ? "warn" : level == Level::Ask ? "ask" : "refuse"; }
 
 const char *to_string(Reason reason)
 {
@@ -45,7 +45,6 @@ const char *to_string(Reason reason)
     case Reason::VolumeChanged: return "volume-changed";
     case Reason::ConnectorSticksOut: return "connector-sticks-out";
     case Reason::ConnectorNearEdge: return "connector-near-edge";
-    case Reason::ConnectorRelocate: return "connector-relocate";
     }
     return "unknown";
 }
@@ -195,7 +194,7 @@ std::optional<Journal> from_json(const std::string &text)
             op.mode   = mode == "planar" ? Mode::Planar : mode == "groove" ? Mode::Groove : Mode::Unsupported;
             op.anchor = anchor == "absolute" ? Anchor::Absolute : anchor == "ask" ? Anchor::Ask : Anchor::Proportional;
             for (const json &n : j.value("notes", json::array()))
-                for (int reason = 0; reason <= int(Reason::ConnectorRelocate); ++reason)
+                for (int reason = 0; reason <= int(Reason::ConnectorNearEdge); ++reason)
                     if (n.get<std::string>() == to_string(Reason(reason)))
                         op.notes.push_back(Reason(reason));
             for (const json &a : j.at("attributes")) {
