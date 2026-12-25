@@ -1164,3 +1164,65 @@ TEST_CASE("Strip and the app remove the same from a project", "[onslicer][strip]
     INFO(result.dump(1));
     CHECK(by_tool == by_app);
 }
+
+TEST_CASE("A piece that can come from several equal bodies stays as it is", "[onslicer][split][cuts]")
+{
+    // Two of the bodies of a file, both cut in a program that recorded nothing. The file has one of them twice.
+    const auto hook = [](double x, double z = 30.) {
+        return RT::moved(RT::operator+(RT::operator+(RT::box({ 0., 0., 0. }, { 20., 12., 6. }), RT::box({ 0., 0., 3. }, { 5., 8., z })), RT::box({ 3., 0., 20. }, { 9., 4., 24. })), { x, 100., 0. });
+    };
+    const auto         file_of = [&](const indexed_triangle_set &bracket) { return all_of({ bracket, hook(0.), hook(40.) }); };
+    const auto         longer  = RT::operator+(RT::bracket(), RT::box({ 55., 8., 8. }, { 63., 18., 20. }));
+    const Folder       folder;
+    const bool         numbers = GENERATE(true, false); // in the names, as after "Split to parts"
+    INFO("names with numbers " << numbers);
+    const TempFolder   scratch;
+    set_temporary_dir(scratch.path());
+    RT::Project project;
+    for (int i = 0; i < 2; ++i) {
+        ModelObject *object           = project.import(File, { i == 0 ? RT::bracket() : hook(40.) });
+        object->volumes.front()->name = numbers ? File + "_" + std::to_string(i == 0 ? 1 : 3) : File;
+        object->name                  = object->volumes.front()->name;
+        object->instances.front()->set_offset(Vec3d(60. + 90. * i, 60., 20.));
+        Recut::CutCall call;
+        call.C          = RT::plane_at(object->instance_bounding_box(0, true).center() - Vec3d(0., 0., 4.), Transform3d::Identity());
+        call.attributes = RT::Attrs(RT::Attr::KeepUpper) | RT::Attr::KeepLower;
+        int op          = -1;
+        project.cut(object, call, op);
+    }
+    REQUIRE(project.model.objects.size() == 4);
+    const std::string path   = save(project.model, folder.file("p.3mf"));
+    const auto        before = boxes(path);
+    UpdateOptions     options;
+    options.old_meshes   = { { folder.stl(File, file_of(RT::bracket()), "old"), {} } };
+    options.replacements = { { folder.stl(File, file_of(longer)), {} } };
+    const Json result    = update(path, options);
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    std::set<int> left;
+    const Project is(path);
+    for (const Json &f : result["findings"])
+        if (f["code"] == "split-part-left") {
+            CHECK(f["reason"] == "equal-bodies");
+            left.insert(f["object_id"].get<int>());
+        }
+    REQUIRE(is.objects().size() == 4);
+    CHECK((left.count(is.objects()[2].id) || left.count(is.objects()[3].id)));
+    CHECK_FALSE((left.count(is.objects()[0].id) || left.count(is.objects()[1].id)));
+    const auto after = boxes(path);
+    for (size_t i = 2; i < 4; ++i)
+        CHECK(same_box(after[i], before[i]));
+    CHECK(result["objects"].size() == 2);
+
+    // Alone, or asked for by guid, that is an answer and no guess.
+    const std::string again = save(project.model, folder.file("again.3mf"));
+    for (const Object &object : is.objects())
+        if (left.count(object.id)) {
+            options.replacements.front().part = "guid:" + object.parts.front().uuid;
+            const Json named = update(again, options);
+            INFO(named.dump(1));
+            CHECK(named["status"] == "refused");
+            REQUIRE(finding(named, "split-part"));
+            CHECK((*finding(named, "split-part"))["reason"] == "equal-bodies");
+        }
+}

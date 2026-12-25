@@ -320,6 +320,10 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
     for (const UnrecordedPiece &piece : unrecorded) {
         ModelVolume                         &volume   = *model.objects[piece.object]->volumes[piece.part];
         const std::optional<Recut::Inferred> inferred = Recut::infer_view(volume.mesh().its, piece.old_mesh, options);
+        if (inferred && inferred->reproduced && inferred->equal_bodies > 0) {
+            out.equal_bodies.insert({ piece.object, piece.part });
+            continue;
+        }
         const Recut::RecordResult            adopted  = inferred && inferred->reproduced ? Recut::adopt_piece(recipe, volume, *inferred, piece.file) : Recut::RecordResult();
         if (!adopted)
             out.not_reproduced.insert({ piece.object, piece.part });
