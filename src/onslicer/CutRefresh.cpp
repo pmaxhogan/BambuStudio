@@ -66,6 +66,9 @@ Recut::Options options_of(const Policy &policy)
         const std::string level = Findings::level_of(cut_code(reason), policy);
         out.levels[reason]      = level == "info" ? Recut::Level::Silent : level == "warn" ? Recut::Level::Warn : Recut::Level::Refuse;
     }
+    // Without a level of ours the re-cut code tells a part that was only stretched, which is no reason to warn.
+    if (!policy.levels.count(cut_code(Recut::Reason::SurfaceChanged)))
+        out.levels.erase(Recut::Reason::SurfaceChanged);
     for (const Recut::Reason reason : Doubts)
         if (!policy.levels.count(cut_code(reason)))
             out.levels[reason] = policy.unsure == "apply" ? Recut::Level::Warn : Recut::Level::Ask;

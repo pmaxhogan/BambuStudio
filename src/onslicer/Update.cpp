@@ -172,6 +172,7 @@ public:
         const bool changed = !m_new.empty() || std::any_of(m_changes.begin(), m_changes.end(), [](const MeshChange &c) { return c.changed(); });
         Json       out{ { "schema", "onslicer.update/1" }, { "path", m_path }, { "sha256_before", m_hash } };
         if (!m_findings.refused() && !m_findings.asks() && changed) {
+            check_settings(m_project.zip().read(ProjectSettingsEntry), m_findings);
             place_objects();
             check_plates();
             place_additions();

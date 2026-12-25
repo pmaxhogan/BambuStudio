@@ -51,13 +51,33 @@ the link, because the app looks for that name when it reloads.
 
 ## Is it still the same part? (2)
 
-A part that is named by `guid:` is the same part, whatever its new shape is. The change is never refused because of the shape.
+A part that is named by `guid:` is the same part, whatever its new shape is. A change of shape alone is never a reason to refuse it,
+with one exception: the cut of a cut part does not meet the new part any more (`cut-piece-empty`).
 
 | Change | A whole part | A part that was cut |
 |---|---|---|
-| small, or only stretched by up to 25 percent along X, Y or Z | replaced | cut again |
+| small, or only stretched by up to 25 percent along X, Y or Z | replaced, no warning about the shape, exit 0 | cut again, no warning about the shape, exit 0 |
 | large | replaced, warning `different-part` with the sizes, exit 6 | question, exit 4, see `--when-unsure` |
-| the cut does not meet the new part any more | - | refused, `cut-piece-empty` |
+| the cut does not meet the new part any more | - | refused, `cut-piece-empty`, exit 3 |
+
+"Exit 0" is about the shape: a lost paint, for example, is still a warning and exit 6. How much of the surface is in another place
+is in `cut-surface-changed`; for a part that was only stretched it has the level info. When a cut part changed in another
+way and more than a fifth of its surface is gone, it is a warning, so such a small change ends with exit 6.
+
+Other reasons still stop the update of a part that is named by guid:
+
+| Stop | Exit | Why |
+|---|---|---|
+| moved-in-file, cut-part-moved | 4 | it was moved inside its file, see `--when-moved` |
+| cut-inferred-ambiguous | 4 | an old cut can be read in several ways, see `--when-unsure` |
+| split-part | 3 | a body that the app split off cannot be updated yet |
+| cut-part, cut-record-unreadable | 3 | it is a piece, and nobody knows of which cut; for the first one give the old file with `--old-part` |
+| center-unverified, old-mesh-differs | 3 | cannot prove where the old mesh was in its file, or the given old file is not the one in the project |
+| nested-part | 3 | components inside of components |
+| cut-piece-edited, cut-piece-ambiguous | 3 | a piece was changed in the app after the cut, or two pieces cannot be told apart |
+| cut-contour-cut, cut-self-check-failed, cut-anchor-not-supported | 3 | a kind of cut that cannot be made again |
+| too-large | 3 | only for new parts (`create`, `--add`): it fits on no plate. An updated part that leaves its plate is the warning `off-plate` |
+| project-open | 5 | the app has the project open |
 
 With every other way to name a part, a large change is refused, because the file may be a wrong one: `different-part`, or
 `cut-another-part` for a cut. When one call names some cut parts by guid and others in another way, this strict rule
@@ -227,8 +247,10 @@ the same fields of the object itself are null.
 | cut-piece-empty | the cut does not meet the new part any more, or the part was not found in the new file |
 | plates-moved | (2) a new plate changed the grid of plates, and everything moved along with its plate |
 | loose-object | (2) an object that was on no plate is on a new one now, because the new plate is where it was |
+| settings-incomplete | (2) the project, or the template, lacks print settings (`missing[]`) without which the command line of the official Bambu Studio can crash |
 | too-large | a new part does not fit on any plate |
 | cut-connector-sticks-out | see `dropped_connectors` |
+| cut-surface-changed | share of the surface that is in another place (`value`); info for a part that was only stretched, else a warning |
 | connectors-unchecked | the cut was worked out from its pieces, and nobody checked whether all connectors still fit; they stay |
 
 Codes that begin with `cut-` and are not in this table are reasons of the re-cut engine (`Recut::to_string`). A dry run

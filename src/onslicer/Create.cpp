@@ -40,6 +40,7 @@ Json create(const std::string &output, const CreateOptions &options)
     std::optional<PlateGrid> grid = read_plate_grid(base.zip().read(ProjectSettingsEntry), 1);
     if (!grid)
         throw Error("the template has no printable area");
+    check_settings(base.zip().read(ProjectSettingsEntry), findings);
     std::vector<Vec3d>            sizes;
     std::vector<const NewObject *> copies;
     for (const NewObject &object : objects) {

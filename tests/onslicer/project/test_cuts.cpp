@@ -1,5 +1,5 @@
 // Pieces that the cut of the app made, in projects that the app wrote.
-#include "fixtures.hpp"
+#include "cli.hpp"
 
 #include "../changed_part_cases.hpp"
 #include "../recut/recut_utils.hpp"
@@ -30,6 +30,15 @@ std::string save(Model &model, const std::string &path)
 {
     DynamicPrintConfig config;
     config.set_key_value("layer_height", new ConfigOptionFloat(0.2));
+    config.set_key_value("printer_settings_id", new ConfigOptionString("Test Printer"));
+    config.set_key_value("print_settings_id", new ConfigOptionString("Test Process"));
+    config.set_key_value("filament_settings_id", new ConfigOptionStrings({ "Test Filament", "Test Filament" }));
+    config.set_key_value("filament_colour", new ConfigOptionStrings({ "#00AE42", "#FFFFFF" }));
+    config.set_key_value("filament_diameter", new ConfigOptionFloats({ 1.75, 1.75 }));
+    config.set_key_value("filament_is_support", new ConfigOptionBools({ false, false }));
+    config.set_key_value("flush_volumes_matrix", new ConfigOptionFloats({ 0., 140., 140., 0. }));
+    config.set_key_value("nozzle_diameter", new ConfigOptionFloatsNullable({ 0.4 }));
+    config.set_key_value("printable_height", new ConfigOptionFloat(200.));
     config.set_key_value("printable_area", new ConfigOptionPoints({ { 0, 0 }, { 200, 0 }, { 200, 200 }, { 0, 200 } }));
     StoreParams params;
     params.path     = path.c_str();
@@ -512,33 +521,110 @@ TEST_CASE("A cut part that changed very much is a question", "[onslicer][cuts]")
 
 TEST_CASE("The tool asks about the same changes as the app", "[onslicer][cuts]")
 {
+    // The exit code and all that is shown as a warning or a question.
+    using Codes = std::set<std::string>;
+    const auto shown = [](const Json &result) {
+        Codes out;
+        for (const Json &f : result["findings"])
+            if (f["level"] != "info")
+                out.insert(f["code"].get<std::string>());
+        return out;
+    };
     for (const ChangedPart::Case &c : ChangedPart::cases())
         for (const bool is_cut : { false, true }) {
             INFO(c.name << (is_cut ? ", cut" : ""));
             const Folder folder;
             Cut2         how;
-            how.dowel                  = false;
-            how.at                     = c.cut;
-            const std::string project  = is_cut ? make_cut_project(folder, "p.3mf", c.before, how) : make_project(folder, "p.3mf", { { "part", { { File, c.before } }, { on_bed(c.before, place({ 60, 60, 0 })) } } });
-            UpdateOptions     options  = replace(folder.stl(File, c.after), "guid:" + Project(project).objects()[0].parts[0].uuid);
-            const Recut::Level expected = is_cut ? c.pieces : c.uncut;
+            how.dowel                 = false;
+            how.at                    = c.cut;
+            const std::string project = is_cut ? make_cut_project(folder, "p.3mf", c.before, how) : make_project(folder, "p.3mf", { { "part", { { File, c.before } }, { on_bed(c.before, place({ 60, 60, 0 })) } } });
+            const std::string guid    = "guid:" + Project(project).objects()[0].parts[0].uuid + "=";
+            std::vector<std::string> args{ "update", project, "--part", guid + folder.stl(File, c.after) };
             if (!is_cut)
-                options.old_meshes = { { folder.stl(File, c.before, "old"), {} } };
-            Json result = update(project, options);
-            // Other warnings, such as a new volume, do not count here.
-            const Json *large = finding(result, is_cut ? "cut-large-change" : "different-part");
-            CHECK((large != nullptr) == (expected != Recut::Level::Silent));
-            CHECK(result["status"] == (expected == Recut::Level::Ask ? "needs-decision" : "written"));
-            if (expected == Recut::Level::Ask) {
-                options.policy.unsure = "apply";
-                result                = update(project, options);
-                CHECK(result["level"] == "warn");
+                args.insert(args.end(), { "--old-part", guid + folder.stl(File, c.before, "old") });
+            Run                result   = run(args, folder);
+            const Recut::Level expected = is_cut ? c.pieces : c.uncut;
+            UNSCOPED_INFO(result.json.dump(1));
+            if (expected == Recut::Level::Silent) {
+                CHECK(result.code == 0);
+                CHECK(result.json["level"] == "silent");
+                CHECK(shown(result.json) == Codes{});
+            } else if (expected == Recut::Level::Warn) {
+                CHECK(result.code == 6);
+                CHECK(shown(result.json) == Codes{ "different-part", "volume-changed" });
+            } else {
+                CHECK(result.code == 4);
+                CHECK(shown(result.json) == Codes{ "cut-large-change" });
+                args.insert(args.end(), { "--when-unsure", "apply" });
+                result = run(args, folder);
+                CHECK(result.code == 6);
+                CHECK(shown(result.json) == Codes{ "cut-large-change", "cut-section-changed", "cut-volume-changed" });
             }
-            INFO(result.dump(1));
-            REQUIRE(result["status"] == "written");
+            REQUIRE(result.json["status"] == "written");
             const Loaded is(project);
             CHECK(volume_of(is, 0) + (is_cut ? volume_of(is, 1) : 0.) == Approx(std::abs(fingerprint(c.after).volume)).epsilon(2e-3));
         }
+}
+
+TEST_CASE("The changed surface of a stretched part is no warning", "[onslicer][cuts]")
+{
+    const Folder folder;
+    Cut2         how;
+    how.dowel                 = false;
+    const std::string project = make_cut_project(folder, "p.3mf", cut_block(60, 40, 10), how);
+    const std::string stl     = folder.stl(File, cut_block(60, 40, 11));
+    const std::string guid    = "guid:" + Project(project).objects()[0].parts[0].uuid;
+    UpdateOptions     options = replace(stl, guid);
+    options.dry_run           = true;
+    Json result               = update(project, options);
+    INFO(result.dump(1));
+    REQUIRE(finding(result, "cut-surface-changed"));
+    CHECK((*finding(result, "cut-surface-changed"))["level"] == "info");
+    CHECK((*finding(result, "cut-surface-changed"))["value"].get<double>() > 0.2);
+    CHECK(result["level"] == "silent");
+    // By name it may be another file, so there it is one.
+    options.replacements = replace(stl).replacements;
+    result               = update(project, options);
+    CHECK((*finding(result, "cut-surface-changed"))["level"] == "warn");
+}
+
+// To make sample/cut.3mf and its mesh files again: set ONSLICER_KEEP to the folder and run "[.sample]".
+TEST_CASE("Make the sample project with a cut", "[.sample]")
+{
+    const char *const keep = std::getenv("ONSLICER_KEEP");
+    REQUIRE(keep);
+    const std::string dir = std::string(keep) + "/";
+    auto              moved = cut_block();
+    its_transform(moved, Transform3d(Eigen::Translation3d(Vec3d(15, 0, 0))));
+    boost::filesystem::create_directories(dir + "large");
+    boost::filesystem::create_directories(dir + "moved");
+    REQUIRE(its_write_stl_binary((dir + File).c_str(), "", cut_block()));
+    REQUIRE(its_write_stl_binary((dir + "large/" + File).c_str(), "", cut_block(60, 40, 45)));
+    REQUIRE(its_write_stl_binary((dir + "moved/" + File).c_str(), "", moved));
+    const Folder folder;
+    Cut2         how;
+    how.file_key          = "l_0";
+    UpdateOptions options = replace(dir + File, "cut:l_0");
+    options.output        = dir + "cut.3mf";
+    options.extras.link_data = links_of({ File }, "e:1");
+    REQUIRE(update(make_cut_project(folder, "p.3mf", cut_block(), how), options)["status"] == "written");
+}
+
+TEST_CASE("The sample project with a cut asks both questions", "[onslicer][cuts]")
+{
+    const Folder      folder;
+    const std::string project = folder.file("cut.3mf"), dir = std::string(ONSLICER_SAMPLE_DIR) + "/";
+    write_file(project, read_file(dir + "cut.3mf"));
+    const std::string guid   = "guid:" + Project(project).objects()[0].parts[0].uuid;
+    Json              result = update(project, replace(dir + "large/" + File, guid));
+    REQUIRE(result["status"] == "needs-decision");
+    CHECK(result["decision"]["about"] == "unsure");
+    CHECK(result["decision"]["unsure"][0]["link"] == "l_0");
+    CHECK(result["decision"]["unsure"][0]["mesh_file"] == File);
+    result = update(project, replace(dir + "moved/" + File, guid));
+    REQUIRE(result["status"] == "needs-decision");
+    CHECK(result["decision"]["about"] == "moved");
+    CHECK(update(project, replace(dir + File, guid))["status"] == "unchanged");
 }
 
 TEST_CASE("Nothing is left to do when the only part is skipped", "[onslicer][cuts]")
