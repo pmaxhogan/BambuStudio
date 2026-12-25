@@ -124,7 +124,8 @@ elif what[0] == "release":
                 file.write(data)
             assets.append({"name": os.path.basename(name), "size": len(data),
                            "digest": "sha256:" + hashlib.sha256(data).hexdigest()})
-        state["releases"].append({"tag": rest[2], "draft": "--draft" in args, "assets": assets})
+        state["releases"].append({"tag": rest[2], "draft": "--draft" in args, "assets": assets,
+                                  "target": (opts["--target"] or ["onslicer"])[0]})
     elif not found:
         fail("release not found")
     elif what[1] == "view":
@@ -137,6 +138,8 @@ elif what[0] == "release":
             with open(os.path.join(folder, name), "rb") as file, open(os.path.join(opts["--dir"][0], name), "wb") as to:
                 to.write(file.read())
     elif what[1] == "edit":
+        for target in opts["--target"]:
+            found[0]["target"] = target
         for flag in rest[3:]:
             if flag == "--draft=false":
                 found[0]["draft"] = False
