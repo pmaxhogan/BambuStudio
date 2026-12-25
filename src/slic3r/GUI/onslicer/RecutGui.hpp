@@ -6,6 +6,9 @@
 
 #include "libslic3r/Model.hpp"
 
+#include <memory>
+#include <string>
+
 namespace Slic3r {
 struct Groove;
 namespace GUI {
@@ -27,6 +30,11 @@ bool can_reload(const Model &model, const Selection &selection);
 // Plater::priv::reload_from_disk(). Cuts the new file again for all pieces that come from the files of the selected
 // ones. Returns true when the user canceled. Otherwise the normal reload goes on; it will not see the pieces.
 bool reload(Plater &plater, const Selection &selection);
+
+// The record of all cuts, as text in the metadata of the model, which undo and redo know nothing about. So every
+// snapshot keeps the one of its time: Plater::priv::take_snapshot() and undo_redo_to(). Snapshots share the text.
+std::shared_ptr<const std::string> record_for_undo(const Model &model);
+void                               restore_record(Model &model, const std::shared_ptr<const std::string> &record);
 
 }}} // namespace Slic3r::GUI::Onslicer
 

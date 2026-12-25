@@ -15,6 +15,8 @@
 
 #include <boost/filesystem.hpp>
 #include <boost/log/trivial.hpp>
+#include <boost/uuid/uuid_generators.hpp>
+#include <boost/uuid/uuid_io.hpp>
 
 #include <wx/filedlg.h>
 #include <wx/utils.h>
@@ -37,34 +39,33 @@ struct Note
 };
 std::optional<Note> s_note;
 
-// ---- Where the files are. Full paths stay on this computer, by the content of the first version of a solid.
+// ---- Where the files are. Full paths stay on this computer. They are only used when the folder of the project does
+// not hold the file, see find_source_file().
 const char *const PathSection = "onslicer_sources";
 
-std::string remembered_path(const Recut::Solid &solid)
+// By project and part: two projects can start from the same file and go separate ways.
+std::string path_key(const Recut::Journal &journal, const Recut::Solid &solid)
 {
-    return solid.versions.empty() ? std::string() : wxGetApp().app_config->get(PathSection, solid.versions.front().id);
+    return journal.id.empty() || solid.versions.empty() ? std::string() : journal.id + "-" + solid.versions.front().id;
 }
-void remember_path(const Recut::Solid &solid, const std::string &path)
+std::string remembered_path(const Recut::Journal &journal, const Recut::Solid &solid)
 {
-    if (!solid.versions.empty() && !path.empty())
-        wxGetApp().app_config->set(PathSection, solid.versions.front().id, path);
+    const std::string key = path_key(journal, solid);
+    return key.empty() ? key : wxGetApp().app_config->get(PathSection, key);
+}
+void remember_path(const Recut::Journal &journal, const Recut::Solid &solid, const std::string &path)
+{
+    if (const std::string key = path_key(journal, solid); !key.empty() && Recut::is_full_path_of_file(path))
+        wxGetApp().app_config->set(PathSection, key, path);
+}
+void ensure_id(Recut::Journal &journal)
+{
+    if (journal.id.empty())
+        journal.id = boost::uuids::to_string(boost::uuids::random_generator()());
 }
 
-bool is_file(const std::string &path)
-{
-    boost::system::error_code ec;
-    return !path.empty() && boost::filesystem::is_regular_file(path, ec);
-}
-
-// Next to the project, for a file that is known by name only or was moved.
-std::string beside_project(const Plater &plater, const std::string &name)
-{
-    const std::string project = into_u8(plater.get_project_filename(".3mf"));
-    if (project.empty() || name.empty())
-        return {};
-    const std::string path = (boost::filesystem::path(project).parent_path() / name).string();
-    return is_file(path) ? path : std::string();
-}
+// Empty for a project that was never saved.
+std::string project_file(const Plater &plater) { return into_u8(plater.get_project_filename(".3mf")); }
 
 Recut::MeshSettings mesh_settings()
 {
@@ -121,17 +122,35 @@ bool ask(Plater &plater, const wxString &intro, const std::string &text, const w
     return dialog.ShowModal() == wxID_YES;
 }
 
-// The full path of the file behind some solids, or nothing when the user gives up.
-std::string find_source(Plater &plater, const Recut::Journal &journal, const std::string &name, const std::vector<int> &solids)
+// Where the part is after the reload: true to stay where the cut was in CAD, false to follow the part, nothing when
+// the user gives up.
+std::optional<bool> ask_moved(Plater &plater, const Recut::Choice &choice)
 {
+    const wxString text = from_u8(choice.moved) + "\n" + _L("Should the cut stay where it was in CAD, or move along with the part?") + "\n\n" +
+                          _L("Stay:") + "\n" + from_u8(choice.keep) + "\n" + _L("Move along:") + "\n" + from_u8(choice.follow);
+    MessageDialog  dialog(&plater, text, _L("Reload cut parts"), wxYES_NO | wxCANCEL | wxICON_QUESTION);
+    dialog.SetButtonLabel(wxID_YES, _L("Stay"));
+    dialog.SetButtonLabel(wxID_NO, _L("Move along"));
+    const int answer = dialog.ShowModal();
+    return answer == wxID_YES ? std::optional<bool>(true) : answer == wxID_NO ? std::optional<bool>(false) : std::nullopt;
+}
+
+// The file behind some solids. Its path is empty when the user gives up.
+Recut::SourcePath find_source(Plater &plater, const Recut::Journal &journal, const std::string &name, const std::vector<int> &solids)
+{
+    const std::string project = project_file(plater);
+    std::string       remembered;
     for (int i : solids)
-        if (const std::string path = remembered_path(journal.solids[i]); is_file(path))
-            return path;
+        if (const std::string path = remembered_path(journal, journal.solids[i]); Recut::is_full_path_of_file(path))
+            remembered = path;
+    if (Recut::SourcePath found = Recut::find_source_file(project, name, remembered, journal); !found.path.empty())
+        return found;
     const std::string file = Recut::file_name_of(name);
-    if (const std::string path = beside_project(plater, file); !path.empty())
-        return path;
     wxFileDialog dialog(&plater, _L("Please select a file") + " (" + from_u8(file) + "):", from_u8(wxGetApp().app_config->get_last_dir()), from_u8(file), file_wildcards(FT_MODEL), wxFD_OPEN | wxFD_FILE_MUST_EXIST);
-    return dialog.ShowModal() == wxID_OK ? into_u8(dialog.GetPath()) : std::string();
+    if (dialog.ShowModal() != wxID_OK)
+        return {};
+    const std::string path = into_u8(dialog.GetPath());
+    return { path, Recut::is_beside(project, path) };
 }
 
 // Puts the plan into the project as one undo step and brings the scene up to date.
@@ -196,11 +215,14 @@ void record_cut(Plater &plater, size_t object, const ModelObjectPtrs &pieces)
             BOOST_LOG_TRIVIAL(warning) << "recut: the project holds cuts of another version, this one is not recorded";
             return;
         }
+        ensure_id(recipe.journal);
+        const std::string                  project = project_file(plater);
         std::map<std::string, std::string> known;
         for (const Recut::Solid &solid : recipe.journal.solids)
-            if (const std::string path = remembered_path(solid); !path.empty())
-                known[solid.file] = path;
-        auto find_file = [&](const std::string &path) { return is_file(path) ? path : beside_project(plater, Recut::source_name(path)); };
+            if (const Recut::SourcePath found = Recut::find_source_file(project, solid.file, remembered_path(recipe.journal, solid), recipe.journal); !found.path.empty())
+                known[solid.file] = found.path;
+        // Here the full path comes first: the part was read from there, and its mesh is compared with the file.
+        auto find_file = [&](const std::string &path) { return Recut::is_full_path_of_file(path) ? path : Recut::find_source_file(project, Recut::source_name(path)).path; };
 
         const Recut::CutSources   sources = Recut::sources_at_cut(before, find_file, known, mesh_settings());
         const Recut::RecordResult result  = Recut::record_cut(recipe, before, s_note->call, pieces, sources.files, refresh_options());
@@ -212,7 +234,7 @@ void record_cut(Plater &plater, size_t object, const ModelObjectPtrs &pieces)
         for (const Recut::Input &input : recipe.journal.ops[result.op].inputs)
             if (input.solid >= 0)
                 if (const auto it = sources.paths.find(recipe.journal.solids[input.solid].file); it != sources.paths.end())
-                    remember_path(recipe.journal.solids[input.solid], it->second);
+                    remember_path(recipe.journal, recipe.journal.solids[input.solid], it->second);
         const bool saved = Recut::save_recipe(model, recipe).ok;
         BOOST_LOG_TRIVIAL(info) << "recut: cut " << result.op << " recorded, can be reloaded: " << result.can_refresh << ", saved: " << saved;
     } catch (const std::exception &e) {
@@ -251,12 +273,13 @@ bool reload(Plater &plater, const Selection &selection)
                 if (volume == piece || Recut::source_name(volume->source.input_file).empty())
                     volume->source.input_file.clear();
 
-        Recut::SourceFiles                 files;
-        std::map<std::string, std::string> paths;
+        Recut::SourceFiles files;
+        Recut::UsedFiles   paths;
         for (const auto &[name, solids] : found.solids) {
             if (name.empty())
                 continue;
-            const std::string path = find_source(plater, recipe.journal, name, solids);
+            const Recut::SourcePath found_file = find_source(plater, recipe.journal, name, solids);
+            const std::string &     path       = found_file.path;
             if (path.empty())
                 return true;
             wxBusyCursor                        wait;
@@ -266,7 +289,7 @@ bool reload(Plater &plater, const Selection &selection)
                 return true;
             }
             files[name] = std::move(*mesh);
-            paths[name] = path;
+            paths[name] = found_file;
         }
         if (files.empty()) {
             notify(plater, _u8L("The selected cut parts do not come from a file, so they cannot be reloaded."), true);
@@ -274,33 +297,53 @@ bool reload(Plater &plater, const Selection &selection)
         }
 
         Recut::Options options = refresh_options();
-        auto           plan_it = [&]() { wxBusyCursor wait; return Recut::plan_refresh(model, recipe, files, options); };
-        Recut::RefreshPlan plan     = plan_it();
-        Recut::Question    question = Recut::question(plan, recipe);
-        const wxString     cannot   = _L("The cut parts cannot be reloaded:");
-        switch (question.ask) {
-        case Recut::Ask::Nothing: return false;
-        case Recut::Ask::Unchanged: notify(plater, _u8L("The cut parts are up to date, the file did not change.")); return false;
-        case Recut::Ask::Refuse: show_error(&plater, cannot + "\n\n" + from_u8(question.text)); return false;
-        case Recut::Ask::Override:
-            if (!ask(plater, _L("The cut parts should not be reloaded:"), question.text, _L("Reload them anyway?")))
-                return true;
-            options = Recut::overridden(options, plan);
-            plan    = plan_it();
-            if (!plan.can_apply()) {
-                show_error(&plater, cannot + "\n\n" + from_u8(Recut::question(plan, recipe).text));
+        auto           plan_with = [&](const Recut::Options &with) { wxBusyCursor wait; return Recut::plan_refresh(model, recipe, files, with); };
+        const wxString cannot    = _L("The cut parts cannot be reloaded:");
+        Recut::RefreshPlan plan;
+        // An answer leads to another plan, and that can bring up the next question.
+        for (bool asked = false, ready = false; !ready;) {
+            plan                           = plan_with(options);
+            const Recut::Question question = Recut::question(plan, recipe, paths);
+            switch (question.ask) {
+            case Recut::Ask::Nothing: return false;
+            case Recut::Ask::Unchanged: {
+                std::string text = _u8L("The cut parts are up to date, the file did not change.");
+                for (const auto &[name, file] : paths)
+                    text += "\n" + file.path;
+                notify(plater, text);
                 return false;
             }
-            break;
-        case Recut::Ask::Confirm:
-            if (!ask(plater, _L("Please check the cut parts after this reload:"), question.text, _L("Reload the cut parts?")))
-                return true;
-            break;
-        case Recut::Ask::Apply: break;
+            case Recut::Ask::Refuse: show_error(&plater, cannot + "\n\n" + from_u8(question.text)); return false;
+            case Recut::Ask::Override:
+                if (!ask(plater, _L("The cut parts should not be reloaded:"), question.text, _L("Reload them anyway?")))
+                    return true;
+                options = Recut::overridden(options, plan);
+                asked   = true;
+                break;
+            case Recut::Ask::Choose: {
+                Recut::Options keep = options, follow = options;
+                keep.moved_part            = Recut::MovedPart::KeepPlane;
+                follow.moved_part          = Recut::MovedPart::FollowPart;
+                const Recut::Choice choice = Recut::choice(plan_with(keep), plan_with(follow), recipe, paths);
+                const auto          stay   = ask_moved(plater, choice);
+                if (!stay)
+                    return true;
+                options = *stay ? keep : follow;
+                asked   = true;
+                break;
+            }
+            case Recut::Ask::Confirm:
+                if (!asked && !ask(plater, _L("Please check the cut parts after this reload:"), question.text, _L("Reload the cut parts?")))
+                    return true;
+                ready = true;
+                break;
+            case Recut::Ask::Apply: ready = true; break;
+            }
         }
 
         const std::string done = Recut::report(plan, recipe);
         wxBusyCursor      wait;
+        ensure_id(recipe.journal);
         if (!apply(plater, recipe, plan, options)) {
             show_error(&plater, _L("The cut parts could not be reloaded. Nothing was changed."));
             return true;
@@ -308,7 +351,7 @@ bool reload(Plater &plater, const Selection &selection)
         for (const auto &[name, solids] : found.solids)
             if (const auto it = paths.find(name); it != paths.end())
                 for (int i : solids)
-                    remember_path(recipe.journal.solids[i], it->second);
+                    remember_path(recipe.journal, recipe.journal.solids[i], it->second.path);
         notify(plater, done);
         return false;
     } catch (const std::exception &e) {
@@ -316,6 +359,32 @@ bool reload(Plater &plater, const Selection &selection)
         show_error(&plater, _L("The cut parts could not be reloaded.") + "\n\n" + from_u8(e.what()));
         return true;
     }
+}
+
+std::shared_ptr<const std::string> record_for_undo(const Model &model)
+{
+    static std::shared_ptr<const std::string> last; // most snapshots have the same one
+    if (!model.model_info)
+        return {};
+    const auto it = model.model_info->metadata_items.find(Recut::MetadataKey);
+    if (it == model.model_info->metadata_items.end())
+        return {};
+    if (!last || *last != it->second)
+        last = std::make_shared<const std::string>(it->second);
+    return last;
+}
+
+void restore_record(Model &model, const std::shared_ptr<const std::string> &record)
+{
+    if (!model.model_info) {
+        if (!record)
+            return;
+        model.model_info = std::make_shared<ModelInfo>();
+    }
+    if (record)
+        model.model_info->metadata_items[Recut::MetadataKey] = *record;
+    else
+        model.model_info->metadata_items.erase(Recut::MetadataKey);
 }
 
 }}} // namespace Slic3r::GUI::Onslicer
