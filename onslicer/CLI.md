@@ -8,7 +8,7 @@ What came with version 2 is marked (2), what came with version 3 is marked (3).
 
 - **Every JSON result starts with the field `contract`** (5), errors too. Results of versions 1 and 2 do not have it.
 - `onslicer-cli --version` prints `contract` and, since version 3, `features`, a list of names:
-  `{"contract": 5, "features": ["add", "new-bodies", "old-splits", "one-object", "parent-pid", "reading", "same-part", "split", "strip", "when-unsure"]}`
+  `{"contract": 6, "features": ["add", "new-bodies", "old-splits", "one-object", "parent-pid", "reading", "same-name", "same-part", "split", "strip", "when-unsure"]}`
 - `onslicer-cli --supports <feature>` (3) prints `contract`, `feature` and `supported`. Exit code 0 means yes, any other one no: this version
   ends with 1 for a name that it does not know, and older versions end with 2, because they do not know the option.
 
@@ -28,6 +28,9 @@ What came with version 2 is marked (2), what came with version 3 is marked (3).
 | 5 | the same is a question, exit 4 about "unsure"; `--same-part`; `replaced[]` in `cuts[]`, `unsure[]` and `skipped[]`; policy `cut_pair_bodies`; findings `split-by-number` and `split-by-place` | same-part |
 | 5 | `--parent-pid` | parent-pid |
 | 5 | an update that would change no entry is "unchanged" and makes no backup; an empty `guid:` is wrong usage | - |
+| 6 | a part that only has the name of a linked part can be a question, exit 4 about "unsure"; `--same-name`; `bound` and `same_name[]` in `unsure[]`; `links[].undecided[]` and the state "undecided"; `bind.not_this`; finding `same-name-other-shape` | same-name |
+| 6 | `skipped[]` also has links with nothing updated for the reasons `split-part-left` and `same-name-other-shape` | - |
+| 6 | the first link data of a project takes over the mesh files that it has | - |
 
 Two versions that can do different things never have the same number, once one of them was released. Names of features stay.
 A caller that needs a feature should ask at its start and say plainly when it is missing: an older version ends with exit code 2 for an
@@ -187,6 +190,7 @@ is new to it gets the copy that the project has under the name of the mesh file 
 | `--old-part <part>=<file>`, `--old-mesh <file>` | update | what the part was made from. Give it only when the project has no copy (then the link has no `applied.src_entry`): a wrong one is refused with `old-mesh-differs` or `cut-part`, also when the copy in the project is right. For parts from a split the copy is used then |
 | `--when-moved stay` or `follow` | update | the answer to exit code 4 about "moved"; it holds for all parts of the call |
 | `--when-unsure apply` or `skip` | update | (2) the answer to exit code 4 about "unsure"; it holds for all parts of the call |
+| `--same-name <link>=yes:<id>` or `no:<id>` | update | (6) whether a part that only has the name of a linked part is that part, with the `id` of this part from `same_name[]`; once for each part in the question. See `decision`, "unsure" |
 | `--same-part <link>=yes:<replaced_id>` or `no` | update | (5) whether the new bodies in `replaced[]` are the parts whose bodies are gone. Only a person can say yes, see `decision`, "unsure"; can be given for several parts |
 | `--reading <link>=<n>` | update | (3) which reading of an old cut is right, see `decision`, "unsure"; can be given for several parts |
 | `--add <file>[*n]` | update | (2) a new object with n copies, on free space or on new plates; parts of the project stay where they are on their plates |
@@ -243,7 +247,9 @@ new links, or their revision stays empty.
   `cut-large-change`, `cut-body-not-found`, `cut-inferred-ambiguous`, or `cut-reading-undecided`: no reading is `used`. Only then
   `readings[]` has them, as in `cuts[]`. (5) Also `cut-body-replaced`; when "apply" was the answer, `replaced[]` has the bodies, as in `cuts[]`.
   (6) Also `split-part-left`: all pieces from this file stayed as they are, because nothing says which body they are, and the link keeps the
-  entry that the project had. There was no question about it, the finding of that name says why. `readings[]` and `replaced[]` are empty
+  entry that the project had. There was no question about it, the finding of that name says why. `readings[]` and `replaced[]` are empty.
+  Or `same-name-other-shape`: nothing in the project belongs to the link for sure, only a part with its name does or did, and that one was
+  not updated. When other parts of the link were updated, only the finding says so
 - `new_parts[]` (4): bodies that became new parts of an object: `object_id`, `part` (its position), `name`, `guid`, `next_to` (guid of the
   part whose settings it got), `mesh_entry`, `triangles`, `center`, `size`. Objects with the same split share the guid and the mesh. With link
   data the new part is in `bind.pieces` of its link
@@ -309,6 +315,16 @@ cut may end up in the wrong place; or (5) a body of a split is gone and another 
   warning `cut-skipped`; to keep the old part and get the other changes, delete it in the app, save, and update again. Both options can
   be given in one call, for the same part, too. A part without this question is an error (exit code 1)
 
+- `--same-name <link>=yes:<id>` or `no:<id>` (6) answers for one part of `same_name[]`. An entry has that list, and `same-name-other-shape` in its
+  `reasons[]`, when parts of the project only have the name of the linked part, and nothing says whether they are that part. This is so after a
+  reload by hand in the app, which gives the part a new guid, and also when an unrelated part has the same name. For each such part: `id`, `name`, `guid` (or null),
+  `object_id`, `part`, `object_name`, `size_here`, and `size_stored`, the size of the mesh that the project keeps for the link (null when there
+  is none). `bound` says whether another part that belongs to the link for sure is in the project as well; that one gets the new mesh in any case. All parts of the list need an answer
+  in the same call, or nothing is written and the question comes again. So it does for an `id` that is not in the question, also with `--when-unsure`.
+  To name such a part with `--part` is not an answer. "yes" gives the part the new mesh, and it is known by its guid from now on. "no" leaves it as it
+  is, now and at later updates, because its guid goes to `bind.not_this`. That is written with a backup like all else, also when no mesh changes.
+  With `--when-unsure`, both "apply" and "skip" leave these parts alone, with the warning `same-name-other-shape`, and the next update asks again
+
 ## Output of create
 
 `status` (written, planned, refused), `level`, `schema` ("onslicer.create/1"), `output`, `plates`, `objects[]` (`object_id`,
@@ -346,14 +362,25 @@ removed data is read, so `strip` also helps with a project whose link data is da
   wrong), `computed_offset` and `computed_from` (proved with a mesh file), `link` (id or null), `cut_from`, `split_from`
   (null, or `mesh`, `by` (mesh or name), `bodies[]` from 1, `of`)
 - `links[]`: `id`, `mesh_file`, `state`, `by` (hash, vertices, null), `parts[]` and `pieces[]` with `object_id` and `part`, and
-  `same_name[]` (5) with the same fields: parts that have the name `mesh_file` and do not belong to the link
+  `same_name[]` (5) with the same fields: parts that have the name `mesh_file` and do not belong to the link; `undecided[]` (6), the same for
+  parts of which only a person can say it. An update of the link asks about them
 
-Which parts belong to a link (5): those whose guid is in its `bind`, recorded pieces of `mesh_file`, and those with the name `mesh_file`, as the
-app gives a new guid to a pasted copy. But names repeat. While a part with a bound guid or a recorded piece is in the project, another one
-with that name, or with that source file, only belongs to the link when it has the same mesh as a bound part or as the mesh file of the link.
-The app has the same rule. An update leaves the others alone, also with `--mesh`,
-and names each one in a warning `same-name-not-linked`, unless it has the new shape already. The size, the turn and the mirroring that a
-copy got on the plate do not count. Parts without a guid and pieces of a cut without a record go by the name alone.
+Which parts belong to a link: those whose guid is in its `bind`, and recorded pieces of `mesh_file`. The app gives a new guid to a pasted copy
+and to a part that is loaded again, so a part in one piece that has the name `mesh_file`, or that source file, can belong to it, too. But names
+repeat. The first line that fits counts (6):
+
+| The part that only has the name | It |
+|---|---|
+| somebody has said that it is another part: its guid is in `bind.not_this` | is another part |
+| has the mesh that the project keeps for the link, or that of a part with a bound guid | belongs to the link |
+| has another mesh, and a part that belongs to the link by one of the other rules is in the project | is another part when it has a guid of its own, else undecided |
+| has another mesh, or there is none to compare with, and `bind` has a guid, a piece or an answer: the link has known a part before | undecided |
+| the link never knew a part | belongs to the link |
+
+The app has the same rule. An update leaves other parts alone, also with `--mesh`, and names each one in a finding `same-name-not-linked`,
+unless it has the new shape already: a warning, or info when somebody has said it. It asks about undecided ones, see `--same-name`; one that has the
+new shape already is bound without a question. The size, the turn and the mirroring that a copy got on the plate do not count. Pieces of a cut
+without a record go by the name alone.
 
 | `links[].state` | Meaning |
 |---|---|
@@ -362,6 +389,7 @@ copy got on the plate do not count. Parts without a guid and pieces of a cut wit
 | unverified | the project has no copy of the mesh to compare with |
 | only-pieces | only pieces of it are left, from cuts or splits |
 | no-part | nothing in the project belongs to this link |
+| undecided | (6) the same, but there are parts in `undecided[]` |
 
 ## link.json
 
@@ -376,6 +404,8 @@ copy got on the plate do not count. Parts without a guid and pieces of a cut wit
   without a link stay, under the name of the mesh file. `Auxiliaries/.recut/` has the solids that recorded cuts were made
   from, also one for each part, and an update removes the older ones. An entry that is passed without `src_entry` keeps the one that the
   project has.
+- `bind.not_this` (6): guids of parts that have the name of the link and are not its part, because somebody has said so. Nothing removes them.
+  An entry that is passed without them keeps those that the project has, and one without `bind` keeps all of it.
 - `project_id` is copied to the model metadata `OnslicerProjectId`.
 - When a mesh changes and no link data is passed, the revision fields of its link become null.
 - Two links with the same `id` or the same `mesh_file` (ignoring case) are an error, and so is a newer schema.
@@ -411,7 +441,8 @@ copy got on the plate do not count. Parts without a guid and pieces of a cut wit
 | split-part | the part is one body that the app split off from its file, and nobody knows which one; the field `reason` says why, see "Without a record" |
 | cut-inferred-split | (4) the split was not recorded, and the old mesh file has shown which body the part is; once |
 | cut-body-added | a new body is a new part now, see `new_parts`; the text names it and its object |
-| same-name-not-linked | (5) a part has the name of a link of this call, but another shape, or nothing is left to compare it with, and it stays as it is: `object_id`, `part`, `name`, `guid`, `link` |
+| same-name-not-linked | (5) a part has the name of a link of this call, but another shape, or nothing is left to compare it with, and it stays as it is: `object_id`, `part`, `name`, `guid`, `link`; (6) info when somebody has said that it is another part |
+| same-name-other-shape | (6) nobody has said whether a part with the name of a link of this call is its part: the question (level ask), or it was left as it is (warn); the fields of `same_name[]` without `id`, and `link` |
 | split-part-left | such a part is in the project, its body is not known, and it stays as it is; `reason` as in split-part |
 | cut-part | a piece of a cut that is not known; give the file that was cut with `--old-part` |
 | different-part | the part changed a lot (`size_before`, `size_after`, `fit`); a warning for a part that is named by guid, else refused |

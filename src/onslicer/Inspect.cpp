@@ -214,7 +214,7 @@ Json inspect(const std::string &path, const InspectOptions &options)
                     }
             const auto cut_from = cuts.file_of_guid.find(part.uuid);
             source["cut_from"]  = cut_from == cuts.file_of_guid.end() ? Json() : Json(cut_from->second);
-            const int link      = links.find({ part.uuid, part.name });
+            const int link      = links.find(part);
             source["link"]      = link < 0 ? Json() : Json(links.id(link));
             source["split_from"] = Json();
             if (source["computed_offset"].is_null() && part.type == "normal_part" && !has_source_file(part)) {
@@ -255,9 +255,13 @@ Json inspect(const std::string &path, const InspectOptions &options)
     }
     out["links"] = link_check.json();
     for (Json &l : out["links"])
-        l["same_name"] = Json::array();
-    for (const SameName &other : same_names)
-        out["links"][size_t(other.link)]["same_name"].push_back(Json{ { "object_id", project.objects()[other.object].id }, { "part", other.part } });
+        l["same_name"] = l["undecided"] = Json::array();
+    for (const SameName &other : same_names) {
+        Json &l = out["links"][size_t(other.link)];
+        l[other.undecided ? "undecided" : "same_name"].push_back(Json{ { "object_id", project.objects()[other.object].id }, { "part", other.part } });
+        if (other.undecided && l["state"] == "no-part")
+            l["state"] = "undecided";
+    }
     return out;
 }
 

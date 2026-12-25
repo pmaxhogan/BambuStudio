@@ -2,6 +2,7 @@
 
 #include "Centers.hpp"
 #include "Files.hpp"
+#include "Project.hpp"
 
 #include <algorithm>
 #include <boost/algorithm/string/case_conv.hpp>
@@ -76,6 +77,11 @@ LinkData::LinkData(const std::string &text)
 
 std::string LinkData::project_id() const { return m_managed ? text_at(m_data, "project_id") : std::string(); }
 
+static bool has_guid(const Json &list, const std::string &guid)
+{
+    return std::any_of(list.begin(), list.end(), [&guid](const Json &g) { return g.is_string() && boost::algorithm::iequals(g.get<std::string>(), guid); });
+}
+
 int LinkData::find_bound(const std::string &guid) const
 {
     if (!m_managed || guid.empty())
@@ -83,6 +89,8 @@ int LinkData::find_bound(const std::string &guid) const
     const Json &links = child(m_data, "links");
     for (size_t i = 0; i < links.size(); ++i) {
         const Json &bind = child(links[i], "bind");
+        if (has_guid(child(bind, "not_this"), guid))
+            continue;
         for (const Json &bound : child(bind, "guids"))
             if (bound.is_string() && boost::algorithm::iequals(bound.get<std::string>(), guid))
                 return int(i);
@@ -93,15 +101,48 @@ int LinkData::find_bound(const std::string &guid) const
     return -1;
 }
 
-int LinkData::find(const PartRef &part) const
+int LinkData::find(const Part &part) const
 {
-    if (const int bound = find_bound(part.guid); bound >= 0)
+    if (const auto assigned = m_assigned.find(&part); assigned != m_assigned.end())
+        return assigned->second;
+    if (const int bound = find_bound(part.uuid); bound >= 0)
         return bound;
-    return is_left_out(part.guid) ? -1 : find_file(part.name);
+    return is_left_out(part) ? -1 : find_file(part.name);
 }
 
-void LinkData::leave_out(const std::string &guid) { m_left_out.insert(boost::algorithm::to_lower_copy(guid)); }
-bool LinkData::is_left_out(const std::string &guid) const { return m_left_out.count(boost::algorithm::to_lower_copy(guid)) > 0; }
+void LinkData::leave_out(const Part &part) { m_left_out.insert(&part); }
+bool LinkData::is_left_out(const Part &part) const { return m_left_out.count(&part) > 0; }
+void LinkData::assign(const Part &part, int link)
+{
+    m_left_out.erase(&part);
+    m_assigned[&part] = link;
+}
+
+bool LinkData::is_not_this(int link, const std::string &guid) const { return link >= 0 && !guid.empty() && has_guid(child(child(m_data.at("links").at(size_t(link)), "bind"), "not_this"), guid); }
+
+void LinkData::add_not_this(int link, const std::string &guid)
+{
+    if (is_not_this(link, guid))
+        return;
+    Json &list = object_at(this->link(link), "bind")["not_this"];
+    if (!list.is_array())
+        list = Json::array();
+    list.push_back(guid);
+}
+
+bool LinkData::has_known_a_part(int link) const
+{
+    const Json &bind = child(m_data.at("links").at(size_t(link)), "bind");
+    const auto  any  = [&bind](const char *key) { return child(bind, key).is_array() && !child(bind, key).empty(); };
+    return any("guids") || any("pieces") || any("not_this");
+}
+
+void LinkData::forget_parts(int link)
+{
+    Json &bind = object_at(this->link(link), "bind");
+    for (const char *key : { "guids", "pieces" })
+        bind[key] = Json::array();
+}
 
 int LinkData::find_file(const std::string &mesh_file) const
 {
@@ -142,6 +183,28 @@ bool LinkData::inherit_source_entries(const LinkData &before)
                 any = true;
             }
     }
+    return any;
+}
+
+bool LinkData::inherit_binding(const LinkData &before)
+{
+    bool any = false;
+    for (int i = 0; i < count(); ++i)
+        for (int old = 0; old < before.count(); ++old) {
+            const Json &bind = child(before.m_data.at("links").at(size_t(old)), "bind");
+            if (before.id(old) != id(i) || !bind.is_object())
+                continue;
+            if (!link(i).contains("bind")) {
+                link(i)["bind"] = bind;
+                any             = true;
+                continue;
+            }
+            for (const Json &guid : child(bind, "not_this"))
+                if (guid.is_string() && !is_not_this(i, guid.get<std::string>())) {
+                    add_not_this(i, guid.get<std::string>());
+                    any = true;
+                }
+        }
     return any;
 }
 

@@ -42,7 +42,7 @@ std::optional<EmbeddedSource> embedded_source_file(const Project &project, const
 
 std::optional<EmbeddedSource> embedded_source(const Project &project, const LinkData &links, const Part &part)
 {
-    if (const std::string linked = links.source_entry(links.find({ part.uuid, part.name })); !linked.empty() && project.zip().has(linked))
+    if (const std::string linked = links.source_entry(links.find(part)); !linked.empty() && project.zip().has(linked))
         return read_embedded(project, linked);
     for (const std::string &entry : project.zip().names())
         if (entry.size() > SourcesFolder.size() && entry.compare(0, SourcesFolder.size(), SourcesFolder) == 0 && is_source_of(entry.substr(SourcesFolder.size()), part))

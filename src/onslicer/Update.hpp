@@ -33,6 +33,13 @@ struct NewPart
     int         copies = 1;
 };
 
+// Whether a part that has the name of a linked part is that part.
+struct SameNameAnswer
+{
+    std::string link, id; // of the part, from the question
+    bool        yes;
+};
+
 struct UpdateOptions
 {
     std::vector<Replacement> replacements;
@@ -41,6 +48,7 @@ struct UpdateOptions
     // question for a yes.
     std::vector<std::pair<std::string, std::string>> same_parts;
     std::vector<std::pair<std::string, int>> readings; // link, or mesh file of a part without one -> the number of the reading of its old cut
+    std::vector<SameNameAnswer> same_names;
     std::vector<NewPart>     additions;  // new objects
     std::string              one_object; // the name of the one that all additions become parts of; empty = one object each
     Extras                   extras;
