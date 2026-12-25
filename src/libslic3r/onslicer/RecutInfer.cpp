@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
+#include <set>
 #include <tuple>
 
 #include <Eigen/Geometry>
@@ -95,6 +97,10 @@ std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const inde
             n += grid.find(to_cad * p, limit) != nullptr;
         return double(n) / double(points.size());
     };
+    const std::vector<indexed_triangle_set> bodies = split_shells(source);
+    // Three points always fit. A deeply cut piece keeps few others, and a wrong pose fails to reproduce anyway. With
+    // several bodies four, as half of a box, are a doubt about a better pose.
+    const double enough = 5.5, least = bodies.size() > 1 ? 3.5 : enough;
     struct Pose { Transform3d to_cad; double matched; };
     std::vector<Pose> poses;
     int               tried = 0;
@@ -105,20 +111,28 @@ std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const inde
                 break;
             const Transform3d to_cad  = frame_of(corner(source, e.face, e.first), corner(source, e.face, e.first + 1), corner(source, e.face, e.first + 2)) * from.inverse();
             const double      matched = share(sample, to_cad, 0.05);
-            // Three points always fit. A deeply cut piece keeps few others, and a wrong pose fails to reproduce anyway.
-            if (matched * double(sample.size()) > 5.5) // six
+            if (matched * double(sample.size()) > least)
                 poses.push_back({ to_cad, matched });
         }
     }
-    if (poses.empty())
-        return {};
     std::stable_sort(poses.begin(), poses.end(), [](const Pose &a, const Pose &b) { return a.matched > b.matched; });
-    std::vector<Transform3d> distinct;
+    if (poses.empty() || poses.front().matched * double(sample.size()) <= enough)
+        return {};
+    std::vector<Transform3d> distinct, fewer;
     const Vec3d              last_point = piece_points.front();
-    for (const Pose &p : poses)
-        if (p.matched > poses.front().matched - 0.01 &&
-            std::none_of(distinct.begin(), distinct.end(), [&](const Transform3d &t) { return (t.linear() - p.to_cad.linear()).cwiseAbs().maxCoeff() < 1e-2 && (t * last_point - p.to_cad * last_point).norm() < 0.1; }))
+    const Tree               tree       = build_tree(source);
+    for (const Pose &p : poses) {
+        auto same = [&](const Transform3d &t) { return (t.linear() - p.to_cad.linear()).cwiseAbs().maxCoeff() < 1e-2 && (t * last_point - p.to_cad * last_point).norm() < 0.1; };
+        if (std::any_of(distinct.begin(), distinct.end(), same) || std::any_of(fewer.begin(), fewer.end(), same))
+            continue;
+        // A piece can equal another body of the file, and then that one matches more corners than the body it was cut
+        // from. The corners of a cut face are on the surface of that body, though, and a wrong pose has some elsewhere. In
+        // the same body such a pose only finds odd planes along curved faces, so it is no reading.
+        if (p.matched > poses.front().matched - 0.01)
             distinct.push_back(p.to_cad);
+        else if (bodies.size() > 1 && std::all_of(sample.begin(), sample.end(), [&](const Vec3d &q) { return distance_to(source, tree, p.to_cad * q) < 0.05; }))
+            fewer.push_back(p.to_cad);
+    }
 
     // One triangle fixes the pose only roughly at the far end of the part; all shared vertices do better.
     auto refine = [&grid](Transform3d &to_cad, const std::vector<Vec3d> &points) {
@@ -139,8 +153,6 @@ std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const inde
         }
         return true;
     };
-    const Tree                              tree   = build_tree(source);
-    const std::vector<indexed_triangle_set> bodies = split_shells(source);
     auto read = [&](Transform3d to_cad) -> std::optional<Inferred> {
         if (!refine(to_cad, piece_points))
             return {};
@@ -225,11 +237,50 @@ std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const inde
         }
         return cell;
     };
+    // The bodies that the corners of the piece are on.
+    std::vector<Tree> body_trees;
+    for (const indexed_triangle_set &body : bodies)
+        body_trees.push_back(build_tree(body));
+    auto bodies_at = [&](const Transform3d &to_cad) {
+        std::set<size_t> on;
+        for (const Vec3d &p : sample) {
+            const Vec3d q = to_cad * p;
+            if (std::any_of(on.begin(), on.end(), [&](size_t b) { return distance_to(bodies[b], body_trees[b], q) < 0.05; }))
+                continue;
+            for (size_t b = 0; b < bodies.size(); ++b)
+                if (distance_to(bodies[b], body_trees[b], q) < 0.05) {
+                    on.insert(b);
+                    break;
+                }
+        }
+        return on;
+    };
+    const std::set<size_t> own_bodies = bodies.size() > 1 ? bodies_at(distinct[first]) : std::set<size_t>();
+
     struct Group { Cell planes; std::vector<Transform3d> poses; };
-    std::vector<Group> groups { { out->view.cells.front(), { distinct[first] } } };
-    for (size_t i = first + 1; i < distinct.size(); ++i) {
+    std::vector<Group>              groups { { out->view.cells.front(), { distinct[first] } } };
+    std::map<std::set<size_t>, int> elsewhere; // other bodies that the piece could be of, and how often that was tried
+    const size_t                    full = distinct.size();
+    if (bodies.size() > 1)
+        distinct.insert(distinct.end(), fewer.begin(), fewer.end());
+    for (size_t i = 0; i < distinct.size(); ++i) {
         Transform3d pose = distinct[i];
-        if (!refine(pose, sample))
+        if (i == first || !refine(pose, sample))
+            continue;
+        if (bodies.size() > 1)
+            if (const std::set<size_t> on = bodies_at(pose); on != own_bodies) {
+                // A turn is no hint here, so those before the first one count as well. After one that fits, or a few that
+                // do not, the rest is the same symmetry again.
+                int &tried_here = elsewhere[on];
+                if (tried_here >= 0 && tried_here < 4 && out->equal_bodies < int(MostTries)) {
+                    const std::optional<Inferred> other = read(pose);
+                    const bool                    fits  = other && other->reproduced && (other->solid.indices != out->solid.indices || other->solid.vertices != out->solid.vertices);
+                    out->equal_bodies += fits;
+                    tried_here = fits ? -1 : tried_here + 1;
+                }
+                continue;
+            }
+        if (i < first || i >= full)
             continue;
         const Cell planes = planes_at(pose);
         auto       same   = std::find_if(groups.begin(), groups.end(), [&planes](const Group &g) { return same_planes(g.planes, planes); });
@@ -262,7 +313,7 @@ std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const inde
         }
     }
     // A box fits itself in many ways. "Split to parts" does not turn a mesh, so the way without a turn is the one.
-    if (out->view.cells.front().empty())
+    if (out->view.cells.front().empty() && out->equal_bodies == 0)
         if (std::optional<Located> at = locate_in_file(normalized(piece), source, Vec3d::Zero(), options.same_vertex)) {
             out->shift = at->shift;
             out->file  = source;

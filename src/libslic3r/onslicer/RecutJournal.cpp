@@ -3,6 +3,7 @@
 #include "RecutDetail.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 
 #include <nlohmann/json.hpp>
@@ -157,8 +158,11 @@ std::string to_json(const Journal &journal)
                 if (op.mode != Mode::Split)
                     continue;
                 json bodies = json::array();
-                for (const BodyMark &b : g.bodies)
+                for (const BodyMark &b : g.bodies) {
                     bodies.push_back({ { "center", to_j(b.center) }, { "area", b.area } });
+                    if (b.form)
+                        bodies.back()["form"] = *b.form;
+                }
                 gens.back()["bodies"] = bodies;
                 gens.back()["all"]    = g.all;
                 gens.back()["gone"]   = g.gone;
@@ -212,6 +216,12 @@ std::string to_json(const Journal &journal)
     return out;
 }
 
+static bool can_be_inverted(const Transform3d &t)
+{
+    // Relative to its size, as a part can be scaled to a thousandth.
+    const double det = t.linear().determinant(), scale = t.linear().cwiseAbs().maxCoeff();
+    return std::isfinite(det) && t.matrix().cwiseAbs().maxCoeff() < 1e9 && scale > 1e-6 && std::abs(det) > 1e-9 * scale * scale * scale;
+}
 std::optional<Journal> from_json(const std::string &text)
 {
     try {
@@ -235,6 +245,7 @@ std::optional<Journal> from_json(const std::string &text)
                 return std::nullopt;
             journal.solids.push_back(std::move(solid));
         }
+        std::vector<Chain> chains;
         for (const json &j : root.at("ops")) {
             Op                op;
             const std::string mode = j.at("mode").get<std::string>(), anchor = j.value("anchor", "absolute");
@@ -296,7 +307,7 @@ std::optional<Journal> from_json(const std::string &text)
                     gen.fp.second_moments = vec_from(g.at("moments"));
                     if (op.mode == Mode::Split) {
                         for (const json &b : g.at("bodies"))
-                            gen.bodies.push_back({ vec_from(b.at("center")), b.at("area").get<double>() });
+                            gen.bodies.push_back({ vec_from(b.at("center")), b.at("area").get<double>(), b.contains("form") ? std::optional<double>(b["form"].get<double>()) : std::nullopt });
                         gen.all  = g.value("all", false);
                         gen.gone = g.value("gone", false);
                     }
@@ -328,6 +339,12 @@ std::optional<Journal> from_json(const std::string &text)
                 op.groove.depth_tolerance   = g.at("depth_tolerance").get<float>();
                 op.groove.width_tolerance   = g.at("width_tolerance").get<float>();
             }
+            // The code takes the first one of a list, and turns the matrices around.
+            if (op.inputs.empty() || op.outputs.empty() || !can_be_inverted(op.I0) || std::any_of(op.inputs.begin(), op.inputs.end(), [](const Input &in) { return !can_be_inverted(in.X); }))
+                return std::nullopt;
+            chains.push_back(chain_of(op, chains));
+            if (chains.back().cuts > MaxChain || chains.back().dovetails > MaxDovetails)
+                return std::nullopt;
             journal.ops.push_back(std::move(op));
         }
         for (int o = 0; o < int(journal.ops.size()); ++o)

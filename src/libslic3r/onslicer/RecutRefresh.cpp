@@ -173,13 +173,43 @@ struct Planner
         return n > 1 ? volume.name : std::string();
     }
     void add_readings(int solid, int op, const ModelVolume &volume);
+    // Does another piece have the other side of a plane of a later reading, and not of the first one? A piece whose ends
+    // are equal fits at both, but the piece next to it may have a hole that tells where the cut was.
+    bool speaks_against_first(int op, const ModelVolume &volume) const
+    {
+        const std::vector<Reading> &readings = recipe.journal.ops[op].readings;
+        std::vector<HalfSpace>      known;
+        for (const Live &l : live) {
+            int at = l.match.op;
+            if (l.v == &volume || !l.match.found() || recipe.journal.solids[root_solid(recipe.journal, op, 0)].file != recipe.journal.solids[root_solid(recipe.journal, l.match.op, l.match.output)].file ||
+                !has_view(recipe.journal, at, l.match.output))
+                continue;
+            // Only one that is sure of its own place.
+            bool sure = true;
+            for (int o = l.match.op, i = l.match.output; o >= 0;) {
+                sure &= recipe.journal.ops[o].readings.size() < 2;
+                const Input &in = recipe.journal.ops[o].inputs[recipe.journal.ops[o].outputs[i].input];
+                o               = in.op;
+                i               = in.output;
+            }
+            const View view = sure ? derive_view(recipe.journal, l.match.op, l.match.output) : View();
+            if (sure && view.cells.size() == 1)
+                known.insert(known.end(), view.cells.front().begin(), view.cells.front().end());
+        }
+        auto fitting = [&known](const Reading &r) {
+            return std::count_if(r.planes.begin(), r.planes.end(), [&known](const HalfSpace &h) {
+                return std::any_of(known.begin(), known.end(), [&h](const HalfSpace &o) { return o.n.dot(h.n) < -0.99999 && std::abs(o.d + h.d) < 0.05; }); // as in one_sided()
+            });
+        };
+        return !known.empty() && std::any_of(readings.begin() + std::min<size_t>(1, readings.size()), readings.end(), [&](const Reading &r) { return fitting(r) > fitting(readings.front()); });
+    }
     // An old cut that fits in several ways.
     void ask_reading(int solid, int op, int output, const ModelVolume &volume)
     {
         add_readings(solid, op, volume);
         std::optional<Level> level;
         if (options.levels.count(Reason::InferredAmbiguous) == 0)
-            level = has_likely(recipe.journal.ops[op].readings) ? Level::Warn : Level::Ask;
+            level = has_likely(recipe.journal.ops[op].readings) && !speaks_against_first(op, volume) ? Level::Warn : Level::Ask;
         find(Reason::InferredAmbiguous, solid, op, output, 0., 0., level);
     }
     // The version that the pieces were made from. The record is ahead of them when a refresh was undone by a program
@@ -213,19 +243,44 @@ void Planner::plan_file(const std::string &name, const indexed_triangle_set &giv
         return;
     const indexed_triangle_set file = normalized(given);
 
-    std::optional<Vec3d>  moved, grew;
-    std::set<std::string> ids;
-    indexed_triangle_set  all_old;
-    for (int i : solids)
-        if (const SolidVersion &v = journal.solids[i].versions[current_version(i)]; mesh_of(v) && ids.insert(v.id).second)
-            its_merge(all_old, *mesh_of(v));
-    if (ids.count(content_id(file)) == 0)
-        moved = frame_shift(all_old, file, options, &grew);
+    // Each solid has its own way to the new file: the same file can have been imported twice, before and after a move. Some
+    // bodies of a file say little about the whole, so they go with a solid that they lie on, or else together.
+    struct Group { indexed_triangle_set old; std::vector<int> solids; bool there { false }; std::optional<Vec3d> moved, grew; };
+    std::vector<Group> groups;
+    const std::string  file_id = content_id(file);
+    for (bool whole : { true, false }) {
+        const size_t given_by_whole = groups.size();
+        for (int i : solids) {
+            const SolidVersion &        v   = journal.solids[i].versions[current_version(i)];
+            const indexed_triangle_set *old = mesh_of(v);
+            if (journal.solids[i].whole_file != whole || !old)
+                continue;
+            auto to = groups.end();
+            if (!whole) {
+                to = std::find_if(groups.begin(), groups.begin() + given_by_whole, [&](const Group &g) { return surface_agreement(*old, g.old, options.stayed_distance) > 0.999; });
+                if (to == groups.begin() + given_by_whole && groups.size() > given_by_whole)
+                    to = groups.end() - 1;
+                else if (to == groups.begin() + given_by_whole)
+                    to = groups.end();
+            }
+            if (to == groups.end())
+                to = groups.insert(groups.end(), Group());
+            if (whole || size_t(to - groups.begin()) >= given_by_whole)
+                its_merge(to->old, *old);
+            to->solids.push_back(i);
+            to->there |= v.id == file_id;
+        }
+    }
+    for (Group &g : groups)
+        if (!g.there)
+            g.moved = frame_shift(g.old, file, options, &g.grew);
 
     for (int i : solids) {
         const Solid &       solid = journal.solids[i];
         const int           at    = current_version(i);
         const SolidVersion &last  = solid.versions[at];
+        const auto          group = std::find_if(groups.begin(), groups.end(), [i](const Group &g) { return std::count(g.solids.begin(), g.solids.end(), i) > 0; });
+        const std::optional<Vec3d> moved = group == groups.end() ? std::nullopt : group->moved, grew = group == groups.end() ? std::nullopt : group->grew;
         SolidPlan           next;
         next.solid  = i;
         next.moved  = moved;
@@ -513,14 +568,17 @@ void Planner::plan_splits(const SolidPlan &solid, int version, Pieces &old, Piec
         // Copies of a part that have their own guid: the first one stands for all.
         std::vector<int> first(static_cast<size_t>(n));
         for (int o = 0; o < n; ++o) {
-            auto bodies_of = [&](int output) -> const std::vector<BodyMark> & {
+            auto shown_by = [&](int output) -> const Generation & {
                 const std::vector<Generation> &gens = op.outputs[size_t(output)].gens;
                 const auto                     last = std::find_if(gens.rbegin(), gens.rend(), [version](const Generation &g) { return g.version <= version && !g.gone; });
-                return last == gens.rend() ? gens.front().bodies : last->bodies;
+                return last == gens.rend() ? gens.front() : *last;
             };
             auto same = [&](int other) {
-                const std::vector<BodyMark> &a = bodies_of(o), &b = bodies_of(other);
-                return !a.empty() && a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](const BodyMark &p, const BodyMark &q) { return close_abs(p.center, q.center, 1e-3) && close_rel(p.area, q.area, 1e-4); });
+                const Generation &a = shown_by(o), &b = shown_by(other);
+                if (a.bodies.empty() || a.bodies.size() != b.bodies.size() || !std::equal(a.bodies.begin(), a.bodies.end(), b.bodies.begin(), same_mark))
+                    return false;
+                // In a record of an older build the marks alone cannot tell every two bodies apart.
+                return std::all_of(a.bodies.begin(), a.bodies.end(), [](const BodyMark &m) { return m.form.has_value(); }) || same_shape(a.fp, b.fp);
             };
             first[size_t(o)] = o;
             for (int other = 0; other < o && first[size_t(o)] == o; ++other)
@@ -539,10 +597,19 @@ void Planner::plan_splits(const SolidPlan &solid, int version, Pieces &old, Piec
             }
         if (area > 0.)
             bodies_found = std::max(bodies_found, found / area);
+        // A part that nothing else is left of gets no other body without a question. That comes below: one is gone, one is new.
+        auto only_guessed = [&](size_t i) {
+            for (size_t k = 0; k < was.size(); ++k)
+                if (owner[k] == owner[i] && !links.now[k].empty() && !links.guess[k])
+                    return false;
+            return bool(links.guess[i]);
+        };
         for (size_t i = 0; i < was.size(); ++i) {
             const int o = owner[i];
             if (o >= 0 && links.ambiguous[i])
                 find(Reason::BodyAmbiguous, solid.solid, s, o);
+            if (o >= 0 && only_guessed(i))
+                continue;
             if (o >= 0)
                 for (int j : links.now[i]) {
                     for (int other = 0; other < n; ++other)
@@ -651,7 +718,13 @@ void Planner::plan_splits(const SolidPlan &solid, int version, Pieces &old, Piec
                 if (best <= 0. && (gone.size() > 1 || added.size() > 1))
                     break;
                 const BoundingBoxf3 before = box_of(gone[g]), after = used_bounding_box(is[size_t(added[a])]);
-                pair(g, a, after.contains(before.center()) && before.contains(after.center()));
+                auto       overlaps = [&](size_t i, size_t k) { return box_overlap(box_of(gone[i]), used_bounding_box(is[size_t(added[k])])) > 0.2; };
+                bool       rival    = false;
+                for (size_t i = 0; i < gone.size(); ++i)
+                    rival |= i != g && overlaps(i, a);
+                for (size_t k = 0; k < added.size(); ++k)
+                    rival |= k != a && overlaps(g, k);
+                pair(g, a, !rival && after.contains(before.center()) && before.contains(after.center()));
             }
             std::sort(plan.replaced.begin(), plan.replaced.end(), [](const ReplacedBody &a, const ReplacedBody &b) { return std::tie(a.op, a.output) < std::tie(b.op, b.output); });
             for (const ReplacedBody &r : plan.replaced)
@@ -845,7 +918,8 @@ std::vector<DroppedConnector> Planner::connector_volumes(int op_idx, int connect
         const ModelObject &object  = *model.objects[l.object];
         for (size_t v = 0; v < object.volumes.size(); ++v) {
             const ModelVolume &volume = *object.volumes[v];
-            if (is_solid(volume) || volume.mesh().empty())
+            // A blocker or a modifier at the same place was made by the user.
+            if (is_solid(volume) || volume.mesh().empty() || !(volume.is_negative_volume() || volume.is_model_part()))
                 continue;
             const Transform3d t        = to_plane * volume.get_matrix();
             double            farthest = 0., depth = 0.;
@@ -859,6 +933,10 @@ std::vector<DroppedConnector> Planner::connector_volumes(int op_idx, int connect
                 out.push_back({ object.id(), volume.id(), l.object, v, 0 });
         }
     }
+    // The program marks those of a cut, and the mark is in the project file. Only without any mark the place alone decides.
+    auto marked = [this](const DroppedConnector &d) { return model.objects[d.object]->volumes[d.volume]->cut_info.is_connector; };
+    if (std::any_of(out.begin(), out.end(), marked))
+        out.erase(std::remove_if(out.begin(), out.end(), [&marked](const DroppedConnector &d) { return !marked(d); }), out.end());
     return out;
 }
 

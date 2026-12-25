@@ -24,6 +24,9 @@ std::optional<indexed_triangle_set> read_source(const std::string &path, const M
 std::string source_name(const std::string &path);
 // Two files with the same name in one project get "part.stl" and "part.stl~2".
 std::string file_name_of(const std::string &source); // back to "part.stl"
+std::string file_name_of(const Journal &journal, const std::string &source); // also when `source` is the id of a link
+// Fills Journal::link_files from link.json, for solids that have the id of a link as their file. load_recipe() calls it.
+void name_links(Journal &journal, const std::string &link_data);
 
 struct SourcePath
 {
@@ -120,8 +123,10 @@ struct OldPieces
 // the pieces of a part change together. Changes nothing when none of the selected ones is from the file.
 //   path, file   what the user picked, and what read_source() gave for it
 //   known        see known_paths()
+//   link_data    see read_link_file(). Parts of a link go into the record under the name of its mesh, whatever the name
+//                of the picked file is: the link finds them by that.
 OldPieces   adopt_old_pieces(Model &model, Recipe &recipe, const std::vector<const ModelVolume *> &selected, const std::string &path, const indexed_triangle_set &file,
-                             const std::map<std::string, std::string> &known = {}, const Options &options = {});
+                             const std::map<std::string, std::string> &known = {}, const Options &options = {}, const std::string &link_data = {});
 // When the user gives up after that. The recipe is a copy of the caller.
 void        take_back(const OldPieces &old);
 std::string describe(const OldPieces &old);
@@ -151,7 +156,7 @@ Question    question(const RefreshPlan &plan, const Recipe &recipe, const UsedFi
 // What both alternatives of Ask::Choose lead to.
 struct Choice
 {
-    std::string moved;                       // "part.stl: The part moved by 5.0 mm in its CAD file.", and the files
+    std::string moved;                       // "part.stl: The part seems to have moved by 5.0 mm in its CAD file.", and the files
     std::string keep, follow;                // warnings and pieces before and after
 };
 Choice      choice(const RefreshPlan &keep, const RefreshPlan &follow, const Recipe &recipe, const UsedFiles &files = {});
