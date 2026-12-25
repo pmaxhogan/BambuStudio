@@ -1,73 +1,86 @@
 name: onslicer CI
 
+# The full build. Every green build of onslicer becomes a release.
+
 on:
   push:
     branches: [onslicer]
-    paths-ignore:
-      - "**.md"
-      - ".github/workflows/onslicer-sync-upstream.yml"
-      - ".github/workflows/onslicer-retry-lost-runner.yml"
-      - "onslicer/ci/**"
+    paths:
+      - "**"
+      - "!**.md"
+      - "!.github/workflows/onslicer-sync-upstream.yml"
+      - "!.github/workflows/onslicer-retry-lost-runner.yml"
+      - "!.github/workflows/onslicer-macos-intel.yml"
+      - "!.github/workflows/onslicer-branch-checks.yml"
+      - "!onslicer/ci/**"
+      # These are part of the build. The last matching pattern wins.
+      - "onslicer/ci/build-*.sh"
+      - "onslicer/ci/install-cmake.sh"
   pull_request:
     branches: [onslicer]
   workflow_dispatch:
     inputs:
       app:
-        description: Build and upload the full app too (slow)
+        description: Build the full app too (slow). On onslicer this also publishes a release.
         type: boolean
         default: true
-  workflow_call:
-    inputs:
-      ref:
-        description: Commit to build (the sync workflow passes its merge commit).
-        required: true
-        type: string
-      app:
-        description: Build and upload the full app too.
-        default: true
-        type: boolean
 
 permissions:
   contents: read
 
 concurrency:
-  group: onslicer-ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: onslicer-ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  hygiene:
-    name: Fork file hygiene
+  # The sync builds and publishes its merge commits itself. When it pushes with
+  # SYNC_TOKEN, that push starts this workflow for a commit that is already tested.
+  gate:
+    name: Already tested by the sync?
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
+    permissions:
+      statuses: read
+    outputs:
+      skip: ${{ steps.run.outputs.skip }}
     steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.ref || github.sha }}
-          persist-credentials: false
-      - name: Fork-owned files are ASCII with LF line endings
+      - id: run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          SYNC_PR: >-
+            ${{ github.event_name == 'pull_request' && startsWith(github.head_ref, 'onslicer-sync/') &&
+            github.event.pull_request.head.repo.full_name == github.repository }}
         run: |
-          files="$(git ls-files FORK.md 'onslicer/*' '.github/workflows/onslicer-*' '.github/actions/onslicer-*')"
-          bad="$(xargs -r grep -lP '[^\x00-\x7F]|\r' <<< "$files" || true)"
-          if [ -n "$bad" ]; then
-            echo "::error::Non-ASCII characters or CRLF in: $bad"
-            exit 1
+          skip="$SYNC_PR"
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            state="$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/status" \
+              --jq '[.statuses[] | select(.context == "onslicer-sync/build")][0].state // empty')"
+            if [ "$state" = success ]; then skip=true; fi
           fi
+          echo "skip=$skip" | tee -a "$GITHUB_OUTPUT"
 
-  build:
-    name: ${{ matrix.name }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: macOS arm64
-            runner: macos-15
-            arch: arm64
-          - name: Windows x64
-            runner: windows-2025-vs2026
-            arch: x64
-    uses: ./.github/workflows/onslicer-build.yml
+  checks:
+    name: Checks
+    needs: gate
+    if: needs.gate.outputs.skip != 'true'
+    permissions:
+      contents: read
+      statuses: write
+    uses: ./.github/workflows/onslicer-checks.yml
     with:
-      runner: ${{ matrix.runner }}
-      arch: ${{ matrix.arch }}
-      ref: ${{ inputs.ref || github.sha }}
-      app: ${{ github.event_name == 'push' || github.event_name == 'pull_request' || inputs.app }}
+      ref: ${{ github.sha }}
+      app: ${{ github.event_name != 'workflow_dispatch' || inputs.app }}
+      release: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/onslicer' }}
+
+  release:
+    name: Release
+    needs: checks
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/onslicer' && (github.event_name == 'push' || inputs.app)
+    permissions:
+      contents: write
+    uses: ./.github/workflows/onslicer-release.yml
+    with:
+      ref: ${{ github.sha }}
+      version: ${{ needs.checks.outputs.version }}
+      build: ${{ needs.checks.outputs.build }}

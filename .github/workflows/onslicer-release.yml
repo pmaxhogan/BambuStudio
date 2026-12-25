@@ -1,0 +1,52 @@
+name: onslicer release (reusable)
+
+# Publishes the two app zips that the same workflow run built and tested. Called by
+# onslicer-ci.yml and, after a merge landed, by onslicer-sync-upstream.yml.
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: The tested commit.
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
+      build:
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    name: Publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          filter: tree:0
+          persist-credentials: false
+      # skip-decompress: the zips are the release files. The action would unpack them.
+      # They may come from an earlier attempt of this run, which is fine.
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: onslicer-${{ inputs.version }}-b${{ inputs.build }}-*.zip
+          merge-multiple: true
+          skip-decompress: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ inputs.ref }}
+          VERSION: ${{ inputs.version }}
+          BUILD: ${{ inputs.build }}
+        run: |
+          git remote add upstream https://github.com/bambulab/BambuStudio.git
+          git fetch --quiet --no-tags --filter=tree:0 upstream '+refs/tags/v*:refs/tags/v*'
+          onslicer/ci/release.sh dist
