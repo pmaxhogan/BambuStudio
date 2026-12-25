@@ -268,6 +268,7 @@ fi
 if [ "$DRAFT" = true ]; then
   echo "$tag is a draft"
 else
-  gh release edit "$tag" --repo "$repo" --draft=false --latest=true
+  # The target again: somebody could have changed it in the draft, and the tag goes there.
+  gh release edit "$tag" --repo "$repo" --target "$SHA" --draft=false --latest=true
   echo "Published $tag"
 fi

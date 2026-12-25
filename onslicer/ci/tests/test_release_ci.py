@@ -64,6 +64,17 @@ class Case(unittest.TestCase):
 
     # helpers
 
+    def break_git(self, command):
+        """The next call "git <command>" fails, like a download from GitHub. The later ones work again."""
+        once = os.path.join(self.root, "break-git")
+        open(once, "w").close()
+        with open(os.path.join(self.root, "bin/git"), "w") as file:
+            file.write(f'#!/bin/sh\nif [ -e "{once}" ]; then case "$*" in {command}*)\n'
+                       f'  rm "{once}"; echo "fatal: could not fetch from promisor remote" >&2; exit 128;; esac; fi\n'
+                       f'exec {shutil.which("git")} "$@"\n')
+        os.chmod(os.path.join(self.root, "bin/git"), 0o755)
+        return once
+
     def git(self, *args, cwd=None):
         return subprocess.run(["git", *args], cwd=cwd or self.work, env=self.env, check=True, text=True,
                               capture_output=True).stdout.strip()
@@ -205,6 +216,55 @@ class Release(Case):
         self.state["releases"][0]["assets"].pop()
         self.assertEqual(self.release(sha, OLD, 5), 0, self.output)
         self.assertEqual((self.tags(True), self.tags(False)), ([], [f"onslicer-v{OLD}-b5"]), self.output)
+
+    def test_r5_a_failed_question_for_the_draft_does_not_delete_it(self):
+        self.push()
+        sha = self.git("rev-parse", "HEAD")
+        self.release(sha, OLD, 5, publish="")
+        for broken in ("--json assets", "release download"):
+            self.state["calls"], self.state["broken"] = [], [broken]
+            self.assertNotEqual(self.release(sha, OLD, 5), 0, broken)
+            self.assertEqual((self.called("release", "create"), self.called("release", "delete")), ([], []), broken)
+            self.assertEqual((self.tags(True), self.tags(False)), ([f"onslicer-v{OLD}-b5"], []), broken)
+        self.state["broken"] = []
+        self.assertEqual(self.release(sha, OLD, 5), 0, self.output)
+        self.assertEqual(self.latest(), [f"onslicer-v{OLD}-b5"])
+
+    def test_r5_a_draft_of_another_commit_is_made_again(self):
+        self.push()
+        self.release(self.git("rev-parse", "HEAD"), OLD, 5, publish="")
+        self.git("commit", "-q", "--amend", "-m", "feat: fork, written again")
+        self.push("+HEAD:refs/heads/onslicer")
+        sha = self.git("rev-parse", "HEAD")
+        self.assertEqual(self.release(sha, OLD, 5), 0, self.output)
+        self.assertEqual((self.tags(True), self.latest()), ([], [f"onslicer-v{OLD}-b5"]), self.output)
+        with open(os.path.join(self.root, "stored", f"onslicer-v{OLD}-b5", "onslicer-update.json")) as file:
+            self.assertEqual(json.load(file)["commit"], sha)
+
+    def test_the_tag_goes_to_the_commit_that_was_built(self):
+        self.push()
+        sha = self.git("rev-parse", "HEAD")
+        self.release(sha, OLD, 5, publish="")
+        self.assertEqual(self.state["releases"][0]["target"], sha)
+        self.state["releases"][0]["target"] = "onslicer"  # somebody changed the draft
+        self.assertEqual(self.release(sha, OLD, 5), 0, self.output)
+        self.assertEqual((self.latest(), self.state["releases"][0]["target"]), ([f"onslicer-v{OLD}-b5"], sha))
+
+    def test_1_an_error_in_the_comparison_is_not_the_newest_build(self):
+        self.push()
+        sha = self.git("rev-parse", "HEAD")
+        once = self.break_git("*diff")
+        self.assertNotEqual(self.release(sha, OLD, 5), 0, self.output)
+        self.assertFalse(os.path.exists(once))
+        self.assertEqual(self.state["releases"], [], self.output)
+        rules = os.path.join(self.work, ".github/workflows/onslicer-ci.yml")
+        with open(rules) as file:
+            text = file.read()
+        with open(rules, "w") as file:
+            file.write(text.replace('- "!**.md"', "- '!**.md'"))
+        self.assertNotEqual(self.release(sha, OLD, 5), 0, self.output)
+        self.assertIn("not understood", self.output)
+        self.assertEqual(self.state["releases"], [], self.output)
 
     def test_r6_a_failed_question_for_this_release_stops(self):
         self.push()
@@ -405,6 +465,19 @@ class Approval(Case):
         self.state["broken"] = []
         self.assertEqual(self.release(later, NEW, 9), 0, self.output)
         self.assertEqual(self.tags(False), [f"onslicer-v{NEW}-b9"], self.output)
+
+    def test_8_a_failed_download_in_the_search_does_not_take_an_approval_away(self):
+        self.held()
+        seen = self.list_id()
+        once = self.break_git("diff")
+        self.assertNotEqual(self.approve(seen), 0, self.output)
+        self.assertFalse(os.path.exists(once))
+        self.assertIn("could not fetch", self.output)
+        self.assertEqual((self.tags(False), self.state["issues"][-1]["state"]), ([], "open"))
+        self.assertEqual(self.list_id(), seen, "the same list can be approved again")
+        self.assertIn({"name": "upstream-reviewed"}, self.state["issues"][-1]["labels"])
+        self.assertEqual(self.approve(seen), 0, self.output)
+        self.assertEqual(self.tags(False), [f"onslicer-v{NEW}-b8"])
 
     def test_4_nobody_can_say_who_set_the_label(self):
         self.held()

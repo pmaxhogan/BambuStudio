@@ -66,6 +66,10 @@ cmd_check() {
           echo "::warning::Issue #$number is not needed any more, but could not be closed."
       fi
       return 0 ;;
+    # git downloads the files only now, so this is one more question to GitHub. An approval stays.
+    4)
+      echo "$list"
+      exit 1 ;;
     3) id=$(shasum -a 256 <<< "$list" | cut -c1-16) ;;
     # No list, so there is nothing that somebody could approve.
     *) id=none ;;
