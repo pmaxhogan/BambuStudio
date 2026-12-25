@@ -8,11 +8,11 @@ report problems with it upstream.
 
 | Branch | What it is |
 |---|---|
-| `onslicer` (default) | The newest merged upstream **stable** tag plus the fork's commits. |
+| `onslicer` (default) | The newest merged upstream release tag, stable or pre-release, plus the fork's commits. |
 | `master` | A pure mirror of upstream `master`, fast-forwarded daily. Never commit to it. |
 | `onslicer-sync/<tag>` | Created by the sync workflow: the merge of one upstream tag, waiting for its build. |
 
-Upstream cuts stable tags on release branches that are not all merged back to `master`
+Upstream cuts release tags on branches that are not all merged back to `master`
 (v02.09.02.65 is not an ancestor of `master`). So `onslicer` follows tags, not `master`.
 
 ## Rules for fork code
@@ -63,7 +63,7 @@ CMake is pinned in `.github/actions/onslicer-toolchain`; the reasons are in that
 (`gh workflow run onslicer-sync-upstream.yml`):
 
 1. Fast-forwards `master`.
-2. If upstream has a newer stable release (not a pre-release), merges its tag into
+2. If upstream has a newer release, stable or pre-release, merges its tag into
    `onslicer` on the branch `onslicer-sync/<tag>` and opens a PR, or reuses the open one.
 3. Runs the whole CI on that exact merge commit.
 4. Green: fast-forwards `onslicer` to the tested commit, which marks the PR as merged.
@@ -73,6 +73,10 @@ CMake is pinned in `.github/actions/onslicer-toolchain`; the reasons are in that
 5. Conflict, red build or any other problem: the PR stays open with the label
    `needs-manual-merge`, and one issue, "Upstream sync needs attention", says what to do.
    The issue is updated in place and closes itself when the sync works again.
+
+The highest version number wins. So after a pre-release is merged, a stable hotfix of an
+older version is skipped, and `onslicer` stays on the pre-release line until upstream
+releases something newer.
 
 The merge uses the previously merged tag as merge base (`onslicer/ci/merge-tag.sh`).
 A plain `git merge <tag>` conflicts between upstream's own release branches, even
