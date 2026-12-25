@@ -222,7 +222,11 @@ TEST_CASE("A connector that no longer fits is removed from both pieces, the othe
                 CHECK(difference({ before[2 * i] }, { after[i] }) == 0.);
             }
 
-            // The other one goes, too. One volume is left, and it does not move.
+            // The other one goes, too. One volume is left, and it does not move. Its settings go to the object.
+            for (ModelObject *o : pieces)
+                for (ModelVolume *v : o->volumes)
+                    if (is_solid(*v))
+                        v->config.set("extruder", 3);
             const CR::SourceFiles none { { "part#0", box({ 0., 14., 0. }, { 60., 30., 20. }) } };
             CR::Options           bold;
             bold.moved_part                      = CR::MovedPart::KeepPlane;
@@ -232,6 +236,8 @@ TEST_CASE("A connector that no longer fits is removed from both pieces, the othe
             REQUIRE(CR::apply_refresh(project.model, project.recipe, last).ok);
             for (size_t i = 0; i < 3; ++i) {
                 REQUIRE(pieces[i]->volumes.size() == 1);
+                CHECK(pieces[i]->config.extruder() == 3);
+                CHECK_FALSE(pieces[i]->volumes[0]->config.has("extruder"));
                 CHECK(poses[i].matrix() == pieces[i]->instances[0]->get_matrix().matrix());
                 indexed_triangle_set its = pieces[i]->volumes[0]->mesh().its;
                 its_transform(its, pieces[i]->volumes[0]->get_matrix());
@@ -246,5 +252,68 @@ TEST_CASE("A connector that no longer fits is removed from both pieces, the othe
             // What is gone is not mentioned again, also when the part grows back.
             CHECK(CR::plan_refresh(project.model, project.recipe, files, bold).dropped.empty());
             CHECK_FALSE(CR::plan_refresh(project.model, project.recipe, files, bold).has(CR::Reason::ConnectorSticksOut));
+        }
+}
+
+TEST_CASE("Connectors of a cut that was never recorded are found on the pieces", "[recut][connectors][drop][infer]")
+{
+    const indexed_triangle_set old_mesh = box({ 0., 0., 0. }, { 60., 40., 20. }) + box({ 5., 5., 15. }, { 12., 16., 27. }) + box({ 48., 7., 15. }, { 57., 13., 31. });
+    // Narrower: a connector sticks out to the side, in both pieces. Shorter: only the hole in the upper piece is too deep.
+    const indexed_triangle_set narrow = old_mesh - box({ -1., 31., -1. }, { 61., 41., 40. }), shorter = old_mesh - box({ 34., 20., -1. }, { 61., 41., 40. });
+    for (CutConnectorType type : { CutConnectorType::Plug, CutConnectorType::Dowel, CutConnectorType::Snap })
+        for (const indexed_triangle_set *now : { &narrow, &shorter }) {
+            INFO("type " << int(type) << (now == &narrow ? " narrow" : " shorter"));
+            Project      project;
+            ModelObject *object = project.import("part", { old_mesh });
+            Transform3d  pose   = Rng(5).rotation();
+            pose.translation()  = Vec3d(100., 80., 12.);
+            object->instances.front()->set_transformation(Geometry::Transformation(pose));
+            object->volumes.front()->config.set("extruder", 2);
+            const Transform3d to_cut = without_offset(pose);
+            CR::CutCall       call;
+            call.C          = plane_at(to_cut * Vec3d(30., 20., 10.), to_cut * rotation_to(Vec3d::UnitX()));
+            call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower | Attr::CreateDowels;
+            call.connectors = { connector(type, to_cut * Vec3d(30., 10., 10.), 3., 6., 0.1), connector(type, to_cut * Vec3d(30., 30., 10.), 2.5, 6., 0.1) };
+            CR::add_connector_volumes(*object, call.connectors, call.C);
+            int  op   = -1;
+            auto live = project.cut(object, call, op);
+            REQUIRE(project.recorded.can_refresh);
+            CR::Options bold;
+            bold.levels[CR::Reason::AnotherPart] = CR::Level::Warn;
+            const CR::SourceFiles files { { "part#0", *now } };
+            auto                  gone = [&](const CR::RefreshPlan &plan) { std::set<std::pair<size_t, size_t>> out; for (const auto &d : plan.dropped) out.insert({ d.object, d.volume }); return out; };
+            const auto            want = gone(CR::plan_refresh(project.model, project.recipe, files, bold));
+            REQUIRE(want.size() == 2);
+
+            // As in a project from before.
+            project.recipe = CR::Recipe();
+            for (int i = 0; i < 2; ++i)
+                for (ModelVolume *v : live[i]->volumes) {
+                    v->set_part_guid("");
+                    if (!is_solid(*v))
+                        continue;
+                    const auto inferred = CR::infer_view(v->mesh().its, old_mesh);
+                    REQUIRE(inferred);
+                    REQUIRE(inferred->poses == 1);
+                    REQUIRE(CR::adopt_piece(project.recipe, *v, *inferred, "part#0").can_refresh);
+                    CHECK(project.recipe.journal.ops.back().connectors.size() == 2);
+                }
+            const CR::RefreshPlan same = CR::plan_refresh(project.model, project.recipe, { { "part#0", old_mesh } }, bold);
+            CHECK(same.has(CR::Reason::Unchanged));
+            const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, files, bold);
+            CHECK(gone(plan) == want);
+            CHECK(std::count_if(plan.findings.begin(), plan.findings.end(), [](const CR::Finding &f) { return f.reason == CR::Reason::ConnectorSticksOut; }) == 1);
+            REQUIRE(plan.connectors.size() == 2);
+            CHECK(plan.connectors[0].dropped != plan.connectors[1].dropped);
+            CHECK(plan.has(CR::Reason::InferredCut));
+            CHECK(plan.level == CR::Level::Warn);
+            REQUIRE(CR::apply_refresh(project.model, project.recipe, plan, bold).ok);
+            CHECK(live[0]->volumes.size() == 2);
+            CHECK(live[1]->volumes.size() == 2);
+
+            // The warning about the inferred cut comes once.
+            const CR::RefreshPlan next = CR::plan_refresh(project.model, project.recipe, { { "part#0", *now + box({ 1., 20., 15. }, { 4., 24., 22. }) } }, bold);
+            CHECK(next.can_apply());
+            CHECK(std::none_of(next.findings.begin(), next.findings.end(), [](const CR::Finding &f) { return f.reason == CR::Reason::InferredCut && f.level != CR::Level::Silent; }));
         }
 }
