@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Slic3rPE\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-04-14 19:58+0800\n"
+"POT-Creation-Date: 2026-06-01 09:40+0800\n"
 "PO-Revision-Date: 2025-02-20 20:32+0800\n"
 "Last-Translator: Jiang Yue <maze1024@gmail.com>\n"
 "Language-Team: \n"
@@ -382,10 +382,10 @@ msgid "Summary:"
 msgstr "总结："
 
 msgid "AMS on Filament Inlet A"
-msgstr "选料器进料口A的AMS"
+msgstr "变轨器进料口A的AMS"
 
 msgid "AMS on Filament Inlet B"
-msgstr "选料器进料口B的AMS"
+msgstr "变轨器进料口B的AMS"
 
 #, c-format, boost-format
 msgid "The No.%d slicing filament is matched to '%s'. Assigning it to '%s' can save printing time."
@@ -949,8 +949,8 @@ msgstr "将零件指定给另一侧"
 msgid "Cut"
 msgstr "剪切"
 
-msgid "non-manifold edges be caused by cut tool, do you want to fix it now?"
-msgstr "因切割产生了非流形边，您是否想现在修复？"
+msgid "Open edges may be caused by the cut tool, do you want to fix it now?"
+msgstr "因切割产生了开放边，您是否想现在修复？"
 
 msgid "Repairing model object"
 msgstr "修复模型对象"
@@ -1364,7 +1364,7 @@ msgid "Remove selection"
 msgstr "移除绘制"
 
 msgid "Recommend"
-msgstr ""
+msgstr "推荐"
 
 msgid "Old version"
 msgstr "旧版本"
@@ -1550,7 +1550,7 @@ msgid "Error:Detecting an incorrect mesh id or an unknown error, regenerating te
 msgstr "错误：检测到不正确的网格id或未知错误，重新生成文本可能会导致不正确的结果。请拖动文本，保存，然后重新编辑。"
 
 msgid "Warning:Due to functional upgrade, rotation information cannot be restored. Please drag or modify text,save it and reedit it will ok."
-msgstr ""
+msgstr "警告：由于功能升级，旋转信息无法恢复。请拖动或修改文本，保存后重新编辑。"
 
 msgid "Detected that text did not adhere to mesh surface. Please manually drag yellow square to mesh surface that needs to be adhered."
 msgstr "检测到文本未贴合在网格表面。请手动将黄色方块拖动到需要贴合的网格表面。"
@@ -1642,7 +1642,7 @@ msgid "There is already a text style with the same name."
 msgstr "已经存在同名的文本样式。"
 
 msgid "There are spaces or illegal characters present."
-msgstr ""
+msgstr "存在空格或非法字符。"
 
 msgid "Head diameter"
 msgstr "Brim 直径"
@@ -1919,7 +1919,7 @@ msgid "BambuStudio got an unhandled exception: %1%"
 msgstr "Bambu Studio捕捉到一个未处理的异常：%1%"
 
 msgid "This file is not from a trusted site, do you want to open it anyway?"
-msgstr "This file is not from a trusted site; do you want to open it anyway?"
+msgstr "此文件不是来自受信任站点，您仍然想要打开它吗？"
 
 msgid "Untitled"
 msgstr "未命名"
@@ -1990,11 +1990,11 @@ msgstr "加载模式视图"
 msgid "Choose one file (3mf):"
 msgstr "选择一个文件（3mf）："
 
-msgid "Choose one or more files (3mf/step/stl/svg/obj/amf/usd*/abc/ply):"
-msgstr "选择一个或多个文件（3mf/step/stl/svg/obj/amf/usd*/abc/ply）："
+msgid "Choose one or more files (3mf/step/stl/svg/obj/amf/gltf/glb/fbx/usd*/abc/ply):"
+msgstr "选择一个或多个文件（3mf/step/stl/svg/obj/amf/gltf/glb/fbx/usd*/abc/ply）："
 
-msgid "Choose one or more files (3mf/step/stl/svg/obj/amf):"
-msgstr "选择一个或多个文件（3mf/step/stl/svg/obj/amf）："
+msgid "Choose one or more files (3mf/step/stl/svg/obj/amf/gltf/glb/fbx):"
+msgstr "选择一个或多个文件（3mf/step/stl/svg/obj/amf/gltf/glb/fbx）："
 
 msgid "Choose one file (gcode/.gco/.g/.ngc/ngc):"
 msgstr "选择一个文件（gcode/.gco/.g/.ngc/ngc）："
@@ -2081,7 +2081,7 @@ msgid "Ongoing uploads"
 msgstr "正在进行的上传"
 
 msgid "Install presets failed"
-msgstr ""
+msgstr "预设安装失败"
 
 msgid "Select a G-code file:"
 msgstr "选择一个G-code文件："
@@ -2550,17 +2550,23 @@ msgid_plural "%1$d errors repaired"
 msgstr[0] "%1$d个错误被修复"
 
 #, c-format, boost-format
-msgid "Error: %1$d non-manifold edge."
-msgid_plural "Error: %1$d non-manifold edges."
-msgstr[0] "错误: %1$d 非流形边."
-
-msgid "Remaining errors"
-msgstr "剩余错误"
+msgid "Error: %1$d non-manifold edges, %2$d non-manifold vertices"
+msgstr "错误： %1$d 非流形边， %2$d 非流形顶点"
 
 #, c-format, boost-format
-msgid "%1$d non-manifold edge"
-msgid_plural "%1$d non-manifold edges"
-msgstr[0] "%1$d 非流形边"
+msgid "Error: %1$d non-manifold edge"
+msgid_plural "Error: %1$d non-manifold edges"
+msgstr[0] "错误：%1$d 非流形边"
+
+#, c-format, boost-format
+msgid "Error: %1$d non-manifold vertex"
+msgid_plural "Error: %1$d non-manifold vertices"
+msgstr[0] "错误：%1$d 非流形顶点"
+
+#, c-format, boost-format
+msgid "Info: %1$d open edge"
+msgid_plural "Info: %1$d open edges"
+msgstr[0] "信息：发现 %1$d 个开放边"
 
 msgid "Right click the icon to fix model object"
 msgstr "右键点击此图标可修复模型对象"
@@ -3087,13 +3093,13 @@ msgid "Wait for AMS cooling"
 msgstr "等待 AMS 冷却"
 
 msgid "Switch current filament at Filament Track Switch"
-msgstr "切换选料器的当前耗材"
+msgstr "切换变轨器的当前耗材"
 
 msgid "Pull back current filament at Filament Track Switch"
-msgstr "退选料器处当前使用料"
+msgstr "退变轨器处当前使用料"
 
 msgid "Switch track at Filament Track Switch"
-msgstr "选料器开关切换"
+msgstr "变轨器开关切换"
 
 msgid "Confirm extruded"
 msgstr "确认挤出"
@@ -3166,6 +3172,9 @@ msgstr "自动朝向中..."
 
 msgid "Filling"
 msgstr "正在填充"
+
+msgid "Bed filling aborted: invalid bed shape."
+msgstr ""
 
 msgid "Bed filling canceled."
 msgstr "填充热床已取消。"
@@ -3253,28 +3262,11 @@ msgstr "正在通过局域网发送打印任务"
 msgid "Sending print job through cloud service"
 msgstr "正在通过云端服务发送打印任务"
 
-msgid "Print task sending times out."
-msgstr "发送打印任务超时。"
-
 msgid "Service Unavailable"
 msgstr "服务不可用"
 
 msgid "Unknown Error."
 msgstr "未知错误。"
-
-msgid "Sending print configuration"
-msgstr "正在发送打印配置"
-
-#, c-format, boost-format
-msgid "Successfully sent. Will automatically jump to the device page in %ss"
-msgstr "已发送完成，即将自动跳转到设备页面（%s秒）"
-
-#, c-format, boost-format
-msgid "Successfully sent. Will automatically jump to the next page in %ss"
-msgstr "已成功发送。将在%ss后自动跳转到下一页。"
-
-msgid "Storage needs to be inserted before printing via LAN."
-msgstr "通过局域网发送打印任务，需要先插入存储设备。"
 
 msgid "Sending gcode file over LAN"
 msgstr "通过局域网发送gcode文件"
@@ -3301,6 +3293,94 @@ msgstr "保温热床可以优化首层打印质量，保温完成后将发起打
 #, c-format, boost-format
 msgid "Remaining time: %dmin%ds"
 msgstr "剩余时间：%d分%d秒"
+
+msgid "Project Filaments"
+msgstr "项目耗材列表"
+
+msgid "New Filaments"
+msgstr "新增耗材"
+
+msgid "Add Material"
+msgstr "添加材料"
+
+#, c-format, boost-format
+msgid "The project supports up to %d filaments. Extra filaments will be discarded."
+msgstr "项目最多支持 %d 个耗材，多余的耗材将被丢弃。"
+
+msgid "Import Model"
+msgstr "导入模型"
+
+msgid "Original"
+msgstr "原项目"
+
+msgid "Multi-Color"
+msgstr "多色"
+
+msgid "Your input texture model"
+msgstr "您输入的纹理模型"
+
+msgid "Processed multi-color model"
+msgstr "处理后的多色模型"
+
+msgid "Color Count"
+msgstr "颜色数目"
+
+msgid "Smooth Level"
+msgstr "光滑程度"
+
+msgid "Automatically determine the optimal color count only and recompute filament mapping"
+msgstr "自动确定最佳颜色数量并重新计算耗材映射"
+
+msgid "Convert texture to painting using the specified color count and smooth level"
+msgstr "使用指定的颜色数目和光滑程度将纹理转换为涂色"
+
+msgid "Reminder: parameters changed, click Apply to take effect"
+msgstr "提醒：参数已更改，请点击应用生效"
+
+msgid "Filament Mapping"
+msgstr "耗材映射"
+
+msgid "Auto-merge same filament"
+msgstr "自动合并相同的耗材"
+
+msgid "Automatically merge identical filaments into existing filaments in the project"
+msgstr "自动将新耗材合并到项目中现有的相同耗材"
+
+msgid "Skip Matching"
+msgstr "跳过匹配"
+
+msgid "Skip filament mapping and import as a single-color model"
+msgstr "跳过耗材匹配，导入为单色模型"
+
+msgid "Processing"
+msgstr "处理中"
+
+msgid "Computing texture colors..."
+msgstr "正在计算纹理颜色..."
+
+msgid "Computation failed. Please adjust parameters and retry."
+msgstr "计算失败。请调整参数后重试。"
+
+msgid "The mesh has non-manifold geometry or open boundaries. You can import it as-is or repair it with Windows 3D repair service before importing."
+msgstr "网格具有非流形几何或开放边界。您可以直接导入，或在导入前使用 Windows 3D 修复服务进行修复。"
+
+msgid "Mesh repair"
+msgstr "网状修复"
+
+msgid "Import without repair"
+msgstr "不修复并导入"
+
+msgid "Repair and import"
+msgstr "修复并导入"
+
+msgid "Please note that the mesh has non-manifold geometry or open boundaries."
+msgstr "请注意，网格具有非流形或开放边界。"
+
+msgid "Mesh issue"
+msgstr "网格故障"
+
+msgid "Continue"
+msgstr "继续"
 
 msgid "Choose SLA archive:"
 msgstr "选择SLA存档："
@@ -3710,13 +3790,13 @@ msgid "To learn about the filaments matching rules."
 msgstr "了解丝材匹配规则。"
 
 msgid "External spools is not supported since Filament Track Switch has been installed. If you want to use external spool, please uninstall it."
-msgstr "安装有选料器，不支持使用外挂，如果使用，请拔掉选料器。"
+msgstr "安装有变轨器，不支持使用外挂，如果使用，请拔掉变轨器。"
 
 msgid "Select Filament && Hotends"
 msgstr "选择材料预设和喷头"
 
 msgid "Select Filament"
-msgstr ""
+msgstr "选择耗材"
 
 msgid "AMS Settings"
 msgstr "AMS 设置"
@@ -3778,8 +3858,12 @@ msgstr "AMS 类型切换需要更新固件，耗时约 30秒。现在切换吗�
 msgid "Arrange AMS Order"
 msgstr "重新排序 AMS"
 
-msgid "If you want a specific AMS ID sequence, please disconnect all AMS after clicking 'Reset', and then reconnect them in the desired order."
-msgstr "如果您想要特定的AMS ID序列，请在点击“重置”后断开所有AMS，然后按所需顺序重新连接它们。"
+msgid ""
+"After clicking 'Reconnect', all AMS units will be automatically disconnected.\n"
+"Please reconnect them in the desired order to set a specific AMS ID sequence."
+msgstr ""
+"点击“重新连接”后，所有 AMS 单元将自动断开连接。\n"
+"请按照所需顺序重新连接，以设置特定的 AMS ID 序列。"
 
 msgid "Are you sure to reset the ID sequence of the connected AMS?"
 msgstr "您确定要重置已连接AMS的ID序列吗？"
@@ -3846,6 +3930,9 @@ msgstr "栈溢出"
 
 msgid "Running post-processing scripts"
 msgstr "运行后处理脚本"
+
+msgid "Updating preview with post-processed G-code"
+msgstr ""
 
 msgid "Successfully executed post-processing script"
 msgstr "成功执行后处理脚本"
@@ -4121,8 +4208,46 @@ msgstr ""
 "互锁深度应该比表皮深度小,\n"
 "重设为表皮深度的一半"
 
-msgid "Spiral mode only works when wall loops is 1, support is disabled, clumping detection by probing is disabled, top shell layers is 0, sparse infill density is 0, timelapse type is traditional and smoothing wall speed in z direction is false."
-msgstr "花瓶模式仅在以下条件下可用：墙壁环数设置为 1，支撑禁用，触碰裹头检测禁用，顶壳层数为 0，稀疏填充密度为 0，延时摄影类型为传统，并且 Z 方向墙速度平滑不启用。"
+msgid "Alternate extra wall is incompatible with spiral vase mode. To enable alternate extra wall, the following adjustments are recommended:"
+msgstr "交替额外墙层与旋转花瓶模式不兼容。若要启用交替额外墙层，建议进行以下调整："
+
+msgid "Set ensure vertical shell thickness to Partial."
+msgstr "将确保垂直外壳厚度设为「部分」。"
+
+#, c-format, boost-format
+msgid "Set wall loops to %d."
+msgstr "将墙层数设为 %d。"
+
+#, c-format, boost-format
+msgid "Set sparse infill density to %d%%."
+msgstr "将稀疏填充密度设为 %d%%。"
+
+msgid "Disable spiral vase mode."
+msgstr "关闭旋转花瓶模式。"
+
+msgid ""
+"Change these settings automatically?\n"
+"Yes - Apply and keep alternate extra wall enabled\n"
+"No  - Don't use alternate extra wall"
+msgstr ""
+"是否自动修改这些设置？\n"
+"是 - 应用修改并保持交替额外墙层启用\n"
+"否 - 不使用交替额外墙层"
+
+msgid "For alternate extra wall to work properly, the following adjustments are recommended:"
+msgstr "为使交替额外墙层正常工作，建议进行以下调整："
+
+msgid ""
+"Apply these adjustments?\n"
+"Yes - Apply and keep alternate extra wall enabled\n"
+"No  - Keep current settings and alternate extra wall enabled"
+msgstr ""
+"是否应用这些修改？\n"
+"是 - 应用修改并保持交替额外墙层启用\n"
+"否 - 保持当前设置并启用交替额外墙层"
+
+msgid "Spiral mode only works when wall loops is 1, support is disabled, clumping detection by probing is disabled, top shell layers is 0, sparse infill density is 0, timelapse type is traditional, smoothing wall speed in z direction is false and alternate extra wall is disabled."
+msgstr "花瓶模式仅在以下条件下可用：墙壁环数设置为1，支撑禁用，触碰裹头检测禁用，顶壳层数为0，稀疏填充密度为0，延时摄影类型为传统，Z方向墙速度平滑不启用且交替额外墙层关闭。"
 
 msgid " But machines with I3 structure will not generate timelapse videos."
 msgstr "但是I3结构的机器将不会生成延时视频。"
@@ -4579,6 +4704,9 @@ msgstr "线宽"
 msgid "Fan Speed"
 msgstr "风扇速度"
 
+msgid "AUX Fan Speed"
+msgstr "辅助风扇速度"
+
 msgid "Flow"
 msgstr "流量"
 
@@ -4653,6 +4781,9 @@ msgstr "速度（mm/s）"
 
 msgid "Fan Speed (%)"
 msgstr "风扇速度（%）"
+
+msgid "AUX  Fan Speed (%)"
+msgstr "辅助风扇速度（%）"
 
 msgid "Temperature (°C)"
 msgstr "温度（℃）"
@@ -4807,6 +4938,9 @@ msgstr "层时间: "
 msgid "Fan Speed: "
 msgstr "风扇速度: "
 
+msgid "AUX Fan Speed: "
+msgstr "辅助风扇速度: "
+
 msgid "Temperature: "
 msgstr "温度: "
 
@@ -4832,6 +4966,8 @@ msgid ""
 "An object is placed in the left/right nozzle-only area or exceeds the printable height of the left nozzle.\n"
 "Please ensure the filaments used by this object are not arranged to other nozzles."
 msgstr ""
+"对象放置在仅限左/右喷嘴的区域，或超出左喷嘴的可打印高度。\n"
+"请确保此对象使用的耗材未分配给其他喷嘴。"
 
 msgid ""
 "An object is laid over the boundary of plate or exceeds the height limit.\n"
@@ -4888,6 +5024,9 @@ msgstr "鼠标滚轮："
 msgid "Increase/decrease edit area"
 msgstr "增加/减小编辑区域"
 
+msgid "The variable layer height profile has been reset because some layer heights exceed the allowed range of the current nozzle."
+msgstr "可变层高曲线超出了当前喷嘴允许的层高限制，可变层高曲线已重置"
+
 msgid "Sequence"
 msgstr "顺序"
 
@@ -4911,19 +5050,19 @@ msgstr "请通过将物体完全移动到盘上或移出盘来解决问题，并
 
 #, boost-format
 msgid "Assembly's bounding box is too large ( max size >= %1% in ) which may cause rendering issues.\n"
-msgstr ""
+msgstr "装配体的边界框过大（最大尺寸 >= %1% 英寸），这可能会导致渲染问题。\n"
 
 #, boost-format
 msgid "Assembly's bounding box is too large ( max size >= %1% mm ) which may cause rendering issues.\n"
-msgstr ""
+msgstr "装配体的边界框过大（最大尺寸 >= %1% mm），这可能会导致渲染问题。\n"
 
 #, boost-format
 msgid "Following objects are too far ( distance >= %1% in ) from the original of the world coordinate system:\n"
-msgstr ""
+msgstr "以下对象距离世界坐标系原点过远（距离 >= %1% 英寸）：\n"
 
 #, boost-format
 msgid "Following objects are too far ( distance >= %1% mm ) from the original of the world coordinate system:\n"
-msgstr ""
+msgstr "以下对象距离世界坐标系原点过远（距离 >= %1% mm）：\n"
 
 #, c-format, boost-format
 msgid "The position or size of some models exceeds the %s's printable range."
@@ -5077,6 +5216,9 @@ msgstr "使相机适配场景或选定对象"
 msgid "Paint Toolbar"
 msgstr "上色工具条"
 
+msgid "This border is used to distinguish it from the background"
+msgstr "此边框用于和背景做区分"
+
 msgid "Explosion Ratio"
 msgstr "爆炸比例"
 
@@ -5131,6 +5273,9 @@ msgstr "检测超出热床边界的G-code路径。"
 
 msgid "Not support printing 2 or more TPU filaments."
 msgstr "不支持同时打印2种（或以上）TPU材料。"
+
+msgid "The total printed weight exceeds this printer's recommended capacity and may cause slower printing or print defects."
+msgstr "打印的物体总质量已超过此打印机的建议值，可能会导致打印速度变慢或出现打印缺陷。"
 
 #, c-format, boost-format
 msgid "Filament %s is placed in the %s, but the generated G-code path exceeds the printable range of the %s."
@@ -5305,6 +5450,9 @@ msgstr "多设备"
 msgid "Project"
 msgstr "项目"
 
+msgid "Filament Manager"
+msgstr "耗材管理"
+
 msgid "Yes"
 msgstr "是"
 
@@ -5447,6 +5595,9 @@ msgstr "右视图"
 msgid "Isometric View"
 msgstr "等轴测视图"
 
+msgid "Fit Camera"
+msgstr "相机适配"
+
 msgid "Start a new window"
 msgstr "打开新窗口"
 
@@ -5470,9 +5621,6 @@ msgstr "保存当前项目到文件"
 
 msgid "Save Project as"
 msgstr "项目另存为"
-
-msgid "Shift+"
-msgstr ""
 
 msgid "Save current project as"
 msgstr "项目另存为"
@@ -5588,6 +5736,15 @@ msgstr "取消所有选中"
 msgid "Deselects all objects"
 msgstr "取消所有选中"
 
+msgid "Enter Camera Full Screen"
+msgstr "进入相机全屏"
+
+msgid "Show the Device camera in full screen"
+msgstr "以全屏模式显示设备相机影像"
+
+msgid "Exit Camera Full Screen"
+msgstr "退出相机全屏"
+
 msgid "Use Perspective View"
 msgstr "使用透视视角"
 
@@ -5651,17 +5808,17 @@ msgstr "帮助"
 msgid "Temperature Calibration"
 msgstr "温度校准"
 
-msgid "Pass 1"
-msgstr "通过 1"
+msgid "Coarse"
+msgstr "粗调"
 
-msgid "Flow rate test - Pass 1"
-msgstr "流量测试 - 通过 1"
+msgid "Flow rate test - Coarse"
+msgstr "流量测试 - 粗调"
 
-msgid "Pass 2"
-msgstr "通过2"
+msgid "Fine"
+msgstr "细调"
 
-msgid "Flow rate test - Pass 2"
-msgstr "流量测试 - 通过 2"
+msgid "Flow rate test - Fine"
+msgstr "流量测试 - 细调"
 
 msgid "Flow rate"
 msgstr "流量比例"
@@ -5826,6 +5983,9 @@ msgstr "未能加载播放器，请重新点击“播放”按钮。"
 msgid "Plugin library failed to load. Click here to view the solution."
 msgstr "插件库加载失败，点击这里查看解决办法。"
 
+msgid "Loading failed. Please check the network and try again."
+msgstr ""
+
 msgid "Temporarily closed because there is no operation for a while."
 msgstr "长时间无操作，监控已关闭。"
 
@@ -5910,6 +6070,42 @@ msgstr "DLL加载错误"
 msgid "Loading..."
 msgstr "正在加载视频……"
 
+msgid "Timelapse"
+msgstr "延时摄影"
+
+msgid "Switch to timelapse files."
+msgstr "切换到延时摄影文件列表。"
+
+msgid "Video"
+msgstr "录像"
+
+msgid "Switch to video files."
+msgstr "切换到视频文件列表。"
+
+msgid "Switch to 3mf model files."
+msgstr "切换到3MF模型文件。"
+
+msgid "Reload file list from printer."
+msgstr "从打印机重新加载文件列表。"
+
+msgid "Delete selected files from printer."
+msgstr "从打印机中删除选中的文件。"
+
+msgid "Download"
+msgstr "下载"
+
+msgid "Download selected files from printer."
+msgstr "从打印机中下载选择的文件。"
+
+msgid "Select"
+msgstr "选择"
+
+msgid "Batch manage files."
+msgstr "批量管理文件。"
+
+msgid "Internal"
+msgstr "内部"
+
 msgid "Year"
 msgstr "年"
 
@@ -5927,39 +6123,6 @@ msgstr "按月份分组，从最近的开始展示"
 
 msgid "Show all files, recent first."
 msgstr "显示所有文件，从最近的开始展示。"
-
-msgid "Timelapse"
-msgstr "延时摄影"
-
-msgid "Switch to timelapse files."
-msgstr "切换到延时摄影文件列表。"
-
-msgid "Video"
-msgstr "录像"
-
-msgid "Switch to video files."
-msgstr "切换到视频文件列表。"
-
-msgid "Switch to 3mf model files."
-msgstr "切换到3MF模型文件。"
-
-msgid "Delete selected files from printer."
-msgstr "从打印机中删除选中的文件。"
-
-msgid "Download"
-msgstr "下载"
-
-msgid "Download selected files from printer."
-msgstr "从打印机中下载选择的文件。"
-
-msgid "Select"
-msgstr "选择"
-
-msgid "Batch manage files."
-msgstr "批量管理文件。"
-
-msgid "Reload file list from printer."
-msgstr "从打印机重新加载文件列表。"
 
 msgid "No printers."
 msgstr "未选择打印机"
@@ -6183,6 +6346,9 @@ msgstr ""
 
 msgid "Go to Login"
 msgstr "转到登录"
+
+msgid "Camera Full Screen"
+msgstr "相机全屏"
 
 msgctxt "Quit_Switching"
 msgid "Quit"
@@ -6577,6 +6743,18 @@ msgstr "%s 警告"
 msgid "%s has a warning"
 msgstr "%s 有一个警告"
 
+msgid "Collapse"
+msgstr "收起"
+
+msgid "View details"
+msgstr "查看详情"
+
+msgid "Execute"
+msgstr "执行"
+
+msgid "Do not execute"
+msgstr "不执行"
+
 #, c-format, boost-format
 msgid "%s info"
 msgstr "%s 信息"
@@ -6726,6 +6904,9 @@ msgstr "跳转到"
 msgid "Error:"
 msgstr "错误："
 
+msgid "Enable support for"
+msgstr ""
+
 msgid "Open link for more info"
 msgstr "打开链接获取更多信息"
 
@@ -6797,6 +6978,12 @@ msgctxt "Layers"
 msgid "Bottom"
 msgstr "底部"
 
+msgid "There is stringing-prone filament in the current print job. Enabling nozzle clumping detection now may degrade print quality. Are you sure you want to enable it?"
+msgstr "当前打印文件存在易拉丝耗材，现在开启该检测可能导致打印质量下降，您确定要开启吗？"
+
+msgid "Enable Nozzle Clumping Detection"
+msgstr "裹头检测"
+
 msgid "When enabled, the printer will automatically capture photos of printed parts and upload them to the cloud. Would you like to enable this option?"
 msgstr "启用后，打印机会自动拍摄打印部件的照片并上传到云端。您想启用此选项吗？"
 
@@ -6815,8 +7002,8 @@ msgstr "每次打印结束时，通过内循环净化打印机的腔体空气。
 msgid "Enable detection of build plate position"
 msgstr "启用打印板位置检测"
 
-msgid "The localization tag of build plate is detected, and printing is paused if the tag is not in predefined range."
-msgstr "检测打印板的定位标记，如果标记不在预定义范围内时暂停打印。"
+msgid "Pauses printing when build plate misalignment is detected."
+msgstr "若检测到打印板偏移，则暂停打印。"
 
 msgid "Build Plate Detection"
 msgstr "打印板检测"
@@ -6881,9 +7068,6 @@ msgstr "检测到的打印板类型与所选类型不匹配时暂停打印。"
 msgid "Alignment Detection"
 msgstr "偏移检测"
 
-msgid "Pauses printing when build plate misalignment is detected."
-msgstr "若检测到打印板偏移，则暂停打印。"
-
 msgid "First Layer Inspection"
 msgstr "首层扫描"
 
@@ -6911,6 +7095,9 @@ msgstr "缠料检测"
 msgid "Checks if the nozzle is clumping by filament or other foreign objects."
 msgstr "检查喷嘴是否被耗材或其他异物堵塞。"
 
+msgid "On"
+msgstr "打开"
+
 msgid "Open Door Detection"
 msgstr "开门检测"
 
@@ -6928,6 +7115,15 @@ msgstr "打印状态快照"
 
 msgid "Automatically capture and upload print photos, showing defects during printing and the final result for remote viewing."
 msgstr "自动拍摄打印件照片并上传云端，包括打印过程中检测到的缺陷和任务结束时的打印件状态，便于远程查看。"
+
+msgid "Automatically match the corresponding switch strategy for leak-prone filaments (disable blob detection) and regular filaments (enable blob detection)."
+msgstr "对易拉丝耗材(关闭裹头检测)与常规耗材(开启裹头检测)自动匹配相应的开关策略。"
+
+msgid "Detect whether the nozzle is wrapped by filament or other foreign matter."
+msgstr "检测喷嘴是否被耗材或其他异物包裹住。"
+
+msgid "After disabling, nozzle wrapping cannot be detected, which may lead to print failure or nozzle damage."
+msgstr "关闭后无法发现喷嘴包裹,可能导致打印失败或喷嘴损坏。"
 
 msgctxt "Nozzle Type"
 msgid "Type"
@@ -6957,7 +7153,7 @@ msgid "TPU High flow"
 msgstr "TPU高流量"
 
 msgid "No wiki link available for this printer."
-msgstr ""
+msgstr "此打印机暂无 Wiki 链接。"
 
 msgid "Unavailable while heating maintenance function is on."
 msgstr "因其他加热维护功能已开启，本功能暂不可用。"
@@ -7019,7 +7215,7 @@ msgstr "%s喷嘴不可以打印%s"
 
 #, boost-format
 msgid "Mixing %1% with %2% in printing is not recommended.\n"
-msgstr ""
+msgstr "不建议在打印中混合使用 %1% 和 %2%。\n"
 
 msgid " nozzle"
 msgstr "喷嘴"
@@ -7045,10 +7241,6 @@ msgstr "请更换喷嘴类型或重新分配耗材，然后重试。"
 #, c-format, boost-format
 msgid "Risk of nozzle clumping detected with the current high-temperature filament (%s). We recommend enabling clumping detection (via probing). This feature uses a quick probing sequence to check for nozzle buildup during the print and utilizes the prime tower to absorb oozing before resuming."
 msgstr "当前盘使用高温材料（%s）打印，存在裹头风险，建议开启裹头触碰检测功能（通过探针），打印过程中，该功能会快速检测喷嘴积料，并启用小型擦料塔吸收溢料后继续打印。"
-
-#, c-format, boost-format
-msgid "High-shrinkage filament(s) detected: %s. These materials may cause dimensional deviation after cooling. If your model requires precise fitting or assembly, please refer to the Wiki guide for shrinkage testing."
-msgstr "检测到高收缩率耗材：%s。这些材料在冷却后可能会导致尺寸偏差。如果您的模型需要精确的配合或装配，请参阅 Wiki 指南进行收缩率测试。"
 
 msgid "Printing mixed-color filament on a single-extruder printer requires frequent filament changes and flushing, which may significantly increase waste and the risk of nozzle / waste-chute clogging."
 msgstr "在单挤出头打印机上使用混色耗材需要频繁换料和冲刷，这可能会显著增加废料量以及喷嘴/废料槽堵塞的风险。"
@@ -7160,9 +7352,6 @@ msgstr "同步信息"
 msgid "Synchronize nozzle information and the number of AMS"
 msgstr "同步喷嘴信息和AMS编号"
 
-msgid "Project Filaments"
-msgstr "项目耗材列表"
-
 msgid "Purge mode"
 msgstr "冲刷模式"
 
@@ -7250,9 +7439,6 @@ msgstr ""
 msgid "Restore"
 msgstr "恢复"
 
-msgid "There is a G-code script present in the current 3mf file, please verify the content of the script."
-msgstr "当前 3mf 文件中存在 G-code 脚本，请核实脚本内容。"
-
 msgid "The current hot bed temperature is relatively high. The nozzle may be clogged when printing this filament in a closed enclosure. Please open the front door and/or remove the upper glass."
 msgstr "当前热床温度相对较高。在封闭式外壳中打印这种丝可能会导致喷嘴堵塞。请打开前门和/或取下上部玻璃。"
 
@@ -7332,6 +7518,12 @@ msgstr "step 文件中的部件名称包含非UTF8格式的字符！"
 msgid "The name may show garbage characters!"
 msgstr "此名称可能显示乱码字符！"
 
+msgid "The following shells are not closed and may cause issues:"
+msgstr "以下壳体模型未闭合，可能会导致问题："
+
+msgid "Unclosed Shell Warning"
+msgstr ""
+
 #, boost-format
 msgid "Failed loading file \"%1%\". An invalid configuration was found."
 msgstr "加载文件“%1%”失败。发现无效配置。"
@@ -7364,6 +7556,13 @@ msgstr ""
 msgid "Multi-part object detected"
 msgstr "检测到多部分对象"
 
+#, c-format, boost-format
+msgid "Computing texture colors: %s"
+msgstr "正在计算纹理颜色：%s"
+
+msgid "Texture Import Warning"
+msgstr "导入纹理警告"
+
 msgid "Load these files as a single object with multiple parts?\n"
 msgstr "将这些文件加载为一个多零件对象？\n"
 
@@ -7373,11 +7572,35 @@ msgstr "检测到多零件对象"
 msgid "The file does not contain any geometry data."
 msgstr "此文件不包含任何几何数据。"
 
+msgid "Importing model to project..."
+msgstr ""
+
 msgid "Your object appears to be too large, Do you want to scale it down to fit the heat bed automatically?"
 msgstr "对象看起来太大，希望将对象自动缩小以适应热床吗？"
 
 msgid "Object too large"
 msgstr "对象太大"
+
+msgid "Placing model on the bed..."
+msgstr ""
+
+msgid "Updating object list..."
+msgstr ""
+
+msgid "Updating 3D view..."
+msgstr "正在更新3D视图……"
+
+msgid "Model imported."
+msgstr ""
+
+msgid "Texture import failed. The model appears to contain texture data, but the texture import process could not be completed. The model will be imported as geometry only."
+msgstr "纹理导入失败。模型似乎包含纹理数据，但未能完成纹理导入过程。模型将仅作为几何体导入。"
+
+msgid "Applying texture colors..."
+msgstr "正在应用纹理颜色..."
+
+msgid "Texture colors applied."
+msgstr "纹理颜色已应用。"
 
 msgid "Export STL file:"
 msgstr "导出 STL 文件："
@@ -7903,6 +8126,13 @@ msgstr "原因：零件\"%1%\"与另一个零件没有交集。"
 msgid "Negative parts detected. Would you like to perform mesh boolean before exporting?"
 msgstr "检测到负零件。在导出前，您是否想执行网格布尔运算？"
 
+msgid ""
+"Security Warning: This 3MF file contains post-processing script commands that will run automatically during slicing and may pose security risks!\n"
+"Please verify the file source and script contents before continuing."
+msgstr ""
+"安全提示：该 3MF 文件包含后处理脚本命令，切片时会自动执行，可能存在安全风险!\n"
+"请确认文件来源及脚本内容后再继续。"
+
 #, c-format, boost-format
 msgid "The calibration filament is currently assigned to a different extruder than the one selected in the PA Calibration dialog (%s). This may lead to incorrect calibration results. You can change the assignment in the filament grouping settings."
 msgstr "当前校准耗材分配到的挤出机与 PA 校准对话框 (%s) 中选择的挤出机不同。这可能会导致校准结果不准确。您可以在耗材分组设置中更改分配情况。"
@@ -7963,6 +8193,11 @@ msgstr "无效数字"
 
 msgid "Plate Settings"
 msgstr "盘参数设置"
+
+msgid ""
+"While printing by Object, the extruder may collide skirt.\n"
+"Thus, it is recommended to reset the skirt layer to 1 to avoid that."
+msgstr ""
 
 msgid "Prime Tower:"
 msgstr "擦料塔："
@@ -8185,11 +8420,26 @@ msgstr "取消高低温材料混合打印的限制。"
 msgid "With this option enabled, you can print materials with a large temperature difference together."
 msgstr "启用此选项后，您可以同时打印具有较大温度差异的材料。"
 
+msgid "Open full screen camera view on active monitor only."
+msgstr "仅在活跃的显示器上打开全屏相机视图。"
+
+msgid "When enabled, the camera full screen view opens only on the monitor that contains Bambu Studio."
+msgstr "启用后，相机全屏视图仅在包含 Bambu Studio 的显示器上打开。"
+
 msgid "Clear my choice for synchronizing printer preset after loading the file."
 msgstr "清除加载文件后同步打印机预设的设置。"
 
 msgid "Clear my choice for Load 3mf dialog settings."
 msgstr "清除 “加载 3mf” 对话框设置。"
+
+msgid "Clear my choice for executing post-processing scripts."
+msgstr "清除执行后处理脚本的设置"
+
+msgid "Show the security warning dialog again before slicing when post-processing scripts are configured."
+msgstr ""
+
+msgid "Clear my choice for disabling support parameter recommendation."
+msgstr "清除禁用支撑参数推荐的设置"
 
 msgid "3D Settings"
 msgstr "3D设置"
@@ -8755,9 +9005,6 @@ msgstr "增稳低温打印板"
 msgid "Send print job"
 msgstr "发送打印任务"
 
-msgid "On"
-msgstr "打开"
-
 msgid "Not satisfied with the grouping of filaments? Regroup and slice ->"
 msgstr "对耗材左右分组不满意？重新分组并切片 ->"
 
@@ -8817,6 +9064,10 @@ msgid "Recommended filament arrangement saves %s->"
 msgstr "如果按照推荐摆料可省 %s->"
 
 #, c-format, boost-format
+msgid "The current firmware supports a maximum of %s materials. You can either reduce the number of materials to %s or fewer on the Preparation Page, or try updating the firmware. If you are still restricted after the update, please wait for subsequent firmware support."
+msgstr "当前固件最多支持%s种材料。您可以在准备页将材料数量减少至%s种及以下，或尝试更新固件。若更新后仍受限，请等待后续固件支持。"
+
+#, c-format, boost-format
 msgid "Filament %s does not match the filament in AMS slot %s. Please update the printer firmware to support AMS slot assignment."
 msgstr "材料编号%s和AMS槽位%s中的耗材丝材质不匹配，请更新打印机固件以支持AMS槽位映射功能"
 
@@ -8863,8 +9114,8 @@ msgstr "检测热床的平整度。调平可以使挤出的高度更均匀。"
 msgid "This process determines the dynamic flow values to improve overall print quality."
 msgstr "此过程确定动态流量校准的最佳系数，从而提升打印质量。"
 
-msgid "Internal"
-msgstr "内部"
+msgid "After enabling Timelapse, regardless of whether Traditional or Smooth mode is selected, the printer will move the build plate and toolhead before each shot, which may increase the overall print time."
+msgstr "开启延时摄影后，无论选择传统或平滑模式，打印机都会在每层拍照前移动热床和工具头，可能增加打印时间。"
 
 #, c-format, boost-format
 msgid "%s space less than 10MB. Timelapse may not save properly. You can turn it off or"
@@ -8987,13 +9238,13 @@ msgid "The current nozzle diameter (%.1fmm) doesn't match with the slicing file 
 msgstr "当前喷嘴直径（%.1fmm）和切片文件（%.1fmm）不一致，无法发起打印。请确保打印机上安装喷嘴直径和机器设置中一致，并在切片时设置对应的喷嘴直径。"
 
 msgid "The Filament Track Switch installed on the printer does not match the slicing file. Please re-slice to avoid print quality issues."
-msgstr "打印机上安装的耗材导轨开关与切片文件不匹配。请重新切片以避免打印质量问题。"
+msgstr "打印机上安装的耗材变轨器与切片文件不匹配。请重新切片以避免打印质量问题。"
 
 msgid "This print requires a Filament Track Switch. Please install it first."
 msgstr "此打印件需要耗材变轨器。请先安装它。"
 
 msgid "The Filament Track Switch has not been setup. Please setup it first."
-msgstr "选料器尚未初始化，请先进行初始化。"
+msgstr "变轨器尚未初始化，请先进行初始化。"
 
 #, c-format, boost-format
 msgid "Failed to send nozzle auto-mapping request to printer { code: %d }. Please try to refresh the printer information. If it still does not recover, you can try to rebind the printer and check the network connection."
@@ -9021,8 +9272,14 @@ msgstr "您当前的固件版本无法启动此打印作业。请更新至最新
 msgid "The hardness of current material (%s) exceeds the hardness of %s (%s). It may cause nozzle wear, leading to material leakage and unstable flow. Please exercise caution when using it."
 msgstr "当前材料（%s）的硬度高于 %s（%s）的硬度，可能导致喷嘴磨损，进而造成材料泄漏和流动不稳定。使用时请务必小心。"
 
+msgid "If 'Dynamic Flow Calibration' is set to Auto/On, the system will use the manual calibration value or the default value and skip the flow calibration process. You can perform a manual flow calibration for TPU filament on the 'Calibration' page."
+msgstr "若动态流量校准设置为自动/打开，系统将使用您的手动校准值或默认值，并跳过流量校准过程。可以在'校准'页面对TPU耗材进行手动流量校准。"
+
 msgid "Some filaments may switch between extruders during printing. Manual K-value calibration cannot be applied throughout the entire print, which may affect print quality. Enabling Flow Dynamics Calibration is recommended."
 msgstr "某些耗材在打印过程中可能会在挤出机之间切换。手动 K 值校准无法在整个打印过程中应用，这可能会影响打印质量。建议启用动态校准。"
+
+msgid "There is stringing-prone filament in this file. For best print quality, we recommend switching nozzle clumping detection to Auto mode."
+msgstr "该文件存在易拉丝耗材，为获得最佳打印质量，建议裹头检测切换至“自动模式”"
 
 msgid "Cool"
 msgstr ""
@@ -9075,6 +9332,9 @@ msgstr "请勿将Ext与AMS混用"
 msgid "Invalid nozzle information, please refresh or manually set nozzle information."
 msgstr "喷嘴信息无效，请刷新或手动设置喷嘴信息"
 
+msgid "Storage needs to be inserted before printing via LAN."
+msgstr "通过局域网发送打印任务，需要先插入存储设备。"
+
 msgid "Storage is not available or is in read-only mode."
 msgstr "存储设备不可用或处于只读模式。"
 
@@ -9101,9 +9361,6 @@ msgstr "您可以将动态流量校准设置为'关闭'来启用自定义的动�
 
 msgid "This printer does not support printing all plates"
 msgstr "该打印机不支持打印所有盘"
-
-msgid "The current firmware supports a maximum of 16 materials. You can either reduce the number of materials to 16 or fewer on the Preparation Page, or try updating the firmware. If you are still restricted after the update, please wait for subsequent firmware support."
-msgstr "当前固件最多支持 16 种材料。您可以在准备页将材料数量减少至 16 种及以下，或尝试更新固件。若更新后仍受限，请等待后续固件支持。"
 
 msgid "Please check if the required nozzle diameter and flow rate match the current display."
 msgstr "请确认所需喷嘴直径和流量是否和当前显示一致。"
@@ -9322,6 +9579,12 @@ msgstr "同时启用精准Z高度和料塔将可能导致擦料塔的尺寸变�
 msgid "Prime tower is required for clumping detection. There may be flaws on the model without prime tower. Do you still want to enable clumping detection?"
 msgstr "触碰裹头检测需要擦料塔，否则打印件上可能会有瑕疵。您确定开启裹头检测吗？"
 
+#, c-format, boost-format
+msgid ""
+"The selected printer has a bed temperature limit of %d°C.\n"
+"Setting a higher bed temperature may cause damage to the printer."
+msgstr ""
+
 msgid "Prime tower is required for smooth timelapse. There may be flaws on the model without prime tower. Do you want to enable prime tower?"
 msgstr "平滑模式的延时摄影需要擦料塔，否则打印件上可能会有瑕疵。您想打开擦料塔吗？"
 
@@ -9522,7 +9785,7 @@ msgid "Filament ramming length"
 msgstr "材料预冲刷长度"
 
 msgid "Filament length used in ramming."
-msgstr "。"
+msgstr "冲刷时使用的耗材长度。"
 
 msgid "Travel time after ramming"
 msgstr "预冲刷后的空驶时间"
@@ -9655,6 +9918,12 @@ msgstr "耗材丝结束G-code"
 
 msgid "Multi Filament"
 msgstr "多材料"
+
+msgid "Purge Mode: Standard"
+msgstr "冲刷模式：标准"
+
+msgid "Purge Mode: Fast"
+msgstr "冲刷模式：快速"
 
 msgid "Printable space"
 msgstr "可打印区域"
@@ -10418,13 +10687,16 @@ msgid "Camera view - Behind"
 msgstr "摄像机视角 - 后面"
 
 msgid "Camera view - Left"
-msgstr ""
+msgstr "摄像机视角 - 左面"
 
 msgid "Camera view - Right"
-msgstr ""
+msgstr "摄像机视角 - 右面"
 
 msgid "Camera view - Isometric"
 msgstr "摄像机视角 - 等轴测"
+
+msgid "Camera view - Fit to scene or selection"
+msgstr "摄像机视角 - 适应场景或选择区域"
 
 msgid "Shift+E"
 msgstr ""
@@ -11128,6 +11400,45 @@ msgstr "Helio 流程图"
 msgid "Fixing cold prints"
 msgstr "解决打印过冷"
 
+msgid "Software Update"
+msgstr "软件更新"
+
+msgid "Try Now"
+msgstr "立即试用"
+
+msgid "Don't show me Beta updates again"
+msgstr "不再提醒Beta版本更新"
+
+msgid "New Bambu Studio Beta Available"
+msgstr "发现新Beta版本"
+
+msgid "Current Version"
+msgstr "当前软件版本"
+
+msgid "Bambu Studio Beta gives you early access to upcoming features, improvements, optimizations, and bug fixes before they are released in the stable version of Bambu Studio. It is intended for advanced users who would like to explore new functionality early and help improve the software experience."
+msgstr "Bambu Studio 测试版 让您能抢先体验尚未在稳定版中发布的新功能、改进和优化。该版本主要面向希望提前试用新功能并协助改进软件的高级用户。"
+
+msgid "Separate configuration folder."
+msgstr "独立的配置文件夹。"
+
+msgid "As a beta release, some features may still be under development, and you may occasionally encounter bugs, unexpected behavior, or incomplete functionality. To prevent conflicts with the stable release, Bambu Studio Beta uses a separate configuration folder (Help -> Show Configuration Folder) and operates independently from the standard version of Bambu Studio."
+msgstr "作为测试版，部分功能可能仍在开发中，您偶尔可能会遇到错误、意外行为或不完整的功能。为避免与稳定版发生冲突，Bambu Studio测试版使用独立的配置文件夹 (帮助->显示配置文件夹)，并与标准版BambuStudio独立运行。"
+
+msgid "(Help -> Show Configuration Folder)"
+msgstr "(帮助->显示配置文件夹)"
+
+msgid "Why use the Beta version?"
+msgstr "为什么要使用测试版？"
+
+msgid "By using the Beta version and sharing feedback, bug reports, and suggestions, you can help Bambu Lab improve stability, compatibility, and future features before the official release."
+msgstr "通过使用测试版并分享反馈、错误报告和建议,您可以帮助Bamibu Lab在正式发布前改进稳定性、兼容性和未来功能。"
+
+msgid "How to change settings?"
+msgstr "如何更改设置？"
+
+msgid "If you prefer not to participate in the Beta program, you can disable Beta Update prompts at any time in Settings."
+msgstr "如果您不想参与测试版计划，可以随时在设置中禁用测试版更新提示。"
+
 msgid "Air Pump"
 msgstr "气泵"
 
@@ -11227,6 +11538,9 @@ msgstr "修复的3mf文件不包含任何零件"
 msgid "Repaired 3mf file contains more than one volume"
 msgstr "已修复的3mf文件包含多个零件"
 
+msgid "Repaired 3mf file contains more than one instance"
+msgstr "已修复的 3mf 文件包含多个实例"
+
 msgid "Repair finished"
 msgstr "修复已完成"
 
@@ -11241,6 +11555,20 @@ msgstr "配置包已更新到"
 
 msgid "Open G-code file:"
 msgstr "打开G-code文件："
+
+msgid "Print task sending times out."
+msgstr "发送打印任务超时。"
+
+msgid "Sending print configuration"
+msgstr "正在发送打印配置"
+
+#, c-format, boost-format
+msgid "Successfully sent. Will automatically jump to the device page in %ss"
+msgstr "已发送完成，即将自动跳转到设备页面（%s秒）"
+
+#, c-format, boost-format
+msgid "Successfully sent. Will automatically jump to the next page in %ss"
+msgstr "已成功发送。将在%ss后自动跳转到下一页。"
 
 msgid "The following object(s) have empty initial layer and can't be printed. Please cut the bottom or enable supports."
 msgstr "模型出现空层无法打印。请切掉底部或打开支撑。"
@@ -11257,7 +11585,7 @@ msgid "Maybe parts of the object at these height are too thin, or the object has
 msgstr "部分模型在这些高度可能过薄，或者模型存在面片错误"
 
 msgid "Flush volumes matrix do not match to the correct size!"
-msgstr ""
+msgstr "冲刷体积矩阵与正确的尺寸不匹配！"
 
 msgid "No object can be printed. Maybe too small"
 msgstr "没有可打印的对象。可能是因为尺寸过小。"
@@ -11325,7 +11653,7 @@ msgid "Overhang wall"
 msgstr "悬空墙"
 
 msgid "Floating vertical shell"
-msgstr ""
+msgstr "悬空实心填充"
 
 msgid "Internal solid infill"
 msgstr "内部实心填充"
@@ -11357,6 +11685,15 @@ msgstr "冲刷"
 #, boost-format
 msgid "Failed to calculate line width of %1%. Can not get value of \"%2%\" "
 msgstr "计算 %1%的线宽失败。无法获得 \"%2%\" 的值"
+
+msgid ""
+"Slicing failed because the extrusion line width is too small or the layer height is too large.\n"
+"\n"
+"Please increase the line width or reduce the layer height, then slice again."
+msgstr ""
+"切片失败，因为挤出线宽太小或层高太大。\n"
+"\n"
+"请增加线宽或减小层高，然后重新切片。"
 
 msgid "undefined error"
 msgstr "未定义错误"
@@ -11684,7 +12021,7 @@ msgid "Smoothing wall speed along Z(experimental)"
 msgstr "平滑z方向外墙速度（实验）"
 
 msgid "Smoothing outwall speed in z direction to get better surface quality. Print time will increases. This does not work on spiral vase mode."
-msgstr "。"
+msgstr "平滑 Z 方向外墙速度以获得更好的表面质量。该功能会增加打印时间，同时无法在旋转花瓶模式下生效。"
 
 msgid "Avoid crossing wall - Max detour length"
 msgstr "避免跨越外墙-最大绕行长度"
@@ -12013,7 +12350,7 @@ msgid "The default acceleration of both normal printing and travel except initia
 msgstr "除首层之外的默认的打印和空驶的加速度"
 
 msgid "The acceleration of travel except initial layer"
-msgstr ""
+msgstr "除首层外空驶加速度"
 
 msgid "Short travel"
 msgstr "短程移动"
@@ -12035,7 +12372,7 @@ msgid "Initial layer travel"
 msgstr "首层空驶"
 
 msgid "The acceleration of travel of initial layer"
-msgstr ""
+msgstr "首层空驶加速度"
 
 msgid "Default filament profile"
 msgstr "默认耗材配置"
@@ -12383,6 +12720,9 @@ msgstr "冲刷温度"
 msgid "temperature when flushing filament. 0 indicates the upper bound of the recommended nozzle temperature range"
 msgstr "耗材冲刷时的温度。0表示使用最大建议喷嘴温度。"
 
+msgid "Flush temperature used in fast purge mode."
+msgstr "快速冲刷模式下使用的冲刷温度。"
+
 msgid "Flush volumetric speed"
 msgstr "冲刷体积流量"
 
@@ -12586,11 +12926,23 @@ msgstr "混色耗材渐变范围"
 msgid "Start and end ratios for the first component in gradient mode. Comma-separated pair, e.g. \"0.10,0.90\" means 10% to 90%."
 msgstr ""
 
+msgid "Mixed filament gradient curve"
+msgstr ""
+
+msgid "Optional Photoshop-style custom curve mapping Z progress to the first component ratio. Encoded as pipe-separated control points, either \"x,y\" (legacy) or \"x,y,m_in,m_out\" when a tangent override is needed (empty token or \"nan\" means use PCHIP default). x in [0,1]; y is clamped to the configured ratio range, e.g. \"0,0.15|0.5,0.50|1,0.85\". When empty, the linear gradient_range is used instead."
+msgstr ""
+
+msgid "Mixed filament per-part gradient"
+msgstr "混色耗材单个零件渐变"
+
+msgid "When gradient mode is enabled, apply the gradient to each part of an assembly independently rather than treating the whole assembly as one Z range."
+msgstr "启用渐变模式后，组合体中的每个零件按自身高度独立渐变，而非整体一起渐变。"
+
 msgid "Filament printable"
 msgstr "主体耗材可打印性"
 
 msgid "The filament is printable in extruder"
-msgstr ""
+msgstr "此耗材可在挤出机中打印"
 
 msgid "Filament-extruder compatibility"
 msgstr "耗材-挤出机兼容性"
@@ -12606,6 +12958,12 @@ msgstr "除了换热端外的擦拭塔上的清理量。"
 
 msgid "The volume of material required to prime the extruder for a hotend change on the tower."
 msgstr "换热端所需的擦料塔上的清理量。"
+
+msgid "Preheat temperature delta"
+msgstr ""
+
+msgid "Temperature delta applied during pre-heating before tool change."
+msgstr ""
 
 msgid "Wipe tower cooling"
 msgstr "擦料塔冷却"
@@ -12985,6 +13343,12 @@ msgstr "启用时顺时针打印，未启用时逆时针打印，不适用于旋
 msgid "Enable clumping detection"
 msgstr "开启触碰裹头检测"
 
+msgid "Order-independent overlap carving"
+msgstr "重叠区域稳定归属"
+
+msgid "When enabled, overlapping model parts are carved by bounding-box size so smaller embedded parts are not removed by larger parts due to volume order."
+msgstr "开启后，重叠零件按边界框大小决定切割归属，避免小零件因对象顺序被大零件覆盖。"
+
 msgid "Clumping detection layers"
 msgstr "触碰裹头检测层数"
 
@@ -13303,6 +13667,12 @@ msgstr "该G-code用于暂停打印。您可以在gcode预览中插入暂停G-co
 msgid "This G-code will be used as a custom code"
 msgstr "该G-code是定制化指令"
 
+msgid "Support fast purge mode"
+msgstr ""
+
+msgid "Whether this printer supports fast purge mode with optimized temperature and multiplier."
+msgstr ""
+
 msgid "Maximum speed X"
 msgstr "X最大速度"
 
@@ -13377,6 +13747,30 @@ msgstr "Z轴最大抖动"
 
 msgid "Maximum jerk of the E axis"
 msgstr "E轴最大抖动"
+
+msgid "Maximum force of the Y axis"
+msgstr ""
+
+msgid "The allowed maximum output force of Y axis"
+msgstr ""
+
+msgid "N"
+msgstr ""
+
+msgid "Bed mass of the Y axis"
+msgstr ""
+
+msgid "The machine bed mass load of Y axis"
+msgstr ""
+
+msgid "g"
+msgstr ""
+
+msgid "The allowed max printed mass"
+msgstr ""
+
+msgid "The allowed max printed mass on a plate"
+msgstr ""
 
 msgid "Minimum speed for extruding"
 msgstr "最小挤出速度"
@@ -13510,6 +13904,12 @@ msgstr "将墙体嵌入填充中"
 msgid "Embedding the wall into parts where the wall loops are absent ensures that the wall connects seamlessly to the infill."
 msgstr "将墙体嵌入没有外墙的区域以确保墙体与填充物无缝连接。"
 
+msgid "Alternate extra wall"
+msgstr "交替额外墙层"
+
+msgid "Add an extra wall on alternating layers to improve layer bonding and part strength without the full cost of a permanent extra wall."
+msgstr "在奇数层额外增加一圈墙，以增强层间结合与零件强度，同时避免全程使用额外墙层所带来的耗材与时间成本。"
+
 msgid "Post-processing Scripts"
 msgstr "后处理脚本"
 
@@ -13633,6 +14033,9 @@ msgstr "默认喷嘴体积类型"
 msgid "Saving"
 msgstr "保存中"
 
+msgid "Fast"
+msgstr "快速"
+
 msgid "length when change hotend"
 msgstr "换热端时回抽量"
 
@@ -13751,6 +14154,12 @@ msgstr "Skirt距离"
 
 msgid "Distance from skirt to brim or object"
 msgstr "从skirt到模型或者brim的距离"
+
+msgid "Skirt per object"
+msgstr ""
+
+msgid "Generate independent skirt around each object in sequential printing mode. When disabled, a single skirt is drawn around all objects."
+msgstr ""
 
 msgid "Skirt height"
 msgstr "Skirt高度"
@@ -14296,6 +14705,12 @@ msgstr "冲刷量乘数"
 msgid "The actual flushing volumes is equal to the flush multiplier multiplied by the flushing volumes in the table."
 msgstr "实际冲刷量等于冲刷量乘数乘以表格单元中的冲刷量"
 
+msgid "Flush multiplier (Fast mode)"
+msgstr ""
+
+msgid "The flush multiplier used in fast purge mode."
+msgstr ""
+
 msgid "Width of prime tower"
 msgstr "擦料塔宽度"
 
@@ -14404,6 +14819,12 @@ msgstr "墙最小线宽"
 msgid "Width of the wall that will replace thin features (according to the Minimum feature size) of the model. If the Minimum wall width is thinner than the thickness of the feature, the wall will become as thick as the feature itself. It's expressed as a percentage over nozzle diameter"
 msgstr "用于替换模型细小特征（根据最小特征尺寸）的墙线宽。如果墙最小线宽小于最小特征的厚度，则墙将变得和特征本身一样厚。参数值表示为相对喷嘴直径的百分比"
 
+msgid "Override overhang speed"
+msgstr "覆盖工艺悬垂速度"
+
+msgid "Override the overhang speed in process page"
+msgstr "使用耗材中的悬垂速度设置覆盖工艺页中的悬垂速度。"
+
 msgid "Detect narrow internal solid infill"
 msgstr "识别狭窄内部实心填充"
 
@@ -14452,6 +14873,13 @@ msgstr "正在生成填充走线"
 
 msgid "Detect overhangs for auto-lift"
 msgstr "探测悬空区域为自动抬升做准备"
+
+msgid "Levitating objects cannot be printed without supports."
+msgstr ""
+
+#, c-format, boost-format
+msgid "It seems object %s has floating regions. Please re-orient the object or enable support generation."
+msgstr ""
 
 msgid "Checking support necessity"
 msgstr "正在检查支撑必要性"
@@ -14508,13 +14936,16 @@ msgid "Loading of a model file failed."
 msgstr "加载模型文件失败。"
 
 msgid "Meshing of a model file failed or no valid shape."
-msgstr ""
+msgstr "模型文件网格化失败或无有效形状。"
 
 msgid "The supplied file couldn't be read because it's empty"
 msgstr "无法读取提供的文件，因为该文件为空。"
 
-msgid "Unknown file format. Input file must have .stl, .obj, .amf(.xml) extension."
-msgstr "未知的文件格式。输入文件的扩展名必须为.stl、.obj 或 .amf（.xml）。"
+msgid "The file format is incompatible and cannot be parsed."
+msgstr "文件格式不兼容，无法解析。"
+
+msgid "Unknown file format. Input file must have .stl, .obj, .amf(.xml), .gltf, .glb, .fbx extension."
+msgstr ""
 
 msgid "Unknown file format. Input file must have .3mf or .zip.amf extension."
 msgstr "未知的文件格式。输入文件的扩展名必须为.3mf或.zip .amf。"
@@ -14528,11 +14959,8 @@ msgstr "加载对象：无法分析"
 msgid "load mtl in obj: failed to parse"
 msgstr "在 obj 中加载 mtl：无法解析"
 
-msgid "The file contains polygons with more than 4 vertices."
-msgstr "该文件包含顶点超过4个的多边形。"
-
-msgid "The file contains polygons with less than 2 vertices."
-msgstr "该文件包含顶点少于2个的多边形。"
+msgid "The file contains polygons with less than 3 vertices."
+msgstr ""
 
 msgid "The file contains invalid vertex index."
 msgstr "文件包含无效的顶点索引。"
@@ -15282,9 +15710,6 @@ msgstr "已选择的零件"
 msgid "Keep original models"
 msgstr "保留原模型"
 
-msgid "Execute"
-msgstr "执行"
-
 msgid "Entity Only"
 msgstr "仅实体"
 
@@ -15799,9 +16224,6 @@ msgstr "编辑预设"
 msgid "For more information, please check out Wiki"
 msgstr "了解更多信息，请参阅Wiki"
 
-msgid "Collapse"
-msgstr "收起"
-
 msgid "Daily Tips"
 msgstr "每日贴士"
 
@@ -15865,7 +16287,7 @@ msgid "TPU 90A/TPU 85A is too soft and does not support automatic Flow Dynamics 
 msgstr "TPU 90A/TPU 85A硬度过低，不支持自动流量校准。"
 
 msgid "The number of printer extruders and the printer selected for calibration does not match."
-msgstr ""
+msgstr "打印机的挤出机数量与所选用于校准的打印机不匹配。"
 
 #, c-format, boost-format
 msgid "The type of %sextruder is bowden which does not support automatic Flow Dynamics calibration."
@@ -16420,7 +16842,7 @@ msgid "%u Selected"
 msgstr "已选择 %u项"
 
 msgid "Please select the preset to be deleted"
-msgstr ""
+msgstr "请选择要删除的预设"
 
 #, c-format, boost-format
 msgid "%d %s Preset will be deleted."
@@ -16434,12 +16856,6 @@ msgstr "耗材分组"
 
 msgid "Fila Saving"
 msgstr "省料"
-
-msgid "Don't remind me again"
-msgstr "不再提醒"
-
-msgid "No further pop-up will appear. You can reopen it in 'Preferences'"
-msgstr "不再弹窗提醒。您可以在“偏好设置”中重新打开。"
 
 msgid "Filament-Saving Mode"
 msgstr "省料模式"
@@ -16498,9 +16914,6 @@ msgstr "设置喷嘴数量"
 msgid "Generates filament grouping for the %s and %s based on the quality of prints, prioritizing print quality over filament saving"
 msgstr "基于打印质量最佳的原则， 生成%s/%s节省耗材的分组方案"
 
-msgid "The filament grouping method for current plate is determined by the dropdown option at the slicing plate button."
-msgstr "当前盘的耗材分组方式由切片按钮处的下拉选项决定。"
-
 msgid "Skip Objects"
 msgstr "零件跳过"
 
@@ -16552,9 +16965,6 @@ msgstr "此操作无法撤销，是否继续？"
 
 msgid "Skipping objects."
 msgstr ""
-
-msgid "Continue"
-msgstr "继续"
 
 msgid "Null Color"
 msgstr ""
@@ -16609,11 +17019,11 @@ msgstr "您的打印机安装了不同的喷嘴。请选择一个喷嘴进行本
 msgid "Purge Mode Settings"
 msgstr "冲刷模式"
 
-msgid "Standard Mode"
-msgstr "标准模式"
+msgid "Perform full purging with speed and temperature transition for the best print quality."
+msgstr "带有变速与变温的冲刷逻辑，冲刷更彻底，可在追求极致打印质量时使用"
 
-msgid "Performs full priming for the best print quality. Requires more material and time."
-msgstr "执行完整的冲刷流程以获得最佳打印质量，需要更多材料和时间。"
+msgid "Uses optimized purge temperature, multiplier and stronger extrusion for faster purging. May cause slight color mixing in some extreme cases."
+msgstr "使用调优过的冲刷温度、倍率与更快的冲刷挤出来缩短冲刷时长，可能会在某些极端情况产生轻微混色"
 
 msgid "Prime Saving"
 msgstr "省料模式"
@@ -16902,6 +17312,9 @@ msgstr "比例"
 msgid "Gradient Effect"
 msgstr "渐变效果"
 
+msgid "Enable per-part gradient effect"
+msgstr "开启单个零件渐变效果"
+
 msgid "Mixing Recommendations"
 msgstr "混色推荐"
 
@@ -16935,6 +17348,12 @@ msgstr "已达到最大组分数量"
 
 msgid "Remove the third material"
 msgstr "移除第三种材料"
+
+msgid "Material Ratio"
+msgstr "耗材比例"
+
+msgid "Model Height"
+msgstr "模型高度"
 
 #: resources/data/hints.ini: [hint:How to use keyboard shortcuts]
 msgid ""
@@ -17156,6 +17575,14 @@ msgstr ""
 "避免翘曲\n"
 "您知道吗？打印ABS这类易翘曲材料时，适当提高热床温度可以降低翘曲的概率。"
 
+#: resources/data/hints.ini: [hint:Filament Shrinkage]
+msgid ""
+"Filament Shrinkage\n"
+"Filaments such as %s have higher shrinkage rates, which may cause slight dimensional deviations after cooling and affect assembly fit. It is recommended to refer to the Wiki for shrinkage calibration to achieve more accurate print results."
+msgstr ""
+"耗材收缩\n"
+"%s 等材料的收缩率较高，冷却后可能导致尺寸略有偏差，影响装配贴合度。建议参考 Wiki 中的收缩校准方法，以获得更精确的打印效果。"
+
 #: resources/data/helio_hints.ini: [hint: Run Nylon & PC (and other advanced
 #: materials) Like a Pro]
 msgid ""
@@ -17223,6 +17650,83 @@ msgid ""
 msgstr ""
 "一次成功的可靠性\n"
 "更少盯机，更可预测的产出。例如：小型打印农场打印 PETG 零件可降低意外失败的概率，让批次按计划推进。"
+
+#~ msgid "Spiral mode only works when wall loops is 1, support is disabled, clumping detection by probing is disabled, top shell layers is 0, sparse infill density is 0, timelapse type is traditional and smoothing wall speed in z direction is false."
+#~ msgstr "花瓶模式仅在以下条件下可用：墙壁环数设置为 1，支撑禁用，触碰裹头检测禁用，顶壳层数为 0，稀疏填充密度为 0，延时摄影类型为传统，并且 Z 方向墙速度平滑不启用。"
+
+#~ msgid "Pass 1"
+#~ msgstr "粗调"
+
+#~ msgid "Flow rate test - Pass 1"
+#~ msgstr "流量测试 - 粗调"
+
+#~ msgid "Pass 2"
+#~ msgstr "细调"
+
+#~ msgid "Flow rate test - Pass 2"
+#~ msgstr "流量测试 - 细调"
+
+#~ msgid "The localization tag of build plate is detected, and printing is paused if the tag is not in predefined range."
+#~ msgstr "检测打印板的定位标记，如果标记不在预定义范围内时暂停打印。"
+
+#~ msgid "The file contains polygons with more than 4 vertices."
+#~ msgstr "该文件包含顶点超过4个的多边形。"
+
+#~ msgid "The file contains polygons with less than 2 vertices."
+#~ msgstr "该文件包含顶点少于2个的多边形。"
+
+#~ msgid "Standard Mode"
+#~ msgstr "标准模式"
+
+#~ msgid "Performs full priming for the best print quality. Requires more material and time."
+#~ msgstr "执行完整的冲刷流程以获得最佳打印质量，需要更多材料和时间。"
+
+#~ msgid "non-manifold edges be caused by cut tool, do you want to fix it now?"
+#~ msgstr "因切割产生了非流形边，您是否想现在修复？"
+
+#~ msgid "Choose one or more files (3mf/step/stl/svg/obj/amf/usd*/abc/ply):"
+#~ msgstr "选择一个或多个文件（3mf/step/stl/svg/obj/amf/usd*/abc/ply）："
+
+#~ msgid "Choose one or more files (3mf/step/stl/svg/obj/amf):"
+#~ msgstr "选择一个或多个文件（3mf/step/stl/svg/obj/amf）："
+
+#, c-format, boost-format
+#~ msgid "Error: %1$d non-manifold edge."
+#~ msgid_plural "Error: %1$d non-manifold edges."
+#~ msgstr[0] "错误: %1$d 非流形边."
+
+#~ msgid "Remaining errors"
+#~ msgstr "剩余错误"
+
+#, c-format, boost-format
+#~ msgid "%1$d non-manifold edge"
+#~ msgid_plural "%1$d non-manifold edges"
+#~ msgstr[0] "%1$d 非流形边"
+
+#~ msgid "If you want a specific AMS ID sequence, please disconnect all AMS after clicking 'Reset', and then reconnect them in the desired order."
+#~ msgstr "如果您想要特定的AMS ID序列，请在点击“重置”后断开所有AMS，然后按所需顺序重新连接它们。"
+
+#, c-format, boost-format
+#~ msgid "High-shrinkage filament(s) detected: %s. These materials may cause dimensional deviation after cooling. If your model requires precise fitting or assembly, please refer to the Wiki guide for shrinkage testing."
+#~ msgstr "检测到高收缩率耗材：%s。这些材料在冷却后可能会导致尺寸偏差。如果您的模型需要精确的配合或装配，请参阅 Wiki 指南进行收缩率测试。"
+
+#~ msgid "Unknown file format. Input file must have .stl, .obj, .amf(.xml) extension."
+#~ msgstr "未知的文件格式。输入文件的扩展名必须为.stl、.obj 或 .amf（.xml）。"
+
+#~ msgid "There is a G-code script present in the current 3mf file, please verify the content of the script."
+#~ msgstr "当前 3mf 文件中存在 G-code 脚本，请核实脚本内容。"
+
+#~ msgid "The current firmware supports a maximum of 16 materials. You can either reduce the number of materials to 16 or fewer on the Preparation Page, or try updating the firmware. If you are still restricted after the update, please wait for subsequent firmware support."
+#~ msgstr "当前固件最多支持 16 种材料。您可以在准备页将材料数量减少至 16 种及以下，或尝试更新固件。若更新后仍受限，请等待后续固件支持。"
+
+#~ msgid "Don't remind me again"
+#~ msgstr "不再提醒"
+
+#~ msgid "No further pop-up will appear. You can reopen it in 'Preferences'"
+#~ msgstr "不再弹窗提醒。您可以在“偏好设置”中重新打开。"
+
+#~ msgid "The filament grouping method for current plate is determined by the dropdown option at the slicing plate button."
+#~ msgstr "当前盘的耗材分组方式由切片按钮处的下拉选项决定。"
 
 #, boost-format
 #~ msgid "Since it is unassembled, %1% extends beyond the main body, so the thumbnail can't be rendered."
@@ -19397,9 +19901,6 @@ msgstr ""
 
 #~ msgid "Please do not mix-use the Ext with Ams"
 #~ msgstr "请勿将Ext与Ams混用"
-
-#~ msgid "Original"
-#~ msgstr "原始"
 
 #~ msgid "Only synchronize filament type and color, not included AMS slot info."
 #~ msgstr "仅同步耗材类型和颜色，不包含AMS槽位信息。"
@@ -24070,9 +24571,6 @@ msgstr ""
 
 #~ msgid "request project id failed!"
 #~ msgstr "项目创建失败"
-
-#~ msgid "Import Model"
-#~ msgstr "导入项目"
 
 #~ msgid "Preselects faces by overhang angle. It is possible to restrict paintable facets to only preselected faces when the option \"%1%\" is enabled."
 #~ msgstr "根据悬空角度预选悬空面片。如果开启了选项%1%，会限制画刷的只能涂抹这些预选的悬空面片。"

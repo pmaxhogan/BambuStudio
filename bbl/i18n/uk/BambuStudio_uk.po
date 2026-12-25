@@ -2,7 +2,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Bambu Studio\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-04-14 19:58+0800\n"
+"POT-Creation-Date: 2026-06-01 09:40+0800\n"
 "PO-Revision-Date: \n"
 "Last-Translator: \n"
 "Language-Team: BambuLab Україна\n"
@@ -947,8 +947,8 @@ msgstr "Призначити деталь на інший бік"
 msgid "Cut"
 msgstr "Вирізати"
 
-msgid "non-manifold edges be caused by cut tool, do you want to fix it now?"
-msgstr "неманіфольдні ребра можуть бути викликані інструментом різання, ви хочете виправити це зараз?"
+msgid "Open edges may be caused by the cut tool, do you want to fix it now?"
+msgstr ""
 
 msgid "Repairing model object"
 msgstr "Відновлення об'єкта моделі"
@@ -1987,11 +1987,11 @@ msgstr "Завантаження режиму перегляду"
 msgid "Choose one file (3mf):"
 msgstr "Виберіть один файл (3mf):"
 
-msgid "Choose one or more files (3mf/step/stl/svg/obj/amf/usd*/abc/ply):"
-msgstr "Виберіть один або кілька файлів (3mf/step/stl/svg/obj/amf/usd*/abc/ply):"
+msgid "Choose one or more files (3mf/step/stl/svg/obj/amf/gltf/glb/fbx/usd*/abc/ply):"
+msgstr ""
 
-msgid "Choose one or more files (3mf/step/stl/svg/obj/amf):"
-msgstr "Виберіть один або кілька файлів (3mf/step/stl/svg/obj/amf):"
+msgid "Choose one or more files (3mf/step/stl/svg/obj/amf/gltf/glb/fbx):"
+msgstr ""
 
 msgid "Choose one file (gcode/.gco/.g/.ngc/ngc):"
 msgstr "Виберіть один файл (.gcode/.gco/.g/.ngc/ngc):"
@@ -2548,19 +2548,26 @@ msgstr[0] "%1$d помилка виправлена"
 msgstr[1] "%1$d помилки виправлені"
 
 #, c-format, boost-format
-msgid "Error: %1$d non-manifold edge."
-msgid_plural "Error: %1$d non-manifold edges."
-msgstr[0] "Помилка: %1$d крайка без колектора."
-msgstr[1] "Помилка: %1$d крайки без колектора."
-
-msgid "Remaining errors"
-msgstr "Помилки, що залишилися"
+msgid "Error: %1$d non-manifold edges, %2$d non-manifold vertices"
+msgstr ""
 
 #, c-format, boost-format
-msgid "%1$d non-manifold edge"
-msgid_plural "%1$d non-manifold edges"
-msgstr[0] "%1$d край без колектора"
-msgstr[1] "%1$d крайки без колектора"
+msgid "Error: %1$d non-manifold edge"
+msgid_plural "Error: %1$d non-manifold edges"
+msgstr[0] ""
+msgstr[1] ""
+
+#, c-format, boost-format
+msgid "Error: %1$d non-manifold vertex"
+msgid_plural "Error: %1$d non-manifold vertices"
+msgstr[0] ""
+msgstr[1] ""
+
+#, c-format, boost-format
+msgid "Info: %1$d open edge"
+msgid_plural "Info: %1$d open edges"
+msgstr[0] ""
+msgstr[1] ""
 
 msgid "Right click the icon to fix model object"
 msgstr "Клацніть правою кнопкою миші значок, щоб виправити об'єкт моделі"
@@ -3174,6 +3181,9 @@ msgstr "Орієнтація"
 msgid "Filling"
 msgstr "Заповнення"
 
+msgid "Bed filling aborted: invalid bed shape."
+msgstr ""
+
 msgid "Bed filling canceled."
 msgstr "Заповнення ліжка скасоване."
 
@@ -3260,28 +3270,11 @@ msgstr "Надсилання завдання на друк локальною �
 msgid "Sending print job through cloud service"
 msgstr "Надсилання завдання на друк через хмарний сервіс"
 
-msgid "Print task sending times out."
-msgstr "Час відправлення завдання на друк закінчився."
-
 msgid "Service Unavailable"
 msgstr "Сервіс недоступний"
 
 msgid "Unknown Error."
 msgstr "Невідома помилка."
-
-msgid "Sending print configuration"
-msgstr "Надсилання конфігурації друку"
-
-#, c-format, boost-format
-msgid "Successfully sent. Will automatically jump to the device page in %ss"
-msgstr "Успішно надіслано. Автоматично перейде на сторінку пристрою через %s c"
-
-#, c-format, boost-format
-msgid "Successfully sent. Will automatically jump to the next page in %ss"
-msgstr "Успішно відправлено. Автоматично перейдеться на наступну сторінку через %s с"
-
-msgid "Storage needs to be inserted before printing via LAN."
-msgstr ""
 
 msgid "Sending gcode file over LAN"
 msgstr "Надсилання файлу gcode по локальній мережі"
@@ -3307,6 +3300,94 @@ msgstr ""
 
 #, c-format, boost-format
 msgid "Remaining time: %dmin%ds"
+msgstr ""
+
+msgid "Project Filaments"
+msgstr "Філаменти проєкта"
+
+msgid "New Filaments"
+msgstr ""
+
+msgid "Add Material"
+msgstr ""
+
+#, c-format, boost-format
+msgid "The project supports up to %d filaments. Extra filaments will be discarded."
+msgstr ""
+
+msgid "Import Model"
+msgstr ""
+
+msgid "Original"
+msgstr ""
+
+msgid "Multi-Color"
+msgstr ""
+
+msgid "Your input texture model"
+msgstr ""
+
+msgid "Processed multi-color model"
+msgstr ""
+
+msgid "Color Count"
+msgstr ""
+
+msgid "Smooth Level"
+msgstr ""
+
+msgid "Automatically determine the optimal color count only and recompute filament mapping"
+msgstr ""
+
+msgid "Convert texture to painting using the specified color count and smooth level"
+msgstr ""
+
+msgid "Reminder: parameters changed, click Apply to take effect"
+msgstr ""
+
+msgid "Filament Mapping"
+msgstr ""
+
+msgid "Auto-merge same filament"
+msgstr ""
+
+msgid "Automatically merge identical filaments into existing filaments in the project"
+msgstr ""
+
+msgid "Skip Matching"
+msgstr ""
+
+msgid "Skip filament mapping and import as a single-color model"
+msgstr ""
+
+msgid "Processing"
+msgstr ""
+
+msgid "Computing texture colors..."
+msgstr ""
+
+msgid "Computation failed. Please adjust parameters and retry."
+msgstr ""
+
+msgid "The mesh has non-manifold geometry or open boundaries. You can import it as-is or repair it with Windows 3D repair service before importing."
+msgstr ""
+
+msgid "Mesh repair"
+msgstr ""
+
+msgid "Import without repair"
+msgstr ""
+
+msgid "Repair and import"
+msgstr ""
+
+msgid "Please note that the mesh has non-manifold geometry or open boundaries."
+msgstr ""
+
+msgid "Mesh issue"
+msgstr ""
+
+msgid "Continue"
 msgstr ""
 
 msgid "Choose SLA archive:"
@@ -3787,7 +3868,9 @@ msgstr ""
 msgid "Arrange AMS Order"
 msgstr ""
 
-msgid "If you want a specific AMS ID sequence, please disconnect all AMS after clicking 'Reset', and then reconnect them in the desired order."
+msgid ""
+"After clicking 'Reconnect', all AMS units will be automatically disconnected.\n"
+"Please reconnect them in the desired order to set a specific AMS ID sequence."
 msgstr ""
 
 msgid "Are you sure to reset the ID sequence of the connected AMS?"
@@ -3861,6 +3944,9 @@ msgstr "Переповнення стека"
 
 msgid "Running post-processing scripts"
 msgstr "Запуск скриптів постобробки"
+
+msgid "Updating preview with post-processed G-code"
+msgstr ""
 
 msgid "Successfully executed post-processing script"
 msgstr "Скрипт післяобробки успішно виконаний"
@@ -4132,7 +4218,39 @@ msgid ""
 "Reset to 50%% of skin depth"
 msgstr ""
 
-msgid "Spiral mode only works when wall loops is 1, support is disabled, clumping detection by probing is disabled, top shell layers is 0, sparse infill density is 0, timelapse type is traditional and smoothing wall speed in z direction is false."
+msgid "Alternate extra wall is incompatible with spiral vase mode. To enable alternate extra wall, the following adjustments are recommended:"
+msgstr ""
+
+msgid "Set ensure vertical shell thickness to Partial."
+msgstr ""
+
+#, c-format, boost-format
+msgid "Set wall loops to %d."
+msgstr ""
+
+#, c-format, boost-format
+msgid "Set sparse infill density to %d%%."
+msgstr ""
+
+msgid "Disable spiral vase mode."
+msgstr ""
+
+msgid ""
+"Change these settings automatically?\n"
+"Yes - Apply and keep alternate extra wall enabled\n"
+"No  - Don't use alternate extra wall"
+msgstr ""
+
+msgid "For alternate extra wall to work properly, the following adjustments are recommended:"
+msgstr ""
+
+msgid ""
+"Apply these adjustments?\n"
+"Yes - Apply and keep alternate extra wall enabled\n"
+"No  - Keep current settings and alternate extra wall enabled"
+msgstr ""
+
+msgid "Spiral mode only works when wall loops is 1, support is disabled, clumping detection by probing is disabled, top shell layers is 0, sparse infill density is 0, timelapse type is traditional, smoothing wall speed in z direction is false and alternate extra wall is disabled."
 msgstr ""
 
 msgid " But machines with I3 structure will not generate timelapse videos."
@@ -4590,6 +4708,9 @@ msgstr "Ширина лінії"
 msgid "Fan Speed"
 msgstr "Швидкість вентилятора"
 
+msgid "AUX Fan Speed"
+msgstr ""
+
 msgid "Flow"
 msgstr "Потік"
 
@@ -4664,6 +4785,9 @@ msgstr "Швидкість (мм/с)"
 
 msgid "Fan Speed (%)"
 msgstr "Швидкість вентилятора (%)"
+
+msgid "AUX  Fan Speed (%)"
+msgstr ""
 
 msgid "Temperature (°C)"
 msgstr "Температура (°С)"
@@ -4818,6 +4942,9 @@ msgstr "Час шару: "
 msgid "Fan Speed: "
 msgstr "Швидкість вентилятора: "
 
+msgid "AUX Fan Speed: "
+msgstr ""
+
 msgid "Temperature: "
 msgstr "Температура: "
 
@@ -4898,6 +5025,9 @@ msgstr "Кольця миші:"
 
 msgid "Increase/decrease edit area"
 msgstr "Збільшення/зменшення області редагування"
+
+msgid "The variable layer height profile has been reset because some layer heights exceed the allowed range of the current nozzle."
+msgstr ""
 
 msgid "Sequence"
 msgstr "Послідовність"
@@ -5087,6 +5217,9 @@ msgstr ""
 msgid "Paint Toolbar"
 msgstr "Панель інструментів малювання"
 
+msgid "This border is used to distinguish it from the background"
+msgstr ""
+
 msgid "Explosion Ratio"
 msgstr "Коефіцієнт вибуху"
 
@@ -5141,6 +5274,9 @@ msgstr "Шлях G-коду виходить за межі зони друку."
 
 msgid "Not support printing 2 or more TPU filaments."
 msgstr "Не підтримується друк 2 або більше TPU філаментів."
+
+msgid "The total printed weight exceeds this printer's recommended capacity and may cause slower printing or print defects."
+msgstr ""
 
 #, c-format, boost-format
 msgid "Filament %s is placed in the %s, but the generated G-code path exceeds the printable range of the %s."
@@ -5311,6 +5447,9 @@ msgstr "Багато пристроїв"
 msgid "Project"
 msgstr "Проєкт"
 
+msgid "Filament Manager"
+msgstr ""
+
 msgid "Yes"
 msgstr "Так"
 
@@ -5423,7 +5562,7 @@ msgstr "Вигляд зверху"
 
 #. TRN To be shown in the main menu View->Bottom
 msgid "Bottom"
-msgstr "Ніз"
+msgstr "Низ"
 
 msgid "Bottom View"
 msgstr "Вигляд знизу"
@@ -5449,6 +5588,9 @@ msgstr "Вигляд справа"
 msgid "Isometric View"
 msgstr ""
 
+msgid "Fit Camera"
+msgstr ""
+
 msgid "Start a new window"
 msgstr "Почати нове вікно"
 
@@ -5472,9 +5614,6 @@ msgstr "Зберегти поточний проєкт у файл"
 
 msgid "Save Project as"
 msgstr "Зберегти проєкт як"
-
-msgid "Shift+"
-msgstr "Shift+"
 
 msgid "Save current project as"
 msgstr "Зберегти поточний проєкт як"
@@ -5590,6 +5729,15 @@ msgstr "Прибрати виділення з усього"
 msgid "Deselects all objects"
 msgstr "Скасує вибір усіх об'єктів"
 
+msgid "Enter Camera Full Screen"
+msgstr ""
+
+msgid "Show the Device camera in full screen"
+msgstr ""
+
+msgid "Exit Camera Full Screen"
+msgstr ""
+
 msgid "Use Perspective View"
 msgstr "Використовуйте вигляд у перспективі"
 
@@ -5653,17 +5801,17 @@ msgstr "Допомога"
 msgid "Temperature Calibration"
 msgstr "Калібрування температури"
 
-msgid "Pass 1"
-msgstr "Прохід 1"
+msgid "Coarse"
+msgstr ""
 
-msgid "Flow rate test - Pass 1"
-msgstr "Тест витрати - Пройдено 1"
+msgid "Flow rate test - Coarse"
+msgstr ""
 
-msgid "Pass 2"
-msgstr "Прохід 2"
+msgid "Fine"
+msgstr ""
 
-msgid "Flow rate test - Pass 2"
-msgstr "Тест витрати - Пройдено 2"
+msgid "Flow rate test - Fine"
+msgstr ""
 
 msgid "Flow rate"
 msgstr "Швидкість потоку"
@@ -5831,6 +5979,9 @@ msgstr "Програвач не завантажений, будь ласка, �
 msgid "Plugin library failed to load. Click here to view the solution."
 msgstr ""
 
+msgid "Loading failed. Please check the network and try again."
+msgstr ""
+
 msgid "Temporarily closed because there is no operation for a while."
 msgstr ""
 
@@ -5918,6 +6069,42 @@ msgstr ""
 msgid "Loading..."
 msgstr "Завантаження..."
 
+msgid "Timelapse"
+msgstr "Таймлапс"
+
+msgid "Switch to timelapse files."
+msgstr "Перехід до файлів уповільненої зйомки."
+
+msgid "Video"
+msgstr "Відео"
+
+msgid "Switch to video files."
+msgstr "Перехід до відеофайлів."
+
+msgid "Switch to 3mf model files."
+msgstr "Переключитися на файли моделей 3mf."
+
+msgid "Reload file list from printer."
+msgstr "Перезавантажте список файлів з принтера."
+
+msgid "Delete selected files from printer."
+msgstr "Видалити вибрані файли з принтера."
+
+msgid "Download"
+msgstr "Завантажити"
+
+msgid "Download selected files from printer."
+msgstr "Завантажте вибрані файли з принтера."
+
+msgid "Select"
+msgstr "Вибір"
+
+msgid "Batch manage files."
+msgstr "Пакетне керування файлами."
+
+msgid "Internal"
+msgstr ""
+
 msgid "Year"
 msgstr "Рік"
 
@@ -5935,39 +6122,6 @@ msgstr "Згрупуйте файли по місяцях, спочатку не
 
 msgid "Show all files, recent first."
 msgstr "Показати всі файли спочатку останні."
-
-msgid "Timelapse"
-msgstr "Таймлапс"
-
-msgid "Switch to timelapse files."
-msgstr "Перехід до файлів уповільненої зйомки."
-
-msgid "Video"
-msgstr "Відео"
-
-msgid "Switch to video files."
-msgstr "Перехід до відеофайлів."
-
-msgid "Switch to 3mf model files."
-msgstr "Переключитися на файли моделей 3mf."
-
-msgid "Delete selected files from printer."
-msgstr "Видалити вибрані файли з принтера."
-
-msgid "Download"
-msgstr "Завантажити"
-
-msgid "Download selected files from printer."
-msgstr "Завантажте вибрані файли з принтера."
-
-msgid "Select"
-msgstr "Вибір"
-
-msgid "Batch manage files."
-msgstr "Пакетне керування файлами."
-
-msgid "Reload file list from printer."
-msgstr "Перезавантажте список файлів з принтера."
 
 msgid "No printers."
 msgstr "Ніяких принтерів."
@@ -6190,6 +6344,9 @@ msgstr ""
 
 msgid "Go to Login"
 msgstr "Перейти до входу"
+
+msgid "Camera Full Screen"
+msgstr ""
 
 msgctxt "Quit_Switching"
 msgid "Quit"
@@ -6590,6 +6747,18 @@ msgstr "%s попередження"
 msgid "%s has a warning"
 msgstr "%s має попередження"
 
+msgid "Collapse"
+msgstr "Згорнути"
+
+msgid "View details"
+msgstr ""
+
+msgid "Execute"
+msgstr ""
+
+msgid "Do not execute"
+msgstr ""
+
 #, c-format, boost-format
 msgid "%s info"
 msgstr "%s інфо"
@@ -6743,6 +6912,9 @@ msgstr "Перейти до"
 msgid "Error:"
 msgstr "Помилка:"
 
+msgid "Enable support for"
+msgstr ""
+
 msgid "Open link for more info"
 msgstr ""
 
@@ -6816,6 +6988,12 @@ msgctxt "Layers"
 msgid "Bottom"
 msgstr "Ніз"
 
+msgid "There is stringing-prone filament in the current print job. Enabling nozzle clumping detection now may degrade print quality. Are you sure you want to enable it?"
+msgstr ""
+
+msgid "Enable Nozzle Clumping Detection"
+msgstr ""
+
 msgid "When enabled, the printer will automatically capture photos of printed parts and upload them to the cloud. Would you like to enable this option?"
 msgstr ""
 
@@ -6834,10 +7012,8 @@ msgstr ""
 msgid "Enable detection of build plate position"
 msgstr "Увімкнути визначення положення робочого столу"
 
-msgid "The localization tag of build plate is detected, and printing is paused if the tag is not in predefined range."
+msgid "Pauses printing when build plate misalignment is detected."
 msgstr ""
-"Виявлено тег локалізації робочої пластини, і друк припиняється,якщо\n"
-"тег не знаходиться в певному діапазоні."
 
 msgid "Build Plate Detection"
 msgstr ""
@@ -6902,9 +7078,6 @@ msgstr ""
 msgid "Alignment Detection"
 msgstr ""
 
-msgid "Pauses printing when build plate misalignment is detected."
-msgstr ""
-
 msgid "First Layer Inspection"
 msgstr "Перевірка першого шару"
 
@@ -6932,6 +7105,9 @@ msgstr "Виявлення заплутування філаменту"
 msgid "Checks if the nozzle is clumping by filament or other foreign objects."
 msgstr ""
 
+msgid "On"
+msgstr ""
+
 msgid "Open Door Detection"
 msgstr ""
 
@@ -6948,6 +7124,15 @@ msgid "Print Status Snapshot"
 msgstr ""
 
 msgid "Automatically capture and upload print photos, showing defects during printing and the final result for remote viewing."
+msgstr ""
+
+msgid "Automatically match the corresponding switch strategy for leak-prone filaments (disable blob detection) and regular filaments (enable blob detection)."
+msgstr ""
+
+msgid "Detect whether the nozzle is wrapped by filament or other foreign matter."
+msgstr ""
+
+msgid "After disabling, nozzle wrapping cannot be detected, which may lead to print failure or nozzle damage."
 msgstr ""
 
 msgctxt "Nozzle Type"
@@ -7067,10 +7252,6 @@ msgstr ""
 msgid "Risk of nozzle clumping detected with the current high-temperature filament (%s). We recommend enabling clumping detection (via probing). This feature uses a quick probing sequence to check for nozzle buildup during the print and utilizes the prime tower to absorb oozing before resuming."
 msgstr ""
 
-#, c-format, boost-format
-msgid "High-shrinkage filament(s) detected: %s. These materials may cause dimensional deviation after cooling. If your model requires precise fitting or assembly, please refer to the Wiki guide for shrinkage testing."
-msgstr ""
-
 msgid "Printing mixed-color filament on a single-extruder printer requires frequent filament changes and flushing, which may significantly increase waste and the risk of nozzle / waste-chute clogging."
 msgstr ""
 
@@ -7178,9 +7359,6 @@ msgstr ""
 msgid "Synchronize nozzle information and the number of AMS"
 msgstr "Синхронізувати інформацію про сопла та кількість AMS"
 
-msgid "Project Filaments"
-msgstr "Філаменти проєкта"
-
 msgid "Purge mode"
 msgstr ""
 
@@ -7266,9 +7444,6 @@ msgstr ""
 msgid "Restore"
 msgstr "Відновити"
 
-msgid "There is a G-code script present in the current 3mf file, please verify the content of the script."
-msgstr ""
-
 msgid "The current hot bed temperature is relatively high. The nozzle may be clogged when printing this filament in a closed enclosure. Please open the front door and/or remove the upper glass."
 msgstr "Поточна температура гарячого ложа висока. При друку цим філаментом в закритому приміщенні може статися забивання сопла. Будь ласка, відкрийте передню дверцю та/або видаліть верхнє скло."
 
@@ -7351,6 +7526,12 @@ msgstr "Ім'я компонентів всередині крокового ф�
 msgid "The name may show garbage characters!"
 msgstr "Через не підтримуване кодування тексту можуть з'явитися неправильні символи!"
 
+msgid "The following shells are not closed and may cause issues:"
+msgstr ""
+
+msgid "Unclosed Shell Warning"
+msgstr ""
+
 #, boost-format
 msgid "Failed loading file \"%1%\". An invalid configuration was found."
 msgstr "Не вдалося завантажити файл \\%1%\\. Виявлено неприпустиму конфігурацію."
@@ -7384,6 +7565,13 @@ msgstr ""
 msgid "Multi-part object detected"
 msgstr "Виявлено об'єкт, що складається з кількох частин"
 
+#, c-format, boost-format
+msgid "Computing texture colors: %s"
+msgstr ""
+
+msgid "Texture Import Warning"
+msgstr ""
+
 msgid "Load these files as a single object with multiple parts?\n"
 msgstr "Завантажити ці файли як єдиний об'єкт з кількома частинами?\n"
 
@@ -7393,6 +7581,9 @@ msgstr "Виявлено об'єкт, що складається з кільк�
 msgid "The file does not contain any geometry data."
 msgstr "Файл не містить геометричних даних."
 
+msgid "Importing model to project..."
+msgstr ""
+
 msgid "Your object appears to be too large, Do you want to scale it down to fit the heat bed automatically?"
 msgstr ""
 "Ваш об'єкт здається занадто великим. Ви хочете зменшити його, щоб він відповідав розміру?\n"
@@ -7400,6 +7591,27 @@ msgstr ""
 
 msgid "Object too large"
 msgstr "Об'єкт занадто великий"
+
+msgid "Placing model on the bed..."
+msgstr ""
+
+msgid "Updating object list..."
+msgstr ""
+
+msgid "Updating 3D view..."
+msgstr ""
+
+msgid "Model imported."
+msgstr ""
+
+msgid "Texture import failed. The model appears to contain texture data, but the texture import process could not be completed. The model will be imported as geometry only."
+msgstr ""
+
+msgid "Applying texture colors..."
+msgstr ""
+
+msgid "Texture colors applied."
+msgstr ""
 
 msgid "Export STL file:"
 msgstr "Експорт файлу STL:"
@@ -7898,6 +8110,11 @@ msgstr "Причина: “%1%” та інша частина не мають �
 msgid "Negative parts detected. Would you like to perform mesh boolean before exporting?"
 msgstr "Виявлено від’ємні частини. Бажаєте виконати булеву операцію з сітками перед експортом?"
 
+msgid ""
+"Security Warning: This 3MF file contains post-processing script commands that will run automatically during slicing and may pose security risks!\n"
+"Please verify the file source and script contents before continuing."
+msgstr ""
+
 #, c-format, boost-format
 msgid "The calibration filament is currently assigned to a different extruder than the one selected in the PA Calibration dialog (%s). This may lead to incorrect calibration results. You can change the assignment in the filament grouping settings."
 msgstr ""
@@ -7958,6 +8175,11 @@ msgstr "Неправильний номер"
 
 msgid "Plate Settings"
 msgstr "Налаштування столу"
+
+msgid ""
+"While printing by Object, the extruder may collide skirt.\n"
+"Thus, it is recommended to reset the skirt layer to 1 to avoid that."
+msgstr ""
 
 msgid "Prime Tower:"
 msgstr "Башта стабілізації:"
@@ -8174,10 +8396,25 @@ msgstr "Прибрати обмеження на одночасний друк �
 msgid "With this option enabled, you can print materials with a large temperature difference together."
 msgstr ""
 
+msgid "Open full screen camera view on active monitor only."
+msgstr ""
+
+msgid "When enabled, the camera full screen view opens only on the monitor that contains Bambu Studio."
+msgstr ""
+
 msgid "Clear my choice for synchronizing printer preset after loading the file."
 msgstr ""
 
 msgid "Clear my choice for Load 3mf dialog settings."
+msgstr ""
+
+msgid "Clear my choice for executing post-processing scripts."
+msgstr ""
+
+msgid "Show the security warning dialog again before slicing when post-processing scripts are configured."
+msgstr ""
+
+msgid "Clear my choice for disabling support parameter recommendation."
 msgstr ""
 
 msgid "3D Settings"
@@ -8740,9 +8977,6 @@ msgstr "Bambu Cool Plate SuperTack"
 msgid "Send print job"
 msgstr ""
 
-msgid "On"
-msgstr ""
-
 msgid "Not satisfied with the grouping of filaments? Regroup and slice ->"
 msgstr ""
 
@@ -8796,6 +9030,10 @@ msgid "Recommended filament arrangement saves %s->"
 msgstr ""
 
 #, c-format, boost-format
+msgid "The current firmware supports a maximum of %s materials. You can either reduce the number of materials to %s or fewer on the Preparation Page, or try updating the firmware. If you are still restricted after the update, please wait for subsequent firmware support."
+msgstr ""
+
+#, c-format, boost-format
 msgid "Filament %s does not match the filament in AMS slot %s. Please update the printer firmware to support AMS slot assignment."
 msgstr "Філамент %s не відповідає філаменту в слоті AMS %s. Будь ласка, оновіть Прошивка принтера для підтримки призначення слотів AMS."
 
@@ -8842,7 +9080,7 @@ msgstr ""
 msgid "This process determines the dynamic flow values to improve overall print quality."
 msgstr ""
 
-msgid "Internal"
+msgid "After enabling Timelapse, regardless of whether Traditional or Smooth mode is selected, the printer will move the build plate and toolhead before each shot, which may increase the overall print time."
 msgstr ""
 
 #, c-format, boost-format
@@ -8996,7 +9234,13 @@ msgstr ""
 msgid "The hardness of current material (%s) exceeds the hardness of %s (%s). It may cause nozzle wear, leading to material leakage and unstable flow. Please exercise caution when using it."
 msgstr ""
 
+msgid "If 'Dynamic Flow Calibration' is set to Auto/On, the system will use the manual calibration value or the default value and skip the flow calibration process. You can perform a manual flow calibration for TPU filament on the 'Calibration' page."
+msgstr ""
+
 msgid "Some filaments may switch between extruders during printing. Manual K-value calibration cannot be applied throughout the entire print, which may affect print quality. Enabling Flow Dynamics Calibration is recommended."
+msgstr ""
+
+msgid "There is stringing-prone filament in this file. For best print quality, we recommend switching nozzle clumping detection to Auto mode."
 msgstr ""
 
 msgid "Cool"
@@ -9050,6 +9294,9 @@ msgstr ""
 msgid "Invalid nozzle information, please refresh or manually set nozzle information."
 msgstr ""
 
+msgid "Storage needs to be inserted before printing via LAN."
+msgstr ""
+
 msgid "Storage is not available or is in read-only mode."
 msgstr ""
 
@@ -9076,9 +9323,6 @@ msgstr ""
 
 msgid "This printer does not support printing all plates"
 msgstr "Цей принтер не підтримує друк всіх пластин"
-
-msgid "The current firmware supports a maximum of 16 materials. You can either reduce the number of materials to 16 or fewer on the Preparation Page, or try updating the firmware. If you are still restricted after the update, please wait for subsequent firmware support."
-msgstr ""
 
 msgid "Please check if the required nozzle diameter and flow rate match the current display."
 msgstr ""
@@ -9294,6 +9538,12 @@ msgid "Enabling both precise Z height and the prime tower may cause the size of 
 msgstr ""
 
 msgid "Prime tower is required for clumping detection. There may be flaws on the model without prime tower. Do you still want to enable clumping detection?"
+msgstr ""
+
+#, c-format, boost-format
+msgid ""
+"The selected printer has a bed temperature limit of %d°C.\n"
+"Setting a higher bed temperature may cause damage to the printer."
 msgstr ""
 
 msgid "Prime tower is required for smooth timelapse. There may be flaws on the model without prime tower. Do you want to enable prime tower?"
@@ -9629,6 +9879,12 @@ msgid "Filament end G-code"
 msgstr "G-код кінця Філаменту"
 
 msgid "Multi Filament"
+msgstr ""
+
+msgid "Purge Mode: Standard"
+msgstr ""
+
+msgid "Purge Mode: Fast"
 msgstr ""
 
 msgid "Printable space"
@@ -10395,6 +10651,9 @@ msgstr ""
 msgid "Camera view - Isometric"
 msgstr ""
 
+msgid "Camera view - Fit to scene or selection"
+msgstr ""
+
 msgid "Shift+E"
 msgstr ""
 
@@ -11082,6 +11341,45 @@ msgstr ""
 msgid "Fixing cold prints"
 msgstr ""
 
+msgid "Software Update"
+msgstr ""
+
+msgid "Try Now"
+msgstr ""
+
+msgid "Don't show me Beta updates again"
+msgstr ""
+
+msgid "New Bambu Studio Beta Available"
+msgstr ""
+
+msgid "Current Version"
+msgstr ""
+
+msgid "Bambu Studio Beta gives you early access to upcoming features, improvements, optimizations, and bug fixes before they are released in the stable version of Bambu Studio. It is intended for advanced users who would like to explore new functionality early and help improve the software experience."
+msgstr ""
+
+msgid "Separate configuration folder."
+msgstr ""
+
+msgid "As a beta release, some features may still be under development, and you may occasionally encounter bugs, unexpected behavior, or incomplete functionality. To prevent conflicts with the stable release, Bambu Studio Beta uses a separate configuration folder (Help -> Show Configuration Folder) and operates independently from the standard version of Bambu Studio."
+msgstr ""
+
+msgid "(Help -> Show Configuration Folder)"
+msgstr ""
+
+msgid "Why use the Beta version?"
+msgstr ""
+
+msgid "By using the Beta version and sharing feedback, bug reports, and suggestions, you can help Bambu Lab improve stability, compatibility, and future features before the official release."
+msgstr ""
+
+msgid "How to change settings?"
+msgstr ""
+
+msgid "If you prefer not to participate in the Beta program, you can disable Beta Update prompts at any time in Settings."
+msgstr ""
+
 msgid "Air Pump"
 msgstr ""
 
@@ -11181,6 +11479,9 @@ msgstr "Відремонтований файл 3mf не містить жодн
 msgid "Repaired 3mf file contains more than one volume"
 msgstr "Відремонтований файл 3mf містить більше одного тома"
 
+msgid "Repaired 3mf file contains more than one instance"
+msgstr ""
+
 msgid "Repair finished"
 msgstr "Ремонт завершено"
 
@@ -11195,6 +11496,20 @@ msgstr "Пакет конфігурації оновлено до "
 
 msgid "Open G-code file:"
 msgstr "Відкрийте файл G-коду:"
+
+msgid "Print task sending times out."
+msgstr "Час відправлення завдання на друк закінчився."
+
+msgid "Sending print configuration"
+msgstr "Надсилання конфігурації друку"
+
+#, c-format, boost-format
+msgid "Successfully sent. Will automatically jump to the device page in %ss"
+msgstr "Успішно надіслано. Автоматично перейде на сторінку пристрою через %s c"
+
+#, c-format, boost-format
+msgid "Successfully sent. Will automatically jump to the next page in %ss"
+msgstr "Успішно відправлено. Автоматично перейдеться на наступну сторінку через %s с"
 
 msgid "The following object(s) have empty initial layer and can't be printed. Please cut the bottom or enable supports."
 msgstr "Наступний(і) об’єкт(и) мають порожній початковий шар і не можуть бути надруковані. Будь ласка, обріжте дно або увімкніть підтримку."
@@ -11313,6 +11628,12 @@ msgstr ""
 #, boost-format
 msgid "Failed to calculate line width of %1%. Can not get value of \"%2%\" "
 msgstr "Не вдалося обчислити ширину лінії %1%. Неможливо отримати значення \"%2%\" "
+
+msgid ""
+"Slicing failed because the extrusion line width is too small or the layer height is too large.\n"
+"\n"
+"Please increase the line width or reduce the layer height, then slice again."
+msgstr ""
 
 msgid "undefined error"
 msgstr "невизначена помилка"
@@ -12331,6 +12652,9 @@ msgstr ""
 msgid "temperature when flushing filament. 0 indicates the upper bound of the recommended nozzle temperature range"
 msgstr ""
 
+msgid "Flush temperature used in fast purge mode."
+msgstr ""
+
 msgid "Flush volumetric speed"
 msgstr ""
 
@@ -12531,6 +12855,18 @@ msgstr ""
 msgid "Start and end ratios for the first component in gradient mode. Comma-separated pair, e.g. \"0.10,0.90\" means 10% to 90%."
 msgstr ""
 
+msgid "Mixed filament gradient curve"
+msgstr ""
+
+msgid "Optional Photoshop-style custom curve mapping Z progress to the first component ratio. Encoded as pipe-separated control points, either \"x,y\" (legacy) or \"x,y,m_in,m_out\" when a tangent override is needed (empty token or \"nan\" means use PCHIP default). x in [0,1]; y is clamped to the configured ratio range, e.g. \"0,0.15|0.5,0.50|1,0.85\". When empty, the linear gradient_range is used instead."
+msgstr ""
+
+msgid "Mixed filament per-part gradient"
+msgstr ""
+
+msgid "When gradient mode is enabled, apply the gradient to each part of an assembly independently rather than treating the whole assembly as one Z range."
+msgstr ""
+
 msgid "Filament printable"
 msgstr ""
 
@@ -12550,6 +12886,12 @@ msgid "The volume of material required to prime the extruder on the tower, exclu
 msgstr ""
 
 msgid "The volume of material required to prime the extruder for a hotend change on the tower."
+msgstr ""
+
+msgid "Preheat temperature delta"
+msgstr ""
+
+msgid "Temperature delta applied during pre-heating before tool change."
 msgstr ""
 
 msgid "Wipe tower cooling"
@@ -12920,6 +13262,12 @@ msgstr ""
 msgid "Enable clumping detection"
 msgstr ""
 
+msgid "Order-independent overlap carving"
+msgstr ""
+
+msgid "When enabled, overlapping model parts are carved by bounding-box size so smaller embedded parts are not removed by larger parts due to volume order."
+msgstr ""
+
 msgid "Clumping detection layers"
 msgstr ""
 
@@ -13238,6 +13586,12 @@ msgstr "Цей G-код буде використовуватися як код 
 msgid "This G-code will be used as a custom code"
 msgstr "Цей G-код буде використовуватися як код користувача"
 
+msgid "Support fast purge mode"
+msgstr ""
+
+msgid "Whether this printer supports fast purge mode with optimized temperature and multiplier."
+msgstr ""
+
 msgid "Maximum speed X"
 msgstr "Максимальна швидкість X"
 
@@ -13312,6 +13666,30 @@ msgstr "Максимальний ривок осі Z"
 
 msgid "Maximum jerk of the E axis"
 msgstr "Максимальний ривок осі E"
+
+msgid "Maximum force of the Y axis"
+msgstr ""
+
+msgid "The allowed maximum output force of Y axis"
+msgstr ""
+
+msgid "N"
+msgstr ""
+
+msgid "Bed mass of the Y axis"
+msgstr ""
+
+msgid "The machine bed mass load of Y axis"
+msgstr ""
+
+msgid "g"
+msgstr ""
+
+msgid "The allowed max printed mass"
+msgstr ""
+
+msgid "The allowed max printed mass on a plate"
+msgstr ""
 
 msgid "Minimum speed for extruding"
 msgstr "Мінімальна швидкість екструзії"
@@ -13445,6 +13823,12 @@ msgstr ""
 msgid "Embedding the wall into parts where the wall loops are absent ensures that the wall connects seamlessly to the infill."
 msgstr ""
 
+msgid "Alternate extra wall"
+msgstr ""
+
+msgid "Add an extra wall on alternating layers to improve layer bonding and part strength without the full cost of a permanent extra wall."
+msgstr ""
+
 msgid "Post-processing Scripts"
 msgstr "Сценарії післяобробки"
 
@@ -13568,6 +13952,9 @@ msgstr ""
 msgid "Saving"
 msgstr ""
 
+msgid "Fast"
+msgstr ""
+
 msgid "length when change hotend"
 msgstr ""
 
@@ -13686,6 +14073,12 @@ msgstr "Відстань між спідницею/каймою"
 
 msgid "Distance from skirt to brim or object"
 msgstr "Відстань між спідницею/каймою або моделлю"
+
+msgid "Skirt per object"
+msgstr ""
+
+msgid "Generate independent skirt around each object in sequential printing mode. When disabled, a single skirt is drawn around all objects."
+msgstr ""
 
 msgid "Skirt height"
 msgstr "Шари спідниці"
@@ -14229,6 +14622,12 @@ msgstr "Множина очищення"
 msgid "The actual flushing volumes is equal to the flush multiplier multiplied by the flushing volumes in the table."
 msgstr "Фактичні обсяги промивки дорівнюють множнику промивки, помноженому на обсягипромивання в таблиці."
 
+msgid "Flush multiplier (Fast mode)"
+msgstr ""
+
+msgid "The flush multiplier used in fast purge mode."
+msgstr ""
+
 msgid "Width of prime tower"
 msgstr "Ширина основної вежі"
 
@@ -14337,6 +14736,12 @@ msgstr "Мінімальна ширина периметра"
 msgid "Width of the wall that will replace thin features (according to the Minimum feature size) of the model. If the Minimum wall width is thinner than the thickness of the feature, the wall will become as thick as the feature itself. It's expressed as a percentage over nozzle diameter"
 msgstr "Ширина периметра, яка замінить тонкі елементи (відповідно до Мінімальним розміром елемента) моделі. Якщо мінімальна ширина периметра менше товщини елемента, то товщина периметра дорівнюватиме товщині самого елемента. Він виражається у відсотках від діаметра сопла"
 
+msgid "Override overhang speed"
+msgstr ""
+
+msgid "Override the overhang speed in process page"
+msgstr ""
+
 msgid "Detect narrow internal solid infill"
 msgstr "Виявлення вузького внутрішнього заповнення твердим тілом"
 
@@ -14385,6 +14790,13 @@ msgstr "Створення траєкторії заповнення"
 
 msgid "Detect overhangs for auto-lift"
 msgstr "Виявлення виступів для автоматичного підйому"
+
+msgid "Levitating objects cannot be printed without supports."
+msgstr ""
+
+#, c-format, boost-format
+msgid "It seems object %s has floating regions. Please re-orient the object or enable support generation."
+msgstr ""
 
 msgid "Checking support necessity"
 msgstr "Перевірка необхідності підтримки"
@@ -14444,8 +14856,11 @@ msgstr ""
 msgid "The supplied file couldn't be read because it's empty"
 msgstr "Наданий файл не вдалося прочитати, оскільки він порожній"
 
-msgid "Unknown file format. Input file must have .stl, .obj, .amf(.xml) extension."
-msgstr "Невідомий формат файлу: вхідний файл повинен мати розширення .stl, .obj або .amf (.xml)."
+msgid "The file format is incompatible and cannot be parsed."
+msgstr ""
+
+msgid "Unknown file format. Input file must have .stl, .obj, .amf(.xml), .gltf, .glb, .fbx extension."
+msgstr ""
 
 msgid "Unknown file format. Input file must have .3mf or .zip.amf extension."
 msgstr "Невідомий формат файлу: вхідний файл повинен мати розширення .3mf або .zip.amf."
@@ -14459,11 +14874,8 @@ msgstr "помилка завантаження файлу OBJ: не вдало�
 msgid "load mtl in obj: failed to parse"
 msgstr "не вдалося розпізнати mtl у файлі obj: помилка парсингу"
 
-msgid "The file contains polygons with more than 4 vertices."
-msgstr "Цей файл містить полігони з більше ніж 4 вершинами."
-
-msgid "The file contains polygons with less than 2 vertices."
-msgstr "У файлі містяться полігони з менш ніж 2 вершинами."
+msgid "The file contains polygons with less than 3 vertices."
+msgstr ""
 
 msgid "The file contains invalid vertex index."
 msgstr "У файлі містяться недійсний індекс вершини."
@@ -15195,9 +15607,6 @@ msgstr ""
 msgid "Keep original models"
 msgstr ""
 
-msgid "Execute"
-msgstr ""
-
 msgid "Entity Only"
 msgstr ""
 
@@ -15719,9 +16128,6 @@ msgstr "Редагувати налаштування"
 
 msgid "For more information, please check out Wiki"
 msgstr "Для отримання додаткової інформації, будь ласка, перевірте Вікі"
-
-msgid "Collapse"
-msgstr "Згорнути"
 
 msgid "Daily Tips"
 msgstr "Щоденні поради"
@@ -16357,12 +16763,6 @@ msgstr ""
 msgid "Fila Saving"
 msgstr ""
 
-msgid "Don't remind me again"
-msgstr ""
-
-msgid "No further pop-up will appear. You can reopen it in 'Preferences'"
-msgstr ""
-
 msgid "Filament-Saving Mode"
 msgstr ""
 
@@ -16420,9 +16820,6 @@ msgstr ""
 msgid "Generates filament grouping for the %s and %s based on the quality of prints, prioritizing print quality over filament saving"
 msgstr ""
 
-msgid "The filament grouping method for current plate is determined by the dropdown option at the slicing plate button."
-msgstr ""
-
 msgid "Skip Objects"
 msgstr "Пропустити об'єкти"
 
@@ -16473,9 +16870,6 @@ msgid "This action cannot be undone. Continue?"
 msgstr ""
 
 msgid "Skipping objects."
-msgstr ""
-
-msgid "Continue"
 msgstr ""
 
 msgid "Null Color"
@@ -16531,10 +16925,10 @@ msgstr ""
 msgid "Purge Mode Settings"
 msgstr ""
 
-msgid "Standard Mode"
+msgid "Perform full purging with speed and temperature transition for the best print quality."
 msgstr ""
 
-msgid "Performs full priming for the best print quality. Requires more material and time."
+msgid "Uses optimized purge temperature, multiplier and stronger extrusion for faster purging. May cause slight color mixing in some extreme cases."
 msgstr ""
 
 msgid "Prime Saving"
@@ -16816,6 +17210,9 @@ msgstr ""
 msgid "Gradient Effect"
 msgstr ""
 
+msgid "Enable per-part gradient effect"
+msgstr ""
+
 msgid "Mixing Recommendations"
 msgstr ""
 
@@ -16848,6 +17245,12 @@ msgid "Maximum number of components reached"
 msgstr ""
 
 msgid "Remove the third material"
+msgstr ""
+
+msgid "Material Ratio"
+msgstr ""
+
+msgid "Model Height"
 msgstr ""
 
 #: resources/data/hints.ini: [hint:How to use keyboard shortcuts]
@@ -17071,6 +17474,12 @@ msgstr ""
 "Уникнення деформації\n"
 "Чи знаєте ви, що при друку матеріалами, схильними до деформації, такими як ABS, відповідне підвищення температури гарячого ліжка може зменшити ймовірність деформації."
 
+#: resources/data/hints.ini: [hint:Filament Shrinkage]
+msgid ""
+"Filament Shrinkage\n"
+"Filaments such as %s have higher shrinkage rates, which may cause slight dimensional deviations after cooling and affect assembly fit. It is recommended to refer to the Wiki for shrinkage calibration to achieve more accurate print results."
+msgstr ""
+
 #: resources/data/helio_hints.ini: [hint: Run Nylon & PC (and other advanced
 #: materials) Like a Pro]
 msgid ""
@@ -17122,6 +17531,59 @@ msgid ""
 "First-Time-Right Reliability\n"
 "Less babysitting, more predictable output. Example: a small farm running PETG parts avoids 'fail at hour 6' surprises and keeps batches on schedule."
 msgstr ""
+
+#~ msgid "Pass 1"
+#~ msgstr "Прохід 1"
+
+#~ msgid "Flow rate test - Pass 1"
+#~ msgstr "Тест витрати - Пройдено 1"
+
+#~ msgid "Pass 2"
+#~ msgstr "Прохід 2"
+
+#~ msgid "Flow rate test - Pass 2"
+#~ msgstr "Тест витрати - Пройдено 2"
+
+#~ msgid "The localization tag of build plate is detected, and printing is paused if the tag is not in predefined range."
+#~ msgstr ""
+#~ "Виявлено тег локалізації робочої пластини, і друк припиняється,якщо\n"
+#~ "тег не знаходиться в певному діапазоні."
+
+#~ msgid "The file contains polygons with more than 4 vertices."
+#~ msgstr "Цей файл містить полігони з більше ніж 4 вершинами."
+
+#~ msgid "The file contains polygons with less than 2 vertices."
+#~ msgstr "У файлі містяться полігони з менш ніж 2 вершинами."
+
+#~ msgid "non-manifold edges be caused by cut tool, do you want to fix it now?"
+#~ msgstr "неманіфольдні ребра можуть бути викликані інструментом різання, ви хочете виправити це зараз?"
+
+#~ msgid "Choose one or more files (3mf/step/stl/svg/obj/amf/usd*/abc/ply):"
+#~ msgstr "Виберіть один або кілька файлів (3mf/step/stl/svg/obj/amf/usd*/abc/ply):"
+
+#~ msgid "Choose one or more files (3mf/step/stl/svg/obj/amf):"
+#~ msgstr "Виберіть один або кілька файлів (3mf/step/stl/svg/obj/amf):"
+
+#, c-format, boost-format
+#~ msgid "Error: %1$d non-manifold edge."
+#~ msgid_plural "Error: %1$d non-manifold edges."
+#~ msgstr[0] "Помилка: %1$d крайка без колектора."
+#~ msgstr[1] "Помилка: %1$d крайки без колектора."
+
+#~ msgid "Remaining errors"
+#~ msgstr "Помилки, що залишилися"
+
+#, c-format, boost-format
+#~ msgid "%1$d non-manifold edge"
+#~ msgid_plural "%1$d non-manifold edges"
+#~ msgstr[0] "%1$d край без колектора"
+#~ msgstr[1] "%1$d крайки без колектора"
+
+#~ msgid "Unknown file format. Input file must have .stl, .obj, .amf(.xml) extension."
+#~ msgstr "Невідомий формат файлу: вхідний файл повинен мати розширення .stl, .obj або .amf (.xml)."
+
+#~ msgid "Shift+"
+#~ msgstr "Shift+"
 
 #, c-format, boost-format
 #~ msgid "Left nozzle: %smm"

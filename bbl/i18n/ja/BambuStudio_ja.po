@@ -2,7 +2,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Bambu Studio\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-04-14 19:58+0800\n"
+"POT-Creation-Date: 2026-06-01 09:40+0800\n"
 "PO-Revision-Date: \n"
 "Last-Translator: \n"
 "Language-Team: \n"
@@ -192,7 +192,7 @@ msgid "How to feed TPU filament."
 msgstr "TPU フィラメントの供給方法"
 
 msgid "How to feed TPU filament on X2D."
-msgstr ""
+msgstr "X2DでのTPUフィラメントの供給方法"
 
 msgid "Using non-bambu filament may have printing quality issues."
 msgstr "Bambu 以外のフィラメントを使用すると、造形品質に問題が発生する可能性があります。"
@@ -947,8 +947,8 @@ msgstr "パートを反対側に割り当てる"
 msgid "Cut"
 msgstr "カット"
 
-msgid "non-manifold edges be caused by cut tool, do you want to fix it now?"
-msgstr "カットツールによって非閉合エッジが発生しました。今すぐ修正しますか？"
+msgid "Open edges may be caused by the cut tool, do you want to fix it now?"
+msgstr "カットツールによってオープンエッジが発生しました。今すぐ修正しますか？"
 
 msgid "Repairing model object"
 msgstr "モデルオブジェクトを修復"
@@ -1993,11 +1993,11 @@ msgstr "モードビューをロード"
 msgid "Choose one file (3mf):"
 msgstr "ファイルを選択 (3mf):"
 
-msgid "Choose one or more files (3mf/step/stl/svg/obj/amf/usd*/abc/ply):"
-msgstr "1つまたは複数のファイル（3mf/step/stl/svg/obj/amf/usd*/abc/ply）を選択します："
+msgid "Choose one or more files (3mf/step/stl/svg/obj/amf/gltf/glb/fbx/usd*/abc/ply):"
+msgstr "1 つまたは複数のファイル（3mf/step/stl/svg/obj/amf/gltf/glb/fbx/usd*/abc/ply）を選択します："
 
-msgid "Choose one or more files (3mf/step/stl/svg/obj/amf):"
-msgstr "ファイルを選択 (3mf/step/stl/svg/obj/amf)"
+msgid "Choose one or more files (3mf/step/stl/svg/obj/amf/gltf/glb/fbx):"
+msgstr "1 つまたは複数のファイル（3mf/step/stl/svg/obj/amf/gltf/glb/fbx）を選択します："
 
 msgid "Choose one file (gcode/.gco/.g/.ngc/ngc):"
 msgstr "1つのファイル（gcode/.gco/.g/.ngc/ngc）を選択します："
@@ -2553,17 +2553,23 @@ msgid_plural "%1$d errors repaired"
 msgstr[0] "%1$dのエラーを修復しました"
 
 #, c-format, boost-format
-msgid "Error: %1$d non-manifold edge."
-msgid_plural "Error: %1$d non-manifold edges."
-msgstr[0] "エラー: %1$d の非多様体エッジ"
-
-msgid "Remaining errors"
-msgstr "残エラー"
+msgid "Error: %1$d non-manifold edges, %2$d non-manifold vertices"
+msgstr "エラー：%1$d 個の非多様体エッジ、%2$d 個の非多様体頂点"
 
 #, c-format, boost-format
-msgid "%1$d non-manifold edge"
-msgid_plural "%1$d non-manifold edges"
-msgstr[0] "%1$dの非多様体エッジがあります"
+msgid "Error: %1$d non-manifold edge"
+msgid_plural "Error: %1$d non-manifold edges"
+msgstr[0] ""
+
+#, c-format, boost-format
+msgid "Error: %1$d non-manifold vertex"
+msgid_plural "Error: %1$d non-manifold vertices"
+msgstr[0] ""
+
+#, c-format, boost-format
+msgid "Info: %1$d open edge"
+msgid_plural "Info: %1$d open edges"
+msgstr[0] ""
 
 msgid "Right click the icon to fix model object"
 msgstr "右クリックしオブジェクトを修復します"
@@ -2652,7 +2658,7 @@ msgid "Assembly"
 msgstr "アセンブリ"
 
 msgid "Using variable layer height together with mixed color sublayer may result in poor color mixing quality."
-msgstr ""
+msgstr "可変積層ピッチと混色サブレイヤーを併用すると、色の混合品質が低下する可能性があります。"
 
 msgid "Cut Connectors information"
 msgstr "カットコネクタ情報"
@@ -3167,6 +3173,9 @@ msgstr "向き調整中"
 msgid "Filling"
 msgstr "充填"
 
+msgid "Bed filling aborted: invalid bed shape."
+msgstr "ベッドの充填が中止されました：無効なベッド形状です。"
+
 msgid "Bed filling canceled."
 msgstr "ベッド充填がキャンセルされました。"
 
@@ -3253,28 +3262,11 @@ msgstr "LAN経由で造形タスクを送信"
 msgid "Sending print job through cloud service"
 msgstr "クラウド経由で造形タスクを送信"
 
-msgid "Print task sending times out."
-msgstr "印刷タスクの送信がタイムアウトしました。"
-
 msgid "Service Unavailable"
 msgstr "サービスは利用できません"
 
 msgid "Unknown Error."
 msgstr "不明なエラーです。"
-
-msgid "Sending print configuration"
-msgstr "構成を送信"
-
-#, c-format, boost-format
-msgid "Successfully sent. Will automatically jump to the device page in %ss"
-msgstr "送信しました、%s秒後デバイスページへ移動します"
-
-#, c-format, boost-format
-msgid "Successfully sent. Will automatically jump to the next page in %ss"
-msgstr "正常に送信されました。%s秒で自動的に次のページにジャンプします。"
-
-msgid "Storage needs to be inserted before printing via LAN."
-msgstr "LAN経由で印刷する前にストレージを挿入する必要があります。"
 
 msgid "Sending gcode file over LAN"
 msgstr "LAN経由でgcodeファイルを送信"
@@ -3301,6 +3293,94 @@ msgstr "ヒートベッドの熱的な予備調整は、一層目の造形品質
 #, c-format, boost-format
 msgid "Remaining time: %dmin%ds"
 msgstr "残り時間: %d分%d秒"
+
+msgid "Project Filaments"
+msgstr "プロジェクトフィラメント"
+
+msgid "New Filaments"
+msgstr "新しいフィラメント"
+
+msgid "Add Material"
+msgstr "素材の追加"
+
+#, c-format, boost-format
+msgid "The project supports up to %d filaments. Extra filaments will be discarded."
+msgstr "このプロジェクトがサポートするフィラメントは最大%d本までです。それ以上のフィラメントは破棄されます。"
+
+msgid "Import Model"
+msgstr "モデルをインポート"
+
+msgid "Original"
+msgstr "オリジナル"
+
+msgid "Multi-Color"
+msgstr "マルチカラー"
+
+msgid "Your input texture model"
+msgstr "入力されたテクスチャモデル"
+
+msgid "Processed multi-color model"
+msgstr "処理済みマルチカラーモデル"
+
+msgid "Color Count"
+msgstr "色数"
+
+msgid "Smooth Level"
+msgstr "スムーズレベル"
+
+msgid "Automatically determine the optimal color count only and recompute filament mapping"
+msgstr "最適な色数のみを自動判定し、フィラメントマッピングを再計算します"
+
+msgid "Convert texture to painting using the specified color count and smooth level"
+msgstr "指定された色数とスムーズレベルを使用して、テクスチャをペイントに変換します"
+
+msgid "Reminder: parameters changed, click Apply to take effect"
+msgstr "注意：パラメータが変更されました。「適用」をクリックして有効にしてください"
+
+msgid "Filament Mapping"
+msgstr "フィラメントマッピング"
+
+msgid "Auto-merge same filament"
+msgstr "同一フィラメントを自動結合"
+
+msgid "Automatically merge identical filaments into existing filaments in the project"
+msgstr "同一のフィラメントをプロジェクト内の既存フィラメントに自動結合します"
+
+msgid "Skip Matching"
+msgstr "マッチングをスキップ"
+
+msgid "Skip filament mapping and import as a single-color model"
+msgstr "フィラメントマッピングをスキップして、単色モデルとしてインポートします"
+
+msgid "Processing"
+msgstr "処理中"
+
+msgid "Computing texture colors..."
+msgstr "テクスチャの色を計算中..."
+
+msgid "Computation failed. Please adjust parameters and retry."
+msgstr "計算に失敗しました。パラメータを調整して再度お試しください。"
+
+msgid "The mesh has non-manifold geometry or open boundaries. You can import it as-is or repair it with Windows 3D repair service before importing."
+msgstr "メッシュには非多様体ジオメトリまたは開いた境界があります。そのままインポートするか、Windows 3D修復サービスで修復してからインポートできます。"
+
+msgid "Mesh repair"
+msgstr "メッシュ修復"
+
+msgid "Import without repair"
+msgstr "修復せずにインポート"
+
+msgid "Repair and import"
+msgstr "修復してインポート"
+
+msgid "Please note that the mesh has non-manifold geometry or open boundaries."
+msgstr "メッシュに非多様体ジオメトリまたは開いた境界があることに注意してください。"
+
+msgid "Mesh issue"
+msgstr "メッシュの問題"
+
+msgid "Continue"
+msgstr "続ける"
 
 msgid "Choose SLA archive:"
 msgstr "SLA アーカイブを選択します:"
@@ -3778,8 +3858,10 @@ msgstr "AMSタイプの切り替えにはファームウェア更新が必要で
 msgid "Arrange AMS Order"
 msgstr "AMSの順序を並べ替え"
 
-msgid "If you want a specific AMS ID sequence, please disconnect all AMS after clicking 'Reset', and then reconnect them in the desired order."
-msgstr "特定の AMS ID 順にしたい場合は、「リセット」をクリックした後、すべての AMS を一度切断し、希望する順番で再接続してください。"
+msgid ""
+"After clicking 'Reconnect', all AMS units will be automatically disconnected.\n"
+"Please reconnect them in the desired order to set a specific AMS ID sequence."
+msgstr "「再接続」をクリックすると、すべてのAMSユニットが自動的に切断されます。特定のAMS IDシーケンスを設定するには、希望する順序でユニットを再接続してください。"
 
 msgid "Are you sure to reset the ID sequence of the connected AMS?"
 msgstr "接続されている AMS の ID 順をリセットしますか？"
@@ -3846,6 +3928,9 @@ msgstr "Stack Overflow"
 
 msgid "Running post-processing scripts"
 msgstr "後処理スクリプトを実行"
+
+msgid "Updating preview with post-processed G-code"
+msgstr "後処理済み G コードでプレビューを更新中"
 
 msgid "Successfully executed post-processing script"
 msgstr "後処理スクリプトの実行に成功"
@@ -4132,8 +4217,40 @@ msgstr ""
 "ロック深さはスキン深さより小さくする必要があります。\n"
 "スキン深さの50%%にリセットされます。"
 
-msgid "Spiral mode only works when wall loops is 1, support is disabled, clumping detection by probing is disabled, top shell layers is 0, sparse infill density is 0, timelapse type is traditional and smoothing wall speed in z direction is false."
-msgstr "スパイラルモードが有効になるのは、以下の条件をすべて満たしている場合のみです：ウォールループが1、サポート無効、プロービングによるクラッピング検出が無効、トップシェル層が0、粗い充填密度が0、タイムラプスタイプが従来型、Z方向のウォール速度スムージングが無効であること。"
+msgid "Alternate extra wall is incompatible with spiral vase mode. To enable alternate extra wall, the following adjustments are recommended:"
+msgstr ""
+
+msgid "Set ensure vertical shell thickness to Partial."
+msgstr ""
+
+#, c-format, boost-format
+msgid "Set wall loops to %d."
+msgstr ""
+
+#, c-format, boost-format
+msgid "Set sparse infill density to %d%%."
+msgstr ""
+
+msgid "Disable spiral vase mode."
+msgstr ""
+
+msgid ""
+"Change these settings automatically?\n"
+"Yes - Apply and keep alternate extra wall enabled\n"
+"No  - Don't use alternate extra wall"
+msgstr ""
+
+msgid "For alternate extra wall to work properly, the following adjustments are recommended:"
+msgstr ""
+
+msgid ""
+"Apply these adjustments?\n"
+"Yes - Apply and keep alternate extra wall enabled\n"
+"No  - Keep current settings and alternate extra wall enabled"
+msgstr ""
+
+msgid "Spiral mode only works when wall loops is 1, support is disabled, clumping detection by probing is disabled, top shell layers is 0, sparse infill density is 0, timelapse type is traditional, smoothing wall speed in z direction is false and alternate extra wall is disabled."
+msgstr ""
 
 msgid " But machines with I3 structure will not generate timelapse videos."
 msgstr "しかし、I3構造のマシンはタイムラプスビデオを生成しません。"
@@ -4589,6 +4706,9 @@ msgstr "線幅"
 msgid "Fan Speed"
 msgstr "ファン回転速度"
 
+msgid "AUX Fan Speed"
+msgstr "補助ファン速度"
+
 msgid "Flow"
 msgstr "流量"
 
@@ -4663,6 +4783,9 @@ msgstr "速度 (mm/s)"
 
 msgid "Fan Speed (%)"
 msgstr "ファン回転速度 (%)"
+
+msgid "AUX  Fan Speed (%)"
+msgstr "補助ファン速度（％）"
 
 msgid "Temperature (°C)"
 msgstr "温度 (°C)"
@@ -4817,6 +4940,9 @@ msgstr "積層時間: "
 msgid "Fan Speed: "
 msgstr "ファン回転速度: "
 
+msgid "AUX Fan Speed: "
+msgstr "補助ファン速度: "
+
 msgid "Temperature: "
 msgstr "温度: "
 
@@ -4899,6 +5025,9 @@ msgstr "マウスホイール"
 
 msgid "Increase/decrease edit area"
 msgstr "編集領域を拡大/縮小"
+
+msgid "The variable layer height profile has been reset because some layer heights exceed the allowed range of the current nozzle."
+msgstr "一部の層の高さが現在のノズルの許容範囲を超えているため、可変層高さプロファイルがリセットされました。"
 
 msgid "Sequence"
 msgstr "順番"
@@ -5088,6 +5217,9 @@ msgstr "カメラをシーンまたは選択オブジェクトに合わせます
 msgid "Paint Toolbar"
 msgstr "ペイント ツールバー"
 
+msgid "This border is used to distinguish it from the background"
+msgstr ""
+
 msgid "Explosion Ratio"
 msgstr "分解比率"
 
@@ -5142,6 +5274,9 @@ msgstr "G-codeはプレートの境界を超えています。"
 
 msgid "Not support printing 2 or more TPU filaments."
 msgstr "2つ以上のTPUフィラメントの印刷には対応していません。"
+
+msgid "The total printed weight exceeds this printer's recommended capacity and may cause slower printing or print defects."
+msgstr "印刷物の総重量がこのプリンターの推奨容量を超えているため、印刷速度の低下や印刷不良が発生する可能性があります。"
 
 #, c-format, boost-format
 msgid "Filament %s is placed in the %s, but the generated G-code path exceeds the printable range of the %s."
@@ -5310,6 +5445,9 @@ msgstr "複数デバイス"
 msgid "Project"
 msgstr "プロジェクト"
 
+msgid "Filament Manager"
+msgstr "フィラメントマネージャー"
+
 msgid "Yes"
 msgstr "はい"
 
@@ -5452,6 +5590,9 @@ msgstr "右側"
 msgid "Isometric View"
 msgstr "アイソメトリックビュー"
 
+msgid "Fit Camera"
+msgstr "カメラを全体に合わせる"
+
 msgid "Start a new window"
 msgstr "新規ウインドウ"
 
@@ -5475,9 +5616,6 @@ msgstr "現在のプロジェクトを保存"
 
 msgid "Save Project as"
 msgstr "プロジェクトを名前を付けて保存"
-
-msgid "Shift+"
-msgstr "Shift+"
 
 msgid "Save current project as"
 msgstr "プロジェクトを名前を付けて保存"
@@ -5593,6 +5731,15 @@ msgstr "すべての選択を解除"
 msgid "Deselects all objects"
 msgstr "全てのオブジェクトを選択解除"
 
+msgid "Enter Camera Full Screen"
+msgstr "カメラ全画面を開く"
+
+msgid "Show the Device camera in full screen"
+msgstr "デバイスカメラを全画面表示します"
+
+msgid "Exit Camera Full Screen"
+msgstr "カメラ全画面を終了"
+
 msgid "Use Perspective View"
 msgstr "パースペクティブを使用"
 
@@ -5656,17 +5803,17 @@ msgstr "ヘルプ"
 msgid "Temperature Calibration"
 msgstr "温度キャリブレーション"
 
-msgid "Pass 1"
-msgstr "パス 1"
+msgid "Coarse"
+msgstr "粗い"
 
-msgid "Flow rate test - Pass 1"
-msgstr "流量テスト - パス 1"
+msgid "Flow rate test - Coarse"
+msgstr "流量テスト - 粗い"
 
-msgid "Pass 2"
-msgstr "パス 2"
+msgid "Fine"
+msgstr "細かい"
 
-msgid "Flow rate test - Pass 2"
-msgstr "流量テスト - パス 2"
+msgid "Flow rate test - Fine"
+msgstr "流量テスト - 細かい"
 
 msgid "Flow rate"
 msgstr "流量"
@@ -5832,6 +5979,9 @@ msgstr "プレイヤーが読み込まれていません。「再生」ボタン
 msgid "Plugin library failed to load. Click here to view the solution."
 msgstr "プラグインライブラリの読み込みに失敗しました。解決方法を確認するには、こちらをクリックしてください。"
 
+msgid "Loading failed. Please check the network and try again."
+msgstr ""
+
 msgid "Temporarily closed because there is no operation for a while."
 msgstr "しばらく操作がなかったため、一時的に閉じられました。"
 
@@ -5915,6 +6065,42 @@ msgstr "DLL読み込みエラー"
 msgid "Loading..."
 msgstr "読込み中"
 
+msgid "Timelapse"
+msgstr "タイムラプス"
+
+msgid "Switch to timelapse files."
+msgstr "タイムラプスに切替え"
+
+msgid "Video"
+msgstr "ビデオ"
+
+msgid "Switch to video files."
+msgstr "ビデオファイルに切替え"
+
+msgid "Switch to 3mf model files."
+msgstr "3mfモデルファイルに切り替える"
+
+msgid "Reload file list from printer."
+msgstr "プリンタからファイルリストを再読み込み"
+
+msgid "Delete selected files from printer."
+msgstr "プリンターから選択したファイルを削除"
+
+msgid "Download"
+msgstr "ダウンロード"
+
+msgid "Download selected files from printer."
+msgstr "プリンターから選択したファイルをダウンロード"
+
+msgid "Select"
+msgstr "選択"
+
+msgid "Batch manage files."
+msgstr "ファイルのバッチ処理"
+
+msgid "Internal"
+msgstr "内部ストレージ"
+
 msgid "Year"
 msgstr "年"
 
@@ -5932,39 +6118,6 @@ msgstr "月でグループ化、新しい順で並べ替え"
 
 msgid "Show all files, recent first."
 msgstr "全てのファイルを表示"
-
-msgid "Timelapse"
-msgstr "タイムラプス"
-
-msgid "Switch to timelapse files."
-msgstr "タイムラプスに切替え"
-
-msgid "Video"
-msgstr "ビデオ"
-
-msgid "Switch to video files."
-msgstr "ビデオファイルに切替え"
-
-msgid "Switch to 3mf model files."
-msgstr "3mfモデルファイルに切り替える"
-
-msgid "Delete selected files from printer."
-msgstr "プリンターから選択したファイルを削除"
-
-msgid "Download"
-msgstr "ダウンロード"
-
-msgid "Download selected files from printer."
-msgstr "プリンターから選択したファイルをダウンロード"
-
-msgid "Select"
-msgstr "選択"
-
-msgid "Batch manage files."
-msgstr "ファイルのバッチ処理"
-
-msgid "Reload file list from printer."
-msgstr "プリンタからファイルリストを再読み込み"
 
 msgid "No printers."
 msgstr "プリンタなし"
@@ -6186,6 +6339,9 @@ msgstr "PINコードでデバイスを紐つけする前にログインしてく
 
 msgid "Go to Login"
 msgstr "ログインへ移動"
+
+msgid "Camera Full Screen"
+msgstr "カメラ全画面"
 
 msgctxt "Quit_Switching"
 msgid "Quit"
@@ -6582,6 +6738,18 @@ msgstr "%s 警告"
 msgid "%s has a warning"
 msgstr "%s 警告"
 
+msgid "Collapse"
+msgstr "折りたたむ"
+
+msgid "View details"
+msgstr "詳細を見る"
+
+msgid "Execute"
+msgstr "実行"
+
+msgid "Do not execute"
+msgstr "実行しないでください"
+
 #, c-format, boost-format
 msgid "%s info"
 msgstr "%s 情報"
@@ -6731,6 +6899,9 @@ msgstr "確認"
 msgid "Error:"
 msgstr "エラー:"
 
+msgid "Enable support for"
+msgstr "サポートを有効にする対象"
+
 msgid "Open link for more info"
 msgstr "詳細はこちら"
 
@@ -6804,6 +6975,12 @@ msgctxt "Layers"
 msgid "Bottom"
 msgstr "底面"
 
+msgid "There is stringing-prone filament in the current print job. Enabling nozzle clumping detection now may degrade print quality. Are you sure you want to enable it?"
+msgstr "現在のプリントタスクでは、糸引きしやすいフィラメントが使用されています。今ノズル詰まり検知を有効にすると、印刷品質が低下する可能性があります。有効にしてもよろしいですか？"
+
+msgid "Enable Nozzle Clumping Detection"
+msgstr "ノズル詰まり検知を有効化"
+
 msgid "When enabled, the printer will automatically capture photos of printed parts and upload them to the cloud. Would you like to enable this option?"
 msgstr "この機能を有効にすると、造形中および造形完了時に自動で写真を撮影し、クラウドにアップロードします。有効にしますか？"
 
@@ -6822,8 +6999,8 @@ msgstr "造形完了後、内部循環によってチャンバー内の空気を
 msgid "Enable detection of build plate position"
 msgstr "プレート位置検出を有効"
 
-msgid "The localization tag of build plate is detected, and printing is paused if the tag is not in predefined range."
-msgstr "ビルドプレートのローカライズタグが検出され、タグがあらかじめ定義された範囲にない場合は印刷が一時停止されます。"
+msgid "Pauses printing when build plate misalignment is detected."
+msgstr "ビルドプレートの位置ずれが検出された場合、造形を一時停止します。"
 
 msgid "Build Plate Detection"
 msgstr "ビルドプレート検出"
@@ -6888,9 +7065,6 @@ msgstr "検出されたビルドプレートの種類が選択中のものと一
 msgid "Alignment Detection"
 msgstr "位置ずれ検知"
 
-msgid "Pauses printing when build plate misalignment is detected."
-msgstr "ビルドプレートの位置ずれが検出された場合、造形を一時停止します。"
-
 msgid "First Layer Inspection"
 msgstr "1層目検査"
 
@@ -6918,6 +7092,9 @@ msgstr "フィラメント絡み検出"
 msgid "Checks if the nozzle is clumping by filament or other foreign objects."
 msgstr "ノズルにフィラメントや異物が付着していないかを確認します。"
 
+msgid "On"
+msgstr "オン"
+
 msgid "Open Door Detection"
 msgstr "ドア開閉検出"
 
@@ -6935,6 +7112,15 @@ msgstr "造形ステータススナップショット"
 
 msgid "Automatically capture and upload print photos, showing defects during printing and the final result for remote viewing."
 msgstr "造形中の不具合や最終結果を確認できるよう、造形写真を自動で撮影・アップロードし、リモートで閲覧できます。"
+
+msgid "Automatically match the corresponding switch strategy for leak-prone filaments (disable blob detection) and regular filaments (enable blob detection)."
+msgstr ""
+
+msgid "Detect whether the nozzle is wrapped by filament or other foreign matter."
+msgstr ""
+
+msgid "After disabling, nozzle wrapping cannot be detected, which may lead to print failure or nozzle damage."
+msgstr ""
 
 msgctxt "Nozzle Type"
 msgid "Type"
@@ -7053,12 +7239,8 @@ msgstr "ノズルタイプを変更するか、フィラメントの割り当て
 msgid "Risk of nozzle clumping detected with the current high-temperature filament (%s). We recommend enabling clumping detection (via probing). This feature uses a quick probing sequence to check for nozzle buildup during the print and utilizes the prime tower to absorb oozing before resuming."
 msgstr "現在使用中の高温フィラメント（%s）でノズルの付着リスクが検出されました。ノズル詰まり検知（プロービング）を有効にすることを推奨します。本機能は造形中に簡易プロービングを行い、ノズルへの付着物を確認します。再開前にはプライムタワーを使用して糸引きを吸収します。"
 
-#, c-format, boost-format
-msgid "High-shrinkage filament(s) detected: %s. These materials may cause dimensional deviation after cooling. If your model requires precise fitting or assembly, please refer to the Wiki guide for shrinkage testing."
-msgstr "高収縮フィラメント（%s）が検出されました。これらの材料は冷却後に寸法ズレが発生する可能性があります。精密な嵌合や組み立てが必要な場合は、収縮テストに関するWikiガイドをご参照ください"
-
 msgid "Printing mixed-color filament on a single-extruder printer requires frequent filament changes and flushing, which may significantly increase waste and the risk of nozzle / waste-chute clogging."
-msgstr ""
+msgstr "単一押出機のプリンターで混色フィラメントを使用すると、頻繁なフィラメント切り替えとパージが必要になり、材料の無駄やノズル／廃材シュートの詰まりリスクが大幅に増加する可能性があります。"
 
 #, boost-format
 msgid " plate %1%: "
@@ -7169,9 +7351,6 @@ msgstr "同期情報"
 msgid "Synchronize nozzle information and the number of AMS"
 msgstr "ノズル情報とAMSの数を同期させる"
 
-msgid "Project Filaments"
-msgstr "プロジェクトフィラメント"
-
 msgid "Purge mode"
 msgstr "パージモード"
 
@@ -7257,9 +7436,6 @@ msgstr ""
 msgid "Restore"
 msgstr "復元"
 
-msgid "There is a G-code script present in the current 3mf file, please verify the content of the script."
-msgstr "現在の 3mf ファイルには G-code スクリプトが含まれています。内容を確認してください。"
-
 msgid "The current hot bed temperature is relatively high. The nozzle may be clogged when printing this filament in a closed enclosure. Please open the front door and/or remove the upper glass."
 msgstr "現在のヒートベッド温度は比較的高いです。このフィラメントを密閉環境で印刷すると、ノズルが詰まる可能性があります。フロントドアを開けるか、上部ガラスを取り外してください。"
 
@@ -7339,6 +7515,12 @@ msgstr "ファイルのエンコーディング方式はUTF8形式ではあり�
 msgid "The name may show garbage characters!"
 msgstr "名前が文字化けする可能性があります！"
 
+msgid "The following shells are not closed and may cause issues:"
+msgstr "以下のシェルは閉じられておらず、問題を引き起こす可能性があります。"
+
+msgid "Unclosed Shell Warning"
+msgstr "未閉鎖シェル警告"
+
 #, boost-format
 msgid "Failed loading file \"%1%\". An invalid configuration was found."
 msgstr "ファイル %1% を読み込めませんでした。"
@@ -7369,6 +7551,13 @@ msgstr ""
 msgid "Multi-part object detected"
 msgstr "マルチパーツ検出"
 
+#, c-format, boost-format
+msgid "Computing texture colors: %s"
+msgstr "テクスチャの色を計算中：%s"
+
+msgid "Texture Import Warning"
+msgstr "テクスチャインポート警告"
+
 msgid "Load these files as a single object with multiple parts?\n"
 msgstr "これらのファイルを一つのオブジェクトとしてロードしますか？\n"
 
@@ -7378,11 +7567,35 @@ msgstr "複数のパーツを含むオブジェクトが検出されました"
 msgid "The file does not contain any geometry data."
 msgstr "このファイルにはジオメトリデータが含まれていません。"
 
+msgid "Importing model to project..."
+msgstr "モデルをプロジェクトにインポート中..."
+
 msgid "Your object appears to be too large, Do you want to scale it down to fit the heat bed automatically?"
 msgstr "オブジェクトが大きすぎるようですが、ヒートベッドに合わせて自動的に縮小しますか？"
 
 msgid "Object too large"
 msgstr "オブジェクトが大きすぎます"
+
+msgid "Placing model on the bed..."
+msgstr "モデルをベッド上に配置中..."
+
+msgid "Updating object list..."
+msgstr "オブジェクトリストを更新中..."
+
+msgid "Updating 3D view..."
+msgstr "3Dビューを更新中..."
+
+msgid "Model imported."
+msgstr "モデルがインポートされました。"
+
+msgid "Texture import failed. The model appears to contain texture data, but the texture import process could not be completed. The model will be imported as geometry only."
+msgstr "テクスチャのインポートに失敗しました。モデルにはテクスチャデータが含まれているようですが、テクスチャのインポート処理を完了できませんでした。モデルはジオメトリのみとしてインポートされます。"
+
+msgid "Applying texture colors..."
+msgstr "テクスチャの色を適用中..."
+
+msgid "Texture colors applied."
+msgstr "テクスチャの色が適用されました。"
 
 msgid "Export STL file:"
 msgstr "STLファイルをエクスポート:"
@@ -7908,6 +8121,13 @@ msgstr "理由：「%1% 」と他のパーツには交差がありません。"
 msgid "Negative parts detected. Would you like to perform mesh boolean before exporting?"
 msgstr "負のパーツが検出されました。エクスポート前にメッシュブール演算を実行しますか？"
 
+msgid ""
+"Security Warning: This 3MF file contains post-processing script commands that will run automatically during slicing and may pose security risks!\n"
+"Please verify the file source and script contents before continuing."
+msgstr ""
+"セキュリティ警告：この3MFファイルには、スライス処理中に自動的に実行される後処理スクリプトコマンドが含まれており、セキュリティ上のリスクをもたらす可能性があります！\n"
+"続行する前に、ファイルソースとスクリプトの内容を確認してください。"
+
 #, c-format, boost-format
 msgid "The calibration filament is currently assigned to a different extruder than the one selected in the PA Calibration dialog (%s). This may lead to incorrect calibration results. You can change the assignment in the filament grouping settings."
 msgstr "キャリブレーション用フィラメントが、PAキャリブレーションダイアログで選択されている押出機（%s）とは異なる押出機に割り当てられています。これにより、正しいキャリブレーション結果が得られない可能性があります。フィラメント割り当て設定で変更できます。"
@@ -7968,6 +8188,13 @@ msgstr "無効な数字"
 
 msgid "Plate Settings"
 msgstr "プレート設定"
+
+msgid ""
+"While printing by Object, the extruder may collide skirt.\n"
+"Thus, it is recommended to reset the skirt layer to 1 to avoid that."
+msgstr ""
+"オブジェクト順で印刷する際、押出機がスカートと衝突する可能性があります。\n"
+"そのため、衝突を避けるためにスカート層を1にリセットすることを推奨します。"
 
 msgid "Prime Tower:"
 msgstr "プライムタワー:"
@@ -8190,11 +8417,26 @@ msgstr "高温フィラメントと低温フィラメントの混合印刷の制
 msgid "With this option enabled, you can print materials with a large temperature difference together."
 msgstr "このオプションを有効にすると、温度差の大きい材料を一緒に印刷することができます。"
 
+msgid "Open full screen camera view on active monitor only."
+msgstr "アクティブなモニターでのみ、カメラの全画面表示を開きます。"
+
+msgid "When enabled, the camera full screen view opens only on the monitor that contains Bambu Studio."
+msgstr "有効にすると、カメラの全画面表示は、Bambu Studioが表示されているモニターでのみ開きます。"
+
 msgid "Clear my choice for synchronizing printer preset after loading the file."
 msgstr "ファイルを読み込んだ後にプリンタプリセットの同期を選択解除します。"
 
 msgid "Clear my choice for Load 3mf dialog settings."
 msgstr "3MF読み込みダイアログの設定選択を解除します。"
+
+msgid "Clear my choice for executing post-processing scripts."
+msgstr "後処理スクリプトを実行する際の選択をクリアします。"
+
+msgid "Show the security warning dialog again before slicing when post-processing scripts are configured."
+msgstr "後処理スクリプトが構成されている場合、スライス処理を行う前にセキュリティ警告ダイアログを再度表示します。"
+
+msgid "Clear my choice for disabling support parameter recommendation."
+msgstr "サポートパラメータの推奨を無効にする選択をクリアします。"
 
 msgid "3D Settings"
 msgstr "3D 設定"
@@ -8760,9 +9002,6 @@ msgstr "常温プレート SuperTack"
 msgid "Send print job"
 msgstr "印刷ジョブを送信"
 
-msgid "On"
-msgstr "オン"
-
 msgid "Not satisfied with the grouping of filaments? Regroup and slice ->"
 msgstr "フィラメントのグループ分けに満足していませんか？再グループ化してスライスしてください。->"
 
@@ -8822,6 +9061,10 @@ msgid "Recommended filament arrangement saves %s->"
 msgstr "推奨フィラメント配置により、%s を削減できます->"
 
 #, c-format, boost-format
+msgid "The current firmware supports a maximum of %s materials. You can either reduce the number of materials to %s or fewer on the Preparation Page, or try updating the firmware. If you are still restricted after the update, please wait for subsequent firmware support."
+msgstr "現在のファームウェアでは、最大%s種類の材料まで対応しています。準備ページで材料数を%s個以下に減らすか、ファームウェアのアップデートをお試しください。アップデート後も制限が続く場合は、今後のファームウェア対応をお待ちください。"
+
+#, c-format, boost-format
 msgid "Filament %s does not match the filament in AMS slot %s. Please update the printer firmware to support AMS slot assignment."
 msgstr "フィラメント %sがAMSスロット%sのフィラメントと一致していません。"
 
@@ -8868,8 +9111,8 @@ msgstr "これはヒートベッドの平坦度を確認します。レベリン
 msgid "This process determines the dynamic flow values to improve overall print quality."
 msgstr "このプロセスでは、全体的な印刷品質を向上させるための動的流量値を決定します。"
 
-msgid "Internal"
-msgstr "内部ストレージ"
+msgid "After enabling Timelapse, regardless of whether Traditional or Smooth mode is selected, the printer will move the build plate and toolhead before each shot, which may increase the overall print time."
+msgstr "タイムラプス機能を有効にすると、従来モードまたはスムーズモードのどちらを選択しているかに関わらず、プリンターは各ショットの前にビルドプレートとツールヘッドを移動させるため、印刷にかかる総時間が長くなる可能性があります。"
 
 #, c-format, boost-format
 msgid "%s space less than 10MB. Timelapse may not save properly. You can turn it off or"
@@ -9026,11 +9269,17 @@ msgstr "現在のファームウェアバージョンでは、この造形ジョ
 msgid "The hardness of current material (%s) exceeds the hardness of %s (%s). It may cause nozzle wear, leading to material leakage and unstable flow. Please exercise caution when using it."
 msgstr "現在の材料（%s）の硬度は、%s（%s）の硬度を上回っています。そのため、ノズルの摩耗が発生し、材料漏れや流量の不安定化を引き起こす可能性があります。使用時は十分ご注意ください。"
 
+msgid "If 'Dynamic Flow Calibration' is set to Auto/On, the system will use the manual calibration value or the default value and skip the flow calibration process. You can perform a manual flow calibration for TPU filament on the 'Calibration' page."
+msgstr ""
+
 msgid "Some filaments may switch between extruders during printing. Manual K-value calibration cannot be applied throughout the entire print, which may affect print quality. Enabling Flow Dynamics Calibration is recommended."
 msgstr ""
 "一部のフィラメントは造形中に押出機間で切り替わる場合があります。\n"
 "手動K値キャリブレーションは造形全体には適用されないため、造形品質に影響する可能性があります。\n"
 "フローダイナミクスキャリブレーションの有効化を推奨します。"
+
+msgid "There is stringing-prone filament in this file. For best print quality, we recommend switching nozzle clumping detection to Auto mode."
+msgstr "このファイルでは、糸引きしやすいフィラメントが使用されています。最適な印刷品質を得るには、ノズル詰まり検出を自動モードに切り替えることをお勧めします。"
 
 msgid "Cool"
 msgstr "クール"
@@ -9083,6 +9332,9 @@ msgstr "ExtとAMSの混合使用はお控えください。"
 msgid "Invalid nozzle information, please refresh or manually set nozzle information."
 msgstr "無効なノズル情報です。更新するか、手動でノズル情報を設定してください。"
 
+msgid "Storage needs to be inserted before printing via LAN."
+msgstr "LAN経由で印刷する前にストレージを挿入する必要があります。"
+
 msgid "Storage is not available or is in read-only mode."
 msgstr "ストレージが利用できないか、読み取り専用モードになっています。"
 
@@ -9109,9 +9361,6 @@ msgstr "カスタム値を使用するには、動的流量キャリブレーシ
 
 msgid "This printer does not support printing all plates"
 msgstr "プリンターが全てのプレートを造形することができません"
-
-msgid "The current firmware supports a maximum of 16 materials. You can either reduce the number of materials to 16 or fewer on the Preparation Page, or try updating the firmware. If you are still restricted after the update, please wait for subsequent firmware support."
-msgstr "現在のファームウェアでは、最大16種類の材料まで対応しています。準備ページで材料数を16個以下に減らすか、ファームウェアのアップデートをお試しください。アップデート後も制限が続く場合は、今後のファームウェア対応をお待ちください。"
 
 msgid "Please check if the required nozzle diameter and flow rate match the current display."
 msgstr "必要なノズル径とフロー速度が現在の表示内容と一致しているかご確認ください。"
@@ -9331,6 +9580,12 @@ msgstr "「精密Z高さ」機能と「プライムタワー」を同時に有�
 
 msgid "Prime tower is required for clumping detection. There may be flaws on the model without prime tower. Do you still want to enable clumping detection?"
 msgstr "クラミング検出にはプライムタワーが必要です。プライムタワーを使用しない場合、モデルに欠陥が生じる可能性があります。それでもクラミング検出を有効にしますか？"
+
+#, c-format, boost-format
+msgid ""
+"The selected printer has a bed temperature limit of %d°C.\n"
+"Setting a higher bed temperature may cause damage to the printer."
+msgstr "選択したプリンターのベッド温度の上限は%d°Cです。ベッド温度をこれ以上高く設定すると、プリンターの損傷につながる可能性があります。"
 
 msgid "Prime tower is required for smooth timelapse. There may be flaws on the model without prime tower. Do you want to enable prime tower?"
 msgstr "タイムラプスをスムーズに行うにはプライムタワーが必要です。プライムタワーがない場合、モデルに欠陥がある可能性があります。プライムタワーを有効にしますか？"
@@ -9669,6 +9924,12 @@ msgstr "フィラメント終了G-code"
 
 msgid "Multi Filament"
 msgstr "マルチフィラメント"
+
+msgid "Purge Mode: Standard"
+msgstr "パージモード：標準"
+
+msgid "Purge Mode: Fast"
+msgstr "パージモード：高速"
 
 msgid "Printable space"
 msgstr "造形可能領域"
@@ -10438,6 +10699,9 @@ msgstr "カメラビュー - 右"
 msgid "Camera view - Isometric"
 msgstr "カメラビュー アイソメビュー"
 
+msgid "Camera view - Fit to scene or selection"
+msgstr "カメラ表示 - シーンまたは選択範囲に合わせる"
+
 msgid "Shift+E"
 msgstr ""
 
@@ -11141,6 +11405,45 @@ msgstr "Helio フローチャート"
 msgid "Fixing cold prints"
 msgstr "低温による不具合の対処"
 
+msgid "Software Update"
+msgstr "ソフトウェアアップデート"
+
+msgid "Try Now"
+msgstr "今すぐ試す"
+
+msgid "Don't show me Beta updates again"
+msgstr "ベータ版のアップデートを再度表示しない"
+
+msgid "New Bambu Studio Beta Available"
+msgstr "新しいBambu Studioベータ版が利用可能になりました"
+
+msgid "Current Version"
+msgstr "現在のバージョン"
+
+msgid "Bambu Studio Beta gives you early access to upcoming features, improvements, optimizations, and bug fixes before they are released in the stable version of Bambu Studio. It is intended for advanced users who would like to explore new functionality early and help improve the software experience."
+msgstr "Bambu Studioベータ版では、Bambu Studio安定版にリリースされる前に、今後の新機能、改善点、最適化、バグ修正に早期アクセスできます。これは、新しい機能をいち早く試してソフトウェア体験の向上に貢献したい上級ユーザー向けです。"
+
+msgid "Separate configuration folder."
+msgstr "個別の構成フォルダ。"
+
+msgid "As a beta release, some features may still be under development, and you may occasionally encounter bugs, unexpected behavior, or incomplete functionality. To prevent conflicts with the stable release, Bambu Studio Beta uses a separate configuration folder (Help -> Show Configuration Folder) and operates independently from the standard version of Bambu Studio."
+msgstr "ベータ版のため、一部の機能はまだ開発段階にある場合があり、バグ、予期しない動作、または不完全な機能に遭遇する可能性があります。安定版との競合を避けるため、Bambu Studioベータ版は個別の設定フォルダ（ヘルプ -> 構成フォルダを表示）を使用し、標準版のBambu Studioとは独立して動作します。"
+
+msgid "(Help -> Show Configuration Folder)"
+msgstr "（ヘルプ -> 構成フォルダを表示）"
+
+msgid "Why use the Beta version?"
+msgstr "ベータ版を使用する理由は何ですか？"
+
+msgid "By using the Beta version and sharing feedback, bug reports, and suggestions, you can help Bambu Lab improve stability, compatibility, and future features before the official release."
+msgstr "ベータ版を使用し、フィードバック、バグ報告、提案を共有することで、Bambu Labが正式リリース前に安定性、互換性、および将来の機能の改善に貢献できます。"
+
+msgid "How to change settings?"
+msgstr "設定を変更するにはどうすればよいですか？"
+
+msgid "If you prefer not to participate in the Beta program, you can disable Beta Update prompts at any time in Settings."
+msgstr "ベータプログラムへの参加を希望しない場合は、いつでも設定でベータ版アップデートの通知を無効にできます。"
+
 msgid "Air Pump"
 msgstr "エアポンプ"
 
@@ -11240,6 +11543,9 @@ msgstr "修復された3mfファイルにはパーツが含まれていません
 msgid "Repaired 3mf file contains more than one volume"
 msgstr "修復した3mfファイルには複数のパーツが含まれています。"
 
+msgid "Repaired 3mf file contains more than one instance"
+msgstr "修復された3MFファイルには複数のインスタンスが含まれています。"
+
 msgid "Repair finished"
 msgstr "修復完了"
 
@@ -11254,6 +11560,20 @@ msgstr "構成パッケージがアップデートされました"
 
 msgid "Open G-code file:"
 msgstr "G-codeファイルを開く"
+
+msgid "Print task sending times out."
+msgstr "印刷タスクの送信がタイムアウトしました。"
+
+msgid "Sending print configuration"
+msgstr "構成を送信"
+
+#, c-format, boost-format
+msgid "Successfully sent. Will automatically jump to the device page in %ss"
+msgstr "送信しました、%s秒後デバイスページへ移動します"
+
+#, c-format, boost-format
+msgid "Successfully sent. Will automatically jump to the next page in %ss"
+msgstr "正常に送信されました。%s秒で自動的に次のページにジャンプします。"
 
 msgid "The following object(s) have empty initial layer and can't be printed. Please cut the bottom or enable supports."
 msgstr "以下のオブジェクトは一層目が空のため、印刷できません。底をカットするか、サポートを有効にしてください。"
@@ -11370,6 +11690,12 @@ msgstr "フラッシュ"
 #, boost-format
 msgid "Failed to calculate line width of %1%. Can not get value of \"%2%\" "
 msgstr "%1% の線幅の計算に失敗しました。「%2%」の値を取得できません。"
+
+msgid ""
+"Slicing failed because the extrusion line width is too small or the layer height is too large.\n"
+"\n"
+"Please increase the line width or reduce the layer height, then slice again."
+msgstr "押出の線幅が小さすぎるか、積層ピッチが大きすぎるため、スライスに失敗しました。線幅を広げるか、積層ピッチを小さくしてから、再度スライス処理を行ってください。"
 
 msgid "undefined error"
 msgstr "未定義エラー"
@@ -12398,6 +12724,9 @@ msgstr "フラッシュ温度"
 msgid "temperature when flushing filament. 0 indicates the upper bound of the recommended nozzle temperature range"
 msgstr "フィラメントをフラッシュする際の温度です。0を指定すると、ノズルの推奨温度範囲の上限が使用されます。"
 
+msgid "Flush temperature used in fast purge mode."
+msgstr ""
+
 msgid "Flush volumetric speed"
 msgstr "フラッシュの体積速度"
 
@@ -12603,6 +12932,18 @@ msgstr "混合フィラメントのグラデーション範囲"
 msgid "Start and end ratios for the first component in gradient mode. Comma-separated pair, e.g. \"0.10,0.90\" means 10% to 90%."
 msgstr "グラデーションモードにおける第1構成要素の開始比率と終了比率を指定します。カンマ区切りで指定します（例：\"0.10,0.90\" は 10% から 90%を意味します）。"
 
+msgid "Mixed filament gradient curve"
+msgstr ""
+
+msgid "Optional Photoshop-style custom curve mapping Z progress to the first component ratio. Encoded as pipe-separated control points, either \"x,y\" (legacy) or \"x,y,m_in,m_out\" when a tangent override is needed (empty token or \"nan\" means use PCHIP default). x in [0,1]; y is clamped to the configured ratio range, e.g. \"0,0.15|0.5,0.50|1,0.85\". When empty, the linear gradient_range is used instead."
+msgstr ""
+
+msgid "Mixed filament per-part gradient"
+msgstr "パーツごとの混合フィラメントグラデーション"
+
+msgid "When gradient mode is enabled, apply the gradient to each part of an assembly independently rather than treating the whole assembly as one Z range."
+msgstr "グラデーションモードが有効になっている場合、アセンブリ全体を1つのZ範囲として扱うのではなく、アセンブリの各パーツに個別にグラデーションを適用します。"
+
 msgid "Filament printable"
 msgstr "造形可能なフィラメント"
 
@@ -12629,6 +12970,12 @@ msgstr "ホットエンドの変更を伴わない場合に、プライムタワ
 
 msgid "The volume of material required to prime the extruder for a hotend change on the tower."
 msgstr "ホットエンド変更を伴う場合に、プライムタワー上で押出機を初期化するために必要な材料量です。"
+
+msgid "Preheat temperature delta"
+msgstr "予熱温度差"
+
+msgid "Temperature delta applied during pre-heating before tool change."
+msgstr "工具交換前の予熱中に適用される温度差。"
 
 msgid "Wipe tower cooling"
 msgstr "ワイプタワー冷却"
@@ -13007,6 +13354,12 @@ msgstr "有効時は時計回り、無効時は反時計回りで造形します
 msgid "Enable clumping detection"
 msgstr "クラミング検出を有効にする"
 
+msgid "Order-independent overlap carving"
+msgstr ""
+
+msgid "When enabled, overlapping model parts are carved by bounding-box size so smaller embedded parts are not removed by larger parts due to volume order."
+msgstr ""
+
 msgid "Clumping detection layers"
 msgstr "クラミング検出レイヤー"
 
@@ -13329,6 +13682,12 @@ msgstr "このG-codeは一時停止印刷のコードとして使用されます
 msgid "This G-code will be used as a custom code"
 msgstr "このG-codeがカスタム用です。"
 
+msgid "Support fast purge mode"
+msgstr "高速パージモードに対応"
+
+msgid "Whether this printer supports fast purge mode with optimized temperature and multiplier."
+msgstr "このプリンターが、最適化された温度と倍率を使用する高速パージモードに対応しているかどうかを示します。"
+
 msgid "Maximum speed X"
 msgstr "最大速度 X"
 
@@ -13403,6 +13762,30 @@ msgstr "最大振動 Z"
 
 msgid "Maximum jerk of the E axis"
 msgstr "最大振動 E"
+
+msgid "Maximum force of the Y axis"
+msgstr "Y軸の最大力"
+
+msgid "The allowed maximum output force of Y axis"
+msgstr "Y軸の許容最大出力"
+
+msgid "N"
+msgstr ""
+
+msgid "Bed mass of the Y axis"
+msgstr "Y軸のベッド質量"
+
+msgid "The machine bed mass load of Y axis"
+msgstr "Y軸のマシンベッド質量"
+
+msgid "g"
+msgstr ""
+
+msgid "The allowed max printed mass"
+msgstr "印刷可能な最大質量"
+
+msgid "The allowed max printed mass on a plate"
+msgstr "プレートに印刷できる最大質量"
 
 msgid "Minimum speed for extruding"
 msgstr "押出最低速度"
@@ -13540,6 +13923,12 @@ msgstr "壁をインフィルに埋め込む"
 msgid "Embedding the wall into parts where the wall loops are absent ensures that the wall connects seamlessly to the infill."
 msgstr "壁ループが存在しない部分に壁を埋め込むことで、インフィルと壁がシームレスに接続されます。"
 
+msgid "Alternate extra wall"
+msgstr "代替エクストラウォール"
+
+msgid "Add an extra wall on alternating layers to improve layer bonding and part strength without the full cost of a permanent extra wall."
+msgstr "永久エクストラウォールほどのコストをかけずに、層の接着とパーツの強度を向上させるために、交互の層にエクストラウォールを追加します。"
+
 msgid "Post-processing Scripts"
 msgstr "後処理スクリプト"
 
@@ -13663,6 +14052,9 @@ msgstr "デフォルトノズルボリュームタイプ"
 msgid "Saving"
 msgstr "保存中..."
 
+msgid "Fast"
+msgstr "高速"
+
 msgid "length when change hotend"
 msgstr "ノズル切替時のリトラクト長さ"
 
@@ -13779,6 +14171,12 @@ msgstr "スカート距離"
 
 msgid "Distance from skirt to brim or object"
 msgstr "スカートからブリムまたはオブジェクトまでの距離"
+
+msgid "Skirt per object"
+msgstr "オブジェクトごとにスカートを生成"
+
+msgid "Generate independent skirt around each object in sequential printing mode. When disabled, a single skirt is drawn around all objects."
+msgstr "シーケンシャル印刷モードでは、各オブジェクトの周囲に独立したスカートを生成します。無効にすると、すべてのオブジェクトの周囲に単一のスカートが描画されます。"
 
 msgid "Skirt height"
 msgstr "スカートの高さ"
@@ -14328,6 +14726,12 @@ msgstr "フラッシュ倍率"
 msgid "The actual flushing volumes is equal to the flush multiplier multiplied by the flushing volumes in the table."
 msgstr "実際のフラッシュ量は、フラッシュ倍率と表内のフラッシュ量を掛けた値になります。"
 
+msgid "Flush multiplier (Fast mode)"
+msgstr "フラッシュ倍率（高速モード）"
+
+msgid "The flush multiplier used in fast purge mode."
+msgstr "高速パージモードで使用されるフラッシュ倍率。"
+
 msgid "Width of prime tower"
 msgstr "プライムタワーの幅"
 
@@ -14436,6 +14840,12 @@ msgstr "最小壁幅"
 msgid "Width of the wall that will replace thin features (according to the Minimum feature size) of the model. If the Minimum wall width is thinner than the thickness of the feature, the wall will become as thick as the feature itself. It's expressed as a percentage over nozzle diameter"
 msgstr "モデルの薄いフィーチャー（最小フィーチャーサイズに基づく）を置き換えるウォールの幅を設定します。最小ウォール幅がフィーチャーの厚さよりも薄い場合、ウォールはそのフィーチャーの厚さと同じになります。この値はノズル直径に対するパーセンテージで表現されます。"
 
+msgid "Override overhang speed"
+msgstr "オーバーハング速度を上書きする"
+
+msgid "Override the overhang speed in process page"
+msgstr "プロセスページでオーバーハング速度を上書きします"
+
 msgid "Detect narrow internal solid infill"
 msgstr "薄いソリッド インフィル検出"
 
@@ -14484,6 +14894,13 @@ msgstr "インフィルパスを生成"
 
 msgid "Detect overhangs for auto-lift"
 msgstr "オーバーハング自動検出"
+
+msgid "Levitating objects cannot be printed without supports."
+msgstr "浮いたオブジェクトは、サポートなしでは印刷できません。"
+
+#, c-format, boost-format
+msgid "It seems object %s has floating regions. Please re-orient the object or enable support generation."
+msgstr "オブジェクト%sに浮いた領域があるようです。オブジェクトの向きを変更するか、サポート生成を有効にしてください。"
 
 msgid "Checking support necessity"
 msgstr "サポートの必要性を確認"
@@ -14545,8 +14962,11 @@ msgstr "モデルファイルのメッシュ処理に失敗したか、有効な
 msgid "The supplied file couldn't be read because it's empty"
 msgstr "提供されたファイルは空であるため読み込めませんでした。"
 
-msgid "Unknown file format. Input file must have .stl, .obj, .amf(.xml) extension."
-msgstr "ファイル形式が不明です。入力ファイルの拡張子は .stl、.obj、.amf（.xml）である必要があります。"
+msgid "The file format is incompatible and cannot be parsed."
+msgstr "ファイル形式に互換性がないため、解析できません。"
+
+msgid "Unknown file format. Input file must have .stl, .obj, .amf(.xml), .gltf, .glb, .fbx extension."
+msgstr "ファイル形式が不明です。入力ファイルの拡張子は .stl、.obj、.amf(.xml)、.gltf、.glb、.fbxのいずれかである必要があります。"
 
 msgid "Unknown file format. Input file must have .3mf or .zip.amf extension."
 msgstr "不明なファイル形式です。入力ファイルは .3mf または .zip.amf 拡張子である必要があります。"
@@ -14560,11 +14980,8 @@ msgstr "load_obj: 解析に失敗しました"
 msgid "load mtl in obj: failed to parse"
 msgstr "load mtl in obj: 解析に失敗しました"
 
-msgid "The file contains polygons with more than 4 vertices."
-msgstr "ファイルに4つ以上の頂点を持つポリゴンが含まれています。"
-
-msgid "The file contains polygons with less than 2 vertices."
-msgstr "ファイルに頂点が2つ未満のポリゴンが含まれています。"
+msgid "The file contains polygons with less than 3 vertices."
+msgstr "ファイルに頂点が3つ未満のポリゴンが含まれています。"
 
 msgid "The file contains invalid vertex index."
 msgstr "ファイルに無効な頂点インデックスが含まれています"
@@ -15317,9 +15734,6 @@ msgstr "選択されたパーツ"
 msgid "Keep original models"
 msgstr "元のモデルを保持"
 
-msgid "Execute"
-msgstr "実行"
-
 msgid "Entity Only"
 msgstr "エンティティのみ"
 
@@ -15834,9 +16248,6 @@ msgstr "プリセットを編集"
 
 msgid "For more information, please check out Wiki"
 msgstr "詳細については、Wikiをご覧ください。"
-
-msgid "Collapse"
-msgstr "折りたたむ"
 
 msgid "Daily Tips"
 msgstr "毎日のヒント"
@@ -16480,12 +16891,6 @@ msgstr "フィラメントのグループ化"
 msgid "Fila Saving"
 msgstr "フィラメント節約"
 
-msgid "Don't remind me again"
-msgstr "今後通知しない"
-
-msgid "No further pop-up will appear. You can reopen it in 'Preferences'"
-msgstr "これ以上ポップアップは表示されません。この設定は「設定」から更新できます。"
-
 msgid "Filament-Saving Mode"
 msgstr "フィラメント節約モード"
 
@@ -16543,9 +16948,6 @@ msgstr "ノズル数を設定してください"
 msgid "Generates filament grouping for the %s and %s based on the quality of prints, prioritizing print quality over filament saving"
 msgstr "造形品質を優先し、フィラメント節約より品質を重視して、%s と %s のフィラメント割り当てを生成します。"
 
-msgid "The filament grouping method for current plate is determined by the dropdown option at the slicing plate button."
-msgstr "現在のプレートのフィラメントグループ化方法は、スライスプレートボタンのドロップダウンオプションによって決まります。"
-
 msgid "Skip Objects"
 msgstr "オブジェクトをスキップ"
 
@@ -16597,9 +16999,6 @@ msgstr "このアクションは元に戻せません。続けますか?"
 
 msgid "Skipping objects."
 msgstr "オブジェクトをスキップします。"
-
-msgid "Continue"
-msgstr "続ける"
 
 msgid "Null Color"
 msgstr "未設定の色"
@@ -16654,11 +17053,11 @@ msgstr "プリンターには異なるノズルが取り付けられています
 msgid "Purge Mode Settings"
 msgstr "パージモード設定"
 
-msgid "Standard Mode"
-msgstr "標準モード"
+msgid "Perform full purging with speed and temperature transition for the best print quality."
+msgstr "最適な印刷品質を得るためには、速度と温度変化を考慮した完全なパージ処理を実行します。"
 
-msgid "Performs full priming for the best print quality. Requires more material and time."
-msgstr "最高の造形品質を得るためにフルプライミングを行います。より多くの材料と時間が必要です。"
+msgid "Uses optimized purge temperature, multiplier and stronger extrusion for faster purging. May cause slight color mixing in some extreme cases."
+msgstr "最適化されたパージ温度、倍率、およびより強力な押出により、より高速なパージを実現します。極端な場合、わずかな色混じりが生じる可能性があります。"
 
 msgid "Prime Saving"
 msgstr "プライム節約"
@@ -16927,58 +17326,67 @@ msgid "Print Outcome: "
 msgstr "造形結果："
 
 msgid "Edit Mixed Filament"
-msgstr ""
+msgstr "混合フィラメントを編集"
 
 msgid "Effect Preview"
-msgstr ""
+msgstr "効果プレビュー"
 
 msgid "Select Mixed Materials"
-msgstr ""
+msgstr "混合材料を選択"
 
 msgid "+ Add Material"
-msgstr ""
+msgstr "+ 材料を追加"
 
 msgid "- Delete Material"
-msgstr ""
+msgstr "- 材料を削除"
 
 msgid "Ratio"
-msgstr ""
+msgstr "比率"
 
 msgid "Gradient Effect"
-msgstr ""
+msgstr "グラデーション効果"
+
+msgid "Enable per-part gradient effect"
+msgstr "パーツごとのグラデーション効果を有効化"
 
 msgid "Mixing Recommendations"
-msgstr ""
+msgstr "混合の推奨設定"
 
 msgid "-- Select --"
-msgstr ""
+msgstr "-- 選択 --"
 
 msgid "Gradient effect requires 'Mixed color sublayer' to be enabled. Enable it now?"
-msgstr ""
+msgstr "グラデーション効果を使用するには「混色サブレイヤー」を有効にする必要があります。有効にしますか？"
 
 msgid "Mixed Color Sublayer"
-msgstr ""
+msgstr "混色サブレイヤー"
 
 #, c-format, boost-format
 msgid "Slot %s (%s)"
-msgstr ""
+msgstr "スロット %s (%s)"
 
 msgid "cannot be mixed. Please select the same filament type."
-msgstr ""
+msgstr "混用はできません。同じ種類のフィラメントを選択してください。"
 
 msgid "Please select a filament for all components"
-msgstr ""
+msgstr "すべての構成要素にフィラメントを選択してください。"
 
 msgid "Cannot mix different filament types"
-msgstr ""
+msgstr "異なるフィラメント種類を混合できません。"
 
 msgid "Maximum 3 materials for mixing"
-msgstr ""
+msgstr "混合できる材料は最大3種類までです。"
 
 msgid "Maximum number of components reached"
-msgstr ""
+msgstr "構成要素の上限に達しました。"
 
 msgid "Remove the third material"
+msgstr "3つ目の材料を削除してください。"
+
+msgid "Material Ratio"
+msgstr ""
+
+msgid "Model Height"
 msgstr ""
 
 #: resources/data/hints.ini: [hint:How to use keyboard shortcuts]
@@ -17200,6 +17608,12 @@ msgstr ""
 "反り防止\n"
 "ABSなど反りやすい材料を印刷する場合、ヒートベッド温度を適切に上げることで反りの発生を抑えられることをご存知ですか？"
 
+#: resources/data/hints.ini: [hint:Filament Shrinkage]
+msgid ""
+"Filament Shrinkage\n"
+"Filaments such as %s have higher shrinkage rates, which may cause slight dimensional deviations after cooling and affect assembly fit. It is recommended to refer to the Wiki for shrinkage calibration to achieve more accurate print results."
+msgstr "フィラメントの収縮率：%sなどのフィラメントは収縮率が高いため、冷却後にわずかな寸法誤差が生じ、組み立て時の嵌合に影響を与える可能性があります。より正確な印刷結果を得るためには、Wiki を参照して収縮補正を行うことをお勧めします。"
+
 #: resources/data/helio_hints.ini: [hint: Run Nylon & PC (and other advanced
 #: materials) Like a Pro]
 msgid ""
@@ -17267,6 +17681,89 @@ msgid ""
 msgstr ""
 "一発成功の信頼性\n"
 "見守りの手間を減らし、より予測可能な造形を実現。例：PETG 部品を小規模ファームで運用する場合でも、「6時間目で失敗」といった不意打ちを避け、バッチを計画どおりに進められます。"
+
+#~ msgid "Spiral mode only works when wall loops is 1, support is disabled, clumping detection by probing is disabled, top shell layers is 0, sparse infill density is 0, timelapse type is traditional and smoothing wall speed in z direction is false."
+#~ msgstr "スパイラルモードが有効になるのは、以下の条件をすべて満たしている場合のみです：ウォールループが1、サポート無効、プロービングによるクラッピング検出が無効、トップシェル層が0、粗い充填密度が0、タイムラプスタイプが従来型、Z方向のウォール速度スムージングが無効であること。"
+
+#~ msgid "It is recommended to perform an mannual flow calibration for TPU filament on the 'Calibration' page. If 'Dynamic Flow Calibration' is set to Auto/On, the system will use the previous calibration value and skip the flow calibration process."
+#~ msgstr "TPUフィラメントの流量校正は、「キャリブレーション」ページで手動流量キャリブレーションを行うことを推奨します。「動的流量キャリブレーション」が自動／オンに設定されている場合、前回のキャリブレーション値が使用され、流量キャリブレーションプロセスはスキップされます。"
+
+#~ msgid "Pass 1"
+#~ msgstr "パス 1"
+
+#~ msgid "Flow rate test - Pass 1"
+#~ msgstr "流量テスト - パス 1"
+
+#~ msgid "Pass 2"
+#~ msgstr "パス 2"
+
+#~ msgid "Flow rate test - Pass 2"
+#~ msgstr "流量テスト - パス 2"
+
+#~ msgid "The localization tag of build plate is detected, and printing is paused if the tag is not in predefined range."
+#~ msgstr "ビルドプレートのローカライズタグが検出され、タグがあらかじめ定義された範囲にない場合は印刷が一時停止されます。"
+
+#~ msgid "The file contains polygons with more than 4 vertices."
+#~ msgstr "ファイルに4つ以上の頂点を持つポリゴンが含まれています。"
+
+#~ msgid "The file contains polygons with less than 2 vertices."
+#~ msgstr "ファイルに頂点が2つ未満のポリゴンが含まれています。"
+
+#~ msgid "Standard Mode"
+#~ msgstr "標準モード"
+
+#~ msgid "Performs full priming for the best print quality. Requires more material and time."
+#~ msgstr "最高の造形品質を得るためにフルプライミングを行います。より多くの材料と時間が必要です。"
+
+#~ msgid "non-manifold edges be caused by cut tool, do you want to fix it now?"
+#~ msgstr "カットツールによって非閉合エッジが発生しました。今すぐ修正しますか？"
+
+#~ msgid "Choose one or more files (3mf/step/stl/svg/obj/amf/usd*/abc/ply):"
+#~ msgstr "1つまたは複数のファイル（3mf/step/stl/svg/obj/amf/usd*/abc/ply）を選択します："
+
+#~ msgid "Choose one or more files (3mf/step/stl/svg/obj/amf):"
+#~ msgstr "ファイルを選択 (3mf/step/stl/svg/obj/amf)"
+
+#, c-format, boost-format
+#~ msgid "Error: %1$d non-manifold edge."
+#~ msgid_plural "Error: %1$d non-manifold edges."
+#~ msgstr[0] "エラー: %1$d の非多様体エッジ"
+
+#~ msgid "Remaining errors"
+#~ msgstr "残エラー"
+
+#, c-format, boost-format
+#~ msgid "%1$d non-manifold edge"
+#~ msgid_plural "%1$d non-manifold edges"
+#~ msgstr[0] "%1$dの非多様体エッジがあります"
+
+#~ msgid "If you want a specific AMS ID sequence, please disconnect all AMS after clicking 'Reset', and then reconnect them in the desired order."
+#~ msgstr "特定の AMS ID 順にしたい場合は、「リセット」をクリックした後、すべての AMS を一度切断し、希望する順番で再接続してください。"
+
+#, c-format, boost-format
+#~ msgid "High-shrinkage filament(s) detected: %s. These materials may cause dimensional deviation after cooling. If your model requires precise fitting or assembly, please refer to the Wiki guide for shrinkage testing."
+#~ msgstr "高収縮フィラメント（%s）が検出されました。これらの材料は冷却後に寸法ズレが発生する可能性があります。精密な嵌合や組み立てが必要な場合は、収縮テストに関するWikiガイドをご参照ください"
+
+#~ msgid "Unknown file format. Input file must have .stl, .obj, .amf(.xml) extension."
+#~ msgstr "ファイル形式が不明です。入力ファイルの拡張子は .stl、.obj、.amf（.xml）である必要があります。"
+
+#~ msgid "Shift+"
+#~ msgstr "Shift+"
+
+#~ msgid "There is a G-code script present in the current 3mf file, please verify the content of the script."
+#~ msgstr "現在の 3mf ファイルには G-code スクリプトが含まれています。内容を確認してください。"
+
+#~ msgid "The current firmware supports a maximum of 16 materials. You can either reduce the number of materials to 16 or fewer on the Preparation Page, or try updating the firmware. If you are still restricted after the update, please wait for subsequent firmware support."
+#~ msgstr "現在のファームウェアでは、最大16種類の材料まで対応しています。準備ページで材料数を16個以下に減らすか、ファームウェアのアップデートをお試しください。アップデート後も制限が続く場合は、今後のファームウェア対応をお待ちください。"
+
+#~ msgid "Don't remind me again"
+#~ msgstr "今後通知しない"
+
+#~ msgid "No further pop-up will appear. You can reopen it in 'Preferences'"
+#~ msgstr "これ以上ポップアップは表示されません。この設定は「設定」から更新できます。"
+
+#~ msgid "The filament grouping method for current plate is determined by the dropdown option at the slicing plate button."
+#~ msgstr "現在のプレートのフィラメントグループ化方法は、スライスプレートボタンのドロップダウンオプションによって決まります。"
 
 #~ msgctxt "FilamentTrack"
 #~ msgid "Left"
