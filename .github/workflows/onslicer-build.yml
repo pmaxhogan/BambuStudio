@@ -146,10 +146,16 @@ jobs:
             # One project per target; CMake's own helper projects are not among the names.
             $projects = Get-ChildItem build/tests/onslicer -Recurse -Filter *.vcxproj |
               Where-Object { $_.BaseName -notin "ALL_BUILD", "RUN_TESTS", "INSTALL", "ZERO_CHECK" }
+            # A run takes long, so show every problem at once: build all, test what there is.
+            $PSNativeCommandUseErrorActionPreference = $false
+            $failed = @()
             foreach ($project in $projects) {
               msbuild $project.FullName /m /p:Configuration=Release /p:Platform=x64 /v:minimal
+              if ($LASTEXITCODE -ne 0) { $failed += $project.BaseName }
             }
             ctest --test-dir build/tests/onslicer -C Release --output-on-failure --no-tests=error
+            if ($LASTEXITCODE -ne 0) { $failed += "ctest" }
+            if ($failed) { throw "Failed: $($failed -join ', ')" }
           }
 
       # The command line tool alone, to try it on a real PC. A full build has it in the app.
