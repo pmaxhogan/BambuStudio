@@ -2,6 +2,7 @@
 add_executable(onslicer_shell_tests
     ../../libslic3r/cut_mesh_catch_main.cpp
     test_bridge.cpp
+    test_native_dialog.cpp
     test_plain_log.cpp
     test_engine_host.cpp
     test_free_place.cpp
@@ -14,6 +15,9 @@ add_executable(onslicer_shell_tests
     ../../../onslicer/handoff/ForkSettings.cpp
     )
 target_link_libraries(onslicer_shell_tests PRIVATE test_common onslicer_shell)
+if (WIN32)
+    target_link_libraries(onslicer_shell_tests PRIVATE ole32 user32)
+endif ()
 add_dependencies(onslicer_shell_tests onslicer_stub_engine)
 target_compile_definitions(onslicer_shell_tests PRIVATE
     "ONSLICER_STUB_ENGINE=\"$<TARGET_FILE:onslicer_stub_engine>\""

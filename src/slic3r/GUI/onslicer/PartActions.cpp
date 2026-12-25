@@ -56,6 +56,8 @@ std::string why_not(Plater &plater, const HostMessage &message, const std::strin
     for (const auto &part : message.parts)
         if (!may_read(part.file))
             return "The file of a part is not beside the project.";
+    if (plater.is_background_process_slicing())
+        return "The app is slicing. Try again when it is done.";
     // It has an undo history of its own.
     if (plater.get_current_canvas3D()->get_canvas_type() == GLCanvas3D::CanvasAssembleView)
         return "Leave the assembly view first.";
@@ -65,6 +67,16 @@ std::string why_not(Plater &plater, const HostMessage &message, const std::strin
                 return "The parts of one object must have the same number of copies.";
     return {};
 }
+
+// An open tool keeps data of the old meshes, such as triangle numbers for painting, and some have an undo history of their
+// own. False: it does not close.
+static bool close_tool(Plater &plater)
+{
+    GLGizmosManager &tools = plater.canvas3D()->get_gizmos_manager();
+    tools.reset_all_states();
+    return tools.get_current_type() == GLGizmosManager::Undefined;
+}
+static const char *const CLOSE_TOOL = "Close the open tool first.";
 
 static const char *status_text(LinkStatus status)
 {
@@ -111,6 +123,12 @@ static json results_or_question(const std::string &project, const std::vector<::
 json reload_linked(Plater &plater, const HostMessage &message, const std::string &engine_folder)
 {
     const std::vector<std::string> folders{ fs::path(message.path).parent_path().string(), engine_folder };
+    if (!close_tool(plater)) {
+        std::vector<LinkOutcome> outcomes;
+        for (const auto &update : message.updates)
+            outcomes.push_back({ update.link_id, "failed", CLOSE_TOOL });
+        return ::Onslicer::apply_result_message(message.path, outcomes);
+    }
     std::vector<LinkUpdate> updates;
     for (const auto &update : message.updates)
         updates.push_back({ update.link_id, update.new_file, update.link.dump(), ::Onslicer::usable_old_file(update.old_file, folders) });
@@ -193,7 +211,8 @@ json add_parts(Plater &plater, const HostMessage &message)
 
     std::string error;
     size_t      at = 0;
-    plater.canvas3D()->get_gizmos_manager().reset_all_states();
+    if (!close_tool(plater))
+        return failed(0, CLOSE_TOOL);
     {
         Plater::TakeSnapshot snapshot(&plater, "Add parts from Onshape");
         try {
