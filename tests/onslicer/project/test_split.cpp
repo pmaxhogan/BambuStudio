@@ -1051,7 +1051,7 @@ TEST_CASE("A piece that an update leaves behind stays noted in its link", "[onsl
     const auto        make_it = [&](const std::string &name, bool piece, const std::string &links) {
         std::vector<FixtureObject> objects{ { "whole", { { File, both(8.f) } }, { place({ 60, 60, 4 }) } } };
         if (piece)
-            objects.push_back({ "part.stl_7", { { "part.stl_7", RT::box({ 0., 0., 0. }, { 20., 12., 8. }) } }, { place({ 60, 150, 4 }) } });
+            objects.push_back({ "part.stl_7", { { "part.stl_7", RT::box({ 0., 0., 0. }, { 20., 12., 8. }), Transform3d::Identity(), "normal_part", "", -1, false } }, { place({ 60, 150, 4 }) } });
         std::map<std::string, std::string> extra{ { LinkDataEntry, links }, { "Auxiliaries/Onshape/src/l_0.stl", read_file(folder.stl("l_0.stl", both(8.f), "kept")) } };
         return make_project(folder, name, objects, extra);
     };
