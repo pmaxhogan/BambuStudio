@@ -264,7 +264,8 @@ bool is_as_sliced(const Model &sliced, const std::set<ObjectID> &printed, const 
             return false;
         went = by;
         back.translation() -= by;
-        return back.isApprox(was.get_matrix(), 1e-9);
+        // Less than the G-code can say. The program rounds when it moves a plate.
+        return back.linear().isApprox(was.get_matrix().linear(), 1e-9) && (back.translation() - was.get_matrix().translation()).cwiseAbs().maxCoeff() < 5e-4;
     };
     for (const auto &[o, i] : on_plate) {
         if (o < 0 || size_t(o) >= now.objects.size() || i < 0 || size_t(i) >= now.objects[o]->instances.size())

@@ -300,7 +300,7 @@ TEST_CASE("One of several equal bodies did not move to the place of the next", "
     }
 }
 
-TEST_CASE("A flat part that moved and got longer: the result says how it was taken", "[recut][moved][flat]")
+TEST_CASE("A flat part that moved and got longer is asked about", "[recut][moved][flat]")
 {
     const auto plate = [](double from, double to, double holes) {
         indexed_triangle_set out = box({ from, 0., 0. }, { to, 200., 2. });
@@ -308,16 +308,24 @@ TEST_CASE("A flat part that moved and got longer: the result says how it was tak
             out = out - moved(its_make_cylinder(5., 4., PI / 18.), Vec3d(at.x() + holes, at.y(), at.z()));
         return out;
     };
-    std::optional<Vec3d> grew;
-    CHECK_FALSE(CR::frame_shift(plate(0., 200., 0.), plate(5., 215., 5.), {}, &grew));
+    // The user is asked, unless the caller wants to take it as grown.
+    std::optional<Vec3d>       grew;
+    const std::optional<Vec3d> by = CR::frame_shift(plate(0., 200., 0.), plate(5., 215., 5.), {}, &grew);
+    REQUIRE(by);
+    CHECK((*by - Vec3d(5., 0., 0.)).norm() < 0.03);
+    CHECK_FALSE(grew);
+    CR::Options as_grown;
+    as_grown.moved_clear_landed = 0.8;
+    CHECK_FALSE(CR::frame_shift(plate(0., 200., 0.), plate(5., 215., 5.), as_grown, &grew));
     REQUIRE(grew);
     CHECK((*grew - Vec3d(5., 0., 0.)).norm() < 0.03);
-    // Only longer: nothing to say.
-    for (const auto &now : { plate(0., 210., 0.), plate(-10., 200., 0.) }) {
-        grew.reset();
-        CHECK_FALSE(CR::frame_shift(plate(0., 200., 0.), now, {}, &grew));
-        CHECK_FALSE(grew);
-    }
+    // Only longer at one end: nothing to ask or to say.
+    for (const CR::Options &options : { CR::Options(), as_grown })
+        for (const auto &now : { plate(0., 210., 0.), plate(-10., 200., 0.) }) {
+            grew.reset();
+            CHECK_FALSE(CR::frame_shift(plate(0., 200., 0.), now, options, &grew));
+            CHECK_FALSE(grew);
+        }
 }
 
 TEST_CASE("A plane that follows the part is exactly where it was in the part", "[recut][moved][exact]")
