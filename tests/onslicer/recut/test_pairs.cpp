@@ -122,3 +122,46 @@ TEST_CASE("Pairs of old and new parts: level, fit and a new cut as reference", "
         }
     }
 }
+
+// Splits the old file and prints what a plan for the new one says, with and without Options::pair_bodies, in both directions.
+TEST_CASE("Pairs of old and new parts: what became of the bodies", "[recut][pairs][pairs_split]")
+{
+    const char *root = std::getenv("RECUT_PAIRS");
+    if (!root || !*root) {
+        std::printf("skipped: RECUT_PAIRS is not set\n");
+        return;
+    }
+    const char *only = std::getenv("RECUT_PAIRS_ONLY");
+    for (const auto &entry : boost::filesystem::directory_iterator(root)) {
+        const std::string pair = entry.path().filename().string();
+        if (only && pair != only)
+            continue;
+        for (const bool back : { false, true }) {
+            auto read = [&entry](const char *name) {
+                TriangleMesh mesh;
+                REQUIRE(mesh.ReadSTLFile((entry.path() / name).string().c_str()));
+                return mesh.its;
+            };
+            const indexed_triangle_set was = read(back ? "new.stl" : "old.stl"), is = read(back ? "old.stl" : "new.stl");
+            if (its_split(was).size() < 2)
+                continue;
+            Project      project;
+            ModelObject *object = project.import("part", { was });
+            project.split(object);
+            if (!project.recorded.can_refresh) {
+                std::printf("split %s%s not recorded\n", pair.c_str(), back ? " back" : "");
+                continue;
+            }
+            for (const bool same_part : { false, true }) {
+                CR::Options off, on;
+                off.same_part = on.same_part = same_part;
+                off.pair_bodies              = false;
+                const CR::RefreshPlan a = CR::plan_refresh(project.model, project.recipe, { { "part#0", is } }, off), b = CR::plan_refresh(project.model, project.recipe, { { "part#0", is } }, on);
+                const auto            count = [](const CR::RefreshPlan &plan, CR::Reason reason) { return std::count_if(plan.findings.begin(), plan.findings.end(), [reason](const CR::Finding &f) { return f.reason == reason; }); };
+                std::printf("split %s%s same_part %d bodies %zu -> %zu, level %s -> %s, gone %d added %zu, replaced %zu, likely %d\n", pair.c_str(), back ? " back" : "", int(same_part), its_split(was).size(),
+                            its_split(is).size(), CR::to_string(a.level), CR::to_string(b.level), int(count(a, CR::Reason::BodyGone)), a.new_bodies.size(), b.replaced.size(),
+                            int(std::count_if(b.replaced.begin(), b.replaced.end(), [](const CR::ReplacedBody &r) { return r.likely; })));
+            }
+        }
+    }
+}
