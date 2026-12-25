@@ -1,7 +1,7 @@
 #ifndef slic3r_GUI_onslicer_RecutGui_hpp_
 #define slic3r_GUI_onslicer_RecutGui_hpp_
 
-// Records cuts, and makes "Reload from disk" work for the pieces. Everything that is not about windows, the
+// Records cuts and splits, and makes "Reload from disk" work for the pieces. Everything that is not about windows, the
 // scene or the undo stack is in libslic3r/onslicer. Each function is called from one line of upstream code.
 
 #include "libslic3r/Model.hpp"
@@ -23,6 +23,26 @@ void note_cut(const ModelObject &object, int instance, const Transform3d &cut_ma
 // Plater::apply_cut_object_to_model(), while the object that was cut is still in the project. Never fails: a cut
 // that cannot be recorded is just not recorded.
 void record_cut(Plater &plater, size_t object, const ModelObjectPtrs &pieces);
+
+// ObjectList::split(), around ModelVolume::split(): keeps a copy of the part, and records the split when it goes away.
+class SplitRecorder
+{
+public:
+    SplitRecorder(Plater &plater, const ModelVolume &volume);
+    ~SplitRecorder();
+    SplitRecorder(const SplitRecorder &) = delete;
+    SplitRecorder &operator=(const SplitRecorder &) = delete;
+
+private:
+    Plater &               m_plater;
+    std::unique_ptr<Model> m_before;
+    ModelObject *          m_object;
+    size_t                 m_index { 0 };
+};
+
+// Plater::priv::split_object(), after the snapshot and while the object is still in the project. `pieces` are the new
+// objects, before they are copied into the project.
+void record_split_objects(Plater &plater, const ModelObject &before, const ModelObjectPtrs &pieces);
 
 // Plater::priv::can_reload_from_disk(). False: let the normal check decide.
 bool can_reload(const Model &model, const Selection &selection);
