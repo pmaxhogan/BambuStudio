@@ -1,5 +1,6 @@
 #include "UpdateActions.hpp"
 
+#include "Shell.hpp"
 #include "onslicer/handoff/ForkSettings.hpp"
 #include "onslicer/process/Process.hpp"
 #include "onslicer/update/Update.hpp"
@@ -48,14 +49,6 @@ wxWindow *parent() { return wxGetApp().mainframe; }
 void show_message(const wxString &text, long style) { MessageDialog(parent(), text, SLIC3R_APP_FULL_NAME, style | wxOK).ShowModal(); }
 
 wxString with_release_page(const wxString &text) { return text + "\n\n" + _L("You can also get the new version from the release page:") + "\n" + RELEASE_PAGE; }
-
-bool a_dialog_is_open()
-{
-    for (wxWindow *window : wxTopLevelWindows)
-        if (const wxDialog *dialog = dynamic_cast<wxDialog *>(window); dialog && dialog->IsModal())
-            return true;
-    return false;
-}
 
 class UpdateDialog : public DPIDialog
 {

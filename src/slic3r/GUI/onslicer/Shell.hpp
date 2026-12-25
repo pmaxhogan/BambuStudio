@@ -6,6 +6,8 @@
 #include <string>
 
 class Notebook;
+class wxSizer;
+class wxWindow;
 
 namespace Slic3r { namespace GUI {
 
@@ -28,6 +30,12 @@ bool select_shared_presets(GUI_App &app);
 // True when the preset folder is the one of the stock app. Then only the stock app may sync it with the cloud: a sync
 // deletes the files of presets that it does not find there, and two apps must not do that in one folder.
 bool presets_are_shared();
+
+// The row for the preferences that turns sharing on or off. It counts from the next start on.
+wxSizer *create_sharing_row(wxWindow *parent);
+
+// A dialog waits for the user, or the app is busy with a project. Nothing else may change the project or load one then.
+bool a_dialog_is_open();
 
 // Adds the Onshape tab behind the tabs that are there. In the G-code viewer it does nothing.
 void add_onshape_tab(Notebook *tabs);

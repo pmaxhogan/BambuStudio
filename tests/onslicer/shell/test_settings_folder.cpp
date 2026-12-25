@@ -5,6 +5,7 @@
 
 #include <boost/filesystem.hpp>
 
+#include "onslicer/handoff/ForkSettings.hpp"
 #include "onslicer/shell/SettingsFolder.hpp"
 
 namespace fs = boost::filesystem;
@@ -51,6 +52,49 @@ TEST_CASE("Settings mode: only the exact word shares", "[settings]")
     CHECK(parse_settings_mode("own", SettingsMode::Shared) == SettingsMode::Own);
     CHECK(parse_settings_mode("Shared", SettingsMode::Shared) == SettingsMode::Own);
     CHECK(parse_settings_mode("1", SettingsMode::Shared) == SettingsMode::Own);
+}
+
+TEST_CASE("Sharing is off until the user turns it on", "[settings]")
+{
+    TempRoot                          root;
+    const SettingsFolders             folders = folders_in(root);
+    const Slic3r::Onslicer::ForkSettings settings(folders.own);
+    CHECK(chosen_settings_mode(folders.own, SettingsMode::Own) == SettingsMode::Own); // no file
+    REQUIRE(settings.set("handoff", "target", "ask"));
+    CHECK(chosen_settings_mode(folders.own, SettingsMode::Own) == SettingsMode::Own); // no such key
+    REQUIRE(settings.set(share_setting_section(), share_setting_key(), true));
+    CHECK(chosen_settings_mode(folders.own, SettingsMode::Own) == SettingsMode::Shared);
+    REQUIRE(settings.set(share_setting_section(), share_setting_key(), false));
+    CHECK(chosen_settings_mode(folders.own, SettingsMode::Shared) == SettingsMode::Own);
+    write(settings.file(), "{\"settings\": {\"share_with_stock\": \"yes\"}}");
+    CHECK(chosen_settings_mode(folders.own, SettingsMode::Own) == SettingsMode::Own);
+    write(settings.file(), "{broken");
+    CHECK(chosen_settings_mode(folders.own, SettingsMode::Own) == SettingsMode::Own);
+}
+
+TEST_CASE("The whole start, with the user's choice", "[settings]")
+{
+    // Not the folder of a real installation: the names below are made up in a temporary folder.
+    TempRoot              root;
+    const SettingsFolders folders = folders_in(root);
+    write(folders.stock / "BambuStudio.conf", "{\"app\": {\"units\": \"1\"}}");
+    fs::create_directories(folders.stock / "user" / "default");
+    const std::string stock = folders.stock.string();
+
+    CHECK(prepare_settings_folder(stock) == folders.own.string());
+    CHECK_FALSE(presets_are_linked());
+    CHECK_FALSE(fs::exists(folders.own / "BambuStudio.conf"));
+
+    REQUIRE(Slic3r::Onslicer::ForkSettings(folders.own).set(share_setting_section(), share_setting_key(), true));
+    prepare_settings_folder(stock);
+    CHECK(presets_are_linked());
+    CHECK(shared_preset_folder() == "default");
+    CHECK(json::parse(read(folders.own / "BambuStudio.conf"))["app"]["units"] == "1");
+
+    REQUIRE(Slic3r::Onslicer::ForkSettings(folders.own).set(share_setting_section(), share_setting_key(), false));
+    prepare_settings_folder(stock);
+    CHECK_FALSE(presets_are_linked());
+    CHECK(fs::is_directory(folders.stock / "user" / "default"));
 }
 
 TEST_CASE("The fork's folder sits next to the stock app's", "[settings]")
@@ -190,6 +234,8 @@ TEST_CASE("Settings that belong to one app are never imported", "[settings]")
                        { "associate_3mf", true },
                        { "preset_folder", "123" },
                        { "window_mainframe", "0;0" },
+                       { "enable_webview_devtools", true },
+                       { "internal_developer_mode", true },
                        { "units", "1" } } },
                    { "recent_projects", { { "001", "a.3mf" } } },
                    { "upgrade", { { "version", "2" } } } };
@@ -197,7 +243,8 @@ TEST_CASE("Settings that belong to one app are never imported", "[settings]")
     CHECK(own["app"]["version"] == "9");
     CHECK(own["app"]["last_backup_path"] == "mine");
     CHECK(own["app"]["units"] == "1");
-    for (const char *key : { "slicer_uuid", "installed_networking", "update_network_plugin", "associate_3mf", "preset_folder", "window_mainframe" })
+    for (const char *key : { "slicer_uuid", "installed_networking", "update_network_plugin", "associate_3mf", "preset_folder", "window_mainframe",
+                             "enable_webview_devtools", "internal_developer_mode" })
         CHECK_FALSE(own["app"].contains(key));
     CHECK_FALSE(own.contains("recent_projects"));
     CHECK_FALSE(own.contains("upgrade"));

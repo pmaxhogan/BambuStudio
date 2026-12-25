@@ -38,6 +38,7 @@
 #endif //__WINDOWS__
 #include "libslic3r/Log.hpp"
 #include "onslicer/HandoffActions.hpp" // fork code
+#include "onslicer/Shell.hpp" // fork code
 
 namespace Slic3r { namespace GUI {
 
@@ -1547,6 +1548,7 @@ wxWindow *PreferencesDialog::create_general_tab()
 
     sizer->Add(create_item_title("Onslicer", scrolled, ""), wxSizerFlags().Expand().Border(wxTOP, FromDIP(24))); // fork code
     sizer->Add(wrap_option_row(scrolled, Onslicer::create_target_row(scrolled, [] { wxGetApp().mainframe->set_print_button_to_default(MainFrame::ePrintPlate); })), flags); // fork code
+    sizer->Add(wrap_option_row(scrolled, Onslicer::create_sharing_row(scrolled)), flags); // fork code
     scrolled->SetSizer(sizer);
     scrolled->FitInside();
     return scrolled;
