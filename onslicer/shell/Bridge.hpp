@@ -58,6 +58,7 @@ struct UpdateCount
 {
     int                        total = 0;
     std::map<std::string, int> projects;
+    int                        to_front = 0; // higher than last time: show the app and the tab
 };
 // The answer of the engine to GET /api/host/status. False when it is something else.
 bool parse_update_count(const std::string &text, UpdateCount &count);
