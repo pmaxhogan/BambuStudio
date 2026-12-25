@@ -73,6 +73,7 @@ using namespace std::literals::string_view_literals;
 
 #include <assert.h>
 #include <libslic3r/GCode/Smoothing.hpp>
+#include "libslic3r/onslicer/GCodeName.hpp" // fork code
 #include <libslic3r/GCode/CoolingBuffer.hpp>
 
 namespace Slic3r {
@@ -4595,7 +4596,7 @@ namespace Skirt {
 } // namespace Skirt
 
 inline std::string get_instance_name(const PrintObject* object, size_t inst_id) {
-    auto obj_name = object->model_object()->name;
+    auto obj_name = ::Onslicer::gcode_name(object->model_object()->name); // fork code
     // replace space in obj_name with '-'
     std::replace(obj_name.begin(), obj_name.end(), ' ', '_');
 
