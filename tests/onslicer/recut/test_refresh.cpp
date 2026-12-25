@@ -690,3 +690,43 @@ TEST_CASE("A journal from another build is read as far as it is safe", "[recut][
     CHECK_FALSE(CR::from_json(with("\"version\":0", "\"version\":3")));
     CHECK_FALSE(CR::from_json(with("\"id\":\"", "\"id\":\"../../x")));
 }
+
+TEST_CASE("Bodies that touch are cut, recorded and refreshed", "[recut][plan]")
+{
+    // A rod in a groove that fits: both bodies have the same points where they touch.
+    auto part = [](double y1) {
+        indexed_triangle_set rod = its_make_cylinder(7., 35., PI / 12.);
+        its_transform(rod, rotation_to(Vec3d::UnitX()));
+        rod = moved(rod, Vec3d(10., 21., 15.));
+        return together(box({ 0., 0., 0. }, { 60., y1, 18. }) - rod, rod);
+    };
+    const indexed_triangle_set old_part = part(30.), new_part = part(33.);
+    REQUIRE(its_num_open_edges(old_part) == 0);
+    REQUIRE(CR::split_solid(old_part).size() == 2);
+    Cut30 c({ old_part });
+    size_t stock_open = 0;
+    for (const ModelObject *o : c.pieces)
+        stock_open += its_num_open_edges(o->volumes[0]->mesh().its);
+    CHECK(stock_open > 0); // otherwise this tests nothing
+    REQUIRE(c.project.recorded.can_refresh);
+    CHECK(c.plan(old_part).has(Reason::Unchanged));
+
+    const CR::RefreshPlan plan = c.plan(new_part);
+    CHECK_FALSE(plan.has(Reason::PieceEdited));
+    CHECK_FALSE(plan.has(Reason::PieceNotClosed));
+    REQUIRE(plan.can_apply());
+    REQUIRE(plan.pieces.size() == 2);
+    double volume = 0.;
+    for (const CR::PiecePlan &p : plan.pieces) {
+        CHECK(its_num_open_edges(p.mesh) == 0);
+        volume += CR::mesh_volume(p.mesh);
+    }
+    CHECK(volume == Approx(CR::mesh_volume(new_part)));
+    REQUIRE(c.apply(plan).ok);
+
+    // And once more from there.
+    const CR::RefreshPlan next = c.plan(part(35.));
+    CHECK_FALSE(next.has(Reason::PieceEdited));
+    CHECK_FALSE(next.has(Reason::StockCutBroken));
+    CHECK(next.can_apply());
+}
