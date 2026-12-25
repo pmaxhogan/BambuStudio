@@ -944,7 +944,7 @@ const UserPathLayout &user_path_layout()
 #ifdef _WIN32
         const char *env = std::getenv("USERPROFILE");
     #if BBL_RELEASE_TO_PUBLIC
-        const size_t suffix_len = strlen("\\AppData\\Roaming\\BambuStudio\\user");
+        const size_t suffix_len = strlen("\\AppData\\Roaming\\Onslicer\\user");
     #else
         const size_t suffix_len = BBL_INTERNAL_TESTING == 1 ? strlen("\\AppData\\Roaming\\BambuStudioInternal\\user") :
                                                               strlen("\\AppData\\Roaming\\BambuStudioBeta\\user");
@@ -952,7 +952,7 @@ const UserPathLayout &user_path_layout()
 #elif __APPLE__
         const char *env = std::getenv("HOME");
     #if BBL_RELEASE_TO_PUBLIC
-        const size_t suffix_len = strlen("/Library/Application Support/BambuStudio/user");
+        const size_t suffix_len = strlen("/Library/Application Support/Onslicer/user");
     #else
         const size_t suffix_len = BBL_INTERNAL_TESTING == 1 ? strlen("/Library/Application Support/BambuStudioInternal/user") :
                                                               strlen("/Library/Application Support/BambuStudioBeta/user");
