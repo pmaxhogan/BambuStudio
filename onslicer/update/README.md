@@ -16,7 +16,8 @@ Nothing is exchanged, and the next start says why, when
 - another window of the app is open, or any other program from the app's folder still runs a minute after the app has quit.
   Only in the second case the app opens again;
 - the app's folder has files that are not on the list that came with that version (below). They belong to the user, and
-  an update would take them away. This is checked before the download and again right before the exchange;
+  an update would take them away. This is checked before the download and again right before the exchange. The list has
+  only names: a file that came with the app and that the user edited is replaced, as with any updater;
 - the package has another build in it than the manifest says, no complete list of its files, or a link that leads out.
 
 If other programs keep the folders locked so that neither version can be put in its place, a message names the folder
@@ -59,7 +60,6 @@ reads or changes anything of a printer. `onslicer-updater --version` prints its 
 - A version that starts but hangs is left alone. When it ends without having come up, the old one returns.
 - A version that comes up once and later always ends before its main window cannot offer the way back. The old version is
   then still in `.onslicer-update/new`.
-- A file that came with the app and that the user changed is replaced.
 - The app must be in a folder that the user can write to.
 
 ## Measured on macOS 27.2, arm64, app signed ad hoc
