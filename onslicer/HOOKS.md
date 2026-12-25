@@ -1,10 +1,17 @@
 # Changes to upstream files
 
-One row per change that this branch makes in an upstream file. All other code is in new files. After an upstream
-merge, check that every change is still there and still in the same place in its function.
+One row per change that the fork makes in an upstream file. All other code is in new files. After an upstream
+merge, check that every change is still there and still in the same place in its function. CI fails when an
+upstream file differs from the merged upstream tag and is not listed here (`onslicer/ci/check-hooks.sh`).
 
 | File | Function | Change | Why |
 |---|---|---|---|
+| deps/CMakeLists.txt | - | `CMAKE_OSX_DEPLOYMENT_TARGET` is only set when it is not given | `BuildMac.sh -t 11.0` must reach the deps: Xcode 27 rejects the 10.15 that upstream forces. Drop it when upstream fixes this. |
+| deps/FREETYPE/FREETYPE.cmake | - | passes the deployment target to the script below | Same reason. |
+| deps/FREETYPE/strip_libfreetype_zlib.sh | - | links with the given deployment target | Same reason. |
+| tests/CMakeLists.txt | - | `target_link_options(test_common INTERFACE "LINKER:-dead_strip")` on macOS | Without it the headless tests do not link on macOS. |
+| tests/CMakeLists.txt | - | `add_subdirectory(onslicer)` | Tests of the fork's code. |
+| src/libslic3r/CMakeLists.txt | - | `include(onslicer/sources.cmake)` | Adds src/libslic3r/onslicer to the library. Before add_library(). |
 | CMakeLists.txt | end of file | `include(onslicer/shell/identity.cmake)` | Bundle id, names, icons and the Windows exe name. Needs the targets, so it comes last. |
 | src/libslic3r/libslic3r.h | - | `SLIC3R_APP_FULL_NAME "Onslicer"` | Name in dialog titles and the About box. SLIC3R_APP_NAME and SLIC3R_APP_KEY stay, because project files and G-code depend on them. |
 | src/libslic3r/utils.cpp | user_path_layout | `Onslicer/user` in the macOS and Windows folder names | The log masks the user id by its position in the path. |
