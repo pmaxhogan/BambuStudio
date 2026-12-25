@@ -39,6 +39,20 @@ SourcePath find_source_file(const std::string &project_file, const std::string &
 // the part was read from there, but only if this program opened that file, now or, by `known`, earlier. Any other path
 // comes from a project, and a cut does not say that it opens files: of that only the name counts, beside the project.
 std::string file_of_part(const std::string &input_file, const std::string &project_file, const std::map<std::string, std::string> &known = {});
+// The paths that this computer remembers, for example in the settings of the app. They are not in the project, where
+// they would be nobody's business. By project and part: two projects can start from the same file and go separate ways.
+struct PathMemory
+{
+    std::function<std::string(const std::string &key)>                    get; // empty: nothing is known
+    std::function<void(const std::string &key, const std::string &path)>  set;
+};
+// For the named solids of the recipe. A path is remembered when a cut was recorded with it, and when the user picked it
+// and the reload was done or found nothing to do. After that the project does not ask for it again.
+void remember_path(const PathMemory &memory, const Journal &journal, const std::vector<int> &solids, const std::string &path);
+// find_source_file() with the path that is remembered for these solids. When it finds nothing, the user has to be asked.
+SourcePath find_source_file(const PathMemory &memory, const std::string &project_file, const Journal &journal, const std::string &source, const std::vector<int> &solids);
+// All sources of the recipe that can be found without asking, by name. For sources_at_cut() and file_of_part().
+std::map<std::string, std::string> known_paths(const PathMemory &memory, const std::string &project_file, const Journal &journal);
 bool       is_beside(const std::string &project_file, const std::string &path);
 bool       is_full_path_of_file(const std::string &path);
 
