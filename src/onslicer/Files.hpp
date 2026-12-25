@@ -1,6 +1,7 @@
 #ifndef ONSLICER_FILES_HPP
 #define ONSLICER_FILES_HPP
 
+#include <functional>
 #include <string>
 
 namespace Onslicer {
@@ -27,6 +28,7 @@ struct SaveOptions
 {
     std::string backup_folder; // empty = .onslicer/backups beside the project
     int         keep_backups = 5; // older ones that this function made for the same project are deleted; 0 = keep all
+    std::function<void()> before_replace; // for tests
 };
 
 // Puts a finished file, which must be in the same folder, in the place of the project. Keeps a copy of the old

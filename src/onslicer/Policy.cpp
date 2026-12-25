@@ -34,6 +34,8 @@ void Policy::apply(const Json &values)
             bed = one_of(name, value, { "keep", "leave" });
         else if (name == "moved")
             moved = one_of(name, value, { "ask", "follow", "stay" });
+        else if (name == "unsure")
+            unsure = one_of(name, value, { "ask", "apply", "skip" });
         else if (name == "old_center")
             old_center = one_of(name, value, { "refuse", "stored", "geometry" });
         else if (name == "embed_sources") {
@@ -56,6 +58,8 @@ void Policy::apply(const Json &values)
             grown_share = number(name, value);
         else if (name == "min_fit")
             min_fit = number(name, value);
+        else if (name == "clear_change")
+            clear_change = number(name, value);
         else if (name == "volume_change")
             volume_change = number(name, value);
         else if (name == "spacing")
@@ -107,6 +111,7 @@ Json Policy::to_json() const
     Json out{ { "paint", paint },
               { "bed", bed },
               { "moved", moved },
+              { "unsure", unsure },
               { "old_center", old_center },
               { "embed_sources", embed_sources },
               { "mesh_tolerance", mesh_tolerance },
@@ -117,6 +122,7 @@ Json Policy::to_json() const
               { "vote_margin", vote_margin },
               { "grown_share", grown_share },
               { "min_fit", min_fit },
+              { "clear_change", clear_change },
               { "volume_change", volume_change },
               { "spacing", spacing },
               { "cut_new_bodies", cut_new_bodies },
@@ -140,6 +146,7 @@ const std::map<std::string, std::string> &Findings::default_levels()
             { "project-open", "refuse" },         // a running Bambu Studio has the project open
             { "cut-part", "refuse" },             // a piece of a cut whose cut is not known
             { "cut-record-unreadable", "refuse" },
+            { "cut-skipped", "warn" },            // the answer was not to touch this part
             { "connectors-unchecked", "warn" },   // of a cut that was read off the pieces
             { "split-part", "refuse" },           // a body of a mesh that was split, which would become the whole mesh
             { "split-part-left", "warn" },        // the same, but it was not asked for and stays as it is
@@ -171,6 +178,9 @@ const std::map<std::string, std::string> &Findings::default_levels()
             out[cut_code(reason)]    = level == Recut::Level::Refuse ? "refuse" : level == Recut::Level::Warn ? "warn" : "info";
         }
         out[cut_code(Recut::Reason::PartMoved)] = "info"; // like moved-in-file
+        // See Policy::unsure; somebody has decided.
+        for (const Recut::Reason reason : { Recut::Reason::LargeChange, Recut::Reason::InferredAmbiguous })
+            out[cut_code(reason)] = "warn";
         return out;
     }();
     return levels;
@@ -179,7 +189,7 @@ const std::map<std::string, std::string> &Findings::default_levels()
 const std::vector<Recut::Reason> &cut_reasons()
 {
     using R = Recut::Reason;
-    static const std::vector<R> reasons{ R::ContourCut,      R::SelfCheckFailed, R::AnchorNotSupported, R::AnchorUndecided, R::InferredCut,     R::InferredAmbiguous, R::StockCutBroken,  R::AnotherPart, R::SurfaceChanged,
+    static const std::vector<R> reasons{ R::ContourCut,      R::SelfCheckFailed, R::AnchorNotSupported, R::AnchorUndecided, R::InferredCut,     R::InferredAmbiguous, R::StockCutBroken,  R::AnotherPart, R::LargeChange, R::SurfaceChanged,
                                          R::PartMoved,       R::PartGrew,        R::NewBodies,       R::BodyMissing,        R::SourceNotClosed, R::OldSourceMissing, R::PieceEdited,      R::PieceAmbiguous,  R::PieceMissing,
                                          R::PieceEmpty,      R::PieceNotClosed,  R::SectionOutline,     R::SectionChanged,  R::ShellCount,      R::VolumeChanged,     R::ConnectorSticksOut, R::ConnectorNearEdge };
     return reasons;

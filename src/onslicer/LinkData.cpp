@@ -211,6 +211,16 @@ void LinkData::set_applied(int link, const Json &fingerprint, const Vec3d &cente
     applied["src_entry"]  = source_entry.empty() ? Json() : Json(source_entry);
 }
 
+void LinkData::restore(int link, const LinkData &before)
+{
+    const int old = before.find_key(id(link));
+    if (old >= 0)
+        this->link(link) = before.m_data.at("links").at(size_t(old));
+    else
+        for (const char *key : { "sig", "sig16", "mid", "exported_at", "applied_at", "by" })
+            object_at(this->link(link), "applied")[key] = nullptr;
+}
+
 void LinkData::bind(int link, const std::vector<PartRef> &parts)
 {
     Json guids = Json::array(), names = Json::array();

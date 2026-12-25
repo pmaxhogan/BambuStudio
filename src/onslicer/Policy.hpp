@@ -24,6 +24,9 @@ struct Policy
     // A part that was moved as a whole inside its file. A whole part "follow"s on the plate, or it "stay"s where it is.
     // The plane of a cut "follow"s the part, or it "stay"s where it was in the file. "ask" stops with both results.
     std::string moved = "ask";
+    // A part that changed so much, or a cut that is so ambiguous, that the cut may end up in the wrong place: "apply" it
+    // as well as possible, "skip" the part, or "ask".
+    std::string unsure = "ask";
     // What to do when the old position of a part in its file can not be proved, because there is no old mesh file
     // and the position in the project does not fit the new file: "refuse", trust the "stored" position, or take the
     // one that fits the "geometry".
@@ -38,6 +41,7 @@ struct Policy
     double vote_margin    = 0.1;  // and by how much it must beat the next best place
     double grown_share    = 0.02; // a part did not move but grew, when this much of its surface across the move stayed
     double min_fit        = 0.7;  // below this it is another part
+    double clear_change   = 0.25; // a part that was only stretched, by up to this along each axis, did not change much
     double volume_change  = 0.5;  // relative
     double spacing        = 5;    // mm between new parts, and to the edge of the plate
     // Parts that were cut. min_fit and volume_change count for them too.

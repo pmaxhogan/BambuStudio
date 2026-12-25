@@ -67,8 +67,6 @@ TEST_CASE("Comparing meshes", "[onslicer][geometry]")
     const auto found = displacements(a, bracket(60, 10, { 4.123f, 5, 7 }), {}, 1e-3);
     REQUIRE_FALSE(found.empty());
     CHECK(found.front().by.x() == Approx(1.123).margin(1e-4));
-    CHECK(surface_fit(a, a, Vec3d::Zero()) == Approx(1));
-    CHECK(surface_fit(a, a, { 0, 0, 30 }) < 0.3);
 }
 
 TEST_CASE("Every reason of the cuts has a level", "[onslicer][policy]")

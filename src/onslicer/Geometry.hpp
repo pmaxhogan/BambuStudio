@@ -52,16 +52,6 @@ struct Displacement
 };
 std::vector<Displacement> displacements(const indexed_triangle_set &a, const indexed_triangle_set &b, const std::vector<Slic3r::Vec3d> &guesses, double tolerance);
 
-// Share of the surface of one mesh within 2 percent of the part size of the other one; the lower of both directions.
-// Low for another part, a turned export or a wrong unit.
-double surface_fit(const indexed_triangle_set &a, const indexed_triangle_set &b, const Slic3r::Vec3d &shift);
-
-// a lies at a + shift in b, or most of it at a + shift + move. Tells a part that moved from one that grew on one side:
-// the share of the surface across the move that is still at a + shift, facing the same way. Surface along the move
-// says nothing, because it slides on itself. Zero when both ends of the part moved: then the surface that is still
-// there belongs to a pattern, such as a row of ribs that moved by the distance between two of them.
-double stayed_across(const indexed_triangle_set &a, const indexed_triangle_set &b, const Slic3r::Vec3d &shift, const Slic3r::Vec3d &move, double tolerance);
-
 } // namespace Onslicer
 
 #endif

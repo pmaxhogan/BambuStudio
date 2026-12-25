@@ -138,6 +138,7 @@ struct MeshChange
 
     Vec3d       old_center = Vec3d::Zero();
     std::string old_center_from;
+    double      fit        = 1;
     bool        same_shape = false;
     bool        write_mesh = false;
     bool        write_center = false; // only the position that the project remembers is wrong
@@ -186,6 +187,13 @@ public:
             entry["sticks_out"] = d.sticks_out;
             out["dropped_connectors"].push_back(entry);
         }
+        out["cuts"]     = Json::array();
+        for (const CutSummary &solid : m_cuts.solids)
+            if (!m_findings.asks())
+                out["cuts"].push_back(cut_json(solid));
+        out["skipped"] = Json::array();
+        for (const std::string &file : m_cuts.skipped)
+            out["skipped"].push_back(link_and_file(file));
         out["added"]    = Json::array();
         out["policy"]   = m_policy.to_json();
         out["findings"] = m_findings.json();
@@ -194,11 +202,11 @@ public:
         else if (m_findings.refused())
             out["status"] = "refused";
         else if (m_findings.asks()) {
-            const Json question = decision(), &stay = question["choices"]["stay"];
-            if (stay["status"] == "refused" && question["choices"]["follow"]["status"] == "refused") {
+            const Json question = decision(), &choices = question["choices"], &first = choices.front();
+            if (std::all_of(choices.begin(), choices.end(), [](const Json &choice) { return choice["status"] == "refused"; })) {
                 // There is nothing to choose.
-                for (const char *key : { "status", "parts", "objects", "added", "findings" })
-                    out[key] = stay[key];
+                for (const char *key : ChoiceKeys)
+                    out[key] = first[key];
                 m_refused_either_way = true;
             } else {
                 out["status"]   = "needs-decision";
@@ -333,7 +341,7 @@ private:
             return false;
         const int         link = m_links.find({ part.uuid, part.name });
         const std::string file = known ? recorded->second : link >= 0 ? m_links.id(link) : source.name;
-        m_selected_pieces.push_back({ o, p, marked });
+        m_selected_pieces.push_back({ o, p, marked, file });
         if (!known) {
             if (!old)
                 if (const std::optional<EmbeddedSource> embedded = embedded_source(m_project, m_links, part)) {
@@ -368,6 +376,9 @@ private:
             m_findings.add("cut-record-unreadable", "the record of the cuts is damaged or was written by a newer version");
         else if (!m_cut_files.empty())
             m_cuts = refresh_cuts(m_path, m_project, m_cut_files, m_unrecorded, m_policy, m_findings);
+        const std::set<std::string> &skipped = m_cuts.skipped;
+        m_cut_files.erase(std::remove_if(m_cut_files.begin(), m_cut_files.end(), [&](const CutFile &file) { return skipped.count(file.name) > 0; }), m_cut_files.end());
+        m_selected_pieces.erase(std::remove_if(m_selected_pieces.begin(), m_selected_pieces.end(), [&](const SelectedPiece &s) { return skipped.count(s.file) > 0; }), m_selected_pieces.end());
 
         std::set<MeshKey> keys;
         for (const CutPiece &piece : m_cuts.pieces)
@@ -410,9 +421,15 @@ private:
         }
         if (m_cuts.refused || m_cuts.asks || (m_record.present && !m_record.readable))
             return; // there are no pieces to look at
-        for (const SelectedPiece &s : m_selected_pieces)
+        for (const SelectedPiece &s : m_selected_pieces) {
+            const auto solid = std::find_if(m_cuts.solids.begin(), m_cuts.solids.end(), [&s](const CutSummary &c) { return c.file == s.file; });
+            if (solid != m_cuts.solids.end() && solid->details["size_after"].is_null()) {
+                m_findings.add("cut-piece-empty", "nothing in the new file was recognized as the part that was cut", part_ref(object(s.object), s.part));
+                continue;
+            }
             if (const bool reproduced = !m_cuts.not_reproduced.count({ s.object, s.part }); !piece_at(s.object, s.part) && !(m_cuts.unchanged && reproduced))
                 m_findings.add(s.marked ? "cut-part" : "old-mesh-differs", !s.marked ? "the old mesh file is not what this part was made from, and the part is no piece of it either" : reproduced ? "the part was cut, and the project does not say how; give the old mesh file" : "the part was cut, but not from this old mesh file", part_ref(object(s.object), s.part));
+        }
     }
 
     const CutPiece *piece_at(size_t o, size_t p) const
@@ -449,23 +466,65 @@ private:
                      { "follow", cut ? "The cut moves along with the part, so it goes through the same place of the part as before." : "The part moves on the plate as it did in the CAD file." } };
     }
 
+    static constexpr const char *ChoiceKeys[] = { "status", "level", "parts", "objects", "dropped_connectors", "cuts", "skipped", "added", "findings" };
+
+    Json link_and_file(const std::string &recorded) const
+    {
+        int link = m_links.find_key(recorded);
+        for (const Object &o : m_project.objects()) // or by the parts, when the file had another name then
+            for (const Part &part : o.parts)
+                if (const auto piece = m_record.file_of_guid.find(part.uuid); link < 0 && piece != m_record.file_of_guid.end() && piece->second == recorded)
+                    link = m_links.find({ part.uuid, part.name });
+        return Json{ { "link", link < 0 ? Json() : Json(m_links.id(link)) }, { "mesh_file", link < 0 || m_links.mesh_file(link).empty() ? recorded : m_links.mesh_file(link) } };
+    }
+
+    Json cut_json(const CutSummary &solid) const
+    {
+        Json out       = link_and_file(solid.file);
+        out["reasons"] = solid.doubts;
+        out["parts"]   = Json::array();
+        for (const auto &[o, p] : solid.pieces)
+            out["parts"].push_back(part_ref(object(o), p));
+        out.update(solid.details);
+        return out;
+    }
+
     // The question, and what each answer would do. Every answer gets a full plan, so it can also turn out to be refused.
     Json decision() const
     {
+        if (m_moved.empty() && m_cuts.moved.empty()) {
+            Json unsure = Json::array();
+            for (const CutSummary &solid : m_cuts.solids)
+                if (!solid.doubts.empty())
+                    unsure.push_back(cut_json(solid));
+            Json out{ { "about", "unsure" }, { "option", "--when-unsure" }, { "unsure", unsure }, { "choices", Json::object() } };
+            for (const char *choice : { "apply", "skip" })
+                out["choices"][choice] = plan_of(choice, &Policy::unsure);
+            return out;
+        }
         Json moved = m_moved;
         for (const MovedCut &cut : m_cuts.moved) {
             const int link = m_links.find_key(cut.file);
             moved.push_back(moved_json(link, link < 0 || m_links.mesh_file(link).empty() ? cut.file : m_links.mesh_file(link), cut.by, true, cut.pieces));
         }
         Json out{ { "about", "moved" }, { "option", "--when-moved" }, { "moved", moved }, { "choices", Json::object() } };
-        for (const char *choice : { "stay", "follow" }) {
-            UpdateOptions options = m_options;
-            options.policy.moved  = choice;
-            options.dry_run       = true;
-            const Json plan       = Updater(m_path, options).run();
-            for (const char *key : { "status", "level", "parts", "objects", "dropped_connectors", "added", "findings" })
-                out["choices"][choice][key] = plan.at(key);
-        }
+        for (const char *choice : { "stay", "follow" })
+            out["choices"][choice] = plan_of(choice, &Policy::moved);
+        return out;
+    }
+
+    Json plan_of(const std::string &choice, std::string Policy::*answer) const
+    {
+        UpdateOptions options = m_options;
+        // One question at a time. The plan shows what the next one is about, too.
+        if (options.policy.unsure == "ask")
+            options.policy.unsure = "apply";
+        options.policy.*answer = choice;
+        options.dry_run        = true;
+        const Json plan        = Updater(m_path, options).run();
+        Json       out         = Json::object();
+        for (const char *key : ChoiceKeys)
+            out[key] = plan.at(key);
         return out;
     }
 
@@ -580,9 +639,17 @@ private:
 
         // Whether the part as a whole was moved inside its file.
         const Vec3d expected = c.old_center - source.center;
-        const Vec3d by       = unique ? Vec3d(places.front().by - expected) : Vec3d(Vec3d::Zero());
-        // A part that only grew on one side has most of its vertices in a new place, too, but not its other side.
-        if (unique && refuted(share_at(expected)) && stayed_across(c.old_its, source.its, expected, by, 0.01) < m_policy.grown_share) {
+        // The same rules as for parts that were cut and as in the app.
+        indexed_triangle_set old_place = c.old_its;
+        for (stl_vertex &v : old_place.vertices)
+            v = (v.cast<double>() + expected).cast<float>();
+        Recut::Options options           = options_of(m_policy);
+        options.same_part                = true; // a part that was only stretched a little is no other part, whoever says so
+        const Recut::SourceChange change = Recut::compare_source(old_place, source.its, options);
+        if (const std::optional<Vec3d> &moved = change.moved) {
+            // Among the vertices is a more exact value.
+            const Vec3d exact = places.empty() ? *moved : Vec3d(places.front().by - expected);
+            const Vec3d by    = (exact - *moved).cwiseAbs().maxCoeff() < 0.05 ? exact : *moved;
             m_findings.add("moved-in-file", m_policy.moved == "stay" ? "the part was moved inside its file; it stays where it is on the plate" : m_policy.moved == "follow" ? "the part was moved inside its file and moves on the plate too" : "the part was moved inside its file",
                            with(Json{ { "by", to_json(by) }, { "share", best } }), m_policy.moved == "ask" ? "ask" : "");
             m_moved.push_back(moved_json(link_of(c), source.name, by, false, c.parts));
@@ -607,10 +674,13 @@ private:
         if (c.same_shape)
             return;
 
-        const double fit = std::max(surface_fit(c.old_its, source.its, c.old_center - source.center), places.empty() ? 0. : surface_fit(c.old_its, source.its, places.front().by));
-        if (fit < m_policy.min_fit)
-            m_findings.add("different-part", "the new mesh does not look like a new version of the old one", with(Json{ { "fit", fit } }),
+        // A smaller change, SurfaceChanged, says something about a cut, and there is none.
+        const double fit = change.fit;
+        if (change.reason == Recut::Reason::LargeChange)
+            m_findings.add("different-part", c.certain ? "much of the part changed" : "the new mesh does not look like a new version of the old one; name the part with --part guid:<guid> if it is one",
+                           with(Json{ { "fit", fit }, { "size_before", to_json(box_of(c.old_its).size()) }, { "size_after", to_json(box_of(source.its).size()) } }),
                            c.certain && !m_policy.levels.count("different-part") ? "warn" : "");
+        c.fit = fit;
         const double old_volume = std::abs(fingerprint(c.old_its).volume), new_volume = std::abs(source.volume);
         if (std::abs(new_volume - old_volume) > m_policy.volume_change * old_volume)
             m_findings.add("volume-changed", "the volume changed a lot", with(Json{ { "old", old_volume }, { "new", new_volume } }));
@@ -1241,6 +1311,7 @@ private:
         if (!m_links.managed())
             return;
         const bool                 from_caller = !m_options.extras.link_data.empty();
+        bool                       restored = false;
         std::map<int, std::string> files; // link -> mesh file
         std::set<int>              changed;
         for (const MeshChange &c : m_changes)
@@ -1255,6 +1326,14 @@ private:
                 if (!m_cuts.pieces.empty())
                     changed.insert(link);
             }
+        }
+        if (from_caller && !m_cuts.skipped.empty()) {
+            const LinkData before(m_project.zip().has(LinkDataEntry) ? m_project.zip().read(LinkDataEntry) : std::string());
+            for (const std::string &file : m_cuts.skipped)
+                if (const int link = links.find_key(file); link >= 0) {
+                    links.restore(link, before);
+                    restored = true;
+                }
         }
         const auto       journal = m_cuts.metadata.empty() ? m_record : parse_cut_record(m_cuts.metadata.begin()->second);
         for (const auto &[link, path] : files) {
@@ -1284,7 +1363,7 @@ private:
                     pieces.push_back(Json{ { "guid", piece.guid }, { "journal_op", piece.op }, { "output", piece.output } });
             links.bind_pieces(link, pieces);
         }
-        if (!files.empty() || added)
+        if (!files.empty() || added || restored)
             extras.link_data = links.dump();
         if (from_caller && !links.project_id().empty())
             extras.metadata.emplace(ProjectIdName, links.project_id()); // unless it was given
@@ -1351,7 +1430,10 @@ private:
                                 { "old_center", to_json(c.old_center) },
                                 { "old_center_from", c.old_center_from },
                                 { "new_center", to_json(c.new_center) },
-                                { "shift", to_json(c.shift) } });
+                                { "shift", to_json(c.shift) },
+                                { "size_before", to_json(box_of(c.old_its).size()) },
+                                { "size_after", to_json(box_of(c.write_mesh ? c.source->its : c.old_its).size()) },
+                                { "fit", c.cut ? Json() : Json(c.fit) } });
             if (c.cut)
                 out.back()["cut"] = c.cut->report;
         }
@@ -1401,6 +1483,7 @@ private:
                 if (!open_in(m_path, m_options.temp_folders).empty())
                     throw ProjectOpenError();
                 SaveOptions options;
+                options.before_replace = m_options.before_replace;
                 options.backup_folder = m_options.backup_folder;
                 options.keep_backups  = m_policy.keep_backups;
                 out["backup"]         = replace_project(finished, target, m_hash, options);
@@ -1431,6 +1514,7 @@ private:
     {
         size_t object, part;
         bool   marked; // the project says that it is a piece
+        std::string file; // in the record
     };
     std::vector<SelectedPiece>   m_selected_pieces;
     std::vector<CutFile>         m_cut_files;
