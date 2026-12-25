@@ -226,6 +226,35 @@ template<class Keep> static size_t remove_others(Model &model, const std::string
     return removed;
 }
 
+static bool is_same_volume(const ModelVolume &a, const ModelVolume &b)
+{
+    // Undo can give back another copy of the same mesh.
+    const auto same_mesh = [&] { return a.mesh_ptr() == b.mesh_ptr() || (a.mesh().its.vertices == b.mesh().its.vertices && a.mesh().its.indices == b.mesh().its.indices); };
+    return a.type() == b.type() && a.get_matrix().isApprox(b.get_matrix(), 1e-9) && same_mesh();
+}
+
+bool is_as_sliced(const Model &sliced, const std::set<ObjectID> &printed, const Model &now, const std::set<std::pair<int, int>> &on_plate)
+{
+    if (sliced.objects.empty())
+        return true;
+    std::set<ObjectID> here;
+    for (const auto &[o, i] : on_plate) {
+        if (o < 0 || size_t(o) >= now.objects.size() || i < 0 || size_t(i) >= now.objects[o]->instances.size())
+            return false;
+        const ModelObject & object   = *now.objects[o];
+        const ModelInstance &instance = *object.instances[i];
+        const auto was = std::find_if(sliced.objects.begin(), sliced.objects.end(), [&object](const ModelObject *x) { return x->id() == object.id(); });
+        if (was == sliced.objects.end())
+            return false;
+        if (std::none_of((*was)->instances.begin(), (*was)->instances.end(), [&instance](const ModelInstance *x) { return x->id() == instance.id() && x->get_matrix().isApprox(instance.get_matrix(), 1e-9); }))
+            return false;
+        if (here.insert(object.id()).second && !std::equal(object.volumes.begin(), object.volumes.end(), (*was)->volumes.begin(), (*was)->volumes.end(),
+                                                          [](const ModelVolume *a, const ModelVolume *b) { return is_same_volume(*a, *b); }))
+            return false;
+    }
+    return std::includes(here.begin(), here.end(), printed.begin(), printed.end());
+}
+
 // onslicer-cli stores the mesh file of a part without a link too, under its own name.
 static std::set<std::string> names_without_link(const Model &model, const Journal &journal, const std::string &links)
 {
