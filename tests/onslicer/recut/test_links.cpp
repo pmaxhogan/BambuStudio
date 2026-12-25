@@ -1034,6 +1034,16 @@ TEST_CASE("Parts with other names next to a split without a record", "[recut][li
             CHECK(s.state() == before);
         }
     }
+    SECTION("a renamed part of the same object that is equal to another one")
+    {
+        const auto     two = [](double h) { return box({ 0., 0., 0. }, { 60., 40., 20. }) + box({ 70., 0., 0. }, { 80., 10., h }) + box({ 70., 30., 0. }, { 80., 40., h }); };
+        SplitElsewhere s(SplitElsewhere::How::Parts, two(30.));
+        s.parts[2]->name       = "clip";
+        const CR::LinkResult r = s.update(two(34.));
+        INFO(r.message);
+        CHECK(height(*s.parts[1]) == Approx(34.));
+        CHECK((height(*s.parts[2]) == Approx(34.) || r.status != LinkStatus::Updated || std::any_of(r.warnings.begin(), r.warnings.end(), [](const std::string &w) { return w.find("clip") != std::string::npos; })));
+    }
     SECTION("a renamed object is named")
     {
         SplitElsewhere s(SplitElsewhere::How::Objects);
