@@ -416,7 +416,8 @@ static bool find_origin(Plater &plater, Recut::Recipe &recipe, const std::vector
         show_error(&plater, _L("Reload from:") + " " + from_u8(path) + "\n\n" + _L("The file cannot be read."));
         return false;
     }
-    const Recut::OldPieces old = Recut::adopt_old_pieces(plater.model(), recipe, selected, path, *mesh, Recut::known_paths(path_memory(), project, recipe.journal), refresh_options());
+    const Recut::OldPieces old = Recut::adopt_old_pieces(plater.model(), recipe, selected, path, *mesh, Recut::known_paths(path_memory(), project, recipe.journal), refresh_options(),
+                                                               Recut::read_link_file(plater.model()).value_or(""));
     if (old.found.empty()) {
         wait.reset();
         show_error(&plater, from_u8(Recut::describe(old)));
