@@ -154,8 +154,11 @@ struct BodyMatch
     Vec3d                 shift { Vec3d::Zero() }; // file = mesh + shift
     bool                  whole { false };         // all of them
     bool                  unsure { false };        // equal to several
+    MatchedBy             by { MatchedBy::Shape };
 };
 std::vector<BodyMatch> match_bodies(const std::vector<const ModelVolume *> &volumes, const indexed_triangle_set &file, const std::string &name);
+// Share of the boxes that they have in common.
+double box_overlap(const BoundingBoxf3 &a, const BoundingBoxf3 &b);
 // Which new bodies the old ones became.
 struct ShellLinks
 {

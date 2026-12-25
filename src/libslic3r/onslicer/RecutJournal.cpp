@@ -56,6 +56,7 @@ const char *to_string(Reason reason)
     case Reason::BodyMoved: return "body-moved";
     case Reason::BodyAdded: return "body-added";
     case Reason::BodyLeftOut: return "body-left-out";
+    case Reason::BodyReplaced: return "body-replaced";
     case Reason::ConnectorSticksOut: return "connector-sticks-out";
     case Reason::ConnectorNearEdge: return "connector-near-edge";
     }
@@ -92,6 +93,7 @@ Level default_level(Reason reason)
     case Reason::ConnectorSticksOut:
     case Reason::ConnectorNearEdge: return Level::Warn;
     case Reason::InferredAmbiguous:
+    case Reason::BodyReplaced:
     case Reason::LargeChange: return Level::Ask;
     default: return Level::Refuse;
     }

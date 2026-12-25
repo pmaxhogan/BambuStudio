@@ -427,6 +427,7 @@ SplitParts adopt_split(Recipe &recipe, const std::vector<ModelVolume *> &volumes
             (match.how == Match::How::Guid ? out.found : todo).push_back(v);
         } else
             out.other.push_back(v);
+    out.by.assign(out.found.size(), MatchedBy::Recorded);
     const std::vector<BodyMatch> matches = match_bodies({ todo.begin(), todo.end() }, file, file_name_of(name));
     if (std::none_of(matches.begin(), matches.end(), [](const BodyMatch &m) { return !m.bodies.empty() && !m.whole; })) {
         for (size_t i = 0; i < todo.size(); ++i)
@@ -454,6 +455,7 @@ SplitParts adopt_split(Recipe &recipe, const std::vector<ModelVolume *> &volumes
             continue;
         }
         out.found.push_back(&v);
+        out.by.push_back(matches[i].by);
         // A copy that shares the guid shares the entry.
         if (!v.part_guid().empty() && std::any_of(found->outputs.begin(), found->outputs.end(), [&v](const Output &o) { return o.guid == v.part_guid(); }))
             continue;

@@ -720,9 +720,11 @@ struct SplitElsewhere : Stored
         std::set<ObjectID>                changed;
         std::vector<CR::LinkUpdate>       updates { { "l_c", write("c", mesh), fresh, old_file } };
         updates.insert(updates.end(), more.begin(), more.end());
+        CR::UpdateAnswers                 answers;
+        answers.unsure = unsure;
         CR::Recipe                        recipe = p.project.recipe;
         const std::vector<ModelVolume *>  marked = CR::record_link_splits(model, recipe, p.links, updates, folder.empty() ? aux : folder);
-        std::vector<CR::LinkPlan>         plans  = CR::plan_links(model, recipe, p.links, updates, {}, [](const std::string &path) { return CR::read_source(path); }, folder.empty() ? aux : folder);
+        std::vector<CR::LinkPlan>         plans  = CR::plan_links(model, recipe, p.links, updates, answers, [](const std::string &path) { return CR::read_source(path); }, folder.empty() ? aux : folder);
         // As the program does it.
         const bool stores = CR::stores_recipe(plans, p.project.recipe.journal, recipe.journal);
         if (!stores) {
@@ -736,6 +738,7 @@ struct SplitElsewhere : Stored
     }
     std::vector<CR::LinkResult> results;
     std::string                 old_file;
+    CR::WhenUnsure              unsure { CR::WhenUnsure::Ask };
     std::string state() const
     {
         std::string out = p.links + CR::to_json(p.project.recipe.journal);
@@ -868,6 +871,37 @@ TEST_CASE("The mesh from before the change is used when the project keeps none",
         INFO(r.message);
         CHECK(r.status == LinkStatus::Updated);
         CHECK(height(*s.parts[0]) == Approx(24.));
+    }
+}
+
+TEST_CASE("A body is gone and another one is new, by the link", "[recut][links][split][replaced]")
+{
+    SplitElsewhere    s(GENERATE(SplitElsewhere::How::Parts, SplitElsewhere::How::Objects));
+    const bool        near_it = GENERATE(true, false); // where the old one was
+    const std::string before  = s.state();
+    const auto        now     = box({ 0., 0., 0. }, { 60., 40., 20. }) + box({ 70., 0., 0. }, { 90., 20., 30. }) + (near_it ? box({ 76., 34., 0. }, { 110., 80., 35. }) : box({ 0., 100., 0. }, { 34., 146., 35. }));
+    CR::LinkResult    r       = s.update(now);
+    INFO(r.message);
+    CHECK(r.status == LinkStatus::NeedsDecision);
+    CHECK(r.decision == "unsure");
+    CHECK(r.message.find("c.stl_3: The new file has no body like this one, but another one: 12.0 x 10.0 x 9.0 mm before, 34.0 x 46.0 x 35.0 mm now") != std::string::npos);
+    CHECK(r.message.find("delete the old one") != std::string::npos);
+    CHECK(s.state() == before);
+    s.unsure = CR::WhenUnsure::Skip;
+    CHECK(s.update(now).status == LinkStatus::Declined);
+    CHECK(s.state() == before);
+    s.unsure = CR::WhenUnsure::Apply;
+    r        = s.update(now);
+    INFO(r.message);
+    if (near_it) {
+        CHECK(r.status == LinkStatus::Updated);
+        CHECK(height(*s.parts[2]) == Approx(35.));
+        CHECK(r.pieces == 3);
+    } else {
+        CHECK(r.status == LinkStatus::Declined);
+        CHECK(r.code == CR::BodyUndecided);
+        CHECK(r.message.find("Reload from disk") != std::string::npos);
+        CHECK(s.state() == before);
     }
 }
 
