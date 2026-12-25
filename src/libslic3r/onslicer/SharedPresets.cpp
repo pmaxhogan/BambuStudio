@@ -1,33 +1,42 @@
 #include "SharedPresets.hpp"
 
+#include "libslic3r/Preset.hpp"
 #include "libslic3r/Utils.hpp"
 
 #include <boost/log/trivial.hpp>
 
-#include <atomic>
 #include <ctime>
 #include <mutex>
 #include <set>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace Slic3r { namespace Onslicer {
 
 namespace bfs = boost::filesystem;
 
-static std::atomic<bool>     s_shared{ false };
 static std::mutex            s_mutex;
 static std::set<std::string> s_own; // made by the fork in this session. A preset and its .info count as one, by the name of the first
 
 static thread_local int                   s_edits = 0;
 static thread_local std::set<std::string> s_copied; // in this edit: the second write must not replace the copy with the new file
 
-void set_presets_shared(bool shared)
+bool presets_shared()
 {
-    std::lock_guard<std::mutex> lock(s_mutex);
-    s_shared = shared;
-    s_own.clear();
+    const bfs::path user = bfs::path(data_dir()) / PRESET_USER_DIR;
+#ifdef _WIN32
+    const DWORD attributes = ::GetFileAttributesW(user.c_str()); // a junction is no symbolic link for boost
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+#else
+    boost::system::error_code ec;
+    return bfs::is_symlink(bfs::symlink_status(user, ec));
+#endif
 }
-
-bool presets_shared() { return s_shared; }
 
 PresetEdit::PresetEdit() { ++s_edits; }
 PresetEdit::~PresetEdit()
@@ -63,7 +72,11 @@ static bool keep_copy(const bfs::path &json, const bfs::path &info)
 
 bool may_change_preset(const std::string &file)
 {
-    if (!s_shared)
+    if (!presets_shared())
+        return true;
+    // The profiles of the vendors are not shared.
+    const bfs::path relative = bfs::path(file).lexically_relative(bfs::path(data_dir()) / PRESET_SYSTEM_DIR);
+    if (!relative.empty() && *relative.begin() != "..")
         return true;
     const bfs::path json = bfs::path(file).replace_extension(".json"), info = bfs::path(file).replace_extension(".info");
     const std::string key = json.string();

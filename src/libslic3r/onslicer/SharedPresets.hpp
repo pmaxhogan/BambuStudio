@@ -9,7 +9,8 @@
 // Allowed: files that the fork made in this session, and what the user does to a preset here (PresetEdit). In the second
 // case a copy of the file as it was goes to <data_dir>/onslicer/replaced-presets first.
 //
-// Outside of shared mode none of this has an effect.
+// Shared means that <data_dir>/user is a link. This looks at the folder each time, so it does not matter how the app was
+// started: --datadir does not pass the place where the link is made. Without a link none of this has an effect.
 
 #include <boost/filesystem.hpp>
 
@@ -17,7 +18,6 @@
 
 namespace Slic3r { namespace Onslicer {
 
-void set_presets_shared(bool shared);
 bool presets_shared();
 
 // The user saves, deletes or imports a preset.

@@ -68,9 +68,6 @@ std::string prepare_settings_folder(const std::string &upstream_default);
 // After prepare_settings_folder(): the folder below user/ with the shared presets, or empty when not shared.
 const std::string &shared_preset_folder();
 
-// After prepare_settings_folder(): does <own>/user lead to the stock app's folder? Also true when removing the link failed.
-bool presets_are_linked();
-
 } // namespace Onslicer
 
 #endif

@@ -10,6 +10,7 @@
 #include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/Utils.hpp"
 #include "libslic3r/onslicer/SharedPresets.hpp"
+#include "onslicer/shell/SettingsFolder.hpp"
 
 using namespace Slic3r;
 namespace fs = boost::filesystem;
@@ -35,14 +36,21 @@ std::map<std::string, std::string> look(const fs::path &folder)
 struct UserFolder
 {
     fs::path    root   = fs::temp_directory_path() / fs::unique_path("onslicer-presets-%%%%%%%%");
-    fs::path    user   = root / "user";
+    fs::path    user   = root / "official" / "user";
+    fs::path    own    = root / "own";
     std::string before = data_dir();
 
-    UserFolder()
+    explicit UserFolder(bool shared)
     {
+        fs::create_directories(own);
+        if (shared) {
+            fs::create_directories(user);
+            REQUIRE(::Onslicer::link_presets({ own, root / "official" }) == ::Onslicer::LinkResult::Linked);
+        } else
+            user = own / "user";
         for (const char *type : { "filament", "machine", "process" })
             fs::create_directories(user / "default" / type);
-        set_data_dir(root.string());
+        set_data_dir(own.string());
         // What the official app may have there: a file that it is still writing, one with a structure that this version does
         // not know, one of a much newer version, and two that upstream rewrites while it loads them (a filament without
         // printers, and an .info file without a time).
@@ -60,7 +68,6 @@ struct UserFolder
     }
     ~UserFolder()
     {
-        Onslicer::set_presets_shared(false);
         set_data_dir(before);
         boost::system::error_code ec;
         fs::remove_all(root, ec);
@@ -76,12 +83,12 @@ struct UserFolder
 
 TEST_CASE("Loading presets leaves the official app's folder as it is", "[presets]")
 {
-    UserFolder folder;
+    UserFolder folder(true);
     const auto before = look(folder.user);
-    Onslicer::set_presets_shared(true);
     PresetBundle bundle;
     CHECK_NOTHROW(bundle.load_user_presets("default", ForwardCompatibilitySubstitutionRule::EnableSilent));
     CHECK(look(folder.user) == before);
+    CHECK(Slic3r::Onslicer::presets_shared());
 
     // The good one is there. The others are not there with wrong values.
     const Preset *mine = bundle.filaments.find_preset("Mine @Some Printer", false);
@@ -100,7 +107,7 @@ TEST_CASE("Loading presets leaves the official app's folder as it is", "[presets
 
 TEST_CASE("Without shared presets upstream's behaviour stays, so the test above tests something", "[presets]")
 {
-    UserFolder   folder;
+    UserFolder   folder(false);
     PresetBundle bundle;
     bundle.load_user_presets("default", ForwardCompatibilitySubstitutionRule::EnableSilent);
     const auto after = look(folder.user);
@@ -112,8 +119,7 @@ TEST_CASE("Without shared presets upstream's behaviour stays, so the test above 
 
 TEST_CASE("What the user does to a shared preset happens, and the old file is kept", "[presets]")
 {
-    UserFolder folder;
-    Onslicer::set_presets_shared(true);
+    UserFolder folder(true);
     PresetBundle bundle;
     bundle.load_user_presets("default", ForwardCompatibilitySubstitutionRule::EnableSilent);
     const auto before = look(folder.user);
@@ -141,7 +147,7 @@ TEST_CASE("What the user does to a shared preset happens, and the old file is ke
     CHECK(after.at("default/filament/half.json") == before.at("default/filament/half.json"));
 
     std::vector<std::string> kept;
-    for (const auto &[name, text] : look(folder.root / "onslicer/replaced-presets"))
+    for (const auto &[name, text] : look(folder.own / "onslicer/replaced-presets"))
         if (fs::path(name).filename() == "Mine @Some Printer.json")
             kept.push_back(text.find("221") != std::string::npos ? "221" : text.find("233") != std::string::npos ? "233" : "other");
     CHECK(kept == std::vector<std::string>{ "221", "233" });

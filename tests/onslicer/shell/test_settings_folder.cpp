@@ -82,18 +82,18 @@ TEST_CASE("The whole start, with the user's choice", "[settings]")
     const std::string stock = folders.stock.string();
 
     CHECK(prepare_settings_folder(stock) == folders.own.string());
-    CHECK_FALSE(presets_are_linked());
+    CHECK_FALSE(is_link(folders.own / "user"));
     CHECK_FALSE(fs::exists(folders.own / "BambuStudio.conf"));
 
     REQUIRE(Slic3r::Onslicer::ForkSettings(folders.own).set(share_setting_section(), share_setting_key(), true));
     prepare_settings_folder(stock);
-    CHECK(presets_are_linked());
+    CHECK(is_link(folders.own / "user"));
     CHECK(shared_preset_folder() == "default");
     CHECK(json::parse(read(folders.own / "BambuStudio.conf"))["app"]["units"] == "1");
 
     REQUIRE(Slic3r::Onslicer::ForkSettings(folders.own).set(share_setting_section(), share_setting_key(), false));
     prepare_settings_folder(stock);
-    CHECK_FALSE(presets_are_linked());
+    CHECK_FALSE(is_link(folders.own / "user"));
     CHECK(fs::is_directory(folders.stock / "user" / "default"));
 }
 
