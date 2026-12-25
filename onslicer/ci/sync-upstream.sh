@@ -85,13 +85,15 @@ cmd_prepare() {
   local target tag tag_sha current branch head cand worktree rc
   target=$(git rev-parse "refs/remotes/origin/$TARGET")
 
+  # Stable and pre-release versions share one numbering, so the highest number is the
+  # newest. A stable hotfix with a lower number than a merged pre-release is skipped.
   tag=${TAG:-}
   if [ -z "$tag" ]; then
     tag=$(gh api "repos/$UPSTREAM/releases?per_page=50" \
-      --jq '.[] | select((.prerelease or .draft) | not) | .tag_name' |
+      --jq '.[] | select(.draft | not) | .tag_name' |
       grep -E "$TAG_RE" | sort | tail -n 1)
   fi
-  [[ $tag =~ $TAG_RE ]] || { echo "::error::Not a stable tag name: '$tag'"; exit 1; }
+  [[ $tag =~ $TAG_RE ]] || { echo "::error::Not an upstream version tag: '$tag'"; exit 1; }
   tag_sha=$(git rev-parse --verify "refs/tags/$tag^{commit}")
   current=$(git tag --merged "$target" --list "$TAG_GLOB" | sort | tail -n 1)
   output tag "$tag"

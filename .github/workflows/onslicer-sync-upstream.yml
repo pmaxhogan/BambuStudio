@@ -1,7 +1,7 @@
 name: onslicer sync upstream
 run-name: Sync upstream into ${{ inputs.target || 'onslicer' }}
 
-# Daily: fast-forward the master mirror, and merge a new upstream STABLE tag into
+# Daily: fast-forward the master mirror, and merge a new upstream release tag into
 # onslicer through a PR that lands only after the full build and the tests passed on
 # the exact merge commit. Anything that needs a person ends up in one tracking issue.
 # The logic is in onslicer/ci/sync-upstream.sh, the design in FORK.md.
@@ -23,7 +23,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Upstream tag to merge (empty = newest stable release)
+        description: Upstream tag to merge (empty = newest release, stable or pre-release)
         type: string
         default: ""
       force:
@@ -68,7 +68,7 @@ jobs:
         run: onslicer/ci/sync-upstream.sh mirror
 
   prepare:
-    name: Merge the newest stable tag
+    name: Merge the newest upstream tag
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
