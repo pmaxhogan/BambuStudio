@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fail when an upstream file differs from the merged upstream tag and onslicer/HOOKS.md
-# does not list it.
+# does not list it, or when a merge left an old row in that table.
 #
 #   onslicer/ci/check-hooks.sh [commit]     default: HEAD
 set -euo pipefail
@@ -47,6 +47,10 @@ if ! "$(dirname "$0")/tidy-hooks.sh" --check "$hooks"; then
   rc=1
 fi
 rm "$hooks"
+# Merges that are on onslicer already were checked on their way there.
+older=("$tag")
+if git rev-parse --verify --quiet refs/remotes/origin/onslicer > /dev/null; then older+=(refs/remotes/origin/onslicer); fi
+"$(dirname "$0")/hooks-merges.py" "$commit" "${older[@]}" || rc=1
 
 [ "$rc" = 0 ] && echo "Every changed upstream file is listed ($(grep -c . <<< "$changed") files, base v$version)."
 exit "$rc"

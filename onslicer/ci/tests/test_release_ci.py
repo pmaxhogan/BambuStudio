@@ -821,6 +821,60 @@ class Retry(Case):
         self.assertEqual(self.reruns(), [])
 
 
+class Hooks(Case):
+    """check-hooks.sh after a merge of two branches that both changed the table."""
+    HEAD = "# Changes\n\n| File | Function | Change | Why |\n|---|---|---|---|\n"
+    A, B, C = "| src/a.cpp | f | one | Why. |\n", "| src/b.cpp | g | two | Why. |\n", "| src/c.cpp | h | three | Why. |\n"
+
+    def setUp(self):
+        super().setUp()
+        self.commit({"version.inc": f'set(SLIC3R_VERSION "{OLD}")\n', "onslicer/.gitattributes": "HOOKS.md merge=union\n"}, "base")
+
+    def merge(self, base, ours, theirs):
+        """The number of the merge's check. The merge itself never has a conflict."""
+        self.commit({"onslicer/HOOKS.md": self.HEAD + base}, "docs: base")
+        self.git("checkout", "-q", "-b", "side")
+        self.commit({"onslicer/HOOKS.md": self.HEAD + theirs}, "docs: theirs")
+        self.git("checkout", "-q", "onslicer")
+        self.commit({"onslicer/HOOKS.md": self.HEAD + ours}, "docs: ours")
+        self.git("merge", "-q", "--no-ff", "-m", "merge", "side")
+        return self.run_script("check-hooks.sh")
+
+    def test_an_old_row_that_came_back_is_red(self):
+        changed = self.A.replace("Why.", "Better.")
+        for ours, theirs in ((changed + self.B, self.A + self.C + self.B), (self.A + self.C + self.B, changed + self.B),
+                             (self.B, self.A + self.C + self.B)):
+            with self.subTest(ours=ours):
+                self.assertEqual(self.merge(self.A + self.B, ours, theirs), 1, self.output)
+                self.assertRegex(self.output, r"::error file=onslicer/HOOKS.md,line=\d+::Line \d+ \(src/a.cpp, f\) is an old row")
+                self.assertEqual(self.output.count("::error"), 1, self.output)
+                self.git("branch", "-q", "-D", "side")
+
+    def test_deleting_the_old_row_makes_it_green(self):
+        changed = self.A.replace("Why.", "Better.")
+        self.merge(self.A + self.B, changed + self.B, self.A + self.C + self.B)
+        self.commit({"onslicer/HOOKS.md": self.HEAD + changed + self.C + self.B}, "docs: delete the old row")
+        self.assertEqual(self.run_script("check-hooks.sh"), 0, self.output)
+        self.assertNotIn("old row", self.output)
+
+    def test_merges_that_are_on_onslicer_are_not_checked_again(self):
+        self.merge(self.A + self.B, self.B, self.A + self.C + self.B)
+        self.push()
+        self.git("fetch", "-q", "origin")
+        self.assertEqual(self.run_script("check-hooks.sh"), 0, self.output)
+
+    def test_two_changes_of_one_function_are_only_named(self):
+        more = self.A.replace("one", "another")
+        self.assertEqual(self.merge(self.B, self.A + self.B, more + self.B), 0, self.output)
+        self.assertRegex(self.output, r"::warning file=onslicer/HOOKS.md,line=\d+::Lines \d and \d are both about src/a.cpp, f")
+
+    def test_a_changed_row_alone_is_fine(self):
+        changed = self.A.replace("Why.", "Better.")
+        filler = "".join(f"| src/x{i}.cpp | - | x | Why. |\n" for i in range(9))
+        self.assertEqual(self.merge(self.A + filler + self.B, changed + filler + self.B, self.A + filler + self.B + self.C), 0, self.output)
+        self.assertNotRegex(self.output, "old row|both about")
+
+
 class Engine(Case):
     """check-engine.sh with a cargo that only prints a result."""
 
