@@ -48,7 +48,8 @@ enum class Reason {
     AnchorNotSupported,   // only Anchor::Absolute is implemented
     AnchorUndecided,      // Anchor::Ask: planned as Absolute, the user has to confirm
     InferredCut,          // the planes were read off the piece, not recorded
-    InferredAmbiguous,    // the piece fits its source in several poses
+    InferredAmbiguous,    // the piece fits its source in several poses; a warning when exactly one of them is likely
+    ReadingChosen,        // it did, and the user said which one is right
     StockCutBroken,       // the live piece has open edges or a wrong volume from the stock cut; a refresh repairs it
     // About the new source
     AnotherPart,          // too little of the surface is where it was: other part, frame or unit
@@ -201,9 +202,14 @@ struct Reading
 {
     Cell   planes;                           // CAD frame
     int    ways { 1 };                       // so many turns of the part give these same planes
-    double turn { 0. };                      // degrees between file and piece. A cut turns nothing, so less is more likely.
+    double turn { 0. };                      // degrees between file and piece. 0 is the likely one: a cut turns nothing,
+                                             // but the pieces keep how the part was turned on the plate before it
     double matched { 0. };                   // share of the piece vertices that are source vertices
+    std::optional<Transform3d> M {};         // CAD to piece. Empty when it needs other bodies of the file, or in a project
+                                             // of an older build: it cannot be chosen then
 };
+// The way without a turn, if it comes first and is the only one. Without it nothing says which reading is right.
+bool has_likely(const std::vector<Reading> &readings);
 
 struct Op
 {
@@ -218,7 +224,7 @@ struct Op
     std::vector<Input>        inputs;
     std::vector<Output>       outputs;
     std::vector<ConnectorDef> connectors;
-    std::vector<Reading>      readings;                           // of an inferred cut. Not stored: asked before the first refresh only
+    std::vector<Reading>      readings;                           // of an inferred cut that can be read in several ways
 };
 struct Journal
 {
@@ -391,6 +397,7 @@ struct PlanReading
     bool                     used { false };                    // applying the plan takes this one
     std::vector<ObjectID>    volumes;                           // that can be read like this
     std::vector<std::string> pieces;                            // the names of their objects
+    std::vector<std::pair<int, size_t>> places;                 // op and index in Op::readings, for each volume
 };
 struct RefreshPlan
 {
@@ -437,6 +444,10 @@ struct ApplyResult
 };
 // One or two plain sentences for a dialog or a terminal, in English.
 std::string describe(const Finding &finding, const RefreshPlan &plan);
+// The user says which of plan.readings is right. The recipe keeps that for all volumes of the reading, so it is asked
+// once. Other pieces of the same solid can still have a question of their own. Plan again after it. False, and nothing
+// changed, when the reading cannot be chosen or the plan is of another journal.
+bool use_reading(Recipe &recipe, const RefreshPlan &plan, size_t reading);
 std::string describe(const Reading &reading);                  // "cut at x = 18.00 mm, part turned by 180 degrees"
 
 // All pieces or none: when it fails, model and recipe are as before. Changes in a volume: mesh, matrix, paint,
