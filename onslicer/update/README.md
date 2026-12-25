@@ -35,7 +35,9 @@ An installed version checks the next one, and a later release cannot repair it f
   program's file in one piece: onslicer/ci/check-package.py looks for `<version> build <number>` there before a release.
 - In `.onslicer-update`: `started` has the build number of the version that is up. `result.txt` is one line, `updated` or
   `failed: <reason>`. `previous.txt` has three numbers: the build that is kept, starts that ended early, sessions that
-  lasted. The kept version is the only folder in `new`.
+  lasted. The kept version is the only folder in `new`. `app.txt` has the name of the app's folder. Another copy of the
+  app next to it does not touch any of this and does not update itself as long as that app is there. Without `app.txt`
+  the folder belongs to whoever asks.
 - `onslicer-files.txt`, on macOS in Contents/Resources, else next to the program: UTF-8, one path per line, relative to
   the app folder, with `/`. Written by `onslicer-updater --write-file-list <app folder>` as the last step before signing.
   `--check-file-list` compares it with a folder and exits with 1 when a name is missing on either side. Folders named
