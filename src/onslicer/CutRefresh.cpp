@@ -67,7 +67,7 @@ static Recut::Options options_of(const Policy &policy)
     out.max_surface_change      = policy.cut_surface_change;
     out.surface_distance        = policy.cut_surface_distance;
     out.min_connector_clearance = policy.cut_connector_clearance;
-    out.moved_part              = policy.moved == "follow" ? Recut::MovedPart::FollowPart : Recut::MovedPart::KeepPlane;
+    out.moved_part              = policy.moved == "follow" ? Recut::MovedPart::FollowPart : policy.moved == "stay" ? Recut::MovedPart::KeepPlane : Recut::MovedPart::Ask;
     out.new_bodies              = policy.cut_new_bodies == "keep" ? Recut::NewBodyPolicy::Keep : policy.cut_new_bodies == "drop" ? Recut::NewBodyPolicy::Drop : Recut::NewBodyPolicy::Auto;
     for (const Recut::Reason reason : cut_reasons()) {
         const std::string level = Findings::level_of(cut_code(reason), policy);
@@ -119,7 +119,10 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
 
     const Recut::RefreshPlan plan = Recut::plan_refresh(model, recipe, read_files(files), options);
     out.unchanged                 = plan.has(Recut::Reason::Unchanged);
+    out.asks                      = policy.moved == "ask" && plan.has(Recut::Reason::PartMoved);
     for (const Recut::Finding &f : plan.findings) {
+        if (out.asks && f.reason != Recut::Reason::PartMoved)
+            continue;
         if (f.reason == Recut::Reason::Unchanged || f.reason == Recut::Reason::NothingToRefresh)
             continue; // the caller sees that from the pieces
         Json details = Json::object();
@@ -129,29 +132,38 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
             details["piece"] = f.object_name;
         if (f.value != 0. || f.limit != 0.)
             details.update(Json{ { "value", f.value }, { "limit", f.limit } });
+        if (f.connector >= 0)
+            details["connector"] = f.connector + 1;
         const bool moved = f.reason == Recut::Reason::PartMoved;
         for (const Recut::SolidPlan &solid : plan.solids)
             if (moved && solid.solid == f.solid && solid.moved) {
                 details["by"] = to_json(*solid.moved);
                 out.moved.push_back({ recipe.journal.solids[size_t(f.solid)].file, *solid.moved, {} });
                 for (const Recut::PiecePlan &piece : plan.pieces)
-                    if (root_solid(recipe.journal, piece.op, piece.output) == f.solid)
+                    if (piece.solid == f.solid)
                         for (size_t o = 0; o < model.objects.size(); ++o)
                             for (size_t v = 0; v < model.objects[o]->volumes.size(); ++v)
                                 if (model.objects[o]->volumes[v]->id() == piece.volume_id)
                                     out.moved.back().pieces.emplace_back(o, v);
             }
-        findings.add(cut_code(f.reason), Recut::describe(f, plan), details, moved && policy.moved == "ask" ? "ask" : f.level == Recut::Level::Refuse ? "refuse" : f.level == Recut::Level::Warn ? "warn" : "info");
+        findings.add(cut_code(f.reason), Recut::describe(f, plan), details, f.level == Recut::Level::Ask ? "ask" : f.level == Recut::Level::Refuse ? "refuse" : f.level == Recut::Level::Warn ? "warn" : "info");
     }
+    if (out.asks)
+        return out;
     out.refused = plan.level == Recut::Level::Refuse && !plan.has(Recut::Reason::NothingToRefresh);
     if (!plan.can_apply())
         return out;
 
-    std::vector<std::vector<Transform3d>> before;
+    for (const Recut::DroppedConnector &d : plan.dropped) {
+        const Recut::Finding &f = plan.findings.at(d.finding);
+        out.dropped.push_back({ d.object, d.volume, f.connector + 1, -f.value });
+    }
+    // Connectors go away, so what is at a position now can be somewhere else afterwards.
+    std::vector<std::vector<std::pair<const ModelVolume *, Transform3d>>> before;
     for (const ModelObject *object : model.objects) {
         before.emplace_back();
         for (const ModelVolume *volume : object->volumes)
-            before.back().push_back(volume->get_matrix());
+            before.back().emplace_back(volume, volume->get_matrix());
     }
     const Recut::ApplyResult applied = Recut::apply_refresh(model, recipe, plan, options);
     if (!applied.ok || applied.changed.size() != plan.pieces.size())
@@ -165,17 +177,17 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
 
     for (size_t i = 0; i < applied.changed.size(); ++i) {
         const auto        [o, v] = applied.changed[i];
-        const ModelVolume &volume = *model.objects[o]->volumes[v];
+        const ModelVolume &volume = *before[o][v].first;
         CutPiece          piece;
         piece.object          = o;
         piece.part            = v;
-        piece.mesh.name       = file_of(recipe.journal, plan.pieces[i].op, plan.pieces[i].output);
+        piece.mesh.name       = recipe.journal.solids.at(size_t(plan.pieces[i].solid)).file;
         piece.mesh.its        = volume.mesh().its;
         piece.mesh.center     = volume.source.mesh_offset;
         piece.mesh.volume     = std::abs(fingerprint(piece.mesh.its).volume);
         piece.mesh.open_edges = its_num_open_edges(piece.mesh.its);
         piece.xml             = mesh_to_xml_with_paint(volume, policy.paint == "keep");
-        piece.shift           = (before[o][v].inverse() * volume.get_matrix()).translation();
+        piece.shift           = (before[o][v].second.inverse() * volume.get_matrix()).translation();
         piece.guid            = volume.part_guid();
         piece.report          = report_of(plan.pieces[i].signals);
         out.pieces.push_back(std::move(piece));

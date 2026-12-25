@@ -153,7 +153,15 @@ TEST_CASE("All parts with a shared mesh change together", "[onslicer][update]")
     const Transform3d turned = place({ 0, 50, 0 }, { 0, 0, 180 });
     const std::string project = make_project(folder, "p.3mf", { { "pair", { { "bracket.stl", before }, { "renamed", before, turned, "normal_part", "", 0 } }, { on_bed(before, place({ 80, 80, 0 })) } } });
     const Loaded      was(project);
-    const Json        result = update(project, with({ folder.stl("bracket.stl", after) }));
+    UpdateOptions     options = with({ folder.stl("bracket.stl", after) });
+    if (GENERATE(true, false)) { // both of them by name, as a program does
+        const std::string file = options.replacements.front().mesh_file;
+        options.replacements.clear();
+        const Project shown(project);
+        for (const Part &part : shown.objects()[0].parts)
+            options.replacements.push_back({ file, "guid:" + part.uuid });
+    }
+    const Json result = update(project, options);
     REQUIRE(result["status"] == "written");
     CHECK(found(result, "shared-mesh"));
     CHECK(result["parts"].size() == 1);

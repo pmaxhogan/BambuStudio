@@ -21,6 +21,21 @@ struct Cut2
     bool dowel = true;
 };
 
+// As the app does.
+std::string save(Model &model, const std::string &path)
+{
+    DynamicPrintConfig config;
+    config.set_key_value("layer_height", new ConfigOptionFloat(0.2));
+    config.set_key_value("printable_area", new ConfigOptionPoints({ { 0, 0 }, { 200, 0 }, { 200, 200 }, { 0, 200 } }));
+    StoreParams params;
+    params.path     = path.c_str();
+    params.model    = &model;
+    params.config   = &config;
+    params.strategy = SaveStrategy::Zip64 | SaveStrategy::Silence | SaveStrategy::SplitModel | SaveStrategy::ShareMesh;
+    REQUIRE(store_bbs_3mf(params));
+    return path;
+}
+
 // Cuts a bracket that lies turned on the plate, and saves the two pieces.
 std::string make_cut_project(const Folder &folder, const std::string &name, const indexed_triangle_set &mesh, const Cut2 &how = {})
 {
@@ -50,17 +65,7 @@ std::string make_cut_project(const Folder &folder, const std::string &name, cons
             for (int i = 0; i < int(o->volumes.front()->mesh().its.indices.size()); ++i)
                 o->volumes.front()->supported_facets.set_triangle_from_string(i, "4");
 
-    DynamicPrintConfig config;
-    config.set_key_value("layer_height", new ConfigOptionFloat(0.2));
-    config.set_key_value("printable_area", new ConfigOptionPoints({ { 0, 0 }, { 200, 0 }, { 200, 200 }, { 0, 200 } }));
-    const std::string path = folder.file(name);
-    StoreParams       params;
-    params.path     = path.c_str();
-    params.model    = &project.model;
-    params.config   = &config;
-    params.strategy = SaveStrategy::Zip64 | SaveStrategy::Silence | SaveStrategy::SplitModel | SaveStrategy::ShareMesh;
-    REQUIRE(store_bbs_3mf(params));
-    return path;
+    return save(project.model, folder.file(name));
 }
 
 // Changes the side of the bracket with the boss only.
@@ -179,6 +184,23 @@ TEST_CASE("Pieces of a recorded cut are cut again", "[onslicer][cuts]")
     const Loaded was(result["backup"].get<std::string>()), is(project);
     for (size_t o = 0; o < 2; ++o)
         CHECK(volume_of(is, o) == Approx(volume_of(was, o)).epsilon(1e-5));
+}
+
+TEST_CASE("The guid of a piece is enough to make its cut again", "[onslicer][cuts]")
+{
+    const Folder      folder;
+    const std::string project = make_cut_project(folder, "p.3mf", RT::bracket());
+    const std::string mesh    = folder.stl(File, changed_part());
+    UpdateOptions     options;
+    const size_t      given = GENERATE(1, 2);
+    for (size_t o = 0; o < given; ++o)
+        options.replacements.push_back({ mesh, "guid:" + Project(project).objects()[o].parts[0].uuid });
+    const Json result = update(project, options);
+    REQUIRE(result["status"] == "written");
+    CHECK(result["parts"].size() == 2);
+    check_pieces(folder, result["backup"], project, result);
+    options.replacements.front().part = "guid:gone";
+    CHECK_THROWS_AS(update(project, options), Error);
 }
 
 TEST_CASE("Pieces without a record need the mesh that was cut", "[onslicer][cuts]")
@@ -340,10 +362,129 @@ TEST_CASE("A cut part that was moved inside its file is a question", "[onslicer]
         REQUIRE(update(project, answer)["status"] == "written");
         volumes[i] = volume_of(Loaded(answer.output), 0);
     }
+    // When one answer is refused, the other one is still offered. When both are, there is no question.
+    options.policy.apply("levels.cut-volume-changed", "refuse");
+    const Json one = update(project, options);
+    REQUIRE(one["status"] == "needs-decision");
+    CHECK(one["decision"]["choices"]["stay"]["status"] == "refused");
+    CHECK(one["decision"]["choices"]["follow"]["status"] == "planned");
+    options.policy.apply("volume_change", "0");
+    const Json none = update(project, options);
+    CHECK(none["status"] == "refused");
+    CHECK(none["level"] == "refuse");
+    CHECK(none.count("decision") == 0);
+    CHECK(finding(none, "cut-volume-changed"));
+    CHECK(contents(project) == old);
+
     // Only the cut that followed gives the pieces of the part that was not moved.
     const double same = volume_of(Loaded(make_cut_project(folder, "fresh.3mf", changed_part())), 0);
     CHECK(volumes[1] == Approx(same).epsilon(1e-3));
     CHECK(std::abs(volumes[0] - same) > 0.05 * same);
+}
+
+TEST_CASE("Connectors that no longer fit are removed", "[onslicer][cuts]")
+{
+    // The second connector is near the side that goes away, and later the first one as well.
+    const auto       type = GENERATE(CutConnectorType::Plug, CutConnectorType::Dowel, CutConnectorType::Snap);
+    const Folder     folder;
+    const TempFolder scratch;
+    const auto       before = RT::box({ 0., 0., 0. }, { 60., 40., 20. });
+    set_temporary_dir(scratch.path());
+    RT::Project  cut;
+    ModelObject *object           = cut.import(File, { before });
+    object->volumes.front()->name = File;
+    object->config.set("extruder", 1);
+    cut.files        = { { File, before } };
+    Transform3d pose = RT::Rng(5).rotation();
+    pose.translation() = Vec3d(100., 90., 40.);
+    object->instances.front()->set_transformation(Geometry::Transformation(pose));
+    const Transform3d to_cut = RT::without_offset(pose);
+    Recut::CutCall    call;
+    call.C          = RT::plane_at(to_cut * Vec3d(30., 20., 10.), to_cut * RT::rotation_to(Vec3d::UnitX()));
+    call.attributes = RT::Attrs(RT::Attr::KeepUpper) | RT::Attr::KeepLower | RT::Attr::CreateDowels;
+    call.connectors = { RT::connector(type, to_cut * Vec3d(30., 34., 10.), 3., 6., 0.1), RT::connector(type, to_cut * Vec3d(30., 10., 10.), 3., 6., 0.1) };
+    for (Recut::ConnectorDef &c : call.connectors) {
+        c.snap_space = 0.3;
+        c.snap_bulge = 0.15;
+    }
+    Recut::add_connector_volumes(*object, call.connectors, call.C);
+    int op = -1;
+    cut.cut(object, call, op);
+    REQUIRE(cut.recorded.can_refresh);
+    REQUIRE(Recut::save_recipe(cut.model, cut.recipe).ok);
+    for (ModelObject *o : cut.model.objects)
+        for (ModelVolume *v : o->volumes)
+            if (Recut::is_solid(*v))
+                v->config.set("extruder", 2); // the filament of the piece, not of the object
+    for (size_t o = 0; o < 2; ++o)
+        for (int v = 0; v < 3; ++v)
+            cut.model.objects[o]->brim_points.emplace_back(Vec3f(1.f, 2.f, 10.f * float(v)), 5.f, v);
+    const std::string project = save(cut.model, folder.file("p.3mf"));
+    const size_t      objects = cut.model.objects.size();
+
+    const auto   narrow = RT::box({ 0., 0., 0. }, { 60., 30., 20. }), narrower = RT::box({ 0., 14., 0. }, { 60., 30., 20. });
+    int          left   = 3; // parts of a piece: the solid and two connectors
+    for (const auto &mesh : { narrow, narrower }) {
+        INFO("parts before " << left);
+        UpdateOptions options = replace(folder.stl(File, mesh));
+        options.policy.moved  = "stay";
+        options.policy.apply("levels.cut-another-part", "warn");
+        options.policy.bed    = "leave";
+        // What the engine does with the same project in memory.
+        std::vector<std::vector<Vec3d>> wanted;
+        {
+            Loaded        reference(project);
+            Recut::Recipe recipe;
+            REQUIRE(Recut::load_recipe(reference.model, recipe) == Recut::LoadStatus::Loaded);
+            Recut::Options how;
+            how.moved_part                         = Recut::MovedPart::KeepPlane;
+            how.levels[Recut::Reason::AnotherPart] = Recut::Level::Warn;
+            const auto plan = Recut::plan_refresh(reference.model, recipe, { { File, mesh } }, how);
+            REQUIRE(Recut::apply_refresh(reference.model, recipe, plan, how).ok);
+            for (const ModelObject *o : reference.model.objects)
+                for (const ModelVolume *v : o->volumes)
+                    wanted.push_back(RT::mapped_vertices(v->mesh().its, o->instances.front()->get_matrix() * v->get_matrix()));
+        }
+
+        const Json result = update(project, options);
+        INFO(result.dump(1));
+        REQUIRE(result["status"] == "written");
+        CHECK(result["level"] == "warn");
+        REQUIRE(result["dropped_connectors"].size() == 2);
+        CHECK(finding(result, "cut-connector-sticks-out"));
+        --left;
+        const Loaded  is(project);
+        const Project text(project);
+        REQUIRE(is.model.objects.size() == objects); // dowels that are objects stay
+        size_t at = 0;
+        for (size_t o = 0; o < objects; ++o) {
+            const ModelObject &now = *is.model.objects[o];
+            if (o < 2) {
+                CHECK(now.volumes.size() == size_t(left));
+                CHECK(text.objects()[o].connectors.size() == size_t(left - 1));
+                const ConfigOption *own = solid_of(is, o).config.option("extruder"), *all = now.config.option("extruder");
+                CHECK((own ? own : all)->getInt() == 2);
+                CHECK(now.brim_points.size() == size_t(left));
+                for (const BrimPoint &ear : now.brim_points)
+                    CHECK(ear.volume_idx < left);
+                if (const XmlElement *assemble = text.config().child("assemble"))
+                    for (const XmlElement *item : assemble->all("assemble_item"))
+                        if (item->attribute("volume_id") && item->value("object_id") == std::to_string(text.objects()[o].id))
+                            CHECK(std::stoi(item->value("volume_id")) < left);
+                for (const Connector &c : text.objects()[o].connectors)
+                    CHECK(now.volumes[size_t(c.part)]->cut_info.is_connector);
+            }
+            for (const ModelVolume *v : now.volumes) {
+                REQUIRE(at < wanted.size());
+                const std::vector<Vec3d> points = RT::mapped_vertices(v->mesh().its, now.instances.front()->get_matrix() * v->get_matrix());
+                CHECK(points.size() == wanted[at].size());
+                CHECK(kept(points, wanted[at]) == 1.);
+                ++at;
+            }
+        }
+        CHECK(at == wanted.size());
+        CHECK(update(project, options)["status"] == "unchanged");
+    }
 }
 
 TEST_CASE("Paint on a piece follows the policy", "[onslicer][cuts]")

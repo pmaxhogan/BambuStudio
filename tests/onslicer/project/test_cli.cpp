@@ -46,6 +46,7 @@ TEST_CASE("The exit code tells the outcome", "[onslicer][cli]")
         return result.json;
     };
     CHECK(run({ "inspect", project }, folder).code == 0);
+    CHECK(std::system((std::string("\"") + ONSLICER_CLI + "\" --version").c_str()) == 0);
     check({ "update", project, "--mesh", old, "--old-mesh", old }, 0, "unchanged");
     CHECK(check({ "update", project, "--mesh", moved, "--old-mesh", old, "--when-moved", "stay", "--dry-run" }, 0, "planned")["level"] == "silent");
     CHECK(check({ "inspect", folder.file("none.3mf") }, 1, "error")["code"] == "error");
