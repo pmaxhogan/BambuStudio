@@ -32,7 +32,6 @@ on:
 
 permissions:
   contents: read
-  statuses: write
 
 env:
   BUILD_NUMBER: ${{ inputs.build_number }}
@@ -253,6 +252,7 @@ jobs:
           fi
           cd install-dir
           7z a -tzip -bso0 "../$ZIP" BambuStudio
+          python ../onslicer/ci/check-package.py paths "../$ZIP"
 
       - uses: actions/upload-artifact@v7
         if: inputs.app
@@ -261,16 +261,3 @@ jobs:
           archive: false
           if-no-files-found: error
           retention-days: 30
-
-      # The sync, the retry workflow and the local builder look for this. The link leads
-      # to the run that has the zip.
-      - name: Record the result
-        if: inputs.build_number != '0'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CONTEXT: onslicer/${{ runner.os == 'Windows' && 'windows' || 'macos' }}-${{ inputs.arch }}
-        run: |
-          gh api --silent "repos/$GITHUB_REPOSITORY/statuses/$(git rev-parse HEAD)" -f state=success \
-            -f context="$CONTEXT" -f description="Tests passed, app built (GitHub runner)" \
-            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

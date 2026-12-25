@@ -141,6 +141,9 @@ int   root_solid(const Journal &journal, int op, int output);
 // Share of the surface of `a` that lies within `limit` of `b`. Faces on a plane of `skip` do not count.
 double               surface_agreement(const indexed_triangle_set &a, const indexed_triangle_set &b, double limit, const Cell &skip = {});
 // Lower of both directions, `distance` as share of the part diagonal.
+// The old shape, stretched along X, Y and Z to the size of the new one, is the new one. A plate that got thicker is
+// still the same plate, although much of its surface is in another place.
+bool                 is_clear_change(const indexed_triangle_set &old_solid, const indexed_triangle_set &new_solid, const Options &options = {});
 double               source_fit(const indexed_triangle_set &old_solid, const indexed_triangle_set &new_solid, double distance = Options().fit_distance);
 // Is a shift a move of the whole part, or did the part grow? Looks at the old faces across the shift.
 struct MoveEvidence

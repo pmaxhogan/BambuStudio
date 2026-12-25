@@ -45,7 +45,7 @@ The JSON block in the body has:
 | `red-<tag>` | Step 3, then 4. |
 | `version-<tag>`, `markers-<tag>` | Step 3: restore `version.inc` from the tag, or remove the conflict markers. |
 | `token-<tag>`, `land-<tag>`, `mirror` | A token problem. The issue has the exact commands. |
-| `no-runner-<tag>` | Nothing to fix. The daily run tries again; `onslicer/ci/local-mac-build.sh` on the owner's Mac is faster. |
+| `no-runner-<tag>` | Nothing to fix. The daily run starts over. |
 | `skipped-<tag>` | See "Skipped stable release" below. |
 | `release-<tag>` | The merge is in, only the release is missing. The issue has the command. |
 | anything else | Read the log of the job that the issue names. |
