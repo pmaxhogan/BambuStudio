@@ -1,0 +1,26 @@
+# Testing the bridge without clicks
+
+    ONSLICER_BRIDGE_SCRIPT=<file.js> <app> --datadir <empty folder>
+
+Runs the script once in the page of the Onshape tab, after the page has sent `host.ready`. It works with the real engine
+and with the stand-in (`ONSLICER_ENGINE=<program>` picks one). The option is ignored when the app runs on its normal
+settings folder, so use `--datadir` or `ONSLICER_SETTINGS_ROOT`.
+
+`<settings folder>/log/onslicer-bridge.log` then gets one line per message, in both directions, and the lines of `log()`.
+The script ends with the line `test done` or `test failed: <reason>`.
+
+The script is the body of an async function. It can use:
+
+| Call | Does |
+|---|---|
+| `await send(type, payload, seconds)` | sends a message as the page does and returns its `host.result` |
+| `await wait(type, seconds)` | returns the next message of this type from the app, such as `host.applyResult`; call it before the `send` that causes it |
+| `await sleep(seconds)` | waits |
+| `log(value)` | writes a line |
+
+    log((await send('host.focus')).ok);
+    const opened = wait('host.projectChanged');
+    await send('host.openProject', {path: '/tmp/test/p.3mf'});
+    log(await opened);
+
+A dialog of the app still needs a click, and an answer that waits for it ends with `no answer`.
