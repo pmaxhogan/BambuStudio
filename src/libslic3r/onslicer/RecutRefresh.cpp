@@ -4,6 +4,8 @@
 #include "../Geometry.hpp"
 
 #include <algorithm>
+#include <limits>
+#include <map>
 #include <set>
 
 namespace Slic3r { namespace Recut {
@@ -630,10 +632,10 @@ void Planner::plan_splits(const SolidPlan &solid, int version, Pieces &old, Piec
         auto only_guessed = [&](size_t i) {
             bool guess = links.guess[i];
             for (size_t k = 0; k < was.size(); ++k)
-                if (owner[k] == owner[i] && !is_void[k] && !links.now[k].empty()) {
-                    if (!links.guess[k])
+                if (owner[k] == owner[i] && !is_void[k]) {
+                    if (!links.now[k].empty() && !links.guess[k])
                         return false;
-                    guess = true;
+                    guess = true; // also when only the cavity is left
                 }
             return guess;
         };
@@ -689,6 +691,14 @@ void Planner::plan_splits(const SolidPlan &solid, int version, Pieces &old, Piec
                     const bool alone = cavity && std::none_of(lost.begin(), lost.end(), [&](const indexed_triangle_set &l) { return lost_of[size_t(&l - lost.data())] == o && mesh_volume(l) > 0.; });
                     if (back.guess[i] || (cavity && !alone && !is_back[size_t(o)]))
                         continue;
+                    auto of_another = [&](int j) {
+                        for (size_t k = 0; k < lost.size(); ++k)
+                            if (lost_of[k] != o && std::find(back.now[k].begin(), back.now[k].end(), j) != back.now[k].end())
+                                return true;
+                        return false;
+                    };
+                    if (std::any_of(back.now[i].begin(), back.now[i].end(), of_another))
+                        continue;
                     for (int j : back.now[i])
                         if (const int at = index[size_t(j)]; !taken[size_t(at)]) {
                             taken[size_t(at)] = 1;
@@ -697,27 +707,12 @@ void Planner::plan_splits(const SolidPlan &solid, int version, Pieces &old, Piec
                         }
                 }
         }
-        std::vector<int> added;
-        for (size_t j = 0; j < is.size(); ++j) {
-            if (taken[j])
-                continue;
-            const double volume = mesh_volume(is[j]);
-            if (volume < 0.) {
-                // A new void belongs to the piece around it.
-                const BoundingBoxf3 box    = used_bounding_box(is[j]);
-                int                 around = -1;
-                double              size   = std::numeric_limits<double>::infinity();
-                for (int o = 0; o < n; ++o)
-                    for (int k : mine[size_t(o)])
-                        if (const BoundingBoxf3 b = used_bounding_box(is[size_t(k)]); mesh_volume(is[size_t(k)]) > 0. && b.contains(box) && b.size().norm() < size) {
-                            around = o;
-                            size   = b.size().norm();
-                        }
-                if (around >= 0)
-                    mine[size_t(around)].push_back(int(j));
-            } else if (volume >= 0.01) // the program drops smaller ones
+        std::vector<int> added, voids;
+        for (size_t j = 0; j < is.size(); ++j)
+            if (const double volume = taken[j] ? 0. : mesh_volume(is[j]); volume < 0.)
+                voids.push_back(int(j));
+            else if (volume >= 0.01) // the program drops smaller ones
                 added.push_back(int(j));
-        }
 
         // Only what is still in the project is worth a word.
         auto shown = [&](int o) {
@@ -779,6 +774,27 @@ void Planner::plan_splits(const SolidPlan &solid, int version, Pieces &old, Piec
             for (const ReplacedBody &r : plan.replaced)
                 if (r.op == s)
                     find(Reason::BodyReplaced, solid.solid, s, r.output);
+        }
+
+        // A new cavity belongs to the body around it, which can be a new one.
+        std::map<int, std::vector<int>> voids_of; // of a new body
+        for (int j : voids) {
+            const BoundingBoxf3 box    = used_bounding_box(is[size_t(j)]);
+            std::vector<int> *  around = nullptr;
+            double              size   = std::numeric_limits<double>::infinity();
+            auto                look   = [&](int k, std::vector<int> &to) {
+                if (const BoundingBoxf3 b = used_bounding_box(is[size_t(k)]); mesh_volume(is[size_t(k)]) > 0. && b.contains(box) && b.size().norm() < size) {
+                    around = &to;
+                    size   = b.size().norm();
+                }
+            };
+            for (int o = 0; o < n; ++o)
+                for (int k : mine[size_t(o)])
+                    look(k, mine[size_t(o)]);
+            for (int k : added)
+                look(k, voids_of[k]);
+            if (around)
+                around->push_back(j);
         }
 
         auto solids_in = [](const std::vector<indexed_triangle_set> &shells, const std::vector<int> &of) {
@@ -850,6 +866,10 @@ void Planner::plan_splits(const SolidPlan &solid, int version, Pieces &old, Piec
             b.op     = s;
             b.mesh   = is[size_t(j)];
             b.bodies = { mark_of(b.mesh) };
+            for (int k : voids_of[j]) {
+                b.bodies.push_back(mark_of(is[size_t(k)]));
+                its_merge(b.mesh, is[size_t(k)]);
+            }
             if (most != next_to.end()) {
                 b.name       = base + "_" + std::to_string(++number);
                 b.output     = most->first.first;
