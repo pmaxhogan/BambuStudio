@@ -234,7 +234,7 @@ struct SaveResult
     std::string              metadata_key;        // in Model::model_info->metadata_items
     std::vector<std::string> files;               // written by this call, relative to the auxiliary folder
 };
-// Writes only files that are not there yet and removes none: an older journal may still need them.
+// Writes only files that are not there yet and removes none. See remove_unneeded_files() in RecutStore.hpp.
 SaveResult save_recipe(Model &model, const Recipe &recipe);
 enum class LoadStatus { NoRecipe, Loaded, SolidsMissing, Unreadable }; // after Unreadable, do not save over it
 LoadStatus load_recipe(Model &model, Recipe &out);
