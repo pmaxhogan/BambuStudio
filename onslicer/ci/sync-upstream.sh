@@ -205,15 +205,28 @@ cmd_prepare() {
   finish_prepare candidate
 }
 
+# New code of upstream that may need a hook of the fork, for example a new way to print. No
+# conflict, build or test shows it. The text is upstream's, so it stays inside a code block.
+new_code() {
+  local list
+  list=$(python3 "$here/keep-hooks.py" --new "$1" "$2" | tr -d '`' | head -n 60) || true
+  [ -n "$list" ] || list="Nothing that onslicer/ci/keep-hooks.py knows to look for."
+  printf '**New code of upstream that may need a hook of the fork.** Look at each line (`onslicer/ci/FIX-SYNC.md`, step 2).\n\n```\n%s\n```\n' "$list"
+}
+
 open_pr() {
-  local branch=$1 tag=$2 current=$3 pr old
+  local branch=$1 tag=$2 current=$3 pr old new
   pr=$(find_pr "$branch")
   if [ -z "$pr" ]; then
+    new=$(new_code "$current" "$tag")
+    echo "$new" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
     pr=$(gh pr create --repo "$GITHUB_REPOSITORY" --base "$TARGET" --head "$branch" \
       --title "chore(sync): merge upstream $tag" \
       --body "Automated merge of upstream \`$tag\` into \`$TARGET\` (currently on \`$current\`).
 
-It lands by itself when the full build and the tests pass. If it conflicts or the build is red it stays open with the \`$LABEL\` label. See FORK.md." |
+It lands by itself when the full build and the tests pass. If it conflicts or the build is red it stays open with the \`$LABEL\` label. See FORK.md.
+
+$new" |
       grep -oE '[0-9]+$')
   fi
   output pr "$pr"
