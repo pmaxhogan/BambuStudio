@@ -16,13 +16,19 @@ def patterns():
     with open(WORKFLOW, encoding="ascii") as file:
         lines = file.read().split("\n")
     start = next(i for i, line in enumerate(lines) if line.strip() == "paths:")
+    depth = len(lines[start]) - len(lines[start].lstrip())
     found = []
     for line in lines[start + 1:]:
-        entry = re.fullmatch(r'\s+- "(.+)"', line)
-        if entry:
-            found.append(entry[1])
-        elif not line.strip().startswith("#"):
+        text = line.strip()
+        if not text or text.startswith("#"):
+            continue
+        if len(line) - len(line.lstrip()) <= depth:
             break
+        # Only what matches() knows. GitHub also has ? + [ ], and "**/" for no folder at all.
+        entry = re.fullmatch(r'- "(!?[\w./*-]+)"', text)
+        if not entry or "**/" in entry[1]:
+            sys.exit(f"needs-build: this line in onslicer-ci.yml is not understood: {text}")
+        found.append(entry[1])
     if not found or found[0] != "**":
         sys.exit("needs-build: the paths in onslicer-ci.yml look different than expected")
     return found

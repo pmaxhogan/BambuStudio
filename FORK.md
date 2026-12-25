@@ -128,7 +128,8 @@ in the issue: when it changes, the old command publishes nothing. If the publish
 stays; start it again. Closing the issue by hand publishes nothing.
 
 Only the owner decides this, for each version. No Claude session starts it, sets `ONSLICER_PUBLISH`, sets or removes the
-label `upstream-reviewed`, or edits or reopens such an issue. The label counts only when this workflow has set it.
+label `upstream-reviewed`, or edits or reopens such an issue. The label counts only when a workflow of this repository
+has set it. Only the workflow above does that.
 
 The search only knows the patterns in `onslicer/ci/new-code-patterns.txt`: it lowers the risk and does not remove it.
 
