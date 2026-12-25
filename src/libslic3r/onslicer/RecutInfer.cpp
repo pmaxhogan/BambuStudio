@@ -262,9 +262,11 @@ std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const inde
         return on;
     };
     // Where two bodies touch, a corner is on both. So a pose is at another body only when the own ones do not explain it.
+    // A corner on no body says nothing: where two cuts cross, there are some inside the part.
     auto is_elsewhere = [&](const Transform3d &to_cad) {
         return std::any_of(sample.begin(), sample.end(), [&](const Vec3d &p) {
-            return std::none_of(own_bodies.begin(), own_bodies.end(), [&](size_t b) { return distance_to(bodies[b], body_trees[b], to_cad * p) < 0.05; });
+            const Vec3d q = to_cad * p;
+            return distance_to(source, tree, q) < 0.05 && std::none_of(own_bodies.begin(), own_bodies.end(), [&](size_t b) { return distance_to(bodies[b], body_trees[b], q) < 0.05; });
         });
     };
 
