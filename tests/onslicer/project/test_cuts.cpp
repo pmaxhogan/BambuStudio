@@ -212,6 +212,28 @@ TEST_CASE("Pieces without a record need the mesh that was cut", "[onslicer][cuts
     CHECK(update(project, replace(folder.stl(File, RT::bracket(), "old")))["status"] == "written");
 }
 
+TEST_CASE("Links know the pieces that were cut from their mesh", "[onslicer][cuts]")
+{
+    // The name in the record is the id of the link, or the name of the mesh file.
+    const Folder folder;
+    Cut2         how;
+    how.file_key              = GENERATE(as<std::string>{}, File, "l_a");
+    const std::string project = make_cut_project(folder, "p.3mf", RT::bracket(), how);
+    UpdateOptions     options = replace(folder.stl(File, changed_part()));
+    options.extras.link_data  = Json{ { "schema", "onslicer.link/1" }, { "project_id", "p_1" }, { "links", { { { "id", "l_a" }, { "mesh_file", File } } } } }.dump();
+    const Json result         = update(project, options);
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    const Project is(project);
+    const Json    link = Json::parse(is.zip().read(LinkDataEntry))["links"][0];
+    REQUIRE(link["bind"]["pieces"].size() == 2);
+    for (size_t o = 0; o < 2; ++o)
+        CHECK(link["bind"]["pieces"][o]["guid"] == is.objects()[o].parts[0].uuid);
+    CHECK(link["bind"]["guids"].empty());
+    CHECK(link["applied"]["src_entry"] == "Auxiliaries/Onshape/src/l_a.stl");
+    CHECK(is.metadata("OnslicerProjectId") == "p_1");
+}
+
 TEST_CASE("A piece without any mark is found when the old mesh is given", "[onslicer][cuts]")
 {
     // What the app leaves when only one side is kept.

@@ -7,7 +7,7 @@ using namespace Slic3r;
 
 namespace Onslicer {
 
-const std::string SourcesFolder = "Auxiliaries/Onshape/sources/";
+const std::string SourcesFolder = "Auxiliaries/Onshape/src/";
 
 std::optional<Vec3d> stored_center(const Part &part)
 {
@@ -25,14 +25,17 @@ bool is_source_of(const std::string &file_name, const Part &part)
     return source && boost::algorithm::iequals(source->value, file_name);
 }
 
-std::optional<SourceMesh> embedded_source(const Project &project, const Part &part)
+std::optional<EmbeddedSource> embedded_source(const Project &project, const LinkData &links, const Part &part)
 {
+    const auto read = [&project](const std::string &entry) {
+        const std::string name = entry.substr(entry.rfind('/') + 1);
+        return EmbeddedSource{ entry, load_source(name, project.zip().read(entry)) };
+    };
+    if (const std::string linked = links.source_entry(links.find({ part.uuid, part.name })); !linked.empty() && project.zip().has(linked))
+        return read(linked);
     for (const std::string &entry : project.zip().names())
-        if (entry.size() > SourcesFolder.size() && entry.compare(0, SourcesFolder.size(), SourcesFolder) == 0) {
-            const std::string name = entry.substr(SourcesFolder.size());
-            if (is_source_of(name, part))
-                return load_source(name, project.zip().read(entry));
-        }
+        if (entry.size() > SourcesFolder.size() && entry.compare(0, SourcesFolder.size(), SourcesFolder) == 0 && is_source_of(entry.substr(SourcesFolder.size()), part))
+            return read(entry);
     return {};
 }
 

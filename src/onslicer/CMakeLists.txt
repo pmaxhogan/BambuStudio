@@ -13,6 +13,8 @@ add_library(onslicer_project STATIC EXCLUDE_FROM_ALL
     Geometry.hpp
     Inspect.cpp
     Inspect.hpp
+    LinkData.cpp
+    LinkData.hpp
     OpenProjects.cpp
     OpenProjects.hpp
     Paint.cpp

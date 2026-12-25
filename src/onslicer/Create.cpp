@@ -3,6 +3,7 @@
 #include "Centers.hpp"
 #include "Files.hpp"
 #include "Geometry.hpp"
+#include "LinkData.hpp"
 #include "Plates.hpp"
 #include "Verify.hpp"
 
@@ -43,6 +44,10 @@ Json create(const std::string &output, const CreateOptions &options)
 {
     namespace fs = boost::filesystem;
     options.extras.check();
+    Extras   extras = options.extras;
+    LinkData links(extras.link_data);
+    if (!links.project_id().empty())
+        extras.metadata.emplace(ProjectIdName, links.project_id()); // unless it was given
     if (options.parts.empty())
         throw Error("there are no mesh files");
     if (fs::exists(output))
@@ -120,21 +125,29 @@ Json create(const std::string &output, const CreateOptions &options)
             instances.push_back(Json{ { "plate", place.plate + 1 }, { "world", to_json(expected.boxes.back().back().front()) } });
         }
         objects.push_back(Json{ { "object_id", object_id }, { "name", source.name }, { "guid", guid }, { "mesh_entry", entry }, { "triangles", source.its.indices.size() }, { "center", to_json(source.center) }, { "instances", instances } });
-        if (options.policy.embed_sources && !options.extras.auxiliaries.count(SourcesFolder.substr(12) + source.name))
-            zip.add[SourcesFolder + source.name] = read_file(options.parts[i].mesh_file);
+        const int         link   = links.find_file(source.name);
+        const std::string copy   = link >= 0 ? links.new_source_entry(link) : SourcesFolder + source.name;
+        const bool        embeds = options.policy.embed_sources;
+        if (embeds && !extras.auxiliaries.count(copy.substr(12)))
+            zip.add[copy] = read_file(options.parts[i].mesh_file);
+        if (link >= 0) {
+            links.set_applied(link, triangle_set(options.parts[i].mesh_file), source.center, embeds ? copy : std::string(), "create", false);
+            links.bind(link, { { guid, source.name } });
+            extras.link_data = links.dump();
+        }
     }
 
     // The app reads the settings by the rules of the version that wrote them, so the version is that of the template.
     for (const char *key : { "Application", "BambuStudio:3mfVersion" })
-        if (const std::string value = base.metadata(key); !value.empty() && !options.extras.metadata.count(key))
+        if (const std::string value = base.metadata(key); !value.empty() && !extras.metadata.count(key))
             metadata += " <metadata name=\"" + std::string(key) + "\">" + xml_escape(value) + "</metadata>\n";
     char              today[16];
     const std::time_t now = std::time(nullptr);
     std::strftime(today, sizeof(today), "%Y-%m-%d", std::localtime(&now));
     for (const char *key : { "CreationDate", "ModificationDate" })
-        if (!options.extras.metadata.count(key))
+        if (!extras.metadata.count(key))
             metadata += " <metadata name=\"" + std::string(key) + "\">" + today + "</metadata>\n";
-    for (const auto &[key, value] : options.extras.metadata)
+    for (const auto &[key, value] : extras.metadata)
         metadata += " <metadata name=\"" + xml_escape(key) + "\">" + xml_escape(value) + "</metadata>\n";
     zip.add[base.root_entry()] = std::string(ModelHead) + metadata + " <resources>\n" + resources + " </resources>\n <build p:UUID=\"" + new_uuid() + "\">\n" + build + " </build>\n</model>\n";
     zip.add["3D/_rels/" + fs::path(base.root_entry()).filename().string() + ".rels"] = rels + "</Relationships>\n";
@@ -151,7 +164,7 @@ Json create(const std::string &output, const CreateOptions &options)
         plates += "  <plate>\n    <metadata key=\"plater_id\" value=\"" + std::to_string(p + 1) + "\"/>\n    <metadata key=\"plater_name\" value=\"\"/>\n    <metadata key=\"locked\" value=\"false\"/>\n" + plate_settings +
                   plate_instances[p] + "  </plate>\n";
     zip.add[ModelSettingsEntry] = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<config>\n" + objects_config + plates + "</config>\n";
-    options.extras.add_to(zip);
+    extras.add_to(zip);
     for (const std::string &entry : base.zip().names())
         if (!is_setting(entry) && !zip.add.count(entry))
             zip.remove.push_back(entry);

@@ -10,6 +10,7 @@ add_executable(onslicer_project_tests
     test_basics.cpp
     test_create.cpp
     test_cuts.cpp
+    test_links.cpp
     test_update.cpp
     )
 target_include_directories(onslicer_project_tests PRIVATE ${CMAKE_SOURCE_DIR}/tests)
