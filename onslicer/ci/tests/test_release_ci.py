@@ -863,6 +863,48 @@ class Hooks(Case):
         self.git("fetch", "-q", "origin")
         self.assertEqual(self.run_script("check-hooks.sh"), 0, self.output)
 
+    def test_a_push_to_onslicer_is_checked_from_the_commit_before_it(self):
+        before = self.git("rev-parse", "HEAD")
+        self.merge(self.A + self.B, self.B, self.A + self.C + self.B)
+        self.push()
+        self.git("fetch", "-q", "origin")
+        self.assertEqual(self.run_script("check-hooks.sh", BEFORE_PUSH=before), 1, self.output)
+        self.assertIn("is an old row", self.output)
+        # The next push does not look at the same merge again.
+        merged = self.git("rev-parse", "HEAD")
+        self.commit({"src/fork.cpp": "2\n"}, "feat: more")
+        self.assertEqual(self.run_script("check-hooks.sh", BEFORE_PUSH=merged), 0, self.output)
+        with open(os.path.join(CI, "../../.github/workflows/onslicer-checks.yml")) as file:
+            self.assertRegex(file.read(), r"BEFORE_PUSH: \$\{\{ github.ref == 'refs/heads/onslicer' && github.event.before \|\| '' }}\n"
+                                          r" *run: onslicer/ci/check-hooks.sh HEAD\n")
+
+    def test_an_old_row_is_found_when_two_branches_were_merged_both_ways(self):
+        """Two common commits: one has the row of src/a.cpp, the other one had removed it."""
+        both, less = self.A + self.B, self.B
+        for first, second in ((both + self.C, less), (less, both + self.C)):
+            with self.subTest(first=first):
+                self.commit({"onslicer/HOOKS.md": self.HEAD + both}, "docs: base")
+                for branch in "one", "two":
+                    self.git("branch", "-f", branch)
+                for branch, table in ("one", first), ("two", second):
+                    self.git("checkout", "-q", branch)
+                    self.commit({"onslicer/HOOKS.md": self.HEAD + table}, "docs: " + branch)
+                    self.git("tag", "-f", "common-" + branch)
+                for branch, other, table in ("one", "two", less + self.C), ("two", "one", both + self.C):
+                    self.git("checkout", "-q", branch)
+                    self.git("merge", "-q", "--no-commit", "--no-ff", "common-" + other)
+                    self.commit({"onslicer/HOOKS.md": self.HEAD + table}, "merge: into " + branch)
+                self.assertEqual(len(self.git("merge-base", "--all", "one", "two").split()), 2)
+                self.git("checkout", "-q", "onslicer")
+                self.git("merge", "-q", "--ff-only", "one")
+                self.git("merge", "-q", "--no-commit", "--no-ff", "two")
+                self.commit({"onslicer/HOOKS.md": self.HEAD + both + self.C}, "merge: both")
+                # Only this last merge: the one into "two" would give the row away by itself.
+                run = subprocess.run(["python3", os.path.join(CI, "hooks-merges.py"), "HEAD", "one", "two"], cwd=self.work,
+                                     env=self.env, text=True, capture_output=True)
+                self.assertEqual((run.returncode, run.stderr), (1, ""), run.stdout)
+                self.assertRegex(run.stdout, r"Line \d+ \(src/a.cpp, f\) is an old row")
+
     def test_the_merge_of_a_new_upstream_version_is_fine(self):
         """Upstream has no such table. A session that solves a conflict changes rows in the merge itself."""
         changed = self.A.replace("Why.", "Better.")

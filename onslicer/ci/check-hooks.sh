@@ -3,6 +3,8 @@
 # does not list it, or when a merge left an old row in that table.
 #
 #   onslicer/ci/check-hooks.sh [commit]     default: HEAD
+#
+# BEFORE_PUSH: for a push to onslicer, the commit that was its head before.
 set -euo pipefail
 
 commit=${1:-HEAD}
@@ -47,9 +49,11 @@ if ! "$(dirname "$0")/tidy-hooks.sh" --check "$hooks"; then
   rc=1
 fi
 rm "$hooks"
-# Merges that are on onslicer already were checked on their way there.
+# Merges that are on onslicer already were checked when they came. The run for a push to
+# onslicer looks at the merges of that push, whether or not another branch had them before.
 older=("$tag")
-if git rev-parse --verify --quiet refs/remotes/origin/onslicer > /dev/null; then older+=(refs/remotes/origin/onslicer); fi
+known=${BEFORE_PUSH:-refs/remotes/origin/onslicer}
+if git rev-parse --verify --quiet "$known^{commit}" > /dev/null; then older+=("$known"); fi
 "$(dirname "$0")/hooks-merges.py" "$commit" "${older[@]}" || rc=1
 
 [ "$rc" = 0 ] && echo "Every changed upstream file is listed ($(grep -c . <<< "$changed") files, base v$version)."

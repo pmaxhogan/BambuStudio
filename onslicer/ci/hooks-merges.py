@@ -34,9 +34,10 @@ def rows(commit):
     return found
 
 
-def base_of(parents):
-    """No base: histories without a common commit, or a shallow clone that ends before it."""
-    run = subprocess.run(["git", "merge-base", "--octopus", *parents], text=True, capture_output=True)
+def bases_of(parents):
+    """All of them: two branches that were merged both ways have two, and only one may still have
+    the old row. None: histories without a common commit, or a shallow clone that ends before it."""
+    run = subprocess.run(["git", "merge-base", "--all", "--octopus", *parents], text=True, capture_output=True)
     return run.stdout.split()
 
 
@@ -47,7 +48,7 @@ def look(commit, older):
         merge, *parents = line.split()
         merged = {row for row in rows(merge) if row in now}
         sides = [set(rows(parent)) for parent in parents]
-        for base in base_of(parents):
+        for base in bases_of(parents):
             for row in merged & set(rows(base)):
                 if any(row not in side for side in sides):
                     back.setdefault(row, merge)
