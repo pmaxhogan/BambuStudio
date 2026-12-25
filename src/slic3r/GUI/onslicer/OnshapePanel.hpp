@@ -54,7 +54,7 @@ private:
     void send(const nlohmann::json &message);
     void answer(const std::string &id, bool ok, const std::string &error = {});
 
-    std::string open_project(const std::string &path);
+    std::string why_not_open(const std::string &path);
     void        notify(const std::string &level, const std::string &title, const std::string &text);
     void        show_updates(const ::Onslicer::UpdateCount &count);
     void        tell(const ::Onslicer::UpdateNotice::Notice &notice);
@@ -67,8 +67,8 @@ private:
     void test_action(const std::string &id, const std::string &action);
     void test_log(const char *who, const std::string &text);
 
-    // Runs action on the main thread, unless the window closes before that.
-    void later(std::function<void()> action);
+    // Runs action on the main thread, or dropped when the window began to close before that.
+    void later(std::function<void()> action, std::function<void()> dropped = {});
 
     std::string                              m_test_script; // file name, empty in normal use
     std::shared_ptr<bool>                    m_alive = std::make_shared<bool>(true);

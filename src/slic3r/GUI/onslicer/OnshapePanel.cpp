@@ -61,6 +61,8 @@ static fs::path engine_program()
 #endif
 }
 
+static const char *const WINDOW_CLOSES = "The window closes.";
+
 OnshapePanel::OnshapePanel(wxWindow *parent) : wxPanel(parent), m_timer(this)
 {
     SetBackgroundColour(*wxWHITE);
@@ -100,9 +102,13 @@ OnshapePanel::~OnshapePanel()
     ::Onslicer::plain_log("the tab is closed");
 }
 
-void OnshapePanel::later(std::function<void()> action)
+void OnshapePanel::later(std::function<void()> action, std::function<void()> dropped)
 {
-    wxGetApp().CallAfter(m_while_open.wrap(std::move(action), [] { ::Onslicer::plain_log("dropped, the window closes"); }));
+    wxGetApp().CallAfter(m_while_open.wrap(std::move(action), [dropped = std::move(dropped)] {
+        ::Onslicer::plain_log("dropped, the window closes");
+        if (dropped)
+            dropped();
+    }));
 }
 
 void OnshapePanel::window_closes()
@@ -288,8 +294,12 @@ void OnshapePanel::on_message(wxWebViewEvent &event)
         return;
     }
     const HostMessage message = ::Onslicer::parse_host_message(raw);
+    // The mesh files of these are beside the project already. The page takes them back when it hears a "no".
+    std::function<void()> dropped;
+    if (message.type == HostMessage::AddParts || message.type == HostMessage::ReloadLinked)
+        dropped = [this, id = message.id] { answer(id, false, WINDOW_CLOSES); };
     // Not from inside the web view's own event: an action may show a dialog or replace the page.
-    later([this, message] { handle(message); });
+    later([this, message] { handle(message); }, dropped);
 }
 
 void OnshapePanel::send(const nlohmann::json &message)
@@ -320,29 +330,39 @@ void OnshapePanel::handle(const HostMessage &message)
         report_project(true);
         run_test_script();
         return;
-    case HostMessage::OpenProject: problem = open_project(message.path); break;
+    case HostMessage::OpenProject:
+        problem = why_not_open(message.path);
+        answer(message.id, problem.empty(), problem);
+        // Now and not in a later step, which could come after the window began to close. Asks about unsaved changes first.
+        if (problem.empty())
+            wxGetApp().plater()->load_project(from_u8(message.path));
+        return;
     case HostMessage::SaveTemplate: problem = save_template(message.path); break;
     case HostMessage::ReloadLinked:
     case HostMessage::AddParts:
         problem = why_not(*wxGetApp().plater(), message, m_status.data_folder);
-        if (problem.empty())
-            later([this, message] {
+        if (problem.empty()) {
+            const auto refuse = [this, message](const std::string &why) {
+                std::vector<::Onslicer::LinkOutcome> outcomes;
+                for (const auto &update : message.updates)
+                    outcomes.push_back({ update.link_id, "failed", why });
+                for (const auto &part : message.parts)
+                    outcomes.push_back({ part.link["id"].get<std::string>(), "failed", why });
+                send(::Onslicer::apply_result_message(message.path, outcomes));
+            };
+            later([this, message, refuse] {
                 Plater           &plater = *wxGetApp().plater();
                 const std::string late   = why_not(plater, message, m_status.data_folder); // it may have changed since
                 if (!late.empty()) {
-                    std::vector<::Onslicer::LinkOutcome> outcomes;
-                    for (const auto &update : message.updates)
-                        outcomes.push_back({ update.link_id, "failed", late });
-                    for (const auto &part : message.parts)
-                        outcomes.push_back({ part.link["id"].get<std::string>(), "failed", late });
-                    send(::Onslicer::apply_result_message(message.path, outcomes));
+                    refuse(late);
                     return;
                 }
                 const nlohmann::json result = message.type == HostMessage::AddParts ? add_parts(plater, message) : reload_linked(plater, message, m_status.data_folder);
                 tell_engine(); // before the page hears of it and asks the engine
                 send(result);
                 report_project(false);
-            });
+            }, [refuse] { refuse(WINDOW_CLOSES); });
+        }
         break;
     case HostMessage::Notify: notify(message.level, message.title, message.text); break;
     case HostMessage::Focus:
@@ -417,7 +437,10 @@ void OnshapePanel::test_action(const std::string &id, const std::string &action)
 #ifdef __APPLE__
     else if (action == "reload" && !plater->model().objects.empty()) { // the last object. A file picker is canceled after 6 seconds
         plater->canvas3D()->get_selection().add_object((unsigned int) plater->model().objects.size() - 1);
-        cancel_file_picker_after(6, [this](bool open) { test_log("test", open ? "the file picker is canceled" : "no file picker is open"); });
+        cancel_file_picker_after(6, [this, alive = std::weak_ptr<bool>(m_alive)](bool open) {
+            if (!alive.expired())
+                test_log("test", open ? "the file picker is canceled" : "no file picker is open");
+        });
         plater->reload_from_disk();
         test_log("test", "the reload is over");
     }
@@ -478,7 +501,7 @@ void OnshapePanel::come_to_front()
     wxGetApp().plater()->bring_instance_forward();
 }
 
-std::string OnshapePanel::open_project(const std::string &path)
+std::string OnshapePanel::why_not_open(const std::string &path)
 {
     boost::system::error_code ec;
     if (a_dialog_is_open())
@@ -487,8 +510,6 @@ std::string OnshapePanel::open_project(const std::string &path)
         return "The file does not exist.";
     if (wxGetApp().plater()->is_background_process_slicing())
         return "The app is slicing.";
-    // The same way as a click on a recent project: asks about unsaved changes, then shows the project.
-    wxGetApp().request_open_project(path);
     return {};
 }
 
