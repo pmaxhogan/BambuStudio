@@ -280,15 +280,26 @@ bool is_clear_change(const indexed_triangle_set &old_source, const indexed_trian
     if (old_source.indices.empty() || new_source.indices.empty())
         return false;
     const BoundingBoxf3  was = used_bounding_box(old_source), is = used_bounding_box(new_source);
-    indexed_triangle_set stretched = old_source;
     for (int axis = 0; axis < 3; ++axis) {
         const double before = was.size()[axis], now = is.size()[axis];
         if (before <= 0. || now <= 0. || std::max(now / before, before / now) > 1. + options.clear_stretch)
             return false;
+    }
+    return stretched_fit(old_source, new_source, options.fit_distance) >= options.min_fit;
+}
+
+double stretched_fit(const indexed_triangle_set &old_source, const indexed_triangle_set &new_source, double distance)
+{
+    const BoundingBoxf3  was = used_bounding_box(old_source), is = used_bounding_box(new_source);
+    indexed_triangle_set stretched = old_source;
+    for (int axis = 0; axis < 3; ++axis) {
+        const double before = was.size()[axis], now = is.size()[axis];
+        if (before <= 0. || now <= 0.)
+            return 0.;
         for (stl_vertex &v : stretched.vertices)
             v[axis] = float((double(v[axis]) - was.min[axis]) * now / before + is.min[axis]);
     }
-    return source_fit(stretched, new_source, options.fit_distance) >= options.min_fit;
+    return source_fit(stretched, new_source, distance);
 }
 
 double source_fit(const indexed_triangle_set &old_source, const indexed_triangle_set &new_source, double distance)

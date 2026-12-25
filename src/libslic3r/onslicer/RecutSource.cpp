@@ -202,6 +202,19 @@ Picked pick_bodies(const indexed_triangle_set &old_solid, const indexed_triangle
         if (std::any_of(ours.begin(), ours.end(), [](char c) { return c != 0; }))
             break;
     }
+    // Nothing is where it was. The caller says that it is the part all the same, so the only body is it, or else the only
+    // one with the same shape. That it changed a lot is another question.
+    if (options.same_part && !all && std::none_of(ours.begin(), ours.end(), [](char c) { return c != 0; })) {
+        std::vector<size_t> alike;
+        for (size_t i = 0; i < now.size(); ++i)
+            if (now.size() == 1 || stretched_fit(old_solid, now[i].mesh, options.fit_distance) >= options.min_fit)
+                alike.push_back(i);
+        if (alike.size() == 1) {
+            out.solid      = normalized(now[alike.front()].mesh);
+            out.new_bodies = int(now.size()) - 1;
+            return out;
+        }
+    }
     indexed_triangle_set matched;
     for (size_t i = 0; i < now.size(); ++i) {
         if (ours[i])
@@ -355,7 +368,8 @@ LoadStatus load_recipe(Model &model, Recipe &out)
             auto mesh = read_solid((folder / ("src-" + version.id + ".stl")).string());
             if (mesh && content_id(*mesh) == version.id)
                 out.solids.emplace(version.id, std::move(*mesh));
-            else
+            // Older versions are left out of a saved project when no piece has their shape any more.
+            else if (version.id == solid.versions.back().id || boost::filesystem::exists(folder / ("src-" + version.id + ".stl")))
                 missing = true;
         }
     return missing ? LoadStatus::SolidsMissing : LoadStatus::Loaded;

@@ -105,6 +105,8 @@ std::string            content_id(const indexed_triangle_set &its);
 bool                   write_solid(const std::string &path, const indexed_triangle_set &its);
 std::optional<indexed_triangle_set> read_solid(const std::string &path);
 extern const char *const SidecarFolder;
+// To another name first: a half written file must not take the place of a good one.
+bool write_bytes(const std::string &path, const std::string &bytes);
 
 // ---- Pieces ----------------------------------------------------------------------------------
 
@@ -184,6 +186,8 @@ double               surface_agreement(const indexed_triangle_set &a, const inde
 // Lower of both directions, `distance` as share of the part diagonal.
 // The old shape, stretched along X, Y and Z to the size of the new one, is the new one. A plate that got thicker is
 // still the same plate, although much of its surface is in another place.
+// source_fit() after the old solid was stretched along X, Y and Z into the box of the new one.
+double               stretched_fit(const indexed_triangle_set &old_solid, const indexed_triangle_set &new_solid, double distance);
 bool                 is_clear_change(const indexed_triangle_set &old_solid, const indexed_triangle_set &new_solid, const Options &options = {});
 double               source_fit(const indexed_triangle_set &old_solid, const indexed_triangle_set &new_solid, double distance = Options().fit_distance);
 // Is a shift a move of the whole part, or did the part grow? Looks at the old faces across the shift.
