@@ -87,7 +87,11 @@ static json results_or_question(const std::string &project, const std::vector<::
     std::vector<LinkOutcome> outcomes;
     for (const LinkResult &result : results) {
         const bool ok = result.status == LinkStatus::Updated || result.status == LinkStatus::Unchanged;
-        outcomes.push_back({ result.link, status_text(result.status), ok ? std::string() : result.message, result.warnings, result.code });
+        std::vector<std::string> warnings; // each copy of a part has the same one
+        for (const std::string &warning : result.warnings)
+            if (std::find(warnings.begin(), warnings.end(), warning) == warnings.end())
+                warnings.push_back(warning);
+        outcomes.push_back({ result.link, status_text(result.status), ok ? std::string() : result.message, warnings, result.code });
     }
     return ::Onslicer::apply_result_message(project, outcomes);
 }
@@ -107,47 +111,46 @@ json reload_linked(Plater &plater, const HostMessage &message)
 
 static std::string link_id(const json &entry) { return entry.contains("id") && entry["id"].is_string() ? entry["id"].get<std::string>() : std::string(); }
 
-// Adds one object made of all parts, on free places of the current plate. The parts keep their positions to each other.
-static size_t add_object(Plater &plater, const std::vector<const ModelObject *> &parts, const std::string &name, int copies)
+// Adds an object made of all parts for each copy, on free places of the current plate. The parts keep their positions to each
+// other. A copy is an object of its own, as with the app's own "Clone": when a project is opened, the app puts only the first
+// instance of an object on a plate, and slices no other.
+static std::vector<size_t> add_objects(Plater &plater, const std::vector<const ModelObject *> &parts, const std::string &name, int copies)
 {
-    Model       &model  = plater.model();
-    ModelObject *object = model.add_object(*parts.front());
-    for (size_t i = 1; i < parts.size(); ++i)
-        for (const ModelVolume *volume : parts[i]->volumes)
-            object->add_volume(*volume);
-    if (!name.empty())
-        object->name = name;
-    object->sort_volumes(true);
-    object->invalidate_bounding_box();
-    object->center_around_origin();
-
-    const Vec3d          size  = object->raw_mesh_bounding_box().size();
-    const BoundingBoxf3  build = plater.get_partplate_list().get_curr_plate()->get_build_volume();
+    Model                &model = plater.model();
+    const BoundingBoxf3   build = plater.get_partplate_list().get_curr_plate()->get_build_volume();
     const ::Onslicer::Box2 plate{ build.min.x(), build.min.y(), build.max.x(), build.max.y() };
     std::vector<::Onslicer::Box2> taken;
     for (const ModelObject *other : model.objects)
-        if (other != object)
-            for (size_t i = 0; i < other->instances.size(); ++i) {
-                const BoundingBoxf3 box = other->instance_bounding_box(i);
-                taken.push_back({ box.min.x(), box.min.y(), box.max.x(), box.max.y() });
-            }
-    object->clear_instances();
-    for (int i = 0; i < copies; ++i) {
-        const ::Onslicer::Point2 place = ::Onslicer::find_free_place(plate, taken, size.x(), size.y());
-        object->add_instance()->set_offset(Vec3d(place.x, place.y, 0.));
-        taken.push_back({ place.x - size.x() / 2, place.y - size.y() / 2, place.x + size.x() / 2, place.y + size.y() / 2 });
-    }
-    object->ensure_on_bed();
-    model.set_assembly_pos(object);
-    plater.ensure_model_object_volume_assemble_initialized(object);
-    Slic3r::save_object_mesh(*object); // the backup of the open project
+        for (size_t i = 0; i < other->instances.size(); ++i) {
+            const BoundingBoxf3 box = other->instance_bounding_box(i);
+            taken.push_back({ box.min.x(), box.min.y(), box.max.x(), box.max.y() });
+        }
 
-    const size_t index = model.objects.size() - 1;
-    wxGetApp().obj_list()->paste_objects_into_list({ index });
-    // The list tells the plate only about the first copy. The others would not be sliced.
-    for (int i = 0; i < copies; ++i)
-        plater.get_partplate_list().notify_instance_update(int(index), i);
-    return index;
+    std::vector<size_t> added;
+    for (int copy = 0; copy < copies; ++copy) {
+        ModelObject *object = model.add_object(*parts.front());
+        for (size_t i = 1; i < parts.size(); ++i)
+            for (const ModelVolume *volume : parts[i]->volumes)
+                object->add_volume(*volume);
+        if (!name.empty())
+            object->name = name;
+        object->sort_volumes(true);
+        object->invalidate_bounding_box();
+        object->center_around_origin();
+
+        const Vec3d              size  = object->raw_mesh_bounding_box().size();
+        const ::Onslicer::Point2 place = ::Onslicer::find_free_place(plate, taken, size.x(), size.y());
+        taken.push_back({ place.x - size.x() / 2, place.y - size.y() / 2, place.x + size.x() / 2, place.y + size.y() / 2 });
+        object->clear_instances();
+        object->add_instance()->set_offset(Vec3d(place.x, place.y, 0.));
+        object->ensure_on_bed();
+        model.set_assembly_pos(object);
+        plater.ensure_model_object_volume_assemble_initialized(object);
+        Slic3r::save_object_mesh(*object); // the backup of the open project
+        added.push_back(model.objects.size() - 1);
+    }
+    wxGetApp().obj_list()->paste_objects_into_list(added);
+    return added;
 }
 
 json add_parts(Plater &plater, const HostMessage &message)
@@ -163,6 +166,9 @@ json add_parts(Plater &plater, const HostMessage &message)
 
     std::vector<Model> models(message.parts.size());
     for (size_t i = 0; i < models.size(); ++i) {
+        // A second entry would take the link away from the part that has it.
+        if (!find_link(plater, link_id(message.parts[i].link)).empty())
+            return failed(i, "This part is already in the project.");
         try {
             models[i] = Model::read_from_file(message.parts[i].file, nullptr, nullptr, LoadStrategy::LoadModel);
         } catch (const std::exception &problem) {
@@ -180,15 +186,15 @@ json add_parts(Plater &plater, const HostMessage &message)
         try {
             if (message.one_object.empty()) {
                 for (; at < models.size(); ++at)
-                    if (!set_link(plater, message.parts[at].link.dump(), { add_object(plater, { models[at].objects.front() }, {}, message.parts[at].copies) }, error))
+                    if (!set_link(plater, message.parts[at].link.dump(), add_objects(plater, { models[at].objects.front() }, {}, message.parts[at].copies), error))
                         break;
             } else {
                 std::vector<const ModelObject *> parts;
                 for (const Model &model : models)
                     parts.push_back(model.objects.front());
-                const size_t object = add_object(plater, parts, message.one_object, message.parts.front().copies);
+                const std::vector<size_t> objects = add_objects(plater, parts, message.one_object, message.parts.front().copies);
                 for (; at < models.size(); ++at)
-                    if (!set_link(plater, message.parts[at].link.dump(), { object }, error))
+                    if (!set_link(plater, message.parts[at].link.dump(), objects, error))
                         break;
             }
         } catch (const std::exception &problem) {

@@ -40,7 +40,7 @@
       "projectPath": "absolute path of the open project",
       "parts": [{ "file": "absolute path of a mesh beside the project", "copies": 1, "link": { "note": "the entry for links[] in link.json" } }],
       "oneObject": "name of one object that gets all files as parts, or null for one object per file",
-      "note": "Ends with host.applyResult, as host.reloadLinked does."
+      "note": "Ends with host.applyResult, as host.reloadLinked does. Each copy is an object of its own, and all copies belong to the link. A link that already has a part in the project is refused."
     },
     "host.notify": { "level": "info | warning | error", "title": "text", "text": "text" },
     "host.focus": {},
