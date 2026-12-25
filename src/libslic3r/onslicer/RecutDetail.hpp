@@ -1,0 +1,149 @@
+#ifndef slic3r_onslicer_RecutDetail_hpp_
+#define slic3r_onslicer_RecutDetail_hpp_
+
+// Parts of Recut that its tests reach into. Not for callers: this may change at any time.
+
+#include "Recut.hpp"
+#include "../AABBTreeIndirect.hpp"
+
+#include <array>
+#include <cstdint>
+#include <set>
+#include <unordered_map>
+
+namespace Slic3r { namespace Recut {
+
+// ---- Mesh measurements ---------------------------------------------------------------------
+
+using Tree = AABBTreeIndirect::Tree<3, float>;
+Tree          build_tree(const indexed_triangle_set &its);
+double        distance_to(const indexed_triangle_set &its, const Tree &tree, const Vec3d &p);
+double        mesh_volume(const indexed_triangle_set &its);
+double        mesh_area(const indexed_triangle_set &its);
+double        face_area(const indexed_triangle_set &its, const stl_triangle_vertex_indices &f);
+BoundingBoxf3 used_bounding_box(const indexed_triangle_set &its);
+std::vector<Vec3d>   points_of(const indexed_triangle_set &its); // vertices that a face uses
+indexed_triangle_set translated(indexed_triangle_set its, const Vec3d &by);
+bool          close_rel(double a, double b, double tolerance);
+bool          close_abs(const Vec3d &a, const Vec3d &b, double tolerance);
+bool          is_rigid(const Transform3d &t);
+bool          is_solid(const ModelVolume &v);
+
+Fingerprint   fingerprint(const indexed_triangle_set &its);
+bool          same_shape(const Fingerprint &a, const Fingerprint &b);
+
+struct Deviation
+{
+    double max_dev { 0. };        // symmetric, vertices and face centroids to the other surface
+    double volume_rel { 0. };
+    bool   within(double dev, double vol) const { return max_dev <= dev && volume_rel <= vol; }
+};
+Deviation     compare(const indexed_triangle_set &a, const indexed_triangle_set &b);
+
+// Points by grid cell, for "is there a vertex here".
+class PointGrid
+{
+public:
+    PointGrid(const std::vector<Vec3d> &points, double cell);
+    const Vec3d *find(const Vec3d &p, double limit) const; // limit <= cell
+private:
+    using Key = std::array<int64_t, 3>;
+    struct Hash { size_t operator()(const Key &k) const { return size_t(k[0]) * 73856093u ^ size_t(k[1]) * 19349663u ^ size_t(k[2]) * 83492791u; } };
+    Key key(const Vec3d &p, int x, int y, int z) const;
+    double                                             m_cell;
+    std::unordered_map<Key, std::vector<Vec3d>, Hash> m_map;
+};
+
+// ---- View ----------------------------------------------------------------------------------
+
+// False when the piece depends on a cut with Mode::Unsupported; `op` is then that cut.
+bool                 has_view(const Journal &journal, int &op, int output);
+View                 derive_view(const Journal &journal, int op, int output);
+indexed_triangle_set clip(const indexed_triangle_set &mesh, const Cell &cell, double snap = Options().plane_snap);
+// The piece in its OUT frame, not centered. `solid` is in the CAD frame.
+indexed_triangle_set apply_view(const View &view, const indexed_triangle_set &solid, double snap = Options().plane_snap);
+Transform3d          plane_frame(const HalfSpace &h); // CAD -> frame with the plane at z = 0
+Cell                 faces_in_out(const View &view);  // the planes of a view in its OUT frame
+
+// ---- Sources and solids --------------------------------------------------------------------
+
+struct Located
+{
+    Vec3d                shift { Vec3d::Zero() };  // file = mesh + shift
+    indexed_triangle_set solid;                    // the bodies of the file that make up the mesh
+    bool                 whole_file { true };
+};
+// Finds a volume in the file it came from, vertex by vertex: all of the file or some of its bodies.
+// `hint` picks one of several equal bodies.
+std::optional<Located> locate_in_file(const indexed_triangle_set &mesh, const indexed_triangle_set &file, const Vec3d &hint, double same_vertex = Options().same_vertex);
+
+struct Picked
+{
+    indexed_triangle_set solid;
+    int                  new_bodies { 0 };         // in the file, but not on the old solid
+    int                  missing_bodies { 0 };     // of the old solid
+};
+// The bodies of a new file that belong to an old solid. An inner void goes with the body around it. `old_solid` is
+// already moved to where the part is now. `all` takes the others as well.
+Picked pick_bodies(const indexed_triangle_set &old_solid, const indexed_triangle_set &file, bool all, const Options &options);
+
+// Vertices at the same place become one, as reading an STL does. Every solid in a recipe has this form.
+indexed_triangle_set   normalized(indexed_triangle_set its);
+// Of facets and coordinates, not of vertex numbers.
+std::string            content_id(const indexed_triangle_set &its);
+// Binary STL that keeps facet order and coordinates, so that the content id stays the same.
+bool                   write_solid(const std::string &path, const indexed_triangle_set &its);
+std::optional<indexed_triangle_set> read_solid(const std::string &path);
+extern const char *const MetadataKey;
+extern const char *const SidecarFolder;
+
+// ---- Record-time check ---------------------------------------------------------------------
+
+struct ReplayedPiece
+{
+    bool         upper { true };
+    TriangleMesh mesh;                             // centered, as Cut returns it
+    Vec3d        c { Vec3d::Zero() };              // out = mesh + c
+};
+// Cuts one solid alone with the upstream Cut class. V is the volume matrix.
+std::vector<ReplayedPiece> replay(const Op &op, const Transform3d &V, const TriangleMesh &mesh);
+
+// ---- Finding the live pieces ---------------------------------------------------------------
+
+struct Match
+{
+    enum class How {
+        None,        // not a piece of any recorded cut
+        Guid,        // guid and shape agree
+        Shape,       // only one output has this shape
+        MeshOffset,  // equal shapes, told apart by the centering shift (same session only)
+        ObjectName,  // equal shapes, told apart by the object name
+        Stale,       // guid is known but the mesh was edited
+        Ambiguous    // equal shapes and nothing tells them apart: must be refused; op and output are the first of them
+    };
+    How how { How::None };
+    int op { -1 }, output { -1 }, generation { -1 };
+    bool found() const { return how == How::Guid || how == How::Shape || how == How::MeshOffset || how == How::ObjectName; }
+};
+using OutputId = std::pair<int, int>;              // op, output
+// `taken` are outputs that other volumes were found for; only a guid can still match those.
+Match resolve(const Journal &journal, const ModelVolume &volume, const std::set<OutputId> &taken = {});
+// The solid a piece goes back to, over all earlier cuts.
+int   root_solid(const Journal &journal, int op, int output);
+
+// ---- Confidence ----------------------------------------------------------------------------
+
+// Share of the surface of `a` that lies within `limit` of `b`. Faces on a plane of `skip` do not count.
+double               surface_agreement(const indexed_triangle_set &a, const indexed_triangle_set &b, double limit, const Cell &skip = {});
+// Lower of both directions, `distance` as share of the part diagonal.
+double               source_fit(const indexed_triangle_set &old_solid, const indexed_triangle_set &new_solid, double distance = Options().fit_distance);
+// The part moved in its file, edited or not: the displacement that puts clearly more of the old surface on the
+// new one than no displacement does.
+std::optional<Vec3d> frame_shift(const indexed_triangle_set &old_solid, const indexed_triangle_set &new_file, const Options &options = {});
+// Both meshes in the OUT frame of `op`. `faces` are the cut planes that bound the piece, in that frame.
+PieceSignals         piece_signals(const indexed_triangle_set &old_piece, const indexed_triangle_set &new_piece, const Op &op, bool upper, const Cell &faces);
+ConnectorCheck       check_connector(const ConnectorDef &connector, const Op &op, bool upper, const indexed_triangle_set &piece_out);
+
+}} // namespace Slic3r::Recut
+
+#endif // slic3r_onslicer_RecutDetail_hpp_
