@@ -21,6 +21,18 @@ static Transform3d frame_of(const Vec3d &a, const Vec3d &b, const Vec3d &c)
     return t;
 }
 
+bool same_planes(const Cell &a, const Cell &b)
+{
+    auto in = [](const HalfSpace &h, const Cell &cell) {
+        return std::any_of(cell.begin(), cell.end(), [&h](const HalfSpace &o) {
+            const double dot = h.n.dot(o.n);
+            return std::abs(dot) > 0.99999 && std::abs((dot < 0. ? -o.d : o.d) - h.d) < 0.05;
+        });
+    };
+    return a.size() == b.size() && std::all_of(a.begin(), a.end(), [&](const HalfSpace &h) { return in(h, b); }) &&
+           std::all_of(b.begin(), b.end(), [&](const HalfSpace &h) { return in(h, a); });
+}
+
 std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const indexed_triangle_set &file, const Options &options)
 {
     constexpr double Near = 0.005; // mm, vertex on vertex
@@ -94,80 +106,148 @@ std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const inde
     if (poses.empty())
         return {};
     std::stable_sort(poses.begin(), poses.end(), [](const Pose &a, const Pose &b) { return a.matched > b.matched; });
-    Inferred out;
     std::vector<Transform3d> distinct;
     const Vec3d              last_point = piece_points.front();
     for (const Pose &p : poses)
         if (p.matched > poses.front().matched - 0.01 &&
             std::none_of(distinct.begin(), distinct.end(), [&](const Transform3d &t) { return (t.linear() - p.to_cad.linear()).cwiseAbs().maxCoeff() < 1e-2 && (t * last_point - p.to_cad * last_point).norm() < 0.1; }))
             distinct.push_back(p.to_cad);
-    out.poses = int(distinct.size());
 
     // One triangle fixes the pose only roughly at the far end of the part; all shared vertices do better.
-    Transform3d to_cad = poses.front().to_cad;
-    for (double limit : { 0.05, 0.02 }) {
-        std::vector<std::pair<Vec3d, Vec3d>> pairs;
-        for (const Vec3d &p : piece_points)
-            if (const Vec3d *q = grid.find(to_cad * p, limit))
-                pairs.emplace_back(p, *q);
-        if (pairs.size() < 4)
+    auto refine = [&grid](Transform3d &to_cad, const std::vector<Vec3d> &points) {
+        for (double limit : { 0.05, 0.02 }) {
+            std::vector<std::pair<Vec3d, Vec3d>> pairs;
+            for (const Vec3d &p : points)
+                if (const Vec3d *q = grid.find(to_cad * p, limit))
+                    pairs.emplace_back(p, *q);
+            if (pairs.size() < 4)
+                return false;
+            Eigen::Matrix3Xd from(3, pairs.size()), to(3, pairs.size());
+            for (size_t i = 0; i < pairs.size(); ++i) {
+                from.col(i) = pairs[i].first;
+                to.col(i)   = pairs[i].second;
+            }
+            to_cad.matrix() = Eigen::umeyama(from, to, false);
+        }
+        return true;
+    };
+    const Tree                              tree   = build_tree(source);
+    const std::vector<indexed_triangle_set> bodies = split_shells(source);
+    auto read = [&](Transform3d to_cad) -> std::optional<Inferred> {
+        if (!refine(to_cad, piece_points))
             return {};
-        Eigen::Matrix3Xd from(3, pairs.size()), to(3, pairs.size());
-        for (size_t i = 0; i < pairs.size(); ++i) {
-            from.col(i) = pairs[i].first;
-            to.col(i)   = pairs[i].second;
-        }
-        to_cad.matrix() = Eigen::umeyama(from, to, false);
-    }
-    out.matched = share(piece_points, to_cad, Near);
-    out.view.M  = to_cad.inverse();
+        Inferred out;
+        out.matched = share(piece_points, to_cad, Near);
+        out.view.M  = to_cad.inverse();
 
-    // Cut faces: triangles inside the source. Coplanar ones make one plane.
-    indexed_triangle_set in_cad = piece;
-    its_transform(in_cad, to_cad);
-    const Tree tree = build_tree(source);
-    struct Plane { Vec3d n; double d; double area; };
-    std::vector<Plane> planes;
-    for (size_t f = 0; f < in_cad.indices.size(); ++f) {
-        const Vec3d  a = corner(in_cad, f, 0), b = corner(in_cad, f, 1), c = corner(in_cad, f, 2);
-        const Vec3d  cross = (b - a).cross(c - a);
-        const double area  = 0.5 * cross.norm();
-        // The normal of a sliver is noise.
-        if (area < 1e-3 || 2. * area / std::max({ (b - a).norm(), (c - b).norm(), (a - c).norm() }) < 0.02 || distance_to(source, tree, (a + b + c) / 3.) < 0.02)
+        // Cut faces: triangles inside the source. Coplanar ones make one plane.
+        indexed_triangle_set in_cad = piece;
+        its_transform(in_cad, to_cad);
+        struct Plane { Vec3d n; double d; double area; };
+        std::vector<Plane> planes;
+        for (size_t f = 0; f < in_cad.indices.size(); ++f) {
+            const Vec3d  a = corner(in_cad, f, 0), b = corner(in_cad, f, 1), c = corner(in_cad, f, 2);
+            const Vec3d  cross = (b - a).cross(c - a);
+            const double area  = 0.5 * cross.norm();
+            // The normal of a sliver is noise.
+            if (area < 1e-3 || 2. * area / std::max({ (b - a).norm(), (c - b).norm(), (a - c).norm() }) < 0.02 || distance_to(source, tree, (a + b + c) / 3.) < 0.02)
+                continue;
+            const Vec3d n    = cross.normalized();
+            const double d   = n.dot((a + b + c) / 3.);
+            auto        same = std::find_if(planes.begin(), planes.end(), [&](const Plane &p) { return p.n.dot(n) > 0.99999 && std::abs(p.n.dot((a + b + c) / 3.) - p.d) < 0.02; });
+            if (same == planes.end())
+                planes.push_back({ n, d, area });
+            else {
+                // The largest triangle defines the plane best, so a running mean by area is used.
+                const double total = same->area + area;
+                same->n            = (same->n * same->area + n * area).normalized();
+                same->d            = (same->d * same->area + d * area) / total;
+                same->area         = total;
+            }
+        }
+        Cell cell;
+        for (const Plane &p : planes)
+            if (p.area > 0.5)
+                cell.push_back({ p.n, p.d, false }); // the normal points out of the piece
+        out.view.cells = { cell };
+
+        // The planes say nothing about other bodies of the file: only those that show in the piece were cut.
+        const size_t whole = source.indices.size();
+        if (bodies.size() > 1) {
+            for (const indexed_triangle_set &body : bodies) {
+                const indexed_triangle_set part = clip(body, cell, options.plane_snap);
+                if (!part.indices.empty() && surface_agreement(part, in_cad, 0.05) >= options.body_min_agreement)
+                    its_merge(out.solid, body);
+            }
+            out.solid = normalized(std::move(out.solid));
+        } else
+            out.solid = source;
+        out.whole_file = out.solid.indices.size() == whole;
+        out.reproduced = compare(piece, apply_view(out.view, out.solid, options.plane_snap)).within(5e-3, 1e-3);
+        return out;
+    };
+    auto turn_of = [](const Transform3d &t) { return Eigen::AngleAxisd(Matrix3d(t.linear())).angle() * 180. / PI; };
+
+    // The first that reproduces the piece. The one with the most vertices has the last word when none of them does.
+    const Transform3d best = distinct.front();
+    std::stable_sort(distinct.begin(), distinct.end(), [&](const Transform3d &a, const Transform3d &b) { return turn_of(a) < turn_of(b) - 0.01; });
+    constexpr size_t        MostTries = 16; // each costs a cut and a comparison
+    std::optional<Inferred> out;
+    size_t                  first = 0;
+    for (; first < std::min(distinct.size(), MostTries); ++first)
+        if (out = read(distinct[first]); out && out->reproduced)
+            break;
+    if (!out || !out->reproduced) {
+        out = read(best);
+        if (!out || !out->reproduced)
+            return out;
+        first = size_t(std::find_if(distinct.begin(), distinct.end(), [&best](const Transform3d &t) { return t.matrix() == best.matrix(); }) - distinct.begin());
+    }
+
+    // The other poses put the same faces somewhere else in the file, or turn the part around in the same planes.
+    auto planes_at = [&out](const Transform3d &to_cad) {
+        const Transform3d move = to_cad * out->view.M;
+        Cell              cell = out->view.cells.front();
+        for (HalfSpace &h : cell) {
+            h.n = move.linear() * h.n;
+            h.d += h.n.dot(move.translation());
+        }
+        return cell;
+    };
+    struct Group { Cell planes; std::vector<Transform3d> poses; };
+    std::vector<Group> groups { { out->view.cells.front(), { distinct[first] } } };
+    for (size_t i = first + 1; i < distinct.size(); ++i) {
+        Transform3d pose = distinct[i];
+        if (!refine(pose, sample))
             continue;
-        const Vec3d n    = cross.normalized();
-        const double d   = n.dot((a + b + c) / 3.);
-        auto        same = std::find_if(planes.begin(), planes.end(), [&](const Plane &p) { return p.n.dot(n) > 0.99999 && std::abs(p.n.dot((a + b + c) / 3.) - p.d) < 0.02; });
-        if (same == planes.end())
-            planes.push_back({ n, d, area });
-        else {
-            // The largest triangle defines the plane best, so a running mean by area is used.
-            const double total = same->area + area;
-            same->n            = (same->n * same->area + n * area).normalized();
-            same->d            = (same->d * same->area + d * area) / total;
-            same->area         = total;
+        const Cell planes = planes_at(pose);
+        auto       same   = std::find_if(groups.begin(), groups.end(), [&planes](const Group &g) { return same_planes(g.planes, planes); });
+        if (same == groups.end())
+            groups.push_back({ planes, { pose } });
+        else
+            same->poses.push_back(pose);
+    }
+    out->readings.push_back({ out->view.cells.front(), 1, turn_of(out->view.M), out->matched });
+    size_t tries = 0;
+    for (Group &g : groups) {
+        const bool own  = &g == &groups.front(); // its first pose is `out`
+        int        ways = own ? 1 : 0;
+        for (size_t i = own ? 1 : 0; i < g.poses.size() && tries < MostTries; ++i) {
+            ++tries;
+            const std::optional<Inferred> other = read(g.poses[i]);
+            if (!other || !other->reproduced)
+                continue;
+            if (ways == 0)
+                out->readings.push_back({ other->view.cells.front(), 1, turn_of(other->view.M), other->matched });
+            // The rest of a group is the same symmetry again.
+            ways = own ? int(g.poses.size()) : int(g.poses.size() - i);
+            break;
+        }
+        if (ways > 0) {
+            out->readings[own ? 0 : out->readings.size() - 1].ways = ways;
+            out->poses += ways;
         }
     }
-    Cell cell;
-    for (const Plane &p : planes)
-        if (p.area > 0.5)
-            cell.push_back({ p.n, p.d, false }); // the normal points out of the piece
-    out.view.cells = { cell };
-
-    // The planes say nothing about other bodies of the file: only those that show in the piece were cut.
-    const size_t                      whole  = source.indices.size();
-    std::vector<indexed_triangle_set> bodies = split_shells(source);
-    if (bodies.size() > 1) {
-        for (const indexed_triangle_set &body : bodies) {
-            const indexed_triangle_set part = clip(body, cell, options.plane_snap);
-            if (!part.indices.empty() && surface_agreement(part, in_cad, 0.05) >= options.body_min_agreement)
-                its_merge(out.solid, body);
-        }
-        out.solid = normalized(std::move(out.solid));
-    } else
-        out.solid = source;
-    out.whole_file = out.solid.indices.size() == whole;
-    out.reproduced = compare(piece, apply_view(out.view, out.solid, options.plane_snap)).within(5e-3, 1e-3);
     return out;
 }
 
