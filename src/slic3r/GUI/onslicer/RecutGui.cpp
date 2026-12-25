@@ -172,6 +172,11 @@ void close_tools(Plater &plater)
             canvas->get_gizmos_manager().reset_all_states();
 }
 
+// The number of the last update that is in the project. Undo and redo compare it: a step over an update can change what is
+// on plates that nobody looks at. A number is never used twice.
+static size_t s_update = 0, s_last_update = 0;
+static void   count_update() { s_update = ++s_last_update; }
+
 // Around a change of meshes: what the assembly view, the bed and the object list need to know.
 class SceneUpdate
 {
@@ -196,6 +201,7 @@ public:
     }
     void finish(const std::set<ObjectID> &changed)
     {
+        count_update();
         Model &             model = m_plater.model();
         ObjectList &        list  = *wxGetApp().obj_list();
         std::vector<size_t> objects;
@@ -877,6 +883,7 @@ bool set_link(Plater &plater, const std::string &entry, const std::vector<size_t
         }
         if (before.empty())
             model.model_info->metadata_items["OnslicerProjectId"] = id;
+        count_update(); // the caller may have added the part just now
         plater.set_plater_dirty(true);
         return true;
     } catch (const std::exception &e) {
@@ -887,24 +894,60 @@ bool set_link(Plater &plater, const std::string &entry, const std::vector<size_t
 
 // ---- Undo ----------------------------------------------------------------------------------
 
+namespace {
+struct UndoState
+{
+    std::shared_ptr<const Recut::ProjectState> project;
+    size_t                                     update { 0 };
+};
+} // namespace
+
 std::shared_ptr<const void> record_for_undo(Model &model)
 {
+    auto state    = std::make_shared<UndoState>();
+    state->update = s_update;
     try {
-        return Recut::project_state(model);
+        state->project = Recut::project_state(model);
     } catch (const std::exception &e) {
         BOOST_LOG_TRIVIAL(error) << "onslicer: no copy of the record for undo: " << e.what();
-        return {};
+    }
+    return state;
+}
+
+// Plates with a changed part are sliced again. The others keep their G-code.
+static void check_sliced_plates(const Model &model)
+{
+    PartPlateList &plates = wxGetApp().plater()->get_partplate_list();
+    for (int i = 0; i < plates.get_plate_count(); ++i) {
+        PartPlate *  plate = plates.get_plate(i);
+        const Print *print = plate->fff_print();
+        if (!plate->is_slice_result_valid() || !print)
+            continue;
+        std::set<ObjectID> printed;
+        for (const PrintObject *object : print->objects())
+            printed.insert(object->model_object()->id());
+        if (Recut::is_as_sliced(print->model(), printed, model, plate->get_obj_and_inst_set()))
+            continue;
+        plate->update_slice_result_valid_state(false);
+        for (ThumbnailData *picture : { &plate->thumbnail_data, &plate->no_light_thumbnail_data, &plate->top_thumbnail_data, &plate->pick_thumbnail_data })
+            picture->reset();
     }
 }
 
 void restore_record(Model &model, const std::shared_ptr<const void> &state)
 {
+    static const UndoState None;
+    const UndoState &      to   = state ? *static_cast<const UndoState *>(state.get()) : None;
+    const bool             over = to.update != s_update;
+    s_update                    = to.update;
     try {
-        if (!Recut::restore_project_state(model, static_cast<const Recut::ProjectState *>(state.get())))
+        if (!Recut::restore_project_state(model, to.project.get()))
             BOOST_LOG_TRIVIAL(error) << "onslicer: undo could not put back all files";
     } catch (const std::exception &e) {
         BOOST_LOG_TRIVIAL(error) << "onslicer: undo could not put back the record: " << e.what();
     }
+    if (over)
+        check_sliced_plates(model);
 }
 
 void before_save(Model &model)
