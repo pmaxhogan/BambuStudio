@@ -183,8 +183,8 @@ void Planner::plan_file(const std::string &name, const indexed_triangle_set &giv
                     const auto                 it   = std::find_if(live.begin(), live.end(), [&](const Live &l) { return l.v->id() == p.volume_id; });
                     const indexed_triangle_set old  = translated(it->v->mesh().its, gen.c);
                     const Cell                 cut  = faces_in_out(derive_view(journal, p.op, p.output));
-                    const double               near = options.fit_distance * used_bounding_box(old).size().norm();
-                    next.fit = std::min({ next.fit, surface_agreement(old, p.mesh, near, cut), surface_agreement(p.mesh, old, near, cut) });
+                    const double               fit_range = options.fit_distance * used_bounding_box(old).size().norm();
+                    next.fit = std::min({ next.fit, surface_agreement(old, p.mesh, fit_range, cut), surface_agreement(p.mesh, old, fit_range, cut) });
                 }
         }
         if (next.fit < options.min_fit)
@@ -217,8 +217,10 @@ void Planner::plan_pieces(const SolidPlan &solid)
         // What the recorded cuts say about themselves.
         for (int op = l.match.op, output = l.match.output; op >= 0;) {
             const Op &o = journal.ops[op];
+            // That a cut was inferred matters once. After the first refresh the user has seen the result.
+            const bool seen_before = o.outputs[output].gens.size() > 1;
             for (Reason note : o.notes)
-                find(note, solid.solid, op, output);
+                find(note, solid.solid, op, output, 0., 0., seen_before && (note == Reason::InferredCut || note == Reason::InferredAmbiguous) ? std::optional<Level>(Level::Silent) : std::nullopt);
             if (o.mode == Mode::Unsupported && o.notes.empty())
                 find(Reason::SelfCheckFailed, solid.solid, op, output);
             if (o.anchor == Anchor::Ask)
@@ -329,33 +331,47 @@ void Planner::judge(const PieceSignals &s, int solid, int op, int output, bool i
 
 void Planner::judge_connectors(int solid)
 {
+    // The two sides of an old cut were inferred one by one, so each has the connector in a cut of its own.
+    struct Found { int op, connector; Fit fit; Vec3d pos, axis; bool drop; std::vector<DroppedConnector> volumes; };
+    std::vector<Found> all;
     for (const auto &[key, fit] : connector_fit) {
         const auto [op, connector] = key;
-        const bool drop = fit.is < 0. && fit.was >= 0.;
         // It may be gone already: deleted by the user, or by an earlier refresh.
         std::vector<DroppedConnector> volumes = connector_volumes(op, connector);
-        if (volumes.empty())
+        int                           at      = op;
+        if (volumes.empty() || !has_view(recipe.journal, at, fit.output))
             continue;
-        std::string name = model.objects[volumes.front().object]->volumes[volumes.front().volume]->name;
-        if (name.size() > 2 && recipe.journal.ops[op].connectors[connector].type == int(CutConnectorType::Dowel))
-            if (const std::string end = name.substr(name.size() - 2); end == "_A" || end == "_B") // halves of the hole
-                name.resize(name.size() - 2);
-        if (std::none_of(plan.connectors.begin(), plan.connectors.end(), [op = op, connector = connector](const ConnectorPlan &c) { return c.op == op && c.connector == connector; }))
-            plan.connectors.push_back({ op, connector, name, drop });
-        if (!drop) {
-            if (fit.is >= options.min_connector_clearance || fit.is >= fit.was - 0.05)
-                continue;
-            find(Reason::ConnectorNearEdge, solid, op, fit.output, fit.is, options.min_connector_clearance, {}, connector);
+        const Transform3d to_cad = derive_view(recipe.journal, op, fit.output).M.inverse();
+        const Op &        o      = recipe.journal.ops[op];
+        Found             found { op, connector, fit, to_cad * o.connectors[connector].pos, (to_cad.linear() * o.C.linear() * Vec3d::UnitZ()).normalized(), fit.is < 0. && fit.was >= 0., std::move(volumes) };
+        const auto        twin = std::find_if(all.begin(), all.end(), [&found](const Found &f) { return (f.pos - found.pos).norm() < 0.1 && std::abs(f.axis.dot(found.axis)) > 0.9999; });
+        if (twin == all.end()) {
+            all.push_back(std::move(found));
             continue;
         }
-        find(Reason::ConnectorSticksOut, solid, op, fit.output, fit.is, 0., {}, connector);
-        for (DroppedConnector &d : volumes) {
+        if (found.drop > twin->drop || (found.drop == twin->drop && found.fit.is < twin->fit.is))
+            std::swap(found, *twin);
+        twin->volumes.insert(twin->volumes.end(), found.volumes.begin(), found.volumes.end());
+    }
+    connector_fit.clear();
+    for (Found &f : all) {
+        std::string name = model.objects[f.volumes.front().object]->volumes[f.volumes.front().volume]->name;
+        if (name.size() > 2 && recipe.journal.ops[f.op].connectors[f.connector].type == int(CutConnectorType::Dowel))
+            if (const std::string end = name.substr(name.size() - 2); end == "_A" || end == "_B") // halves of the hole
+                name.resize(name.size() - 2);
+        plan.connectors.push_back({ f.op, f.connector, name, f.drop });
+        if (!f.drop) {
+            if (f.fit.is < options.min_connector_clearance && f.fit.is < f.fit.was - 0.05)
+                find(Reason::ConnectorNearEdge, solid, f.op, f.fit.output, f.fit.is, options.min_connector_clearance, {}, f.connector);
+            continue;
+        }
+        find(Reason::ConnectorSticksOut, solid, f.op, f.fit.output, f.fit.is, 0., {}, f.connector);
+        for (DroppedConnector &d : f.volumes) {
             d.finding = plan.findings.size() - 1;
             if (std::none_of(plan.dropped.begin(), plan.dropped.end(), [&d](const DroppedConnector &o) { return o.volume_id == d.volume_id; }))
                 plan.dropped.push_back(d);
         }
     }
-    connector_fit.clear();
 }
 
 // The live volumes of a connector, found by their place on the cut face: their names can be changed.
@@ -499,6 +515,9 @@ ApplyResult apply_refresh(Model &model, Recipe &recipe, const RefreshPlan &plan,
         const Transform3d matrix = other ? other->get_matrix() : Transform3d::Identity();
         object->delete_volume(size_t(it - object->volumes.begin()));
         if (other) {
+            // The settings of a single part belong to its object. A project file keeps them nowhere else.
+            object->config.apply(other->config);
+            other->config.reset();
             other->set_transformation(matrix);
             for (size_t i = 0; i < instances.size(); ++i)
                 object->instances[i]->set_transformation(Geometry::Transformation(instances[i]));

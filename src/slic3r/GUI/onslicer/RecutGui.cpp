@@ -163,6 +163,16 @@ bool apply(Plater &plater, Recut::Recipe &recipe, const Recut::RefreshPlan &plan
             sinking.insert(object->id());
 
     Plater::TakeSnapshot     snapshot(&plater, "Reload from disk");
+    // As ObjectList::del_subobject_from_object() does it: the assembly view has copies of the parts.
+    std::set<ObjectID> smaller; // objects that lose a connector
+    for (const Recut::DroppedConnector &d : plan.dropped) {
+        smaller.insert(d.object_id);
+        for (const ModelObject *object : model.objects)
+            if (object->id() == d.object_id)
+                for (const ModelVolume *volume : object->volumes)
+                    if (volume->id() == d.volume_id)
+                        plater.propagate_volume_delete_to_assemble(*volume);
+    }
     const Recut::ApplyResult result = Recut::apply_refresh(model, recipe, plan, options);
     if (!result.ok) {
         BOOST_LOG_TRIVIAL(error) << "recut: refresh failed: " << (result.error ? Recut::to_string(*result.error) : "unknown");
@@ -177,11 +187,22 @@ bool apply(Plater &plater, Recut::Recipe &recipe, const Recut::RefreshPlan &plan
     for (size_t i : objects)
         if (sinking.count(model.objects[i]->id()) == 0)
             model.objects[i]->ensure_on_bed();
+    ObjectList &list = *wxGetApp().obj_list();
+    for (size_t i = 0; i < model.objects.size(); ++i)
+        if (smaller.count(model.objects[i]->id()) != 0) {
+            objects.insert(i);
+            list.add_volumes_to_object_in_list(i); // removes the old rows first
+            // The settings of a single part belong to its object now.
+            if (const ModelConfigObject &config = model.objects[i]->config; config.has("extruder"))
+                list.GetModel()->SetExtruder(wxString::Format("%d", config.extruder()), list.GetModel()->GetItemById(int(i)));
+        }
     plater.changed_objects({ objects.begin(), objects.end() });
     for (size_t i : objects) {
-        wxGetApp().obj_list()->update_item_error_icon(int(i), -1);
-        wxGetApp().obj_list()->update_info_items(i);
+        list.update_item_error_icon(int(i), -1);
+        list.update_info_items(i);
     }
+    if (!smaller.empty())
+        list.update_selections();
     return true;
 }
 
