@@ -146,6 +146,12 @@ std::string to_json(const Journal &journal)
         json j = { { "mode", op.mode == Mode::Planar ? "planar" : op.mode == Mode::Groove ? "groove" : "unsupported" },
                    { "anchor", op.anchor == Anchor::Absolute ? "absolute" : op.anchor == Anchor::Ask ? "ask" : "proportional" }, { "notes", notes }, { "attributes", attributes }, { "I0", to_j(op.I0) }, { "C", to_j(op.C) },
                    { "inputs", inputs }, { "outputs", outputs }, { "connectors", connectors } };
+        for (const Reading &r : op.readings) {
+            json planes = json::array();
+            for (const HalfSpace &h : r.planes)
+                planes.push_back({ h.n.x(), h.n.y(), h.n.z(), h.d, h.upper });
+            j["readings"].push_back({ { "planes", planes }, { "ways", r.ways }, { "turn", r.turn }, { "matched", r.matched } });
+        }
         if (op.mode == Mode::Groove) {
             j["rotation"] = to_j(op.rotation_m);
             j["groove"]   = { { "depth", op.groove.depth }, { "width", op.groove.width }, { "flaps_angle", op.groove.flaps_angle }, { "angle", op.groove.angle },
@@ -207,6 +213,12 @@ std::optional<Journal> from_json(const std::string &text)
                 for (int reason = 0; reason <= int(Reason::ConnectorNearEdge); ++reason)
                     if (n.get<std::string>() == to_string(Reason(reason)))
                         op.notes.push_back(Reason(reason));
+            for (const json &r : j.value("readings", json::array())) {
+                Reading reading { {}, r.at("ways").get<int>(), r.at("turn").get<double>(), r.at("matched").get<double>() };
+                for (const json &h : r.at("planes"))
+                    reading.planes.push_back({ vec_from(h), h.at(3).get<double>(), h.at(4).get<bool>() });
+                op.readings.push_back(std::move(reading));
+            }
             for (const json &a : j.at("attributes")) {
                 const int bit = a.get<int>();
                 for (ModelObjectCutAttribute known : AllAttributes)
