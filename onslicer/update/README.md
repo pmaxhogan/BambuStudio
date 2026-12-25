@@ -13,7 +13,8 @@ earlier, and the user had not quit in the normal way, the next start offers to g
 
 Nothing is exchanged, and the next start says why, when
 
-- another window of the app is open, or any other program from the app's folder still runs after a minute;
+- another window of the app is open, or any other program from the app's folder still runs a minute after the app has quit.
+  Only in the second case the app opens again;
 - the app's folder has files that are not on the list that came with that version (below). They belong to the user, and
   an update would take them away. This is checked before the download and again right before the exchange;
 - the package has another build in it than the manifest says, no complete list of its files, or a link that leads out.
@@ -30,7 +31,9 @@ An installed version checks the next one, and a later release cannot repair it f
 
 - `onslicer-updater --is-build <number>`: exit code 0 for its own number, else 1. `--version` prints
   `onslicer-updater <version> build <number>`; the release script reads it.
-- The file `started`: the build number of the version that is up.
+- In `.onslicer-update`: `started` has the build number of the version that is up. `result.txt` is one line, `updated` or
+  `failed: <reason>`. `previous.txt` has three numbers: the build that is kept, starts that ended early, sessions that
+  lasted. The kept version is the only folder in `new`.
 - `onslicer-files.txt`, on macOS in Contents/Resources, else next to the program: UTF-8, one path per line, relative to
   the app folder, with `/`. Written by `onslicer-updater --write-file-list <app folder>` as the last step before signing.
   `--check-file-list` compares it with a folder and exits with 1 when a name is missing on either side. Folders named

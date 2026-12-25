@@ -141,7 +141,7 @@ bool run_swap(const SwapPlan &plan)
         ChildProcess             app;
         std::vector<std::string> launch = plan.launch;
         if (with_open) launch.erase(std::remove(launch.begin(), launch.end(), "-W"), launch.end()); // nobody waits for it
-        if (!launch.empty()) launch.front() = plan.old_program;
+        else if (!launch.empty()) launch.front() = plan.program; // the new version may have another name
         if (!app.start(launch, error, folder)) log("the old app did not start: " + error);
     };
     std::string error;
@@ -163,8 +163,13 @@ bool run_swap(const SwapPlan &plan)
     if (!within(plan.quit_timeout, 0.1, [&] { return !process_is_running(plan.pid); })) // Still in use: nothing may be touched, and nothing started.
         return finish("failed: the app did not quit");
     // Another window, or the same app opened again while it quit. It would lose the files it runs from.
-    if (!within(plan.lock_timeout, 0.5, [&] { return processes_in(folder).empty(); }))
-        return finish("failed: another window of the app was open");
+    if (!within(plan.lock_timeout, 0.5, [&] { return processes_in(folder).empty(); })) {
+        if (!other_processes_of(plan.program).empty())
+            return finish("failed: another window of the app was open");
+        finish("failed: a program from the app's folder was still running");
+        start_old();
+        return false;
+    }
     if (const std::string reason = why_not_replaceable(plan.installed); !reason.empty()) {
         finish("failed: " + reason);
         start_old();
@@ -221,7 +226,7 @@ bool run_swap(const SwapPlan &plan)
 
 std::vector<std::string> to_arguments(const std::string &helper, const SwapPlan &plan)
 {
-    std::vector<std::string> out{ helper, std::to_string(plan.pid), std::to_string(plan.build), path_to_utf8(plan.installed), path_to_utf8(plan.fresh), path_to_utf8(plan.state), plan.old_program };
+    std::vector<std::string> out{ helper, std::to_string(plan.pid), std::to_string(plan.build), path_to_utf8(plan.installed), path_to_utf8(plan.fresh), path_to_utf8(plan.state), plan.program };
     out.insert(out.end(), plan.launch.begin(), plan.launch.end());
     return out;
 }
@@ -236,7 +241,7 @@ bool from_arguments(const std::vector<std::string> &argv, SwapPlan &plan)
     plan.installed   = path_from_utf8(argv[3]);
     plan.fresh       = path_from_utf8(argv[4]);
     plan.state       = path_from_utf8(argv[5]);
-    plan.old_program = argv[6];
+    plan.program     = argv[6];
     plan.launch.assign(argv.begin() + 7, argv.end());
     return *end == 0 && *build_end == 0 && plan.pid > 1 && plan.build > 0 && plan.installed.is_absolute() && plan.fresh.is_absolute() && plan.state.is_absolute();
 }

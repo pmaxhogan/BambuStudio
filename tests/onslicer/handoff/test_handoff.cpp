@@ -105,6 +105,7 @@ TEST_CASE("A target is found, configured or missing", "[handoff]")
     CHECK(find_target(both, Target::Connect) == "/Applications/Bambu Connect.app");
     CHECK_FALSE(find_target(both, Target::Studio, "/opt/missing.app"));
     CHECK_FALSE(find_target(both, Target::Connect, "/opt/missing.app"));
+    CHECK(find_target(both, Target::Studio, "/opt/stub.app/") == "/opt/stub.app");
     // Only an app, not a script or a folder.
     for (const char *path : { "/opt/run.sh", "/opt", "/opt/stub.app.command", "C:\\stub.exe" }) CHECK_FALSE(find_target(both, Target::Studio, path));
     const System windows = fake_system(Platform::Windows, {}, std::nullopt, &ran);

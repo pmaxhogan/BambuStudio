@@ -198,8 +198,9 @@ void prune_handoff_folders(const fs::path &temp, std::time_t now, int days)
         fs::remove_all(folder, ec);
 }
 
-std::optional<std::string> find_target(const System &system, Target target, const std::string &configured)
+std::optional<std::string> find_target(const System &system, Target target, const std::string &given)
 {
+    const std::string configured = given.substr(0, given.find_last_not_of("/\\") + 1);
     // A path that was set by hand is the only choice. If it is wrong, nothing else is opened in its place. An app, not a
     // script or a folder: Windows would run a .cmd file through its shell.
     if (target != Target::Ask && !configured.empty())

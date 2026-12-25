@@ -166,16 +166,17 @@ InstallProblem install_problem(const fs::path &installed)
 
 fs::path state_folder(const fs::path &installed) { return installed.parent_path() / ".onslicer-update"; }
 
-void remove_state_folder(const fs::path &state)
+// Made here, or empty: a removal that was stopped at the very end leaves that. Not a link to such a folder.
+static bool is_ours(const fs::path &state)
 {
     std::error_code ec;
-    if (!fs::is_directory(fs::symlink_status(state, ec))) // also a link to a folder
-        return;
-    if (!fs::is_regular_file(state / OWNER_FILE, ec)) {
-        fs::remove(state, ec); // only when it is empty: an earlier removal was stopped at the very end
-        return;
-    }
-    // The owner file last: what an interrupted removal leaves can still be recognized.
+    return fs::is_directory(fs::symlink_status(state, ec)) && (fs::is_regular_file(state / OWNER_FILE, ec) || fs::is_empty(state, ec));
+}
+
+// All but the owner file, so that what an interrupted removal leaves can still be recognized.
+static bool empty_state_folder(const fs::path &state)
+{
+    std::error_code       ec;
     std::vector<fs::path> entries;
     for (fs::directory_iterator it(state, ec), end; !ec && it != end; it.increment(ec))
         if (it->path().filename() != OWNER_FILE) entries.push_back(it->path());
@@ -184,20 +185,32 @@ void remove_state_folder(const fs::path &state)
         fs::remove_all(entry, ec);
         all = all && !ec;
     }
-    if (all) fs::remove_all(state, ec);
+    return all;
+}
+
+void remove_state_folder(const fs::path &state)
+{
+    std::error_code ec;
+    if (is_ours(state) && empty_state_folder(state)) fs::remove_all(state, ec);
 }
 
 bool prepare_state_folder(const fs::path &state, std::string &error)
 {
     std::error_code ec;
-    remove_state_folder(state);
-    // Emptied, but something still holds the folder itself: it can be used.
-    const bool empty = fs::is_directory(fs::symlink_status(state, ec)) && fs::is_empty(state, ec);
-    if (!empty && fs::exists(fs::symlink_status(state, ec))) {
+    // An existing folder is used again. Windows may refuse to make one right after one with the same name was removed.
+    if (is_ours(state)) {
+        if (!empty_state_folder(state)) {
+            error = path_to_utf8(state) + " cannot be emptied";
+            return false;
+        }
+    } else if (fs::exists(fs::symlink_status(state, ec))) {
         error = path_to_utf8(state) + " is in the way";
         return false;
+    } else if (!fs::create_directory(state, ec)) {
+        error = "the folder of the app cannot be written";
+        return false;
     }
-    if ((!empty && !fs::create_directory(state, ec)) || !(std::ofstream(state / OWNER_FILE) << "Made by the app's updater. Removed after the update.\n")) {
+    if (!(std::ofstream(state / OWNER_FILE, std::ios::binary) << "Made by the app's updater. Removed after the update.\n")) {
         error = "the folder of the app cannot be written";
         return false;
     }
@@ -369,13 +382,12 @@ void set_launch(SwapPlan &plan, const std::vector<std::string> &app_arguments)
 {
 #ifdef __APPLE__
     // -n: without it the system may find the app that just quit and open nothing.
-    plan.launch      = { "/usr/bin/open", "-n", "-W", path_to_utf8(plan.installed) };
-    plan.old_program = plan.launch.front();
+    plan.launch = { "/usr/bin/open", "-n", "-W", path_to_utf8(plan.installed) };
     if (!app_arguments.empty()) plan.launch.push_back("--args");
 #else
-    plan.launch      = { path_to_utf8(plan.installed / program_in(plan.fresh).filename()) };
-    plan.old_program = path_to_utf8(plan.installed / program_in(plan.installed).filename());
+    plan.launch = { path_to_utf8(plan.installed / program_in(plan.fresh).filename()) };
 #endif
+    plan.program = path_to_utf8(program_in(plan.installed));
     plan.launch.insert(plan.launch.end(), app_arguments.begin(), app_arguments.end());
 }
 
