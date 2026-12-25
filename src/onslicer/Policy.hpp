@@ -68,8 +68,7 @@ struct Policy
     Json to_json() const;
 };
 
-// Warns when a project lacks settings that the command line of Bambu Studio reads without a look whether they are there.
-// It can crash without them.
+// Warns when a project lacks print settings that a complete project has.
 class Findings;
 void check_settings(const std::string &project_settings, Findings &findings);
 

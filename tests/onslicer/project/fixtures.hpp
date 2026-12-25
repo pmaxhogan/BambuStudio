@@ -99,7 +99,7 @@ private:
     TempFolder m_folder;
 };
 
-// All that Bambu Studio needs to load a project, see check_settings(). Less makes its command line crash.
+// The print settings of a complete project, see check_settings().
 inline const char *settings_json()
 {
     return R"({"version":"02.09.02.62","name":"project_settings","from":"project","printer_settings_id":"Test Printer","print_settings_id":"Test Process","filament_settings_id":["Test Filament"],"filament_colour":["#00AE42"],"filament_type":["PLA"],)"

@@ -224,7 +224,7 @@ void check_settings(const std::string &project_settings, Findings &findings)
             missing.push_back(key);
     }
     if (!missing.empty())
-        findings.add("settings-incomplete", "the official app may not be able to open this project: its print settings are incomplete", Json{ { "missing", missing } });
+        findings.add("settings-incomplete", "the project lacks print settings that a complete project has", Json{ { "missing", missing } });
 }
 
 bool Findings::refuses(const std::string &code) const { return level_of(code, m_policy) == "refuse"; }

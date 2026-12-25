@@ -428,7 +428,7 @@ copy got on the plate do not count. Parts without a guid and pieces of a cut wit
 | cut-body-not-found | (2) the new file has several bodies, and it cannot be told which one is the part |
 | plates-moved | (2) a new plate changed the grid of plates, and everything moved along with its plate |
 | loose-object | (2) an object that was on no plate is on a new one now, because the new plate is where it was |
-| settings-incomplete | (2) the project, or the template, lacks print settings (`missing[]`) without which the command line of the official Bambu Studio can crash |
+| settings-incomplete | (2) the project, or the template, lacks print settings that a complete project has (`missing[]`) |
 | too-large | a new part does not fit on any plate |
 | cut-connector-sticks-out | see `dropped_connectors` |
 | cut-surface-changed | share of the surface that is in another place (`value`); info for a part that was only stretched, else a warning |
