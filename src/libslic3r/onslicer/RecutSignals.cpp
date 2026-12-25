@@ -302,14 +302,14 @@ std::optional<Vec3d> frame_shift(const indexed_triangle_set &old_source, const i
     // got thicker, its top face and what stands on it go up, but the bottom stays, or goes the other way: it grew, it
     // did not move. In a regular pattern that moved by its pitch, many faces seem to have stayed, but both ends moved.
     std::optional<BoundingBoxf3> box;
-    if (bodies) {
-        std::vector<size_t> there;
+    std::vector<size_t>          there;
+    if (bodies)
         box = box_at(shift, there);
-        // An equal body beside it is none that it moved to.
-        if (!here.empty() && there != here)
-            return {};
-    }
     const MoveEvidence evidence = move_evidence(old_source, new_source, shift, options, box);
+    // An equal body beside a part that stayed is none that it moved to. Other bodies alone say nothing: a small one can be
+    // off its old place when a large one still lies on it.
+    if (!here.empty() && there != here && evidence.stayed > options.moved_max_stayed)
+        return {};
     if (clear ? (evidence.ends_moved ? evidence.landed >= options.moved_min_landed : evidence.stayed <= options.moved_max_stayed && evidence.landed >= options.moved_clear_landed) :
                 evidence.ends_moved && (evidence.landed >= options.moved_clear_landed || best >= 1.))
         return exact(shift);
