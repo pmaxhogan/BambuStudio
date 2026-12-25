@@ -76,8 +76,8 @@ bool wrote_lock(const LockProcess &process, const std::optional<std::time_t> &wr
     // when somebody has set it since then.
     if (process.may_ask)
         return !written || process.started <= *written + 2;
-    // Windows answers about all processes of the same account. One that it says nothing about is hardly the app: it is none
-    // when the file is older than the start of the computer, or when its program has another name.
+    // Windows does not say when this one was started. It has not written the file when that is older than the start of the
+    // computer, or when it is another program.
     if (written && *written < now - uptime - 60)
         return false;
     const auto has = [&process](const char *word) { return boost::algorithm::icontains(process.name, word); };
