@@ -3,7 +3,7 @@ import { check } from "@tauri-apps/plugin-updater";
 import * as api from "./api";
 import { configFormHtml, picksFrom } from "./config";
 import { Host, type ApplyResult } from "./host";
-import { isLink, pickTarget } from "./pick";
+import { atMostEvery, isLink, pickTarget, readsAtOnce } from "./pick";
 import { problem, sendRows, sendTargets, sentText, type SendRow } from "./send";
 import { emptyText, filterProjects, projectHtml, updatable, usesDocument } from "./projects";
 import { appliedText, updatedText, updateKeys, question, type Question } from "./updates";
@@ -146,8 +146,60 @@ function onPending(p: Pending): void {
   webCheckShown = check;
   if (!p.picked) return;
   api.takePicked().catch(() => {});
-  host?.send("host.focus", {}).catch(() => {});
-  void openPick(p.picked);
+  if (mayFocus(Date.now())) host?.send("host.focus", {}).catch(() => {});
+  void showPicked(p.picked).finally(() => void api.pickClosed().catch(() => {}));
+}
+
+const mayFocus = atMostEvery(5000);
+
+const closed = (dlg: HTMLDialogElement): Promise<void> =>
+  new Promise((r) => {
+    if (dlg.open) dlg.addEventListener("close", () => r(), { once: true });
+    else r();
+  });
+
+// Until the user is done with it. Any web page can cause a pick, so it closes
+// nothing that is open here.
+async function showPicked(pick: Pick): Promise<void> {
+  const send = $<HTMLDialogElement>("#send");
+  const busy = () => document.querySelector("#settings[open], #question[open], #send[open]");
+  const drop = () =>
+    toast("Not opened: something else was open here. Close it, then send it again.", true, 8000);
+  if (busy()) return drop();
+  const auth = authSettings ?? (await api.getAuthSettings().catch(() => null));
+  if (!readsAtOnce(auth) && !(await confirmPicked(pick))) return;
+  if (busy()) return drop();
+  const choosing = await openPick(pick);
+  // Then the send screen comes later, from the same dialog, or not at all.
+  if (choosing)
+    await Promise.race([
+      closed($<HTMLDialogElement>("#dlg")),
+      new Promise((r) => send.addEventListener("close", r, { once: true })),
+    ]);
+  await closed(send);
+}
+
+// Says what came, from its address alone. True if it may be read from Onshape.
+async function confirmPicked(pick: Pick): Promise<boolean> {
+  const dlg = $<HTMLDialogElement>("#picked");
+  const name = docs.find((d) => d.id === pick.documentId)?.name;
+  const rows = [
+    ["Document", name ?? pick.documentId],
+    ["Tab", pick.instance?.elementId ?? pick.elementId],
+    ["Part", pick.partId],
+  ];
+  $("#picked-what").innerHTML = rows
+    .filter(([, value]) => value)
+    .map(([what, value]) => `<dt>${what}</dt><dd>${esc(value)}</dd>`)
+    .join("");
+  let load = false;
+  $("#picked-load").onclick = () => {
+    load = true;
+    dlg.close();
+  };
+  dlg.showModal();
+  await closed(dlg);
+  return load;
 }
 
 async function openLink(text: string): Promise<void> {
@@ -159,17 +211,8 @@ async function openLink(text: string): Promise<void> {
 }
 
 // Opens the send screen for a pick, or as much of the way as Onshape tells.
-async function openPick(pick: Pick): Promise<void> {
-  // Any web page can cause a pick: it must not throw away what is typed here.
-  const busy = ["#settings", "#question"]
-    .map((id) => $<HTMLDialogElement>(id))
-    .find((dlg) => dlg.open);
-  if (busy) {
-    busy.addEventListener("close", () => void openPick(pick), { once: true });
-    toast("Close this first, then what you sent from Onshape opens.", false, 6000);
-    return;
-  }
-  $<HTMLDialogElement>("#send").close();
+// True if the user has to choose a configuration first.
+async function openPick(pick: Pick): Promise<boolean> {
   try {
     // As it is now, unless that uses up one of the limited calls.
     const listed = authSettings?.mode === "apiKey" && docs.find((d) => d.id === pick.documentId);
@@ -177,7 +220,7 @@ async function openPick(pick: Pick): Promise<void> {
     if (doc.workspaceId !== pick.workspaceId)
       throw new Error("That is a branch of the document. Only its main workspace can be used.");
     await openDoc(doc);
-    if (currentDoc !== doc) return;
+    if (currentDoc !== doc) return false;
     const gen = dlgGen;
     const target = pickTarget(
       pick,
@@ -186,14 +229,17 @@ async function openPick(pick: Pick): Promise<void> {
     const entry = dlgEntries.find((e) => e.el.id === target.tab);
     if (!entry?.box) throw new Error("There is nothing to print in that tab.");
     entry.row.scrollIntoView({ block: "center" });
-    if (!(await usePickedConfig(doc, entry, target.configuration)) || gen !== dlgGen) return;
-    if (!entry.parts && !(await loadParts(entry))) return;
+    const known = await usePickedConfig(doc, entry, target.configuration);
+    if (gen !== dlgGen) return false;
+    if (!known) return true;
+    if (!entry.parts && !(await loadParts(entry))) return false;
     const part = entry.parts?.find((p) => p.partId === target.item) ?? null;
     await openSend(entry, part);
     if (target.item && !part) toast("Onshape no longer lists that part. Choose here.", true, 6000);
   } catch (e) {
     toast(errMsg(e), true, 6000);
   }
+  return false;
 }
 
 // False when the user has to choose the configuration first.
@@ -361,16 +407,32 @@ async function chosenTemplate(): Promise<string> {
 }
 
 // The host answered for some links, or for none at all: files of the ones it
-// did not take go away again.
+// did not take go away again. Null: a question was left open, and nothing
+// changed.
 async function applyToOpen(
   type: "host.addParts" | "host.reloadLinked",
   payload: AddParts | ReloadLinked,
   ids: string[],
-): Promise<ApplyResult[]> {
+  name: string,
+): Promise<ApplyResult[] | null> {
   if (!host) throw new Error("no host");
   const path = payload.projectPath;
   try {
-    const results = await host.apply(type, payload as AddParts & ReloadLinked);
+    let answers: Answers | undefined;
+    let results: ApplyResult[];
+    for (;;) {
+      const message = answers ? { ...payload, answers } : payload;
+      const applied = await host.apply(type, message as AddParts & ReloadLinked);
+      results = applied.results;
+      const asked = applied.question && question(applied.question);
+      if (!asked) break;
+      const answer = await askQuestion(name, asked);
+      if (!answer) {
+        await api.finishStaged(path, [], ids);
+        return null;
+      }
+      answers = { ...answers, ...answer };
+    }
     const of = (ok: boolean) => results.filter((r) => r.ok === ok).map((r) => r.linkId);
     await api.finishStaged(path, of(true), of(false));
     return results;
@@ -384,7 +446,8 @@ async function addToOpen(sent: Sent, staged: AddParts): Promise<void> {
   const names = new Map(
     staged.parts.map((p) => [String(p.link.id), fileName(p.file).replace(/\.stl$/i, "")]),
   );
-  const results = await applyToOpen("host.addParts", staged, [...names.keys()]);
+  const to = fileName(staged.projectPath).replace(/\.3mf$/i, "");
+  const results = (await applyToOpen("host.addParts", staged, [...names.keys()], to)) ?? [];
   const { text, bad } = appliedText(results, names, "added");
   const rest = [
     ...sent.present.map((p) => `${p}: already there`),
@@ -659,17 +722,20 @@ function tellNews(): void {
   else toast(text, false, 6000);
 }
 
-async function updateProject(p: ProjectView, answers: Answers = {}): Promise<void> {
+async function updateProject(p: ProjectView): Promise<void> {
   if (updating.has(p.path)) return;
   updating.add(p.path);
   renderView();
   try {
     if (openInHost(p.path)) return await updateOpen(p);
-    const done = await api.updateProject(p.path, answers);
-    const asked = question(done.outcome);
-    if (asked) {
-      askQuestion(p, asked, answers);
-      return;
+    let answers: Answers = {};
+    let done = await api.updateProject(p.path, answers);
+    // There can be a second question; the tool wants all answers together.
+    for (let asked; (asked = question(done.outcome));) {
+      const answer = await askQuestion(p.name, asked);
+      if (!answer) return;
+      answers = { ...answers, ...answer };
+      done = await api.updateProject(p.path, answers);
     }
     const { text, bad } = updatedText(done, p.name);
     toast(text, bad, text.includes("\n") ? 12000 : 5000);
@@ -679,39 +745,43 @@ async function updateProject(p: ProjectView, answers: Answers = {}): Promise<voi
   }
 }
 
-// The host reloads the parts itself, and asks its own questions.
+// The host reloads the parts itself.
 async function updateOpen(p: ProjectView): Promise<void> {
   if (!host?.can("host.reloadLinked")) throw new Error(SAVE_AND_CLOSE);
   const staged = await api.stageUpdate(p.path);
   const ids = staged.updates.map((u) => u.linkId);
-  const results = await applyToOpen("host.reloadLinked", staged, ids);
+  const results = await applyToOpen("host.reloadLinked", staged, ids, p.name);
+  if (!results) return;
   const names = new Map(p.links.map((l) => [l.id, l.source.part_name]));
   const { text, bad } = appliedText(results, names, "updated");
   toast(text, bad, 8000);
 }
 
-function askQuestion(p: ProjectView, asked: Question, answers: Answers): void {
+// Null when the user closes it without an answer.
+async function askQuestion(name: string, asked: Question): Promise<Answers | null> {
   const dlg = $<HTMLDialogElement>("#question");
-  $("#question-title").textContent = `Update ${p.name}`;
+  $("#question-title").textContent = `Update ${name}`;
   $("#question-text").textContent = asked.text;
   $("#question-parts").innerHTML = `<dl>${asked.parts
     .map(
       (part) => `<dt>${esc(part.name)}</dt>${part.lines.map((l) => `<dd>${esc(l)}</dd>`).join("")}`,
     )
     .join("")}</dl>`;
+  let answer: Answers | null = null;
   $("#question-1").hidden = asked.choices.length < 2;
   asked.choices.forEach((choice, i) => {
     const button = $(`#question-${i}`);
     button.textContent = choice.label;
     button.onclick = () => {
+      answer = choice.answers;
       dlg.close();
-      // There can be a second question; the tool wants all answers together.
-      updateProject(p, { ...answers, ...choice.answers }).catch((e) =>
-        toast(errMsg(e), true, 8000),
-      );
     };
   });
+  // Something else may have been opened during a slow update.
+  await closed($<HTMLDialogElement>("#settings"));
   dlg.showModal();
+  await closed(dlg);
+  return answer;
 }
 
 function renderProjects(): void {
@@ -1734,6 +1804,7 @@ async function checkForUpdate(): Promise<void> {
 // In the projects view: look for changed parts.
 $("#refresh").onclick = (e) =>
   void (view === "projects" ? refreshProjects() : loadDocs(e.shiftKey ? "full" : "normal"));
+$("#picked-close").onclick = () => $<HTMLDialogElement>("#picked").close();
 $("#question-close").onclick = () => $<HTMLDialogElement>("#question").close();
 $("#dlg-refresh").onclick = (e) => {
   if (currentDoc) void openDoc(currentDoc, e.shiftKey ? "full" : "normal");
@@ -1786,7 +1857,11 @@ if (host) {
   $<HTMLInputElement>("#set-library").readOnly = false;
   window.onslicerHost = host;
   host.ready().catch(() => {});
-  api.onPending(onPending);
+  // What this page had open before it was loaded again is gone.
+  void api
+    .pickClosed()
+    .catch(() => {})
+    .then(() => api.onPending(onPending));
 }
 
 void (async () => {
