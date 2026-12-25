@@ -613,6 +613,30 @@ TEST_CASE("A saved project loses no mesh that something still needs", "[recut][l
     }
 }
 
+TEST_CASE("The mesh file of a part without a link stays when the part was cut", "[recut][links][store]")
+{
+    // A piece knows neither the name nor the file of its part. The record of cuts does.
+    Stored       s;
+    Model &      model  = s.p.project.model;
+    ModelObject *object = s.p.project.import("Own.stl", { block(30.) });
+    object->volumes[0]->name = object->volumes[0]->source.input_file = "Own.stl";
+    s.p.project.files["Own.stl"] = block(30.);
+    s.p.cut(object, 20.);
+    for (ModelObject *o : model.objects)
+        for (ModelVolume *v : o->volumes)
+            if (v->name == "Own.stl") {
+                v->name = "renamed";
+                v->source.input_file.clear();
+            }
+    s.store();
+    const auto file = boost::filesystem::path(s.aux) / CR::LinkSources / "own.stl", other = file.parent_path() / "other.stl";
+    for (const auto &f : { file, other })
+        REQUIRE(CR::write_solid(f.string(), block()));
+    CR::remove_unneeded_files(model);
+    CHECK(boost::filesystem::exists(file));
+    CHECK_FALSE(boost::filesystem::exists(other));
+}
+
 TEST_CASE("The stored mesh file proves where a part was", "[recut][links][store]")
 {
     Stored s;

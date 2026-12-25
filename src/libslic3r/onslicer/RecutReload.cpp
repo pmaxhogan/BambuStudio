@@ -122,6 +122,39 @@ SourcePath find_source_file(const std::string &project_file, const std::string &
     return {};
 }
 
+static std::string path_key(const Journal &journal, int solid)
+{
+    const std::vector<SolidVersion> &versions = journal.solids[solid].versions;
+    return journal.id.empty() || versions.empty() ? std::string() : journal.id + "-" + versions.front().id;
+}
+
+void remember_path(const PathMemory &memory, const Journal &journal, const std::vector<int> &solids, const std::string &path)
+{
+    if (is_full_path_of_file(path))
+        for (int i : solids)
+            if (const std::string key = path_key(journal, i); !key.empty())
+                memory.set(key, path);
+}
+
+SourcePath find_source_file(const PathMemory &memory, const std::string &project_file, const Journal &journal, const std::string &source, const std::vector<int> &solids)
+{
+    std::string remembered;
+    for (int i : solids)
+        if (const std::string key = path_key(journal, i); !key.empty())
+            if (const std::string path = memory.get(key); is_full_path_of_file(path))
+                remembered = path;
+    return find_source_file(project_file, source, remembered, journal);
+}
+
+std::map<std::string, std::string> known_paths(const PathMemory &memory, const std::string &project_file, const Journal &journal)
+{
+    std::map<std::string, std::string> out;
+    for (size_t i = 0; i < journal.solids.size(); ++i)
+        if (const SourcePath found = find_source_file(memory, project_file, journal, journal.solids[i].file, { int(i) }); !found.path.empty())
+            out[journal.solids[i].file] = found.path;
+    return out;
+}
+
 std::string file_of_part(const std::string &input_file, const std::string &project_file, const std::map<std::string, std::string> &known)
 {
     // The order matters: to look at a path on a server contacts it.
