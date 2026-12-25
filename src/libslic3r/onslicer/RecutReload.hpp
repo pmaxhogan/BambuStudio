@@ -25,6 +25,19 @@ std::string source_name(const std::string &path);
 // Two files with the same name in one project get "part.stl" and "part.stl~2".
 std::string file_name_of(const std::string &source); // back to "part.stl"
 
+struct SourcePath
+{
+    std::string path;                        // in full; empty: not found
+    bool        beside { false };            // in the folder of the project
+};
+// Where to read a source from. The folder of the project always wins: `remembered`, a full path that this computer
+// used for this project before, may belong to the original of a project that was copied. Names without a folder are
+// not looked up, as that would depend on where the program was started. When the project has two sources of the same
+// file name, the folder cannot hold both, so there the remembered path comes first.
+SourcePath find_source_file(const std::string &project_file, const std::string &source, const std::string &remembered = {}, const Journal &journal = {});
+bool       is_beside(const std::string &project_file, const std::string &path);
+bool       is_full_path_of_file(const std::string &path);
+
 struct CutSources
 {
     SourceFiles                        files;
@@ -65,14 +78,17 @@ struct Question
     Ask         ask { Ask::Nothing };
     std::string text;                        // plain English, several lines
 };
-Question    question(const RefreshPlan &plan, const Recipe &recipe);
+// With `files`, by source name, a file from outside of the project's folder is named with its path and never applied
+// without a question.
+using UsedFiles = std::map<std::string, SourcePath>;
+Question    question(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles &files = {});
 // What both alternatives of Ask::Choose lead to.
 struct Choice
 {
-    std::string moved;                       // "part.stl: The part moved by 5.0 mm in its CAD file."
+    std::string moved;                       // "part.stl: The part moved by 5.0 mm in its CAD file.", and the files
     std::string keep, follow;                // warnings and pieces before and after
 };
-Choice      choice(const RefreshPlan &keep, const RefreshPlan &follow, const Recipe &recipe);
+Choice      choice(const RefreshPlan &keep, const RefreshPlan &follow, const Recipe &recipe, const UsedFiles &files = {});
 // Lets a refused plan pass as a warning, after the user insisted. Plan again with the result.
 Options     overridden(Options options, const RefreshPlan &plan);
 // "Reloaded bracket.stl: 2 cut pieces updated."
