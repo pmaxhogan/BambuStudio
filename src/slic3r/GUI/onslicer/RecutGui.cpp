@@ -852,33 +852,13 @@ std::vector<LinkedVolume> find_link(Plater &plater, const std::string &link)
 
 LinkState link_state(Plater &plater)
 {
-    static LinkState   last;
-    static std::string last_key;
-    Model &            model = plater.model();
-    LinkState          out;
     try {
-        out.links = Recut::read_link_file(model).value_or("");
-        if (out.links.empty())
-            return out;
-        // Everything that says which part belongs to a link. A volume with a new mesh has a new id.
-        std::string key = model.get_auxiliary_file_temp_path() + '\n' + out.links;
-        if (model.model_info)
-            if (const auto it = model.model_info->metadata_items.find(Recut::MetadataKey); it != model.model_info->metadata_items.end())
-                key += '\n' + std::to_string(std::hash<std::string>{}(it->second));
-        for (const ModelObject *object : model.objects) {
-            key += "\n" + std::to_string(object->id().id) + ' ' + object->name;
-            for (const ModelVolume *v : object->volumes)
-                key += "\n" + std::to_string(v->id().id) + ' ' + std::to_string(int(v->type())) + ' ' + v->part_guid() + ' ' + v->name + ' ' + v->source.input_file;
-        }
-        if (key != last_key) {
-            const Recut::Journal *journal = journal_of(model);
-            out.without_part = Recut::links_without_part(model, journal ? *journal : Recut::Journal(), out.links, model.get_auxiliary_file_temp_path(), refresh_options());
-            last     = out;
-            last_key = std::move(key);
-        }
-        return last;
+        const Recut::Journal *journal = journal_of(plater.model());
+        return Recut::link_state(plater.model(), journal ? *journal : Recut::Journal(), refresh_options());
     } catch (const std::exception &e) {
         BOOST_LOG_TRIVIAL(error) << "onslicer: the links cannot be listed: " << e.what();
+        LinkState out;
+        out.readable = false;
         return out;
     }
 }
@@ -934,6 +914,7 @@ std::shared_ptr<const void> record_for_undo(Model &model)
 static void check_sliced_plates(const Model &model)
 {
     PartPlateList &plates = wxGetApp().plater()->get_partplate_list();
+    const Vec2d    stride(plates.plate_stride_x(), plates.plate_stride_y());
     for (int i = 0; i < plates.get_plate_count(); ++i) {
         PartPlate *  plate = plates.get_plate(i);
         const Print *print = plate->fff_print();
@@ -941,8 +922,12 @@ static void check_sliced_plates(const Model &model)
             continue;
         std::set<ObjectID> printed;
         for (const PrintObject *object : print->objects())
-            printed.insert(object->model_object()->id());
-        if (Recut::is_as_sliced(print->model(), printed, model, plate->get_obj_and_inst_set()))
+            for (const PrintInstance &instance : object->instances())
+                printed.insert(instance.model_instance->id());
+        // One that undo brought back can have no G-code.
+        const GCodeProcessorResult *result = plate->get_slice_result();
+        const bool                  known  = !print->model().objects.empty() || (result && !result->filename.empty());
+        if (known && Recut::is_as_sliced(print->model(), printed, model, plate->get_obj_and_inst_set(), stride))
             continue;
         plate->update_slice_result_valid_state(false);
         for (ThumbnailData *picture : { &plate->thumbnail_data, &plate->no_light_thumbnail_data, &plate->top_thumbnail_data, &plate->pick_thumbnail_data })
