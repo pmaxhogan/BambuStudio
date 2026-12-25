@@ -1,0 +1,362 @@
+// Recording a cut, checking the record, and finding its pieces again.
+#include "RecutDetail.hpp"
+
+#include "../Geometry.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <set>
+
+namespace Slic3r { namespace Recut {
+
+using Geometry::Transformation;
+using Geometry::translation_transform;
+
+int root_solid(const Journal &journal, int op, int output)
+{
+    const Input &input = journal.ops[op].inputs[journal.ops[op].outputs[output].input];
+    return input.op < 0 ? input.solid : root_solid(journal, input.op, input.output);
+}
+
+Match resolve(const Journal &journal, const ModelVolume &volume, const std::set<OutputId> &taken)
+{
+    if (!is_solid(volume))
+        return {};
+    const Fingerprint fp       = fingerprint(volume.mesh().its);
+    auto              shape_of = [&fp](const Output &out) {
+        // Newest first: after undo the older generation is the one that fits.
+        for (int g = int(out.gens.size()) - 1; g >= 0; --g)
+            if (same_shape(out.gens[g].fp, fp))
+                return g;
+        return -1;
+    };
+
+    std::set<OutputId> consumed = taken;
+    for (const Op &op : journal.ops)
+        for (const Input &in : op.inputs)
+            if (in.op >= 0)
+                consumed.insert({ in.op, in.output });
+
+    std::vector<Match> candidates;
+    for (int o = 0; o < int(journal.ops.size()); ++o)
+        for (int i = 0; i < int(journal.ops[o].outputs.size()); ++i) {
+            const Output &out = journal.ops[o].outputs[i];
+            const int     gen = shape_of(out);
+            if (!volume.part_guid().empty() && volume.part_guid() == out.guid)
+                return { gen >= 0 ? Match::How::Guid : Match::How::Stale, o, i, gen };
+            if (gen >= 0 && consumed.count({ o, i }) == 0)
+                candidates.push_back({ Match::How::Shape, o, i, gen });
+        }
+    if (candidates.size() <= 1)
+        return candidates.empty() ? Match() : candidates.front();
+
+    auto unique = [&candidates](Match::How how, auto &&predicate) {
+        Match found;
+        for (const Match &m : candidates)
+            if (predicate(m)) {
+                if (found.found())
+                    return Match();
+                found     = m;
+                found.how = how;
+            }
+        return found;
+    };
+    // A volume read from a 3mf has no shift, and a zero shift must not be mistaken for a real one.
+    if (volume.source.mesh_offset != Vec3d::Zero())
+        if (Match m = unique(Match::How::MeshOffset, [&](const Match &m) { return close_abs(journal.ops[m.op].outputs[m.output].gens[m.generation].c, volume.source.mesh_offset, 1e-3); }); m.found())
+            return m;
+    if (const ModelObject *object = volume.get_object())
+        if (Match m = unique(Match::How::ObjectName, [&](const Match &m) { return journal.ops[m.op].outputs[m.output].object_name == object->name; }); m.found())
+            return m;
+    return { Match::How::Ambiguous, candidates.front().op, candidates.front().output, -1 };
+}
+
+// ---- Recording -----------------------------------------------------------------------------
+
+std::vector<ReplayedPiece> replay(const Op &op, const Transform3d &V, const TriangleMesh &mesh)
+{
+    Model        model;
+    ModelObject *object = model.add_object();
+    object->name        = "piece";
+    object->add_instance()->set_transformation(Transformation(op.I0));
+    object->add_volume(mesh, false)->set_transformation(V);
+
+    const ModelObjectCutAttributes both = ModelObjectCutAttribute::KeepUpper | ModelObjectCutAttribute::KeepLower;
+    Cut                            cut(object, 0, op.C, both);
+    const ModelObjectPtrs &        results = op.mode == Mode::Groove ? cut.perform_with_groove(op.groove, op.rotation_m) : cut.perform_with_plane();
+
+    std::vector<ReplayedPiece> pieces;
+    for (const ModelObject *result : results)
+        for (const ModelVolume *v : result->volumes)
+            if (is_solid(*v)) {
+                ReplayedPiece piece;
+                // An empty half is dropped from the results, so the position in the list says nothing.
+                piece.upper = result->name.size() >= 2 && result->name.compare(result->name.size() - 2, 2, "_A") == 0;
+                piece.mesh  = v->mesh();
+                // Not taken from the volume matrix: deleting the second to last volume of an object
+                // (the groove merge does) moves that matrix into the instances.
+                piece.c     = v->source.mesh_offset;
+                pieces.push_back(std::move(piece));
+            }
+    return pieces;
+}
+
+// cut_mesh() returns doubled or missing caps when a face of the mesh lies next to the plane, but not on it.
+static bool caps_are_sound(const indexed_triangle_set &source, double scale, const std::vector<ReplayedPiece> &halves)
+{
+    if (its_num_open_edges(source) > 0)
+        return true; // nothing to compare with
+    double volume = 0.;
+    for (const ReplayedPiece &half : halves) {
+        if (its_num_open_edges(half.mesh.its) > 0)
+            return false;
+        volume += mesh_volume(half.mesh.its);
+    }
+    // Open edges are not enough: a doubled cap can be closed and still have the wrong volume.
+    return close_rel(volume, std::abs(scale) * std::abs(mesh_volume(source)), 1e-4);
+}
+
+// Largest distance of a vertex of one mesh to the surface of the other, both ways. Vertices on the cut plane do not
+// count: a broken stock cut leaves sheets there that reach far beyond the piece.
+static double deviation_off_plane(const indexed_triangle_set &a, const indexed_triangle_set &b, const Transform3d &C)
+{
+    if (a.indices.empty() || b.indices.empty())
+        return a.indices.empty() == b.indices.empty() ? 0. : std::numeric_limits<double>::infinity();
+    const Transform3d to_plane = C.inverse();
+    double            dev      = 0.;
+    for (const auto &[from, to] : { std::make_pair(&a, &b), std::make_pair(&b, &a) }) {
+        const Tree tree = build_tree(*to);
+        for (const Vec3d &p : points_of(*from))
+            if (std::abs((to_plane * p).z()) > 3e-3)
+                dev = std::max(dev, distance_to(*to, tree, p));
+    }
+    return dev;
+}
+
+// Index of the solid in the journal, which is extended when it is not there yet.
+static int add_solid(Recipe &recipe, const std::string &file, bool whole_file, indexed_triangle_set mesh)
+{
+    const std::string id = content_id(mesh);
+    for (size_t i = 0; i < recipe.journal.solids.size(); ++i) {
+        const Solid &s = recipe.journal.solids[i];
+        if (s.file == file && s.whole_file == whole_file && s.versions.back().id == id && s.versions.back().follow == Vec3d::Zero())
+            return int(i);
+    }
+    recipe.solids.emplace(id, std::move(mesh));
+    recipe.journal.solids.push_back({ file, whole_file, { { id, Vec3d::Zero() } } });
+    return int(recipe.journal.solids.size()) - 1;
+}
+
+static void add_reason(std::vector<Reason> &reasons, Reason reason)
+{
+    if (std::find(reasons.begin(), reasons.end(), reason) == reasons.end())
+        reasons.push_back(reason);
+}
+
+RecordResult record_cut(Recipe &recipe, const ModelObject &before, const CutCall &call, const ModelObjectPtrs &pieces, const SourceFiles &files, const Options &options)
+{
+    if (!is_rigid(call.C))
+        return { -1, false, { Reason::PlaneNotRigid } };
+    // Worked on a copy: a cut that cannot be recorded leaves nothing behind.
+    Recipe   next    = recipe;
+    Journal &journal = next.journal;
+    Op       op;
+    op.mode       = call.groove ? Mode::Groove : Mode::Planar;
+    op.anchor     = call.anchor;
+    op.attributes = call.attributes;
+    op.I0         = before.instances[call.instance]->get_transformation().get_matrix_no_offset();
+    op.C          = call.C;
+    op.rotation_m = call.rotation_m;
+    if (call.groove)
+        op.groove = *call.groove;
+    op.connectors = call.connectors;
+
+    struct Live { const ModelObject *object; ModelVolume *volume; Fingerprint fp; bool claimed; };
+    std::vector<Live> live;
+    for (ModelObject *object : pieces)
+        for (ModelVolume *v : object->volumes)
+            if (is_solid(*v))
+                live.push_back({ object, v, fingerprint(v->mesh().its), false });
+
+    // What went in: pieces of earlier cuts, bodies of a file, or something made in the program.
+    std::vector<const ModelVolume *> solids;
+    bool                             known = false;
+    for (const ModelVolume *v : before.volumes) {
+        if (!is_solid(*v))
+            continue;
+        Input input;
+        if (const Match match = resolve(journal, *v); match.found()) {
+            input.op     = match.op;
+            input.output = match.output;
+            input.X      = v->get_matrix() * translation_transform(-journal.ops[match.op].outputs[match.output].gens[match.generation].c);
+            known        = true;
+        } else {
+            std::optional<Located> located;
+            std::string            name;
+            for (const auto &[key, file] : files)
+                if ((located = locate_in_file(v->mesh().its, file, v->source.mesh_offset, options.same_vertex))) {
+                    name  = key;
+                    known = true;
+                    break;
+                }
+            if (!located)
+                located = Located { Vec3d::Zero(), normalized(v->mesh().its), true };
+            input.X     = v->get_matrix() * translation_transform(-located->shift);
+            input.solid = add_solid(next, name, located->whole_file, std::move(located->solid));
+        }
+        op.inputs.push_back(input);
+        solids.push_back(v);
+    }
+    if (!known || live.empty())
+        return { -1, false, { Reason::SourceNotFound } };
+
+    // Which piece is which: repeat the cut and look for the same meshes.
+    bool broken = false;
+    for (size_t i = 0; i < solids.size(); ++i) {
+        const std::vector<ReplayedPiece> replayed = replay(op, solids[i]->get_matrix(), solids[i]->mesh());
+        const double                     scale    = (op.I0 * solids[i]->get_matrix()).linear().determinant();
+        broken |= op.mode == Mode::Planar && !caps_are_sound(solids[i]->mesh().its, scale, replayed);
+        for (const ReplayedPiece &piece : replayed) {
+            const Fingerprint fp = fingerprint(piece.mesh.its);
+            const auto it = std::find_if(live.begin(), live.end(), [&](const Live &l) { return !l.claimed && close_abs(l.volume->source.mesh_offset, piece.c, 1e-3) && same_shape(l.fp, fp); });
+            if (it == live.end())
+                continue;
+            it->claimed = true;
+            // Version 0 of a new solid; an input that is a piece already may show a later one.
+            const int version = op.inputs[i].op < 0 ? int(journal.solids[op.inputs[i].solid].versions.size()) - 1 :
+                                                      resolve(journal, *solids[i]).generation;
+            op.outputs.push_back({ int(i), piece.upper, "", it->object->name, { { op.inputs[i].op < 0 ? version : journal.ops[op.inputs[i].op].outputs[op.inputs[i].output].gens[version].version, piece.c, fp } } });
+            it->fp.facets = op.outputs.size() - 1; // from here on the index of the output
+        }
+    }
+    auto unsupported = [&](Reason reason) {
+        op.mode = Mode::Unsupported;
+        add_reason(op.notes, reason);
+        op.outputs.clear();
+        for (Live &l : live) {
+            l.fp.facets = op.outputs.size();
+            op.outputs.push_back({ 0, true, "", l.object->name, { { 0, l.volume->source.mesh_offset, fingerprint(l.volume->mesh().its) } } });
+        }
+    };
+    if (std::any_of(live.begin(), live.end(), [](const Live &l) { return !l.claimed; }))
+        unsupported(call.by_contour ? Reason::ContourCut : Reason::SelfCheckFailed);
+
+    // The view has to give the same pieces. This is what every later refresh relies on.
+    journal.ops.push_back(op);
+    const int index = int(journal.ops.size()) - 1;
+    for (const Live &l : live) {
+        if (op.mode == Mode::Unsupported)
+            break;
+        const int output = int(l.fp.facets);
+        int       at     = index;
+        if (!has_view(journal, at, output)) {
+            unsupported(journal.ops[at].notes.empty() ? Reason::SelfCheckFailed : journal.ops[at].notes.front());
+            break;
+        }
+        const Generation &        gen     = op.outputs[output].gens.front();
+        const View                view    = derive_view(journal, index, output);
+        const SolidVersion &      version = journal.solids[view.solid].versions[gen.version];
+        const auto                source  = next.solids.find(version.id);
+        if (source == next.solids.end()) {
+            add_reason(op.notes, Reason::OldSourceMissing); // cannot be checked
+            continue;
+        }
+        const indexed_triangle_set is = translated(l.volume->mesh().its, gen.c), want = apply_view(view, translated(source->second, -version.follow), options.plane_snap);
+        const double               scale = std::max(1., view.M.linear().colwise().norm().maxCoeff());
+        const Deviation            dev   = compare(is, want);
+        if (dev.within(1.5e-3 * scale, 1e-4))
+            continue;
+        // Snapping a corner of a shallow face to the plane moves the outline along the plane.
+        if (dev.within(0.05 * scale, 1e-4) && deviation_off_plane(is, want, op.C) < 1.5e-3 * scale)
+            continue;
+        if (broken && deviation_off_plane(is, want, op.C) < 2.5e-3 * scale)
+            add_reason(op.notes, Reason::StockCutBroken);
+        else {
+            unsupported(Reason::SelfCheckFailed);
+            break;
+        }
+    }
+
+    // Two pieces, or a piece and what it was cut from, must not share a guid.
+    std::set<std::string> guids;
+    for (const Op &o : recipe.journal.ops)
+        for (const Output &out : o.outputs)
+            guids.insert(out.guid);
+    for (const Live &l : live) {
+        if (guids.count(l.volume->ensure_part_guid()) > 0)
+            l.volume->ensure_part_guid(true);
+        guids.insert(l.volume->part_guid());
+        op.outputs[l.fp.facets].guid = l.volume->part_guid();
+    }
+    journal.ops.back() = op;
+    recipe             = std::move(next);
+    return { index, op.mode != Mode::Unsupported, op.notes };
+}
+
+RecordResult adopt_piece(Recipe &recipe, ModelVolume &volume, const Inferred &inferred, const std::string &file)
+{
+    if (!is_solid(volume) || !inferred.reproduced || inferred.view.cells.size() != 1 || inferred.view.cells.front().empty() || !is_rigid(inferred.view.M))
+        return { -1, false, { Reason::SelfCheckFailed } };
+    if (const Match match = resolve(recipe.journal, volume); match.how != Match::How::None)
+        return { match.op, match.found(), {} };
+    // One planar cut per plane. The frame of the mesh serves as OUT, so the centering shift is zero.
+    const int first = add_solid(recipe, file, inferred.whole_file, normalized(inferred.solid));
+    int       parent = -1;
+    for (const HalfSpace &h : inferred.view.cells.front()) {
+        Op op;
+        // z = 0 is the plane, mapped from CAD to OUT.
+        op.C = inferred.view.M * plane_frame(h).inverse();
+        op.inputs.push_back({ parent < 0 ? first : -1, parent, parent < 0 ? -1 : 0, parent < 0 ? inferred.view.M : Transform3d(Transform3d::Identity()) });
+        op.outputs.push_back({ 0, h.upper, "", "", { Generation() } });
+        recipe.journal.ops.push_back(std::move(op));
+        parent = int(recipe.journal.ops.size()) - 1;
+    }
+    Op &last = recipe.journal.ops.back();
+    last.notes.push_back(Reason::InferredCut);
+    if (inferred.poses > 1)
+        last.notes.push_back(Reason::InferredAmbiguous);
+    Output &out = last.outputs.front();
+    out.guid    = volume.ensure_part_guid();
+    if (volume.get_object())
+        out.object_name = volume.get_object()->name;
+    out.gens.front().fp = fingerprint(volume.mesh().its);
+    return { parent, true, last.notes };
+}
+
+// ---- Connectors ----------------------------------------------------------------------------
+
+std::vector<ConnectorDef> connector_defs(const ModelObject &object)
+{
+    std::vector<ConnectorDef> out;
+    for (const CutConnector &c : object.cut_connectors)
+        out.push_back({ int(c.attribs.type), int(c.attribs.style), int(c.attribs.shape), c.pos, c.radius, c.height, c.radius_tolerance, c.height_tolerance,
+                        c.paras.snap_space_proportion, c.paras.snap_bulge_proportion });
+    return out;
+}
+
+int add_connector_volumes(ModelObject &object, const std::vector<ConnectorDef> &defs, const Transform3d &C, const std::string &name)
+{
+    // Keep in step with GLGizmoAdvancedCut::apply_connectors_in_model().
+    Transform3d rotation   = C;
+    rotation.translation() = Vec3d::Zero();
+    int dowels             = 0;
+    object.cut_connectors.clear();
+    for (const ConnectorDef &d : defs) {
+        CutConnector c(d.pos, rotation, float(d.radius), float(d.height), float(d.radius_tolerance), float(d.height_tolerance),
+                       CutConnectorAttributes(CutConnectorType(d.type), CutConnectorStyle(d.style), CutConnectorShape(d.shape)));
+        if (c.attribs.type == CutConnectorType::Dowel) {
+            if (c.attribs.style == CutConnectorStyle::Prizm)
+                c.height *= 2;
+            ++dowels;
+        } else
+            c.pos += rotation.linear() * Vec3d::UnitZ() * 0.5 * double(c.height);
+        object.cut_connectors.push_back(c);
+        // The copy constructor of CutConnector drops the snap parameters.
+        object.cut_connectors.back().paras = { float(d.snap_space), float(d.snap_bulge) };
+    }
+    object.apply_cut_connectors(name);
+    return dowels;
+}
+
+}} // namespace Slic3r::Recut
