@@ -53,6 +53,8 @@ struct LinkUpdate
     std::string link;                        // links[].id
     std::string file;                        // full path of the new mesh; its name is links[].mesh_file
     std::string entry;                       // JSON text: the complete new entry; empty: the entry stays
+    std::string old_file;                    // full path of the mesh from before; may be empty, missing or wrong. Only used
+                                             // when the project keeps none, and only where the parts prove that it is right.
 };
 enum class WhenMoved { Ask, Stay, Follow };  // the whole part moved in CAD: what about its cut, or its place on the plate
 enum class WhenUnsure { Ask, Apply, Skip };  // the part changed so much that its cut may not suit it

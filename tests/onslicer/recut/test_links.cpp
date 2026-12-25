@@ -8,6 +8,7 @@
 #include "libslic3r/onslicer/RecutStore.hpp"
 
 #include <boost/filesystem.hpp>
+#include <boost/nowide/fstream.hpp>
 #include <nlohmann/json.hpp>
 
 using namespace RecutTest;
@@ -717,7 +718,7 @@ struct SplitElsewhere : Stored
     CR::LinkResult update(const indexed_triangle_set &mesh, const std::string &folder = {}, const std::string &fresh = {}, const std::vector<CR::LinkUpdate> &more = {})
     {
         std::set<ObjectID>                changed;
-        std::vector<CR::LinkUpdate>       updates { { "l_c", write("c", mesh), fresh } };
+        std::vector<CR::LinkUpdate>       updates { { "l_c", write("c", mesh), fresh, old_file } };
         updates.insert(updates.end(), more.begin(), more.end());
         CR::Recipe                        recipe = p.project.recipe;
         const std::vector<ModelVolume *>  marked = CR::record_link_splits(model, recipe, p.links, updates, folder.empty() ? aux : folder);
@@ -734,6 +735,7 @@ struct SplitElsewhere : Stored
         return results.front();
     }
     std::vector<CR::LinkResult> results;
+    std::string                 old_file;
     std::string state() const
     {
         std::string out = p.links + CR::to_json(p.project.recipe.journal);
@@ -816,6 +818,76 @@ TEST_CASE("A linked part that was split without a record is updated", "[recut][l
         CHECK(r.code == CR::SplitNotRecorded);
         CHECK(s.state() == before);
     }
+}
+
+TEST_CASE("The mesh from before the change is used when the project keeps none", "[recut][links][split][given]")
+{
+    const auto how = GENERATE(SplitElsewhere::How::Parts, SplitElsewhere::How::Objects, SplitElsewhere::How::OldObjects);
+    INFO("way " << int(how));
+    SplitElsewhere    s(how);
+    const std::string none = (s.folder / "none").string(), before = s.state();
+    const auto        give = [&s](const indexed_triangle_set &mesh) { s.old_file = s.write("before", mesh); };
+    SECTION("the right one")
+    {
+        give(SplitElsewhere::three(20.));
+        const CR::LinkResult r = s.update(SplitElsewhere::three(24.), none);
+        INFO(r.message);
+        CHECK(r.status == LinkStatus::Updated);
+        CHECK(r.pieces == 3);
+        CHECK(height(*s.parts[0]) == Approx(24.));
+        CHECK(height(*s.parts[1]) == Approx(30.));
+        CHECK(height(*s.parts[2]) == Approx(9.));
+    }
+    SECTION("one that does not fit, or cannot be read")
+    {
+        const std::string what = GENERATE("changed", "whole", "missing", "text", "relative");
+        INFO(what);
+        if (what == "changed")
+            give(SplitElsewhere::three(21.));
+        else if (what == "whole")
+            give(block(40.));
+        else if (what == "missing")
+            s.old_file = none + "/before.stl";
+        else if (what == "relative")
+            s.old_file = "before.stl";
+        else {
+            s.old_file = (s.folder / "before.stl").string();
+            boost::nowide::ofstream(s.old_file) << "nothing";
+        }
+        const CR::LinkResult r = s.update(SplitElsewhere::three(24.), none);
+        INFO(r.message);
+        CHECK(r.status == LinkStatus::Refused);
+        CHECK(r.code == CR::SplitNotRecorded);
+        CHECK(r.message.find("this project does not keep the old c.stl") != std::string::npos);
+        CHECK(s.state() == before);
+    }
+    SECTION("the mesh in the project counts more")
+    {
+        give(SplitElsewhere::three(21.));
+        const CR::LinkResult r = s.update(SplitElsewhere::three(24.));
+        INFO(r.message);
+        CHECK(r.status == LinkStatus::Updated);
+        CHECK(height(*s.parts[0]) == Approx(24.));
+    }
+}
+
+TEST_CASE("Equal bodies in the mesh from before the change", "[recut][links][split][given]")
+{
+    const auto     two = [](double h, double z = 20.) { return box({ 0., 0., 0. }, { 60., 40., z }) + box({ 70., 0., 0. }, { 80., 10., h }) + box({ 70., 30., 0. }, { 80., 40., 30. }); };
+    SplitElsewhere s(SplitElsewhere::How::Objects, two(30.));
+    for (size_t i : { 1, 2 }) {
+        s.parts[i]->name = "c.stl_7";
+        s.parts[i]->get_object()->instances.front()->set_offset(Vec3d(300. * double(i), 0., 0.));
+    }
+    // Only a file that has all the parts can say that two of them are equal.
+    const bool right             = GENERATE(true, false);
+    s.old_file                   = s.write("before", two(30., right ? 20. : 21.));
+    const std::string    before  = s.state();
+    const CR::LinkResult r       = s.update(two(34.), (s.folder / "none").string());
+    INFO(r.message);
+    CHECK(r.status == LinkStatus::Refused);
+    CHECK(r.code == (right ? CR::SplitEqualBodies : CR::SplitNotRecorded));
+    CHECK(s.state() == before);
 }
 
 TEST_CASE("The record of a split is kept when something needs it", "[recut][links][split]")

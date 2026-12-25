@@ -102,7 +102,7 @@ static bool is_bound(const json &entry, const std::string &guid)
 }
 
 // "a.stl_A_B" for "a.stl": the program names the halves of a cut like that.
-static bool is_piece_name(const std::string &name, const std::string &whole)
+bool is_piece_name(const std::string &name, const std::string &whole)
 {
     if (whole.empty() || name.size() <= whole.size() || (name.size() - whole.size()) % 2 != 0 || !boost::algorithm::istarts_with(name, whole))
         return false;
@@ -341,8 +341,27 @@ static std::string mm(const Vec3d &size)
 }
 static std::vector<double> list_of(const Vec3d &v) { return { v.x(), v.y(), v.z() }; }
 
+// The mesh that the parts of the link were made from. The one that the project keeps is always right. The one that comes
+// with the update can be any file: a part has to prove it.
+struct OldMesh
+{
+    std::optional<indexed_triangle_set> mesh;
+    bool                                given { false };
+};
+static OldMesh old_mesh(const json &entry, const LinkUpdate &update, const std::string &auxiliaries)
+{
+    const std::string name = stored_mesh(text_at(child(entry, "applied"), "src_entry"));
+    if (!auxiliaries.empty() && !name.empty())
+        if (std::optional<indexed_triangle_set> mesh = read_source((fs::path(auxiliaries) / name).string()))
+            return { std::move(mesh), false };
+    if (update.old_file.empty() || !fs::path(update.old_file).is_absolute())
+        return {};
+    std::optional<indexed_triangle_set> mesh = read_source(update.old_file);
+    return { std::move(mesh), true };
+}
+
 // The point of the old mesh file that the mesh of a volume is centered around.
-static Vec3d old_center(const ModelVolume &v, const json &entry, const indexed_triangle_set &file, const std::string &auxiliaries, const Options &options, bool &guessed)
+static Vec3d old_center(const ModelVolume &v, const json &entry, const indexed_triangle_set &file, const OldMesh &old, const Options &options, bool &guessed)
 {
     const indexed_triangle_set &mesh = v.mesh().its;
     std::vector<Vec3d>          known;
@@ -353,10 +372,10 @@ static Vec3d old_center(const ModelVolume &v, const json &entry, const indexed_t
         known.emplace_back(c[0].get<double>(), c[1].get<double>(), c[2].get<double>());
 
     // The mesh file that it was made from proves it.
-    if (const std::string old = stored_mesh(text_at(applied, "src_entry")); !auxiliaries.empty() && !old.empty())
-        if (const std::optional<indexed_triangle_set> source = read_source((fs::path(auxiliaries) / old).string()))
-            if (const std::optional<Located> at = locate_in_file(mesh, *source, known.empty() ? Vec3d(Vec3d::Zero()) : known.front(), options.same_vertex))
-                return at->shift;
+    const auto in_old = [&] { return locate_in_file(mesh, *old.mesh, known.empty() ? Vec3d(Vec3d::Zero()) : known.front(), options.same_vertex); };
+    if (old.mesh && !old.given)
+        if (const std::optional<Located> at = in_old())
+            return at->shift;
 
     // The program leaves the point of the old mesh behind when it reloads a part. The new mesh tells which one is right.
     std::optional<Vec3d> best;
@@ -368,6 +387,10 @@ static Vec3d old_center(const ModelVolume &v, const json &entry, const indexed_t
         }
     if (best)
         return *best;
+    // Better than a guess, but a file of another time can have the same part at another place.
+    if (old.mesh && old.given)
+        if (const std::optional<Located> at = in_old())
+            return at->shift;
     // Nothing is known: where most of it is on the new mesh. A move in the file cannot be seen then.
     // Whether it looks like growth or like a move does not matter here.
     guessed = true;
@@ -377,12 +400,6 @@ static Vec3d old_center(const ModelVolume &v, const json &entry, const indexed_t
     return center + (by ? *by : grew.value_or(Vec3d::Zero()));
 }
 
-// The mesh that the parts of the link were made from, when the project keeps it.
-static std::optional<indexed_triangle_set> kept_mesh(const json &entry, const std::string &auxiliaries)
-{
-    const std::string name = stored_mesh(text_at(child(entry, "applied"), "src_entry"));
-    return auxiliaries.empty() || name.empty() ? std::nullopt : read_source((fs::path(auxiliaries) / name).string());
-}
 static bool has_bodies(const std::optional<indexed_triangle_set> &mesh) { return mesh && split_shells(normalized(*mesh)).size() > 1; }
 static bool is_body_of(const ModelVolume &v, const indexed_triangle_set &file, const Options &options)
 {
@@ -446,7 +463,7 @@ std::vector<ModelVolume *> record_link_splits(Model &model, Recipe &recipe, cons
         const json *entry = data ? entry_of(*data, update.link) : nullptr;
         if (!entry)
             continue;
-        const std::optional<indexed_triangle_set> kept = kept_mesh(*entry, auxiliaries);
+        const std::optional<indexed_triangle_set> kept = old_mesh(*entry, update, auxiliaries).mesh;
         if (!has_bodies(kept))
             continue;
         const std::vector<ModelVolume *> split = split_off(model, recipe.journal, *data, *entry, kept, options);
@@ -491,7 +508,8 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
             return end(LinkStatus::Failed, "The new entry is about another link or another mesh file.");
     }
     const Found                               found = find_entry(model, recipe.journal, data, *entry);
-    const std::optional<indexed_triangle_set> kept  = kept_mesh(*entry, auxiliaries);
+    const OldMesh                             old   = old_mesh(*entry, plan.update, auxiliaries);
+    const std::optional<indexed_triangle_set> kept  = old.given ? std::nullopt : old.mesh;
     const bool                                many  = has_bodies(kept);
     // What record_link_splits() could not record. Without the old mesh only the names tell, so then a part that is found
     // counts more, unless it is one of them: it must not become the whole file.
@@ -501,7 +519,10 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
             const auto cut = std::find_if(split.begin(), split.end(), [&mesh_file](const ModelVolume *v) {
                 return v->get_object()->is_cut() || (is_split_name(v->name, mesh_file, true) && !is_split_name(v->name, mesh_file)) || (is_split_name(v->get_object()->name, mesh_file, true) && !is_split_name(v->get_object()->name, mesh_file));
             });
-            const std::vector<BodyMatch> matches = many ? match_bodies({ split.begin(), split.end() }, *kept, mesh_file) : std::vector<BodyMatch>(split.size());
+            std::vector<BodyMatch>       matches = many || has_bodies(old.mesh) ? match_bodies({ split.begin(), split.end() }, *old.mesh, mesh_file) : std::vector<BodyMatch>(split.size());
+            // A file that does not have all of them says nothing about any of them.
+            if (old.given && std::any_of(matches.begin(), matches.end(), [](const BodyMatch &m) { return m.bodies.empty() && !m.unsure; }))
+                matches.assign(split.size(), BodyMatch());
             size_t                       what    = 0;
             while (what + 1 < split.size() && !matches[what].bodies.empty() && !matches[what].whole)
                 ++what;
@@ -532,7 +553,7 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
         if (v.source.is_converted_from_inches || v.source.is_converted_from_meters)
             return end(LinkStatus::Refused, object.name + " was converted from another unit, so its mesh cannot be replaced.", "converted-unit");
         bool     guessed = false;
-        PartSwap swap { object.id(), v.id(), old_center(v, *entry, plan.mesh, auxiliaries, options, guessed) };
+        PartSwap swap { object.id(), v.id(), old_center(v, *entry, plan.mesh, old, options, guessed) };
         if (const std::optional<Located> same = locate_in_file(v.mesh().its, plan.mesh, swap.c_old, options.same_vertex);
             same && same->whole_file && (same->shift - swap.c_old).cwiseAbs().maxCoeff() < 1e-3)
             continue;
