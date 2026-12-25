@@ -918,7 +918,8 @@ std::vector<DroppedConnector> Planner::connector_volumes(int op_idx, int connect
         const ModelObject &object  = *model.objects[l.object];
         for (size_t v = 0; v < object.volumes.size(); ++v) {
             const ModelVolume &volume = *object.volumes[v];
-            if (is_solid(volume) || volume.mesh().empty())
+            // A blocker or a modifier at the same place was made by the user.
+            if (is_solid(volume) || volume.mesh().empty() || !(volume.is_negative_volume() || volume.is_model_part()))
                 continue;
             const Transform3d t        = to_plane * volume.get_matrix();
             double            farthest = 0., depth = 0.;
@@ -932,6 +933,10 @@ std::vector<DroppedConnector> Planner::connector_volumes(int op_idx, int connect
                 out.push_back({ object.id(), volume.id(), l.object, v, 0 });
         }
     }
+    // The program marks those of a cut, and the mark is in the project file. Only without any mark the place alone decides.
+    auto marked = [this](const DroppedConnector &d) { return model.objects[d.object]->volumes[d.volume]->cut_info.is_connector; };
+    if (std::any_of(out.begin(), out.end(), marked))
+        out.erase(std::remove_if(out.begin(), out.end(), [&marked](const DroppedConnector &d) { return !marked(d); }), out.end());
     return out;
 }
 

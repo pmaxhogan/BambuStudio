@@ -58,6 +58,12 @@ private:
 
 // ---- View ----------------------------------------------------------------------------------
 
+// The longest way from a cut down to a solid. Everything follows it by recursion, and each dovetail cut can make three
+// cells of one, so there is a limit. Nobody comes near it, but the text of a journal may come from somebody else.
+struct Chain { int cuts { 1 }, dovetails { 0 }; };
+constexpr int        MaxChain = 200, MaxDovetails = 8;
+Chain                chain_of(const Op &op, const std::vector<Chain> &earlier);
+Chain                chain_of(const Op &op, const Journal &journal); // `op` is not in it yet
 // False when the piece depends on a cut with Mode::Unsupported; `op` is then that cut.
 bool                 has_view(const Journal &journal, int &op, int output);
 // All cuts of a chain, seen from the CAD file. A split adds nothing to it, so for a piece of a split that is not the

@@ -522,8 +522,11 @@ Question question(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles
         out.text += list(findings_of(plan, recipe, Level::Warn), 5) + pieces_of(plan);
         out.text += about_replaced(plan);
     }
-    else if (plan.pieces.empty())
-        out.ask = plan.has(Reason::Unchanged) ? Ask::Unchanged : Ask::Nothing;
+    else if (plan.pieces.empty()) {
+        // Nothing can be done, but not without saying why: the body of the last piece can be gone from the file.
+        const bool why = plan.level == Level::Warn && !lines.empty() && (plan.has(Reason::BodyGone) || !plan.has(Reason::Unchanged));
+        out.ask        = why ? Ask::Refuse : plan.has(Reason::Unchanged) ? Ask::Unchanged : Ask::Nothing;
+    }
     else if (plan.level == Level::Silent && elsewhere.empty())
         out = { Ask::Apply, "" };
     else

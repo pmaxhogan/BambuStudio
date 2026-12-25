@@ -6,7 +6,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
+#include <set>
 #include <tuple>
+
+#include <boost/algorithm/string/case_conv.hpp>
+#include <boost/algorithm/string/predicate.hpp>
 
 namespace Slic3r { namespace Recut {
 
@@ -295,8 +300,21 @@ static Vec3d shift_of(const std::vector<BodyMark> &marks, const std::vector<int>
 
 // ---- Parts of a split without a record -----------------------------------------------------
 
-// 2 for "a.stl_2" when the file is "a.stl". Zero for "a.stl_1_2": that part was split again, and the number is about that.
-static int body_number(const ModelVolume &v, const std::string &file)
+static constexpr const char *MeshEndings[] = { ".stl", ".step", ".stp", ".obj", ".3mf", ".amf" };
+// "a.stl" and "a" for "a.stl".
+static bool is_name_of(const std::string &name, const std::string &file)
+{
+    return !file.empty() && (boost::algorithm::iequals(name, file) || boost::algorithm::iequals(name, file.substr(0, file.find_last_of('.'))));
+}
+static bool is_mesh_name(const std::string &name)
+{
+    return std::any_of(std::begin(MeshEndings), std::end(MeshEndings), [&name](const char *end) { return boost::algorithm::iends_with(name, end); });
+}
+namespace {
+struct NameParts { std::string stem; int number { 0 }; };
+}
+// "a.stl" and 2 for "a.stl_2". No number for "a.stl_1_2": that part was split again, and the number is about that.
+static NameParts name_parts(const ModelVolume &v, const std::string &file)
 {
     auto cut_number = [](std::string &name) {
         const size_t end = name.find_last_not_of("0123456789");
@@ -306,14 +324,18 @@ static int body_number(const ModelVolume &v, const std::string &file)
         name.resize(end);
         return out;
     };
-    auto number_in = [&](std::string name) {
-        const int out = cut_number(name);
-        return out > 0 && (name == file || name == file.substr(0, file.find_last_of('.')) || cut_number(name) == 0) ? out : 0;
+    auto parts_of = [&](std::string name) {
+        const int number = is_name_of(name, file) ? 0 : cut_number(name);
+        const bool once  = number > 0 && (is_name_of(name, file) || cut_number(name) == 0);
+        return NameParts { name, once ? number : 0 };
     };
     const ModelObject *object = v.get_object();
-    const int          own    = number_in(v.name);
+    const NameParts    own    = parts_of(v.name);
+    if (own.number > 0 || !object || object->volumes.size() != 1)
+        return own;
     // Before 1.10 the program gave the number only to the object.
-    return own == 0 && object && object->volumes.size() == 1 ? number_in(object->name) : own;
+    const NameParts of_object = parts_of(object->name);
+    return of_object.number > 0 ? of_object : own;
 }
 
 std::vector<BodyMatch> match_bodies(const std::vector<const ModelVolume *> &volumes, const indexed_triangle_set &file, const std::string &name)
@@ -325,6 +347,9 @@ std::vector<BodyMatch> match_bodies(const std::vector<const ModelVolume *> &volu
     // The program counts the bodies in the order of its_split().
     std::vector<int> counted;
     for (const indexed_triangle_set &s : its_split(file)) {
+        // TriangleMesh::split() leaves out the smallest ones.
+        if (std::abs(mesh_volume(s)) < 0.01)
+            continue;
         const BodyMark m    = mark_of(s);
         int            best = -1;
         for (size_t i = 0; i < marks.size() && best < 0; ++i)
@@ -337,8 +362,24 @@ std::vector<BodyMatch> match_bodies(const std::vector<const ModelVolume *> &volu
     struct Part { const ModelVolume *v; std::vector<Way> ways; int number; int way; MatchedBy by; };
     std::vector<Part>       parts;
     const std::vector<char> none(shells.size(), 0);
+    // A number is about the file that the name begins with. When none has the name of this file, the user may have picked it
+    // under another name, so then the one name that all have will do.
+    std::set<std::string> stems;
+    bool                  known = false;
     for (const ModelVolume *v : volumes) {
-        Part                                    part { v, {}, body_number(*v, name), -1, MatchedBy::Shape };
+        const NameParts n = name_parts(*v, name);
+        known |= is_name_of(n.stem, name);
+        if (n.number > 0)
+            stems.insert(boost::algorithm::to_lower_copy(n.stem));
+    }
+    for (const ModelVolume *v : volumes) {
+        const NameParts n    = name_parts(*v, name);
+        const bool      mine = is_name_of(n.stem, name);
+        Part            part { v, {}, mine || (!known && stems.size() == 1) ? n.number : 0, -1, MatchedBy::Shape };
+        if (known && !mine && is_mesh_name(n.stem)) { // from another file, whatever its shape
+            parts.push_back(std::move(part));
+            continue;
+        }
         const std::vector<indexed_triangle_set> own = split_shells(normalized(v->mesh().its));
         const BodyMark                          lead = own.empty() ? BodyMark() : mark_of(own.front());
         for (size_t i = 0; i < shells.size() && !own.empty() && own.size() <= shells.size(); ++i)
@@ -447,6 +488,11 @@ RecordResult record_split(Recipe &recipe, const ModelVolume &before, const std::
     in.X       = Transform3d::Identity();
     if (!known)
         return { -1, false, { Reason::SourceNotFound } };
+    if (Op with = op; true) {
+        with.inputs.push_back(in);
+        if (chain_of(with, next.journal).cuts > MaxChain)
+            return { -1, false, { Reason::SelfCheckFailed } };
+    }
     op.inputs.push_back(in);
 
     // The bodies as a refresh will see them.

@@ -213,6 +213,9 @@ RecordResult record_cut(Recipe &recipe, const ModelObject &before, const CutCall
     }
     if (!known || live.empty())
         return { -1, false, { Reason::SourceNotFound } };
+    const Chain chain = chain_of(op, journal);
+    if (chain.cuts > MaxChain)
+        return { -1, false, { Reason::SelfCheckFailed } };
 
     // Which piece is which: repeat the cut and look for the same meshes.
     bool broken = false;
@@ -244,6 +247,8 @@ RecordResult record_cut(Recipe &recipe, const ModelObject &before, const CutCall
     };
     if (std::any_of(live.begin(), live.end(), [](const Live &l) { return !l.claimed; }))
         unsupported(call.by_contour ? Reason::ContourCut : Reason::SelfCheckFailed);
+    else if (chain.dovetails > MaxDovetails)
+        unsupported(Reason::SelfCheckFailed);
 
     // The view has to give the same pieces. This is what every later refresh relies on.
     journal.ops.push_back(op);

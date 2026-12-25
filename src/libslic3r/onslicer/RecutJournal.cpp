@@ -3,6 +3,7 @@
 #include "RecutDetail.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 
 #include <nlohmann/json.hpp>
@@ -215,6 +216,11 @@ std::string to_json(const Journal &journal)
     return out;
 }
 
+static bool can_be_inverted(const Transform3d &t)
+{
+    const double det = t.linear().determinant(), size = t.matrix().cwiseAbs().maxCoeff();
+    return std::isfinite(size) && size < 1e9 && std::abs(det) > 1e-9;
+}
 std::optional<Journal> from_json(const std::string &text)
 {
     try {
@@ -238,6 +244,7 @@ std::optional<Journal> from_json(const std::string &text)
                 return std::nullopt;
             journal.solids.push_back(std::move(solid));
         }
+        std::vector<Chain> chains;
         for (const json &j : root.at("ops")) {
             Op                op;
             const std::string mode = j.at("mode").get<std::string>(), anchor = j.value("anchor", "absolute");
@@ -331,6 +338,12 @@ std::optional<Journal> from_json(const std::string &text)
                 op.groove.depth_tolerance   = g.at("depth_tolerance").get<float>();
                 op.groove.width_tolerance   = g.at("width_tolerance").get<float>();
             }
+            // The code takes the first one of a list, and turns the matrices around.
+            if (op.inputs.empty() || op.outputs.empty() || !can_be_inverted(op.I0) || std::any_of(op.inputs.begin(), op.inputs.end(), [](const Input &in) { return !can_be_inverted(in.X); }))
+                return std::nullopt;
+            chains.push_back(chain_of(op, chains));
+            if (chains.back().cuts > MaxChain || chains.back().dovetails > MaxDovetails)
+                return std::nullopt;
             journal.ops.push_back(std::move(op));
         }
         for (int o = 0; o < int(journal.ops.size()); ++o)
