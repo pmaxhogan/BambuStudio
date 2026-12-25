@@ -169,7 +169,11 @@ TEST_CASE("The copy of the helper has no download mark", "[update][swap]")
     write_file(temp.path / "a", "x");
     const std::string mark = "0083;00000000;Browser;";
     REQUIRE(setxattr((temp.path / "a").c_str(), "com.apple.quarantine", mark.data(), mark.size(), 0, 0) == 0);
-    fs::copy_file(temp.path / "a", temp.path / "b");
+    std::string error;
+    REQUIRE(copy_helper(temp.path / "a", temp.path / "b", error));
+    CHECK(read_file(temp.path / "b") == "x");
+    CHECK((fs::status(temp.path / "b").permissions() & fs::perms::owner_exec) != fs::perms::none);
+    CHECK_FALSE(copy_helper(temp.path / "missing", temp.path / "c", error));
     CHECK(getxattr((temp.path / "a").c_str(), "com.apple.quarantine", nullptr, 0, 0, 0) > 0);
     CHECK(getxattr((temp.path / "b").c_str(), "com.apple.quarantine", nullptr, 0, 0, 0) < 0);
 }

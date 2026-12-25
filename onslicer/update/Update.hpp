@@ -85,6 +85,10 @@ bool starts(const std::filesystem::path &app, std::string &error);
 // Windows: what the user keeps in the app's folder would leave with the old app. Names of such files, else empty.
 std::string foreign_files(const std::filesystem::path &installed, const std::filesystem::path &fresh);
 
+// Copies the helper out of the app. Only the bytes: a copy with all attributes would keep the mark of a browser download,
+// and macOS could refuse to run it on its own.
+bool copy_helper(const std::filesystem::path &from, const std::filesystem::path &to, std::string &error);
+
 // Everything between the click and the restart. The plan is ready for start_helper().
 std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release, const std::filesystem::path &installed, const Progress &progress, std::string &error);
 

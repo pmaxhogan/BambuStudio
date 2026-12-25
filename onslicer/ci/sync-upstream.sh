@@ -13,6 +13,7 @@ TARGET=${TARGET:-$DEFAULT_TARGET}
 TAG_GLOB='v[0-9][0-9].[0-9][0-9].[0-9][0-9].[0-9][0-9]'
 TAG_RE='^v[0-9]{2}\.[0-9]{2}\.[0-9]{2}\.[0-9]{2}$'
 LABEL=needs-manual-merge
+# onslicer-ci.yml looks for this name too.
 STATUS_CONTEXT=onslicer-sync/build
 RUN_URL="${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY/actions/runs/${GITHUB_RUN_ID:-0}"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -34,10 +35,11 @@ fetch_upstream() {
     '+refs/heads/master:refs/remotes/upstream/master' "+refs/tags/$1:refs/tags/$1"
 }
 
-# Push without force. Sets PUSH_ERROR to none, workflows (the token may not touch
-# .github/workflows) or other.
+# Push without force. Sets PUSH_ERROR to none, workflows (no token here may touch
+# .github/workflows) or other. The built-in token goes first: its pushes start no other
+# workflow. SYNC_TOKEN is only for what the built-in token may not push.
 try_push() {
-  local log
+  local log auth key=http.https://github.com/.extraheader
   PUSH_ERROR=none
   if log=$(git push origin "$1" 2>&1); then
     echo "$log"
@@ -45,7 +47,21 @@ try_push() {
   fi
   echo "$log"
   PUSH_ERROR=other
-  if grep -q "without .workflows. permission" <<< "$log"; then PUSH_ERROR=workflows; fi
+  grep -q "without .workflows. permission" <<< "$log" || return 1
+  PUSH_ERROR=workflows
+  [ -n "${SYNC_TOKEN:-}" ] || return 1
+  echo "Trying again with SYNC_TOKEN."
+  auth=$(printf 'x-access-token:%s' "$SYNC_TOKEN" | base64 | tr -d '\n')
+  echo "::add-mask::$auth"
+  # The empty value drops the header with the built-in token that checkout configured.
+  if log=$(GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=$key GIT_CONFIG_VALUE_0="" \
+      GIT_CONFIG_KEY_1=$key GIT_CONFIG_VALUE_1="AUTHORIZATION: basic $auth" \
+      git push origin "$1" 2>&1); then
+    echo "$log"
+    PUSH_ERROR=none
+    return 0
+  fi
+  echo "$log"
   return 1
 }
 
@@ -79,6 +95,15 @@ finish_prepare() {
   exit 0
 }
 
+# stdin: upstream's releases. The highest stable one that is newer by date than $1 but
+# lower by number.
+newest_skipped() {
+  jq -r --arg current "$1" --arg re "$TAG_RE" '
+    ([.[] | select(.tag_name == $current)][0].published_at // "9999") as $since |
+    [.[] | select((.draft or .prerelease) | not) | select(.published_at > $since) | .tag_name |
+      select(test($re) and . < $current)] | max // empty'
+}
+
 cmd_prepare() {
   fetch_upstream 'v*'
   git fetch --quiet --no-tags origin "+refs/heads/$TARGET:refs/remotes/origin/$TARGET"
@@ -98,6 +123,17 @@ cmd_prepare() {
   current=$(git tag --merged "$target" --list "$TAG_GLOB" | sort | tail -n 1)
   output tag "$tag"
   output current "$current"
+  output target_sha "$target"
+
+  # A stable release that came out after the merged pre-release but has a lower number is
+  # never merged by itself. Say so instead of passing over it in silence.
+  if [ -z "${TAG:-}" ]; then
+    local hotfix
+    hotfix=$(gh api "repos/$UPSTREAM/releases?per_page=50" | newest_skipped "$current")
+    if [ -n "$hotfix" ] && ! git merge-base --is-ancestor "refs/tags/$hotfix" "$target"; then
+      output skipped "$hotfix"
+    fi
+  fi
 
   if git merge-base --is-ancestor "$tag_sha" "$target" || [[ ! $tag > $current ]]; then
     echo "$TARGET is on $current; $tag is not newer."
@@ -126,6 +162,7 @@ cmd_prepare() {
   fi
 
   if [ "$rc" = 1 ]; then
+    output conflicts "$(git -C "$worktree" diff --name-only --diff-filter=U | jq -Rsc 'split("\n") | map(select(. != ""))')"
     # Push the bare tag so that the PR exists and shows the conflict.
     if [ -n "$head" ] || try_push "$tag_sha:refs/heads/$branch"; then
       open_pr "$branch" "$tag" "$current"
@@ -157,10 +194,22 @@ cmd_prepare() {
   fi
   open_pr "$branch" "$tag" "$current"
 
-  if [ "${FORCE:-false}" != true ] && [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$cand/status" \
-      --jq "[.statuses[] | select(.context == \"$STATUS_CONTEXT\")][0].state // empty")" = failure ]; then
-    echo "$cand already failed its build and nothing changed since. Not building it again."
-    finish_prepare known-red
+  # Results of earlier runs for this very commit. GitHub's arm64 job may be missing while
+  # the local builder has done it (onslicer/ci/local-mac-build.sh).
+  local results
+  results=$(gh api "repos/$GITHUB_REPOSITORY/commits/$cand/status?per_page=100" \
+    --jq '.statuses[] | "\(.context) \(.state)"')
+  has() { grep -qxF -- "$1" <<< "$results"; }
+  if [ "${FORCE:-false}" != true ]; then
+    if has "$STATUS_CONTEXT failure" || has "onslicer/macos-arm64-local failure"; then
+      echo "$cand already failed its build and nothing changed since. Not building it again."
+      finish_prepare known-red
+    fi
+    if has "onslicer/files success" && has "onslicer/windows-x64 success" &&
+        has "onslicer/macos-arm64-local success"; then
+      echo "$cand has all its results already, arm64 from the local builder."
+      output built true
+    fi
   fi
   finish_prepare candidate
 }
@@ -245,10 +294,10 @@ gh workflow run onslicer-sync-upstream.yml --repo $GITHUB_REPOSITORY
 STEPS
 }
 
-token_note="The built-in GITHUB_TOKEN may not push commits that change \`.github/workflows\`, and upstream changed those files. A \`SYNC_TOKEN\` secret (see FORK.md) removes this manual step."
+token_note="Upstream changed files in \`.github/workflows\`. The built-in token may not push that, and the \`SYNC_TOKEN\` secret (see FORK.md) is missing, expired or lacks the Workflows permission."
 
 cmd_report() {
-  local problems="" kind="" body issue old_kind
+  local problems="" kind="" body issue old_kind failed facts
   add() { kind="$kind $1"; problems="$problems### $2"$'\n\n'"$3"$'\n\n'; }
 
   case "$MIRROR" in
@@ -261,10 +310,14 @@ git fetch upstream && git push origin upstream/master:refs/heads/master
     *) add mirror-error "The master mirror was not updated" "See the \`mirror\` job of the run. \`master\` must only ever hold upstream commits." ;;
   esac
 
+  if [ -n "${SKIPPED:-}" ]; then
+    add "skipped-$SKIPPED" "The stable release $SKIPPED is not merged" "It came out after \`$CURRENT\`, which \`$TARGET\` has, but its number is lower, and the sync only moves up. See \"Skipped stable release\" in \`onslicer/ci/FIX-SYNC.md\`."
+  fi
+
   case "$STATE" in
     up-to-date) ;;
     conflict) add "conflict-$TAG" "$TAG conflicts with the fork's changes" "$(local_merge_steps)" ;;
-    known-red) add "red-$TAG" "$TAG does not build with the fork's changes" "The same commit failed before, so it was not built again. Fix it on \`$TARGET\` or on \`$BRANCH\`; to retry unchanged, run the sync workflow with \`force\`." ;;
+    known-red) add "red-$TAG" "$TAG does not build with the fork's changes" "The same commit failed before, so it was not built again. Fix it on \`$TARGET\` or on \`$BRANCH\`; to retry unchanged, run the sync workflow with \`force\`. If the status \`onslicer/macos-arm64-local\` is red, the log is on the owner's Mac in \`~/Library/Logs/onslicer-builder\`." ;;
     blocked)
       case "$REASON" in
         workflows) add "token-$TAG" "$TAG has to be pushed by hand" "$token_note
@@ -285,7 +338,12 @@ $(local_merge_steps)" ;;
       case "$BUILD" in
         success)
           case "$LAND" in
-            landed | moved) ;;
+            landed)
+              # What the local builder built, it also publishes.
+              if [ "$TARGET" = "$DEFAULT_TARGET" ] && [ "${BUILT:-}" != true ] && [ "$RELEASE" != success ]; then
+                add "release-$TAG" "$TAG landed but was not released" "Run \`gh workflow run onslicer-ci.yml --ref $TARGET\` to build and publish it again."
+              fi ;;
+            moved) ;;
             workflows) add "land-$TAG" "$TAG is tested but has to be landed by hand" "$token_note
 
 \`\`\`
@@ -301,10 +359,10 @@ git fetch origin && git push origin $SHA:refs/heads/$TARGET
             output needs_person false
             exit 0
           fi
-          add "no-runner-$TAG" "$TAG could not be built: no runner" "GitHub had no macOS arm64 runner in 6 attempts. The next daily run tries again." ;;
+          add "no-runner-$TAG" "$TAG could not be built: no runner" "GitHub had no macOS arm64 runner in 6 attempts. The next daily run tries again; \`onslicer/ci/local-mac-build.sh\` on the owner's Mac is faster." ;;
         *)
           set_status "$SHA" failure "Build or tests failed"
-          add "red-$TAG" "$TAG does not build with the fork's changes" "Merged without conflicts, but the build or the tests failed. Fix it on \`$TARGET\` or on \`$BRANCH\`; the next sync picks it up." ;;
+          add "red-$TAG" "$TAG does not build with the fork's changes" "Merged, but the build or the tests failed. Fix it on \`$TARGET\` or on \`$BRANCH\`; the next sync picks it up." ;;
       esac ;;
     *) add prepare-error "The sync failed before it could merge" "See the \`prepare\` job of the run." ;;
   esac
@@ -327,8 +385,22 @@ git fetch origin && git push origin $SHA:refs/heads/$TARGET
   if [ -n "${PR:-}" ] && [[ $kind =~ (conflict|red|land|version|markers) ]]; then
     gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label "$LABEL"
   fi
+  # Everything a fixer needs, in one place that only this workflow writes.
+  failed=$(gh api --paginate \
+    "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/${GITHUB_RUN_ATTEMPT:-1}/jobs?per_page=100" \
+    --jq '.jobs[] | select(.conclusion == "failure") | {name, log: .html_url}' | jq -sc .)
+  facts=$(jq -n --arg kind "$kind" --arg target "$TARGET" --arg target_commit "${TARGET_SHA:-}" \
+    --arg tag "${TAG:-}" --arg base_tag "${CURRENT:-}" --arg fix_branch "${BRANCH:-}" --arg merge_commit "${SHA:-}" \
+    --arg pr "${PR:-}" --arg run "$RUN_URL" --argjson conflicting_files "${CONFLICTS:-[]}" --argjson failed_jobs "$failed" \
+    '$ARGS.named')
   body="$problems${PR:+Pull request: #$PR
 }Last run: $RUN_URL
+
+Playbook for a fix, for a person or a Claude session: \`onslicer/ci/FIX-SYNC.md\`
+
+\`\`\`json
+$facts
+\`\`\`
 
 This issue is kept up to date by the sync workflow and closes itself when the sync works again.
 
