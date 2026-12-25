@@ -155,7 +155,7 @@ double share_that_stayed(const indexed_triangle_set &old_source, const indexed_t
     if (total <= 0.)
         return 1.;
     // Less than the distance by which the shift moves the least inclined of these faces.
-    const double     near = std::min(distance, 0.25 * shift.norm());
+    const double     stay_range = std::min(distance, 0.25 * shift.norm());
     const Tree       tree = build_tree(new_source);
     constexpr size_t N    = 4000;
     std::mt19937     rng(1);
@@ -172,7 +172,7 @@ double share_that_stayed(const indexed_triangle_set &old_source, const indexed_t
         Vec3d  on;
         const double d2 = AABBTreeIndirect::squared_distance_to_indexed_triangle_set(new_source.vertices, new_source.indices, tree, Vec3d(p0 + u * (p1 - p0) + v * (p2 - p0)), hit, on);
         // A plate of 2 mm that moved by 2 mm has its new bottom where its old top was. That face did not stay.
-        stayed += d2 >= 0. && d2 <= near * near && normal(new_source, new_source.indices[hit]).dot(normal(old_source, f)) > 0.9;
+        stayed += d2 >= 0. && d2 <= stay_range * stay_range && normal(new_source, new_source.indices[hit]).dot(normal(old_source, f)) > 0.9;
     }
     return double(stayed) / double(N);
 }
