@@ -208,10 +208,15 @@ cmd_prepare() {
 # New code of upstream that may need a hook of the fork, for example a new way to print. No
 # conflict, build or test shows it. The text is upstream's, so it stays inside a code block.
 new_code() {
-  local list
-  list=$(python3 "$here/keep-hooks.py" --new "$1" "$2" | tr -d '`' | head -n 60) || true
-  [ -n "$list" ] || list="Nothing that onslicer/ci/keep-hooks.py knows to look for."
-  printf '**New code of upstream that may need a hook of the fork.** Look at each line (`onslicer/ci/FIX-SYNC.md`, step 2).\n\n```\n%s\n```\n' "$list"
+  local list all rc=0
+  all=$(python3 "$here/keep-hooks.py" --new "$1" "$2" 2>&1) || all="The search failed. Compare the versions by hand."$'\n'"$all"
+  list=$(tr -d '`' <<< "$all" | cut -c1-240 | head -n 100)
+  printf '**New code of upstream that may need a hook of the fork**\n\n```\n%s\n```\n\n' "${list:-Nothing found.}"
+  echo "The search only knows the patterns in \`onslicer/ci/new-code-patterns.txt\`. It can miss other new ways to print."
+  python3 "$here/keep-hooks.py" --hold "$1" "$2" > /dev/null 2>&1 || rc=$?
+  if [ "$rc" != 0 ]; then
+    echo "The merge lands when it is green, but **the release stays a draft until somebody has looked** at the new code that may print, upload or update. An issue will say how to publish it."
+  fi
 }
 
 open_pr() {

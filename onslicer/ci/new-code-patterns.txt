@@ -1,0 +1,36 @@
+# What onslicer/ci/keep-hooks.py looks for in the lines that a new upstream version adds.
+#
+# [hold] section: a hit keeps the release a draft until someone has looked (FORK.md, "New upstream code").
+# [look] section: a hit is only listed in the sync's pull request.
+# Every other line is one Python regular expression. Say above it which function of upstream it stands for.
+# The search finds only what is listed here. When upstream finds another way to print, add it.
+
+[hold] A new way to print or upload
+# NetworkAgent::start_print, start_local_print, start_sdcard_print, start_send_gcode_to_sdcard, upload_print_queue_content:
+# the calls into the network plugin. The fork refuses in each one of them, so a new one is open.
+int NetworkAgent::(start_|upload_)
+# func_start_print and the like in NetworkAgent.hpp: the plugin's own functions, before anything here calls them.
+\(\*func_(start|upload|send)_
+# Plater::priv::on_action_print_plate, on_action_send_to_printer, on_action_send_to_multi_machine: who opens the dialogs.
+new (SelectMachine|SendToPrinter|SendMultiMachine)\w*\(
+# MachineObject::command_start_extrusion_cali, command_start_pa_calibration, command_start_flow_ratio_calibration: commands
+# that go straight to the printer and make it print a calibration.
+::command_start_\w+\(
+# The names of the printer's own commands that start a file (MachineObject::command_start_calibration sends gcode_file).
+"(project_file|gcode_file)"
+# PrintHost::upload in OctoPrint.cpp, Duet.cpp and so on: a print server of another vendor.
+bool \w+::upload\(PrintHostUpload
+
+[hold] Updates of the official app or of its plugin
+# GUI_App::check_update, check_new_version, request_new_version, enter_force_upgrade: upstream's own update.
+\b(check_update|check_new_version|request_new_version|enter_force_upgrade)\b
+# GUI_App::download_plugin, install_plugin, and PresetUpdater::priv::sync_plugins: they fetch and replace the plugin.
+\b((install|download)_plugin|sync_plugins)\(
+
+[look] The official app's folder, program or name
+# data_dir and the instance check: the fork must not share a folder or a name with the official app.
+BambuStudio[\\/]|Application Support|GetUser(Local)?DataDir|"BambuStudio|com\.bambulab
+
+[look] The name of the client in web requests
+# WebView::CreateWebView and Http::priv::priv: requests must carry the fork's name.
+BBL-|SetUserAgent|CURLOPT_USERAGENT

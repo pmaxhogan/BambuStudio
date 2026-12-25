@@ -6,6 +6,11 @@
                                                 which lines of the fork are gone, or new, after the merge?
     onslicer/ci/keep-hooks.py --new <base tag> <new tag>
                                                 new lines of upstream that may need a hook. No conflict shows them.
+    onslicer/ci/keep-hooks.py --hold <base tag> <new tag>
+                                                only those that keep a release back. Exit code: 0 = none, 3 = some,
+                                                anything else = the search failed
+
+What --new and --hold look for is in new-code-patterns.txt.
 
 Easy conflict: the fork only added lines, and the line of upstream above or below them is still there, once. The result is
 upstream's new text with the fork's lines at that place. Everything else keeps its conflict markers, with the text of the
@@ -20,6 +25,9 @@ import re
 import subprocess
 import sys
 import tempfile
+
+PATTERNS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "new-code-patterns.txt")
+HELD = 3
 
 
 def git(*args, ok=(0,)):
@@ -139,20 +147,26 @@ def check(base, tag, before="origin/onslicer", after="HEAD"):
     return 1 if old - new else 0
 
 
-NEW = {
-    "A new way to print or upload": r"new (SelectMachine|SendToPrinter|SendMultiMachine)\w*\(|int NetworkAgent::(start_|upload_)"
-    r"|\"(project_file|gcode_file)\"|::command_start_\w+\(",
-    "The official app's folder, program or name": r"BambuStudio[\\/]|Application Support|GetUser(Local)?DataDir|\"BambuStudio"
-    r"|com\.bambulab",
-    "The name of the client in web requests": r"BBL-|SetUserAgent|CURLOPT_USERAGENT",
-    "Updates of the app or of the plugin": r"check_update\(|request_new_version|enter_force_upgrade|(install|download)_plugin\(",
-}
+def patterns():
+    """[(holds a release?, title, regular expression)] from new-code-patterns.txt"""
+    sections = []
+    with open(PATTERNS, encoding="ascii") as file:
+        for line in file.read().splitlines():
+            head = re.fullmatch(r"\[(hold|look)\] (.+)", line)
+            if head:
+                sections.append((head[1] == "hold", head[2], []))
+            elif line and not line.startswith("#"):
+                sections[-1][2].append(re.compile(line))
+    if not any(hold for hold, _, _ in sections) or not all(found for _, _, found in sections):
+        sys.exit(f"{PATTERNS}: a section is missing or empty")
+    return sections
 
 
-def new_lines(base, tag):
+def new_lines(base, tag, only_hold=False):
+    sections = patterns()
     paths = ["src", "resources/web", ":!src/slic3r/GUI/onslicer", ":!src/libslic3r/onslicer"]
     path, number, old, new = None, 0, set(), []
-    for line in git("diff", "--no-renames", "-U0", f"refs/tags/{base}", f"refs/tags/{tag}", "--", *paths).splitlines():
+    for line in git("diff", "--no-renames", "-U0", f"refs/tags/{base}", f"refs/tags/{tag}", "--", *paths).split("\n"):
         if line.startswith("+++ "):
             path = line[6:]
         elif line.startswith("@@"):
@@ -162,16 +176,24 @@ def new_lines(base, tag):
         elif line.startswith("+"):
             new.append((path, number, line[1:].strip()))
             number += 1
-    for title, pattern in NEW.items():
-        hits = [x for x in new if re.search(pattern, x[2]) and x[2] not in old and not x[2].startswith(("//", "*"))]
+    held = False
+    for hold, title, found in sections:
+        if only_hold and not hold:
+            continue
+        hits = [
+            x for x in new
+            if x[2] not in old and not x[2].startswith(("//", "*")) and any(p.search(x[2]) for p in found)
+        ]
         if hits:
+            held = held or hold
             print(f"{title}:")
             for path, number, line in hits:
                 print(f"  {path}:{number}: {line[:160]}")
-    return 0
+    return HELD if only_hold and held else 0
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(errors="replace")  # upstream has lines that are not UTF-8
     os.chdir(git("rev-parse", "--show-toplevel").strip())
     if len(sys.argv) == 1:
         sys.exit(solve_all())
@@ -179,4 +201,6 @@ if __name__ == "__main__":
         sys.exit(check(*sys.argv[2:]))
     if sys.argv[1] == "--new" and len(sys.argv) == 4:
         sys.exit(new_lines(*sys.argv[2:]))
+    if sys.argv[1] == "--hold" and len(sys.argv) == 4:
+        sys.exit(new_lines(*sys.argv[2:], only_hold=True))
     sys.exit(__doc__)
