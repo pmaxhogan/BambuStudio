@@ -49,13 +49,14 @@ private:
 
     std::string open_project(const std::string &path);
     void        notify(const std::string &level, const std::string &title, const std::string &text);
-    void        show_update_count();
+    void        show_updates(const ::Onslicer::UpdateCount &count);
     void        tell(const ::Onslicer::UpdateNotice::Notice &notice);
     void        web_check(const ::Onslicer::HostMessage &message);
     void        select_tab();
 
     // Tests only, see onslicer/bridge/TESTING.md.
     void run_test_script();
+    void test_action(const std::string &id, const std::string &action);
     void test_log(const char *who, const std::string &text);
 
     // Runs action on the main thread, unless this panel is gone by then.
@@ -73,7 +74,8 @@ private:
     WebCheckDialog                          *m_check = nullptr;
     std::thread                              m_cookie_sender;
     ::Onslicer::UpdateNotice                 m_updates;
-    bool                                     m_page_ready   = false;
+    bool                                     m_engine_counts = false; // the engine tells how many parts have a newer version
+    bool                                     m_page_ready    = false;
     // What the page was told last.
     std::string m_project_path;
     std::string m_project_id;

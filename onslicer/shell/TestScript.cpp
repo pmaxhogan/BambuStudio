@@ -26,6 +26,7 @@ static const char *const HEAD = R"js((async () => {
     post({v: 1, id, type, payload});
     return answer;
   };
+  const app = async action => { const r = await send('test.app', {action}); if (!r.ok) throw new Error(r.error); return r.value; };
   const wait = (type, seconds = 30) => expect(m => m.type === type, seconds);
   const sleep = seconds => new Promise(r => setTimeout(r, seconds * 1000));
   try {
@@ -38,14 +39,23 @@ static const char *const TAIL = R"js(
 
 std::string wrap_test_script(const std::string &script) { return HEAD + script + TAIL; }
 
-bool read_test_log(const std::string &message, std::string &text)
+static bool read_text(const std::string &message, const char *type, const char *name, std::string &id, std::string &text)
 {
     const json root = json::parse(message, nullptr, false);
-    if (!root.is_object() || !root.contains("type") || root["type"] != "test.log" || !root.contains("payload") || !root["payload"].is_object())
+    if (!root.is_object() || !root.contains("type") || root["type"] != type || !root.contains("payload") || !root["payload"].is_object())
         return false;
     const json &payload = root["payload"];
-    text                = payload.contains("text") && payload["text"].is_string() ? payload["text"].get<std::string>() : std::string();
+    id                  = root.contains("id") && root["id"].is_string() ? root["id"].get<std::string>() : std::string();
+    text                = payload.contains(name) && payload[name].is_string() ? payload[name].get<std::string>() : std::string();
     return true;
 }
+
+bool read_test_log(const std::string &message, std::string &text)
+{
+    std::string id;
+    return read_text(message, "test.log", "text", id, text);
+}
+
+bool read_test_action(const std::string &message, std::string &id, std::string &action) { return read_text(message, "test.app", "action", id, action); }
 
 } // namespace Onslicer

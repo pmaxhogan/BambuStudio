@@ -24,6 +24,7 @@
 
 #include <float.h>
 
+#include <atomic>
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/replace.hpp>
 #include <boost/filesystem.hpp>
@@ -1169,6 +1170,7 @@ std::string Model::get_backup_path()
         buf << std::put_time(now_time, "%a_%b_%d/%H_%M_%S#");
         buf << pid << "#";
         buf << this->id().id;
+        static std::atomic<unsigned> folders{ 0 }; if (const unsigned n = folders++) buf << "#" << n; // fork code: two in one second had one folder, while the first was being removed
 
         backup_path = parent_path.string() + buf.str();
         std::string backup_path_safe = PathSanitizer::sanitize(backup_path);

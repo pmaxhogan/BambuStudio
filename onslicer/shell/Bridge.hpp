@@ -20,6 +20,13 @@ struct LinkedUpdate
     nlohmann::json link;     // the new entry for the link data
 };
 
+// What the user said to the questions of question_message(). Empty: not asked yet.
+struct Answers
+{
+    std::string when_moved;  // stay, follow
+    std::string when_unsure; // apply, skip
+};
+
 struct AddedPart
 {
     std::string    file;
@@ -34,6 +41,7 @@ struct HostMessage
     std::string               error; // why it is Invalid
     std::string               path;  // OpenProject, ReloadLinked, AddParts: the project; SaveTemplate: the file to write
     std::vector<LinkedUpdate> updates;
+    Answers                   answers;            // ReloadLinked
     std::vector<AddedPart>    parts;
     std::string               one_object;         // AddParts: name of the object for all parts; empty: one object per part
     std::string               level, title, text; // Notify
@@ -45,18 +53,49 @@ struct HostMessage
 // Never throws. A message that asks for something the page may not ask for is Invalid.
 HostMessage parse_host_message(const std::string &text);
 
+// How many linked parts have a newer version, in all projects and per project file.
+struct UpdateCount
+{
+    int                        total = 0;
+    std::map<std::string, int> projects;
+};
+// The answer of the engine to GET /api/host/status. False when it is something else.
+bool parse_update_count(const std::string &text, UpdateCount &count);
+
 struct LinkOutcome
 {
     std::string link_id;
     std::string status; // see host.applyResult
     std::string error;
+    std::vector<std::string> warnings;
+    std::string              code; // of a refusal, for the page to act on
 };
 
 nlohmann::json result_message(const std::string &id, bool ok, const std::string &error = {});
 // The answer to host.ready: lists the messages that this version of the app acts on.
-nlohmann::json ready_message(const std::string &id);
+// parts: whether it can change the parts of the open project.
+nlohmann::json ready_message(const std::string &id, bool parts);
 nlohmann::json project_changed_message(const std::string &path, const std::string &project_id, bool dirty);
 nlohmann::json apply_result_message(const std::string &project, const std::vector<LinkOutcome> &results);
+
+// A part that was moved as a whole in Onshape. stay, follow: what each answer means, as a sentence.
+struct MovedPart
+{
+    std::string link_id, mesh_file;
+    bool        cut = false;
+    std::string stay, follow;
+};
+// A cut part that changed so much that its cuts may be in the wrong place. Sizes in mm.
+struct UnsurePart
+{
+    std::string         link_id, mesh_file;
+    std::vector<double> size_before, size_after; // x, y, z; size_after is empty when the part was not found in the new mesh
+    double              stayed = -1;             // share of the old surface that is still there; < 0: not known
+};
+// Instead of apply_result_message(), when the user has to decide first. Nothing has changed then.
+nlohmann::json question_message(const std::string &project, const std::vector<MovedPart> &parts);
+nlohmann::json question_message(const std::string &project, const std::vector<UnsurePart> &parts);
+
 nlohmann::json theme_message(bool dark);
 
 // The script that hands a message to the page.

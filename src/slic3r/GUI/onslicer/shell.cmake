@@ -4,6 +4,8 @@ list(APPEND SLIC3R_GUI_SOURCES
     GUI/onslicer/ClientName.hpp
     GUI/onslicer/OnshapePanel.cpp
     GUI/onslicer/OnshapePanel.hpp
+    GUI/onslicer/PartActions.cpp
+    GUI/onslicer/PartActions.hpp
     GUI/onslicer/Shell.cpp
     GUI/onslicer/Shell.hpp
     GUI/onslicer/TemplateFile.cpp

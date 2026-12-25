@@ -1,0 +1,225 @@
+#include "PartActions.hpp"
+
+#include <algorithm>
+#include <exception>
+
+#include <boost/filesystem.hpp>
+#include <boost/log/trivial.hpp>
+
+#include "libslic3r/Model.hpp"
+#include "onslicer/shell/FreePlace.hpp"
+#include "slic3r/GUI/GLCanvas3D.hpp"
+#include "slic3r/GUI/GUI.hpp"
+#include "slic3r/GUI/GUI_App.hpp"
+#include "slic3r/GUI/GUI_ObjectList.hpp"
+#include "slic3r/GUI/PartPlate.hpp"
+#include "slic3r/GUI/Plater.hpp"
+
+// Comes with the re-cut work. Without it, this build only says that it cannot change parts.
+#if __has_include("LinkedParts.hpp")
+#include "LinkedParts.hpp"
+#define ONSLICER_LINKED_PARTS 1
+#else
+#define ONSLICER_LINKED_PARTS 0
+#endif
+
+namespace Slic3r { namespace GUI { namespace Onslicer {
+
+namespace fs = boost::filesystem;
+using ::Onslicer::HostMessage;
+using ::Onslicer::LinkOutcome;
+using nlohmann::json;
+
+bool can_change_parts() { return ONSLICER_LINKED_PARTS != 0; }
+
+#if ONSLICER_LINKED_PARTS
+
+static bool same_file(const fs::path &a, const fs::path &b)
+{
+    boost::system::error_code ec;
+    return a == b || fs::equivalent(a, b, ec);
+}
+
+std::string why_not(Plater &plater, const HostMessage &message)
+{
+    if (!same_file(into_u8(plater.get_project_filename(".3mf")), message.path))
+        return "This project is not open any more.";
+    // It has an undo history of its own.
+    if (plater.get_current_canvas3D()->get_canvas_type() == GLCanvas3D::CanvasAssembleView)
+        return "Leave the assembly view first.";
+    if (message.type == HostMessage::AddParts && !message.one_object.empty())
+        for (const auto &part : message.parts)
+            if (part.copies != message.parts.front().copies)
+                return "The parts of one object must have the same number of copies.";
+    return {};
+}
+
+static const char *status_text(LinkStatus status)
+{
+    switch (status) {
+    case LinkStatus::Updated: return "updated";
+    case LinkStatus::Unchanged: return "unchanged";
+    case LinkStatus::Declined: return "declined";
+    case LinkStatus::Refused: return "refused";
+    case LinkStatus::NotFound: return "notFound";
+    default: return "failed";
+    }
+}
+
+static json results_or_question(const std::string &project, const std::vector<::Onslicer::LinkedUpdate> &updates, const std::vector<LinkResult> &results)
+{
+    const auto open = std::find_if(results.begin(), results.end(), [](const LinkResult &r) { return r.status == LinkStatus::NeedsDecision; });
+    if (open != results.end()) {
+        std::vector<::Onslicer::MovedPart>  moved;
+        std::vector<::Onslicer::UnsurePart> unsure;
+        for (size_t i = 0; i < results.size() && i < updates.size(); ++i) {
+            const LinkResult &result = results[i];
+            if (result.status != LinkStatus::NeedsDecision || result.decision != open->decision)
+                continue;
+            const std::string file = fs::path(updates[i].new_file).filename().string();
+            if (result.decision == "moved")
+                moved.push_back({ result.link, file, result.cut, result.stay, result.follow });
+            else
+                unsure.push_back({ result.link, file, result.size_before, result.size_after, result.stayed });
+        }
+        return moved.empty() ? ::Onslicer::question_message(project, unsure) : ::Onslicer::question_message(project, moved);
+    }
+    std::vector<LinkOutcome> outcomes;
+    for (const LinkResult &result : results) {
+        const bool ok = result.status == LinkStatus::Updated || result.status == LinkStatus::Unchanged;
+        std::vector<std::string> warnings; // each copy of a part has the same one
+        for (const std::string &warning : result.warnings)
+            if (std::find(warnings.begin(), warnings.end(), warning) == warnings.end())
+                warnings.push_back(warning);
+        outcomes.push_back({ result.link, status_text(result.status), ok ? std::string() : result.message, warnings, result.code });
+    }
+    return ::Onslicer::apply_result_message(project, outcomes);
+}
+
+json reload_linked(Plater &plater, const HostMessage &message)
+{
+    std::vector<LinkUpdate> updates;
+    for (const auto &update : message.updates)
+        updates.push_back({ update.link_id, update.new_file, update.link.dump() });
+    UpdateAnswers answers;
+    if (!message.answers.when_moved.empty())
+        answers.moved = message.answers.when_moved == "follow" ? WhenMoved::Follow : WhenMoved::Stay;
+    if (!message.answers.when_unsure.empty())
+        answers.unsure = message.answers.when_unsure == "apply" ? WhenUnsure::Apply : WhenUnsure::Skip;
+    return results_or_question(message.path, message.updates, update_links(plater, updates, answers));
+}
+
+static std::string link_id(const json &entry) { return entry.contains("id") && entry["id"].is_string() ? entry["id"].get<std::string>() : std::string(); }
+
+// Adds an object made of all parts for each copy, on free places of the current plate. The parts keep their positions to each
+// other. A copy is an object of its own, as with the app's own "Clone": when a project is opened, the app puts only the first
+// instance of an object on a plate, and slices no other.
+static std::vector<size_t> add_objects(Plater &plater, const std::vector<const ModelObject *> &parts, const std::string &name, int copies)
+{
+    Model                &model = plater.model();
+    const BoundingBoxf3   build = plater.get_partplate_list().get_curr_plate()->get_build_volume();
+    const ::Onslicer::Box2 plate{ build.min.x(), build.min.y(), build.max.x(), build.max.y() };
+    std::vector<::Onslicer::Box2> taken;
+    for (const ModelObject *other : model.objects)
+        for (size_t i = 0; i < other->instances.size(); ++i) {
+            const BoundingBoxf3 box = other->instance_bounding_box(i);
+            taken.push_back({ box.min.x(), box.min.y(), box.max.x(), box.max.y() });
+        }
+
+    std::vector<size_t> added;
+    for (int copy = 0; copy < copies; ++copy) {
+        ModelObject *object = model.add_object(*parts.front());
+        for (size_t i = 1; i < parts.size(); ++i)
+            for (const ModelVolume *volume : parts[i]->volumes)
+                object->add_volume(*volume);
+        if (!name.empty())
+            object->name = name;
+        object->sort_volumes(true);
+        object->invalidate_bounding_box();
+        object->center_around_origin();
+
+        const Vec3d              size  = object->raw_mesh_bounding_box().size();
+        const ::Onslicer::Point2 place = ::Onslicer::find_free_place(plate, taken, size.x(), size.y());
+        taken.push_back({ place.x - size.x() / 2, place.y - size.y() / 2, place.x + size.x() / 2, place.y + size.y() / 2 });
+        object->clear_instances();
+        object->add_instance()->set_offset(Vec3d(place.x, place.y, 0.));
+        object->ensure_on_bed();
+        model.set_assembly_pos(object);
+        plater.ensure_model_object_volume_assemble_initialized(object);
+        Slic3r::save_object_mesh(*object); // the backup of the open project
+        added.push_back(model.objects.size() - 1);
+    }
+    wxGetApp().obj_list()->paste_objects_into_list(added);
+    return added;
+}
+
+json add_parts(Plater &plater, const HostMessage &message)
+{
+    // All parts or none: read everything before the project changes, and take it all back when a later step fails.
+    std::vector<LinkOutcome> outcomes;
+    for (const auto &part : message.parts)
+        outcomes.push_back({ link_id(part.link), "failed", "Not added because of a problem with another part." });
+    const auto failed = [&](size_t i, const std::string &error) {
+        outcomes[i].error = error.empty() ? "The part could not be added." : error;
+        return ::Onslicer::apply_result_message(message.path, outcomes);
+    };
+
+    std::vector<Model> models(message.parts.size());
+    for (size_t i = 0; i < models.size(); ++i) {
+        // A second entry would take the link away from the part that has it.
+        if (!find_link(plater, link_id(message.parts[i].link)).empty())
+            return failed(i, "This part is already in the project.");
+        try {
+            models[i] = Model::read_from_file(message.parts[i].file, nullptr, nullptr, LoadStrategy::LoadModel);
+        } catch (const std::exception &problem) {
+            return failed(i, problem.what());
+        }
+        if (models[i].objects.size() != 1)
+            return failed(i, "The file does not contain exactly one part.");
+    }
+
+    std::string error;
+    size_t      at = 0;
+    plater.canvas3D()->get_gizmos_manager().reset_all_states();
+    {
+        Plater::TakeSnapshot snapshot(&plater, "Add parts from Onshape");
+        try {
+            if (message.one_object.empty()) {
+                for (; at < models.size(); ++at)
+                    if (!set_link(plater, message.parts[at].link.dump(), add_objects(plater, { models[at].objects.front() }, {}, message.parts[at].copies), error))
+                        break;
+            } else {
+                std::vector<const ModelObject *> parts;
+                for (const Model &model : models)
+                    parts.push_back(model.objects.front());
+                const std::vector<size_t> objects = add_objects(plater, parts, message.one_object, message.parts.front().copies);
+                for (; at < models.size(); ++at)
+                    if (!set_link(plater, message.parts[at].link.dump(), objects, error))
+                        break;
+            }
+        } catch (const std::exception &problem) {
+            error = problem.what();
+        }
+    }
+    if (at < models.size()) {
+        BOOST_LOG_TRIVIAL(error) << "onslicer: cannot add part " << at << ": " << error;
+        plater.undo();
+        return failed(at, error);
+    }
+    for (LinkOutcome &outcome : outcomes)
+        outcome = { outcome.link_id, "updated", {} };
+    return ::Onslicer::apply_result_message(message.path, outcomes);
+}
+
+#else
+
+std::string why_not(Plater &, const HostMessage &message)
+{
+    return message.type == HostMessage::AddParts ? "This version of the app cannot add parts yet." : "This version of the app cannot update parts yet.";
+}
+json reload_linked(Plater &, const HostMessage &message) { return ::Onslicer::apply_result_message(message.path, {}); }
+json add_parts(Plater &, const HostMessage &message) { return ::Onslicer::apply_result_message(message.path, {}); }
+
+#endif
+
+}}} // namespace Slic3r::GUI::Onslicer

@@ -28,7 +28,9 @@ std::string random_token()
     return token;
 }
 
-EngineHost::EngineHost(EngineConfig config, Callback on_change) : m_config(std::move(config)), m_on_change(std::move(on_change)) {}
+EngineHost::EngineHost(EngineConfig config, Callback on_change, CountCallback on_count)
+    : m_config(std::move(config)), m_on_change(std::move(on_change)), m_on_count(std::move(on_count))
+{}
 
 EngineHost::~EngineHost() { stop(); }
 
@@ -64,6 +66,43 @@ EngineStatus EngineHost::status() const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_status;
+}
+
+void EngineHost::set_project(const std::string &path, bool dirty, bool active)
+{
+    const json                  message{ { "path", path.empty() ? json() : json(path) }, { "dirty", dirty }, { "active", active } };
+    const std::string           text = message.dump(-1, ' ', false, json::error_handler_t::replace);
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (text == m_project)
+        return;
+    m_project      = text;
+    m_project_sent = false;
+}
+
+void EngineHost::send_project(const EngineStatus &status)
+{
+    std::string project;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_project_sent)
+            return;
+        project        = m_project;
+        m_project_sent = true;
+    }
+    std::string reply;
+    if (local_http(status.port, "POST", "/api/host/open-project", status.token, project, milliseconds(1000), reply) == 0) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_project_sent = false; // no answer: again next time
+    }
+}
+
+void EngineHost::read_count(const EngineStatus &status)
+{
+    std::string reply;
+    UpdateCount count;
+    if (m_on_count && local_http(status.port, "GET", "/api/host/status", status.token, {}, milliseconds(1000), reply) == 200 &&
+        parse_update_count(reply, count) && !wait_stop(milliseconds(0)))
+        m_on_count(count);
 }
 
 void EngineHost::set(EngineStatus status)
@@ -157,12 +196,23 @@ bool EngineHost::run_once(std::string &problem, bool &was_stable)
     status.state       = EngineStatus::Running;
     const auto started = Clock::now();
     set(status);
-    while (!wait_stop(m_config.poll))
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_project_sent = m_project.empty(); // a new engine does not know it
+    }
+    auto next_count = started;
+    while (!wait_stop(m_config.poll)) {
         if (!child->running()) {
             problem    = "The engine stopped.";
             was_stable = Clock::now() - started >= m_config.stable_after;
             return false;
         }
+        send_project(status);
+        if (Clock::now() >= next_count) {
+            read_count(status);
+            next_count = Clock::now() + m_config.count_every;
+        }
+    }
     child->stop(m_config.stop_grace);
     return true;
 }
