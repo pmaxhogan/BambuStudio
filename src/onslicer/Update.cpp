@@ -426,6 +426,11 @@ private:
             m_loaded = std::make_unique<LoadedProject>(m_path);
             check_same_order(m_loaded->model, m_project);
         }
+        // What another old file said before does not count any more.
+        for (const PartAt &at : split.parts) {
+            m_split_why.erase(at);
+            m_split_matched.erase(at);
+        }
         UnrecordedSplit whole{ split.file, split.old_mesh, {} };
         std::set<PartAt> out, equal;
         for (const auto &[o, p] : split.parts) {

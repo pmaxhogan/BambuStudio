@@ -1103,6 +1103,30 @@ TEST_CASE("An old mesh file is asked for only when the project has none, and a w
     }
 }
 
+TEST_CASE("What a wrong old mesh file says about a part is forgotten when the project knows it", "[onslicer][split]")
+{
+    const Folder      folder;
+    const std::string project = folder.file("p.3mf"), dir = std::string(ONSLICER_SAMPLE_DIR) + "/split/";
+    write_file(project, read_file(std::string(ONSLICER_SAMPLE_DIR) + "/split-not-recorded.3mf"));
+    // The last part is in it twice, and nothing there tells which one it is.
+    const std::string wrong  = folder.stl(File, all_of({ small(), RT::moved(small(), { 60., 0., 0. }) }), "wrong"), stl = dir + "added/" + File;
+    UpdateOptions     options = by_guid(project, stl);
+    if (GENERATE(true, false)) {
+        INFO("by the name of the file");
+        options.replacements = { { stl, {} } };
+    }
+    options.dry_run     = true;
+    const Json expected = update(project, options);
+    REQUIRE(expected["status"] == "planned");
+    options.old_meshes  = { { wrong, {} } };
+    const Json result   = update(project, options);
+    INFO(result.dump(1));
+    CHECK(result["status"] == "planned");
+    CHECK_FALSE(finding(result, "split-part"));
+    CHECK_FALSE(finding(result, "split-part-left"));
+    CHECK(result["parts"].size() == expected["parts"].size());
+}
+
 TEST_CASE("The sample projects with a split get the new body", "[onslicer][split]")
 {
     const bool        recorded = GENERATE(true, false);
