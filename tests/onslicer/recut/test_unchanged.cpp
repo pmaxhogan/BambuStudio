@@ -398,22 +398,25 @@ TEST_CASE("Bodies that touch or overlap give closed pieces", "[recut][unchanged]
 TEST_CASE("A corner of a shallow face next to the plane does not stop the recording", "[recut][unchanged]")
 {
     // Snapping the corner to the plane moves the outline by five times its distance.
-    const double                             corner = 5.0012;
-    const std::vector<std::pair<double, double>> outline { { 0., 0. }, { 40., 0. }, { 40., 10. }, { 20., 10. }, { 20., corner }, { 0., 1. } };
-    const int                                n = int(outline.size());
-    indexed_triangle_set                     mesh;
-    for (double z : { 0., 12. }) {
-        for (const auto &p : outline)
-            mesh.vertices.push_back(Vec3f(float(p.first), float(p.second), float(z)));
-        mesh.vertices.push_back(Vec3f(30.f, 0.5f, float(z)));
-    }
-    for (int i = 0; i < n; ++i) {
-        const int j = (i + 1) % n, up = n + 1;
-        mesh.indices.push_back({ n, j, i });
-        mesh.indices.push_back({ up + n, up + i, up + j });
-        mesh.indices.push_back({ i, j, up + j });
-        mesh.indices.push_back({ i, up + j, up + i });
-    }
+    auto part = [](double right) {
+        const std::vector<std::pair<double, double>> outline { { 0., 0. }, { right, 0. }, { right, 10. }, { 20., 10. }, { 20., 5.0012 }, { 0., 1. } };
+        const int                                n = int(outline.size());
+        indexed_triangle_set                     mesh;
+        for (double z : { 0., 12. }) {
+            for (const auto &p : outline)
+                mesh.vertices.push_back(Vec3f(float(p.first), float(p.second), float(z)));
+            mesh.vertices.push_back(Vec3f(30.f, 0.5f, float(z)));
+        }
+        for (int i = 0; i < n; ++i) {
+            const int j = (i + 1) % n, up = n + 1;
+            mesh.indices.push_back({ n, j, i });
+            mesh.indices.push_back({ up + n, up + i, up + j });
+            mesh.indices.push_back({ i, j, up + j });
+            mesh.indices.push_back({ i, up + j, up + i });
+        }
+        return mesh;
+    };
+    const indexed_triangle_set mesh = part(40.);
     REQUIRE(its_num_open_edges(mesh) == 0);
     REQUIRE(CR::mesh_volume(mesh) > 0.);
     CR::CutCall call;
@@ -422,6 +425,14 @@ TEST_CASE("A corner of a shallow face next to the plane does not stop the record
     Project project;
     int     op = -1;
     project.cut(project.import("part", { mesh }), call, op);
-    CHECK(project.recorded.can_refresh);
+    REQUIRE(project.recorded.can_refresh);
     CHECK(project.recorded.reasons.empty());
+    CHECK(CR::plan_refresh(project.model, project.recipe, { { "part#0", mesh } }).has(CR::Reason::Unchanged));
+    for (double right : { 42., 45. }) {
+        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", part(right) } });
+        CHECK_FALSE(plan.has(CR::Reason::PieceEdited));
+        REQUIRE(plan.can_apply());
+        CHECK(plan.pieces.size() == 2);
+        REQUIRE(CR::apply_refresh(project.model, project.recipe, plan).ok);
+    }
 }
