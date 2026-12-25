@@ -1,4 +1,5 @@
 #include "PartActions.hpp"
+#include "Shell.hpp"
 
 #include <algorithm>
 #include <exception>
@@ -40,10 +41,20 @@ static bool same_file(const fs::path &a, const fs::path &b)
     return a == b || fs::equivalent(a, b, ec);
 }
 
-std::string why_not(Plater &plater, const HostMessage &message)
+std::string why_not(Plater &plater, const HostMessage &message, const std::string &engine_folder)
 {
+    if (a_dialog_is_open())
+        return "Close the open window first.";
     if (!same_file(into_u8(plater.get_project_filename(".3mf")), message.path))
         return "This project is not open any more.";
+    const std::string project_folder = fs::path(message.path).parent_path().string();
+    const auto        may_read       = [&](const std::string &file) { return ::Onslicer::is_inside(file, project_folder) || ::Onslicer::is_inside(file, engine_folder); };
+    for (const auto &update : message.updates)
+        if (!may_read(update.new_file))
+            return "The file of a part is not beside the project.";
+    for (const auto &part : message.parts)
+        if (!may_read(part.file))
+            return "The file of a part is not beside the project.";
     // It has an undo history of its own.
     if (plater.get_current_canvas3D()->get_canvas_type() == GLCanvas3D::CanvasAssembleView)
         return "Leave the assembly view first.";
@@ -213,7 +224,7 @@ json add_parts(Plater &plater, const HostMessage &message)
 
 #else
 
-std::string why_not(Plater &, const HostMessage &message)
+std::string why_not(Plater &, const HostMessage &message, const std::string &)
 {
     return message.type == HostMessage::AddParts ? "This version of the app cannot add parts yet." : "This version of the app cannot update parts yet.";
 }

@@ -4,6 +4,8 @@
 #include <random>
 
 #include <nlohmann/json.hpp>
+#include <openssl/evp.h>
+#include <openssl/hmac.h>
 
 #include "ChildProcess.hpp"
 #include "LocalHttp.hpp"
@@ -26,6 +28,32 @@ std::string random_token()
             token += "0123456789abcdef"[value & 15];
     }
     return token;
+}
+
+std::string engine_proof(const std::string &token, const std::string &challenge)
+{
+    const std::string text = "onslicer-engine:" + challenge;
+    unsigned char     hash[EVP_MAX_MD_SIZE];
+    unsigned int      size = 0;
+    if (HMAC(EVP_sha256(), token.data(), int(token.size()), reinterpret_cast<const unsigned char *>(text.data()), text.size(), hash, &size) == nullptr)
+        return {};
+    std::string out;
+    for (unsigned int i = 0; i < size; ++i) {
+        out += "0123456789abcdef"[hash[i] >> 4];
+        out += "0123456789abcdef"[hash[i] & 15];
+    }
+    return out;
+}
+
+// Only the program that read the token from the pipe can answer this. The token itself is not sent.
+static bool proves_itself(unsigned short port, const std::string &token)
+{
+    const std::string challenge = random_token(), expected = engine_proof(token, challenge);
+    std::string       reply;
+    if (local_http(port, "GET", "/api/health", {}, {}, milliseconds(1000), reply, challenge) != 200)
+        return false;
+    const json answer = json::parse(reply, nullptr, false);
+    return !expected.empty() && answer.is_object() && answer.contains("proof") && answer["proof"] == expected;
 }
 
 EngineHost::EngineHost(EngineConfig config, Callback on_change, CountCallback on_count)
@@ -164,10 +192,13 @@ bool EngineHost::run_once(std::string &problem, bool &was_stable)
             child->stop(m_config.stop_grace);
             return true;
         }
-        have_line = Clock::now() < deadline && child->running();
+        have_line = Clock::now() < deadline && child->can_read_line() && child->running();
     }
     if (!have_line) {
-        problem = child->running() ? "The engine did not start in time." : "The engine stopped while starting.";
+        // A program that ends closes its stdout a moment before.
+        for (int i = 0; i < 20 && !child->can_read_line() && child->running(); ++i)
+            wait_stop(milliseconds(10));
+        problem = !child->running() ? "The engine stopped while starting." : child->can_read_line() ? "The engine did not start in time." : "The engine sent an unexpected answer.";
         return wait_stop(milliseconds(0));
     }
 
@@ -182,9 +213,17 @@ bool EngineHost::run_once(std::string &problem, bool &was_stable)
         return wait_stop(milliseconds(0));
     }
     status.port = static_cast<unsigned short>(port);
+    if (hello.contains("dataDir") && hello["dataDir"].is_string())
+        status.data_folder = hello["dataDir"].get<std::string>();
 
-    std::string reply;
-    while (local_http(status.port, "GET", "/api/health", status.token, {}, milliseconds(1000), reply) != 200) {
+    // The line came through the pipe, so it is the engine that says whether it can prove itself. An older one cannot.
+    const bool  proof    = hello.contains("proof") && hello["proof"] == true;
+    const auto  answers  = [&] {
+        std::string reply;
+        return proof ? proves_itself(status.port, status.token) :
+                       local_http(status.port, "GET", "/api/health", status.token, {}, milliseconds(1000), reply) == 200;
+    };
+    while (!answers()) {
         if (wait_stop(milliseconds(50))) {
             child->stop(m_config.stop_grace);
             return true;
@@ -211,7 +250,8 @@ bool EngineHost::run_once(std::string &problem, bool &was_stable)
             return false;
         }
         send_project(status);
-        if (Clock::now() >= next_count) {
+        // Again before each request: when the engine is gone, its port may belong to another program.
+        if (Clock::now() >= next_count && !wait_stop(milliseconds(0)) && child->running()) {
             read_count(status);
             next_count = Clock::now() + m_config.count_every;
         }

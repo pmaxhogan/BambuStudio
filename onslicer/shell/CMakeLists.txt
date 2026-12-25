@@ -23,11 +23,11 @@ add_library(onslicer_shell STATIC
     UserAgent.hpp
 )
 target_include_directories(onslicer_shell PUBLIC ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(onslicer_shell PUBLIC boost_libs)
+target_link_libraries(onslicer_shell PUBLIC boost_libs PRIVATE OpenSSL::Crypto)
 
 # Stands in for the Onshape engine: in the tests, and in a development build that has no engine yet.
 add_executable(onslicer_stub_engine EXCLUDE_FROM_ALL stub/stub_engine.cpp)
-target_link_libraries(onslicer_stub_engine PRIVATE boost_libs)
+target_link_libraries(onslicer_stub_engine PRIVATE boost_libs onslicer_shell)
 if (WIN32)
     target_link_libraries(onslicer_shell PUBLIC ws2_32 mswsock)
     target_link_libraries(onslicer_stub_engine PRIVATE ws2_32 mswsock)
