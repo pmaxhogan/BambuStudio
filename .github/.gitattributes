@@ -1,0 +1,3 @@
+# Only the fork's own files: LF on every computer, also on Windows. The others belong to upstream.
+workflows/onslicer-*.yml text=auto eol=lf
+actions/onslicer-*/** text=auto eol=lf

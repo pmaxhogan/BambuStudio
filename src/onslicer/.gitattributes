@@ -1,0 +1,2 @@
+# The fork's own files, as in onslicer/.gitattributes: LF on every computer, also on Windows.
+* text=auto eol=lf
