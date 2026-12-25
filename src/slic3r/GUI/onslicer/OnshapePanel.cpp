@@ -365,7 +365,7 @@ void OnshapePanel::test_action(const std::string &id, const std::string &action)
         plater->redo();
     else if (action == "save" && !plater->get_project_filename(".3mf").empty()) // else it asks for a name
         plater->save_project();
-    else if (action != "objects" && action != "links")
+    else if (action != "objects" && action != "links" && action != "updates")
         message = ::Onslicer::result_message(id, false, "unknown action, or not possible now");
     message["value"] = describe(*plater);
     if (action == "links") {
@@ -374,6 +374,8 @@ void OnshapePanel::test_action(const std::string &id, const std::string &action)
         if (message["value"].is_discarded())
             message["value"] = nullptr;
     }
+    if (action == "updates")
+        message["value"] = { { "fromEngine", m_engine_counts }, { "total", m_updates.total() }, { "active", wxGetApp().IsActive() } };
     send(message);
 }
 
