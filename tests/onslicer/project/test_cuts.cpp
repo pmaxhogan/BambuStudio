@@ -46,6 +46,7 @@ std::string save(Model &model, const std::string &path)
     params.config   = &config;
     params.strategy = SaveStrategy::Zip64 | SaveStrategy::Silence | SaveStrategy::SplitModel | SaveStrategy::ShareMesh;
     REQUIRE(store_bbs_3mf(params));
+    model.set_backup_path("detach"); // or a thread in the background deletes the folder together with TempFolder
     return path;
 }
 
@@ -224,6 +225,69 @@ TEST_CASE("The guid of a piece is enough to make its cut again", "[onslicer][cut
     check_pieces(folder, result["backup"], project, result);
     options.replacements.front().part = "guid:gone";
     CHECK_THROWS_AS(update(project, options), Error);
+}
+
+TEST_CASE("An old cut with several readings is a question that lists them", "[onslicer][cuts]")
+{
+    using RT::operator-;
+    // Turned around, it is the same bar.
+    const auto   bar = [](double y) { return RT::box({ -30., 0., 0. }, { 30., y, 12. }) - RT::box({ -31., 0.5 * y - 3., 8. }, { 31., 0.5 * y + 3., 13. }); };
+    const Folder folder;
+    Cut2         how;
+    how.recorded              = false;
+    how.dowel                 = false;
+    how.at                    = { 15., 10., 6. };
+    const std::string project = make_cut_project(folder, "p.3mf", bar(20.), how);
+    const auto        old     = contents(project);
+    UpdateOptions     options = replace(folder.stl(File, bar(21.)));
+    options.old_meshes        = { { folder.stl(File, bar(20.), "old"), {} } };
+
+    Json result = update(project, options);
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "needs-decision");
+    CHECK(contents(project) == old);
+    CHECK(result["decision"]["about"] == "unsure");
+    REQUIRE(result["decision"]["unsure"].size() == 1);
+    const Json &unsure = result["decision"]["unsure"][0];
+    CHECK(unsure["reasons"] == Json::array({ "cut-inferred-ambiguous" }));
+    REQUIRE(unsure["readings"].size() == 2);
+    CHECK(unsure["readings"][0]["used"] == true);
+    CHECK(unsure["readings"][1]["used"] == false);
+    // One of the two is the real cut. Which one, nobody can tell here: the bar was turned on the plate before.
+    const Vec3d normal = Vec3d(1., 0.1, 0.2).normalized();
+    int         real   = 0;
+    for (const Json &reading : unsure["readings"]) {
+        REQUIRE(reading["planes"].size() == 1);
+        CHECK(reading["pieces"].size() == 2);
+        CHECK(reading["text"].get<std::string>().rfind("cut at ", 0) == 0);
+        const Json  &n    = reading["planes"][0]["normal"];
+        const double side = Vec3d(n[0], n[1], n[2]).dot(normal);
+        real += std::abs(std::abs(side) - 1.) < 1e-5 && std::abs(side * reading["planes"][0]["offset"].get<double>() - how.at.dot(normal)) < 0.01;
+    }
+    CHECK(real == 1);
+    const Json used = unsure["readings"][0]["planes"][0]["offset"];
+
+    options.policy.unsure = "skip";
+    result                = update(project, options);
+    CHECK(finding(result, "cut-skipped"));
+    CHECK(contents(project) == old);
+
+    options.policy.unsure = "apply";
+    result                = update(project, options);
+    REQUIRE(result["status"] == "written");
+    REQUIRE(finding(result, "cut-inferred-ambiguous"));
+    CHECK(finding(result, "cut-inferred-ambiguous")->at("level") == "warn");
+    CHECK(std::abs(result["cuts"][0]["planes"][0]["offset_after"].get<double>()) == Approx(std::abs(used.get<double>())).margin(1e-3));
+    {
+        const Loaded is(project);
+        CHECK(volume_of(is, 0) + volume_of(is, 1) == Approx(std::abs(fingerprint(bar(21.)).volume)).epsilon(1e-4));
+    }
+    // It is in the record now, and nobody is asked again.
+    options                 = replace(folder.stl(File, bar(22.), "next"));
+    options.policy.unsure   = "ask";
+    result                  = update(project, options);
+    CHECK(result["status"] == "written");
+    CHECK(result["cuts"][0]["readings"].empty());
 }
 
 TEST_CASE("Pieces without a record need the mesh that was cut", "[onslicer][cuts]")
