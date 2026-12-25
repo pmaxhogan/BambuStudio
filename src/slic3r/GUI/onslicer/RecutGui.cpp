@@ -10,6 +10,7 @@
 #include "../GUI_App.hpp"
 #include "../GUI_ObjectList.hpp"
 #include "../I18N.hpp"
+#include "../ImGuiWrapper.hpp"
 #include "../MsgDialog.hpp"
 #include "../NotificationManager.hpp"
 #include "../Plater.hpp"
@@ -20,6 +21,7 @@
 #include <boost/uuid/uuid_generators.hpp>
 #include <boost/uuid/uuid_io.hpp>
 
+#include <wx/choicdlg.h>
 #include <wx/filedlg.h>
 #include <wx/utils.h>
 
@@ -119,9 +121,12 @@ void notify(Plater &plater, const std::string &text, bool warning = false)
         warning ? NotificationManager::NotificationLevel::WarningNotificationLevel : NotificationManager::NotificationLevel::RegularNotificationLevel, text);
 }
 
+// Who shares one half of a part should know what else is in the file.
+wxString shape_is_kept() { return _L("The project file keeps the original shape of the whole part, so that the cut can be made again."); }
+
 bool ask(Plater &plater, const wxString &intro, const std::string &text, const wxString &question)
 {
-    MessageDialog dialog(&plater, intro + "\n\n" + from_u8(text) + "\n" + question, _L("Reload cut parts"), wxYES_NO | wxNO_DEFAULT | wxICON_WARNING);
+    MessageDialog dialog(&plater, intro + "\n\n" + from_u8(text) + "\n" + shape_is_kept() + "\n\n" + question, _L("Reload cut parts"), wxYES_NO | wxNO_DEFAULT | wxICON_WARNING);
     return dialog.ShowModal() == wxID_YES;
 }
 
@@ -130,12 +135,25 @@ bool ask(Plater &plater, const wxString &intro, const std::string &text, const w
 std::optional<bool> ask_moved(Plater &plater, const Recut::Choice &choice)
 {
     const wxString text = from_u8(choice.moved) + "\n" + _L("Should the cut stay where it was in CAD, or move along with the part?") + "\n\n" +
-                          _L("Stay:") + "\n" + from_u8(choice.keep) + "\n" + _L("Move along:") + "\n" + from_u8(choice.follow);
+                          _L("Stay:") + "\n" + from_u8(choice.keep) + "\n" + _L("Move along:") + "\n" + from_u8(choice.follow) + "\n" + shape_is_kept();
     MessageDialog  dialog(&plater, text, _L("Reload cut parts"), wxYES_NO | wxCANCEL | wxICON_QUESTION);
     dialog.SetButtonLabel(wxID_YES, _L("Stay"));
     dialog.SetButtonLabel(wxID_NO, _L("Move along"));
     const int answer = dialog.ShowModal();
     return answer == wxID_YES ? std::optional<bool>(true) : answer == wxID_NO ? std::optional<bool>(false) : std::nullopt;
+}
+
+// How an old cut was made, as nobody recorded it: an index in RefreshPlan::readings. Nothing when the user gives up.
+std::optional<size_t> ask_reading(Plater &plater, const Recut::ReadingChoice &choice)
+{
+    wxArrayString names;
+    for (const auto &[index, text] : choice.readings)
+        names.push_back(from_u8(text));
+    if (choice.likely)
+        names[0] += " " + _L("(most likely)");
+    wxSingleChoiceDialog dialog(&plater, from_u8(choice.about) + "\n\n" + _L("Where was the part cut? This is asked only once, the project keeps the answer."), _L("Reload cut parts"), names);
+    dialog.SetSelection(0);
+    return dialog.ShowModal() == wxID_OK && dialog.GetSelection() >= 0 ? std::optional<size_t>(choice.readings[dialog.GetSelection()].first) : std::nullopt;
 }
 
 // The file behind some solids. Its path is empty when the user gives up.
@@ -253,6 +271,12 @@ void note_cut(const ModelObject &object, int instance, const Transform3d &cut_ma
     }
 }
 
+void explain_cut(ImGuiWrapper &imgui)
+{
+    if (ImGui::IsItemHovered())
+        imgui.tooltip(shape_is_kept(), ImGui::GetFontSize() * 20.f);
+}
+
 void record_cut(Plater &plater, size_t object, const ModelObjectPtrs &pieces)
 {
     try {
@@ -272,8 +296,7 @@ void record_cut(Plater &plater, size_t object, const ModelObjectPtrs &pieces)
         for (const Recut::Solid &solid : recipe.journal.solids)
             if (const Recut::SourcePath found = Recut::find_source_file(project, solid.file, remembered_path(recipe.journal, solid), recipe.journal); !found.path.empty())
                 known[solid.file] = found.path;
-        // Here the full path comes first: the part was read from there, and its mesh is compared with the file.
-        auto find_file = [&](const std::string &path) { return Recut::is_full_path_of_file(path) ? path : Recut::find_source_file(project, Recut::source_name(path)).path; };
+        auto find_file = [&](const std::string &path) { return Recut::file_of_part(path, project, known); };
 
         const Recut::CutSources   sources = Recut::sources_at_cut(before, find_file, known, mesh_settings());
         const Recut::RecordResult result  = Recut::record_cut(recipe, before, s_note->call, pieces, sources.files, refresh_options());
@@ -365,6 +388,16 @@ bool reload(Plater &plater, const Selection &selection)
                 return false;
             }
             case Recut::Ask::Refuse: show_error(&plater, cannot + "\n\n" + from_u8(question.text)); return false;
+            case Recut::Ask::Reading: {
+                const auto reading = ask_reading(plater, Recut::reading_choice(plan, recipe));
+                if (!reading)
+                    return true;
+                if (!Recut::use_reading(recipe, plan, *reading)) {
+                    show_error(&plater, _L("The cut parts could not be reloaded. Nothing was changed."));
+                    return true;
+                }
+                break;
+            }
             case Recut::Ask::Override:
                 if (!ask(plater, _L("The cut parts should not be reloaded:"), question.text, _L("Reload them anyway?")))
                     return true;
@@ -430,15 +463,35 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
         return results;
     };
     try {
-        wxBusyCursor  wait;
-        Model &       model = plater.model();
-        Recut::Recipe recipe;
+        std::optional<wxBusyCursor> wait(std::in_place);
+        Model &                     model = plater.model();
+        Recut::Recipe               recipe;
         if (Recut::load_recipe(model, recipe) == Recut::LoadStatus::Unreadable)
             return all_failed("The cuts in this project were recorded by another version of the app.");
         const std::string            before = Recut::read_link_file(model).value_or("");
         std::string                  links  = before;
-        std::vector<Recut::LinkPlan> plans  = Recut::plan_links(model, recipe, links, updates, answers, [](const std::string &path) { return Recut::read_source(path, mesh_settings()); },
-                                                                model.get_auxiliary_file_temp_path(), refresh_options());
+        auto                         plan   = [&] {
+            return Recut::plan_links(model, recipe, links, updates, answers, [](const std::string &path) { return Recut::read_source(path, mesh_settings()); }, model.get_auxiliary_file_temp_path(), refresh_options());
+        };
+        std::vector<Recut::LinkPlan> plans  = plan();
+        // The user wants the update, but nobody can say yet how an old cut was made. The answer stays in the project.
+        // Who gives none leaves that part as it is, and the others are updated.
+        bool                  chosen = false;
+        std::set<std::string> left;
+        while (answers.unsure == WhenUnsure::Apply) {
+            const auto open = std::find_if(plans.begin(), plans.end(), [&left](const Recut::LinkPlan &p) { return p.result.code == Recut::CutReadingUndecided && left.count(p.update.link) == 0; });
+            if (open == plans.end())
+                break;
+            const Recut::ReadingChoice choice = Recut::reading_choice(open->refresh, recipe);
+            wait.reset();
+            const std::optional<size_t> reading = choice.readings.empty() ? std::nullopt : ask_reading(plater, choice);
+            wait.emplace();
+            if (reading && Recut::use_reading(recipe, open->refresh, *reading)) {
+                chosen = true;
+                plans  = plan();
+            } else
+                left.insert(open->update.link);
+        }
 
         // Without a new mesh there is nothing to undo, at most a newer revision to note down.
         std::optional<Plater::TakeSnapshot> snapshot;
@@ -457,7 +510,7 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
         }
         std::set<ObjectID> changed;
         results = Recut::apply_links(model, recipe, links, std::move(plans), changed, model.get_auxiliary_file_temp_path());
-        if (cuts) {
+        if (cuts || chosen) {
             ensure_id(recipe.journal);
             save(plater, recipe);
             for (const auto &[source, path] : paths)

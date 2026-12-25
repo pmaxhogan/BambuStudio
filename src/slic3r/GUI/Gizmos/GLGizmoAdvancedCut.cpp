@@ -3122,6 +3122,7 @@ void GLGizmoAdvancedCut::render_cut_plane_input_window(float x, float y, float b
                 perform_cut(m_parent.get_selection());
         });
     }
+    Onslicer::explain_cut(*m_imgui); // fork code
     m_imgui->disabled_end();
     ImGui::SameLine();
     const bool reset_clicked = m_imgui->button(_L("Reset"));
