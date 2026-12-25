@@ -1,15 +1,14 @@
 // Pieces that the cut of the app made, in projects that the app wrote.
+#include "app_project.hpp"
 #include "cli.hpp"
 
 #include "../changed_part_cases.hpp"
-#include "../recut/recut_utils.hpp"
 
 #include "onslicer/Inspect.hpp"
 #include "onslicer/LinkData.hpp"
 #include "onslicer/Update.hpp"
 
 using namespace Fixtures;
-namespace RT = RecutTest;
 
 namespace {
 
@@ -25,31 +24,6 @@ struct Cut2
     bool turned = true; // on the plate, before the cut
     double lost = 0; // mm between the cut and its connectors, as after somebody moved them by hand
 };
-
-// As the app does.
-std::string save(Model &model, const std::string &path)
-{
-    DynamicPrintConfig config;
-    config.set_key_value("layer_height", new ConfigOptionFloat(0.2));
-    config.set_key_value("printer_settings_id", new ConfigOptionString("Test Printer"));
-    config.set_key_value("print_settings_id", new ConfigOptionString("Test Process"));
-    config.set_key_value("filament_settings_id", new ConfigOptionStrings({ "Test Filament", "Test Filament" }));
-    config.set_key_value("filament_colour", new ConfigOptionStrings({ "#00AE42", "#FFFFFF" }));
-    config.set_key_value("filament_diameter", new ConfigOptionFloats({ 1.75, 1.75 }));
-    config.set_key_value("filament_is_support", new ConfigOptionBools({ false, false }));
-    config.set_key_value("flush_volumes_matrix", new ConfigOptionFloats({ 0., 140., 140., 0. }));
-    config.set_key_value("nozzle_diameter", new ConfigOptionFloatsNullable({ 0.4 }));
-    config.set_key_value("printable_height", new ConfigOptionFloat(200.));
-    config.set_key_value("printable_area", new ConfigOptionPoints({ { 0, 0 }, { 200, 0 }, { 200, 200 }, { 0, 200 } }));
-    StoreParams params;
-    params.path     = path.c_str();
-    params.model    = &model;
-    params.config   = &config;
-    params.strategy = SaveStrategy::Zip64 | SaveStrategy::Silence | SaveStrategy::SplitModel | SaveStrategy::ShareMesh;
-    REQUIRE(store_bbs_3mf(params));
-    model.set_backup_path("detach"); // or a thread in the background deletes the folder together with TempFolder
-    return path;
-}
 
 // Cuts a bracket that lies turned on the plate, and saves the two pieces.
 // Written out and not drawn: where the pieces lie decides whether their boxes overlap, and that must not depend on the compiler.

@@ -86,7 +86,7 @@ void Policy::apply(const Json &values)
                 if (code == "project-open" && levels[code] != "refuse")
                     throw Error("an open project is never changed, project-open has to stay at refuse");
                 for (const Recut::Reason reason : cut_reasons())
-                    if (cut_code(reason) == code && !Recut::can_override(reason) && levels[code] != "refuse")
+                    if (cut_code(reason) == code && (!Recut::can_override(reason) || reason == Recut::Reason::BodyAdded) && levels[code] != "refuse")
                         throw Error("there is no way to go on after " + code + ", it has to stay at refuse");
             }
         } else
@@ -179,6 +179,7 @@ const std::map<std::string, std::string> &Findings::default_levels()
             out[cut_code(reason)]    = level == Recut::Level::Refuse ? "refuse" : level == Recut::Level::Warn ? "warn" : "info";
         }
         out[cut_code(Recut::Reason::PartMoved)] = "info"; // like moved-in-file
+        out[cut_code(Recut::Reason::BodyAdded)] = "refuse"; // see options_of()
         // See Policy::unsure; somebody has decided.
         for (const Recut::Reason reason : { Recut::Reason::LargeChange, Recut::Reason::InferredAmbiguous })
             out[cut_code(reason)] = "warn";
@@ -192,7 +193,8 @@ const std::vector<Recut::Reason> &cut_reasons()
     using R = Recut::Reason;
     static const std::vector<R> reasons{ R::ContourCut,      R::SelfCheckFailed, R::AnchorNotSupported, R::AnchorUndecided, R::InferredCut,     R::InferredAmbiguous, R::ReadingChosen, R::StockCutBroken,  R::AnotherPart, R::LargeChange, R::SurfaceChanged,
                                          R::PartMoved,       R::PartGrew,        R::NewBodies,       R::BodyMissing,        R::BodyNotFound,    R::SourceNotClosed, R::OldSourceMissing, R::PieceEdited,      R::PieceAmbiguous,  R::PieceMissing,
-                                         R::PieceEmpty,      R::PieceNotClosed,  R::SectionOutline,     R::SectionChanged,  R::ShellCount,      R::VolumeChanged,     R::ConnectorSticksOut, R::ConnectorNearEdge };
+                                         R::PieceEmpty,      R::PieceNotClosed,  R::SectionOutline,     R::SectionChanged,  R::ShellCount,      R::VolumeChanged,     R::ConnectorSticksOut, R::ConnectorNearEdge,
+                                         R::InferredSplit,   R::BodyGone,        R::BodyDivided,     R::BodiesMerged,       R::BodyAmbiguous,   R::BodyMoved,       R::BodyAdded,         R::BodyLeftOut };
     return reasons;
 }
 

@@ -64,7 +64,7 @@ namespace {
 
 // See onslicer/CLI.md. A new feature gets a new number, unless no version with the present one was given to anybody.
 constexpr int     Contract   = 3;
-const char *const Features[] = { "add", "one-object", "reading", "strip", "when-unsure" };
+const char *const Features[] = { "add", "one-object", "reading", "split", "strip", "when-unsure" };
 
 struct UsageError : Error
 {
