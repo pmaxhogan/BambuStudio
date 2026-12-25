@@ -461,6 +461,8 @@ SourceChange compare_source(const indexed_triangle_set &old_file, const indexed_
         out.reason = f->reason;
         // Nothing depends on the old shape of an uncut part, so there is nothing to decide.
         out.level  = f->reason == Reason::LargeChange ? std::min(f->level, Level::Warn) : f->level;
+        if (f->reason == Reason::SurfaceChanged && options.same_part)
+            out.level = Level::Silent; // that is about cuts
     }
     return out;
 }
