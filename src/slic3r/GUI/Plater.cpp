@@ -28572,6 +28572,7 @@ int Plater::export_3mf(const boost::filesystem::path& output_path, SaveStrategy 
     p->sync_assemble_steps_to_main_model();
     // take care about private data stored into .3mf
     // modify model
+    if (!(strategy & SaveStrategy::Backup)) Onslicer::before_save(p->model); // fork code
     publish(p->model, strategy);
 
     DynamicPrintConfig cfg = wxGetApp().preset_bundle->full_config_for_3mf();

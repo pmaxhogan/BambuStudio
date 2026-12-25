@@ -1,5 +1,6 @@
 #include "RecutGui.hpp"
 #include "LinkedParts.hpp"
+#include "libslic3r/onslicer/RecutStore.hpp"
 
 #include "libslic3r/AppConfig.hpp"
 #include "libslic3r/LocalesUtils.hpp"
@@ -524,34 +525,33 @@ bool set_link(Plater &plater, const std::string &entry, const std::vector<size_t
 
 // ---- Undo ----------------------------------------------------------------------------------
 
-std::shared_ptr<const std::string> record_for_undo(Model &model)
+std::shared_ptr<const void> record_for_undo(Model &model)
 {
-    static std::shared_ptr<const std::string> last; // most snapshots have the same one
-    std::optional<std::string>                record;
-    if (model.model_info)
-        if (const auto it = model.model_info->metadata_items.find(Recut::MetadataKey); it != model.model_info->metadata_items.end())
-            record = it->second;
-    std::string text = Recut::pack_for_undo(record, Recut::read_link_file(model));
-    if (text.empty())
+    try {
+        return Recut::project_state(model);
+    } catch (const std::exception &e) {
+        BOOST_LOG_TRIVIAL(error) << "onslicer: no copy of the record for undo: " << e.what();
         return {};
-    if (!last || *last != text)
-        last = std::make_shared<const std::string>(std::move(text));
-    return last;
+    }
 }
 
-void restore_record(Model &model, const std::shared_ptr<const std::string> &packed)
+void restore_record(Model &model, const std::shared_ptr<const void> &state)
 {
-    std::optional<std::string> record, links;
-    if (packed)
-        Recut::unpack_from_undo(*packed, record, links);
-    if (record && !model.model_info)
-        model.model_info = std::make_shared<ModelInfo>();
-    if (record)
-        model.model_info->metadata_items[Recut::MetadataKey] = *record;
-    else if (model.model_info)
-        model.model_info->metadata_items.erase(Recut::MetadataKey);
-    if (Recut::read_link_file(model) != links && !Recut::write_link_file(model, links))
-        BOOST_LOG_TRIVIAL(error) << "onslicer: undo could not put back the links";
+    try {
+        if (!Recut::restore_project_state(model, static_cast<const Recut::ProjectState *>(state.get())))
+            BOOST_LOG_TRIVIAL(error) << "onslicer: undo could not put back all files";
+    } catch (const std::exception &e) {
+        BOOST_LOG_TRIVIAL(error) << "onslicer: undo could not put back the record: " << e.what();
+    }
+}
+
+void before_save(Model &model)
+{
+    try {
+        Recut::remove_unneeded_files(model);
+    } catch (const std::exception &e) {
+        BOOST_LOG_TRIVIAL(warning) << "onslicer: files that are not needed stay in the project: " << e.what();
+    }
 }
 
 }}} // namespace Slic3r::GUI::Onslicer

@@ -57,7 +57,7 @@ struct SnapshotData
 	// Bitmap of Flags (see the Flags enum).
 	unsigned int        flags { 0 };
     int                 layer_range_idx { -1 };
-    std::shared_ptr<const std::string> onslicer_record; // fork code
+    std::shared_ptr<const void> onslicer_record; // fork code
 
 	// Bitmask of various binary flags to be stored with the snapshot.
 	enum Flags {
