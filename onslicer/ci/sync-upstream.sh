@@ -284,7 +284,15 @@ git fetch origin && git push origin $SHA:refs/heads/$TARGET
 \`\`\`" ;;
             *) add "land-error-$TAG" "$TAG passed its build but did not land" "See the \`land\` job of the run." ;;
           esac ;;
-        cancelled) add "cancelled-$TAG" "The build of $TAG was cancelled" "Somebody cancelled it, or GitHub had no runner for it (macOS arm64 jobs are dropped after 15 minutes without one). The next daily run tries again; \`gh workflow run onslicer-sync-upstream.yml\` does it now." ;;
+        cancelled)
+          # onslicer-retry-lost-runner.yml re-runs the build when GitHub had no runner
+          # for it, up to this many attempts. Until then there is nothing to report.
+          if [ "${GITHUB_RUN_ATTEMPT:-1}" -lt 20 ]; then
+            echo "The build was cancelled or got no runner. Leaving the tracking issue as it is."
+            output needs_person false
+            exit 0
+          fi
+          add "no-runner-$TAG" "$TAG could not be built: no runner" "GitHub had no macOS arm64 runner in 20 attempts. The next daily run tries again." ;;
         *)
           set_status "$SHA" failure "Build or tests failed"
           add "red-$TAG" "$TAG does not build with the fork's changes" "Merged without conflicts, but the build or the tests failed. Fix it on \`$TARGET\` or on \`$BRANCH\`; the next sync picks it up." ;;

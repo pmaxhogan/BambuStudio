@@ -36,7 +36,7 @@ Upstream cuts stable tags on release branches that are not all merged back to `m
 ## CI
 
 `onslicer-ci.yml` runs on every push to `onslicer`, on pull requests to it, and by hand.
-For macOS arm64 and Windows x64 it calls `onslicer-build.yml`:
+For macOS arm64 and Windows x64 it calls `onslicer-build.yml`, one job per OS:
 
 1. **Deps**: built once, then cached. The key holds the runner image, the CMake version,
    the wxWidgets commit and the hash of `deps/`.
@@ -47,6 +47,9 @@ For macOS arm64 and Windows x64 it calls `onslicer-build.yml`:
    Windows: a portable zip. No installers.
 
 Skip the slow app build with `gh workflow run onslicer-ci.yml -f app=false`.
+
+GitHub often has no macOS arm64 runner free and then drops the job after about 15 minutes.
+`onslicer-retry-lost-runner.yml` re-runs such jobs, up to 20 attempts per run.
 
 CMake is pinned in `.github/actions/onslicer-toolchain`; the reasons are in that file.
 
