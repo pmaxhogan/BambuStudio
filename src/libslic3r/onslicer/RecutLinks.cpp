@@ -25,7 +25,8 @@ namespace fs = boost::filesystem;
 
 // ---- link.json -----------------------------------------------------------------------------
 
-static const char *const LinkSchema = "onslicer.link/1";
+const char *const LinkSchema  = "onslicer.link/1";
+const char *const LinkSources = "Onshape/src";
 
 static fs::path link_file(Model &model) { return fs::path(model.get_auxiliary_file_temp_path()) / "Onshape" / "link.json"; }
 
@@ -39,28 +40,12 @@ std::optional<std::string> read_link_file(Model &model)
 
 bool write_link_file(Model &model, const std::optional<std::string> &text)
 {
-    const fs::path            path = link_file(model);
+    const fs::path path = link_file(model);
+    if (text)
+        return write_bytes(path.string(), *text);
     boost::system::error_code ec;
-    if (!text) {
-        fs::remove(path, ec);
-        return !ec;
-    }
-    fs::create_directories(path.parent_path(), ec);
-    // To another name first: a half written file would lose all links.
-    const fs::path part = path.parent_path() / "link.json.part";
-    {
-        boost::nowide::ofstream file(part.string(), std::ios::binary | std::ios::trunc);
-        file.write(text->data(), std::streamsize(text->size()));
-        file.close();
-        if (!file) {
-            fs::remove(part, ec);
-            return false;
-        }
-    }
-    fs::rename(part, path, ec);
-    if (ec)
-        fs::remove(part, ec);
-    return fs::exists(path, ec) && !fs::exists(part, ec);
+    fs::remove(path, ec);
+    return !ec;
 }
 
 static std::string text_at(const json &object, const char *key)
@@ -234,28 +219,19 @@ static void store_source(json &entry, const std::string &auxiliaries, const std:
     json &applied = object_at(entry, "applied");
     applied["src_entry"] = nullptr;
     boost::nowide::ifstream in(file, std::ios::binary);
-    if (auxiliaries.empty() || !in || !iends_with(file, ".stl"))
+    if (auxiliaries.empty())
         return;
-    const std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    uint64_t          hash = 14695981039346656037ull; // FNV-1a; it only tells versions of one part apart
-    for (char c : data)
-        hash = (hash ^ uint64_t((unsigned char) c)) * 1099511628211ull;
-    char content[20];
-    std::snprintf(content, sizeof(content), "%016llx", (unsigned long long) hash);
-    const std::string         name = text_at(entry, "id") + "." + content + ".stl";
-    const fs::path            path = fs::path(auxiliaries) / "Onshape" / "src" / name;
+    const std::string         name = std::string(LinkSources) + "/" + text_at(entry, "id") + ".stl";
+    const fs::path            path = fs::path(auxiliaries) / name;
     boost::system::error_code ec;
-    if (!fs::exists(path, ec) || fs::file_size(path, ec) != data.size()) {
-        fs::create_directories(path.parent_path(), ec);
-        boost::nowide::ofstream out(path.string(), std::ios::binary | std::ios::trunc);
-        out.write(data.data(), std::streamsize(data.size()));
-        out.close();
-        if (!out) {
-            fs::remove(path, ec);
-            return;
-        }
+    if (!in || !iends_with(file, ".stl")) {
+        fs::remove(path, ec);
+        return;
     }
-    applied["src_entry"] = "Auxiliaries/Onshape/src/" + name;
+    if (write_bytes(path.string(), std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>())))
+        applied["src_entry"] = "Auxiliaries/" + name;
+    else
+        fs::remove(path, ec);
 }
 
 static std::optional<json> parse_entry(const std::string &text, std::string &error)
@@ -640,31 +616,6 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
         out.push_back(r);
     }
     return out;
-}
-
-// ---- Undo ----------------------------------------------------------------------------------
-
-// "1 0 123\n": is there a record, is there a link.json, and how long is the record.
-std::string pack_for_undo(const std::optional<std::string> &record, const std::optional<std::string> &link_data)
-{
-    if (!record && !link_data)
-        return {};
-    return std::string(record ? "1 " : "0 ") + (link_data ? "1 " : "0 ") + std::to_string(record ? record->size() : 0) + "\n" + record.value_or("") + link_data.value_or("");
-}
-
-void unpack_from_undo(const std::string &text, std::optional<std::string> &record, std::optional<std::string> &link_data)
-{
-    record.reset();
-    link_data.reset();
-    int                has_record = 0, has_link = 0;
-    unsigned long long length = 0;
-    const size_t       start  = text.find('\n');
-    if (start == std::string::npos || std::sscanf(text.c_str(), "%d %d %llu", &has_record, &has_link, &length) != 3 || length > text.size() - start - 1)
-        return;
-    if (has_record)
-        record = text.substr(start + 1, size_t(length));
-    if (has_link)
-        link_data = text.substr(start + 1 + size_t(length));
 }
 
 }} // namespace Slic3r::Recut
