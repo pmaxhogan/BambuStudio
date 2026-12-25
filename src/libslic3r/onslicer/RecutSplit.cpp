@@ -658,7 +658,8 @@ RecordResult record_split(Recipe &recipe, const ModelVolume &before, const std::
     }
 
     // Upstream gives one piece a new guid and the others none. A part that became an object keeps the one it had.
-    std::set<std::string> guids;
+    std::set<std::string>                            guids;
+    std::vector<std::pair<std::string, std::string>> given;
     for (const Op &o : recipe.journal.ops)
         for (const Output &out : o.outputs)
             guids.insert(out.guid);
@@ -667,10 +668,11 @@ RecordResult record_split(Recipe &recipe, const ModelVolume &before, const std::
             pieces[i]->ensure_part_guid(true);
         guids.insert(pieces[i]->part_guid());
         op.outputs[i].guid = pieces[i]->part_guid();
+        given.emplace_back(before.part_guid(), pieces[i]->part_guid());
     }
     journal.ops.back() = op;
     recipe             = std::move(next);
-    return { index, op.mode != Mode::Unsupported, op.notes };
+    return { index, op.mode != Mode::Unsupported, op.notes, std::move(given) };
 }
 
 }} // namespace Slic3r::Recut
