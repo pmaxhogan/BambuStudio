@@ -26,7 +26,9 @@ jobs:
     name: Publish
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    concurrency: onslicer-release # onslicer-review-upstream.yml publishes too
+    concurrency:
+      group: onslicer-release # onslicer-review-upstream.yml publishes too
+      queue: max # else a third one cancels the one that waits
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

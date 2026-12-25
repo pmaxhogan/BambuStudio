@@ -35,11 +35,24 @@ fetch_upstream() {
     '+refs/heads/master:refs/remotes/upstream/master' "+refs/tags/$1:refs/tags/$1"
 }
 
+# Workflow files in commit $1 that neither the target nor the mirror had before. All others
+# are the fork's own, or known to GitHub and disabled.
+new_workflows() {
+  local ref
+  git fetch --quiet --no-tags origin "+refs/heads/$TARGET:refs/remotes/origin/$TARGET" 2> /dev/null || true
+  git fetch --quiet --no-tags origin '+refs/heads/master:refs/remotes/origin/master' 2> /dev/null || true
+  comm -13 <(for ref in "origin/$TARGET" origin/master; do
+    git ls-tree --name-only "refs/remotes/$ref" .github/workflows/ 2> /dev/null || true
+  done | sort -u) <(git ls-tree --name-only "$1" .github/workflows/ | sort)
+}
+
 # Push without force. Sets PUSH_ERROR to none, workflows (no token here may touch
-# .github/workflows) or other. The built-in token goes first: its pushes start no other
-# workflow. SYNC_TOKEN is only for what the built-in token may not push.
+# .github/workflows), new-workflows or other. The built-in token goes first: its pushes start
+# no other workflow. SYNC_TOKEN is only for what the built-in token may not push. Its pushes do
+# start workflows, and GitHub cannot disable a file that it has never seen. So a person has to
+# look at a new one first: it could publish something in the name of this repository.
 try_push() {
-  local log auth key=http.https://github.com/.extraheader
+  local log auth new key=http.https://github.com/.extraheader
   PUSH_ERROR=none
   if log=$(git push origin "$1" 2>&1); then
     echo "$log"
@@ -51,6 +64,12 @@ try_push() {
   PUSH_ERROR=workflows
   if [ -z "${SYNC_TOKEN:-}" ]; then
     echo "SYNC_TOKEN is not set; upstream changes that touch workflow files cannot be pushed." >> "$GITHUB_STEP_SUMMARY"
+    return 1
+  fi
+  new=$(new_workflows "${1%%:*}")
+  if [ -n "$new" ]; then
+    PUSH_ERROR="new-workflows"
+    printf 'Upstream added workflows. A person has to push them:\n%s\n' "$new" | tee -a "$GITHUB_STEP_SUMMARY"
     return 1
   fi
   echo "Trying again with SYNC_TOKEN."
@@ -210,7 +229,10 @@ cmd_prepare() {
 new_code() {
   local list all rc=0
   all=$(python3 "$here/keep-hooks.py" --new "$1" "$2" 2>&1) || all="The search failed. Compare the versions by hand."$'\n'"$all"
-  list=$(tr -d '`' <<< "$all" | cut -c1-240 | head -n 100)
+  list=$(tr -d '`' <<< "$all" | cut -c1-240 | sed -n 1,100p)
+  if [ "$(wc -l <<< "$all")" -gt 100 ]; then
+    list="$list"$'\n'"... and $(($(wc -l <<< "$all") - 100)) more lines. All: onslicer/ci/keep-hooks.py --new $1 $2"
+  fi
   printf '**New code of upstream that may need a hook of the fork**\n\n```\n%s\n```\n\n' "${list:-Nothing found.}"
   echo "The search only knows the patterns in \`onslicer/ci/new-code-patterns.txt\`. It can miss other new ways to print."
   python3 "$here/keep-hooks.py" --hold "$1" "$2" > /dev/null 2>&1 || rc=$?
@@ -260,6 +282,9 @@ cmd_land() {
   # No force: this fails if the target moved while the build ran, so what lands is
   # always exactly what was tested. GitHub marks the PR as merged by itself.
   if ! try_push "$SHA:refs/heads/$TARGET"; then
+    # onslicer-ci.yml skips a commit with "success", because this workflow releases it. When a
+    # person pushes it, nobody would.
+    set_status "$SHA" pending "Tested, but not landed. The push by hand builds and releases it"
     git fetch --quiet --no-tags origin "+refs/heads/$TARGET:refs/remotes/origin/$TARGET"
     if ! git merge-base --is-ancestor "refs/remotes/origin/$TARGET" "$SHA"; then
       echo "::warning::$TARGET moved during the build. The next run merges and builds again."
@@ -281,7 +306,12 @@ cmd_land() {
     sleep 5
   done
 
-  # Upstream may have added workflows. Only the fork's own may run here.
+  disable_inherited
+}
+
+# Upstream may have added workflows. Only the fork's own may run here.
+disable_inherited() {
+  local i file
   gh workflow list --repo "$GITHUB_REPOSITORY" --json id,path \
     --jq '.[] | select(.path | startswith(".github/workflows/onslicer-") | not) | "\(.id) \(.path)"' |
     while read -r i file; do
@@ -305,13 +335,22 @@ STEPS
 
 token_note="Upstream changed files in \`.github/workflows\`. The built-in token may not push that, and the \`SYNC_TOKEN\` secret (see FORK.md) is missing, expired or lacks the Workflows permission."
 
+new_note="Upstream added a new workflow file. The run's summary names it. A push starts it here if its \`on:\` says so, and it could publish something in the name of this repository. GitHub cannot disable a file that it has not seen yet. So look at it first. Right after the push: \`gh workflow disable <file name>\`, and cancel what it started. The daily sync also disables it."
+
 cmd_report() {
-  local problems="" kind="" body issue old_kind failed facts
+  local problems="" kind="" body issue old_kind failed facts days
+  # Every day, because a person may have pushed the last merge.
+  disable_inherited || echo "::warning::The inherited workflows could not be checked."
   add() { kind="$kind $1"; problems="$problems### $2"$'\n\n'"$3"$'\n\n'; }
 
   case "$MIRROR" in
     ok) ;;
     workflows) add mirror "The master mirror is behind upstream" "$token_note
+
+\`\`\`
+git fetch upstream && git push origin upstream/master:refs/heads/master
+\`\`\`" ;;
+    new-workflows) add mirror-new-workflow "Upstream added a new workflow, and the mirror is behind" "$new_note
 
 \`\`\`
 git fetch upstream && git push origin upstream/master:refs/heads/master
@@ -332,17 +371,19 @@ git fetch upstream && git push origin upstream/master:refs/heads/master
         workflows) add "token-$TAG" "$TAG has to be pushed by hand" "$token_note
 
 $(local_merge_steps)" ;;
+        new-workflows) add "new-workflow-$TAG" "$TAG has a new workflow and has to be pushed by hand" "$new_note
+
+$(local_merge_steps)" ;;
         version) add "version-$TAG" "version.inc differs from $TAG" "It must stay byte-identical to upstream: \`git checkout $TAG -- version.inc\` on \`$BRANCH\`." ;;
         markers) add "markers-$TAG" "Conflict markers are left on $BRANCH" "The \`prepare\` job log names the file." ;;
         *) add "push-$TAG" "The merge of $TAG could not be pushed" "See the \`prepare\` job of the run." ;;
       esac ;;
     candidate)
       # When a job gets no runner, the job is "cancelled" but the result above it can be
-      # "failure". Only a job that really failed makes this merge red.
-      if [ "$BUILD" = failure ] && [ "$(gh api --paginate \
-          "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
-          --jq '.jobs[] | select(.conclusion == "failure") | .id' | wc -l)" -eq 0 ]; then
-        BUILD=cancelled
+      # "failure". When a job runs into its time limit, both are "cancelled".
+      if [ "$BUILD" = failure ] || [ "$BUILD" = cancelled ]; then
+        failed=$("$here/lost-runner.sh" failed "$GITHUB_RUN_ID" "${GITHUB_RUN_ATTEMPT:-1}")
+        if [ -n "$failed" ]; then BUILD=failure; else BUILD=cancelled; fi
       fi
       case "$BUILD" in
         success)
@@ -357,19 +398,34 @@ $(local_merge_steps)" ;;
 \`\`\`
 git fetch origin && git push origin $SHA:refs/heads/$TARGET
 \`\`\`" ;;
+            new-workflows) add "land-new-workflow-$TAG" "$TAG is tested, but has a new workflow and has to be landed by hand" "$new_note
+
+\`\`\`
+git fetch origin && git push origin $SHA:refs/heads/$TARGET
+\`\`\`" ;;
             *) add "land-error-$TAG" "$TAG passed its build but did not land" "See the \`land\` job of the run." ;;
           esac ;;
         cancelled)
-          # When GitHub had no runner, onslicer-retry-lost-runner.yml tries again for two
-          # days. Until then, and after a manual cancel, there is nothing to report.
+          # When GitHub had no runner, onslicer-retry-lost-runner.yml tries again. For the first
+          # two days, and after a manual cancel, there is nothing to report. Counted from the
+          # pull request, because every daily run starts its own count of tries.
           local rc=0
           "$here/lost-runner.sh" state "$GITHUB_RUN_ID" "${GITHUB_RUN_ATTEMPT:-1}" || rc=$?
-          if [ "$rc" != 3 ]; then
+          days=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json createdAt \
+            --jq '(now - (.createdAt | fromdateiso8601)) / 86400 | floor')
+          case $rc in 0 | 3 | 4) ;; *) echo "::error::GitHub did not say why the build was cancelled."; exit 1 ;; esac
+          if [ "$rc" = 4 ] || { [ "$rc" = 0 ] && [ "$days" -lt 2 ]; }; then
             echo "Leaving the tracking issue as it is."
             output needs_person false
             exit 0
           fi
-          add "no-runner-$TAG" "$TAG could not be built: no runner" "GitHub had no macOS arm64 runner for about two days. The next daily run starts over." ;;
+          add "no-runner-$TAG" "$TAG waits for a macOS runner" "GitHub had no macOS arm64 runner that could build it. Its pull request is $days days old. Nothing is broken, and nothing is lost by waiting: it is tried again about every hour, and it lands and is released by itself when GitHub has a runner.
+
+To try at once:
+
+\`\`\`
+gh workflow run onslicer-retry-lost-runner.yml --repo $GITHUB_REPOSITORY
+\`\`\`" ;;
         *)
           set_status "$SHA" failure "Build or tests failed"
           add "red-$TAG" "$TAG does not build with the fork's changes" "Merged, but the build or the tests failed. Fix it on \`$TARGET\` or on \`$BRANCH\`; the next sync picks it up." ;;
@@ -396,9 +452,7 @@ git fetch origin && git push origin $SHA:refs/heads/$TARGET
     gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label "$LABEL"
   fi
   # Everything a fixer needs, in one place that only this workflow writes.
-  failed=$(gh api --paginate \
-    "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/${GITHUB_RUN_ATTEMPT:-1}/jobs?per_page=100" \
-    --jq '.jobs[] | select(.conclusion == "failure") | {name, log: .html_url}' | jq -sc .)
+  failed=$("$here/lost-runner.sh" failed "$GITHUB_RUN_ID" "${GITHUB_RUN_ATTEMPT:-1}" | jq -sc .)
   facts=$(jq -n --arg kind "$kind" --arg target "$TARGET" --arg target_commit "${TARGET_SHA:-}" \
     --arg tag "${TAG:-}" --arg base_tag "${CURRENT:-}" --arg fix_branch "${BRANCH:-}" --arg merge_commit "${SHA:-}" \
     --arg pr "${PR:-}" --arg run "$RUN_URL" --argjson conflicting_files "${CONFLICTS:-[]}" --argjson failed_jobs "$failed" \
