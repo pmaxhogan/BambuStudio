@@ -138,10 +138,11 @@ Each part gets its own body of the new file.
   body or of the new one, is still where it was. There is none either when the body only has another size at its place and no other new body
   overlaps that place.
   `--same-part <link>=yes:<id>` gives the old part the new shape, `no` changes nothing from this mesh file. `--when-unsure apply` is a yes
-  only when that is likely for all bodies of the file: the box around each of the two bodies holds the middle of the other one. The policy `levels.cut-body-replaced=warn` answers this question the
-  same way and leaves the others open. To the rest only a person can say yes, there is no other way. `cut_pair_bodies=false` asks nothing:
-  the old part stays, and the new body is added or left out as above. Several bodies that are gone and several that are new are only paired
-  where they overlap.
+  only when that is likely for all bodies of the file: the box around each of the two bodies holds the middle of the other one. The policy
+  `levels.cut-body-replaced=warn` answers this question the same way and leaves the others open. (6) `info` does so, too, and the finding
+  is still a warning unless a person has said yes. To the rest only a person can say yes, there is no other way. `cut_pair_bodies=false`
+  asks nothing: the old part stays, and the new body is added or left out as above. Several bodies that are gone and several that are new
+  are only paired where they overlap.
 - A body that was gone is in the file again: its old part gets it. (5) With another shape it counts as a new body.
 - All bodies moved together: the parts stay on the plate. There is no question about it unless one of them was cut, too.
 
