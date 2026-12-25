@@ -500,6 +500,22 @@ static std::vector<ModelVolume *> split_off(const Model &model, const Journal &j
     return out;
 }
 
+std::vector<std::string> links_without_part(const Model &model, const Journal &journal, const std::string &link_data, const std::string &auxiliaries, const Options &options)
+{
+    const std::optional<json> data = parse_links(link_data);
+    std::vector<std::string>  out;
+    if (data)
+        for (const json &entry : child(*data, "links")) {
+            const std::string id = text_at(entry, "id");
+            if (id.empty() || !find_entry(model, journal, *data, entry, auxiliaries).volumes.empty())
+                continue;
+            const std::optional<indexed_triangle_set> kept = kept_mesh(entry, auxiliaries);
+            if ((kept && !has_bodies(kept)) || split_off(model, journal, *data, entry, kept, options).empty())
+                out.push_back(id);
+        }
+    return out;
+}
+
 std::string linked_mesh_file(const Model &model, const Journal &journal, const std::string &link_data, const std::vector<const ModelVolume *> &parts, const indexed_triangle_set &old, const Options &options)
 {
     const std::optional<json> data = parse_links(link_data);
