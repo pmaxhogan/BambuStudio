@@ -25,6 +25,7 @@ public:
     const std::vector<std::string> &names() const { return m_names; }
     bool                            has(const std::string &name) const { return find(name) >= 0; }
     std::string                     read(const std::string &name) const;
+    size_t                          size(const std::string &name) const; // unpacked
     const std::string              &path() const { return m_path; }
 
 private:

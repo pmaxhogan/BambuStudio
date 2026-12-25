@@ -1,0 +1,86 @@
+#include "Verify.hpp"
+
+#include "Files.hpp"
+#include "Geometry.hpp"
+
+#include "libslic3r/Format/bbs_3mf.hpp"
+#include "libslic3r/Model.hpp"
+#include "libslic3r/Preset.hpp"
+#include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/Utils.hpp"
+
+using namespace Slic3r;
+
+namespace Onslicer {
+
+Expected describe(const Project &project)
+{
+    Expected                                out;
+    std::map<MeshKey, indexed_triangle_set> meshes;
+    for (const Object &object : project.objects()) {
+        out.boxes.emplace_back(object.instances.size());
+        out.triangles.emplace_back();
+        for (const Part &part : object.parts) {
+            auto mesh = meshes.find(part.mesh);
+            if (mesh == meshes.end())
+                mesh = meshes.emplace(part.mesh, to_its(project.mesh(part.mesh))).first;
+            out.triangles.back().push_back(mesh->second.indices.size());
+            for (size_t i = 0; i < object.instances.size(); ++i)
+                out.boxes.back()[i].push_back(box_of(mesh->second, object.instances[i].transform * part.transform));
+        }
+    }
+    return out;
+}
+
+void verify_with_loader(const std::string &path, const Expected &expected)
+{
+    // The loader unpacks into this folder. It must not be the one where a running app keeps its open projects.
+    const TempFolder folder;
+    struct RestoreTemporaryDir
+    {
+        std::string before = temporary_dir();
+        ~RestoreTemporaryDir() { set_temporary_dir(before); }
+    } restore;
+    set_temporary_dir(folder.path());
+
+    Model                     model;
+    DynamicPrintConfig        config;
+    ConfigSubstitutionContext substitutions(ForwardCompatibilitySubstitutionRule::EnableSilent);
+    PlateDataPtrs             plates;
+    std::vector<Preset *>     presets;
+    bool                      is_bambu = false;
+    Semver                    version;
+    const bool loaded = load_bbs_3mf(path.c_str(), &config, &substitutions, &model, &plates, &presets, &is_bambu, &version, nullptr,
+                                     LoadStrategy::LoadModel | LoadStrategy::LoadConfig | LoadStrategy::LoadAuxiliary | LoadStrategy::AddDefaultInstances);
+    release_PlateData_list(plates);
+    for (Preset *preset : presets)
+        delete preset;
+    auto fail = [](const std::string &what) { throw Error("the written project does not load as planned: " + what); };
+    if (!loaded || !is_bambu)
+        fail("the loader does not accept it");
+    if (config.empty())
+        fail("it has no print settings");
+    if (model.objects.size() != expected.boxes.size())
+        fail("number of objects");
+    for (size_t o = 0; o < model.objects.size(); ++o) {
+        const ModelObject &object = *model.objects[o];
+        const std::string  name   = "object " + std::to_string(o + 1);
+        if (object.instances.size() != expected.boxes[o].size())
+            fail("number of copies of " + name);
+        if (object.volumes.size() != expected.triangles[o].size())
+            fail("number of parts of " + name);
+        for (size_t v = 0; v < object.volumes.size(); ++v) {
+            const indexed_triangle_set &its = object.volumes[v]->mesh().its;
+            if (its.indices.size() != expected.triangles[o][v])
+                fail("mesh of part " + std::to_string(v) + " of " + name);
+            for (size_t i = 0; i < object.instances.size(); ++i) {
+                const BoundingBoxf3  box  = box_of(its, object.instances[i]->get_matrix() * object.volumes[v]->get_matrix());
+                const BoundingBoxf3 &plan = expected.boxes[o][i][v];
+                if ((box.min - plan.min).cwiseAbs().maxCoeff() > 5e-3 || (box.max - plan.max).cwiseAbs().maxCoeff() > 5e-3)
+                    fail("position of part " + std::to_string(v) + " of " + name);
+            }
+        }
+    }
+}
+
+} // namespace Onslicer

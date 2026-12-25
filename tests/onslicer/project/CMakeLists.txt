@@ -1,0 +1,20 @@
+# Load and save a project the way the app does, to measure what that changes. Used by onslicer/tools/fidelity.py.
+add_executable(onslicer_roundtrip EXCLUDE_FROM_ALL roundtrip.cpp)
+target_link_libraries(onslicer_roundtrip PRIVATE test_common onslicer_project)
+set_property(TARGET onslicer_roundtrip PROPERTY FOLDER "tests")
+
+# Headless project tool, on projects that the tests make themselves.
+add_executable(onslicer_project_tests
+    ../../libslic3r/cut_mesh_catch_main.cpp
+    fixtures.hpp
+    test_basics.cpp
+    test_create.cpp
+    test_update.cpp
+    )
+target_include_directories(onslicer_project_tests PRIVATE ${CMAKE_SOURCE_DIR}/tests)
+target_link_libraries(onslicer_project_tests PRIVATE test_common onslicer_project)
+set_property(TARGET onslicer_project_tests PROPERTY FOLDER "tests")
+add_test(NAME onslicer_project_tests COMMAND onslicer_project_tests ${CATCH_EXTRA_ARGS})
+
+add_dependencies(onslicer_project_tests onslicer-cli)
+add_test(NAME onslicer_cli_starts COMMAND onslicer-cli --help)

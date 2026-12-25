@@ -1,0 +1,72 @@
+#ifndef ONSLICER_POLICY_HPP
+#define ONSLICER_POLICY_HPP
+
+#include "Project.hpp"
+
+#include <map>
+#include <nlohmann/json.hpp>
+#include <string>
+#include <vector>
+
+namespace Onslicer {
+
+using Json = nlohmann::ordered_json;
+
+// Everything that is a matter of taste. A JSON object with the same names sets it; unknown names are errors.
+struct Policy
+{
+    // Paint on a part whose shape changed: "drop", or "keep" = put it on the nearest surface of the new mesh.
+    std::string paint = "drop";
+    // A part that stood on the plate: "keep" it there, or "leave" its height to the change in the file.
+    std::string bed = "keep";
+    // A part that was moved inside its file: "follow" moves it on the plate too, "stay" leaves it where it is.
+    std::string moved = "follow";
+    // What to do when the old position of a part in its file can not be proved, because there is no old mesh file
+    // and the position in the project does not fit the new file: "refuse", trust the "stored" position, or take the
+    // one that fits the "geometry".
+    std::string old_center = "refuse";
+    bool        embed_sources = true; // keep a copy of each mesh file in the project
+
+    double mesh_tolerance = 1e-3; // mm, vertices closer than this are the same
+    double bed_tolerance  = 0.01; // mm
+    double confirm_share  = 0.1;  // share of the old surface that must be found again to confirm the stored position
+    double vote_share     = 0.5;  // the same to find a position with nothing else to go by
+    double vote_margin    = 0.1;  // and by how much it must beat the next best place
+    double min_fit        = 0.7;  // below this it is another part
+    double volume_change  = 0.5;  // relative
+    double spacing        = 5;    // mm between new parts, and to the edge of the plate
+    int    keep_backups   = 5;    // 0 = all
+
+    // Finding code -> "info", "warn" or "refuse".
+    std::map<std::string, std::string> levels;
+
+    void apply(const Json &values);
+    void apply(const std::string &name, const std::string &value); // from the command line
+    Json to_json() const;
+};
+
+// Something the caller should know. One that is at level "refuse" stops the change.
+class Findings
+{
+public:
+    explicit Findings(const Policy &policy) : m_policy(policy) {}
+    void add(const std::string &code, const std::string &text, Json details = Json::object());
+    bool refused() const { return m_refused; }
+    const Json &json() const { return m_list; }
+
+    static const std::map<std::string, std::string> &default_levels();
+
+private:
+    const Policy &m_policy;
+    Json          m_list    = Json::array();
+    bool          m_refused = false;
+};
+
+Json        to_json(const Slic3r::Vec3d &v);
+Json        to_json(const Slic3r::Transform3d &m); // 3 rows of 4
+Json        to_json(const Slic3r::BoundingBoxf3 &box);
+std::string dump(const Json &json); // never fails on broken text
+
+} // namespace Onslicer
+
+#endif

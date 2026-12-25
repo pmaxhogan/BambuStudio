@@ -1,0 +1,445 @@
+#include <catch2/catch.hpp>
+
+#include "fixtures.hpp"
+
+#include "onslicer/Centers.hpp"
+#include "onslicer/Inspect.hpp"
+#include "onslicer/Update.hpp"
+
+using namespace Fixtures;
+
+namespace {
+
+const std::string Mesh1 = "3D/Objects/object_1.model", Root = "3D/3dmodel.model", Config = "Metadata/model_settings.config";
+
+bool near(const Vec3d &a, const Vec3d &b, double tolerance = 1e-3)
+{
+    INFO(a.transpose() << "  against  " << b.transpose());
+    CHECK((a - b).cwiseAbs().maxCoeff() < tolerance);
+    return (a - b).cwiseAbs().maxCoeff() < tolerance;
+}
+
+UpdateOptions with(const std::vector<std::string> &meshes, const std::vector<std::string> &old = {})
+{
+    UpdateOptions out;
+    for (const std::string &m : meshes)
+        out.replacements.push_back({ m, {} });
+    out.old_mesh_files = old;
+    return out;
+}
+
+bool found(const Json &result, const std::string &code)
+{
+    for (const Json &f : result["findings"])
+        if (f["code"] == code)
+            return true;
+    return false;
+}
+
+// On the bed in every pose: the lowest point of the fixture part is put at 0.
+Transform3d on_bed(const indexed_triangle_set &its, Transform3d pose, const Transform3d &part = Transform3d::Identity())
+{
+    indexed_triangle_set centered = its;
+    for (stl_vertex &v : centered.vertices)
+        v -= center_of(its).cast<float>();
+    pose.translation().z() -= box_of(centered, pose * part).min.z();
+    return pose;
+}
+
+const Vec3d Corner(3, 5, 7); // of the bracket, does not move when the arm grows
+
+} // namespace
+
+TEST_CASE("A longer part keeps its unchanged corner in place", "[onslicer][update]")
+{
+    const Folder folder;
+    const auto   before = bracket(), after = bracket(50, 11);
+    // One copy as exported, one turned about all axes, one mirrored.
+    const std::vector<Transform3d> copies{ on_bed(before, place({ 40, 40, 0 })), on_bed(before, place({ 120, 60, 0 }, { 30, 90, 45 })), on_bed(before, place({ 60, 130, 0 }, { 0, 0, 20 }, { -1.5, 1, 2 })) };
+    const std::string project = make_project(folder, "p.3mf", { { "bracket", { { "bracket.stl", before } }, copies }, { "other", { { "other.stl", block({ 0, 0, 0 }, { 9, 8, 7 }) } }, { place({ 170, 170, 3.5 }) } } },
+                                             { { "Metadata/unknown.json", "{}" }, { "Auxiliaries/empty", "" } });
+    const auto   old = contents(project);
+    const Loaded was(project);
+
+    UpdateOptions options   = with({ folder.stl("bracket.stl", after) });
+    options.dry_run         = true;
+    const Json plan         = update(project, options);
+    INFO(plan["findings"].dump(1));
+    CHECK(plan["status"] == "planned");
+    CHECK(contents(project) == old);
+    options.dry_run   = false;
+    const Json result = update(project, options);
+    REQUIRE(result["status"] == "written");
+    CHECK(result["parts"] == plan["parts"]);
+    CHECK(result["parts"][0]["old_center_from"] == "position in the project, confirmed by the new mesh");
+
+    const Loaded is(project);
+    for (size_t copy = 0; copy < copies.size(); ++copy) {
+        const double raise = result["objects"][0]["raised"][copy];
+        near(is.world(0, 0, copy, after, Corner), was.world(0, 0, copy, before, Corner) + Vec3d(0, 0, raise));
+        CHECK(std::abs(is.lowest(0, copy)) < 1e-3);
+    }
+    CHECK(result["objects"][0]["raised"][0] == 0.); // it grew upwards
+    CHECK(changed_entries(result["backup"], project) == std::vector<std::string>{ "+Auxiliaries/Onshape/sources/bracket.stl", Root, Mesh1, Config });
+    CHECK(contents(result["backup"]) == old);
+
+    // Settings, ids and order are as before.
+    const Project a(result["backup"].get<std::string>()), b(project);
+    REQUIRE(b.objects().size() == 2);
+    for (size_t o = 0; o < 2; ++o) {
+        CHECK(a.objects()[o].id == b.objects()[o].id);
+        CHECK(a.objects()[o].parts[0].uuid == b.objects()[o].parts[0].uuid);
+        CHECK(b.objects()[o].parts[0].setting("wall_loops")->value == "5");
+        CHECK(b.objects()[o].instances[0].identify == a.objects()[o].instances[0].identify);
+    }
+    near(*stored_center(b.objects()[0].parts[0]), center_of(after), 1e-5);
+    CHECK(b.config_text().find("face_count=\"" + std::to_string(after.indices.size()) + "\"") != std::string::npos);
+
+    // The mesh file is in the project now, so the next time nothing has to be guessed.
+    const Json again = update(project, options);
+    CHECK(again["status"] == "unchanged");
+    CHECK(again["parts"][0]["old_center_from"] == "mesh file in the project");
+    CHECK(sha256(read_file(project)) == result["sha256_after"]);
+    UpdateOptions back = with({ folder.stl("bracket.stl", before, "back") });
+    REQUIRE(update(project, back)["status"] == "written");
+    const Loaded returned(project);
+    for (size_t copy = 0; copy < copies.size(); ++copy) {
+        const Vec3d a0 = returned.world(0, 0, copy, before, Corner), b0 = was.world(0, 0, copy, before, Corner);
+        near(a0, b0);
+    }
+}
+
+TEST_CASE("A part of an object moves in the frame of the object", "[onslicer][update]")
+{
+    const Folder      folder;
+    const auto        base = block({ 0, 0, 0 }, { 60, 60, 5 }), before = bracket(), after = bracket(55, 10);
+    const Transform3d inner = place({ 4, -3, 12 }, { 0, 0, 90 }, { 1, 1.2, 1 });
+    const Transform3d copy  = on_bed(base, place({ 100, 100, 0 }, { 0, 0, 30 }));
+    const std::string assemble = "   <assemble_item object_id=\"3\" instance_id=\"0\" transform=\"" + matrix_to_3mf(place({ 7, 8, 9 }, { 0, 20, 0 })) + "\" offset=\"0 0 0\" />\n"
+                                 "   <assemble_item object_id=\"3\" volume_id=\"1\" transform=\"" + matrix_to_3mf(place({ 1, 2, 3 }, { 45, 0, 0 })) + "\" />\n";
+    const std::string project = make_project(folder, "p.3mf", { { "assembly", { { "base.stl", base }, { "bracket.stl", before, inner } }, { copy } } },
+                                             { { "Metadata/brim_ear_points.txt", "brim_points_format_version=1\nobject_id=1|1.000000 2.000000 -2.500000 5.000000 0 3.000000 4.000000 -5.000000 5.000000 1\n" } }, assemble);
+    const Loaded was(project);
+    const Json   result = update(project, with({ folder.stl("bracket.stl", after) }));
+    REQUIRE(result["status"] == "written");
+    CHECK(found(result, "brim-ears"));
+    const Loaded is(project);
+    near(is.world(0, 1, 0, after, Corner), was.world(0, 1, 0, before, Corner));
+    near(is.world(0, 0, 0, base, { 0, 0, 0 }), was.world(0, 0, 0, base, { 0, 0, 0 }));
+    near(is.assembled(0, 1, 0, after, Corner), was.assembled(0, 1, 0, before, Corner));
+    // Ears are in the frame of the centered mesh of their part.
+    const auto &ears_was = was.model.objects[0]->brim_points, &ears_is = is.model.objects[0]->brim_points;
+    REQUIRE(ears_is.size() == 2);
+    near(ears_is[0].pos.cast<double>(), ears_was[0].pos.cast<double>());
+    near(ears_is[1].pos.cast<double>() + center_of(after), ears_was[1].pos.cast<double>() + center_of(before));
+}
+
+TEST_CASE("The only part of an object keeps its place in the assembly view", "[onslicer][update]")
+{
+    const Folder      folder;
+    const auto        before = bracket(), after = bracket(60);
+    const bool        own_matrix = GENERATE(false, true);
+    std::string       assemble   = "   <assemble_item object_id=\"2\" instance_id=\"0\" transform=\"" + matrix_to_3mf(place({ 7, 8, 9 }, { 0, 20, 70 })) + "\" offset=\"0 0 0\" />\n";
+    if (own_matrix)
+        assemble += "   <assemble_item object_id=\"2\" volume_id=\"0\" transform=\"" + matrix_to_3mf(place({ 1, 2, 3 }, { 45, 0, 0 })) + "\" />\n";
+    // Version 0: ears in the frame of the object.
+    const std::string project = make_project(folder, "p.3mf", { { "bracket", { { "bracket.stl", before } }, { on_bed(before, place({ 60, 60, 0 }, { 0, 0, 10 })) } } },
+                                             { { "Metadata/brim_ear_points.txt", "object_id=1|1.000000 2.000000 -5.000000 5.000000\n" } }, assemble);
+    const Loaded was(project);
+    REQUIRE(update(project, with({ folder.stl("bracket.stl", after) }))["status"] == "written");
+    const Loaded is(project);
+    near(is.world(0, 0, 0, after, Corner), was.world(0, 0, 0, before, Corner));
+    near(is.assembled(0, 0, 0, after, Corner), was.assembled(0, 0, 0, before, Corner));
+    near(is.model.objects[0]->instances[0]->get_matrix() * is.model.objects[0]->brim_points[0].pos.cast<double>(),
+         was.model.objects[0]->instances[0]->get_matrix() * was.model.objects[0]->brim_points[0].pos.cast<double>());
+}
+
+TEST_CASE("All parts with a shared mesh change together", "[onslicer][update]")
+{
+    const Folder      folder;
+    const auto        before = bracket(), after = bracket(50, 10);
+    const Transform3d turned = place({ 0, 50, 0 }, { 0, 0, 180 });
+    const std::string project = make_project(folder, "p.3mf", { { "pair", { { "bracket.stl", before }, { "renamed", before, turned, "normal_part", "", 0 } }, { on_bed(before, place({ 80, 80, 0 })) } } });
+    const Loaded      was(project);
+    const Json        result = update(project, with({ folder.stl("bracket.stl", after) }));
+    REQUIRE(result["status"] == "written");
+    CHECK(found(result, "shared-mesh"));
+    CHECK(result["parts"].size() == 1);
+    CHECK(result["parts"][0]["used_by"].size() == 2);
+    const Loaded is(project);
+    for (size_t part : { 0, 1 }) {
+        near(is.world(0, part, 0, after, Corner), was.world(0, part, 0, before, Corner));
+        CHECK(is.model.objects[0]->volumes[part]->mesh().its.indices.size() == after.indices.size());
+    }
+}
+
+TEST_CASE("The same mesh changes nothing", "[onslicer][update]")
+{
+    const Folder      folder;
+    const auto        its     = bracket();
+    const std::string project = make_project(folder, "p.3mf", { { "bracket", { { "bracket.stl", its, Transform3d::Identity(), "normal_part", "paint_supports=\"4\"" } }, { on_bed(its, place({ 40, 40, 0 })) } } });
+    const std::string hash    = sha256(read_file(project));
+    CHECK(update(project, with({ folder.stl("bracket.stl", its) }))["status"] == "unchanged");
+    CHECK(sha256(read_file(project)) == hash);
+    CHECK_FALSE(boost::filesystem::exists(folder.file(".onslicer")));
+
+    // Written anyway, it still means the same.
+    const Loaded  was(project);
+    UpdateOptions options     = with({ folder.stl("bracket.stl", its) });
+    options.rewrite_unchanged = true;
+    options.policy.paint      = "keep";
+    REQUIRE(update(project, options)["status"] == "written");
+    const Loaded is(project);
+    near(is.world(0, 0, 0, its, Corner), was.world(0, 0, 0, its, Corner), 1e-5);
+    CHECK_FALSE(is.model.objects[0]->volumes[0]->supported_facets.empty());
+}
+
+TEST_CASE("A part that was moved inside its file", "[onslicer][update]")
+{
+    const Folder      folder;
+    const auto        before = bracket(), moved = bracket(40, 10, { 23, 5, 7 }), moved_and_longer = bracket(48, 10, { 23, 5, 7 });
+    const std::string project = make_project(folder, "p.3mf", { { "bracket", { { "bracket.stl", before, Transform3d::Identity(), "normal_part", "paint_color=\"8\"" } }, { on_bed(before, place({ 60, 60, 0 }, { 0, 0, 90 })) } } });
+    const Loaded      was(project);
+    const Vec3d       corner = was.world(0, 0, 0, before, Corner), new_corner(23, 5, 7);
+
+    SECTION("follows on the plate when the old mesh file proves it")
+    {
+        const Json result = update(project, with({ folder.stl("bracket.stl", moved) }, { folder.stl("bracket.stl", before, "old") }));
+        REQUIRE(result["status"] == "written");
+        CHECK(found(result, "moved-in-file"));
+        CHECK(result["parts"][0]["action"] == "move");
+        const Loaded is(project);
+        near(is.world(0, 0, 0, moved, new_corner), corner + Vec3d(0, 20, 0)); // turned by 90 degrees
+        CHECK_FALSE(is.model.objects[0]->volumes[0]->mmu_segmentation_facets.empty()); // same shape, so the paint is still right
+    }
+    SECTION("stays when the policy says so")
+    {
+        const auto    mesh   = GENERATE_COPY(moved, moved_and_longer);
+        UpdateOptions options = with({ folder.stl("bracket.stl", mesh) }, { folder.stl("bracket.stl", before, "old") });
+        options.policy.moved  = "stay";
+        REQUIRE(update(project, options)["status"] == "written");
+        near(Loaded(project).world(0, 0, 0, mesh, new_corner), corner);
+        near(*stored_center(Project(project).objects()[0].parts[0]), center_of(mesh), 1e-5);
+        CHECK(update(project, options)["status"] == "unchanged");
+    }
+    SECTION("is refused without the old mesh file, unless the policy picks a side")
+    {
+        UpdateOptions options = with({ folder.stl("bracket.stl", moved_and_longer) });
+        const Json    refused = update(project, options);
+        CHECK(refused["status"] == "refused");
+        CHECK(found(refused, "center-unverified"));
+        options.policy.old_center = "geometry";
+        options.output            = folder.file("geometry.3mf");
+        REQUIRE(update(project, options)["status"] == "written");
+        near(Loaded(options.output).world(0, 0, 0, moved_and_longer, new_corner), corner);
+        options.policy.old_center = "stored";
+        options.output            = folder.file("stored.3mf");
+        REQUIRE(update(project, options)["status"] == "written");
+        near(Loaded(options.output).world(0, 0, 0, moved_and_longer, new_corner), corner + Vec3d(0, 20, 0));
+    }
+}
+
+TEST_CASE("A stale position in the project is not believed", "[onslicer][update]")
+{
+    const Folder      folder;
+    const auto        before = bracket(), after = bracket(60);
+    const std::string project = make_project(folder, "p.3mf", { { "bracket", { { "bracket.stl", before } }, { on_bed(before, place({ 40, 40, 0 })) } } }, {}, {}, { 10, 0, 0 });
+    CHECK(update(project, with({ folder.stl("bracket.stl", after) }))["status"] == "refused");
+    const Loaded was(project);
+    const Json   result = update(project, with({ folder.stl("bracket.stl", after) }, { folder.stl("bracket.stl", before, "old") }));
+    REQUIRE(result["status"] == "written");
+    near(Loaded(project).world(0, 0, 0, after, Corner), was.world(0, 0, 0, before, Corner));
+    // An old file that is not the mesh in the project proves nothing.
+    CHECK(found(update(project, with({ folder.stl("bracket.stl", before) }, { folder.stl("bracket.stl", bracket(33), "wrong") })), "old-mesh-differs"));
+}
+
+TEST_CASE("Paint on a changed part", "[onslicer][update]")
+{
+    const Folder      folder;
+    const auto        before = bracket(), after = bracket(60);
+    // The first triangle is at the bottom.
+    const std::string project = make_project(folder, "p.3mf", { { "bracket", { { "bracket.stl", before, Transform3d::Identity(), "normal_part", "paint_supports=\"4\" paint_seam=\"8\"" } }, { on_bed(before, place({ 40, 40, 0 })) } } });
+    UpdateOptions     options = with({ folder.stl("bracket.stl", after) });
+    SECTION("is dropped and reported")
+    {
+        const Json result = update(project, options);
+        REQUIRE(result["status"] == "written");
+        CHECK(found(result, "paint-dropped"));
+        CHECK(Loaded(project).model.objects[0]->volumes[0]->supported_facets.empty());
+    }
+    SECTION("can stop the update")
+    {
+        options.policy.apply("levels.paint-dropped", "refuse");
+        CHECK(update(project, options)["status"] == "refused");
+    }
+    SECTION("can be put on the new mesh")
+    {
+        const Loaded was(project);
+        options.policy.paint = "keep";
+        REQUIRE(update(project, options)["status"] == "written");
+        const Loaded       is(project);
+        const ModelVolume &a = *was.model.objects[0]->volumes[0], &b = *is.model.objects[0]->volumes[0];
+        const auto         area = [](const indexed_triangle_set &its, double *lowest) {
+            double out = 0;
+            for (const auto &t : its.indices) {
+                const Vec3d p = its.vertices[t[0]].cast<double>(), q = its.vertices[t[1]].cast<double>(), r = its.vertices[t[2]].cast<double>();
+                out += (q - p).cross(r - p).norm() / 2;
+                *lowest = std::max({ *lowest, p.z(), q.z(), r.z() });
+            }
+            return out;
+        };
+        double       top_a = -1e9, top_b = -1e9;
+        const double painted_a = area(a.supported_facets.get_facets(a, EnforcerBlockerType::ENFORCER), &top_a);
+        const double painted_b = area(b.supported_facets.get_facets(b, EnforcerBlockerType::ENFORCER), &top_b);
+        CHECK(painted_a > 0);
+        CHECK(painted_b > 0.5 * painted_a);
+        CHECK(top_b < b.mesh().bounding_box().min.z() + 1); // still only at the bottom
+        CHECK_FALSE(b.seam_facets.empty());
+    }
+}
+
+TEST_CASE("Things that stop an update", "[onslicer][update]")
+{
+    const Folder      folder;
+    const auto        its     = bracket();
+    std::string       cut     = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<objects>\n <object id=\"1\">\n  <cut_id id=\"12345\" check_sum=\"2\" connectors_cnt=\"0\"/>\n </object>\n</objects>\n";
+    const std::string project = make_project(folder, "p.3mf", { { "bracket", { { "bracket.stl", its } }, { on_bed(its, place({ 40, 40, 0 })) } } });
+    const std::string hash    = sha256(read_file(project)), longer = folder.stl("bracket.stl", bracket(60));
+
+    SECTION("the project is open in a running app")
+    {
+        const std::string session = folder.folder("tmp/bamboo_model/Mon_Jan_01/00_00_00#1#1");
+#ifdef _WIN32
+        const long self = long(_getpid());
+#else
+        const long self = long(getpid());
+#endif
+        write_file(session + "/lock.txt", std::to_string(self));
+        write_file(session + "/origin.txt", project);
+        UpdateOptions options = with({ longer });
+        options.temp_folders  = { folder.file("tmp") };
+        const Json result     = update(project, options);
+        CHECK(result["status"] == "refused");
+        CHECK(found(result, "project-open"));
+        InspectOptions look;
+        look.temp_folders = options.temp_folders;
+        CHECK(inspect(project, look)["open"]["open"] == true);
+        // A dead process does not count, another project does not either.
+        write_file(session + "/lock.txt", "99999999");
+        CHECK_FALSE(inspect(project, look)["open"]["open"] == true);
+        write_file(session + "/lock.txt", std::to_string(self));
+        write_file(session + "/origin.txt", project + "x");
+        CHECK_FALSE(inspect(project, look)["open"]["open"] == true);
+    }
+    SECTION("the part was cut")
+    {
+        const std::string other = make_project(folder, "cut.3mf", { { "bracket", { { "bracket.stl", its } }, { on_bed(its, place({ 40, 40, 0 })) } } }, { { "Metadata/cut_information.xml", cut } });
+        const Json        result = update(other, with({ longer }));
+        CHECK(result["status"] == "refused");
+        CHECK(found(result, "cut-part"));
+    }
+    SECTION("the new mesh is another part")
+    {
+        // Turned by 90 degrees and in inches.
+        const auto mesh = GENERATE(block({ 0, 0, 0 }, { 300, 2, 2 }), bracket(40.f / 25.4f, 10.f / 25.4f));
+        const Json result = update(project, with({ folder.stl("bracket.stl", mesh) }));
+        CHECK(result["status"] == "refused");
+        CHECK(found(result, "different-part"));
+    }
+    SECTION("the edit is too large, unless the policy allows it")
+    {
+        UpdateOptions options = with({ folder.stl("bracket.stl", bracket(60, 14)) });
+        CHECK(found(update(project, options), "different-part"));
+        options.policy.min_fit = 0.4;
+        options.dry_run        = true;
+        CHECK(update(project, options)["status"] == "planned");
+    }
+    SECTION("there is no such part") { CHECK_THROWS_AS(update(project, with({ folder.stl("other.stl", its) })), Error); }
+    SECTION("the project is broken")
+    {
+        write_file(project, "PK nothing");
+        CHECK_THROWS_AS(update(project, with({ longer })), Error);
+        write_file(project, "");
+        CHECK_THROWS_AS(update(project, with({ longer })), Error);
+        return;
+    }
+    CHECK(sha256(read_file(project)) == hash);
+    for (boost::filesystem::directory_iterator it(folder.file("")), end; it != end; ++it)
+        CHECK(it->path().string().find("onslicer-tmp") == std::string::npos);
+}
+
+TEST_CASE("Selecting parts, extra data and sliced results", "[onslicer][update]")
+{
+    const Folder      folder;
+    const auto        before = bracket(), after = bracket(60);
+    const std::string project = make_project(folder, "p.3mf", { { "a", { { "same.stl", before } }, { on_bed(before, place({ 40, 40, 0 })) } }, { "b", { { "same.stl", before } }, { on_bed(before, place({ 40, 120, 0 })) } } },
+                                             { { "Metadata/plate_1.gcode", "G1" }, { "Metadata/plate_1.gcode.md5", "x" }, { "Metadata/plate_1.png", "png" } });
+    UpdateOptions options;
+    options.replacements              = { { folder.stl("whatever.stl", after), "guid:GUID-b-0" } };
+    options.extras.link_data          = "{\"schema\": \"onslicer.link/1\"}";
+    options.extras.metadata           = { { "OnslicerProjectId", "p_1 <&>" }, { "Title", "new" } };
+    options.extras.auxiliaries        = { { ".recut/a.bin", std::string("a\0b", 3) } };
+    const Json result                 = update(project, options);
+    REQUIRE(result["status"] == "written");
+    CHECK(found(result, "stale-gcode"));
+    CHECK(found(result, "stale-thumbnails"));
+    const Project is(project);
+    CHECK_FALSE(is.zip().has("Metadata/plate_1.gcode"));
+    CHECK_FALSE(is.zip().has("Metadata/plate_1.gcode.md5"));
+    CHECK(is.zip().read(LinkDataEntry) == options.extras.link_data);
+    CHECK(is.zip().read("Auxiliaries/.recut/a.bin") == std::string("a\0b", 3));
+    CHECK(is.metadata("OnslicerProjectId") == "p_1 <&>");
+    CHECK(is.metadata("Title") == "new");
+    CHECK(is.objects()[0].parts[0].setting("source_file")->value == "same.stl");
+    CHECK(is.objects()[1].parts[0].setting("source_file")->value == "whatever.stl");
+    CHECK(is.objects()[1].parts[0].name == "same.stl");
+    CHECK(changed_entries(result["backup"], project) == std::vector<std::string>{ "+Auxiliaries/.recut/a.bin", "+Auxiliaries/Onshape/link.json", "+Auxiliaries/Onshape/sources/whatever.stl", "-Metadata/plate_1.gcode", "-Metadata/plate_1.gcode.md5", Root, "3D/Objects/object_2.model", Config });
+
+    // Only link data, no mesh.
+    UpdateOptions links;
+    links.extras.link_data = "{}";
+    const std::string mesh = is.zip().read("3D/Objects/object_2.model");
+    CHECK(update(project, links)["status"] == "written");
+    CHECK(Project(project).zip().read(LinkDataEntry) == "{}");
+    CHECK(Project(project).zip().read("3D/Objects/object_2.model") == mesh);
+    links.extras.link_data = "{";
+    CHECK_THROWS_AS(update(project, links), Error);
+    links.extras.link_data   = "{}";
+    links.extras.auxiliaries = { { "../x", "y" } };
+    CHECK_THROWS_AS(update(project, links), Error);
+}
+
+TEST_CASE("Backups are kept up to a number and links stay links", "[onslicer][update]")
+{
+    const Folder      folder;
+    const auto        its     = bracket();
+    const std::string project = make_project(folder, "p.3mf", { { "bracket", { { "bracket.stl", its } }, { on_bed(its, place({ 40, 40, 0 })) } } });
+    const std::string backups = folder.folder("backups");
+    write_file(backups + "/p.mine.3mf", "x");
+    write_file(backups + "/pq.20200101T000000Z-00.3mf", "x");
+    std::string path = project;
+#ifndef _WIN32
+    path = folder.file("link.3mf");
+    boost::filesystem::create_symlink(project, path);
+    boost::filesystem::permissions(project, boost::filesystem::owner_read | boost::filesystem::owner_write);
+#endif
+    for (int i = 0; i < 4; ++i) {
+        UpdateOptions options       = with({ folder.stl("bracket.stl", bracket(float(41 + i))) });
+        options.backup_folder       = backups;
+        options.policy.keep_backups = 2;
+        REQUIRE(update(path, options)["status"] == "written");
+    }
+    size_t count = 0;
+    for (boost::filesystem::directory_iterator it(backups), end; it != end; ++it)
+        ++count;
+    CHECK(count == 4); // two of ours, two of others
+#ifndef _WIN32
+    CHECK(boost::filesystem::is_symlink(path));
+    CHECK(boost::filesystem::status(project).permissions() == (boost::filesystem::owner_read | boost::filesystem::owner_write));
+#endif
+    // Someone saved in the meantime.
+    write_file(folder.file("finished"), "new");
+    const std::string now = sha256(read_file(project));
+    CHECK_THROWS_AS(replace_project(folder.file("finished"), project, std::string(64, '0'), {}), Error);
+    CHECK(sha256(read_file(project)) == now);
+}
