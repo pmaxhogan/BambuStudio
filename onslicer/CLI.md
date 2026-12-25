@@ -8,7 +8,7 @@ What came with version 2 is marked (2), what came with version 3 is marked (3).
 
 - **Every JSON result starts with the field `contract`** (3), errors too. Results of versions 1 and 2 do not have it.
 - `onslicer-cli --version` prints `contract` and, since version 3, `features`, a list of names:
-  `{"contract": 3, "features": ["add", "one-object", "reading", "strip", "when-unsure"]}`
+  `{"contract": 3, "features": ["add", "one-object", "reading", "split", "strip", "when-unsure"]}`
 - `onslicer-cli --supports <feature>` (3) prints `contract`, `feature` and `supported`. Exit code 0 means yes, any other one no: this version
   ends with 1 for a name that it does not know, and older versions end with 2, because they do not know the option.
 
@@ -19,6 +19,7 @@ What came with version 2 is marked (2), what came with version 3 is marked (3).
 | 2 | `--one-object` | one-object |
 | 2 | `--when-unsure`, `cuts[]`, `skipped[]`, `readings[]`, exit code 4 about "unsure" | when-unsure |
 | 3 | `--reading`, `selectable` in `readings[]`, finding `cut-reading-chosen` | reading |
+| 3 | `update` of parts that the app split into their bodies and recorded, see "Parts that were split" | split |
 | 3 | `strip` | strip |
 | 3 | `contract` in every result, `features`, `--supports` | - (always, from 3 on) |
 
@@ -96,7 +97,9 @@ Other reasons still stop the update of a part that is named by guid:
 |---|---|---|
 | moved-in-file, cut-part-moved | 4 | it was moved inside its file, see `--when-moved` |
 | cut-inferred-ambiguous | 4 | an old cut can be read in several ways, see `--when-unsure` |
-| split-part | 3 | a body that the app split off cannot be updated yet |
+| split-part | 3 | a body that the app split off, without a record of it, cannot be updated yet |
+| cut-body-added | 3 | (3) the new file has a new body, which would have to become a part of the split object; update the project in the app |
+| cut-body-ambiguous, cut-bodies-merged | 3 | (3) equal bodies moved and cannot be told apart, or the bodies of two parts are one now |
 | cut-part, cut-record-unreadable | 3 | it is a piece, and nobody knows of which cut; for the first one give the old file with `--old-part` |
 | center-unverified, old-mesh-differs | 3 | cannot prove where the old mesh was in its file, or the given old file is not the one in the project |
 | nested-part | 3 | components inside of components |
@@ -108,6 +111,20 @@ Other reasons still stop the update of a part that is named by guid:
 With every other way to name a part, a large change is refused, because the file may be a wrong one: `different-part`, or
 `cut-another-part` for a cut. When one call names some cut parts by guid and others in another way, this strict rule
 holds for all cut parts of the call.
+
+## Parts that were split (3)
+
+"Split to parts" and "split to objects" in the app make a part of each separate body of a mesh. The fork records that like a cut, and
+`update` treats such parts like pieces of a cut: they are in `cuts[]`, have the action cut, and need one `--part` for one of them.
+Each part gets its own body of the new file.
+
+- The body is gone: the part stays as it is, warning `cut-body-gone`. When that is so for all parts that are left, exit 3.
+- The body moved while others did not: parts of one object move along, an object of its own stays on the plate. Warning `cut-body-moved`.
+- The file has a new body: exit 3, `cut-body-added`, when the parts are in one object. When they are objects of their own, the body is
+  left out with the warning `cut-body-left-out`, once.
+- All bodies moved together: the parts stay on the plate. There is no question about it unless one of them was cut, too.
+
+A split without a record, for example one that the official app made, is still refused: `split-part`.
 
 ## Options
 

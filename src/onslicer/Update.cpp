@@ -449,6 +449,8 @@ private:
         if (m_cuts.refused || m_cuts.asks || (m_record.present && !m_record.readable))
             return; // there are no pieces to look at
         for (const SelectedPiece &s : m_selected_pieces) {
+            if (m_cuts.kept.count({ s.object, s.part }))
+                continue; // see cut-body-gone
             const auto solid = std::find_if(m_cuts.solids.begin(), m_cuts.solids.end(), [&s](const CutSummary &c) { return c.file == s.file; });
             if (solid != m_cuts.solids.end() && solid->details["size_after"].is_null()) {
                 m_findings.add("cut-piece-empty", "the changed part could not be matched to the cut part, so there is nothing to cut", part_ref(object(s.object), s.part));

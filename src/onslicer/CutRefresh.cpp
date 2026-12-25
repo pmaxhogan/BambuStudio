@@ -65,6 +65,7 @@ Recut::Options options_of(const Policy &policy)
     out.new_bodies              = policy.cut_new_bodies == "keep" ? Recut::NewBodyPolicy::Keep : policy.cut_new_bodies == "drop" ? Recut::NewBodyPolicy::Drop : Recut::NewBodyPolicy::Auto;
     // The re-cut code decides how bad something is. Here are only the answers to its questions, and what the caller sets.
     out.levels[Recut::Reason::PartMoved] = Recut::Level::Silent; // the question is asked in refresh_cuts()
+    out.levels[Recut::Reason::BodyAdded] = Recut::Level::Refuse; // the project would need a new part
     // Without an answer both doubts are a question, also when one reading of an old cut is likely.
     for (const Recut::Reason reason : Doubts)
         out.levels[reason] = policy.unsure == "apply" ? Recut::Level::Warn : Recut::Level::Ask;
@@ -280,11 +281,13 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
         }
     }
     out.unchanged        = plan.has(Recut::Reason::Unchanged);
-    const bool ask_moved = policy.moved == "ask" && plan.has(Recut::Reason::PartMoved);
+    // Without a cut there is no plane, and the parts stay on the plate. Then the level is lower.
+    const auto is_question = [&policy](const Recut::Finding &f) { return policy.moved == "ask" && f.reason == Recut::Reason::PartMoved && f.level == Recut::Level::Ask; };
+    const bool ask_moved   = std::any_of(plan.findings.begin(), plan.findings.end(), is_question);
     out.asks             = ask_moved || plan.level == Recut::Level::Ask;
     for (const Recut::Finding &f : plan.findings) {
         // Only what the question is about. When the plan is refused, there is none.
-        if (ask_moved ? f.reason != Recut::Reason::PartMoved : out.asks && f.level != Recut::Level::Ask)
+        if (ask_moved ? !is_question(f) : out.asks && f.level != Recut::Level::Ask)
             continue;
         if (f.reason == Recut::Reason::Unchanged || f.reason == Recut::Reason::NothingToRefresh)
             continue; // the caller sees that from the pieces
@@ -295,6 +298,8 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
             details["file"] = recipe.journal.solids[size_t(f.solid)].file;
         if (!f.object_name.empty())
             details["piece"] = f.object_name;
+        if (!f.part_name.empty())
+            details["part"] = f.part_name;
         if (f.value != 0. || f.limit != 0.)
             details.update(Json{ { "value", f.value }, { "limit", f.limit } });
         if (f.connector >= 0)
@@ -303,6 +308,8 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
         for (const Recut::SolidPlan &solid : plan.solids)
             if (moved && solid.solid == f.solid && solid.moved) {
                 details["by"] = to_json(*solid.moved);
+                if (!is_question(f))
+                    continue;
                 out.moved.push_back({ recipe.journal.solids[size_t(f.solid)].file, *solid.moved, {} });
                 for (const Recut::PiecePlan &piece : plan.pieces)
                     if (piece.solid == f.solid)
@@ -312,6 +319,8 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
                                     out.moved.back().pieces.emplace_back(o, v);
             }
         std::string words = f.reason == Recut::Reason::BodyNotFound ? "the changed part could not be matched to the cut part: it cannot be told which body of the new file it is" : Recut::describe(f, plan);
+        if (f.reason == Recut::Reason::BodyAdded)
+            words = "the new mesh file has new separate bodies (" + std::to_string(int(f.value)) + "), which would have to become parts of the object that was split; onslicer-cli cannot add them, so update this project in the app";
         // The one that was taken, by its number in `readings`.
         if (f.reason == Recut::Reason::InferredAmbiguous && !out.asks)
             for (const CutSummary &solid : out.solids)
@@ -327,6 +336,16 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
         return out;
     report_unchecked_connectors(model, project, recipe.journal, plan, findings);
     out.refused = plan.level == Recut::Level::Refuse && !plan.has(Recut::Reason::NothingToRefresh);
+    for (size_t o = 0; o < model.objects.size(); ++o)
+        for (size_t v = 0; v < model.objects[o]->volumes.size(); ++v) {
+            const Recut::Match match = Recut::resolve(recipe.journal, *model.objects[o]->volumes[v]);
+            if (std::any_of(plan.kept.begin(), plan.kept.end(), [&match](const auto &k) { return match.found() && k[0] == match.op && k[1] == match.output; }))
+                out.kept.insert({ o, v });
+        }
+    if (plan.pieces.empty() && !out.kept.empty() && !out.unchanged) {
+        findings.add(cut_code(Recut::Reason::BodyNotFound), "none of the parts in this project has its body in the new mesh file any more, so there is nothing to update");
+        out.refused = true;
+    }
     if (!plan.can_apply())
         return out;
 
@@ -342,7 +361,7 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
             before.back().emplace_back(volume, volume->get_matrix());
     }
     const Recut::ApplyResult applied = Recut::apply_refresh(model, recipe, plan, options);
-    if (!applied.ok || applied.changed.size() != plan.pieces.size())
+    if (!applied.ok || applied.changed.size() != plan.pieces.size() || !applied.extended.empty())
         throw Error(std::string("cannot cut again: ") + (applied.error ? Recut::to_string(*applied.error) : "unexpected result"));
     const Recut::SaveResult saved = Recut::save_recipe(model, recipe);
     if (!saved.ok)
