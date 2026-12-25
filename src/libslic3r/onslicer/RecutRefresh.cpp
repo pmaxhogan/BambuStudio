@@ -563,6 +563,61 @@ void Planner::plan_splits(const SolidPlan &solid, int version, Pieces &old, Piec
                 added.push_back(int(j));
         }
 
+        // Only what is still in the project is worth a word.
+        auto shown = [&](int o) {
+            return std::any_of(live.begin(), live.end(), [&](const Live &l) {
+                for (int a = l.match.op, b = l.match.output; a >= 0;) {
+                    if (a == s && b == o)
+                        return true;
+                    const Input &in = journal.ops[a].inputs[journal.ops[a].outputs[b].input];
+                    a               = in.op;
+                    b               = in.output;
+                }
+                return false;
+            });
+        };
+        if (options.pair_bodies && options.new_bodies != NewBodyPolicy::Drop && !plan.has(Reason::BodyAmbiguous)) {
+            std::vector<int> gone;
+            for (int o = 0; o < n; ++o) {
+                bool in_use = false;
+                for (int copy = o; copy < n; ++copy)
+                    in_use |= first[size_t(copy)] == o && shown(copy);
+                if (in_use && first[size_t(o)] == o && mine[size_t(o)].empty() && !gen_at(o).gone && !gen_at(o).all && !old.chosen({ s, o }).empty())
+                    gone.push_back(o);
+            }
+            auto box_of = [&](int o) {
+                BoundingBoxf3 out;
+                for (int i : old.chosen({ s, o }))
+                    out.merge(used_bounding_box(was[size_t(i)]));
+                return out;
+            };
+            auto pair = [&](size_t g, size_t a, bool likely) {
+                const int o = gone[g], j = added[a];
+                mine[size_t(o)].push_back(j);
+                plan.replaced.push_back({ s, o, box_of(o).size(), used_bounding_box(is[size_t(j)]).size(), likely });
+                gone.erase(gone.begin() + g);
+                added.erase(added.begin() + a);
+            };
+            while (!gone.empty() && !added.empty()) {
+                double best = 0.;
+                size_t g    = 0, a = 0;
+                for (size_t i = 0; i < gone.size(); ++i)
+                    for (size_t k = 0; k < added.size(); ++k)
+                        if (const double v = box_overlap(box_of(gone[i]), used_bounding_box(is[size_t(added[k])])); v > best) {
+                            best = v;
+                            g    = i;
+                            a    = k;
+                        }
+                if (best <= 0. && (gone.size() > 1 || added.size() > 1))
+                    break;
+                pair(g, a, best > 0.);
+            }
+            std::sort(plan.replaced.begin(), plan.replaced.end(), [](const ReplacedBody &a, const ReplacedBody &b) { return std::tie(a.op, a.output) < std::tie(b.op, b.output); });
+            for (const ReplacedBody &r : plan.replaced)
+                if (r.op == s)
+                    find(Reason::BodyReplaced, solid.solid, s, r.output);
+        }
+
         auto solids_in = [](const std::vector<indexed_triangle_set> &shells, const std::vector<int> &of) {
             return std::count_if(of.begin(), of.end(), [&shells](int i) { return mesh_volume(shells[size_t(i)]) > 0.; });
         };
@@ -590,16 +645,7 @@ void Planner::plan_splits(const SolidPlan &solid, int version, Pieces &old, Piec
                 p.gen.fp = fingerprint(translated(*mesh, -p.gen.c));
             }
             plan.splits.push_back(std::move(p));
-            // Only what is still in the project is worth a word.
-            bool shown = false;
-            for (const Live &l : live)
-                for (int a = l.match.op, b = l.match.output; a >= 0;) {
-                    shown |= a == s && b == o;
-                    const Input &in = journal.ops[a].inputs[journal.ops[a].outputs[b].input];
-                    a               = in.op;
-                    b               = in.output;
-                }
-            if (!shown || gen.all)
+            if (!shown(o) || gen.all)
                 continue;
             const std::vector<int> &before = old.chosen({ s, o });
             if (m.empty()) {
