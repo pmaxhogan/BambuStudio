@@ -224,7 +224,7 @@ json add_parts(Plater &plater, const HostMessage &message)
                                             [&plater](const std::string &id) { return !find_link(plater, id).empty(); });
             if (message.one_object.empty()) {
                 for (; at < models.size(); ++at)
-                    if (!set_link(plater, message.parts[at].link.dump(), add_objects(plater, { models[at].objects.front() }, {}, message.parts[at].copies), error))
+                    if (!set_link(plater, entries[at], add_objects(plater, { models[at].objects.front() }, {}, message.parts[at].copies), error))
                         break;
             } else {
                 std::vector<const ModelObject *> parts;
@@ -232,7 +232,7 @@ json add_parts(Plater &plater, const HostMessage &message)
                     parts.push_back(model.objects.front());
                 const std::vector<size_t> objects = add_objects(plater, parts, message.one_object, message.parts.front().copies);
                 for (; at < models.size(); ++at)
-                    if (!set_link(plater, message.parts[at].link.dump(), objects, error))
+                    if (!set_link(plater, entries[at], objects, error))
                         break;
             }
         } catch (const std::exception &problem) {
