@@ -53,6 +53,7 @@ enum class Reason {
     AnotherPart,          // too little of the surface is where it was: other part, frame or unit
     SurfaceChanged,       // still the same part, but much of its surface is not where it was
     PartMoved,            // the part moved in its file; level Ask as long as Options::moved_part is Ask
+    PartGrew,             // looks like a move by `value` mm, but some of it stayed: taken as growth, the cut stays in place
     NewBodies,            // the file has bodies that the old solid did not have
     BodyMissing,          // a body of the old solid is gone
     SourceNotClosed,      // the new solid has open edges
@@ -198,6 +199,7 @@ struct Journal
     int                schema { CurrentSchema };
     std::vector<Solid> solids;
     std::vector<Op>    ops;
+    std::string        id;                                       // random, tells projects apart; copies share it
 };
 // Everything a project stores. `solids` holds the exact meshes that were cut, in CAD coordinates, by content id.
 struct Recipe
@@ -352,12 +354,20 @@ struct DroppedConnector
     size_t   object { 0 }, volume { 0 };                        // indices in the model that was planned
     size_t   finding { 0 };                                     // index in RefreshPlan::findings
 };
+// A connector that the project still has, next to the pieces that are refreshed.
+struct ConnectorPlan
+{
+    int         op { -1 }, connector { -1 };
+    std::string name;                                           // of its volume, "Connector-1"
+    bool        dropped { false };
+};
 struct RefreshPlan
 {
     Level                  level { Level::Silent };             // highest level of all findings
     std::vector<Finding>   findings;
     std::vector<SolidPlan> solids;                              // empty when nothing changed
     std::vector<PiecePlan> pieces;
+    std::vector<ConnectorPlan>    connectors;
     std::vector<DroppedConnector> dropped;
     std::string            journal;                             // the journal this was planned with
     bool has(Reason reason) const;
@@ -366,7 +376,8 @@ struct RefreshPlan
 
 // The whole part moved in its file, edited or not: the displacement that puts clearly more of the old surface on the
 // new one than no displacement does. Nothing for a part that only grew. Also works for parts that were never cut.
-std::optional<Vec3d> frame_shift(const indexed_triangle_set &old_solid, const indexed_triangle_set &new_file, const Options &options = {});
+// `grew` is set to a displacement that was found and rejected because of that.
+std::optional<Vec3d> frame_shift(const indexed_triangle_set &old_solid, const indexed_triangle_set &new_file, const Options &options = {}, std::optional<Vec3d> *grew = nullptr);
 
 // Changes nothing. Plans every recorded solid that comes from one of `files`; the others are left alone.
 // A plan with level Ask or Refuse still has all pieces that could be computed, for a preview.

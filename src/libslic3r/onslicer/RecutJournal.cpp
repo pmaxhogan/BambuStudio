@@ -30,6 +30,7 @@ const char *to_string(Reason reason)
     case Reason::AnotherPart: return "another-part";
     case Reason::SurfaceChanged: return "surface-changed";
     case Reason::PartMoved: return "part-moved";
+    case Reason::PartGrew: return "part-grew";
     case Reason::NewBodies: return "new-bodies";
     case Reason::BodyMissing: return "body-missing";
     case Reason::SourceNotClosed: return "source-not-closed";
@@ -53,6 +54,7 @@ Level default_level(Reason reason)
 {
     switch (reason) {
     case Reason::Unchanged:
+    case Reason::PartGrew:
     case Reason::StockCutBroken: return Level::Silent;
     case Reason::AnchorUndecided:
     case Reason::InferredCut:
@@ -156,7 +158,10 @@ std::string to_json(const Journal &journal)
     }
     // These three can only occur inside JSON strings, where the \u form means the same.
     std::string out;
-    for (char ch : json({ { "schema", journal.schema }, { "solids", solids }, { "ops", ops } }).dump(-1, ' ', true, json::error_handler_t::replace)) {
+    json        root = { { "schema", journal.schema }, { "solids", solids }, { "ops", ops } };
+    if (!journal.id.empty())
+        root["id"] = journal.id;
+    for (char ch : root.dump(-1, ' ', true, json::error_handler_t::replace)) {
         switch (ch) {
         case '&': out += "\\u0026"; break;
         case '<': out += "\\u003c"; break;
@@ -173,6 +178,7 @@ std::optional<Journal> from_json(const std::string &text)
         const json root = json::parse(text);
         Journal    journal;
         journal.schema = root.at("schema").get<int>();
+        journal.id     = root.value("id", "");
         if (journal.schema < 1 || journal.schema > Journal::CurrentSchema)
             return std::nullopt;
         for (const json &j : root.at("solids")) {

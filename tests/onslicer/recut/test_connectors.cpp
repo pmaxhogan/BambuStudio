@@ -1,6 +1,8 @@
 // Connectors next to a refreshed solid.
 #include "recut_utils.hpp"
 
+#include "libslic3r/onslicer/RecutReload.hpp"
+
 #include <cstdio>
 
 using namespace RecutTest;
@@ -197,7 +199,15 @@ TEST_CASE("A connector that no longer fits is removed from both pieces, the othe
                 CHECK(plan.findings[d.finding].connector == 1);
                 CHECK(project.model.objects[d.object]->volumes[d.volume]->id() == d.volume_id);
             }
-            CHECK(CR::describe(plan.findings[plan.dropped[0].finding], plan).find("Connector 2 ") == 0);
+            CHECK(CR::describe(plan.findings[plan.dropped[0].finding], plan).find("Connector-2 ") == 0);
+            REQUIRE(plan.connectors.size() == 2);
+            CHECK(plan.connectors[0].name == "Connector-1");
+            CHECK_FALSE(plan.connectors[0].dropped);
+            CHECK(plan.connectors[1].dropped);
+            const std::string text = CR::question(plan, project.recipe).text;
+            CHECK(text.find("without their connectors") != std::string::npos);
+            CHECK(text.find("Connectors kept: Connector-1\nConnectors removed: Connector-2\n") != std::string::npos);
+            CHECK(CR::report(plan, project.recipe).find("Connectors removed: Connector-2.") != std::string::npos);
 
             std::vector<Transform3d> poses;
             for (const ModelObject *o : pieces)

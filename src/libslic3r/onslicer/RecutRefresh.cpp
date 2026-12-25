@@ -75,6 +75,17 @@ struct Planner
 
     void plan_file(const std::string &name, const indexed_triangle_set &given);
     void plan_pieces(const SolidPlan &solid);
+    // The version that the pieces were made from. The record is ahead of them when a refresh was undone by a program
+    // that knows nothing about it. A piece that a refresh did not change passes for the newer version, so the oldest
+    // of all pieces counts.
+    int current_version(int solid) const
+    {
+        int version = int(recipe.journal.solids[solid].versions.size()) - 1;
+        for (const Live &l : live)
+            if (l.match.found() && root_solid(recipe.journal, l.match.op, l.match.output) == solid)
+                version = std::min(version, recipe.journal.ops[l.match.op].outputs[l.match.output].gens[l.match.generation].version);
+        return version;
+    }
     void judge(const PieceSignals &s, int solid, int op, int output, bool is_live);
     void judge_connectors(int solid);
     std::vector<DroppedConnector> connector_volumes(int op, int connector) const;
@@ -95,18 +106,19 @@ void Planner::plan_file(const std::string &name, const indexed_triangle_set &giv
         return;
     const indexed_triangle_set file = normalized(given);
 
-    std::optional<Vec3d>  moved;
+    std::optional<Vec3d>  moved, grew;
     std::set<std::string> ids;
     indexed_triangle_set  all_old;
     for (int i : solids)
-        if (const SolidVersion &v = journal.solids[i].versions.back(); mesh_of(v) && ids.insert(v.id).second)
+        if (const SolidVersion &v = journal.solids[i].versions[current_version(i)]; mesh_of(v) && ids.insert(v.id).second)
             its_merge(all_old, *mesh_of(v));
     if (ids.count(content_id(file)) == 0)
-        moved = frame_shift(all_old, file, options);
+        moved = frame_shift(all_old, file, options, &grew);
 
     for (int i : solids) {
         const Solid &       solid = journal.solids[i];
-        const SolidVersion &last  = solid.versions.back();
+        const int           at    = current_version(i);
+        const SolidVersion &last  = solid.versions[at];
         SolidPlan           next;
         next.solid  = i;
         next.moved  = moved;
@@ -142,7 +154,7 @@ void Planner::plan_file(const std::string &name, const indexed_triangle_set &giv
             const bool same = content_id(next.mesh) == last.id && next.follow == last.follow &&
                               std::all_of(live.begin(), live.end(), [&](const Live &l) {
                                   return !l.match.found() || root_solid(journal, l.match.op, l.match.output) != i ||
-                                         journal.ops[l.match.op].outputs[l.match.output].gens[l.match.generation].version == int(solid.versions.size()) - 1;
+                                         journal.ops[l.match.op].outputs[l.match.output].gens[l.match.generation].version == at;
                               });
             if (same) {
                 find(Reason::Unchanged, i);
@@ -150,6 +162,8 @@ void Planner::plan_file(const std::string &name, const indexed_triangle_set &giv
             }
             if (moved)
                 find(Reason::PartMoved, i, -1, -1, moved->norm(), 0., options.moved_part == MovedPart::Ask ? std::optional<Level>(Level::Ask) : std::nullopt);
+            if (grew)
+                find(Reason::PartGrew, i, -1, -1, grew->norm());
             if (its_num_open_edges(next.mesh) > 0 && its_num_open_edges(*stored) == 0)
                 find(Reason::SourceNotClosed, i, -1, -1, double(its_num_open_edges(next.mesh)));
         } else {
@@ -318,13 +332,19 @@ void Planner::judge_connectors(int solid)
     for (const auto &[key, fit] : connector_fit) {
         const auto [op, connector] = key;
         const bool drop = fit.is < 0. && fit.was >= 0.;
-        if (!drop && !(fit.is < options.min_connector_clearance && fit.is < fit.was - 0.05))
-            continue;
         // It may be gone already: deleted by the user, or by an earlier refresh.
         std::vector<DroppedConnector> volumes = connector_volumes(op, connector);
         if (volumes.empty())
             continue;
+        std::string name = model.objects[volumes.front().object]->volumes[volumes.front().volume]->name;
+        if (name.size() > 2 && recipe.journal.ops[op].connectors[connector].type == int(CutConnectorType::Dowel))
+            if (const std::string end = name.substr(name.size() - 2); end == "_A" || end == "_B") // halves of the hole
+                name.resize(name.size() - 2);
+        if (std::none_of(plan.connectors.begin(), plan.connectors.end(), [op = op, connector = connector](const ConnectorPlan &c) { return c.op == op && c.connector == connector; }))
+            plan.connectors.push_back({ op, connector, name, drop });
         if (!drop) {
+            if (fit.is >= options.min_connector_clearance || fit.is >= fit.was - 0.05)
+                continue;
             find(Reason::ConnectorNearEdge, solid, op, fit.output, fit.is, options.min_connector_clearance, {}, connector);
             continue;
         }

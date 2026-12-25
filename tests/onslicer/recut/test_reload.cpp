@@ -86,6 +86,91 @@ TEST_CASE("Names of source files", "[reload]")
     CHECK(CR::file_name_of("a.stl~") == "a.stl~");
 }
 
+TEST_CASE("Where a source is read from", "[reload][files]")
+{
+    Folder            dir;
+    const std::string original = dir.write("a/part.stl", block(40.)), copy = dir.write("b/part.stl", block(44.));
+    const std::string in_a = (dir.path / "a" / "one.3mf").string(), in_b = (dir.path / "b" / "one.3mf").string(), in_c = (dir.path / "c" / "one.3mf").string();
+    fs::create_directories(dir.path / "c");
+
+    // A copied project folder, or another project with a source of the same name: each reads its own file.
+    CHECK(CR::find_source_file(in_a, "part.stl", copy).path == original);
+    CHECK(CR::find_source_file(in_b, "part.stl", original).path == copy);
+    CHECK(CR::find_source_file(in_b, "part.stl", original).beside);
+    CHECK(CR::find_source_file(in_b, "part.stl~2", original).path == copy);
+
+    // Its own file is gone: the remembered one, marked as coming from elsewhere.
+    const CR::SourcePath far = CR::find_source_file(in_c, "part.stl", original);
+    CHECK(far.path == original);
+    CHECK_FALSE(far.beside);
+    CHECK_FALSE(CR::find_source_file("", "part.stl", original).beside); // a project that was never saved
+
+    CHECK(CR::find_source_file(in_c, "part.stl").path.empty());
+    CHECK(CR::find_source_file(in_c, "part.stl", (dir.path / "gone.stl").string()).path.empty());
+    // A bare name depends on the folder that the program was started in.
+    const fs::path before = fs::current_path();
+    fs::current_path(dir.path / "a");
+    CHECK(CR::find_source_file(in_c, "part.stl", "part.stl").path.empty());
+    fs::current_path(before);
+}
+
+TEST_CASE("A file from elsewhere is never applied without a question", "[reload][files]")
+{
+    Folder            dir;
+    App               app;
+    const std::string path = dir.write("part.stl", block(40.));
+    app.cut(app.import(path), 2.);
+    dir.write("part.stl", block(43.));
+    const CR::RefreshPlan plan = app.plan("part.stl", path);
+    REQUIRE(plan.level == Level::Silent);
+    CHECK(CR::question(plan, app.recipe).ask == Ask::Apply);
+    CHECK(CR::question(plan, app.recipe, { { "part.stl", { path, true } } }).ask == Ask::Apply);
+    const CR::Question q = CR::question(plan, app.recipe, { { "part.stl", { path, false } } });
+    CHECK(q.ask == Ask::Confirm);
+    CHECK(q.text.find("part.stl is not in the folder of this project. This file is used: " + path) != std::string::npos);
+    CHECK(q.text.find("part.stl_A: ") != std::string::npos);
+    // The other questions name it as well.
+    dir.write("part.stl", block(100., 45.));
+    CHECK(CR::question(app.plan("part.stl", path), app.recipe, { { "part.stl", { path, false } } }).text.find(path) != std::string::npos);
+    dir.write("part.stl", moved(block(40.), Vec3d(0., 0., 5.)));
+    CHECK(CR::choice(app.plan("part.stl", path), app.plan("part.stl", path), app.recipe, { { "part.stl", { path, false } } }).moved.find(path) != std::string::npos);
+}
+
+TEST_CASE("Reload, undo, reload: the same question as the first time", "[reload][undo]")
+{
+    Folder            dir;
+    App               app;
+    const std::string path  = dir.write("part.stl", block(40.));
+    const auto        live  = app.cut(app.import(path), 2.);
+    struct Before { ModelVolume *volume; TriangleMesh mesh; Transform3d matrix; Vec3d offset; };
+    std::vector<Before> pieces;
+    for (ModelObject *o : live)
+        for (ModelVolume *v : o->volumes)
+            pieces.push_back({ v, v->mesh(), v->get_matrix(), v->source.mesh_offset });
+
+    dir.write("part.stl", block(40.) + box({ 80., 0., 0. }, { 90., 10., 10. }));
+    const CR::RefreshPlan first = app.plan("part.stl", path);
+    const CR::Question    asked = CR::question(first, app.recipe);
+    REQUIRE(asked.ask == Ask::Confirm);
+    REQUIRE(CR::apply_refresh(app.model, app.recipe, first).ok);
+    REQUIRE(app.recipe.journal.solids[0].versions.size() == 2);
+
+    // Undo without the record, as in the first builds. The app restores the record, too.
+    for (const Before &b : pieces) {
+        b.volume->set_mesh(b.mesh);
+        b.volume->set_transformation(b.matrix);
+        b.volume->source.mesh_offset = b.offset;
+    }
+    const CR::RefreshPlan second = app.plan("part.stl", path);
+    CHECK(CR::question(second, app.recipe).ask == Ask::Confirm);
+    CHECK(CR::question(second, app.recipe).text == asked.text);
+    REQUIRE(CR::apply_refresh(app.model, app.recipe, second).ok);
+    CHECK(app.plan("part.stl", path).has(Reason::Unchanged));
+    // And back to the file of the cut.
+    dir.write("part.stl", block(40.));
+    CHECK(app.plan("part.stl", path).can_apply());
+}
+
 TEST_CASE("Cut, then reload the untouched file: nothing to do", "[reload]")
 {
     Folder            dir;
@@ -250,6 +335,17 @@ TEST_CASE("What the user is asked", "[reload]")
         CHECK(q.text.find("part.stl: New separate bodies in the file: 1.") != std::string::npos);
         CHECK(q.text.find("before") != std::string::npos);
         CHECK(q.text.find("part.stl_A: ") != std::string::npos);
+    }
+    SECTION("a part that got thicker: no question about a move, but the summary says how it was taken")
+    {
+        dir.write("part.stl", block(40., 45.));
+        CR::Options insist;
+        insist.levels[Reason::AnotherPart] = Level::Warn; // it is more than twice as thick
+        const CR::RefreshPlan plan = app.plan("part.stl", path, insist);
+        CHECK(plan.has(Reason::PartGrew));
+        CHECK(plan.can_apply());
+        CHECK(CR::question(plan, app.recipe).text.find("growing") == std::string::npos);
+        CHECK(CR::report(plan, app.recipe).find("part.stl: The change was taken as the part growing by 25.00 mm") != std::string::npos);
     }
     SECTION("the part moved: two results to choose from")
     {
