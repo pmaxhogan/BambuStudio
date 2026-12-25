@@ -8,7 +8,7 @@
 
 namespace Slic3r { namespace Recut {
 
-const char *to_string(Level level) { return level == Level::Silent ? "silent" : level == Level::Warn ? "warn" : "refuse"; }
+const char *to_string(Level level) { return level == Level::Silent ? "silent" : level == Level::Warn ? "warn" : level == Level::Ask ? "ask" : "refuse"; }
 
 const char *to_string(Reason reason)
 {
@@ -30,6 +30,7 @@ const char *to_string(Reason reason)
     case Reason::AnotherPart: return "another-part";
     case Reason::SurfaceChanged: return "surface-changed";
     case Reason::PartMoved: return "part-moved";
+    case Reason::PartGrew: return "part-grew";
     case Reason::NewBodies: return "new-bodies";
     case Reason::BodyMissing: return "body-missing";
     case Reason::SourceNotClosed: return "source-not-closed";
@@ -45,7 +46,6 @@ const char *to_string(Reason reason)
     case Reason::VolumeChanged: return "volume-changed";
     case Reason::ConnectorSticksOut: return "connector-sticks-out";
     case Reason::ConnectorNearEdge: return "connector-near-edge";
-    case Reason::ConnectorRelocate: return "connector-relocate";
     }
     return "unknown";
 }
@@ -54,6 +54,7 @@ Level default_level(Reason reason)
 {
     switch (reason) {
     case Reason::Unchanged:
+    case Reason::PartGrew:
     case Reason::StockCutBroken: return Level::Silent;
     case Reason::AnchorUndecided:
     case Reason::InferredCut:
@@ -157,7 +158,10 @@ std::string to_json(const Journal &journal)
     }
     // These three can only occur inside JSON strings, where the \u form means the same.
     std::string out;
-    for (char ch : json({ { "schema", journal.schema }, { "solids", solids }, { "ops", ops } }).dump(-1, ' ', true, json::error_handler_t::replace)) {
+    json        root = { { "schema", journal.schema }, { "solids", solids }, { "ops", ops } };
+    if (!journal.id.empty())
+        root["id"] = journal.id;
+    for (char ch : root.dump(-1, ' ', true, json::error_handler_t::replace)) {
         switch (ch) {
         case '&': out += "\\u0026"; break;
         case '<': out += "\\u003c"; break;
@@ -174,6 +178,7 @@ std::optional<Journal> from_json(const std::string &text)
         const json root = json::parse(text);
         Journal    journal;
         journal.schema = root.at("schema").get<int>();
+        journal.id     = root.value("id", "");
         if (journal.schema < 1 || journal.schema > Journal::CurrentSchema)
             return std::nullopt;
         for (const json &j : root.at("solids")) {
@@ -195,7 +200,7 @@ std::optional<Journal> from_json(const std::string &text)
             op.mode   = mode == "planar" ? Mode::Planar : mode == "groove" ? Mode::Groove : Mode::Unsupported;
             op.anchor = anchor == "absolute" ? Anchor::Absolute : anchor == "ask" ? Anchor::Ask : Anchor::Proportional;
             for (const json &n : j.value("notes", json::array()))
-                for (int reason = 0; reason <= int(Reason::ConnectorRelocate); ++reason)
+                for (int reason = 0; reason <= int(Reason::ConnectorNearEdge); ++reason)
                     if (n.get<std::string>() == to_string(Reason(reason)))
                         op.notes.push_back(Reason(reason));
             for (const json &a : j.at("attributes")) {
