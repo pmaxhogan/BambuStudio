@@ -547,7 +547,7 @@ namespace detail {
 		    return closest_point;
 		}
 	};
-
+ // fork edit
 	template<typename IndexedPrimitivesDistancerType, typename Scalar>
     static inline Scalar squared_distance_to_indexed_primitives_recursive(
         IndexedPrimitivesDistancerType	&distancer,
