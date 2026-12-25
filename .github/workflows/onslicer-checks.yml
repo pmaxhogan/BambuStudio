@@ -70,6 +70,8 @@ jobs:
           fi
       - name: Changed upstream files are listed in onslicer/HOOKS.md
         if: success() || failure()
+        env:
+          BEFORE_PUSH: ${{ github.ref == 'refs/heads/onslicer' && github.event.before || '' }}
         run: onslicer/ci/check-hooks.sh HEAD
       - name: Every library in deps/ comes from one fixed version
         if: success() || failure()

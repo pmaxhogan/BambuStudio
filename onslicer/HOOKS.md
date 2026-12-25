@@ -65,7 +65,6 @@ in the settings folder.
 | src/slic3r/GUI/MainFrame.cpp | MainFrame::init_tabpanel | `Onslicer::add_onshape_tab(m_tabpanel);` | The Onshape tab. After the last upstream tab, because upstream finds its tabs by position. |
 | src/slic3r/GUI/MsgDialog.cpp | Newer3mfVersionDialog::get_msg_sizer | `download_url = Onslicer::release_page();` before the link is made | The notice for a project from a newer version: its link opened the vendor's download page. |
 | src/slic3r/GUI/MsgDialog.cpp | Newer3mfVersionDialog::get_btn_sizer | `return (void) wxLaunchDefaultBrowser(Onslicer::release_page());` after `EndModal(wxID_OK)` | The same for its "Update" button. |
-| src/slic3r/GUI/Plater.cpp | include block | `#include "onslicer/RecutGui.hpp"` |  |
 | src/slic3r/GUI/Plater.cpp | Plater::priv::reload_from_disk | `Onslicer::Reload cut_parts(*q, get_selection()); if (cut_parts.done()) return;` | First line. Cuts the new file again for recorded pieces. The normal reload then sees only the other volumes, until the function ends. |
 | src/slic3r/GUI/Plater.cpp | Plater::priv::can_reload_from_disk | `if (Onslicer::can_reload(model, get_selection())) return true;` | First line. Upstream turns the menu item off for cut objects. |
 | src/slic3r/GUI/Plater.cpp | Plater::apply_cut_object_to_model | `Onslicer::record_cut(*this, obj_idx, cut_objects);` | First line, because the function then deletes the object that was cut. |
