@@ -89,6 +89,7 @@ struct CutRefresh
     bool                               unchanged = false; // at least one of the files has the solid that was cut
     std::map<std::string, std::string> metadata;    // of the model
     std::map<std::string, std::string> auxiliaries; // path below Auxiliaries/ -> content
+    std::vector<std::string>           removed;     // entries that the record does not need any more
 };
 // Loads the project with the loader of the app, and cuts again in memory. Nothing is written.
 CutRefresh refresh_cuts(const std::string &path, const Project &project, const std::vector<CutFile> &files, const std::vector<UnrecordedPiece> &unrecorded, const Policy &policy, Findings &findings);

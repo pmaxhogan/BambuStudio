@@ -191,9 +191,14 @@ TEST_CASE("Pieces of a recorded cut are cut again", "[onslicer][cuts]")
     CHECK_FALSE(finding(result, "connectors-unchecked"));
 
     // Only the pieces, the record and the new solid.
-    for (const std::string &entry : changed_entries(result["backup"], project)) {
+    const std::vector<std::string> touched = changed_entries(result["backup"], project);
+    // The new solid takes the place of the old one.
+    const auto solids = [&](char sign) { return std::count_if(touched.begin(), touched.end(), [sign](const std::string &e) { return e[0] == sign; }); };
+    CHECK(solids('+') == 1);
+    CHECK(solids('-') == 1);
+    for (const std::string &entry : touched) {
         INFO(entry);
-        CHECK((entry == "3D/3dmodel.model" || entry == "Metadata/model_settings.config" || entry.rfind("3D/Objects/", 0) == 0 || entry.rfind("+Auxiliaries/.recut/src-", 0) == 0));
+        CHECK((entry == "3D/3dmodel.model" || entry == "Metadata/model_settings.config" || entry.rfind("3D/Objects/", 0) == 0 || entry.rfind("+Auxiliaries/.recut/src-", 0) == 0 || entry.rfind("-Auxiliaries/.recut/src-", 0) == 0));
     }
     // Again: nothing to do. Back to the old mesh: the old pieces.
     CHECK(update(project, options)["status"] == "unchanged");
@@ -576,14 +581,17 @@ TEST_CASE("Three updates of a cut part leave one mesh file", "[onslicer][cuts]")
         const Json        result = update(project, replace(stl, "guid:" + Project(project).objects()[0].parts[0].uuid));
         INFO(result.dump(1));
         REQUIRE(result["status"] == "written");
-        std::vector<std::string> linked;
+        std::vector<std::string> linked, recorded;
         const Json               shown = inspect(project, {});
         for (const Json &a : shown["auxiliaries"]) {
             const std::string name = a["name"];
             if (name.rfind("Auxiliaries/Onshape/src/", 0) == 0)
                 linked.push_back(name);
+            if (name.rfind("Auxiliaries/.recut/", 0) == 0)
+                recorded.push_back(name);
         }
         REQUIRE(linked == std::vector<std::string>{ "Auxiliaries/Onshape/src/l_0.stl" });
+        CHECK(recorded.size() == 1); // the solid that was cut
         CHECK(Project(project).zip().read(linked.front()) == read_file(stl));
     }
 }
