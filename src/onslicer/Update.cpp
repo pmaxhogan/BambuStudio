@@ -358,7 +358,7 @@ private:
             Json ref    = part_ref(object(other.object), other.part);
             ref["guid"] = object(other.object).parts[other.part].uuid;
             ref["link"] = m_links.id(other.link);
-            m_findings.add("same-name-not-linked", "another part has the same name as the linked one, but another shape, so it was not updated: " + ref["name"].get<std::string>(), ref);
+            m_findings.add("same-name-not-linked", "another part has the same name as the linked one, but another shape, so it was not updated", ref);
         }
     }
 
