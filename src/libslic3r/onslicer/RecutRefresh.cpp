@@ -361,7 +361,10 @@ void Planner::plan_file(const std::string &name, const indexed_triangle_set &giv
                     next.fit = std::min({ next.fit, surface_agreement(old, p.mesh, fit_range, cut), surface_agreement(p.mesh, old, fit_range, cut) });
                 }
         }
-        const bool clear = options.same_part && !by_body && mesh_of(last) && (next.fit < options.min_fit || next.changed > options.max_surface_change) &&
+        // One body of a file that is not where it was: it can be another one that was there before, too.
+        const bool elsewhere = !solid.whole_file && mesh_of(last) && !next.mesh.indices.empty() &&
+                               box_overlap(used_bounding_box(translated(*mesh_of(last), moved.value_or(Vec3d::Zero()))), used_bounding_box(next.mesh)) <= 0.2;
+        const bool clear     = options.same_part && !by_body && !elsewhere && mesh_of(last) && (next.fit < options.min_fit || next.changed > options.max_surface_change) &&
                            is_clear_change(translated(*mesh_of(last), moved.value_or(Vec3d::Zero())), next.mesh, options);
         if (const std::optional<Finding> f = judge_change(next.fit, next.changed, clear, options))
             find(f->reason, i, -1, -1, f->value, f->limit, f->level);
