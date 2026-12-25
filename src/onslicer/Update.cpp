@@ -424,7 +424,7 @@ private:
         for (const SelectedPiece &s : m_selected_pieces) {
             const auto solid = std::find_if(m_cuts.solids.begin(), m_cuts.solids.end(), [&s](const CutSummary &c) { return c.file == s.file; });
             if (solid != m_cuts.solids.end() && solid->details["size_after"].is_null()) {
-                m_findings.add("cut-piece-empty", "nothing in the new file was recognized as the part that was cut", part_ref(object(s.object), s.part));
+                m_findings.add("cut-piece-empty", "the changed part could not be matched to the cut part, so there is nothing to cut", part_ref(object(s.object), s.part));
                 continue;
             }
             if (const bool reproduced = !m_cuts.not_reproduced.count({ s.object, s.part }); !piece_at(s.object, s.part) && !(m_cuts.unchanged && reproduced))

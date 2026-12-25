@@ -203,6 +203,10 @@ the same fields of the object itself are null.
 - When a cut was made before there was a record of cuts, its connectors are read off the pieces. A connector that does not
   stand on the cut face any more, because somebody moved it, is not found there and stays. The finding
   `connectors-unchecked` says so.
+- After a very large change of a cut part, the part may not be found in the new file, even when it is the only one there. "apply"
+  is refused then (exit 3, `cut-piece-empty`), and "skip" leaves the part as it is.
+- A move of a part inside its file by less than about half a millimeter can be taken for a change of its shape. Nobody is asked
+  then: a whole part moves on the plate as it did in the file, and the plane of a cut stays where it is in the file.
 - `--add` looks at the boxes of the parts only. It does not leave room for a prime tower, or the larger distance that
   printing by object needs. There can be 36 plates at most.
 
@@ -220,7 +224,7 @@ the same fields of the object itself are null.
 | cut-large-change, cut-inferred-ambiguous | (2) see `decision`, "unsure" |
 | cut-skipped | (2) see `skipped` |
 | cut-another-part | like different-part, for a cut whose part is not named by guid |
-| cut-piece-empty | the cut does not meet the new part any more |
+| cut-piece-empty | the cut does not meet the new part any more, or the part was not found in the new file |
 | plates-moved | (2) a new plate changed the grid of plates, and everything moved along with its plate |
 | loose-object | (2) an object that was on no plate is on a new one now, because the new plate is where it was |
 | too-large | a new part does not fit on any plate |
