@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Merge an upstream stable tag into the current HEAD, for CI and for people.
+# Merge an upstream version tag (stable or pre-release) into the current HEAD, for CI and for people.
 #
 #   onslicer/ci/merge-tag.sh v02.09.03.50
 #
@@ -17,7 +17,7 @@ die() { echo "merge-tag: $*" >&2; exit 2; }
 
 [ $# -eq 1 ] || die "usage: $0 <upstream tag>"
 tag=$1
-[[ $tag =~ ^v[0-9]{2}\.[0-9]{2}\.[0-9]{2}\.[0-9]{2}$ ]] || die "not a stable tag name: $tag"
+[[ $tag =~ ^v[0-9]{2}\.[0-9]{2}\.[0-9]{2}\.[0-9]{2}$ ]] || die "not an upstream version tag: $tag"
 git diff --quiet HEAD -- || die "the work tree has uncommitted changes"
 theirs=$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}") ||
   die "unknown tag $tag; run: git fetch upstream tag $tag"
