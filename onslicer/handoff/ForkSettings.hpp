@@ -1,0 +1,38 @@
+#ifndef onslicer_handoff_ForkSettings_hpp_
+#define onslicer_handoff_ForkSettings_hpp_
+
+// Settings that only this fork has: <data_dir>/onslicer/settings.json. They are not in BambuStudio.conf, because the
+// official app shares that file and rewrites it with what it knew when it started.
+// Each part of the fork has one top-level key. A write keeps everything else that is in the file.
+
+#include <nlohmann/json.hpp>
+
+#include <boost/filesystem/path.hpp>
+
+#include <string>
+
+namespace Slic3r { namespace Onslicer {
+
+class ForkSettings
+{
+public:
+    // `data_dir` is Slic3r::data_dir().
+    explicit ForkSettings(const boost::filesystem::path &data_dir);
+
+    // An empty object when there is no file, no such key, or the file cannot be read.
+    nlohmann::json get(const std::string &section) const;
+    std::string    get(const std::string &section, const std::string &key, const std::string &fallback) const;
+
+    // Reads the file, changes one value and replaces the file in one step. A file that is not JSON is kept as
+    // settings.json.broken. False when nothing was written.
+    bool set(const std::string &section, const std::string &key, const nlohmann::json &value) const;
+
+    const boost::filesystem::path &file() const { return m_file; }
+
+private:
+    boost::filesystem::path m_file;
+};
+
+}} // namespace Slic3r::Onslicer
+
+#endif // onslicer_handoff_ForkSettings_hpp_

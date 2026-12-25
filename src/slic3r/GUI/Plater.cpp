@@ -228,6 +228,7 @@
 
 #include "HelioReleaseNote.hpp"
 #include "libslic3r/Log.hpp"
+#include "onslicer/HandoffActions.hpp" // fork code
 
 using boost::optional;
 namespace fs = boost::filesystem;
@@ -20533,6 +20534,8 @@ void Plater::priv::on_action_print_plate(SimpleEvent&)
 
     if (!wxGetApp().check_send_print_version_policy()) return;
 
+    return Onslicer::send_to(q, false); // fork code
+
     if (q->only_gcode_mode()) {
         if (confirm_send_only_gcode())
             q->send_to_printer();
@@ -20562,6 +20565,7 @@ bool Plater::priv::confirm_send_only_gcode()
 
 void Plater::priv::on_action_send_to_multi_machine(SimpleEvent&)
 {
+    return Onslicer::send_to(q, false); // fork code
     if (!m_send_multi_dlg)
         m_send_multi_dlg = new SendMultiMachinePage(q);
     m_send_multi_dlg->prepare(partplate_list.get_curr_plate_index());
@@ -20629,6 +20633,7 @@ void Plater::priv::do_send_to_multi_app(bool isall)
 
 void Plater::priv::on_action_print_plate_from_sdcard(SimpleEvent&)
 {
+    return Onslicer::explain_no_print(q); // fork code
     if (q != nullptr) {
         BOOST_LOG_TRIVIAL(debug) << "received print plate event\n";
     }
@@ -20645,6 +20650,7 @@ void Plater::priv::on_action_print_plate_from_sdcard(SimpleEvent&)
 bool Plater::show_print_queue_dialog(std::shared_ptr<QueuePrintContext> context, std::function<void()> on_opened)
 {
     if (!context || !p) return false;
+    Onslicer::explain_no_print(this); return false; // fork code
     if (!wxGetApp().check_send_print_version_policy()) return false;
     if (!p->m_select_machine_dlg) p->m_select_machine_dlg = new SelectMachineDialog(p->q);
     if (!p->m_select_machine_dlg->set_queue_print_context(std::move(context))) return false;
@@ -20670,6 +20676,8 @@ int Plater::priv::update_print_required_data(Slic3r::DynamicPrintConfig config, 
 void Plater::priv::on_action_send_to_printer(bool isall)
 {
     if (!wxGetApp().check_send_print_version_policy()) return;
+
+    return Onslicer::send_to(q, isall); // fork code
 
 	if (!m_send_to_sdcard_dlg) m_send_to_sdcard_dlg = new SendToPrinterDialog(q);
     if (isall) {
@@ -20698,6 +20706,8 @@ void Plater::priv::on_action_print_all(SimpleEvent&)
     }
 
     if (!wxGetApp().check_send_print_version_policy()) return;
+
+    return Onslicer::send_to(q, true); // fork code
 
     if (q->only_gcode_mode()) {
         if (confirm_send_only_gcode())
@@ -29465,6 +29475,7 @@ void Plater::reslice_SLA_until_step(SLAPrintObjectStep step, const ModelObject &
 }
 void Plater::send_gcode_legacy(int plate_idx, Export3mfProgressFn proFn)
 {
+    return Onslicer::send_to(this, false); // fork code
     // if physical_printer is selected, send gcode for this printer
     // DynamicPrintConfig* physical_printer_config = wxGetApp().preset_bundle->physical_printers.get_selected_printer_config();
     DynamicPrintConfig* physical_printer_config = &Slic3r::GUI::wxGetApp().preset_bundle->printers.get_edited_preset().config;

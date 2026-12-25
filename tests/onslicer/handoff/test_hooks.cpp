@@ -1,0 +1,129 @@
+// Reads the upstream sources: after a merge, is every way to start a print still rerouted, and is the filament sync
+// still untouched?
+#include <catch2/catch.hpp>
+
+#include <boost/filesystem.hpp>
+#include <boost/filesystem/fstream.hpp>
+
+#include <iterator>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace fs = boost::filesystem;
+
+namespace {
+
+std::string read(const std::string &file)
+{
+    fs::ifstream in(fs::path(ONSLICER_SOURCE_DIR) / "src/slic3r" / file, std::ios::binary);
+    std::string  text((std::istreambuf_iterator<char>(in)), {});
+    INFO(file);
+    REQUIRE_FALSE(text.empty());
+    return text;
+}
+
+// The bodies of all functions whose definition starts a line with `head`.
+std::vector<std::string> bodies(const std::string &text, const std::string &head)
+{
+    std::vector<std::string> out;
+    for (size_t at = text.find("\n" + head); at != std::string::npos; at = text.find("\n" + head, at + 1)) {
+        const size_t open = text.find("\n{", at), end = text.find("\n}", at);
+        if (open != std::string::npos && end != std::string::npos && open < end)
+            out.push_back(text.substr(open, end - open));
+    }
+    return out;
+}
+
+// `hook` comes first, before anything in `later`.
+void check_hook(const std::string &file, const std::string &head, const std::string &hook, const std::string &later, size_t count = 1)
+{
+    INFO(file << ": " << head);
+    const auto found = bodies(read(file), head);
+    REQUIRE(found.size() == count);
+    for (const std::string &body : found) {
+        const size_t at = body.find(hook), action = body.find(later);
+        REQUIRE(at != std::string::npos);
+        REQUIRE(action != std::string::npos); // else upstream changed the function: look at it again
+        CHECK(at < action);
+    }
+}
+
+} // namespace
+
+TEST_CASE("Every action that would print or upload is rerouted", "[handoff][hooks]")
+{
+    const std::string plater = "GUI/Plater.cpp";
+    check_hook(plater, "void Plater::priv::on_action_print_plate(SimpleEvent&)", "return Onslicer::send_to(q, false);", "m_select_machine_dlg");
+    check_hook(plater, "void Plater::priv::on_action_print_all(SimpleEvent&)", "return Onslicer::send_to(q, true);", "m_select_machine_dlg");
+    check_hook(plater, "void Plater::priv::on_action_send_to_printer(bool", "return Onslicer::send_to(q, isall);", "m_send_to_sdcard_dlg");
+    check_hook(plater, "void Plater::priv::on_action_send_to_multi_machine(", "return Onslicer::send_to(q, false);", "m_send_multi_dlg");
+    check_hook(plater, "void Plater::priv::on_action_print_plate_from_sdcard(", "return Onslicer::explain_no_print(q);", "m_select_machine_dlg");
+    check_hook(plater, "bool Plater::show_print_queue_dialog(", "Onslicer::explain_no_print(this); return false;", "m_select_machine_dlg");
+    check_hook(plater, "void Plater::send_gcode_legacy(", "return Onslicer::send_to(this, false);", "PrintHostJob");
+    check_hook("GUI/ExtrusionCalibration.cpp", "void ExtrusionCalibration::on_click_cali(", "return Onslicer::explain_no_print(this);", "command_start_extrusion_cali");
+    check_hook("Utils/CalibUtils.cpp", "void CalibUtils::send_to_print(", "no_print(error_message)) return;", "print_job", 2);
+    check_hook("Utils/CalibUtils.cpp", "void CalibUtils::calib_PA(", "no_print(error_message)) return;", "command_start_pa_calibration");
+    check_hook("Utils/CalibUtils.cpp", "void CalibUtils::calib_flowrate_X1C(", "no_print(error_message)) return;", "command_start_flow_ratio_calibration");
+}
+
+TEST_CASE("The functions that print or upload refuse", "[handoff][hooks]")
+{
+    const std::string agent = "Utils/NetworkAgent.cpp";
+    for (const std::string fn : { "start_print", "start_print_queue_task", "upload_print_queue_content", "start_local_print_with_record", "start_local_print", "start_sdcard_print" })
+        check_hook(agent, "int NetworkAgent::" + fn + "(", "refuse_print(\"" + fn + "\")) return", fn + "_ptr(");
+    check_hook(agent, "int NetworkAgent::start_send_gcode_to_sdcard(", "refuse_upload(\"start_send_gcode_to_sdcard\", params.project_name, bool(update_fn))) return", "start_send_gcode_to_sdcard_ptr(");
+    check_hook("Utils/PrintHost.cpp", "void PrintHostJobQueue::enqueue(", "refuse_print(", "channel_jobs.push");
+    for (const std::string fn : { "command_start_extrusion_cali", "command_start_pa_calibration", "command_start_flow_ratio_calibration" })
+        check_hook("GUI/DeviceManager.cpp", "int MachineObject::" + fn + "(", "refuse_print(", "publish_json");
+
+    // A new function of the plugin with one of these words in its name has to be looked at.
+    const std::string text = read(agent);
+    size_t            starts = 0;
+    for (const std::string head : { "int NetworkAgent::start_", "int NetworkAgent::upload_" })
+        starts += bodies(text, head).size();
+    CHECK(starts == 9); // the seven above, start_subscribe, and start_publish (to the model site)
+}
+
+TEST_CASE("Nothing in the way of reading from the printer is hooked", "[handoff][hooks]")
+{
+    const std::vector<std::pair<std::string, std::string>> untouched = {
+        { "GUI/Plater.cpp", "void Sidebar::sync_ams_list(" },
+        { "GUI/Plater.cpp", "std::map<int, DynamicPrintConfig> Sidebar::build_filament_ams_list(" },
+        { "GUI/DeviceManager.cpp", "int MachineObject::command_request_push_all(" },
+        { "GUI/DeviceManager.cpp", "int MachineObject::publish_json(" },
+        { "GUI/DeviceManager.cpp", "int MachineObject::parse_json(" },
+        { "GUI/DeviceManager.cpp", "int MachineObject::cloud_publish_json(" },
+        { "GUI/DeviceManager.cpp", "int MachineObject::local_publish_json(" },
+        { "Utils/NetworkAgent.cpp", "int NetworkAgent::send_message(" },
+        { "Utils/NetworkAgent.cpp", "int NetworkAgent::send_message_to_printer(" },
+        { "Utils/NetworkAgent.cpp", "int NetworkAgent::connect_printer(" },
+        { "Utils/NetworkAgent.cpp", "bool NetworkAgent::start_discovery(" },
+        { "Utils/NetworkAgent.cpp", "int NetworkAgent::set_user_selected_machine(" },
+    };
+    for (const auto &[file, head] : untouched) {
+        INFO(file << ": " << head);
+        const auto found = bodies(read(file), head);
+        CHECK_FALSE(found.empty());
+        for (const std::string &body : found)
+            CHECK(body.find("Onslicer::") == std::string::npos);
+    }
+}
+
+TEST_CASE("Upstream's version check is off, and the update starts at the end of the exit", "[update][hooks]")
+{
+    const std::string app = "GUI/GUI_App.cpp";
+    check_hook(app, "void GUI_App::check_new_version(", "return Onslicer::check_for_update(by_user != 0);", "Http::get");
+    check_hook(app, "int GUI_App::OnExit()", "Onslicer::finish_update();", "return wxApp::OnExit();");
+    check_hook("GUI/VersionPolicyDialog.cpp", "void VersionPolicyDialog::UpdateByPolicyHits(", "build_html(result.all_hits)", "Onslicer::policy_note()");
+    // The other ways to upstream's windows for a new version are only called from functions that nothing calls now.
+    const std::string text  = read(app);
+    auto              count = [&](const std::string &call) {
+        size_t n = 0;
+        for (size_t at = text.find(call); at != std::string::npos; at = text.find(call, at + 1)) ++n;
+        return n;
+    };
+    CHECK(count("->check_update(") == 1);
+    CHECK(count("request_new_version(") == 3); // the definition, check_update, check_beta_version
+    CHECK(count("enter_force_upgrade()") == 2); // the definition, check_update
+}
