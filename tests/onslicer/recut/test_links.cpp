@@ -714,21 +714,26 @@ struct SplitElsewhere : Stored
         CHECK(parts[2]->name == (how == How::OldObjects ? "c.stl" : "c.stl_3"));
         store();
     }
-    CR::LinkResult update(const indexed_triangle_set &mesh, const std::string &folder = {})
+    CR::LinkResult update(const indexed_triangle_set &mesh, const std::string &folder = {}, const std::string &fresh = {}, const std::vector<CR::LinkUpdate> &more = {})
     {
         std::set<ObjectID>                changed;
-        const std::vector<CR::LinkUpdate> updates { { "l_c", write("c", mesh), "" } };
+        std::vector<CR::LinkUpdate>       updates { { "l_c", write("c", mesh), fresh } };
+        updates.insert(updates.end(), more.begin(), more.end());
         CR::Recipe                        recipe = p.project.recipe;
         const std::vector<ModelVolume *>  marked = CR::record_link_splits(model, recipe, p.links, updates, folder.empty() ? aux : folder);
         std::vector<CR::LinkPlan>         plans  = CR::plan_links(model, recipe, p.links, updates, {}, [](const std::string &path) { return CR::read_source(path); }, folder.empty() ? aux : folder);
-        const CR::LinkResult              r      = CR::apply_links(model, recipe, p.links, std::move(plans), changed, aux).front();
-        if (r.status == LinkStatus::Updated)
-            p.project.recipe = recipe;
-        else
+        // As the program does it.
+        const bool stores = CR::stores_recipe(plans, p.project.recipe.journal, recipe.journal);
+        if (!stores) {
+            recipe = p.project.recipe;
             for (ModelVolume *v : marked)
                 v->set_part_guid("");
-        return r;
+        }
+        results          = CR::apply_links(model, recipe, p.links, std::move(plans), changed, aux);
+        p.project.recipe = recipe;
+        return results.front();
     }
+    std::vector<CR::LinkResult> results;
     std::string state() const
     {
         std::string out = p.links + CR::to_json(p.project.recipe.journal);
@@ -813,6 +818,44 @@ TEST_CASE("A linked part that was split without a record is updated", "[recut][l
     }
 }
 
+TEST_CASE("The record of a split is kept when something needs it", "[recut][links][split]")
+{
+    SplitElsewhere    s(GENERATE(SplitElsewhere::How::Parts, SplitElsewhere::How::Objects));
+    const std::string fresh = entry("l_c", "c.stl", "m9").dump();
+    auto              pieces = [&s] { return json::parse(s.p.links)["links"].back()["bind"]["pieces"].size(); };
+    SECTION("a newer revision with the same mesh names the parts")
+    {
+        const CR::LinkResult r = s.update(SplitElsewhere::three(20.), {}, fresh);
+        CHECK(r.status == LinkStatus::Unchanged);
+        CHECK(s.p.project.recipe.journal.ops.back().outputs.size() == 3);
+        CHECK(pieces() == 3);
+        const CR::LinkResult next = s.update(SplitElsewhere::three(24.));
+        INFO(next.message);
+        CHECK(next.status == LinkStatus::Updated);
+        CHECK(height(*s.parts[0]) == Approx(24.));
+    }
+    SECTION("another link of the call is updated, this one is not")
+    {
+        const size_t         ops = s.p.project.recipe.journal.ops.size();
+        const CR::LinkResult r   = s.update(SplitElsewhere::three(20.), {}, {}, { { "l_b", s.write("b", block(42.)), "" } });
+        CHECK(r.status == LinkStatus::Unchanged);
+        CHECK(s.results[1].status == LinkStatus::Updated);
+        CHECK(s.p.project.recipe.journal.ops.size() == ops + 1);
+        for (const ModelVolume *v : s.parts)
+            CHECK_FALSE(v->part_guid().empty());
+        CHECK(s.update(SplitElsewhere::three(24.)).status == LinkStatus::Updated);
+        CHECK(height(*s.parts[0]) == Approx(24.));
+    }
+    SECTION("another link of the call is refused")
+    {
+        const std::string before = s.state();
+        const CR::LinkResult r   = s.update(SplitElsewhere::three(20.), {}, {}, { { "l_b", "/nowhere/b.stl", "" } });
+        CHECK(r.status == LinkStatus::Unchanged);
+        CHECK(s.results[1].status == LinkStatus::Failed);
+        CHECK(s.state() == before);
+    }
+}
+
 TEST_CASE("Parts with other names next to a split without a record", "[recut][links][split]")
 {
     SECTION("a renamed part of the same object")
@@ -846,7 +889,7 @@ TEST_CASE("Parts with other names next to a split without a record", "[recut][li
             const CR::LinkResult r      = s.update(two(34.));
             INFO(r.message);
             CHECK(r.status == LinkStatus::Refused);
-            CHECK(r.code == CR::SplitNotRecorded);
+            CHECK(r.code == CR::SplitEqualBodies);
             CHECK(r.message.find("equal to several parts") != std::string::npos);
             CHECK(s.state() == before);
         }
