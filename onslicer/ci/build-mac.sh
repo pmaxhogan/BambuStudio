@@ -84,6 +84,11 @@ case "${1:-}" in
       codesign --force --deep --sign - "$app"
     fi
     codesign --verify --deep --strict "$app"
+    if [ -f onslicer/update/app.cmake ]; then
+      # Without it, the app could never install an update.
+      test -x "$app/Contents/MacOS/onslicer-updater"
+      codesign --verify --strict "$app/Contents/MacOS/onslicer-updater"
+    fi
     exe="$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")"
     help="$("$app/Contents/MacOS/$exe" --help)"
     head -n 5 <<< "$help"
