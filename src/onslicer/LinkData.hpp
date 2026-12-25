@@ -42,6 +42,8 @@ public:
     Json        applied_fingerprint(int link) const; // null when there is none
     std::string source_entry(int link) const;     // where the project has a copy of the mesh file, or empty
     std::string new_source_entry(int link) const; // where a new copy goes
+    // For links that do not say where the copy is: what `before`, the link data in the project, says. True if any did.
+    bool        inherit_source_entries(const LinkData &before);
 
     // `forget_revision`: nobody said which revision of the source the new mesh is.
     void set_applied(int link, const Json &fingerprint, const Slic3r::Vec3d &center, const std::string &source_entry, const std::string &by, bool forget_revision);

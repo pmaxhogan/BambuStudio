@@ -161,6 +161,66 @@ TEST_CASE("The fingerprints of the example files", "[onslicer][links]")
     CHECK(all["turned-over.stl"]["local"] == all["tetrahedron.stl"]["local"]);
 }
 
+TEST_CASE("A project has one mesh file for each link", "[onslicer][links]")
+{
+    // As `inspect` shows them.
+    const auto files = [](const std::string &project) {
+        std::vector<std::string> out;
+        const Json               shown = inspect(project, {});
+        for (const Json &a : shown["auxiliaries"])
+            if (const std::string name = a["name"]; name.rfind("Auxiliaries/Onshape/src/", 0) == 0)
+                out.push_back(name.substr(24));
+        std::sort(out.begin(), out.end());
+        return out;
+    };
+    using Names = std::vector<std::string>;
+    const std::string Src = "Auxiliaries/Onshape/src/";
+    const Folder      folder;
+    const auto        cube = block({ 0, 0, 0 }, { 20, 30, 10 });
+    CreateOptions     options;
+    options.template_project  = make_project(folder, "template.3mf", { { "old", { { "old.stl", cube } }, { place({ 50, 50, 5 }) } } });
+    options.parts             = { { folder.stl("part.stl", bracket()), 1 }, { folder.stl("cube.stl", cube), 1 }, { folder.stl("free.stl", cube), 1 } };
+    options.extras.link_data  = link_data({ make_link("l_a", "part.stl"), make_link("l_b", "cube.stl") });
+    const std::string project = folder.file("new.3mf");
+    REQUIRE(create(project, options)["status"] == "written");
+    REQUIRE(files(project) == Names{ "free.stl", "l_a.stl", "l_b.stl" });
+
+    // As if another program had stored them: under another name, with a file that nothing names any more.
+    auto entries = contents(project);
+    Json data    = links_of(project);
+    entries[Src + "l_a.0011223344556677.stl"] = entries[Src + "l_a.stl"];
+    entries[Src + "l_a.8899aabbccddeeff.stl"] = entries[Src + "l_b.stl"];
+    entries.erase(Src + "l_a.stl");
+    data["links"][0]["applied"]["src_entry"] = Src + "l_a.0011223344556677.stl";
+    entries["Auxiliaries/Onshape/link.json"] = data.dump();
+    write_zip(project, entries);
+
+    for (const double length : { 60., 50., 70. }) {
+        UpdateOptions change;
+        change.replacements = { { folder.stl("part.stl", bracket(length)), {} } };
+        if (length == 50.) // a caller that says nothing about the files, not even of the part that it does not update
+            change.extras.link_data = link_data({ make_link("l_a", "part.stl"), make_link("l_b", "cube.stl") });
+        const Json result = update(project, change);
+        INFO(result.dump(1));
+        REQUIRE(result["status"] == "written");
+        CHECK(result["parts"][0]["old_center_from"] == "mesh file in the project");
+        CHECK(files(project) == Names{ "free.stl", "l_a.stl", "l_b.stl" });
+        const Json links = links_of(project)["links"];
+        CHECK(links[0]["applied"]["src_entry"] == Src + "l_a.stl");
+        CHECK(links[1]["applied"]["src_entry"] == Src + "l_b.stl");
+        CHECK(Project(project).zip().read(Src + "l_a.stl") == read_file(change.replacements[0].mesh_file));
+    }
+
+    // The part without a link can still be updated from its own file.
+    UpdateOptions free;
+    free.replacements = { { folder.stl("free.stl", block({ 0, 0, 0 }, { 20, 30, 12 })), {} } };
+    const Json result = update(project, free);
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    CHECK(result["parts"][0]["old_center_from"] == "mesh file in the project");
+    CHECK(files(project) == Names{ "free.stl", "l_a.stl", "l_b.stl" });
+}
+
 TEST_CASE("What a project still has of its links", "[onslicer][links]")
 {
     const Folder  folder;

@@ -184,6 +184,20 @@ Json LinkData::applied_fingerprint(int link) const { return link < 0 ? Json() : 
 
 std::string LinkData::new_source_entry(int link) const { return "Auxiliaries/Onshape/src/" + id(link) + ".stl"; }
 
+bool LinkData::inherit_source_entries(const LinkData &before)
+{
+    bool any = false;
+    for (int i = 0; i < count(); ++i) {
+        const std::string id = this->id(i);
+        for (int old = 0; old < before.count(); ++old)
+            if (source_entry(i).empty() && before.id(old) == id && !before.source_entry(old).empty()) {
+                object_at(link(i), "applied")["src_entry"] = before.source_entry(old);
+                any = true;
+            }
+    }
+    return any;
+}
+
 static std::string utc_now()
 {
     char              text[32];

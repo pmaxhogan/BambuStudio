@@ -153,7 +153,11 @@ public:
     Updater(const std::string &path, const UpdateOptions &options)
         : m_path(path), m_options(options), m_policy(options.policy), m_hash(sha256(read_file(path))), m_project(path), m_findings(m_policy), m_record(read_cut_record(m_project)),
           m_links(!options.extras.link_data.empty() ? options.extras.link_data : m_project.zip().has(LinkDataEntry) ? m_project.zip().read(LinkDataEntry) : std::string())
-    {}
+    {
+        // The caller does not have to know where the project keeps its mesh files.
+        if (!options.extras.link_data.empty() && m_project.zip().has(LinkDataEntry))
+            m_inherited = m_links.inherit_source_entries(LinkData(m_project.zip().read(LinkDataEntry)));
+    }
 
     Json run()
     {
@@ -1364,10 +1368,41 @@ private:
                     pieces.push_back(Json{ { "guid", piece.guid }, { "journal_op", piece.op }, { "output", piece.output } });
             links.bind_pieces(link, pieces);
         }
-        if (!files.empty() || added || restored)
+        if (!files.empty() || added || restored || m_inherited)
             extras.link_data = links.dump();
+        remove_old_sources(links);
         if (from_caller && !links.project_id().empty())
             extras.metadata.emplace(ProjectIdName, links.project_id()); // unless it was given
+    }
+
+    // A project has one mesh file for each link, the one that the present shape was made from. Parts without a link have
+    // theirs under its own name, which no link knows.
+    void remove_old_sources(const LinkData &links)
+    {
+        const auto is_needed = [&](const std::string &entry) {
+            const auto same = [&entry](const std::string &other) { return boost::algorithm::iequals(entry, other); };
+            for (int i = 0; i < links.count(); ++i)
+                if (same(links.source_entry(i)))
+                    return true;
+            for (const auto &added : m_zip.add)
+                if (same(added.first))
+                    return true;
+            for (const auto &given : m_options.extras.auxiliaries)
+                if (same("Auxiliaries/" + given.first))
+                    return true;
+            const std::string file = entry.substr(SourcesFolder.size());
+            for (const RecordedPiece &piece : m_record.pieces)
+                if (boost::algorithm::iequals(piece.file, file) && links.find_key(piece.file) < 0)
+                    return true;
+            for (const Object &o : m_project.objects())
+                for (const Part &part : o.parts)
+                    if (is_source_of(file, part) && links.find({ part.uuid, part.name }) < 0)
+                        return true;
+            return false;
+        };
+        for (const std::string &entry : m_project.zip().names())
+            if (entry.size() > SourcesFolder.size() && boost::algorithm::istarts_with(entry, SourcesFolder) && entry.back() != '/' && !is_needed(entry))
+                m_zip.remove.push_back(entry);
     }
 
     // As it is spelled in the archive.
@@ -1507,7 +1542,8 @@ private:
     const Project        m_project;
     Findings             m_findings;
     const CutRecord      m_record;
-    const LinkData       m_links; // of the caller, or else of the project
+    LinkData             m_links; // of the caller, or else of the project
+    bool                 m_inherited = false; // see LinkData::inherit_source_entries()
 
     std::vector<SourceMesh>      m_sources, m_old_sources;
     std::vector<MeshChange>      m_changes;
