@@ -138,6 +138,15 @@ struct Planner
         return n > 1 ? volume.name : std::string();
     }
     void add_readings(int solid, int op, const ModelVolume &volume);
+    // An old cut that fits in several ways.
+    void ask_reading(int solid, int op, int output, const ModelVolume &volume)
+    {
+        add_readings(solid, op, volume);
+        std::optional<Level> level;
+        if (options.levels.count(Reason::InferredAmbiguous) == 0)
+            level = has_likely(recipe.journal.ops[op].readings) ? Level::Warn : Level::Ask;
+        find(Reason::InferredAmbiguous, solid, op, output, 0., 0., level);
+    }
     // The version that the pieces were made from. The record is ahead of them when a refresh was undone by a program
     // that knows nothing about it. A piece that a refresh did not change passes for the newer version, so the oldest
     // of all pieces counts.
@@ -338,9 +347,8 @@ void Planner::plan_pieces(const SolidPlan &solid)
                 if (seen_before && (note == Reason::InferredCut || note == Reason::InferredSplit || note == Reason::InferredAmbiguous))
                     level = Level::Silent;
                 else if (note == Reason::InferredAmbiguous) {
-                    add_readings(solid.solid, op, *l.v);
-                    if (options.levels.count(note) == 0)
-                        level = has_likely(o.readings) ? Level::Warn : Level::Ask;
+                    ask_reading(solid.solid, op, output, *l.v);
+                    continue;
                 }
                 find(note, solid.solid, op, output, 0., 0., level);
             }
@@ -787,6 +795,25 @@ RefreshPlan plan_refresh(const Model &model, const Recipe &recipe, const SourceF
             planner.plan_file(name, mesh);
     if (planner.plan.solids.empty() && planner.plan.findings.empty())
         planner.find(Reason::NothingToRefresh, -1);
+    return std::move(planner.plan);
+}
+
+RefreshPlan open_readings(const Model &model, const Recipe &recipe, const Options &options)
+{
+    Planner        planner { model, recipe, options, {}, {} };
+    const Journal &journal = recipe.journal;
+    planner.plan.journal   = to_json(journal);
+    planner.live           = find_live(model, journal);
+    for (const Live &l : planner.live)
+        for (int op = l.match.op, output = l.match.output; op >= 0;) {
+            const Op &o = journal.ops[op];
+            // After the first refresh the user has seen the result.
+            if (o.outputs[output].gens.size() == 1 && std::count(o.notes.begin(), o.notes.end(), Reason::InferredAmbiguous) != 0)
+                planner.ask_reading(root_solid(journal, op, output), op, output, *l.v);
+            const Input &in = o.inputs[o.outputs[output].input];
+            op              = in.op;
+            output          = in.output;
+        }
     return std::move(planner.plan);
 }
 
