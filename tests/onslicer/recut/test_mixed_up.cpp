@@ -483,14 +483,37 @@ TEST_CASE("Flat parts in one layer that change places are not taken for each oth
     CHECK(links.now[0] == std::vector<int> { 1 });
     CHECK(links.now[1] == std::vector<int> { 0 });
     CHECK(links.moved[0].isApprox(Vec3d(70., 0., 0.), 1e-3));
-    // One is deleted, and the other one takes its place.
-    links = CR::link_shells({ base, frame(0.), angle(70.) }, { base, angle(0.) });
-    CHECK(links.now[1].empty());
+    // The same next to a body that stays.
+    links = CR::link_shells({ base, frame(0.), angle(70.) }, { base, angle(0.), frame(70.) });
+    CHECK(links.now[0] == std::vector<int> { 0 });
+    CHECK(links.now[1] == std::vector<int> { 2 });
     CHECK(links.now[2] == std::vector<int> { 1 });
     // An edit in place stays what it was, also next to a copy of the old shape.
     links = CR::link_shells({ frame(0.) }, { frame(0.) - box({ 2., 2., -1. }, { 6., 6., 4. }), frame(70.) });
     CHECK(links.now[0] == std::vector<int> { 0 });
     CHECK(bool(links.sure[0]));
+}
+
+TEST_CASE("A part that got the old size of its neighbour is still itself", "[recut][split][overlap]")
+{
+    const auto in_place = [](const std::vector<indexed_triangle_set> &old, const std::vector<indexed_triangle_set> &now) {
+        const CR::ShellLinks links = CR::link_shells(old, now);
+        for (size_t i = 0; i < old.size(); ++i) {
+            INFO(i);
+            CHECK(links.now[i] == std::vector<int> { int(i) });
+            CHECK(bool(links.sure[i]));
+            CHECK_FALSE(bool(links.guess[i]));
+        }
+    };
+    const auto post = [](double x, double height) { return box({ x, 0., 0. }, { x + 20., 20., height }); };
+    in_place({ post(0., 20.), post(40., 25.) }, { post(0., 25.), post(40., 30.) });
+    in_place({ post(0., 20.), post(40., 25.), post(80., 30.) }, { post(0., 25.), post(40., 30.), post(80., 35.) });
+    const auto frame = [](double x, double hole) { return box({ x, 0., 0. }, { x + 60., 60., 3. }) - box({ x + 30. - hole / 2., 30. - hole / 2., -1. }, { x + 30. + hole / 2., 30. + hole / 2., 4. }); };
+    in_place({ frame(0., 30.), frame(70., 20.) }, { frame(0., 20.), frame(70., 10.) });
+    // Also when a new part has the size that is free now.
+    const CR::ShellLinks links = CR::link_shells({ post(0., 20.), post(40., 25.) }, { post(0., 25.), post(40., 30.), post(80., 20.) });
+    CHECK(links.now[0] == std::vector<int> { 0 });
+    CHECK(links.now[1] == std::vector<int> { 1 });
 }
 
 TEST_CASE("A body in another size is a question when a body of another shape is there, too", "[recut][split][overlap]")
