@@ -95,7 +95,7 @@ TEST_CASE("Other programs can ask what this version can do", "[onslicer][cli]")
     const Run version = run_exactly({ "--version" });
     CHECK(version.code == 0);
     // Only ever longer. In CLI.md each number has its features.
-    CHECK(version.json["features"] == Json::array({ "add", "one-object", "reading", "split", "strip", "when-unsure" }));
+    CHECK(version.json["features"] == Json::array({ "add", "new-bodies", "old-splits", "one-object", "reading", "split", "strip", "when-unsure" }));
     for (const std::string feature : version.json["features"]) {
         const Run result = run_exactly({ "--supports", feature });
         CHECK(result.code == 0);

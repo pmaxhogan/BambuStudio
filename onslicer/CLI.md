@@ -6,9 +6,9 @@ What came with version 2 is marked (2), what came with version 3 is marked (3).
 
 ## Which version is it?
 
-- **Every JSON result starts with the field `contract`** (3), errors too. Results of versions 1 and 2 do not have it.
+- **Every JSON result starts with the field `contract`** (4), errors too. Results of versions 1 and 2 do not have it.
 - `onslicer-cli --version` prints `contract` and, since version 3, `features`, a list of names:
-  `{"contract": 3, "features": ["add", "one-object", "reading", "split", "strip", "when-unsure"]}`
+  `{"contract": 4, "features": ["add", "new-bodies", "old-splits", "one-object", "reading", "split", "strip", "when-unsure"]}`
 - `onslicer-cli --supports <feature>` (3) prints `contract`, `feature` and `supported`. Exit code 0 means yes, any other one no: this version
   ends with 1 for a name that it does not know, and older versions end with 2, because they do not know the option.
 
@@ -22,6 +22,8 @@ What came with version 2 is marked (2), what came with version 3 is marked (3).
 | 3 | `update` of parts that the app split into their bodies and recorded, see "Parts that were split" | split |
 | 3 | `strip` | strip |
 | 3 | `contract` in every result, `features`, `--supports` | - (always, from 3 on) |
+| 4 | a new body of a split part becomes a new part, `new_parts[]`; `cut-body-added` is a warning and no refusal any more | new-bodies |
+| 4 | `update` of parts from a split without a record, when their old mesh file is known; finding `cut-inferred-split` | old-splits |
 
 Two versions that can do different things never have the same number, once one of them was released. Names of features stay.
 A caller that needs a feature should ask at its start and say plainly when it is missing: an older version ends with exit code 2 for an
@@ -97,8 +99,8 @@ Other reasons still stop the update of a part that is named by guid:
 |---|---|---|
 | moved-in-file, cut-part-moved | 4 | it was moved inside its file, see `--when-moved` |
 | cut-inferred-ambiguous | 4 | an old cut can be read in several ways, see `--when-unsure` |
-| split-part | 3 | a body that the app split off, without a record of it, cannot be updated yet |
-| cut-body-added | 3 | (3) the new file has a new body, which would have to become a part of the split object; update the project in the app |
+| split-part | 3 | a body that the app split off, without a record of it, and no old mesh file shows which body it is (before 4: always) |
+| cut-body-added | 3 | only in version 3: the new file has a new body. From 4 on it is a warning, and the body is added |
 | cut-body-ambiguous, cut-bodies-merged | 3 | (3) equal bodies moved and cannot be told apart, or the bodies of two parts are one now |
 | cut-part, cut-record-unreadable | 3 | it is a piece, and nobody knows of which cut; for the first one give the old file with `--old-part` |
 | center-unverified, old-mesh-differs | 3 | cannot prove where the old mesh was in its file, or the given old file is not the one in the project |
@@ -120,21 +122,25 @@ Each part gets its own body of the new file.
 
 - The body is gone: the part stays as it is, warning `cut-body-gone`. When that is so for all parts that are left, exit 3.
 - The body moved while others did not: parts of one object move along, an object of its own stays on the plate. Warning `cut-body-moved`.
-- The file has a new body: exit 3, `cut-body-added`, when the parts are in one object. When they are objects of their own, the body is
-  left out with the warning `cut-body-left-out`, once.
+- The file has a new body: when the parts are in one object, it becomes a new part at the end of that object, in its place next to the
+  others, with the settings of a part of the same split. Warning `cut-body-added`, and `new_parts[]` in the result (4; version 3 ends with
+  exit 3). When the parts are objects of their own, the body is left out with the warning `cut-body-left-out`, once.
+- A body that was gone is in the file again: its old part gets it.
 - All bodies moved together: the parts stay on the plate. There is no question about it unless one of them was cut, too.
 
-A split without a record, for example one that the official app made, is still refused: `split-part`.
+### Without a record (4)
 
-## Not yet
+The official app records nothing. Its parts have only a name like "x.stl_2" and no source file. `inspect` shows them with `split_from`.
+The old mesh file proves which body each part is, and from then on they are parts with a record. `update` takes it
 
-Two cases that the app can do and `onslicer-cli` cannot. Both end with exit 3, nothing is written, and the project has to be updated in
-the app. The reason is the `code` of a finding with the level "refuse":
+- from `--old-part` or `--old-mesh`, when one of the parts is in that file as one of several bodies,
+- else from the project, when it has a copy: the source file of the link, or a file with that name in `Auxiliaries/Onshape/src/`.
 
-| Code | Case |
-|---|---|
-| `cut-body-added` | the new file has a new separate body, and the part was split to parts of one object |
-| `split-part` | the part is a body from a split that has no record, for example one from the official app |
+So a file is needed only when `split_from.by` is "name" and not "mesh", and a wrong one does no harm when the project has the right one.
+
+One part is enough. The others of the same split get their record and their body in the same call, because the old file is gone
+afterwards. Warning `cut-inferred-split` for each, once. A part that cannot be told from another one, as with two equal bodies, stays as
+it is, with the warning `split-part-left`; when that is so for all, or when there is no old file, exit 3 with `split-part`.
 
 ## Options
 
@@ -196,6 +202,9 @@ new links, or their revision stays empty.
 - `skipped[]` (2): the parts that were left alone because of a doubt: `link`, `mesh_file`, `reason` and `readings[]`. `reason` is
   `cut-large-change`, `cut-body-not-found`, `cut-inferred-ambiguous`, or `cut-reading-undecided`: no reading is `used`. Only then
   `readings[]` has them, as in `cuts[]`
+- `new_parts[]` (4): bodies that became new parts of an object: `object_id`, `part` (its position), `name`, `guid`, `next_to` (guid of the
+  part whose settings it got), `mesh_entry`, `triangles`, `center`, `size`. Objects with the same split share the guid and the mesh. With link
+  data the new part is in `bind.pieces` of its link
 - `added[]` (2): the new objects, with the fields of `objects[]` of `create`
 - `findings[]`: `code`, `level` (info, warn, ask, refuse), `text`, and details that depend on the code
 - `policy`: all values that were used
@@ -207,7 +216,7 @@ Positions of parts are those before the update.
 ### decision
 
 Only for needs-decision. `about` says what the question is, `option` which option answers it, and `choices` has the plan for
-each answer: `status`, `level`, `parts`, `objects`, `dropped_connectors`, `findings`, and (2) `cuts`, `skipped` and `added`.
+each answer: `status`, `level`, `parts`, `objects`, `dropped_connectors`, `findings`, (2) `cuts`, `skipped` and `added`, and (4) `new_parts`.
 One of them can be refused; when all are, the result is "refused" and there is no question. `parts` and `objects` of the
 main output are empty then. When different parts need different answers, call `update` once for each.
 
@@ -331,8 +340,10 @@ removed data is read, so `strip` also helps with a project whose link data is da
 
 | Code | Meaning |
 |---|---|
-| split-part | the part is one body that the app split off from its file; it cannot be updated yet |
-| split-part-left | such a part is in the project and stays as it is |
+| split-part | the part is one body that the app split off from its file, and nobody knows which one; give the old file with `--old-part` |
+| cut-inferred-split | (4) the split was not recorded, and the old mesh file has shown which body the part is; once |
+| cut-body-added | a new body is a new part now, see `new_parts`; the text names it and its object |
+| split-part-left | such a part is in the project, its body is not known, and it stays as it is |
 | cut-part | a piece of a cut that is not known; give the file that was cut with `--old-part` |
 | different-part | the part changed a lot (`size_before`, `size_after`, `fit`); a warning for a part that is named by guid, else refused |
 | center-unverified | cannot prove where the old mesh was in its file; give it with `--old-part` |

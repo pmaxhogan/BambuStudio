@@ -547,14 +547,6 @@ namespace {
 // A block around the cut plane of make_cut_project().
 indexed_triangle_set cut_block(double x = 60, double y = 40, double z = 20) { return RT::box({ 10., 5., 0. }, { 10. + x, 5. + y, z }); }
 
-std::string links_of(const std::vector<std::string> &files, const std::string &sig)
-{
-    Json links = Json::array();
-    for (const std::string &file : files)
-        links.push_back(Json{ { "id", "l_" + std::to_string(links.size()) }, { "mesh_file", file }, { "applied", { { "sig", sig } } } });
-    return Json{ { "schema", "onslicer.link/1" }, { "project_id", "p_1" }, { "links", links } }.dump();
-}
-
 } // namespace
 
 TEST_CASE("A clear edit of a cut part that is known by guid is no question", "[onslicer][cuts]")
@@ -865,6 +857,8 @@ TEST_CASE("The sample projects with an old cut ask how it is to be read", "[onsl
         options.readings      = { { "l_0", n } };
         REQUIRE(update(project, options)["status"] == "written");
         CHECK(update(options.output, replace(longer))["status"] == "unchanged");
+        const std::vector<std::string> names = Project(options.output).zip().names();
+        CHECK(std::count_if(names.begin(), names.end(), [](const std::string &name) { return name.rfind("Auxiliaries/.recut/", 0) == 0; }) == 1); // not the old one, too
         result = update(options.output, replace(dir + "readings/" + File)); // back, without a question
         INFO(result.dump(1));
         CHECK(result["status"] == "written");
