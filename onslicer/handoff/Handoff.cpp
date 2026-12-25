@@ -156,8 +156,9 @@ void prune_handoff_folders(const fs::path &temp, std::time_t now, int days)
 
 std::optional<std::string> find_target(const System &system, Target target, const std::string &configured)
 {
-    if (target != Target::Ask && !configured.empty() && !same_path(configured, system.own_path) && system.exists(configured))
-        return configured;
+    // A path that was set by hand is the only choice. If it is wrong, nothing else is opened in its place.
+    if (target != Target::Ask && !configured.empty())
+        return !same_path(configured, system.own_path) && system.exists(configured) ? std::optional<std::string>(configured) : std::nullopt;
     switch (target) {
     case Target::Studio: return pick_studio(system.studio_candidates(), system.own_path);
     case Target::Connect: return system.connect_app();
