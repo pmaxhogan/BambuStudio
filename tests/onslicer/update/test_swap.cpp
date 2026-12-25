@@ -136,6 +136,12 @@ struct Apps
     std::string result() { return read_file(state / RESULT_FILE); }
 };
 
+// The file has CRLF on Windows, the message has not.
+bool has_line(const std::string &text, const std::string &line)
+{
+    return text.find("\n" + line + "\n") != std::string::npos || text.find("\n" + line + "\r\n") != std::string::npos;
+}
+
 const Rename PLAIN = [](const fs::path &from, const fs::path &to, std::error_code &ec) { fs::rename(from, to, ec); };
 
 } // namespace
@@ -247,7 +253,7 @@ TEST_CASE("While the version from before is put back, the text names that one", 
     REQUIRE_FALSE(fs::exists(apps.app));
     const std::string text = read_file(apps.note);
     INFO(text);
-    CHECK(text.find("\n" + path_to_utf8(apps.fresh) + "\n") != std::string::npos);
+    CHECK(has_line(text, path_to_utf8(apps.fresh)));
     CHECK(text.find(path_to_utf8(apps.aside)) == std::string::npos);
     fs::rename(apps.fresh, apps.app); // as it says
     CHECK(apps.installed() == "old");
@@ -332,7 +338,7 @@ TEST_CASE("Both versions are locked while the version from before is put back: m
     REQUIRE(apps.told.size() == 1);
     for (const std::string &text : { apps.told[0], read_file(apps.note) }) {
         INFO(text);
-        CHECK(text.find("\n" + path_to_utf8(apps.fresh) + "\n") != std::string::npos);
+        CHECK(has_line(text, path_to_utf8(apps.fresh)));
         CHECK(text.find(path_to_utf8(apps.aside)) == std::string::npos);
     }
 }

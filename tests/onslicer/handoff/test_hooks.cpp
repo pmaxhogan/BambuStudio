@@ -5,6 +5,7 @@
 #include <boost/filesystem.hpp>
 #include <boost/filesystem/fstream.hpp>
 
+#include <algorithm>
 #include <iterator>
 #include <string>
 #include <utility>
@@ -18,6 +19,7 @@ std::string read(const std::string &file)
 {
     fs::ifstream in(fs::path(ONSLICER_SOURCE_DIR) / "src/slic3r" / file, std::ios::binary);
     std::string  text((std::istreambuf_iterator<char>(in)), {});
+    text.erase(std::remove(text.begin(), text.end(), '\r'), text.end()); // git may write CRLF on Windows
     INFO(file);
     REQUIRE_FALSE(text.empty());
     return text;
