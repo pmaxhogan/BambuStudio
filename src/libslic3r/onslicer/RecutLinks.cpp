@@ -426,6 +426,17 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
     if (!plan.files.empty()) {
         plan.options.moved_part = answers.moved == WhenMoved::Stay ? MovedPart::KeepPlane : answers.moved == WhenMoved::Follow ? MovedPart::FollowPart : MovedPart::Ask;
         plan.refresh            = plan_refresh(model, recipe, plan.files, plan.options);
+        const bool undecided    = std::any_of(plan.refresh.findings.begin(), plan.refresh.findings.end(), [](const Finding &f) { return f.reason == Reason::InferredAmbiguous && f.level == Level::Ask; });
+        if (undecided && answers.unsure != WhenUnsure::Ask) {
+            std::string message = "The part was left as it is.";
+            for (const Finding &f : plan.refresh.findings)
+                if (const std::string line = describe(f, plan.refresh); f.reason == Reason::InferredAmbiguous && message.find(line) == std::string::npos)
+                    message += " " + line;
+            plan.swaps.clear();
+            r.parts = 0;
+            r.warnings.clear();
+            return end(LinkStatus::Declined, message, CutReadingUndecided);
+        }
         if (answers.unsure == WhenUnsure::Apply && plan.refresh.level == Level::Ask) {
             plan.options = overridden(plan.options, plan.refresh, Level::Ask);
             plan.refresh = plan_refresh(model, recipe, plan.files, plan.options);
