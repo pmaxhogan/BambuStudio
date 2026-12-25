@@ -1,0 +1,101 @@
+#ifndef slic3r_onslicer_RecutReload_hpp_
+#define slic3r_onslicer_RecutReload_hpp_
+
+// What a program needs around record_cut() and plan_refresh(): reading source files and naming them, finding the
+// pieces among some volumes, and what to say or ask. No GUI types, so that tests reach all of it.
+
+#include "Recut.hpp"
+
+namespace Slic3r { namespace Recut {
+
+// ---- Files ---------------------------------------------------------------------------------
+
+struct MeshSettings                          // for STEP files; the ones of the import dialog
+{
+    double linear_deflection { 0.003 };
+    double angle_deflection { 0.5 };
+    bool   split_compound { false };
+};
+// All solids of a file in one mesh, where the file has them. Empty when there is nothing to read.
+std::optional<indexed_triangle_set> read_source(const std::string &path, const MeshSettings &settings = {});
+
+// The name under which a recipe knows a file: without folders, as they are nobody's business in a shared project.
+// Empty for something that is no source: a project file, or nothing.
+std::string source_name(const std::string &path);
+// Two files with the same name in one project get "part.stl" and "part.stl~2".
+std::string file_name_of(const std::string &source); // back to "part.stl"
+
+struct SourcePath
+{
+    std::string path;                        // in full; empty: not found
+    bool        beside { false };            // in the folder of the project
+};
+// Where to read a source from. The folder of the project always wins: `remembered`, a full path that this computer
+// used for this project before, may belong to the original of a project that was copied. Names without a folder are
+// not looked up, as that would depend on where the program was started. When the project has two sources of the same
+// file name, the folder cannot hold both, so there the remembered path comes first.
+SourcePath find_source_file(const std::string &project_file, const std::string &source, const std::string &remembered = {}, const Journal &journal = {});
+bool       is_beside(const std::string &project_file, const std::string &path);
+bool       is_full_path_of_file(const std::string &path);
+
+struct CutSources
+{
+    SourceFiles                        files;
+    std::map<std::string, std::string> paths; // of the files that exist, by the same names
+};
+// For record_cut(). When a file is gone, or no longer holds the mesh that is about to be cut, the mesh itself is
+// taken, moved back to where the file had it.
+//   find_file  gives the full path for ModelVolume::source::input_file, or nothing. May be empty.
+//   known      full paths of sources that the recipe has already, by name
+CutSources sources_at_cut(const ModelObject &before, const std::function<std::string(const std::string &)> &find_file = {},
+                          const std::map<std::string, std::string> &known = {}, const MeshSettings &settings = {});
+
+// ---- Pieces --------------------------------------------------------------------------------
+
+// Quick enough for a menu, needs no solids. May say yes to a volume that only has as many facets as a piece.
+bool may_be_piece(const Journal &journal, const ModelVolume &volume);
+
+struct PiecesFound
+{
+    std::vector<const ModelVolume *>        volumes; // those that are pieces, also when they were edited since
+    std::map<std::string, std::vector<int>> solids;  // to be refreshed, by source name; that name can be empty
+};
+PiecesFound find_pieces(const Journal &journal, const std::vector<const ModelVolume *> &volumes);
+
+// ---- What to tell the user -----------------------------------------------------------------
+
+enum class Ask {
+    Nothing,       // no piece comes from these files
+    Unchanged,     // tell that nothing changed
+    Apply,         // go ahead
+    Confirm,       // show the text and ask
+    Choose,        // the part moved in its file: plan with KeepPlane and with FollowPart, show choice(), and ask which
+    Override,      // refused or in doubt, but the user may insist
+    Refuse         // show the text
+};
+struct Question
+{
+    Ask         ask { Ask::Nothing };
+    std::string text;                        // plain English, several lines
+};
+// With `files`, by source name, a file from outside of the project's folder is named with its path and never applied
+// without a question.
+using UsedFiles = std::map<std::string, SourcePath>;
+Question    question(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles &files = {});
+// What both alternatives of Ask::Choose lead to.
+struct Choice
+{
+    std::string moved;                       // "part.stl: The part moved by 5.0 mm in its CAD file.", and the files
+    std::string keep, follow;                // warnings and pieces before and after
+};
+Choice      choice(const RefreshPlan &keep, const RefreshPlan &follow, const Recipe &recipe, const UsedFiles &files = {});
+// Lets what a plan refused or asked about pass as a warning, after the user insisted. Plan again with the result. The
+// question whether a moved part keeps its cut is not answered by that. With Level::Ask only what was asked passes: for
+// the plan of choice() that the user took, as its text says those things too.
+Options     overridden(Options options, const RefreshPlan &plan, Level highest = Level::Refuse);
+// "Reloaded bracket.stl: 2 cut pieces updated."
+std::string report(const RefreshPlan &plan, const Recipe &recipe);
+
+}} // namespace Slic3r::Recut
+
+#endif // slic3r_onslicer_RecutReload_hpp_

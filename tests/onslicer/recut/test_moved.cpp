@@ -1,0 +1,122 @@
+// Did a part move in its file, or did it only grow?
+#include "recut_utils.hpp"
+
+#include <boost/filesystem.hpp>
+
+#include <cstdio>
+#include <cstdlib>
+
+using namespace RecutTest;
+namespace CR = Slic3r::Recut;
+
+namespace {
+
+// Everything beyond a share of the size along an axis goes further out: a thicker base, a longer arm.
+indexed_triangle_set grown(indexed_triangle_set its, int axis, double share, double by)
+{
+    const BoundingBoxf3 bb    = CR::used_bounding_box(its);
+    const double        level = bb.min[axis] + share * bb.size()[axis];
+    for (stl_vertex &v : its.vertices)
+        if (v[axis] > level)
+            v[axis] += float(by);
+    return its;
+}
+
+indexed_triangle_set stretched(indexed_triangle_set its, int axis, double factor)
+{
+    const BoundingBoxf3 bb = CR::used_bounding_box(its);
+    for (stl_vertex &v : its.vertices)
+        v[axis] = float(bb.min[axis] + factor * (v[axis] - bb.min[axis]));
+    return its;
+}
+
+} // namespace
+
+TEST_CASE("A part that grew did not move", "[recut][moved]")
+{
+    // A plate with a boss, thicker by t. The boss and the top face are t higher, the bottom is where it was.
+    auto plate = [](double t) { return box({ 0., 0., 0. }, { 60., 40., 20. + t }) + box({ 5., 5., 18. + t }, { 20., 23., 28. + t }); };
+    for (double t : { 0.06, 0.5, 3., 20., 25. }) {
+        INFO("thicker by " << t);
+        CHECK_FALSE(CR::frame_shift(plate(0.), plate(t)));
+        CHECK_FALSE(CR::frame_shift(plate(t), plate(0.)));
+        for (const Vec3d &by : { Vec3d(0., 0., t), Vec3d(4., -7., 1.) }) {
+            const auto shift = CR::frame_shift(plate(0.), moved(plate(0.), by));
+            REQUIRE(shift);
+            CHECK((*shift - by).norm() < 0.03);
+        }
+    }
+    // A table: most of what faces up or down is above the base that got thicker.
+    indexed_triangle_set table = box({ 0., 0., 0. }, { 30., 30., 5. }) + box({ 10., 10., 4. }, { 20., 20., 31. }) + box({ 0., 0., 30. }, { 60., 60., 34. });
+    CHECK_FALSE(CR::frame_shift(table, grown(table, 2, 0.05, 2.)));
+    // A thin plate that moved by its thickness: its new bottom is where the old top was.
+    const indexed_triangle_set thin = box({ 0., 0., 0. }, { 60., 40., 2. }) - box({ 10., 10., -1. }, { 20., 20., 3. });
+    const auto                 up   = CR::frame_shift(thin, moved(thin, { 0., 0., 2. }));
+    REQUIRE(up);
+    CHECK((*up - Vec3d(0., 0., 2.)).norm() < 0.03);
+    // A regular pattern that moved by its pitch: most walls land where another one was.
+    indexed_triangle_set towers = box({ 0., 0., 0. }, { 40., 40., 5. });
+    for (int x = 0; x < 3; ++x)
+        for (int y = 0; y < 3; ++y)
+            towers = towers + box({ 2. + 13. * x, 2. + 13. * y, 4. }, { 12. + 13. * x, 12. + 13. * y, 25. });
+    const auto pitch = CR::frame_shift(towers, moved(towers, { 13., 0., 0. }));
+    REQUIRE(pitch);
+    CHECK((*pitch - Vec3d(13., 0., 0.)).norm() < 0.03);
+    // Thicker to both sides.
+    for (double t : { 0.5, 1., 4. }) {
+        INFO("both sides by " << t);
+        CHECK_FALSE(CR::frame_shift(plate(0.), moved(plate(2. * t), { 0., 0., -t })));
+    }
+    // Moved and edited: still found.
+    const auto both = CR::frame_shift(plate(0.), moved(plate(0.) + box({ 50., 30., 10. }, { 58., 38., 30. }), { 0., 0., 12. }));
+    REQUIRE(both);
+    CHECK((*both - Vec3d(0., 0., 12.)).norm() < 0.03);
+}
+
+// Optional: RECUT_STLS is a folder with STL files, searched with its subfolders. Prints numbers, no names.
+TEST_CASE("Moved or grown, on given files", "[recut][moved_files]")
+{
+    const char *root = std::getenv("RECUT_STLS");
+    if (!root || !*root) {
+        std::printf("skipped: RECUT_STLS is not set\n");
+        return;
+    }
+    const char *part  = std::getenv("RECUT_PART"); // "2/8": the third of eight parts of the work
+    int         which = 0, of = 1;
+    if (part)
+        REQUIRE(std::sscanf(part, "%d/%d", &which, &of) == 2);
+    std::vector<std::string> files;
+    for (const auto &entry : boost::filesystem::recursive_directory_iterator(root))
+        if (const std::string ext = entry.path().extension().string(); ext == ".stl" || ext == ".STL")
+            files.push_back(entry.path().string());
+    std::sort(files.begin(), files.end());
+    CR::Options search; // without the rule, to see what it has to decide
+    search.moved_max_stayed = 1.;
+    search.moved_min_landed = 0.;
+    for (size_t i = size_t(which); i < files.size(); i += size_t(of)) {
+        TriangleMesh mesh;
+        if (!mesh.ReadSTLFile(files[i].c_str()))
+            continue;
+        const indexed_triangle_set &old  = mesh.its;
+        const Vec3d                 size = CR::used_bounding_box(old).size();
+        auto show = [&](const char *kind, int axis, double value, const Vec3d &want, const indexed_triangle_set &now) {
+            const auto found = CR::frame_shift(old, now, search);
+            const auto e     = found ? CR::move_evidence(old, now, *found) : CR::MoveEvidence();
+            std::printf("%s file %zu facets %zu axis %d value %.2f found %d right %d stayed %.3f landed %.3f ends %d\n", kind, i, old.indices.size(), axis, value, int(bool(found)),
+                        int(found && (*found - want).norm() < 0.06), e.stayed, e.landed, int(e.ends_moved));
+        };
+        for (int axis = 0; axis < 3; ++axis) {
+            for (double by : { 0.1, 0.5, 1., 2., 3., 5., 10. })
+                show("moved", axis, by, by * Vec3d::Unit(axis), moved(old, by * Vec3d::Unit(axis)));
+            for (double share : { 0.2, 0.5, 0.8 })
+                show("grown", axis, share, Vec3d::Zero(), grown(old, axis, share, 2.));
+            for (double share : { 0.2, 0.5, 0.8 }) // both ends, by 1 mm each
+                show("symmetric", axis, share, Vec3d::Zero(), moved(grown(old, axis, share, 2.), -Vec3d::Unit(axis)));
+            for (double by : { 1., 5. }) // moved, and longer at the far or the near end
+                for (double more : { 2., -2. })
+                    show("moved_grown", axis, by, by * Vec3d::Unit(axis), moved(grown(old, axis, more > 0. ? 0.8 : 0.2, 2.), (by + (more > 0. ? 0. : -2.)) * Vec3d::Unit(axis)));
+            show("stretched", axis, 1.03, Vec3d::Zero(), stretched(old, axis, 1.03));
+        }
+        show("moved", -1, size.norm(), Vec3d(5., -3., 2.), moved(old, { 5., -3., 2. }));
+    }
+}
