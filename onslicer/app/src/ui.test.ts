@@ -1,0 +1,318 @@
+import { describe, expect, it } from "vitest";
+import type { AuthSettings, Doc, Element, SlicerState } from "./types";
+import {
+  listWord,
+  parseCallLimit,
+  autoSavedSummary,
+  autoSaveFailedSummary,
+  authConfigured,
+  buildAuthInput,
+  checksRun,
+  countTabs,
+  elementTypeLabel,
+  esc,
+  exportKey,
+  fileName,
+  filterDocs,
+  fmtDate,
+  fmtWhen,
+  keyUsageSummary,
+  plural,
+  refreshSummary,
+  secretPlaceholder,
+  selectedSlicer,
+  slicerName,
+  slicerOptionLabel,
+  tabLayout,
+  type AuthForm,
+} from "./ui";
+
+const doc = (name: string): Doc => ({
+  id: name,
+  name,
+  modifiedAt: null,
+  workspaceId: null,
+  thumbHref: null,
+});
+
+const auth = (over: Partial<AuthSettings> = {}): AuthSettings => ({
+  mode: "apiKey",
+  hasApiKeys: false,
+  username: "",
+  hasPassword: false,
+  hasSession: false,
+  checkPace: { intervalSecs: 1800, unfocused: false },
+  ...over,
+});
+
+const form = (over: Partial<AuthForm> = {}): AuthForm => ({
+  mode: "apiKey",
+  accessKey: "",
+  secretKey: "",
+  username: "",
+  password: "",
+  session: "",
+  ...over,
+});
+
+describe("formatting", () => {
+  it("escapes HTML special characters", () => {
+    expect(esc('<a href="x">&</a>')).toBe("&lt;a href=&quot;x&quot;&gt;&amp;&lt;/a&gt;");
+    expect(esc(null)).toBe("");
+  });
+
+  it("formats dates and tolerates missing ones", () => {
+    expect(fmtDate(null)).toBe("");
+    expect(fmtDate("2026-03-04T12:00:00Z")).toMatch(/2026/);
+  });
+
+  it("shows the time of a fetch, and the day unless it was today", () => {
+    const now = new Date(2026, 2, 4, 18, 0);
+    const at = (d: number) => fmtWhen(new Date(2026, 2, d, 9, 5).toISOString(), now);
+    expect(fmtWhen(null)).toBe("");
+    expect(at(4)).toMatch(/9.05/);
+    expect(at(4)).not.toMatch(/2026/);
+    expect(at(3)).toMatch(/2026.*9.05/);
+  });
+
+  it("pluralizes", () => {
+    expect(plural(1, "doc")).toBe("1 doc");
+    expect(plural(0, "doc")).toBe("0 docs");
+    expect(plural(3, "API call")).toBe("3 API calls");
+  });
+
+  it("summarizes a refresh", () => {
+    expect(refreshSummary(0, 1)).toBe("No changes \u00b7 1 API call");
+    expect(refreshSummary(undefined, 0)).toBe("No changes \u00b7 0 API calls");
+    expect(refreshSummary(2, 3)).toBe("2 new/changed docs \u00b7 3 API calls");
+  });
+
+  it("takes the file name of Windows and POSIX paths", () => {
+    expect(fileName("C:\\Users\\me\\exports\\a\\b.stl")).toBe("b.stl");
+    expect(fileName("/home/me/b.stl")).toBe("b.stl");
+    expect(fileName("b.stl")).toBe("b.stl");
+  });
+});
+
+describe("listWord", () => {
+  it("lists parts of part studios and instances of assemblies", () => {
+    expect(listWord("PARTSTUDIO")).toBe("parts");
+    expect(listWord("ASSEMBLY")).toBe("instances");
+    expect(listWord("BLOB")).toBeNull();
+  });
+});
+
+describe("autoSavedSummary", () => {
+  it("names a single file and counts several", () => {
+    expect(autoSavedSummary(["a.stl"])).toBe("Auto-saved a.stl \u2713");
+    expect(autoSavedSummary(["a.stl", "b.stl"])).toBe("Auto-saved 2 files \u2713");
+  });
+
+  it("shows one reason for several failures", () => {
+    expect(autoSaveFailedSummary(["no"])).toBe("Auto-save failed: no");
+    expect(autoSaveFailedSummary(["no", "nope"])).toBe(
+      "Auto-save failed for 2 files, the first: no",
+    );
+  });
+});
+
+describe("filterDocs", () => {
+  const docs = [doc("Bracket"), doc("button holders"), doc("Lid")];
+
+  it("matches case-insensitively on a trimmed query", () => {
+    expect(filterDocs(docs, "  BUT ").map((d) => d.name)).toEqual(["button holders"]);
+  });
+
+  it("returns everything for an empty query", () => {
+    expect(filterDocs(docs, "  ")).toHaveLength(3);
+  });
+});
+
+describe("elementTypeLabel", () => {
+  it("labels part studios, blobs by extension, and other types", () => {
+    expect(elementTypeLabel({ elementType: "PARTSTUDIO", name: "Part Studio 1" })).toBe(
+      "part studio",
+    );
+    expect(elementTypeLabel({ elementType: "BLOB", name: "Bracket.stl" })).toBe("stl");
+    expect(elementTypeLabel({ elementType: "BLOB", name: "README" })).toBe("file");
+    expect(elementTypeLabel({ elementType: "ASSEMBLY", name: "Asm" })).toBe("assembly");
+  });
+});
+
+describe("authConfigured", () => {
+  it("checks what the selected mode needs", () => {
+    expect(authConfigured(auth({ hasApiKeys: true }))).toBe(true);
+    expect(authConfigured(auth())).toBe(false);
+    expect(authConfigured(auth({ mode: "password", hasPassword: true }))).toBe(false);
+    expect(authConfigured(auth({ mode: "password", username: "a@b.c", hasPassword: true }))).toBe(
+      true,
+    );
+    expect(authConfigured(auth({ mode: "session", hasApiKeys: true }))).toBe(false);
+    expect(authConfigured(auth({ mode: "session", hasSession: true }))).toBe(true);
+  });
+});
+
+describe("buildAuthInput", () => {
+  it("omits blank secrets so the stored ones are kept", () => {
+    expect(buildAuthInput(form(), auth({ hasApiKeys: true }))).toEqual({ mode: "apiKey" });
+  });
+
+  it("sends filled API keys trimmed, and only the current mode's fields", () => {
+    expect(
+      buildAuthInput(form({ accessKey: " on_a ", secretKey: "s", password: "p" }), null),
+    ).toEqual({ mode: "apiKey", accessKey: "on_a", secretKey: "s" });
+  });
+
+  it("sends the username only when it changed", () => {
+    const current = auth({ mode: "password", username: "a@b.c", hasPassword: true });
+    expect(buildAuthInput(form({ mode: "password", username: "a@b.c" }), current)).toEqual({
+      mode: "password",
+    });
+    expect(
+      buildAuthInput(form({ mode: "password", username: "x@y.z", password: "pw" }), current),
+    ).toEqual({ mode: "password", username: "x@y.z", password: "pw" });
+  });
+
+  it("sends a pasted session", () => {
+    expect(buildAuthInput(form({ mode: "session", session: " c=1 " }), null)).toEqual({
+      mode: "session",
+      session: "c=1",
+    });
+  });
+
+  it("marks stored secrets in the placeholder", () => {
+    expect(secretPlaceholder(true, "secret")).toBe("stored - leave blank to keep");
+    expect(secretPlaceholder(false, "secret")).toBe("secret");
+  });
+});
+
+describe("slicer helpers", () => {
+  const bambu = { name: "Bambu Studio", path: "C:\\bambu.exe", manual: false };
+  const mine = { name: "my-slicer", path: "D:\\my-slicer.exe", manual: true };
+
+  it("finds the selected slicer and its name", () => {
+    const state: SlicerState = { slicers: [bambu, mine], selected: mine.path };
+    expect(selectedSlicer(state)).toBe(mine);
+    expect(slicerName(state)).toBe("my-slicer");
+  });
+
+  it("falls back when nothing is selected", () => {
+    expect(selectedSlicer(null)).toBeNull();
+    expect(selectedSlicer({ slicers: [bambu], selected: null })).toBeNull();
+    expect(selectedSlicer({ slicers: [], selected: "gone.exe" })).toBeNull();
+    expect(slicerName(null)).toBe("your slicer");
+  });
+
+  it("marks manual entries in the dropdown", () => {
+    expect(slicerOptionLabel(bambu)).toBe("Bambu Studio");
+    expect(slicerOptionLabel(mine)).toBe("my-slicer (added manually)");
+  });
+});
+
+describe("exportKey", () => {
+  it("matches the Rust export_key format", () => {
+    expect(exportKey("d", "e", null)).toBe("d/e/");
+    expect(exportKey("d", "e", "JHD")).toBe("d/e/JHD");
+    expect(exportKey("d", "e", "JHD", "")).toBe("d/e/JHD");
+    expect(exportKey("d", "e", "JHD", "a=1")).toBe("d/e/JHD?a=1");
+  });
+});
+
+const tab = (id: string): Element => ({
+  id,
+  name: id,
+  elementType: "PARTSTUDIO",
+  dataType: null,
+  microversionId: null,
+  printable: true,
+  thumbHref: null,
+});
+
+describe("tabLayout", () => {
+  const a = tab("a");
+  const b = tab("b");
+  const c = tab("c");
+
+  it("lists tabs flat without a tree", () => {
+    expect(tabLayout([a, b], null)).toEqual([
+      { kind: "tab", el: a },
+      { kind: "tab", el: b },
+    ]);
+  });
+
+  it("follows the tree's order and nesting", () => {
+    const layout = tabLayout(
+      [a, b, c],
+      [
+        { kind: "tab", id: "c" },
+        {
+          kind: "folder",
+          id: "f",
+          name: "Brackets",
+          children: [
+            { kind: "tab", id: "a" },
+            { kind: "folder", id: "g", name: "Inner", children: [{ kind: "tab", id: "b" }] },
+          ],
+        },
+      ],
+    );
+    expect(layout).toEqual([
+      { kind: "tab", el: c },
+      {
+        kind: "folder",
+        id: "f",
+        name: "Brackets",
+        children: [
+          { kind: "tab", el: a },
+          { kind: "folder", id: "g", name: "Inner", children: [{ kind: "tab", el: b }] },
+        ],
+      },
+    ]);
+    expect(countTabs(layout)).toBe(3);
+  });
+
+  it("skips hidden tabs, drops empty folders and appends tabs the tree misses", () => {
+    expect(
+      tabLayout(
+        [a, b],
+        [
+          { kind: "folder", id: "f", name: "Plates", children: [{ kind: "tab", id: "hidden" }] },
+          { kind: "tab", id: "b" },
+        ],
+      ),
+    ).toEqual([
+      { kind: "tab", el: b },
+      { kind: "tab", el: a },
+    ]);
+  });
+});
+
+describe("metered API calls", () => {
+  it("sums up the calls against the plan's limit", () => {
+    const usage = { today: 12, year: 1340, limit: 5000, dayBudget: 13, refused: false };
+    expect(keyUsageSummary(usage)).toBe(
+      "1,340 of 5,000 API calls used in the last 365 days, 12 today. " +
+        "Change checks and auto-save stop for the day at 13.",
+    );
+    expect(keyUsageSummary({ ...usage, refused: true })).toMatch(
+      /^1,340 of .* used up \(402\).*paused/,
+    );
+  });
+
+  it("reads a typed limit, and only a usable one", () => {
+    expect(parseCallLimit(" 2500 ")).toBe(2500);
+    for (const bad of ["", "0", "-5", "1.5", "1e3", "5,000", "99999999999"]) {
+      expect(parseCallLimit(bad)).toBeNull();
+    }
+  });
+
+  it("checks unfocused only if something waits for it, and never with API keys", () => {
+    const signedIn = { intervalSecs: 60, unfocused: true };
+    const keys = { intervalSecs: 1800, unfocused: false };
+    expect(checksRun(false, true, signedIn)).toBe(true);
+    expect(checksRun(false, false, signedIn)).toBe(false);
+    expect(checksRun(false, true, keys)).toBe(false);
+    expect(checksRun(false, true, null)).toBe(false);
+    expect(checksRun(true, false, keys)).toBe(true);
+  });
+});
