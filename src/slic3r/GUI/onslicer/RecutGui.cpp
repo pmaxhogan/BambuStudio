@@ -157,7 +157,7 @@ Recut::SourcePath find_source(Plater &plater, const Recut::Journal &journal, con
     if (dialog.ShowModal() != wxID_OK)
         return {};
     const std::string path = into_u8(dialog.GetPath());
-    return { path, Recut::is_beside(project, path) };
+    return { path, Recut::is_beside(project, path), Recut::is_accepted(path_memory(), journal, solids, path) };
 }
 
 // Around a change of meshes: what the assembly view, the bed and the object list need to know.
@@ -270,6 +270,12 @@ void explain_cut(ImGuiWrapper &imgui)
         imgui.tooltip(shape_is_kept(), ImGui::GetFontSize() * 20.f);
 }
 
+// Right after a cut or split. Without this the user would find out when the part has changed, weeks later.
+static void tell_not_recorded(Plater &plater, const std::string &why)
+{
+    notify(plater, _u8L("\"Reload from disk\" will not be available for these pieces:") + " " + why, true);
+}
+
 // Finds the files behind `before` and stores what `record` adds to the recipe.
 template<class Record> static void record_step(Plater &plater, const char *what, const ModelObject &before, Record record)
 {
@@ -278,6 +284,7 @@ template<class Record> static void record_step(Plater &plater, const char *what,
     Recut::Recipe recipe;
     if (Recut::load_recipe(model, recipe) == Recut::LoadStatus::Unreadable) {
         BOOST_LOG_TRIVIAL(warning) << "recut: the project holds cuts of another version, this " << what << " is not recorded";
+        tell_not_recorded(plater, _u8L("The record of cuts in this project is from a newer version of the program."));
         return;
     }
     ensure_id(recipe.journal);
@@ -287,9 +294,12 @@ template<class Record> static void record_step(Plater &plater, const char *what,
 
     const Recut::CutSources sources = Recut::sources_at_cut(before, find_file, known, mesh_settings());
     const size_t            first   = recipe.journal.ops.size();
-    for (const Recut::RecordResult &result : record(recipe, sources.files))
+    const std::vector<Recut::RecordResult> results = record(recipe, sources.files);
+    for (const Recut::RecordResult &result : results)
         for (Recut::Reason reason : result.reasons)
             BOOST_LOG_TRIVIAL(info) << "recut: recording the " << what << ": " << Recut::to_string(reason);
+    if (const std::string why = Recut::not_recorded(before, results); !why.empty())
+        tell_not_recorded(plater, why);
     if (recipe.journal.ops.size() == first)
         return;
     for (size_t op = first; op < recipe.journal.ops.size(); ++op)
@@ -299,6 +309,8 @@ template<class Record> static void record_step(Plater &plater, const char *what,
                     Recut::remember_path(path_memory(), recipe.journal, { input.solid }, it->second);
     const bool saved = Recut::save_recipe(model, recipe).ok;
     BOOST_LOG_TRIVIAL(info) << "recut: " << what << " recorded as " << first << ", saved: " << saved;
+    if (!saved)
+        tell_not_recorded(plater, _u8L("The record could not be written."));
 }
 
 void record_cut(Plater &plater, size_t object, const ModelObjectPtrs &pieces)
@@ -314,6 +326,7 @@ void record_cut(Plater &plater, size_t object, const ModelObjectPtrs &pieces)
         s_note.reset();
     } catch (const std::exception &e) {
         BOOST_LOG_TRIVIAL(error) << "recut: the cut was not recorded: " << e.what();
+        tell_not_recorded(plater, e.what());
     }
 }
 
@@ -336,6 +349,7 @@ SplitRecorder::~SplitRecorder()
         });
     } catch (const std::exception &e) {
         BOOST_LOG_TRIVIAL(error) << "recut: the split was not recorded: " << e.what();
+        tell_not_recorded(m_plater, e.what());
     }
 }
 
@@ -370,6 +384,7 @@ void record_split_objects(Plater &plater, const ModelObject &before, const Model
         });
     } catch (const std::exception &e) {
         BOOST_LOG_TRIVIAL(error) << "recut: the split was not recorded: " << e.what();
+        tell_not_recorded(plater, e.what());
     }
 }
 
@@ -491,7 +506,7 @@ static bool reload_pieces(Plater &plater, const Selection &selection, std::vecto
             }
         }
 
-        const std::string done = Recut::report(plan, recipe);
+        const std::string done = Recut::report(plan, recipe, paths);
         wxBusyCursor      wait;
         ensure_id(recipe.journal);
         if (!apply(plater, recipe, plan, options)) {
@@ -499,6 +514,10 @@ static bool reload_pieces(Plater &plater, const Selection &selection, std::vecto
             return true;
         }
         remember();
+        // Such a path was in a question before, or was accepted earlier, else it would not get here.
+        for (const auto &[name, solids] : found.solids)
+            if (const auto it = paths.find(name); it != paths.end() && !it->second.beside)
+                Recut::accept_path(path_memory(), recipe.journal, solids, it->second.path);
         notify(plater, done);
         return false;
     } catch (const std::exception &e) {
