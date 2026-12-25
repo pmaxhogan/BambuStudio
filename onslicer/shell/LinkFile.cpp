@@ -2,6 +2,7 @@
 
 #include <set>
 
+#include <boost/filesystem/operations.hpp>
 #include <boost/nowide/fstream.hpp>
 
 #include <nlohmann/json.hpp>
@@ -12,10 +13,13 @@ using json = nlohmann::json;
 
 boost::filesystem::path link_file(const boost::filesystem::path &auxiliaries) { return auxiliaries / "Onshape" / "link.json"; }
 
-std::string read_project_id(const boost::filesystem::path &link_file)
+std::string read_project_id(const boost::filesystem::path &link_file, const std::string &last)
 {
-    boost::nowide::ifstream file(link_file.string(), std::ios::binary);
-    const json              data = file ? json::parse(file, nullptr, false) : json();
+    boost::nowide::ifstream   file(link_file.string(), std::ios::binary);
+    boost::system::error_code ec;
+    if (boost::filesystem::exists(link_file, ec) && (!file || !boost::filesystem::is_regular_file(link_file, ec)))
+        return last;
+    const json data = file ? json::parse(file, nullptr, false) : json();
     if (!data.is_object())
         return {};
     const auto schema = data.find("schema");

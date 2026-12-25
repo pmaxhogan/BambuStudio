@@ -245,8 +245,9 @@ void OnshapePanel::report_project(bool always)
     if (plater == nullptr)
         return;
     const std::string path  = into_u8(plater->get_project_filename(".3mf"));
-    const std::string id    = ::Onslicer::read_project_id(::Onslicer::link_file(plater->model().get_auxiliary_file_temp_path()));
     const bool        dirty = plater->is_project_dirty();
+    const std::string id    = ::Onslicer::read_project_id(::Onslicer::link_file(plater->model().get_auxiliary_file_temp_path()),
+                                                          path == m_project_path ? m_project_id : std::string());
     if (!always && path == m_project_path && id == m_project_id && dirty == m_project_dirty)
         return;
     m_project_path  = path;
