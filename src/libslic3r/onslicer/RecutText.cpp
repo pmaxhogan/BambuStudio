@@ -59,7 +59,7 @@ static std::string readings_of(const Finding &f, const RefreshPlan &plan)
     int           n = 0;
     for (const PlanReading &r : plan.readings)
         if (r.solid == f.solid && std::count(r.pieces.begin(), r.pieces.end(), f.object_name) != 0 && ++n <= Most)
-            out += (n == 1 ? " Most likely: " : "; or: ") + describe(r.reading);
+            out += (n > 1 ? "; or: " : r.reading.turn < 0.05 ? " Most likely: " : " It could be: ") + describe(r.reading);
     if (n > Most)
         out += text("; and %d more", n - Most);
     return out.empty() ? out : out + ".";
