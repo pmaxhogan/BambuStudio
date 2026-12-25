@@ -6,6 +6,8 @@
 #include "onslicer/Files.hpp"
 #include "onslicer/Inspect.hpp"
 
+#include <boost/nowide/filesystem.hpp>
+
 using namespace Fixtures;
 
 TEST_CASE("The exit code tells the outcome", "[onslicer][cli]")
@@ -40,4 +42,38 @@ TEST_CASE("The exit code tells the outcome", "[onslicer][cli]")
     CHECK(sha256(read_file(project)) == hash);
     boost::filesystem::remove_all(session);
     check({ "update", project, "--mesh", longer, "--old-mesh", old }, 6, "written");
+}
+
+TEST_CASE("Any character can be in a path", "[onslicer][cli]")
+{
+    boost::nowide::nowide_filesystem(); // like the program itself
+    // An e with an accent, which most code pages of Windows have, and a Chinese character, which few have.
+    const std::string Odd = "caf\xC3\xA9 \xE4\xB8\xAD x";
+    const Folder      base;
+    const std::string dir = base.folder(Odd), temp = base.folder(Odd + "/temp"), project = dir + "/" + Odd + ".3mf", cut = dir + "/cut " + Odd + ".3mf";
+    write_file(cut, read_file(std::string(ONSLICER_SAMPLE_DIR) + "/cut.3mf"));
+    const std::string mesh = base.stl("a.stl", bracket()), longer = base.stl("b.stl", bracket(48)), old_name = dir + "/" + Odd + ".stl", new_name = base.folder(Odd + "/new") + "/" + Odd + ".stl";
+    boost::filesystem::copy_file(mesh, old_name);
+    boost::filesystem::copy_file(longer, new_name);
+
+    const OtherTemp other(temp);
+    const auto      check = [&](const std::vector<std::string> &args, int code, const std::string &status) {
+        const Run result = run(args, base);
+        INFO(result.json.dump(1));
+        CHECK(result.code == code);
+        CHECK(result.json["status"] == status);
+        CHECK(boost::filesystem::is_empty(temp));
+        return result.json;
+    };
+    const std::string template_project = std::string(ONSLICER_SAMPLE_DIR) + "/sample.3mf";
+    check({ "create", project, "--template", template_project, "--mesh", old_name }, 0, "written");
+    REQUIRE(boost::filesystem::exists(project));
+    const Json updated = check({ "update", project, "--mesh", new_name }, 0, "written");
+    REQUIRE(updated.count("backup") == 1);
+    CHECK(updated["output"].get<std::string>().find(Odd) != std::string::npos);
+    CHECK(boost::filesystem::exists(updated["backup"].get<std::string>()));
+    const Run shown = run({ "inspect", project }, base);
+    CHECK(shown.code == 0);
+    CHECK(shown.json["objects"][0]["parts"][0]["name"] == Odd + ".stl");
+    check({ "strip", cut }, 0, "written"); // unpacks the files of a project, too
 }

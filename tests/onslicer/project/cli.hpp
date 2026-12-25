@@ -6,9 +6,40 @@
 
 #include "onslicer/Policy.hpp"
 
+#include <boost/nowide/convert.hpp>
+#include <boost/nowide/cstdlib.hpp>
 #include <boost/process.hpp>
 
 namespace Fixtures {
+
+// Another folder for temporary files, also for programs that are started.
+class OtherTemp
+{
+public:
+    explicit OtherTemp(const std::string &folder)
+    {
+        if (const char *const before = boost::nowide::getenv(Name))
+            m_before = before;
+        boost::nowide::setenv(Name, folder.c_str(), 1);
+    }
+    ~OtherTemp()
+    {
+        if (m_before)
+            boost::nowide::setenv(Name, m_before->c_str(), 1);
+        else
+            boost::nowide::unsetenv(Name);
+    }
+    OtherTemp(const OtherTemp &) = delete;
+    OtherTemp &operator=(const OtherTemp &) = delete;
+
+private:
+#ifdef _WIN32
+    static constexpr const char *Name = "TMP";
+#else
+    static constexpr const char *Name = "TMPDIR";
+#endif
+    std::optional<std::string> m_before;
+};
 
 struct Run
 {
@@ -20,7 +51,17 @@ inline Run run(std::vector<std::string> args, const Folder &folder)
 {
     args.insert(args.end(), { "--temp-dir", folder.folder("tmp") });
     boost::process::ipstream out;
-    boost::process::child    child(ONSLICER_CLI, boost::process::args(args), boost::process::std_out > out, boost::process::std_err > boost::process::null);
+#ifdef _WIN32
+    // Otherwise the arguments go through the code page of the PC, which does not have all characters.
+    std::vector<std::wstring> given;
+    for (const std::string &arg : args)
+        given.push_back(boost::nowide::widen(arg));
+    const std::wstring program = boost::nowide::widen(ONSLICER_CLI);
+#else
+    const std::vector<std::string> &given   = args;
+    const std::string               program = ONSLICER_CLI;
+#endif
+    boost::process::child    child(program, boost::process::args(given), boost::process::std_out > out, boost::process::std_err > boost::process::null);
     const std::string        text{ std::istreambuf_iterator<char>(out), std::istreambuf_iterator<char>() };
     child.wait();
     return { child.exit_code(), Json::parse(text) };
