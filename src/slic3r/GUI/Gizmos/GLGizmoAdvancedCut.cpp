@@ -25,6 +25,7 @@
 #include "libslic3r/AppConfig.hpp"
 #include "../GUI/MsgDialog.hpp"
 #include "slic3r/GUI/OpenGLManager.hpp"
+#include "slic3r/GUI/onslicer/RecutGui.hpp" // fork code
 
 #include <imgui/imgui_internal.h>
 #include "FixModelByWin10.hpp"
@@ -1309,6 +1310,7 @@ void GLGizmoAdvancedCut::perform_cut(const Selection& selection)
         else
             cut_mo = mo;
 
+        Onslicer::note_cut(*mo, instance_idx, get_cut_matrix(selection), cut_with_groove ? &m_groove : nullptr, m_rotate_matrix, cut_by_contour); // fork code
         int        dowels_count   = 0;
         const bool has_connectors = !mo->cut_connectors.empty();
         // update connectors pos as offset of its center before cut performing

@@ -118,6 +118,7 @@
 #include "GLCanvas3D.hpp"
 #include "OpenGLManager.hpp"
 #include "Selection.hpp"
+#include "onslicer/RecutGui.hpp" // fork code
 #include "GLToolbar.hpp"
 #include "GUI_Preview.hpp"
 #include "3DBed.hpp"
@@ -16189,6 +16190,7 @@ static std::vector<std::pair<int, int>> reloadable_volumes(const Model &model, c
 
 void Plater::priv::reload_from_disk()
 {
+    if (Onslicer::reload(*q, get_selection())) return; // fork code
 #if ENABLE_RELOAD_FROM_DISK_REWORK
     // collect selected reloadable ModelVolumes
     std::vector<std::pair<int, int>> selected_volumes = reloadable_volumes(model, get_selection());
@@ -22555,6 +22557,7 @@ bool Plater::priv::can_replace_with_stl() const
 
 bool Plater::priv::can_reload_from_disk() const
 {
+    if (Onslicer::can_reload(model, get_selection())) return true; // fork code
     if (sidebar->obj_list()->has_selected_cut_object())
         return false;
 
@@ -27784,6 +27787,7 @@ void Plater::segment(size_t obj_idx, size_t instance_idx, double smoothing_alpha
 
 void Plater::apply_cut_object_to_model(size_t obj_idx, const ModelObjectPtrs &cut_objects)
 {
+    Onslicer::record_cut(*this, obj_idx, cut_objects); // fork code
     // The GLVolumes of the scene stay on screen until load_model_objects() refreshes it at its very
     // end, and the steps in between pump the event loop, so they do get rendered against the Model
     // rewritten below. Bring their indices forward before it changes under them.
