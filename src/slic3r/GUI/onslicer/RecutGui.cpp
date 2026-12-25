@@ -424,7 +424,7 @@ static bool find_origin(Plater &plater, Recut::Recipe &recipe, const std::vector
     }
     if (!old.doubt.empty()) {
         wait.reset();
-        MessageDialog doubt(&plater, from_u8(old.doubt) + "\n\n" + _L("Did you delete the other side?"), _L("Reload parts"), wxYES_NO | wxNO_DEFAULT | wxICON_WARNING);
+        MessageDialog doubt(&plater, from_u8(old.doubt) + "\n\n" + from_u8(old.question), _L("Reload parts"), wxYES_NO | wxNO_DEFAULT | wxICON_WARNING);
         if (doubt.ShowModal() != wxID_YES) {
             Recut::take_back(old);
             return false;
@@ -550,6 +550,12 @@ static bool reload_pieces(Plater &plater, const Selection &selection, std::vecto
                 }
                 break;
             }
+            case Recut::Ask::Replace:
+                if (!ask(plater, _L("One part is gone from the file and another one is new:"), question.text, _L("Is it the same part?")))
+                    return true;
+                options = Recut::overridden(options, plan, Recut::Level::Ask);
+                asked   = true;
+                break;
             case Recut::Ask::Override:
                 if (!ask(plater, _L("The parts should not be reloaded:"), question.text, _L("Reload them anyway?")))
                     return true;
