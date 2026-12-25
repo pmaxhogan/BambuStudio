@@ -126,6 +126,16 @@ Each part gets its own body of the new file.
 
 A split without a record, for example one that the official app made, is still refused: `split-part`.
 
+## Not yet
+
+Two cases that the app can do and `onslicer-cli` cannot. Both end with exit 3, nothing is written, and the project has to be updated in
+the app. The reason is the `code` of a finding with the level "refuse":
+
+| Code | Case |
+|---|---|
+| `cut-body-added` | the new file has a new separate body, and the part was split to parts of one object |
+| `split-part` | the part is a body from a split that has no record, for example one from the official app |
+
 ## Options
 
 | Option | For | Meaning |

@@ -224,6 +224,22 @@ TEST_CASE("Objects of a split follow in their places, and a new body is only tol
     CHECK(same_box(after[2], before[2]));
 }
 
+// For a comparison of two computers, see "Make cut projects".
+TEST_CASE("Make split projects", "[.kit]")
+{
+    const char *const keep = std::getenv("ONSLICER_KEEP");
+    REQUIRE(keep);
+    const std::string dir = std::string(keep) + "/";
+    write_file(dir + "split-changed.stl", read_file(Folder().stl(File, all_of({ tall(24.), flat(), small() }))));
+    write_file(dir + "split-old.stl", read_file(Folder().stl(File, all_of({ tall(), flat(), small() }))));
+    write_file(dir + "split-gone.stl", read_file(Folder().stl(File, all_of({ tall(24.), flat() }))));
+    write_file(dir + "split-added.stl", read_file(Folder().stl(File, all_of({ tall(24.), flat(), small(), RT::box({ 0., 50., 0. }, { 12., 60., 9. }) }))));
+    for (const auto &[name, how] : { std::make_pair("split-parts", How::Parts), std::make_pair("split-objects", How::Objects), std::make_pair("split-and-cut", How::PartsAndCut) }) {
+        const Folder folder;
+        write_file(dir + name + ".3mf", read_file(make_split_project(folder, how)));
+    }
+}
+
 TEST_CASE("Strip and the app remove the same from a project", "[onslicer][strip]")
 {
     const Folder      folder;

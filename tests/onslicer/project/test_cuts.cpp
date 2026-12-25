@@ -819,6 +819,25 @@ TEST_CASE("Make the sample projects with an old cut", "[.sample]")
     }
 }
 
+// Projects and mesh files for a comparison of onslicer-cli on two computers: set ONSLICER_KEEP to a folder and run "[.kit]".
+TEST_CASE("Make cut projects", "[.kit]")
+{
+    const char *const keep = std::getenv("ONSLICER_KEEP");
+    REQUIRE(keep);
+    const std::string dir = std::string(keep) + "/";
+    write_file(dir + "cut-old.stl", read_file(Folder().stl(File, RT::bracket())));
+    write_file(dir + "cut-changed.stl", read_file(Folder().stl(File, changed_part())));
+    for (const std::string name : { "cut-turned", "cut-flat", "cut-not-recorded", "cut-painted", "cut-no-dowel" }) {
+        const Folder folder;
+        Cut2         how;
+        how.turned   = name != "cut-flat";
+        how.recorded = name != "cut-not-recorded";
+        how.paint    = name == "cut-painted";
+        how.dowel    = name != "cut-no-dowel";
+        write_file(dir + name + ".3mf", read_file(make_cut_project(folder, "p.3mf", RT::bracket(), how)));
+    }
+}
+
 TEST_CASE("The sample projects with an old cut ask how it is to be read", "[onslicer][cuts]")
 {
     const bool        likely = GENERATE(false, true);
