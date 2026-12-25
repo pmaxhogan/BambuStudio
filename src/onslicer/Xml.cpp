@@ -1,0 +1,264 @@
+#include "Xml.hpp"
+#include "Zip.hpp"
+
+#include <algorithm>
+#include <cstdlib>
+
+namespace Onslicer {
+
+std::string xml_escape(std::string_view text)
+{
+    std::string out;
+    out.reserve(text.size());
+    for (const char c : text)
+        switch (c) {
+        case '&': out += "&amp;"; break;
+        case '<': out += "&lt;"; break;
+        case '>': out += "&gt;"; break;
+        case '"': out += "&quot;"; break;
+        case '\n': out += "&#10;"; break;
+        case '\r': out += "&#13;"; break;
+        case '\t': out += "&#9;"; break;
+        default: out += c;
+        }
+    return out;
+}
+
+static void append_utf8(std::string &out, unsigned long c)
+{
+    if (c < 0x80)
+        out += char(c);
+    else if (c < 0x800) {
+        out += char(0xC0 | (c >> 6));
+        out += char(0x80 | (c & 0x3F));
+    } else if (c < 0x10000) {
+        out += char(0xE0 | (c >> 12));
+        out += char(0x80 | ((c >> 6) & 0x3F));
+        out += char(0x80 | (c & 0x3F));
+    } else {
+        out += char(0xF0 | ((c >> 18) & 0x07));
+        out += char(0x80 | ((c >> 12) & 0x3F));
+        out += char(0x80 | ((c >> 6) & 0x3F));
+        out += char(0x80 | (c & 0x3F));
+    }
+}
+
+std::string xml_unescape(std::string_view text)
+{
+    std::string out;
+    out.reserve(text.size());
+    for (size_t i = 0; i < text.size();) {
+        const size_t semicolon = text[i] == '&' ? text.find(';', i) : std::string_view::npos;
+        if (semicolon == std::string_view::npos) {
+            out += text[i++];
+            continue;
+        }
+        const std::string_view entity = text.substr(i + 1, semicolon - i - 1);
+        if (entity == "amp")
+            out += '&';
+        else if (entity == "lt")
+            out += '<';
+        else if (entity == "gt")
+            out += '>';
+        else if (entity == "quot")
+            out += '"';
+        else if (entity == "apos")
+            out += '\'';
+        else if (entity.size() > 1 && entity[0] == '#') {
+            const bool        hex = entity[1] == 'x' || entity[1] == 'X';
+            const std::string digits(entity.substr(hex ? 2 : 1));
+            append_utf8(out, std::strtoul(digits.c_str(), nullptr, hex ? 16 : 10));
+        } else {
+            out += text[i++]; // not an entity, keep it as it is
+            continue;
+        }
+        i = semicolon + 1;
+    }
+    return out;
+}
+
+const XmlAttribute *XmlElement::attribute(std::string_view wanted) const
+{
+    for (const XmlAttribute &a : attributes)
+        if (a.name == wanted)
+            return &a;
+    return nullptr;
+}
+
+std::string XmlElement::value(std::string_view wanted) const
+{
+    const XmlAttribute *a = attribute(wanted);
+    return a ? a->value : std::string();
+}
+
+const XmlElement *XmlElement::child(std::string_view wanted) const
+{
+    for (const auto &c : children)
+        if (c->name == wanted)
+            return c.get();
+    return nullptr;
+}
+
+std::vector<const XmlElement *> XmlElement::all(std::string_view wanted) const
+{
+    std::vector<const XmlElement *> out;
+    for (const auto &c : children)
+        if (c->name == wanted)
+            out.push_back(c.get());
+    return out;
+}
+
+namespace {
+
+struct Parser
+{
+    std::string_view                     text;
+    const std::vector<std::string_view> &opaque;
+    size_t                               pos = 0;
+
+    [[noreturn]] void fail(const char *what) const { throw Error("invalid XML at byte " + std::to_string(pos) + ": " + what); }
+    static bool       space(char c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t'; }
+    void              skip_space()
+    {
+        while (pos < text.size() && space(text[pos]))
+            ++pos;
+    }
+    void skip_past(std::string_view token)
+    {
+        const size_t at = text.find(token, pos);
+        if (at == std::string_view::npos)
+            fail("the text ends too early");
+        pos = at + token.size();
+    }
+    std::string_view name()
+    {
+        const size_t begin = pos;
+        while (pos < text.size() && !space(text[pos]) && text[pos] != '=' && text[pos] != '>' && text[pos] != '/')
+            ++pos;
+        if (pos == begin)
+            fail("a name is missing");
+        return text.substr(begin, pos - begin);
+    }
+
+    // Moves to the next tag. Skips text, comments, CDATA and declarations.
+    void next_tag()
+    {
+        for (;;) {
+            pos = text.find('<', pos);
+            if (pos == std::string_view::npos) {
+                pos = text.size();
+                fail("the text ends too early");
+            }
+            const std::string_view rest = text.substr(pos, 9);
+            if (rest.substr(0, 4) == "<!--")
+                skip_past("-->");
+            else if (rest == "<![CDATA[")
+                skip_past("]]>");
+            else if (rest.substr(0, 2) == "<?")
+                skip_past("?>");
+            else if (rest.substr(0, 2) == "<!")
+                skip_past(">");
+            else
+                return;
+        }
+    }
+
+    std::unique_ptr<XmlElement> element(int depth)
+    {
+        if (depth > 64)
+            fail("nested too deeply");
+        auto out         = std::make_unique<XmlElement>();
+        out->whole.begin = out->start_tag.begin = pos++;
+        out->name                               = std::string(name());
+        bool empty                              = false;
+        for (;;) {
+            skip_space();
+            if (pos >= text.size())
+                fail("the text ends inside a tag");
+            if (text[pos] == '>') {
+                ++pos;
+                break;
+            }
+            if (text[pos] == '/') {
+                if (text.substr(pos, 2) != "/>")
+                    fail("a stray slash");
+                pos += 2;
+                empty = true;
+                break;
+            }
+            XmlAttribute a;
+            a.name = std::string(name());
+            skip_space();
+            if (pos >= text.size() || text[pos] != '=')
+                fail("an attribute has no value");
+            ++pos;
+            skip_space();
+            if (pos >= text.size() || (text[pos] != '"' && text[pos] != '\''))
+                fail("an attribute value is not quoted");
+            const char quote = text[pos++];
+            a.value_span     = { pos, text.find(quote, pos) };
+            if (a.value_span.end == std::string_view::npos)
+                fail("an attribute value has no end");
+            a.value = xml_unescape(text.substr(a.value_span.begin, a.value_span.size()));
+            pos     = a.value_span.end + 1;
+            out->attributes.push_back(std::move(a));
+        }
+        out->start_tag.end = pos;
+        out->content       = { pos, pos };
+        if (empty) {
+            out->whole.end = pos;
+            return out;
+        }
+        if (std::find(opaque.begin(), opaque.end(), out->name) != opaque.end()) {
+            const size_t at = text.find("</" + out->name, pos);
+            if (at == std::string_view::npos)
+                fail("an element has no end tag");
+            pos = at;
+        }
+        for (;;) {
+            next_tag();
+            if (text.substr(pos, 2) == "</") {
+                out->content.end = pos;
+                pos += 2;
+                if (name() != out->name)
+                    fail("the end tag has another name");
+                skip_space();
+                if (pos >= text.size() || text[pos] != '>')
+                    fail("a broken end tag");
+                out->whole.end = ++pos;
+                return out;
+            }
+            out->children.push_back(element(depth + 1));
+        }
+    }
+};
+
+} // namespace
+
+std::unique_ptr<XmlElement> parse_xml(std::string_view text, const std::vector<std::string_view> &opaque)
+{
+    Parser parser{ text, opaque };
+    parser.next_tag();
+    return parser.element(0);
+}
+
+std::string TextEdits::apply(std::string_view source) const
+{
+    std::vector<const Edit *> sorted;
+    for (const Edit &e : m_edits)
+        sorted.push_back(&e);
+    std::stable_sort(sorted.begin(), sorted.end(), [](const Edit *a, const Edit *b) { return a->span.begin < b->span.begin; });
+    std::string out;
+    size_t      at = 0;
+    for (const Edit *e : sorted) {
+        if (e->span.begin < at || e->span.end < e->span.begin || e->span.end > source.size())
+            throw Error("internal error: text edits overlap");
+        out += source.substr(at, e->span.begin - at);
+        out += e->text;
+        at = e->span.end;
+    }
+    out += source.substr(at);
+    return out;
+}
+
+} // namespace Onslicer
