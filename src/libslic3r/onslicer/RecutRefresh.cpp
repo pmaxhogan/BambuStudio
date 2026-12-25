@@ -125,6 +125,20 @@ struct Planner
                 }
         return false;
     }
+    // Was the part split before anything else? Then plan_splits() looks at each body of the file.
+    bool was_split_first(int solid) const
+    {
+        for (const Live &l : live)
+            if (l.match.op >= 0 && root_solid(recipe.journal, l.match.op, l.match.output) == solid)
+                for (int op = l.match.op, output = l.match.output; op >= 0;) {
+                    const Input &in = recipe.journal.ops[op].inputs[recipe.journal.ops[op].outputs[output].input];
+                    if (in.op < 0 && recipe.journal.ops[op].mode == Mode::Split)
+                        return true;
+                    op     = in.op;
+                    output = in.output;
+                }
+        return false;
+    }
     // Of the surface of the bodies that the pieces of a split hold, the share that was found again.
     double                    bodies_found { 0. };
     // By split output: how far its body moved in the part.
@@ -204,8 +218,10 @@ void Planner::plan_file(const std::string &name, const indexed_triangle_set &giv
                 const bool all    = solid.whole_file && options.new_bodies != NewBodyPolicy::Drop;
                 Picked     picked = pick_bodies(old, file, all, options);
                 next.fit          = source_fit(old, picked.solid, options.fit_distance);
-                // Of a part that was only split, plan_splits() looks at each body.
-                if (cut && all && !waits_for_body(i) && options.new_bodies == NewBodyPolicy::Auto && picked.new_bodies > 0 && next.fit < options.min_fit) {
+                // Of a part that was only split, plan_splits() looks at each body. Also when a body is gone: a new one may be
+                // the same, and that is a question.
+                const bool may_pair = options.pair_bodies && picked.missing_bodies > 0 && was_split_first(i);
+                if (cut && all && !may_pair && !waits_for_body(i) && options.new_bodies == NewBodyPolicy::Auto && picked.new_bodies > 0 && next.fit < options.min_fit) {
                     Picked       without = pick_bodies(old, file, false, options);
                     const double fit     = source_fit(old, without.solid, options.fit_distance);
                     if (fit >= options.min_fit) {
@@ -610,7 +626,8 @@ void Planner::plan_splits(const SolidPlan &solid, int version, Pieces &old, Piec
                         }
                 if (best <= 0. && (gone.size() > 1 || added.size() > 1))
                     break;
-                pair(g, a, best > 0.);
+                const BoundingBoxf3 before = box_of(gone[g]), after = used_bounding_box(is[size_t(added[a])]);
+                pair(g, a, after.contains(before.center()) && before.contains(after.center()));
             }
             std::sort(plan.replaced.begin(), plan.replaced.end(), [](const ReplacedBody &a, const ReplacedBody &b) { return std::tie(a.op, a.output) < std::tie(b.op, b.output); });
             for (const ReplacedBody &r : plan.replaced)

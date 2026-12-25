@@ -345,27 +345,28 @@ TEST_CASE("One body is gone and another one is new: is it the same part?", "[rec
     };
     SECTION("they overlap, but not enough to be taken for the same")
     {
-        // The post is much thicker and off to one side.
-        const auto            now  = all_of({ block(24.), ell(), box({ 78., 10., 0. }, { 120., 60., 50. }) });
+        // The post is a wide and flat block now, around the same middle, or off to one side.
+        const bool            around = GENERATE(true, false);
+        const auto            now  = all_of({ block(24.), ell(), around ? box({ 62., -13., 0. }, { 104., 37., 50. }) : box({ 78., 10., 0. }, { 120., 60., 50. }) });
         const CR::RefreshPlan plan = s.plan(now, options);
         asked(plan);
         REQUIRE(plan.replaced.size() == 1);
-        CHECK(plan.replaced[0].likely);
+        CHECK(plan.replaced[0].likely == around);
         CHECK(plan.replaced[0].output == 2);
         CHECK((plan.replaced[0].size_new - Vec3d(42., 50., 50.)).norm() < 1e-3);
         const CR::Question q = CR::question(plan, s.project.recipe, {});
         INFO(q.text);
         CHECK(q.ask == CR::Ask::Replace);
         CHECK(q.text.find("The new file has no body like this one, but another one: ") != std::string::npos);
-        CHECK(q.text.find("mm before, 42.0 x 50.0 x 50.0 mm now.") != std::string::npos);
-        CHECK(q.text.find("If they are different parts, choose No, delete the old one, and reload again.") != std::string::npos);
+        CHECK(q.text.find(around ? "mm before, 42.0 x 50.0 x 50.0 mm now." : "mm before, 42.0 x 50.0 x 50.0 mm now, at another place.") != std::string::npos);
+        CHECK(q.text.find("If they are different parts, change nothing here, delete the old one, and reload again.") != std::string::npos);
         const CR::RefreshPlan yes = s.plan(now, CR::overridden(options, plan, Level::Ask));
         CHECK(yes.level == Level::Warn);
         REQUIRE(s.apply(yes, CR::overridden(options, plan, Level::Ask)).ok);
         CHECK(volumes().size() == 3);
         CHECK(height(2) == Approx(50.));
         // From then on it is that body.
-        const CR::RefreshPlan next = s.plan(all_of({ block(24.), ell(), box({ 78., 10., 0. }, { 120., 60., 55. }) }), options);
+        const CR::RefreshPlan next = s.plan(all_of({ block(24.), ell(), around ? box({ 62., -13., 0. }, { 104., 37., 55. }) : box({ 78., 10., 0. }, { 120., 60., 55. }) }), options);
         CHECK_FALSE(next.has(Reason::BodyReplaced));
         REQUIRE(s.apply(next, options).ok);
         CHECK(height(2) == Approx(55.));
@@ -387,7 +388,7 @@ TEST_CASE("One body is gone and another one is new: is it the same part?", "[rec
         CHECK_FALSE(plan.replaced[0].likely);
         CHECK((plan.replaced[0].size_new - Vec3d(12., 10., 9.)).norm() < 1e-3);
         CHECK(plan.replaced[1].output == 2);
-        CHECK(plan.replaced[1].likely);
+        CHECK_FALSE(plan.replaced[1].likely); // it only touches the corner of the old one
     }
     SECTION("two new ones, and none is near")
     {
@@ -413,6 +414,52 @@ TEST_CASE("One body is gone and another one is new: is it the same part?", "[rec
         const CR::RefreshPlan plan = s.plan(all_of({ block(), ell(), box({ 78., 10., 0. }, { 120., 60., 50. }) }), options);
         CHECK_FALSE(plan.has(Reason::BodyReplaced));
         CHECK(plan.has(objects ? Reason::BodyLeftOut : Reason::BodyAdded));
+    }
+}
+
+TEST_CASE("A body is replaced in other plans", "[recut][split][replaced]")
+{
+    const auto now = [](const Vec3d &by = Vec3d::Zero()) { return moved(all_of({ block(), ell(), box({ 62., -13., 0. }, { 104., 37., 50. }) }), by); };
+    Split      s;
+    CR::Options options;
+    options.same_part = true;
+    SECTION("the whole part moved, too: the choice says what to do when it is another part")
+    {
+        const CR::RefreshPlan plan = s.plan(now({ 0., 0., 7. }), options);
+        CHECK(plan.has(Reason::BodyReplaced));
+        for (const CR::Finding &f : plan.findings)
+            UNSCOPED_INFO(CR::to_string(f.reason) << " level " << int(f.level) << " value " << f.value);
+        CHECK(plan.level == Level::Ask);
+        CHECK(CR::question(plan, s.project.recipe, {}).text.find("If they are different parts, change nothing here") != std::string::npos);
+        CHECK(CR::choice(plan, plan, s.project.recipe, {}).keep.find("If they are different parts, change nothing here") != std::string::npos);
+    }
+    SECTION("the part was cut after the split: both halves get the new body")
+    {
+        CR::CutCall call;
+        call.C          = plane_at(Vec3d(40., 15., 8.), Transform3d::Identity());
+        call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+        int op          = -1;
+        s.project.cut(s.object, call, op);
+        REQUIRE(s.project.recorded.can_refresh);
+        const CR::RefreshPlan plan = s.plan(now(), options);
+        for (const CR::Finding &f : plan.findings)
+            UNSCOPED_INFO(CR::to_string(f.reason) << " op " << f.op << " output " << f.output << " value " << f.value);
+        CHECK(plan.level == Level::Ask);
+        REQUIRE(plan.replaced.size() == 1);
+        options = CR::overridden(options, plan, Level::Ask);
+        REQUIRE(s.apply(s.plan(now(), options), options).ok);
+        double volume = 0.;
+        for (const ModelObject *o : s.project.model.objects)
+            for (const ModelVolume *v : o->volumes)
+                volume += CR::mesh_volume(v->mesh().its);
+        CHECK(volume == Approx(CR::mesh_volume(now())).epsilon(1e-4));
+    }
+    SECTION("only one of the bodies stays: that may be another file")
+    {
+        options.same_part = false;
+        const CR::RefreshPlan plan = s.plan(all_of({ post(), box({ -200., 0., 0. }, { -150., 70., 90. }), box({ 200., 0., 0. }, { 290., 40., 60. }) }), options);
+        CHECK(plan.level >= Level::Ask);
+        CHECK_FALSE(plan.can_apply());
     }
 }
 
