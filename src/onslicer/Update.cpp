@@ -369,7 +369,7 @@ private:
             add_cut_file(m_split_pieces.at({ o, p }), r.mesh_file, is_certain(r));
             return true;
         }
-        if (part.type != "normal_part" || part.setting("source_file"))
+        if (part.type != "normal_part" || has_source_file(part))
             return false;
         const std::string                   parent = split_parent(m_project, part);
         std::optional<indexed_triangle_set> old;

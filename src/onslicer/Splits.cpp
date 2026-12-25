@@ -18,10 +18,16 @@ static std::string without_number(const std::string &name)
     return end == name.size() || end < 2 || name[end - 1] != '_' ? std::string() : name.substr(0, end - 1);
 }
 
+bool has_source_file(const Part &part)
+{
+    const Setting *source = part.setting("source_file");
+    return source && !source->value.empty() && !boost::algorithm::iends_with(source->value, ".3mf");
+}
+
 std::string split_parent(const Project &project, const Part &part)
 {
     const std::string parent = without_number(part.name);
-    if (parent.empty() || part.type != "normal_part" || part.setting("source_file"))
+    if (parent.empty() || part.type != "normal_part" || has_source_file(part))
         return {};
     // A split of a split has two numbers.
     std::string file = parent;
@@ -33,7 +39,7 @@ std::string split_parent(const Project &project, const Part &part)
     // Other names need a brother.
     for (const Object &object : project.objects())
         for (const Part &other : object.parts)
-            if (&other != &part && other.name != part.name && !other.setting("source_file") && without_number(other.name) == parent)
+            if (&other != &part && other.name != part.name && !has_source_file(other) && without_number(other.name) == parent)
                 return parent;
     return {};
 }
