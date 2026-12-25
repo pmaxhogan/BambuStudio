@@ -22,6 +22,7 @@ struct ProjectState
 {
     std::optional<std::string> record, links;                         // nothing: the project has none
     std::map<std::string, std::shared_ptr<const std::string>> files;  // the named mesh files, by path below Auxiliaries
+    bool                       links_known { true };                  // false: they could not be read, so they are left alone
 };
 
 // Null when there is nothing of all this. States share everything that did not change in between.
@@ -30,10 +31,11 @@ std::shared_ptr<const ProjectState> project_state(Model &model);
 bool   restore_project_state(Model &model, const ProjectState *state);
 
 // After undo or redo: is what is on a plate still what it was sliced from? `sliced` is the copy of the model
-// that Print keeps, `printed` are the objects of its G-code, and `on_plate` are object and instance numbers in `now`.
+// that Print keeps, `printed` are the instances in its G-code, and `on_plate` are object and instance numbers in `now`.
 // Shapes, places, paint and the settings of the parts count, those of the whole project do not. True when the plate was
-// not sliced since the project was opened.
-bool is_as_sliced(const Model &sliced, const std::set<ObjectID> &printed, const Model &now, const std::set<std::pair<int, int>> &on_plate);
+// not sliced since the project was opened. `stride`: from one plate to the next. Plates move when others come or go.
+bool is_as_sliced(const Model &sliced, const std::set<ObjectID> &printed, const Model &now, const std::set<std::pair<int, int>> &on_plate,
+                  const Vec2d &stride = Vec2d::Zero());
 
 // Before the project is saved: removes the mesh files that nothing in it needs, which are older versions and those of
 // links that are gone. A file with the name of a part that has no link stays. The number of removed files.

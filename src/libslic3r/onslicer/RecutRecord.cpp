@@ -1,5 +1,6 @@
 // Recording a cut, checking the record, and finding its pieces again.
 #include "RecutDetail.hpp"
+#include "RecutRemember.hpp"
 #include "RecutReload.hpp"
 
 #include "../Geometry.hpp"
@@ -20,11 +21,11 @@ int root_solid(const Journal &journal, int op, int output)
     return input.op < 0 ? input.solid : root_solid(journal, input.op, input.output);
 }
 
-Match resolve(const Journal &journal, const ModelVolume &volume, const std::set<OutputId> &taken)
+Match resolve(const Journal &journal, const ModelVolume &volume, const std::set<OutputId> &taken, Shapes *shapes)
 {
-    if (!is_solid(volume))
+    if (!is_solid(volume) || journal.ops.empty())
         return {};
-    const Fingerprint fp       = fingerprint(volume.mesh().its);
+    const Fingerprint fp       = shapes ? shapes->fingerprint(volume) : fingerprint(volume.mesh().its);
     auto              shape_of = [&fp](const Output &out) {
         // Newest first: after undo the older generation is the one that fits.
         for (int g = int(out.gens.size()) - 1; g >= 0; --g)

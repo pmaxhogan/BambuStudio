@@ -1,0 +1,61 @@
+#ifndef slic3r_onslicer_RecutRemember_hpp_
+#define slic3r_onslicer_RecutRemember_hpp_
+
+#include "Recut.hpp"
+
+#include <array>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <string>
+
+namespace Slic3r { namespace Recut {
+
+// Answers that take long and that follow from the bytes of meshes and files alone. They are remembered as long as the
+// program runs. What a project says about its parts (names, guids, records, links) is never part of an answer, and an
+// answer never names a part, so nothing in a project can make one wrong. A mesh is known by a hash of all its bytes, as
+// some are changed in place. A file is known by its path, size and time, and by how often this program wrote such files.
+
+using MeshKey = std::array<uint64_t, 2>;
+MeshKey mesh_key(const indexed_triangle_set &its);
+
+// Each file that write_bytes() wrote or tried to write counts.
+void   count_write();
+// How many answers had to be worked out so far. For tests.
+size_t worked_out();
+
+// The meshes of one look at a project, which does not change meanwhile. Each is hashed once.
+class Shapes
+{
+public:
+    Fingerprint fingerprint(const ModelVolume &v);
+    // Apart from a shift.
+    bool        same(const ModelVolume &a, const ModelVolume &b);
+
+private:
+    friend class KeptFile;
+    const MeshKey &key(const ModelVolume &v);
+    std::map<const TriangleMesh *, MeshKey> m_keys;
+};
+
+// A mesh file that the project keeps.
+class KeptFile
+{
+public:
+    KeptFile(Shapes &shapes, const std::string &path);
+    bool can_be_read();
+    bool has_bodies();                                            // more than one
+    bool is_whole(const ModelVolume &v);                          // the mesh of the volume is the whole file, apart from a shift
+    bool has_body(const ModelVolume &v, const Options &options);  // it is one of several bodies, or some of them
+
+private:
+    const indexed_triangle_set *mesh();
+    Shapes &                            m_shapes;
+    std::string                         m_path, m_key;            // no key: there is no file
+    std::optional<indexed_triangle_set> m_mesh;
+    bool                                m_read { false };
+};
+
+}} // namespace Slic3r::Recut
+
+#endif // slic3r_onslicer_RecutRemember_hpp_
