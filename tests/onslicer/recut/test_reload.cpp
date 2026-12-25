@@ -768,7 +768,7 @@ TEST_CASE("What the user is asked", "[reload]")
         stay.moved_part     = CR::MovedPart::KeepPlane;
         follow.moved_part   = CR::MovedPart::FollowPart;
         const CR::Choice c  = CR::choice(app.plan("part.stl", path, stay), app.plan("part.stl", path, follow), app.recipe);
-        CHECK(c.moved == "part.stl: The part moved by 5.00 mm in its CAD file.\n");
+        CHECK(c.moved == "part.stl: The part seems to have moved by 5.00 mm in its CAD file.\n");
         CHECK(c.keep.find("part.stl_A: ") != std::string::npos);
         CHECK(c.keep != c.follow);
         CHECK(c.keep.find("moved") == std::string::npos);

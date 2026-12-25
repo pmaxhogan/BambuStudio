@@ -327,7 +327,7 @@ TEST_CASE("Which of several equal bodies a cut piece comes from is not guessed",
     CHECK(found.equal.size() == 1); // without the selected one there is nothing to do, so no other is looked at
     const std::string text = CR::describe(found);
     INFO(text);
-    CHECK(text.find("equal to several parts of part.stl, and nothing tells which. So nothing was changed.") != std::string::npos);
+    CHECK(text == selected.front()->name + " is equal to several parts of part.stl, and nothing tells which. So it was left as before. To use a new version of the file, import it and cut or split it again.");
     CHECK(project.recipe.journal.ops.empty());
     // The base is there only once.
     ModelVolume *base = nullptr;

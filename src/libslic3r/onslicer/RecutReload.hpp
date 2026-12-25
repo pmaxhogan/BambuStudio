@@ -153,7 +153,7 @@ Question    question(const RefreshPlan &plan, const Recipe &recipe, const UsedFi
 // What both alternatives of Ask::Choose lead to.
 struct Choice
 {
-    std::string moved;                       // "part.stl: The part moved by 5.0 mm in its CAD file.", and the files
+    std::string moved;                       // "part.stl: The part seems to have moved by 5.0 mm in its CAD file.", and the files
     std::string keep, follow;                // warnings and pieces before and after
 };
 Choice      choice(const RefreshPlan &keep, const RefreshPlan &follow, const Recipe &recipe, const UsedFiles &files = {});
