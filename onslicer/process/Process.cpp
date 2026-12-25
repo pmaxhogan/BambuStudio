@@ -149,20 +149,29 @@ bool process_is_running(long pid)
     return running;
 }
 
-std::vector<long> other_processes_of(const std::string &program)
+template<class Matches> static std::vector<long> other_processes(Matches &&matches)
 {
-    std::vector<long>  out;
-    const std::wstring path     = widen_utf8(program);
-    HANDLE             snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    PROCESSENTRY32W    entry{};
+    std::vector<long> out;
+    HANDLE            snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    PROCESSENTRY32W   entry{};
     entry.dwSize = sizeof(entry);
     if (snapshot == INVALID_HANDLE_VALUE)
         return out;
     for (BOOL more = Process32FirstW(snapshot, &entry); more; more = Process32NextW(snapshot, &entry))
-        if (entry.th32ProcessID != GetCurrentProcessId() && _wcsicmp(program_of(entry.th32ProcessID).c_str(), path.c_str()) == 0)
+        if (entry.th32ProcessID != GetCurrentProcessId() && matches(program_of(entry.th32ProcessID)))
             out.push_back(long(entry.th32ProcessID));
     CloseHandle(snapshot);
     return out;
+}
+
+std::vector<long> other_processes_of(const std::string &program)
+{
+    return other_processes([path = widen_utf8(program)](const std::wstring &other) { return _wcsicmp(other.c_str(), path.c_str()) == 0; });
+}
+
+std::vector<long> processes_in(const std::string &folder)
+{
+    return other_processes([path = widen_utf8(folder) + L"\\"](const std::wstring &other) { return _wcsnicmp(other.c_str(), path.c_str(), path.size()) == 0; });
 }
 
 std::string this_program() { return narrow_utf8(program_of(GetCurrentProcessId())); }
@@ -249,16 +258,26 @@ std::string this_program()
 
 std::vector<std::string> this_arguments() { return { *_NSGetArgv() + 1, *_NSGetArgv() + *_NSGetArgc() }; }
 
-std::vector<long> other_processes_of(const std::string &program)
+template<class Matches> static std::vector<long> other_processes(Matches &&matches)
 {
     std::vector<long>  out;
     std::vector<pid_t> pids(size_t(std::max(proc_listallpids(nullptr, 0), 0)) + 256);
     pids.resize(size_t(std::max(proc_listallpids(pids.data(), int(pids.size() * sizeof(pid_t))), 0)));
     char path[PROC_PIDPATHINFO_MAXSIZE];
     for (const pid_t pid : pids)
-        if (pid != getpid() && proc_pidpath(pid, path, sizeof(path)) > 0 && program == path)
+        if (pid != getpid() && proc_pidpath(pid, path, sizeof(path)) > 0 && matches(std::string(path)))
             out.push_back(pid);
     return out;
+}
+
+std::vector<long> other_processes_of(const std::string &program)
+{
+    return other_processes([&](const std::string &other) { return other == program; });
+}
+
+std::vector<long> processes_in(const std::string &folder)
+{
+    return other_processes([path = folder + "/"](const std::string &other) { return other.rfind(path, 0) == 0; });
 }
 
 #else
@@ -270,6 +289,7 @@ std::string this_program()
 }
 
 std::vector<long> other_processes_of(const std::string &) { return {}; }
+std::vector<long> processes_in(const std::string &) { return {}; }
 
 std::vector<std::string> this_arguments()
 {
