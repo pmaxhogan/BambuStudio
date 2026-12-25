@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <map>
+#include <memory>
 #include <sstream>
 #include <thread>
 
@@ -233,12 +234,18 @@ TEST_CASE("The check reads the manifest from the server", "[update][download]")
 // Not hidden, it needs no network. With the tag [github] the packaging runs it as well.
 TEST_CASE("A server with a certificate that nobody vouches for is refused", "[update][download][github]")
 {
-    SelfSignedServer server;
+    // What the computer does not allow says nothing about the updater. The system picks a free port, so none is taken.
+    std::unique_ptr<SelfSignedServer> server;
+    try {
+        server = std::make_unique<SelfSignedServer>();
+    } catch (const std::exception &e) {
+        FAIL("inconclusive: this computer did not let the test open a port of its own: " << e.what());
+    }
     // The server answers one who does not look at the certificate. Else a dead server would pass for a refused one.
     std::string unchecked;
     CURL       *curl = curl_easy_init();
     REQUIRE(curl != nullptr);
-    curl_easy_setopt(curl, CURLOPT_URL, server.url().c_str());
+    curl_easy_setopt(curl, CURLOPT_URL, server->url().c_str());
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 20L);
@@ -249,12 +256,12 @@ TEST_CASE("A server with a certificate that nobody vouches for is refused", "[up
     });
     const CURLcode code = curl_easy_perform(curl);
     curl_easy_cleanup(curl);
-    if (unchecked != "secret") FAIL("inconclusive: the server of this test does not answer: " << curl_easy_strerror(code));
+    if (unchecked != "secret") FAIL("inconclusive: this computer (firewall, proxy, load) did not let the test reach its own server: " << curl_easy_strerror(code));
 
     std::string out, error;
-    if (fetch_text(release_feed(), server.url(), 100'000, out, error)) FAIL("connected to a server with a bad certificate");
+    if (fetch_text(release_feed(), server->url(), 100'000, out, error)) FAIL("connected to a server with a bad certificate");
     CHECK(out.empty());
-    if (error.find("certificate") == std::string::npos) FAIL("inconclusive: " << error); // such as a timeout
+    if (error.find("certificate") == std::string::npos) FAIL("inconclusive: the request ended before the certificate was looked at, probably because of this computer (firewall, proxy, load): " << error);
 }
 
 // Needs the network, so it is not run by default: onslicer_update_tests "[github]"
