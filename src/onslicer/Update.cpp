@@ -10,12 +10,14 @@
 #include "OpenProjects.hpp"
 #include "Paint.hpp"
 #include "Plates.hpp"
+#include "Save.hpp"
 #include "Verify.hpp"
 
 #include <algorithm>
 #include <boost/algorithm/string.hpp>
 #include <boost/filesystem.hpp>
 #include <cmath>
+#include <memory>
 #include <set>
 
 using namespace Slic3r;
@@ -202,6 +204,7 @@ public:
             out["skipped"].back()["reason"]   = skipped.reason;
             out["skipped"].back()["readings"] = skipped.readings;
         }
+        out["new_parts"] = Json::array();
         out["added"]    = Json::array();
         out["policy"]   = m_policy.to_json();
         out["findings"] = m_findings.json();
@@ -225,9 +228,9 @@ public:
             out["status"] = "unchanged";
         else {
             // Also in a dry run, so that everything that can go wrong does.
-            const bool in_place = m_options.output.empty();
-            check_paths_to_write(in_place ? boost::filesystem::canonical(m_path).string() : m_options.output, in_place, m_options.backup_folder);
+            target().check_paths();
             write_entries();
+            out["new_parts"] = m_new_parts;
             out["added"]    = m_new.empty() ? Json::array() : new_objects_json(m_new, m_places, *m_grid);
             out["findings"] = m_findings.json();
             out["entries"]  = entries_json();
@@ -259,6 +262,8 @@ private:
             return r.part.substr(5) == std::to_string(o.id) + "/" + std::to_string(part);
         return o.parts[part].name == r.part;
     }
+
+    using PartAt = std::pair<size_t, size_t>; // object, part
 
     void select_parts()
     {
@@ -301,19 +306,27 @@ private:
                         throw Error("two mesh files are meant for the same part: " + object(o).parts[p].name);
                 }
             // Bodies of this file, which the app made to parts of their own.
-            bool split_only = false;
+            bool                                   any_split = false;
+            std::vector<std::pair<size_t, size_t>> unknown;
             if (r.part.empty())
                 for (size_t o = 0; o < m_project.objects().size(); ++o)
                     for (size_t p = 0; p < object(o).parts.size(); ++p)
                         if (boost::algorithm::iequals(split_parent(m_project, object(o).parts[p]), source.name) && !m_record.file_of_guid.count(object(o).parts[p].uuid)) {
-                            m_findings.add(found ? "split-part-left" : "split-part",
-                                           found ? "the part was split off from an earlier version of this mesh file and stays as it is" : "the part is one body that was split off from this mesh file; it can not be updated yet",
-                                           part_ref(object(o), p));
-                            split_only |= found == 0;
+                            any_split = true;
+                            if (select_split(r, o, p))
+                                ++found;
+                            else
+                                unknown.emplace_back(o, p);
                         }
-            if (found == 0 && !split_only)
+            for (const auto &[o, p] : unknown)
+                if (found == 0)
+                    m_findings.add("split-part", split_text(split_ref(o, p)) + ask_for_file(split_ref(o, p)), split_ref(o, p));
+                else
+                    leave_split(o, p);
+            if (found == 0 && !any_split)
                 throw Error("the project has no part for " + (r.part.empty() ? source.name : r.part));
         }
+        m_loaded.reset();
     }
 
     // Somebody who names a part by its guid knows which part it is. A name can be a coincidence.
@@ -331,12 +344,130 @@ private:
         m_cut_files.push_back({ name, path, certain });
     }
 
+    // Why a part from a split without a record cannot be updated, for programs and for people.
+    Json split_ref(size_t o, size_t p) const
+    {
+        Json       out   = part_ref(object(o), p);
+        const auto known = m_split_why.find({ o, p });
+        out["reason"]    = known == m_split_why.end() ? "no-old-file" : known->second;
+        return out;
+    }
+    static std::string split_text(const Json &ref)
+    {
+        const std::string why = ref["reason"];
+        return std::string("the part was split off from its mesh file, ") +
+               (why == "equal-bodies"    ? "which has several equal bodies, and nothing says which one it is" :
+                why == "not-in-old-file" ? "but it no longer matches the version of the file that it was made from" :
+                                           "and the version of the file that it was made from is missing");
+    }
+    static std::string ask_for_file(const Json &ref) { return ref["reason"] == "equal-bodies" ? "" : "; give that version with --old-part"; }
+    void leave_split(size_t o, size_t p)
+    {
+        const Json ref = split_ref(o, p);
+        if (m_split_left.insert({ o, p }).second)
+            m_findings.add("split-part-left", split_text(ref) + ", so it was not updated", ref);
+    }
+
+    bool is_selected_split(size_t o, size_t p) const { return m_split_pieces.count({ o, p }) > 0; }
+    bool is_piece(size_t o, size_t p) const { return object(o).is_cut() || is_named_as_piece(object(o), object(o).parts[p]); }
+
+    // Which of these parts are bodies of the file, or cut from one, and which one is certain. For the others it keeps why not.
+    std::set<PartAt> parts_from(const UnrecordedSplit &split)
+    {
+        if (!m_loaded) {
+            m_loaded = std::make_unique<LoadedProject>(m_path);
+            check_same_order(m_loaded->model, m_project);
+        }
+        UnrecordedSplit whole{ split.file, split.old_mesh, {} };
+        std::set<PartAt> out;
+        for (const auto &[o, p] : split.parts) {
+            if (!is_piece(o, p)) {
+                whole.parts.push_back({ o, p });
+                continue;
+            }
+            const std::optional<Recut::Inferred> is = Recut::infer_view(to_its(m_project.mesh(object(o).parts[p].mesh)), split.old_mesh, options_of(m_policy));
+            if (is && is->reproduced && !is->whole_file)
+                out.insert({ o, p });
+        }
+        SplitSearch is = find_split(m_loaded->model, whole, m_policy);
+        out.merge(is.found);
+        for (const PartAt &at : split.parts)
+            if (!out.count(at))
+                m_split_why[at] = is.unsure.count(at) ? "equal-bodies" : "not-in-old-file";
+        return out;
+    }
+
+    // A body that the app split off without a record of it, perhaps cut afterwards. The old mesh file shows which body it is,
+    // and then all parts from this split get a record. The others would be out of reach once the project has the next version
+    // of the file.
+    bool select_split(const Replacement &r, size_t o, size_t p)
+    {
+        const Part &part = object(o).parts[p];
+        if (is_selected_split(o, p)) {
+            add_cut_file(m_split_pieces.at({ o, p }), r.mesh_file, is_certain(r));
+            return true;
+        }
+        const std::string parent = split_parent(m_project, part);
+        // Once it was looked at together with all others, a second look at what is left would know less.
+        if (m_split_undecided.count({ o, p }) || part.type != "normal_part" || has_source_file(part) || (parent.empty() && is_piece(o, p)))
+            return false;
+        int link = m_links.find({ part.uuid, part.name });
+        if (link < 0 && !parent.empty())
+            link = m_links.find_file(parent);
+        UnrecordedSplit split{ link >= 0 ? m_links.id(link) : parent.empty() ? boost::filesystem::path(r.mesh_file).filename().string() : parent, {}, {} };
+        for (size_t i = 0; i < m_project.objects().size(); ++i)
+            for (size_t j = 0; j < object(i).parts.size(); ++j) {
+                const Part &other = object(i).parts[j];
+                if ((i == o && j == p) || (!parent.empty() && other.type == "normal_part" && split_parent(m_project, other) == parent && !m_record.file_of_guid.count(other.uuid) && !is_selected_split(i, j)))
+                    split.parts.push_back({ i, j });
+            }
+        std::set<PartAt> found;
+        const auto      is_from = [&](const std::string &path) {
+            split.old_mesh = load_mesh_file(path).its;
+            found          = parts_from(split);
+            return found.count({ o, p }) > 0;
+        };
+        bool known = false;
+        for (size_t i = 0; i < m_old_sources.size() && !known; ++i)
+            if (selects(m_options.old_meshes[i], m_old_sources[i], object(o), p) || (m_options.old_meshes[i].part.empty() && !parent.empty() && boost::algorithm::iequals(parent, m_old_sources[i].name)))
+                known = is_from(m_options.old_meshes[i].mesh_file);
+        if (!known && !parent.empty())
+            if (const std::optional<EmbeddedSource> embedded = embedded_source_file(m_project, m_links, parent)) {
+                const TempFolder folder;
+                write_file(folder.path() + "/old.stl", m_project.zip().read(embedded->entry));
+                known = is_from(folder.path() + "/old.stl");
+            }
+        if (!known)
+            return false;
+        UnrecordedSplit whole{ split.file, split.old_mesh, {} };
+        for (const auto &[i, j] : split.parts) {
+            const bool cut = is_piece(i, j);
+            if (!cut)
+                whole.parts.push_back({ i, j }); // also those that stay: they say something about the others
+            if (!found.count({ i, j })) {
+                m_split_undecided.insert({ i, j });
+                leave_split(i, j);
+                continue;
+            }
+            m_split_pieces[{ i, j }] = split.file;
+            m_selected_pieces.push_back({ i, j, cut, split.file });
+            if (cut)
+                m_unrecorded.push_back({ i, j, split.file, split.old_mesh });
+        }
+        if (!whole.parts.empty())
+            m_unrecorded_splits.push_back(std::move(whole));
+        add_cut_file(split.file, r.mesh_file, is_certain(r));
+        return true;
+    }
+
     // True when the part is a piece of a cut, which gets a cut mesh and not the whole one.
     bool select_piece(const Replacement &r, const SourceMesh &source, size_t o, size_t p)
     {
         const Part &part     = object(o).parts[p];
         const auto  recorded = m_record.file_of_guid.find(part.uuid);
-        const bool  known = recorded != m_record.file_of_guid.end(), marked = known || object(o).is_cut() || is_named_as_piece(object(o), part);
+        const bool  known = recorded != m_record.file_of_guid.end(), marked = known || is_piece(o, p);
+        if (!known && select_split(r, o, p))
+            return true;
         std::optional<indexed_triangle_set> old;
         if (!known)
             for (size_t i = 0; i < m_old_sources.size() && !old; ++i)
@@ -379,13 +510,30 @@ private:
         return true;
     }
 
+    std::vector<ChosenReading> chosen_readings() const
+    {
+        std::vector<ChosenReading> out;
+        for (const auto &[name, n] : m_options.readings) {
+            const auto file = std::find_if(m_cut_files.begin(), m_cut_files.end(), [&, &name = name](const CutFile &f) {
+                const Json is = link_and_file(f.name);
+                return is[is["link"].is_null() ? "mesh_file" : "link"] == name;
+            });
+            if (file == m_cut_files.end())
+                throw Error("--reading is not about a cut part that gets a new mesh: " + name);
+            out.push_back({ file->name, n });
+        }
+        return out;
+    }
+
     // Makes the cuts again and adds the pieces to the changes.
     void refresh_pieces()
     {
         if (m_record.present && !m_record.readable)
             m_findings.add("cut-record-unreadable", "the record of the cuts is damaged or was written by a newer version");
         else if (!m_cut_files.empty())
-            m_cuts = refresh_cuts(m_path, m_project, m_cut_files, m_unrecorded, m_policy, m_findings);
+            m_cuts = refresh_cuts(m_path, m_project, m_cut_files, m_unrecorded_splits, m_unrecorded, chosen_readings(), m_policy, m_findings);
+        else if (!m_options.readings.empty())
+            chosen_readings();
         const auto &skipped = m_cuts.skipped;
         m_cut_files.erase(std::remove_if(m_cut_files.begin(), m_cut_files.end(), [&](const CutFile &file) { return skipped.count(file.name) > 0; }), m_cut_files.end());
         m_selected_pieces.erase(std::remove_if(m_selected_pieces.begin(), m_selected_pieces.end(), [&](const SelectedPiece &s) { return skipped.count(s.file) > 0; }), m_selected_pieces.end());
@@ -432,13 +580,15 @@ private:
         if (m_cuts.refused || m_cuts.asks || (m_record.present && !m_record.readable))
             return; // there are no pieces to look at
         for (const SelectedPiece &s : m_selected_pieces) {
+            if (m_cuts.kept.count({ s.object, s.part }))
+                continue; // see cut-body-gone
             const auto solid = std::find_if(m_cuts.solids.begin(), m_cuts.solids.end(), [&s](const CutSummary &c) { return c.file == s.file; });
             if (solid != m_cuts.solids.end() && solid->details["size_after"].is_null()) {
                 m_findings.add("cut-piece-empty", "the changed part could not be matched to the cut part, so there is nothing to cut", part_ref(object(s.object), s.part));
                 continue;
             }
             if (const bool reproduced = !m_cuts.not_reproduced.count({ s.object, s.part }); !piece_at(s.object, s.part) && !(m_cuts.unchanged && reproduced))
-                m_findings.add(s.marked ? "cut-part" : "old-mesh-differs", !s.marked ? "the old mesh file is not what this part was made from, and the part is no piece of it either" : reproduced ? "the part was cut, and the project does not say how; give the old mesh file" : "the part was cut, but not from this old mesh file", part_ref(object(s.object), s.part));
+                m_findings.add(s.marked ? "cut-part" : "old-mesh-differs", !s.marked ? "the old mesh file is not what this part was made from, and the part is no piece of it either" : reproduced ? "the part was cut, and the project does not say how; give the old mesh file" : "the part was cut, and it could not be matched to this old mesh file", part_ref(object(s.object), s.part));
         }
     }
 
@@ -476,7 +626,7 @@ private:
                      { "follow", cut ? "The cut moves along with the part, so it goes through the same place of the part as before." : "The part moves on the plate as it did in the CAD file." } };
     }
 
-    static constexpr const char *ChoiceKeys[] = { "status", "level", "parts", "objects", "dropped_connectors", "cuts", "skipped", "added", "findings" };
+    static constexpr const char *ChoiceKeys[] = { "status", "level", "parts", "objects", "dropped_connectors", "cuts", "skipped", "new_parts", "added", "findings" };
 
     Json link_and_file(const std::string &recorded) const
     {
@@ -575,7 +725,8 @@ private:
         const SourceMesh          &source = *c.source;
         std::optional<Vec3d>       center;
         if (is_split_off(c, stored)) {
-            m_findings.add("split-part", "the part is one body that was split off from a mesh file; it can not be updated yet, and the whole mesh would be wrong", ref);
+            const Json why = split_ref(c.parts.front().first, c.parts.front().second);
+            m_findings.add("split-part", split_text(why) + ask_for_file(why) + "; the whole mesh would be wrong", why);
             if (m_findings.refuses("split-part"))
                 return;
         }
@@ -709,6 +860,8 @@ private:
                     by_object[o].emplace_back(p, &c);
         for (const DroppedConnector &d : m_cuts.dropped)
             by_object[d.object];
+        for (const AddedBody &a : m_cuts.added)
+            by_object[a.object];
         m_before = describe(m_project);
         m_after  = m_before;
         for (const Object &obj : m_project.objects()) {
@@ -737,7 +890,14 @@ private:
                 if (!is_dropped(o, p))
                     left.push_back(p);
             }
-            if (!single && left.size() == 1) {
+            // They lie where they do in the file, seen from their neighbour before it changed.
+            std::vector<AddedPart> added;
+            for (const AddedBody &a : m_cuts.added)
+                if (a.object == o)
+                    added.push_back({ &a, obj.parts.at(a.next_to).transform * a.relative });
+            if (single && !added.empty())
+                throw Error("a new body has no object to go to: " + obj.name);
+            if (!single && left.size() == 1 && added.empty()) {
                 frame = parts[left.front()].translation();
                 parts[left.front()].translation().setZero();
             }
@@ -756,6 +916,8 @@ private:
                 for (size_t p = 0; p < boxes.size(); ++p)
                     if (is_dropped(o, p))
                         boxes[p] = BoundingBoxf3();
+                for (const AddedPart &a : added)
+                    boxes.push_back(box_of(a.body->mesh.its, instances[i] * a.transform));
                 const auto [low_before, high_before] = heights_of(obj, m_before.boxes[o][i]);
                 const auto [low_after, high_after]   = heights_of(obj, boxes);
                 double raise                         = 0;
@@ -772,6 +934,9 @@ private:
             for (const auto &[p, c] : changes)
                 if (c->write_mesh)
                     m_after.triangles[o][p] = c->source->its.indices.size();
+            for (const AddedPart &a : added)
+                m_after.triangles[o].push_back(a.body->mesh.its.indices.size());
+            m_added_parts.insert(m_added_parts.end(), added.begin(), added.end());
 
             m_instances[o] = instances;
             // Root model: places of the parts.
@@ -914,6 +1079,88 @@ private:
             m_findings.add("plates-moved", "with one more plate the app arranges the plates in another way, and the objects moved along with theirs", Json{ { "plates", m_grid->count } });
     }
 
+    void find_ids()
+    {
+        if (const XmlElement *resources = m_project.root().child("resources"))
+            for (const XmlElement *o : resources->all("object"))
+                m_ids.id = std::max(m_ids.id, std::atoi(o->value("id").c_str()) + 1);
+        for (const Object &o : m_project.objects()) {
+            for (const Part &part : o.parts)
+                m_ids.id = std::max(m_ids.id, part.id + 1);
+            for (const Instance &i : o.instances)
+                m_ids.identify = std::max(m_ids.identify, i.identify + 1);
+        }
+    }
+
+    bool is_taken(const std::string &entry) const { return m_project.zip().has(entry) || m_zip.add.count(entry) > 0; }
+
+    // New parts at the end of their objects, as the app would add them.
+    void write_added_parts()
+    {
+        const std::string &root_text = m_project.root_text(), &config_text = m_project.config_text();
+        std::map<std::string, MeshKey> meshes; // by guid
+        std::map<size_t, int>          count;
+        for (const AddedPart &added : m_added_parts) {
+            const AddedBody  &body       = *added.body;
+            const Object     &obj        = object(body.object);
+            const Part       &next_to    = obj.parts.at(body.next_to);
+            const XmlElement *components = obj.element ? obj.element->child("components") : nullptr;
+            if (!components || obj.nested || !next_to.config)
+                throw Error("cannot add a part to " + obj.name);
+            auto mesh = meshes.find(body.guid);
+            if (mesh == meshes.end()) {
+                MeshKey key{ {}, m_ids.id++ };
+                do
+                    key.entry = "3D/Objects/object_" + std::to_string(m_ids.entry++) + ".model";
+                while (is_taken(key.entry));
+                m_zip.add[key.entry] = mesh_model(key.id, mesh_to_xml(body.mesh.its));
+                m_relationships += relationship(key.entry, body.guid);
+                mesh = meshes.emplace(body.guid, key).first;
+            }
+            const std::string id = std::to_string(mesh->second.id);
+            append_to(m_root_edits, root_text, *components, "    <component p:path=\"/" + mesh->second.entry + "\" objectid=\"" + id + "\" p:UUID=\"" + new_uuid() + "\" transform=\"" + matrix_to_3mf(added.transform) + "\"/>\n");
+
+            std::string rows = "    <part id=\"" + id + "\" subtype=\"" + xml_escape(next_to.type) + "\" uuid=\"" + xml_escape(body.guid) + "\">\n      <metadata key=\"name\" value=\"" + xml_escape(body.name) +
+                               "\"/>\n      <metadata key=\"matrix\" value=\"" + matrix_to_config(added.transform) + "\"/>\n";
+            for (const Setting &s : next_to.settings)
+                if (s.key != "name" && s.key != "matrix" && s.key.rfind("source_", 0) != 0)
+                    rows += "      <metadata key=\"" + xml_escape(s.key) + "\" value=\"" + xml_escape(s.value) + "\"/>\n";
+            const std::string triangles = std::to_string(body.mesh.its.indices.size());
+            append_to(m_config_edits, config_text, *obj.config, rows + "      <mesh_stat face_count=\"" + triangles + "\" edges_fixed=\"0\" degenerate_facets=\"0\" facets_removed=\"0\" facets_reversed=\"0\" backwards_edges=\"0\"/>\n    </part>\n");
+
+            const size_t dropped  = size_t(std::count_if(m_cuts.dropped.begin(), m_cuts.dropped.end(), [&body](const DroppedConnector &d) { return d.object == body.object; }));
+            const size_t position = obj.parts.size() - dropped + size_t(count[body.object]++);
+            // The assembly view can have a place for each part. Without one, the part would stand apart from its neighbour there.
+            if (const XmlElement *assemble = m_project.config().child("assemble"))
+                for (const XmlElement *item : assemble->all("assemble_item"))
+                    if (std::atoi(item->value("object_id").c_str()) == obj.id && item->attribute("volume_id") && std::atoi(item->value("volume_id").c_str()) == int(body.next_to))
+                        append_to(m_config_edits, config_text, *assemble, "   <assemble_item object_id=\"" + std::to_string(obj.id) + "\" volume_id=\"" + std::to_string(position) + "\" transform=\"" +
+                                                                              matrix_to_3mf(matrix_from_3mf(item->value("transform")) * body.relative) + "\"/>\n  ");
+            m_new_parts.push_back(Json{ { "object_id", obj.id }, { "part", position }, { "name", body.name }, { "guid", body.guid }, { "next_to", next_to.uuid }, { "mesh_entry", mesh->second.entry },
+                                        { "triangles", body.mesh.its.indices.size() }, { "center", to_json(body.mesh.center) }, { "size", to_json(box_of(body.mesh.its).size()) } });
+        }
+    }
+
+    // After both kinds of new meshes.
+    void write_relationships()
+    {
+        if (m_relationships.empty())
+            return;
+        if (!m_project.root().attribute("xmlns:p")) { // the meshes are in the model itself
+            set_attribute(m_root_edits, m_project.root_text(), m_project.root(), "xmlns:p", "http://schemas.microsoft.com/3dmanufacturing/production/2015/06");
+            const std::string required = m_project.root().value("requiredextensions");
+            set_attribute(m_root_edits, m_project.root_text(), m_project.root(), "requiredextensions", required.empty() ? "p" : required + " p");
+        }
+        static const std::string Rels = "3D/_rels/3dmodel.model.rels";
+        if (m_project.zip().has(Rels)) {
+            const std::string rels = m_project.zip().read(Rels);
+            TextEdits         edits;
+            append_to(edits, rels, *parse_xml(rels), m_relationships);
+            m_zip.replace[real_name(Rels)] = edits.apply(rels);
+        } else
+            m_zip.add[Rels] = RelsHead + m_relationships + "</Relationships>\n";
+    }
+
     // Returns the plates from 1 that get something.
     std::set<int> write_additions()
     {
@@ -921,33 +1168,12 @@ private:
         const XmlElement  *resources = m_project.root().child("resources"), *build = m_project.root().child("build");
         if (!resources || !build)
             throw Error("the model has no resources or no build section");
-        NewIds ids;
-        for (const XmlElement *o : resources->all("object"))
-            ids.id = std::max(ids.id, std::atoi(o->value("id").c_str()) + 1);
-        for (const Object &o : m_project.objects()) {
-            for (const Part &part : o.parts)
-                ids.id = std::max(ids.id, part.id + 1);
-            for (const Instance &i : o.instances)
-                ids.identify = std::max(ids.identify, i.identify + 1);
-        }
-        const NewObjectsText text = write_new_objects(m_new, m_places, *m_grid, ids, [this](const std::string &entry) { return m_project.zip().has(entry); });
+        const NewObjectsText text = write_new_objects(m_new, m_places, *m_grid, m_ids, [this](const std::string &entry) { return is_taken(entry); });
         for (const auto &[name, data] : text.entries)
             m_zip.add[name] = data;
         append_to(m_root_edits, root_text, *resources, text.resources);
         append_to(m_root_edits, root_text, *build, text.build);
-        if (!m_project.root().attribute("xmlns:p")) { // the meshes are in the model itself
-            set_attribute(m_root_edits, root_text, m_project.root(), "xmlns:p", "http://schemas.microsoft.com/3dmanufacturing/production/2015/06");
-            const std::string required = m_project.root().value("requiredextensions");
-            set_attribute(m_root_edits, root_text, m_project.root(), "requiredextensions", required.empty() ? "p" : required + " p");
-        }
-        static const std::string Rels = "3D/_rels/3dmodel.model.rels";
-        if (m_project.zip().has(Rels)) {
-            const std::string rels = m_project.zip().read(Rels);
-            TextEdits         edits;
-            append_to(edits, rels, *parse_xml(rels), text.relationships);
-            m_zip.replace[real_name(Rels)] = edits.apply(rels);
-        } else
-            m_zip.add[Rels] = RelsHead + text.relationships + "</Relationships>\n";
+        m_relationships += text.relationships;
 
         const auto plates = m_project.config().all("plate");
         if (plates.empty())
@@ -977,18 +1203,30 @@ private:
         return out;
     }
 
-    static std::pair<double, double> heights_of(const Object &obj, const std::vector<BoundingBoxf3> &boxes)
+    std::pair<double, double> heights_of(const Object &obj, const std::vector<BoundingBoxf3> &boxes) const
     {
         const BoundingBoxf3 box = object_box(obj, boxes);
         return { box.min.z(), box.max.z() };
     }
 
+    // Also of a new part, which comes after the old ones.
+    const std::string &type_of(const Object &obj, size_t part) const
+    {
+        if (part < obj.parts.size())
+            return obj.parts[part].type;
+        size_t n = part - obj.parts.size();
+        for (const AddedBody &a : m_cuts.added)
+            if (&object(a.object) == &obj && n-- == 0)
+                return obj.parts.at(a.next_to).type;
+        throw Error("a part is missing in " + obj.name);
+    }
+
     // Of the parts that are printed.
-    static BoundingBoxf3 object_box(const Object &obj, const std::vector<BoundingBoxf3> &boxes)
+    BoundingBoxf3 object_box(const Object &obj, const std::vector<BoundingBoxf3> &boxes) const
     {
         BoundingBoxf3 out;
         for (size_t p = 0; p < boxes.size(); ++p)
-            if (obj.parts[p].type == "normal_part" && boxes[p].defined)
+            if (type_of(obj, p) == "normal_part" && boxes[p].defined)
                 out.merge(boxes[p]);
         if (!out.defined)
             for (const BoundingBoxf3 &box : boxes)
@@ -1002,6 +1240,11 @@ private:
         return std::any_of(m_cuts.dropped.begin(), m_cuts.dropped.end(), [&](const DroppedConnector &d) { return d.object == o && d.part == p; });
     }
 
+    bool has_added(size_t o) const
+    {
+        return std::any_of(m_cuts.added.begin(), m_cuts.added.end(), [o](const AddedBody &a) { return a.object == o; });
+    }
+
     // Takes the settings of parts out that are no longer in the object, and counts the others anew.
     void drop_parts(size_t o, const std::vector<size_t> &left)
     {
@@ -1012,7 +1255,7 @@ private:
                 m_config_edits.replace(config->whole, "");
         }
         // The loader forgets the filament of a part that is alone.
-        if (const Setting *own = left.size() == 1 ? obj.parts[left.front()].setting("extruder") : nullptr; own && std::atoi(own->value.c_str()) > 0)
+        if (const Setting *own = left.size() == 1 && !has_added(o) ? obj.parts[left.front()].setting("extruder") : nullptr; own && std::atoi(own->value.c_str()) > 0)
             set_rows(m_config_edits, m_project.config_text(), *obj.config, { { "extruder", own->value } });
 
         if (!m_project.zip().has(CutInformationEntry))
@@ -1086,6 +1329,9 @@ private:
         for (size_t p = 0; p < obj.parts.size(); ++p)
             if (is_dropped(position, p))
                 delta -= long(m_before.triangles[position][p]);
+        for (const AddedBody &a : m_cuts.added)
+            if (a.object == position)
+                delta += long(a.mesh.its.indices.size());
         if (delta != 0)
             for (const XmlElement *m : obj.config->all("metadata"))
                 if (const XmlAttribute *count = m->attribute("face_count"))
@@ -1270,8 +1516,14 @@ private:
         for (const auto &[name, entry] : entries)
             m_zip.replace[real_name(name)] = entry.second.apply(entry.first);
 
+        for (const AddedBody &a : m_cuts.added)
+            for (const Instance &i : object(a.object).instances)
+                plates.insert(i.plate);
+        find_ids();
+        write_added_parts();
         if (!m_new.empty())
             plates.merge(write_additions());
+        write_relationships();
         remove_gcode(plates);
         Extras given = m_options.extras;
         update_links(given);
@@ -1369,6 +1621,8 @@ private:
                     if (whole && (m_links.find({ part.uuid, part.name }) == link || is_changed_for(link, part.mesh)))
                         parts.push_back({ part.uuid, part.name });
                 }
+            for (const AddedBody &added : m_cuts.added)
+                guids.insert(added.guid);
             links.bind(link, parts);
             Json pieces = Json::array();
             for (const RecordedPiece &piece : journal.pieces)
@@ -1506,41 +1760,21 @@ private:
         return out;
     }
 
+    SaveTarget target() const { return { m_path, m_options.output, m_hash, m_options.backup_folder, m_policy.keep_backups, m_options.temp_folders, m_options.before_replace }; }
+
     void save(Json &out)
     {
-        namespace fs = boost::filesystem;
-        const bool        in_place = m_options.output.empty();
-        const std::string target   = in_place ? fs::canonical(m_path).string() : m_options.output;
-        if (!in_place && fs::exists(target))
-            throw Error("the output file exists already");
-        const std::string finished = temporary_name(target);
-        try {
-            rewrite_zip(m_project.zip(), finished, m_zip);
-            if (m_after.boxes.empty())
-                m_after = describe(m_project);
-            verify_with_loader(finished, without_dropped(m_after));
-            if (!m_cuts.pieces.empty())
-                verify_cuts(finished, m_cut_files, m_policy);
-            const std::string hash = sha256(read_file(finished));
-            if (in_place) {
-                // The check at the start may be some seconds old.
-                if (!open_in(m_path, m_options.temp_folders).empty())
-                    throw ProjectOpenError();
-                SaveOptions options;
-                options.before_replace = m_options.before_replace;
-                options.backup_folder = m_options.backup_folder;
-                options.keep_backups  = m_policy.keep_backups;
-                out["backup"]         = replace_project(finished, target, m_hash, options);
-            } else
-                fs::rename(finished, target);
-            out["output"]       = target;
-            out["sha256_after"] = hash;
-            out["status"]       = "written";
-        } catch (...) {
-            boost::system::error_code ec;
-            fs::remove(finished, ec);
-            throw;
-        }
+        save_project(
+            target(),
+            [this](const std::string &finished) {
+                rewrite_zip(m_project.zip(), finished, m_zip);
+                if (m_after.boxes.empty())
+                    m_after = describe(m_project);
+                verify_with_loader(finished, without_dropped(m_after));
+                if (!m_cuts.pieces.empty())
+                    verify_cuts(finished, m_cut_files, m_policy);
+            },
+            out);
     }
 
     const std::string    m_path;
@@ -1563,7 +1797,13 @@ private:
     };
     std::vector<SelectedPiece>   m_selected_pieces;
     std::vector<CutFile>         m_cut_files;
+    std::map<std::pair<size_t, size_t>, std::string> m_split_pieces; // without a record, also those that nobody named -> file for the record
+    std::map<std::pair<size_t, size_t>, std::string> m_split_why;
+    std::set<std::pair<size_t, size_t>>              m_split_undecided; // others of the same split were found
+    std::set<std::pair<size_t, size_t>>              m_split_left;      // it was reported
     std::vector<UnrecordedPiece> m_unrecorded;
+    std::vector<UnrecordedSplit> m_unrecorded_splits;
+    std::unique_ptr<LoadedProject> m_loaded; // only while parts are selected
     CutRefresh                   m_cuts;
     Expected                     m_before, m_after;
     TextEdits                    m_root_edits, m_config_edits;
@@ -1576,6 +1816,15 @@ private:
     Json                         m_objects_json = Json::array();
     std::vector<NewObject>       m_new;
     std::vector<Place>           m_places; // for each copy of them
+    struct AddedPart
+    {
+        const AddedBody *body;
+        Transform3d      transform; // in the object
+    };
+    std::vector<AddedPart>       m_added_parts;
+    Json                         m_new_parts = Json::array();
+    NewIds                       m_ids;
+    std::string                  m_relationships; // of the root model to new meshes
     std::optional<PlateGrid>     m_grid;   // with the new plates
 };
 

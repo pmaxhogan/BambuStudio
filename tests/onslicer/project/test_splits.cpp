@@ -141,8 +141,9 @@ TEST_CASE("A body that was split off never becomes the whole mesh", "[onslicer][
         options.replacements = { { whole, "body 1" } };
         options.old_meshes   = { { folder.stl("x.stl", both(large_body(), small_body()), "old"), "body 1" } };
         const Json result    = update(named, options);
-        CHECK(result["status"] == "refused");
-        CHECK(codes(result) == std::vector<std::string>{ "split-part refuse" });
+        CHECK(result["status"] == "written");
+        CHECK(codes(result) == std::vector<std::string>{ "cut-inferred-split warn" });
+        CHECK(result["parts"][0]["triangles_after"] == large_body().indices.size()); // only its body
     }
     CHECK(contents(project) == old);
 }

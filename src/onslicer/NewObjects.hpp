@@ -60,6 +60,8 @@ bool link_new_objects(const std::vector<NewObject> &objects, LinkData &links, co
 std::string new_plate(int number, const std::string &settings, const std::string &instances);
 std::string plate_settings_of(const Project &project); // what new plates take over from the first one
 std::string new_uuid();
+std::string mesh_model(int id, const std::string &mesh);                         // an entry with one mesh, from the content of <mesh>
+std::string relationship(const std::string &entry, const std::string &guid);     // of the root model to such an entry
 
 extern const char *const ModelHead, *const RelsHead, *const ModelType;
 

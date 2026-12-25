@@ -1,12 +1,11 @@
 #include <catch2/catch.hpp>
 
-#include "fixtures.hpp"
+#include "cli.hpp"
 
 #include "onslicer/Policy.hpp"
 #include "onslicer/Verify.hpp"
 #include "onslicer/Xml.hpp"
 
-#include <boost/nowide/cstdlib.hpp>
 
 using namespace Fixtures;
 
@@ -112,22 +111,13 @@ TEST_CASE("A loaded project leaves nothing in the folder for temporary files", "
         extra["Auxiliaries/Others/" + std::to_string(i) + ".txt"] = "text";
     const std::string project = make_project(folder, "p.3mf", { { "part", { { "part.stl", block({ 0, 0, 0 }, { 10, 20, 30 }) } }, { place({ 50, 50, 15 }) } } }, extra);
     const std::string temp    = folder.folder("temp");
-#ifdef _WIN32
-    const char *const Name = "TMP";
-#else
-    const char *const Name = "TMPDIR";
-#endif
-    const char *const before = boost::nowide::getenv(Name);
-    const std::string kept   = before ? before : "";
-    boost::nowide::setenv(Name, temp.c_str(), 1);
-    REQUIRE(boost::filesystem::equivalent(boost::filesystem::temp_directory_path(), temp));
-    for (int i = 0; i < 30; ++i)
-        LoadedProject loaded(project);
-    CHECK_THROWS(LoadedProject(folder.stl("no.3mf", block({ 0, 0, 0 }, { 1, 1, 1 }))));
-    if (before)
-        boost::nowide::setenv(Name, kept.c_str(), 1);
-    else
-        boost::nowide::unsetenv(Name);
+    {
+        const OtherTemp other(temp);
+        REQUIRE(boost::filesystem::equivalent(boost::filesystem::temp_directory_path(), temp));
+        for (int i = 0; i < 30; ++i)
+            LoadedProject loaded(project);
+        CHECK_THROWS(LoadedProject(folder.stl("no.3mf", block({ 0, 0, 0 }, { 1, 1, 1 }))));
+    }
     CHECK(boost::filesystem::is_empty(temp));
 }
 

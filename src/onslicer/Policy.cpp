@@ -97,7 +97,7 @@ void Policy::apply(const Json &values)
 void Policy::apply(const std::string &name, const std::string &value)
 {
     // Numbers and booleans as they are, everything else is text.
-    Json parsed = Json::parse(value, nullptr, false);
+    Json parsed = parse_json(value);
     if (parsed.is_discarded() || parsed.is_structured())
         parsed = value;
     if (name.rfind("levels.", 0) == 0)
@@ -150,6 +150,7 @@ const std::map<std::string, std::string> &Findings::default_levels()
             { "connectors-unchecked", "warn" },   // of a cut that was read off the pieces
             { "split-part", "refuse" },           // a body of a mesh that was split, which would become the whole mesh
             { "split-part-left", "warn" },        // the same, but it was not asked for and stays as it is
+            { "cut-body-replaced", "refuse" },    // a body of a split is gone and another one is new; maybe it is the same one
             { "nested-part", "refuse" },          // components of components
             { "old-mesh-differs", "refuse" },     // the old mesh file is not the mesh in the project
             { "center-unverified", "refuse" },    // see Policy::old_center
@@ -192,7 +193,8 @@ const std::vector<Recut::Reason> &cut_reasons()
     using R = Recut::Reason;
     static const std::vector<R> reasons{ R::ContourCut,      R::SelfCheckFailed, R::AnchorNotSupported, R::AnchorUndecided, R::InferredCut,     R::InferredAmbiguous, R::ReadingChosen, R::StockCutBroken,  R::AnotherPart, R::LargeChange, R::SurfaceChanged,
                                          R::PartMoved,       R::PartGrew,        R::NewBodies,       R::BodyMissing,        R::BodyNotFound,    R::SourceNotClosed, R::OldSourceMissing, R::PieceEdited,      R::PieceAmbiguous,  R::PieceMissing,
-                                         R::PieceEmpty,      R::PieceNotClosed,  R::SectionOutline,     R::SectionChanged,  R::ShellCount,      R::VolumeChanged,     R::ConnectorSticksOut, R::ConnectorNearEdge };
+                                         R::PieceEmpty,      R::PieceNotClosed,  R::SectionOutline,     R::SectionChanged,  R::ShellCount,      R::VolumeChanged,     R::ConnectorSticksOut, R::ConnectorNearEdge,
+                                         R::InferredSplit,   R::BodyGone,        R::BodyDivided,     R::BodiesMerged,       R::BodyAmbiguous,   R::BodyMoved,       R::BodyAdded,         R::BodyLeftOut };
     return reasons;
 }
 
@@ -206,7 +208,7 @@ std::string Findings::level_of(const std::string &code, const Policy &policy)
 
 void check_settings(const std::string &project_settings, Findings &findings)
 {
-    const Json settings = Json::parse(project_settings, nullptr, false);
+    const Json settings = parse_json(project_settings);
     Json       missing  = Json::array();
     for (const char *key : { "printer_settings_id", "print_settings_id", "filament_settings_id", "filament_diameter", "nozzle_diameter", "printable_height" }) {
         const auto value = settings.is_object() ? settings.find(key) : settings.end();

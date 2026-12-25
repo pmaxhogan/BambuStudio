@@ -10,6 +10,10 @@ namespace Onslicer {
 // "Split to parts" and "split to objects" in the app make a part of each separate body of a mesh. They remove the name
 // of the source file and call the parts "x.stl_1", "x.stl_2" and so on. The project keeps no other trace.
 
+// Whether the part names a source file. The project itself does not count: the app puts its name there when it opens a
+// project with parts that have none.
+bool has_source_file(const Part &part);
+
 // The name of the mesh file, when the name of the part looks like that. A trailing number alone is not enough.
 std::string split_parent(const Project &project, const Part &part);
 

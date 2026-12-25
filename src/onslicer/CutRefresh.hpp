@@ -44,6 +44,30 @@ struct UnrecordedPiece
     indexed_triangle_set old_mesh; // as exported
 };
 
+// Parts that the app split off from one mesh file, without a record of it. Bodies can be equal, so it takes all of these
+// parts to tell which one is which.
+struct UnrecordedSplit
+{
+    std::string                            file;     // name for the record
+    indexed_triangle_set                   old_mesh; // as exported
+    std::vector<std::pair<size_t, size_t>> parts;    // object, part; no pieces of a cut
+};
+struct SplitSearch
+{
+    std::set<std::pair<size_t, size_t>> found;  // some bodies of the file, and which ones is certain
+    std::set<std::pair<size_t, size_t>> unsure; // equal to several, and nothing tells which one
+};
+// The project as the loader of the app sees it. It is as before afterwards.
+SplitSearch find_split(Slic3r::Model &model, const UnrecordedSplit &split, const Policy &policy);
+void        check_same_order(const Slic3r::Model &model, const Project &project); // throws
+
+// The answer to the question how an old cut is to be read.
+struct ChosenReading
+{
+    std::string file;  // in the record
+    int         n = 0; // as in CutSummary::details
+};
+
 // A piece after its cut was made again on the new mesh.
 struct CutPiece
 {
@@ -53,6 +77,15 @@ struct CutPiece
     Slic3r::Vec3d shift = Slic3r::Vec3d::Zero(); // of the center, in the frame of the mesh
     std::string   guid;
     Json          report;
+};
+// A body that the new mesh file has and the old one did not have, for an object whose parts are the bodies of one split.
+// The app puts it at the end of the object, with the settings of one of these parts.
+struct AddedBody
+{
+    size_t              object = 0, next_to = 0; // next_to: the part
+    std::string         name, guid;              // the copies of an object have parts with the same guid
+    SourceMesh          mesh;                    // centered
+    Slic3r::Transform3d relative = Slic3r::Transform3d::Identity(); // to the part before the update
 };
 // A solid that was moved as a whole inside its file.
 struct MovedCut
@@ -89,6 +122,8 @@ struct CutRefresh
     std::vector<CutSummary>            solids;
     std::map<std::string, SkippedCut>  skipped; // by file in the record
     std::vector<CutPiece>              pieces; // empty when refused or unchanged
+    std::vector<AddedBody>             added;  // in the order of the parts they become
+    std::set<std::pair<size_t, size_t>> kept;           // parts of a split whose body is gone; they stay as they are
     std::set<std::pair<size_t, size_t>> not_reproduced; // unrecorded pieces that do not come from their old mesh
     bool                               refused   = false; // the findings say why
     bool                               asks      = false; // see `moved`, or else the doubts in `solids`; what depends on the answer is left out
@@ -98,7 +133,8 @@ struct CutRefresh
     std::vector<std::string>           removed;     // entries that the record does not need any more
 };
 // Loads the project with the loader of the app, and cuts again in memory. Nothing is written.
-CutRefresh refresh_cuts(const std::string &path, const Project &project, const std::vector<CutFile> &files, const std::vector<UnrecordedPiece> &unrecorded, const Policy &policy, Findings &findings);
+CutRefresh refresh_cuts(const std::string &path, const Project &project, const std::vector<CutFile> &files, const std::vector<UnrecordedSplit> &splits, const std::vector<UnrecordedPiece> &unrecorded,
+                        const std::vector<ChosenReading> &readings, const Policy &policy, Findings &findings);
 
 // Throws unless a written project has a record that knows these files as current.
 void verify_cuts(const std::string &path, const std::vector<CutFile> &files, const Policy &policy);

@@ -34,8 +34,18 @@ Expected describe(const Project &project)
 
 static void fail(const std::string &what) { throw Error("the written project does not load as planned: " + what); }
 
+// The loader unpacks files with paths in the code page of the process. onslicer-cli has UTF-8 there, by its manifest, but
+// Windows before version 1903 does not know that. Then a character that the code page of the PC lacks would become another one.
+static void check_code_page(const std::string &path)
+{
+    if (decode_path(encode_path(path.c_str()).c_str()) != path)
+        throw Error("Windows 10 before version 1903 cannot use all characters of this path for temporary files: " + path +
+                    "; set TMP to a folder with plain letters in its path");
+}
+
 LoadedProject::LoadedProject(const std::string &path) : m_leave{ model, temporary_dir() }
 {
+    check_code_page(m_folder.path());
     set_temporary_dir(m_folder.path());
     ConfigSubstitutionContext substitutions(ForwardCompatibilitySubstitutionRule::EnableSilent);
     PlateDataPtrs             plates;

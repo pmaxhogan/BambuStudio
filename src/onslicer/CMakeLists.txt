@@ -27,8 +27,12 @@ add_library(onslicer_project STATIC EXCLUDE_FROM_ALL
     Policy.hpp
     Project.cpp
     Project.hpp
+    Save.cpp
+    Save.hpp
     Splits.cpp
     Splits.hpp
+    Strip.cpp
+    Strip.hpp
     Update.cpp
     Update.hpp
     Verify.cpp
@@ -61,6 +65,9 @@ endif ()
 
 add_executable(onslicer-cli EXCLUDE_FROM_ALL main.cpp)
 target_link_libraries(onslicer-cli PRIVATE onslicer_project onslicer_gui_symbols OpenSSL::Crypto)
+if (MSVC)
+    target_sources(onslicer-cli PRIVATE onslicer-cli.manifest) # CMake puts it into the program
+endif ()
 if (APPLE)
     target_link_libraries(onslicer-cli PRIVATE "-liconv -framework IOKit" "-framework CoreFoundation" -lc++)
     target_link_options(onslicer-cli PRIVATE "LINKER:-dead_strip") # a sixth of the size
