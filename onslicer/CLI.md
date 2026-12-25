@@ -52,13 +52,16 @@ the link, because the app looks for that name when it reloads.
 ## Is it still the same part? (2)
 
 A part that is named by `guid:` is the same part, whatever its new shape is. A change of shape alone is never a reason to refuse it,
-with one exception: the cut of a cut part does not meet the new part any more (`cut-piece-empty`).
+with two exceptions for a cut part: its cut does not meet the new part any more (`cut-piece-empty`), or nobody can tell which
+body of the new file it is (`cut-body-not-found`). The only body of a file is always the part, whatever its size.
+`--when-unsure skip` leaves a part that was not found alone and updates the others.
 
 | Change | A whole part | A part that was cut |
 |---|---|---|
 | small, or only stretched by up to 25 percent along X, Y or Z | replaced, no warning about the shape, exit 0 | cut again, no warning about the shape, exit 0 |
 | large | replaced, warning `different-part` with the sizes, exit 6 | question, exit 4, see `--when-unsure` |
 | the cut does not meet the new part any more | - | refused, `cut-piece-empty`, exit 3 |
+| the new file has several bodies, and it cannot be told which one is the part | - | refused, `cut-body-not-found`, exit 3 |
 
 "Exit 0" is about the shape: a lost paint, for example, is still a warning and exit 6. How much of the surface is in another place
 is in `cut-surface-changed`; for a part that was only stretched it has the level info. When a cut part changed in another
@@ -209,6 +212,10 @@ the same fields of the object itself are null.
   `applied.sig`, `applied.sig16`, `applied.mid`, `applied.exported_at`, `history`, and all fields unknown to the tool.
 - The tool fills in `applied.fp`, `applied.cad_center`, `applied.src_entry` and `bind`, for the links whose mesh is part of
   the call, and `applied.applied_at` and `applied.by` when they are missing.
+- A project has one mesh file for each link, the one that the present shape was made from: `Auxiliaries/Onshape/src/<link id>.stl`,
+  named by `applied.src_entry`. An update replaces it and removes the files in that folder that no link names. Files of parts
+  without a link stay, under the name of the mesh file. An entry that is passed without `src_entry` keeps the one that the
+  project has.
 - `project_id` is copied to the model metadata `OnslicerProjectId`.
 - When a mesh changes and no link data is passed, the revision fields of its link become null.
 - Two links with the same `id` or the same `mesh_file` (ignoring case) are an error, and so is a newer schema.
@@ -223,8 +230,6 @@ the same fields of the object itself are null.
 - When a cut was made before there was a record of cuts, its connectors are read off the pieces. A connector that does not
   stand on the cut face any more, because somebody moved it, is not found there and stays. The finding
   `connectors-unchecked` says so.
-- After a very large change of a cut part, the part may not be found in the new file, even when it is the only one there. "apply"
-  is refused then (exit 3, `cut-piece-empty`), and "skip" leaves the part as it is.
 - A move of a part inside its file by less than about half a millimeter can be taken for a change of its shape. Nobody is asked
   then: a whole part moves on the plate as it did in the file, and the plane of a cut stays where it is in the file.
 - `--add` looks at the boxes of the parts only. It does not leave room for a prime tower, or the larger distance that
@@ -244,7 +249,8 @@ the same fields of the object itself are null.
 | cut-large-change, cut-inferred-ambiguous | (2) see `decision`, "unsure" |
 | cut-skipped | (2) see `skipped` |
 | cut-another-part | like different-part, for a cut whose part is not named by guid |
-| cut-piece-empty | the cut does not meet the new part any more, or the part was not found in the new file |
+| cut-piece-empty | the cut does not meet the new part any more |
+| cut-body-not-found | (2) the new file has several bodies, and it cannot be told which one is the part |
 | plates-moved | (2) a new plate changed the grid of plates, and everything moved along with its plate |
 | loose-object | (2) an object that was on no plate is on a new one now, because the new plate is where it was |
 | settings-incomplete | (2) the project, or the template, lacks print settings (`missing[]`) without which the command line of the official Bambu Studio can crash |
