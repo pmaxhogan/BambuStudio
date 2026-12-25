@@ -70,6 +70,10 @@ indexed_triangle_set apply_view(const View &view, const indexed_triangle_set &so
 Transform3d          plane_frame(const HalfSpace &h); // CAD -> frame with the plane at z = 0
 bool                 same_planes(const Cell &a, const Cell &b); // whichever side is kept
 Cell                 faces_in_out(const View &view);  // the planes of a view in its OUT frame
+// Largest distance of the vertices that are not at one of these planes. A cut moves a corner that is this close onto
+// its plane. Where a shallow face meets the plane, that shifts the outline along the plane by many times as much.
+constexpr double     AtPlane = 3e-3; // mm
+double               deviation_off_planes(const indexed_triangle_set &a, const indexed_triangle_set &b, const Cell &faces, double at_plane = AtPlane);
 
 // ---- Sources and solids --------------------------------------------------------------------
 

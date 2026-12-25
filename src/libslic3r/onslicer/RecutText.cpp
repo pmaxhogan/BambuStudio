@@ -68,9 +68,16 @@ static std::string readings_of(const Finding &f, const RefreshPlan &plan)
     constexpr int Most = 4;
     std::string   out;
     int           n = 0;
+    // Those of this piece. The first of them is the one that is used.
+    std::vector<std::pair<size_t, const Reading *>> own;
     for (const PlanReading &r : plan.readings)
-        if (r.solid == f.solid && std::count(r.pieces.begin(), r.pieces.end(), f.object_name) != 0 && ++n <= Most)
-            out += (n == 1 ? " Most likely: " : "; or: ") + describe(r.reading);
+        for (const auto &[op, index] : r.places)
+            if (op == f.op && (own.empty() || std::none_of(own.begin(), own.end(), [&r](const auto &o) { return o.second == &r.reading; })))
+                own.emplace_back(index, &r.reading);
+    std::stable_sort(own.begin(), own.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+    for (const auto &[index, reading] : own)
+        if (++n <= Most)
+            out += (n > 1 ? "; or: " : f.level < Level::Ask ? " Most likely: " : " It could be: ") + describe(*reading);
     if (n > Most)
         out += text("; and %d more", n - Most);
     return out.empty() ? out : out + ".";
@@ -98,6 +105,7 @@ std::string describe(const Finding &f, const RefreshPlan &plan)
     case Reason::InferredSplit: return "The split was not recorded. The part was found among the bodies of the old file.";
     case Reason::InferredCut: return "The cut was not recorded. Its plane was read off the pieces.";
     case Reason::InferredAmbiguous: return "The piece fits the part in several ways, so its cut could be put in the wrong place." + readings_of(f, plan);
+    case Reason::ReadingChosen: return "The piece fits the part in several ways, and one of them was chosen.";
     case Reason::StockCutBroken: return "The original cut left a damaged mesh. The refresh repairs it.";
     case Reason::AnotherPart: return text("Only %.0f%% of the surface is near where it was. This may be another part, or it changed a lot.", percent) + size_change(f, plan);
     case Reason::LargeChange: return text("The part changed a lot: only %.0f%% of its surface is near where it was. The cut may no longer suit it.", percent) + size_change(f, plan);
