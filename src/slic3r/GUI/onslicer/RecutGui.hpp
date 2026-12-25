@@ -54,7 +54,9 @@ void record_split_objects(Plater &plater, const ModelObject &before, const Model
 bool can_reload(const Model &model, const Selection &selection);
 
 // Plater::priv::reload_from_disk(). Cuts the new file again for all pieces that come from the files of the selected
-// ones. For parts whose file the project does not know, the user picks it. done(): the user canceled. Otherwise the normal reload goes on; it does not see the pieces while this exists.
+// ones. For parts whose file the project does not know, the user picks it. done(): the user canceled. Otherwise the
+// normal reload goes on; it does not see the pieces while this exists, and its changes belong to the same undo step.
+// Next to pieces it only gets parts whose file is there: it must not ask for a file, as a cancel would come too late.
 class Reload
 {
 public:
@@ -64,9 +66,10 @@ public:
     bool done() const { return m_done; }
 
 private:
-    Model &                                             m_model;
-    bool                                                m_done { false };
+    Model &                                                  m_model;
+    bool                                                     m_done { false };
     std::vector<std::pair<const ModelVolume *, std::string>> m_hidden; // and their input files
+    std::shared_ptr<void>                                    m_step;   // a Plater::TakeSnapshot, once something changes
 };
 
 // The record of all cuts, link.json and the mesh files that they name, see libslic3r/onslicer/RecutStore.hpp. Undo and
