@@ -13,6 +13,8 @@ add_library(onslicer_shell STATIC
     LocalHttp.hpp
     SettingsFolder.cpp
     SettingsFolder.hpp
+    TestScript.cpp
+    TestScript.hpp
     UpdateNotice.cpp
     UpdateNotice.hpp
 )
