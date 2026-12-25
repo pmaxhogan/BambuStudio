@@ -1,24 +1,47 @@
 name: onslicer retry lost runner
 
 # Runs the jobs again that GitHub dropped for lack of a runner. How and how often:
-# onslicer/ci/lost-runner.sh. By the clock and not after each run, because the shortage
-# lasts for hours and a run can only be repeated 50 times.
+# onslicer/ci/lost-runner.sh. A run that lost a job starts this at its end, and this waits
+# before it tries again: the shortage lasts for hours, and a run can only be repeated 50
+# times. The clock is only the second net. In a fork it can be many hours late.
 
 on:
   schedule:
     - cron: "41 * * * *"
   workflow_dispatch:
+    inputs:
+      wait:
+        description: Minutes to wait first.
+        type: string
+        default: "0"
 
 permissions: {}
 
-concurrency:
-  group: onslicer-retry-lost-runner
-
 jobs:
+  # Its own group, so that a start by hand does not queue behind the waiting one.
+  wait:
+    name: Wait
+    if: inputs.wait && inputs.wait != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    concurrency:
+      group: onslicer-retry-lost-runner-wait
+    steps:
+      - env:
+          MINUTES: ${{ inputs.wait }}
+        run: |
+          [[ $MINUTES =~ ^[0-9]{1,2}$ ]]
+          sleep "$((10#$MINUTES * 60))"
+
   retry:
     name: Try dropped jobs again
+    needs: wait
+    # Not after "cancelled": a newer one took the place of this one.
+    if: "!cancelled() && (needs.wait.result == 'success' || needs.wait.result == 'skipped')"
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    concurrency:
+      group: onslicer-retry-lost-runner
     permissions:
       actions: write
       checks: read
