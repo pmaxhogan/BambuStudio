@@ -1,5 +1,6 @@
 // Recording a cut, checking the record, and finding its pieces again.
 #include "RecutDetail.hpp"
+#include "RecutRemember.hpp"
 #include "RecutReload.hpp"
 
 #include "../Geometry.hpp"
@@ -20,11 +21,11 @@ int root_solid(const Journal &journal, int op, int output)
     return input.op < 0 ? input.solid : root_solid(journal, input.op, input.output);
 }
 
-Match resolve(const Journal &journal, const ModelVolume &volume, const std::set<OutputId> &taken)
+Match resolve(const Journal &journal, const ModelVolume &volume, const std::set<OutputId> &taken, Shapes *shapes)
 {
-    if (!is_solid(volume))
+    if (!is_solid(volume) || journal.ops.empty())
         return {};
-    const Fingerprint fp       = fingerprint(volume.mesh().its);
+    const Fingerprint fp       = shapes ? shapes->fingerprint(volume) : fingerprint(volume.mesh().its);
     auto              shape_of = [&fp](const Output &out) {
         // Newest first: after undo the older generation is the one that fits.
         for (int g = int(out.gens.size()) - 1; g >= 0; --g)
@@ -285,7 +286,8 @@ RecordResult record_cut(Recipe &recipe, const ModelObject &before, const CutCall
     }
 
     // Two pieces, or a piece and what it was cut from, must not share a guid.
-    std::set<std::string> guids;
+    std::set<std::string>                            guids;
+    std::vector<std::pair<std::string, std::string>> given;
     for (const Op &o : recipe.journal.ops)
         for (const Output &out : o.outputs)
             guids.insert(out.guid);
@@ -294,10 +296,12 @@ RecordResult record_cut(Recipe &recipe, const ModelObject &before, const CutCall
             l.volume->ensure_part_guid(true);
         guids.insert(l.volume->part_guid());
         op.outputs[l.fp.facets].guid = l.volume->part_guid();
+        if (op.mode != Mode::Unsupported || solids.size() == 1)
+            given.emplace_back(solids[size_t(op.outputs[l.fp.facets].input)]->part_guid(), l.volume->part_guid());
     }
     journal.ops.back() = op;
     recipe             = std::move(next);
-    return { index, op.mode != Mode::Unsupported, op.notes };
+    return { index, op.mode != Mode::Unsupported, op.notes, std::move(given) };
 }
 
 // The connectors that stand on a cut face of an old piece, in the frame of its mesh. `C` has the plane at z = 0.

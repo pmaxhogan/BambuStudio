@@ -5,6 +5,7 @@
 #include "libslic3r/onslicer/OpenedFiles.hpp"
 #include "libslic3r/onslicer/RecutLinks.hpp"
 #include "libslic3r/onslicer/RecutReload.hpp"
+#include "libslic3r/onslicer/RecutRemember.hpp"
 #include "libslic3r/onslicer/RecutStore.hpp"
 
 #include <boost/filesystem.hpp>
@@ -53,7 +54,9 @@ struct Linked
         // As in the program, only with the file of this object: the others may hold the same mesh.
         const CR::SourceFiles all  = project.files;
         const std::string     file = object->volumes.front()->source.input_file;
-        project.files              = { { file, all.at(file) } };
+        CR::CutSources        sources { { { file, all.at(file) } } };
+        CR::name_apart(sources, *object, links, project.recipe.journal);
+        project.files              = sources.files;
         const auto out             = project.cut(object, call, op);
         project.files              = all;
         return out;
@@ -825,6 +828,44 @@ TEST_CASE("A linked part that was split without a record is updated", "[recut][l
     }
 }
 
+TEST_CASE("Links whose part is gone, and links whose part was split", "[recut][links][split][gone]")
+{
+    const auto how = GENERATE(SplitElsewhere::How::Parts, SplitElsewhere::How::Objects, SplitElsewhere::How::OldObjects);
+    INFO("way " << int(how));
+    SplitElsewhere s(how);
+    const auto     gone = [&s](const std::string &folder) { return CR::links_without_part(s.model, s.p.project.recipe.journal, s.p.links, folder); };
+    if (how != SplitElsewhere::How::OldObjects) // these still have the name of the file
+        REQUIRE(CR::find_link(s.model, s.p.project.recipe.journal, s.p.links, "l_c", s.aux).empty());
+    CHECK(gone(s.aux).empty());
+    CHECK(gone((s.folder / "none").string()).empty()); // by the names alone
+    CHECK(CR::links_without_part(s.model, s.p.project.recipe.journal, "no links", s.aux).empty());
+    // With a record.
+    REQUIRE(s.update(SplitElsewhere::three(24.)).status == LinkStatus::Updated);
+    CHECK(gone(s.aux).empty());
+    s.model.clear_objects();
+    CHECK(gone(s.aux) == std::vector<std::string> { "l_a", "l_b", "l_c" });
+}
+
+TEST_CASE("A split part whose bodies all have other names is still there", "[recut][links][split][gone]")
+{
+    const auto how = GENERATE(SplitElsewhere::How::Parts, SplitElsewhere::How::Objects, SplitElsewhere::How::OldObjects);
+    INFO("way " << int(how));
+    SplitElsewhere s(how);
+    const auto     gone = [&s](const std::string &folder) { return CR::links_without_part(s.model, s.p.project.recipe.journal, s.p.links, folder); };
+    int            n    = 0;
+    for (ModelVolume *v : s.parts) {
+        v->name = "Leg " + std::to_string(++n);
+        if (how != SplitElsewhere::How::Parts)
+            v->get_object()->name = v->name;
+    }
+    CHECK(gone(s.aux).empty());
+    // Nothing proves it without the kept file, and another shape is another part.
+    CHECK(gone((s.folder / "none").string()) == std::vector<std::string> { "l_c" });
+    for (ModelVolume *v : s.parts)
+        v->set_mesh(TriangleMesh(box({ 0., 0., 0. }, { 11., 12., 13. })));
+    CHECK(gone(s.aux) == std::vector<std::string> { "l_c" });
+}
+
 TEST_CASE("After the user picked the old file under another name, the link still has its part", "[recut][links][split][reload]")
 {
     const auto how = GENERATE(SplitElsewhere::How::Parts, SplitElsewhere::How::Objects, SplitElsewhere::How::OldObjects);
@@ -1222,4 +1263,374 @@ TEST_CASE("A part of the same name without a guid follows as before", "[recut][l
     o->add_instance();
     REQUIRE(v->part_guid().empty());
     CHECK(CR::find_link(p.project.model, p.project.recipe.journal, p.links, "l_a").size() == 2);
+}
+
+TEST_CASE("A part that somebody said is another one never follows", "[recut][links][names][not_this]")
+{
+    // bind.not_this has its guid.
+    const std::string what = GENERATE(as<std::string> {}, "whole", "cut", "cut again", "split", "split elsewhere", "bound as well");
+    const bool        only = GENERATE(true, false);
+    INFO(what << ", it is the only one of that name: " << only);
+    const auto   two = [](double x) { return box({ 0., 0., 0. }, { x, 20., 20. }) + box({ x + 10., 0., 0. }, { x + 20., 10., 10. }); };
+    Linked       p;
+    Model &      model = p.project.model;
+    p.add("l_a", "a.stl", two(20.));
+    if (only)
+        model.delete_object(size_t(0));
+    ModelObject *other = p.project.import("a.stl", { two(31.) });
+    ModelVolume *v     = other->volumes.front();
+    v->name = v->source.input_file = "a.stl";
+    p.project.files.clear();
+    p.project.files["a.stl"] = two(31.);
+    json        data = json::parse(p.links);
+    json &      bind = data["links"][0]["bind"];
+    const std::string guid = v->ensure_part_guid();
+    if (what == "bound as well")
+        bind["guids"].push_back(guid);
+    else if (only)
+        bind["guids"] = json::array();
+    bind["not_this"] = json::array({ guid });
+    p.links          = data.dump();
+
+    std::vector<CR::RecordResult> records;
+    if (what == "cut" || what == "cut again") {
+        std::vector<ModelObject *> pieces = p.cut(other, 15.);
+        REQUIRE(p.project.recorded.can_refresh);
+        CR::carry_not_this(p.links, { p.project.recorded });
+        if (what == "cut again") {
+            CR::CutCall call;
+            call.C          = plane_at(Vec3d(20., 8., 10.), rotation_to(Vec3d::UnitY()));
+            call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+            for (ModelObject *piece : pieces) {
+                int op = -1;
+                p.project.cut(piece, call, op);
+                CR::carry_not_this(p.links, { p.project.recorded });
+            }
+        }
+    } else if (what == "split") {
+        REQUIRE(p.project.split(other).size() == 2);
+        REQUIRE(p.project.recorded.can_refresh);
+        CR::carry_not_this(p.links, { p.project.recorded });
+    } else if (what == "split elsewhere") {
+        other->volumes[0]->split(16, 1.f);
+        REQUIRE(other->volumes.size() == 2);
+        json changed_links = json::parse(p.links);
+        for (ModelVolume *part : other->volumes)
+            changed_links["links"][0]["bind"]["not_this"].push_back(part->ensure_part_guid());
+        p.links = changed_links.dump();
+    }
+    std::vector<std::pair<const ModelVolume *, double>> theirs;
+    for (const ModelObject *o : model.objects)
+        for (const ModelVolume *w : o->volumes)
+            if (only || o != model.objects.front())
+                theirs.emplace_back(w, CR::mesh_volume(w->mesh().its));
+    REQUIRE(theirs.size() >= 1);
+    CHECK(CR::find_link(model, p.project.recipe.journal, p.links, "l_a").size() == (only ? 0u : 1u));
+    CHECK(CR::links_without_part(model, p.project.recipe.journal, p.links, "").size() == (only ? 1u : 0u));
+
+    // With a new entry, which does not know of it, and once more after that.
+    for (const double x : { 40., 44. }) {
+        const auto r = p.run({ p.update("l_a", "a.stl", two(x)) }, { CR::WhenMoved::Stay, CR::WhenUnsure::Apply });
+        REQUIRE(r.size() == 1);
+        INFO(r[0].message);
+        CHECK(r[0].status == (only ? LinkStatus::NotFound : LinkStatus::Updated));
+        for (const auto &[w, volume] : theirs)
+            CHECK(CR::mesh_volume(w->mesh().its) == Approx(volume));
+        if (!only)
+            CHECK(CR::mesh_volume(model.objects.front()->volumes.front()->mesh().its) == Approx(CR::mesh_volume(two(x))));
+        const json now = p.link(0)["bind"];
+        CHECK(std::count(now["not_this"].begin(), now["not_this"].end(), guid) == 1);
+        if (!only)
+            CHECK(std::count(now["guids"].begin(), now["guids"].end(), guid) == 0);
+    }
+}
+
+TEST_CASE("A part that somebody said is another one stays also when it has the same shape as the linked one", "[recut][links][names][not_this]")
+{
+    const std::string cut  = GENERATE(as<std::string> {}, "none", "the linked one", "the other one", "both", "both, the other one first");
+    const bool        twin = GENERATE(true, false);
+    INFO("cut: " << cut << ", the same shape: " << twin);
+    Linked       p;
+    Model &      model  = p.project.model;
+    ModelObject *linked = p.add("l_a", "a.stl", block());
+    ModelObject *other  = model.add_object(*linked);
+    ModelVolume *v      = other->volumes.front();
+    if (!twin)
+        v->set_mesh(TriangleMesh(CR::translated(block(41.), -CR::used_bounding_box(block(41.)).center())));
+    v->set_part_guid("");
+    const std::string guid = v->ensure_part_guid();
+    json              data = json::parse(p.links);
+    data["links"][0]["bind"]["not_this"] = json::array({ guid });
+    p.links                              = data.dump();
+    std::vector<ModelObject *> mine { linked }, theirs { other };
+    const auto                 half = [&](std::vector<ModelObject *> &objects) {
+        const bool their = &objects == &theirs;
+        p.project.files["a.stl"] = their && !twin ? block(41.) : block();
+        objects = p.cut(objects.front());
+        REQUIRE(p.project.recorded.can_refresh);
+        CR::carry_not_this(p.links, { p.project.recorded });
+    };
+    if (cut == "both, the other one first")
+        half(theirs);
+    if (cut == "the linked one" || cut.find("both") == 0)
+        half(mine);
+    if (cut == "the other one" || cut == "both")
+        half(theirs);
+    std::vector<double> before;
+    for (const ModelObject *o : theirs)
+        before.push_back(CR::mesh_volume(o->volumes[0]->mesh().its));
+    CHECK(CR::find_link(model, p.project.recipe.journal, p.links, "l_a").size() == mine.size());
+    for (const double x : { 34., 36. }) {
+        const auto r = p.run({ p.update("l_a", "a.stl", block(x)) }, { CR::WhenMoved::Stay, CR::WhenUnsure::Apply });
+        REQUIRE(r.size() == 1);
+        INFO(r[0].message);
+        CHECK(r[0].status == LinkStatus::Updated);
+        CHECK(r[0].parts + r[0].pieces == int(mine.size()));
+        double volume = 0.;
+        for (const ModelObject *o : mine)
+            volume += CR::mesh_volume(o->volumes[0]->mesh().its);
+        CHECK(volume == Approx(CR::mesh_volume(block(x))));
+        for (size_t i = 0; i < theirs.size(); ++i)
+            CHECK(CR::mesh_volume(theirs[i]->volumes[0]->mesh().its) == Approx(before[i]));
+        const json now = p.link(0)["bind"];
+        CHECK(std::count(now["not_this"].begin(), now["not_this"].end(), guid) == 1);
+    }
+}
+
+TEST_CASE("A part that was cut together with another one of its name is not updated alone", "[recut][links][names][not_this]")
+{
+    Linked       p;
+    Model &      model  = p.project.model;
+    ModelObject *object = p.add("l_a", "a.stl", block());
+    ModelVolume *other  = object->add_volume(*object->volumes.front());
+    other->set_offset(other->get_offset() + Vec3d(0., 60., 0.));
+    other->set_part_guid("");
+    json data = json::parse(p.links);
+    data["links"][0]["bind"]["not_this"] = json::array({ other->ensure_part_guid() });
+    p.links                              = data.dump();
+    const auto pieces                    = p.cut(object);
+    REQUIRE(p.project.recorded.can_refresh);
+    CHECK(CR::carry_not_this(p.links, { p.project.recorded }));
+    CHECK(CR::find_link(model, p.project.recipe.journal, p.links, "l_a").size() == 2);
+    const std::string links  = p.links;
+    const double      volume = p.volume();
+    const auto        r      = p.run({ p.update("l_a", "a.stl", block(34.)) }, { CR::WhenMoved::Stay, CR::WhenUnsure::Apply });
+    REQUIRE(r.size() == 1);
+    INFO(r[0].message);
+    CHECK(r[0].status == LinkStatus::Refused);
+    CHECK(r[0].code == CR::CutWithAnother);
+    CHECK(p.volume() == Approx(volume));
+    CHECK(p.links == links);
+}
+
+// ---- What is remembered between two looks at the links ---------------------------------------
+
+namespace {
+
+// How many answers link_state() has to work out, and what it says.
+struct Look
+{
+    size_t        work;
+    CR::LinkState state;
+    Look(Model &model, const CR::Journal &journal) : work(CR::worked_out()), state(CR::link_state(model, journal)) { work = CR::worked_out() - work; }
+    bool gone(const std::string &link) const { return std::count(state.without_part.begin(), state.without_part.end(), link) > 0; }
+};
+using Names = std::vector<std::string>;
+
+} // namespace
+
+TEST_CASE("A second look at the links works nothing out again", "[recut][links][remember]")
+{
+    const auto how = GENERATE(SplitElsewhere::How::Parts, SplitElsewhere::How::Objects, SplitElsewhere::How::OldObjects);
+    INFO("way " << int(how));
+    SplitElsewhere     s(how);
+    const CR::Journal &journal = s.p.project.recipe.journal;
+    const auto         look    = [&] { return Look(s.model, journal); };
+    const size_t       first   = look().work;
+    CHECK((first > 0 || how == SplitElsewhere::How::OldObjects)); // these are found by their names
+    CHECK(look().work == 0);
+    CHECK(look().state.links == s.p.links);
+    CHECK(look().state.without_part.empty());
+
+    // Other parts come, go, move and get names.
+    ModelObject *other = s.p.project.import("other.stl", { block(17.) });
+    CHECK(look().work <= 3); // about the new mesh alone
+    CHECK(look().work == 0);
+    other->name = other->volumes[0]->name = "Name";
+    other->instances[0]->set_offset(Vec3d(9., 9., 9.));
+    CHECK(look().work == 0);
+    s.model.delete_object(other);
+    CHECK(look().work == 0);
+    CHECK(look().state.without_part.empty());
+    // A linked part goes. The others are not worked out again.
+    s.model.delete_object(size_t(0));
+    const Look without = look();
+    CHECK(without.state.without_part == Names { "l_a" });
+    CHECK(without.work <= 2); // is its kept file one of several bodies?
+    CHECK(look().work == 0);
+}
+
+TEST_CASE("What is remembered of the links follows each change", "[recut][links][remember]")
+{
+    SplitElsewhere     s(SplitElsewhere::How::Objects);
+    const CR::Journal &journal = s.p.project.recipe.journal;
+    const auto         gone    = [&] { return Look(s.model, journal).gone("l_c"); };
+    const std::string  kept    = s.aux + "/" + CR::LinkSources + "/l_c.stl";
+    int                n       = 0;
+    // Only their shape says that they are of l_c.
+    for (ModelVolume *v : s.parts)
+        v->name = v->get_object()->name = "Leg " + std::to_string(++n);
+    REQUIRE_FALSE(gone());
+    REQUIRE_FALSE(gone());
+    std::vector<indexed_triangle_set> shapes;
+    for (const ModelVolume *v : s.parts)
+        shapes.push_back(v->mesh().its);
+    const indexed_triangle_set old = SplitElsewhere::three(20.), other = block(33.) + box({ 200., 0., 0. }, { 201., 1., 1. });
+
+    SECTION("the mesh of a part changed, and came back")
+    {
+        for (ModelVolume *v : s.parts)
+            v->set_mesh(TriangleMesh(block(33.)));
+        CHECK(gone());
+        for (size_t i = 0; i < s.parts.size(); ++i)
+            s.parts[i]->set_mesh(TriangleMesh(shapes[i]));
+        CHECK_FALSE(gone());
+    }
+    SECTION("the mesh of a part was changed in place")
+    {
+        const TriangleMesh *was = s.parts[0]->mesh_ptr();
+        for (ModelVolume *v : s.parts)
+            v->scale_geometry_after_creation(Vec3f(1.5f, 1.f, 1.f));
+        REQUIRE(s.parts[0]->mesh_ptr() == was);
+        CHECK(gone());
+        for (ModelVolume *v : s.parts)
+            v->scale_geometry_after_creation(Vec3f(1.f / 1.5f, 1.f, 1.f));
+        CHECK_FALSE(gone());
+    }
+    SECTION("the parts were deleted, and came back")
+    {
+        const Model before = s.model;
+        for (ModelVolume *v : s.parts)
+            s.model.delete_object(v->get_object());
+        CHECK(gone());
+        s.model.assign_copy(before);
+        CHECK_FALSE(gone());
+    }
+    SECTION("the kept file was written by the program, at the same size and at the same time")
+    {
+        const auto bytes_of = [](const std::string &path) {
+            boost::nowide::ifstream file(path, std::ios::binary);
+            return std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        };
+        const std::time_t time  = boost::filesystem::last_write_time(kept);
+        const auto        write = [&](const std::string &bytes) {
+            REQUIRE(CR::write_bytes(kept, bytes));
+            boost::filesystem::last_write_time(kept, time);
+        };
+        const std::string right = bytes_of(kept), wrong = bytes_of(s.write("wrong", box({ 0., 0., 0. }, { 33., 3., 3. }) + box({ 200., 0., 0. }, { 201., 1., 1. }) + box({ 210., 0., 0. }, { 212., 1., 1. })));
+        REQUIRE(right.size() == wrong.size());
+        write(right);
+        CHECK_FALSE(gone());
+        write(wrong);
+        CHECK(gone());
+        write(right);
+        CHECK_FALSE(gone());
+    }
+    SECTION("the kept file was written by somebody else, or is gone")
+    {
+        REQUIRE(CR::write_solid(kept, other));
+        CHECK(gone());
+        REQUIRE(CR::write_solid(kept, old));
+        CHECK_FALSE(gone());
+        boost::filesystem::remove(kept);
+        CHECK(gone());
+        REQUIRE(CR::write_solid(kept, old));
+        CHECK_FALSE(gone());
+    }
+    SECTION("the kept file could not be read for a while")
+    {
+        boost::filesystem::rename(kept, kept + ".away");
+        boost::filesystem::create_directory(kept);
+        CHECK(gone());
+        boost::filesystem::remove(kept);
+        boost::filesystem::rename(kept + ".away", kept);
+        CHECK_FALSE(gone());
+        // The same file, with the same size and time.
+        REQUIRE(CR::write_bytes(kept, "")); // so that nothing is known
+        REQUIRE(CR::write_solid(kept, old));
+        boost::filesystem::permissions(kept, boost::filesystem::no_perms);
+        if (!boost::nowide::ifstream(kept)) // not on every system
+            CHECK(gone());
+        boost::filesystem::permissions(kept, boost::filesystem::owner_read | boost::filesystem::owner_write);
+        CHECK_FALSE(gone());
+    }
+    SECTION("the links changed")
+    {
+        json data = json::parse(s.p.links);
+        for (json &entry : data["links"])
+            if (entry["id"] == "l_c")
+                entry["applied"]["src_entry"] = nullptr;
+        REQUIRE(CR::write_link_file(s.model, data.dump()));
+        CHECK(gone());
+        REQUIRE(CR::write_link_file(s.model, std::nullopt));
+        CHECK(Look(s.model, journal).state.links.empty());
+        CHECK(Look(s.model, journal).state.readable);
+        CHECK(Look(s.model, journal).state.without_part.empty());
+        REQUIRE(CR::write_link_file(s.model, s.p.links));
+        CHECK_FALSE(gone());
+    }
+    SECTION("the links cannot be read for a while")
+    {
+        const boost::filesystem::path link = boost::filesystem::path(s.aux) / "Onshape" / "link.json";
+        const std::string             away = link.string() + ".away";
+        boost::filesystem::rename(link, away);
+        boost::filesystem::create_directory(link);
+        const Look look(s.model, journal);
+        CHECK_FALSE(look.state.readable);
+        CHECK(look.state.links.empty());
+        CHECK(look.state.without_part.empty());
+        boost::filesystem::remove(link);
+        boost::filesystem::rename(away, link);
+        const Look next(s.model, journal);
+        CHECK(next.state.readable);
+        CHECK(next.state.without_part.empty());
+        CHECK(next.work == 0);
+    }
+    SECTION("another project was opened, and this one again")
+    {
+        SplitElsewhere next(SplitElsewhere::How::Objects, SplitElsewhere::three(21., 21.));
+        for (ModelVolume *v : next.parts) {
+            v->name = v->get_object()->name = "Leg " + std::to_string(++n);
+            v->set_mesh(TriangleMesh(shapes[0]));
+        }
+        CHECK(Look(next.model, next.p.project.recipe.journal).gone("l_c"));
+        CHECK_FALSE(gone());
+    }
+}
+
+TEST_CASE("The links are right after an update, undo and redo", "[recut][links][remember]")
+{
+    Stored       s;
+    Model &      model = s.p.project.model;
+    CR::Recipe & recipe = s.p.project.recipe;
+    const auto   gone  = [&] { return Look(model, recipe.journal).state.without_part; };
+    CHECK(gone().empty());
+    const Model before = model;
+    const auto  state  = CR::project_state(model);
+    s.update(48.);
+    s.store();
+    CHECK(gone().empty());
+    const Model after = model;
+    const auto  next  = CR::project_state(model);
+    // Undo and redo, with the cut part deleted and the whole one, too.
+    for (const auto &[to, files] : { std::pair(&before, state), std::pair(&after, next) }) {
+        model.assign_copy(*to);
+        CR::restore_project_state(model, files.get());
+        REQUIRE(CR::load_recipe(model, recipe) == CR::LoadStatus::Loaded);
+        CHECK(gone().empty());
+        model.delete_object(size_t(0));
+        CHECK(gone() == Names { "l_a" });
+        model.clear_objects();
+        CHECK(gone() == Names { "l_a", "l_b" });
+    }
 }
