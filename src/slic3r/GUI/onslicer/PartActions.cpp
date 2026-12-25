@@ -92,7 +92,7 @@ static json results_or_question(const std::string &project, const std::vector<::
             if (result.decision == "moved")
                 moved.push_back({ result.link, file, result.cut, result.stay, result.follow });
             else
-                unsure.push_back({ result.link, file, result.size_before, result.size_after, result.stayed });
+                unsure.push_back({ result.link, file, result.size_before, result.size_after, result.stayed, result.message, result.code });
         }
         return moved.empty() ? ::Onslicer::question_message(project, unsure) : ::Onslicer::question_message(project, moved);
     }
@@ -108,11 +108,12 @@ static json results_or_question(const std::string &project, const std::vector<::
     return ::Onslicer::apply_result_message(project, outcomes);
 }
 
-json reload_linked(Plater &plater, const HostMessage &message)
+json reload_linked(Plater &plater, const HostMessage &message, const std::string &engine_folder)
 {
+    const std::vector<std::string> folders{ fs::path(message.path).parent_path().string(), engine_folder };
     std::vector<LinkUpdate> updates;
     for (const auto &update : message.updates)
-        updates.push_back({ update.link_id, update.new_file, update.link.dump() });
+        updates.push_back({ update.link_id, update.new_file, update.link.dump(), ::Onslicer::usable_old_file(update.old_file, folders) });
     UpdateAnswers answers;
     if (!message.answers.when_moved.empty())
         answers.moved = message.answers.when_moved == "follow" ? WhenMoved::Follow : WhenMoved::Stay;
@@ -235,7 +236,7 @@ std::string why_not(Plater &, const HostMessage &message, const std::string &)
 {
     return message.type == HostMessage::AddParts ? "This version of the app cannot add parts yet." : "This version of the app cannot update parts yet.";
 }
-json reload_linked(Plater &, const HostMessage &message) { return ::Onslicer::apply_result_message(message.path, {}); }
+json reload_linked(Plater &, const HostMessage &message, const std::string &) { return ::Onslicer::apply_result_message(message.path, {}); }
 json add_parts(Plater &, const HostMessage &message) { return ::Onslicer::apply_result_message(message.path, {}); }
 
 #endif

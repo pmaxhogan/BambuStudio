@@ -41,7 +41,7 @@
       "projectPath": "absolute path of the project the updates are for",
       "updates": [{ "linkId": "l_...", "oldFile": "absolute path of the mesh the part was made from, or null", "newFile": "absolute path, same file name as the part in the project", "link": { "note": "the complete new entry for links[] in link.json" } }],
       "answers": { "whenMoved": "stay | follow | null", "whenUnsure": "apply | skip | null" },
-      "note": "For the open project. answers: what the user said to the questions so far, for all parts of the message; may be left out. host.result says that the message was accepted; host.applyResult follows. Whoever swaps the mesh sets fp, cad_center and src_entry in the entry."
+      "note": "For the open project. answers: what the user said to the questions so far, for all parts of the message; may be left out. oldFile only helps with a part that was split elsewhere, when the project keeps no mesh for the link; it is not used unless it is in the folder of the project or of the engine. host.result says that the message was accepted; host.applyResult follows. Whoever swaps the mesh sets fp, cad_center and src_entry in the entry."
     },
     "host.addParts": {
       "projectPath": "absolute path of the open project",
@@ -70,11 +70,11 @@
     },
     "host.applyResult": {
       "projectPath": "absolute path",
-      "results": [{ "linkId": "l_...", "ok": true, "status": "updated | unchanged | declined | refused | notFound | failed", "error": "text", "warnings": ["text"], "code": "of a refusal, or empty; cut-not-recorded: cut in another program, can only be updated while the project is closed" }],
+      "results": [{ "linkId": "l_...", "ok": true, "status": "updated | unchanged | declined | refused | notFound | failed", "error": "text", "warnings": ["text"], "code": "of a refusal, or empty; cut-not-recorded: cut in another program, can only be updated while the project is closed; split-not-recorded: split elsewhere, and no old mesh fits; split-equal-bodies: the same, but the part fits several bodies. Also of declined: cut-reading-undecided: the old cut fits in several ways, and the user chose none; cut-body-replaced: a body of the part is gone and another one is new, and the user did not say that it is the same. error is a text for the user in all these cases" }],
       "question": {
         "kind": "moved | unsure",
         "parts of moved": { "linkId": "l_...", "meshFile": "bracket.stl", "cut": false, "stay": "a sentence", "follow": "a sentence" },
-        "parts of unsure": { "linkId": "l_...", "meshFile": "bracket.stl", "sizeBefore": [1, 2, 3], "sizeAfter": [1, 2, 3], "stayed": 0.5 },
+        "parts of unsure": { "linkId": "l_...", "meshFile": "bracket.stl", "sizeBefore": [1, 2, 3], "sizeAfter": [1, 2, 3], "stayed": 0.5, "message": "text for the user", "code": "empty, or: cut-body-replaced: a body of the part is gone and another one is new. After the answer apply, the app then asks the user itself whether it is the same part" },
         "note": "Only when the user has to decide first. Its list is named parts. Then results is empty and nothing in the project has changed, for any part. The page asks and sends the whole host.reloadLinked again with all answers so far. If the user does not answer, nothing needs to be sent. sizeAfter is empty when the part was not found in the new mesh; stayed may be null."
       },
       "note": "One result per link. It covers all parts and cut pieces that come from the link."
