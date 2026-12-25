@@ -61,6 +61,9 @@ jobs:
     name: Checks
     needs: gate
     if: needs.gate.outputs.skip != 'true'
+    permissions:
+      contents: read
+      statuses: write
     uses: ./.github/workflows/onslicer-checks.yml
     with:
       ref: ${{ github.sha }}

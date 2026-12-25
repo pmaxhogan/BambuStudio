@@ -32,6 +32,7 @@ on:
 
 permissions:
   contents: read
+  statuses: write
 
 env:
   BUILD_NUMBER: ${{ inputs.build_number }}
@@ -88,7 +89,7 @@ jobs:
         run: |
           brew install automake texinfo nasm yasm x264
           brew unlink zstd
-          ./BuildMac.sh -d -x -a "$ARCH" -t 11.0
+          onslicer/ci/build-mac.sh deps
           brew link zstd
 
       - uses: microsoft/setup-msbuild@v3
@@ -119,23 +120,7 @@ jobs:
         env:
           ARCH: ${{ inputs.arch }}
           CMAKE_BUILD_PARALLEL_LEVEL: 3 # arm64 runners have 3 cores and only 7 GB
-        run: |
-          cmake -S . -B "build/$ARCH" -G Ninja \
-            -DSLIC3R_BUILD_TESTS=ON -DONSLICER_BUILD_NUMBER="$BUILD_NUMBER" \
-            -DBBL_RELEASE_TO_PUBLIC=1 -DBBL_INTERNAL_TESTING=0 \
-            -DCMAKE_PREFIX_PATH="$PWD/deps/build/$ARCH/BambuStudio_deps/usr/local" \
-            -DCMAKE_INSTALL_PREFIX="$PWD/build/$ARCH/BambuStudio" \
-            -DCMAKE_INSTALL_RPATH="$PWD/deps/build/$ARCH/BambuStudio_deps/usr/local" \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_MACOSX_RPATH=ON -DCMAKE_MACOSX_BUNDLE=ON \
-            -DCMAKE_OSX_ARCHITECTURES="$ARCH" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
-          cmake --build "build/$ARCH" --target libslic3r_cut_mesh_tests
-          exe="$(find "build/$ARCH/tests" -type f -perm -u+x -name libslic3r_cut_mesh_tests | head -n 1)"
-          "$exe"
-          if [ -d tests/onslicer ]; then
-            cmake --build "build/$ARCH" --target tests/onslicer/all
-            ctest --test-dir "build/$ARCH/tests/onslicer" --output-on-failure --no-tests=error
-          fi
+        run: onslicer/ci/build-mac.sh tests
 
       - name: Build and run the tests (Windows x64)
         if: runner.os == 'Windows'
@@ -178,8 +163,7 @@ jobs:
           if [ "$BUILD_NUMBER" = 0 ]; then id="$(git rev-parse --short=9 HEAD)"; else id="b$BUILD_NUMBER"; fi
           echo "base=onslicer-$ver-$id" >> "$GITHUB_OUTPUT"
 
-      # The Onshape engine, a helper program of the app. Its own script knows how to
-      # build it: programs go to bin/, data files to resources/ of the output folder.
+      # The Onshape engine, a helper program of the app (see onslicer/ci/build-engine.sh).
       - uses: actions/setup-node@v7
         if: inputs.app && hashFiles('onslicer/app/ci/build-helper.sh') != ''
         with:
@@ -196,79 +180,25 @@ jobs:
           key: onslicer-engine-${{ inputs.runner }}-${{ inputs.arch }}-${{ hashFiles('onslicer/app/src-tauri/Cargo.lock') }}
           restore-keys: onslicer-engine-${{ inputs.runner }}-${{ inputs.arch }}-
       - name: Build the Onshape engine
-        if: inputs.app && hashFiles('onslicer/app/ci/build-helper.sh') != ''
+        if: inputs.app
         shell: bash
         env:
           ARCH: ${{ inputs.arch }}
-          MACOSX_DEPLOYMENT_TARGET: "13.0" # the engine is not tested on older ones
-        run: |
-          case "$RUNNER_OS" in macOS) os=macos ;; Windows) os=windows ;; esac
-          mkdir -p helpers
-          bash onslicer/app/ci/build-helper.sh "$os" "$ARCH" "$PWD/helpers"
-          ls -lR helpers
-          test -n "$(ls helpers/bin)"
+        run: onslicer/ci/build-engine.sh "$(tr '[:upper:]' '[:lower:]' <<< "$RUNNER_OS")" "$ARCH"
 
       - name: Build app (macOS)
         if: inputs.app && runner.os == 'macOS'
         env:
           ARCH: ${{ inputs.arch }}
           CMAKE_BUILD_PARALLEL_LEVEL: 3 # arm64 runners have 3 cores and only 7 GB
-        run: |
-          cmake -DSLIC3R_BUILD_TESTS=OFF "build/$ARCH"
-          ./BuildMac.sh -s -x -a "$ARCH" -t 11.0
-          if [ -f src/onslicer/CMakeLists.txt ]; then
-            cmake --build "build/$ARCH" --target onslicer-cli
-            mkdir -p helpers/bin
-            find "build/$ARCH/src" -type f -perm -u+x -name onslicer-cli -exec cp {} helpers/bin/ \;
-            test -f helpers/bin/onslicer-cli
-          fi
+        run: onslicer/ci/build-mac.sh app
 
       - name: Sign ad hoc, smoke test and pack (macOS)
         if: inputs.app && runner.os == 'macOS'
         env:
           ARCH: ${{ inputs.arch }}
           ZIP: ${{ steps.name.outputs.base }}-macos-${{ inputs.arch }}.zip
-        run: |
-          app="build/$ARCH/BambuStudio/BambuStudio.app"
-          test ! -L "$app/Contents/Resources"
-          if [ -d helpers/bin ]; then
-            mkdir -p "$app/Contents/Helpers"
-            cp -R helpers/bin/. "$app/Contents/Helpers/"
-            # Nested code has to be signed before the bundle.
-            find "$app/Contents/Helpers" -type f -exec codesign --force --sign - {} \;
-          fi
-          if [ -d helpers/resources ]; then
-            mkdir -p "$app/Contents/Resources/onslicer"
-            cp -R helpers/resources/. "$app/Contents/Resources/onslicer/"
-          fi
-          # Anything but system libraries would exist only on the build machine.
-          for program in "$app"/Contents/MacOS/* "$app"/Contents/Helpers/*; do
-            [ -f "$program" ] || continue
-            if otool -L "$program" | tail -n +2 | grep -vE '^[[:space:]]+(/usr/lib/|/System/)'; then
-              echo "::error::$program links libraries that are not part of macOS."
-              exit 1
-            fi
-          done
-          if [ -f onslicer/package-macos.sh ]; then
-            # Renames the bundle and signs it ad hoc.
-            mkdir -p package
-            bash onslicer/package-macos.sh "$app" "$PWD/package"
-            [ "$(find package -mindepth 1 -maxdepth 1 | wc -l)" -eq 1 ]
-            app="$(echo package/*.app)"
-          else
-            codesign --force --deep --sign - "$app"
-          fi
-          codesign --verify --deep --strict "$app"
-          exe="$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")"
-          "$app/Contents/MacOS/$exe" --help > "$RUNNER_TEMP/help.txt"
-          head -n 5 "$RUNNER_TEMP/help.txt"
-          # The app downloads the proprietary network plugin at run time. Never pack it.
-          if find "$app" | grep -iE 'bambu_networking|BambuSource'; then
-            echo "::error::The package contains the proprietary network plugin."
-            exit 1
-          fi
-          # ditto keeps the bundle's symlinks and signature; zip -r does not.
-          ditto -c -k --keepParent "$app" "$ZIP"
+        run: onslicer/ci/build-mac.sh package "$ZIP"
 
       - name: Build app (Windows x64)
         if: inputs.app && runner.os == 'Windows'
@@ -323,3 +253,16 @@ jobs:
           archive: false
           if-no-files-found: error
           retention-days: 30
+
+      # The sync, the retry workflow and the local builder look for this. The link leads
+      # to the run that has the zip.
+      - name: Record the result
+        if: inputs.build_number != '0'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONTEXT: onslicer/${{ runner.os == 'Windows' && 'windows' || 'macos' }}-${{ inputs.arch }}
+        run: |
+          gh api --silent "repos/$GITHUB_REPOSITORY/statuses/$(git rev-parse HEAD)" -f state=success \
+            -f context="$CONTEXT" -f description="Tests passed, app built (GitHub runner)" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

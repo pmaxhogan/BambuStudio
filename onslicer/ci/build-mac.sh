@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# The macOS build, step by step. CI and the local builder run the same steps.
+#
+#   onslicer/ci/build-mac.sh deps            into deps/build/$ARCH/BambuStudio_deps
+#   onslicer/ci/build-mac.sh tests           upstream's cut tests and tests/onslicer
+#   onslicer/ci/build-mac.sh app             after tests: reuses their objects
+#   onslicer/ci/build-mac.sh package <zip>   put the parts together, sign, check, zip
+#
+# Environment: ARCH (default arm64, must be this machine's own), BUILD_NUMBER (fork build
+# number, 0 = not a release). Needs the pinned CMake in PATH (install-cmake.sh).
+set -euo pipefail
+
+cd "$(dirname "$0")/../.."
+ARCH=${ARCH:-arm64}
+BUILD_NUMBER=${BUILD_NUMBER:-0}
+build="build/$ARCH"
+target=11.0
+
+case "${1:-}" in
+  deps)
+    ./BuildMac.sh -d -x -a "$ARCH" -t "$target"
+    ;;
+
+  tests)
+    deps="$PWD/deps/build/$ARCH/BambuStudio_deps/usr/local"
+    cmake -S . -B "$build" -G Ninja \
+      -DSLIC3R_BUILD_TESTS=ON -DONSLICER_BUILD_NUMBER="$BUILD_NUMBER" \
+      -DBBL_RELEASE_TO_PUBLIC=1 -DBBL_INTERNAL_TESTING=0 \
+      -DCMAKE_PREFIX_PATH="$deps" \
+      -DCMAKE_INSTALL_PREFIX="$PWD/$build/BambuStudio" \
+      -DCMAKE_INSTALL_RPATH="$deps" \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_MACOSX_RPATH=ON -DCMAKE_MACOSX_BUNDLE=ON \
+      -DCMAKE_OSX_ARCHITECTURES="$ARCH" -DCMAKE_OSX_DEPLOYMENT_TARGET="$target"
+    cmake --build "$build" --target libslic3r_cut_mesh_tests
+    "$(find "$build/tests" -type f -perm -u+x -name libslic3r_cut_mesh_tests | head -n 1)"
+    if [ -d tests/onslicer ]; then
+      cmake --build "$build" --target tests/onslicer/all
+      ctest --test-dir "$build/tests/onslicer" --output-on-failure --no-tests=error
+    fi
+    ;;
+
+  app)
+    cmake -DSLIC3R_BUILD_TESTS=OFF "$build"
+    ./BuildMac.sh -s -x -a "$ARCH" -t "$target"
+    if [ -f src/onslicer/CMakeLists.txt ]; then
+      cmake --build "$build" --target onslicer-cli
+      mkdir -p helpers/bin
+      find "$build/src" -type f -perm -u+x -name onslicer-cli -exec cp {} helpers/bin/ \;
+      test -f helpers/bin/onslicer-cli
+    fi
+    ;;
+
+  package)
+    zip=$2
+    app="$build/BambuStudio/BambuStudio.app"
+    test ! -L "$app/Contents/Resources"
+    if [ -d helpers/bin ]; then
+      mkdir -p "$app/Contents/Helpers"
+      cp -R helpers/bin/. "$app/Contents/Helpers/"
+      # Nested code has to be signed before the bundle.
+      find "$app/Contents/Helpers" -type f -exec codesign --force --sign - {} \;
+    fi
+    if [ -d helpers/resources ]; then
+      mkdir -p "$app/Contents/Resources/onslicer"
+      cp -R helpers/resources/. "$app/Contents/Resources/onslicer/"
+    fi
+    # Anything but system libraries would exist only on the build machine.
+    for program in "$app"/Contents/MacOS/* "$app"/Contents/Helpers/*; do
+      [ -f "$program" ] || continue
+      if otool -L "$program" | tail -n +2 | grep -vE '^[[:space:]]+(/usr/lib/|/System/)'; then
+        echo "::error::$program links libraries that are not part of macOS."
+        exit 1
+      fi
+    done
+    if [ -f onslicer/package-macos.sh ]; then
+      # Renames the bundle and signs it ad hoc.
+      rm -rf package
+      mkdir package
+      bash onslicer/package-macos.sh "$app" "$PWD/package"
+      [ "$(find package -mindepth 1 -maxdepth 1 | wc -l)" -eq 1 ]
+      app="$(echo package/*.app)"
+    else
+      codesign --force --deep --sign - "$app"
+    fi
+    codesign --verify --deep --strict "$app"
+    exe="$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")"
+    help="$("$app/Contents/MacOS/$exe" --help)"
+    head -n 5 <<< "$help"
+    # The app downloads the proprietary network plugin at run time. Never pack it.
+    if find "$app" | grep -iE 'bambu_networking|BambuSource'; then
+      echo "::error::The package contains the proprietary network plugin."
+      exit 1
+    fi
+    # ditto keeps the bundle's symlinks and signature; zip -r does not.
+    ditto -c -k --keepParent "$app" "$zip"
+    ;;
+
+  *)
+    echo "usage: $0 deps|tests|app|package <zip>" >&2
+    exit 2
+    ;;
+esac
