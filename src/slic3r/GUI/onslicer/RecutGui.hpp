@@ -54,7 +54,7 @@ void record_split_objects(Plater &plater, const ModelObject &before, const Model
 bool can_reload(const Model &model, const Selection &selection);
 
 // Plater::priv::reload_from_disk(). Cuts the new file again for all pieces that come from the files of the selected
-// ones. done(): the user canceled. Otherwise the normal reload goes on; it does not see the pieces while this exists.
+// ones. For parts whose file the project does not know, the user picks it. done(): the user canceled. Otherwise the normal reload goes on; it does not see the pieces while this exists.
 class Reload
 {
 public:
