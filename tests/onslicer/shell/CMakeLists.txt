@@ -5,6 +5,7 @@ add_executable(onslicer_shell_tests
     test_engine_host.cpp
     test_link_file.cpp
     test_settings_folder.cpp
+    test_user_names.cpp
     )
 target_link_libraries(onslicer_shell_tests PRIVATE test_common onslicer_shell)
 add_dependencies(onslicer_shell_tests onslicer_stub_engine)
