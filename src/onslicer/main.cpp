@@ -2,6 +2,7 @@
 #include "Files.hpp"
 #include "Inspect.hpp"
 #include "OpenProjects.hpp"
+#include "Strip.hpp"
 #include "Update.hpp"
 
 #include "libslic3r/Log.hpp"
@@ -17,6 +18,11 @@ static const char *const Usage = R"(Works on closed Bambu Studio projects withou
 onslicer-cli inspect <project.3mf> [--source <mesh.stl>]...
 onslicer-cli create <new.3mf> --template <project.3mf> --mesh <mesh.stl>[*copies]... [common options]
 onslicer-cli update <project.3mf> --mesh <mesh.stl>... [--part <part>=<mesh.stl>]... [--add <mesh.stl>[*copies]]... [common options]
+onslicer-cli strip <project.3mf> [--output <new.3mf>] [--backup-dir <folder>] [--dry-run]
+
+strip removes what Onslicer wrote into a project: the links to Onshape, the mesh files and the record of the cuts. Do that
+before you share a project with only a piece of a part in it, because the whole part is in there, too. The backup beside the
+project still has it.
 
 update:
   --mesh <file>              new mesh for the parts with the name of this file
@@ -88,13 +94,13 @@ int run(int argc, char **argv)
         return 0;
     }
     if (argc < 2)
-        throw UsageError("a command is missing: inspect, create or update");
+        throw UsageError("a command is missing: inspect, create, update or strip");
     if (std::string(argv[1]) == "--help" || std::string(argv[1]) == "help") {
         boost::nowide::cout << Usage;
         return 0;
     }
     const std::string command = argv[1];
-    if (command != "inspect" && command != "create" && command != "update")
+    if (command != "inspect" && command != "create" && command != "update" && command != "strip")
         throw UsageError("there is no command " + command);
 
     std::string              project, template_project;
@@ -159,10 +165,10 @@ int run(int argc, char **argv)
             const auto [part, file] = split(arg, value(), true);
             update_options.old_meshes.push_back({ file, part });
         } else if (arg == "--output") {
-            only({ "update" });
+            only({ "update", "strip" });
             update_options.output = value();
         } else if (arg == "--backup-dir") {
-            only({ "update" });
+            only({ "update", "strip" });
             update_options.backup_folder = value();
         } else if (arg == "--when-moved") {
             only({ "update" });
@@ -179,14 +185,15 @@ int run(int argc, char **argv)
         } else if (arg == "--rewrite-unchanged") { // for tests, not in the help
             only({ "update" });
             update_options.rewrite_unchanged = true;
+        } else if (arg == "--dry-run") {
+            only({ "create", "update", "strip" });
+            dry_run = true;
         } else {
             only({ "create", "update" });
-            if (arg == "--dry-run")
-                dry_run = true;
-            else if (arg == "--set")
+            if (arg == "--set")
                 policy_values.push_back(split(arg, value()));
             else if (arg == "--policy") {
-                const Json values = Json::parse(read_file(value()), nullptr, false);
+                const Json values = parse_json(read_file(value()));
                 if (values.is_discarded())
                     throw Error("the policy file is not JSON");
                 policy.apply(values);
@@ -216,7 +223,9 @@ int run(int argc, char **argv)
     if (command == "inspect") {
         inspect_options.temp_folders = temp_folders;
         out                          = inspect(project, inspect_options);
-    } else if (command == "create") {
+    } else if (command == "strip")
+        out = strip(project, { update_options.output, update_options.backup_folder, dry_run, temp_folders, {} });
+    else if (command == "create") {
         if (create_options.template_project.empty())
             throw UsageError("create needs --template");
         create_options.parts      = additions;
