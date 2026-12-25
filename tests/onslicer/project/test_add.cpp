@@ -294,6 +294,34 @@ TEST_CASE("A project whose meshes are in the model itself", "[onslicer][add]")
     CHECK(Loaded(project).model.objects.size() == 2);
 }
 
+TEST_CASE("Incomplete print settings are not passed on silently", "[onslicer][add]")
+{
+    // Bambu Studio reads each of these without a look whether it is there.
+    const Folder      folder;
+    const std::string complete = make_project(folder, "p.3mf", { { "cube", { { "cube.stl", block({ 0, 0, 0 }, { 20, 20, 20 }) } }, { place({ 50, 50, 10 }) } } });
+    const std::string key      = GENERATE(as<std::string>{}, "", "printer_settings_id", "print_settings_id", "filament_settings_id", "filament_diameter", "nozzle_diameter", "printable_height");
+    auto              entries  = contents(complete);
+    Json              settings = Json::parse(entries["Metadata/project_settings.config"]);
+    settings.erase(key);
+    entries["Metadata/project_settings.config"] = settings.dump();
+    const std::string project = folder.file("changed.3mf");
+    write_zip(project, entries);
+    INFO(key);
+    CreateOptions from;
+    from.template_project = project;
+    from.parts            = { { folder.stl("new.stl", bracket()), 1 } };
+    UpdateOptions options;
+    options.additions = from.parts;
+    for (const Json &result : { create(folder.file("new.3mf"), from), update(project, options) }) {
+        CHECK(result["status"] == "written");
+        CHECK(result["level"] == (key.empty() ? "silent" : "warn"));
+        const Json f = finding(result, "settings-incomplete");
+        REQUIRE(f.is_object() == !key.empty());
+        if (!key.empty())
+            CHECK(f["missing"] == Json::array({ key }));
+    }
+}
+
 TEST_CASE("What can not be added", "[onslicer][add]")
 {
     const Folder      folder;
