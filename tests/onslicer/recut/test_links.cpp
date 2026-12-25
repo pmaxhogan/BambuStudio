@@ -370,7 +370,7 @@ TEST_CASE("An old cut that can be read in several ways is left alone until someb
     const auto asked = p.run(updates);
     CHECK(asked[1].status == LinkStatus::NeedsDecision);
     CHECK(asked[1].decision == "unsure");
-    CHECK(asked[1].code == CR::CutReadingUndecided); // so that nobody offers WhenUnsure::Apply
+    CHECK(asked[1].code == ""); // WhenUnsure::Apply is no dead end: the app asks for the reading then
     const auto r = p.run(updates, { WhenMoved::Stay, WhenUnsure::Apply });
     CHECK(r[0].status == LinkStatus::Updated);
     CHECK(same(whole->volumes[0]->mesh().its, moved(block(42.), -whole->volumes[0]->source.mesh_offset)));
@@ -719,7 +719,7 @@ struct SplitElsewhere : Stored
     CR::LinkResult update(const indexed_triangle_set &mesh, const std::string &folder = {}, const std::string &fresh = {}, const std::vector<CR::LinkUpdate> &more = {})
     {
         std::set<ObjectID>                changed;
-        std::vector<CR::LinkUpdate>       updates { { "l_c", write("c", mesh), fresh, old_file } };
+        std::vector<CR::LinkUpdate>       updates { { "l_c", write("c", mesh), fresh, old_file, body_is_same } };
         updates.insert(updates.end(), more.begin(), more.end());
         CR::UpdateAnswers                 answers;
         answers.unsure = unsure;
@@ -740,6 +740,7 @@ struct SplitElsewhere : Stored
     std::vector<CR::LinkResult> results;
     std::string                 old_file;
     CR::WhenUnsure              unsure { CR::WhenUnsure::Ask };
+    bool                        body_is_same { false };
     std::string state() const
     {
         std::string out = p.links + CR::to_json(p.project.recipe.journal);
@@ -887,7 +888,7 @@ TEST_CASE("A body is gone and another one is new, by the link", "[recut][links][
     CHECK(r.decision == "unsure");
     CHECK(r.message.find("c.stl_3: The new file has no body like this one, but another one: 12.0 x 10.0 x 9.0 mm before, 34.0 x 34.0 x 16.0 mm now") != std::string::npos);
     CHECK(r.message.find("delete the old one") != std::string::npos);
-    CHECK(r.code == (near_it ? "" : CR::BodyUndecided)); // Apply would change nothing
+    CHECK(r.code == (near_it ? "" : CR::BodyUndecided)); // Apply needs one more answer
     CHECK(s.state() == before);
     s.unsure = CR::WhenUnsure::Skip;
     CHECK(s.update(now).status == LinkStatus::Declined);
@@ -902,8 +903,17 @@ TEST_CASE("A body is gone and another one is new, by the link", "[recut][links][
     } else {
         CHECK(r.status == LinkStatus::Declined);
         CHECK(r.code == CR::BodyUndecided);
-        CHECK(r.message.find("Reload from disk") != std::string::npos);
+        CHECK(r.message.find("Reload from disk") == std::string::npos); // it may find the old file there
+        CHECK(r.message.find("delete the old one and update again") != std::string::npos);
         CHECK(s.state() == before);
+        // The user said that it is the same part.
+        s.body_is_same = true;
+        s.unsure       = GENERATE(CR::WhenUnsure::Ask, CR::WhenUnsure::Apply);
+        r              = s.update(now);
+        INFO(r.message);
+        CHECK(r.status == LinkStatus::Updated);
+        CHECK(r.pieces == 3);
+        CHECK(height(*s.parts[2]) == Approx(16.));
     }
 }
 
