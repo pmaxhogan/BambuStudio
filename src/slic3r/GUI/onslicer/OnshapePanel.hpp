@@ -53,6 +53,7 @@ private:
     void        tell(const ::Onslicer::UpdateNotice::Notice &notice);
     void        web_check(const ::Onslicer::HostMessage &message);
     void        select_tab();
+    void        come_to_front();
 
     // Tests only, see onslicer/bridge/TESTING.md.
     void run_test_script();
@@ -75,6 +76,7 @@ private:
     std::thread                              m_cookie_sender;
     ::Onslicer::UpdateNotice                 m_updates;
     bool                                     m_engine_counts = false; // the engine tells how many parts have a newer version
+    int                                      m_to_front = 0; // what the engine said last
     bool                                     m_page_ready    = false;
     // What the page was told last.
     std::string m_project_path;

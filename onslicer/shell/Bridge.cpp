@@ -142,7 +142,8 @@ bool parse_update_count(const std::string &text, UpdateCount &count)
     if (!root.is_object())
         return false;
     try {
-        count.total = number_field(root, "updatesAvailable", 0, MAX_COUNT);
+        count.total    = number_field(root, "updatesAvailable", 0, MAX_COUNT);
+        count.to_front = root.contains("toFront") ? number_field(root, "toFront", 0, MAX_COUNT) : 0;
         count.projects.clear();
         if (root.contains("perProject") && !root["perProject"].empty())
             for (const json &project : list_field(root, "perProject"))

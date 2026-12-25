@@ -114,6 +114,7 @@ TEST_CASE("Messages that are refused", "[bridge]")
 TEST_CASE("Pages", "[bridge]")
 {
     CHECK(is_engine_page("http://127.0.0.1:5000/?embedded=1#token=a", 5000));
+    CHECK(is_engine_page("http://127.0.0.1:5000/?embedded=1", 5000)); // the page takes the token out of its address
     CHECK_FALSE(is_engine_page("http://127.0.0.1:50001/", 5000));
     CHECK_FALSE(is_engine_page("http://127.0.0.1:5000.example.com/", 5000));
     CHECK_FALSE(is_engine_page("http://127.0.0.1:5000@example.com/", 5000));
@@ -178,7 +179,9 @@ TEST_CASE("The engine tells how many parts have a newer version", "[bridge]")
     CHECK(count.total == 3);
     CHECK(count.projects == std::map<std::string, int>{ { ROOT + "p.3mf", 3 } });
     REQUIRE(parse_update_count(R"({"updatesAvailable":0,"perProject":[]})", count));
-    CHECK((count.total == 0 && count.projects.empty()));
+    CHECK((count.total == 0 && count.projects.empty() && count.to_front == 0));
+    REQUIRE(parse_update_count(R"({"updatesAvailable":0,"perProject":[],"toFront":2,"changed":1})", count));
+    CHECK(count.to_front == 2);
     CHECK_FALSE(parse_update_count("{}", count));
     CHECK_FALSE(parse_update_count("no json", count));
     CHECK_FALSE(parse_update_count(R"({"updatesAvailable":-1})", count));
