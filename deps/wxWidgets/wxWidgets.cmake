@@ -25,7 +25,7 @@ endif ()
 
 bambustudio_add_cmake_project(wxWidgets
     GIT_REPOSITORY "https://github.com/bambulab/wxWidgets"
-    GIT_TAG 988b1d16116b18285384f79e7baac386f7a5cc06 # onslicer: upstream has master here
+    GIT_TAG 988b1d16116b18285384f79e7baac386f7a5cc06 # onslicer: chosen by the fork, see onslicer/ci/FIX-SYNC.md
     DEPENDS ${PNG_PKG} ${ZLIB_PKG} ${EXPAT_PKG} ${TIFF_PKG} ${JPEG_PKG}
     CMAKE_ARGS
         -DCMAKE_POLICY_VERSION_MINIMUM=3.5
