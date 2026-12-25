@@ -367,8 +367,10 @@ RecordResult adopt_piece(Recipe &recipe, ModelVolume &volume, const Inferred &in
     }
     Op &last = recipe.journal.ops.back();
     last.notes.push_back(Reason::InferredCut);
-    if (inferred.poses > 1)
+    if (inferred.poses > 1) {
         last.notes.push_back(Reason::InferredAmbiguous);
+        last.readings = inferred.readings;
+    }
     Output &out = last.outputs.front();
     out.guid    = volume.ensure_part_guid();
     if (volume.get_object())
