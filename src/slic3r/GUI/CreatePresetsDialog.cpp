@@ -9,6 +9,7 @@
 #include <wx/dcgraph.h>
 #include <wx/tooltip.h>
 #include "libslic3r/PresetBundle.hpp"
+#include "libslic3r/onslicer/SharedPresets.hpp" // fork code
 #include "I18N.hpp"
 #include "GUI_App.hpp"
 #include "MsgDialog.hpp"
@@ -3690,6 +3691,7 @@ ExportConfigsDialog::~ExportConfigsDialog()
 
     // Delete the Temp folder
     boost::filesystem::path temp_folder(data_dir() + "/" + PRESET_USER_DIR + "/" + "Temp");
+    temp_folder = Slic3r::Onslicer::preset_temp_folder(temp_folder); // fork code
     if (boost::filesystem::exists(temp_folder)) boost::filesystem::remove_all(temp_folder);
 }
 
@@ -3764,6 +3766,7 @@ bool ExportConfigsDialog::earse_preset_fields_for_safe(Preset *preset)
     if (preset->type != Preset::Type::TYPE_PRINTER) return true;
 
     boost::filesystem::path file_path(data_dir() + "/" + PRESET_USER_DIR + "/" + "Temp" + "/" + (preset->name + ".json"));
+    file_path = Slic3r::Onslicer::preset_temp_folder(file_path); // fork code
     preset->file = file_path.make_preferred().string();
 
     DynamicPrintConfig &config = preset->config;
@@ -4531,6 +4534,7 @@ void ExportConfigsDialog::data_init()
 {
     // Delete the Temp folder
     boost::filesystem::path folder(data_dir() + "/" + PRESET_USER_DIR + "/" + "Temp");
+    folder = Slic3r::Onslicer::preset_temp_folder(folder); // fork code
     if (boost::filesystem::exists(folder)) boost::filesystem::remove_all(folder);
 
     boost::system::error_code ec;
@@ -4543,6 +4547,7 @@ void ExportConfigsDialog::data_init()
         }
     }
     boost::filesystem::path temp_folder(user_folder / "Temp");
+    temp_folder = folder; // fork code
     if (!boost::filesystem::exists(temp_folder)) {
         if (!boost::filesystem::create_directories(temp_folder, ec)) {
             BOOST_LOG_TRIVIAL(error) << "create directory failed: " << temp_folder << " " << ec.message();

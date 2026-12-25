@@ -54,6 +54,9 @@ struct HostMessage
 bool has_line_or_control_character(const std::string &text);
 // Is the file below this folder, after links are followed? False for the folder itself.
 bool is_inside(const std::string &file, const std::string &folder);
+// The mesh from before an update, if it is a file in one of these folders, otherwise empty: it only helps, so an update goes
+// on without it.
+std::string usable_old_file(const std::string &file, const std::vector<std::string> &folders);
 
 // Never throws. A message that asks for something the page may not ask for is Invalid.
 HostMessage parse_host_message(const std::string &text);
@@ -97,6 +100,7 @@ struct UnsurePart
     std::string         link_id, mesh_file;
     std::vector<double> size_before, size_after; // x, y, z; size_after is empty when the part was not found in the new mesh
     double              stayed = -1;             // share of the old surface that is still there; < 0: not known
+    std::string         message, code;           // what is unsure, for the user; code: after "apply" the app asks the user something itself
 };
 // Instead of apply_result_message(), when the user has to decide first. Nothing has changed then.
 nlohmann::json question_message(const std::string &project, const std::vector<MovedPart> &parts);

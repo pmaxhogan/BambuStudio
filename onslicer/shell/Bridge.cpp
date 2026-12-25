@@ -1,5 +1,7 @@
 #include "Bridge.hpp"
 
+#include <algorithm>
+
 #include <stdexcept>
 
 #include <boost/algorithm/string/case_conv.hpp>
@@ -309,7 +311,9 @@ json question_message(const std::string &project, const std::vector<UnsurePart> 
                          { "meshFile", part.mesh_file },
                          { "sizeBefore", part.size_before },
                          { "sizeAfter", part.size_after },
-                         { "stayed", part.stayed < 0 ? json() : json(part.stayed) } });
+                         { "stayed", part.stayed < 0 ? json() : json(part.stayed) },
+                         { "message", part.message },
+                         { "code", part.code } });
     return question(project, "unsure", std::move(list));
 }
 
@@ -338,6 +342,14 @@ bool is_inside(const std::string &file, const std::string &folder)
         return false;
     const fs::path relative = path.lexically_relative(fs::canonical(folder, ec));
     return !ec && !relative.empty() && relative != "." && *relative.begin() != "..";
+}
+
+std::string usable_old_file(const std::string &file, const std::vector<std::string> &folders)
+{
+    boost::system::error_code ec;
+    const bool                usable = !file.empty() && boost::filesystem::is_regular_file(file, ec) &&
+                        std::any_of(folders.begin(), folders.end(), [&file](const std::string &folder) { return is_inside(file, folder); });
+    return usable ? file : std::string();
 }
 
 bool is_engine_page(const std::string &url, unsigned short port)
