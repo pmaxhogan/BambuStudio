@@ -21,12 +21,12 @@ ModelObject &add_box(Model &model, const Vec3d &size, const Vec3d &at)
 struct Plates
 {
     Model              model;
-    std::set<ObjectID> printed;                               // on plate 1
+    std::set<ObjectID> printed;                               // the copies in the G-code of plate 1
     std::set<std::pair<int, int>> on_plate { { 0, 0 }, { 1, 0 } }; // the third object is on another plate
     Plates()
     {
-        printed.insert(add_box(model, Vec3d(10., 20., 30.), Vec3d(50., 50., 15.)).id());
-        printed.insert(add_box(model, Vec3d(20., 20., 10.), Vec3d(90., 50., 5.)).id());
+        printed.insert(add_box(model, Vec3d(10., 20., 30.), Vec3d(50., 50., 15.)).instances[0]->id());
+        printed.insert(add_box(model, Vec3d(20., 20., 10.), Vec3d(90., 50., 5.)).instances[0]->id());
         add_box(model, Vec3d(5., 5., 5.), Vec3d(350., 50., 2.5));
     }
     bool same(const Model &sliced) const { return CR::is_as_sliced(sliced, printed, model, on_plate); }
@@ -133,6 +133,54 @@ TEST_CASE("A plate stays sliced as long as its own parts are the same", "[recut]
         first.add_instance()->set_offset(Vec3d(10., 10., 15.));
         plates.on_plate.insert({ 0, 1 });
         CHECK_FALSE(plates.same(sliced));
+    }
+    SECTION("one copy fewer")
+    {
+        first.add_instance()->set_offset(Vec3d(10., 10., 15.));
+        const Model both = model;
+        plates.printed.insert(first.instances[1]->id());
+        plates.on_plate.insert({ 0, 1 });
+        REQUIRE(plates.same(both));
+        plates.on_plate.erase({ 0, 1 }); // it is on another plate
+        CHECK_FALSE(plates.same(both));
+        first.delete_instance(1);
+        CHECK_FALSE(plates.same(both));
+    }
+    SECTION("a copy that was not printable is not in the G-code")
+    {
+        ModelInstance &second = *model.objects[1]->instances[0];
+        second.printable      = false;
+        const Model without   = model;
+        plates.printed.erase(second.id());
+        CHECK(plates.same(without));
+        second.printable = true;
+        CHECK_FALSE(plates.same(without));
+    }
+    SECTION("the plate is at another place on the screen")
+    {
+        const Vec2d stride(120., 130.);
+        const auto  same = [&] { return CR::is_as_sliced(sliced, plates.printed, model, plates.on_plate, stride); };
+        CHECK(same());
+        for (size_t i : { 0, 1 })
+            model.objects[i]->instances[0]->set_offset(model.objects[i]->instances[0]->get_offset() + Vec3d(120., -260., 0.));
+        CHECK(same());
+        CHECK_FALSE(plates.same(sliced)); // without the size of the plates nobody knows
+        // One of them moved on it.
+        first.instances[0]->set_offset(first.instances[0]->get_offset() + Vec3d(1., 0., 0.));
+        CHECK_FALSE(same());
+        first.instances[0]->set_offset(first.instances[0]->get_offset() + Vec3d(119., 0., 0.)); // now one plate further than the other
+        CHECK_FALSE(same());
+    }
+    SECTION("the settings and paint of a blocker do not count, those of a modifier do")
+    {
+        ModelVolume &blocker = *first.add_volume(TriangleMesh(box(Vec3d::Zero(), Vec3d::Ones())));
+        for (const ModelVolumeType type : { ModelVolumeType::SUPPORT_BLOCKER, ModelVolumeType::SUPPORT_ENFORCER, ModelVolumeType::NEGATIVE_VOLUME, ModelVolumeType::PARAMETER_MODIFIER }) {
+            blocker.set_type(type);
+            const Model with = model;
+            blocker.config.set("extruder", 3);
+            CHECK(plates.same(with) == (type != ModelVolumeType::PARAMETER_MODIFIER));
+            blocker.config.erase("extruder");
+        }
     }
     SECTION("a change on another plate does not count")
     {

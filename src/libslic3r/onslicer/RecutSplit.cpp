@@ -5,8 +5,10 @@
 #include "../Geometry.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iterator>
+#include <map>
 #include <set>
 #include <tuple>
 
@@ -153,19 +155,26 @@ static Vec3d normal(const indexed_triangle_set &its, size_t f)
 // Across a flat body: its top and bottom are at least half of its surface.
 static std::optional<Vec3d> flat_direction(const indexed_triangle_set &its)
 {
-    size_t largest = 0;
-    double most = 0., total = 0., along = 0.;
+    // Around holes the top consists of many small triangles, so the sum by direction counts.
+    std::map<std::array<long, 3>, double> by_direction;
+    double                                most = 0., total = 0., along = 0.;
+    Vec3d                                 up   = Vec3d::Zero();
     for (size_t f = 0; f < its.indices.size(); ++f) {
+        const Vec3d  n    = normal(its, f);
         const double area = face_area(its, its.indices[f]);
+        if (!n.allFinite())
+            continue;
         total += area;
-        if (area > most) {
-            most    = area;
-            largest = f;
+        std::array<long, 3> key { std::lround(n.x() * 100.), std::lround(n.y() * 100.), std::lround(n.z() * 100.) };
+        if (key < std::array<long, 3> { 0, 0, 0 })
+            key = { -key[0], -key[1], -key[2] };
+        if (const double sum = by_direction[key] += area; sum > most) {
+            most = sum;
+            up   = n;
         }
     }
     if (total <= 0.)
         return {};
-    const Vec3d up = normal(its, largest);
     for (size_t f = 0; f < its.indices.size(); ++f)
         if (std::abs(normal(its, f).dot(up)) > 0.99)
             along += face_area(its, its.indices[f]);
@@ -265,11 +274,21 @@ ShellLinks link_shells(const std::vector<indexed_triangle_set> &old_shells, cons
         const auto j = std::find(twin[i].begin(), twin[i].end(), 1);
         left[i]      = j != twin[i].end() && std::count(twin[i].begin(), twin[i].end(), 1) == std::count_if(twin.begin(), twin.end(), [&](const auto &t) { return t[size_t(j - twin[i].begin())] != 0; });
     }
+    // Two that changed places and one was edited: the other one lies on the edited one, too, but does not look like it.
+    auto swapped = [&](size_t i, size_t j) {
+        if (twin[i][j])
+            return false;
+        for (size_t t = 0; t < now.size(); ++t)
+            for (size_t k = 0; k < old.size() && twin[i][t]; ++k)
+                if (k != i && on[k][t] && !twin[k][t] && stretched_fit(old_shells[k], new_shells[t], Options().fit_distance) < Alike)
+                    return stretched_fit(old_shells[i], new_shells[j], Options().fit_distance) < Alike;
+        return false;
+    };
     for (bool changed = true; changed;) {
         changed = false;
         for (size_t i = 0; i < old.size(); ++i)
             for (size_t j = 0; j < now.size() && left[i]; ++j) {
-                bool stays = (on[i][j] || twin[i][j]) && !arrived(j);
+                bool stays = (on[i][j] || twin[i][j]) && !arrived(j) && !swapped(i, j);
                 // The body that was there can have got this size, and then it is this one that is gone.
                 for (size_t k = 0; k < old.size() && twin[i][j] && !stays; ++k)
                     stays = !left[k] && on[k][j] && stretched_fit(old_shells[k], new_shells[j], Options().fit_distance) >= Alike;
@@ -281,13 +300,24 @@ ShellLinks link_shells(const std::vector<indexed_triangle_set> &old_shells, cons
     }
     // Second: an edit leaves some of the outline where it was. In real parts it was 0.75 and more.
     auto outline_stayed = [&](size_t i, size_t j) {
-        const std::optional<Vec3d> was = flat_direction(old_shells[i]), is = flat_direction(new_shells[j]);
-        return !was || !is || shared_surface(old_shells[i], new_shells[j], now[j].tree, On, was) >= 0.25 || shared_surface(new_shells[j], old_shells[i], old[i].tree, On, is) >= 0.25;
+        // One flat body is enough: slots can make the other one less flat.
+        std::optional<Vec3d> flat = flat_direction(old_shells[i]);
+        if (!flat)
+            flat = flat_direction(new_shells[j]);
+        return !flat || shared_surface(old_shells[i], new_shells[j], now[j].tree, On, flat) >= 0.25 || shared_surface(new_shells[j], old_shells[i], old[i].tree, On, flat) >= 0.25;
     };
     for (size_t i = 0; i < old.size(); ++i)
         for (size_t j = 0; j < now.size(); ++j)
             if (on[i][j] && (twin[i][j] || (!left[i] && !arrived(j) && outline_stayed(i, j))))
                 link(i, j);
+    // One that became one with its neighbour has no outline left. It lies in the box of the new one.
+    std::vector<std::pair<size_t, size_t>> merged;
+    for (size_t i = 0; i < old.size(); ++i)
+        for (size_t j = 0; j < now.size() && out.now[i].empty() && !left[i]; ++j)
+            if (on[i][j] && taken[j] && !arrived(j) && (now[j].box.min.array() - On <= old[i].box.min.array()).all() && (now[j].box.max.array() + On >= old[i].box.max.array()).all())
+                merged.emplace_back(i, j);
+    for (const auto &[i, j] : merged)
+        link(i, j);
     // The same shape at another place.
     std::vector<std::vector<size_t>> twins(old.size());
     std::vector<int>                 wanted(now.size(), 0);

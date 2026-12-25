@@ -26,8 +26,8 @@ namespace Slic3r { namespace Recut {
 extern const char *const LinkSchema;         // "schema" in link.json
 extern const char *const LinkSources;        // the folder of src_entry, below Auxiliaries
 
-// Nothing when there is no file.
-std::optional<std::string> read_link_file(Model &model);
+// Nothing when there is no file. An empty text when it cannot be opened or is too long; `readable` is false then.
+std::optional<std::string> read_link_file(Model &model, bool *readable = nullptr);
 // Without a text the file is removed. False when it cannot be written.
 bool                       write_link_file(Model &model, const std::optional<std::string> &text);
 
@@ -42,8 +42,18 @@ struct LinkedVolume
 std::vector<LinkedVolume> find_link(const Model &model, const Journal &journal, const std::string &link_data, const std::string &link, const std::string &auxiliaries = {});
 
 // The ids of the links that an update could do nothing for, because their part is not in the project. Parts that somebody
-// split without a record are there. Empty when the links cannot be read. May read mesh files of the project.
+// split without a record are there, whatever their names, if the project keeps their mesh file. Empty when the links cannot be read. May read mesh files of the project.
 std::vector<std::string> links_without_part(const Model &model, const Journal &journal, const std::string &link_data, const std::string &auxiliaries, const Options &options = {});
+
+// The links of the project as they are now, also after undo and redo. It can be asked again and again: what takes long is
+// remembered, see RecutRemember.hpp. Everything else is looked up each time.
+struct LinkState
+{
+    bool                     readable { true }; // false: link.json is there and cannot be read now, or is too long. The rest is empty then.
+    std::string              links;             // the text of link.json; empty: none
+    std::vector<std::string> without_part;      // ids, see links_without_part()
+};
+LinkState link_state(Model &model, const Journal &journal, const Options &options = {});
 
 // Puts the entry, the JSON text for links[], in place of the one with the same id or adds it, and binds it to the parts
 // of these objects that come from its mesh file. `link_data` may be empty; the project gets `project_id` then. False
