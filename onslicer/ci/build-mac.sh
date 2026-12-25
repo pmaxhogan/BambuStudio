@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The macOS build, step by step. CI and the local builder run the same steps.
+# The macOS build, step by step. For CI; also works by hand on an Apple Silicon Mac.
 #
 #   onslicer/ci/build-mac.sh deps            into deps/build/$ARCH/BambuStudio_deps
 #   onslicer/ci/build-mac.sh tests           upstream's cut tests and tests/onslicer
@@ -70,13 +70,15 @@ case "${1:-}" in
     while IFS= read -r rpath; do
       if [ -n "$rpath" ]; then install_name_tool -delete_rpath "$rpath" "$app/Contents/MacOS/$exe"; fi
     done <<< "$rpaths"
-    { grep -rlF "$HOME/" "$app" || true; } | while IFS= read -r file; do
-      FROM="$HOME/" perl -pi -e 'BEGIN { $f = $ENV{FROM}; $t = "/" . "x" x (length($f) - 2) . "/" } s/\Q$f\E/$t/g' "$file"
-    done
-    if grep -rlF "$HOME/" "$app"; then
-      echo "::error::These files still contain paths of the build machine."
-      exit 1
-    fi
+    # 8, 16 and 32 bit characters: wxWidgets has its paths as wchar_t.
+    # shellcheck disable=SC2016
+    find "$app" -type f -print0 | HOME_DIR="$HOME/" xargs -0 perl -0777 -i -ne '
+      BEGIN { $f = $ENV{HOME_DIR}; $t = "/" . "x" x (length($f) - 2) . "/"; }
+      for my $w (1, 2, 4) {
+        my ($from, $to) = map { join "", map { pack "a$w", $_ } split // } $f, $t;
+        s/\Q$from\E/$to/g;
+      }
+      print;'
     # Nested code has to be signed before the bundle.
     for program in "$app"/Contents/Helpers/* "$app"/Contents/MacOS/*; do
       if [ -f "$program" ] && [ "$(basename "$program")" != "$exe" ]; then codesign --force --sign - "$program"; fi
@@ -115,6 +117,7 @@ case "${1:-}" in
     fi
     # ditto keeps the bundle's symlinks and signature; zip -r does not.
     ditto -c -k --keepParent "$app" "$zip"
+    python3 onslicer/ci/check-package.py paths "$zip"
     ;;
 
   *)
