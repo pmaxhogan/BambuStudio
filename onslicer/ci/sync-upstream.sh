@@ -1,0 +1,339 @@
+#!/usr/bin/env bash
+# Steps of .github/workflows/onslicer-sync-upstream.yml. See FORK.md for the design.
+#
+#   sync-upstream.sh mirror|prepare|land|report
+#
+# Environment: GH_TOKEN, GITHUB_REPOSITORY, GITHUB_OUTPUT, TARGET, plus the values the
+# workflow passes from one job to the next.
+set -euo pipefail
+
+UPSTREAM=bambulab/BambuStudio
+DEFAULT_TARGET=onslicer
+TARGET=${TARGET:-$DEFAULT_TARGET}
+TAG_GLOB='v[0-9][0-9].[0-9][0-9].[0-9][0-9].[0-9][0-9]'
+TAG_RE='^v[0-9]{2}\.[0-9]{2}\.[0-9]{2}\.[0-9]{2}$'
+LABEL=needs-manual-merge
+STATUS_CONTEXT=onslicer-sync/build
+RUN_URL="${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY/actions/runs/${GITHUB_RUN_ID:-0}"
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+# Test runs against another target get their own branch names and tracking issue.
+if [ "$TARGET" = "$DEFAULT_TARGET" ]; then
+  BRANCH_PREFIX="onslicer-sync/"
+  ISSUE_TITLE="Upstream sync needs attention"
+else
+  BRANCH_PREFIX="onslicer-sync-test/$TARGET/"
+  ISSUE_TITLE="Upstream sync needs attention (test target $TARGET)"
+fi
+
+output() { echo "$1=$2" | tee -a "$GITHUB_OUTPUT"; }
+
+fetch_upstream() {
+  git remote add upstream "https://github.com/$UPSTREAM.git" 2>/dev/null || true
+  git fetch --quiet --no-tags upstream \
+    '+refs/heads/master:refs/remotes/upstream/master' "+refs/tags/$1:refs/tags/$1"
+}
+
+# Push without force. Sets PUSH_ERROR to none, workflows (the token may not touch
+# .github/workflows) or other.
+try_push() {
+  local log
+  PUSH_ERROR=none
+  if log=$(git push origin "$1" 2>&1); then
+    echo "$log"
+    return 0
+  fi
+  echo "$log"
+  PUSH_ERROR=other
+  if grep -q "without .workflows. permission" <<< "$log"; then PUSH_ERROR=workflows; fi
+  return 1
+}
+
+# The open sync PR for a head branch. gh's --head matches the branch name only, so a
+# stranger's fork could use the same name: require a head in this repository.
+find_pr() {
+  gh pr list --repo "$GITHUB_REPOSITORY" --state open --base "$TARGET" --head "$1" \
+    --json number,isCrossRepository \
+    --jq '[.[] | select(.isCrossRepository | not)][0].number // empty'
+}
+
+set_status() {
+  gh api --silent "repos/$GITHUB_REPOSITORY/statuses/$1" \
+    -f state="$2" -f context="$STATUS_CONTEXT" -f description="$3" -f target_url="$RUN_URL"
+}
+
+# --- mirror: fast-forward master to upstream master -----------------------------------
+cmd_mirror() {
+  fetch_upstream 'v*'
+  if try_push refs/remotes/upstream/master:refs/heads/master; then
+    output result ok
+  else
+    echo "::warning::The master mirror was not updated ($PUSH_ERROR)."
+    output result "$PUSH_ERROR"
+  fi
+}
+
+# --- prepare: find the tag, build the merge commit, open or reuse the PR --------------
+finish_prepare() {
+  output state "$1"
+  exit 0
+}
+
+cmd_prepare() {
+  fetch_upstream 'v*'
+  git fetch --quiet --no-tags origin "+refs/heads/$TARGET:refs/remotes/origin/$TARGET"
+  local target tag tag_sha current branch head cand worktree rc
+  target=$(git rev-parse "refs/remotes/origin/$TARGET")
+
+  tag=${TAG:-}
+  if [ -z "$tag" ]; then
+    tag=$(gh api "repos/$UPSTREAM/releases?per_page=50" \
+      --jq '.[] | select((.prerelease or .draft) | not) | .tag_name' |
+      grep -E "$TAG_RE" | sort | tail -n 1)
+  fi
+  [[ $tag =~ $TAG_RE ]] || { echo "::error::Not a stable tag name: '$tag'"; exit 1; }
+  tag_sha=$(git rev-parse --verify "refs/tags/$tag^{commit}")
+  current=$(git tag --merged "$target" --list "$TAG_GLOB" | sort | tail -n 1)
+  output tag "$tag"
+  output current "$current"
+
+  if git merge-base --is-ancestor "$tag_sha" "$target" || [[ ! $tag > $current ]]; then
+    echo "$TARGET is on $current; $tag is not newer."
+    finish_prepare up-to-date
+  fi
+
+  branch="$BRANCH_PREFIX$tag"
+  output branch "$branch"
+  head=$(git ls-remote origin "refs/heads/$branch" | cut -f1)
+  [ -z "$head" ] || git fetch --quiet --no-tags origin "$head"
+
+  # Merge in a separate work tree: this script must not change under its own feet.
+  worktree=$(mktemp -d)/merge
+  git worktree add --quiet --detach "$worktree" "$target"
+  rc=0
+  if [ -n "$head" ] && [ "$head" != "$tag_sha" ] && git merge-base --is-ancestor "$tag_sha" "$head"; then
+    # A merge from an earlier run, or one that a person resolved and pushed. Keep it
+    # and only add what is new on the target.
+    if git merge-base --is-ancestor "$target" "$head"; then
+      git -C "$worktree" checkout --quiet --detach "$head"
+    else
+      git -C "$worktree" merge --no-ff -m "chore(sync): merge $branch into $TARGET" "$head" || rc=1
+    fi
+  else
+    (cd "$worktree" && "$here/merge-tag.sh" "$tag") || rc=$?
+  fi
+
+  if [ "$rc" = 1 ]; then
+    # Push the bare tag so that the PR exists and shows the conflict.
+    if [ -n "$head" ] || try_push "$tag_sha:refs/heads/$branch"; then
+      open_pr "$branch" "$tag" "$current"
+    fi
+    finish_prepare conflict
+  fi
+  [ "$rc" = 0 ] || exit "$rc"
+
+  cand=$(git -C "$worktree" rev-parse HEAD)
+  output sha "$cand"
+
+  # The network plugin checks the version, so version.inc must stay upstream's.
+  if [ "$(git rev-parse "$cand:version.inc")" != "$(git rev-parse "$tag_sha:version.inc")" ]; then
+    output reason version
+    finish_prepare blocked
+  fi
+  # A build does not notice conflict markers in JSON or text files.
+  local file
+  while IFS= read -r file; do
+    [ "$(git rev-parse "$cand:$file")" = "$(git rev-parse --verify --quiet "$tag_sha:$file")" ] && continue
+    echo "Conflict marker left in $file"
+    output reason markers
+    finish_prepare blocked
+  done < <(git -C "$worktree" grep -lIE '^(<<<<<<<|>>>>>>>) ' || true)
+
+  if [ "$cand" != "$head" ] && ! try_push "$cand:refs/heads/$branch"; then
+    output reason "$PUSH_ERROR"
+    finish_prepare blocked
+  fi
+  open_pr "$branch" "$tag" "$current"
+
+  if [ "${FORCE:-false}" != true ] && [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$cand/status" \
+      --jq "[.statuses[] | select(.context == \"$STATUS_CONTEXT\")][0].state // empty")" = failure ]; then
+    echo "$cand already failed its build and nothing changed since. Not building it again."
+    finish_prepare known-red
+  fi
+  finish_prepare candidate
+}
+
+open_pr() {
+  local branch=$1 tag=$2 current=$3 pr old
+  pr=$(find_pr "$branch")
+  if [ -z "$pr" ]; then
+    pr=$(gh pr create --repo "$GITHUB_REPOSITORY" --base "$TARGET" --head "$branch" \
+      --title "chore(sync): merge upstream $tag" \
+      --body "Automated merge of upstream \`$tag\` into \`$TARGET\` (currently on \`$current\`).
+
+It lands by itself when the full build and the tests pass. If it conflicts or the build is red it stays open with the \`$LABEL\` label. See FORK.md." |
+      grep -oE '[0-9]+$')
+  fi
+  output pr "$pr"
+  # Only the newest tag matters: close PRs for older ones.
+  gh pr list --repo "$GITHUB_REPOSITORY" --state open --base "$TARGET" \
+    --json number,isCrossRepository,headRefName \
+    --jq ".[] | select((.isCrossRepository | not) and (.headRefName | startswith(\"$BRANCH_PREFIX\")) and .number != $pr) | .number" |
+    while IFS= read -r old; do
+      gh pr close "$old" --repo "$GITHUB_REPOSITORY" --comment "Superseded by #$pr. The branch is kept."
+    done
+}
+
+# --- land: fast-forward the target to the exact commit that was built ------------------
+cmd_land() {
+  local facts want i file
+  want="false $BRANCH $SHA $TARGET"
+  facts=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" \
+    --json isCrossRepository,headRefName,headRefOid,baseRefName \
+    --jq '"\(.isCrossRepository) \(.headRefName) \(.headRefOid) \(.baseRefName)"')
+  if [ "$facts" != "$want" ]; then
+    echo "::error::PR #$PR is '$facts', expected '$want'. Not landing it."
+    exit 1
+  fi
+  set_status "$SHA" success "Build and tests passed"
+
+  # No force: this fails if the target moved while the build ran, so what lands is
+  # always exactly what was tested. GitHub marks the PR as merged by itself.
+  if ! try_push "$SHA:refs/heads/$TARGET"; then
+    git fetch --quiet --no-tags origin "+refs/heads/$TARGET:refs/remotes/origin/$TARGET"
+    if ! git merge-base --is-ancestor "refs/remotes/origin/$TARGET" "$SHA"; then
+      echo "::warning::$TARGET moved during the build. The next run merges and builds again."
+      output result moved
+      exit 0
+    fi
+    output result "$PUSH_ERROR"
+    exit 0
+  fi
+  output result landed
+  gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --remove-label "$LABEL" || true
+  # Deleting the branch before GitHub noticed the merge would close the PR as unmerged.
+  for i in 1 2 3 4 5 6 7 8; do
+    if [ "$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json state --jq .state)" = MERGED ]; then
+      git push origin --delete "$BRANCH"
+      break
+    fi
+    echo "PR #$PR is not marked as merged yet ($i)"
+    sleep 5
+  done
+
+  # Upstream may have added workflows. Only the fork's own may run here.
+  gh workflow list --repo "$GITHUB_REPOSITORY" --json id,path \
+    --jq '.[] | select(.path | startswith(".github/workflows/onslicer-") | not) | "\(.id) \(.path)"' |
+    while read -r i file; do
+      echo "Disabling inherited workflow $file"
+      gh workflow disable "$i" --repo "$GITHUB_REPOSITORY"
+    done
+}
+
+# --- report: keep ONE tracking issue in step with the state ----------------------------
+local_merge_steps() {
+  cat <<STEPS
+\`\`\`
+git fetch upstream --tags && git fetch origin
+git switch -C sync origin/$TARGET
+onslicer/ci/merge-tag.sh $TAG      # on conflicts: fix the files, git add -A, git commit
+git push origin HEAD:refs/heads/$BRANCH
+gh workflow run onslicer-sync-upstream.yml --repo $GITHUB_REPOSITORY
+\`\`\`
+STEPS
+}
+
+token_note="The built-in GITHUB_TOKEN may not push commits that change \`.github/workflows\`, and upstream changed those files. A \`SYNC_TOKEN\` secret (see FORK.md) removes this manual step."
+
+cmd_report() {
+  local problems="" kind="" body issue old_kind
+  add() { kind="$kind $1"; problems="$problems### $2"$'\n\n'"$3"$'\n\n'; }
+
+  case "$MIRROR" in
+    ok) ;;
+    workflows) add mirror "The master mirror is behind upstream" "$token_note
+
+\`\`\`
+git fetch upstream && git push origin upstream/master:refs/heads/master
+\`\`\`" ;;
+    *) add mirror-error "The master mirror was not updated" "See the \`mirror\` job of the run. \`master\` must only ever hold upstream commits." ;;
+  esac
+
+  case "$STATE" in
+    up-to-date) ;;
+    conflict) add "conflict-$TAG" "$TAG conflicts with the fork's changes" "$(local_merge_steps)" ;;
+    known-red) add "red-$TAG" "$TAG does not build with the fork's changes" "The same commit failed before, so it was not built again. Fix it on \`$TARGET\` or on \`$BRANCH\`; to retry unchanged, run the sync workflow with \`force\`." ;;
+    blocked)
+      case "$REASON" in
+        workflows) add "token-$TAG" "$TAG has to be pushed by hand" "$token_note
+
+$(local_merge_steps)" ;;
+        version) add "version-$TAG" "version.inc differs from $TAG" "It must stay byte-identical to upstream: \`git checkout $TAG -- version.inc\` on \`$BRANCH\`." ;;
+        markers) add "markers-$TAG" "Conflict markers are left on $BRANCH" "The \`prepare\` job log names the file." ;;
+        *) add "push-$TAG" "The merge of $TAG could not be pushed" "See the \`prepare\` job of the run." ;;
+      esac ;;
+    candidate)
+      case "$BUILD" in
+        success)
+          case "$LAND" in
+            landed | moved) ;;
+            workflows) add "land-$TAG" "$TAG is tested but has to be landed by hand" "$token_note
+
+\`\`\`
+git fetch origin && git push origin $SHA:refs/heads/$TARGET
+\`\`\`" ;;
+            *) add "land-error-$TAG" "$TAG passed its build but did not land" "See the \`land\` job of the run." ;;
+          esac ;;
+        cancelled) echo "The build was cancelled. Leaving the tracking issue as it is."; output needs_person false; exit 0 ;;
+        *)
+          set_status "$SHA" failure "Build or tests failed"
+          add "red-$TAG" "$TAG does not build with the fork's changes" "Merged without conflicts, but the build or the tests failed. Fix it on \`$TARGET\` or on \`$BRANCH\`; the next sync picks it up." ;;
+      esac ;;
+    *) add prepare-error "The sync failed before it could merge" "See the \`prepare\` job of the run." ;;
+  esac
+
+  issue=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --label "$LABEL" --limit 100 \
+    --json number,title --jq "[.[] | select(.title == \"$ISSUE_TITLE\")][0].number // empty")
+
+  if [ -z "$problems" ]; then
+    output needs_person false
+    if [ -n "$issue" ]; then
+      gh issue close "$issue" --repo "$GITHUB_REPOSITORY" --reason completed \
+        --comment "Resolved: \`$TARGET\` and the \`master\` mirror are in sync. $RUN_URL"
+    fi
+    return
+  fi
+
+  kind=${kind# }
+  output needs_person true
+  output kind "$kind"
+  if [ -n "${PR:-}" ] && [[ $kind =~ (conflict|red|land|version|markers) ]]; then
+    gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label "$LABEL"
+  fi
+  body="$problems${PR:+Pull request: #$PR
+}Last run: $RUN_URL
+
+This issue is kept up to date by the sync workflow and closes itself when the sync works again.
+
+<!-- kind: $kind -->"
+  if [ -z "$issue" ]; then
+    # The assignment is what notifies the owner: forks are not watched by default.
+    issue=$(gh issue create --repo "$GITHUB_REPOSITORY" --title "$ISSUE_TITLE" --label "$LABEL" \
+      --assignee "$GITHUB_REPOSITORY_OWNER" --body "$body" | grep -oE '[0-9]+$')
+  else
+    old_kind=$(gh issue view "$issue" --repo "$GITHUB_REPOSITORY" --json body --jq .body |
+      sed -n 's/^<!-- kind: \(.*\) -->.*/\1/p')
+    gh issue edit "$issue" --repo "$GITHUB_REPOSITORY" --body "$body"
+    # Comment (and so notify) only when the problem changed, not once a day.
+    if [ "$old_kind" != "$kind" ]; then
+      gh issue comment "$issue" --repo "$GITHUB_REPOSITORY" --body "The state changed: \`$kind\`. $RUN_URL"
+    fi
+  fi
+  output issue "$issue"
+  echo "::warning::The upstream sync needs a person: $kind (issue #$issue)"
+}
+
+case "${1:-}" in
+  mirror | prepare | land | report) "cmd_$1" ;;
+  *) echo "usage: $0 mirror|prepare|land|report" >&2; exit 2 ;;
+esac

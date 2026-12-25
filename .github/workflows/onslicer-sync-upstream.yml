@@ -1,0 +1,184 @@
+name: onslicer sync upstream
+
+# Daily: fast-forward the master mirror, and merge a new upstream STABLE tag into
+# onslicer through a PR that lands only after the full build and the tests passed on
+# the exact merge commit. Anything that needs a person ends up in one tracking issue.
+# The logic is in onslicer/ci/sync-upstream.sh, the design in FORK.md.
+#
+# SECURITY: the triggers are schedule and workflow_dispatch only, never pull_request or
+# pull_request_target, so nobody else's PR can run this or reach its token. It lands
+# only its own PR, after checking head repository, head branch, head commit and base.
+#
+# GITHUB_TOKEN limits this is built around:
+# - PRs it opens do not start CI, so the build is called from here instead of waiting
+#   for checks on the PR. The build runs with the default branch's cache scope, so the
+#   deps of the new tag are already cached when it lands.
+# - It may not push commits that change .github/workflows. Such a sync stops at the
+#   tracking issue, unless the optional SYNC_TOKEN secret exists.
+
+on:
+  schedule:
+    - cron: "17 11 * * *"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Upstream tag to merge (empty = newest stable release)
+        type: string
+        default: ""
+      force:
+        description: Build again even if this exact merge already failed
+        type: boolean
+        default: false
+      target:
+        description: "Testing only: branch to sync instead of onslicer"
+        type: string
+        default: onslicer
+      checks:
+        description: "Testing only, ignored for onslicer: pretend that the build passed or failed"
+        type: choice
+        options: [full, pretend-pass, pretend-fail]
+        default: full
+
+permissions: {}
+
+concurrency:
+  group: onslicer-sync-upstream
+  cancel-in-progress: false
+
+env:
+  TARGET: ${{ inputs.target || 'onslicer' }}
+
+jobs:
+  mirror:
+    name: Mirror master
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    outputs:
+      result: ${{ steps.run.outputs.result }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          token: ${{ secrets.SYNC_TOKEN || github.token }}
+      - id: run
+        run: onslicer/ci/sync-upstream.sh mirror
+
+  prepare:
+    name: Merge the newest stable tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: write
+      statuses: read
+    outputs:
+      state: ${{ steps.run.outputs.state }}
+      reason: ${{ steps.run.outputs.reason }}
+      tag: ${{ steps.run.outputs.tag }}
+      branch: ${{ steps.run.outputs.branch }}
+      sha: ${{ steps.run.outputs.sha }}
+      pr: ${{ steps.run.outputs.pr }}
+      pretend: ${{ steps.mode.outputs.pretend }}
+    steps:
+      - id: mode
+        env:
+          CHECKS: ${{ inputs.checks || 'full' }}
+        run: |
+          if [ "$TARGET" = onslicer ]; then CHECKS=full; fi
+          echo "pretend=${CHECKS#full}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          token: ${{ secrets.SYNC_TOKEN || github.token }}
+      - id: run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          onslicer/ci/sync-upstream.sh prepare
+
+  build:
+    name: Build
+    needs: prepare
+    if: needs.prepare.outputs.state == 'candidate' && needs.prepare.outputs.pretend == ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/onslicer-ci.yml
+    with:
+      ref: ${{ needs.prepare.outputs.sha }}
+
+  land:
+    name: Land
+    needs: [prepare, build]
+    if: >-
+      !cancelled() && needs.prepare.outputs.state == 'candidate' &&
+      (needs.build.result == 'success' || needs.prepare.outputs.pretend == 'pretend-pass')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      pull-requests: write
+      statuses: write
+      actions: write
+    outputs:
+      result: ${{ steps.run.outputs.result }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          token: ${{ secrets.SYNC_TOKEN || github.token }}
+      - id: run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ needs.prepare.outputs.pr }}
+          BRANCH: ${{ needs.prepare.outputs.branch }}
+          SHA: ${{ needs.prepare.outputs.sha }}
+        run: onslicer/ci/sync-upstream.sh land
+
+  report:
+    name: Tracking issue
+    needs: [mirror, prepare, build, land]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+      statuses: write
+    outputs:
+      needs_person: ${{ steps.run.outputs.needs_person }}
+      kind: ${{ steps.run.outputs.kind }}
+      issue: ${{ steps.run.outputs.issue }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MIRROR: ${{ needs.mirror.outputs.result }}
+          STATE: ${{ needs.prepare.outputs.state }}
+          REASON: ${{ needs.prepare.outputs.reason }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          BRANCH: ${{ needs.prepare.outputs.branch }}
+          SHA: ${{ needs.prepare.outputs.sha }}
+          PR: ${{ needs.prepare.outputs.pr }}
+          BUILD: ${{ needs.prepare.outputs.pretend == 'pretend-pass' && 'success' || needs.build.result }}
+          LAND: ${{ needs.land.outputs.result }}
+        run: onslicer/ci/sync-upstream.sh report
+
+  # HOOK POINT (decision pending): an automatic first responder, for example "start a
+  # Claude session on conflict", goes here as its own job:
+  #   needs: report
+  #   if: needs.report.outputs.needs_person == 'true'
+  # `kind` says what is wrong (conflict-<tag>, red-<tag>, token-<tag>, mirror, ...) and
+  # `issue` is the tracking issue. Today a person is notified through that issue only.
