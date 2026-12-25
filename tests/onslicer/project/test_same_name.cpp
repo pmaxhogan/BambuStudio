@@ -181,6 +181,23 @@ TEST_CASE("Which parts with the name of a linked part belong to the link", "[ons
     if (!c.known && c.is == Is::Left)
         CHECK(link["state"] == "no-part");
 
+    // The app goes by the same rule. It does not tell the undecided ones apart here, but when it updates the link.
+    {
+        LoadedProject app(project);
+        Recut::Recipe recipe;
+        Recut::load_recipe(app.model, recipe);
+        std::set<std::pair<int, int>> in_app, here;
+        for (const Recut::LinkedVolume &at : Recut::find_link(app.model, recipe.journal, Recut::read_link_file(app.model).value(), "l_a", app.model.get_auxiliary_file_temp_path()))
+            in_app.emplace(int(at.object), int(at.volume));
+        const Project is(project);
+        for (const char *list : { "parts", "undecided" })
+            for (const Json &part : link[list])
+                for (size_t o = 0; o < is.objects().size(); ++o)
+                    if (Json(is.objects()[o].id) == part["object_id"])
+                        here.emplace(int(o), part["part"].get<int>());
+        CHECK(in_app == here);
+    }
+
     UpdateOptions options = longer(folder);
     const Json    result  = update(project, options);
     INFO(result.dump(1));
