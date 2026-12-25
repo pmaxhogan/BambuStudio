@@ -273,6 +273,13 @@ $(local_merge_steps)" ;;
         *) add "push-$TAG" "The merge of $TAG could not be pushed" "See the \`prepare\` job of the run." ;;
       esac ;;
     candidate)
+      # When a job gets no runner, the job is "cancelled" but the result above it can be
+      # "failure". Only a job that really failed makes this merge red.
+      if [ "$BUILD" = failure ] && [ "$(gh api --paginate \
+          "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+          --jq '.jobs[] | select(.conclusion == "failure") | .id' | wc -l)" -eq 0 ]; then
+        BUILD=cancelled
+      fi
       case "$BUILD" in
         success)
           case "$LAND" in
