@@ -143,7 +143,31 @@ SourcePath find_source_file(const PathMemory &memory, const std::string &project
         if (const std::string key = path_key(journal, i); !key.empty())
             if (const std::string path = memory.get(key); is_full_path_of_file(path))
                 remembered = path;
-    return find_source_file(project_file, source, remembered, journal);
+    SourcePath found = find_source_file(project_file, source, remembered, journal);
+    found.accepted   = is_accepted(memory, journal, solids, found.path);
+    return found;
+}
+
+static std::string yes_key(const Journal &journal, int solid)
+{
+    const std::string key = path_key(journal, solid);
+    return key.empty() ? key : key + "-accepted";
+}
+
+void accept_path(const PathMemory &memory, const Journal &journal, const std::vector<int> &solids, const std::string &path)
+{
+    if (is_full_path_of_file(path))
+        for (int i : solids)
+            if (const std::string key = yes_key(journal, i); !key.empty())
+                memory.set(key, path);
+}
+
+bool is_accepted(const PathMemory &memory, const Journal &journal, const std::vector<int> &solids, const std::string &path)
+{
+    return !path.empty() && !solids.empty() && std::all_of(solids.begin(), solids.end(), [&](int i) {
+        const std::string key = yes_key(journal, i);
+        return !key.empty() && memory.get(key) == path;
+    });
 }
 
 std::map<std::string, std::string> known_paths(const PathMemory &memory, const std::string &project_file, const Journal &journal)
@@ -160,6 +184,39 @@ std::string file_of_part(const std::string &input_file, const std::string &proje
     // The order matters: to look at a path on a server contacts it.
     const bool ours = was_opened(input_file) || std::any_of(known.begin(), known.end(), [&input_file](const auto &k) { return k.second == input_file; });
     return ours && is_full_path_of_file(input_file) ? input_file : find_source_file(project_file, source_name(input_file)).path;
+}
+
+std::string not_recorded(const ModelObject &before, const std::vector<RecordResult> &results)
+{
+    for (const RecordResult &r : results) {
+        if (r.can_refresh)
+            continue;
+        const std::vector<const ModelVolume *> parts = [&before] {
+            std::vector<const ModelVolume *> out;
+            for (const ModelVolume *v : before.volumes)
+                if (is_solid(*v))
+                    out.push_back(v);
+            return out;
+        }();
+        const auto any = [&parts](auto is) { return std::any_of(parts.begin(), parts.end(), is); };
+        if (r.op < 0 && std::count(r.reasons.begin(), r.reasons.end(), Reason::SourceNotFound) != 0) {
+            if (!any([](const ModelVolume *v) { return !v->source.input_file.empty(); }))
+                continue;
+            if (any([](const ModelVolume *v) { return v->source.is_converted_from_inches || v->source.is_converted_from_meters; }))
+                return "the part was converted from another unit.";
+            return "the project does not know which file the part comes from.";
+        }
+        for (Reason reason : r.reasons)
+            if (default_level(reason) == Level::Refuse) {
+                Finding f;
+                f.reason = reason;
+                return describe(f, {});
+            }
+        Finding f;
+        f.reason = Reason::SelfCheckFailed;
+        return describe(f, {});
+    }
+    return {};
 }
 
 // ---- Pieces --------------------------------------------------------------------------------
@@ -258,7 +315,7 @@ static std::string from_elsewhere(const UsedFiles &files)
 {
     std::vector<std::string> lines;
     for (const auto &[name, file] : files)
-        if (!file.beside)
+        if (!file.beside && !file.accepted)
             lines.push_back(file_name_of(name) + " is not in the folder of this project. This file is used: " + file.path);
     return list(lines, 8);
 }
@@ -346,7 +403,7 @@ Options overridden(Options options, const RefreshPlan &plan, Level highest)
     return options;
 }
 
-std::string report(const RefreshPlan &plan, const Recipe &recipe)
+std::string report(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles &used)
 {
     std::set<std::string> files;
     for (const SolidPlan &s : plan.solids)
@@ -369,7 +426,17 @@ std::string report(const RefreshPlan &plan, const Recipe &recipe)
         // What nobody was asked about, although it is not small.
         if (f.reason == Reason::PartGrew || (f.reason == Reason::SurfaceChanged && f.level == Level::Silent))
             out += " " + about(f, plan, recipe);
-    return out;
+    std::string repaired;
+    for (const Finding &f : plan.findings)
+        if (f.reason == Reason::StockCutBroken && std::none_of(plan.findings.begin(), plan.findings.end(), [&f](const Finding &g) { return g.reason == Reason::PieceNotClosed && g.op == f.op && g.output == f.output; }))
+            repaired += (repaired.empty() ? " Repaired, as the cut had left it damaged: " : ", ") + f.object_name;
+    out += repaired.empty() ? "" : repaired + ".";
+    // At the end, so that nothing follows a path.
+    std::string paths;
+    for (const auto &[name, file] : used)
+        if (!file.beside && !file.path.empty())
+            paths += (paths.empty() ? " File: " : ", ") + file.path;
+    return out + paths;
 }
 
 }} // namespace Slic3r::Recut

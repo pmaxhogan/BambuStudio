@@ -278,6 +278,16 @@ size_t remove_unneeded_files(Model &model)
                 if (const Match m = resolve(*journal, *volume); m.op >= 0 && m.generation >= 0) {
                     const Solid &solid = journal->solids[root_solid(*journal, m.op, m.output)];
                     keep.insert(fs::path(solid_file(solid.versions[journal->ops[m.op].outputs[m.output].gens[m.generation].version].id)).filename().string());
+                    // A body of a split that is gone can come back. The last shape that it had tells which one it is.
+                    for (int op = m.op, output = m.output; op >= 0;) {
+                        const Output &                 of   = journal->ops[op].outputs[output];
+                        const auto                     last = std::find_if(of.gens.rbegin(), of.gens.rend(), [](const Generation &g) { return !g.gone; });
+                        if (last != of.gens.rend() && last != of.gens.rbegin())
+                            keep.insert(fs::path(solid_file(solid.versions[last->version].id)).filename().string());
+                        const Input &in = journal->ops[op].inputs[of.input];
+                        op              = in.op;
+                        output          = in.output;
+                    }
                 }
     return removed + remove_others(model, SidecarFolder, [&keep](const std::string &name) { return keep.count(name) != 0; });
 }
