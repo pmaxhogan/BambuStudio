@@ -1,4 +1,5 @@
 #include "RecutGui.hpp"
+#include "LinkedParts.hpp"
 
 #include "libslic3r/AppConfig.hpp"
 #include "libslic3r/LocalesUtils.hpp"
@@ -21,6 +22,7 @@
 #include <wx/filedlg.h>
 #include <wx/utils.h>
 
+#include <algorithm>
 #include <optional>
 #include <set>
 
@@ -153,56 +155,83 @@ Recut::SourcePath find_source(Plater &plater, const Recut::Journal &journal, con
     return { path, Recut::is_beside(project, path) };
 }
 
+// Around a change of meshes: what the assembly view, the bed and the object list need to know.
+class SceneUpdate
+{
+public:
+    explicit SceneUpdate(Plater &plater) : m_plater(plater)
+    {
+        for (const ModelObject *object : plater.model().objects)
+            if (object->bounding_box().min.z() < SINKING_Z_THRESHOLD)
+                m_sinking.insert(object->id());
+    }
+    // Before the change. As ObjectList::del_subobject_from_object() does it: the assembly view has copies of the parts.
+    void drop_connectors(const Recut::RefreshPlan &plan)
+    {
+        for (const Recut::DroppedConnector &d : plan.dropped) {
+            m_smaller.insert(d.object_id);
+            for (const ModelObject *object : m_plater.model().objects)
+                if (object->id() == d.object_id)
+                    for (const ModelVolume *volume : object->volumes)
+                        if (volume->id() == d.volume_id)
+                            m_plater.propagate_volume_delete_to_assemble(*volume);
+        }
+    }
+    void finish(const std::set<ObjectID> &changed)
+    {
+        Model &             model = m_plater.model();
+        ObjectList &        list  = *wxGetApp().obj_list();
+        std::vector<size_t> objects;
+        for (size_t i = 0; i < model.objects.size(); ++i) {
+            const ObjectID id = model.objects[i]->id();
+            if (changed.count(id) != 0 && m_sinking.count(id) == 0)
+                model.objects[i]->ensure_on_bed(); // parts that were pushed into the bed stay there
+            if (m_smaller.count(id) != 0) {
+                list.add_volumes_to_object_in_list(i); // removes the old rows first
+                // The settings of a single part belong to its object now.
+                if (const ModelConfigObject &config = model.objects[i]->config; config.has("extruder"))
+                    list.GetModel()->SetExtruder(wxString::Format("%d", config.extruder()), list.GetModel()->GetItemById(int(i)));
+            }
+            if (changed.count(id) != 0 || m_smaller.count(id) != 0)
+                objects.push_back(i);
+        }
+        m_plater.changed_objects(objects);
+        for (size_t i : objects) {
+            list.update_item_error_icon(int(i), -1);
+            list.update_info_items(i);
+        }
+        if (!m_smaller.empty())
+            list.update_selections();
+    }
+
+private:
+    Plater &           m_plater;
+    std::set<ObjectID> m_sinking, m_smaller; // the second: objects that lose a connector
+};
+
+void save(Plater &plater, const Recut::Recipe &recipe)
+{
+    if (!Recut::save_recipe(plater.model(), recipe).ok)
+        notify(plater, _u8L("The cuts were applied, but could not be stored in the project. They cannot be reloaded again."), true);
+}
+
 // Puts the plan into the project as one undo step and brings the scene up to date.
 bool apply(Plater &plater, Recut::Recipe &recipe, const Recut::RefreshPlan &plan, const Recut::Options &options)
 {
-    Model &               model = plater.model();
-    std::set<ObjectID>    sinking; // parts that were pushed into the bed stay there, all others stand on it
-    for (const ModelObject *object : model.objects)
-        if (object->bounding_box().min.z() < SINKING_Z_THRESHOLD)
-            sinking.insert(object->id());
-
-    Plater::TakeSnapshot     snapshot(&plater, "Reload from disk");
-    // As ObjectList::del_subobject_from_object() does it: the assembly view has copies of the parts.
-    std::set<ObjectID> smaller; // objects that lose a connector
-    for (const Recut::DroppedConnector &d : plan.dropped) {
-        smaller.insert(d.object_id);
-        for (const ModelObject *object : model.objects)
-            if (object->id() == d.object_id)
-                for (const ModelVolume *volume : object->volumes)
-                    if (volume->id() == d.volume_id)
-                        plater.propagate_volume_delete_to_assemble(*volume);
-    }
+    Model &              model = plater.model();
+    SceneUpdate          scene(plater);
+    Plater::TakeSnapshot snapshot(&plater, "Reload from disk");
+    scene.drop_connectors(plan);
     const Recut::ApplyResult result = Recut::apply_refresh(model, recipe, plan, options);
     if (!result.ok) {
         BOOST_LOG_TRIVIAL(error) << "recut: refresh failed: " << (result.error ? Recut::to_string(*result.error) : "unknown");
         return false;
     }
-    if (!Recut::save_recipe(model, recipe).ok)
-        notify(plater, _u8L("The cuts were applied, but could not be stored in the project. They cannot be reloaded again."), true);
-
-    std::set<size_t> objects;
+    save(plater, recipe);
+    std::set<ObjectID> changed;
     for (const auto &[object, volume] : result.changed)
-        objects.insert(object);
-    for (size_t i : objects)
-        if (sinking.count(model.objects[i]->id()) == 0)
-            model.objects[i]->ensure_on_bed();
-    ObjectList &list = *wxGetApp().obj_list();
-    for (size_t i = 0; i < model.objects.size(); ++i)
-        if (smaller.count(model.objects[i]->id()) != 0) {
-            objects.insert(i);
-            list.add_volumes_to_object_in_list(i); // removes the old rows first
-            // The settings of a single part belong to its object now.
-            if (const ModelConfigObject &config = model.objects[i]->config; config.has("extruder"))
-                list.GetModel()->SetExtruder(wxString::Format("%d", config.extruder()), list.GetModel()->GetItemById(int(i)));
-        }
-    plater.changed_objects({ objects.begin(), objects.end() });
-    for (size_t i : objects) {
-        list.update_item_error_icon(int(i), -1);
-        list.update_info_items(i);
-    }
-    if (!smaller.empty())
-        list.update_selections();
+        changed.insert(model.objects[object]->id());
+    scene.finish(changed);
     return true;
 }
 
@@ -350,6 +379,8 @@ bool reload(Plater &plater, const Selection &selection)
                 if (!stay)
                     return true;
                 options = *stay ? keep : follow;
+                // The text of the choice has said what else is in doubt.
+                options = Recut::overridden(options, plan_with(options), Recut::Level::Ask);
                 asked   = true;
                 break;
             }
@@ -382,30 +413,145 @@ bool reload(Plater &plater, const Selection &selection)
     }
 }
 
-std::shared_ptr<const std::string> record_for_undo(const Model &model)
+// ---- Linked parts --------------------------------------------------------------------------
+
+std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdate> &updates, const UpdateAnswers &answers)
+{
+    std::vector<LinkResult> results;
+    auto                    all_failed = [&](const std::string &message) {
+        results.clear();
+        for (const LinkUpdate &update : updates) {
+            LinkResult r;
+            r.link    = update.link;
+            r.message = message;
+            results.push_back(r);
+        }
+        return results;
+    };
+    try {
+        wxBusyCursor  wait;
+        Model &       model = plater.model();
+        Recut::Recipe recipe;
+        if (Recut::load_recipe(model, recipe) == Recut::LoadStatus::Unreadable)
+            return all_failed("The cuts in this project were recorded by another version of the app.");
+        const std::string            before = Recut::read_link_file(model).value_or("");
+        std::string                  links  = before;
+        std::vector<Recut::LinkPlan> plans  = Recut::plan_links(model, recipe, links, updates, answers, [](const std::string &path) { return Recut::read_source(path, mesh_settings()); },
+                                                                model.get_auxiliary_file_temp_path(), refresh_options());
+
+        // Without a new mesh there is nothing to undo, at most a newer revision to note down.
+        std::optional<Plater::TakeSnapshot> snapshot;
+        std::optional<SceneUpdate>          scene;
+        const bool                          cuts = std::any_of(plans.begin(), plans.end(), [](const Recut::LinkPlan &p) { return p.has_refresh; });
+        std::vector<std::pair<std::string, std::string>> paths; // source and file, of updated cuts
+        if (Recut::changes_model(plans)) {
+            scene.emplace(plater);
+            snapshot.emplace(&plater, "Update linked parts");
+            for (const Recut::LinkPlan &plan : plans)
+                if (plan.has_refresh) {
+                    scene->drop_connectors(plan.refresh);
+                    for (const auto &[source, mesh] : plan.files)
+                        paths.emplace_back(source, plan.update.file);
+                }
+        }
+        std::set<ObjectID> changed;
+        results = Recut::apply_links(model, recipe, links, std::move(plans), changed);
+        if (cuts) {
+            ensure_id(recipe.journal);
+            save(plater, recipe);
+            for (const auto &[source, path] : paths)
+                for (const Recut::Solid &solid : recipe.journal.solids)
+                    if (solid.file == source)
+                        remember_path(recipe.journal, solid, path);
+        }
+        if (links != before) {
+            if (!Recut::write_link_file(model, links))
+                notify(plater, _u8L("The links of the parts could not be stored in the project."), true);
+            plater.set_plater_dirty(true);
+        }
+        if (scene)
+            scene->finish(changed);
+        for (const LinkResult &r : results)
+            BOOST_LOG_TRIVIAL(info) << "onslicer: update of link " << r.link << ": status " << int(r.status) << ", " << r.parts << " parts, " << r.pieces << " pieces. " << r.message;
+        return results;
+    } catch (const std::exception &e) {
+        BOOST_LOG_TRIVIAL(error) << "onslicer: updating linked parts failed: " << e.what();
+        return all_failed(std::string("The parts could not be updated: ") + e.what());
+    }
+}
+
+std::vector<LinkedVolume> find_link(Plater &plater, const std::string &link)
+{
+    Model &               model   = plater.model();
+    const Recut::Journal *journal = journal_of(model);
+    return Recut::find_link(model, journal ? *journal : Recut::Journal(), Recut::read_link_file(model).value_or(""), link);
+}
+
+bool set_link(Plater &plater, const std::string &entry, const std::vector<size_t> &objects, std::string &error)
+{
+    try {
+        Model &model = plater.model();
+        if (!model.model_info)
+            model.model_info = std::make_shared<ModelInfo>();
+        // The name of the field is that of onslicer-cli.
+        std::string id;
+        if (const auto it = model.model_info->metadata_items.find("OnslicerProjectId"); it != model.model_info->metadata_items.end())
+            id = it->second;
+        if (id.empty()) {
+            id = "p_";
+            for (char c : boost::uuids::to_string(boost::uuids::random_generator()()))
+                if (c != '-' && id.size() < 18)
+                    id += c;
+        }
+        const std::string     before  = Recut::read_link_file(model).value_or("");
+        std::string           links   = before;
+        const Recut::Journal *journal = journal_of(model);
+        if (!Recut::set_link(model, journal ? *journal : Recut::Journal(), links, entry, objects, id, error))
+            return false;
+        if (!Recut::write_link_file(model, links)) {
+            error = "The links could not be stored in the project.";
+            return false;
+        }
+        if (before.empty())
+            model.model_info->metadata_items["OnslicerProjectId"] = id;
+        plater.set_plater_dirty(true);
+        return true;
+    } catch (const std::exception &e) {
+        error = e.what();
+        return false;
+    }
+}
+
+// ---- Undo ----------------------------------------------------------------------------------
+
+std::shared_ptr<const std::string> record_for_undo(Model &model)
 {
     static std::shared_ptr<const std::string> last; // most snapshots have the same one
-    if (!model.model_info)
+    std::optional<std::string>                record;
+    if (model.model_info)
+        if (const auto it = model.model_info->metadata_items.find(Recut::MetadataKey); it != model.model_info->metadata_items.end())
+            record = it->second;
+    std::string text = Recut::pack_for_undo(record, Recut::read_link_file(model));
+    if (text.empty())
         return {};
-    const auto it = model.model_info->metadata_items.find(Recut::MetadataKey);
-    if (it == model.model_info->metadata_items.end())
-        return {};
-    if (!last || *last != it->second)
-        last = std::make_shared<const std::string>(it->second);
+    if (!last || *last != text)
+        last = std::make_shared<const std::string>(std::move(text));
     return last;
 }
 
-void restore_record(Model &model, const std::shared_ptr<const std::string> &record)
+void restore_record(Model &model, const std::shared_ptr<const std::string> &packed)
 {
-    if (!model.model_info) {
-        if (!record)
-            return;
+    std::optional<std::string> record, links;
+    if (packed)
+        Recut::unpack_from_undo(*packed, record, links);
+    if (record && !model.model_info)
         model.model_info = std::make_shared<ModelInfo>();
-    }
     if (record)
         model.model_info->metadata_items[Recut::MetadataKey] = *record;
-    else
+    else if (model.model_info)
         model.model_info->metadata_items.erase(Recut::MetadataKey);
+    if (Recut::read_link_file(model) != links && !Recut::write_link_file(model, links))
+        BOOST_LOG_TRIVIAL(error) << "onslicer: undo could not put back the links";
 }
 
 }}} // namespace Slic3r::GUI::Onslicer

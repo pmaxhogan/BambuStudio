@@ -31,9 +31,10 @@ bool can_reload(const Model &model, const Selection &selection);
 // ones. Returns true when the user canceled. Otherwise the normal reload goes on; it will not see the pieces.
 bool reload(Plater &plater, const Selection &selection);
 
-// The record of all cuts, as text in the metadata of the model, which undo and redo know nothing about. So every
-// snapshot keeps the one of its time: Plater::priv::take_snapshot() and undo_redo_to(). Snapshots share the text.
-std::shared_ptr<const std::string> record_for_undo(const Model &model);
+// The record of all cuts, which is in the metadata of the model, and link.json, a file of the project. Undo and redo
+// know nothing about either. So every snapshot keeps those of its time: Plater::priv::take_snapshot() and
+// undo_redo_to(). Snapshots share the text.
+std::shared_ptr<const std::string> record_for_undo(Model &model);
 void                               restore_record(Model &model, const std::shared_ptr<const std::string> &record);
 
 }}} // namespace Slic3r::GUI::Onslicer
