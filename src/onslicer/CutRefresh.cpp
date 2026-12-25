@@ -28,10 +28,11 @@ static std::string file_of(const Recut::Journal &journal, int op, int output)
     return {};
 }
 
-CutRecord read_cut_record(const Project &project)
+CutRecord read_cut_record(const Project &project) { return parse_cut_record(project.metadata(RecordName)); }
+
+CutRecord parse_cut_record(const std::string &text)
 {
-    CutRecord         out;
-    const std::string text = project.metadata(RecordName);
+    CutRecord out;
     if (text.empty())
         return out;
     out.present                                 = true;
@@ -44,8 +45,10 @@ CutRecord read_cut_record(const Project &project)
             out.files.insert(solid.file);
     for (size_t op = 0; op < journal->ops.size(); ++op)
         for (size_t i = 0; i < journal->ops[op].outputs.size(); ++i)
-            if (const std::string &guid = journal->ops[op].outputs[i].guid; !guid.empty())
-                out.file_of_guid[guid] = file_of(*journal, int(op), int(i));
+            if (const std::string &guid = journal->ops[op].outputs[i].guid; !guid.empty()) {
+                out.pieces.push_back({ guid, file_of(*journal, int(op), int(i)), int(op), int(i) });
+                out.file_of_guid[guid] = out.pieces.back().file;
+            }
     return out;
 }
 

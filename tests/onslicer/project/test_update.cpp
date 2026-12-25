@@ -81,7 +81,7 @@ TEST_CASE("A longer part keeps its unchanged corner in place", "[onslicer][updat
         CHECK(std::abs(is.lowest(0, copy)) < 1e-3);
     }
     CHECK(result["objects"][0]["raised"][0] == 0.); // it grew upwards
-    CHECK(changed_entries(result["backup"], project) == std::vector<std::string>{ "+Auxiliaries/Onshape/sources/bracket.stl", Root, Mesh1, Config });
+    CHECK(changed_entries(result["backup"], project) == std::vector<std::string>{ "+Auxiliaries/Onshape/src/bracket.stl", Root, Mesh1, Config });
     CHECK(contents(result["backup"]) == old);
 
     // Settings, ids and order are as before.
@@ -414,7 +414,7 @@ TEST_CASE("Selecting parts, extra data and sliced results", "[onslicer][update]"
     CHECK(is.objects()[0].parts[0].setting("source_file")->value == "same.stl");
     CHECK(is.objects()[1].parts[0].setting("source_file")->value == "whatever.stl");
     CHECK(is.objects()[1].parts[0].name == "same.stl");
-    CHECK(changed_entries(result["backup"], project) == std::vector<std::string>{ "+Auxiliaries/.recut/a.bin", "+Auxiliaries/Onshape/link.json", "+Auxiliaries/Onshape/sources/whatever.stl", "-Metadata/plate_1.gcode", "-Metadata/plate_1.gcode.md5", Root, "3D/Objects/object_2.model", Config });
+    CHECK(changed_entries(result["backup"], project) == std::vector<std::string>{ "+Auxiliaries/.recut/a.bin", "+Auxiliaries/Onshape/link.json", "+Auxiliaries/Onshape/src/whatever.stl", "-Metadata/plate_1.gcode", "-Metadata/plate_1.gcode.md5", Root, "3D/Objects/object_2.model", Config });
 
     // Only link data, no mesh.
     UpdateOptions links;

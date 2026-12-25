@@ -11,12 +11,19 @@ namespace Onslicer {
 
 // What a project says about its cuts: which part, by guid, was cut from which mesh file. A file has the name that
 // was used when the cut was recorded, for example a file name or a link id.
+struct RecordedPiece
+{
+    std::string guid, file;
+    int         op = 0, output = 0; // in the record
+};
 struct CutRecord
 {
     bool                               present = false, readable = false;
     std::set<std::string>              files;
     std::map<std::string, std::string> file_of_guid;
+    std::vector<RecordedPiece>         pieces; // also those that were cut once more
 };
+CutRecord parse_cut_record(const std::string &text);
 CutRecord read_cut_record(const Project &project);
 
 struct CutFile

@@ -4,6 +4,7 @@
 #include "CutRefresh.hpp"
 #include "Files.hpp"
 #include "Geometry.hpp"
+#include "LinkData.hpp"
 #include "OpenProjects.hpp"
 #include "Paint.hpp"
 #include "Plates.hpp"
@@ -23,8 +24,7 @@ namespace Onslicer {
 
 void Extras::check() const
 {
-    if (!link_data.empty() && !Json::accept(link_data))
-        throw Error("the link data is not JSON");
+    LinkData{ link_data }; // throws
     for (const auto &[name, content] : auxiliaries) {
         if (name.empty() || name.front() == '/' || name.back() == '/' || name.find("..") != std::string::npos || name.find('\\') != std::string::npos)
             throw Error("this is no name for an auxiliary file: " + name);
@@ -138,7 +138,8 @@ class Updater
 {
 public:
     Updater(const std::string &path, const UpdateOptions &options)
-        : m_path(path), m_options(options), m_policy(options.policy), m_hash(sha256(read_file(path))), m_project(path), m_findings(m_policy), m_record(read_cut_record(m_project))
+        : m_path(path), m_options(options), m_policy(options.policy), m_hash(sha256(read_file(path))), m_project(path), m_findings(m_policy), m_record(read_cut_record(m_project)),
+          m_links(!options.extras.link_data.empty() ? options.extras.link_data : m_project.zip().has(LinkDataEntry) ? m_project.zip().read(LinkDataEntry) : std::string())
     {}
 
     Json run()
@@ -217,10 +218,12 @@ private:
                 add_cut_file(r.part.substr(4), r.mesh_file);
                 continue;
             }
-            if (r.part.empty() && m_record.files.count(source.name)) {
-                add_cut_file(source.name, r.mesh_file);
-                ++found;
-            }
+            if (r.part.empty())
+                for (const std::string &name : { source.name, m_links.id(m_links.find_file(source.name)) })
+                    if (m_record.files.count(name)) {
+                        add_cut_file(name, r.mesh_file);
+                        ++found;
+                    }
             for (size_t o = 0; o < m_project.objects().size(); ++o)
                 for (size_t p = 0; p < object(o).parts.size(); ++p) {
                     if (!selects(r, source, object(o), p))
@@ -272,13 +275,14 @@ private:
                 }
         if (!marked && !old)
             return false;
-        const std::string file = known ? recorded->second : source.name;
+        const int         link = m_links.find({ part.uuid, part.name });
+        const std::string file = known ? recorded->second : link >= 0 ? m_links.id(link) : source.name;
         m_selected_pieces.push_back({ o, p, marked });
         if (!known) {
             if (!old)
-                if (const std::optional<SourceMesh> embedded = embedded_source(m_project, part)) {
+                if (const std::optional<EmbeddedSource> embedded = embedded_source(m_project, m_links, part)) {
                     const TempFolder folder;
-                    write_file(folder.path() + "/old.stl", m_project.zip().read(SourcesFolder + embedded->name));
+                    write_file(folder.path() + "/old.stl", m_project.zip().read(embedded->entry));
                     old = load_mesh_file(folder.path() + "/old.stl").its;
                 }
             if (old)
@@ -400,8 +404,8 @@ private:
                 c.old_center_from = "old mesh file";
             }
         if (!center && c.old_center_from.empty())
-            if (const std::optional<SourceMesh> old = embedded_source(m_project, part))
-                if ((center = center_in_file(c.old_its, *old, stored, m_policy.mesh_tolerance)))
+            if (const std::optional<EmbeddedSource> old = embedded_source(m_project, m_links, part))
+                if ((center = center_in_file(c.old_its, old->mesh, stored, m_policy.mesh_tolerance)))
                     c.old_center_from = "mesh file in the project";
 
         // Where do the vertices of the old mesh appear in the new one?
@@ -770,7 +774,7 @@ private:
             for (const auto &[o, p] : c.parts)
                 for (const Instance &i : object(o).instances)
                     plates.insert(i.plate);
-            if (!c.cut && m_policy.embed_sources && !m_options.extras.auxiliaries.count(SourcesFolder.substr(12) + c.source->name))
+            if (!c.cut && m_policy.embed_sources && link_of(c) < 0 && !m_options.extras.auxiliaries.count(SourcesFolder.substr(12) + c.source->name))
                 m_zip.add[SourcesFolder + c.source->name] = read_file(c.source_path);
             if (!c.write_mesh)
                 continue;
@@ -791,13 +795,15 @@ private:
             m_zip.replace[real_name(name)] = entry.second.apply(entry.first);
 
         remove_gcode(plates);
+        Extras given = m_options.extras;
+        update_links(given);
         Extras cut_record;
         cut_record.metadata    = m_cuts.metadata;
         cut_record.auxiliaries = m_cuts.auxiliaries;
-        for (const Extras *extras : { static_cast<const Extras *>(&cut_record), &m_options.extras })
+        for (const Extras *extras : { static_cast<const Extras *>(&cut_record), static_cast<const Extras *>(&given) })
             extras->add_metadata(m_project.root_text(), m_project.root(), m_root_edits);
         cut_record.add_to(m_zip);
-        m_options.extras.add_to(m_zip);
+        given.add_to(m_zip);
         if (!m_root_edits.empty())
             m_zip.replace[real_name(m_project.root_entry())] = m_root_edits.apply(m_project.root_text());
         if (!m_config_edits.empty())
@@ -805,6 +811,84 @@ private:
         for (const int plate : plates)
             if (m_project.zip().has("Metadata/plate_" + std::to_string(plate) + ".png"))
                 m_findings.add("stale-thumbnails", "the pictures show the old part until the project is saved in the app", Json{ { "plate", plate } });
+    }
+
+    int link_of(const MeshChange &c) const
+    {
+        for (const auto &[o, p] : c.parts)
+            if (const int link = m_links.find({ object(o).parts[p].uuid, object(o).parts[p].name }); link >= 0)
+                return link;
+        return -1;
+    }
+
+    bool is_changed_for(int link, const MeshKey &mesh) const
+    {
+        for (const MeshChange &c : m_changes)
+            if (!c.cut && c.key == mesh && link_of(c) == link)
+                return true;
+        return false;
+    }
+
+    // Brings the link data in line with what is written, for each link whose mesh file was given.
+    void update_links(Extras &extras)
+    {
+        if (!m_links.managed())
+            return;
+        const bool                 from_caller = !m_options.extras.link_data.empty();
+        std::map<int, std::string> files; // link -> mesh file
+        std::set<int>              changed;
+        for (const MeshChange &c : m_changes)
+            if (const int link = link_of(c); link >= 0 && !c.cut) {
+                files[link] = c.source_path;
+                if (c.write_mesh || c.shift != Vec3d::Zero())
+                    changed.insert(link);
+            }
+        for (const CutFile &file : m_cut_files) {
+            const auto by_id = [&] {
+                for (int i = 0; i < m_links.count(); ++i)
+                    if (m_links.id(i) == file.name)
+                        return i;
+                return m_links.find_file(file.name);
+            };
+            if (const int link = by_id(); link >= 0) {
+                files[link] = file.path;
+                if (!m_cuts.pieces.empty())
+                    changed.insert(link);
+            }
+        }
+        const auto       journal = m_cuts.metadata.empty() ? m_record : parse_cut_record(m_cuts.metadata.begin()->second);
+        LinkData         links   = m_links;
+        for (const auto &[link, path] : files) {
+            const SourceMesh  source = load_source(path);
+            std::string       entry  = m_links.source_entry(link);
+            if (m_policy.embed_sources)
+                m_zip.add[entry = m_links.new_source_entry(link)] = read_file(path);
+            else if (changed.count(link))
+                entry.clear(); // it would be the old mesh
+            links.set_applied(link, triangle_set(path), source.center, entry, "patch", !from_caller && changed.count(link) > 0);
+
+            std::vector<LinkData::PartRef> parts;
+            std::set<std::string>          guids;
+            for (size_t o = 0; o < m_project.objects().size(); ++o)
+                for (size_t p = 0; p < object(o).parts.size(); ++p) {
+                    const Part     &part  = object(o).parts[p];
+                    const CutPiece *piece = piece_at(o, p);
+                    guids.insert(piece ? piece->guid : part.uuid);
+                    const bool      whole = !piece && !m_record.file_of_guid.count(part.uuid) && part.type == "normal_part";
+                    if (whole && (m_links.find({ part.uuid, part.name }) == link || is_changed_for(link, part.mesh)))
+                        parts.push_back({ part.uuid, part.name });
+                }
+            links.bind(link, parts);
+            Json pieces = Json::array();
+            for (const RecordedPiece &piece : journal.pieces)
+                if (guids.count(piece.guid) && (piece.file == m_links.id(link) || m_links.find_file(piece.file) == link))
+                    pieces.push_back(Json{ { "guid", piece.guid }, { "journal_op", piece.op }, { "output", piece.output } });
+            links.bind_pieces(link, pieces);
+        }
+        if (!files.empty())
+            extras.link_data = links.dump();
+        if (from_caller && !links.project_id().empty())
+            extras.metadata.emplace(ProjectIdName, links.project_id()); // unless it was given
     }
 
     // As it is spelled in the archive.
@@ -928,6 +1012,7 @@ private:
     const Project        m_project;
     Findings             m_findings;
     const CutRecord      m_record;
+    const LinkData       m_links; // of the caller, or else of the project
 
     std::vector<SourceMesh>      m_sources, m_old_sources;
     std::vector<MeshChange>      m_changes;

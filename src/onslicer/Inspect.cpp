@@ -4,6 +4,7 @@
 #include "CutRefresh.hpp"
 #include "Files.hpp"
 #include "Geometry.hpp"
+#include "LinkData.hpp"
 #include "OpenProjects.hpp"
 
 #include <set>
@@ -54,6 +55,12 @@ Json inspect(const std::string &path, const InspectOptions &options)
                 out["presets"][key] = *value;
 
     out["link_data"] = project.zip().has(LinkDataEntry) ? parse_or_text(project.zip().read(LinkDataEntry)) : Json();
+    // A project from a newer version can still be shown.
+    LinkData links;
+    try {
+        links = LinkData(project.zip().has(LinkDataEntry) ? project.zip().read(LinkDataEntry) : std::string());
+    } catch (const Error &) {
+    }
     out["auxiliaries"] = Json::array();
     bool gcode         = false;
     for (const std::string &name : project.zip().names()) {
@@ -99,7 +106,7 @@ Json inspect(const std::string &path, const InspectOptions &options)
             const Fingerprint          print = fingerprint(its);
 
             Json p{ { "index", index }, { "id", part.id }, { "type", part.type }, { "name", part.name }, { "guid", part.uuid } };
-            p["mesh"] = Json{ { "entry", part.mesh.entry }, { "id", part.mesh.id }, { "users", project.users(part.mesh) }, { "vertices", print.vertices }, { "triangles", print.triangles }, { "volume", print.volume }, { "size", to_json(print.size) }, { "box_center", its.vertices.empty() ? Json() : to_json(box.center()) } };
+            p["mesh"] = Json{ { "entry", part.mesh.entry }, { "id", part.mesh.id }, { "users", project.users(part.mesh) }, { "vertices", print.vertices }, { "triangles", print.triangles }, { "hash", triangle_set_hash(its) }, { "volume", print.volume }, { "size", to_json(print.size) }, { "box_center", its.vertices.empty() ? Json() : to_json(box.center()) } };
             p["paint"] = Json{ { "supports", paint.supports }, { "seam", paint.seam }, { "color", paint.color }, { "fuzzy_skin", paint.fuzzy_skin }, { "face_property", paint.face_property } };
             Json source = Json::object();
             for (const char *key : { "source_file", "source_object_id", "source_volume_id" })
@@ -116,13 +123,15 @@ Json inspect(const std::string &path, const InspectOptions &options)
                         source["computed_from"]   = s.name;
                     }
             if (source["computed_offset"].is_null())
-                if (const std::optional<SourceMesh> s = embedded_source(project, part))
-                    if (const std::optional<Vec3d> center = center_in_file(its, *s, stored, options.mesh_tolerance)) {
+                if (const std::optional<EmbeddedSource> s = embedded_source(project, links, part))
+                    if (const std::optional<Vec3d> center = center_in_file(its, s->mesh, stored, options.mesh_tolerance)) {
                         source["computed_offset"] = to_json(*center);
-                        source["computed_from"]   = SourcesFolder + s->name;
+                        source["computed_from"]   = s->entry;
                     }
             const auto cut_from = cuts.file_of_guid.find(part.uuid);
             source["cut_from"]  = cut_from == cuts.file_of_guid.end() ? Json() : Json(cut_from->second);
+            const int link      = links.find({ part.uuid, part.name });
+            source["link"]      = link < 0 ? Json() : Json(links.id(link));
             p["source"]         = source;
             p["settings"]  = settings_json(part.settings, { "name", "matrix", "source_file", "source_object_id", "source_volume_id", "source_offset_x", "source_offset_y", "source_offset_z" });
             p["transform"] = to_json(part.transform);
