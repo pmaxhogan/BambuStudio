@@ -20,6 +20,7 @@
 #include "slic3r/GUI/Widgets/WebView.hpp"
 
 #include "Shell.hpp"
+#include "TemplateFile.hpp"
 #include "WebCheckDialog.hpp"
 #include "onslicer/shell/LocalHttp.hpp"
 
@@ -244,6 +245,7 @@ void OnshapePanel::handle(const HostMessage &message)
         send(::Onslicer::project_changed_message({}, false)); // the timer reports the open project
         return;
     case HostMessage::OpenProject: problem = open_project(message.path); break;
+    case HostMessage::SaveTemplate: problem = save_template(message.path); break;
     case HostMessage::ReloadLinked: reload_linked(message); return;
     case HostMessage::Notify: notify(message.level, message.title, message.text); break;
     case HostMessage::Focus:

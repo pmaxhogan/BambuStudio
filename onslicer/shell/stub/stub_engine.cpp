@@ -45,9 +45,13 @@ const path = document.getElementById('path'), log = document.getElementById('log
 const say = text => { log.textContent = text + '\n' + log.textContent; };
 let next = 1;
 function send(type, payload) { window.wx.postMessage(JSON.stringify({v: 1, id: 'p' + next++, type, payload})); }
-window.onslicerHost = { receive(message) { say(JSON.stringify(message)); } };
-fetch('/api/health', {headers: {Authorization: 'Bearer ' + token}}).then(r => r.json())
-  .then(h => { say('engine ' + h.version); send('host.ready', {}); }, e => say(String(e)));
+const api = (path, body) => fetch(path, {method: body ? 'POST' : 'GET', body, headers: {Authorization: 'Bearer ' + token}});
+window.onslicerHost = { receive(message) { say(JSON.stringify(message)); api('/api/stub/log', JSON.stringify(message)); } };
+api('/api/health').then(r => r.json()).then(async h => {
+  say('engine ' + h.version);
+  send('host.ready', {});
+  for (const m of await (await api('/api/stub/messages')).json()) send(m.type, m.payload);
+}).catch(e => say(String(e)));
 </script></body></html>)page";
 
 int main(int argc, char **argv)
@@ -114,7 +118,14 @@ int main(int argc, char **argv)
             reply.body() = "{\"ok\":true,\"protocol\":1,\"version\":\"stub\",\"pid\":" + std::to_string(onslicer_getpid()) + "}";
         else if (target == "/api/host/web-check" && request.method() == http::verb::post)
             reply.body() = request.body();
-        else if (target == "/chat-done")
+        else if (target == "/api/stub/messages") {
+            // For tests without a hand on the mouse: a JSON list of {type, payload} that the page sends by itself.
+            const char *messages = std::getenv("ONSLICER_STUB_MESSAGES");
+            reply.body()         = messages == nullptr ? "[]" : messages;
+        } else if (target == "/api/stub/log") {
+            std::cerr << "page got " << request.body() << std::endl;
+            reply.body() = "{}";
+        } else if (target == "/chat-done")
             reply.result(chat_done ? http::status::ok : http::status::accepted);
         else if (target == "/crash")
             std::_Exit(4);

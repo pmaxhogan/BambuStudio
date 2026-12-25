@@ -24,6 +24,10 @@
     "how": "window.wx.postMessage(JSON.stringify({v:1, id, type, payload})). Every message with an id gets one host.result.",
     "host.ready": {},
     "host.openProject": { "path": "absolute path of a .3mf file" },
+    "host.saveTemplate": {
+      "path": "absolute path whose file name is exactly onslicer-template.3mf, in a folder that exists",
+      "note": "Writes a project without objects that has the selected printer, filaments and print settings. Overwrites the file. The open project is not touched."
+    },
     "host.reloadLinked": {
       "projectPath": "absolute path of the project the updates are for",
       "updates": [{ "linkId": "l_...", "oldFile": "absolute path", "newFile": "absolute path, same file name as the part in the project" }]

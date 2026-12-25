@@ -29,6 +29,10 @@ TEST_CASE("Messages from the page", "[bridge]")
     CHECK(open.type == HostMessage::OpenProject);
     CHECK(open.path == ROOT + "a b/part.3MF");
 
+    const HostMessage saved = parse("host.saveTemplate", { { "path", ROOT + "data/onslicer-template.3mf" } });
+    CHECK(saved.type == HostMessage::SaveTemplate);
+    CHECK(saved.path == ROOT + "data/onslicer-template.3mf");
+
     const HostMessage reload = parse("host.reloadLinked",
                                      { { "projectPath", ROOT + "p.3mf" },
                                        { "updates", { { { "linkId", "l_1" }, { "oldFile", ROOT + "prev/l_1.stl" }, { "newFile", ROOT + "bracket.stl" } } } } });
@@ -62,6 +66,10 @@ TEST_CASE("Messages that are refused", "[bridge]")
     CHECK(refused(parse("host.openProject", { { "path", "relative.3mf" } })));
     CHECK(refused(parse("host.openProject", { { "path", ROOT + "script.sh" } })));
     CHECK(refused(parse("host.openProject", { { "path", ROOT + "../x.3mf" } })));
+    // It overwrites the file, so it must not be able to name a project of the user.
+    CHECK(refused(parse("host.saveTemplate", { { "path", ROOT + "project.3mf" } })));
+    CHECK(refused(parse("host.saveTemplate", { { "path", ROOT + "my onslicer-template.3mf" } })));
+    CHECK(refused(parse("host.saveTemplate", { { "path", "onslicer-template.3mf" } })));
     CHECK(refused(parse("host.reloadLinked", { { "projectPath", ROOT + "p.3mf" }, { "updates", json::array() } })));
     CHECK(refused(parse("host.reloadLinked", { { "projectPath", ROOT + "p.3mf" }, { "updates", { 1 } } })));
     CHECK(refused(parse("host.notify", { { "level", "loud" }, { "title", "" }, { "text", "" } })));
