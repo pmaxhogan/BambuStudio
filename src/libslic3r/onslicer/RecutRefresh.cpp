@@ -43,6 +43,21 @@ std::vector<Live> find_live(const Model &model, const Journal &journal)
     return out;
 }
 
+// What to say about the size of a change. Without a finding it is a small one.
+static std::optional<Finding> judge_change(double fit, double changed, bool clear, const Options &options)
+{
+    Finding out { Reason::SurfaceChanged };
+    if (fit < options.min_fit && !clear)
+        out = { options.same_part ? Reason::LargeChange : Reason::AnotherPart, Level::Silent, -1, -1, -1, -1, fit, options.min_fit, {} };
+    else if (changed > options.max_surface_change)
+        out = { Reason::SurfaceChanged, Level::Silent, -1, -1, -1, -1, changed, options.max_surface_change, {} };
+    else
+        return {};
+    const auto it = options.levels.find(out.reason);
+    out.level     = it != options.levels.end() ? it->second : out.reason == Reason::SurfaceChanged && clear ? Level::Silent : default_level(out.reason);
+    return out;
+}
+
 struct Planner
 {
     const Model &      model;
@@ -187,10 +202,10 @@ void Planner::plan_file(const std::string &name, const indexed_triangle_set &giv
                     next.fit = std::min({ next.fit, surface_agreement(old, p.mesh, fit_range, cut), surface_agreement(p.mesh, old, fit_range, cut) });
                 }
         }
-        if (next.fit < options.min_fit)
-            find(Reason::AnotherPart, i, -1, -1, next.fit, options.min_fit);
-        else if (next.changed > options.max_surface_change)
-            find(Reason::SurfaceChanged, i, -1, -1, next.changed, options.max_surface_change);
+        const bool clear = options.same_part && mesh_of(last) && (next.fit < options.min_fit || next.changed > options.max_surface_change) &&
+                           is_clear_change(translated(*mesh_of(last), moved.value_or(Vec3d::Zero())), next.mesh, options);
+        if (const std::optional<Finding> f = judge_change(next.fit, next.changed, clear, options))
+            find(f->reason, i, -1, -1, f->value, f->limit, f->level);
         plan.solids.push_back(std::move(next));
     }
 }
@@ -219,8 +234,14 @@ void Planner::plan_pieces(const SolidPlan &solid)
             const Op &o = journal.ops[op];
             // That a cut was inferred matters once. After the first refresh the user has seen the result.
             const bool seen_before = o.outputs[output].gens.size() > 1;
-            for (Reason note : o.notes)
-                find(note, solid.solid, op, output, 0., 0., seen_before && (note == Reason::InferredCut || note == Reason::InferredAmbiguous) ? std::optional<Level>(Level::Silent) : std::nullopt);
+            for (Reason note : o.notes) {
+                std::optional<Level> level;
+                if (seen_before && (note == Reason::InferredCut || note == Reason::InferredAmbiguous))
+                    level = Level::Silent;
+                else if (note == Reason::InferredAmbiguous && options.same_part && options.levels.count(note) == 0)
+                    level = Level::Ask;
+                find(note, solid.solid, op, output, 0., 0., level);
+            }
             if (o.mode == Mode::Unsupported && o.notes.empty())
                 find(Reason::SelfCheckFailed, solid.solid, op, output);
             if (o.anchor == Anchor::Ask)
@@ -420,6 +441,29 @@ std::vector<DroppedConnector> Planner::connector_volumes(int op_idx, int connect
 }
 
 } // namespace
+
+SourceChange compare_source(const indexed_triangle_set &old_file, const indexed_triangle_set &new_file, const Options &options)
+{
+    SourceChange               out;
+    const indexed_triangle_set was = normalized(old_file), is = normalized(new_file);
+    out.size_old = used_bounding_box(was).size();
+    out.size_new = used_bounding_box(is).size();
+    if (content_id(was) == content_id(is)) {
+        out.fit       = 1.;
+        out.unchanged = true;
+        return out;
+    }
+    out.moved                      = frame_shift(was, is, options, &out.grew);
+    const indexed_triangle_set old = translated(was, out.moved.value_or(Vec3d::Zero()));
+    out.fit                        = source_fit(old, is, options.fit_distance);
+    out.changed                    = 1. - surface_agreement(old, is, options.surface_distance);
+    if (const std::optional<Finding> f = judge_change(out.fit, out.changed, options.same_part && is_clear_change(old, is, options), options)) {
+        out.reason = f->reason;
+        // Nothing depends on the old shape of an uncut part, so there is nothing to decide.
+        out.level  = f->reason == Reason::LargeChange ? std::min(f->level, Level::Warn) : f->level;
+    }
+    return out;
+}
 
 RefreshPlan plan_refresh(const Model &model, const Recipe &recipe, const SourceFiles &files, const Options &options)
 {
