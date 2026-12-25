@@ -1,8 +1,10 @@
 name: onslicer build (one OS)
 
 # Reusable: deps -> headless tests -> full app, for one OS. Called by onslicer-ci.yml.
-# Each stage is its own job so that each gets the full 6 h job limit, and the deps
-# are cached as soon as they are built, before anything that depends on fork code runs.
+# One job on purpose: macOS arm64 runners are scarce, and every extra job is another
+# chance to get none (see onslicer-retry-lost-runner.yml). It also lets the app build
+# reuse the libslic3r objects of the tests. The deps are cached as soon as they are
+# built, so a retry after a later failure does not build them again.
 
 on:
   workflow_call:
@@ -28,13 +30,10 @@ permissions:
   contents: read
 
 jobs:
-  deps:
-    name: Deps
+  build:
+    name: Deps, tests, app
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 350
-    outputs:
-      key: ${{ steps.vars.outputs.key }}
-      path: ${{ steps.vars.outputs.path }}
+    timeout-minutes: 355
     steps:
       - uses: actions/checkout@v7
         with:
@@ -65,13 +64,12 @@ jobs:
           echo "key=$KEY" >> "$GITHUB_OUTPUT"
           echo "path=$DEPS_PATH" >> "$GITHUB_OUTPUT"
 
-      - name: Look up cached deps
+      - name: Restore cached deps
         id: cache
         uses: actions/cache/restore@v6
         with:
           path: ${{ steps.vars.outputs.path }}
           key: ${{ steps.vars.outputs.key }}
-          lookup-only: true
 
       # Homebrew's zstd would be picked up by the deps build, but actions/cache needs
       # the zstd binary, so unlink it only around the build.
@@ -86,7 +84,7 @@ jobs:
           brew link zstd
 
       - uses: microsoft/setup-msbuild@v3
-        if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Windows'
+        if: runner.os == 'Windows'
 
       - name: Build deps (Windows x64)
         if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Windows'
@@ -105,26 +103,6 @@ jobs:
           path: ${{ steps.vars.outputs.path }}
           key: ${{ steps.vars.outputs.key }}
 
-  tests:
-    name: Tests
-    needs: deps
-    runs-on: ${{ inputs.runner }}
-    timeout-minutes: 180
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.ref }}
-          persist-credentials: false
-
-      - uses: ./.github/actions/onslicer-toolchain
-
-      - name: Restore deps
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ needs.deps.outputs.path }}
-          key: ${{ needs.deps.outputs.key }}
-          fail-on-cache-miss: true
-
       # Only this target: the full libslic3r_tests is EXCLUDE_FROM_ALL upstream and
       # no longer compiles (see tests/CMakeLists.txt).
       - name: Build and run libslic3r_cut_mesh_tests (macOS arm64)
@@ -132,15 +110,17 @@ jobs:
         env:
           CMAKE_BUILD_PARALLEL_LEVEL: 3 # cores; the runner has only 7 GB
         run: |
-          cmake -S . -B build/onslicer-tests -G Ninja \
+          cmake -S . -B build/arm64 -G Ninja \
             -DSLIC3R_BUILD_TESTS=ON \
             -DBBL_RELEASE_TO_PUBLIC=1 -DBBL_INTERNAL_TESTING=0 \
             -DCMAKE_PREFIX_PATH="$PWD/deps/build/arm64/BambuStudio_deps/usr/local" \
+            -DCMAKE_INSTALL_PREFIX="$PWD/build/arm64/BambuStudio" \
+            -DCMAKE_INSTALL_RPATH="$PWD/deps/build/arm64/BambuStudio_deps/usr/local" \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_MACOSX_RPATH=ON -DCMAKE_MACOSX_BUNDLE=ON \
             -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
-          cmake --build build/onslicer-tests --target libslic3r_cut_mesh_tests
-          exe="$(find build/onslicer-tests -type f -perm -u+x -name libslic3r_cut_mesh_tests | head -n 1)"
+          cmake --build build/arm64 --target libslic3r_cut_mesh_tests
+          exe="$(find build/arm64/tests -type f -perm -u+x -name libslic3r_cut_mesh_tests | head -n 1)"
           "$exe"
 
       - name: Build and run libslic3r_cut_mesh_tests (Windows x64)
@@ -149,40 +129,21 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $prefix = "$PWD\deps\build\BambuStudio_dep\usr\local"
-          cmake -S . -B build/onslicer-tests -G "Visual Studio 18 2026" -A x64 `
+          cmake -S . -B build -G "Visual Studio 18 2026" -A x64 `
             -DSLIC3R_BUILD_TESTS=ON `
             -DBBL_RELEASE_TO_PUBLIC=1 -DBBL_INTERNAL_TESTING=0 `
             -DCMAKE_PREFIX_PATH="$prefix" `
+            -DCMAKE_INSTALL_PREFIX="$PWD\install-dir\BambuStudio" `
             -DCMAKE_BUILD_TYPE=Release
-          cmake --build build/onslicer-tests --target libslic3r_cut_mesh_tests --config Release -- -m
+          cmake --build build --target libslic3r_cut_mesh_tests --config Release -- -m
           # The tests link the OCCT, GMP and MPFR import libraries.
           $env:PATH = "$prefix\bin;$prefix\bin\occt;$PWD\deps\GMP\gmp\lib\win64;$PWD\deps\MPFR\mpfr\lib\win64;$env:PATH"
-          $exe = (Get-ChildItem build/onslicer-tests -Recurse -Filter libslic3r_cut_mesh_tests.exe | Select-Object -First 1).FullName
+          $exe = (Get-ChildItem build/tests -Recurse -Filter libslic3r_cut_mesh_tests.exe | Select-Object -First 1).FullName
           & $exe
-
-  app:
-    name: App
-    needs: [deps, tests]
-    if: inputs.app
-    runs-on: ${{ inputs.runner }}
-    timeout-minutes: 350
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.ref }}
-          persist-credentials: false
-
-      - uses: ./.github/actions/onslicer-toolchain
-
-      - name: Restore deps
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ needs.deps.outputs.path }}
-          key: ${{ needs.deps.outputs.key }}
-          fail-on-cache-miss: true
 
       - name: Artifact name
         id: name
+        if: inputs.app
         shell: bash
         run: |
           ver="$(sed -n 's/^set(SLIC3R_VERSION "\(.*\)").*/\1/p' version.inc)"
@@ -190,13 +151,15 @@ jobs:
           echo "base=onslicer-V${ver}-$(git rev-parse --short=9 HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Build app (macOS arm64)
-        if: runner.os == 'macOS'
+        if: inputs.app && runner.os == 'macOS'
         env:
           CMAKE_BUILD_PARALLEL_LEVEL: 3 # cores; the runner has only 7 GB
-        run: ./BuildMac.sh -s -x -a arm64 -t 11.0
+        run: |
+          cmake -DSLIC3R_BUILD_TESTS=OFF build/arm64
+          ./BuildMac.sh -s -x -a arm64 -t 11.0
 
       - name: Sign ad hoc, smoke test and pack (macOS arm64)
-        if: runner.os == 'macOS'
+        if: inputs.app && runner.os == 'macOS'
         env:
           ZIP: ${{ steps.name.outputs.base }}-macos-arm64.zip
         run: |
@@ -215,19 +178,15 @@ jobs:
           ditto -c -k --keepParent "$app" "$ZIP"
 
       - name: Build app (Windows x64)
-        if: runner.os == 'Windows'
+        if: inputs.app && runner.os == 'Windows'
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          cmake -S . -B build -G "Visual Studio 18 2026" -A x64 `
-            -DBBL_RELEASE_TO_PUBLIC=1 -DBBL_INTERNAL_TESTING=0 `
-            -DCMAKE_PREFIX_PATH="$PWD\deps\build\BambuStudio_dep\usr\local" `
-            -DCMAKE_INSTALL_PREFIX="$PWD\install-dir\BambuStudio" `
-            -DCMAKE_BUILD_TYPE=Release
+          cmake -DSLIC3R_BUILD_TESTS=OFF build
           cmake --build build --target install --config Release -- -m
 
       - name: Pack (Windows x64)
-        if: runner.os == 'Windows'
+        if: inputs.app && runner.os == 'Windows'
         shell: bash
         env:
           ZIP: ${{ steps.name.outputs.base }}-windows-x64-portable.zip
@@ -243,6 +202,7 @@ jobs:
           7z a -tzip -bso0 "../$ZIP" BambuStudio
 
       - uses: actions/upload-artifact@v7
+        if: inputs.app
         with:
           path: ${{ steps.name.outputs.base }}-*.zip
           archive: false
