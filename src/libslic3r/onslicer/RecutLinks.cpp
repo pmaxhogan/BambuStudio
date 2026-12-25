@@ -141,13 +141,27 @@ static bool is_cut_elsewhere(const ModelObject &object, const ModelVolume &v, co
     return object.is_cut() || is_piece_name(v.name, mesh_file) || is_piece_name(object.name, v.name) || is_piece_name(object.name, mesh_file);
 }
 
+static std::optional<indexed_triangle_set> kept_mesh(const json &entry, const std::string &auxiliaries)
+{
+    const std::string name = stored_mesh(text_at(child(entry, "applied"), "src_entry"));
+    return auxiliaries.empty() || name.empty() ? std::nullopt : read_source((fs::path(auxiliaries) / name).string());
+}
+
 struct Found
 {
     std::vector<LinkedVolume> volumes;
     std::set<std::string>     sources;       // names of the pieces' source in the journal
+    std::vector<LinkedVolume> others;        // that only have the name
 };
 
-static Found find_entry(const Model &model, const Journal &journal, const json &data, const json &entry)
+// Apart from a shift, and from what the matrix of the volume does.
+static bool is_same_mesh(const ModelVolume &v, const indexed_triangle_set &mesh)
+{
+    const std::optional<Located> at = locate_in_file(v.mesh().its, mesh, Vec3d::Zero());
+    return at && at->whole_file;
+}
+
+static Found find_entry(const Model &model, const Journal &journal, const json &data, const json &entry, const std::string &auxiliaries)
 {
     const std::string mesh_file = text_at(entry, "mesh_file");
     Found             out;
@@ -172,6 +186,29 @@ static Found find_entry(const Model &model, const Journal &journal, const json &
             if (c.bound || c.named)
                 all.push_back(std::move(c));
         }
+    // While something is bound, a part that was given a guid and has another shape is another part of the same name.
+    if (std::any_of(all.begin(), all.end(), [](const Candidate &c) { return c.bound || c.at.piece; })) {
+        std::optional<indexed_triangle_set> kept;
+        bool                                looked = false;
+        auto                                volume = [&model](const Candidate &c) -> const ModelVolume & { return *model.objects[c.at.object]->volumes[c.at.volume]; };
+        auto                                stays  = [&](const Candidate &c) {
+            if (c.bound || c.at.piece || c.guid.empty() || is_cut_elsewhere(*model.objects[c.at.object], volume(c), mesh_file))
+                return true;
+            if (std::any_of(all.begin(), all.end(), [&](const Candidate &b) { return b.bound && !b.at.piece && is_same_mesh(volume(c), volume(b).mesh().its); }))
+                return true;
+            if (!looked)
+                kept = kept_mesh(entry, auxiliaries);
+            looked = true;
+            return kept && is_same_mesh(volume(c), *kept);
+        };
+        std::vector<Candidate> mine;
+        for (const Candidate &c : all)
+            if (stays(c))
+                mine.push_back(c);
+            else
+                out.others.push_back(c.at);
+        all = std::move(mine);
+    }
     // Two sources can have the same file name, "a.stl" and "a.stl~2". Then the bound pieces tell which one it is.
     std::set<std::string> bound, named;
     for (const Candidate &c : all)
@@ -184,11 +221,11 @@ static Found find_entry(const Model &model, const Journal &journal, const json &
     return out;
 }
 
-std::vector<LinkedVolume> find_link(const Model &model, const Journal &journal, const std::string &link_data, const std::string &link)
+std::vector<LinkedVolume> find_link(const Model &model, const Journal &journal, const std::string &link_data, const std::string &link, const std::string &auxiliaries)
 {
     const std::optional<json> data  = parse_links(link_data);
     const json *              entry = data ? entry_of(*data, link) : nullptr;
-    return entry ? find_entry(model, journal, *data, *entry).volumes : std::vector<LinkedVolume>();
+    return entry ? find_entry(model, journal, *data, *entry, auxiliaries).volumes : std::vector<LinkedVolume>();
 }
 
 // Says in the entry which volumes it is about.
@@ -350,10 +387,8 @@ struct OldMesh
 };
 static OldMesh old_mesh(const json &entry, const LinkUpdate &update, const std::string &auxiliaries)
 {
-    const std::string name = stored_mesh(text_at(child(entry, "applied"), "src_entry"));
-    if (!auxiliaries.empty() && !name.empty())
-        if (std::optional<indexed_triangle_set> mesh = read_source((fs::path(auxiliaries) / name).string()))
-            return { std::move(mesh), false };
+    if (std::optional<indexed_triangle_set> mesh = kept_mesh(entry, auxiliaries))
+        return { std::move(mesh), false };
     if (update.old_file.empty() || !fs::path(update.old_file).is_absolute())
         return {};
     std::optional<indexed_triangle_set> mesh = read_source(update.old_file);
@@ -450,7 +485,7 @@ std::string linked_mesh_file(const Model &model, const Journal &journal, const s
     if (data)
         for (const json &entry : child(*data, "links")) {
             std::set<const ModelVolume *> of_entry;
-            for (const LinkedVolume &at : find_entry(model, journal, *data, entry).volumes)
+            for (const LinkedVolume &at : find_entry(model, journal, *data, entry, "").volumes)
                 of_entry.insert(model.objects[at.object]->volumes[at.volume]);
             for (const ModelVolume *v : split_off(model, journal, *data, entry, old, options))
                 of_entry.insert(v);
@@ -534,7 +569,7 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
         if (text_at(*fresh, "id") != plan.update.link || !iequals(text_at(*fresh, "mesh_file"), mesh_file))
             return end(LinkStatus::Failed, "The new entry is about another link or another mesh file.");
     }
-    const Found                               found = find_entry(model, recipe.journal, data, *entry);
+    const Found                               found = find_entry(model, recipe.journal, data, *entry, auxiliaries);
     const OldMesh                             old   = old_mesh(*entry, plan.update, auxiliaries);
     const std::optional<indexed_triangle_set> kept  = old.given ? std::nullopt : old.mesh;
     const bool                                many  = has_bodies(kept);
@@ -565,6 +600,12 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
         }
     if (found.volumes.empty())
         return end(LinkStatus::NotFound, "No part of this project comes from " + mesh_file + ".");
+    bool another = false;
+    for (const LinkedVolume &at : found.others) {
+        const ModelVolume &v = *model.objects[at.object]->volumes[at.volume];
+        plan.others.insert(v.id());
+        another |= !is_same_mesh(v, plan.mesh); // else somebody has updated it already
+    }
     const Options &options = plan.options;
 
     std::string text;
@@ -698,6 +739,8 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
         r.decision = "unsure";
         return end(LinkStatus::NeedsDecision, text, unsure_code);
     }
+    if (another)
+        r.warnings.push_back("Another part named " + mesh_file + " has a different shape and was not updated.");
     if (plan.swaps.empty() && !plan.has_refresh)
         return end(LinkStatus::Unchanged, "The part is up to date.");
     if (plan.has_refresh)
@@ -830,7 +873,9 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
         if (data && (r.status == LinkStatus::Updated || (r.status == LinkStatus::Unchanged && !plan.update.entry.empty())))
             for (json &entry : (*data)["links"])
                 if (text_at(entry, "id") == plan.update.link) {
-                    const std::vector<LinkedVolume> volumes = find_entry(model, recipe.journal, *data, entry).volumes;
+                    std::vector<LinkedVolume> volumes = find_entry(model, recipe.journal, *data, entry, auxiliaries).volumes;
+                    // One that has the new shape already looks like a bound one now.
+                    volumes.erase(std::remove_if(volumes.begin(), volumes.end(), [&](const LinkedVolume &v) { return plan.others.count(model.objects[v.object]->volumes[v.volume]->id()) > 0; }), volumes.end());
                     const bool                      fresh   = !plan.update.entry.empty();
                     if (fresh)
                         entry = parse_json(plan.update.entry);

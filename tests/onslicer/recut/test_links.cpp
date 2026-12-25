@@ -1077,3 +1077,87 @@ TEST_CASE("Parts with other names next to a split without a record", "[recut][li
         CHECK(s.state() == before);
     }
 }
+
+TEST_CASE("A part that only has the name of a linked one follows only with the same shape", "[recut][links][names]")
+{
+    const auto   length = [](const ModelVolume &v) { return v.mesh().bounding_box().size().x(); };
+    const bool   pieces = GENERATE(false, true), stored = GENERATE(false, true);
+    INFO("the linked part was cut " << pieces << ", its mesh file is in the project " << stored);
+    Linked       p;
+    const auto   folder = boost::filesystem::temp_directory_path() / boost::filesystem::unique_path("onslicer-names-%%%%%%%%");
+    boost::filesystem::create_directories(folder / "Onshape" / "src");
+    const std::string aux = stored ? folder.string() : std::string();
+    ModelObject *a = p.add("l_a", "a.stl", block());
+    if (stored) {
+        const std::string name = (folder / "Onshape" / "src" / "l_a.stl").string();
+        REQUIRE(its_write_stl_binary(name.c_str(), "a", block()));
+        auto data = nlohmann::json::parse(p.links);
+        data["links"][0]["applied"]["src_entry"] = "Auxiliaries/Onshape/src/l_a.stl";
+        p.links = data.dump();
+    }
+    auto &model = p.project.model;
+    auto  other = [&](const indexed_triangle_set &mesh, bool guid, const std::string &object_name) {
+        ModelObject *o = model.add_object();
+        o->name        = object_name;
+        ModelVolume *v = o->add_volume(TriangleMesh(CR::translated(mesh, -CR::used_bounding_box(mesh).center())));
+        v->name        = "a.stl";
+        o->add_instance();
+        if (guid)
+            v->ensure_part_guid();
+        return v;
+    };
+    ModelVolume *twin   = other(moved(block(), { 7., 8., 9. }), true, "twin"); // the same, imported again from elsewhere
+    ModelVolume *alien  = other(block(29.), true, "alien");
+    ModelVolume *newer  = other(block(44.), true, "newer"); // reloaded in the program already
+    twin->set_scaling_factor(Vec3d(2., 1., 1.));
+    twin->set_mirror(Vec3d(1., -1., 1.));
+    if (pieces)
+        REQUIRE(p.cut(a).size() == 2);
+    const bool   known = stored || !pieces; // else there is nothing to compare with
+    const double was   = length(*alien);
+
+    const auto found = CR::find_link(model, p.project.recipe.journal, p.links, "l_a", aux);
+    CHECK(found.size() == (pieces ? 2u : 1u) + (known ? 1u : 0u));
+
+    const auto plans = CR::plan_links(model, p.project.recipe, p.links, { p.update("l_a", "a.stl", block(44.)) }, {}, [&](const std::string &path) { return std::optional<indexed_triangle_set>(p.disk.at(path)); }, aux);
+    std::set<ObjectID> changed;
+    const auto r = CR::apply_links(model, p.project.recipe, p.links, plans, changed);
+    REQUIRE(r.size() == 1);
+    INFO(r[0].message);
+    REQUIRE(r[0].status == LinkStatus::Updated);
+    CHECK(length(*alien) == Approx(was));
+    CHECK(length(*newer) == Approx(44.));
+    CHECK(length(*twin) == Approx(known ? 44. : length(*twin)));
+    int named = 0;
+    for (const std::string &w : r[0].warnings) {
+        INFO(w);
+        named += w.find("Another part named a.stl has a different shape and was not updated") != std::string::npos;
+        CHECK(w.find("newer") == std::string::npos);
+    }
+    CHECK(named == 1); // one sentence, however many there are
+    const auto guids = p.link(0)["bind"]["guids"];
+    for (ModelVolume *v : { alien, newer })
+        CHECK(std::count(guids.begin(), guids.end(), v->part_guid()) == 0);
+
+    // Nothing that is bound is left: the name decides, as after an import into a new object.
+    while (model.objects.size() > 0 && model.objects.front()->name != "twin")
+        model.delete_object(size_t(0));
+    for (size_t i = model.objects.size(); i > 0; --i)
+        if (model.objects[i - 1]->name != "alien")
+            model.delete_object(i - 1);
+    REQUIRE(model.objects.size() == 1);
+    CHECK(CR::find_link(model, p.project.recipe.journal, p.links, "l_a", aux).size() == 1);
+    boost::filesystem::remove_all(folder);
+}
+
+TEST_CASE("A part of the same name without a guid follows as before", "[recut][links][names]")
+{
+    Linked       p;
+    p.add("l_a", "a.stl", block());
+    ModelObject *o = p.project.model.add_object();
+    ModelVolume *v = o->add_volume(TriangleMesh(block(29.)));
+    v->name        = "a.stl";
+    o->add_instance();
+    REQUIRE(v->part_guid().empty());
+    CHECK(CR::find_link(p.project.model, p.project.recipe.journal, p.links, "l_a").size() == 2);
+}
