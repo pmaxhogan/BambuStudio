@@ -1,4 +1,5 @@
 // How sure is a refresh? Compares old and new solids and pieces.
+#include "Random.hpp"
 #include "RecutDetail.hpp"
 
 #include "../ClipperUtils.hpp"
@@ -9,7 +10,6 @@
 #include <cmath>
 #include <functional>
 #include <limits>
-#include <random>
 #include <set>
 
 namespace Slic3r { namespace Recut {
@@ -39,13 +39,13 @@ double surface_agreement(const indexed_triangle_set &a, const indexed_triangle_s
         return 0.;
     const Tree       tree = build_tree(b);
     constexpr size_t N    = 4000;
-    std::mt19937     rng(1);
-    std::uniform_real_distribution<double> uniform(0., 1.);
+    Random           rng(1);
     size_t hits = 0;
     for (size_t i = 0; i < N; ++i) {
-        const double at   = (double(i) + uniform(rng)) / double(N) * total;
+        const double at   = (double(i) + rng.unit()) / double(N) * total;
         const size_t face = std::min(size_t(std::upper_bound(prefix.begin(), prefix.end(), at) - prefix.begin()), prefix.size() - 1);
-        double       u = uniform(rng), v = uniform(rng);
+        double       u    = rng.unit();
+        double       v    = rng.unit();
         if (u + v > 1.) { u = 1. - u; v = 1. - v; }
         const Vec3d p0 = a.vertices[a.indices[face][0]].cast<double>(), p1 = a.vertices[a.indices[face][1]].cast<double>(), p2 = a.vertices[a.indices[face][2]].cast<double>();
         hits += distance_to(b, tree, p0 + u * (p1 - p0) + v * (p2 - p0)) <= limit;
@@ -168,14 +168,14 @@ MoveEvidence move_evidence(const indexed_triangle_set &old_source, const indexed
             }
         if (total <= 0.)
             continue;
-        std::mt19937                           rng(1);
-        std::uniform_real_distribution<double> uniform(0., 1.);
+        Random rng(1);
         size_t stayed = 0, landed = 0;
         for (size_t i = 0; i < N; ++i) {
-            const double at   = (double(i) + uniform(rng)) / double(N) * total;
+            const double at   = (double(i) + rng.unit()) / double(N) * total;
             const size_t face = std::min(size_t(std::upper_bound(prefix.begin(), prefix.end(), at) - prefix.begin()), prefix.size() - 1);
             const stl_triangle_vertex_indices &f = old_source.indices[across[face]];
-            double u = uniform(rng), v = uniform(rng);
+            double u = rng.unit();
+            double v = rng.unit();
             if (u + v > 1.) { u = 1. - u; v = 1. - v; }
             const Vec3d p0 = old_source.vertices[f[0]].cast<double>(), p1 = old_source.vertices[f[1]].cast<double>(), p2 = old_source.vertices[f[2]].cast<double>();
             const Vec3d p = p0 + u * (p1 - p0) + v * (p2 - p0), n = normal(old_source, f);
@@ -212,19 +212,18 @@ std::optional<Vec3d> frame_shift(const indexed_triangle_set &old_source, const i
     double              total = 0.;
     for (const stl_triangle_vertex_indices &f : old_source.indices)
         prefix.push_back(total += face_area(old_source, f));
-    std::mt19937                           rng(1);
-    std::uniform_real_distribution<double> uniform(0., 1.);
-    std::set<int>                          drawn;
+    Random        rng(1);
+    std::set<int> drawn;
     // Time and memory go with drawn times new vertices, so a dense part gets fewer of both.
     constexpr size_t   MaxVotes = 4000000;
     std::vector<Vec3d> now      = points_of(new_source);
     const int          draws    = int(std::clamp<size_t>(MaxVotes / std::max<size_t>(now.size(), 1), 60, 400));
     if (now.size() * size_t(draws) > MaxVotes) {
-        std::shuffle(now.begin(), now.end(), rng);
+        rng.shuffle(now);
         now.resize(MaxVotes / size_t(draws));
     }
     for (int i = 0; i < draws; ++i) {
-        const size_t face = std::min(size_t(std::upper_bound(prefix.begin(), prefix.end(), (i + uniform(rng)) / draws * total) - prefix.begin()), prefix.size() - 1);
+        const size_t face = std::min(size_t(std::upper_bound(prefix.begin(), prefix.end(), (i + rng.unit()) / draws * total) - prefix.begin()), prefix.size() - 1);
         drawn.insert(old_source.indices[face][i % 3]);
     }
     // Every pair of old and new vertex votes for its displacement. The true one gets a vote from each vertex that
@@ -278,15 +277,26 @@ bool is_clear_change(const indexed_triangle_set &old_source, const indexed_trian
     if (old_source.indices.empty() || new_source.indices.empty())
         return false;
     const BoundingBoxf3  was = used_bounding_box(old_source), is = used_bounding_box(new_source);
-    indexed_triangle_set stretched = old_source;
     for (int axis = 0; axis < 3; ++axis) {
         const double before = was.size()[axis], now = is.size()[axis];
         if (before <= 0. || now <= 0. || std::max(now / before, before / now) > 1. + options.clear_stretch)
             return false;
+    }
+    return stretched_fit(old_source, new_source, options.fit_distance) >= options.min_fit;
+}
+
+double stretched_fit(const indexed_triangle_set &old_source, const indexed_triangle_set &new_source, double distance)
+{
+    const BoundingBoxf3  was = used_bounding_box(old_source), is = used_bounding_box(new_source);
+    indexed_triangle_set stretched = old_source;
+    for (int axis = 0; axis < 3; ++axis) {
+        const double before = was.size()[axis], now = is.size()[axis];
+        if (before <= 0. || now <= 0.)
+            return 0.;
         for (stl_vertex &v : stretched.vertices)
             v[axis] = float((double(v[axis]) - was.min[axis]) * now / before + is.min[axis]);
     }
-    return source_fit(stretched, new_source, options.fit_distance) >= options.min_fit;
+    return source_fit(stretched, new_source, distance);
 }
 
 double source_fit(const indexed_triangle_set &old_source, const indexed_triangle_set &new_source, double distance)

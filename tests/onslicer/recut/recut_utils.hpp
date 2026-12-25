@@ -18,7 +18,26 @@
 #include <string>
 #include <vector>
 
+#include <boost/filesystem.hpp>
+
 namespace RecutTest {
+
+// A name for a new folder
+inline boost::filesystem::path test_folder()
+{
+    // Removed at the end of the program: some models write to their folder until then.
+    struct Root
+    {
+        boost::filesystem::path path { boost::filesystem::temp_directory_path() / boost::filesystem::unique_path("onslicer-tests-%%%%%%%%") };
+        Root() { boost::filesystem::create_directories(path); }
+        ~Root() { boost::system::error_code ec; boost::filesystem::remove_all(path, ec); }
+    };
+    static Root root;
+    return root.path / boost::filesystem::unique_path("%%%%%%%%");
+}
+
+// RECUT_MANY_SEEDS=20: twenty times as many random cases.
+inline int many_seeds() { const char *n = std::getenv("RECUT_MANY_SEEDS"); return n ? std::max(1, std::atoi(n)) : 1; }
 
 using namespace Slic3r;
 using Attr  = ModelObjectCutAttribute;
@@ -28,13 +47,28 @@ using Attrs = ModelObjectCutAttributes;
 struct Rng
 {
     std::mt19937_64 engine;
-    explicit Rng(uint64_t seed) : engine(seed) {}
+    // vec() draws z first. The first run on Windows did that, with a compiler that works out arguments from right to
+    // left, and so found cases that the other order does not have.
+    bool backwards { false };
+    explicit Rng(uint64_t seed, bool backwards = false) : engine(seed), backwards(backwards) {}
     double uniform(double lo, double hi) { return lo + (hi - lo) * double(engine() >> 11) / 9007199254740992.; }
     int    index(int n) { return int(engine() % uint64_t(n)); }
     bool   chance(double p) { return uniform(0., 1.) < p; }
+    // Never draw twice in the arguments of one call, or on both sides of an operator: compilers differ in the order.
+    Vec3d vec(const Vec3d &lo, const Vec3d &hi) { return draw(lo, hi, backwards); }
+    Vec3d scales(double lo, double hi) { return draw(Vec3d::Constant(lo), Vec3d::Constant(hi), false); }
+    Vec3d draw(const Vec3d &lo, const Vec3d &hi, bool from_z)
+    {
+        Vec3d out;
+        for (int k = 0; k < 3; ++k) {
+            const int i = from_z ? 2 - k : k;
+            out[i]      = lo[i] < hi[i] ? uniform(lo[i], hi[i]) : lo[i];
+        }
+        return out;
+    }
     Transform3d rotation()
     {
-        const Vec3d axis = Vec3d(uniform(-1., 1.), uniform(-1., 1.), uniform(-1., 1.)) + Vec3d(1e-3, 0., 0.);
+        const Vec3d axis = vec(-Vec3d::Ones(), Vec3d::Ones()) + Vec3d(1e-3, 0., 0.);
         Transform3d t = Transform3d::Identity();
         t.linear() = Eigen::AngleAxisd(uniform(-PI, PI), axis.normalized()).toRotationMatrix();
         return t;

@@ -48,7 +48,8 @@ enum class Reason {
     AnchorNotSupported,   // only Anchor::Absolute is implemented
     AnchorUndecided,      // Anchor::Ask: planned as Absolute, the user has to confirm
     InferredCut,          // the planes were read off the piece, not recorded
-    InferredAmbiguous,    // the piece fits its source in several poses
+    InferredAmbiguous,    // the piece fits its source in several poses; a warning when exactly one of them is likely
+    ReadingChosen,        // it did, and the user said which one is right
     StockCutBroken,       // the live piece has open edges or a wrong volume from the stock cut; a refresh repairs it
     // About the new source
     AnotherPart,          // too little of the surface is where it was: other part, frame or unit
@@ -58,6 +59,7 @@ enum class Reason {
     PartGrew,             // looks like a move by `value` mm, but some of it stayed: taken as growth, the cut stays in place
     NewBodies,            // the file has bodies that the old solid did not have
     BodyMissing,          // a body of the old solid is gone
+    BodyNotFound,         // none of the bodies of the file can be taken for the old solid, or several can
     SourceNotClosed,      // the new solid has open edges
     OldSourceMissing,     // the recipe lost the old solid; the live pieces are compared instead
     // About one piece
@@ -188,6 +190,27 @@ enum class Mode {
     Groove,
     Unsupported          // kept so that a refresh refuses with a reason instead of missing the piece
 };
+struct HalfSpace
+{
+    Vec3d  n { Vec3d::UnitZ() };             // unit normal, CAD frame
+    double d { 0. };
+    bool   upper { true };                   // keep n.x >= d, else n.x <= d
+};
+using Cell = std::vector<HalfSpace>;
+// One way to read a piece that nobody recorded: where its part was cut.
+struct Reading
+{
+    Cell   planes;                           // CAD frame
+    int    ways { 1 };                       // so many turns of the part give these same planes
+    double turn { 0. };                      // degrees between file and piece. 0 is the likely one: a cut turns nothing,
+                                             // but the pieces keep how the part was turned on the plate before it
+    double matched { 0. };                   // share of the piece vertices that are source vertices
+    std::optional<Transform3d> M {};         // CAD to piece. Empty when it needs other bodies of the file, or in a project
+                                             // of an older build: it cannot be chosen then
+};
+// The way without a turn, if it comes first and is the only one. Without it nothing says which reading is right.
+bool has_likely(const std::vector<Reading> &readings);
+
 struct Op
 {
     Mode                      mode { Mode::Planar };
@@ -201,6 +224,7 @@ struct Op
     std::vector<Input>        inputs;
     std::vector<Output>       outputs;
     std::vector<ConnectorDef> connectors;
+    std::vector<Reading>      readings;                           // of an inferred cut that can be read in several ways
 };
 struct Journal
 {
@@ -233,7 +257,7 @@ struct SaveResult
     std::string              metadata_key;        // in Model::model_info->metadata_items
     std::vector<std::string> files;               // written by this call, relative to the auxiliary folder
 };
-// Writes only files that are not there yet and removes none: an older journal may still need them.
+// Writes only files that are not there yet and removes none. See remove_unneeded_files() in RecutStore.hpp.
 SaveResult save_recipe(Model &model, const Recipe &recipe);
 enum class LoadStatus { NoRecipe, Loaded, SolidsMissing, Unreadable }; // after Unreadable, do not save over it
 LoadStatus load_recipe(Model &model, Recipe &out);
@@ -273,13 +297,6 @@ int                       add_connector_volumes(ModelObject &object, const std::
 
 // ---- Pieces without a record ---------------------------------------------------------------
 
-struct HalfSpace
-{
-    Vec3d  n { Vec3d::UnitZ() };             // unit normal, CAD frame
-    double d { 0. };
-    bool   upper { true };                   // keep n.x >= d, else n.x <= d
-};
-using Cell = std::vector<HalfSpace>;
 struct View
 {
     int               solid { -1 };          // index in Journal::solids
@@ -297,6 +314,7 @@ struct Inferred
     double               matched { 0. };     // share of the piece vertices that are source vertices
     int                  poses { 0 };        // more than one: the triangles of the part are symmetric, too
     bool                 reproduced { false };
+    std::vector<Reading> readings;           // all that reproduce the piece, the most likely one first; `view` is that one
 };
 std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const indexed_triangle_set &file, const Options &options = {});
 // Adds an inferred piece to the journal, so that plan_refresh() handles it. Only when `reproduced`, and only when
@@ -371,6 +389,16 @@ struct ConnectorPlan
     std::string name;                                           // of its volume, "Connector-1"
     bool        dropped { false };
 };
+// Reason::InferredAmbiguous: what the question is about. Pieces on both sides of a plane share an entry.
+struct PlanReading
+{
+    int                      solid { -1 };
+    Reading                  reading;
+    bool                     used { false };                    // applying the plan takes this one
+    std::vector<ObjectID>    volumes;                           // that can be read like this
+    std::vector<std::string> pieces;                            // the names of their objects
+    std::vector<std::pair<int, size_t>> places;                 // op and index in Op::readings, for each volume
+};
 struct RefreshPlan
 {
     Level                  level { Level::Silent };             // highest level of all findings
@@ -379,6 +407,7 @@ struct RefreshPlan
     std::vector<PiecePlan> pieces;
     std::vector<ConnectorPlan>    connectors;
     std::vector<DroppedConnector> dropped;
+    std::vector<PlanReading>      readings;                     // the most likely one of each solid first
     std::string            journal;                             // the journal this was planned with
     bool has(Reason reason) const;
     bool can_apply() const { return level < Level::Ask && !pieces.empty(); }
@@ -415,6 +444,11 @@ struct ApplyResult
 };
 // One or two plain sentences for a dialog or a terminal, in English.
 std::string describe(const Finding &finding, const RefreshPlan &plan);
+// The user says which of plan.readings is right. The recipe keeps that for all volumes of the reading, so it is asked
+// once. Other pieces of the same solid can still have a question of their own. Plan again after it. False, and nothing
+// changed, when the reading cannot be chosen or the plan is of another journal.
+bool use_reading(Recipe &recipe, const RefreshPlan &plan, size_t reading);
+std::string describe(const Reading &reading);                  // "cut at x = 18.00 mm, part turned by 180 degrees"
 
 // All pieces or none: when it fails, model and recipe are as before. Changes in a volume: mesh, matrix, paint,
 // source.mesh_offset, part guid when it had another one, ObjectID, convex hull. The volumes in RefreshPlan::dropped

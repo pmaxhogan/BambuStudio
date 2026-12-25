@@ -33,6 +33,45 @@ static std::string size_change(const Finding &finding, const RefreshPlan &plan)
     return "";
 }
 
+std::string describe(const Reading &reading)
+{
+    std::string out;
+    for (const HalfSpace &h : reading.planes) {
+        int axis = 0;
+        h.n.cwiseAbs().maxCoeff(&axis);
+        const double side = h.n[axis] < 0. ? -1. : 1.;
+        out += out.empty() ? "" : " and ";
+        if (std::abs(h.n[axis]) > 0.99999)
+            out += text("%c = %.2f mm", "xyz"[axis], side * h.d);
+        else
+            out += text("%.2f mm along (%.3f, %.3f, %.3f)", side * h.d, side * h.n.x(), side * h.n.y(), side * h.n.z());
+    }
+    out = "cut at " + out;
+    if (reading.turn > 0.05)
+        out += text(", part turned by %.0f degrees", reading.turn);
+    return out;
+}
+
+static std::string readings_of(const Finding &f, const RefreshPlan &plan)
+{
+    constexpr int Most = 4;
+    std::string   out;
+    int           n = 0;
+    // Those of this piece. The first of them is the one that is used.
+    std::vector<std::pair<size_t, const Reading *>> own;
+    for (const PlanReading &r : plan.readings)
+        for (const auto &[op, index] : r.places)
+            if (op == f.op && (own.empty() || std::none_of(own.begin(), own.end(), [&r](const auto &o) { return o.second == &r.reading; })))
+                own.emplace_back(index, &r.reading);
+    std::stable_sort(own.begin(), own.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+    for (const auto &[index, reading] : own)
+        if (++n <= Most)
+            out += (n > 1 ? "; or: " : f.level < Level::Ask ? " Most likely: " : " It could be: ") + describe(*reading);
+    if (n > Most)
+        out += text("; and %d more", n - Most);
+    return out.empty() ? out : out + ".";
+}
+
 std::string describe(const Finding &f, const RefreshPlan &plan)
 {
     const double percent = 100. * f.value;
@@ -53,7 +92,8 @@ std::string describe(const Finding &f, const RefreshPlan &plan)
     case Reason::AnchorNotSupported: return "The cut plane is set to move with the size of the part. That is not supported yet.";
     case Reason::AnchorUndecided: return "The cut plane stays where it was in the CAD file. Please check that this is what you want.";
     case Reason::InferredCut: return "The cut was not recorded. Its plane was read off the pieces.";
-    case Reason::InferredAmbiguous: return "The piece fits the part in several ways, so its cut could be put in the wrong place.";
+    case Reason::InferredAmbiguous: return "The piece fits the part in several ways, so its cut could be put in the wrong place." + readings_of(f, plan);
+    case Reason::ReadingChosen: return "The piece fits the part in several ways, and one of them was chosen.";
     case Reason::StockCutBroken: return "The original cut left a damaged mesh. The refresh repairs it.";
     case Reason::AnotherPart: return text("Only %.0f%% of the surface is near where it was. This may be another part, or it changed a lot.", percent) + size_change(f, plan);
     case Reason::LargeChange: return text("The part changed a lot: only %.0f%% of its surface is near where it was. The cut may no longer suit it.", percent) + size_change(f, plan);
@@ -62,6 +102,7 @@ std::string describe(const Finding &f, const RefreshPlan &plan)
     case Reason::PartMoved: return text("The part moved by %.2f mm in its CAD file.", f.value);
     case Reason::NewBodies: return text("New separate bodies in the file: %.0f.", f.value);
     case Reason::BodyMissing: return text("Bodies that are no longer in the file: %.0f.", f.value);
+    case Reason::BodyNotFound: return "It cannot be told which body of the new file this part is.";
     case Reason::SourceNotClosed: return text("The new part is not closed. Open edges: %.0f.", f.value);
     case Reason::OldSourceMissing: return "The project lost its copy of the old part, so the change could only be judged by the pieces.";
     case Reason::PieceEdited: return "The piece was changed after the cut. A refresh would lose that change.";
