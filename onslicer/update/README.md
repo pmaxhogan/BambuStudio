@@ -70,8 +70,9 @@ changes anything of a printer. `onslicer-updater --version` prints its version a
 - A version that comes up once and later always ends before its main window cannot offer the way back. The old version is
   then still in `.onslicer-update/new`.
 - The folder `.onslicer-update` knows its app by name. When the user renames the app before the new version has lasted
-  two times, another copy in the same folder can be offered the version that the renamed one kept, or remove it. Both
-  copies stay as they are; the renamed one only loses its way back.
+  two times, another copy in the same folder can be offered the version that the renamed one kept, or remove it. Nothing
+  changes in either copy unless the user accepts the offer. Then the other copy is replaced by that version, and its own
+  one is kept. The renamed copy loses its way back in each case.
 - The app must be in a folder that the user can write to.
 
 ## Measured on macOS 27.2, arm64, app signed ad hoc
