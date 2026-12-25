@@ -10,7 +10,7 @@ name: onslicer branch checks
 
 on:
   push:
-    branches: [recut-core, recut-gui, recut-spike, onslicer-tool, fork-shell, fork-handoff]
+    branches: [recut-core, recut-gui, recut-spike, onslicer-tool, fork-shell, fork-handoff, merge-staging, tmp-engine-import]
     paths: ["**", "!**.md", "onslicer/HOOKS.md"]
   workflow_dispatch:
 
