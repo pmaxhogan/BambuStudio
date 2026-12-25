@@ -2,6 +2,10 @@
 # Publish one tested build as a GitHub release with a manifest for the in-app updater.
 #
 #   onslicer/ci/release.sh <folder with the two zips>
+#   onslicer/ci/release.sh --dry-run <folder>
+#       Everything up to the upload, and no change on GitHub. Every full build does this, so
+#       that a check that no package can pass shows before the first release needs it. Also
+#       takes the zip of one system alone, and builds without a number (BUILD 0).
 #
 # Environment: GH_TOKEN, GITHUB_REPOSITORY, SHA, VERSION (upstream's), BUILD (see
 # build-number.sh), PUBLISH.
@@ -19,14 +23,31 @@
 # full releases, so nothing here may ever be marked as a pre-release.
 set -euo pipefail
 
+DRY=false
+if [ "$1" = --dry-run ]; then
+  DRY=true
+  shift
+  # Also for upstream-review.sh: reads go through, everything else is only printed.
+  # shellcheck disable=SC2329
+  gh() {
+    if [ "$1" = api ] && [[ " $* " != *" -f "* && " $* " != *" -X "* ]]; then command gh "$@"; else echo "Dry run: gh $1 $2"; fi
+  }
+  export -f gh
+fi
 dist=$1
 repo=$GITHUB_REPOSITORY
 base="onslicer-$VERSION-b$BUILD"
 tag="onslicer-v$VERSION-b$BUILD"
-[[ $VERSION =~ ^[0-9]{2}(\.[0-9]{2}){3}$ && $BUILD =~ ^[1-9][0-9]*$ ]] ||
-  { echo "::error::Bad version '$VERSION' or build '$BUILD'"; exit 1; }
+if [ "$DRY" = true ] && [ "$BUILD" = 0 ]; then
+  base="onslicer-$VERSION-$(git rev-parse --short=9 "$SHA")" # as in onslicer-build.yml
+elif ! [[ $BUILD =~ ^[1-9][0-9]*$ ]]; then
+  echo "::error::Bad build '$BUILD'"
+  exit 1
+fi
+[[ $VERSION =~ ^[0-9]{2}(\.[0-9]{2}){3}$ ]] || { echo "::error::Bad version '$VERSION'"; exit 1; }
 
-state=$(gh release view "$tag" --repo "$repo" --json isDraft --jq .isDraft 2> /dev/null || true)
+state=""
+[ "$DRY" = true ] || state=$(gh release view "$tag" --repo "$repo" --json isDraft --jq .isDraft 2> /dev/null || true)
 if [ "$state" = false ]; then
   echo "$tag is already published."
   exit 0
@@ -37,14 +58,23 @@ fi
 
 mac="$base-macos-arm64.zip"
 win="$base-windows-x64.zip"
+zips=()
 for file in "$mac" "$win"; do
-  [ -s "$dist/$file" ] || { echo "::error::$file is missing. A release needs both."; exit 1; }
+  if [ -s "$dist/$file" ]; then
+    zips+=("$dist/$file")
+  elif [ "$DRY" = true ]; then
+    echo "Dry run: without $file"
+  else
+    echo "::error::$file is missing. A release needs both."
+    exit 1
+  fi
 done
+[ "${#zips[@]}" -gt 0 ] || { echo "::error::No package of $base in $dist"; exit 1; }
 
 checker="$(dirname "$0")/check-package.py"
-python3 "$checker" openssl "$dist/$mac" "$dist/$win"
+python3 "$checker" openssl "${zips[@]}"
 if git cat-file -e "$SHA:onslicer/update/app.cmake" 2> /dev/null; then
-  python3 "$checker" build "$VERSION" "$BUILD" "$dist/$mac" "$dist/$win"
+  python3 "$checker" build "$VERSION" "$BUILD" "${zips[@]}"
 fi
 previous=$(gh api "repos/$repo/releases/latest" --jq .tag_name 2> /dev/null || true)
 previous_build=0
@@ -56,7 +86,11 @@ stay_draft() {
   DRAFT=true
 }
 if [ "${PUBLISH:-}" != yes ]; then stay_draft "The repository variable ONSLICER_PUBLISH is not \"yes\"."; fi
-if ! python3 "$checker" identity "$dist/$mac" "$dist/$win"; then
+if ! python3 "$checker" identity "${zips[@]}"; then
+  if git cat-file -e "$SHA:onslicer/shell/identity.cmake" 2> /dev/null; then
+    echo "::error::The source has the fork's identity, but the packages do not."
+    exit 1
+  fi
   stay_draft "The packages do not have the fork's identity."
 fi
 public=${previous#onslicer-v}
@@ -78,6 +112,7 @@ notes=$(git log --format='- %s' "$SHA" --stdin <<< "$exclude" | grep -v '^- Merg
 [ -n "$notes" ] || notes="- No changes in the fork's own code."
 
 asset() {
+  if ! [ -s "$dist/$1" ]; then echo null; return; fi # only in a dry run
   jq -n --arg name "$1" --arg url "https://github.com/$repo/releases/download/$tag/$1" \
     --argjson size "$(wc -c < "$dist/$1")" --arg sha256 "$(shasum -a 256 "$dist/$1" | cut -d' ' -f1)" \
     '{name: $name, url: $url, size: $size, sha256: $sha256}'
@@ -103,6 +138,11 @@ The macOS app is not notarized. After a download with a browser: \`xattr -dr com
 
 The Windows app needs Microsoft's Visual C++ runtime. If it does not start and names VCRUNTIME140.dll or MSVCP140.dll, install https://aka.ms/vc14/vc_redist.x64.exe.
 BODY
+if [ "$DRY" = true ]; then
+  cat "$body"
+  echo "Dry run: every check up to the upload passed for ${#zips[@]} of 2 packages. A real run would make $([ "$DRAFT" = true ] && echo "a draft" || echo "a public release")."
+  exit 0
+fi
 # Always a draft first: nobody gets a file that GitHub did not store as we made it.
 gh release create "$tag" "$dist/$mac" "$dist/$win" "$manifest" --repo "$repo" --target "$SHA" \
   --title "Onslicer $VERSION build $BUILD" --notes-file "$body" --draft

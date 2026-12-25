@@ -89,6 +89,9 @@ A release stays a draft, which only the owner sees, until all of these are true:
 The summary of the run says why a release is a draft. Every release starts as a draft and is only published after GitHub
 has stored the same files that were built. If not, the run fails and the draft stays.
 
+Every full build ends with a dry run of the release (`release.sh --dry-run`, job "Dry run of the release"): all checks and the
+manifest, but nothing on GitHub changes. A check that no package can pass turns that build red, not the first real release.
+
 What the package step checks: `check-package.py` (no account names, no build folder, OpenSSL's folders can only be created
 by administrators, the updater has the build number of the manifest), the app and its helpers start, the updater's list of
 files is complete, and on Windows a real HTTPS request.

@@ -2,7 +2,8 @@
 """Look into the two zips of a release before anybody can download them.
 
   check-package.py paths    <zip>...                  no paths with a private account name
-  check-package.py identity <mac.zip> <windows.zip>   the app is Onslicer, not the stock app
+  check-package.py identity <zip>...                  the app is Onslicer, not the stock app
+                                                      ("-macos-" in the name: the Mac app)
   check-package.py openssl  <zip>...                  OpenSSL loads nothing from a folder that
                                                       other accounts can create, and nothing
                                                       names the build folder
@@ -51,9 +52,9 @@ def check_paths(zips):
     return problems
 
 
-def check_identity(mac, windows):
+def check_identity_mac(path):
     problems = []
-    with zipfile.ZipFile(mac) as package:
+    with zipfile.ZipFile(path) as package:
         names = package.namelist()
         apps = {name.split("/")[0] for name in names if not name.startswith("__MACOSX")}
         if apps != {f"{NAME}.app"}:
@@ -71,8 +72,12 @@ def check_identity(mac, windows):
                 problems.append(f"macOS: {key} is {info.get(key)!r}, not {value!r}")
         if "bambustudioopen" in repr(info.get("CFBundleURLTypes")):
             problems.append("macOS: it takes over the links of the stock app")
+    return problems
 
-    with zipfile.ZipFile(windows) as package:
+
+def check_identity_windows(path):
+    problems = []
+    with zipfile.ZipFile(path) as package:
         programs = {name.split("/")[-1].lower(): name for name in package.namelist() if name.lower().endswith(".exe")}
         if "bambu-studio.exe" in programs:
             problems.append("Windows: bambu-studio.exe is in the package")
@@ -128,8 +133,10 @@ def check_build(version, number, zips):
 def main():
     if sys.argv[1:2] == ["paths"] and len(sys.argv) > 2:
         problems = check_paths(sys.argv[2:])
-    elif sys.argv[1:2] == ["identity"] and len(sys.argv) == 4:
-        problems = check_identity(*sys.argv[2:])
+    elif sys.argv[1:2] == ["identity"] and len(sys.argv) > 2:
+        problems = []
+        for path in sys.argv[2:]:
+            problems += check_identity_mac(path) if "-macos-" in path.split("/")[-1] else check_identity_windows(path)
     elif sys.argv[1:2] == ["openssl"] and len(sys.argv) > 2:
         problems = check_openssl(sys.argv[2:])
     elif sys.argv[1:2] == ["build"] and len(sys.argv) > 4:

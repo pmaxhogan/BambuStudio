@@ -94,3 +94,35 @@ jobs:
       ref: ${{ inputs.ref }}
       app: ${{ inputs.app }}
       build_number: ${{ inputs.release && needs.files.outputs.build || '0' }}
+
+  # Everything that the release does up to the upload. In every full build and before the
+  # sync lands a merge, so that no check runs for the first time in a real release.
+  rehearsal:
+    name: Dry run of the release
+    needs: [files, build]
+    if: inputs.app
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          filter: tree:0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          pattern: onslicer-${{ needs.files.outputs.version }}-*.zip
+          merge-multiple: true
+          skip-decompress: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ inputs.ref }}
+          VERSION: ${{ needs.files.outputs.version }}
+          BUILD: ${{ inputs.release && needs.files.outputs.build || '0' }}
+          PUBLISH: ${{ vars.ONSLICER_PUBLISH }}
+        run: |
+          git remote add upstream https://github.com/bambulab/BambuStudio.git
+          git fetch --quiet --no-tags --filter=tree:0 upstream '+refs/tags/v*:refs/tags/v*'
+          onslicer/ci/release.sh --dry-run dist
