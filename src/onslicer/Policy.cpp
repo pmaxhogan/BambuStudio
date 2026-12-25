@@ -140,6 +140,7 @@ const std::map<std::string, std::string> &Findings::default_levels()
             { "project-open", "refuse" },         // a running Bambu Studio has the project open
             { "cut-part", "refuse" },             // a piece of a cut whose cut is not known
             { "cut-record-unreadable", "refuse" },
+            { "connectors-unchecked", "warn" },   // of a cut that was read off the pieces
             { "split-part", "refuse" },           // a body of a mesh that was split, which would become the whole mesh
             { "split-part-left", "warn" },        // the same, but it was not asked for and stays as it is
             { "nested-part", "refuse" },          // components of components
