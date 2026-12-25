@@ -143,7 +143,11 @@ jobs:
       - name: Build
         id: build
         shell: pwsh
-        run: cmake --build build --target tests/onslicer/all -- -k 0
+        run: |
+          # A program that no longer builds must not pass with its version of last time.
+          Get-ChildItem build -Recurse -Filter *.exe |
+            Where-Object { $_.FullName -match "\\tests\\onslicer\\|\\src\\onslicer\\" } | Remove-Item
+          cmake --build build --target tests/onslicer/all -- -k 0
       - name: Note the state of the sources
         if: steps.tree.outputs.cache-hit != 'true'
         shell: bash
@@ -155,7 +159,10 @@ jobs:
           path: build
           key: ${{ steps.vars.outputs.tree }}
 
+      # Also when some did not build: ctest reports those as "Not Run".
       - name: Run the tests
+        id: tests
+        if: "!cancelled() && (steps.build.outcome == 'success' || steps.build.outcome == 'failure')"
         shell: pwsh
         run: |
           $prefix = "$PWD\deps\build\BambuStudio_dep\usr\local"
@@ -164,12 +171,13 @@ jobs:
           $code = $LASTEXITCODE
           Copy-Item build/tests/onslicer/Testing/Temporary/LastTest.log windows-tests.txt
           Get-Content windows-tests.txt
-          $title = $code -eq 0 ? "All tests passed" : "TESTS FAILED (the run is green all the same)"
+          $title = $code -eq 0 ? "All tests passed" : "TESTS FAILED (that alone does not make the run red)"
+          if ("${{ steps.build.outcome }}" -ne "success") { $title = "DID NOT BUILD COMPLETELY. Of the rest: $title" }
           "## $title", '```', ($result -match "tests passed|\*\*\*"), '```' | ForEach-Object { $_ } >> $env:GITHUB_STEP_SUMMARY
           if ($code -ne 0) { "::error::$title, see the summary and the artifact windows-tests" }
           exit 0
       - uses: actions/upload-artifact@v7
-        if: always() && steps.build.outcome == 'success'
+        if: "!cancelled() && steps.tests.outcome == 'success'"
         with:
           name: windows-tests
           path: windows-tests.txt
@@ -177,12 +185,12 @@ jobs:
 
       # Also after failed tests: the program may be fine for a look on a PC.
       - name: Pack onslicer-cli and check it the way a real PC does
-        if: "!cancelled() && steps.build.outcome == 'success' && hashFiles('src/onslicer/CMakeLists.txt') != ''"
+        if: "!cancelled() && steps.tests.outcome == 'success' && hashFiles('build/src/onslicer/onslicer-cli.exe') != ''"
         timeout-minutes: 15
         shell: bash
         run: .ci-tools/onslicer/ci/pack-cli.sh
       - uses: actions/upload-artifact@v7
-        if: "!cancelled() && steps.build.outcome == 'success' && hashFiles('src/onslicer/CMakeLists.txt') != ''"
+        if: "!cancelled() && steps.tests.outcome == 'success' && hashFiles('build/src/onslicer/onslicer-cli.exe') != ''"
         with:
           name: onslicer-cli-windows-x64
           path: cli-artifact
