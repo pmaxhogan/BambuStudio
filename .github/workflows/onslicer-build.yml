@@ -299,6 +299,11 @@ jobs:
           fi
           python ../onslicer/ci/check-package.py paths "../$ZIP"
           python ../onslicer/ci/check-package.py openssl "../$ZIP"
+          if [ -f ../onslicer/update/app.cmake ]; then
+            # release.sh checks this again, on a system that cannot start the updater.
+            version="$(sed -n 's/^set(SLIC3R_VERSION "\(.*\)").*/\1/p' ../version.inc)"
+            python ../onslicer/ci/check-package.py build "$version" "$BUILD_NUMBER" "../$ZIP"
+          fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: inputs.app
