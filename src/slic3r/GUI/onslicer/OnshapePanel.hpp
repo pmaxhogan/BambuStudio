@@ -54,9 +54,14 @@ private:
     void        web_check(const ::Onslicer::HostMessage &message);
     void        select_tab();
 
+    // Tests only, see onslicer/bridge/TESTING.md.
+    void run_test_script();
+    void test_log(const char *who, const std::string &text);
+
     // Runs action on the main thread, unless this panel is gone by then.
     void later(std::function<void()> action);
 
+    std::string                              m_test_script; // file name, empty in normal use
     std::shared_ptr<bool>                    m_alive = std::make_shared<bool>(true);
     std::unique_ptr<::Onslicer::EngineHost> m_engine;
     ::Onslicer::EngineStatus                m_status;

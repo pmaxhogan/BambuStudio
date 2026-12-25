@@ -3,6 +3,7 @@
 #include <boost/filesystem.hpp>
 #include <boost/log/trivial.hpp>
 #include <boost/nowide/cstdlib.hpp>
+#include <boost/nowide/fstream.hpp>
 
 #include <wx/button.h>
 #include <wx/sizer.h>
@@ -25,6 +26,7 @@
 #include "WebCheckDialog.hpp"
 #include "onslicer/shell/LinkFile.hpp"
 #include "onslicer/shell/LocalHttp.hpp"
+#include "onslicer/shell/TestScript.hpp"
 
 namespace Slic3r { namespace GUI { namespace Onslicer {
 
@@ -67,6 +69,10 @@ OnshapePanel::OnshapePanel(wxWindow *parent) : wxPanel(parent), m_timer(this)
     sizer->Add(m_message_panel, 1, wxEXPAND);
     SetSizer(sizer);
     show_text(_L("Starting..."), false);
+
+    const char *test_script = boost::nowide::getenv("ONSLICER_BRIDGE_SCRIPT");
+    if (test_script != nullptr && !uses_normal_settings_folder())
+        m_test_script = test_script;
 
     m_dark = wxGetApp().dark_mode();
     Bind(wxEVT_TIMER, [this](wxTimerEvent &) { on_timer(); });
@@ -221,13 +227,21 @@ void OnshapePanel::on_message(wxWebViewEvent &event)
         BOOST_LOG_TRIVIAL(warning) << "onslicer: message from a page that may not send any";
         return;
     }
-    const HostMessage message = ::Onslicer::parse_host_message(into_u8(event.GetString()));
+    const std::string raw = into_u8(event.GetString());
+    std::string       note;
+    if (!m_test_script.empty() && ::Onslicer::read_test_log(raw, note)) {
+        test_log("test", note);
+        return;
+    }
+    test_log("page", raw);
+    const HostMessage message = ::Onslicer::parse_host_message(raw);
     // Not from inside the web view's own event: an action may show a dialog or replace the page.
     later([this, message] { handle(message); });
 }
 
 void OnshapePanel::send(const nlohmann::json &message)
 {
+    test_log("app ", message.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
     if (m_browser != nullptr)
         WebView::RunScript(m_browser, from_u8(::Onslicer::deliver_script(message)), true);
 }
@@ -251,6 +265,7 @@ void OnshapePanel::handle(const HostMessage &message)
         send(::Onslicer::ready_message(message.id));
         send(::Onslicer::theme_message(m_dark));
         report_project(true);
+        run_test_script();
         return;
     case HostMessage::OpenProject: problem = open_project(message.path); break;
     case HostMessage::SaveTemplate: problem = save_template(message.path); break;
@@ -269,6 +284,31 @@ void OnshapePanel::handle(const HostMessage &message)
     case HostMessage::WebCheck: web_check(message); return;
     }
     answer(message.id, problem.empty(), problem);
+}
+
+// ---- tests ----
+
+void OnshapePanel::run_test_script()
+{
+    static bool done = false; // the page may load again
+    if (m_test_script.empty() || done)
+        return;
+    done = true;
+    boost::nowide::ifstream file(m_test_script, std::ios::binary);
+    if (!file) {
+        test_log("test", "failed: cannot read the script");
+        return;
+    }
+    const std::string script((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    WebView::RunScript(m_browser, from_u8(::Onslicer::wrap_test_script(script)), true);
+}
+
+void OnshapePanel::test_log(const char *who, const std::string &text)
+{
+    if (m_test_script.empty())
+        return;
+    boost::nowide::ofstream file((fs::path(data_dir()) / "log" / "onslicer-bridge.log").string(), std::ios::binary | std::ios::app);
+    file << who << ' ' << text << '\n';
 }
 
 // ---- actions ----
