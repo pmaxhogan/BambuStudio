@@ -3,9 +3,11 @@
 #include "libslic3r/onslicer/RecutStore.hpp"
 
 #include "libslic3r/AppConfig.hpp"
+#include "libslic3r/Format/bbs_3mf.hpp"
 #include "libslic3r/LocalesUtils.hpp"
 #include "libslic3r/onslicer/RecutReload.hpp"
 
+#include "../GLCanvas3D.hpp"
 #include "../GUI.hpp"
 #include "../GUI_App.hpp"
 #include "../GUI_ObjectList.hpp"
@@ -160,6 +162,14 @@ Recut::SourcePath find_source(Plater &plater, const Recut::Journal &journal, con
     return { path, Recut::is_beside(project, path), Recut::is_accepted(path_memory(), journal, solids, path) };
 }
 
+// The paint tools keep triangle numbers of the old mesh, and Brim Ears has undo steps of its own.
+void close_tools(Plater &plater)
+{
+    for (GLCanvas3D *canvas : { plater.canvas3D(), plater.get_view3D_canvas3D() })
+        if (canvas)
+            canvas->get_gizmos_manager().reset_all_states();
+}
+
 // Around a change of meshes: what the assembly view, the bed and the object list need to know.
 class SceneUpdate
 {
@@ -206,6 +216,10 @@ public:
         }
         m_plater.changed_objects(objects);
         for (size_t i : objects) {
+            // As ObjectList::split() does it. Only the current plate notices by itself that its G-code is old.
+            list.notify_instance_updated(int(i));
+            // Restore after a crash takes the meshes from there.
+            Slic3r::save_object_mesh(*model.objects[i]);
             list.update_item_error_icon(int(i), -1);
             list.update_info_items(i);
         }
@@ -225,12 +239,19 @@ void save(Plater &plater, const Recut::Recipe &recipe)
         notify(plater, _u8L("The parts were updated, but the record of their cuts and splits could not be stored in the project. They cannot be reloaded again."), true);
 }
 
-// Puts the plan into the project as one undo step and brings the scene up to date.
-bool apply(Plater &plater, Recut::Recipe &recipe, const Recut::RefreshPlan &plan, const Recut::Options &options)
+// All changes of one reload are one undo step. It ends with `step`.
+void begin(Plater &plater, std::shared_ptr<void> &step)
 {
-    Model &              model = plater.model();
-    SceneUpdate          scene(plater);
-    Plater::TakeSnapshot snapshot(&plater, "Reload from disk");
+    if (!step)
+        step = std::make_shared<Plater::TakeSnapshot>(&plater, "Reload from disk");
+}
+
+// Puts the plan into the project and brings the scene up to date.
+bool apply(Plater &plater, Recut::Recipe &recipe, const Recut::RefreshPlan &plan, const Recut::Options &options, std::shared_ptr<void> &step)
+{
+    Model &     model = plater.model();
+    SceneUpdate scene(plater);
+    begin(plater, step);
     scene.drop_connectors(plan);
     const Recut::ApplyResult result = Recut::apply_refresh(model, recipe, plan, options);
     if (!result.ok) {
@@ -399,36 +420,42 @@ bool can_reload(const Model &model, const Selection &selection)
     return false;
 }
 
+struct Origin
+{
+    Recut::OldPieces old;
+    std::string      path;
+};
+
 // Parts without a record, whose file the project does not know. The user picks the file, and how they were made goes into
-// the record, so that the next reload is a normal one. False when the user gave up, or when nothing was found.
-static bool find_origin(Plater &plater, Recut::Recipe &recipe, const std::vector<const ModelVolume *> &selected)
+// `recipe`, so that the next reload is a normal one. Nothing when the user gave up, or when nothing was found.
+static std::optional<Origin> find_origin(Plater &plater, Recut::Recipe &recipe, const std::vector<const ModelVolume *> &selected)
 {
     const std::string project = project_file(plater);
     const wxString    folder  = project.empty() ? from_u8(wxGetApp().app_config->get_last_dir()) : from_path(boost::filesystem::path(into_path(from_u8(project))).parent_path());
     wxFileDialog      dialog(&plater, _L("Please select the file that this part was made from:"), folder, "", file_wildcards(FT_MODEL), wxFD_OPEN | wxFD_FILE_MUST_EXIST);
     if (dialog.ShowModal() != wxID_OK)
-        return false;
+        return {};
     const std::string           path = into_u8(dialog.GetPath());
     std::optional<wxBusyCursor> wait(std::in_place);
     const auto                  mesh = Recut::read_source(path, mesh_settings());
     if (!mesh) {
         wait.reset();
         show_error(&plater, _L("Reload from:") + " " + from_u8(path) + "\n\n" + _L("The file cannot be read."));
-        return false;
+        return {};
     }
     const Recut::OldPieces old = Recut::adopt_old_pieces(plater.model(), recipe, selected, path, *mesh, Recut::known_paths(path_memory(), project, recipe.journal), refresh_options(),
                                                                Recut::read_link_file(plater.model()).value_or(""));
     if (old.found.empty()) {
         wait.reset();
         show_error(&plater, from_u8(Recut::describe(old)));
-        return false;
+        return {};
     }
     if (!old.doubt.empty()) {
         wait.reset();
         MessageDialog doubt(&plater, from_u8(old.doubt) + "\n\n" + from_u8(old.question), _L("Reload parts"), wxYES_NO | wxNO_DEFAULT | wxICON_WARNING);
         if (doubt.ShowModal() != wxID_YES) {
             Recut::take_back(old);
-            return false;
+            return {};
         }
         wait.emplace();
     }
@@ -442,15 +469,21 @@ static bool find_origin(Plater &plater, Recut::Recipe &recipe, const std::vector
         const std::optional<size_t> reading = ask_reading(plater, choice);
         if (!reading || !Recut::use_reading(recipe, open, *reading)) {
             Recut::take_back(old);
-            return false;
+            return {};
         }
         wait.emplace();
     }
+    return Origin { old, path };
+}
+
+static void store_origin(Plater &plater, Recut::Recipe &recipe, const Origin &origin, std::shared_ptr<void> &step)
+{
+    const auto &[old, path] = origin;
     ensure_id(recipe.journal);
-    Plater::TakeSnapshot snapshot(&plater, "Reload from disk");
+    begin(plater, step);
     if (!Recut::save_recipe(plater.model(), recipe).ok) {
         tell_not_recorded(plater, Recut::cannot_reload(_u8L("the record could not be written.")));
-        return false;
+        return;
     }
     std::vector<int> solids;
     for (int i = 0; i < int(recipe.journal.solids.size()); ++i)
@@ -459,16 +492,19 @@ static bool find_origin(Plater &plater, Recut::Recipe &recipe, const std::vector
     Recut::remember_path(path_memory(), recipe.journal, solids, path);
     plater.set_plater_dirty(true);
     notify(plater, Recut::describe(old));
-    return true;
 }
 
+static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::PiecesFound &found, std::shared_ptr<void> &step);
+
 // True when nothing is left to do for the normal reload. `pieces` gets those that it must not see.
-static bool reload_pieces(Plater &plater, const Selection &selection, std::vector<const ModelVolume *> &pieces)
+static bool reload_pieces(Plater &plater, const Selection &selection, std::vector<const ModelVolume *> &pieces, std::shared_ptr<void> &step)
 {
     Model &model = plater.model();
     if (!can_reload(model, selection))
         return false;
+    std::optional<Origin> origin;
     try {
+        close_tools(plater);
         Recut::Recipe recipe;
         if (Recut::load_recipe(model, recipe) == Recut::LoadStatus::Unreadable)
             return false;
@@ -482,12 +518,29 @@ static bool reload_pieces(Plater &plater, const Selection &selection, std::vecto
                 old.push_back(volume);
         if (!old.empty()) {
             pieces.insert(pieces.end(), old.begin(), old.end());
-            if (!find_origin(plater, recipe, old))
+            origin = find_origin(plater, recipe, old);
+            if (!origin)
                 return true;
         }
-        if (found.volumes.empty())
-            return false;
+        // Whoever cancels a later question gets the project as it was.
+        const bool canceled = !found.volumes.empty() && reload_recorded(plater, recipe, found, step);
+        if (origin && canceled)
+            Recut::take_back(origin->old);
+        else if (origin)
+            store_origin(plater, recipe, *origin, step);
+        return canceled;
+    } catch (const std::exception &e) {
+        BOOST_LOG_TRIVIAL(error) << "recut: reload failed: " << e.what();
+        show_error(&plater, _L("The parts could not be reloaded.") + "\n\n" + from_u8(e.what()));
+        return true;
+    }
+}
 
+// The pieces that the record knows. True when the user canceled, or when it failed. Then nothing was changed.
+static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::PiecesFound &found, std::shared_ptr<void> &step)
+{
+    Model &model = plater.model();
+    try {
         Recut::SourceFiles files;
         Recut::UsedFiles   paths;
         for (const auto &[name, solids] : found.solids) {
@@ -589,7 +642,7 @@ static bool reload_pieces(Plater &plater, const Selection &selection, std::vecto
         const std::string done = Recut::report(plan, recipe, paths);
         wxBusyCursor      wait;
         ensure_id(recipe.journal);
-        if (!apply(plater, recipe, plan, options)) {
+        if (!apply(plater, recipe, plan, options, step)) {
             show_error(&plater, _L("The parts could not be reloaded. Nothing was changed."));
             return true;
         }
@@ -607,10 +660,19 @@ static bool reload_pieces(Plater &plater, const Selection &selection, std::vecto
     }
 }
 
+// Where the normal reload looks, without asking.
+static bool is_file_there(const ModelVolume &volume)
+{
+    namespace fs = boost::filesystem;
+    boost::system::error_code ec;
+    const fs::path            file(volume.source.input_file), object(volume.get_object()->input_file);
+    return fs::exists(file, ec) || (object.has_parent_path() && fs::exists(object.parent_path() / file.filename(), ec));
+}
+
 Reload::Reload(Plater &plater, const Selection &selection) : m_model(plater.model())
 {
     std::vector<const ModelVolume *> pieces;
-    m_done = reload_pieces(plater, selection, pieces);
+    m_done = reload_pieces(plater, selection, pieces, m_step);
     if (m_done || pieces.empty())
         return;
     // The normal reload picks volumes by their input file. A piece has none after the cut, but gets the name of the
@@ -622,6 +684,32 @@ Reload::Reload(Plater &plater, const Selection &selection) : m_model(plater.mode
                     m_hidden.emplace_back(volume, volume->source.input_file);
                     volume->source.input_file.clear();
                 }
+    // What is left of the selection. The undo step must begin before the names are hidden, as it keeps them.
+    std::string missing;
+    bool        more = false;
+    for (const ModelVolume *selected : selected_volumes(m_model, selection)) {
+        if (selected->source.is_from_builtin_objects || !boost::filesystem::path(selected->source.input_file).has_extension())
+            continue;
+        if (is_file_there(*selected)) {
+            more = true;
+            continue;
+        }
+        missing += (missing.empty() ? "" : ", ") + selected->name;
+        for (ModelVolume *volume : selected->get_object()->volumes)
+            if (volume == selected) {
+                m_hidden.emplace_back(volume, volume->source.input_file);
+                volume->source.input_file.clear();
+            }
+    }
+    if (more && !m_step) {
+        for (const auto &[hidden, input_file] : m_hidden)
+            const_cast<ModelVolume *>(hidden)->source.input_file = input_file;
+        begin(plater, m_step);
+        for (const auto &[hidden, input_file] : m_hidden)
+            const_cast<ModelVolume *>(hidden)->source.input_file.clear();
+    }
+    if (!missing.empty())
+        notify(plater, missing + ": " + _u8L("Not reloaded, because the file was not found. Reload this part on its own to select the file."), true);
 }
 
 Reload::~Reload()
@@ -651,6 +739,7 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
         return results;
     };
     try {
+        close_tools(plater);
         std::optional<wxBusyCursor> wait(std::in_place);
         Model &                     model = plater.model();
         Recut::Recipe               recipe;
@@ -751,7 +840,7 @@ std::vector<LinkedVolume> find_link(Plater &plater, const std::string &link)
 {
     Model &               model   = plater.model();
     const Recut::Journal *journal = journal_of(model);
-    return Recut::find_link(model, journal ? *journal : Recut::Journal(), Recut::read_link_file(model).value_or(""), link);
+    return Recut::find_link(model, journal ? *journal : Recut::Journal(), Recut::read_link_file(model).value_or(""), link, model.get_auxiliary_file_temp_path());
 }
 
 bool set_link(Plater &plater, const std::string &entry, const std::vector<size_t> &objects, std::string &error)
@@ -804,8 +893,17 @@ std::shared_ptr<const void> record_for_undo(Model &model)
 void restore_record(Model &model, const std::shared_ptr<const void> &state)
 {
     try {
+        auto       record = [&model] {
+            const Recut::Journal *journal = journal_of(model);
+            return std::make_pair(journal ? model.model_info->metadata_items[Recut::MetadataKey] : std::string(), Recut::read_link_file(model));
+        };
+        const auto before = record();
         if (!Recut::restore_project_state(model, static_cast<const Recut::ProjectState *>(state.get())))
             BOOST_LOG_TRIVIAL(error) << "onslicer: undo could not put back all files";
+        // This step may have changed meshes, see SceneUpdate::finish().
+        if (record() != before)
+            for (ModelObject *object : model.objects)
+                Slic3r::save_object_mesh(*object);
     } catch (const std::exception &e) {
         BOOST_LOG_TRIVIAL(error) << "onslicer: undo could not put back the record: " << e.what();
     }
