@@ -1,6 +1,8 @@
 // plan_refresh() and apply_refresh(): nothing changes before apply, all pieces or none, and a reason for every refusal.
 #include "recut_utils.hpp"
 
+#include "libslic3r/onslicer/RecutReload.hpp"
+
 using namespace RecutTest;
 namespace CR = Slic3r::Recut;
 using CR::Level;
@@ -798,6 +800,17 @@ TEST_CASE("The user picks a reading of an old cut", "[recut][infer][readings]")
     const double area = 20. * 12. - 6. * 4., extra = 4. * 3. * 3.;
     const CR::RefreshPlan likely = CR::plan_refresh(project.model, project.recipe, files);
     REQUIRE(likely.readings.size() == 2);
+    // The app asks, and has the likely one in front.
+    CHECK(CR::question(likely, project.recipe).ask == CR::Ask::Reading);
+    const CR::ReadingChoice pick = CR::reading_choice(likely, project.recipe);
+    INFO(pick.about);
+    CHECK(pick.likely);
+    CHECK(pick.about == "part#0: The cut was not recorded, and the pieces fit the file in 2 ways.");
+    REQUIRE(pick.readings.size() == 2);
+    CHECK(pick.readings[0].first == 0);
+    CHECK(pick.readings[1].first == 1);
+    CHECK(pick.readings[0].second == "cut at x = 18.00 mm");
+    CHECK(pick.readings[1].second == "cut at x = -18.00 mm, part turned by 180 degrees");
     CHECK(knobs(likely)[0] == Approx(12. * area + extra).epsilon(1e-4));
 
     CR::Recipe chosen = project.recipe;
@@ -813,6 +826,8 @@ TEST_CASE("The user picks a reading of an old cut", "[recut][infer][readings]")
         CHECK(plan.has(Reason::ReadingChosen));
         CHECK(plan.has(Reason::InferredCut));
         CHECK(plan.level == Level::Warn);
+        CHECK(CR::question(plan, chosen).ask == CR::Ask::Confirm);
+        CHECK(CR::reading_choice(plan, chosen).readings.empty());
         REQUIRE(plan.pieces.size() == 2);
         // Turned by 180 degrees, the knob is at the end of the long piece.
         CHECK(knobs(plan)[0] == Approx(12. * area).epsilon(1e-4));
@@ -836,6 +851,8 @@ TEST_CASE("The user picks a reading of an old cut", "[recut][infer][readings]")
     const CR::RefreshPlan without = CR::plan_refresh(project.model, old, files);
     CHECK(without.level == Level::Warn);
     CHECK_FALSE(CR::use_reading(old, without, 1));
+    CHECK(CR::reading_choice(without, old).readings.empty()); // so it is not offered, and the warning has to do
+    CHECK(CR::question(without, old).ask == CR::Ask::Confirm);
     CHECK(CR::to_json(old.journal) == before);
 }
 
@@ -863,6 +880,11 @@ TEST_CASE("Nothing is called likely when the part was turned on the plate before
     const auto            finding = std::find_if(plan.findings.begin(), plan.findings.end(), [](const CR::Finding &f) { return f.reason == Reason::InferredAmbiguous; });
     REQUIRE(finding != plan.findings.end());
     CHECK(plan.level == Level::Ask);
+    CHECK(CR::question(plan, project.recipe).ask == CR::Ask::Reading);
+    CHECK_FALSE(CR::reading_choice(plan, project.recipe).likely);
+    CR::Recipe picked = project.recipe;
+    REQUIRE(CR::use_reading(picked, plan, CR::reading_choice(plan, project.recipe).readings[0].first));
+    CHECK(CR::question(CR::plan_refresh(project.model, picked, { { "part#0", part - box({ -5., 1., 11. }, { -3., 2., 13. }) } }), picked).ask == CR::Ask::Confirm);
     const std::string text = CR::describe(*finding, plan);
     INFO(text);
     CHECK(text.find("ikely") == std::string::npos);
