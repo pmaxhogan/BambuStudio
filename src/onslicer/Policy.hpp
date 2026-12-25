@@ -3,6 +3,7 @@
 
 #include "Project.hpp"
 
+#include "libslic3r/onslicer/Json.hpp"
 #include "libslic3r/onslicer/Recut.hpp"
 
 #include <map>
@@ -14,9 +15,8 @@ namespace Onslicer {
 
 using Json = nlohmann::ordered_json;
 
-// For all text that comes from a file or the command line. Discarded when it is not JSON, or nested so deeply that no program
-// writes it: a copy of it could use up the stack.
-Json parse_json(const std::string &text);
+// For all text that comes from a file or the command line. Discarded when it is not JSON, too deep or too long.
+inline Json parse_json(const std::string &text) { return Slic3r::Recut::parse_json<Json>(text); }
 
 // Everything that is a matter of taste. A JSON object with the same names sets it; unknown names are errors.
 struct Policy

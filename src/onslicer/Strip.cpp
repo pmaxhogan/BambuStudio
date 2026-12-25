@@ -5,19 +5,14 @@
 #include "Save.hpp"
 #include "Verify.hpp"
 
+#include "libslic3r/onslicer/RecutStore.hpp"
+
 #include <algorithm>
 #include <boost/algorithm/string.hpp>
 
 namespace Onslicer {
 
-// Whole folders and a prefix, so that what other versions write goes, too.
-static bool is_own_entry(std::string name)
-{
-    std::replace(name.begin(), name.end(), '\\', '/');
-    boost::algorithm::to_lower(name);
-    return boost::algorithm::starts_with(name, "auxiliaries/onshape/") || boost::algorithm::starts_with(name, "auxiliaries/.recut/");
-}
-static bool is_own_metadata(const std::string &key) { return boost::algorithm::istarts_with(key, "Onslicer"); }
+static bool is_own_entry(const std::string &name) { return boost::algorithm::istarts_with(name, "Auxiliaries") && Slic3r::Recut::is_own_auxiliary(name); }
 
 static std::vector<std::string> own_entries(const ZipReader &zip)
 {
@@ -46,7 +41,7 @@ Json strip(const std::string &path, const StripOptions &options)
         entries.push_back(Json{ { "name", name }, { "size", project.zip().size(name) } });
     const std::string &text = project.root_text();
     for (const XmlElement *m : project.root().all("metadata"))
-        if (is_own_metadata(m->value("name"))) {
+        if (Slic3r::Recut::is_own_metadata(m->value("name"))) {
             metadata.push_back(m->value("name"));
             // With the rest of its line.
             Span row = m->whole;
@@ -78,7 +73,7 @@ Json strip(const std::string &path, const StripOptions &options)
                     rewrite_zip(project.zip(), finished, changes);
                     verify_with_loader(finished, describe(project));
                     const Project after(finished);
-                    if (!own_entries(after.zip()).empty() || std::any_of(after.metadata().begin(), after.metadata().end(), [](const Setting &m) { return is_own_metadata(m.key); }))
+                    if (!own_entries(after.zip()).empty() || std::any_of(after.metadata().begin(), after.metadata().end(), [](const Setting &m) { return Slic3r::Recut::is_own_metadata(m.key); }))
                         throw Error("something of Onslicer would be left in the project");
                 },
                 out);

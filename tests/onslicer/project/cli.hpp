@@ -41,6 +41,15 @@ private:
     std::optional<std::string> m_before;
 };
 
+// Null when the result has none with this code.
+inline const Json *finding(const Json &result, const std::string &code)
+{
+    for (const Json &f : result["findings"])
+        if (f["code"] == code)
+            return &f;
+    return nullptr;
+}
+
 struct Run
 {
     int  code;

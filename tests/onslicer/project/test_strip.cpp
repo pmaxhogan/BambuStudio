@@ -97,12 +97,13 @@ TEST_CASE("A stripped project has nothing of ours left, and all the rest", "[ons
 TEST_CASE("Files of others stay, and ours go whatever they are called", "[onslicer][strip]")
 {
     const Folder      folder;
-    const std::string project = changed_project(folder, "p.3mf", { { "Auxiliaries/Others/onshape.txt", "a" }, { "Auxiliaries/Onshape notes.txt", "b" }, { "Auxiliaries/ONSHAPE/later/x.bin", "c" }, { "Auxiliaries/.recut/later.json", "d" } });
+    const std::string project = changed_project(folder, "p.3mf", { { "Auxiliaries/Others/onshape.txt", "a" }, { "Auxiliaries/Onshape notes.txt", "b" }, { "Onshape/other.txt", "e" }, { "Auxiliaries/ONSHAPE/later/x.bin", "c" }, { "Auxiliaries/.recut/later.json", "d" } });
     const Json result = strip(project, {});
     REQUIRE(result["status"] == "written");
     const auto after = contents(project);
     CHECK(after.count("Auxiliaries/Others/onshape.txt") == 1);
     CHECK(after.count("Auxiliaries/Onshape notes.txt") == 1);
+    CHECK(after.count("Onshape/other.txt") == 1);
     CHECK(after.count("Auxiliaries/ONSHAPE/later/x.bin") == 0);
     CHECK(after.count("Auxiliaries/.recut/later.json") == 0);
     CHECK(result["removed"]["entries"].size() == 5);
@@ -166,4 +167,82 @@ TEST_CASE("Text that is nested without end is refused and does not crash", "[ons
 
     CHECK(parse_json("[\"" + deep("[", "", "") + "\\\"[\"]").is_array()); // in a text it is no nesting
     CHECK(parse_json("[1").is_discarded());
+}
+
+// The sample with another record of its cut.
+static std::string changed_record(const Folder &folder, const std::string &name, const std::function<void(Json &)> &change)
+{
+    const std::string from  = sample(folder), out = folder.file(name);
+    const Project     project(from);
+    const std::string &text = project.root_text();
+    TextEdits         edits;
+    for (const XmlElement *m : project.root().all("metadata"))
+        if (m->value("name") == "OnslicerRecut") {
+            Json record = Json::parse(project.metadata("OnslicerRecut"));
+            change(record);
+            edits.replace(m->whole, "<metadata name=\"OnslicerRecut\">" + xml_escape(record.dump()) + "</metadata>");
+        }
+    ZipChanges changes;
+    changes.replace[project.root_entry()] = edits.apply(text);
+    rewrite_zip(project.zip(), out, changes);
+    return out;
+}
+
+TEST_CASE("A record of a cut cannot name files outside of the project", "[onslicer][strip][cli]")
+{
+    const Folder      folder;
+    const std::string part = std::string(ONSLICER_SAMPLE_DIR) + "/part.stl", sub = folder.folder("sub");
+    const std::string file = GENERATE("../part.stl", "..", "..\\part.stl", "sub/../../part.stl", "absolute");
+    const std::string name = file == "absolute" ? folder.file("part.stl") : file;
+    const std::string project = changed_record(folder, "sub/p.3mf", [&name](Json &record) {
+        REQUIRE_FALSE(record["solids"].empty());
+        for (Json &solid : record["solids"])
+            solid["file"] = name;
+    });
+    const std::string hash  = sha256(read_file(project));
+    const auto        calls = [&] {
+        std::vector<std::string> out;
+        const std::string        mesh = folder.stl("part.stl", block({ 0, 0, 0 }, { 40, 30, 20 }));
+        for (const std::vector<std::string> &args : { std::vector<std::string>{ "inspect", project }, { "update", project, "--mesh", mesh, "--when-moved", "stay", "--dry-run" }, { "update", project, "--mesh", mesh, "--when-moved", "stay" } }) {
+            const Run result = run(args, folder);
+            INFO(result.json.dump(1));
+            if (args.front() == "inspect")
+                CHECK(result.code == 0);
+            else {
+                CHECK(result.code == 3);
+                CHECK(result.json["status"] == "refused");
+                CHECK(finding(result.json, "cut-record-unreadable"));
+            }
+            out.push_back(result.json.dump());
+        }
+        return out;
+    };
+    // The same with a file there and without one.
+    const auto without = calls();
+    write_file(folder.file("part.stl"), read_file(part));
+    CHECK(calls() == without);
+    CHECK(sha256(read_file(project)) == hash);
+    CHECK(run({ "strip", project }, folder).code == 0);
+}
+
+TEST_CASE("A record of a cut that is nested without end is refused", "[onslicer][strip][cli]")
+{
+    const Folder      folder;
+    const std::string marker = "NESTED", nested(100000, '['), closed(100000, ']');
+    const std::string shallow = changed_record(folder, "shallow.3mf", [&](Json &record) { record["notes"] = marker; });
+    // Not by the JSON library: it calls itself for each level, too.
+    const Project project(shallow);
+    std::string   text = project.root_text();
+    boost::algorithm::replace_all(text, "&quot;" + marker + "&quot;", nested + closed);
+    REQUIRE(text.find(nested) != std::string::npos);
+    const std::string deep = folder.file("deep.3mf");
+    ZipChanges        changes;
+    changes.replace[project.root_entry()] = text;
+    rewrite_zip(project.zip(), deep, changes);
+    CHECK(run({ "inspect", deep }, folder).code == 0);
+    const Run update = run({ "update", deep, "--mesh", folder.stl("part.stl", block({ 0, 0, 0 }, { 40, 30, 20 })) }, folder);
+    INFO(update.json.dump(1));
+    CHECK(update.code == 3);
+    CHECK(finding(update.json, "cut-record-unreadable"));
+    CHECK(run({ "strip", deep }, folder).code == 0);
 }
