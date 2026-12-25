@@ -65,11 +65,12 @@ void WebCheckDialog::finish(const std::string &value)
     if (!m_done)
         return;
     m_timer.Stop();
-    const Done done = std::move(m_done);
+    const Done        done       = std::move(m_done);
+    const std::string user_agent = m_browser == nullptr ? std::string() : into_u8(m_browser->GetUserAgent());
     m_done          = nullptr;
     Hide();
     Destroy();
-    done(value);
+    done(value, user_agent);
 }
 
 }}} // namespace Slic3r::GUI::Onslicer
