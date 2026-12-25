@@ -17,6 +17,7 @@ void save_project(const SaveTarget &to, const std::function<void(const std::stri
     const std::string target   = in_place ? fs::canonical(to.project).string() : to.output;
     if (!in_place && fs::exists(target))
         throw Error("the output file exists already");
+    remove_leftovers(target, to.backup_folder);
     const std::string finished = temporary_name(target);
     try {
         make(finished);
@@ -31,7 +32,7 @@ void save_project(const SaveTarget &to, const std::function<void(const std::stri
             options.keep_backups   = to.keep_backups;
             out["backup"]          = replace_project(finished, target, to.sha256, options);
         } else
-            fs::rename(finished, target);
+            place_new_project(finished, target);
         out["output"]       = target;
         out["sha256_after"] = hash;
         out["status"]       = "written";

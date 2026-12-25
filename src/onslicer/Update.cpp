@@ -233,12 +233,15 @@ public:
             // Also in a dry run, so that everything that can go wrong does.
             target().check_paths();
             write_entries();
+            drop_same_entries();
             out["new_parts"] = m_new_parts;
             out["added"]    = m_new.empty() ? Json::array() : new_objects_json(m_new, m_places, *m_grid);
             out["findings"] = m_findings.json();
             out["entries"]  = entries_json();
             if (m_findings.refused())
                 out["status"] = "refused";
+            else if (!changed && m_zip.empty())
+                out["status"] = "unchanged"; // and no backup, or calls that do nothing would push out the real ones
             else if (m_options.dry_run)
                 out["status"] = "planned";
             else
@@ -260,7 +263,7 @@ private:
         if (r.part.empty())
             return is_source_of(source.name, o.parts[part]);
         if (r.part.rfind("guid:", 0) == 0)
-            return boost::algorithm::iequals(o.parts[part].uuid, r.part.substr(5));
+            return !o.parts[part].uuid.empty() && boost::algorithm::iequals(o.parts[part].uuid, r.part.substr(5));
         if (r.part.rfind("part:", 0) == 0)
             return r.part.substr(5) == std::to_string(o.id) + "/" + std::to_string(part);
         return o.parts[part].name == r.part;
@@ -1510,7 +1513,7 @@ private:
                 for (const Instance &i : object(o).instances)
                     plates.insert(i.plate);
             if (!c.cut && m_policy.embed_sources && link_of(c) < 0 && !m_options.extras.auxiliaries.count(SourcesFolder.substr(12) + c.source->name))
-                m_zip.add[SourcesFolder + c.source->name] = read_file(c.source_path);
+                embed_source(c.source->name, c.source_path);
             if (!c.write_mesh)
                 continue;
             Span              whole, content;
@@ -1559,6 +1562,9 @@ private:
             extras->add_metadata(m_project.root_text(), m_project.root(), m_root_edits);
         cut_record.add_to(m_zip);
         m_zip.remove.insert(m_zip.remove.end(), m_cuts.removed.begin(), m_cuts.removed.end());
+        for (const std::string &other : m_other_spellings)
+            if (std::find(m_zip.remove.begin(), m_zip.remove.end(), other) == m_zip.remove.end())
+                m_zip.remove.push_back(other);
         given.add_to(m_zip);
         if (!m_root_edits.empty())
             m_zip.replace[real_name(m_project.root_entry())] = m_root_edits.apply(m_project.root_text());
@@ -1567,6 +1573,27 @@ private:
         for (const int plate : plates)
             if (m_project.zip().has("Metadata/plate_" + std::to_string(plate) + ".png"))
                 m_findings.add("stale-thumbnails", "the pictures show the old part until the project is saved in the app", Json{ { "plate", plate } });
+    }
+
+    // What the project has already. Link data can have other line breaks.
+    void drop_same_entries()
+    {
+        const auto drop = [this](std::map<std::string, std::string> &entries) {
+            for (auto it = entries.begin(); it != entries.end();) {
+                bool same = m_project.zip().has(it->first) && real_name(it->first) == it->first;
+                if (same) {
+                    const std::string before = m_project.zip().read(it->first);
+                    same                     = before == it->second;
+                    if (!same && it->first == LinkDataEntry) {
+                        const Json a = parse_json(before), b = parse_json(it->second);
+                        same = !a.is_discarded() && !b.is_discarded() && a == b;
+                    }
+                }
+                it = same ? entries.erase(it) : std::next(it);
+            }
+        };
+        drop(m_zip.replace);
+        drop(m_zip.add);
     }
 
     std::map<MeshKey, size_t> dropped_meshes() const
@@ -1690,6 +1717,17 @@ private:
         for (const std::string &entry : m_project.zip().names())
             if (entry.size() > SourcesFolder.size() && boost::algorithm::istarts_with(entry, SourcesFolder) && entry.back() != '/' && !is_needed(entry))
                 m_zip.remove.push_back(entry);
+    }
+
+    // For a part without a link. The name can differ from the one in the archive in upper and lower case, and then the old
+    // file must not stay beside the new one.
+    void embed_source(const std::string &name, const std::string &path)
+    {
+        const std::string entry = real_name(SourcesFolder + name);
+        m_zip.add[entry]        = read_file(path);
+        for (const std::string &other : m_project.zip().names())
+            if (other != entry && boost::algorithm::iequals(other, entry))
+                m_other_spellings.push_back(other);
     }
 
     // As it is spelled in the archive.
@@ -1836,6 +1874,7 @@ private:
     TextEdits                    m_root_edits, m_config_edits;
     std::set<const XmlElement *> m_edited_blocks, m_edited_guids;
     ZipChanges                   m_zip;
+    std::vector<std::string>     m_other_spellings; // of files that get a new version
     Json                         m_moved = Json::array(); // what somebody has to decide
     bool                         m_refused_either_way = false;
     std::vector<std::vector<Transform3d>> m_instances; // object, copy: where it will be

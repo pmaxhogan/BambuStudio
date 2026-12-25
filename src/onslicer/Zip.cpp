@@ -71,6 +71,9 @@ std::string ZipReader::read(const std::string &name) const
     mz_zip_archive_file_stat stat;
     if (!mz_zip_reader_file_stat(zip(m_zip), mz_uint(index), &stat))
         throw Error("cannot read the entry " + name);
+    // Deflate makes nothing smaller than 1/1032. A file that says otherwise would use up the memory before it is found out.
+    if (stat.m_comp_size > m_data.size() || stat.m_uncomp_size / 1100 > stat.m_comp_size)
+        throw Error("the archive is damaged at the entry " + name);
     std::string out(size_t(stat.m_uncomp_size), '\0');
     if (!out.empty() && !mz_zip_reader_extract_to_mem(zip(m_zip), mz_uint(index), out.data(), out.size(), 0))
         throw Error("cannot unpack the entry " + name);
