@@ -24,6 +24,12 @@ in the settings folder.
 | src/CMakeLists.txt | - | `add_subdirectory(onslicer)` | Builds onslicer-cli, the tool for projects that are not open. After add_subdirectory(libslic3r). |
 | src/libslic3r/CMakeLists.txt | - | `include(onslicer/sources.cmake)` | Adds src/libslic3r/onslicer to the library. Before add_library(). |
 | src/libslic3r/Model.cpp | Model::get_backup_path | one line that adds a number to the name of the folder | The name has the time in seconds only. Two new projects in one second got one folder, while another thread was still removing it: "Directory not empty", and at the start a crash in the box with that message. Measured: 63 to 94 failures in 300 tries, 0 with this line. Test: tests/onslicer/model. Drop it when upstream fixes this. |
+| src/libslic3r/Preset.cpp | Preset::save, save_info, remove_files | `if (!this->is_project_embedded && !Onslicer::may_change_preset(...)) return ...;` first | In shared mode the presets are the official app's files. What the app does by itself must not change or delete one; what the user does may, after a copy was kept. Every write of a preset file goes through these three. |
+| src/libslic3r/Preset.cpp | PresetCollection::load_presets | `namespace fs = Onslicer::preset_fs;` first | Upstream deletes a preset that it cannot read. From here on `fs::remove` asks first. |
+| src/libslic3r/Preset.cpp | PresetCollection::load_presets | `if (!preset.loaded && Onslicer::presets_shared()) continue;` above `presets_loaded.emplace_back(preset);` | The file stays now, so do not list it with wrong values. |
+| src/libslic3r/Preset.cpp | PresetCollection::clone_presets, save_current_preset, delete_current_preset, delete_preset | `const Onslicer::PresetEdit edit;` first | Marks what the user does to a preset. |
+| src/libslic3r/PresetBundle.cpp | PresetBundle::import_json_presets | `const Onslicer::PresetEdit edit;` first | The same, for an import. |
+| src/libslic3r/PresetBundle.cpp | PresetBundle::remove_user_presets_directory | `if (Onslicer::presets_shared()) return;` first | Nothing calls it today. It would delete a whole preset folder. |
 | src/libslic3r/libslic3r.h | - | `SLIC3R_APP_FULL_NAME "Onslicer"` | Name in dialog titles and the About box. SLIC3R_APP_NAME and SLIC3R_APP_KEY stay, because project files and G-code depend on them. |
 | src/libslic3r/utils.cpp | user_path_layout | `Onslicer/user` in the macOS and Windows folder names | The log masks the user id by its position in the path. |
 | src/slic3r/CMakeLists.txt | - | `include(GUI/onslicer/sources.cmake)` | Adds src/slic3r/GUI/onslicer to the GUI library. Before add_library(). |
@@ -37,6 +43,7 @@ in the settings folder.
 | src/slic3r/GUI/GUI_App.cpp | is_associate_files, associate_files, disassociate_files | program id ` Onslicer.1`, description `Onslicer` | Windows: the fork must not take over or delete the stock app's registration. |
 | src/slic3r/GUI/GUI_App.cpp | GUI_App::get_extra_header | `ONSLICER_CLIENT_NAME` | X-BBL-Client-Name names the fork, not the official client. |
 | src/slic3r/GUI/Gizmos/GLGizmoAdvancedCut.cpp | GLGizmoAdvancedCut::perform_cut | `Onslicer::note_cut(...)` | Before apply_connectors_in_model(), which uses up the connectors. Only the gizmo knows the plane, the groove and the connectors. |
+| src/slic3r/GUI/HintNotification.cpp | write_used_binary, read_used_binary | without `/ "user"` | The list of hints that were shown is not a preset. It must not go into the shared folder. |
 | src/slic3r/GUI/InstanceCheck.cpp | EnumWindowsProc | `L"Onslicer"` | Windows: finds the running copy by window title. Goes with the next row. |
 | src/slic3r/GUI/KBShortcutsDialog.cpp | KBShortcutsDialog::fill_shortcuts | text of Cmd/Ctrl+Shift+G | The shortcut sends the plate and does not print. The filament sync does not pass here. |
 | src/slic3r/GUI/MainFrame.cpp | MainFrame::create_side_tools | button text, and `return Onslicer::show_send_menu(...)` in front of the upstream menu | Text and menu of the print button. The upstream menu stays below and is not reached. The filament sync does not pass here. |
@@ -45,9 +52,9 @@ in the settings folder.
 | src/slic3r/GUI/MainFrame.cpp | MainFrame::show_sync_dialog | `if (Onslicer::presets_are_shared()) return;` | Do not offer that sync after a sign-in. |
 | src/slic3r/GUI/MainFrame.cpp | MainFrame::update_title | `" - Onslicer"` | Windows: window title. |
 | src/slic3r/GUI/MainFrame.cpp | MainFrame::init_tabpanel | `Onslicer::add_onshape_tab(m_tabpanel);` | The Onshape tab. After the last upstream tab, because upstream finds its tabs by position. |
-| src/slic3r/GUI/Plater.cpp | Plater::priv::on_action_print_plate | `return Onslicer::send_to(q, false);` first | Upstream opens the print dialog for the current plate. Also reached with Cmd/Ctrl+Shift+G and from the Helio notes. The filament sync does not pass here. |
-| src/slic3r/GUI/Plater.cpp | Plater::priv::on_action_print_all | `return Onslicer::send_to(q, true);` first | Upstream opens the print dialog for all plates. The filament sync does not pass here. |
-| src/slic3r/GUI/Plater.cpp | Plater::priv::on_action_send_to_printer | `return Onslicer::send_to(q, isall);` first | "Send" and "Send all": upstream uploads to the printer's storage. The filament sync does not pass here. |
+| src/slic3r/GUI/Plater.cpp | Plater::priv::on_action_print_plate | `return Onslicer::send_to(q, false);` right after `check_send_print_version_policy()` | Upstream opens the print dialog for the current plate. Also reached with Cmd/Ctrl+Shift+G and from the Helio notes. The filament sync does not pass here. |
+| src/slic3r/GUI/Plater.cpp | Plater::priv::on_action_print_all | `return Onslicer::send_to(q, true);` right after `check_send_print_version_policy()` | Upstream opens the print dialog for all plates. The filament sync does not pass here. |
+| src/slic3r/GUI/Plater.cpp | Plater::priv::on_action_send_to_printer | `return Onslicer::send_to(q, isall);` right after `check_send_print_version_policy()` | "Send" and "Send all": upstream uploads to the printer's storage. The filament sync does not pass here. |
 | src/slic3r/GUI/Plater.cpp | Plater::priv::on_action_send_to_multi_machine | `return Onslicer::send_to(q, false);` first | Upstream prints on several printers. The filament sync does not pass here. |
 | src/slic3r/GUI/Plater.cpp | Plater::send_gcode_legacy | `return Onslicer::send_to(this, false);` first | Upstream uploads to a print server of another vendor. The filament sync does not pass here. |
 | src/slic3r/GUI/Plater.cpp | Plater::priv::on_action_print_plate_from_sdcard | `return Onslicer::explain_no_print(q);` first | Upstream prints a file that is on the printer. The filament sync does not pass here. |
@@ -56,7 +63,7 @@ in the settings folder.
 | src/slic3r/GUI/Plater.cpp | Plater::priv::can_reload_from_disk | `if (Onslicer::can_reload(model, get_selection())) return true;` | First line. Upstream turns the menu item off for cut objects. |
 | src/slic3r/GUI/Plater.cpp | Plater::apply_cut_object_to_model | `Onslicer::record_cut(*this, obj_idx, cut_objects);` | First line, because the function then deletes the object that was cut. |
 | src/slic3r/GUI/Plater.cpp | Plater::export_3mf | `if (!(strategy & SaveStrategy::Backup)) Onslicer::before_save(p->model);` | Above `publish(p->model, strategy);`. Leaves out old mesh files, so that a project does not grow with every update. |
-| src/slic3r/GUI/Plater.cpp | Plater::priv::take_snapshot | `snapshot_data.onslicer_record = Onslicer::record_for_undo(model);` | Below `UndoRedo::SnapshotData snapshot_data;`. Each snapshot keeps the record of its time. |
+| src/slic3r/GUI/Plater.cpp | Plater::priv::take_snapshot | `snapshot_data.onslicer_record = Onslicer::record_for_undo(model);` | Below `UndoRedo::SnapshotData snapshot_data;`. Each snapshot keeps the record of its time. This lists the folder with the mesh files and reads link.json at every snapshot. |
 | src/slic3r/GUI/Plater.cpp | Plater::priv::undo_redo_to(iterator) | `top_snapshot_data.onslicer_record = Onslicer::record_for_undo(model);` | Below `UndoRedo::SnapshotData top_snapshot_data;`. For redo. Not in the function of the same shape for the assembly view, which has a model of its own. |
 | src/slic3r/GUI/Plater.cpp | Plater::priv::undo_redo_to(iterator) | `Onslicer::restore_record(model, snapshot_copy.snapshot_data.onslicer_record);` | First line after the jump succeeded. |
 | src/slic3r/GUI/Preferences.cpp | PreferencesDialog::create_general_tab | group "Onslicer" with the row "Send sliced plates to" | Choice of the target app. The filament sync does not pass here. |
@@ -72,7 +79,6 @@ in the settings folder.
 | src/slic3r/Utils/PrintHost.cpp | PrintHostJobQueue::enqueue | `if (Onslicer::refuse_print("PrintHostJobQueue::enqueue")) return;` first | Second lock against uploads to a print server of another vendor. The filament sync does not pass here. |
 | src/slic3r/Utils/Process.cpp | start_new_slicer_or_gcodeviewer | `"onslicer.exe"`; on macOS the line that set the file name to `BambuStudio` is gone | "New window" must start this app under whatever name it is packaged. |
 | src/slic3r/Utils/UndoRedo.hpp | SnapshotData | `std::shared_ptr<const void> onslicer_record;` | The record of cuts, link.json and their mesh files are not part of undo. |
-| src/slic3r/Utils/UndoRedo.hpp | SnapshotData | `std::shared_ptr<const std::string> onslicer_record;` | The record of cuts is in the metadata of the model, which is not part of undo. |
 | tests/CMakeLists.txt | - | `add_subdirectory(onslicer)` | Tests of the fork's code. |
 | tests/CMakeLists.txt | - | `target_link_options(test_common INTERFACE "LINKER:-dead_strip")` on macOS | Without it the headless tests do not link on macOS. |
 | tests/CMakeLists.txt | - | `target_link_libraries(test_common INTERFACE bcrypt)` on Windows | The id of a new part comes from the Windows random generator. Without the library, `/FORCE:UNRESOLVED` links it to address 0 and every test that makes a part crashes. |

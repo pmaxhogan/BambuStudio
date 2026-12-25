@@ -9,7 +9,8 @@
 //   - app settings: every start copies the settings that changed in the stock app since the last start.
 // Everything else is separate in both modes: network plugin, sign-in, system profiles, caches, logs, backups.
 // So the fork cannot install, update or remove the stock app's plugin and cannot sign the stock app out: it
-// never has a path to those files. Nothing in the stock app's folder is written except user presets.
+// never has a path to those files. Nothing in the stock app's folder is written except user presets, and of those only
+// the ones that the user makes, saves or deletes in the fork: src/libslic3r/onslicer/SharedPresets.hpp.
 
 #include <map>
 #include <string>
@@ -60,6 +61,9 @@ std::string prepare_settings_folder(const std::string &upstream_default);
 
 // After prepare_settings_folder(): the folder below user/ with the shared presets, or empty when not shared.
 const std::string &shared_preset_folder();
+
+// After prepare_settings_folder(): does <own>/user lead to the stock app's folder? Also true when removing the link failed.
+bool presets_are_linked();
 
 } // namespace Onslicer
 

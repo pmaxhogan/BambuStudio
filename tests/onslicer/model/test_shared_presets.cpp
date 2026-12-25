@@ -1,0 +1,148 @@
+#include <catch2/catch.hpp>
+
+#include <boost/filesystem.hpp>
+#include <boost/filesystem/fstream.hpp>
+
+#include <iterator>
+#include <map>
+#include <vector>
+
+#include "libslic3r/PresetBundle.hpp"
+#include "libslic3r/Utils.hpp"
+#include "libslic3r/onslicer/SharedPresets.hpp"
+
+using namespace Slic3r;
+namespace fs = boost::filesystem;
+
+namespace {
+
+// Name, content and time of everything below a folder.
+std::map<std::string, std::string> look(const fs::path &folder)
+{
+    std::map<std::string, std::string> out;
+    for (const fs::directory_entry &entry : fs::recursive_directory_iterator(folder)) {
+        const std::string name = entry.path().lexically_relative(folder).generic_string();
+        if (fs::is_directory(entry.path())) {
+            out[name] = "folder";
+            continue;
+        }
+        fs::ifstream in(entry.path(), std::ios::binary);
+        out[name] = std::to_string(fs::last_write_time(entry.path())) + " " + std::string((std::istreambuf_iterator<char>(in)), {});
+    }
+    return out;
+}
+
+struct UserFolder
+{
+    fs::path    root   = fs::temp_directory_path() / fs::unique_path("onslicer-presets-%%%%%%%%");
+    fs::path    user   = root / "user";
+    std::string before = data_dir();
+
+    UserFolder()
+    {
+        for (const char *type : { "filament", "machine", "process" })
+            fs::create_directories(user / "default" / type);
+        set_data_dir(root.string());
+        // What the official app may have there: a file that it is still writing, one with a structure that this version does
+        // not know, one of a much newer version, and two that upstream rewrites while it loads them (a filament without
+        // printers, and an .info file without a time).
+        write("filament/half.json", "{\"type\": \"filament\", \"name\": \"half\", \"version\": \"2.9.0.0\", \"nozzle_tempe");
+        write("filament/half.info", "sync_info = \nuser_id = 1\nsetting_id = a\nbase_id = b\nupdated_time = 5\n");
+        write("filament/empty.json", "");
+        write("filament/new structure.json", "{\"type\": \"filament\", \"name\": \"new structure\", \"from\": \"User\", \"version\": \"2.10.0.0\", "
+                                             "\"nozzle_temperature\": {\"left\": [\"220\"]}, \"inherits\": \"\"}");
+        write("filament/new type.json", "{\"type\": \"filament\", \"name\": {\"en\": \"new type\"}, \"version\": 3, \"inherits\": \"\"}");
+        write("process/new structure.json", "[{\"type\": \"process\", \"layers\": 3}]");
+        write("filament/far future.json", "{\"type\": \"filament\", \"name\": \"far future\", \"from\": \"User\", \"version\": \"99.0.0.0\", \"inherits\": \"\"}");
+        write("filament/Mine @Some Printer.json", "{\"type\": \"filament\", \"name\": \"Mine @Some Printer\", \"from\": \"User\", \"version\": \"2.9.0.0\", "
+                                                  "\"filament_id\": \"P1\", \"inherits\": \"\", \"filament_settings_id\": [\"Mine @Some Printer\"], \"nozzle_temperature\": [\"221\"]}");
+        write("filament/Mine @Some Printer.info", "sync_info = \nuser_id = 1\nsetting_id = c\nbase_id = \nupdated_time = 0\n");
+    }
+    ~UserFolder()
+    {
+        Onslicer::set_presets_shared(false);
+        set_data_dir(before);
+        boost::system::error_code ec;
+        fs::remove_all(root, ec);
+    }
+    void write(const std::string &name, const std::string &text)
+    {
+        fs::ofstream(user / "default" / name, std::ios::binary) << text;
+        fs::last_write_time(user / "default" / name, 1700000000);
+    }
+};
+
+} // namespace
+
+TEST_CASE("Loading presets leaves the official app's folder as it is", "[presets]")
+{
+    UserFolder folder;
+    const auto before = look(folder.user);
+    Onslicer::set_presets_shared(true);
+    PresetBundle bundle;
+    CHECK_NOTHROW(bundle.load_user_presets("default", ForwardCompatibilitySubstitutionRule::EnableSilent));
+    CHECK(look(folder.user) == before);
+
+    // The good one is there. The others are not there with wrong values.
+    const Preset *mine = bundle.filaments.find_preset("Mine @Some Printer", false);
+    REQUIRE(mine != nullptr);
+    CHECK(mine->config.opt_serialize("nozzle_temperature") == "221");
+    for (const char *name : { "half", "empty", "new type", "far future" })
+        CHECK(bundle.filaments.find_preset(name, false) == nullptr);
+    CHECK(bundle.prints.find_preset("new structure", false) == nullptr);
+
+    // Other things that upstream does by itself, after a sign-in, a sign-out or a sync.
+    bundle.filaments.set_sync_info_and_save("Mine @Some Printer", "other id", "update", 7);
+    bundle.remove_user_presets_directory("default");
+    bundle.filaments.reset(true);
+    CHECK(look(folder.user) == before);
+}
+
+TEST_CASE("Without shared presets upstream's behaviour stays, so the test above tests something", "[presets]")
+{
+    UserFolder   folder;
+    PresetBundle bundle;
+    bundle.load_user_presets("default", ForwardCompatibilitySubstitutionRule::EnableSilent);
+    const auto after = look(folder.user);
+    CHECK(after.count("default/filament/half.json") == 0);
+    CHECK(after.count("default/filament/half.info") == 0);
+    CHECK(after.count("default/filament/new type.json") == 0);
+    CHECK(after.at("default/filament/Mine @Some Printer.json").find("compatible_printers") != std::string::npos);
+}
+
+TEST_CASE("What the user does to a shared preset happens, and the old file is kept", "[presets]")
+{
+    UserFolder folder;
+    Onslicer::set_presets_shared(true);
+    PresetBundle bundle;
+    bundle.load_user_presets("default", ForwardCompatibilitySubstitutionRule::EnableSilent);
+    const auto before = look(folder.user);
+
+    REQUIRE(bundle.filaments.select_preset_by_name("Mine @Some Printer", true));
+    bundle.filaments.get_edited_preset().config.set_deserialize_strict("nozzle_temperature", "233");
+    bundle.filaments.save_current_preset("Mine @Some Printer");
+    auto after = look(folder.user);
+    CHECK(after.at("default/filament/Mine @Some Printer.json").find("233") != std::string::npos);
+
+    // It stays the official app's file: no change without the user, and a copy before each change.
+    after = look(folder.user);
+    bundle.filaments.set_sync_info_and_save("Mine @Some Printer", "other id", "update", 7);
+    CHECK(look(folder.user) == after);
+
+    // A new one is the fork's own in this session.
+    bundle.filaments.save_current_preset("New one @Some Printer");
+    CHECK(fs::exists(folder.user / "default/filament/New one @Some Printer.json"));
+    CHECK(bundle.filaments.delete_current_preset());
+    CHECK_FALSE(fs::exists(folder.user / "default/filament/New one @Some Printer.json"));
+
+    CHECK(bundle.filaments.delete_preset("Mine @Some Printer"));
+    after = look(folder.user);
+    CHECK(after.count("default/filament/Mine @Some Printer.json") == 0);
+    CHECK(after.at("default/filament/half.json") == before.at("default/filament/half.json"));
+
+    std::vector<std::string> kept;
+    for (const auto &[name, text] : look(folder.root / "onslicer/replaced-presets"))
+        if (fs::path(name).filename() == "Mine @Some Printer.json")
+            kept.push_back(text.find("221") != std::string::npos ? "221" : text.find("233") != std::string::npos ? "233" : "other");
+    CHECK(kept == std::vector<std::string>{ "221", "233" });
+}
