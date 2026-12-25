@@ -6,6 +6,8 @@
 #include <boost/filesystem/fstream.hpp>
 
 #include <iterator>
+#include <set>
+#include <string>
 
 using Slic3r::Onslicer::own_user_agent;
 
@@ -42,4 +44,22 @@ TEST_CASE("Every web view passes the place where the name is set", "[user_agent]
     // The classes of upstream that have the function come first: the hook would rename them.
     CHECK(text.find("bool SetUserAgent(", hook) == std::string::npos);
     CHECK(text.find("BBL-") > hook);
+}
+
+// Windows keeps the data of a web view in a folder that the maker of the view chooses. new_web_view() and WebView.cpp name
+// the one of the fork.
+TEST_CASE("Web views are made in two places only", "[webdata][hooks]")
+{
+    namespace fs = boost::filesystem;
+    std::set<std::string> places;
+    for (const fs::directory_entry &entry : fs::recursive_directory_iterator(fs::path(ONSLICER_SOURCE_DIR) / "src/slic3r")) {
+        const std::string type = entry.path().extension().string();
+        if (type != ".cpp" && type != ".mm")
+            continue;
+        fs::ifstream      in(entry.path(), std::ios::binary);
+        const std::string text((std::istreambuf_iterator<char>(in)), {});
+        if (text.find("wxWebView::New(") != std::string::npos)
+            places.insert(entry.path().filename().string());
+    }
+    CHECK(places == std::set<std::string>{ "OwnTraces.cpp", "WebView.cpp" });
 }
