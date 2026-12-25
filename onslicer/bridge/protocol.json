@@ -30,7 +30,14 @@
     },
     "host.reloadLinked": {
       "projectPath": "absolute path of the project the updates are for",
-      "updates": [{ "linkId": "l_...", "oldFile": "absolute path", "newFile": "absolute path, same file name as the part in the project" }]
+      "updates": [{ "linkId": "l_...", "oldFile": "absolute path of the mesh the part was made from, or null", "newFile": "absolute path, same file name as the part in the project", "link": { "note": "the complete new entry for links[] in link.json" } }],
+      "note": "For the open project. host.result says that the message was accepted; host.applyResult follows. Whoever swaps the mesh sets fp, cad_center and src_entry in the entry."
+    },
+    "host.addParts": {
+      "projectPath": "absolute path of the open project",
+      "parts": [{ "file": "absolute path of a mesh beside the project", "copies": 1, "link": { "note": "the entry for links[] in link.json" } }],
+      "oneObject": "name of one object that gets all files as parts, or null for one object per file",
+      "note": "Ends with host.applyResult, as host.reloadLinked does."
     },
     "host.notify": { "level": "info | warning | error", "title": "text", "text": "text" },
     "host.focus": {},

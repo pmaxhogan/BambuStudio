@@ -200,6 +200,7 @@ void OnshapePanel::report_project(bool always)
     m_project_id    = id;
     m_project_dirty = dirty;
     send(::Onslicer::project_changed_message(path, id, dirty));
+    tell(m_updates.opened(path));
 }
 
 // ---- page ----
@@ -253,13 +254,18 @@ void OnshapePanel::handle(const HostMessage &message)
         return;
     case HostMessage::OpenProject: problem = open_project(message.path); break;
     case HostMessage::SaveTemplate: problem = save_template(message.path); break;
-    case HostMessage::ReloadLinked: reload_linked(message); return;
+    // Not in the methods that ready_message() lists.
+    case HostMessage::ReloadLinked: problem = "This version of the app cannot update parts yet."; break;
+    case HostMessage::AddParts: problem = "This version of the app cannot add parts yet."; break;
     case HostMessage::Notify: notify(message.level, message.title, message.text); break;
     case HostMessage::Focus:
         select_tab();
         wxGetApp().plater()->bring_instance_forward();
         break;
-    case HostMessage::UpdatesAvailable: show_update_count(message.count); break;
+    case HostMessage::UpdatesAvailable:
+        tell(m_updates.counted(message.count, message.projects));
+        show_update_count();
+        break;
     case HostMessage::WebCheck: web_check(message); return;
     }
     answer(message.id, problem.empty(), problem);
@@ -287,12 +293,6 @@ std::string OnshapePanel::open_project(const std::string &path)
     return {};
 }
 
-void OnshapePanel::reload_linked(const HostMessage &message)
-{
-    // The recut-gui branch brings the function that updates cut and uncut parts in one step.
-    answer(message.id, false, "This version of the app cannot update parts yet.");
-}
-
 void OnshapePanel::notify(const std::string &level, const std::string &title, const std::string &text)
 {
     using Level = NotificationManager::NotificationLevel;
@@ -300,24 +300,30 @@ void OnshapePanel::notify(const std::string &level, const std::string &title, co
     wxGetApp().plater()->get_notification_manager()->push_notification(NotificationType::CustomNotification, shown, title.empty() ? text : title + "\n" + text);
 }
 
-void OnshapePanel::show_update_count(int count)
+void OnshapePanel::show_update_count()
 {
     auto     *tabs  = static_cast<Notebook *>(GetParent());
     const int index = tabs->FindPage(this);
     if (index != wxNOT_FOUND)
-        tabs->SetPageText(index, count > 0 ? wxString::Format("%s (%d)", TITLE, count) : wxString(TITLE));
-    if (count > m_update_count) {
-        std::weak_ptr<bool> alive = m_alive;
-        wxGetApp().plater()->get_notification_manager()->push_notification(
-            NotificationType::CustomNotification, NotificationManager::NotificationLevel::ImportantNotificationLevel,
-            into_u8(wxString::Format(_L_PLURAL("%d linked part has a newer version in Onshape.", "%d linked parts have a newer version in Onshape.", count), count)),
-            into_u8(_L("Show")), [this, alive](wxEvtHandler *) {
-                if (!alive.expired())
-                    later([this] { select_tab(); });
-                return true;
-            });
-    }
-    m_update_count = count;
+        tabs->SetPageText(index, m_updates.total() > 0 ? wxString::Format("%s (%d)", TITLE, m_updates.total()) : wxString(TITLE));
+}
+
+// Only tells. The parts change when the user clicks Update in the tab.
+void OnshapePanel::tell(const ::Onslicer::UpdateNotice::Notice &notice)
+{
+    if (notice.count == 0)
+        return;
+    const wxString text = notice.open_project ?
+        wxString::Format(_L_PLURAL("%d part in this project has a newer version in Onshape.", "%d parts in this project have a newer version in Onshape.", notice.count), notice.count) :
+        wxString::Format(_L_PLURAL("%d linked part has a newer version in Onshape.", "%d linked parts have a newer version in Onshape.", notice.count), notice.count);
+    std::weak_ptr<bool> alive = m_alive;
+    wxGetApp().plater()->get_notification_manager()->push_notification(
+        NotificationType::CustomNotification, NotificationManager::NotificationLevel::ImportantNotificationLevel, into_u8(text), into_u8(_L("Show")),
+        [this, alive](wxEvtHandler *) {
+            if (!alive.expired())
+                later([this] { select_tab(); });
+            return true;
+        });
 }
 
 void OnshapePanel::web_check(const HostMessage &message)
