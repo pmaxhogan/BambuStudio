@@ -12,6 +12,7 @@
 namespace Slic3r {
 struct Groove;
 namespace GUI {
+class ImGuiWrapper;
 class Plater;
 class Selection;
 namespace Onslicer {
@@ -19,6 +20,9 @@ namespace Onslicer {
 // GLGizmoAdvancedCut::perform_cut(), before the connectors become volumes. Keeps what only the gizmo knows until
 // record_cut() is called for the same object. A canceled cut never gets there; the next one replaces the note.
 void note_cut(const ModelObject &object, int instance, const Transform3d &cut_matrix, const Groove *groove, const Transform3d &groove_rotation, bool by_contour);
+
+// GLGizmoAdvancedCut::render_cut_plane_input_window(), after the button that cuts: its tooltip says what the project keeps.
+void explain_cut(ImGuiWrapper &imgui);
 
 // Plater::apply_cut_object_to_model(), while the object that was cut is still in the project. Never fails: a cut
 // that cannot be recorded is just not recorded.
