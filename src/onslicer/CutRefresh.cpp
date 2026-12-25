@@ -1,6 +1,7 @@
 #include "CutRefresh.hpp"
 
 #include "Files.hpp"
+#include "LinkData.hpp"
 #include "Paint.hpp"
 #include "Verify.hpp"
 
@@ -136,6 +137,25 @@ static bool has_likely_bodies(const Recut::Journal &journal, const Recut::Refres
 
 static Json replaced_json(const Recut::ReplacedBody &r) { return Json{ { "size_before", to_json(r.size_old) }, { "size_after", to_json(r.size_new) }, { "likely", r.likely } }; }
 
+// One id for each file with such parts. It is another one when the project, the mesh or a pair is another one. The same mesh
+// can come in a file with other bytes.
+static std::map<std::string, std::string> replaced_ids(const Recut::Journal &journal, const Recut::RefreshPlan &plan, const Recut::SourceFiles &meshes, const std::string &project)
+{
+    std::map<std::string, std::string> out;
+    for (const Recut::ReplacedBody &r : plan.replaced) {
+        const std::string file = journal.solids.at(size_t(Recut::root_solid(journal, r.op, r.output))).file;
+        char              sizes[160];
+        std::snprintf(sizes, sizeof(sizes), " %d %.2f %.2f %.2f %.2f %.2f %.2f", r.output, r.size_old.x(), r.size_old.y(), r.size_old.z(), r.size_new.x(), r.size_new.y(), r.size_new.z());
+        if (std::string &id = out[file]; id.empty())
+            id = project + " " + triangle_set_hash(meshes.at(file)) + sizes;
+        else
+            id += sizes;
+    }
+    for (auto &[file, id] : out)
+        id = sha256(id).substr(0, 16);
+    return out;
+}
+
 static std::vector<CutSummary> summarize(const Model &model, const Recut::Recipe &recipe, const Recut::RefreshPlan &plan)
 {
     const auto is_answered = [&plan](const Recut::Finding &f) { return f.reason == Recut::Reason::BodyReplaced && plan.level == Recut::Level::Ask && f.level < Recut::Level::Ask; };
@@ -206,7 +226,8 @@ static std::vector<CutSummary> summarize(const Model &model, const Recut::Recipe
                                 { "stayed", before ? Json(1. - solid.changed) : Json() },
                                 { "planes", planes },
                                 { "readings", readings },
-                                { "replaced", replaced } };
+                                { "replaced", replaced },
+                                { "replaced_id", Json() } };
 
         for (const Recut::Finding &f : plan.findings)
             if (f.solid == solid.solid && is_doubt(f) && !is_lost(plan, f.solid) && !is_answered(f) && std::count(summary.doubts.begin(), summary.doubts.end(), cut_code(f.reason)) == 0)
@@ -308,34 +329,57 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
     const auto          file_of_solid = [&recipe](const Recut::Finding &f) { return recipe.journal.solids.at(size_t(f.solid)).file; };
     // The answers are for one file each, and the levels of the re-cut code for all. So the question about new bodies is asked here.
     const bool decided   = policy.levels.count(cut_code(Recut::Reason::BodyReplaced)) > 0;
-    const auto make_plan = [&] {
-        Recut::RefreshPlan out = Recut::plan_refresh(model, recipe, given, options);
-        for (Recut::Finding &f : out.findings)
-            if (f.reason == Recut::Reason::BodyReplaced && !decided && policy.unsure != "apply" && !answers.same_parts.count(file_of_solid(f))) {
-                f.level   = Recut::Level::Ask;
-                out.level = std::max(out.level, f.level);
-            }
-        return out;
+    std::map<std::string, std::string> ids; // of that question, for each file that has one
+    const auto answer_for = [&](const std::string &file) -> const SamePart * {
+        const auto it = answers.same_parts.find(file);
+        return it == answers.same_parts.end() ? nullptr : &it->second;
+    };
+    const auto is_outdated = [&](const SamePart *answer, const std::string &file) { return answer && answer->same && answer->id != ids[file]; };
+    const auto make_plan   = [&] {
+        Recut::RefreshPlan now = Recut::plan_refresh(model, recipe, given, options);
+        out.outdated.clear();
+        ids                    = replaced_ids(recipe.journal, now, given, answers.project);
+        for (Recut::Finding &f : now.findings) {
+            if (f.reason != Recut::Reason::BodyReplaced || f.level == Recut::Level::Refuse)
+                continue;
+            const std::string file   = file_of_solid(f);
+            const SamePart   *answer = answer_for(file);
+            if (is_outdated(answer, file))
+                out.outdated.insert(answer->option);
+            else if (decided || policy.unsure == "apply" || answer)
+                continue;
+            f.level   = Recut::Level::Ask;
+            now.level = std::max(now.level, f.level);
+        }
+        return now;
+    };
+    const auto summaries = [&](const Recut::RefreshPlan &plan) {
+        std::vector<CutSummary> all = summarize(model, recipe, plan);
+        for (CutSummary &solid : all)
+            if (const auto id = ids.find(solid.file); id != ids.end())
+                solid.details["replaced_id"] = id->second;
+        return all;
     };
     Recut::RefreshPlan plan = make_plan();
     for (const ChosenReading &choice : answers.readings) {
         choose_reading(recipe, plan, choice);
         plan = make_plan();
     }
-    for (const auto &[file, same] : answers.same_parts)
+    for (const auto &[file, answer] : answers.same_parts)
         if (std::none_of(plan.findings.begin(), plan.findings.end(), [&, &file = file](const Recut::Finding &f) { return f.reason == Recut::Reason::BodyReplaced && file_of_solid(f) == file; }))
             throw Error("there is no question whether a new body is the same part for " + file);
-    out.solids                = summarize(model, recipe, plan);
+    out.solids = summaries(plan);
     {
         for (const Recut::Finding &f : plan.findings) {
             // Also with "apply" nobody guesses where a cut was.
             const bool unclear = policy.unsure != "ask" && f.reason == Recut::Reason::InferredAmbiguous && f.level >= Recut::Level::Warn && !has_likely_reading(recipe.journal, plan, f.solid);
             // Nor whether two bodies that are not at the same place are the same part.
             const bool replaced = f.reason == Recut::Reason::BodyReplaced;
-            const auto answer   = replaced ? answers.same_parts.find(file_of_solid(f)) : answers.same_parts.end();
-            const bool answered = answer != answers.same_parts.end();
-            const bool other    = replaced && (answered ? !answer->second : policy.unsure == "apply" && !decided && !has_likely_bodies(recipe.journal, plan, f.solid));
-            const bool skip     = policy.unsure == "skip" && is_doubt(f) && f.level == Recut::Level::Ask;
+            const SamePart *answer = replaced ? answer_for(file_of_solid(f)) : nullptr;
+            const bool outdated = replaced && is_outdated(answer, file_of_solid(f)); // then it is asked again in any case
+            const bool answered = answer && !outdated;
+            const bool other    = replaced && !outdated && (answered ? !answer->same : policy.unsure == "apply" && !decided && !has_likely_bodies(recipe.journal, plan, f.solid));
+            const bool skip     = policy.unsure == "skip" && !outdated && is_doubt(f) && f.level == Recut::Level::Ask;
             if (!skip && !(unclear && policy.unsure == "apply") && !other)
                 continue;
             const std::string &file = recipe.journal.solids.at(size_t(f.solid)).file;
@@ -359,7 +403,7 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
                 return out;
             }
             plan       = make_plan();
-            out.solids = summarize(model, recipe, plan);
+            out.solids = summaries(plan);
         }
     }
     out.unchanged        = plan.has(Recut::Reason::Unchanged);
@@ -387,8 +431,10 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
         if (f.connector >= 0)
             details["connector"] = f.connector + 1;
         for (const Recut::ReplacedBody &r : plan.replaced)
-            if (f.reason == Recut::Reason::BodyReplaced && f.op == r.op && f.output == r.output)
+            if (f.reason == Recut::Reason::BodyReplaced && f.op == r.op && f.output == r.output) {
                 details.update(replaced_json(r));
+                details["answered"] = answer_for(file_of_solid(f)) != nullptr && f.level != Recut::Level::Ask;
+            }
         const bool moved = f.reason == Recut::Reason::PartMoved;
         for (const Recut::SolidPlan &solid : plan.solids)
             if (moved && solid.solid == f.solid && solid.moved) {
@@ -404,6 +450,8 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
                                     out.moved.back().pieces.emplace_back(o, v);
             }
         std::string words = f.reason == Recut::Reason::BodyNotFound ? "the changed part could not be matched to the cut part: it cannot be told which body of the new file it is" : Recut::describe(f, plan);
+        if (f.reason == Recut::Reason::BodyReplaced && details["answered"] == true)
+            words += " Somebody has said that it is the same part.";
         // The one that was taken, by its number in `readings`.
         if (f.reason == Recut::Reason::InferredAmbiguous && !out.asks)
             for (const CutSummary &solid : out.solids)

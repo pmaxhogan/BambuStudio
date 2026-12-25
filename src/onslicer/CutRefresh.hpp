@@ -70,10 +70,18 @@ struct ChosenReading
     std::string file;  // in the record
     int         n = 0; // as in CutSummary::details
 };
+// The answer to the question whether new bodies are the parts of a split that are gone.
+struct SamePart
+{
+    bool        same = false;
+    std::string id;     // a yes is only good for the question with this id, see CutSummary::details
+    std::string option; // how the caller calls the file
+};
 struct CutAnswers
 {
-    std::vector<ChosenReading>  readings;
-    std::map<std::string, bool> same_parts; // file in the record -> whether new bodies are the parts of a split that are gone
+    std::vector<ChosenReading>      readings;
+    std::map<std::string, SamePart> same_parts; // file in the record -> answer
+    std::string                     project;    // hash of the project file, for the ids
 };
 
 // A piece after its cut was made again on the new mesh.
@@ -127,6 +135,7 @@ struct SkippedCut
 struct CutRefresh
 {
     std::vector<DroppedConnector>      dropped;
+    std::set<std::string>              outdated; // SamePart::option of answers to another question than the one there is now
     std::vector<MovedCut>              moved;
     std::vector<CutSummary>            solids;
     std::map<std::string, SkippedCut>  skipped; // by file in the record
