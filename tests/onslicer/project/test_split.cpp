@@ -612,6 +612,68 @@ TEST_CASE("Equal bodies of a split without a record are told apart by their plac
     CHECK(update(path, by_guid(path, options.replacements.front().mesh_file))["status"] == "unchanged");
 }
 
+TEST_CASE("Parts of an old split that were turned get their body where the file has it", "[onslicer][split]")
+{
+    using RT::operator+;
+    const Folder     folder;
+    const TempFolder scratch;
+    set_temporary_dir(scratch.path());
+    // Two equal bodies without any symmetry. In the new file one of them is higher and further back.
+    const auto file = [](double more) {
+        const indexed_triangle_set one = RT::bracket(), two = RT::bracket() + RT::box({ 55., 8., 8. }, { 63., 18., 20. + more });
+        return all_of({ RT::box({ 0., 60., 0. }, { 20., 90., 20. }), RT::moved(more > 0. ? two : one, Vec3d(0., -100., 0.)), RT::moved(one, Vec3d(90., more, 0.)) });
+    };
+    RT::Project  project;
+    ModelObject *object = project.import(File, { file(0.) });
+    object->volumes.front()->name = File;
+    project.files                 = { { File, file(0.) } };
+    project.split(object);
+    REQUIRE(object->volumes.size() == 3);
+    // Turned and put somewhere else, so only the number in the name tells which one is which.
+    std::vector<Transform3d> to_plate; // from the old file
+    for (size_t v = 0; v < 3; ++v) {
+        ModelVolume &volume = *object->volumes[v];
+        if (v > 0)
+            volume.set_transformation(Geometry::Transformation(
+                Transform3d(Eigen::Translation3d(Vec3d(-70. * double(v), 15., 40.)) * Eigen::AngleAxisd(PI / 2., Vec3d::UnitX()) * Eigen::AngleAxisd(0.4 * double(v), Vec3d::UnitZ()))));
+        to_plate.push_back(object->instances.front()->get_matrix() * volume.get_matrix() * Eigen::Translation3d(box_of(volume.mesh().its).center() - box_of(its_split(file(0.))[v]).center()));
+    }
+    const std::string path = save(project.model, folder.file("p.3mf"));
+    UpdateOptions     options;
+    options.old_meshes   = { { folder.stl(File, file(0.), "old"), {} } };
+    options.replacements = { { folder.stl(File, file(6.)), {} } };
+    options.policy.bed   = "keep";
+    const Json result    = update(path, options);
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    CHECK_FALSE(finding(result, "split-part-left"));
+    const LoadedProject                     is(path);
+    const std::vector<indexed_triangle_set> bodies = its_split(file(6.));
+    REQUIRE(is.model.objects.front()->volumes.size() == 3);
+    double lift = 0.;
+    for (size_t v = 1; v < 3; ++v) {
+        const ModelObject       &now  = *is.model.objects.front();
+        const std::vector<Vec3d> have = RT::mapped_vertices(now.volumes[v]->mesh().its, now.instances.front()->get_matrix() * now.volumes[v]->get_matrix());
+        const std::vector<Vec3d> want = RT::mapped_vertices(bodies[v], to_plate[v]);
+        double                   low_have = 1e9, low_want = 1e9;
+        for (const Vec3d &p : have)
+            low_have = std::min(low_have, p.z());
+        for (const Vec3d &p : want)
+            low_want = std::min(low_want, p.z());
+        if (v == 1)
+            lift = low_have - low_want;
+        CHECK(low_have - low_want == Approx(lift).margin(1e-3)); // the whole object
+        double off = 0.;
+        for (const Vec3d &p : want) {
+            double closest = 1e9;
+            for (const Vec3d &q : have)
+                closest = std::min(closest, (q - p - Vec3d(0., 0., lift)).norm());
+            off = std::max(off, closest);
+        }
+        CHECK(off < 2e-3);
+    }
+}
+
 TEST_CASE("Objects of a split follow in their places, and a new body is only told", "[onslicer][split]")
 {
     const Folder      folder;
