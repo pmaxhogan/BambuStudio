@@ -53,9 +53,6 @@ in the settings folder.
 | src/slic3r/GUI/Plater.cpp | Plater::priv::reload_from_disk | `if (Onslicer::reload(*q, get_selection())) return;` | First line. Cuts the new file again for recorded pieces. The normal reload then sees only the other volumes. |
 | src/slic3r/GUI/Plater.cpp | Plater::priv::can_reload_from_disk | `if (Onslicer::can_reload(model, get_selection())) return true;` | First line. Upstream turns the menu item off for cut objects. |
 | src/slic3r/GUI/Plater.cpp | Plater::apply_cut_object_to_model | `Onslicer::record_cut(*this, obj_idx, cut_objects);` | First line, because the function then deletes the object that was cut. |
-| src/slic3r/GUI/Gizmos/GLGizmoAdvancedCut.cpp | include block | `#include "slic3r/GUI/onslicer/RecutGui.hpp"` | |
-| src/slic3r/GUI/Gizmos/GLGizmoAdvancedCut.cpp | GLGizmoAdvancedCut::perform_cut | `Onslicer::note_cut(...)` | Before apply_connectors_in_model(), which uses up the connectors. Only the gizmo knows the plane, the groove and the connectors. |
-| src/slic3r/Utils/UndoRedo.hpp | SnapshotData | `std::shared_ptr<const void> onslicer_record;` | The record of cuts, link.json and their mesh files are not part of undo. |
 | src/slic3r/GUI/Plater.cpp | Plater::export_3mf | `if (!(strategy & SaveStrategy::Backup)) Onslicer::before_save(p->model);` | Above `publish(p->model, strategy);`. Leaves out old mesh files, so that a project does not grow with every update. |
 | src/slic3r/GUI/Plater.cpp | Plater::priv::take_snapshot | `snapshot_data.onslicer_record = Onslicer::record_for_undo(model);` | Below `UndoRedo::SnapshotData snapshot_data;`. Each snapshot keeps the record of its time. |
 | src/slic3r/GUI/Plater.cpp | Plater::priv::undo_redo_to(iterator) | `top_snapshot_data.onslicer_record = Onslicer::record_for_undo(model);` | Below `UndoRedo::SnapshotData top_snapshot_data;`. For redo. Not in the function of the same shape for the assembly view, which has a model of its own. |
@@ -72,6 +69,7 @@ in the settings folder.
 | src/slic3r/Utils/NetworkAgent.cpp | NetworkAgent::start_send_gcode_to_sdcard | `if (Onslicer::refuse_upload(...)) return BAMBU_NETWORK_ERR_INVALID_HANDLE;` first | Second lock against uploads. Only the access code check of a printer on the local network still goes through: a small test file named `verify_job`, sent without a progress callback. |
 | src/slic3r/Utils/PrintHost.cpp | PrintHostJobQueue::enqueue | `if (Onslicer::refuse_print("PrintHostJobQueue::enqueue")) return;` first | Second lock against uploads to a print server of another vendor. The filament sync does not pass here. |
 | src/slic3r/Utils/Process.cpp | start_new_slicer_or_gcodeviewer | `"onslicer.exe"`; on macOS the line that set the file name to `BambuStudio` is gone | "New window" must start this app under whatever name it is packaged. |
+| src/slic3r/Utils/UndoRedo.hpp | SnapshotData | `std::shared_ptr<const void> onslicer_record;` | The record of cuts, link.json and their mesh files are not part of undo. |
 | src/slic3r/Utils/UndoRedo.hpp | SnapshotData | `std::shared_ptr<const std::string> onslicer_record;` | The record of cuts is in the metadata of the model, which is not part of undo. |
 | tests/CMakeLists.txt | - | `add_subdirectory(onslicer)` | Tests of the fork's code. |
 | tests/CMakeLists.txt | - | `target_link_options(test_common INTERFACE "LINKER:-dead_strip")` on macOS | Without it the headless tests do not link on macOS. |
