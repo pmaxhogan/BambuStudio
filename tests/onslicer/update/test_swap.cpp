@@ -354,6 +354,27 @@ TEST_CASE("Both versions are locked while the version from before is put back: m
         CHECK(has_line(text, path_to_utf8(apps.fresh)));
         CHECK(text.find(path_to_utf8(apps.aside)) == std::string::npos);
     }
+    if (apps.plan.way_back) CHECK(apps.told[0].find("Changing to the other version did not work, and there is no app in its place now.") == 0);
+}
+
+TEST_CASE("The text beside the app cannot be written: the update goes on, and the log has one line about it", "[update][swap]")
+{
+    Apps apps("");
+    apps.make(apps.fresh, "new", apps.up(2));
+    write_file(apps.note / "a folder in its place", "");
+    int          calls  = 0;
+    const Rename rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) { // the first two tries do not work
+        if (++calls <= 2) ec = std::make_error_code(std::errc::permission_denied);
+        else fs::rename(from, to, ec);
+    };
+    apps.plan.rename = rename;
+    apps.plan.pid    = apps.quitting("0.1");
+    CHECK(run_swap(apps.plan));
+    CHECK(apps.installed() == "new");
+    const std::string log = read_file(apps.state / LOG_FILE), line = "the text beside the app could not be written";
+    INFO(log);
+    REQUIRE(log.find(line) != std::string::npos);
+    CHECK(log.find(line, log.find(line) + 1) == std::string::npos);
 }
 
 TEST_CASE("After a step back that does not work, message and text name the newer version", "[update][swap][locked]")
@@ -395,6 +416,11 @@ TEST_CASE("The old version cannot be put back: the user hears where it is", "[up
     REQUIRE(apps.told.size() == 1);
     CHECK(apps.told[0].find(path_to_utf8(apps.aside)) != std::string::npos);
     CHECK(read_file(apps.aside / "who") == "old");
+
+    // The new one is still in the place. The user opens it again, and now it comes up.
+    const std::string failed = report_started(apps.app, 2);
+    CHECK(failed.find("the old version could not be put back") != std::string::npos);
+    CHECK(failure_message(2, failed) == "Changing to the other version did not work as planned. This is build 2.\n" + failed);
 }
 
 TEST_CASE("Arguments of the helper", "[update][swap]")

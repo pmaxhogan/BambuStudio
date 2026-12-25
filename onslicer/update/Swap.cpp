@@ -112,7 +112,7 @@ void drop_note(const fs::path &installed)
     if (is_there(installed)) fs::remove(note_of(installed), ec);
 }
 
-bool swap_folders(const fs::path &installed, const fs::path &fresh, std::string &error, double patience, const Rename &given, Exchange kind)
+bool swap_folders(const fs::path &installed, const fs::path &fresh, std::string &error, double patience, const Rename &given, Exchange kind, bool *noted)
 {
     const Rename    rename = given ? given : Rename([](const fs::path &from, const fs::path &to, std::error_code &ec) { fs::rename(from, to, ec); });
     const fs::path  aside  = aside_of(fresh);
@@ -142,7 +142,7 @@ bool swap_folders(const fs::path &installed, const fs::path &fresh, std::string 
             }
         }
 #endif
-        write_note(installed, kind == Exchange::Update ? aside : fresh, kind == Exchange::Undo ? NEWER : FROM_BEFORE);
+        if (!write_note(installed, kind == Exchange::Update ? aside : fresh, kind == Exchange::Undo ? NEWER : FROM_BEFORE) && noted) *noted = false;
         rename(installed, aside, ec);
         if (ec) {
             error = "moving the installed app: " + ec.message();
@@ -193,7 +193,10 @@ bool run_swap(const SwapPlan &plan)
     };
     std::string error;
     auto        swap = [&](Exchange kind) {
-        return within(plan.lock_timeout, 0.5, [&] { return swap_folders(plan.installed, plan.fresh, error, std::min(plan.lock_timeout, 10.), plan.rename, kind); });
+        bool       noted = true;
+        const bool done  = within(plan.lock_timeout, 0.5, [&] { return swap_folders(plan.installed, plan.fresh, error, std::min(plan.lock_timeout, 10.), plan.rename, kind, &noted); });
+        if (!noted) log("the text beside the app could not be written");
+        return done;
     };
     // The version that the user should have is not where it belongs, and only the user can change that now.
     auto tell = [&](const std::string &what, const std::string &which, const fs::path &wanted) {
@@ -233,7 +236,7 @@ bool run_swap(const SwapPlan &plan)
         };
         finish("failed: " + error);
         if (!within(plan.lock_timeout, 0.5, back)) {
-            tell("The update did not work, and there is no app in its place now.", FROM_BEFORE, plan.way_back ? plan.fresh : aside);
+            tell("Changing to the other version did not work, and there is no app in its place now.", FROM_BEFORE, plan.way_back ? plan.fresh : aside);
             back(); // the message may have been open for a while
         }
         drop_note(plan.installed);
