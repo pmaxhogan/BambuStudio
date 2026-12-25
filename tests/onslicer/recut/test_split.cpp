@@ -359,7 +359,7 @@ TEST_CASE("One body is gone and another one is new: is it the same part?", "[rec
         CHECK(q.ask == CR::Ask::Replace);
         CHECK(q.text.find("The new file has no body like this one, but another one: ") != std::string::npos);
         CHECK(q.text.find(around ? "mm before, 42.0 x 50.0 x 50.0 mm now." : "mm before, 42.0 x 50.0 x 50.0 mm now, at another place.") != std::string::npos);
-        CHECK(q.text.find("If they are different parts, change nothing here, delete the old one, and reload again.") != std::string::npos);
+        CHECK(q.text.find("If they are different parts, change nothing here, delete the old one, and do this again.") != std::string::npos);
         const CR::RefreshPlan yes = s.plan(now, CR::overridden(options, plan, Level::Ask));
         CHECK(yes.level == Level::Warn);
         REQUIRE(s.apply(yes, CR::overridden(options, plan, Level::Ask)).ok);
