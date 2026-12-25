@@ -4,7 +4,7 @@
 #include "Paint.hpp"
 #include "Verify.hpp"
 
-#include "libslic3r/onslicer/Recut.hpp"
+#include "libslic3r/onslicer/RecutDetail.hpp" // derive_view()
 
 #include <boost/filesystem.hpp>
 
@@ -14,23 +14,9 @@ namespace Onslicer {
 
 static const char *const RecordName = "OnslicerRecut"; // the key that Recut::save_recipe() uses
 
-// The mesh file that a piece comes from, back through the earlier cuts.
-static int root_solid(const Recut::Journal &journal, int op, int output)
-{
-    while (op >= 0) {
-        const Recut::Op    &cut   = journal.ops.at(size_t(op));
-        const Recut::Input &input = cut.inputs.at(size_t(cut.outputs.at(size_t(output)).input));
-        if (input.solid >= 0)
-            return input.solid;
-        op     = input.op;
-        output = input.output;
-    }
-    return -1;
-}
-
 static std::string file_of(const Recut::Journal &journal, int op, int output)
 {
-    const int solid = root_solid(journal, op, output);
+    const int solid = Recut::root_solid(journal, op, output);
     return solid < 0 ? std::string() : journal.solids.at(size_t(solid)).file;
 }
 
@@ -58,7 +44,12 @@ CutRecord parse_cut_record(const std::string &text)
     return out;
 }
 
-static Recut::Options options_of(const Policy &policy)
+// See Policy::unsure.
+static constexpr Recut::Reason Doubts[] = { Recut::Reason::LargeChange, Recut::Reason::InferredAmbiguous };
+
+static bool is_doubt(const Recut::Finding &f) { return f.level >= Recut::Level::Warn && std::find(std::begin(Doubts), std::end(Doubts), f.reason) != std::end(Doubts); }
+
+Recut::Options options_of(const Policy &policy)
 {
     Recut::Options out;
     out.min_fit                 = policy.min_fit;
@@ -67,12 +58,17 @@ static Recut::Options options_of(const Policy &policy)
     out.max_surface_change      = policy.cut_surface_change;
     out.surface_distance        = policy.cut_surface_distance;
     out.min_connector_clearance = policy.cut_connector_clearance;
+    out.moved_max_stayed        = policy.grown_share;
+    out.clear_stretch           = policy.clear_change;
     out.moved_part              = policy.moved == "follow" ? Recut::MovedPart::FollowPart : policy.moved == "stay" ? Recut::MovedPart::KeepPlane : Recut::MovedPart::Ask;
     out.new_bodies              = policy.cut_new_bodies == "keep" ? Recut::NewBodyPolicy::Keep : policy.cut_new_bodies == "drop" ? Recut::NewBodyPolicy::Drop : Recut::NewBodyPolicy::Auto;
     for (const Recut::Reason reason : cut_reasons()) {
         const std::string level = Findings::level_of(cut_code(reason), policy);
         out.levels[reason]      = level == "info" ? Recut::Level::Silent : level == "warn" ? Recut::Level::Warn : Recut::Level::Refuse;
     }
+    for (const Recut::Reason reason : Doubts)
+        if (!policy.levels.count(cut_code(reason)))
+            out.levels[reason] = policy.unsure == "apply" ? Recut::Level::Warn : Recut::Level::Ask;
     return out;
 }
 
@@ -84,7 +80,8 @@ static Recut::SourceFiles read_files(const std::vector<CutFile> &files)
     return out;
 }
 
-// The record of a cut that was read off its pieces has no connectors, so nobody looks whether they still fit.
+// The connectors of a cut that was read off its pieces are only known when they stand on its face. Nobody looks whether
+// the other ones still fit.
 static void report_unchecked_connectors(const Model &model, const Project &project, const Recut::Journal &journal, const Recut::RefreshPlan &plan, Findings &findings)
 {
     for (size_t o = 0; o < model.objects.size(); ++o) {
@@ -104,11 +101,73 @@ static void report_unchecked_connectors(const Model &model, const Project &proje
             return std::find(notes.begin(), notes.end(), Recut::Reason::InferredCut) != notes.end();
         });
         const auto present = std::count_if(object.volumes.begin(), object.volumes.end(), [](const ModelVolume *v) { return v->cut_info.is_connector; });
-        const auto checked = std::count_if(plan.connectors.begin(), plan.connectors.end(), [&cuts](const Recut::ConnectorPlan &c) { return cuts.count(c.op) > 0; });
+        auto       checked = decltype(present)(0);
+        for (const int op : cuts)
+            checked += decltype(present)(journal.ops[size_t(op)].connectors.size());
         if (inferred && present > checked)
             findings.add("connectors-unchecked", "nobody checked whether the connectors of this piece still fit, and they stay as they are; look at the cut face",
                          Json{ { "object_id", project.objects()[o].id }, { "name", project.objects()[o].name }, { "count", present - checked } });
     }
+}
+
+static std::vector<CutSummary> summarize(const Model &model, const Recut::Recipe &recipe, const Recut::RefreshPlan &plan)
+{
+    std::vector<CutSummary> out;
+    const auto              range = [](const indexed_triangle_set &its, const Vec3d &n) -> Json {
+        if (its.vertices.empty())
+            return {};
+        double low = std::numeric_limits<double>::max(), high = std::numeric_limits<double>::lowest();
+        for (const stl_vertex &v : its.vertices) {
+            low  = std::min(low, v.cast<double>().dot(n));
+            high = std::max(high, v.cast<double>().dot(n));
+        }
+        return Json::array({ low, high });
+    };
+    for (const Recut::SolidPlan &solid : plan.solids) {
+        const Recut::Solid &record = recipe.journal.solids.at(size_t(solid.solid));
+        CutSummary          summary;
+        summary.file = record.file;
+        const Recut::SolidVersion *version = nullptr;
+        for (const Recut::PiecePlan &piece : plan.pieces)
+            if (piece.solid == solid.solid) {
+                version = &record.versions.at(size_t(recipe.journal.ops.at(size_t(piece.op)).outputs.at(size_t(piece.output)).gens.at(size_t(piece.generation)).version));
+                for (size_t o = 0; o < model.objects.size(); ++o)
+                    for (size_t v = 0; v < model.objects[o]->volumes.size(); ++v)
+                        if (model.objects[o]->volumes[v]->id() == piece.volume_id)
+                            summary.pieces.emplace_back(o, v);
+            }
+        const auto                  stored = version ? recipe.solids.find(version->id) : recipe.solids.end();
+        const indexed_triangle_set *before = stored == recipe.solids.end() ? nullptr : &stored->second;
+
+        Json planes = Json::array();
+        for (const Recut::PiecePlan &piece : plan.pieces)
+            if (piece.solid == solid.solid)
+                for (const Recut::Cell &cell : Recut::derive_view(recipe.journal, piece.op, piece.output).cells)
+                    for (const Recut::HalfSpace &half : cell) {
+                        const double old_offset = half.d + half.n.dot(version->follow), new_offset = half.d + half.n.dot(solid.follow);
+                        const bool   known = std::any_of(planes.begin(), planes.end(), [&](const Json &p) {
+                            const Vec3d n(p["normal"][0], p["normal"][1], p["normal"][2]);
+                            return (n - half.n).norm() < 1e-6 && std::abs(p["offset_before"].get<double>() - old_offset) < 1e-4;
+                        });
+                        if (!known)
+                            planes.push_back(Json{ { "normal", to_json(half.n) },
+                                                   { "offset_before", old_offset },
+                                                   { "offset_after", new_offset },
+                                                   { "range_before", before ? range(*before, half.n) : Json() },
+                                                   { "range_after", range(solid.mesh, half.n) } });
+                    }
+        summary.details = Json{ { "size_before", before ? to_json(box_of(*before).size()) : Json() },
+                                { "size_after", solid.mesh.vertices.empty() ? Json() : to_json(box_of(solid.mesh).size()) },
+                                { "fit", solid.fit },
+                                { "stayed", before ? Json(1. - solid.changed) : Json() },
+                                { "planes", planes } };
+
+        for (const Recut::Finding &f : plan.findings)
+            if (f.solid == solid.solid && is_doubt(f) && std::count(summary.doubts.begin(), summary.doubts.end(), cut_code(f.reason)) == 0)
+                summary.doubts.push_back(cut_code(f.reason));
+        out.push_back(std::move(summary));
+    }
+    return out;
 }
 
 static Json report_of(const Recut::PieceSignals &s)
@@ -137,8 +196,7 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
         return out;
     }
     Recut::Options options = options_of(policy);
-    if (!policy.levels.count(cut_code(Recut::Reason::AnotherPart)) && std::all_of(files.begin(), files.end(), [](const CutFile &file) { return file.certain; }))
-        options.levels[Recut::Reason::AnotherPart] = Recut::Level::Warn;
+    options.same_part      = std::all_of(files.begin(), files.end(), [](const CutFile &file) { return file.certain; });
     for (const UnrecordedPiece &piece : unrecorded) {
         ModelVolume                         &volume   = *model.objects[piece.object]->volumes[piece.part];
         const std::optional<Recut::Inferred> inferred = Recut::infer_view(volume.mesh().its, piece.old_mesh, options);
@@ -146,11 +204,34 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
             out.not_reproduced.insert({ piece.object, piece.part });
     }
 
-    const Recut::RefreshPlan plan = Recut::plan_refresh(model, recipe, read_files(files), options);
-    out.unchanged                 = plan.has(Recut::Reason::Unchanged);
-    out.asks                      = policy.moved == "ask" && plan.has(Recut::Reason::PartMoved);
+    Recut::SourceFiles  given = read_files(files);
+    Recut::RefreshPlan  plan  = Recut::plan_refresh(model, recipe, given, options);
+    out.solids                = summarize(model, recipe, plan);
+    if (policy.unsure == "skip") {
+        for (const Recut::Finding &f : plan.findings) {
+            if (!is_doubt(f) || f.level != Recut::Level::Ask)
+                continue;
+            const std::string &file = recipe.journal.solids.at(size_t(f.solid)).file;
+            if (!out.skipped.insert(file).second)
+                continue;
+            given.erase(file);
+            findings.add("cut-skipped", "the cut could end up in the wrong place, so this part stays as it is", Json{ { "file", file }, { "reason", cut_code(f.reason) } });
+        }
+        if (!out.skipped.empty()) {
+            if (given.empty()) {
+                out.solids.clear();
+                return out;
+            }
+            plan       = Recut::plan_refresh(model, recipe, given, options);
+            out.solids = summarize(model, recipe, plan);
+        }
+    }
+    out.unchanged        = plan.has(Recut::Reason::Unchanged);
+    const bool ask_moved = policy.moved == "ask" && plan.has(Recut::Reason::PartMoved);
+    out.asks             = ask_moved || plan.level == Recut::Level::Ask;
     for (const Recut::Finding &f : plan.findings) {
-        if (out.asks && f.reason != Recut::Reason::PartMoved)
+        // Only what the question is about. When the plan is refused, there is none.
+        if (ask_moved ? f.reason != Recut::Reason::PartMoved : out.asks && f.level != Recut::Level::Ask)
             continue;
         if (f.reason == Recut::Reason::Unchanged || f.reason == Recut::Reason::NothingToRefresh)
             continue; // the caller sees that from the pieces
@@ -175,7 +256,7 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
                                 if (model.objects[o]->volumes[v]->id() == piece.volume_id)
                                     out.moved.back().pieces.emplace_back(o, v);
             }
-        findings.add(cut_code(f.reason), Recut::describe(f, plan), details, f.level == Recut::Level::Ask ? "ask" : f.level == Recut::Level::Refuse ? "refuse" : f.level == Recut::Level::Warn ? "warn" : "info");
+        findings.add(cut_code(f.reason), Recut::describe(f, plan), details, f.level == Recut::Level::Ask ? out.asks ? "ask" : "warn" : f.level == Recut::Level::Refuse ? "refuse" : f.level == Recut::Level::Warn ? "warn" : "info");
     }
     if (out.asks)
         return out;

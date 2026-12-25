@@ -46,6 +46,7 @@ struct UpdateOptions
     std::string              backup_folder;
     bool                     dry_run = false;
     bool                     rewrite_unchanged = false; // write parts whose shape did not change too; for tests
+    std::function<void()>    before_replace; // called when the new file is about to take the place of the old one; for tests
 };
 
 // Puts new meshes into a project. Every CAD point that did not change keeps its place on the plate, and every

@@ -4,6 +4,8 @@
 #include "Geometry.hpp"
 #include "Policy.hpp"
 
+#include "libslic3r/onslicer/Recut.hpp"
+
 #include <map>
 #include <set>
 
@@ -25,6 +27,8 @@ struct CutRecord
 };
 CutRecord parse_cut_record(const std::string &text);
 CutRecord read_cut_record(const Project &project);
+
+Slic3r::Recut::Options options_of(const Policy &policy);
 
 struct CutFile
 {
@@ -57,6 +61,14 @@ struct MovedCut
     Slic3r::Vec3d                          by = Slic3r::Vec3d::Zero();
     std::vector<std::pair<size_t, size_t>> pieces; // object, part
 };
+// A solid whose pieces are cut again: what somebody needs to see whether the cuts are still in the right place.
+struct CutSummary
+{
+    std::string                            file; // in the record
+    std::vector<std::string>               doubts; // finding codes; empty = none
+    std::vector<std::pair<size_t, size_t>> pieces; // object, part
+    Json                                   details; // sizes, fit, planes
+};
 // The volume of a connector that no longer fits into the cut face.
 struct DroppedConnector
 {
@@ -68,10 +80,12 @@ struct CutRefresh
 {
     std::vector<DroppedConnector>      dropped;
     std::vector<MovedCut>              moved;
+    std::vector<CutSummary>            solids;
+    std::set<std::string>              skipped; // files in the record that the policy says to leave alone, because of a doubt
     std::vector<CutPiece>              pieces; // empty when refused or unchanged
     std::set<std::pair<size_t, size_t>> not_reproduced; // unrecorded pieces that do not come from their old mesh
     bool                               refused   = false; // the findings say why
-    bool                               asks      = false; // see `moved`; all other findings depend on the answer and are left out
+    bool                               asks      = false; // see `moved`, or else the doubts in `solids`; what depends on the answer is left out
     bool                               unchanged = false; // at least one of the files has the solid that was cut
     std::map<std::string, std::string> metadata;    // of the model
     std::map<std::string, std::string> auxiliaries; // path below Auxiliaries/ -> content

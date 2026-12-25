@@ -29,6 +29,8 @@ update:
   --backup-dir <folder>      default: .onslicer/backups beside the project
   --when-moved stay|follow   the answer when a part was moved as a whole inside its file; without it: exit code 4
 
+  --when-unsure apply|skip   the answer when a part changed so much that its cut may be in the wrong place
+
 create and update:
   --one-object <name>        all files of --add, or of --mesh in create, become parts of one object with this name
   --dry-run                  print the plan, write nothing
@@ -82,7 +84,7 @@ NewPart with_copies(const std::string &value)
 int run(int argc, char **argv)
 {
     if (argc == 2 && std::string(argv[1]) == "--version") {
-        boost::nowide::cout << dump(Json{ { "contract", 1 } }) << std::endl; // see onslicer/CLI.md
+        boost::nowide::cout << dump(Json{ { "contract", 2 } }) << std::endl; // see onslicer/CLI.md
         return 0;
     }
     if (argc < 2)
@@ -168,6 +170,12 @@ int run(int argc, char **argv)
             if (answer != "stay" && answer != "follow")
                 throw UsageError("--when-moved needs stay or follow");
             policy_values.emplace_back("moved", answer);
+        } else if (arg == "--when-unsure") {
+            only({ "update" });
+            const std::string answer = value();
+            if (answer != "apply" && answer != "skip")
+                throw UsageError("--when-unsure needs apply or skip");
+            policy_values.emplace_back("unsure", answer);
         } else if (arg == "--rewrite-unchanged") { // for tests, not in the help
             only({ "update" });
             update_options.rewrite_unchanged = true;
