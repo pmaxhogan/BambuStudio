@@ -38,7 +38,8 @@ using namespace Slic3r::Onslicer;
 
 namespace {
 
-const char SECTION[] = "update";
+const char SECTION[]      = "update";
+const char RELEASE_PAGE[] = "https://github.com/pmaxhogan/BambuStudio/releases";
 
 ForkSettings settings() { return ForkSettings(boost::filesystem::path(data_dir())); }
 
@@ -46,7 +47,7 @@ wxWindow *parent() { return wxGetApp().mainframe; }
 
 void show_message(const wxString &text, long style) { MessageDialog(parent(), text, SLIC3R_APP_FULL_NAME, style | wxOK).ShowModal(); }
 
-wxString with_release_page(const wxString &text) { return text + "\n\n" + _L("You can also get the new version from the release page:") + "\nhttps://github.com/pmaxhogan/BambuStudio/releases"; }
+wxString with_release_page(const wxString &text) { return text + "\n\n" + _L("You can also get the new version from the release page:") + "\n" + RELEASE_PAGE; }
 
 bool a_dialog_is_open()
 {
@@ -137,6 +138,8 @@ public:
     {
         m_exiting = true;
         m_timer.Stop();
+        // Quit before the first check, for example in the setup wizard: a version that quits in good order works.
+        if (!m_started) report_started(installed_app(this_program()));
         if (m_thread.joinable()) m_thread.join();
         if (!m_plan) return;
         // The new app gets the same settings folder when this one was started with one.
@@ -297,5 +300,11 @@ private:
 
 void check_for_update(bool by_user) { Updater::get().check(by_user); }
 void finish_update() { Updater::get().finish(); }
+
+wxString policy_note()
+{
+    return "<hr><p>" + wxString::Format(_L("This message comes from Bambu Lab and is about Bambu Studio %s. This app is %s, a fork of it. Its updates come from its own releases:"), SLIC3R_VERSION, "Onslicer") +
+           " <a href=\"" + RELEASE_PAGE + "\">" + RELEASE_PAGE + "</a></p>";
+}
 
 }}} // namespace Slic3r::GUI::Onslicer

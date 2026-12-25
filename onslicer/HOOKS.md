@@ -2,7 +2,8 @@
 
 One row per change that this branch makes in an upstream file. All other code is in new files. After an upstream
 merge, check that every change is still there and still in the same place in its function. Every changed line, or the
-line above a changed block, has the comment `fork code`.
+line above a changed block, has the comment `fork code`. The `#include` lines for the calls below are marked the same way
+and are not listed.
 
 ## Print hand-off
 
@@ -52,9 +53,15 @@ own GitHub releases, see onslicer/update/Update.hpp. None of this reads or chang
 |---|---|---|---|
 | src/slic3r/GUI/GUI_App.cpp | GUI_App::check_new_version | first line: `return Onslicer::check_for_update(by_user != 0);` | The only way into upstream's check: at start, and Help > Check for Update. The rest of the function is not reached, so EVT_SLIC3R_VERSION_ONLINE and the forced update never come. |
 | src/slic3r/GUI/GUI_App.cpp | GUI_App::OnExit | `Onslicer::finish_update();` before `return wxApp::OnExit()` | Starts the helper that replaces the app, after settings are saved |
-| src/slic3r/GUI/Preferences.cpp | PreferencesDialog::create_general_tab | the row "Support beta version update" is gone | It did nothing any more |
+| src/slic3r/GUI/Preferences.cpp | PreferencesDialog::create_general_tab | `sizer->Hide(...)` after the row "Support beta version update" | It does nothing any more |
+| src/slic3r/GUI/VersionPolicyDialog.cpp | VersionPolicyDialog::UpdateByPolicyHits | `+ Onslicer::policy_note()` | One line below the vendor's messages: this is a fork, and its updates come from its own releases |
 
-Left as upstream has it: updates of presets, of the network plugin and of printer firmware.
+Left as upstream has it, on purpose:
+- The version policy (VersionPolicyManager). With it the vendor warns about a version of Bambu Studio or stops it. The
+  fork neither switches it off nor changes its text. The updater does not read it, so it is never taken for an update.
+- The notice for a project from a newer Bambu Studio (Newer3mfVersionDialog). It has a download link only if the
+  settings hold `cloud_software_url`, and nothing writes that any more: the code in PresetUpdater.cpp is in `#if 0`.
+- Updates of presets, of the network plugin and of printer firmware.
 
 ## Build
 

@@ -109,3 +109,21 @@ TEST_CASE("Nothing in the way of reading from the printer is hooked", "[handoff]
             CHECK(body.find("Onslicer::") == std::string::npos);
     }
 }
+
+TEST_CASE("Upstream's version check is off, and the update starts at the end of the exit", "[update][hooks]")
+{
+    const std::string app = "GUI/GUI_App.cpp";
+    check_hook(app, "void GUI_App::check_new_version(", "return Onslicer::check_for_update(by_user != 0);", "Http::get");
+    check_hook(app, "int GUI_App::OnExit()", "Onslicer::finish_update();", "return wxApp::OnExit();");
+    check_hook("GUI/VersionPolicyDialog.cpp", "void VersionPolicyDialog::UpdateByPolicyHits(", "build_html(result.all_hits)", "Onslicer::policy_note()");
+    // The other ways to upstream's windows for a new version are only called from functions that nothing calls now.
+    const std::string text  = read(app);
+    auto              count = [&](const std::string &call) {
+        size_t n = 0;
+        for (size_t at = text.find(call); at != std::string::npos; at = text.find(call, at + 1)) ++n;
+        return n;
+    };
+    CHECK(count("->check_update(") == 1);
+    CHECK(count("request_new_version(") == 3); // the definition, check_update, check_beta_version
+    CHECK(count("enter_force_upgrade()") == 2); // the definition, check_update
+}

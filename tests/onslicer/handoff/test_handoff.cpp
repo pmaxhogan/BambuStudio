@@ -103,6 +103,8 @@ TEST_CASE("A target is found, configured or missing", "[handoff]")
     const System both = fake_system(Platform::MacOS, { { "/Applications/BambuStudio.app", true } }, "/Applications/Bambu Connect.app", &ran);
     CHECK(find_target(both, Target::Studio) == "/Applications/BambuStudio.app");
     CHECK(find_target(both, Target::Connect) == "/Applications/Bambu Connect.app");
+    CHECK_FALSE(find_target(both, Target::Studio, "/opt/missing.app"));
+    CHECK_FALSE(find_target(both, Target::Connect, "/opt/missing.app"));
     CHECK(find_target(both, Target::Studio, "/opt/missing.app") == "/Applications/BambuStudio.app");
     // The fork itself is never the target, not even when the settings say so.
     CHECK(find_target(both, Target::Studio, "/Applications/Fork.app") == "/Applications/BambuStudio.app");

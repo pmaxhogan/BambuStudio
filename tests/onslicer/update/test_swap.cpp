@@ -2,7 +2,9 @@
 
 #include "test_utils.hpp"
 
-#include <thread>
+#ifdef __APPLE__
+#include <sys/xattr.h>
+#endif
 
 using namespace Slic3r::Onslicer;
 namespace fs = std::filesystem;
@@ -144,6 +146,34 @@ TEST_CASE("A new version that does not come up is taken back", "[update][swap][h
     CHECK(apps.starts() == "new argument\nold argument\n");
     CHECK(read_file(apps.state / RESULT_FILE).rfind("failed: ", 0) == 0);
 }
+
+TEST_CASE("A slow new version is left alone while it runs", "[update][swap][helper]")
+{
+    Apps apps("sleep 3");
+    apps.plan.pid = apps.quitting("0.1");
+    ChildProcess helper;
+    std::string  error;
+    REQUIRE(helper.start(to_arguments(ONSLICER_HELPER, apps.plan), error, apps.state.string()));
+    sleep_seconds(1.5);
+    CHECK(apps.installed() == "new"); // running, and has not said that it is up
+    CHECK(apps.starts() == "new argument\n");
+    CHECK_FALSE(fs::exists(apps.state / RESULT_FILE));
+    CHECK(helper.wait(30.) == 1); // it ended without a word
+    CHECK(apps.installed() == "old");
+}
+
+#ifdef __APPLE__
+TEST_CASE("The copy of the helper has no download mark", "[update][swap]")
+{
+    TempFolder temp;
+    write_file(temp.path / "a", "x");
+    const std::string mark = "0083;00000000;Browser;";
+    REQUIRE(setxattr((temp.path / "a").c_str(), "com.apple.quarantine", mark.data(), mark.size(), 0, 0) == 0);
+    fs::copy_file(temp.path / "a", temp.path / "b");
+    CHECK(getxattr((temp.path / "a").c_str(), "com.apple.quarantine", nullptr, 0, 0, 0) > 0);
+    CHECK(getxattr((temp.path / "b").c_str(), "com.apple.quarantine", nullptr, 0, 0, 0) < 0);
+}
+#endif
 
 TEST_CASE("A new version that cannot be started at all is taken back", "[update][swap][helper]")
 {
