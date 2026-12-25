@@ -309,6 +309,43 @@ TEST_CASE("A cut that can not be made again changes nothing", "[onslicer][cuts]"
     CHECK(finding(result, "cut-record-unreadable"));
 }
 
+TEST_CASE("A cut part that was moved inside its file is a question", "[onslicer][cuts]")
+{
+    const Folder      folder;
+    const std::string project = make_cut_project(folder, "p.3mf", RT::bracket());
+    const auto        old     = contents(project);
+    const Vec3d       by(15, 0, 0);
+    auto              moved   = changed_part();
+    its_transform(moved, Transform3d(Eigen::Translation3d(by)));
+    UpdateOptions options    = replace(folder.stl(File, moved));
+    options.extras.link_data = Json{ { "schema", "onslicer.link/1" }, { "links", { { { "id", "l_a" }, { "mesh_file", File } } } } }.dump();
+    const Json result        = update(project, options);
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "needs-decision");
+    CHECK(contents(project) == old);
+    const Json &decision = result["decision"];
+    REQUIRE(decision["moved"].size() == 1);
+    CHECK(decision["moved"][0]["link"] == "l_a");
+    CHECK(decision["moved"][0]["cut"] == true);
+    CHECK(decision["moved"][0]["parts"].size() == 2);
+    CHECK(std::abs(decision["moved"][0]["by"][0].get<double>() - by.x()) < 0.01);
+
+    double volumes[2];
+    const std::string choices[2] = { "stay", "follow" };
+    for (int i : { 0, 1 }) {
+        UpdateOptions answer = options;
+        answer.policy.moved  = choices[i];
+        answer.output        = folder.file(choices[i] + ".3mf");
+        CHECK(decision["choices"][choices[i]]["status"] == "planned");
+        REQUIRE(update(project, answer)["status"] == "written");
+        volumes[i] = volume_of(Loaded(answer.output), 0);
+    }
+    // Only the cut that followed gives the pieces of the part that was not moved.
+    const double same = volume_of(Loaded(make_cut_project(folder, "fresh.3mf", changed_part())), 0);
+    CHECK(volumes[1] == Approx(same).epsilon(1e-3));
+    CHECK(std::abs(volumes[0] - same) > 0.05 * same);
+}
+
 TEST_CASE("Paint on a piece follows the policy", "[onslicer][cuts]")
 {
     const Folder folder;

@@ -42,7 +42,8 @@ struct UpdateOptions
 
 // Puts new meshes into a project. Every CAD point that did not change keeps its place on the plate, and every
 // archive entry that has nothing to do with the changed parts keeps its bytes. The result has a "status":
-// "unchanged", "planned" (dry run), "refused" (see "findings") or "written".
+// "unchanged", "planned" (dry run), "written", "refused" (see "findings"), "project-open" or "needs-decision" (see
+// "decision"). "level" is the highest level of the findings.
 Json update(const std::string &path, const UpdateOptions &options);
 
 } // namespace Onslicer

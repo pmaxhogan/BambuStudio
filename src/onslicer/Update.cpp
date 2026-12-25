@@ -147,8 +147,7 @@ public:
     {
         m_options.extras.check();
         const std::vector<long> pids = open_in(m_path, m_options.temp_folders);
-        m_open = !pids.empty();
-        if (m_open)
+        if (!pids.empty())
             m_findings.add("project-open", "Bambu Studio has this project open", Json{ { "pids", pids } });
         select_parts();
         refresh_pieces();
@@ -158,16 +157,22 @@ public:
 
         const bool changed = std::any_of(m_changes.begin(), m_changes.end(), [](const MeshChange &c) { return c.changed(); });
         Json       out{ { "schema", "onslicer.update/1" }, { "path", m_path }, { "sha256_before", m_hash } };
-        if (!m_findings.refused() && changed) {
+        if (!m_findings.refused() && !m_findings.asks() && changed) {
             place_objects();
             check_plates();
         }
-        out["parts"]    = parts_json();
+        out["parts"]    = m_findings.asks() ? Json::array() : parts_json(); // it depends on the answer
         out["objects"]  = m_objects_json;
         out["policy"]   = m_policy.to_json();
         out["findings"] = m_findings.json();
-        if (m_findings.refused())
+        if (!pids.empty())
+            out["status"] = "project-open";
+        else if (m_findings.refused())
             out["status"] = "refused";
+        else if (m_findings.asks()) {
+            out["status"]   = "needs-decision";
+            out["decision"] = decision();
+        }
         else if (!changed && m_options.extras.empty())
             out["status"] = "unchanged";
         else {
@@ -183,7 +188,7 @@ public:
                 save(out);
         }
         // The status first, for people.
-        Json sorted{ { "status", out["status"] } };
+        Json sorted{ { "status", out["status"] }, { "level", m_findings.level() } };
         sorted.update(out);
         return sorted;
     }
@@ -392,6 +397,40 @@ private:
 
     const Part &part_of(const MeshChange &c) const { return object(c.parts.front().first).parts[c.parts.front().second]; }
 
+    Json moved_json(int link, const std::string &file, const Vec3d &by, bool cut, const std::vector<std::pair<size_t, size_t>> &parts) const
+    {
+        Json refs = Json::array();
+        for (const auto &[o, p] : parts)
+            refs.push_back(part_ref(object(o), p));
+        return Json{ { "link", link < 0 ? Json() : Json(m_links.id(link)) },
+                     { "mesh_file", file },
+                     { "cut", cut },
+                     { "by", to_json(by) },
+                     { "parts", refs },
+                     { "stay", cut ? "The cut stays at its place in the CAD file, so it goes through another place of the part." : "The part stays where it is on the plate." },
+                     { "follow", cut ? "The cut moves along with the part, so it goes through the same place of the part as before." : "The part moves on the plate as it did in the CAD file." } };
+    }
+
+    // The question, and what each answer would do. Every answer gets a full plan, so it can also turn out to be refused.
+    Json decision() const
+    {
+        Json moved = m_moved;
+        for (const MovedCut &cut : m_cuts.moved) {
+            const int link = m_links.find_key(cut.file);
+            moved.push_back(moved_json(link, link < 0 || m_links.mesh_file(link).empty() ? cut.file : m_links.mesh_file(link), cut.by, true, cut.pieces));
+        }
+        Json out{ { "about", "moved" }, { "option", "--when-moved" }, { "moved", moved }, { "choices", Json::object() } };
+        for (const char *choice : { "stay", "follow" }) {
+            UpdateOptions options = m_options;
+            options.policy.moved  = choice;
+            options.dry_run       = true;
+            const Json plan       = Updater(m_path, options).run();
+            for (const char *key : { "status", "level", "parts", "objects", "findings" })
+                out["choices"][choice][key] = plan.at(key);
+        }
+        return out;
+    }
+
     // One body of a mesh that has several. The names say so, unless the part is all of a mesh file that is known.
     bool is_split_off(const MeshChange &c, const std::optional<Vec3d> &stored) const
     {
@@ -503,10 +542,12 @@ private:
 
         // Whether the part as a whole was moved inside its file.
         const Vec3d expected = c.old_center - source.center;
-        if (unique && refuted(share_at(expected))) {
-            const Vec3d by = places.front().by - expected;
-            m_findings.add("moved-in-file", m_policy.moved == "stay" ? "the part was moved inside its file; it stays where it is on the plate" : "the part was moved inside its file and moves on the plate too",
-                           with(Json{ { "by", to_json(by) }, { "share", best } }));
+        const Vec3d by       = unique ? Vec3d(places.front().by - expected) : Vec3d(Vec3d::Zero());
+        // A part that only grew on one side has most of its vertices in a new place, too, but not its other side.
+        if (unique && refuted(share_at(expected)) && stayed_across(c.old_its, source.its, expected, by, 0.01) < m_policy.grown_share) {
+            m_findings.add("moved-in-file", m_policy.moved == "stay" ? "the part was moved inside its file; it stays where it is on the plate" : m_policy.moved == "follow" ? "the part was moved inside its file and moves on the plate too" : "the part was moved inside its file",
+                           with(Json{ { "by", to_json(by) }, { "share", best } }), m_policy.moved == "ask" ? "ask" : "");
+            m_moved.push_back(moved_json(link_of(c), source.name, by, false, c.parts));
             if (m_policy.moved == "stay")
                 c.old_center += by;
         }
@@ -1021,8 +1062,8 @@ private:
             const std::string hash = sha256(read_file(finished));
             if (in_place) {
                 // The check at the start may be some seconds old.
-                if (!m_open && !open_in(m_path, m_options.temp_folders).empty())
-                    throw Error("Bambu Studio has just opened this project");
+                if (!open_in(m_path, m_options.temp_folders).empty())
+                    throw ProjectOpenError();
                 SaveOptions options;
                 options.backup_folder = m_options.backup_folder;
                 options.keep_backups  = m_policy.keep_backups;
@@ -1063,7 +1104,7 @@ private:
     TextEdits                    m_root_edits, m_config_edits;
     std::set<const XmlElement *> m_edited_blocks, m_edited_guids;
     ZipChanges                   m_zip;
-    bool                         m_open = false; // at the start, and the policy allows it
+    Json                         m_moved = Json::array(); // what somebody has to decide
     Json                         m_objects_json = Json::array();
 };
 

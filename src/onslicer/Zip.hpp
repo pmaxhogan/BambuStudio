@@ -18,6 +18,11 @@ struct ProjectChangedError : Error
     ProjectChangedError() : Error("the project was changed by someone else in the meantime") {}
     const char *code() const override { return "project-changed"; }
 };
+struct ProjectOpenError : Error
+{
+    ProjectOpenError() : Error("Bambu Studio has just opened this project") {}
+    const char *code() const override { return "project-open"; }
+};
 
 // Entries of an archive in their stored order. Contents are read on demand.
 class ZipReader

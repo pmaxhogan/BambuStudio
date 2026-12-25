@@ -15,17 +15,23 @@ namespace Onslicer {
 static const char *const RecordName = "OnslicerRecut"; // the key that Recut::save_recipe() uses
 
 // The mesh file that a piece comes from, back through the earlier cuts.
-static std::string file_of(const Recut::Journal &journal, int op, int output)
+static int root_solid(const Recut::Journal &journal, int op, int output)
 {
     while (op >= 0) {
         const Recut::Op    &cut   = journal.ops.at(size_t(op));
         const Recut::Input &input = cut.inputs.at(size_t(cut.outputs.at(size_t(output)).input));
         if (input.solid >= 0)
-            return journal.solids.at(size_t(input.solid)).file;
+            return input.solid;
         op     = input.op;
         output = input.output;
     }
-    return {};
+    return -1;
+}
+
+static std::string file_of(const Recut::Journal &journal, int op, int output)
+{
+    const int solid = root_solid(journal, op, output);
+    return solid < 0 ? std::string() : journal.solids.at(size_t(solid)).file;
 }
 
 CutRecord read_cut_record(const Project &project) { return parse_cut_record(project.metadata(RecordName)); }
@@ -61,12 +67,12 @@ static Recut::Options options_of(const Policy &policy)
     out.max_surface_change      = policy.cut_surface_change;
     out.surface_distance        = policy.cut_surface_distance;
     out.min_connector_clearance = policy.cut_connector_clearance;
-    out.moved_part              = policy.cut_plane == "follow" ? Recut::MovedPart::FollowPart : Recut::MovedPart::KeepPlane;
-    out.connectors              = policy.cut_connectors == "refuse" ? Recut::ConnectorPolicy::Refuse : Recut::ConnectorPolicy::Keep;
+    out.moved_part              = policy.moved == "follow" ? Recut::MovedPart::FollowPart : Recut::MovedPart::KeepPlane;
     out.new_bodies              = policy.cut_new_bodies == "keep" ? Recut::NewBodyPolicy::Keep : policy.cut_new_bodies == "drop" ? Recut::NewBodyPolicy::Drop : Recut::NewBodyPolicy::Auto;
-    for (const Recut::Reason reason : cut_reasons())
-        if (const auto level = policy.levels.find(cut_code(reason)); level != policy.levels.end())
-            out.levels[reason] = level->second == "info" ? Recut::Level::Silent : level->second == "warn" ? Recut::Level::Warn : Recut::Level::Refuse;
+    for (const Recut::Reason reason : cut_reasons()) {
+        const std::string level = Findings::level_of(cut_code(reason), policy);
+        out.levels[reason]      = level == "info" ? Recut::Level::Silent : level == "warn" ? Recut::Level::Warn : Recut::Level::Refuse;
+    }
     return out;
 }
 
@@ -123,7 +129,19 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
             details["piece"] = f.object_name;
         if (f.value != 0. || f.limit != 0.)
             details.update(Json{ { "value", f.value }, { "limit", f.limit } });
-        findings.add(cut_code(f.reason), Recut::describe(f, plan), details, f.level == Recut::Level::Refuse ? "refuse" : f.level == Recut::Level::Warn ? "warn" : "info");
+        const bool moved = f.reason == Recut::Reason::PartMoved;
+        for (const Recut::SolidPlan &solid : plan.solids)
+            if (moved && solid.solid == f.solid && solid.moved) {
+                details["by"] = to_json(*solid.moved);
+                out.moved.push_back({ recipe.journal.solids[size_t(f.solid)].file, *solid.moved, {} });
+                for (const Recut::PiecePlan &piece : plan.pieces)
+                    if (root_solid(recipe.journal, piece.op, piece.output) == f.solid)
+                        for (size_t o = 0; o < model.objects.size(); ++o)
+                            for (size_t v = 0; v < model.objects[o]->volumes.size(); ++v)
+                                if (model.objects[o]->volumes[v]->id() == piece.volume_id)
+                                    out.moved.back().pieces.emplace_back(o, v);
+            }
+        findings.add(cut_code(f.reason), Recut::describe(f, plan), details, moved && policy.moved == "ask" ? "ask" : f.level == Recut::Level::Refuse ? "refuse" : f.level == Recut::Level::Warn ? "warn" : "info");
     }
     out.refused = plan.level == Recut::Level::Refuse && !plan.has(Recut::Reason::NothingToRefresh);
     if (!plan.can_apply())

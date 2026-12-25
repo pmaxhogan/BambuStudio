@@ -169,7 +169,7 @@ Json create(const std::string &output, const CreateOptions &options)
         if (!is_setting(entry) && !zip.add.count(entry))
             zip.remove.push_back(entry);
 
-    Json out{ { "status", findings.refused() ? "refused" : options.dry_run ? "planned" : "written" }, { "schema", "onslicer.create/1" }, { "output", output }, { "plates", grid->count },
+    Json out{ { "status", findings.refused() ? "refused" : options.dry_run ? "planned" : "written" }, { "level", findings.level() }, { "schema", "onslicer.create/1" }, { "output", output }, { "plates", grid->count },
               { "objects", objects }, { "policy", options.policy.to_json() }, { "findings", findings.json() } };
     if (findings.refused() || options.dry_run)
         return out;

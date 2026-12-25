@@ -16,7 +16,8 @@ struct OpenProject
 std::vector<std::string> bambu_temp_folders();
 
 // Bambu Studio does not lock a project file, but every open project has a folder with the process id in lock.txt
-// and the path of the project in origin.txt. This only sees processes on this computer.
+// and the path of the project in origin.txt. This only sees processes on this computer. While the app is still reading
+// a project it has not written origin.txt yet.
 std::vector<OpenProject> open_projects(const std::vector<std::string> &temp_folders);
 
 // Processes that have this file open as their project.

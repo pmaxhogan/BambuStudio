@@ -315,4 +315,40 @@ double surface_fit(const indexed_triangle_set &a, const indexed_triangle_set &b,
     return std::min(share(a, b, shift), share(b, a, -shift));
 }
 
+double stayed_across(const indexed_triangle_set &a, const indexed_triangle_set &b, const Vec3d &shift, const Vec3d &move, double tolerance)
+{
+    if (a.indices.empty() || b.indices.empty() || move.norm() <= tolerance)
+        return 0.;
+    const auto normal = [](const indexed_triangle_set &its, size_t face) {
+        const auto &t = its.indices[face];
+        const Vec3d p = its.vertices[size_t(t[0])].cast<double>();
+        return Vec3d((its.vertices[size_t(t[1])].cast<double>() - p).cross(its.vertices[size_t(t[2])].cast<double>() - p).normalized());
+    };
+    const Vec3d          direction = move.normalized();
+    indexed_triangle_set across;
+    across.vertices = a.vertices;
+    for (size_t face = 0; face < a.indices.size(); ++face)
+        if (std::abs(normal(a, face).dot(direction)) > 0.5)
+            across.indices.push_back(a.indices[face]);
+    if (across.indices.empty())
+        return 0.;
+    const auto       tree  = AABBTreeIndirect::build_aabb_tree_over_indexed_triangle_set(b.vertices, b.indices);
+    constexpr size_t Count = 2000;
+    size_t           still = 0;
+    sample_surface(across, Count, [&](size_t face, double u, double v) {
+        if (u + v > 1.) {
+            u = 1. - u;
+            v = 1. - v;
+        }
+        const auto &t = across.indices[face];
+        const Vec3d p = across.vertices[size_t(t[0])].cast<double>() * (1. - u - v) + across.vertices[size_t(t[1])].cast<double>() * u + across.vertices[size_t(t[2])].cast<double>() * v + shift;
+        size_t      hit;
+        Vec3f       point;
+        const Vec3f q = p.cast<float>();
+        if (AABBTreeIndirect::squared_distance_to_indexed_triangle_set(b.vertices, b.indices, tree, q, hit, point) <= float(tolerance * tolerance))
+            still += normal(b, hit).dot(normal(across, face)) > 0.9;
+    });
+    return double(still) / double(Count);
+}
+
 } // namespace Onslicer

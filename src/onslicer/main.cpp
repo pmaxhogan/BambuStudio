@@ -7,6 +7,7 @@
 #include "libslic3r/Log.hpp"
 
 #include <boost/nowide/args.hpp>
+#include <boost/nowide/filesystem.hpp>
 #include <boost/nowide/iostream.hpp>
 
 using namespace Onslicer;
@@ -25,6 +26,7 @@ update:
   --old-part <part>=<file>   the same for a part, named as in --part
   --output <file>            write a new project and leave this one alone
   --backup-dir <folder>      default: .onslicer/backups beside the project
+  --when-moved stay|follow   the answer when a part was moved as a whole inside its file; without it: exit code 4
 
 create and update:
   --dry-run                  print the plan, write nothing
@@ -38,7 +40,9 @@ all:
   --json                     accepted, this is the only format
   --temp-dir <folder>        where running apps keep their open projects; default: found automatically
 
-Exit code: 0 done, planned or nothing to do; 1 error; 2 wrong usage; 3 refused, see "findings".
+Exit code: 0 done, planned or nothing to do; 6 the same with warnings, see "findings";
+nothing was written: 1 error; 2 wrong usage; 3 refused, see "findings"; 4 needs a decision, see "decision";
+5 Bambu Studio has the project open.
 )";
 
 namespace {
@@ -126,6 +130,12 @@ int run(int argc, char **argv)
         } else if (arg == "--backup-dir") {
             only({ "update" });
             update_options.backup_folder = value();
+        } else if (arg == "--when-moved") {
+            only({ "update" });
+            const std::string answer = value();
+            if (answer != "stay" && answer != "follow")
+                throw UsageError("--when-moved needs stay or follow");
+            policy_values.emplace_back("moved", answer);
         } else if (arg == "--rewrite-unchanged") { // for tests, not in the help
             only({ "update" });
             update_options.rewrite_unchanged = true;
@@ -179,7 +189,8 @@ int run(int argc, char **argv)
         out                         = update(project, update_options);
     }
     boost::nowide::cout << dump(out) << std::endl;
-    return out.value("status", "") == "refused" ? 3 : 0;
+    const std::string status = out.value("status", "");
+    return status == "project-open" ? 5 : status == "refused" ? 3 : status == "needs-decision" ? 4 : out.value("level", "") == "warn" ? 6 : 0;
 }
 
 } // namespace
@@ -187,6 +198,7 @@ int run(int argc, char **argv)
 int main(int argc, char **argv)
 {
     boost::nowide::args utf8(argc, argv);
+    boost::nowide::nowide_filesystem(); // paths are UTF-8 on Windows too
     Slic3r::set_logging_level(0);
     try {
         return run(argc, argv);
@@ -196,7 +208,7 @@ int main(int argc, char **argv)
         return 2;
     } catch (const Error &e) {
         boost::nowide::cout << dump(Json{ { "status", "error" }, { "code", e.code() }, { "error", e.what() } }) << std::endl;
-        return 1;
+        return std::string(e.code()) == "project-open" ? 5 : 1;
     } catch (const std::exception &e) {
         boost::nowide::cout << dump(Json{ { "status", "error" }, { "code", "error" }, { "error", e.what() } }) << std::endl;
         return 1;

@@ -49,8 +49,16 @@ struct CutPiece
     std::string   guid;
     Json          report;
 };
+// A solid that was moved as a whole inside its file.
+struct MovedCut
+{
+    std::string                            file; // in the record
+    Slic3r::Vec3d                          by = Slic3r::Vec3d::Zero();
+    std::vector<std::pair<size_t, size_t>> pieces; // object, part
+};
 struct CutRefresh
 {
+    std::vector<MovedCut>              moved;
     std::vector<CutPiece>              pieces; // empty when refused or unchanged
     std::set<std::pair<size_t, size_t>> not_reproduced; // unrecorded pieces that do not come from their old mesh
     bool                               refused   = false; // the findings say why

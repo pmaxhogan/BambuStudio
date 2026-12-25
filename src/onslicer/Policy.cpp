@@ -33,7 +33,7 @@ void Policy::apply(const Json &values)
         else if (name == "bed")
             bed = one_of(name, value, { "keep", "leave" });
         else if (name == "moved")
-            moved = one_of(name, value, { "follow", "stay" });
+            moved = one_of(name, value, { "ask", "follow", "stay" });
         else if (name == "old_center")
             old_center = one_of(name, value, { "refuse", "stored", "geometry" });
         else if (name == "embed_sources") {
@@ -52,16 +52,14 @@ void Policy::apply(const Json &values)
             vote_share = number(name, value);
         else if (name == "vote_margin")
             vote_margin = number(name, value);
+        else if (name == "grown_share")
+            grown_share = number(name, value);
         else if (name == "min_fit")
             min_fit = number(name, value);
         else if (name == "volume_change")
             volume_change = number(name, value);
         else if (name == "spacing")
             spacing = number(name, value);
-        else if (name == "cut_plane")
-            cut_plane = one_of(name, value, { "keep", "follow" });
-        else if (name == "cut_connectors")
-            cut_connectors = one_of(name, value, { "keep", "refuse" });
         else if (name == "cut_new_bodies")
             cut_new_bodies = one_of(name, value, { "auto", "keep", "drop" });
         else if (name == "cut_section_overlap")
@@ -81,6 +79,8 @@ void Policy::apply(const Json &values)
                 if (!Findings::default_levels().count(code))
                     throw Error("there is no finding " + code);
                 levels[code] = one_of("levels." + code, level, { "info", "warn", "refuse" });
+                if (code == "project-open" && levels[code] != "refuse")
+                    throw Error("an open project is never changed, project-open has to stay at refuse");
                 for (const Recut::Reason reason : cut_reasons())
                     if (cut_code(reason) == code && !Recut::can_override(reason) && levels[code] != "refuse")
                         throw Error("there is no way to go on after " + code + ", it has to stay at refuse");
@@ -115,11 +115,10 @@ Json Policy::to_json() const
               { "split_share", split_share },
               { "vote_share", vote_share },
               { "vote_margin", vote_margin },
+              { "grown_share", grown_share },
               { "min_fit", min_fit },
               { "volume_change", volume_change },
               { "spacing", spacing },
-              { "cut_plane", cut_plane },
-              { "cut_connectors", cut_connectors },
               { "cut_new_bodies", cut_new_bodies },
               { "cut_section_overlap", cut_section_overlap },
               { "cut_surface_change", cut_surface_change },
@@ -148,7 +147,7 @@ const std::map<std::string, std::string> &Findings::default_levels()
             { "center-unverified", "refuse" },    // see Policy::old_center
             { "center-from-geometry", "warn" },   // the old position was found by comparing the meshes
             { "different-part", "refuse" },       // another part, a turned export or another unit
-            { "moved-in-file", "warn" },          // see Policy::moved
+            { "moved-in-file", "info" },          // see Policy::moved; somebody has decided
             { "volume-changed", "warn" },         // by more than Policy::volume_change
             { "paint-dropped", "warn" },
             { "paint-moved", "warn" },            // paint was put on the nearest surface, which is not exact
@@ -168,6 +167,7 @@ const std::map<std::string, std::string> &Findings::default_levels()
             const Recut::Level level = Recut::default_level(reason);
             out[cut_code(reason)]    = level == Recut::Level::Refuse ? "refuse" : level == Recut::Level::Warn ? "warn" : "info";
         }
+        out[cut_code(Recut::Reason::PartMoved)] = "info"; // like moved-in-file
         return out;
     }();
     return levels;
@@ -185,21 +185,25 @@ const std::vector<Recut::Reason> &cut_reasons()
 
 std::string cut_code(Recut::Reason reason) { return std::string("cut-") + Recut::to_string(reason); }
 
-bool Findings::refuses(const std::string &code) const
+std::string Findings::level_of(const std::string &code, const Policy &policy)
 {
-    const auto set = m_policy.levels.find(code);
-    return (set != m_policy.levels.end() ? set->second : default_levels().at(code)) == "refuse";
+    const auto set = policy.levels.find(code);
+    return set != policy.levels.end() ? set->second : default_levels().at(code);
 }
+
+bool Findings::refuses(const std::string &code) const { return level_of(code, m_policy) == "refuse"; }
+
+std::string Findings::level() const { return m_refused ? "refuse" : m_asks ? "ask" : m_warned ? "warn" : "silent"; }
 
 void Findings::add(const std::string &code, const std::string &text, Json details, std::string level)
 {
-    if (level.empty()) {
-        const auto set = m_policy.levels.find(code);
-        level          = set != m_policy.levels.end() ? set->second : default_levels().at(code);
-    }
-    Json              entry{ { "code", code }, { "level", level }, { "text", text } };
+    if (level.empty())
+        level = level_of(code, m_policy);
+    Json entry{ { "code", code }, { "level", level }, { "text", text } };
     entry.update(details);
     m_refused |= level == "refuse";
+    m_asks |= level == "ask";
+    m_warned |= level == "warn";
     m_list.push_back(std::move(entry));
 }
 
