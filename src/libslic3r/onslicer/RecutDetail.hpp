@@ -116,6 +116,9 @@ extern const char *const SidecarFolder;
 bool write_bytes(const std::string &path, const std::string &bytes);
 // For names that come out of a project: no folder in it, and not a folder itself.
 bool is_file_name(const std::string &name);
+// links[].mesh_file of the link that all these parts belong to; empty when there is none, or not the same for all. `old`:
+// the mesh that they may be from.
+std::string linked_mesh_file(const Model &model, const Journal &journal, const std::string &link_data, const std::vector<const ModelVolume *> &parts, const indexed_triangle_set &old, const Options &options);
 // "Onshape/src/a.stl" for "Auxiliaries/Onshape/src/a.stl"; nothing for anything outside of that folder.
 std::string stored_mesh(const std::string &src_entry);
 

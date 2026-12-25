@@ -825,6 +825,28 @@ TEST_CASE("A linked part that was split without a record is updated", "[recut][l
     }
 }
 
+TEST_CASE("After the user picked the old file under another name, the link still has its part", "[recut][links][split][reload]")
+{
+    const auto how = GENERATE(SplitElsewhere::How::Parts, SplitElsewhere::How::Objects, SplitElsewhere::How::OldObjects);
+    INFO("way " << int(how));
+    SplitElsewhere    s(how);
+    const std::string none = (s.folder / "none").string();
+    REQUIRE(s.update(SplitElsewhere::three(24.), none).code == CR::SplitNotRecorded);
+    // As its text says: "Reload from disk", and the file as it was.
+    const indexed_triangle_set old   = SplitElsewhere::three(20.);
+    const std::string          path  = s.write("from last week", old);
+    const CR::OldPieces        found = CR::adopt_old_pieces(s.model, s.p.project.recipe, { s.parts[0] }, path, *CR::read_source(path), {}, {}, s.p.links);
+    CHECK(found.found.size() == 3);
+    CHECK(found.source == "c.stl");
+    CHECK(CR::describe(found).find("Found in from last week.stl: ") == 0);
+    CHECK(CR::find_link(s.model, s.p.project.recipe.journal, s.p.links, "l_c").size() == 3);
+    const CR::LinkResult r = s.update(SplitElsewhere::three(24.), none);
+    INFO(r.message);
+    CHECK(r.status == LinkStatus::Updated);
+    CHECK(r.pieces == 3);
+    CHECK(height(*s.parts[0]) == Approx(24.));
+}
+
 TEST_CASE("The mesh from before the change is used when the project keeps none", "[recut][links][split][given]")
 {
     const auto how = GENERATE(SplitElsewhere::How::Parts, SplitElsewhere::How::Objects, SplitElsewhere::How::OldObjects);
