@@ -1302,6 +1302,14 @@ TEST_CASE("The link of a piece that stays as it is keeps its version when anothe
     options.replacements = { { folder.stl("a.stl", all_of({ hook(0., 36.), hook(40., 36.) })), {} }, { folder.stl("b.stl", RT::operator+(RT::bracket(), RT::box({ 55., 8., 8. }, { 63., 18., 20. }))), {} } };
     if (new_data)
         options.extras.link_data = data("e:2").dump();
+    if (const char *const keep = std::getenv("ONSLICER_KEEP"); keep && linked && new_data) { // sample/piece-left
+        const std::string dir = std::string(keep) + "/piece-left/";
+        boost::filesystem::create_directories(dir + "new");
+        write_file(dir + "piece-left.3mf", read_file(path));
+        for (const Replacement &r : options.replacements)
+            write_file(dir + "new/" + boost::filesystem::path(r.mesh_file).filename().string(), read_file(r.mesh_file));
+        write_file(dir + "new/link.json", options.extras.link_data);
+    }
     const Json result = update(path, options);
     INFO(result.dump(1));
     REQUIRE(result["status"] == "written");
