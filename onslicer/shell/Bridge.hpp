@@ -20,10 +20,10 @@ struct LinkedUpdate
 
 struct HostMessage
 {
-    enum Type { Invalid, Ready, OpenProject, ReloadLinked, Notify, Focus, UpdatesAvailable, WebCheck } type = Invalid;
+    enum Type { Invalid, Ready, OpenProject, SaveTemplate, ReloadLinked, Notify, Focus, UpdatesAvailable, WebCheck } type = Invalid;
     std::string               id;    // empty: the page wants no answer
     std::string               error; // why it is Invalid
-    std::string               path;  // OpenProject, ReloadLinked: the project
+    std::string               path;  // OpenProject, ReloadLinked: the project; SaveTemplate: the file to write
     std::vector<LinkedUpdate> updates;
     std::string               level, title, text; // Notify
     int                       count = 0;          // UpdatesAvailable

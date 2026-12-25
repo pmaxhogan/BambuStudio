@@ -12,6 +12,7 @@ using json = nlohmann::json;
 
 static const int    VERSION       = 1;
 static const size_t MAX_TEXT      = 500;
+static const char  *TEMPLATE_NAME = "onslicer-template.3mf"; // the only file the page may have written
 static const char  *CHECK_COOKIE  = "aws-waf-token"; // the only cookie the page may ask for
 
 static std::string text_field(const json &payload, const char *name)
@@ -43,6 +44,11 @@ static void read_payload(const std::string &type, const json &payload, HostMessa
     else if (type == "host.openProject") {
         message.path = file_field(payload, "path", ".3mf");
         message.type = HostMessage::OpenProject;
+    } else if (type == "host.saveTemplate") {
+        message.path = file_field(payload, "path", ".3mf");
+        if (boost::filesystem::path(message.path).filename() != TEMPLATE_NAME)
+            throw std::runtime_error(std::string("the file must be named ") + TEMPLATE_NAME);
+        message.type = HostMessage::SaveTemplate;
     } else if (type == "host.reloadLinked") {
         message.path       = file_field(payload, "projectPath", ".3mf");
         const auto updates = payload.find("updates");

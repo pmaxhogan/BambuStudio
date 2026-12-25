@@ -6,6 +6,8 @@ list(APPEND SLIC3R_GUI_SOURCES
     GUI/onslicer/OnshapePanel.hpp
     GUI/onslicer/Shell.cpp
     GUI/onslicer/Shell.hpp
+    GUI/onslicer/TemplateFile.cpp
+    GUI/onslicer/TemplateFile.hpp
     GUI/onslicer/WebCheckDialog.cpp
     GUI/onslicer/WebCheckDialog.hpp
     GUI/onslicer/WebCookies.hpp
