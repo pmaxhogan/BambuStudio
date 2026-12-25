@@ -14,7 +14,6 @@ on:
       - "**/CMakeLists.txt"
       - "cmake/**"
       - ".github/workflows/onslicer-macos-intel.yml"
-      - ".github/workflows/onslicer-build.yml"
       - ".github/actions/onslicer-toolchain/**"
   workflow_dispatch:
 
@@ -23,7 +22,7 @@ permissions:
 
 concurrency:
   group: onslicer-macos-intel-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
