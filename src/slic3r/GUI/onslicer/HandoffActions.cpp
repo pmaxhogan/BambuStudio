@@ -1,0 +1,235 @@
+#include "HandoffActions.hpp"
+
+#include "onslicer/handoff/ForkSettings.hpp"
+#include "onslicer/handoff/Handoff.hpp"
+
+#include "libslic3r/Utils.hpp"
+#include "libslic3r/libslic3r.h"
+#include "slic3r/GUI/GUI.hpp"
+#include "slic3r/GUI/GUI_App.hpp"
+#include "slic3r/GUI/I18N.hpp"
+#include "slic3r/GUI/MainFrame.hpp"
+#include "slic3r/GUI/MsgDialog.hpp"
+#include "slic3r/GUI/PartPlate.hpp"
+#include "slic3r/GUI/Plater.hpp"
+#include "slic3r/GUI/Widgets/ComboBox.hpp"
+#include "slic3r/GUI/Widgets/Label.hpp"
+#include "slic3r/GUI/Widgets/SideButton.hpp"
+#include "slic3r/GUI/Widgets/SideMenuPopup.hpp"
+#include "slic3r/GUI/Widgets/StateColor.hpp"
+
+#include <boost/filesystem/operations.hpp>
+#include <boost/log/trivial.hpp>
+
+#include <wx/sizer.h>
+#include <wx/utils.h>
+
+#include <ctime>
+
+namespace Slic3r { namespace GUI { namespace Onslicer {
+
+namespace fs = boost::filesystem;
+using namespace Slic3r::Onslicer;
+
+namespace {
+
+const char SECTION[] = "handoff";
+
+ForkSettings settings() { return ForkSettings(fs::path(data_dir())); }
+
+Target target_setting() { return target_from_string(settings().get(SECTION, "target", "ask")); }
+
+// For an app that is not where it is normally installed. There is no row for it in the preferences.
+std::string configured_path(Target target) { return settings().get(SECTION, target == Target::Studio ? "studio_path" : "connect_path", ""); }
+
+std::optional<std::string> installed(Target target) { return find_target(this_computer(), target, configured_path(target)); }
+
+wxString name_of(Target target) { return from_u8(display_name(target)); }
+
+void show_message(wxWindow *parent, const wxString &text, long style) { MessageDialog(parent, text, SLIC3R_APP_FULL_NAME, style | wxOK).ShowModal(); }
+
+wxString not_installed(Target target)
+{
+    return target == Target::Connect ?
+               _L("Bambu Connect is not installed on this computer. Install it from the Bambu Lab website, or choose Bambu Studio under Preferences > Send sliced plates to.") :
+               _L("The official Bambu Studio is not installed on this computer. Install it from the Bambu Lab website, or choose Bambu Connect under Preferences > Send sliced plates to.");
+}
+
+// Ask when the user closed the question.
+Target ask_target(wxWindow *parent)
+{
+    const bool studio = installed(Target::Studio).has_value(), connect = installed(Target::Connect).has_value();
+    if (!studio && !connect) {
+        show_message(parent, _L("Neither the official Bambu Studio nor Bambu Connect is installed on this computer. Install one of them from the Bambu Lab website to print."), wxICON_WARNING);
+        return Target::Ask;
+    }
+    MsgNoteDialog dialog(parent, _L("Send to ..."), wxICON_QUESTION);
+    dialog.AddMessage(_L("Which app should open the sliced file? You choose the AMS slots and start the print there."));
+    if (!studio || !connect)
+        dialog.AddNote(wxString::Format(_L("%s is not installed on this computer."), name_of(studio ? Target::Connect : Target::Studio)));
+    if (studio) dialog.AddButton(wxID_YES, name_of(Target::Studio), true);
+    if (connect) dialog.AddButton(wxID_NO, name_of(Target::Connect), !studio);
+    dialog.AddButton(wxID_CANCEL, _L("Cancel"));
+    dialog.show_dsa_button(_L("Always use this app"));
+    dialog.Finalize();
+    const int    answer = dialog.ShowModal();
+    const Target target = answer == wxID_YES ? Target::Studio : answer == wxID_NO ? Target::Connect : Target::Ask;
+    if (target != Target::Ask && dialog.get_checkbox_state() && settings().set(SECTION, "target", to_string(target)))
+        wxGetApp().mainframe->set_print_button_to_default(MainFrame::ePrintPlate);
+    return target;
+}
+
+void open_file(wxWindow *parent, Target target, const std::string &app, const std::string &file, const std::string &name)
+{
+    std::string  error;
+    wxBusyCursor wait;
+    if (open_in_target(this_computer(), target, app, file, name, error)) {
+        BOOST_LOG_TRIVIAL(info) << "onslicer: handed a file to " << to_string(target);
+        return;
+    }
+    BOOST_LOG_TRIVIAL(error) << "onslicer: could not hand a file to " << to_string(target) << ": " << error;
+    show_message(parent, wxString::Format(_L("%s could not be started."), name_of(target)) + "\n" + from_u8(error), wxICON_ERROR);
+}
+
+// The file to hand over, or an empty string after a message.
+std::string sliced_file(Plater *plater, bool all_plates, const std::string &name)
+{
+    // Opened from a file and not changed since: that file is the one to print.
+    const std::string opened = plater->only_gcode_mode() ? into_u8(plater->get_last_loaded_gcode()) : plater->using_exported_file() ? plater->get_3mf_filename() : std::string();
+    boost::system::error_code ec;
+    if (!opened.empty() && fs::exists(fs::path(opened), ec))
+        return opened;
+
+    try {
+        const fs::path temp = fs::temp_directory_path();
+        prune_handoff_folders(temp, std::time(nullptr));
+        const fs::path file = make_handoff_folder(temp, std::time(nullptr)) / file_name_for(name, ".gcode.3mf");
+        // What upstream writes for "Export plate sliced file", without the attachments of the project.
+        const auto strategy = SaveStrategy::Silence | SaveStrategy::SplitModel | SaveStrategy::WithGcode | SaveStrategy::SkipModel | SaveStrategy::SkipAuxiliary;
+        const int  plate    = all_plates ? PLATE_ALL_IDX : plater->get_partplate_list().get_curr_plate_index();
+        if (plater->export_3mf(file, strategy, plate) >= 0 && fs::exists(file, ec) && fs::file_size(file, ec) > 0)
+            return file.string();
+        BOOST_LOG_TRIVIAL(error) << "onslicer: the export for the hand-off failed";
+    } catch (const std::exception &e) {
+        BOOST_LOG_TRIVIAL(error) << "onslicer: the export for the hand-off failed: " << e.what();
+    }
+    show_message(plater, _L("The sliced file could not be written. Check that there is enough space on the disk."), wxICON_ERROR);
+    return {};
+}
+
+} // namespace
+
+void send_to(Plater *plater, bool all_plates)
+{
+    Target target = target_setting();
+    if (target == Target::Ask && (target = ask_target(plater)) == Target::Ask)
+        return;
+    const std::optional<std::string> app = installed(target);
+    if (!app) {
+        show_message(plater, not_installed(target), wxICON_WARNING);
+        return;
+    }
+    std::string name = into_u8(plater->get_export_gcode_filename("", true, all_plates));
+    if (name.empty())
+        name = "project";
+    const std::string file = sliced_file(plater, all_plates, name);
+    if (!file.empty())
+        open_file(plater, target, *app, file, name);
+}
+
+void open_project_in_studio(Plater *plater)
+{
+    const std::optional<std::string> app = installed(Target::Studio);
+    if (!app) {
+        show_message(plater, not_installed(Target::Studio), wxICON_WARNING);
+        return;
+    }
+    // A sliced file or G-code opened for viewing has no project to save.
+    if (plater->only_gcode_mode() || plater->using_exported_file()) {
+        const std::string file = sliced_file(plater, true, "project");
+        if (!file.empty())
+            open_file(plater, Target::Studio, *app, file, {});
+        return;
+    }
+    if (plater->save_project() != wxID_YES)
+        return;
+    open_file(plater, Target::Studio, *app, into_u8(plater->get_project_filename(".3mf")), {});
+}
+
+void explain_no_print(wxWindow *parent)
+{
+    show_message(parent, wxString::Format(_L("%s does not start prints. Use the official Bambu Studio or Bambu Handy for this one."), SLIC3R_APP_FULL_NAME), wxICON_INFORMATION);
+}
+
+bool no_print(wxString &error_message)
+{
+    error_message = wxString::Format(_L("%s does not start prints, and a calibration is a print. Run it in the official Bambu Studio."), SLIC3R_APP_FULL_NAME);
+    return true;
+}
+
+wxString send_label(bool all_plates)
+{
+    const Target target = target_setting();
+    if (target == Target::Ask)
+        return all_plates ? _L("Send all to ...") : _L("Send to ...");
+    return wxString::Format(all_plates ? _L("Send all to %s") : _L("Send to %s"), name_of(target));
+}
+
+void show_send_menu(wxWindow *parent, wxWindow *button, bool bambu_printer, std::function<void(int, const wxString &)> select)
+{
+    SidePopup *menu = new SidePopup(parent);
+    auto add = [&](int type, const wxString &label) {
+        SideButton *entry = new SideButton(menu, label, "");
+        entry->SetCornerRadius(0);
+        entry->Bind(wxEVT_BUTTON, [menu, select, type, label](wxCommandEvent &) {
+            select(type, label);
+            menu->Dismiss();
+        });
+        menu->append_button(entry);
+    };
+    add(MainFrame::ePrintPlate, send_label(false));
+    add(MainFrame::ePrintAll, send_label(true));
+    if (bambu_printer) {
+        add(MainFrame::eExportSlicedFile, _L("Export plate sliced file"));
+        add(MainFrame::eExportAllSlicedFile, _L("Export all sliced file"));
+    } else {
+        add(MainFrame::eExportGcode, _L("Export G-code file"));
+    }
+    menu->Popup(button);
+}
+
+wxSizer *create_target_row(wxWindow *parent, std::function<void()> changed)
+{
+    static const Target targets[] = { Target::Ask, Target::Studio, Target::Connect };
+
+    // The measures of the other rows, see the top of Preferences.cpp.
+    const wxString tooltip = wxString::Format(_L("%s does not print by itself. It opens the sliced file in this app, and you start the print there."), SLIC3R_APP_FULL_NAME);
+    auto *row = new wxBoxSizer(wxHORIZONTAL);
+    row->AddSpacer(parent->FromDIP(64));
+    row->SetMinSize(wxSize(-1, parent->FromDIP(24)));
+    auto *title = new ::Label(parent, ::Label::Body_14, _L("Send sliced plates to"));
+    title->SetForegroundColour(ThemeColor::TextPrimary);
+    title->SetToolTip(tooltip);
+    row->Add(title, wxSizerFlags().CenterVertical().Proportion(1).Border(wxRIGHT, parent->FromDIP(20)));
+
+    auto *box = new ::ComboBox(parent, wxID_ANY, wxEmptyString, wxDefaultPosition, wxSize(parent->FromDIP(144), -1), 0, nullptr, wxCB_READONLY);
+    box->SetFont(::Label::Body_13);
+    box->GetDropDown().SetFont(::Label::Body_13);
+    box->SetToolTip(tooltip);
+    const Target now = target_setting();
+    for (const Target target : targets) {
+        box->Append(target == Target::Ask ? _L("Ask each time") : name_of(target));
+        if (target == now)
+            box->SetSelection(int(box->GetCount()) - 1);
+    }
+    box->GetDropDown().Bind(wxEVT_COMBOBOX, [changed](wxCommandEvent &event) {
+        const int i = event.GetSelection();
+        if (i >= 0 && i < 3 && settings().set(SECTION, "target", to_string(targets[i])) && changed)
+            changed();
+        event.Skip();
+    });
+    row->Add(box, wxSizerFlags().CenterVertical().Border(wxRIGHT, parent->FromDIP(24)));
+    return row;
+}
+
+}}} // namespace Slic3r::GUI::Onslicer
