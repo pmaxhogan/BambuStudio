@@ -1,4 +1,4 @@
-# onslicer-cli: contract, version 5
+# onslicer-cli: contract, version 6
 
 `onslicer-cli` reads, creates and updates Bambu Studio projects (.3mf) that are not open in the app. Other programs
 call it through what is written here. Things can be added, but nothing is renamed, removed or given another meaning.
@@ -6,7 +6,7 @@ What came with version 2 is marked (2), what came with version 3 is marked (3).
 
 ## Which version is it?
 
-- **Every JSON result starts with the field `contract`** (5), errors too. Results of versions 1 and 2 do not have it.
+- **Every JSON result starts with the field `contract`** (now 6), errors too. Results of versions 1 and 2 do not have it.
 - `onslicer-cli --version` prints `contract` and, since version 3, `features`, a list of names:
   `{"contract": 6, "features": ["add", "new-bodies", "old-splits", "one-object", "parent-pid", "reading", "same-name", "same-part", "split", "strip", "when-unsure"]}`
 - `onslicer-cli --supports <feature>` (3) prints `contract`, `feature` and `supported`. Exit code 0 means yes, any other one no: this version

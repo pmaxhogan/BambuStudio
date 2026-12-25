@@ -97,6 +97,10 @@ TEST_CASE("Other programs can ask what this version can do", "[onslicer][cli]")
 {
     const Run version = run_exactly({ "--version" });
     CHECK(version.code == 0);
+    const std::string number = std::to_string(version.json["contract"].get<int>());
+    const std::string text   = read_file(std::string(ONSLICER_SAMPLE_DIR) + "/../../../../onslicer/CLI.md");
+    for (const std::string &said : { "# onslicer-cli: contract, version " + number, "`contract`** (now " + number + ")", "{\"contract\": " + number + "," })
+        CHECK(text.find(said) != std::string::npos);
     // Only ever longer. In CLI.md each number has its features.
     CHECK(version.json["features"] == Json::array({ "add", "new-bodies", "old-splits", "one-object", "parent-pid", "reading", "same-name", "same-part", "split", "strip", "when-unsure" }));
     for (const std::string feature : version.json["features"]) {

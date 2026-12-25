@@ -1101,6 +1101,18 @@ TEST_CASE("A piece that an update leaves behind stays noted in its link", "[onsl
     CHECK_FALSE(link(without)["bind"].contains("left"));
 }
 
+TEST_CASE("The sample project with a piece that is left behind", "[onslicer][split][links]")
+{
+    const Folder      folder;
+    const std::string dir = std::string(ONSLICER_SAMPLE_DIR) + "/piece-noted/", path = folder.file("p.3mf");
+    write_file(path, read_file(dir + "piece-noted.3mf"));
+    UpdateOptions options;
+    options.replacements     = { { dir + "new/part.stl", "guid:" + Project(path).objects()[0].parts[0].uuid } };
+    options.extras.link_data = read_file(dir + "new/link.json");
+    REQUIRE(update(path, options)["status"] == "written");
+    CHECK(inspect(path, {})["links"][0]["left"] == Json::array({ Json{ { "object_id", Project(path).objects()[1].id }, { "part", 0 } } }));
+}
+
 TEST_CASE("The note about a piece that was left behind stays when the app updates the link", "[onslicer][split][links]")
 {
     const auto   both = [](float height) { return all_of({ RT::box({ 0., 0., 0. }, { 20., 12., height }), RT::box({ 40., 0., 0. }, { 60., 12., height }) }); };
