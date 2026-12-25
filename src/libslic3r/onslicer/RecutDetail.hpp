@@ -145,6 +145,15 @@ private:
     std::map<OutputId, std::vector<int>>               m_chosen;
 };
 BodyMark             mark_of(const indexed_triangle_set &shell);
+// Which bodies of the file a volume is, by geometry and place, see adopt_split().
+struct BodyMatch
+{
+    std::vector<BodyMark> bodies;                  // empty: it is not made of them
+    Vec3d                 shift { Vec3d::Zero() }; // file = mesh + shift
+    bool                  whole { false };         // all of them
+    bool                  unsure { false };        // equal to several
+};
+std::vector<BodyMatch> match_bodies(const std::vector<const ModelVolume *> &volumes, const indexed_triangle_set &file, const std::string &name);
 // Which new bodies the old ones became.
 struct ShellLinks
 {
@@ -187,6 +196,9 @@ struct Match
 };
 // `taken` are outputs that other volumes were found for; only a guid can still match those.
 Match resolve(const Journal &journal, const ModelVolume &volume, const std::set<OutputId> &taken = {});
+// The volumes of the project that come from the journal, in the order of the model.
+struct Live { size_t object, volume; const ModelVolume *v; Match match; };
+std::vector<Live> find_live(const Model &model, const Journal &journal);
 // The solid a piece goes back to, over all earlier cuts.
 int   root_solid(const Journal &journal, int op, int output);
 

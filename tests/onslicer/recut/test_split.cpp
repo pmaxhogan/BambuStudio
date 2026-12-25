@@ -504,3 +504,144 @@ TEST_CASE("Equal bodies of an old split cannot be told apart", "[recut][split][i
     const CR::RecordResult adopted = CR::adopt_piece(s.project.recipe, *s.parts[1], *inferred, "part#0");
     CHECK((!adopted.can_refresh || s.plan(box({ 0., 0., 0. }, { 10., 10., 14. }) + box({ 50., 0., 0. }, { 60., 10., 12. })).has(Reason::InferredAmbiguous)));
 }
+
+// ---- Parts of a split without a record -----------------------------------------------------
+
+namespace {
+// Three equal posts next to a block.
+indexed_triangle_set peg(double x, double h = 10.) { return box({ x, 0., 0. }, { x + 8., 8., h }); }
+indexed_triangle_set pegs(double second = 10.) { return all_of({ block(), peg(40.), peg(60., second), peg(80.) }); }
+struct Unrecorded : Split
+{
+    CR::Recipe recipe; // knows nothing
+    explicit Unrecorded(const Transform3d &pose = Transform3d::Identity()) : Split(pegs(), pose)
+    {
+        for (ModelVolume *v : parts)
+            v->set_part_guid("");
+    }
+    CR::SplitParts adopt() { return CR::adopt_split(recipe, parts, pegs(), "part.stl"); }
+    // The x of the body in the file that each part was taken for.
+    std::vector<double> bodies() const
+    {
+        std::vector<double> out;
+        for (const CR::Output &o : recipe.journal.ops.front().outputs)
+            out.push_back(o.gens.front().bodies.front().center.x());
+        return out;
+    }
+};
+const std::vector<double> InOrder { 10., 44., 64., 84. };
+} // namespace
+
+TEST_CASE("Equal bodies of a split without a record", "[recut][split][old]")
+{
+    Unrecorded s(GENERATE(Transform3d(Transform3d::Identity()), a_pose()));
+    REQUIRE(s.parts.size() == 4);
+    SECTION("the places tell, whatever the names say")
+    {
+        s.parts[1]->name = "part_3";
+        s.parts[2]->name = "part_2";
+        s.parts[3]->name = "clip";
+        CHECK(s.adopt().found.size() == 4);
+        CHECK_THAT(s.bodies(), Catch::Approx(InOrder));
+    }
+    SECTION("the update reaches the right one")
+    {
+        REQUIRE(s.adopt().found.size() == 4);
+        s.project.recipe = s.recipe;
+        const CR::RefreshPlan plan = CR::plan_refresh(s.project.model, s.recipe, { { "part.stl", pegs(14.) } });
+        REQUIRE(CR::apply_refresh(s.project.model, s.recipe, plan).ok);
+        CHECK(s.parts[1]->mesh().bounding_box().size().z() == Approx(10.));
+        CHECK(s.parts[2]->mesh().bounding_box().size().z() == Approx(14.));
+        CHECK(s.parts[3]->mesh().bounding_box().size().z() == Approx(10.));
+    }
+    SECTION("parts that the user moved: the numbers tell")
+    {
+        for (size_t i = 0; i < 4; ++i)
+            s.parts[i]->set_offset(s.parts[i]->get_offset() + Vec3d(0., 13. * double(i * i), 0.));
+        CHECK(s.adopt().found.size() == 4);
+        CHECK_THAT(s.bodies(), Catch::Approx(InOrder));
+    }
+    SECTION("moved, and one number is wrong: nobody guesses")
+    {
+        for (size_t i = 0; i < 4; ++i)
+            s.parts[i]->set_offset(s.parts[i]->get_offset() + Vec3d(0., 13. * double(i * i), 0.));
+        s.parts[0]->name = "part_2";
+        const CR::SplitParts r = s.adopt();
+        CHECK(r.found == std::vector<ModelVolume *> { s.parts[0] });
+        CHECK(r.unsure.size() == 3);
+        CHECK(r.marked.size() == 1);
+        CHECK(s.parts[1]->part_guid().empty());
+    }
+    SECTION("two of three equal ones are left, with other names")
+    {
+        s.parts[2]->name = "clip";
+        s.parts[3]->name = "clip";
+        s.object->delete_volume(1); // the first peg
+        s.object->delete_volume(0); // and the block, so the two can be the first and second or the second and third
+        s.parts.erase(s.parts.begin(), s.parts.begin() + 2);
+        const CR::SplitParts r = s.adopt();
+        CHECK(r.found.empty());
+        CHECK(r.unsure.size() == 2);
+        CHECK(s.recipe.journal.ops.empty());
+        CHECK(s.recipe.journal.solids.empty());
+    }
+    SECTION("a part from elsewhere")
+    {
+        ModelVolume *other = s.object->add_volume(TriangleMesh(peg(0., 11.)));
+        s.parts.push_back(other);
+        const CR::SplitParts r = s.adopt();
+        CHECK(r.found.size() == 4);
+        CHECK(r.other == std::vector<ModelVolume *> { other });
+    }
+}
+
+TEST_CASE("Copies in a split without a record keep their guids and follow", "[recut][split][old]")
+{
+    Unrecorded   s;
+    ModelObject *copy = s.project.model.add_object(*s.object);
+    copy->instances.front()->set_offset(Vec3d(0., 90., 0.));
+    const std::string guids = GENERATE(as<std::string>(), "none", "same", "different");
+    INFO(guids);
+    if (guids != "none")
+        for (size_t i = 0; i < 4; ++i) {
+            s.object->volumes[i]->ensure_part_guid(true);
+            copy->volumes[i]->set_part_guid(s.object->volumes[i]->part_guid());
+            if (guids == "different")
+                copy->volumes[i]->ensure_part_guid(true);
+        }
+    std::vector<std::string> before, after;
+    s.parts.insert(s.parts.end(), copy->volumes.begin(), copy->volumes.end());
+    for (const ModelVolume *v : s.parts)
+        before.push_back(v->part_guid());
+    const CR::SplitParts r = s.adopt();
+    CHECK(r.found.size() == 8);
+    CHECK(r.marked.size() == (guids == "none" ? 8 : 0));
+    CHECK(s.recipe.journal.ops.size() == 1);
+    CHECK(s.recipe.journal.ops.front().outputs.size() == (guids == "same" ? 4 : 8));
+    for (const ModelVolume *v : s.parts)
+        after.push_back(v->part_guid());
+    if (guids != "none")
+        CHECK(before == after);
+
+    // One is taller, one is gone, one is new: the same in both. Twice, and what was gone comes back.
+    auto refresh = [&](const indexed_triangle_set &now) {
+        const CR::RefreshPlan plan = CR::plan_refresh(s.project.model, s.recipe, { { "part.stl", now } });
+        for (const CR::Finding &f : plan.findings)
+            UNSCOPED_INFO(CR::to_string(f.reason) << " level " << int(f.level) << " output " << f.output);
+        CHECK(CR::apply_refresh(s.project.model, s.recipe, plan).ok);
+    };
+    auto shapes = [](const ModelObject &o) {
+        std::vector<double> out;
+        for (const ModelVolume *v : o.volumes)
+            out.push_back(v->mesh().bounding_box().size().z());
+        return out;
+    };
+    refresh(pegs(14.));
+    CHECK(s.object->volumes[2]->mesh().bounding_box().size().z() == Approx(14.));
+    CHECK_THAT(shapes(*copy), Catch::Approx(shapes(*s.object)));
+    refresh(all_of({ block(22.), peg(40.), peg(60., 14.), peg(80.), moved(ell(), Vec3d(0., 60., 0.)) }));
+    CHECK(s.object->volumes.size() == 5);
+    CHECK(copy->volumes.size() == 5);
+    CHECK_THAT(shapes(*copy), Catch::Approx(shapes(*s.object)));
+    CHECK(shapes(*copy).front() == Approx(22.));
+}
