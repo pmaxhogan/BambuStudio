@@ -369,7 +369,9 @@ OldPieces adopt_old_pieces(Model &model, Recipe &recipe, const std::vector<const
         for (ModelObject *object : model.objects)
             for (ModelVolume *volume : object->volumes)
                 if (is_selected(volume) == (round == 0) && is_old(*volume) && !is_in(split.found, volume) && !is_in(split.unsure, volume)) {
-                    if (const Inferred *inferred = made_from_file(*volume)) {
+                    if (const Inferred *inferred = made_from_file(*volume); inferred && inferred->equal_bodies > 0)
+                        out.equal.push_back(volume);
+                    else if (inferred) {
                         pieces.emplace_back(volume, inferred);
                         any = true;
                     } else if (round == 0)
@@ -420,9 +422,10 @@ void take_back(const OldPieces &old)
 
 std::string describe(const OldPieces &old)
 {
-    const std::string equal = old.equal.empty() ? "" : names_of(old.equal) + (old.equal.size() == 1 ? " is" : " are") + " equal to several parts of " + old.file + ", and nothing tells which.";
+    const std::string equal = old.equal.empty() ? "" : names_of(old.equal) + (old.equal.size() == 1 ? " is" : " are") + " equal to several parts of " + old.file + ", and nothing tells which. So " + (old.equal.size() == 1 ? "it was" : "they were") +
+                                                          " left as before. To use a new version of the file, import it and cut or split it again.";
     if (old.found.empty() && old.missing.empty())
-        return equal + " So nothing was changed.";
+        return equal;
     if (old.found.empty())
         // The file can be the right one, too: of a plain box cut in half nobody can tell where the half was.
         return "How " + names_of(old.missing) + (old.missing.size() == 1 ? " was" : " were") + " made cannot be worked out from " + old.file + ", most likely because the file no longer has the shape that was cut, so nothing was changed.";
@@ -520,8 +523,11 @@ Question question(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles
         out.text += list(findings_of(plan, recipe, Level::Warn), 5) + pieces_of(plan);
         out.text += about_replaced(plan);
     }
-    else if (plan.pieces.empty())
-        out.ask = plan.has(Reason::Unchanged) ? Ask::Unchanged : Ask::Nothing;
+    else if (plan.pieces.empty()) {
+        // Nothing can be done, but not without saying why: the body of the last piece can be gone from the file.
+        const bool why = plan.level == Level::Warn && !lines.empty() && (plan.has(Reason::BodyGone) || !plan.has(Reason::Unchanged));
+        out.ask        = why ? Ask::Refuse : plan.has(Reason::Unchanged) ? Ask::Unchanged : Ask::Nothing;
+    }
     else if (plan.level == Level::Silent && elsewhere.empty())
         out = { Ask::Apply, "" };
     else
