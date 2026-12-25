@@ -674,6 +674,51 @@ TEST_CASE("Whether a new body is one that is gone is a question", "[onslicer][sp
     CHECK(update(project, by_guid(project, options.replacements.front().mesh_file))["status"] == "unchanged");
 }
 
+TEST_CASE("What the open app leaves because it may be another part is a question once the project is closed", "[onslicer][split][links]")
+{
+    const Folder      folder;
+    const bool        parts = GENERATE(true, false), recorded = GENERATE(true, false), likely = GENERATE(true, false);
+    const How         how   = parts ? How::Parts : How::Objects;
+    const std::string open  = recorded ? make_split_project(folder, how) : make_old_split(folder, how), project = folder.file("saved.3mf");
+    add_link(open, File, folder.stl(File, all_of({ tall(), flat(), small() }), "old"));
+    const Vec3d       at   = box_of(small()).center() + Vec3d(likely ? 0. : 26., 0., 0.), half(22.5, 27.5, 17.5);
+    const std::string mesh = folder.stl(File, all_of({ tall(24.), flat(), RT::box(at - half, at + half) }));
+
+    const Recut::LinkResult app = update_in_app(open, mesh, project);
+    INFO(app.message);
+    UpdateOptions options;
+    options.replacements = { { mesh, {} } };
+    if (likely) { // then the app has done it, and nothing is left for the tool
+        CHECK(app.status == Recut::LinkStatus::Updated);
+        CHECK(boxes(project)[2].size().x() == Approx(45.));
+        CHECK(update(project, options)["status"] == "unchanged");
+        return;
+    }
+    CHECK(app.status == Recut::LinkStatus::Declined);
+    CHECK(app.code == Recut::BodyUndecided);
+    const auto before = boxes(project);
+    REQUIRE(before.size() == 3);
+    CHECK(before[0].size().z() == Approx(20.));
+    const Json asked     = update(project, options);
+    INFO(asked.dump(1));
+    REQUIRE(asked["status"] == "needs-decision");
+    REQUIRE(asked["decision"]["unsure"].size() == 1);
+    const Json &unsure = asked["decision"]["unsure"][0];
+    CHECK(unsure["link"] == "l_0");
+    CHECK(unsure["reasons"] == Json::array({ "cut-body-replaced" }));
+    CHECK(unsure["replaced"].size() == 1);
+    CHECK(unsure["replaced"][0]["likely"] == false);
+
+    options.same_parts = { { "l_0", true } };
+    const Json result  = update(project, options);
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    const auto after = boxes(project);
+    REQUIRE(after.size() == 3);
+    CHECK(after[0].size().z() == Approx(24.));
+    CHECK(after[2].size().x() == Approx(45.));
+}
+
 TEST_CASE("Each split part has its own answer whether a new body is the same part", "[onslicer][split]")
 {
     const Folder     folder;

@@ -394,7 +394,8 @@ private:
         }
         SplitSearch is = find_split(m_loaded->model, whole, m_policy);
         out.merge(is.found);
-        m_split_matched = is.matched_by;
+        for (const auto &[at, by] : is.matched_by)
+            m_split_matched[at] = by;
         for (const PartAt &at : split.parts)
             if (!out.count(at))
                 m_split_why[at] = is.unsure.count(at) ? "equal-bodies" : "not-in-old-file";
@@ -452,14 +453,6 @@ private:
                 m_split_undecided.insert({ i, j });
                 leave_split(i, j);
                 continue;
-            }
-            if (const auto by = m_split_matched.find({ i, j }); by != m_split_matched.end()) {
-                Json ref          = part_ref(object(i), j);
-                ref["matched_by"] = by->second;
-                m_findings.add(by->second == "number" ? "split-by-number" : "split-by-place",
-                               std::string("the part was split off from its mesh file, which has several equal bodies; ") +
-                                   (by->second == "number" ? "only the number in its name says which one it is" : by->second == "place" ? "its place in the object says which one it is" : "the place of its object on the plate says which one it is"),
-                               ref);
             }
             m_split_pieces[{ i, j }] = split.file;
             m_selected_pieces.push_back({ i, j, cut, split.file });
@@ -553,6 +546,17 @@ private:
         const auto &skipped = m_cuts.skipped;
         m_cut_files.erase(std::remove_if(m_cut_files.begin(), m_cut_files.end(), [&](const CutFile &file) { return skipped.count(file.name) > 0; }), m_cut_files.end());
         m_selected_pieces.erase(std::remove_if(m_selected_pieces.begin(), m_selected_pieces.end(), [&](const SelectedPiece &s) { return skipped.count(s.file) > 0; }), m_selected_pieces.end());
+
+        // Only for parts that get their body now.
+        for (const CutPiece &piece : m_cuts.pieces)
+            if (const auto by = m_split_matched.find({ piece.object, piece.part }); by != m_split_matched.end()) {
+                Json ref          = part_ref(object(piece.object), piece.part);
+                ref["matched_by"] = by->second;
+                m_findings.add(by->second == "number" ? "split-by-number" : "split-by-place",
+                               std::string("the part was split off from its mesh file, which has several equal bodies; ") +
+                                   (by->second == "number" ? "only the number in its name says which one it is" : by->second == "place" ? "its place in the object says which one it is" : "the place of its object on the plate says which one it is"),
+                               ref);
+            }
 
         std::set<MeshKey> keys;
         for (const CutPiece &piece : m_cuts.pieces)

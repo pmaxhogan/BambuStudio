@@ -197,6 +197,52 @@ TEST_CASE("The guid of a piece is enough to make its cut again", "[onslicer][cut
     CHECK_THROWS_AS(update(project, options), Error);
 }
 
+TEST_CASE("An old cut that the open app leaves undecided has its readings once the project is closed", "[onslicer][cuts][links]")
+{
+    using RT::operator-;
+    const auto   bar = [](double y) { return RT::box({ -30., 0., 0. }, { 30., y, 12. }) - RT::box({ -31., 0.5 * y - 3., 8. }, { 31., 0.5 * y + 3., 13. }); };
+    const Folder folder;
+    Cut2         how;
+    how.recorded           = false;
+    how.dowel              = false;
+    how.turned             = true;
+    how.at                 = { 15., 10., 6. };
+    const std::string open = make_cut_project(folder, "open.3mf", bar(20.), how), project = folder.file("saved.3mf"), mesh = folder.stl(File, bar(21.));
+    add_link(open, File, folder.stl(File, bar(20.), "old"));
+    const bool        known = GENERATE(true, false); // whether a "Reload from disk" has given the old cut a record before
+    if (known) {
+        LoadedProject app(open);
+        Recut::Recipe recipe;
+        for (ModelObject *object : app.model.objects) {
+            const std::optional<Recut::Inferred> is = Recut::infer_view(object->volumes.front()->mesh().its, bar(20.));
+            REQUIRE((is && is->reproduced));
+            REQUIRE(Recut::adopt_piece(recipe, *object->volumes.front(), *is, File));
+        }
+        REQUIRE(Recut::save_recipe(app.model, recipe).ok);
+        save(app.model, open);
+    }
+
+    const Recut::LinkResult app = update_in_app(open, mesh, project);
+    INFO(app.message);
+    CHECK(app.status == (known ? Recut::LinkStatus::Declined : Recut::LinkStatus::Refused));
+    CHECK(app.code == (known ? Recut::CutReadingUndecided : Recut::CutNotRecorded));
+
+    UpdateOptions options = replace(mesh);
+    const Json    asked   = update(project, options);
+    INFO(asked.dump(1));
+    REQUIRE(asked["status"] == "needs-decision");
+    REQUIRE(asked["decision"]["unsure"].size() == 1);
+    CHECK(asked["decision"]["unsure"][0]["link"] == "l_0");
+    CHECK(asked["decision"]["unsure"][0]["reasons"] == Json::array({ "cut-inferred-ambiguous" }));
+    REQUIRE(asked["decision"]["unsure"][0]["readings"].size() == 2);
+    CHECK(asked["decision"]["unsure"][0]["readings"][1]["selectable"] == true);
+    options.readings  = { { "l_0", 2 } };
+    const Json result = update(project, options);
+    INFO(result.dump(1));
+    CHECK(result["status"] == "written");
+    CHECK(finding(result, "cut-reading-chosen"));
+}
+
 TEST_CASE("An old cut with several readings is a question that lists them", "[onslicer][cuts]")
 {
     using RT::operator-;
