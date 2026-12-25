@@ -7,6 +7,7 @@ add_executable(onslicer_recut_tests
     test_identity.cpp
     test_connectors.cpp
     test_refresh.cpp
+    test_links.cpp
     test_moved.cpp
     test_corpus.cpp
     test_pairs.cpp
