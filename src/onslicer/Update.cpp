@@ -163,6 +163,14 @@ public:
         }
         out["parts"]    = m_findings.asks() ? Json::array() : parts_json(); // it depends on the answer
         out["objects"]  = m_objects_json;
+        out["dropped_connectors"] = Json::array();
+        for (const DroppedConnector &d : m_cuts.dropped) {
+            Json entry          = part_ref(object(d.object), d.part);
+            entry["guid"]       = object(d.object).parts[d.part].uuid;
+            entry["connector"]  = d.connector;
+            entry["sticks_out"] = d.sticks_out;
+            out["dropped_connectors"].push_back(entry);
+        }
         out["policy"]   = m_policy.to_json();
         out["findings"] = m_findings.json();
         if (!pids.empty())
@@ -170,8 +178,16 @@ public:
         else if (m_findings.refused())
             out["status"] = "refused";
         else if (m_findings.asks()) {
-            out["status"]   = "needs-decision";
-            out["decision"] = decision();
+            const Json question = decision(), &stay = question["choices"]["stay"];
+            if (stay["status"] == "refused" && question["choices"]["follow"]["status"] == "refused") {
+                // There is nothing to choose.
+                for (const char *key : { "status", "parts", "objects", "findings" })
+                    out[key] = stay[key];
+                m_refused_either_way = true;
+            } else {
+                out["status"]   = "needs-decision";
+                out["decision"] = question;
+            }
         }
         else if (!changed && m_options.extras.empty())
             out["status"] = "unchanged";
@@ -188,7 +204,7 @@ public:
                 save(out);
         }
         // The status first, for people.
-        Json sorted{ { "status", out["status"] }, { "level", m_findings.level() } };
+        Json sorted{ { "status", out["status"] }, { "level", m_refused_either_way ? "refuse" : m_findings.level() } };
         sorted.update(out);
         return sorted;
     }
@@ -245,7 +261,7 @@ private:
                         change.source      = &source;
                         change.source_path = r.mesh_file;
                         m_changes.push_back(std::move(change));
-                    } else if (it->source != &source)
+                    } else if (it->source_path != r.mesh_file)
                         throw Error("two mesh files are meant for the same part: " + object(o).parts[p].name);
                 }
             // Bodies of this file, which the app made to parts of their own.
@@ -370,7 +386,7 @@ private:
             if (change.cut)
                 check_paint(change);
         }
-        if (m_cuts.refused || (m_record.present && !m_record.readable))
+        if (m_cuts.refused || m_cuts.asks || (m_record.present && !m_record.readable))
             return; // there are no pieces to look at
         for (const SelectedPiece &s : m_selected_pieces)
             if (const bool reproduced = !m_cuts.not_reproduced.count({ s.object, s.part }); !piece_at(s.object, s.part) && !(m_cuts.unchanged && reproduced))
@@ -425,7 +441,7 @@ private:
             options.policy.moved  = choice;
             options.dry_run       = true;
             const Json plan       = Updater(m_path, options).run();
-            for (const char *key : { "status", "level", "parts", "objects", "findings" })
+            for (const char *key : { "status", "level", "parts", "objects", "dropped_connectors", "findings" })
                 out["choices"][choice][key] = plan.at(key);
         }
         return out;
@@ -588,6 +604,8 @@ private:
             if (c.changed())
                 for (const auto &[o, p] : c.parts)
                     by_object[o].emplace_back(p, &c);
+        for (const DroppedConnector &d : m_cuts.dropped)
+            by_object[d.object];
         m_before = describe(m_project);
         m_after  = m_before;
 
@@ -601,18 +619,24 @@ private:
             // The loader moves the offset of a single part to the copies of the object, so put it there right away.
             // Otherwise the assembly view, which has places of its own, would lose it.
             const bool               single    = obj.parts.size() == 1;
-            const Vec3d              frame     = single ? part_shift.begin()->second : Vec3d(Vec3d::Zero());
-            std::vector<Transform3d> instances;
-            for (const Instance &i : obj.instances) {
-                instances.push_back(i.transform);
-                instances.back().translation() += i.transform.linear() * frame;
-            }
-
+            Vec3d                    frame     = single ? part_shift.begin()->second : Vec3d(Vec3d::Zero());
             std::vector<Transform3d> parts;
+            std::vector<size_t>      left;
             for (size_t p = 0; p < obj.parts.size(); ++p) {
                 parts.push_back(obj.parts[p].transform);
                 if (!single && part_shift.count(p))
                     parts.back().translation() += part_shift[p];
+                if (!is_dropped(o, p))
+                    left.push_back(p);
+            }
+            if (!single && left.size() == 1) {
+                frame = parts[left.front()].translation();
+                parts[left.front()].translation().setZero();
+            }
+            std::vector<Transform3d> instances;
+            for (const Instance &i : obj.instances) {
+                instances.push_back(i.transform);
+                instances.back().translation() += i.transform.linear() * frame;
             }
 
             Json   heights = Json::array();
@@ -621,6 +645,9 @@ private:
                 std::vector<BoundingBoxf3> &boxes = m_after.boxes[o][i];
                 for (const auto &[p, c] : changes)
                     boxes[p] = box_of(c->write_mesh ? c->source->its : c->old_its, instances[i] * parts[p]);
+                for (size_t p = 0; p < boxes.size(); ++p)
+                    if (is_dropped(o, p))
+                        boxes[p] = BoundingBoxf3();
                 const auto [low_before, high_before] = heights_of(obj, m_before.boxes[o][i]);
                 const auto [low_after, high_after]   = heights_of(obj, boxes);
                 double raise                         = 0;
@@ -628,7 +655,8 @@ private:
                     raise = low_before - low_after;
                 instances[i].translation().z() += raise;
                 for (BoundingBoxf3 &box : boxes)
-                    box.translate(Vec3d(0, 0, raise));
+                    if (box.defined)
+                        box.translate(Vec3d(0, 0, raise));
                 heights.push_back(raise);
                 old_height = high_before - low_before;
                 new_height = high_after - low_after;
@@ -641,11 +669,15 @@ private:
             for (size_t i = 0; i < instances.size(); ++i)
                 if (!instances[i].isApprox(obj.instances[i].transform, 0))
                     set_attribute(m_root_edits, m_project.root_text(), *obj.instances[i].item, "transform", matrix_to_3mf(instances[i]));
-            for (const auto &[p, c] : changes)
-                if (!single && c->shift != Vec3d::Zero())
+            for (size_t p = 0; p < parts.size(); ++p)
+                if (is_dropped(o, p))
+                    m_root_edits.replace(obj.parts[p].component->whole, "");
+                else if (!single && parts[p].translation() != obj.parts[p].transform.translation())
                     set_attribute(m_root_edits, m_project.root_text(), *obj.parts[p].component, "transform", matrix_to_3mf(parts[p]));
 
-            edit_config(obj, changes, part_shift, single);
+            edit_config(o, changes, part_shift, frame);
+            if (left.size() < parts.size())
+                drop_parts(o, left);
             move_brim_ears(o, changes, frame);
             const bool height_changed = std::abs(new_height - old_height) > 1e-3;
             if (height_changed && has_position("Metadata/layer_heights_profile.txt", o))
@@ -673,16 +705,66 @@ private:
     {
         BoundingBoxf3 out;
         for (size_t p = 0; p < boxes.size(); ++p)
-            if (obj.parts[p].type == "normal_part")
+            if (obj.parts[p].type == "normal_part" && boxes[p].defined)
                 out.merge(boxes[p]);
         if (!out.defined)
             for (const BoundingBoxf3 &box : boxes)
-                out.merge(box);
+                if (box.defined)
+                    out.merge(box);
         return out;
     }
 
-    void edit_config(const Object &obj, const std::vector<std::pair<size_t, const MeshChange *>> &changes, const std::map<size_t, Vec3d> &part_shift, bool single)
+    bool is_dropped(size_t o, size_t p) const
     {
+        return std::any_of(m_cuts.dropped.begin(), m_cuts.dropped.end(), [&](const DroppedConnector &d) { return d.object == o && d.part == p; });
+    }
+
+    // Takes the settings of parts out that are no longer in the object, and counts the others anew.
+    void drop_parts(size_t o, const std::vector<size_t> &left)
+    {
+        const Object &obj = object(o);
+        for (size_t p = 0; p < obj.parts.size(); ++p) {
+            const XmlElement *config = obj.parts[p].config;
+            if (config && is_dropped(o, p) && std::none_of(left.begin(), left.end(), [&](size_t l) { return obj.parts[l].config == config; }) && m_edited_blocks.insert(config).second)
+                m_config_edits.replace(config->whole, "");
+        }
+        // The loader forgets the filament of a part that is alone.
+        if (const Setting *own = left.size() == 1 ? obj.parts[left.front()].setting("extruder") : nullptr; own && std::atoi(own->value.c_str()) > 0)
+            set_rows(m_config_edits, m_project.config_text(), *obj.config, { { "extruder", own->value } });
+
+        if (!m_project.zip().has(CutInformationEntry))
+            return;
+        const std::string text = text_of(CutInformationEntry);
+        const auto        root = parse_xml(text);
+        TextEdits         edits;
+        for (const XmlElement *item : root->all("object"))
+            if (const XmlElement *list = item->child("connectors"); list && std::atoi(item->value("id").c_str()) == int(o + 1))
+                for (const XmlElement *connector : list->all("connector"))
+                    renumber(edits, text, *connector, left);
+        if (!edits.empty())
+            m_zip.replace[real_name(CutInformationEntry)] = edits.apply(text);
+    }
+
+    // For an element that belongs to the part at the position in its attribute volume_id.
+    static void renumber(TextEdits &edits, const std::string &text, const XmlElement &element, const std::vector<size_t> &left)
+    {
+        const size_t old = size_t(std::atoi(element.value("volume_id").c_str()));
+        const auto   now = std::find(left.begin(), left.end(), old);
+        if (now == left.end())
+            edits.replace(element.whole, "");
+        else if (size_t(now - left.begin()) != old)
+            set_attribute(edits, text, element, "volume_id", std::to_string(now - left.begin()));
+    }
+
+    // `frame`: by how much the origin of the object moved, in its own frame.
+    void edit_config(size_t position, const std::vector<std::pair<size_t, const MeshChange *>> &changes, const std::map<size_t, Vec3d> &part_shift, const Vec3d &frame)
+    {
+        const Object      &obj    = object(position);
+        const bool         single = obj.parts.size() == 1;
+        std::vector<size_t> left;
+        for (size_t p = 0; p < obj.parts.size(); ++p)
+            if (!is_dropped(position, p))
+                left.push_back(p);
         const std::string &text  = m_project.config_text();
         long               delta = 0;
         for (const auto &[p, c] : changes) {
@@ -718,6 +800,9 @@ private:
                         m_config_edits.replace(a.value_span, a.name == "face_count" ? std::to_string(c->source->its.indices.size()) : "0");
             }
         }
+        for (size_t p = 0; p < obj.parts.size(); ++p)
+            if (is_dropped(position, p))
+                delta -= long(m_before.triangles[position][p]);
         if (delta != 0)
             for (const XmlElement *m : obj.config->all("metadata"))
                 if (const XmlAttribute *count = m->attribute("face_count"))
@@ -740,8 +825,12 @@ private:
                 for (const auto &[p, c] : changes)
                     if (std::atoi(item->value("volume_id").c_str()) == int(p))
                         by = m.linear() * c->shift;
-            } else if (single && placed_parts.empty())
-                by = m.linear() * part_shift.begin()->second;
+                if (left.size() < obj.parts.size())
+                    renumber(m_config_edits, text, *item, left);
+                if (is_dropped(position, size_t(std::atoi(item->value("volume_id").c_str()))))
+                    continue;
+            } else if (placed_parts.empty())
+                by = m.linear() * frame;
             if (by != Vec3d::Zero()) {
                 m.translation() += by;
                 set_attribute(m_config_edits, text, *item, "transform", matrix_to_3mf(m));
@@ -789,9 +878,17 @@ private:
             std::vector<std::string> values;
             const std::string        row = boost::trim_copy(line.substr(start.size()));
             boost::split(values, row, boost::is_any_of(" "));
+            std::vector<std::string> kept;
             for (size_t i = 0; i + columns <= values.size(); i += columns) {
                 const int volume = columns == 5 ? std::atoi(values[i + 4].c_str()) : -1;
                 Vec3d     by     = Vec3d::Zero();
+                int       gone   = 0;
+                for (int p = 0; p < volume; ++p)
+                    gone += is_dropped(position, size_t(p));
+                if (volume >= 0 && is_dropped(position, size_t(volume)))
+                    continue;
+                if (gone > 0)
+                    values[i + 4] = std::to_string(volume - gone);
                 if (volume < 0)
                     by = frame;
                 for (const auto &[p, c] : changes)
@@ -803,8 +900,9 @@ private:
                         std::snprintf(number, sizeof(number), "%f", std::atof(values[i + axis].c_str()) - by[int(axis)]);
                         values[i + axis] = number;
                     }
+                kept.insert(kept.end(), values.begin() + long(i), values.begin() + long(i + columns));
             }
-            line = start + boost::join(values, " ");
+            line = start + boost::join(kept, " ");
         }
         m_zip.replace[real_name(Entry)] = boost::join(lines, "\n");
         m_findings.add("brim-ears", "the brim ears stay at their place, which may not be at the edge of the part any more", object_ref(object(position)));
@@ -872,6 +970,18 @@ private:
                 entry.second.replace(content, std::move(new_xml));
             }
         }
+        for (const auto &[key, count] : dropped_meshes()) {
+            if (count < m_project.users(key))
+                continue;
+            Span              whole, content;
+            const std::string text = m_project.mesh_entry_text(key, whole, content);
+            if (key.entry == m_project.root_entry())
+                m_root_edits.replace(whole, "");
+            else {
+                entries[key.entry].first = text;
+                entries[key.entry].second.replace(whole, "");
+            }
+        }
         for (const auto &[name, entry] : entries)
             m_zip.replace[real_name(name)] = entry.second.apply(entry.first);
 
@@ -892,6 +1002,14 @@ private:
         for (const int plate : plates)
             if (m_project.zip().has("Metadata/plate_" + std::to_string(plate) + ".png"))
                 m_findings.add("stale-thumbnails", "the pictures show the old part until the project is saved in the app", Json{ { "plate", plate } });
+    }
+
+    std::map<MeshKey, size_t> dropped_meshes() const
+    {
+        std::map<MeshKey, size_t> out;
+        for (const DroppedConnector &d : m_cuts.dropped)
+            ++out[object(d.object).parts[d.part].mesh];
+        return out;
     }
 
     int link_of(const MeshChange &c) const
@@ -1034,6 +1152,18 @@ private:
         return out;
     }
 
+    Expected without_dropped(Expected out) const
+    {
+        for (size_t o = 0; o < out.triangles.size(); ++o)
+            for (size_t p = out.triangles[o].size(); p-- > 0;)
+                if (is_dropped(o, p)) {
+                    out.triangles[o].erase(out.triangles[o].begin() + long(p));
+                    for (auto &boxes : out.boxes[o])
+                        boxes.erase(boxes.begin() + long(p));
+                }
+        return out;
+    }
+
     Json entries_json() const
     {
         Json out{ { "replaced", Json::array() }, { "added", Json::array() }, { "removed", m_zip.remove } };
@@ -1056,7 +1186,7 @@ private:
             rewrite_zip(m_project.zip(), finished, m_zip);
             if (m_after.boxes.empty())
                 m_after = describe(m_project);
-            verify_with_loader(finished, m_after);
+            verify_with_loader(finished, without_dropped(m_after));
             if (!m_cuts.pieces.empty())
                 verify_cuts(finished, m_cut_files, m_policy);
             const std::string hash = sha256(read_file(finished));
@@ -1105,6 +1235,7 @@ private:
     std::set<const XmlElement *> m_edited_blocks, m_edited_guids;
     ZipChanges                   m_zip;
     Json                         m_moved = Json::array(); // what somebody has to decide
+    bool                         m_refused_either_way = false;
     Json                         m_objects_json = Json::array();
 };
 

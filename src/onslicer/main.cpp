@@ -36,6 +36,9 @@ create and update:
   --metadata <name>=<value>  of the model
   --auxiliary <path>=<file>  goes to Auxiliaries/<path>
 
+other programs: onslicer/CLI.md in the source code is the contract; --version prints its number, and parts are
+named with --part guid:<guid>, because --mesh cannot tell two files with the same name apart.
+
 all:
   --json                     accepted, this is the only format
   --temp-dir <folder>        where running apps keep their open projects; default: found automatically
@@ -63,9 +66,15 @@ std::pair<std::string, std::string> split(const std::string &option, const std::
 
 int run(int argc, char **argv)
 {
-    if (argc < 2 || std::string(argv[1]) == "--help" || std::string(argv[1]) == "help") {
-        (argc < 2 ? boost::nowide::cerr : boost::nowide::cout) << Usage;
-        return argc < 2 ? 2 : 0;
+    if (argc == 2 && std::string(argv[1]) == "--version") {
+        boost::nowide::cout << dump(Json{ { "contract", 1 } }) << std::endl; // see onslicer/CLI.md
+        return 0;
+    }
+    if (argc < 2)
+        throw UsageError("a command is missing: inspect, create or update");
+    if (std::string(argv[1]) == "--help" || std::string(argv[1]) == "help") {
+        boost::nowide::cout << Usage;
+        return 0;
     }
     const std::string command = argv[1];
     if (command != "inspect" && command != "create" && command != "update")

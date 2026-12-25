@@ -56,12 +56,21 @@ struct MovedCut
     Slic3r::Vec3d                          by = Slic3r::Vec3d::Zero();
     std::vector<std::pair<size_t, size_t>> pieces; // object, part
 };
+// The volume of a connector that no longer fits into the cut face.
+struct DroppedConnector
+{
+    size_t object = 0, part = 0; // as in the project before the update
+    int    connector = 0;        // number in the cut, from 1
+    double sticks_out = 0;       // mm
+};
 struct CutRefresh
 {
+    std::vector<DroppedConnector>      dropped;
     std::vector<MovedCut>              moved;
     std::vector<CutPiece>              pieces; // empty when refused or unchanged
     std::set<std::pair<size_t, size_t>> not_reproduced; // unrecorded pieces that do not come from their old mesh
     bool                               refused   = false; // the findings say why
+    bool                               asks      = false; // see `moved`; all other findings depend on the answer and are left out
     bool                               unchanged = false; // at least one of the files has the solid that was cut
     std::map<std::string, std::string> metadata;    // of the model
     std::map<std::string, std::string> auxiliaries; // path below Auxiliaries/ -> content
