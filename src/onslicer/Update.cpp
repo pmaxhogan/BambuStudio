@@ -1274,6 +1274,7 @@ private:
         for (const Extras *extras : { static_cast<const Extras *>(&cut_record), static_cast<const Extras *>(&given) })
             extras->add_metadata(m_project.root_text(), m_project.root(), m_root_edits);
         cut_record.add_to(m_zip);
+        m_zip.remove.insert(m_zip.remove.end(), m_cuts.removed.begin(), m_cuts.removed.end());
         given.add_to(m_zip);
         if (!m_root_edits.empty())
             m_zip.replace[real_name(m_project.root_entry())] = m_root_edits.apply(m_project.root_text());
