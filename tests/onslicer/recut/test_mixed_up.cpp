@@ -439,6 +439,59 @@ TEST_CASE("A part whose body was deleted earlier does not take a new one at its 
     }
 }
 
+TEST_CASE("Of two parts whose bodies were deleted earlier, none takes a new body that suits both", "[recut][split][overlap][back]")
+{
+    const auto plate = box({ -100., -100., -5. }, { 100., 100., 0. });
+    Project    project;
+    const auto parts = project.split(project.import("part", { all_of({ plate, box({ 0., 0., 0. }, { 20., 20., 20. }), box({ 21., 0., 0. }, { 41., 20., 20. }) }) }));
+    REQUIRE(parts.size() == 3);
+    const CR::RefreshPlan gone = CR::plan_refresh(project.model, project.recipe, { { "part#0", plate } });
+    REQUIRE(CR::apply_refresh(project.model, project.recipe, gone).ok);
+    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ plate, box({ 8., 1., 1. }, { 36., 19., 17. }) }) } });
+    INFO(reasons(plan));
+    for (const CR::PiecePlan &p : plan.pieces)
+        CHECK(p.volume_id == parts[0]->id());
+    CHECK(plan.has(Reason::BodyAdded));
+    // Both come back as they were.
+    const CR::RefreshPlan back = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ plate, box({ 0., 0., 0. }, { 20., 20., 20. }), box({ 21., 0., 0. }, { 41., 20., 20. }) }) } });
+    INFO(reasons(back));
+    for (size_t i : { 1, 2 })
+        CHECK(std::any_of(back.pieces.begin(), back.pieces.end(), [&](const CR::PiecePlan &p) { return p.volume_id == parts[i]->id(); }));
+}
+
+TEST_CASE("A cavity does not tell which body a part has", "[recut][split][overlap][cavity]")
+{
+    const auto plate = box({ -100., -100., -5. }, { 100., 100., 0. }), post = box({ -10., -10., 10. }, { 10., 10., 30. });
+    const auto pocket = [](double x) { return box({ x - 4., -4., 16. }, { x + 4., 4., 24. }); };
+    const auto other = box({ -9.5, -9.5, 10.5 }, { 9.5, 9.5, 29.5 }) - moved(its_make_cylinder(3., 40., PI / 24.), Vec3d(-6., 6., 0.));
+    Project    project;
+    const auto parts = project.split(project.import("part", { all_of({ plate, post }) }));
+    REQUIRE(parts.size() == 2);
+    const CR::RefreshPlan with = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ plate, post - pocket(0.) }) } });
+    INFO(reasons(with));
+    REQUIRE(CR::apply_refresh(project.model, project.recipe, with).ok);
+    REQUIRE(CR::mesh_volume(parts[1]->mesh().its) == Approx(8000. - 512.));
+
+    SECTION("another body with a pocket at the same place")
+    {
+        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ plate, other - pocket(1.) }) } });
+        INFO(reasons(plan));
+        CHECK(plan.level == Level::Ask);
+        CHECK(plan.has(Reason::BodyReplaced));
+    }
+    SECTION("the same after the body was gone")
+    {
+        REQUIRE(CR::apply_refresh(project.model, project.recipe, CR::plan_refresh(project.model, project.recipe, { { "part#0", plate } })).ok);
+        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ plate, other - pocket(1.) }) } });
+        INFO(reasons(plan));
+        for (const CR::PiecePlan &p : plan.pieces)
+            CHECK(p.volume_id != parts[1]->id());
+        const CR::RefreshPlan back = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ plate, post - pocket(0.) }) } });
+        INFO(reasons(back));
+        REQUIRE(std::any_of(back.pieces.begin(), back.pieces.end(), [&](const CR::PiecePlan &p) { return p.volume_id == parts[1]->id() && std::abs(CR::mesh_volume(p.mesh) - (8000. - 512.)) < 1.; }));
+    }
+}
+
 TEST_CASE("A part whose body was deleted does not take the body of its neighbour", "[recut][split][overlap]")
 {
     const auto plate  = box({ -100., -100., -5. }, { 100., 100., 0. });
