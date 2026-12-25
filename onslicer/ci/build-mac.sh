@@ -88,7 +88,8 @@ case "${1:-}" in
     # Anything but system libraries would exist only on the build machine.
     for program in "$app"/Contents/MacOS/* "$app"/Contents/Helpers/*; do
       [ -f "$program" ] || continue
-      if otool -L "$program" | tail -n +2 | grep -vE '^[[:space:]]+(/usr/lib/|/System/)'; then
+      libraries="$(otool -L "$program")"
+      if tail -n +2 <<< "$libraries" | grep -vE '^[[:space:]]+(/usr/lib/|/System/)'; then
         echo "::error::$program links libraries that are not part of macOS."
         exit 1
       fi

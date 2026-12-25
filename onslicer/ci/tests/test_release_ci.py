@@ -158,13 +158,13 @@ class Release(Case):
         self.assertEqual(self.latest(), [f"onslicer-v{OLD}-b5"])
 
     def test_the_notes_end_after_4_kb(self):
-        for i in range(60):
-            self.git("commit", "-q", "--allow-empty", "-m", f"feat: {i:02} " + "x" * 990)
+        for i in range(100, 300):  # more than a pipe holds
+            self.git("commit", "-q", "--allow-empty", "-m", f"feat: {i} " + "x" * 990)
         self.git("commit", "-q", "--allow-empty", "-m", "Merge branch 'side'")
         self.push()
         self.assertEqual(self.release(self.git("rev-parse", "HEAD"), OLD, 5), 0, self.output)
         notes = json.loads(re.search(r"^\{\n.*?^\}$", self.output, re.M | re.S).group())["notes"].split("\n")
-        self.assertEqual([line[:10] for line in notes], ["- feat: 59", "- feat: 58", "- feat: 57", "- ..."])
+        self.assertEqual([line[:11] for line in notes], ["- feat: 299", "- feat: 298", "- feat: 297", "- ..."])
         self.assertNotRegex(self.output, "(?i)broken pipe")
 
     def test_no_release_when_the_notes_cannot_be_read(self):
@@ -701,6 +701,33 @@ class Sync(Case):
         self.report("failure")
         self.assertEqual((self.state["issues"], self.state["statuses"]), ([], []))
 
+    def prepare(self, files):
+        """The merge of a new version into a fork with these files. The branch of the merge at GitHub, or ""."""
+        self.commit(files, "feat: files")
+        self.git("checkout", "-q", "-b", "upstream", "v" + OLD)
+        self.commit({"version.inc": f'set(SLIC3R_VERSION "{NEW}")\n'}, "upstream new")
+        self.git("tag", "v" + NEW)
+        self.git("checkout", "-q", "onslicer")
+        self.git("push", "-q", "--tags", "origin", "onslicer", "upstream:master")
+        self.git("remote", "add", "upstream", self.origin)
+        self.code = self.run_script("sync-upstream.sh", "prepare", TAG="v" + NEW)
+        return self.git("ls-remote", "origin", "refs/heads/onslicer-sync/*")
+
+    def test_a_merge_without_conflict_markers_is_pushed(self):
+        self.assertNotEqual(self.prepare({"onslicer/a.json": "<<<<<<<\n"}), "", self.output)
+        self.assertNotIn("onflict marker", self.output)
+
+    def test_a_conflict_marker_blocks_the_merge(self):
+        self.assertEqual(self.prepare({"onslicer/with space.json": "{\n<<<<<<< ours\n}\n"}), "", self.output)
+        self.assertEqual((self.code, self.result["state"], self.result["reason"]), (0, "blocked", "markers"), self.output)
+        self.assertIn("Conflict marker left in onslicer/with space.json", self.output)
+
+    def test_no_merge_when_the_search_for_conflict_markers_fails(self):
+        self.break_git(r"-C*\ grep")
+        self.assertEqual(self.prepare({"onslicer/a.json": "<<<<<<< ours\n"}), "", self.output)
+        self.assertNotEqual(self.code, 0, self.output)
+        self.assertNotIn("state", self.result)
+
     def land(self, workflow, token="", listed=None):
         """A merge that changes a workflow file, and a server that refuses it like GitHub does."""
         if listed is None:
@@ -836,6 +863,36 @@ class Retry(Case):
         self.state["runs"][0]["conclusion"] = "failure"
         self.run_script("lost-runner.sh", "retry")
         self.assertEqual(self.reruns(), [])
+
+
+class Text(Case):
+    """The step of onslicer-checks.yml that looks for characters which are not ASCII, and for CRLF."""
+
+    def check(self):
+        with open(os.path.join(CI, "../../.github/workflows/onslicer-checks.yml")) as file:
+            step = re.search(r"- name: Fork-owned files are ASCII.*?\n +run: \|\n(.*?)\n {6}- name:", file.read(), re.S).group(1)
+        run = subprocess.run(["bash", "-e", "-c", step], cwd=self.work, env=self.env, text=True, capture_output=True)
+        self.output = run.stdout + run.stderr
+        return run.returncode
+
+    def test_files_of_the_fork(self):
+        self.commit({"FORK.md": "plain\n", "src/upstream.cpp": "caf\u00e9\n"}, "docs: plain")
+        self.assertEqual(self.check(), 0, self.output)
+        for name, text in {"FORK.md": "caf\u00e9\n", "onslicer/with space.txt": "a\r\n", ".github/workflows/onslicer-x.yml": "\u2014"}.items():
+            with self.subTest(name=name):
+                path = os.path.join(self.work, name)
+                before = self.git("rev-parse", "HEAD")
+                with open(path, "w", encoding="utf-8", newline="") as file:
+                    file.write(text)
+                self.git("add", "-A")
+                self.git("commit", "-q", "-m", "docs: bad")
+                self.assertEqual(self.check(), 1, self.output)
+                self.assertIn("::error::Non-ASCII characters or CRLF in: " + name, self.output)
+                self.git("reset", "-q", "--hard", before)
+
+    def test_a_failed_search_is_red(self):
+        self.break_git("grep")
+        self.assertNotEqual(self.check(), 0, self.output)
 
 
 class Hooks(Case):
