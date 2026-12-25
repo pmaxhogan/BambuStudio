@@ -538,14 +538,17 @@ void Planner::plan_splits(const SolidPlan &solid, int version, Pieces &old, Piec
         // Copies of a part that have their own guid: the first one stands for all.
         std::vector<int> first(static_cast<size_t>(n));
         for (int o = 0; o < n; ++o) {
-            auto bodies_of = [&](int output) -> const std::vector<BodyMark> & {
+            auto shown_by = [&](int output) -> const Generation & {
                 const std::vector<Generation> &gens = op.outputs[size_t(output)].gens;
                 const auto                     last = std::find_if(gens.rbegin(), gens.rend(), [version](const Generation &g) { return g.version <= version && !g.gone; });
-                return last == gens.rend() ? gens.front().bodies : last->bodies;
+                return last == gens.rend() ? gens.front() : *last;
             };
             auto same = [&](int other) {
-                const std::vector<BodyMark> &a = bodies_of(o), &b = bodies_of(other);
-                return !a.empty() && a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](const BodyMark &p, const BodyMark &q) { return close_abs(p.center, q.center, 1e-3) && close_rel(p.area, q.area, 1e-4); });
+                const Generation &a = shown_by(o), &b = shown_by(other);
+                if (a.bodies.empty() || a.bodies.size() != b.bodies.size() || !std::equal(a.bodies.begin(), a.bodies.end(), b.bodies.begin(), same_mark))
+                    return false;
+                // In a record of an older build the marks alone cannot tell every two bodies apart.
+                return std::all_of(a.bodies.begin(), a.bodies.end(), [](const BodyMark &m) { return m.form.has_value(); }) || same_shape(a.fp, b.fp);
             };
             first[size_t(o)] = o;
             for (int other = 0; other < o && first[size_t(o)] == o; ++other)

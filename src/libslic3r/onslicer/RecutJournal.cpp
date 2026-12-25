@@ -157,8 +157,11 @@ std::string to_json(const Journal &journal)
                 if (op.mode != Mode::Split)
                     continue;
                 json bodies = json::array();
-                for (const BodyMark &b : g.bodies)
+                for (const BodyMark &b : g.bodies) {
                     bodies.push_back({ { "center", to_j(b.center) }, { "area", b.area } });
+                    if (b.form)
+                        bodies.back()["form"] = *b.form;
+                }
                 gens.back()["bodies"] = bodies;
                 gens.back()["all"]    = g.all;
                 gens.back()["gone"]   = g.gone;
@@ -296,7 +299,7 @@ std::optional<Journal> from_json(const std::string &text)
                     gen.fp.second_moments = vec_from(g.at("moments"));
                     if (op.mode == Mode::Split) {
                         for (const json &b : g.at("bodies"))
-                            gen.bodies.push_back({ vec_from(b.at("center")), b.at("area").get<double>() });
+                            gen.bodies.push_back({ vec_from(b.at("center")), b.at("area").get<double>(), b.contains("form") ? std::optional<double>(b["form"].get<double>()) : std::nullopt });
                         gen.all  = g.value("all", false);
                         gen.gone = g.value("gone", false);
                     }

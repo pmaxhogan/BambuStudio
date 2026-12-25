@@ -150,6 +150,8 @@ private:
 // A name that the program made for a piece of `whole`, see RecutLinks.cpp.
 bool                 is_piece_name(const std::string &name, const std::string &whole);
 BodyMark             mark_of(const indexed_triangle_set &shell);
+// Apart from rounding. Marks without a form say less, so then this can be true for different bodies.
+bool                 same_mark(const BodyMark &a, const BodyMark &b);
 // Which bodies of the file a volume is, by geometry and place, see adopt_split().
 struct BodyMatch
 {
