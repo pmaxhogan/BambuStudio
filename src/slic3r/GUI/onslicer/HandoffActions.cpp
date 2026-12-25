@@ -121,6 +121,9 @@ std::string sliced_file(Plater *plater, bool all_plates, const std::string &name
 
 void send_to(Plater *plater, bool all_plates)
 {
+    // Upstream's own check of the version, before anything is sent. The hooks stand above upstream's call.
+    if (!wxGetApp().check_send_print_version_policy())
+        return;
     Target target = target_setting();
     if (target == Target::Ask && (target = ask_target(plater)) == Target::Ask)
         return;

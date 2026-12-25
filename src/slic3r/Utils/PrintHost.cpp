@@ -3,6 +3,7 @@
 #include <vector>
 #include <thread>
 #include <exception>
+#include "onslicer/handoff/NoPrint.hpp" // fork code
 #include <boost/optional.hpp>
 #include <boost/filesystem.hpp>
 
@@ -20,7 +21,6 @@
 #include "MKS.hpp"
 #include "../GUI/PrintHostDialogs.hpp"
 #include "libslic3r/Log.hpp"
-#include "onslicer/handoff/NoPrint.hpp" // fork code
 
 namespace fs = boost::filesystem;
 using boost::optional;

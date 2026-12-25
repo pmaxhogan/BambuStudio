@@ -8,13 +8,13 @@
 
 #include <boost/nowide/convert.hpp>
 #include "libslic3r/Utils.hpp"
+#include "onslicer/handoff/NoPrint.hpp" // fork code
 #include "slic3r/Utils/BBLUtil.hpp"
 #include "NetworkAgent.hpp"
 
 #include "slic3r/Utils/FileTransferUtils.hpp"
 #include "slic3r/Utils/CertificateVerify.hpp"
 #include "libslic3r/Log.hpp"
-#include "onslicer/handoff/NoPrint.hpp" // fork code
 
 using namespace BBL;
 

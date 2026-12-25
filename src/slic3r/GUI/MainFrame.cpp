@@ -37,6 +37,7 @@
 //#include "RemovableDriveManager.hpp"
 #include "InstanceCheck.hpp"
 #include "onslicer/Shell.hpp" // fork code
+#include "onslicer/HandoffActions.hpp" // fork code
 #include "I18N.hpp"
 #include "GLCanvas3D.hpp"
 #include "Plater.hpp"
@@ -89,7 +90,6 @@
 #include <slic3r/GUI/CreatePresetsDialog.hpp>
 #include "libslic3r/Log.hpp"
 #include "libslic3r/Utils.hpp"
-#include "onslicer/HandoffActions.hpp" // fork code
 
 
 namespace Slic3r {

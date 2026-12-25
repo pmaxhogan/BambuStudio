@@ -119,6 +119,7 @@
 #include "OpenGLManager.hpp"
 #include "Selection.hpp"
 #include "onslicer/RecutGui.hpp" // fork code
+#include "onslicer/HandoffActions.hpp" // fork code
 #include "GLToolbar.hpp"
 #include "GUI_Preview.hpp"
 #include "3DBed.hpp"
@@ -229,7 +230,6 @@
 
 #include "HelioReleaseNote.hpp"
 #include "libslic3r/Log.hpp"
-#include "onslicer/HandoffActions.hpp" // fork code
 
 using boost::optional;
 namespace fs = boost::filesystem;
@@ -20533,10 +20533,9 @@ void Plater::priv::on_action_print_plate(SimpleEvent&)
     if (q != nullptr) {
         BOOST_LOG_TRIVIAL(debug) << "received print plate event\n" ;
     }
+    return Onslicer::send_to(q, false); // fork code
 
     if (!wxGetApp().check_send_print_version_policy()) return;
-
-    return Onslicer::send_to(q, false); // fork code
 
     if (q->only_gcode_mode()) {
         if (confirm_send_only_gcode())
@@ -20677,9 +20676,8 @@ int Plater::priv::update_print_required_data(Slic3r::DynamicPrintConfig config, 
 
 void Plater::priv::on_action_send_to_printer(bool isall)
 {
-    if (!wxGetApp().check_send_print_version_policy()) return;
-
     return Onslicer::send_to(q, isall); // fork code
+    if (!wxGetApp().check_send_print_version_policy()) return;
 
 	if (!m_send_to_sdcard_dlg) m_send_to_sdcard_dlg = new SendToPrinterDialog(q);
     if (isall) {
@@ -20706,10 +20704,9 @@ void Plater::priv::on_action_print_all(SimpleEvent&)
     if (q != nullptr) {
         BOOST_LOG_TRIVIAL(debug) << "received print all event\n" ;
     }
+    return Onslicer::send_to(q, true); // fork code
 
     if (!wxGetApp().check_send_print_version_policy()) return;
-
-    return Onslicer::send_to(q, true); // fork code
 
     if (q->only_gcode_mode()) {
         if (confirm_send_only_gcode())
