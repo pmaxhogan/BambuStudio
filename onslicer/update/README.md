@@ -31,7 +31,8 @@ The key `check` in the section `update` of `onslicer/settings.json` in the setti
 An installed version checks the next one, and a later release cannot repair it from outside. So these must stay:
 
 - `onslicer-updater --is-build <number>`: exit code 0 for its own number, else 1. `--version` prints
-  `onslicer-updater <version> build <number>`; the release script reads it.
+  `onslicer-updater <version> build <number>`. Both take the number from one line of text in helper.cpp, which is in the
+  program's file in one piece: onslicer/ci/check-package.py looks for `<version> build <number>` there before a release.
 - In `.onslicer-update`: `started` has the build number of the version that is up. `result.txt` is one line, `updated` or
   `failed: <reason>`. `previous.txt` has three numbers: the build that is kept, starts that ended early, sessions that
   lasted. The kept version is the only folder in `new`.

@@ -11,6 +11,7 @@ add_dependencies(onslicer_update_tests onslicer_updater onslicer_update_test_app
 target_compile_definitions(onslicer_update_tests PRIVATE
     ONSLICER_HELPER="$<TARGET_FILE:onslicer_updater>"
     ONSLICER_TEST_APP="$<TARGET_FILE:onslicer_update_test_app>"
+    ONSLICER_TEST_HELPER_VERSION="${SLIC3R_VERSION}"
     ONSLICER_TEST_HELPER_BUILD=${ONSLICER_BUILD_NUMBER})
 set_property(TARGET onslicer_update_tests onslicer_update_test_app PROPERTY FOLDER "tests")
 add_test(NAME onslicer_update_tests COMMAND onslicer_update_tests ${CATCH_EXTRA_ARGS})
