@@ -377,7 +377,7 @@ bool set_link(Model &model, const Journal &journal, std::string &link_data, cons
     bind_entry(*entry, model, journal, named);
     const ModelVolume &first = *model.objects[named.front().object]->volumes[named.front().volume];
     set_applied(*entry, first.source.input_file.empty() ? std::nullopt : std::optional<Vec3d>(first.source.mesh_offset), true);
-    // Only a file that was read just now. A part of a project may name any path.
+    // Only a file that was read just now.
     store_source(*entry, auxiliaries, was_opened(first.source.input_file) ? first.source.input_file : std::string());
     json &links = (*data)["links"];
     if (!links.is_array())
