@@ -33,9 +33,7 @@ static bool s_normal_folder = false;
 std::string settings_folder(const std::string &upstream_default)
 {
     s_normal_folder = boost::nowide::getenv("ONSLICER_SETTINGS_ROOT") == nullptr;
-    const std::string folder = ::Onslicer::prepare_settings_folder(upstream_default);
-    Slic3r::Onslicer::set_presets_shared(::Onslicer::presets_are_linked());
-    return folder;
+    return ::Onslicer::prepare_settings_folder(upstream_default);
 }
 
 bool uses_normal_settings_folder() { return s_normal_folder; }
