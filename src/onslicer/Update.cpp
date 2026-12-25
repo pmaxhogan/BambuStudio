@@ -379,13 +379,30 @@ private:
         return true;
     }
 
+    std::vector<ChosenReading> chosen_readings() const
+    {
+        std::vector<ChosenReading> out;
+        for (const auto &[name, n] : m_options.readings) {
+            const auto file = std::find_if(m_cut_files.begin(), m_cut_files.end(), [&, &name = name](const CutFile &f) {
+                const Json is = link_and_file(f.name);
+                return is[is["link"].is_null() ? "mesh_file" : "link"] == name;
+            });
+            if (file == m_cut_files.end())
+                throw Error("--reading is not about a cut part that gets a new mesh: " + name);
+            out.push_back({ file->name, n });
+        }
+        return out;
+    }
+
     // Makes the cuts again and adds the pieces to the changes.
     void refresh_pieces()
     {
         if (m_record.present && !m_record.readable)
             m_findings.add("cut-record-unreadable", "the record of the cuts is damaged or was written by a newer version");
         else if (!m_cut_files.empty())
-            m_cuts = refresh_cuts(m_path, m_project, m_cut_files, m_unrecorded, m_policy, m_findings);
+            m_cuts = refresh_cuts(m_path, m_project, m_cut_files, m_unrecorded, chosen_readings(), m_policy, m_findings);
+        else if (!m_options.readings.empty())
+            chosen_readings();
         const auto &skipped = m_cuts.skipped;
         m_cut_files.erase(std::remove_if(m_cut_files.begin(), m_cut_files.end(), [&](const CutFile &file) { return skipped.count(file.name) > 0; }), m_cut_files.end());
         m_selected_pieces.erase(std::remove_if(m_selected_pieces.begin(), m_selected_pieces.end(), [&](const SelectedPiece &s) { return skipped.count(s.file) > 0; }), m_selected_pieces.end());

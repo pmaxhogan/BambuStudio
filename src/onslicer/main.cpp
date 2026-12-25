@@ -36,6 +36,7 @@ update:
   --when-moved stay|follow   the answer when a part was moved as a whole inside its file; without it: exit code 4
 
   --when-unsure apply|skip   the answer when a part changed so much that its cut may be in the wrong place
+  --reading <link>=<n>       which of the listed readings of an old cut is right; without a link: <mesh file>=<n>
 
 create and update:
   --one-object <name>        all files of --add, or of --mesh in create, become parts of one object with this name
@@ -182,6 +183,12 @@ int run(int argc, char **argv)
             if (answer != "apply" && answer != "skip")
                 throw UsageError("--when-unsure needs apply or skip");
             policy_values.emplace_back("unsure", answer);
+        } else if (arg == "--reading") {
+            only({ "update" });
+            const auto [part, number] = split(arg, value(), true);
+            if (number.empty() || number.size() > 6 || number.find_first_not_of("0123456789") != std::string::npos || std::atoi(number.c_str()) < 1)
+                throw UsageError("--reading needs <link>=<number>");
+            update_options.readings.emplace_back(part, std::atoi(number.c_str()));
         } else if (arg == "--rewrite-unchanged") { // for tests, not in the help
             only({ "update" });
             update_options.rewrite_unchanged = true;

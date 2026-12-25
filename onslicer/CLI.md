@@ -98,6 +98,7 @@ holds for all cut parts of the call.
 | `--old-part <part>=<file>`, `--old-mesh <file>` | update | what the part was made from; only needed when the project has no copy of it |
 | `--when-moved stay` or `follow` | update | the answer to exit code 4 about "moved"; it holds for all parts of the call |
 | `--when-unsure apply` or `skip` | update | (2) the answer to exit code 4 about "unsure"; it holds for all parts of the call |
+| `--reading <link>=<n>` | update | (2) which reading of an old cut is right, see `decision`, "unsure"; can be given for several parts |
 | `--add <file>[*n]` | update | (2) a new object with n copies, on free space or on new plates; parts of the project stay where they are on their plates |
 | `--one-object <name>` | create, update | (2) all files of `--mesh` (create) or `--add` (update) become parts of one object, placed to each other as in the files; no copies |
 | `--output <file>` | update | write a new project and leave the original alone; must not exist |
@@ -139,7 +140,7 @@ new links, or their revision stays empty.
   along its normal, a range is where the part begins and ends there; all in mm, in the CAD file. What is not
   known is null. `readings[]` is empty, except when an old cut without a record can be read in several ways. Then it has these
   ways: `n` (from 1), `text` ("cut at x = 18.00 mm, part turned by 180 degrees"), `used` (`--when-unsure apply` takes this one),
-  `planes[]` with `normal` and `offset`, `turn` (degrees between the file and the piece), `ways` (so many turns give the same
+  `selectable` (`--reading` can take it), `planes[]` with `normal` and `offset`, `turn` (degrees between the file and the piece), `ways` (so many turns give the same
   planes), `matched` (0 to 1) and `pieces[]` (names). A cut turns nothing, so a reading is `used` when it is the only one without
   a turn. When the part was turned on the plate before it was cut, none is: nothing in the project says which one is right. There
   can be a single one with `ways` over 1: the plane is certain then, but not how the part was turned
@@ -183,6 +184,12 @@ cut may end up in the wrong place.
   is left alone and is in `skipped[]`, and the others are updated. `choices.skip`: these parts stay as they are, all others are
   updated. The result has the warning `cut-skipped`. The links of skipped parts keep the entry that the project had, so that
   a new revision is not recorded for a part that does not have it
+- `--reading <link>=<n>` answers for one part with the `n` of one of its `readings[]`: `link` from the same entry, or its
+  `mesh_file` when `link` is null. The project keeps the answer, so nobody is asked again. The result has the finding
+  `cut-reading-chosen` (info). Only the pieces in `pieces[]` of that reading are decided. If others of the same part still have a
+  question, there is a new one, with new numbers: then give the option again behind the first one, in the order of the questions.
+  A number that is not listed, a reading that is not `selectable`, or a part without this question is an error (exit code 1). The
+  other doubt, `cut-large-change`, still needs `--when-unsure`
 
 ## Output of create
 
@@ -282,6 +289,7 @@ removed data is read, so `strip` also helps with a project whose link data is da
 | center-unverified | cannot prove where the old mesh was in its file; give it with `--old-part` |
 | paint-dropped | paint on the part is lost |
 | moved-in-file, cut-part-moved | see `decision` |
+| cut-reading-chosen | (2) somebody has said how the old cut is to be read, now or in an earlier update |
 | cut-large-change, cut-inferred-ambiguous | (2) see `decision`, "unsure" |
 | cut-skipped | (2) see `skipped` |
 | cut-another-part | like different-part, for a cut whose part is not named by guid |

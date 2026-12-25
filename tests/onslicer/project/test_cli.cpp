@@ -38,6 +38,9 @@ TEST_CASE("The exit code tells the outcome", "[onslicer][cli]")
     CHECK(check({ "update", project, "--mesh", moved, "--old-mesh", old, "--when-moved", "stay", "--dry-run" }, 0, "planned")["level"] == "silent");
     CHECK(check({ "inspect", folder.file("none.3mf") }, 1, "error")["code"] == "error");
     CHECK(check({ "update", project, "--when-moved", "ask" }, 2, "error")["code"] == "usage");
+    for (const char *wrong : { "x", "x=", "x=0", "x=-1", "x=1a", "=1" })
+        CHECK(check({ "update", project, "--mesh", longer, "--reading", wrong }, 2, "error")["code"] == "usage");
+    CHECK(check({ "update", project, "--mesh", longer, "--reading", "x=1" }, 1, "error")["code"] == "error");
     CHECK(check({ "update", project, "--mesh", longer, "--old-mesh", old, "--set", "levels.paint-dropped=refuse" }, 3, "refused")["level"] == "refuse");
     CHECK(check({ "update", project, "--mesh", moved, "--old-mesh", old }, 4, "needs-decision")["level"] == "ask");
     CHECK(check({ "update", project, "--mesh", longer, "--old-mesh", old, "--dry-run" }, 6, "planned")["level"] == "warn");
