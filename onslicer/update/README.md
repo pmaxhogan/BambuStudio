@@ -28,6 +28,9 @@ update clears the folder first.
 | `spctl -a` | Rejected, as for every app without a Developer ID. macOS asks it only for files marked as downloaded. |
 | New version that macOS cannot open | Old version back and opened again within a second |
 
+The helper is copied byte by byte. A normal file copy keeps the mark of a browser download (measured), and macOS could
+then refuse to run the helper on its own.
+
 Not measured: an app that came from a browser and that the user allowed in System Settings. To check it once:
 
 1. Download the macOS zip of a release that is not the newest one with a browser. Open it, move the app to Applications.

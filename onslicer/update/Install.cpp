@@ -264,6 +264,19 @@ std::string foreign_files(const fs::path &installed, const fs::path &fresh)
 #endif
 }
 
+bool copy_helper(const fs::path &from, const fs::path &to, std::string &error)
+{
+    std::ifstream in(from, std::ios::binary);
+    std::ofstream out(to, std::ios::binary | std::ios::trunc);
+    out << in.rdbuf();
+    out.close();
+    std::error_code ec;
+    if (in && out) fs::permissions(to, fs::perms::owner_all, ec);
+    if (in && out && !ec) return true;
+    error = "the update helper could not be copied";
+    return false;
+}
+
 std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release, const fs::path &installed, const Progress &progress, std::string &error)
 {
     std::error_code ec;
@@ -292,11 +305,8 @@ std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release,
             return std::nullopt;
         }
         // Its own copy, outside both apps. From the running version, which is known to work.
-        fs::copy_file(helper_in(installed), state / HELPER, fs::copy_options::overwrite_existing, ec);
-        if (ec) {
-            error = "the update helper could not be copied: " + ec.message();
+        if (!copy_helper(helper_in(installed), state / HELPER, error))
             return std::nullopt;
-        }
         SwapPlan plan;
         plan.installed = installed;
         plan.fresh     = *fresh;

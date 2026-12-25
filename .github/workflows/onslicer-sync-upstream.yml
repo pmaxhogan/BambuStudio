@@ -63,8 +63,9 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
-          token: ${{ secrets.SYNC_TOKEN || github.token }}
       - id: run
+        env:
+          SYNC_TOKEN: ${{ secrets.SYNC_TOKEN }}
         run: onslicer/ci/sync-upstream.sh mirror
 
   prepare:
@@ -79,10 +80,15 @@ jobs:
       state: ${{ steps.run.outputs.state }}
       reason: ${{ steps.run.outputs.reason }}
       tag: ${{ steps.run.outputs.tag }}
+      current: ${{ steps.run.outputs.current }}
+      target_sha: ${{ steps.run.outputs.target_sha }}
+      conflicts: ${{ steps.run.outputs.conflicts }}
       branch: ${{ steps.run.outputs.branch }}
       sha: ${{ steps.run.outputs.sha }}
       pr: ${{ steps.run.outputs.pr }}
       pretend: ${{ steps.mode.outputs.pretend }}
+      built: ${{ steps.run.outputs.built }}
+      skipped: ${{ steps.run.outputs.skipped }}
     steps:
       - id: mode
         env:
@@ -94,10 +100,10 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
-          token: ${{ secrets.SYNC_TOKEN || github.token }}
       - id: run
         env:
           GH_TOKEN: ${{ github.token }}
+          SYNC_TOKEN: ${{ secrets.SYNC_TOKEN }}
           TAG: ${{ inputs.tag }}
           FORCE: ${{ inputs.force }}
         run: |
@@ -108,19 +114,25 @@ jobs:
   build:
     name: Build
     needs: prepare
-    if: needs.prepare.outputs.state == 'candidate' && needs.prepare.outputs.pretend == ''
+    if: >-
+      needs.prepare.outputs.state == 'candidate' && needs.prepare.outputs.pretend == '' &&
+      needs.prepare.outputs.built != 'true'
     permissions:
       contents: read
-    uses: ./.github/workflows/onslicer-ci.yml
+      statuses: write
+    uses: ./.github/workflows/onslicer-checks.yml
     with:
       ref: ${{ needs.prepare.outputs.sha }}
+      app: true
+      release: ${{ (inputs.target || 'onslicer') == 'onslicer' }}
 
   land:
     name: Land
     needs: [prepare, build]
     if: >-
       !cancelled() && needs.prepare.outputs.state == 'candidate' &&
-      (needs.build.result == 'success' || needs.prepare.outputs.pretend == 'pretend-pass')
+      (needs.build.result == 'success' || needs.prepare.outputs.built == 'true' ||
+      needs.prepare.outputs.pretend == 'pretend-pass')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -135,18 +147,34 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
-          token: ${{ secrets.SYNC_TOKEN || github.token }}
       - id: run
         env:
           GH_TOKEN: ${{ github.token }}
+          SYNC_TOKEN: ${{ secrets.SYNC_TOKEN }}
           PR: ${{ needs.prepare.outputs.pr }}
           BRANCH: ${{ needs.prepare.outputs.branch }}
           SHA: ${{ needs.prepare.outputs.sha }}
         run: onslicer/ci/sync-upstream.sh land
 
+  # The push that landed the merge starts no other workflow (or one that skips itself),
+  # so publish the build from here.
+  release:
+    name: Release
+    needs: [prepare, build, land]
+    if: >-
+      !cancelled() && needs.build.result == 'success' && needs.land.outputs.result == 'landed' &&
+      (inputs.target || 'onslicer') == 'onslicer'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/onslicer-release.yml
+    with:
+      ref: ${{ needs.prepare.outputs.sha }}
+      version: ${{ needs.build.outputs.version }}
+      build: ${{ needs.build.outputs.build }}
+
   report:
     name: Tracking issue
-    needs: [mirror, prepare, build, land]
+    needs: [mirror, prepare, build, land, release]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -171,16 +199,21 @@ jobs:
           STATE: ${{ needs.prepare.outputs.state }}
           REASON: ${{ needs.prepare.outputs.reason }}
           TAG: ${{ needs.prepare.outputs.tag }}
+          CURRENT: ${{ needs.prepare.outputs.current }}
+          TARGET_SHA: ${{ needs.prepare.outputs.target_sha }}
+          CONFLICTS: ${{ needs.prepare.outputs.conflicts }}
+          RELEASE: ${{ needs.release.result }}
           BRANCH: ${{ needs.prepare.outputs.branch }}
           SHA: ${{ needs.prepare.outputs.sha }}
           PR: ${{ needs.prepare.outputs.pr }}
-          BUILD: ${{ needs.prepare.outputs.pretend == 'pretend-pass' && 'success' || needs.build.result }}
+          BUILT: ${{ needs.prepare.outputs.built }}
+          SKIPPED: ${{ needs.prepare.outputs.skipped }}
+          BUILD: >-
+            ${{ (needs.prepare.outputs.pretend == 'pretend-pass' || needs.prepare.outputs.built == 'true') &&
+            'success' || needs.build.result }}
           LAND: ${{ needs.land.outputs.result }}
         run: onslicer/ci/sync-upstream.sh report
 
-  # HOOK POINT (decision pending): an automatic first responder, for example "start a
-  # Claude session on conflict", goes here as its own job:
-  #   needs: report
-  #   if: needs.report.outputs.needs_person == 'true'
-  # `kind` says what is wrong (conflict-<tag>, red-<tag>, token-<tag>, mirror, ...) and
-  # `issue` is the tracking issue. Today a person is notified through that issue only.
+  # The first responder is not here. A Claude session outside of GitHub watches for the
+  # label needs-manual-merge and follows onslicer/ci/FIX-SYNC.md. No model credential
+  # belongs in this repository.
