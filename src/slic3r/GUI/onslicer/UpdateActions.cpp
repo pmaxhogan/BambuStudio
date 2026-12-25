@@ -352,6 +352,7 @@ private:
 
 void check_for_update(bool by_user) { Updater::get().check(by_user); }
 void finish_update() { Updater::get().finish(); }
+const char *release_page() { return RELEASE_PAGE; }
 
 wxString policy_note()
 {

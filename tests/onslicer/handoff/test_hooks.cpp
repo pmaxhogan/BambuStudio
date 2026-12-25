@@ -117,6 +117,8 @@ TEST_CASE("Upstream's version check is off, and the update starts at the end of 
     check_hook(app, "void GUI_App::check_new_version(", "return Onslicer::check_for_update(by_user != 0);", "Http::get");
     check_hook(app, "int GUI_App::OnExit()", "Onslicer::finish_update();", "return wxApp::OnExit();");
     check_hook("GUI/VersionPolicyDialog.cpp", "void VersionPolicyDialog::UpdateByPolicyHits(", "build_html(result.all_hits)", "Onslicer::policy_note()");
+    check_hook("GUI/MsgDialog.cpp", "wxBoxSizer *Newer3mfVersionDialog::get_msg_sizer()", "download_url = Onslicer::release_page();", "download_link = new");
+    check_hook("GUI/MsgDialog.cpp", "wxBoxSizer *Newer3mfVersionDialog::get_btn_sizer()", "return (void) wxLaunchDefaultBrowser(Onslicer::release_page());", "\"cloud_software_url\"");
     // The other ways to upstream's windows for a new version are only called from functions that nothing calls now.
     const std::string text  = read(app);
     auto              count = [&](const std::string &call) {
