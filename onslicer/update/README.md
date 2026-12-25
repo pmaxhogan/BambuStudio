@@ -18,6 +18,8 @@ Nothing is exchanged, and the next start says why, when
 - the app's folder has files that are not on the list that came with that version (below). They belong to the user, and
   an update would take them away. This is checked before the download and again right before the exchange. The list has
   only names: a file that came with the app and that the user edited is replaced, as with any updater;
+- another copy of the app in the same folder still keeps its version from before. Two updates at the same place would take
+  each other's versions away. The message says what to do: use the other copy two times for two minutes, or move this one;
 - the package has another build in it than the manifest says, no complete list of its files, or a link that leads out.
 
 If other programs keep the folders locked so that neither version can be put in its place, a message names the folder
@@ -35,7 +37,9 @@ An installed version checks the next one, and a later release cannot repair it f
   program's file in one piece: onslicer/ci/check-package.py looks for `<version> build <number>` there before a release.
 - In `.onslicer-update`: `started` has the build number of the version that is up. `result.txt` is one line, `updated` or
   `failed: <reason>`. `previous.txt` has three numbers: the build that is kept, starts that ended early, sessions that
-  lasted. The kept version is the only folder in `new`.
+  lasted. The kept version is the only folder in `new`. `app.txt` has the name of the app's folder. Another copy of the
+  app next to it does not touch any of this and does not update itself as long as that app is there. Without `app.txt`
+  the folder belongs to whoever asks.
 - `onslicer-files.txt`, on macOS in Contents/Resources, else next to the program: UTF-8, one path per line, relative to
   the app folder, with `/`. Written by `onslicer-updater --write-file-list <app folder>` as the last step before signing.
   `--check-file-list` compares it with a folder and exits with 1 when a name is missing on either side. Folders named
@@ -55,8 +59,11 @@ changes anything of a printer. `onslicer-updater --version` prints its version a
 ## Limits
 
 - Windows has no call that exchanges two folders at once, so there are two renames. If the computer stops between them,
-  the app's folder is missing. Both versions are then in `.onslicer-update\new`, the old one with `.old` at the end of
-  its name. The same goes for a macOS disk that is not APFS.
+  the app's folder is missing, and nothing repairs that by itself. Nothing is lost: next to the app's place, in the hidden
+  folder `.onslicer-update\new`, are both versions. The old one is the folder with `.old` at the end of its name. Moved
+  back to the app's place and renamed to the app's name (without `.old`), it is the app again. The text file
+  `<name of the app> - where is it.txt` beside the app's place says the same with the full path. It is written before the
+  first rename and removed after the last. The same goes for a macOS disk that is not APFS.
 - A version that starts but hangs is left alone. When it ends without having come up, the old one returns.
 - A version that comes up once and later always ends before its main window cannot offer the way back. The old version is
   then still in `.onslicer-update/new`.

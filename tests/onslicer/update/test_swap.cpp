@@ -77,7 +77,7 @@ struct LockedRename
 struct Apps
 {
     TempFolder               temp;
-    fs::path                 app = temp.path / "App", state = temp.path / ".onslicer-update", fresh = state / "new" / "App", aside = state / "new" / "App.old", log = temp.path / "starts";
+    fs::path                 app = temp.path / "App", state = temp.path / ".onslicer-update", fresh = state / "new" / "App", aside = state / "new" / "App.old", log = temp.path / "starts", note = temp.path / "App - where is it.txt";
     SwapPlan                 plan;
     std::vector<std::string> told;
 
@@ -189,6 +189,48 @@ TEST_CASE("An exchange that stopped half done is finished", "[update][swap]")
     }
 }
 
+TEST_CASE("While there is no app in its place, a text beside it says where the old one is", "[update][swap]")
+{
+    struct Killed {};
+    TempFolder     temp;
+    const fs::path place = temp.path / "The App", fresh = temp.path / ".onslicer-update" / "new" / "The App", note = temp.path / "The App - where is it.txt";
+    fs::path       aside = fresh;
+    aside += ".old";
+    write_file(place / "what.txt", "old");
+    write_file(fresh / "what.txt", "new");
+    int          calls = 0;
+    const Rename dies  = [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
+        if (++calls == 2) throw Killed();
+        fs::rename(from, to, ec);
+    };
+    std::string error;
+    CHECK_THROWS_AS(swap_folders(place, fresh, error, 0., dies), Killed);
+    REQUIRE_FALSE(fs::exists(place));
+    const std::string text = read_file(note);
+    INFO(text);
+    CHECK(text.find(path_to_utf8(aside)) != std::string::npos);
+    CHECK(text.find("\"The App\"") != std::string::npos);
+
+    SECTION("the user does what it says")
+    {
+        fs::rename(aside, place);
+        CHECK(read_file(place / "what.txt") == "old");
+    }
+    SECTION("the exchange goes on, and the text goes")
+    {
+        CHECK(swap_folders(place, fresh, error, 0., PLAIN));
+        CHECK(read_file(place / "what.txt") == "new");
+        CHECK_FALSE(fs::exists(note));
+    }
+    SECTION("the old app comes back, and the text goes")
+    {
+        fs::remove_all(fresh);
+        CHECK_FALSE(swap_folders(place, fresh, error, 0., PLAIN)); // nothing to exchange it with
+        CHECK(read_file(place / "what.txt") == "old");
+        CHECK_FALSE(fs::exists(note));
+    }
+}
+
 TEST_CASE("The old app is locked right after the exchange, and the new one does not work", "[update][swap][locked]")
 {
     Apps         apps("exit|3\n");
@@ -214,6 +256,7 @@ TEST_CASE("Both versions are locked in the middle of the exchange", "[update][sw
         CHECK_FALSE(run_swap(apps.plan));
         CHECK(rename.refused > 0);
         CHECK(apps.installed() == "old");
+        CHECK_FALSE(fs::exists(apps.note));
         CHECK(apps.starts("old argument\n").find("old argument\n") != std::string::npos);
         CHECK(apps.told.empty());
     }
@@ -224,6 +267,7 @@ TEST_CASE("Both versions are locked in the middle of the exchange", "[update][sw
         apps.plan.lock_timeout = 0.5;
         CHECK_FALSE(run_swap(apps.plan));
         CHECK_FALSE(fs::exists(apps.app));
+        CHECK(read_file(apps.note).find(path_to_utf8(apps.aside)) != std::string::npos);
         REQUIRE(apps.told.size() == 1);
         CHECK(apps.told[0].find(path_to_utf8(apps.aside)) != std::string::npos);
         CHECK(apps.told[0].find(path_to_utf8(apps.app)) != std::string::npos);
@@ -239,6 +283,7 @@ TEST_CASE("Both versions are locked in the middle of the exchange", "[update][sw
         apps.plan.tell         = [&](const std::string &) { rename.locks.clear(); };
         CHECK_FALSE(run_swap(apps.plan));
         CHECK(apps.installed() == "old");
+        CHECK_FALSE(fs::exists(apps.note));
         CHECK(apps.starts("old argument\n") == "old argument\n");
     }
 }

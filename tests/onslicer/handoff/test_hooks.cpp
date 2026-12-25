@@ -111,6 +111,23 @@ TEST_CASE("Nothing in the way of reading from the printer is hooked", "[handoff]
     }
 }
 
+// As the README says. If the fork is to stop it one day, this is the test to change.
+TEST_CASE("The Helio upload is as upstream has it", "[handoff][hooks]")
+{
+    const std::vector<std::pair<std::string, std::string>> path = {
+        { "GUI/Plater.cpp", "void Plater::priv::on_helio_input_dlg(" },
+        { "GUI/Plater.cpp", "void Plater::priv::on_helio_process(" },
+        { "Utils/HelioDragon.cpp", "bool HelioBackgroundProcess::helio_thread_start(" },
+        { "Utils/HelioDragon.cpp", "HelioQuery::UploadFileResult HelioQuery::upload_file_to_presigned_url(" },
+    };
+    for (const auto &[file, head] : path) {
+        INFO(file << ": " << head);
+        const auto found = bodies(read(file), head);
+        REQUIRE(found.size() == 1); // else upstream changed it: look at it again
+        CHECK(found.front().find("Onslicer::") == std::string::npos);
+    }
+}
+
 TEST_CASE("Upstream's version check is off, and the update starts at the end of the exit", "[update][hooks]")
 {
     const std::string app = "GUI/GUI_App.cpp";

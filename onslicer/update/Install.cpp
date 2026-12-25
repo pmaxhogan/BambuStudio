@@ -28,6 +28,8 @@ namespace {
 
 // In a folder made by prepare_state_folder(). Nothing without it is ever deleted.
 const char OWNER_FILE[] = "onslicer-update.txt";
+// Which app next to it uses the folder. One line, the name of the app's folder.
+const char APP_FILE[] = "app.txt";
 
 #ifdef _WIN32
 const char HELPER[] = "onslicer-updater.exe";
@@ -223,6 +225,37 @@ bool prepare_state_folder(const fs::path &state, std::string &error)
     return true;
 }
 
+void claim_state_folder(const fs::path &installed) { std::ofstream(state_folder(installed) / APP_FILE, std::ios::binary) << path_to_utf8(installed.filename()) << "\n"; }
+
+// Stopped between the two renames of swap_folders(): the app is not in its place, and both of its versions are here.
+static bool half_swapped(const fs::path &state)
+{
+    std::error_code ec;
+    for (fs::directory_iterator it(state / "new", ec), end; !ec && it != end; it.increment(ec)) {
+        fs::path aside = it->path();
+        aside += ".old";
+        std::error_code none;
+        if (fs::exists(fs::symlink_status(aside, none))) return true;
+    }
+    return false;
+}
+
+std::string other_owner(const fs::path &installed)
+{
+    const fs::path state = state_folder(installed);
+    std::string    name;
+    std::ifstream  in(state / APP_FILE, std::ios::binary);
+    std::getline(in, name);
+    const fs::path owner = path_from_utf8(name);
+    // Without a name it is from a version that did not write one.
+    if (name.empty() || owner != owner.filename() || owner == installed.filename()) return {};
+    std::error_code ec;
+    const fs::path  place = installed.parent_path() / owner;
+    // The same folder with another spelling, or an app that was renamed or deleted since.
+    if (fs::exists(place, ec) ? fs::equivalent(place, installed, ec) : !half_swapped(state)) return {};
+    return name;
+}
+
 std::optional<fs::path> unpack(const fs::path &package, const fs::path &state, std::string &error)
 {
     std::error_code ec;
@@ -331,8 +364,16 @@ std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release,
     // Asked before the download, and by the helper again right before the exchange.
     if (error = why_not_replaceable(installed); !error.empty())
         return std::nullopt;
+    if (const std::string other = other_owner(installed); !other.empty()) {
+        if (half_swapped(state))
+            error = "an update of \"" + other + "\" in the same folder was interrupted. Both of its versions are in " + path_to_utf8(state / "new") + ". Move one of them back first, or move this copy to another folder.";
+        else
+            error = "another copy of the app in the same folder, \"" + other + "\", still keeps its version from before the last update. Use that copy two times for two minutes, or move this copy to another folder.";
+        return std::nullopt;
+    }
     if (!prepare_state_folder(state, error))
         return std::nullopt;
+    claim_state_folder(installed);
     const auto result = [&]() -> std::optional<SwapPlan> {
         const fs::space_info space = fs::space(state, ec);
         if (!ec && space.available < release.size * 5) { // the package, and the app unpacked
@@ -404,7 +445,7 @@ std::string report_started(const fs::path &installed, int own_build)
 {
     const fs::path  state = state_folder(installed);
     std::error_code ec;
-    if (installed.empty() || !fs::is_regular_file(state / OWNER_FILE, ec))
+    if (installed.empty() || !fs::is_regular_file(state / OWNER_FILE, ec) || !other_owner(installed).empty())
         return {};
     std::string   result;
     std::ifstream in(state / RESULT_FILE);
