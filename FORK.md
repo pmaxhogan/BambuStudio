@@ -50,8 +50,8 @@ A full app from a work branch: `gh workflow run onslicer-ci.yml --ref <branch>`.
 The full checks (`onslicer-checks.yml`) are "Fork files and hooks" (ASCII, LF, `onslicer/HOOKS.md`) and one job
 per OS, macOS arm64 and Windows x64 (`onslicer-build.yml`):
 
-1. **Deps**: built once, then cached. The key holds the runner image, the CMake version,
-   the wxWidgets commit and the hash of `deps/`.
+1. **Deps**: built once, then cached. The key holds the runner image, the CMake version and the hash of `deps/`.
+   `onslicer/ci/check-deps.py` makes sure that every library comes from one fixed version.
 2. **Tests**: builds and runs `libslic3r_cut_mesh_tests` and everything in `tests/onslicer` that is registered with
    `add_test`. The full `libslic3r_tests` does not compile upstream either.
 3. **App**: the full app as an artifact, kept for 30 days. macOS: a zipped `.app` with an
@@ -82,7 +82,12 @@ A release stays a draft, which only the owner sees, until both are true:
   fork is ready for others: `gh variable set ONSLICER_PUBLISH --body yes`. Deleting it stops publishing again.
 - The packages carry the fork's own name and bundle id (`onslicer/ci/check-package.py`).
 
-The summary of the run says why a release is a draft.
+The summary of the run says why a release is a draft. Every release starts as a draft and is only published after GitHub
+has stored the same files that were built. If not, the run fails and the draft stays.
+
+What the package step checks: `check-package.py` (no account names, no build folder, OpenSSL's folders can only be created
+by administrators, the updater has the build number of the manifest), the app and its helpers start, the updater's list of
+files is complete, and on Windows a real HTTPS request.
 
 The build number is the number of fork commits (`onslicer/ci/build-number.sh`). It goes up with every push and every
 upstream merge, as long as nobody force-pushes `onslicer`. CMake gets it as `ONSLICER_BUILD_NUMBER`; other builds

@@ -12,6 +12,7 @@ only_windows=$windows:$windows/WindowsPowerShell/v1.0
 
 python "$here/dlls.py" collect "$exe" cli-artifact/cli \
   "$prefix/bin/occt" "$prefix/bin" deps/GMP/gmp/lib/win64 deps/MPFR/mpfr/lib/win64
+python "$here/hide-build-path.py" cli-artifact/cli
 python "$here/dlls.py" check cli-artifact/cli
 # Complete? Then it starts with nothing but Windows in the path.
 PATH=$only_windows cli-artifact/cli/onslicer-cli.exe --version

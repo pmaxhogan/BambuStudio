@@ -90,6 +90,11 @@ gh run view <run id> --repo pmaxhogan/BambuStudio --log-failed
 - A compile error in fork code usually means that an upstream signature changed. Fix the fork's file.
 - A compile error in upstream code often means that a hook is in the wrong place. Go through its rows in `HOOKS.md`.
 - `Fork files and hooks` names the file and the rule.
+- wxWidgets: upstream builds with the newest commit of its `master`, we pin one in `deps/wxWidgets/wxWidgets.cmake`
+  (`onslicer/ci/check-deps.py` refuses a branch). If `src/` needs something that our wxWidgets does not have, or that
+  line is the conflict, look at the commits since our pin
+  (<https://github.com/bambulab/wxWidgets/commits/master>) and pin the newest one that you have looked at. Never put
+  the branch name back.
 - A download or runner error is not a code problem: run the sync again with `-f force=true`.
 
 Commit the fix on top with a conventional subject, for example `fix(sync): follow the renamed cut API`.

@@ -74,10 +74,12 @@ case "${1:-}" in
     # shellcheck disable=SC2016
     find "$app" -type f -print0 | HOME_DIR="$HOME/" xargs -0 perl -0777 -i -ne '
       BEGIN { $f = $ENV{HOME_DIR}; $t = "/" . "x" x (length($f) - 2) . "/"; }
+      my $n = 0;
       for my $w (1, 2, 4) {
         my ($from, $to) = map { join "", map { pack "a$w", $_ } split // } $f, $t;
-        s/\Q$from\E/$to/g;
+        $n += s/\Q$from\E/$to/g;
       }
+      print STDERR "$ARGV: $n places\n" if $n;
       print;'
     # Nested code has to be signed before the bundle.
     for program in "$app"/Contents/Helpers/* "$app"/Contents/MacOS/*; do
@@ -108,7 +110,11 @@ case "${1:-}" in
       codesign --verify --strict "$app/Contents/MacOS/onslicer-updater"
     fi
     exe="$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")"
-    help="$("$app/Contents/MacOS/$exe" --help)"
+    # With folders of its own, should --help ever read or write settings.
+    program="$(cd "$app/Contents/MacOS" && pwd)/$exe"
+    own="$(mktemp -d)"
+    help="$(cd "$own" && TMPDIR="$own" ONSLICER_SETTINGS_ROOT="$own" "$program" --help)"
+    rm -rf "$own"
     head -n 5 <<< "$help"
     onslicer/ci/check-helpers.sh "$app/Contents/Helpers"
     # The app downloads the proprietary network plugin at run time. Never pack it.
@@ -118,7 +124,16 @@ case "${1:-}" in
     fi
     # ditto keeps the bundle's symlinks and signature; zip -r does not.
     ditto -c -k --keepParent "$app" "$zip"
+    if [ -f onslicer/update/FileList.cpp ]; then
+      # package-macos.sh wrote the list of files. Unpacked the way the updater does it: a
+      # wrong list would stop every later update.
+      own="$(mktemp -d)"
+      ditto -x -k "$zip" "$own"
+      "$app/Contents/MacOS/onslicer-updater" --check-file-list "$own/$(basename "$app")"
+      rm -rf "$own"
+    fi
     python3 onslicer/ci/check-package.py paths "$zip"
+    python3 onslicer/ci/check-package.py openssl "$zip"
     ;;
 
   *)

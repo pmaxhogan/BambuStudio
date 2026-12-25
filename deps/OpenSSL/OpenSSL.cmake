@@ -82,13 +82,22 @@ set(url_hash "SHA256=8c776993154652d0bb393f506d850b811517c8bd8d24b1008aef57fbe55
 endif()
 # set(url_str "https://github.com/openssl/openssl/archive/OpenSSL_1_1_1w.tar.gz")
 # set(url_hash "SHA256=2130E8C2FB3B79D1086186F78E59E8BC8D1A6AEDF17AB3907F4CB9AE20918C41")
+# onslicer: the app loads openssl.cnf from here at every start, and that file can name a
+# library to run. So: a folder that only administrators can create, never the build folder.
+set(_openssldir "${DESTDIR}/usr/local")
+if(WIN32)
+    set(_openssldir "C:/Windows/System32/onslicer")
+elseif(APPLE)
+    set(_openssldir "/System/onslicer")
+endif()
+
 ExternalProject_Add(dep_OpenSSL
     #EXCLUDE_FROM_ALL ON
     URL ${url_str}
     URL_HASH ${url_hash}
     DOWNLOAD_DIR ${DEP_DOWNLOAD_DIR}/OpenSSL
 	CONFIGURE_COMMAND ${_conf_cmd} ${_cross_arch}
-        "--openssldir=${DESTDIR}/usr/local"
+        "--openssldir=${_openssldir}"
         "--prefix=${DESTDIR}/usr/local"
         ${_cross_comp_prefix_line}
         no-shared
