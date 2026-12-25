@@ -76,8 +76,13 @@ Every green build of `onslicer` is published as `onslicer-v<upstream version>-b<
 <https://github.com/pmaxhogan/BambuStudio/releases/latest/download/onslicer-update.json>. A push that replaces a
 running build cancels it, so only the newest commit is released.
 
-As long as the packages do not carry the fork's own name and bundle id (`onslicer/ci/check-package.py`), the release
-stays a draft.
+A release stays a draft, which only the owner sees, until both are true:
+
+- The repository variable `ONSLICER_PUBLISH` is exactly `yes`. It is not set by default. Only the owner sets it, when the
+  fork is ready for others: `gh variable set ONSLICER_PUBLISH --body yes`. Deleting it stops publishing again.
+- The packages carry the fork's own name and bundle id (`onslicer/ci/check-package.py`).
+
+The summary of the run says why a release is a draft.
 
 The build number is the number of fork commits (`onslicer/ci/build-number.sh`). It goes up with every push and every
 upstream merge, as long as nobody force-pushes `onslicer`. CMake gets it as `ONSLICER_BUILD_NUMBER`; other builds
