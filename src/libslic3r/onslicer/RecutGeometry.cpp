@@ -259,7 +259,7 @@ Transform3d plane_frame(const HalfSpace &h)
     return t;
 }
 
-indexed_triangle_set clip(const indexed_triangle_set &mesh, const Cell &cell, double snap)
+static indexed_triangle_set clip_together(const indexed_triangle_set &mesh, const Cell &cell, double snap)
 {
     indexed_triangle_set current = mesh;
     for (const HalfSpace &h : cell) {
@@ -278,6 +278,25 @@ indexed_triangle_set clip(const indexed_triangle_set &mesh, const Cell &cell, do
         current = std::move(kept);
     }
     return current;
+}
+
+indexed_triangle_set clip(const indexed_triangle_set &mesh, const Cell &cell, double snap)
+{
+    indexed_triangle_set piece = clip_together(mesh, cell, snap);
+    if (its_num_open_edges(piece) == 0 || its_num_open_edges(mesh) > 0)
+        return piece;
+    // The outlines of touching bodies are triangulated together, which can leave edges with three faces.
+    const std::vector<indexed_triangle_set> bodies = split_solid(mesh);
+    if (bodies.size() < 2)
+        return piece;
+    indexed_triangle_set merged;
+    for (const indexed_triangle_set &body : bodies) {
+        const indexed_triangle_set part = clip_together(body, cell, snap);
+        if (its_num_open_edges(part) > 0)
+            return piece;
+        its_merge(merged, part);
+    }
+    return merged;
 }
 
 indexed_triangle_set apply_view(const View &view, const indexed_triangle_set &solid, double snap)

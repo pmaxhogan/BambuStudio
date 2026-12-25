@@ -156,7 +156,7 @@ std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const inde
 
     // The planes say nothing about other bodies of the file: only those that show in the piece were cut.
     const size_t                      whole  = source.indices.size();
-    std::vector<indexed_triangle_set> bodies = its_split(source);
+    std::vector<indexed_triangle_set> bodies = split_shells(source);
     if (bodies.size() > 1) {
         for (const indexed_triangle_set &body : bodies) {
             const indexed_triangle_set part = clip(body, cell, options.plane_snap);

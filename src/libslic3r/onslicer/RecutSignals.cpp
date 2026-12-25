@@ -88,8 +88,8 @@ PieceSignals piece_signals(const indexed_triangle_set &old_piece, const indexed_
         s.holes_old += holes(so);
         s.holes_new += holes(sn);
     }
-    s.shells_old     = int(its_number_of_patches(old_piece));
-    s.shells_new     = int(its_number_of_patches(new_piece));
+    s.shells_old     = int(split_shells(old_piece).size());
+    s.shells_new     = int(split_shells(new_piece).size());
     s.open_edges_old = its_num_open_edges(old_piece);
     s.open_edges_new = its_num_open_edges(new_piece);
     for (const ConnectorDef &c : op.connectors) {
