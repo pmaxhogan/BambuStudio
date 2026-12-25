@@ -2,6 +2,7 @@
 #include "../GUI/I18N.hpp"
 #include "../GUI/GUI_App.hpp"
 #include "../GUI/DeviceManager.hpp"
+#include "slic3r/GUI/onslicer/HandoffActions.hpp" // fork code
 #include "../GUI/Jobs/ProgressIndicator.hpp"
 #include "../GUI/PartPlate.hpp"
 #include "../GUI/GLCanvas3D.hpp"
@@ -22,7 +23,6 @@
 #include "../GUI/DeviceCore/DevNozzleRack.h"
 #include "../GUI/DeviceCore/DevFilaSystem.h"
 #include "libslic3r/Log.hpp"
-#include "slic3r/GUI/onslicer/HandoffActions.hpp" // fork code
 
 namespace Slic3r {
 namespace GUI {

@@ -4,6 +4,7 @@
 #include "BindDialog.hpp"
 #include "GUI_Init.hpp"
 #include "GUI_ObjectList.hpp"
+#include "onslicer/UpdateActions.hpp" // fork code
 #include "onslicer/ClientName.hpp" // fork code
 #include "onslicer/Shell.hpp" // fork code
 #include "GUI_Factories.hpp"
@@ -78,7 +79,6 @@
 #include "libslic3r/Model.hpp"
 #include "libslic3r/I18N.hpp"
 #include "libslic3r/Log.hpp"
-#include "onslicer/UpdateActions.hpp" // fork code
 #include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/Thread.hpp"
 #include "libslic3r/miniz_extension.hpp"

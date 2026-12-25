@@ -1,5 +1,6 @@
 #include "libslic3r/libslic3r.h"
 #include "DeviceManager.hpp"
+#include "onslicer/handoff/NoPrint.hpp" // fork code
 #include "libslic3r/Time.hpp"
 #include "libslic3r/Thread.hpp"
 #include "slic3r/Utils/BBLUtil.hpp"
@@ -68,7 +69,6 @@
 #include "DeviceCore/DevMcTask.hpp"
 #include "DeviceCore/DevUtil.h"
 #include "libslic3r/Log.hpp"
-#include "onslicer/handoff/NoPrint.hpp" // fork code
 
 
 #define CALI_DEBUG

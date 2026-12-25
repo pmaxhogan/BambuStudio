@@ -1,5 +1,6 @@
 #include "ExtrusionCalibration.hpp"
 #include "GUI_App.hpp"
+#include "onslicer/HandoffActions.hpp" // fork code
 #include "MsgDialog.hpp"
 #include "libslic3r/Preset.hpp"
 #include "I18N.hpp"
@@ -7,7 +8,6 @@
 #include "CalibUtils.hpp"
 #include "DeviceCore/DevFilaSystem.h"
 #include "libslic3r/Log.hpp"
-#include "onslicer/HandoffActions.hpp" // fork code
 
 namespace Slic3r { namespace GUI {
 
