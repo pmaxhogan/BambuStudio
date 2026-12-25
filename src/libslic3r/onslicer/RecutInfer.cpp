@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <tuple>
 
 #include <Eigen/Geometry>
 
@@ -53,13 +54,13 @@ std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const inde
     for (size_t f = 0; f < source.indices.size(); ++f)
         for (int i = 0; i < 3; ++i) // every rotation, so that ties in length do not matter
             edges.push_back({ (corner(source, f, i + 1) - corner(source, f, i)).norm(), f, i });
-    std::sort(edges.begin(), edges.end(), [](const Edge &a, const Edge &b) { return a.length < b.length; });
+    std::sort(edges.begin(), edges.end(), [](const Edge &a, const Edge &b) { return std::tie(a.length, a.face, a.first) < std::tie(b.length, b.face, b.first); });
 
     // The largest triangles give the best poses. Those with few twins on the source are tried first.
     std::vector<size_t> order(piece.indices.size());
     for (size_t i = 0; i < order.size(); ++i)
         order[i] = i;
-    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return face_area(piece, piece.indices[a]) > face_area(piece, piece.indices[b]); });
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return face_area(piece, piece.indices[a]) > face_area(piece, piece.indices[b]); });
     order.resize(std::min<size_t>(order.size(), 2000));
     struct Seed { size_t face; int first; std::vector<Edge> twins; };
     std::vector<Seed> seeds;
@@ -99,7 +100,7 @@ std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const inde
             const Transform3d to_cad  = frame_of(corner(source, e.face, e.first), corner(source, e.face, e.first + 1), corner(source, e.face, e.first + 2)) * from.inverse();
             const double      matched = share(sample, to_cad, 0.05);
             // Three points always fit. A deeply cut piece keeps few others, and a wrong pose fails to reproduce anyway.
-            if (matched * double(sample.size()) >= 6.)
+            if (matched * double(sample.size()) > 5.5) // six
                 poses.push_back({ to_cad, matched });
         }
     }
@@ -115,13 +116,14 @@ std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const inde
 
     // One triangle fixes the pose only roughly at the far end of the part; all shared vertices do better.
     auto refine = [&grid](Transform3d &to_cad, const std::vector<Vec3d> &points) {
-        for (double limit : { 0.05, 0.02 }) {
+        // Far steps find the pairs. In the near ones the false neighbours drop out, which would tilt the pose.
+        for (double limit : { 0.05, 0.02, 0.005, 0.001, 0.0003 }) {
             std::vector<std::pair<Vec3d, Vec3d>> pairs;
             for (const Vec3d &p : points)
                 if (const Vec3d *q = grid.find(to_cad * p, limit))
                     pairs.emplace_back(p, *q);
             if (pairs.size() < 4)
-                return false;
+                return limit < 0.02; // keep what the last step gave
             Eigen::Matrix3Xd from(3, pairs.size()), to(3, pairs.size());
             for (size_t i = 0; i < pairs.size(); ++i) {
                 from.col(i) = pairs[i].first;
@@ -183,14 +185,17 @@ std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const inde
         } else
             out.solid = source;
         out.whole_file = out.solid.indices.size() == whole;
-        out.reproduced = compare(piece, apply_view(out.view, out.solid, options.plane_snap)).within(5e-3, 1e-3);
+        // At the planes as in record_cut(): the outline may lie elsewhere where a shallow face meets the plane.
+        const indexed_triangle_set again = apply_view(out.view, out.solid, options.plane_snap);
+        const Deviation            dev   = compare(piece, again);
+        out.reproduced = dev.within(5e-3, 1e-3) || (dev.within(0.05, 1e-3) && deviation_off_planes(piece, again, faces_in_out(out.view)) <= 5e-3);
         return out;
     };
     auto turn_of = [](const Transform3d &t) { return Eigen::AngleAxisd(Matrix3d(t.linear())).angle() * 180. / PI; };
 
     // The first that reproduces the piece. The one with the most vertices has the last word when none of them does.
     const Transform3d best = distinct.front();
-    std::stable_sort(distinct.begin(), distinct.end(), [&](const Transform3d &a, const Transform3d &b) { return turn_of(a) < turn_of(b) - 0.01; });
+    std::stable_sort(distinct.begin(), distinct.end(), [&](const Transform3d &a, const Transform3d &b) { return std::lround(turn_of(a) * 10.) < std::lround(turn_of(b) * 10.); });
     constexpr size_t        MostTries = 16; // each costs a cut and a comparison
     std::optional<Inferred> out;
     size_t                  first = 0;

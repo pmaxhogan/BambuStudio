@@ -26,7 +26,7 @@ const char *const Key = CR::MetadataKey;
 
 struct TempDir
 {
-    boost::filesystem::path path { boost::filesystem::temp_directory_path() / boost::filesystem::unique_path("recut-%%%%%%%%") };
+    boost::filesystem::path path { test_folder() };
     TempDir() { boost::filesystem::create_directories(path); set_temporary_dir(path.string()); }
     ~TempDir() { boost::system::error_code ec; boost::filesystem::remove_all(path, ec); }
 };
