@@ -88,6 +88,7 @@ wxSizer *create_sharing_row(wxWindow *parent)
     auto *title = new ::Label(parent, ::Label::Body_14, _L("Share presets and settings with Bambu Studio (from the next start on)"));
     title->SetForegroundColour(ThemeColor::TextPrimary);
     title->SetToolTip(tooltip);
+    title->Wrap(parent->FromDIP(388)); // TITLE_WIDTH there
     row->Add(title, wxSizerFlags().CenterVertical().Proportion(1).Border(wxRIGHT, parent->FromDIP(20)));
 
     auto *box = new ::CheckBox(parent);
@@ -100,7 +101,17 @@ wxSizer *create_sharing_row(wxWindow *parent)
         event.Skip();
     });
     row->Add(box, wxSizerFlags().CenterVertical().Border(wxRIGHT, parent->FromDIP(24)));
-    return row;
+
+    // Not in the tooltip: the user should see this before turning it on.
+    auto *note = new ::Label(parent, ::Label::Body_12,
+                             _L("If you save the same preset in both apps, the last one saved is kept. A preset saved in one app shows up in the other after a restart. "
+                                "A preset that you delete here can come back when Bambu Studio syncs with your Bambu account."));
+    note->SetForegroundColour(ThemeColor::TextSecondary);
+    note->Wrap(parent->FromDIP(640 - 64 - 24));
+    auto *rows = new wxBoxSizer(wxVERTICAL);
+    rows->Add(row, wxSizerFlags().Expand());
+    rows->Add(note, wxSizerFlags().Border(wxLEFT, parent->FromDIP(64)));
+    return rows;
 }
 
 bool a_dialog_is_open()
