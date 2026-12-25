@@ -175,7 +175,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      actions: read
+      actions: write # to end the run as cancelled while it waits for a runner
       checks: read
       contents: read
       issues: write
@@ -207,6 +207,10 @@ jobs:
           BUILD: ${{ needs.prepare.outputs.pretend == 'pretend-pass' && 'success' || needs.build.result }}
           LAND: ${{ needs.land.outputs.result }}
         run: onslicer/ci/sync-upstream.sh report
+      - if: needs.build.result != 'success' && needs.build.result != 'skipped'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: onslicer/ci/lost-runner.sh quiet "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
 
   # The first responder is not here. A Claude session outside of GitHub watches for the
   # label needs-manual-merge and follows onslicer/ci/FIX-SYNC.md. No model credential

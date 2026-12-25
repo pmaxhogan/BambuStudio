@@ -5,6 +5,10 @@
 #   lost-runner.sh state <run id> <attempt>   was this attempt dropped? Writes the state to
 #                                             the job summary. Exit code: 0 = waiting for
 #                                             the next try, 3 = gave up, 1 = not dropped
+#   lost-runner.sh quiet <run id> <attempt>   call it last, in the run itself: if only
+#                                             dropped jobs are missing and another try
+#                                             follows, end the run as cancelled. A failed
+#                                             run would send an email, and that every hour
 #   lost-runner.sh retry                      run the dropped jobs again (hourly, from
 #                                             onslicer-retry-lost-runner.yml)
 #
@@ -57,6 +61,20 @@ cmd_state() {
   if [ "$attempt" -lt "$cap" ]; then exit 0; else exit 3; fi
 }
 
+cmd_quiet() {
+  local run=$1 attempt=$2 failed
+  failed=$(gh api --paginate "repos/$repo/actions/runs/$run/attempts/$attempt/jobs?per_page=100" \
+    --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | .name')
+  if [ -n "$failed" ]; then
+    echo "The run stays red, because these jobs failed: $failed"
+    return
+  fi
+  if (cmd_state "$run" "$attempt"); then
+    gh run cancel "$run" --repo "$repo"
+    sleep 240 # this job is part of the run and ends with it
+  fi
+}
+
 cmd_retry() {
   local workflow runs id attempt branch conclusion lost
   for workflow in onslicer-ci.yml onslicer-sync-upstream.yml; do
@@ -85,6 +103,6 @@ cmd_retry() {
 }
 
 case "${1:-}" in
-  state | retry) "cmd_$1" "${@:2}" ;;
-  *) echo "usage: $0 state <run id> <attempt> | retry" >&2; exit 2 ;;
+  state | quiet | retry) "cmd_$1" "${@:2}" ;;
+  *) echo "usage: $0 state <run id> <attempt> | quiet <run id> <attempt> | retry" >&2; exit 2 ;;
 esac
