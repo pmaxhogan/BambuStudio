@@ -242,7 +242,7 @@ void OnshapePanel::tell_engine()
         return;
     const LinkState state = link_state(*plater);
     m_engine->set_project(into_u8(plater->get_project_filename(".3mf")), plater->is_project_dirty(), wxGetApp().IsActive(),
-                          ::Onslicer::current_links(state.links, state.without_part));
+                          state.readable ? ::Onslicer::current_links(state.links, state.without_part) : std::string()); // the engine keeps what it knows
 }
 
 void OnshapePanel::report_project(bool always)
