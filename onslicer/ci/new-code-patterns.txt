@@ -16,10 +16,19 @@ new (SelectMachine|SendToPrinter|SendMultiMachine)\w*\(
 # MachineObject::command_start_extrusion_cali, command_start_pa_calibration, command_start_flow_ratio_calibration: commands
 # that go straight to the printer and make it print a calibration.
 ::command_start_\w+\(
-# The names of the printer's own commands that start a file (MachineObject::command_start_calibration sends gcode_file).
-"(project_file|gcode_file)"
+# The names of the printer's own commands that start a file or a calibration
+# (MachineObject::command_start_calibration sends gcode_file or calibration).
+"(project_file|gcode_file|extrusion_cali|flowrate_cali|calibration)"
 # PrintHost::upload in OctoPrint.cpp, Duet.cpp and so on: a print server of another vendor.
 bool \w+::upload\(PrintHostUpload
+# PrintJob, SendJob, CalibUtils::send_to_print, Plater::send_gcode_legacy, PrintHostJobQueue::enqueue: what sits between the
+# dialogs and the calls above.
+make_(shared|unique)<(Print|Send)\w*Job>
+\w::(send_to_print|send_gcode)\w*\(|\bPrintHostJobQueue::enqueue\(
+# FileTransferTunnel and PrinterFileSystem::SetUploadFile: files go to the printer without NetworkAgent.
+make_(shared|unique)<FileTransfer(Tunnel|Job)>|\bSetUploadFile\(
+# CalibUtils::calib_PA, calib_flowrate_X1C and so on: calibrations that print.
+void CalibUtils::calib_\w+\(
 
 [hold] Updates of the official app or of its plugin
 # GUI_App::check_update, check_new_version, request_new_version, enter_force_upgrade: upstream's own update.

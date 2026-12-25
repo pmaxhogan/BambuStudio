@@ -10,7 +10,7 @@
                                                 only those that keep a release back. Exit code: 0 = none, 3 = some,
                                                 anything else = the search failed
 
-What --new and --hold look for is in new-code-patterns.txt.
+What --new and --hold look for is in new-code-patterns.txt. They skip a line that only moved within its file.
 
 Easy conflict: the fork only added lines, and the line of upstream above or below them is still there, once. The result is
 upstream's new text with the fork's lines at that place. Everything else keeps its conflict markers, with the text of the
@@ -172,7 +172,7 @@ def new_lines(base, tag, only_hold=False):
         elif line.startswith("@@"):
             number = int(re.match(r"@@ \S+ \+(\d+)", line)[1])
         elif line.startswith("-"):
-            old.add(line[1:].strip())
+            old.add((path, line[1:].strip()))
         elif line.startswith("+"):
             new.append((path, number, line[1:].strip()))
             number += 1
@@ -182,7 +182,7 @@ def new_lines(base, tag, only_hold=False):
             continue
         hits = [
             x for x in new
-            if x[2] not in old and not x[2].startswith(("//", "*")) and any(p.search(x[2]) for p in found)
+            if (x[0], x[2]) not in old and not x[2].startswith(("//", "*")) and any(p.search(x[2]) for p in found)
         ]
         if hits:
             held = held or hold
