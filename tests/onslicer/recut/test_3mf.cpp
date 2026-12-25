@@ -521,3 +521,73 @@ TEST_CASE("Three updates, saved and opened: one mesh file for each link", "[recu
     if (const char *copy = std::getenv("RECUT_SAVE_LINKED"))
         boost::filesystem::copy_file(dir.path / "project.3mf", copy);
 }
+
+// Projects that take more than clicks to make, for somebody who tests the app by hand. RECUT_SAMPLES is an empty folder.
+TEST_CASE("Sample projects for tests by hand", "[recut_3mf][samples]")
+{
+    const char *to = std::getenv("RECUT_SAMPLES");
+    if (!to) {
+        std::printf("skipped: RECUT_SAMPLES is not set\n");
+        return;
+    }
+    TempDir    dir;
+    const auto root  = boost::filesystem::path(to);
+    const auto write = [&root](const std::string &name, const indexed_triangle_set &mesh) {
+        const auto file = (root / name).make_preferred();
+        boost::filesystem::create_directories(file.parent_path());
+        REQUIRE(CR::write_solid(file.string(), mesh));
+        return file.string();
+    };
+    const auto save = [&root](Model &model, const std::string &name) {
+        const std::string  path = (root / name).make_preferred().string();
+        boost::filesystem::create_directories((root / name).parent_path());
+        DynamicPrintConfig config;
+        StoreParams        params;
+        params.path     = path.c_str();
+        params.model    = &model;
+        params.config   = &config;
+        params.strategy = SaveStrategy::Zip64 | SaveStrategy::Silence | SaveStrategy::SplitModel | SaveStrategy::ShareMesh | SaveStrategy::FullPathSources;
+        REQUIRE(store_bbs_3mf(params));
+    };
+
+    // A part that names the full path of its file, which is not beside the project.
+    {
+        const auto   part = box({ 0., 0., 0. }, { 50., 20., 20. });
+        Project      project;
+        ModelObject *object = project.import("part.stl", { part });
+        object->volumes[0]->name              = "part.stl";
+        object->volumes[0]->source.input_file = write("full-path/cad/part.stl", part);
+        object->instances[0]->set_offset(Vec3d(120., 120., 10.));
+        write("full-path/part-changed.stl", box({ 0., 0., 0. }, { 50., 26., 20. }));
+        save(project.model, "full-path/project/full-path.3mf");
+    }
+    // Pieces of a cut that nobody recorded, of a bar that looks the same after half a turn.
+    const auto bar  = box({ -30., 0., 0. }, { 30., 20., 12. }) - box({ -31., 7., 8. }, { 31., 13., 13. });
+    const auto knob = bar + box({ 24., 1., 11. }, { 28., 4., 15. });
+    for (const bool turned : { false, true }) {
+        Project      project;
+        ModelObject *object = project.import("bar.stl", { bar });
+        if (turned)
+            object->instances[0]->set_rotation(Vec3d(0., 0., 0.4));
+        CR::CutCall call;
+        call.C          = plane_at(object->instance_bounding_box(0, true).center() + Vec3d(10., 0., 0.), rotation_to(Vec3d::UnitX()));
+        call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+        int        op   = -1;
+        const auto live = project.cut(object, call, op);
+        project.recipe  = CR::Recipe();
+        for (size_t i = 0; i < live.size(); ++i) {
+            ModelVolume &v = *live[i]->volumes[0];
+            v.set_part_guid("");
+            const auto inferred = CR::infer_view(v.mesh().its, bar);
+            REQUIRE(inferred);
+            CHECK(CR::has_likely(inferred->readings) == !turned);
+            REQUIRE(CR::adopt_piece(project.recipe, v, *inferred, "bar.stl").can_refresh);
+            live[i]->instances[0]->set_offset(Vec3d(90. + 60. * double(i), 120., live[i]->instances[0]->get_offset().z()));
+        }
+        REQUIRE(CR::save_recipe(project.model, project.recipe).ok);
+        const std::string name = turned ? "readings-turned" : "readings-likely";
+        write(name + "/bar.stl", bar);
+        write(name + "/bar-changed.stl", knob);
+        save(project.model, name + "/" + name + ".3mf");
+    }
+}
