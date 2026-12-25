@@ -1,4 +1,4 @@
-// A project may come from somebody else. What it says must not open files outside of its folder, and must not crash.
+// The fork's code reads projects within fixed limits: which files it opens, and how long and deep its data may be.
 #include "recut_utils.hpp"
 
 #include "libslic3r/onslicer/Json.hpp"
@@ -103,7 +103,7 @@ TEST_CASE("A cut does not open a file that only the project names", "[untrusted]
 
     // Of a path from a project the name counts, beside the project.
     const std::string beside = dir.write("shared/part.stl", shape);
-    volume->source.input_file = "\\\\host.example\\share\\part.stl";
+    volume->source.input_file = dir.write("not opened/part.stl", shape);
     CHECK(sources().paths.at("part.stl") == beside);
     fs::remove(beside);
     CHECK(sources().paths.empty());

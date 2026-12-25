@@ -377,7 +377,7 @@ bool set_link(Model &model, const Journal &journal, std::string &link_data, cons
     bind_entry(*entry, model, journal, named);
     const ModelVolume &first = *model.objects[named.front().object]->volumes[named.front().volume];
     set_applied(*entry, first.source.input_file.empty() ? std::nullopt : std::optional<Vec3d>(first.source.mesh_offset), true);
-    // Only a file that was read just now. A part of a project may name any path.
+    // Only a file that was read just now.
     store_source(*entry, auxiliaries, was_opened(first.source.input_file) ? first.source.input_file : std::string());
     json &links = (*data)["links"];
     if (!links.is_array())
@@ -497,6 +497,22 @@ static std::vector<ModelVolume *> split_off(const Model &model, const Journal &j
         if (any)
             out.insert(out.end(), others.begin(), others.end());
     }
+    return out;
+}
+
+std::vector<std::string> links_without_part(const Model &model, const Journal &journal, const std::string &link_data, const std::string &auxiliaries, const Options &options)
+{
+    const std::optional<json> data = parse_links(link_data);
+    std::vector<std::string>  out;
+    if (data)
+        for (const json &entry : child(*data, "links")) {
+            const std::string id = text_at(entry, "id");
+            if (id.empty() || !find_entry(model, journal, *data, entry, auxiliaries).volumes.empty())
+                continue;
+            const std::optional<indexed_triangle_set> kept = kept_mesh(entry, auxiliaries);
+            if ((kept && !has_bodies(kept)) || split_off(model, journal, *data, entry, kept, options).empty())
+                out.push_back(id);
+        }
     return out;
 }
 

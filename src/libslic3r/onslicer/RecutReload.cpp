@@ -187,7 +187,7 @@ std::map<std::string, std::string> known_paths(const PathMemory &memory, const s
 
 std::string file_of_part(const std::string &input_file, const std::string &project_file, const std::map<std::string, std::string> &known)
 {
-    // The order matters: to look at a path on a server contacts it.
+    // The order matters: was_opened() first, it does not look at the disk.
     const bool ours = was_opened(input_file) || std::any_of(known.begin(), known.end(), [&input_file](const auto &k) { return k.second == input_file; });
     return ours && is_full_path_of_file(input_file) ? input_file : find_source_file(project_file, source_name(input_file)).path;
 }
