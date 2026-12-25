@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The macOS build, step by step. CI and the local builder run the same steps.
+# The macOS build, step by step. For CI; also works by hand on an Apple Silicon Mac.
 #
 #   onslicer/ci/build-mac.sh deps            into deps/build/$ARCH/BambuStudio_deps
 #   onslicer/ci/build-mac.sh tests           upstream's cut tests and tests/onslicer
@@ -58,13 +58,31 @@ case "${1:-}" in
     if [ -d helpers/bin ]; then
       mkdir -p "$app/Contents/Helpers"
       cp -R helpers/bin/. "$app/Contents/Helpers/"
-      # Nested code has to be signed before the bundle.
-      find "$app/Contents/Helpers" -type f -exec codesign --force --sign - {} \;
     fi
     if [ -d helpers/resources ]; then
       mkdir -p "$app/Contents/Resources/onslicer"
       cp -R helpers/resources/. "$app/Contents/Resources/onslicer/"
     fi
+    # The compilers put full source paths into the programs, with the name of the account.
+    # That is nobody's business. Same length, so that nothing in the files moves.
+    exe="$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")"
+    rpaths="$(otool -l "$app/Contents/MacOS/$exe" | sed -n "s|^ *path \($PWD/.*\) (offset.*|\1|p")"
+    while IFS= read -r rpath; do
+      if [ -n "$rpath" ]; then install_name_tool -delete_rpath "$rpath" "$app/Contents/MacOS/$exe"; fi
+    done <<< "$rpaths"
+    # 8, 16 and 32 bit characters: wxWidgets has its paths as wchar_t.
+    # shellcheck disable=SC2016
+    find "$app" -type f -print0 | HOME_DIR="$HOME/" xargs -0 perl -0777 -i -ne '
+      BEGIN { $f = $ENV{HOME_DIR}; $t = "/" . "x" x (length($f) - 2) . "/"; }
+      for my $w (1, 2, 4) {
+        my ($from, $to) = map { join "", map { pack "a$w", $_ } split // } $f, $t;
+        s/\Q$from\E/$to/g;
+      }
+      print;'
+    # Nested code has to be signed before the bundle.
+    for program in "$app"/Contents/Helpers/* "$app"/Contents/MacOS/*; do
+      if [ -f "$program" ] && [ "$(basename "$program")" != "$exe" ]; then codesign --force --sign - "$program"; fi
+    done
     # Anything but system libraries would exist only on the build machine.
     for program in "$app"/Contents/MacOS/* "$app"/Contents/Helpers/*; do
       [ -f "$program" ] || continue
@@ -99,6 +117,7 @@ case "${1:-}" in
     fi
     # ditto keeps the bundle's symlinks and signature; zip -r does not.
     ditto -c -k --keepParent "$app" "$zip"
+    python3 onslicer/ci/check-package.py paths "$zip"
     ;;
 
   *)
