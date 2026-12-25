@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Download the pinned CMake from Kitware into a folder and check it. Prints the version
-# and the folder with the programs, one per line. For CI and for the local builder.
+# and the folder with the programs, one per line. For CI, also works by hand.
 #
 #   onslicer/ci/install-cmake.sh <folder>
 #
