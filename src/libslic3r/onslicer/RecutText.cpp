@@ -1,0 +1,82 @@
+// What a finding means, in words.
+#include "Recut.hpp"
+
+#include <cstdarg>
+#include <cstdio>
+
+namespace Slic3r { namespace Recut {
+
+static std::string text(const char *format, ...)
+{
+    char    buffer[400];
+    va_list args;
+    va_start(args, format);
+    std::vsnprintf(buffer, sizeof(buffer), format, args);
+    va_end(args);
+    return buffer;
+}
+
+// "Y: 70.0 mm before, 100.0 mm now", for each axis of the CAD file that changed.
+static std::string size_change(const Finding &finding, const RefreshPlan &plan)
+{
+    std::string out;
+    for (const SolidPlan &s : plan.solids)
+        if (s.solid == finding.solid && !s.size_old.isZero())
+            for (int i = 0; i < 3; ++i)
+                if (std::abs(s.size_new[i] - s.size_old[i]) >= 0.05)
+                    out += text("%s%c: %.1f mm before, %.1f mm now", out.empty() ? " Size along " : "; ", "XYZ"[i], s.size_old[i], s.size_new[i]);
+    if (!out.empty())
+        return out + ".";
+    for (const SolidPlan &s : plan.solids)
+        if (s.solid == finding.solid && !s.size_old.isZero())
+            return " Its outer size is the same.";
+    return "";
+}
+
+std::string describe(const Finding &f, const RefreshPlan &plan)
+{
+    const double percent = 100. * f.value;
+    std::string  connector = "Connector " + std::to_string(f.connector + 1);
+    for (const ConnectorPlan &c : plan.connectors)
+        if (c.op == f.op && c.connector == f.connector && !c.name.empty())
+            connector = c.name;
+    switch (f.reason) {
+    case Reason::SourceNotFound: return "The object does not come from the given file.";
+    case Reason::PlaneNotRigid: return "The cut plane is scaled or skewed.";
+    case Reason::NothingToRefresh: return "No cut piece in this project comes from the given file.";
+    case Reason::Unchanged: return "The file gives the same part as before.";
+    case Reason::PlanOutdated: return "The project changed in the meantime.";
+    case Reason::PlanRefused: return "The refresh was refused.";
+    case Reason::Canceled: return "Canceled. Nothing was changed.";
+    case Reason::ContourCut: return "This was cut by its contours, with parts moved to the other side. Such a cut cannot be repeated.";
+    case Reason::SelfCheckFailed: return "The cut could not be reproduced when it was made, so it cannot be repeated.";
+    case Reason::AnchorNotSupported: return "The cut plane is set to move with the size of the part. That is not supported yet.";
+    case Reason::AnchorUndecided: return "The cut plane stays where it was in the CAD file. Please check that this is what you want.";
+    case Reason::InferredCut: return "The cut was not recorded. Its plane was read off the pieces.";
+    case Reason::InferredAmbiguous: return "The piece fits the part in several ways, so its cut could be put in the wrong place.";
+    case Reason::StockCutBroken: return "The original cut left a damaged mesh. The refresh repairs it.";
+    case Reason::AnotherPart: return text("Only %.0f%% of the surface is near where it was. This may be another part, or it changed a lot.", percent) + size_change(f, plan);
+    case Reason::LargeChange: return text("The part changed a lot: only %.0f%% of its surface is near where it was. The cut may no longer suit it.", percent) + size_change(f, plan);
+    case Reason::SurfaceChanged: return text("%.0f%% of the old surface changed.", percent) + size_change(f, plan);
+    case Reason::PartGrew: return text("The change was taken as the part growing by %.2f mm, not as a move. The cut stayed in place.", f.value);
+    case Reason::PartMoved: return text("The part moved by %.2f mm in its CAD file.", f.value);
+    case Reason::NewBodies: return text("New separate bodies in the file: %.0f.", f.value);
+    case Reason::BodyMissing: return text("Bodies that are no longer in the file: %.0f.", f.value);
+    case Reason::SourceNotClosed: return text("The new part is not closed. Open edges: %.0f.", f.value);
+    case Reason::OldSourceMissing: return "The project lost its copy of the old part, so the change could only be judged by the pieces.";
+    case Reason::PieceEdited: return "The piece was changed after the cut. A refresh would lose that change.";
+    case Reason::PieceAmbiguous: return "Several recorded pieces look like this one.";
+    case Reason::PieceMissing: return "The piece is no longer in the project.";
+    case Reason::PieceEmpty: return "Nothing of the new part is left on this side of the cut.";
+    case Reason::PieceNotClosed: return text("The new piece is not closed. Open edges: %.0f.", f.value);
+    case Reason::SectionOutline: return text("The cut face has another number of outlines or holes: %.0f before, %.0f now.", f.limit, f.value);
+    case Reason::SectionChanged: return text("The old and new cut face overlap by only %.0f%%.", percent);
+    case Reason::ShellCount: return text("The piece has another number of separate bodies: %.0f before, %.0f now.", f.limit, f.value);
+    case Reason::VolumeChanged: return text("The volume of the piece changed by %.0f%%.", percent);
+    case Reason::ConnectorSticksOut: return connector + text(" no longer fits, it would stick out by %.1f mm. It is removed from both pieces.", -f.value);
+    case Reason::ConnectorNearEdge: return connector + text(" is only %.1f mm from the edge of the part.", f.value);
+    }
+    return "";
+}
+
+}} // namespace Slic3r::Recut
