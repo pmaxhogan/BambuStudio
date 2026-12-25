@@ -494,6 +494,67 @@ TEST_CASE("Flat parts in one layer that change places are not taken for each oth
     CHECK(bool(links.sure[0]));
 }
 
+namespace {
+// Flat parts of 60 x 60 x 3 in one layer.
+indexed_triangle_set flat_frame(double x) { return box({ x, 0., 0. }, { x + 60., 60., 3. }) - box({ x + 15., 15., -1. }, { x + 45., 45., 4. }); }
+indexed_triangle_set flat_angle(double x) { return box({ x, 0., 0. }, { x + 60., 60., 3. }) - box({ x + 25., 25., -1. }, { x + 61., 61., 4. }); }
+}
+
+TEST_CASE("A flat part that took the place of a deleted one is still itself", "[recut][split][overlap][places]")
+{
+    const CR::ShellLinks links = CR::link_shells({ flat_frame(0.), flat_angle(70.) }, { flat_angle(0.) });
+    CHECK(links.now[0].empty());
+    CHECK(links.now[1] == std::vector<int> { 0 });
+    CHECK(links.moved[1].isApprox(Vec3d(-70., 0., 0.), 1e-3));
+
+    Project    project;
+    const auto base  = box({ 0., 0., -10. }, { 120., 80., -5. });
+    const auto parts = project.split(project.import("part", { all_of({ base, flat_frame(0.), flat_angle(70.) }) }));
+    REQUIRE(parts.size() == 3);
+    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ base, flat_angle(0.) }) } });
+    INFO(reasons(plan));
+    CHECK(plan.has(Reason::BodyGone));
+    CHECK(plan.has(Reason::BodyMoved));
+    for (const CR::PiecePlan &p : plan.pieces)
+        CHECK(p.volume_id != parts[1]->id());
+}
+
+TEST_CASE("Flat parts that change places are told apart next to other edits and equal parts", "[recut][split][overlap][places]")
+{
+    const auto post = [](double height) { return box({ 0., 100., 0. }, { 20., 120., height }); };
+    CR::ShellLinks links = CR::link_shells({ flat_frame(0.), flat_angle(70.), post(20.) }, { flat_angle(0.), flat_frame(70.), post(25.) });
+    CHECK(links.now[0] == std::vector<int> { 1 });
+    CHECK(links.now[1] == std::vector<int> { 0 });
+    CHECK(links.now[2] == std::vector<int> { 2 });
+    // Two of them are equal, and one of these slid a little.
+    links = CR::link_shells({ flat_frame(0.), flat_frame(140.), flat_angle(70.) }, { flat_angle(0.), flat_frame(70.), flat_frame(141.) });
+    CHECK(links.now[0] == std::vector<int> { 1 });
+    CHECK(links.now[1] == std::vector<int> { 2 });
+    CHECK(links.now[2] == std::vector<int> { 0 });
+}
+
+TEST_CASE("Another flat part in the place of a deleted one is a question", "[recut][split][overlap][places]")
+{
+    // It lies in the same layer, but no part of its outline is where the old one was.
+    const auto base  = box({ 0., 0., -10. }, { 120., 80., -5. });
+    const auto other = box({ 4., 3., 0. }, { 55., 57., 3. }) - box({ 30., 30., -1. }, { 61., 61., 4. });
+    Project    project;
+    const auto parts = project.split(project.import("part", { all_of({ base, flat_frame(0.) }) }));
+    REQUIRE(parts.size() == 2);
+    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ base, other }) } });
+    INFO(reasons(plan));
+    CHECK(plan.level == Level::Ask);
+    CHECK(plan.has(Reason::BodyReplaced));
+    // An edit leaves some of the outline: another hole, a longer end, a corner that is cut off.
+    for (const auto &now : { box({ 0., 0., 0. }, { 60., 60., 3. }) - box({ 20., 10., -1. }, { 50., 50., 4. }), box({ 0., 0., 0. }, { 75., 60., 3. }) - box({ 15., 15., -1. }, { 45., 45., 4. }),
+                             flat_frame(0.) - box({ 50., 50., -1. }, { 61., 61., 4. }) }) {
+        const CR::RefreshPlan edit = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ base, now }) } });
+        INFO(reasons(edit));
+        CHECK(edit.level < Level::Ask);
+        CHECK(edit.pieces.size() == 2);
+    }
+}
+
 TEST_CASE("A part that got the old size of its neighbour is still itself", "[recut][split][overlap]")
 {
     const auto in_place = [](const std::vector<indexed_triangle_set> &old, const std::vector<indexed_triangle_set> &now) {
