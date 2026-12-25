@@ -1,0 +1,209 @@
+#include "CutRefresh.hpp"
+
+#include "Files.hpp"
+#include "Paint.hpp"
+#include "Verify.hpp"
+
+#include "libslic3r/onslicer/Recut.hpp"
+
+#include <boost/filesystem.hpp>
+
+using namespace Slic3r;
+
+namespace Onslicer {
+
+static const char *const RecordName = "OnslicerRecut"; // the key that Recut::save_recipe() uses
+
+// The mesh file that a piece comes from, back through the earlier cuts.
+static int root_solid(const Recut::Journal &journal, int op, int output)
+{
+    while (op >= 0) {
+        const Recut::Op    &cut   = journal.ops.at(size_t(op));
+        const Recut::Input &input = cut.inputs.at(size_t(cut.outputs.at(size_t(output)).input));
+        if (input.solid >= 0)
+            return input.solid;
+        op     = input.op;
+        output = input.output;
+    }
+    return -1;
+}
+
+static std::string file_of(const Recut::Journal &journal, int op, int output)
+{
+    const int solid = root_solid(journal, op, output);
+    return solid < 0 ? std::string() : journal.solids.at(size_t(solid)).file;
+}
+
+CutRecord read_cut_record(const Project &project) { return parse_cut_record(project.metadata(RecordName)); }
+
+CutRecord parse_cut_record(const std::string &text)
+{
+    CutRecord out;
+    if (text.empty())
+        return out;
+    out.present                                 = true;
+    const std::optional<Recut::Journal> journal = Recut::from_json(text);
+    if (!journal)
+        return out;
+    out.readable = true;
+    for (const Recut::Solid &solid : journal->solids)
+        if (!solid.file.empty())
+            out.files.insert(solid.file);
+    for (size_t op = 0; op < journal->ops.size(); ++op)
+        for (size_t i = 0; i < journal->ops[op].outputs.size(); ++i)
+            if (const std::string &guid = journal->ops[op].outputs[i].guid; !guid.empty()) {
+                out.pieces.push_back({ guid, file_of(*journal, int(op), int(i)), int(op), int(i) });
+                out.file_of_guid[guid] = out.pieces.back().file;
+            }
+    return out;
+}
+
+static Recut::Options options_of(const Policy &policy)
+{
+    Recut::Options out;
+    out.min_fit                 = policy.min_fit;
+    out.max_volume_change       = policy.volume_change;
+    out.min_section_iou         = policy.cut_section_overlap;
+    out.max_surface_change      = policy.cut_surface_change;
+    out.surface_distance        = policy.cut_surface_distance;
+    out.min_connector_clearance = policy.cut_connector_clearance;
+    out.moved_part              = policy.moved == "follow" ? Recut::MovedPart::FollowPart : policy.moved == "stay" ? Recut::MovedPart::KeepPlane : Recut::MovedPart::Ask;
+    out.new_bodies              = policy.cut_new_bodies == "keep" ? Recut::NewBodyPolicy::Keep : policy.cut_new_bodies == "drop" ? Recut::NewBodyPolicy::Drop : Recut::NewBodyPolicy::Auto;
+    for (const Recut::Reason reason : cut_reasons()) {
+        const std::string level = Findings::level_of(cut_code(reason), policy);
+        out.levels[reason]      = level == "info" ? Recut::Level::Silent : level == "warn" ? Recut::Level::Warn : Recut::Level::Refuse;
+    }
+    return out;
+}
+
+static Recut::SourceFiles read_files(const std::vector<CutFile> &files)
+{
+    Recut::SourceFiles out;
+    for (const CutFile &file : files)
+        out[file.name] = load_mesh_file(file.path).its;
+    return out;
+}
+
+static Json report_of(const Recut::PieceSignals &s)
+{
+    return Json{ { "volume_before", s.volume_old },     { "volume_after", s.volume_new },   { "section_overlap", s.section_iou }, { "outlines_before", s.outlines_old },
+                 { "outlines_after", s.outlines_new },  { "holes_before", s.holes_old },    { "holes_after", s.holes_new },       { "bodies_before", s.shells_old },
+                 { "bodies_after", s.shells_new },      { "open_edges", s.open_edges_new } };
+}
+
+CutRefresh refresh_cuts(const std::string &path, const Project &project, const std::vector<CutFile> &files, const std::vector<UnrecordedPiece> &unrecorded, const Policy &policy, Findings &findings)
+{
+    CutRefresh    out;
+    LoadedProject loaded(path);
+    Model        &model = loaded.model;
+    // The rest relies on both readers having the same parts in the same order.
+    bool same_order = model.objects.size() == project.objects().size();
+    for (size_t o = 0; same_order && o < model.objects.size(); ++o)
+        same_order = model.objects[o]->volumes.size() == project.objects()[o].parts.size();
+    if (!same_order)
+        throw Error("the loader of the app finds other parts in this project");
+
+    Recut::Recipe recipe;
+    if (Recut::load_recipe(model, recipe) == Recut::LoadStatus::Unreadable) {
+        findings.add("cut-record-unreadable", "the record of the cuts is damaged or was written by a newer version");
+        out.refused = true;
+        return out;
+    }
+    const Recut::Options options = options_of(policy);
+    for (const UnrecordedPiece &piece : unrecorded) {
+        ModelVolume                         &volume   = *model.objects[piece.object]->volumes[piece.part];
+        const std::optional<Recut::Inferred> inferred = Recut::infer_view(volume.mesh().its, piece.old_mesh, options);
+        if (!inferred || !inferred->reproduced || !Recut::adopt_piece(recipe, volume, *inferred, piece.file))
+            out.not_reproduced.insert({ piece.object, piece.part });
+    }
+
+    const Recut::RefreshPlan plan = Recut::plan_refresh(model, recipe, read_files(files), options);
+    out.unchanged                 = plan.has(Recut::Reason::Unchanged);
+    out.asks                      = policy.moved == "ask" && plan.has(Recut::Reason::PartMoved);
+    for (const Recut::Finding &f : plan.findings) {
+        if (out.asks && f.reason != Recut::Reason::PartMoved)
+            continue;
+        if (f.reason == Recut::Reason::Unchanged || f.reason == Recut::Reason::NothingToRefresh)
+            continue; // the caller sees that from the pieces
+        Json details = Json::object();
+        if (f.solid >= 0)
+            details["file"] = recipe.journal.solids[size_t(f.solid)].file;
+        if (!f.object_name.empty())
+            details["piece"] = f.object_name;
+        if (f.value != 0. || f.limit != 0.)
+            details.update(Json{ { "value", f.value }, { "limit", f.limit } });
+        if (f.connector >= 0)
+            details["connector"] = f.connector + 1;
+        const bool moved = f.reason == Recut::Reason::PartMoved;
+        for (const Recut::SolidPlan &solid : plan.solids)
+            if (moved && solid.solid == f.solid && solid.moved) {
+                details["by"] = to_json(*solid.moved);
+                out.moved.push_back({ recipe.journal.solids[size_t(f.solid)].file, *solid.moved, {} });
+                for (const Recut::PiecePlan &piece : plan.pieces)
+                    if (piece.solid == f.solid)
+                        for (size_t o = 0; o < model.objects.size(); ++o)
+                            for (size_t v = 0; v < model.objects[o]->volumes.size(); ++v)
+                                if (model.objects[o]->volumes[v]->id() == piece.volume_id)
+                                    out.moved.back().pieces.emplace_back(o, v);
+            }
+        findings.add(cut_code(f.reason), Recut::describe(f, plan), details, f.level == Recut::Level::Ask ? "ask" : f.level == Recut::Level::Refuse ? "refuse" : f.level == Recut::Level::Warn ? "warn" : "info");
+    }
+    if (out.asks)
+        return out;
+    out.refused = plan.level == Recut::Level::Refuse && !plan.has(Recut::Reason::NothingToRefresh);
+    if (!plan.can_apply())
+        return out;
+
+    for (const Recut::DroppedConnector &d : plan.dropped) {
+        const Recut::Finding &f = plan.findings.at(d.finding);
+        out.dropped.push_back({ d.object, d.volume, f.connector + 1, -f.value });
+    }
+    // Connectors go away, so what is at a position now can be somewhere else afterwards.
+    std::vector<std::vector<std::pair<const ModelVolume *, Transform3d>>> before;
+    for (const ModelObject *object : model.objects) {
+        before.emplace_back();
+        for (const ModelVolume *volume : object->volumes)
+            before.back().emplace_back(volume, volume->get_matrix());
+    }
+    const Recut::ApplyResult applied = Recut::apply_refresh(model, recipe, plan, options);
+    if (!applied.ok || applied.changed.size() != plan.pieces.size())
+        throw Error(std::string("cannot cut again: ") + (applied.error ? Recut::to_string(*applied.error) : "unexpected result"));
+    const Recut::SaveResult saved = Recut::save_recipe(model, recipe);
+    if (!saved.ok)
+        throw Error("cannot write the record of the cuts");
+    out.metadata[saved.metadata_key] = model.model_info->metadata_items.at(saved.metadata_key);
+    for (const std::string &file : saved.files)
+        out.auxiliaries[file] = read_file((boost::filesystem::path(model.get_auxiliary_file_temp_path()) / file).string());
+
+    for (size_t i = 0; i < applied.changed.size(); ++i) {
+        const auto        [o, v] = applied.changed[i];
+        const ModelVolume &volume = *before[o][v].first;
+        CutPiece          piece;
+        piece.object          = o;
+        piece.part            = v;
+        piece.mesh.name       = recipe.journal.solids.at(size_t(plan.pieces[i].solid)).file;
+        piece.mesh.its        = volume.mesh().its;
+        piece.mesh.center     = volume.source.mesh_offset;
+        piece.mesh.volume     = std::abs(fingerprint(piece.mesh.its).volume);
+        piece.mesh.open_edges = its_num_open_edges(piece.mesh.its);
+        piece.xml             = mesh_to_xml_with_paint(volume, policy.paint == "keep");
+        piece.shift           = (before[o][v].second.inverse() * volume.get_matrix()).translation();
+        piece.guid            = volume.part_guid();
+        piece.report          = report_of(plan.pieces[i].signals);
+        out.pieces.push_back(std::move(piece));
+    }
+    return out;
+}
+
+void verify_cuts(const std::string &path, const std::vector<CutFile> &files, const Policy &policy)
+{
+    LoadedProject loaded(path);
+    Recut::Recipe recipe;
+    if (Recut::load_recipe(loaded.model, recipe) != Recut::LoadStatus::Loaded)
+        throw Error("the written project has no complete record of its cuts");
+    const Recut::RefreshPlan plan = Recut::plan_refresh(loaded.model, recipe, read_files(files), options_of(policy));
+    if (!plan.has(Recut::Reason::Unchanged) || !plan.pieces.empty())
+        throw Error("the pieces in the written project are not the ones that were planned");
+}
+
+} // namespace Onslicer
