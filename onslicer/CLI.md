@@ -32,7 +32,7 @@ What came with version 2 is marked (2), what came with version 3 is marked (3).
 | 6 | `skipped[]` also has links with nothing updated for the reasons `split-part-left` and `same-name-other-shape` | - |
 | 6 | `bind.left` and `links[].left[]`: pieces that an update left behind; `split-part-left` also for pieces that the call did not name | - |
 | 6 | `--when-unsure skip` leaves all parts of a link alone when its cut is left, not only the cut pieces | - |
-| 6 | exit 4 about "moved" also for a part that got thicker on both sides, or was moved and changed in one step; before, it was taken as grown | - |
+| 6 | exit 4 about "moved" also for most parts that got thicker on both sides, or were moved and made longer; before, they were taken as grown | - |
 | 6 | the first link data of a project takes over the mesh files that it has | - |
 
 Two versions that can do different things never have the same number, once one of them was released. Names of features stay.
@@ -282,8 +282,8 @@ There is one question at a time, "moved" first. After its answer the next call c
 options then.
 
 **`about` "moved"**, `option` "--when-moved": a part was moved as a whole inside its file, and nobody has said what that means
-for the plate. (6) Also a part that got thicker on both sides: the mesh looks the same as after a move with one end made longer. A part that got
-longer at one end only is not asked about.
+for the plate. (6) Also most parts that got thicker on both sides: the mesh looks the same as after a move with one end made longer. Not asked
+about: a part that got longer at one end only, and one where too little is left of the old surface, like a thin plate without details.
 
 - `moved[]`: `link` (id or null), `mesh_file`, `cut`, `by` (mm, in the CAD file), `parts[]`, `stay` and `follow` (a sentence
   each about what this answer does). With `cut` false it is about a whole part: it stays on the plate, or moves on the plate
