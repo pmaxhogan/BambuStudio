@@ -44,6 +44,23 @@ struct UnrecordedPiece
     indexed_triangle_set old_mesh; // as exported
 };
 
+// Parts that the app split off from one mesh file, without a record of it. Bodies can be equal, so it takes all of these
+// parts to tell which one is which.
+struct UnrecordedSplit
+{
+    std::string                            file;     // name for the record
+    indexed_triangle_set                   old_mesh; // as exported
+    std::vector<std::pair<size_t, size_t>> parts;    // object, part; no pieces of a cut
+};
+struct SplitSearch
+{
+    std::set<std::pair<size_t, size_t>> found;  // some bodies of the file, and which ones is certain
+    std::set<std::pair<size_t, size_t>> unsure; // equal to several, and nothing tells which one
+};
+// The project as the loader of the app sees it. It is as before afterwards.
+SplitSearch find_split(Slic3r::Model &model, const UnrecordedSplit &split, const Policy &policy);
+void        check_same_order(const Slic3r::Model &model, const Project &project); // throws
+
 // The answer to the question how an old cut is to be read.
 struct ChosenReading
 {
@@ -116,8 +133,8 @@ struct CutRefresh
     std::vector<std::string>           removed;     // entries that the record does not need any more
 };
 // Loads the project with the loader of the app, and cuts again in memory. Nothing is written.
-CutRefresh refresh_cuts(const std::string &path, const Project &project, const std::vector<CutFile> &files, const std::vector<UnrecordedPiece> &unrecorded, const std::vector<ChosenReading> &readings,
-                        const Policy &policy, Findings &findings);
+CutRefresh refresh_cuts(const std::string &path, const Project &project, const std::vector<CutFile> &files, const std::vector<UnrecordedSplit> &splits, const std::vector<UnrecordedPiece> &unrecorded,
+                        const std::vector<ChosenReading> &readings, const Policy &policy, Findings &findings);
 
 // Throws unless a written project has a record that knows these files as current.
 void verify_cuts(const std::string &path, const std::vector<CutFile> &files, const Policy &policy);

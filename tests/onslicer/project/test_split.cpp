@@ -503,7 +503,15 @@ TEST_CASE("Copies of a part from a split without a record follow, too", "[onslic
         boost::filesystem::rename(path + ".new", path);
         REQUIRE(Project(path).objects()[0].parts[0].uuid.empty());
     }
-    UpdateOptions     options;
+    const auto all_guids = [&path] {
+        std::vector<std::string> out;
+        for (const Object &o : Project(path).objects())
+            for (const Part &part : o.parts)
+                out.push_back(part.uuid);
+        return out;
+    };
+    const std::vector<std::string> guids = all_guids();
+    UpdateOptions                  options;
     options.replacements = { { folder.stl(File, all_of({ tall(24.), flat(66.), small() })), {} } };
     options.old_meshes   = { { folder.stl(File, mesh, "old"), {} } };
     const Json result    = update(path, options);
@@ -518,6 +526,11 @@ TEST_CASE("Copies of a part from a split without a record follow, too", "[onslic
         longer += std::abs(box.size().x() - 36.) < 1e-3;
         same += std::abs(box.size().x() - 9.) < 1e-3;
     }
+    // The assembly view finds its parts by these ids.
+    const std::vector<std::string> now = all_guids();
+    REQUIRE(now.size() == guids.size());
+    for (size_t i = 0; i < now.size(); ++i)
+        CHECK((guids[i].empty() ? !now[i].empty() : now[i] == guids[i]));
     CHECK(taller == 2);
     CHECK(longer == (objects ? 1 : 2));
     CHECK(same == (objects ? 1 : 2));
@@ -541,7 +554,7 @@ TEST_CASE("A body that was deleted after a split without a record does not come 
     CHECK(update(project, by_guid(project, folder.stl(File, all_of({ tall(24.), flat(), small() }))))["status"] == "unchanged");
 }
 
-TEST_CASE("Of equal bodies nobody guesses which one a part without a record is", "[onslicer][split]")
+TEST_CASE("Equal bodies of a split without a record are told apart by their place, then by their number", "[onslicer][split]")
 {
     const Folder     folder;
     const TempFolder scratch;
@@ -552,19 +565,51 @@ TEST_CASE("Of equal bodies nobody guesses which one a part without a record is",
     object->volumes.front()->name     = File;
     project.files                     = { { File, mesh } };
     project.split(object);
-    const std::string path = save(project.model, folder.file("p.3mf")), hash = sha256(read_file(path)), stl = folder.stl(File, all_of({ tall(24.), small(), small(100.) }));
-    UpdateOptions     options;
-    options.old_meshes = { { folder.stl(File, mesh, "old"), {} } };
-    // The large one is certain, the others stay as they are.
-    options.replacements = { { stl, {} } };
+    const std::string how = GENERATE(as<std::string>(), "place", "number", "nothing");
+    if (how == "place")
+        std::swap(object->volumes[1]->name, object->volumes[2]->name); // the place counts more
+    else {
+        project.split_to_objects(object);
+        REQUIRE(project.model.objects.size() == 3);
+        for (size_t o = 0; o < 3; ++o) // the user moved them, and in the other order
+            project.model.objects[o]->instances.front()->set_offset(Vec3d(200. - 50. * double(o), 40., project.model.objects[o]->instances.front()->get_offset().z()));
+    }
+    if (how == "nothing") // a number that is wrong for the large one makes all of them worthless
+        std::swap(project.model.objects[0]->volumes.front()->name, project.model.objects[1]->volumes.front()->name);
+    const std::string path   = save(project.model, folder.file("p.3mf"));
+    const auto        before = boxes(path);
+    REQUIRE(before.size() == 3);
+    // Only the last body is taller afterwards, and the large one.
+    UpdateOptions options;
+    options.old_meshes   = { { folder.stl(File, mesh, "old"), {} } };
+    options.replacements = { { folder.stl(File, all_of({ tall(24.), small(), RT::box({ 100., 12., 0. }, { 109., 23., 8. }) })), {} } };
     const Json result    = update(path, options);
     INFO(result.dump(1));
     REQUIRE(result["status"] == "written");
-    REQUIRE(finding_at(result, "split-part-left", "warn"));
-    CHECK((*finding(result, "split-part-left"))["reason"] == "equal-bodies");
-    CHECK((*finding(result, "split-part-left"))["text"] == "the part was split off from its mesh file, which has several equal bodies, and nothing says which one it is, so it was not updated");
-    CHECK(boxes(path).size() == 3);
-    CHECK(boxes(path)[0].size().z() == Approx(24.));
+    const auto after = boxes(path);
+    REQUIRE(after.size() == 3);
+    CHECK(after[0].size().z() == Approx(24.));
+    CHECK(same_box(after[1], before[1]));
+    const Json *left = finding_at(result, "split-part-left", "warn");
+    REQUIRE((left != nullptr) == (how == "nothing"));
+    if (left) {
+        CHECK((*left)["reason"] == "equal-bodies");
+        CHECK((*left)["text"] == "the part was split off from its mesh file, which has several equal bodies, and nothing says which one it is, so it was not updated");
+        CHECK(same_box(after[2], before[2]));
+        // Somebody who asks for these parts by name gets an answer and no guess.
+        const Json named = update(save(project.model, folder.file("named.3mf")), [&] {
+            UpdateOptions out = by_guid(path, options.replacements.front().mesh_file);
+            out.old_meshes    = options.old_meshes;
+            return out;
+        }());
+        INFO(named.dump(1));
+        CHECK(named["status"] == "refused");
+        CHECK((*finding(named, "split-part"))["reason"] == "equal-bodies");
+        return;
+    }
+    CHECK(after[2].size().z() == Approx(8.));
+    CHECK((after[2].center() - before[2].center()).head<2>().norm() < 1e-3);
+    CHECK(update(path, by_guid(path, options.replacements.front().mesh_file))["status"] == "unchanged");
 }
 
 TEST_CASE("Objects of a split follow in their places, and a new body is only told", "[onslicer][split]")
