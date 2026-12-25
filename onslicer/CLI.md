@@ -135,7 +135,12 @@ new links, or their revision stays empty.
   the surface that is near the other version, 0 to 1), `stayed` (share of the old surface that is still in its place), and
   `planes[]` with `normal`, `offset_before`, `offset_after`, `range_before` and `range_after`. An offset is where the plane is
   along its normal, a range is where the part begins and ends there; all in mm, in the CAD file. What is not
-  known is null
+  known is null. `readings[]` is empty, except when an old cut without a record can be read in several ways. Then it has these
+  ways: `text` ("cut at x = 18.00 mm, part turned by 180 degrees"), `used` (`--when-unsure apply` takes
+  this one), `planes[]` with `normal` and `offset`, `turn` (degrees between the file and the piece; the one
+  with the least is used, which is only a guess when the part was turned on the plate before it was cut), `ways` (so many turns give the same planes), `matched` (0 to 1) and `pieces[]` (names). There can be one with
+  `ways` over 1: the plane is certain then, but not how the part was turned. With two that are `used`, the pieces of one cut
+  were read in different ways
 - `skipped[]` (2): `link` and `mesh_file` of the parts that `--when-unsure skip` left alone
 - `added[]` (2): the new objects, with the fields of `objects[]` of `create`
 - `findings[]`: `code`, `level` (info, warn, ask, refuse), `text`, and details that depend on the code

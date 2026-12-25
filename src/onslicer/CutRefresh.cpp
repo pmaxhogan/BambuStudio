@@ -68,8 +68,6 @@ Recut::Options options_of(const Policy &policy)
     if (policy.unsure == "apply")
         for (const Recut::Reason reason : Doubts)
             out.levels[reason] = Recut::Level::Warn;
-    else // the program can ask here, because its caller sees all parts at once
-        out.levels[Recut::Reason::InferredAmbiguous] = Recut::Level::Ask;
     for (const Recut::Reason reason : cut_reasons())
         if (const auto set = policy.levels.find(cut_code(reason)); set != policy.levels.end())
             out.levels[reason] = set->second == "info" ? Recut::Level::Silent : set->second == "warn" ? Recut::Level::Warn : Recut::Level::Refuse;
@@ -166,11 +164,21 @@ static std::vector<CutSummary> summarize(const Model &model, const Recut::Recipe
                                                    { "range_before", before ? range(*before, half.n) : Json() },
                                                    { "range_after", range(solid.mesh, half.n) } });
                     }
+        // The ways to read a cut that nobody recorded, when there are several.
+        Json readings = Json::array();
+        for (const Recut::PlanReading &r : plan.readings)
+            if (r.solid == solid.solid) {
+                Json cut_at = Json::array();
+                for (const Recut::HalfSpace &half : r.reading.planes)
+                    cut_at.push_back(Json{ { "normal", to_json(half.n) }, { "offset", half.d } });
+                readings.push_back(Json{ { "text", Recut::describe(r.reading) }, { "used", r.used }, { "planes", cut_at }, { "turn", r.reading.turn }, { "ways", r.reading.ways }, { "matched", r.reading.matched }, { "pieces", r.pieces } });
+            }
         summary.details = Json{ { "size_before", before ? to_json(box_of(*before).size()) : Json() },
                                 { "size_after", solid.mesh.vertices.empty() ? Json() : to_json(box_of(solid.mesh).size()) },
                                 { "fit", solid.fit },
                                 { "stayed", before ? Json(1. - solid.changed) : Json() },
-                                { "planes", planes } };
+                                { "planes", planes },
+                                { "readings", readings } };
 
         for (const Recut::Finding &f : plan.findings)
             if (f.solid == solid.solid && is_doubt(f) && !is_lost(plan, f.solid) && std::count(summary.doubts.begin(), summary.doubts.end(), cut_code(f.reason)) == 0)
