@@ -63,8 +63,9 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
-          token: ${{ secrets.SYNC_TOKEN || github.token }}
       - id: run
+        env:
+          SYNC_TOKEN: ${{ secrets.SYNC_TOKEN }}
         run: onslicer/ci/sync-upstream.sh mirror
 
   prepare:
@@ -79,6 +80,9 @@ jobs:
       state: ${{ steps.run.outputs.state }}
       reason: ${{ steps.run.outputs.reason }}
       tag: ${{ steps.run.outputs.tag }}
+      current: ${{ steps.run.outputs.current }}
+      target_sha: ${{ steps.run.outputs.target_sha }}
+      conflicts: ${{ steps.run.outputs.conflicts }}
       branch: ${{ steps.run.outputs.branch }}
       sha: ${{ steps.run.outputs.sha }}
       pr: ${{ steps.run.outputs.pr }}
@@ -94,10 +98,10 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
-          token: ${{ secrets.SYNC_TOKEN || github.token }}
       - id: run
         env:
           GH_TOKEN: ${{ github.token }}
+          SYNC_TOKEN: ${{ secrets.SYNC_TOKEN }}
           TAG: ${{ inputs.tag }}
           FORCE: ${{ inputs.force }}
         run: |
@@ -111,9 +115,11 @@ jobs:
     if: needs.prepare.outputs.state == 'candidate' && needs.prepare.outputs.pretend == ''
     permissions:
       contents: read
-    uses: ./.github/workflows/onslicer-ci.yml
+    uses: ./.github/workflows/onslicer-checks.yml
     with:
       ref: ${{ needs.prepare.outputs.sha }}
+      app: true
+      release: ${{ (inputs.target || 'onslicer') == 'onslicer' }}
 
   land:
     name: Land
@@ -135,18 +141,34 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
-          token: ${{ secrets.SYNC_TOKEN || github.token }}
       - id: run
         env:
           GH_TOKEN: ${{ github.token }}
+          SYNC_TOKEN: ${{ secrets.SYNC_TOKEN }}
           PR: ${{ needs.prepare.outputs.pr }}
           BRANCH: ${{ needs.prepare.outputs.branch }}
           SHA: ${{ needs.prepare.outputs.sha }}
         run: onslicer/ci/sync-upstream.sh land
 
+  # The push that landed the merge starts no other workflow (or one that skips itself),
+  # so publish the build from here.
+  release:
+    name: Release
+    needs: [prepare, build, land]
+    if: >-
+      !cancelled() && needs.build.result == 'success' && needs.land.outputs.result == 'landed' &&
+      (inputs.target || 'onslicer') == 'onslicer'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/onslicer-release.yml
+    with:
+      ref: ${{ needs.prepare.outputs.sha }}
+      version: ${{ needs.build.outputs.version }}
+      build: ${{ needs.build.outputs.build }}
+
   report:
     name: Tracking issue
-    needs: [mirror, prepare, build, land]
+    needs: [mirror, prepare, build, land, release]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -171,6 +193,10 @@ jobs:
           STATE: ${{ needs.prepare.outputs.state }}
           REASON: ${{ needs.prepare.outputs.reason }}
           TAG: ${{ needs.prepare.outputs.tag }}
+          CURRENT: ${{ needs.prepare.outputs.current }}
+          TARGET_SHA: ${{ needs.prepare.outputs.target_sha }}
+          CONFLICTS: ${{ needs.prepare.outputs.conflicts }}
+          RELEASE: ${{ needs.release.result }}
           BRANCH: ${{ needs.prepare.outputs.branch }}
           SHA: ${{ needs.prepare.outputs.sha }}
           PR: ${{ needs.prepare.outputs.pr }}
