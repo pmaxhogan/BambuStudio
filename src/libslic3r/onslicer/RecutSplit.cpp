@@ -135,6 +135,12 @@ static double shared_surface(const indexed_triangle_set &a, const indexed_triang
     return double(hits) / double(N);
 }
 
+double box_overlap(const BoundingBoxf3 &a, const BoundingBoxf3 &b)
+{
+    const double common = (a.max.cwiseMin(b.max) - a.min.cwiseMax(b.min)).cwiseMax(0.).prod();
+    return common / std::max(a.size().prod() + b.size().prod() - common, 1e-9);
+}
+
 ShellLinks link_shells(const std::vector<indexed_triangle_set> &old_shells, const std::vector<indexed_triangle_set> &new_shells)
 {
     constexpr double On = 0.05; // mm
@@ -198,11 +204,6 @@ ShellLinks link_shells(const std::vector<indexed_triangle_set> &old_shells, cons
     for (size_t i = 0; i < old.size(); ++i)
         out.sure[i] = !out.now[i].empty();
     // It changed all over, but it is still there: the best overlap, both ways.
-    auto overlap = [&](size_t i, size_t j) {
-        const Vec3d  common = (old[i].box.max.cwiseMin(now[j].box.max) - old[i].box.min.cwiseMax(now[j].box.min)).cwiseMax(0.);
-        const double v      = common.prod();
-        return v / std::max(old[i].box.size().prod() + now[j].box.size().prod() - v, 1e-9);
-    };
     for (;;) {
         double best = 0.2;
         size_t bi = old.size(), bj = 0;
@@ -210,7 +211,7 @@ ShellLinks link_shells(const std::vector<indexed_triangle_set> &old_shells, cons
             if (out.now[i].empty() && !out.ambiguous[i])
                 for (size_t j = 0; j < now.size(); ++j)
                     if (!taken[j] && old[i].is_void == now[j].is_void)
-                        if (const double o = overlap(i, j); o > best) {
+                        if (const double o = box_overlap(old[i].box, now[j].box); o > best) {
                             best = o;
                             bi   = i;
                             bj   = j;
@@ -292,11 +293,11 @@ std::vector<BodyMatch> match_bodies(const std::vector<const ModelVolume *> &volu
     }
 
     struct Way { std::vector<int> bodies; Vec3d shift; };
-    struct Part { const ModelVolume *v; std::vector<Way> ways; int number; int way; };
+    struct Part { const ModelVolume *v; std::vector<Way> ways; int number; int way; MatchedBy by; };
     std::vector<Part>       parts;
     const std::vector<char> none(shells.size(), 0);
     for (const ModelVolume *v : volumes) {
-        Part                                    part { v, {}, body_number(*v, name), -1 };
+        Part                                    part { v, {}, body_number(*v, name), -1, MatchedBy::Shape };
         const std::vector<indexed_triangle_set> own = split_shells(normalized(v->mesh().its));
         const BodyMark                          lead = own.empty() ? BodyMark() : mark_of(own.front());
         for (size_t i = 0; i < shells.size() && !own.empty() && own.size() <= shells.size(); ++i)
@@ -317,8 +318,8 @@ std::vector<BodyMatch> match_bodies(const std::vector<const ModelVolume *> &volu
                     return int(w);
         return -1;
     };
-    // The numbers are of another file or were changed when they are wrong where the shape tells.
-    const bool numbers = std::none_of(parts.begin(), parts.end(), [&](const Part &p) { return p.way == 0 && p.number > 0 && counted_as(p) != 0; });
+    // The numbers are of another file or were changed when one is too high, or wrong where the shape tells.
+    const bool numbers = std::none_of(parts.begin(), parts.end(), [&](const Part &p) { return p.number > int(counted.size()) || (p.way == 0 && p.number > 0 && counted_as(p) != 0); });
 
     // Where the file would be. For parts that nobody moved since the split it is the same place.
     auto by_place = [&](bool world) {
@@ -360,13 +361,17 @@ std::vector<BodyMatch> match_bodies(const std::vector<const ModelVolume *> &volu
                 found[i] = -1;
         }
         for (size_t i = 0; i < parts.size(); ++i)
-            if (found[i] >= 0)
+            if (found[i] >= 0) {
                 parts[i].way = found[i];
+                parts[i].by  = world ? MatchedBy::ObjectPlace : MatchedBy::Place;
+            }
     };
     by_place(false);
     for (Part &p : parts)
-        if (p.way < 0 && numbers)
+        if (p.way < 0 && numbers) {
             p.way = counted_as(p);
+            p.by  = MatchedBy::Number;
+        }
     by_place(true); // the last, as the user moves objects
 
     std::vector<BodyMatch> out;
@@ -378,6 +383,7 @@ std::vector<BodyMatch> match_bodies(const std::vector<const ModelVolume *> &volu
             for (int i : w.bodies)
                 m.bodies.push_back(marks[size_t(i)]);
             m.shift = w.shift;
+            m.by    = p.by;
             m.whole = w.bodies.size() == shells.size();
         }
         out.push_back(std::move(m));

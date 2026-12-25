@@ -125,6 +125,20 @@ struct Planner
                 }
         return false;
     }
+    // Was the part split before anything else? Then plan_splits() looks at each body of the file.
+    bool was_split_first(int solid) const
+    {
+        for (const Live &l : live)
+            if (l.match.op >= 0 && root_solid(recipe.journal, l.match.op, l.match.output) == solid)
+                for (int op = l.match.op, output = l.match.output; op >= 0;) {
+                    const Input &in = recipe.journal.ops[op].inputs[recipe.journal.ops[op].outputs[output].input];
+                    if (in.op < 0 && recipe.journal.ops[op].mode == Mode::Split)
+                        return true;
+                    op     = in.op;
+                    output = in.output;
+                }
+        return false;
+    }
     // Of the surface of the bodies that the pieces of a split hold, the share that was found again.
     double                    bodies_found { 0. };
     // By split output: how far its body moved in the part.
@@ -204,8 +218,10 @@ void Planner::plan_file(const std::string &name, const indexed_triangle_set &giv
                 const bool all    = solid.whole_file && options.new_bodies != NewBodyPolicy::Drop;
                 Picked     picked = pick_bodies(old, file, all, options);
                 next.fit          = source_fit(old, picked.solid, options.fit_distance);
-                // Of a part that was only split, plan_splits() looks at each body.
-                if (cut && all && !waits_for_body(i) && options.new_bodies == NewBodyPolicy::Auto && picked.new_bodies > 0 && next.fit < options.min_fit) {
+                // Of a part that was only split, plan_splits() looks at each body. Also when a body is gone: a new one may be
+                // the same, and that is a question.
+                const bool may_pair = options.pair_bodies && picked.missing_bodies > 0 && was_split_first(i);
+                if (cut && all && !may_pair && !waits_for_body(i) && options.new_bodies == NewBodyPolicy::Auto && picked.new_bodies > 0 && next.fit < options.min_fit) {
                     Picked       without = pick_bodies(old, file, false, options);
                     const double fit     = source_fit(old, without.solid, options.fit_distance);
                     if (fit >= options.min_fit) {
@@ -563,6 +579,62 @@ void Planner::plan_splits(const SolidPlan &solid, int version, Pieces &old, Piec
                 added.push_back(int(j));
         }
 
+        // Only what is still in the project is worth a word.
+        auto shown = [&](int o) {
+            return std::any_of(live.begin(), live.end(), [&](const Live &l) {
+                for (int a = l.match.op, b = l.match.output; a >= 0;) {
+                    if (a == s && b == o)
+                        return true;
+                    const Input &in = journal.ops[a].inputs[journal.ops[a].outputs[b].input];
+                    a               = in.op;
+                    b               = in.output;
+                }
+                return false;
+            });
+        };
+        if (options.pair_bodies && options.new_bodies != NewBodyPolicy::Drop && !plan.has(Reason::BodyAmbiguous)) {
+            std::vector<int> gone;
+            for (int o = 0; o < n; ++o) {
+                bool in_use = false;
+                for (int copy = o; copy < n; ++copy)
+                    in_use |= first[size_t(copy)] == o && shown(copy);
+                if (in_use && first[size_t(o)] == o && mine[size_t(o)].empty() && !gen_at(o).gone && !gen_at(o).all && !old.chosen({ s, o }).empty())
+                    gone.push_back(o);
+            }
+            auto box_of = [&](int o) {
+                BoundingBoxf3 out;
+                for (int i : old.chosen({ s, o }))
+                    out.merge(used_bounding_box(was[size_t(i)]));
+                return out;
+            };
+            auto pair = [&](size_t g, size_t a, bool likely) {
+                const int o = gone[g], j = added[a];
+                mine[size_t(o)].push_back(j);
+                plan.replaced.push_back({ s, o, box_of(o).size(), used_bounding_box(is[size_t(j)]).size(), likely });
+                gone.erase(gone.begin() + g);
+                added.erase(added.begin() + a);
+            };
+            while (!gone.empty() && !added.empty()) {
+                double best = 0.;
+                size_t g    = 0, a = 0;
+                for (size_t i = 0; i < gone.size(); ++i)
+                    for (size_t k = 0; k < added.size(); ++k)
+                        if (const double v = box_overlap(box_of(gone[i]), used_bounding_box(is[size_t(added[k])])); v > best) {
+                            best = v;
+                            g    = i;
+                            a    = k;
+                        }
+                if (best <= 0. && (gone.size() > 1 || added.size() > 1))
+                    break;
+                const BoundingBoxf3 before = box_of(gone[g]), after = used_bounding_box(is[size_t(added[a])]);
+                pair(g, a, after.contains(before.center()) && before.contains(after.center()));
+            }
+            std::sort(plan.replaced.begin(), plan.replaced.end(), [](const ReplacedBody &a, const ReplacedBody &b) { return std::tie(a.op, a.output) < std::tie(b.op, b.output); });
+            for (const ReplacedBody &r : plan.replaced)
+                if (r.op == s)
+                    find(Reason::BodyReplaced, solid.solid, s, r.output);
+        }
+
         auto solids_in = [](const std::vector<indexed_triangle_set> &shells, const std::vector<int> &of) {
             return std::count_if(of.begin(), of.end(), [&shells](int i) { return mesh_volume(shells[size_t(i)]) > 0.; });
         };
@@ -590,16 +662,7 @@ void Planner::plan_splits(const SolidPlan &solid, int version, Pieces &old, Piec
                 p.gen.fp = fingerprint(translated(*mesh, -p.gen.c));
             }
             plan.splits.push_back(std::move(p));
-            // Only what is still in the project is worth a word.
-            bool shown = false;
-            for (const Live &l : live)
-                for (int a = l.match.op, b = l.match.output; a >= 0;) {
-                    shown |= a == s && b == o;
-                    const Input &in = journal.ops[a].inputs[journal.ops[a].outputs[b].input];
-                    a               = in.op;
-                    b               = in.output;
-                }
-            if (!shown || gen.all)
+            if (!shown(o) || gen.all)
                 continue;
             const std::vector<int> &before = old.chosen({ s, o });
             if (m.empty()) {

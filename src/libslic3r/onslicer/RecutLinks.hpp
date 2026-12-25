@@ -53,6 +53,8 @@ struct LinkUpdate
     std::string link;                        // links[].id
     std::string file;                        // full path of the new mesh; its name is links[].mesh_file
     std::string entry;                       // JSON text: the complete new entry; empty: the entry stays
+    std::string old_file;                    // full path of the mesh from before; may be empty, missing or wrong. Only used
+                                             // when the project keeps none, and only where the parts prove that it is right.
 };
 enum class WhenMoved { Ask, Stay, Follow };  // the whole part moved in CAD: what about its cut, or its place on the plate
 enum class WhenUnsure { Ask, Apply, Skip };  // the part changed so much that its cut may not suit it
@@ -66,7 +68,7 @@ enum class LinkStatus {
     Unchanged,                               // the project has this mesh already; the entry is still replaced
     NeedsDecision,                           // see LinkResult::decision; nothing of the whole call was done
     Waiting,                                 // not done because another update of the call needs a decision
-    Declined,                                // WhenUnsure::Skip, or CutReadingUndecided
+    Declined,                                // WhenUnsure::Skip, or CutReadingUndecided, or BodyUndecided
     Refused,
     NotFound,
     Failed
@@ -81,6 +83,8 @@ constexpr const char *SplitEqualBodies = "split-equal-bodies";
 // LinkResult::code, Declined: the old cut of the part can be read in several ways, none is likely, and nobody chose one
 // with use_reading(). WhenUnsure::Apply does not choose one.
 constexpr const char *CutReadingUndecided = "cut-reading-undecided";
+// The same: a body of the part is gone and another one is new, but not where the old one was, see Reason::BodyReplaced.
+constexpr const char *BodyUndecided = "cut-body-replaced";
 
 struct LinkResult
 {
@@ -88,7 +92,7 @@ struct LinkResult
     LinkStatus               status { LinkStatus::Failed };
     std::string              decision;       // NeedsDecision: "moved" or "unsure"
     std::string              message;        // plain English
-    std::string              code;           // Refused: CutNotRecorded, SplitNotRecorded, SplitEqualBodies, "converted-unit", or to_string() of a Reason; Declined: CutReadingUndecided
+    std::string              code;           // Refused: CutNotRecorded, SplitNotRecorded, SplitEqualBodies, "converted-unit", or to_string() of a Reason; Declined: CutReadingUndecided, BodyUndecided
     std::vector<std::string> warnings;
     int                      parts { 0 }, pieces { 0 }; // volumes in one piece, and pieces of cuts
     // NeedsDecision
