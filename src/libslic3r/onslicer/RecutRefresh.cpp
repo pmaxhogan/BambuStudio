@@ -598,11 +598,19 @@ void Planner::plan_splits(const SolidPlan &solid, int version, Pieces &old, Piec
         if (area > 0.)
             bodies_found = std::max(bodies_found, found / area);
         // A part that nothing else is left of gets no other body without a question. That comes below: one is gone, one is new.
+        // A cavity goes with the body around it and says nothing about it.
+        std::vector<char> is_void;
+        for (const indexed_triangle_set &its : was)
+            is_void.push_back(mesh_volume(its) < 0.);
         auto only_guessed = [&](size_t i) {
+            bool guess = links.guess[i];
             for (size_t k = 0; k < was.size(); ++k)
-                if (owner[k] == owner[i] && !links.now[k].empty() && !links.guess[k])
-                    return false;
-            return bool(links.guess[i]);
+                if (owner[k] == owner[i] && !is_void[k] && !links.now[k].empty()) {
+                    if (!links.guess[k])
+                        return false;
+                    guess = true;
+                }
+            return guess;
         };
         for (size_t i = 0; i < was.size(); ++i) {
             const int o = owner[i];
@@ -623,32 +631,47 @@ void Planner::plan_splits(const SolidPlan &solid, int version, Pieces &old, Piec
                 for (int j : links.now[i]) // left out before, so nobody asks again
                     taken[size_t(j)] = 1;
         }
-        // A body that was gone for a while and is back.
+        // Bodies that were gone for a while and are back. All at once, as one of them can suit several parts.
+        std::vector<indexed_triangle_set> lost, fresh;
+        std::vector<int>                  lost_of, index;
         for (int o = 0; o < n; ++o)
             if (gen_at(o).gone && first[size_t(o)] == o) {
                 const std::vector<Generation> &gens = op.outputs[size_t(o)].gens;
                 const auto                     last = std::find_if(gens.rbegin(), gens.rend(), [](const Generation &g) { return !g.gone; });
                 if (last == gens.rend() || !mesh_of(journal.solids[solid.solid].versions[last->version]))
                     continue;
-                const SolidVersion &              v = journal.solids[solid.solid].versions[last->version];
-                Pieces                            past(journal, translated(*mesh_of(v), -v.follow), last->version, options.plane_snap);
-                std::vector<indexed_triangle_set> lost, fresh;
-                std::vector<int>                  index;
-                for (int i : past.chosen({ s, o }))
+                const SolidVersion &v = journal.solids[solid.solid].versions[last->version];
+                Pieces              past(journal, translated(*mesh_of(v), -v.follow), last->version, options.plane_snap);
+                for (int i : past.chosen({ s, o })) {
                     lost.push_back(past.shells(s)[size_t(i)]);
-                for (size_t j = 0; j < is.size(); ++j)
-                    if (!taken[j]) {
-                        fresh.push_back(is[j]);
-                        index.push_back(int(j));
-                    }
-                const ShellLinks back = link_shells(lost, fresh);
-                for (size_t i = 0; i < lost.size(); ++i)
-                    for (int j : back.now[i])
-                        if (!back.guess[i] && !taken[size_t(index[size_t(j)])]) {
-                            taken[size_t(index[size_t(j)])] = 1;
-                            mine[size_t(o)].push_back(index[size_t(j)]);
-                        }
+                    lost_of.push_back(o);
+                }
             }
+        for (size_t j = 0; j < is.size() && !lost.empty(); ++j)
+            if (!taken[j]) {
+                fresh.push_back(is[j]);
+                index.push_back(int(j));
+            }
+        if (!fresh.empty()) {
+            const ShellLinks  back = link_shells(lost, fresh);
+            std::vector<char> is_back(size_t(n), 0);
+            // First the bodies, then the cavities of those that are back.
+            for (bool cavity : { false, true })
+                for (size_t i = 0; i < lost.size(); ++i) {
+                    const int o = lost_of[i];
+                    if ((mesh_volume(lost[i]) < 0.) != cavity)
+                        continue;
+                    const bool alone = cavity && std::none_of(lost.begin(), lost.end(), [&](const indexed_triangle_set &l) { return lost_of[size_t(&l - lost.data())] == o && mesh_volume(l) > 0.; });
+                    if (back.guess[i] || (cavity && !alone && !is_back[size_t(o)]))
+                        continue;
+                    for (int j : back.now[i])
+                        if (const int at = index[size_t(j)]; !taken[size_t(at)]) {
+                            taken[size_t(at)] = 1;
+                            is_back[size_t(o)] = 1;
+                            mine[size_t(o)].push_back(at);
+                        }
+                }
+        }
         std::vector<int> added;
         for (size_t j = 0; j < is.size(); ++j) {
             if (taken[j])
