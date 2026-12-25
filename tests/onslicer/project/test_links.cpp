@@ -5,6 +5,9 @@
 #include "onslicer/Create.hpp"
 #include "onslicer/Inspect.hpp"
 #include "onslicer/LinkData.hpp"
+#include "onslicer/Verify.hpp"
+
+#include "libslic3r/onslicer/RecutLinks.hpp"
 
 using namespace Fixtures;
 
@@ -114,6 +117,47 @@ TEST_CASE("Links of a new and of an updated project", "[onslicer][links]")
     now = links_of(project);
     CHECK(now["links"][0]["applied"]["sig"] == "e:2");
     CHECK(now["links"][0]["applied"]["fp"]["cad"] == triangle_set_hash(bracket(50)));
+}
+
+TEST_CASE("The app and the tool write the same about an update", "[onslicer][links]")
+{
+    namespace CR = Slic3r::Recut;
+    const Folder  folder;
+    CreateOptions options;
+    options.template_project = make_project(folder, "template.3mf", { { "old", { { "old.stl", bracket() } }, { place({ 50, 50, 5 }) } } });
+    options.parts            = { { folder.stl("part.stl", bracket()), 2 } };
+    options.extras.link_data = link_data({ make_link("l_a", "part.stl") });
+    const std::string project = folder.file("new.3mf"), changed = folder.stl("part.stl", bracket(60, 10, { 4, 5, 7 }), "changed");
+    REQUIRE(create(project, options)["status"] == "written");
+
+    UpdateOptions change;
+    change.replacements  = { { changed, {} } };
+    change.output        = folder.file("tool.3mf");
+    change.policy.moved  = "stay";
+    REQUIRE(update(project, change)["status"] == "written");
+    const Json tool = links_of(change.output)["links"][0]["applied"];
+
+    LoadedProject      app(project);
+    CR::Recipe         recipe;
+    std::string        links = CR::read_link_file(app.model).value();
+    const std::string  auxiliaries = app.model.get_auxiliary_file_temp_path();
+    std::set<ObjectID> objects;
+    const auto         read    = [](const std::string &path) -> std::optional<indexed_triangle_set> { return load_mesh_file(path).its; };
+    const auto         plans   = CR::plan_links(app.model, recipe, links, { { "l_a", changed, {} } }, { CR::WhenMoved::Stay, CR::WhenUnsure::Ask }, read, auxiliaries);
+    const auto         results = CR::apply_links(app.model, recipe, links, plans, objects, auxiliaries);
+    REQUIRE(results.size() == 1);
+    INFO(results[0].message);
+    REQUIRE(results[0].status == CR::LinkStatus::Updated);
+    const Json is = Json::parse(links)["links"][0]["applied"];
+
+    INFO("tool " << tool.dump() << "\napp  " << is.dump());
+    CHECK(tool["fp"] == triangle_set(changed));
+    CHECK(nlohmann::json(is["fp"]) == nlohmann::json(tool["fp"])); // in any order
+    CHECK(is["src_entry"] == tool["src_entry"]);
+    REQUIRE(is["cad_center"].size() == 3);
+    for (size_t i = 0; i < 3; ++i)
+        CHECK(is["cad_center"][i].get<double>() == Approx(tool["cad_center"][i].get<double>()).margin(1e-6));
+    CHECK(Project(change.output).zip().read("Auxiliaries/Onshape/src/l_a.stl") == read_file(auxiliaries + "/Onshape/src/l_a.stl"));
 }
 
 TEST_CASE("Link data that is refused", "[onslicer][links]")
