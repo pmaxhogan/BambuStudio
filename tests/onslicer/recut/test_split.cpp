@@ -214,6 +214,15 @@ TEST_CASE("What happens when the bodies change", "[recut][split][bodies]")
         REQUIRE(s.apply(s.plan(all_of({ block(25.), ell(18.), post() }))).ok);
         check_places(*s.object, { block(25.), ell(18.), post() });
     }
+    SECTION("after a split to objects the text has the name that the object has now") {
+        Split s;
+        const std::vector<ModelObject *> objects = s.project.split_to_objects(s.object);
+        for (size_t i = 0; i < objects.size(); ++i)
+            objects[i]->name = "body " + std::to_string(i + 1);
+        const std::string text = CR::question(s.plan(all_of({ block(24.), post() })), s.project.recipe, {}).text;
+        INFO(text);
+        CHECK(text.find("- body 2: The body of this piece is no longer in the part.") != std::string::npos);
+    }
     SECTION("one is gone and back, saved and opened after each step") {
         struct Folder {
             boost::filesystem::path path { test_folder() };
