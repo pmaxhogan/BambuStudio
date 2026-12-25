@@ -1,11 +1,12 @@
 # Re-apply recorded cuts to changed source meshes. Headless, links libslic3r only.
 add_executable(onslicer_recut_tests
     ../../libslic3r/cut_mesh_catch_main.cpp
-    cut_recipe_utils.hpp
+    recut_utils.hpp
     test_unchanged.cpp
     test_changed.cpp
     test_identity.cpp
     test_connectors.cpp
+    test_refresh.cpp
     test_corpus.cpp
     )
 target_include_directories(onslicer_recut_tests PRIVATE ${CMAKE_SOURCE_DIR}/tests)
@@ -19,7 +20,7 @@ add_test(NAME onslicer_recut_tests COMMAND onslicer_recut_tests ${CATCH_EXTRA_AR
 # Apart from the tests above, because it links the project file reader and writer.
 add_executable(onslicer_recut_3mf_tests
     ../../libslic3r/cut_mesh_catch_main.cpp
-    cut_recipe_utils.hpp
+    recut_utils.hpp
     test_3mf.cpp
     )
 target_include_directories(onslicer_recut_3mf_tests PRIVATE ${CMAKE_SOURCE_DIR}/tests)

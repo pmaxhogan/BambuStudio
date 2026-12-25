@@ -1,12 +1,12 @@
 // The source did not change: does the record explain every piece the upstream cut made?
-#include "cut_recipe_utils.hpp"
+#include "recut_utils.hpp"
 
 #include <cstdio>
 
-using namespace CutRecipeTest;
-namespace CR = Slic3r::CutRecipe;
+using namespace RecutTest;
+namespace CR = Slic3r::Recut;
 
-TEST_CASE("A stored matrix comes back from Transformation unchanged", "[cut_recipe][frames]")
+TEST_CASE("A stored matrix comes back from Transformation unchanged", "[recut][frames]")
 {
     // Rotation, non-uniform scale and mirror on top of another scale give a skewed matrix. The recipe
     // hands such matrices to volumes, so Transformation must not decompose them.
@@ -29,8 +29,8 @@ struct Options
 
 struct Stats
 {
-    int    cases { 0 }, pieces { 0 }, record_failed { 0 }, folded { 0 }, a_failed { 0 }, b_failed { 0 }, frame_failed { 0 };
-    double a_vertex { 0. }, a_shift { 0. }, b_surface { 0. }, b_volume { 0. }, b_vertex { 0. }, frame { 0. };
+    int    cases { 0 }, pieces { 0 }, record_failed { 0 }, folded { 0 }, b_failed { 0 }, frame_failed { 0 };
+    double b_surface { 0. }, b_volume { 0. }, b_vertex { 0. }, frame { 0. };
     int    b_facets_differ { 0 }, open_live { 0 }, open_b { 0 };
 };
 
@@ -169,38 +169,27 @@ void run_case(uint64_t seed, const Options &o, Stats &stats)
         int                        op     = -1;
         std::vector<ModelObject *> pieces = project.cut(target, call, op);
         live.erase(std::find(live.begin(), live.end(), target));
-        if (op < 0) {
+        if (op < 0 || !project.recorded.can_refresh) {
             ++stats.record_failed;
             return;
         }
         if (!o.groove) {
-            const double dev = check_frame(before, call.C, pieces, project.journal.ops[op]);
+            const double dev = check_frame(before, call.C, pieces, project.recipe.journal.ops[op]);
             stats.frame      = std::max(stats.frame, dev);
             stats.frame_failed += dev > 2e-3;
         }
         live.insert(live.end(), pieces.begin(), pieces.end());
     }
 
-    const CR::Pieces replayed = CR::replay(project.journal, project.sources);
     for (const LivePiece &live_piece : live_pieces(project)) {
         ++stats.pieces;
         const Vec3d                c    = live_piece.volume->source.mesh_offset;
         const indexed_triangle_set mesh = live_piece.volume->mesh().its;
         stats.folded += (live_piece.volume->get_matrix().matrix() - Geometry::translation_transform(c).matrix()).cwiseAbs().maxCoeff() > 1e-6;
 
-        const auto it = replayed.find({ live_piece.op, live_piece.output });
-        if (it == replayed.end())
-            ++stats.a_failed;
-        else {
-            const double dev = vertex_set_deviation(mesh, it->second.mesh.its), shift = (it->second.c - c).norm();
-            stats.a_vertex   = std::max(stats.a_vertex, dev);
-            stats.a_shift    = std::max(stats.a_shift, shift);
-            stats.a_failed += dev > 1e-4 || shift > 1e-4;
-        }
-
-        const CR::View             view   = CR::derive_view(project.journal, live_piece.op, live_piece.output);
+        const CR::View             view   = CR::derive_view(project.recipe.journal, live_piece.op, live_piece.output);
         const indexed_triangle_set in_out = moved(mesh, c);
-        const indexed_triangle_set viewed = CR::apply_view(view, project.sources.at(view.source));
+        const indexed_triangle_set viewed = CR::apply_view(view, project.solid(view.solid));
         const CR::Deviation        dev    = CR::compare(in_out, viewed);
         stats.b_surface = std::max(stats.b_surface, dev.max_dev);
         stats.b_volume  = std::max(stats.b_volume, dev.volume_rel);
@@ -221,20 +210,18 @@ struct Row { const char *name; Options options; int seeds; };
 
 void run_rows(const std::vector<Row> &rows)
 {
-    std::printf("\n%-34s %5s %6s | %4s %6s %8s | %5s %8s %8s | %5s %8s %8s %8s %6s | %4s %4s\n", "mode", "cases", "pieces", "rec", "folded", "frame", "A bad", "vertex", "shift", "B bad", "surface",
+    std::printf("\n%-34s %5s %6s | %4s %6s %8s | %5s %8s %8s %8s %6s | %4s %4s\n", "mode", "cases", "pieces", "rec", "folded", "frame", "bad", "surface",
                 "volume", "vertex", "facets", "opnA", "opnB");
     for (const Row &row : rows) {
         Stats s;
         for (int i = 0; i < row.seeds; ++i)
             run_case(1000 + uint64_t(i), row.options, s);
-        std::printf("%-34s %5d %6d | %4d %6d %8.1e | %5d %8.1e %8.1e | %5d %8.1e %8.1e %8.1e %6d | %4d %4d\n", row.name, s.cases, s.pieces, s.record_failed, s.folded, s.frame, s.a_failed, s.a_vertex,
-                    s.a_shift, s.b_failed, s.b_surface, s.b_volume, s.b_vertex, s.b_facets_differ, s.open_live, s.open_b);
+        std::printf("%-34s %5d %6d | %4d %6d %8.1e | %5d %8.1e %8.1e %8.1e %6d | %4d %4d\n", row.name, s.cases, s.pieces, s.record_failed, s.folded, s.frame, s.b_failed, s.b_surface, s.b_volume, s.b_vertex, s.b_facets_differ, s.open_live, s.open_b);
         std::fflush(stdout);
         INFO(row.name);
         CHECK(s.pieces > 0);
         CHECK(s.record_failed == 0);
         CHECK(s.frame_failed == 0);
-        CHECK(s.a_failed == 0);
         CHECK(s.b_failed == 0);
     }
 }
@@ -243,7 +230,7 @@ Options make(std::function<void(Options &)> set) { Options o; set(o); return o; 
 
 } // namespace
 
-TEST_CASE("Unchanged mesh, one planar cut: replay and view reproduce every piece", "[cut_recipe][unchanged]")
+TEST_CASE("Unchanged mesh, one planar cut: the view reproduces every piece", "[recut][unchanged]")
 {
     run_rows({
         { "as imported, axis plane", make([](Options &o) { o.axis_plane = true; }), 60 },
@@ -261,7 +248,7 @@ TEST_CASE("Unchanged mesh, one planar cut: replay and view reproduce every piece
     });
 }
 
-TEST_CASE("Unchanged mesh, chained cuts: replay and view reproduce every piece", "[cut_recipe][unchanged][chain]")
+TEST_CASE("Unchanged mesh, chained cuts: the view reproduces every piece", "[recut][unchanged][chain]")
 {
     run_rows({
         { "2 cuts, rotated between", make([](Options &o) { o.rotated = o.flags = true; o.depth = 2; }), 60 },
@@ -273,7 +260,7 @@ TEST_CASE("Unchanged mesh, chained cuts: replay and view reproduce every piece",
     });
 }
 
-TEST_CASE("Unchanged mesh, dovetail cut", "[cut_recipe][unchanged][groove]")
+TEST_CASE("Unchanged mesh, dovetail cut", "[recut][unchanged][groove]")
 {
     run_rows({
         { "groove", make([](Options &o) { o.groove = true; o.axis_plane = true; }), 40 },
@@ -281,7 +268,7 @@ TEST_CASE("Unchanged mesh, dovetail cut", "[cut_recipe][unchanged][groove]")
     });
 }
 
-TEST_CASE("The verifier rejects a derivation that is slightly wrong", "[cut_recipe][negative]")
+TEST_CASE("The verifier rejects a derivation that is slightly wrong", "[recut][negative]")
 {
     Project      project;
     ModelObject *object = project.import("part", { bracket() });
@@ -294,8 +281,8 @@ TEST_CASE("The verifier rejects a derivation that is slightly wrong", "[cut_reci
     REQUIRE(pieces.size() == 2);
     const ModelVolume &        v     = *pieces.front()->volumes.front();
     const indexed_triangle_set piece = moved(v.mesh().its, v.source.mesh_offset);
-    const CR::View             good  = CR::derive_view(project.journal, 0, 0);
-    const indexed_triangle_set &src  = project.sources.begin()->second;
+    const CR::View             good  = CR::derive_view(project.recipe.journal, 0, 0);
+    const indexed_triangle_set &src  = project.files.begin()->second;
     REQUIRE(CR::compare(piece, CR::apply_view(good, src)).within(1e-3, 1e-4));
 
     auto rejected = [&](const CR::View &view, const indexed_triangle_set &source) { return !CR::compare(piece, CR::apply_view(view, source)).within(1e-3, 1e-4); };
@@ -311,7 +298,7 @@ TEST_CASE("The verifier rejects a derivation that is slightly wrong", "[cut_reci
     CHECK(rejected(good, moved(src, Vec3d(0., 0.01, 0.))));
 }
 
-TEST_CASE("A dovetail piece is not one half-space of the source", "[cut_recipe][negative][groove]")
+TEST_CASE("A dovetail piece is not one half-space of the source", "[recut][negative][groove]")
 {
     Project      project;
     ModelObject *object = project.import("part", { box({ 0., 0., 0. }, { 40., 30., 20. }) });
@@ -325,14 +312,14 @@ TEST_CASE("A dovetail piece is not one half-space of the source", "[cut_recipe][
     int op = -1;
     project.cut(object, call, op);
     REQUIRE(op == 0);
-    REQUIRE(project.journal.ops[0].outputs.size() == 2);
-    CR::Journal planar = project.journal;
+    REQUIRE(project.recipe.journal.ops[0].outputs.size() == 2);
+    CR::Journal planar = project.recipe.journal;
     planar.ops[0].mode = CR::Mode::Planar;
     for (const LivePiece &p : live_pieces(project)) {
         const indexed_triangle_set piece  = moved(p.volume->mesh().its, p.volume->source.mesh_offset);
-        const indexed_triangle_set source = project.sources.begin()->second;
+        const indexed_triangle_set source = project.files.begin()->second;
         const CR::Deviation        naive  = CR::compare(piece, CR::apply_view(CR::derive_view(planar, 0, p.output), source));
-        const CR::Deviation        cells  = CR::compare(piece, CR::apply_view(CR::derive_view(project.journal, 0, p.output), source));
+        const CR::Deviation        cells  = CR::compare(piece, CR::apply_view(CR::derive_view(project.recipe.journal, 0, p.output), source));
         CHECK(naive.max_dev > 1.);
         CHECK(cells.within(1e-3, 1e-4));
     }

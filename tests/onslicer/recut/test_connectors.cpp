@@ -1,11 +1,10 @@
-// Connectors next to a refreshed solid. ModelObject::apply_cut_connectors() and Cut are headless; the
-// few lines the gizmo runs before them are copied in prepare_connectors().
-#include "cut_recipe_utils.hpp"
+// Connectors next to a refreshed solid.
+#include "recut_utils.hpp"
 
 #include <cstdio>
 
-using namespace CutRecipeTest;
-namespace CR = Slic3r::CutRecipe;
+using namespace RecutTest;
+namespace CR = Slic3r::Recut;
 
 namespace {
 
@@ -38,7 +37,7 @@ double difference(const std::vector<ConnectorState> &a, const std::vector<Connec
 
 } // namespace
 
-TEST_CASE("Connectors stay in place when the solid next to them is refreshed", "[cut_recipe][connectors]")
+TEST_CASE("Connectors stay in place when the solid next to them is refreshed", "[recut][connectors]")
 {
     const indexed_triangle_set old_mesh = box({ 0., 0., 0. }, { 60., 40., 20. });
     const indexed_triangle_set new_mesh = box({ 0., -3., 0. }, { 66., 40., 23. }) + box({ 50., 30., 10. }, { 58., 38., 30. });
@@ -62,7 +61,7 @@ TEST_CASE("Connectors stay in place when the solid next to them is refreshed", "
                 call.attributes = call.attributes | a;
         call.connectors = { connector(CutConnectorType::Plug, call.C * Vec3d(0., -9., 0.), 3., 6., 0.1),
                             connector(CutConnectorType::Dowel, call.C * Vec3d(0., 9., 0.), 2.5, 5., 0.15) };
-        prepare_connectors(*object, call.connectors, call.C);
+        CR::add_connector_volumes(*object, call.connectors, call.C);
 
         int        op   = -1;
         const auto live = project.cut(object, call, op);
@@ -76,7 +75,7 @@ TEST_CASE("Connectors stay in place when the solid next to them is refreshed", "
             for (const ModelVolume *v : o->volumes)
                 if (!is_solid(*v)) {
                     double best = 1e9;
-                    for (const CR::ConnectorDef &d : project.journal.ops[0].connectors) {
+                    for (const CR::ConnectorDef &d : project.recipe.journal.ops[0].connectors) {
                         Vec3d local = call.C.inverse() * (v->get_matrix() * v->mesh().bounding_box().center()) - call.C.inverse() * d.pos;
                         local.z()   = 0.;
                         best        = std::min(best, local.norm());
@@ -86,13 +85,13 @@ TEST_CASE("Connectors stay in place when the solid next to them is refreshed", "
 
         // Built again from the record alone, by the upstream code, on the old and on the new mesh.
         auto regenerate = [&](const indexed_triangle_set &mesh, Model &model) {
-            const CR::Op &r = project.journal.ops[0];
+            const CR::Op &r = project.recipe.journal.ops[0];
             ModelObject * o = model.add_object();
             o->name         = "part";
             ModelVolume *v  = o->add_volume(TriangleMesh(mesh));
             v->set_transformation(r.inputs[0].X * Geometry::translation_transform(v->source.mesh_offset));
             o->add_instance()->set_transformation(Geometry::Transformation(r.I0));
-            prepare_connectors(*o, r.connectors, r.C);
+            CR::add_connector_volumes(*o, r.connectors, r.C);
             Cut cut(o, 0, r.C, r.attributes);
             std::vector<ModelObject *> out;
             for (const ModelObject *result : cut.perform_with_plane())
@@ -105,8 +104,15 @@ TEST_CASE("Connectors stay in place when the solid next to them is refreshed", "
         regenerated_new = std::max(regenerated_new, difference(before, connector_volumes(fresh)));
 
         // The refresh leaves them alone, and gives the same solid as a new cut of the new mesh.
+        // Half of the faces moved by several mm, which the default limit takes for another part.
+        CR::Options bold;
+        bold.levels[CR::Reason::AnotherPart] = CR::Level::Warn;
+        std::vector<ObjectID> before_refresh;
         for (const LivePiece &p : live_pieces(project))
-            CR::refresh_volume(*p.volume, CR::apply_view(CR::derive_view(project.journal, 0, p.output), new_mesh), p.volume->source.mesh_offset);
+            before_refresh.push_back(p.volume->id());
+        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { project.files.begin()->first, new_mesh } }, bold);
+        REQUIRE(plan.can_apply());
+        REQUIRE(CR::apply_refresh(project.model, project.recipe, plan).changed.size() == before_refresh.size());
         moved_by_view = std::max(moved_by_view, difference(before, connector_volumes(live)));
         for (int i = 0; i < 2; ++i) {
             auto solid = [](const ModelObject &o) {
@@ -131,7 +137,7 @@ TEST_CASE("Connectors stay in place when the solid next to them is refreshed", "
     CHECK(solid_dev < 1e-3);
 }
 
-TEST_CASE("Connector fit follows the changed section", "[cut_recipe][connectors]")
+TEST_CASE("Connector fit follows the changed section", "[recut][connectors]")
 {
     CR::Op op;
     op.C = plane_at({ 30., 0., 0. }, rotation_to(Vec3d::UnitX()));

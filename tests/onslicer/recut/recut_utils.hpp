@@ -1,9 +1,9 @@
-#ifndef slic3r_test_cut_recipe_utils_hpp_
-#define slic3r_test_cut_recipe_utils_hpp_
+#ifndef slic3r_test_recut_utils_hpp_
+#define slic3r_test_recut_utils_hpp_
 
 #include <catch2/catch.hpp>
 
-#include "libslic3r/onslicer/CutRecipe.hpp"
+#include "libslic3r/onslicer/RecutDetail.hpp"
 #include "libslic3r/Geometry.hpp"
 #include "libslic3r/MeshBoolean.hpp"
 #include "libslic3r/Model.hpp"
@@ -18,7 +18,7 @@
 #include <string>
 #include <vector>
 
-namespace CutRecipeTest {
+namespace RecutTest {
 
 using namespace Slic3r;
 using Attr  = ModelObjectCutAttribute;
@@ -91,7 +91,7 @@ inline Transform3d scaling(const Vec3d &s)
 }
 inline Transform3d without_offset(Transform3d t) { t.translation().setZero(); return t; }
 
-inline bool is_solid(const ModelVolume &v) { return v.is_model_part() && !v.cut_info.is_connector && !v.mesh().empty(); }
+using Recut::is_solid;
 
 inline std::vector<Vec3d> mapped_vertices(const indexed_triangle_set &its, const Transform3d &t)
 {
@@ -142,8 +142,9 @@ inline double vertex_set_deviation(const indexed_triangle_set &a, const indexed_
 struct Project
 {
     Model              model;
-    CutRecipe::Journal journal;
-    CutRecipe::Sources sources;
+    Recut::Recipe      recipe;
+    Recut::SourceFiles files;
+    Recut::RecordResult recorded; // of the last cut
 
     // Like an import: the mesh is centered and source.mesh_offset holds the shift.
     ModelObject *import(const std::string &name, const std::vector<indexed_triangle_set> &solids)
@@ -153,7 +154,7 @@ struct Project
         for (size_t i = 0; i < solids.size(); ++i) {
             ModelVolume *v = object->add_volume(TriangleMesh(solids[i]));
             v->name        = name + "#" + std::to_string(i);
-            sources[v->name] = solids[i];
+            files[v->name] = solids[i];
         }
         object->add_instance();
         return object;
@@ -161,7 +162,7 @@ struct Project
 
     // Runs the upstream cut and replaces the object with the results, as
     // Plater::apply_cut_object_to_model() does. `op` receives the index of the recorded cut.
-    std::vector<ModelObject *> cut(ModelObject *object, const CutRecipe::CutCall &call, int &op)
+    std::vector<ModelObject *> cut(ModelObject *object, const Recut::CutCall &call, int &op)
     {
         Cut cut(object, call.instance, call.C, call.attributes);
         cut.set_offset_for_two_part = true;
@@ -169,10 +170,13 @@ struct Project
         ModelObjectPtrs live;
         for (const ModelObject *r : results)
             live.push_back(model.add_object(*r));
-        op = CutRecipe::record(journal, *object, call, live, sources);
+        recorded = Recut::record_cut(recipe, *object, call, live, files);
+        op       = recorded.op;
         model.delete_object(object);
         return live;
     }
+
+    const indexed_triangle_set &solid(int index) const { return recipe.solids.at(recipe.journal.solids[index].versions.back().id); }
 
     static size_t solids(const std::vector<ModelObject *> &objects)
     {
@@ -184,27 +188,9 @@ struct Project
     }
 };
 
-// Mirror of GLGizmoAdvancedCut::apply_connectors_in_model(), which is not reachable without the GUI.
-// Input positions are on the plane, in the frame of the cut matrix.
-inline void prepare_connectors(ModelObject &object, const std::vector<CutRecipe::ConnectorDef> &defs, const Transform3d &C)
+inline Recut::ConnectorDef connector(CutConnectorType type, const Vec3d &pos, double radius, double height, double tolerance)
 {
-    const Transform3d rotation = without_offset(C);
-    for (const CutRecipe::ConnectorDef &d : defs) {
-        const CutConnectorAttributes attributes { CutConnectorType(d.type), CutConnectorStyle(d.style), CutConnectorShape(d.shape) };
-        CutConnector c(d.pos, rotation, float(d.radius), float(d.height), float(d.radius_tolerance), float(d.height_tolerance), attributes);
-        if (attributes.type == CutConnectorType::Dowel) {
-            if (attributes.style == CutConnectorStyle::Prizm)
-                c.height *= 2;
-        } else
-            c.pos += rotation * Vec3d::UnitZ() * 0.5 * double(c.height);
-        object.cut_connectors.push_back(c);
-    }
-    object.apply_cut_connectors("Connector");
-}
-
-inline CutRecipe::ConnectorDef connector(CutConnectorType type, const Vec3d &pos, double radius, double height, double tolerance)
-{
-    CutRecipe::ConnectorDef d;
+    Recut::ConnectorDef d;
     d.type             = int(type);
     d.style            = int(CutConnectorStyle::Prizm);
     d.shape            = int(CutConnectorShape::Circle);
@@ -224,13 +210,13 @@ inline std::vector<LivePiece> live_pieces(const Project &project)
     for (ModelObject *o : project.model.objects)
         for (ModelVolume *v : o->volumes)
             if (is_solid(*v))
-                for (int k = 0; k < int(project.journal.ops.size()); ++k)
-                    for (int i = 0; i < int(project.journal.ops[k].outputs.size()); ++i)
-                        if (project.journal.ops[k].outputs[i].guid == v->part_guid())
+                for (int k = 0; k < int(project.recipe.journal.ops.size()); ++k)
+                    for (int i = 0; i < int(project.recipe.journal.ops[k].outputs.size()); ++i)
+                        if (project.recipe.journal.ops[k].outputs[i].guid == v->part_guid())
                             out.push_back({ o, v, k, i });
     return out;
 }
 
-} // namespace CutRecipeTest
+} // namespace RecutTest
 
 #endif

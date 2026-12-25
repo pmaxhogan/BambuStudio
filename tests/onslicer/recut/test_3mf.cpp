@@ -1,5 +1,5 @@
 // The journal and the pieces go through the real project file writer and reader.
-#include "cut_recipe_utils.hpp"
+#include "recut_utils.hpp"
 
 #include "libslic3r/Format/bbs_3mf.hpp"
 #include "libslic3r/PrintConfig.hpp"
@@ -13,17 +13,17 @@
 #include <sstream>
 #include <tuple>
 
-using namespace CutRecipeTest;
-namespace CR = Slic3r::CutRecipe;
+using namespace RecutTest;
+namespace CR = Slic3r::Recut;
 using How    = CR::Match::How;
 
 namespace {
 
-const char *Key = "CutRecipe";
+const char *const Key = CR::MetadataKey;
 
 struct TempDir
 {
-    boost::filesystem::path path { boost::filesystem::temp_directory_path() / boost::filesystem::unique_path("cut-recipe-%%%%%%%%") };
+    boost::filesystem::path path { boost::filesystem::temp_directory_path() / boost::filesystem::unique_path("recut-%%%%%%%%") };
     TempDir() { boost::filesystem::create_directories(path); set_temporary_dir(path.string()); }
     ~TempDir() { boost::system::error_code ec; boost::filesystem::remove_all(path, ec); }
 };
@@ -74,7 +74,7 @@ std::vector<Vec3d> world_points(const ModelObject &o, const ModelVolume &v) { re
 
 } // namespace
 
-TEST_CASE("Model metadata survives the project file", "[cut_recipe_3mf][metadata]")
+TEST_CASE("Model metadata survives the project file", "[recut_3mf][metadata]")
 {
     TempDir      dir;
     Model        in, out;
@@ -93,7 +93,7 @@ TEST_CASE("Model metadata survives the project file", "[cut_recipe_3mf][metadata
     std::printf("metadata: special came back as [%s], literal &amp; as [%s]\n", metadata(out, "CutRecipeSpecial").c_str(), metadata(out, "CutRecipeLiteral").c_str());
 }
 
-TEST_CASE("A sidecar below Auxiliaries survives two saves", "[cut_recipe_3mf][sidecar]")
+TEST_CASE("A sidecar below Auxiliaries survives two saves", "[recut_3mf][sidecar]")
 {
     TempDir      dir;
     Model        first, second, third;
@@ -129,7 +129,7 @@ TEST_CASE("A sidecar below Auxiliaries survives two saves", "[cut_recipe_3mf][si
         }
 }
 
-TEST_CASE("The centering shift is saved only for volumes with an input file", "[cut_recipe_3mf][frames]")
+TEST_CASE("The centering shift is saved only for volumes with an input file", "[recut_3mf][frames]")
 {
     const bool   from_file = GENERATE(true, false);
     TempDir      dir;
@@ -147,7 +147,7 @@ TEST_CASE("The centering shift is saved only for volumes with an input file", "[
         CHECK(loaded.source.mesh_offset == Vec3d::Zero());
 }
 
-TEST_CASE("Pieces loaded from a project file are found and refreshed in place", "[cut_recipe_3mf][identity]")
+TEST_CASE("Pieces loaded from a project file are found and refreshed in place", "[recut_3mf][identity]")
 {
     // A box cut in the middle has identical halves; the bracket is the ordinary case.
     const bool twin = GENERATE(true, false);
@@ -170,12 +170,12 @@ TEST_CASE("Pieces loaded from a project file are found and refreshed in place", 
     call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower | Attr::PlaceOnCutUpper | Attr::CreateDowels;
     if (twin) {
         call.connectors = { connector(CutConnectorType::Plug, call.C * Vec3d(0., 0., 0.), 3., 6., 0.1) };
-        prepare_connectors(*object, call.connectors, call.C);
+        CR::add_connector_volumes(*object, call.connectors, call.C);
     }
     int op = -1;
     project.cut(object, call, op);
     REQUIRE(op == 0);
-    set_metadata(project.model, Key, CR::to_json(project.journal));
+    set_metadata(project.model, Key, CR::to_json(project.recipe.journal));
 
     // What the file does to the frames, after one and after two saves. Objects and volumes keep their order.
     for (int saves : { 1, 2 }) {
@@ -226,9 +226,10 @@ TEST_CASE("Pieces loaded from a project file are found and refreshed in place", 
         REQUIRE(round_trip(dir, project.model, out));
         const auto journal = CR::from_json(metadata(out, Key));
         REQUIRE(journal);
-        CHECK(CR::to_json(*journal) == CR::to_json(project.journal));
+        CHECK(CR::to_json(*journal) == CR::to_json(project.recipe.journal));
         REQUIRE(out.objects.size() == project.model.objects.size());
-        std::set<int> seen;
+        std::set<int>   seen;
+        CR::RefreshPlan planned;
         for (ModelObject *o : out.objects)
             for (size_t vi = 0; vi < o->volumes.size(); ++vi) {
                 ModelVolume &v = *o->volumes[vi];
@@ -261,7 +262,12 @@ TEST_CASE("Pieces loaded from a project file are found and refreshed in place", 
                 const Transform3d world = o->instances.front()->get_matrix() * v.get_matrix() * Geometry::translation_transform(-recorded);
                 const CR::View    view  = CR::derive_view(*journal, 0, m.output);
                 const PointSet    before(world_points(*o, v));
-                CR::refresh_volume(v, CR::apply_view(view, new_mesh), recorded);
+if (seen.size() == 1) // the first of two; both are put in at once
+                    planned = CR::plan_refresh(out, { *journal, project.recipe.solids }, { { "part#0", new_mesh } });
+                CR::RefreshPlan one = planned;
+                one.pieces.erase(std::remove_if(one.pieces.begin(), one.pieces.end(), [&v](const CR::PiecePlan &q) { return q.volume_id != v.id(); }), one.pieces.end());
+                CR::Recipe recipe { *journal, project.recipe.solids };
+                REQUIRE(CR::apply_refresh(out, recipe, one).ok);
                 const PointSet after(world_points(*o, v)), old_cad(mapped_vertices(old_mesh, Transform3d::Identity()));
                 const Transform3d inv    = journal->ops[0].C.inverse();
                 double            dev    = 0.;
@@ -281,12 +287,90 @@ TEST_CASE("Pieces loaded from a project file are found and refreshed in place", 
     }
 }
 
-// Optional: CUT_RECIPE_PROJECT is a project with cut objects, CUT_RECIPE_SOURCES a list of STL files, separated by '|'.
-TEST_CASE("Pieces of a given project are derived from given sources", "[cut_recipe_3mf][project]")
+TEST_CASE("Cut, save, load, refresh, save, load, refresh", "[recut_3mf][recipe]")
 {
-    const char *project_path = std::getenv("CUT_RECIPE_PROJECT"), *source_paths = std::getenv("CUT_RECIPE_SOURCES");
+    TempDir                    dir;
+    const indexed_triangle_set first = bracket(), second = first + box({ 30., 30., 8. }, { 38., 40., 20. }), third = second - box({ 60., 0., -1. }, { 66., 50., 4. });
+    const std::string          file  = "a&b <c> \"d\" \xC3\xA9.stl"; // names go through XML
+    auto cut = [&](Project &project, const indexed_triangle_set &mesh) {
+        ModelObject *object = project.import("part", { mesh });
+        project.files       = { { file, mesh } };
+        Transform3d pose    = Rng(7).rotation();
+        pose.translation()  = Vec3d(120., 110., 15.);
+        object->instances.front()->set_transformation(Geometry::Transformation(pose));
+        CR::CutCall call;
+        call.C          = plane_at(without_offset(pose) * Vec3d(42., 25., 6.), without_offset(pose) * rotation_to(Vec3d(1., 0.1, 0.2).normalized()));
+        call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower | Attr::CreateDowels;
+        call.connectors = { connector(CutConnectorType::Dowel, call.C * Vec3d(0., 0., 0.), 1., 3., 0.1) };
+        CR::add_connector_volumes(*object, call.connectors, call.C);
+        int op = -1;
+        project.cut(object, call, op);
+        REQUIRE(project.recorded.can_refresh);
+    };
+    Project project;
+    cut(project, first);
+    const CR::SaveResult saved = CR::save_recipe(project.model, project.recipe);
+    REQUIRE(saved.ok);
+    CHECK(saved.metadata_key == CR::MetadataKey);
+    REQUIRE(saved.files.size() == 1);
+    CHECK(boost::filesystem::exists(boost::filesystem::path(project.model.get_auxiliary_file_temp_path()) / saved.files.front()));
+    CHECK(CR::save_recipe(project.model, project.recipe).files.empty()); // already there
+
+    Model  one, two;
+    Model *from = &project.model, *to = &one;
+    for (const indexed_triangle_set *now : { &second, &third }) {
+        REQUIRE(round_trip(dir, *from, *to));
+        CR::Recipe recipe;
+        REQUIRE(CR::load_recipe(*to, recipe) == CR::LoadStatus::Loaded);
+        CHECK(recipe.journal.solids.at(0).file == file);
+        CHECK(CR::plan_refresh(*to, recipe, { { file, now == &second ? first : second } }).has(CR::Reason::Unchanged));
+        const CR::RefreshPlan plan = CR::plan_refresh(*to, recipe, { { file, *now } });
+        for (const CR::Finding &f : plan.findings)
+            std::printf("recipe: %s %s %.3f\n", CR::to_string(f.level), CR::to_string(f.reason), f.value);
+        REQUIRE(plan.can_apply());
+        REQUIRE(plan.pieces.size() == 2);
+        REQUIRE(CR::apply_refresh(*to, recipe, plan).ok);
+        const CR::SaveResult again = CR::save_recipe(*to, recipe);
+        CHECK(again.ok);
+        CHECK(again.files.size() == 1);
+
+        Project fresh;
+        cut(fresh, *now);
+        REQUIRE(fresh.model.objects.size() == to->objects.size());
+        for (const CR::PiecePlan &p : plan.pieces)
+            for (const LivePiece &l : live_pieces(fresh))
+                if (l.output == p.output)
+                    CHECK(CR::compare(p.mesh, moved(l.volume->mesh().its, l.volume->source.mesh_offset)).within(1e-3, 1e-5));
+        from = to;
+        to   = &two;
+    }
+
+    // A lost or damaged file is noticed; a damaged journal is not taken for an empty one.
+    Model      last;
+    CR::Recipe recipe;
+    REQUIRE(round_trip(dir, one, last));
+    const boost::filesystem::path folder = boost::filesystem::path(last.get_auxiliary_file_temp_path()) / CR::SidecarFolder;
+    REQUIRE(CR::load_recipe(last, recipe) == CR::LoadStatus::Loaded);
+    CHECK(recipe.solids.size() == 2);
+    {
+        std::fstream f((folder / ("src-" + recipe.journal.solids[0].versions[0].id + ".stl")).string(), std::ios::binary | std::ios::in | std::ios::out);
+        f.seekp(200);
+        f.put('x');
+    }
+    CHECK(CR::load_recipe(last, recipe) == CR::LoadStatus::SolidsMissing);
+    CHECK(recipe.solids.size() == 1);
+    last.model_info->metadata_items[CR::MetadataKey] = "{\"schema\":99}";
+    CHECK(CR::load_recipe(last, recipe) == CR::LoadStatus::Unreadable);
+    last.model_info->metadata_items.erase(CR::MetadataKey);
+    CHECK(CR::load_recipe(last, recipe) == CR::LoadStatus::NoRecipe);
+}
+
+// Optional: RECUT_PROJECT is a project with cut objects, RECUT_SOURCES a list of STL files, separated by '|'.
+TEST_CASE("Pieces of a given project are derived from given sources", "[recut_3mf][project]")
+{
+    const char *project_path = std::getenv("RECUT_PROJECT"), *source_paths = std::getenv("RECUT_SOURCES");
     if (!project_path || !source_paths) {
-        std::printf("skipped: CUT_RECIPE_PROJECT or CUT_RECIPE_SOURCES is not set\n");
+        std::printf("skipped: RECUT_PROJECT or RECUT_SOURCES is not set\n");
         return;
     }
     TempDir dir;
@@ -317,7 +401,7 @@ TEST_CASE("Pieces of a given project are derived from given sources", "[cut_reci
                 const auto inferred = CR::infer_view(piece, sources[i]);
                 if (!inferred || inferred->matched < 0.3)
                     continue;
-                const indexed_triangle_set again = CR::apply_view(inferred->view, sources[i]);
+                const indexed_triangle_set again = CR::apply_view(inferred->view, inferred->solid);
                 const CR::Deviation        dev   = CR::compare(piece, again);
                 std::printf("    source %zu: matched %.3f, poses %d, planes %zu, deviation %.4f mm, volume %.1e, shells %zu of %zu -> %s\n", i, inferred->matched, inferred->poses, inferred->view.cells.front().size(), dev.max_dev,
                             dev.volume_rel, its_number_of_patches(again), its_number_of_patches(piece), dev.within(5e-3, 1e-3) ? "reproduced" : "NOT reproduced");

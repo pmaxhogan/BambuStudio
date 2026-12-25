@@ -1,6 +1,6 @@
-// Optional: runs over a corpus of part versions. CUT_RECIPE_CORPUS names the folder with manifest.json,
-// CUT_RECIPE_CORPUS_BASE limits the run to one base part, CUT_RECIPE_CORPUS_CSV receives the signals.
-#include "cut_recipe_utils.hpp"
+// Optional: runs over a corpus of part versions. RECUT_CORPUS names the folder with manifest.json,
+// RECUT_CORPUS_BASE limits the run to one base part, RECUT_CORPUS_CSV receives the signals.
+#include "recut_utils.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -10,8 +10,8 @@
 #include <fstream>
 #include <memory>
 
-using namespace CutRecipeTest;
-namespace CR = Slic3r::CutRecipe;
+using namespace RecutTest;
+namespace CR = Slic3r::Recut;
 using json   = nlohmann::json;
 
 namespace {
@@ -60,7 +60,7 @@ Recorded record_spec(const std::string &base, const indexed_triangle_set &mesh, 
         REQUIRE(solid);
         Transform3d to_out = Transform3d::Identity();
         if (const auto it = r.pieces.find(cut["applies_to"].get<std::string>()); it != r.pieces.end())
-            to_out = CR::derive_view(project.journal, it->second.first, it->second.second).M;
+            to_out = CR::derive_view(project.recipe.journal, it->second.first, it->second.second).M;
         const Transform3d M = without_offset(object->instances.front()->get_matrix()) * solid->get_matrix() * Geometry::translation_transform(-solid->source.mesh_offset) * to_out;
 
         CR::CutCall call;
@@ -74,13 +74,13 @@ Recorded record_spec(const std::string &base, const indexed_triangle_set &mesh, 
         for (const json &c : cut["connectors"])
             call.connectors.push_back(connector(c["type"] == "dowel" ? CutConnectorType::Dowel : CutConnectorType::Plug, M * vec(c["position"]), c["radius"].get<double>(), c["depth"].get<double>(),
                                                 c["tolerance"].get<double>()));
-        prepare_connectors(*object, call.connectors, call.C);
+        CR::add_connector_volumes(*object, call.connectors, call.C);
         int op = -1;
         project.cut(object, call, op);
-        REQUIRE(op >= 0);
+        REQUIRE(project.recorded.can_refresh);
         for (const LivePiece &p : live_pieces(project))
             if (p.op == op) {
-                const std::string name = cut["id"].get<std::string>() + (project.journal.ops[op].outputs[p.output].upper ? ".upper" : ".lower");
+                const std::string name = cut["id"].get<std::string>() + (project.recipe.journal.ops[op].outputs[p.output].upper ? ".upper" : ".lower");
                 r.pieces[name]         = { p.op, p.output };
                 objects[name]          = p.object;
             }
@@ -109,15 +109,15 @@ Check check(indexed_triangle_set out, const Transform3d &out_to_cad, const json 
 
 } // namespace
 
-TEST_CASE("Corpus: both mechanisms give the reference pieces", "[cut_recipe][corpus]")
+TEST_CASE("Corpus: refreshed pieces are the reference pieces", "[recut][corpus]")
 {
-    const char *root = std::getenv("CUT_RECIPE_CORPUS");
+    const char *root = std::getenv("RECUT_CORPUS");
     if (!root || !*root) {
-        std::printf("skipped: CUT_RECIPE_CORPUS is not set\n");
+        std::printf("skipped: RECUT_CORPUS is not set\n");
         return;
     }
     const std::string dir = std::string(root) + "/";
-    const char *      only = std::getenv("CUT_RECIPE_CORPUS_BASE"), *csv_path = std::getenv("CUT_RECIPE_CORPUS_CSV");
+    const char *      only = std::getenv("RECUT_CORPUS_BASE"), *csv_path = std::getenv("RECUT_CORPUS_CSV");
     std::ifstream     file(dir + "manifest.json");
     REQUIRE(file);
     const json manifest = json::parse(file);
@@ -128,7 +128,7 @@ TEST_CASE("Corpus: both mechanisms give the reference pieces", "[cut_recipe][cor
 
     int connectors = 0, clearance_bad = 0;
     double clearance_dev = 0.;
-    int pieces = 0, bad[2] = { 0, 0 }, open[2] = { 0, 0 }, stock_open = 0, stock_pieces = 0;
+    int pieces = 0, bad = 0, open = 0, stock_open = 0, stock_pieces = 0;
     for (const json &base : manifest["bases"]) {
         const std::string id = base["id"];
         if (only && id != only)
@@ -143,7 +143,7 @@ TEST_CASE("Corpus: both mechanisms give the reference pieces", "[cut_recipe][cor
             for (bool rotated : { false, true }) {
                 INFO(id << " " << spec["id"] << " rotated " << rotated);
                 const Recorded     r       = record_spec(id, old_mesh, spec, rotated);
-                const CR::Journal &journal = r.project->journal;
+                const CR::Journal &journal = r.project->recipe.journal;
                 const auto         live    = live_pieces(*r.project);
                 for (const LivePiece &p : live) {
                     ++stock_pieces;
@@ -157,8 +157,7 @@ TEST_CASE("Corpus: both mechanisms give the reference pieces", "[cut_recipe][cor
                         continue;
                     const std::string           variant  = pair["variant"];
                     const indexed_triangle_set &new_mesh = variants.at(variant);
-                    CR::Sources                 sources { { r.source, new_mesh } };
-                    const CR::Pieces            replayed = CR::replay(journal, sources);
+                    const CR::RefreshPlan       plan = CR::plan_refresh(r.project->model, r.project->recipe, { { r.source, new_mesh } });
                     const double source_agree = csv && !rotated ? CR::surface_agreement(old_mesh, new_mesh, 0.05) : 0., source_back = csv && !rotated ? CR::surface_agreement(new_mesh, old_mesh, 0.05) : 0.;
                     const CR::Fingerprint fo = CR::fingerprint(old_mesh), fn = CR::fingerprint(new_mesh);
                     const bool signals = !rotated;
@@ -172,20 +171,16 @@ TEST_CASE("Corpus: both mechanisms give the reference pieces", "[cut_recipe][cor
                             continue; // not kept, or cut again
                         const auto [op, output] = it->second;
                         const CR::View             view     = CR::derive_view(journal, op, output);
-                        const indexed_triangle_set viewed   = CR::apply_view(view, new_mesh);
-                        const auto                 replay_it = replayed.find({ op, output });
-                        const indexed_triangle_set again    = replay_it == replayed.end() ? indexed_triangle_set() : moved(replay_it->second.mesh.its, replay_it->second.c);
+                        // As planned; for pieces that were cut again, and for refused plans without pieces, from the view.
+                        const auto planned = std::find_if(plan.pieces.begin(), plan.pieces.end(), [op = op, output = output](const CR::PiecePlan &p) { return p.op == op && p.output == output; });
+                        const indexed_triangle_set viewed = planned == plan.pieces.end() ? CR::apply_view(view, new_mesh) : planned->mesh;
                         ++pieces;
-                        int m = 0;
-                        for (const indexed_triangle_set *mesh : { &again, &viewed }) {
-                            const Check c = check(*mesh, view.M.inverse(), fact);
-                            open[m] += !c.closed;
-                            if (!c.volume || !c.box || !c.closed) {
-                                ++bad[m];
-                                std::printf("  %s %s/%s/%s/%s rotated %d: volume err %.1e, box err %.2e mm, closed %d\n", m ? "view  " : "replay", id.c_str(), variant.c_str(), spec["id"].get<std::string>().c_str(),
-                                            name.c_str(), int(rotated), c.volume_err, c.box_err, int(c.closed));
-                            }
-                            ++m;
+                        const Check c = check(viewed, view.M.inverse(), fact);
+                        open += !c.closed;
+                        if (!c.volume || !c.box || !c.closed) {
+                            ++bad;
+                            std::printf("  %s/%s/%s/%s rotated %d: volume err %.1e, box err %.2e mm, closed %d\n", id.c_str(), variant.c_str(), spec["id"].get<std::string>().c_str(), name.c_str(), int(rotated), c.volume_err,
+                                        c.box_err, int(c.closed));
                         }
                         if (!signals)
                             continue;
@@ -208,7 +203,7 @@ TEST_CASE("Corpus: both mechanisms give the reference pieces", "[cut_recipe][cor
                         all.push_back(s);
                         char row[600];
                         std::snprintf(row, sizeof(row), "%s,%d,%.4f,%.4f,%.5f,%.5f,%.3f,%.3f,%d,%d,%d,%d,%d,%d,%zu,%zu,%.3f,%.3f", name.c_str(), int(s.empty), s.agreement, back, s.volume_change, s.section_iou, s.section_old,
-                                      s.section_new, s.contours_old, s.contours_new, s.holes_old, s.holes_new, s.shells_old, s.shells_new, s.open_edges_old, s.open_edges_new, is, was);
+                                      s.section_new, s.outlines_old, s.outlines_new, s.holes_old, s.holes_new, s.shells_old, s.shells_new, s.open_edges_old, s.open_edges_new, is, was);
                         rows.push_back(row);
                     }
                     if (!signals)
@@ -225,37 +220,36 @@ TEST_CASE("Corpus: both mechanisms give the reference pieces", "[cut_recipe][cor
                                 if (dev > 0.05)
                                     std::printf("  clearance %s/%s/%s connector %zu: %.3f, manifest %.3f\n", id.c_str(), variant.c_str(), spec["id"].get<std::string>().c_str(), i, clearance[i], want.get<double>());
                             }
-                    const auto           shift   = CR::frame_shift(old_mesh, new_mesh);
-                    const double         fit     = CR::source_fit(shift ? moved(old_mesh, *shift) : old_mesh, new_mesh);
-                    const CR::Assessment verdict = CR::assess(fit, bool(shift), all);
-                    std::string          reasons;
-                    for (const std::string &t : verdict.reasons)
-                        reasons += (reasons.empty() ? "" : "; ") + t;
+                    const double fit = plan.solids.empty() ? 1. : plan.solids.front().fit;
+                    std::string  reasons;
+                    for (const CR::Finding &f : plan.findings)
+                        if (f.level != CR::Level::Silent && reasons.find(CR::to_string(f.reason)) == std::string::npos)
+                            reasons += (reasons.empty() ? "" : "; ") + std::string(CR::to_string(f.reason));
                     if (csv)
                         for (const std::string &row : rows)
                             std::fprintf(csv, "%s,%s,%s,%s,%d,%s,%.4f,%s,\"%s\",%.4f,%.4f,%d,%.4f\n", id.c_str(), variant.c_str(), spec["id"].get<std::string>().c_str(), pair["expected"]["outcome"].get<std::string>().c_str(),
-                                         int(pair["expected"]["ambiguous"].get<bool>()), row.c_str(), fit, verdict.level == CR::Level::Refuse ? "refuse" : verdict.level == CR::Level::Warn ? "warn" : "auto", reasons.c_str(),
-                                         source_agree, source_back, int(CR::rigid_move(fo, fn)), (fn.bb_max - fn.bb_min).norm() / (fo.bb_max - fo.bb_min).norm());
+                                         int(pair["expected"]["ambiguous"].get<bool>()), row.c_str(), fit, plan.level == CR::Level::Silent ? "auto" : CR::to_string(plan.level), reasons.c_str(),
+                                         source_agree, source_back, 0, (fn.bb_max - fn.bb_min).norm() / (fo.bb_max - fo.bb_min).norm());
                 }
             }
     }
     if (csv)
         std::fclose(csv);
-    std::printf("corpus %s: stock cuts of the base open %d of %d | %d pieces | replay bad %d (open %d) | view bad %d (open %d)\n", only ? only : "all", stock_open, stock_pieces, pieces, bad[0], open[0], bad[1], open[1]);
+    std::printf("corpus %s: stock cuts of the base open %d of %d | %d pieces | bad %d (open %d)\n", only ? only : "all", stock_open, stock_pieces, pieces, bad, open);
     std::printf("clearance: %d connectors, largest difference from the manifest %.3f mm, %d beyond 0.05 mm\n", connectors, clearance_dev, clearance_bad);
     CHECK(pieces > 0);
-    CHECK(bad[1] == 0);
+    CHECK(bad == 0);
 }
 
-TEST_CASE("Corpus: a part that moved is noticed, edited or not", "[cut_recipe][corpus_shift]")
+TEST_CASE("Corpus: a part that moved is noticed, edited or not", "[recut][corpus_shift]")
 {
-    const char *root = std::getenv("CUT_RECIPE_CORPUS");
+    const char *root = std::getenv("RECUT_CORPUS");
     if (!root || !*root) {
-        std::printf("skipped: CUT_RECIPE_CORPUS is not set\n");
+        std::printf("skipped: RECUT_CORPUS is not set\n");
         return;
     }
     const std::string dir  = std::string(root) + "/";
-    const char *      only = std::getenv("CUT_RECIPE_CORPUS_BASE");
+    const char *      only = std::getenv("RECUT_CORPUS_BASE");
     std::ifstream     file(dir + "manifest.json");
     REQUIRE(file);
     const json manifest = json::parse(file);
@@ -271,14 +265,14 @@ TEST_CASE("Corpus: a part that moved is noticed, edited or not", "[cut_recipe][c
                 const auto                 shift = CR::frame_shift(old_mesh, now);
                 const Vec3d                want  = by + (id == "v10" ? Vec3d(5., -3., 2.) : Vec3d(0., 0., 0.));
                 std::printf("shift %s %s by %.1f %.1f %.1f: found %d right %d rigid %d fit %.3f tight %.3f\n", base["id"].get<std::string>().c_str(), id.c_str(), by.x(), by.y(), by.z(), int(bool(shift)),
-                            int(shift ? (*shift - want).norm() < 0.06 : want.norm() == 0.), int(CR::rigid_move(CR::fingerprint(old_mesh), CR::fingerprint(now))), CR::source_fit(old_mesh, now),
+                            int(shift ? (*shift - want).norm() < 0.06 : want.norm() == 0.), 0, CR::source_fit(old_mesh, now),
                             CR::surface_agreement(old_mesh, now, 0.05));
             }
         }
     }
 }
 
-TEST_CASE("Time of the steps on a dense mesh", "[cut_recipe][timing]")
+TEST_CASE("Time of the steps on a dense mesh", "[recut][timing]")
 {
     indexed_triangle_set dense = its_make_sphere(40., PI / 200.);
     for (stl_vertex &v : dense.vertices)
@@ -288,25 +282,32 @@ TEST_CASE("Time of the steps on a dense mesh", "[cut_recipe][timing]")
         f();
         return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count();
     };
+    // The top pulled out a little, so that every step has work to do.
+    indexed_triangle_set edited = dense;
+    for (stl_vertex &v : edited.vertices)
+        if (v.z() > 30.f)
+            v.z() += 0.2f * (v.z() - 30.f);
     Project      project;
     ModelObject *object = project.import("dense", { dense });
     CR::CutCall  call;
     call.C          = plane_at({ 7., 1., 2. }, rotation_to(Vec3d(1., .2, .1).normalized()));
     call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
     std::vector<ModelObject *> live;
-    int                        op = -1;
     const double cut = seconds([&] {
         Cut c(object, 0, call.C, call.attributes);
         c.set_offset_for_two_part = true;
         for (const ModelObject *r : c.perform_with_plane())
             live.push_back(project.model.add_object(*r));
     });
-    const double record = seconds([&] { op = CR::record(project.journal, *object, call, live, project.sources); });
-    REQUIRE(op == 0);
-    const LivePiece      piece = live_pieces(project).front();
-    indexed_triangle_set mesh;
-    const double view    = seconds([&] { mesh = CR::apply_view(CR::derive_view(project.journal, 0, piece.output), dense); });
-    const double refresh = seconds([&] { CR::refresh_volume(*piece.volume, std::move(mesh), piece.volume->source.mesh_offset); });
-    const double fit     = seconds([&] { CR::source_fit(dense, dense); });
-    std::printf("%zu facets: cut %.2f s, record with self-check %.2f s, view of one piece %.2f s, refresh %.2f s, fit %.2f s\n", dense.indices.size(), cut, record, view, refresh, fit);
+    CR::RecordResult recorded;
+    CR::RefreshPlan  plan;
+    CR::ApplyResult  applied;
+    const double record = seconds([&] { recorded = CR::record_cut(project.recipe, *object, call, live, project.files); });
+    REQUIRE(recorded);
+    const double planning = seconds([&] { plan = CR::plan_refresh(project.model, project.recipe, { { "dense#0", edited } }); });
+    REQUIRE(plan.can_apply());
+    const double shift = seconds([&] { CR::frame_shift(dense, edited); });
+    const double apply = seconds([&] { applied = CR::apply_refresh(project.model, project.recipe, plan); });
+    REQUIRE(applied.ok);
+    std::printf("%zu facets: cut %.2f s, record %.2f s, plan %.2f s (search for a move %.2f s), apply %.2f s\n", dense.indices.size(), cut, record, planning, shift, apply);
 }
