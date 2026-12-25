@@ -319,6 +319,103 @@ TEST_CASE("What happens when the bodies change", "[recut][split][bodies]")
     }
 }
 
+TEST_CASE("One body is gone and another one is new: is it the same part?", "[recut][split][replaced]")
+{
+    Split      s;
+    const bool objects = GENERATE(false, true);
+    INFO("objects " << objects);
+    if (objects)
+        s.project.split_to_objects(s.object);
+    CR::Options options;
+    options.same_part   = GENERATE(false, true); // that says something about the file, not about its bodies
+    const auto  volumes = [&s] {
+        std::vector<const ModelVolume *> out;
+        for (const ModelObject *o : s.project.model.objects)
+            out.insert(out.end(), o->volumes.begin(), o->volumes.end());
+        return out;
+    };
+    const auto  height  = [&volumes](size_t i) { return volumes()[i]->mesh().bounding_box().size().z(); };
+    const auto  asked   = [&](const CR::RefreshPlan &plan) {
+        CHECK(plan.level == Level::Ask);
+        CHECK(plan.has(Reason::BodyReplaced));
+        CHECK_FALSE(plan.has(Reason::BodyGone));
+        CHECK_FALSE(plan.has(Reason::BodyAdded));
+        CHECK_FALSE(plan.has(Reason::BodyLeftOut));
+        CHECK_FALSE(s.apply(plan, options).ok);
+    };
+    SECTION("they overlap, but not enough to be taken for the same")
+    {
+        // The post is much thicker and off to one side.
+        const auto            now  = all_of({ block(24.), ell(), box({ 78., 10., 0. }, { 120., 60., 50. }) });
+        const CR::RefreshPlan plan = s.plan(now, options);
+        asked(plan);
+        REQUIRE(plan.replaced.size() == 1);
+        CHECK(plan.replaced[0].likely);
+        CHECK(plan.replaced[0].output == 2);
+        CHECK((plan.replaced[0].size_new - Vec3d(42., 50., 50.)).norm() < 1e-3);
+        const CR::Question q = CR::question(plan, s.project.recipe, {});
+        INFO(q.text);
+        CHECK(q.ask == CR::Ask::Replace);
+        CHECK(q.text.find("The new file has no body like this one, but another one: ") != std::string::npos);
+        CHECK(q.text.find("mm before, 42.0 x 50.0 x 50.0 mm now.") != std::string::npos);
+        CHECK(q.text.find("If they are different parts, choose No, delete the old one, and reload again.") != std::string::npos);
+        const CR::RefreshPlan yes = s.plan(now, CR::overridden(options, plan, Level::Ask));
+        CHECK(yes.level == Level::Warn);
+        REQUIRE(s.apply(yes, CR::overridden(options, plan, Level::Ask)).ok);
+        CHECK(volumes().size() == 3);
+        CHECK(height(2) == Approx(50.));
+        // From then on it is that body.
+        const CR::RefreshPlan next = s.plan(all_of({ block(24.), ell(), box({ 78., 10., 0. }, { 120., 60., 55. }) }), options);
+        CHECK_FALSE(next.has(Reason::BodyReplaced));
+        REQUIRE(s.apply(next, options).ok);
+        CHECK(height(2) == Approx(55.));
+    }
+    SECTION("the only ones left, at different places")
+    {
+        const CR::RefreshPlan plan = s.plan(all_of({ block(), ell(), box({ 0., 100., 0. }, { 12., 110., 9. }) }), options);
+        asked(plan);
+        REQUIRE(plan.replaced.size() == 1);
+        CHECK_FALSE(plan.replaced[0].likely);
+    }
+    SECTION("two of each: only those that overlap are pairs")
+    {
+        options.same_part          = true; // else too little of the file is left to know it by
+        const CR::RefreshPlan plan = s.plan(all_of({ block(), box({ 0., 100., 0. }, { 12., 110., 9. }), box({ 78., 10., 0. }, { 120., 60., 50. }) }), options);
+        asked(plan);
+        REQUIRE(plan.replaced.size() == 2);
+        CHECK(plan.replaced[0].output == 1);
+        CHECK_FALSE(plan.replaced[0].likely);
+        CHECK((plan.replaced[0].size_new - Vec3d(12., 10., 9.)).norm() < 1e-3);
+        CHECK(plan.replaced[1].output == 2);
+        CHECK(plan.replaced[1].likely);
+    }
+    SECTION("two new ones, and none is near")
+    {
+        const CR::RefreshPlan plan = s.plan(all_of({ block(), ell(), box({ 0., 100., 0. }, { 12., 110., 9. }), box({ 50., 100., 0. }, { 62., 112., 9. }) }), options);
+        CHECK(plan.replaced.empty());
+        CHECK(plan.has(Reason::BodyGone));
+        CHECK(plan.has(objects ? Reason::BodyLeftOut : Reason::BodyAdded));
+    }
+    SECTION("the caller knows that they are different")
+    {
+        options.pair_bodies        = false;
+        const CR::RefreshPlan plan = s.plan(all_of({ block(), ell(), box({ 78., 10., 0. }, { 120., 60., 50. }) }), options);
+        CHECK(plan.level == Level::Warn);
+        CHECK(plan.has(Reason::BodyGone));
+        CHECK(plan.has(objects ? Reason::BodyLeftOut : Reason::BodyAdded));
+    }
+    SECTION("the user deletes the old part, then the new one is only new")
+    {
+        if (objects)
+            s.project.model.delete_object(size_t(2));
+        else
+            s.object->delete_volume(2);
+        const CR::RefreshPlan plan = s.plan(all_of({ block(), ell(), box({ 78., 10., 0. }, { 120., 60., 50. }) }), options);
+        CHECK_FALSE(plan.has(Reason::BodyReplaced));
+        CHECK(plan.has(objects ? Reason::BodyLeftOut : Reason::BodyAdded));
+    }
+}
+
 TEST_CASE("New bodies of a split part", "[recut][split][added]")
 {
     const auto fresh = [](double z) { return box({ 0., 50., 0. }, { 12., 60., z }); };
@@ -594,6 +691,26 @@ TEST_CASE("Equal bodies of a split without a record", "[recut][split][old]")
         CHECK(r.unsure.size() == 3);
         CHECK(r.marked.size() == 1);
         CHECK(s.parts[1]->part_guid().empty());
+    }
+    SECTION("a number that the file does not have: all numbers are of another file")
+    {
+        for (size_t i = 0; i < 4; ++i)
+            s.parts[i]->set_offset(s.parts[i]->get_offset() + Vec3d(0., 13. * double(i * i), 0.));
+        s.parts[3]->name = "part_5";
+        const CR::SplitParts r = s.adopt();
+        CHECK(r.found == std::vector<ModelVolume *> { s.parts[0] });
+        CHECK(r.unsure.size() == 3);
+    }
+    SECTION("what told which one it is")
+    {
+        using By = CR::MatchedBy;
+        CHECK(s.adopt().by == std::vector<By> { By::Shape, By::Place, By::Place, By::Place });
+        s.recipe = CR::Recipe();
+        for (size_t i = 0; i < 4; ++i) {
+            s.parts[i]->set_part_guid("");
+            s.parts[i]->set_offset(s.parts[i]->get_offset() + Vec3d(0., 13. * double(i * i), 0.));
+        }
+        CHECK(s.adopt().by == std::vector<By> { By::Shape, By::Number, By::Number, By::Number });
     }
     SECTION("two of three equal ones are left, with other names")
     {

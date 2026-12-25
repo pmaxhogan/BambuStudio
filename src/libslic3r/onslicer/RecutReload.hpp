@@ -108,11 +108,12 @@ struct OldPieces
     std::string                      source;  // the name of the file in the recipe
     std::string                      file;    // the same for the user
     std::vector<ModelVolume *>       found;   // in the recipe now
-    std::vector<const ModelVolume *> missing; // selected, or of the same cut, but not made from this file as it is now
+    std::vector<const ModelVolume *> missing; // selected, or of the same cut or name as the others, but not worked out
     std::vector<const ModelVolume *> equal;   // to several bodies of the file, see SplitParts::unsure
     // Not empty: ask. A file that has grown since looks as if a piece had been cut where the part ended before. What tells
     // it from a real cut is the piece on the other side, but the user may have deleted that.
     std::string                      doubt;
+    std::string                      question; // the last line of that: Yes is right, No changes nothing
     std::vector<ModelVolume *>       marked;  // that got a guid
 };
 // Works out how the selected parts were made from this file, and the other parts of the project that lack a file, too:
@@ -134,6 +135,7 @@ enum class Ask {
     Confirm,       // show the text and ask
     Choose,        // the part moved in its file: plan with KeepPlane and with FollowPart, show choice(), and ask which
     Reading,       // an old cut can be read in several ways: show reading_choice(), then use_reading(), and plan again
+    Replace,       // a new body may be a piece whose body is gone: show the text and ask whether it is the same part
     Override,      // refused or in doubt, but the user may insist
     Refuse         // show the text
 };
