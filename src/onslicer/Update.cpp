@@ -197,8 +197,11 @@ public:
             if (!m_findings.asks())
                 out["cuts"].push_back(cut_json(solid));
         out["skipped"] = Json::array();
-        for (const std::string &file : m_cuts.skipped)
+        for (const auto &[file, skipped] : m_cuts.skipped) {
             out["skipped"].push_back(link_and_file(file));
+            out["skipped"].back()["reason"]   = skipped.reason;
+            out["skipped"].back()["readings"] = skipped.readings;
+        }
         out["added"]    = Json::array();
         out["policy"]   = m_policy.to_json();
         out["findings"] = m_findings.json();
@@ -383,7 +386,7 @@ private:
             m_findings.add("cut-record-unreadable", "the record of the cuts is damaged or was written by a newer version");
         else if (!m_cut_files.empty())
             m_cuts = refresh_cuts(m_path, m_project, m_cut_files, m_unrecorded, m_policy, m_findings);
-        const std::set<std::string> &skipped = m_cuts.skipped;
+        const auto &skipped = m_cuts.skipped;
         m_cut_files.erase(std::remove_if(m_cut_files.begin(), m_cut_files.end(), [&](const CutFile &file) { return skipped.count(file.name) > 0; }), m_cut_files.end());
         m_selected_pieces.erase(std::remove_if(m_selected_pieces.begin(), m_selected_pieces.end(), [&](const SelectedPiece &s) { return skipped.count(s.file) > 0; }), m_selected_pieces.end());
 
@@ -1339,7 +1342,7 @@ private:
         }
         if (from_caller && !m_cuts.skipped.empty()) {
             const LinkData before(m_project.zip().has(LinkDataEntry) ? m_project.zip().read(LinkDataEntry) : std::string());
-            for (const std::string &file : m_cuts.skipped)
+            for (const auto &[file, skipped] : m_cuts.skipped)
                 if (const int link = links.find_key(file); link >= 0) {
                     links.restore(link, before);
                     restored = true;

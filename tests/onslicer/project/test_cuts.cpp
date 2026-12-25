@@ -22,6 +22,7 @@ struct Cut2
     bool paint = false;
     bool dowel = true;
     Vec3d at = { 42., 25., 6. }; // in the file
+    bool turned = true; // on the plate, before the cut
     double lost = 0; // mm between the cut and its connectors, as after somebody moved them by hand
 };
 
@@ -62,7 +63,7 @@ std::string make_cut_project(const Folder &folder, const std::string &name, cons
     ModelObject *object            = project.import(File, { mesh });
     object->volumes.front()->name  = File;
     project.files                  = { { how.file_key, mesh } };
-    Transform3d pose               = turned({ 0.50977, 0.89860, -0.76517 }, 2.46246);
+    Transform3d pose               = how.turned ? turned({ 0.50977, 0.89860, -0.76517 }, 2.46246) : Transform3d::Identity();
     pose.translation()             = Vec3d(100., 90., 40.);
     object->instances.front()->set_transformation(Geometry::Transformation(pose));
     Recut::CutCall call;
@@ -239,6 +240,7 @@ TEST_CASE("An old cut with several readings is a question that lists them", "[on
     Cut2         how;
     how.recorded              = false;
     how.dowel                 = false;
+    how.turned                = GENERATE(true, false);
     how.at                    = { 15., 10., 6. };
     const std::string project = make_cut_project(folder, "p.3mf", bar(20.), how);
     const auto        old     = contents(project);
@@ -254,33 +256,62 @@ TEST_CASE("An old cut with several readings is a question that lists them", "[on
     const Json &unsure = result["decision"]["unsure"][0];
     CHECK(unsure["reasons"] == Json::array({ "cut-inferred-ambiguous" }));
     REQUIRE(unsure["readings"].size() == 2);
-    CHECK(unsure["readings"][0]["used"] == true);
+    CHECK(unsure["readings"][0]["n"] == 1);
+    CHECK(unsure["readings"][1]["n"] == 2);
+    CHECK(unsure["readings"][0]["used"] == !how.turned);
     CHECK(unsure["readings"][1]["used"] == false);
-    // One of the two is the real cut. Which one, nobody can tell here: the bar was turned on the plate before.
+    // One of the two is the real cut. After the bar was turned on the plate nobody can tell which one.
     const Vec3d normal = Vec3d(1., 0.1, 0.2).normalized();
-    int         real   = 0;
+    std::vector<bool> real;
     for (const Json &reading : unsure["readings"]) {
         REQUIRE(reading["planes"].size() == 1);
         CHECK(reading["pieces"].size() == 2);
         CHECK(reading["text"].get<std::string>().rfind("cut at ", 0) == 0);
         const Json  &n    = reading["planes"][0]["normal"];
         const double side = Vec3d(n[0], n[1], n[2]).dot(normal);
-        real += std::abs(std::abs(side) - 1.) < 1e-5 && std::abs(side * reading["planes"][0]["offset"].get<double>() - how.at.dot(normal)) < 0.01;
+        real.push_back(std::abs(std::abs(side) - 1.) < 1e-5 && std::abs(side * reading["planes"][0]["offset"].get<double>() - how.at.dot(normal)) < 0.01);
     }
-    CHECK(real == 1);
-    const Json used = unsure["readings"][0]["planes"][0]["offset"];
+    CHECK(real[0] != real[1]);
+    CHECK((how.turned || real[0]));
+    const Json offset = unsure["readings"][0]["planes"][0]["offset"], readings = unsure["readings"];
 
     options.policy.unsure = "skip";
-    result                = update(project, options);
-    CHECK(finding(result, "cut-skipped"));
+    Json skipped          = update(project, options);
+    REQUIRE(finding(skipped, "cut-skipped"));
+    CHECK(skipped["skipped"][0]["reason"] == (how.turned ? "cut-reading-undecided" : "cut-inferred-ambiguous"));
     CHECK(contents(project) == old);
 
     options.policy.unsure = "apply";
     result                = update(project, options);
+    INFO(result.dump(1));
+    if (how.turned) {
+        // No guess: the part stays, and what comes with it is done.
+        CHECK(result["status"] == "unchanged");
+        CHECK(result["level"] == "warn");
+        CHECK(contents(project) == old);
+        REQUIRE(result["skipped"].size() == 1);
+        CHECK(result["skipped"][0]["reason"] == "cut-reading-undecided");
+        CHECK(result["skipped"][0]["readings"] == readings);
+        CHECK(finding(result, "cut-skipped")->at("reason") == "cut-reading-undecided");
+        CHECK_FALSE(finding(result, "cut-inferred-ambiguous"));
+        const Loaded was(project);
+        options.additions = { { folder.stl("cube.stl", block({ 0, 0, 0 }, { 9, 9, 9 })), 1 } };
+        result            = update(project, options);
+        REQUIRE(result["status"] == "written");
+        CHECK(result["skipped"].size() == 1);
+        const Loaded is(project);
+        REQUIRE(is.model.objects.size() == 3);
+        for (size_t o = 0; o < 2; ++o)
+            CHECK(world(is, o) == world(was, o));
+        return;
+    }
     REQUIRE(result["status"] == "written");
+    CHECK(result["skipped"].empty());
     REQUIRE(finding(result, "cut-inferred-ambiguous"));
     CHECK(finding(result, "cut-inferred-ambiguous")->at("level") == "warn");
-    CHECK(std::abs(result["cuts"][0]["planes"][0]["offset_after"].get<double>()) == Approx(std::abs(used.get<double>())).margin(1e-3));
+    CHECK(finding(result, "cut-inferred-ambiguous")->at("reading") == 1);
+    CHECK(finding(result, "cut-inferred-ambiguous")->at("text").get<std::string>().find("It was taken as: cut at ") != std::string::npos);
+    CHECK(std::abs(result["cuts"][0]["planes"][0]["offset_after"].get<double>()) == Approx(std::abs(offset.get<double>())).margin(1e-3));
     {
         const Loaded is(project);
         CHECK(volume_of(is, 0) + volume_of(is, 1) == Approx(std::abs(fingerprint(bar(21.)).volume)).epsilon(1e-4));
@@ -585,7 +616,7 @@ TEST_CASE("A cut part that changed very much is a question", "[onslicer][cuts]")
     if (apply)
         CHECK(answered["skipped"].empty());
     else {
-        CHECK(answered["skipped"] == Json::array({ Json{ { "link", "l_0" }, { "mesh_file", File } } }));
+        CHECK(answered["skipped"] == Json::array({ Json{ { "link", "l_0" }, { "mesh_file", File }, { "reason", "cut-large-change" }, { "readings", Json::array() } } }));
         CHECK(answered["cuts"].empty());
         CHECK(world(is, 0) == world(was, 0));
     }
