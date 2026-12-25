@@ -276,6 +276,10 @@ TEST_CASE("New bodies of a split part", "[recut][split][added]")
             CHECK(plan.has(Reason::BodyAdded));
             CHECK(plan.level == Level::Warn);
             REQUIRE(plan.new_bodies.size() == 1);
+            const std::string text = CR::question(plan, s.project.recipe, {}).text;
+            INFO(text);
+            for (const ModelVolume *v : s.parts) // the object has one name for all of them
+                CHECK(text.find("- " + v->name + ": ") != std::string::npos);
             CHECK(CR::report(plan, s.project.recipe).find(" New parts: " + plan.new_bodies[0].name + ".") != std::string::npos);
             const auto result = s.apply(plan);
             REQUIRE(result.ok);
@@ -294,6 +298,7 @@ TEST_CASE("New bodies of a split part", "[recut][split][added]")
         const auto plan = s.plan(now);
         CHECK(plan.has(Reason::BodyLeftOut));
         CHECK(plan.level == Level::Warn);
+        CHECK(CR::question(plan, s.project.recipe, {}).text.find("not in this project: 1 (12.0 x 10.0 x 9.0 mm).") != std::string::npos);
         REQUIRE(s.apply(plan).ok);
         CHECK(s.project.model.objects.size() == 3);
         CHECK_FALSE(s.plan(all_of({ block(22.), ell(), post(), fresh(9.) })).has(Reason::BodyLeftOut));

@@ -375,12 +375,13 @@ struct Finding
     int         connector { -1 };                               // index in Op::connectors
     double      value { 0. }, limit { 0. };                     // when the reason has a number
     std::string object_name;
+    std::string part_name;                                      // when the object holds several pieces, else empty
 };
 // One live volume. A copied piece has one entry per copy.
 struct PiecePlan
 {
     ObjectID             object_id, volume_id;
-    std::string          object_name;
+    std::string          object_name, part_name;                // the second as in Finding
     int                  solid { -1 };
     int                  op { -1 }, output { -1 };
     int                  generation { -1 };                     // which one the volume shows now

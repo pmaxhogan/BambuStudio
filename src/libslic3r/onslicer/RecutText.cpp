@@ -124,7 +124,7 @@ std::string describe(const Finding &f, const RefreshPlan &plan)
     case Reason::BodyAmbiguous: return "Several equal bodies moved, so it is not clear which one this piece is.";
     case Reason::BodyMoved: return text("The body of this piece moved by %.2f mm within the part.", f.value);
     case Reason::BodyAdded: return text("New separate bodies in the part: %.0f. They are added as parts: ", f.value) + new_bodies(f, plan, true) + ".";
-    case Reason::BodyLeftOut: return text("New separate bodies in the part that are not in this project: %.0f, ", f.value) + new_bodies(f, plan, false) + ".";
+    case Reason::BodyLeftOut: return text("New separate bodies in the part that are not in this project: %.0f ", f.value) + new_bodies(f, plan, false) + ".";
     case Reason::ConnectorSticksOut: return connector + text(" no longer fits, it would stick out by %.1f mm. It is removed from both pieces.", -f.value);
     case Reason::ConnectorNearEdge: return connector + text(" is only %.1f mm from the edge of the part.", f.value);
     }

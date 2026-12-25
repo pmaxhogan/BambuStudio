@@ -161,7 +161,7 @@ PiecesFound find_pieces(const Journal &journal, const std::vector<const ModelVol
 
 static std::string about(const Finding &f, const RefreshPlan &plan, const Recipe &recipe)
 {
-    std::string who = f.object_name;
+    std::string who = f.part_name.empty() ? f.object_name : f.part_name;
     if (who.empty() && f.solid >= 0)
         who = file_name_of(recipe.journal.solids[f.solid].file);
     return (who.empty() ? "" : who + ": ") + describe(f, plan);
@@ -205,7 +205,7 @@ static std::string pieces_of(const RefreshPlan &plan)
 {
     std::vector<std::string> lines;
     for (const PiecePlan &p : plan.pieces)
-        lines.push_back(p.object_name + ": " + size_of(p.current, p.mesh, p.signals.volume_new));
+        lines.push_back((p.part_name.empty() ? p.object_name : p.part_name) + ": " + size_of(p.current, p.mesh, p.signals.volume_new));
     std::string kept, removed;
     for (const ConnectorPlan &c : plan.connectors) {
         std::string &names = c.dropped ? removed : kept;
