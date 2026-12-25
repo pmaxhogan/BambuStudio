@@ -203,13 +203,13 @@ if [ "$FROM_DRAFT" = true ] && [ "$DRAFT" = true ]; then
 fi
 
 # Commit subjects since the previous release, without upstream's own commits. Whole lines,
-# at most 4 KB.
+# at most 4 KB. awk reads to the end: git must not write into a closed pipe.
 exclude=$(git tag --merged "$SHA" --list 'v[0-9]*' | sed 's|^|^refs/tags/|')
 if [ -n "$previous" ] && git rev-parse --verify --quiet "refs/tags/$previous^{commit}" > /dev/null; then
   exclude="$exclude"$'\n'"^refs/tags/$previous"
 fi
-notes=$(git log --format='- %s' "$SHA" --stdin <<< "$exclude" | grep -v '^- Merge ' |
-  awk '{ n += length($0) + 1; if (n > 4000) { print "- ..."; exit } print }' || true)
+notes=$(git log --format='- %s' "$SHA" --stdin <<< "$exclude" |
+  awk 'cut || /^- Merge / { next } { n += length($0) + 1; if (n > 4000) { print "- ..."; cut = 1 } else print }')
 [ -n "$notes" ] || notes="- No changes in the fork's own code."
 
 asset() {

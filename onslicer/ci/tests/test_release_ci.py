@@ -119,8 +119,9 @@ class Case(unittest.TestCase):
             json.dump(self.state, file)
         for name in ("GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY"):
             open(self.env[name], "w").close()
+        # GitHub's runner ignores SIGPIPE too: a write into a closed pipe is an error message there.
         run = subprocess.run(["bash", "onslicer/ci/" + command[0], *command[1:]], cwd=self.work, env={**self.env, **env},
-                             text=True, capture_output=True)
+                             text=True, capture_output=True, restore_signals=False)
         with open(self.state_file) as file:
             self.state = json.load(file)
         self.output = run.stdout + run.stderr
@@ -155,6 +156,22 @@ class Release(Case):
         self.push()
         self.assertEqual(self.release(sha, OLD, 5), 0, self.output)
         self.assertEqual(self.latest(), [f"onslicer-v{OLD}-b5"])
+
+    def test_the_notes_end_after_4_kb(self):
+        for i in range(60):
+            self.git("commit", "-q", "--allow-empty", "-m", f"feat: {i:02} " + "x" * 990)
+        self.git("commit", "-q", "--allow-empty", "-m", "Merge branch 'side'")
+        self.push()
+        self.assertEqual(self.release(self.git("rev-parse", "HEAD"), OLD, 5), 0, self.output)
+        notes = json.loads(re.search(r"^\{\n.*?^\}$", self.output, re.M | re.S).group())["notes"].split("\n")
+        self.assertEqual([line[:10] for line in notes], ["- feat: 59", "- feat: 58", "- feat: 57", "- ..."])
+        self.assertNotRegex(self.output, "(?i)broken pipe")
+
+    def test_no_release_when_the_notes_cannot_be_read(self):
+        self.push()
+        self.break_git("log")
+        self.assertNotEqual(self.release(self.git("rev-parse", "HEAD"), OLD, 5), 0, self.output)
+        self.assertEqual(self.state["releases"], [])
 
     def test_switch_off_makes_a_draft(self):
         self.push()
