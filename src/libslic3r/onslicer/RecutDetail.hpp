@@ -70,6 +70,8 @@ Cell                 faces_in_out(const View &view);  // the planes of a view in
 // its plane. Where a shallow face meets the plane, that shifts the outline along the plane by many times as much.
 constexpr double     AtPlane = 3e-3; // mm
 double               deviation_off_planes(const indexed_triangle_set &a, const indexed_triangle_set &b, const Cell &faces, double at_plane = AtPlane);
+// Is this what the view gives, apart from rounding? Both in the OUT frame.
+bool                 same_piece(const indexed_triangle_set &is, const indexed_triangle_set &want, const View &view);
 
 // ---- Sources and solids --------------------------------------------------------------------
 
