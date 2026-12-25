@@ -80,7 +80,8 @@ UpdateOptions by_guid(const std::string &project, const std::string &stl)
     const Project is(project);
     for (const Object &object : is.objects())
         for (const Part &part : object.parts)
-            out.replacements.push_back({ stl, "guid:" + part.uuid });
+            if (part.type == "normal_part")
+                out.replacements.push_back({ stl, "guid:" + part.uuid });
     REQUIRE_FALSE(out.replacements.empty());
     return out;
 }
@@ -165,19 +166,15 @@ TEST_CASE("A part whose body is gone stays as it is, with a warning", "[onslicer
     CHECK(after[0].size().z() == Approx(24.));
     CHECK(same_box(after[2], before[2]));
     CHECK(update(project, by_guid(project, stl))["status"] == "unchanged");
-    // And back. The record needs the older mesh file to know the body again. Without it the body counts as a new one.
-    const std::string hash = sha256(read_file(project));
-    const Json        back = update(project, by_guid(project, folder.stl(File, all_of({ tall(), flat(), small() }))));
+    // And back. The record needs the older mesh file to know the body again. Without it the body counts as a new one, and
+    // the old part stays beside the new one.
+    const Json back = update(project, by_guid(project, folder.stl(File, all_of({ tall(), flat(), small() }))));
     INFO(back.dump(1));
-    if (back["status"] == "refused") {
-        CHECK(finding_at(back, "cut-body-added", "refuse"));
-        CHECK(sha256(read_file(project)) == hash);
-    } else {
-        REQUIRE(back["status"] == "written");
-        REQUIRE(boxes(project).size() == 3);
-        CHECK(same_box(boxes(project)[0], before[0]));
-        CHECK(same_box(boxes(project)[2], before[2]));
-    }
+    REQUIRE(back["status"] == "written");
+    const auto again = boxes(project);
+    REQUIRE((again.size() == 3 || (again.size() == 4 && finding_at(back, "cut-body-added", "warn"))));
+    CHECK(same_box(again[0], before[0]));
+    CHECK(same_box(again.back(), before[2]));
 }
 
 TEST_CASE("Nothing is written when the only part left has no body any more", "[onslicer][split]")
@@ -191,18 +188,164 @@ TEST_CASE("Nothing is written when the only part left has no body any more", "[o
     CHECK(sha256(read_file(project)) == hash);
 }
 
-TEST_CASE("A new body would be a new part, and that is refused", "[onslicer][split]")
+namespace {
+
+indexed_triangle_set post(double z = 0.) { return RT::box({ 0., 50., z }, { 12., 60., 9. }); }
+
+// The same update by the code of the app, saved by it.
+std::string update_in_app(const Folder &folder, const std::string &project, const indexed_triangle_set &mesh)
+{
+    LoadedProject app(project);
+    Recut::Recipe recipe;
+    REQUIRE(Recut::load_recipe(app.model, recipe) != Recut::LoadStatus::Unreadable);
+    const Recut::RefreshPlan plan = Recut::plan_refresh(app.model, recipe, { { File, mesh } }, {});
+    REQUIRE(plan.can_apply());
+    REQUIRE(Recut::apply_refresh(app.model, recipe, plan).ok);
+    REQUIRE(Recut::save_recipe(app.model, recipe).ok);
+    return save(app.model, folder.file("app.3mf"));
+}
+
+// What matters of each part, without the guids of new ones.
+std::vector<std::string> parts_in(const std::string &path)
+{
+    const LoadedProject      project(path);
+    std::vector<std::string> out;
+    const auto               numbers = [](const Transform3d &m) {
+        std::string text;
+        char        number[32];
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 4; ++c) {
+                std::snprintf(number, sizeof(number), "%.3f ", std::round(m(r, c) * 1000.) / 1000. + 0.);
+                text += number;
+            }
+        return text;
+    };
+    for (const ModelObject *object : project.model.objects)
+        for (const ModelVolume *volume : object->volumes) {
+            std::string text = object->name + " " + volume->name + " " + ModelVolume::type_to_string(volume->type()) + " " + std::to_string(volume->mesh().its.indices.size()) + " places " +
+                               numbers(object->instances.front()->get_matrix() * volume->get_matrix());
+            for (const std::string &key : volume->config.keys())
+                text += key + "=" + volume->config.opt_serialize(key) + " ";
+            out.push_back(text);
+        }
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("A new body becomes a new part, as in the app", "[onslicer][split]")
+{
+    const Folder folder;
+    std::string  project = make_split_project(folder, How::Parts);
+    if (GENERATE(false, true)) {
+        // Turned, stretched, with settings and places of their own in the assembly view, two copies, and a modifier.
+        LoadedProject app(project);
+        ModelObject  &object = *app.model.objects.front();
+        const auto    turned = Eigen::AngleAxisd(0.4, Vec3d::UnitZ());
+        for (ModelVolume *volume : object.volumes) {
+            volume->set_transformation(Transform3d(Eigen::Translation3d(3., 4., 0.) * turned * Eigen::Scaling(1.5)) * volume->get_matrix());
+            volume->config.set("extruder", 2);
+            volume->config.set("wall_loops", 5);
+            volume->set_assemble_from_transform(Transform3d(Eigen::Translation3d(7., 8., 9.)) * volume->get_matrix());
+        }
+        object.add_volume(TriangleMesh(RT::box({ 0., 0., 0. }, { 5., 5., 5. })), ModelVolumeType::PARAMETER_MODIFIER)->name = "modifier";
+        object.instances.front()->set_transformation(Geometry::Transformation(Transform3d(Eigen::Translation3d(60., 40., 0.) * Eigen::AngleAxisd(1.1, Vec3d::UnitZ()))));
+        project = save(app.model, folder.file("turned.3mf"));
+    }
+    const indexed_triangle_set mesh = all_of({ tall(24.), flat(), small(), post() });
+    const std::string          app  = update_in_app(folder, project, mesh), stl = folder.stl(File, mesh);
+    const size_t               was  = boxes(project).size();
+    const Json                 result = update(project, by_guid(project, stl));
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    CHECK(finding_at(result, "cut-body-added", "warn"));
+    REQUIRE(result["new_parts"].size() == 1);
+    CHECK(result["new_parts"][0]["part"] == was);
+    CHECK(result["new_parts"][0]["name"] == File + "_4");
+    CHECK(parts_in(project) == parts_in(app));
+
+    {
+        // In the assembly view the bodies of the file lie to each other as they do on the plate. The app does not do that yet.
+        const LoadedProject   loaded(project);
+        const ModelVolumePtrs &volumes = loaded.model.objects.front()->volumes;
+        const auto             between = [](const Transform3d &a, const Transform3d &b) { return Transform3d(a.inverse() * b); };
+        for (const ModelVolume *volume : { volumes[1], volumes[2], volumes.back() })
+            CHECK(between(volumes[0]->get_matrix(), volume->get_matrix()).isApprox(between(volumes[0]->get_assemble_transformation().get_matrix(), volume->get_assemble_transformation().get_matrix()), 1e-4));
+    }
+
+    const Project is(project);
+    REQUIRE(is.objects().front().parts.size() == was + 1);
+    CHECK(is.objects().front().parts.back().uuid == result["new_parts"][0]["guid"]);
+    CHECK(is.objects().front().parts.back().mesh.entry == result["new_parts"][0]["mesh_entry"]);
+
+    // From now on it is a part like the others.
+    CHECK(update(project, by_guid(project, stl))["status"] == "unchanged");
+    const auto before = boxes(project);
+    const Json next   = update(project, by_guid(project, folder.stl(File, all_of({ tall(24.), flat(), small(), post(-1.) }))));
+    INFO(next.dump(1));
+    REQUIRE(next["status"] == "written");
+    CHECK(next["new_parts"].empty());
+    CHECK(boxes(project).size() == was + 1);
+    CHECK(boxes(project).back().size().z() == Approx(before.back().size().z() * 10. / 9.));
+}
+
+TEST_CASE("A new body that reaches lower lifts the object onto the bed", "[onslicer][split]")
+{
+    const Folder      folder;
+    const std::string project = make_split_project(folder, How::Parts);
+    const auto        before  = boxes(project);
+    const Json        result  = update(project, by_guid(project, folder.stl(File, all_of({ tall(), flat(), small(), post(-4.) }))));
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    const auto after = boxes(project);
+    REQUIRE(after.size() == 4);
+    CHECK(after[3].min.z() == Approx(0.).margin(1e-3));
+    CHECK(after[0].min.z() == Approx(before[0].min.z() + 4.));
+    CHECK(result["objects"][0]["raised"][0].get<double>() == Approx(4.));
+}
+
+TEST_CASE("Two objects with the same split both get the new body, next to other new parts", "[onslicer][split]")
+{
+    const Folder folder;
+    std::string  project = make_split_project(folder, How::Parts);
+    {
+        LoadedProject app(project);
+        ModelObject  *copy = app.model.add_object(*app.model.objects.front());
+        copy->instances.front()->set_offset(Vec3d(50., 130., 0.));
+        project = save(app.model, folder.file("two.3mf"));
+    }
+    UpdateOptions options = by_guid(project, folder.stl(File, all_of({ tall(24.), flat(), small(), post(), RT::box({ 40., 40., 0. }, { 50., 50., 5. }) })));
+    options.additions.push_back({ folder.stl("other.stl", RT::box({ 0., 0., 0. }, { 10., 10., 10. })), 1 });
+    const Json result = update(project, options);
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    CHECK(result["new_parts"].size() == 4);
+    CHECK(result["added"].size() == 1);
+    const Project is(project);
+    REQUIRE(is.objects().size() == 3);
+    std::set<std::string> guids;
+    for (size_t o = 0; o < 2; ++o) {
+        REQUIRE(is.objects()[o].parts.size() == 5);
+        for (size_t p = 3; p < 5; ++p) {
+            guids.insert(is.objects()[o].parts[p].uuid);
+            CHECK(is.users(is.objects()[o].parts[p].mesh) == 2);
+        }
+    }
+    CHECK(guids.size() == 2);
+}
+
+TEST_CASE("New bodies can be refused", "[onslicer][split]")
 {
     const Folder      folder;
     const std::string project = make_split_project(folder, How::Parts), hash = sha256(read_file(project));
-    UpdateOptions     options = by_guid(project, folder.stl(File, all_of({ tall(24.), flat(), small(), RT::box({ 0., 50., 0. }, { 12., 60., 9. }) })));
-    const Json        result  = update(project, options);
+    UpdateOptions     options = by_guid(project, folder.stl(File, all_of({ tall(24.), flat(), small(), post() })));
+    options.policy.apply("levels.cut-body-added", "refuse");
+    const Json result = update(project, options);
     INFO(result.dump(1));
     CHECK(result["status"] == "refused");
-    REQUIRE(finding_at(result, "cut-body-added", "refuse"));
-    CHECK((*finding(result, "cut-body-added"))["text"].get<std::string>().find("update this project in the app") != std::string::npos);
+    CHECK(finding_at(result, "cut-body-added", "refuse"));
+    CHECK(result["new_parts"].empty());
     CHECK(sha256(read_file(project)) == hash);
-    CHECK_THROWS_WITH(options.policy.apply("levels.cut-body-added", "warn"), Catch::Contains("has to stay at refuse"));
 }
 
 TEST_CASE("Objects of a split follow in their places, and a new body is only told", "[onslicer][split]")

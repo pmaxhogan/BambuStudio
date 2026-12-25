@@ -86,7 +86,7 @@ void Policy::apply(const Json &values)
                 if (code == "project-open" && levels[code] != "refuse")
                     throw Error("an open project is never changed, project-open has to stay at refuse");
                 for (const Recut::Reason reason : cut_reasons())
-                    if (cut_code(reason) == code && (!Recut::can_override(reason) || reason == Recut::Reason::BodyAdded) && levels[code] != "refuse")
+                    if (cut_code(reason) == code && !Recut::can_override(reason) && levels[code] != "refuse")
                         throw Error("there is no way to go on after " + code + ", it has to stay at refuse");
             }
         } else
@@ -179,7 +179,6 @@ const std::map<std::string, std::string> &Findings::default_levels()
             out[cut_code(reason)]    = level == Recut::Level::Refuse ? "refuse" : level == Recut::Level::Warn ? "warn" : "info";
         }
         out[cut_code(Recut::Reason::PartMoved)] = "info"; // like moved-in-file
-        out[cut_code(Recut::Reason::BodyAdded)] = "refuse"; // see options_of()
         // See Policy::unsure; somebody has decided.
         for (const Recut::Reason reason : { Recut::Reason::LargeChange, Recut::Reason::InferredAmbiguous })
             out[cut_code(reason)] = "warn";
