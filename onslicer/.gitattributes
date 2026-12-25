@@ -1,0 +1,4 @@
+# Only for this folder. A root .gitattributes would renormalize upstream's files.
+* text=auto eol=lf
+# Every branch appends rows to this table. Keep the rows of both sides.
+HOOKS.md merge=union
