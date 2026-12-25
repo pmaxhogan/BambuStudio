@@ -6,6 +6,7 @@ set_property(TARGET onslicer_roundtrip PROPERTY FOLDER "tests")
 # Headless project tool, on projects that the tests make themselves.
 add_executable(onslicer_project_tests
     ../../libslic3r/cut_mesh_catch_main.cpp
+    cli.hpp
     fixtures.hpp
     test_add.cpp
     test_basics.cpp
