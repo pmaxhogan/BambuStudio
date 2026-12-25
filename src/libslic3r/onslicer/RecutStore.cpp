@@ -232,8 +232,11 @@ static bool is_same_volume(const ModelVolume &a, const ModelVolume &b)
 {
     // Undo can give back another copy of the same mesh.
     const auto same_mesh = [&] { return a.mesh_ptr() == b.mesh_ptr() || (a.mesh().its.vertices == b.mesh().its.vertices && a.mesh().its.indices == b.mesh().its.indices); };
-    return a.type() == b.type() && a.get_matrix().isApprox(b.get_matrix(), 1e-9) && a.config == b.config && a.supported_facets.equals(b.supported_facets) &&
-           a.seam_facets.equals(b.seam_facets) && a.mmu_segmentation_facets.equals(b.mmu_segmentation_facets) && a.fuzzy_skin_facets.equals(b.fuzzy_skin_facets) && same_mesh();
+    // Print takes over the settings and the paint of these only.
+    const bool has_settings = a.is_model_part() || a.is_modifier();
+    return a.type() == b.type() && a.get_matrix().isApprox(b.get_matrix(), 1e-9) &&
+           (!has_settings || (a.config == b.config && a.supported_facets.equals(b.supported_facets) && a.seam_facets.equals(b.seam_facets) &&
+                              a.mmu_segmentation_facets.equals(b.mmu_segmentation_facets) && a.fuzzy_skin_facets.equals(b.fuzzy_skin_facets))) && same_mesh();
 }
 static bool is_same_object(const ModelObject &a, const ModelObject &b)
 {
@@ -241,11 +244,26 @@ static bool is_same_object(const ModelObject &a, const ModelObject &b)
            std::equal(a.volumes.begin(), a.volumes.end(), b.volumes.begin(), b.volumes.end(), [](const ModelVolume *v, const ModelVolume *w) { return is_same_volume(*v, *w); });
 }
 
-bool is_as_sliced(const Model &sliced, const std::set<ObjectID> &printed, const Model &now, const std::set<std::pair<int, int>> &on_plate)
+bool is_as_sliced(const Model &sliced, const std::set<ObjectID> &printed, const Model &now, const std::set<std::pair<int, int>> &on_plate, const Vec2d &stride)
 {
     if (sliced.objects.empty())
         return true;
-    std::set<ObjectID> objects, copies;
+    std::set<ObjectID>   objects, copies;
+    // What was on this plate and still is, but whole plates further, went with the plate.
+    std::optional<Vec3d> went;
+    auto                 is_same_place = [&](const ModelInstance &was, const ModelInstance &is) {
+        Transform3d back = is.get_matrix();
+        Vec3d       by   = back.translation() - was.get_matrix().translation();
+        for (int axis = 0; axis < 3; ++axis) {
+            const double whole = axis < 2 && stride[axis] > 0. ? std::round(by[axis] / stride[axis]) * stride[axis] : 0.;
+            by[axis]           = whole;
+        }
+        if (went && !close_abs(*went, by, 1e-6))
+            return false;
+        went = by;
+        back.translation() -= by;
+        return back.isApprox(was.get_matrix(), 1e-9);
+    };
     for (const auto &[o, i] : on_plate) {
         if (o < 0 || size_t(o) >= now.objects.size() || i < 0 || size_t(i) >= now.objects[o]->instances.size())
             return false;
@@ -254,7 +272,7 @@ bool is_as_sliced(const Model &sliced, const std::set<ObjectID> &printed, const 
         const auto was = std::find_if(sliced.objects.begin(), sliced.objects.end(), [&object](const ModelObject *x) { return x->id() == object.id(); });
         if (was == sliced.objects.end())
             return false;
-        if (std::none_of((*was)->instances.begin(), (*was)->instances.end(), [&instance](const ModelInstance *x) { return x->id() == instance.id() && x->printable == instance.printable && x->get_matrix().isApprox(instance.get_matrix(), 1e-9); }))
+        if (std::none_of((*was)->instances.begin(), (*was)->instances.end(), [&](const ModelInstance *x) { return x->id() == instance.id() && x->printable == instance.printable && is_same_place(*x, instance); }))
             return false;
         if (objects.insert(object.id()).second && !is_same_object(object, **was))
             return false;

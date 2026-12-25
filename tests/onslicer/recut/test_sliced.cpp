@@ -156,6 +156,32 @@ TEST_CASE("A plate stays sliced as long as its own parts are the same", "[recut]
         second.printable = true;
         CHECK_FALSE(plates.same(without));
     }
+    SECTION("the plate is at another place on the screen")
+    {
+        const Vec2d stride(120., 130.);
+        const auto  same = [&] { return CR::is_as_sliced(sliced, plates.printed, model, plates.on_plate, stride); };
+        CHECK(same());
+        for (size_t i : { 0, 1 })
+            model.objects[i]->instances[0]->set_offset(model.objects[i]->instances[0]->get_offset() + Vec3d(120., -260., 0.));
+        CHECK(same());
+        CHECK_FALSE(plates.same(sliced)); // without the size of the plates nobody knows
+        // One of them moved on it.
+        first.instances[0]->set_offset(first.instances[0]->get_offset() + Vec3d(1., 0., 0.));
+        CHECK_FALSE(same());
+        first.instances[0]->set_offset(first.instances[0]->get_offset() + Vec3d(119., 0., 0.)); // now one plate further than the other
+        CHECK_FALSE(same());
+    }
+    SECTION("the settings and paint of a blocker do not count, those of a modifier do")
+    {
+        ModelVolume &blocker = *first.add_volume(TriangleMesh(box(Vec3d::Zero(), Vec3d::Ones())));
+        for (const ModelVolumeType type : { ModelVolumeType::SUPPORT_BLOCKER, ModelVolumeType::SUPPORT_ENFORCER, ModelVolumeType::NEGATIVE_VOLUME, ModelVolumeType::PARAMETER_MODIFIER }) {
+            blocker.set_type(type);
+            const Model with = model;
+            blocker.config.set("extruder", 3);
+            CHECK(plates.same(with) == (type != ModelVolumeType::PARAMETER_MODIFIER));
+            blocker.config.erase("extruder");
+        }
+    }
     SECTION("a change on another plate does not count")
     {
         model.objects[2]->volumes[0]->set_mesh(TriangleMesh(box(Vec3d::Zero(), Vec3d::Ones())));

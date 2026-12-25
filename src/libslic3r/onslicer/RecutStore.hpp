@@ -33,8 +33,9 @@ bool   restore_project_state(Model &model, const ProjectState *state);
 // After undo or redo: is what is on a plate still what it was sliced from? `sliced` is the copy of the model
 // that Print keeps, `printed` are the instances in its G-code, and `on_plate` are object and instance numbers in `now`.
 // Shapes, places, paint and the settings of the parts count, those of the whole project do not. True when the plate was
-// not sliced since the project was opened.
-bool is_as_sliced(const Model &sliced, const std::set<ObjectID> &printed, const Model &now, const std::set<std::pair<int, int>> &on_plate);
+// not sliced since the project was opened. `stride`: from one plate to the next. Plates move when others come or go.
+bool is_as_sliced(const Model &sliced, const std::set<ObjectID> &printed, const Model &now, const std::set<std::pair<int, int>> &on_plate,
+                  const Vec2d &stride = Vec2d::Zero());
 
 // Before the project is saved: removes the mesh files that nothing in it needs, which are older versions and those of
 // links that are gone. A file with the name of a part that has no link stays. The number of removed files.
