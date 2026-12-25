@@ -1,0 +1,149 @@
+// Connectors next to a refreshed solid. ModelObject::apply_cut_connectors() and Cut are headless; the
+// few lines the gizmo runs before them are copied in prepare_connectors().
+#include "cut_recipe_utils.hpp"
+
+#include <cstdio>
+
+using namespace CutRecipeTest;
+namespace CR = Slic3r::CutRecipe;
+
+namespace {
+
+struct ConnectorState { std::string object, name; ModelVolumeType type; Transform3d matrix; std::vector<Vec3d> points; };
+
+// Connector volumes in the object frame of their piece.
+std::vector<ConnectorState> connector_volumes(const std::vector<ModelObject *> &objects)
+{
+    std::vector<ConnectorState> out;
+    for (const ModelObject *o : objects)
+        for (const ModelVolume *v : o->volumes)
+            if (!is_solid(*v))
+                out.push_back({ o->name, v->name, v->type(), v->get_matrix(), mapped_vertices(v->mesh().its, v->get_matrix()) });
+    return out;
+}
+
+double difference(const std::vector<ConnectorState> &a, const std::vector<ConnectorState> &b)
+{
+    if (a.size() != b.size())
+        return 1e9;
+    double dev = 0.;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (a[i].object != b[i].object || a[i].name != b[i].name || a[i].type != b[i].type || a[i].points.size() != b[i].points.size())
+            return 1e9;
+        for (size_t k = 0; k < a[i].points.size(); ++k)
+            dev = std::max(dev, (a[i].points[k] - b[i].points[k]).norm());
+    }
+    return dev;
+}
+
+} // namespace
+
+TEST_CASE("Connectors stay in place when the solid next to them is refreshed", "[cut_recipe][connectors]")
+{
+    const indexed_triangle_set old_mesh = box({ 0., 0., 0. }, { 60., 40., 20. });
+    const indexed_triangle_set new_mesh = box({ 0., -3., 0. }, { 66., 40., 23. }) + box({ 50., 30., 10. }, { 58., 38., 30. });
+    double regenerated = 0., regenerated_new = 0., moved_by_view = 0., off_axis = 0., solid_dev = 0.;
+    int    volumes = 0;
+    for (uint64_t seed = 0; seed < 40; ++seed) {
+        INFO("seed " << seed);
+        Rng          rng(seed);
+        Project      project;
+        ModelObject *object = project.import("part", { old_mesh });
+        Transform3d  pose   = seed % 4 ? rng.rotation() : Transform3d(Transform3d::Identity());
+        pose.translation()  = Vec3d(100., 80., 12.);
+        object->instances.front()->set_transformation(Geometry::Transformation(pose));
+        const Transform3d to_cut = without_offset(pose); // import() keeps OBJ equal to CAD
+        const Transform3d tilt   = rotation_to(Vec3d(1., rng.uniform(-.2, .2), rng.uniform(-.2, .2)).normalized());
+        CR::CutCall       call;
+        call.C          = plane_at(to_cut * Vec3d(30., 20., 10.), to_cut * tilt);
+        call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower | Attr::CreateDowels;
+        for (Attr a : { Attr::FlipUpper, Attr::FlipLower, Attr::PlaceOnCutUpper, Attr::PlaceOnCutLower })
+            if (rng.chance(.4))
+                call.attributes = call.attributes | a;
+        call.connectors = { connector(CutConnectorType::Plug, call.C * Vec3d(0., -9., 0.), 3., 6., 0.1),
+                            connector(CutConnectorType::Dowel, call.C * Vec3d(0., 9., 0.), 2.5, 5., 0.15) };
+        prepare_connectors(*object, call.connectors, call.C);
+
+        int        op   = -1;
+        const auto live = project.cut(object, call, op);
+        REQUIRE(op == 0);
+        REQUIRE(live.size() == 3); // two pieces and the dowel
+        const auto before = connector_volumes(live);
+        volumes += int(before.size());
+
+        // The axis of every connector in a piece goes through the recorded point.
+        for (const ModelObject *o : { live[0], live[1] })
+            for (const ModelVolume *v : o->volumes)
+                if (!is_solid(*v)) {
+                    double best = 1e9;
+                    for (const CR::ConnectorDef &d : project.journal.ops[0].connectors) {
+                        Vec3d local = call.C.inverse() * (v->get_matrix() * v->mesh().bounding_box().center()) - call.C.inverse() * d.pos;
+                        local.z()   = 0.;
+                        best        = std::min(best, local.norm());
+                    }
+                    off_axis = std::max(off_axis, best);
+                }
+
+        // Built again from the record alone, by the upstream code, on the old and on the new mesh.
+        auto regenerate = [&](const indexed_triangle_set &mesh, Model &model) {
+            const CR::Op &r = project.journal.ops[0];
+            ModelObject * o = model.add_object();
+            o->name         = "part";
+            ModelVolume *v  = o->add_volume(TriangleMesh(mesh));
+            v->set_transformation(r.inputs[0].X * Geometry::translation_transform(v->source.mesh_offset));
+            o->add_instance()->set_transformation(Geometry::Transformation(r.I0));
+            prepare_connectors(*o, r.connectors, r.C);
+            Cut cut(o, 0, r.C, r.attributes);
+            std::vector<ModelObject *> out;
+            for (const ModelObject *result : cut.perform_with_plane())
+                out.push_back(model.add_object(*result));
+            return out;
+        };
+        Model model_old, model_new;
+        const auto again = regenerate(old_mesh, model_old), fresh = regenerate(new_mesh, model_new);
+        regenerated     = std::max(regenerated, difference(before, connector_volumes(again)));
+        regenerated_new = std::max(regenerated_new, difference(before, connector_volumes(fresh)));
+
+        // The refresh leaves them alone, and gives the same solid as a new cut of the new mesh.
+        for (const LivePiece &p : live_pieces(project))
+            CR::refresh_volume(*p.volume, CR::apply_view(CR::derive_view(project.journal, 0, p.output), new_mesh), p.volume->source.mesh_offset);
+        moved_by_view = std::max(moved_by_view, difference(before, connector_volumes(live)));
+        for (int i = 0; i < 2; ++i) {
+            auto solid = [](const ModelObject &o) {
+                for (const ModelVolume *v : o.volumes)
+                    if (is_solid(*v)) {
+                        indexed_triangle_set its = v->mesh().its;
+                        its_transform(its, v->get_matrix());
+                        return its;
+                    }
+                return indexed_triangle_set();
+            };
+            solid_dev = std::max(solid_dev, CR::compare(solid(*live[i]), solid(*fresh[i])).max_dev);
+        }
+    }
+    std::printf("\nconnectors: %d volumes, off axis %.1e, regenerated on old mesh %.1e, on new mesh %.1e, moved by refresh %.1e, refreshed solid vs new cut %.1e mm\n", volumes, off_axis, regenerated,
+                regenerated_new, moved_by_view, solid_dev);
+    CHECK(volumes == 40 * 5);
+    CHECK(off_axis < 1e-4);
+    CHECK(regenerated < 1e-4);
+    CHECK(regenerated_new < 1e-4);
+    CHECK(moved_by_view == 0.);
+    CHECK(solid_dev < 1e-3);
+}
+
+TEST_CASE("Connector fit follows the changed section", "[cut_recipe][connectors]")
+{
+    CR::Op op;
+    op.C = plane_at({ 30., 0., 0. }, rotation_to(Vec3d::UnitX()));
+    const CR::ConnectorDef plug = connector(CutConnectorType::Plug, { 30., 12., 10. }, 3., 6., 0.1);
+    auto fit = [&](double width, double length) { return CR::check_connector(plug, op, true, box({ 30., 0., 0. }, { 30. + length, width, 20. })); };
+    // The axis is 12 mm from one side and 10 mm from top and bottom; the radius is 3 mm.
+    CHECK(fit(40., 30.).on_plane == Approx(7.).margin(1e-3));
+    CHECK(fit(17., 30.).on_plane == Approx(2.).margin(1e-3));
+    CHECK(fit(13., 30.).on_plane == Approx(-2.).margin(1e-3));
+    CHECK(fit(11., 30.).on_plane == Approx(-4.).margin(1e-3));
+    CHECK(fit(40., 30.).along_depth == Approx(7.).margin(1e-3));
+    CHECK(fit(40., 4.).along_depth < 0.); // the piece is shorter than the plug
+    // On the lower side a plug needs only the face it stands on.
+    CHECK(CR::check_connector(plug, op, false, box({ 28., 0., 0. }, { 30., 40., 20. })).along_depth == Approx(7.).margin(1e-3));
+}
