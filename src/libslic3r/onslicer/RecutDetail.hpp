@@ -100,7 +100,6 @@ std::string            content_id(const indexed_triangle_set &its);
 // Binary STL that keeps facet order and coordinates, so that the content id stays the same.
 bool                   write_solid(const std::string &path, const indexed_triangle_set &its);
 std::optional<indexed_triangle_set> read_solid(const std::string &path);
-extern const char *const MetadataKey;
 extern const char *const SidecarFolder;
 
 // ---- Record-time check ---------------------------------------------------------------------
