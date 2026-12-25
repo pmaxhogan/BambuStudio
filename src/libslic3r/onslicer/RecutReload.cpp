@@ -1,5 +1,6 @@
 // Around the plan: files, selections and texts.
 #include "RecutReload.hpp"
+#include "OpenedFiles.hpp"
 #include "RecutDetail.hpp"
 
 #include <boost/algorithm/string/predicate.hpp>
@@ -67,8 +68,6 @@ CutSources sources_at_cut(const ModelObject &before, const std::function<std::st
         std::string path;
         if (find_file)
             path = find_file(input_file);
-        else if (boost::system::error_code ec; boost::filesystem::is_regular_file(input_file, ec))
-            path = input_file;
 
         std::string name = source_name(input_file);
         for (int n = 2; ; ++n) {
@@ -111,16 +110,23 @@ bool is_beside(const std::string &project_file, const std::string &path)
 
 SourcePath find_source_file(const std::string &project_file, const std::string &source, const std::string &remembered, const Journal &journal)
 {
-    const std::string name = file_name_of(source);
+    const std::string name = is_file_name(source) ? file_name_of(source) : std::string();
     const bool        twin = std::any_of(journal.solids.begin(), journal.solids.end(), [&](const Solid &s) { return s.file != source && file_name_of(s.file) == name; });
     if (twin && is_full_path_of_file(remembered))
         return { remembered, is_beside(project_file, remembered) };
     if (!project_file.empty() && !name.empty())
-        if (const std::string path = (boost::filesystem::path(project_file).parent_path() / name).string(); is_full_path_of_file(path))
+        if (const std::string path = (boost::filesystem::path(project_file).parent_path() / name).string(); is_full_path_of_file(path) && is_beside(project_file, path))
             return { path, true };
     if (is_full_path_of_file(remembered))
         return { remembered, is_beside(project_file, remembered) };
     return {};
+}
+
+std::string file_of_part(const std::string &input_file, const std::string &project_file, const std::map<std::string, std::string> &known)
+{
+    // The order matters: to look at a path on a server contacts it.
+    const bool ours = was_opened(input_file) || std::any_of(known.begin(), known.end(), [&input_file](const auto &k) { return k.second == input_file; });
+    return ours && is_full_path_of_file(input_file) ? input_file : find_source_file(project_file, source_name(input_file)).path;
 }
 
 // ---- Pieces --------------------------------------------------------------------------------

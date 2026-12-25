@@ -54,7 +54,7 @@ struct App
         CR::CutCall call;
         call.C          = plane_at(Vec3d(0., 0., z), Rng(3).rotation());
         call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
-        sources         = CR::sources_at_cut(*object, {}, known);
+        sources         = CR::sources_at_cut(*object, [&known](const std::string &file) { return CR::file_of_part(file, "", known); }, known);
         Cut             tool(object, 0, call.C, call.attributes);
         ModelObjectPtrs live;
         for (const ModelObject *r : tool.perform_with_plane())
