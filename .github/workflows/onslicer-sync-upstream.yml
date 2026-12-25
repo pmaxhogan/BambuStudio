@@ -171,7 +171,8 @@ jobs:
   report:
     name: Tracking issue
     needs: [mirror, prepare, build, land, release]
-    if: always()
+    # Not always(): GitHub does not cancel such a job, and lost-runner.sh cancels the run.
+    if: "!cancelled()"
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
