@@ -26,6 +26,7 @@ const char *to_string(Reason reason)
     case Reason::AnchorUndecided: return "anchor-undecided";
     case Reason::InferredCut: return "inferred-cut";
     case Reason::InferredAmbiguous: return "inferred-ambiguous";
+    case Reason::ReadingChosen: return "reading-chosen";
     case Reason::StockCutBroken: return "stock-cut-broken";
     case Reason::AnotherPart: return "another-part";
     case Reason::LargeChange: return "large-change";
@@ -34,6 +35,7 @@ const char *to_string(Reason reason)
     case Reason::PartGrew: return "part-grew";
     case Reason::NewBodies: return "new-bodies";
     case Reason::BodyMissing: return "body-missing";
+    case Reason::BodyNotFound: return "body-not-found";
     case Reason::SourceNotClosed: return "source-not-closed";
     case Reason::OldSourceMissing: return "old-source-missing";
     case Reason::PieceEdited: return "piece-edited";
@@ -56,6 +58,7 @@ Level default_level(Reason reason)
     switch (reason) {
     case Reason::Unchanged:
     case Reason::PartGrew:
+    case Reason::ReadingChosen:
     case Reason::StockCutBroken: return Level::Silent;
     case Reason::AnchorUndecided:
     case Reason::InferredCut:
@@ -73,6 +76,7 @@ Level default_level(Reason reason)
     case Reason::VolumeChanged:
     case Reason::ConnectorSticksOut:
     case Reason::ConnectorNearEdge: return Level::Warn;
+    case Reason::InferredAmbiguous:
     case Reason::LargeChange: return Level::Ask;
     default: return Level::Refuse;
     }
@@ -81,7 +85,7 @@ Level default_level(Reason reason)
 bool can_override(Reason reason)
 {
     // The others leave no mesh to put in, or no known place to put it.
-    return default_level(reason) != Level::Refuse || reason == Reason::AnotherPart || reason == Reason::InferredAmbiguous;
+    return default_level(reason) != Level::Refuse || reason == Reason::AnotherPart;
 }
 
 // ---- Journal text --------------------------------------------------------------------------
@@ -144,6 +148,14 @@ std::string to_json(const Journal &journal)
         json j = { { "mode", op.mode == Mode::Planar ? "planar" : op.mode == Mode::Groove ? "groove" : "unsupported" },
                    { "anchor", op.anchor == Anchor::Absolute ? "absolute" : op.anchor == Anchor::Ask ? "ask" : "proportional" }, { "notes", notes }, { "attributes", attributes }, { "I0", to_j(op.I0) }, { "C", to_j(op.C) },
                    { "inputs", inputs }, { "outputs", outputs }, { "connectors", connectors } };
+        for (const Reading &r : op.readings) {
+            json planes = json::array();
+            for (const HalfSpace &h : r.planes)
+                planes.push_back({ h.n.x(), h.n.y(), h.n.z(), h.d, h.upper });
+            j["readings"].push_back({ { "planes", planes }, { "ways", r.ways }, { "turn", r.turn }, { "matched", r.matched } });
+            if (r.M)
+                j["readings"].back()["M"] = to_j(*r.M);
+        }
         if (op.mode == Mode::Groove) {
             j["rotation"] = to_j(op.rotation_m);
             j["groove"]   = { { "depth", op.groove.depth }, { "width", op.groove.width }, { "flaps_angle", op.groove.flaps_angle }, { "angle", op.groove.angle },
@@ -205,6 +217,16 @@ std::optional<Journal> from_json(const std::string &text)
                 for (int reason = 0; reason <= int(Reason::ConnectorNearEdge); ++reason)
                     if (n.get<std::string>() == to_string(Reason(reason)))
                         op.notes.push_back(Reason(reason));
+            for (const json &r : j.value("readings", json::array())) {
+                Reading reading { {}, r.at("ways").get<int>(), r.at("turn").get<double>(), r.at("matched").get<double>() };
+                if (r.contains("M"))
+                    reading.M = trafo_from(r["M"]);
+                if (reading.M && !is_rigid(*reading.M))
+                    return std::nullopt;
+                for (const json &h : r.at("planes"))
+                    reading.planes.push_back({ vec_from(h), h.at(3).get<double>(), h.at(4).get<bool>() });
+                op.readings.push_back(std::move(reading));
+            }
             for (const json &a : j.at("attributes")) {
                 const int bit = a.get<int>();
                 for (ModelObjectCutAttribute known : AllAttributes)

@@ -90,6 +90,7 @@ struct Planner
 
     void plan_file(const std::string &name, const indexed_triangle_set &given);
     void plan_pieces(const SolidPlan &solid);
+    void add_readings(int solid, int op, const ModelVolume &volume);
     // The version that the pieces were made from. The record is ahead of them when a refresh was undone by a program
     // that knows nothing about it. A piece that a refresh did not change passes for the newer version, so the oldest
     // of all pieces counts.
@@ -163,7 +164,9 @@ void Planner::plan_file(const std::string &name, const indexed_triangle_set &giv
                 next.size_new = used_bounding_box(next.mesh).size();
                 if (solid.whole_file && picked.new_bodies > 0)
                     find(Reason::NewBodies, i, -1, -1, picked.new_bodies);
-                if (picked.missing_bodies > 0)
+                if (next.mesh.indices.empty())
+                    find(Reason::BodyNotFound, i);
+                else if (picked.missing_bodies > 0)
                     find(Reason::BodyMissing, i, -1, -1, picked.missing_bodies);
             }
             const bool same = content_id(next.mesh) == last.id && next.follow == last.follow &&
@@ -210,6 +213,26 @@ void Planner::plan_file(const std::string &name, const indexed_triangle_set &giv
     }
 }
 
+void Planner::add_readings(int solid, int op, const ModelVolume &volume)
+{
+    const std::vector<Reading> &readings = recipe.journal.ops[op].readings;
+    for (const Reading &r : readings) {
+        auto it = std::find_if(plan.readings.begin(), plan.readings.end(), [&](const PlanReading &p) { return p.solid == solid && same_planes(p.reading.planes, r.planes); });
+        if (it == plan.readings.end())
+            it = plan.readings.insert(it, { solid, r, false, {}, {}, {} });
+        it->used |= &r == &readings.front();
+        it->reading.turn = std::min(it->reading.turn, r.turn);
+        it->reading.ways = std::max(it->reading.ways, r.ways);
+        it->volumes.push_back(volume.id());
+        it->places.emplace_back(op, size_t(&r - readings.data()));
+        if (const std::string &name = volume.get_object()->name; std::count(it->pieces.begin(), it->pieces.end(), name) == 0)
+            it->pieces.push_back(name);
+    }
+    std::stable_sort(plan.readings.begin(), plan.readings.end(), [](const PlanReading &a, const PlanReading &b) {
+        return std::make_tuple(a.solid, !a.used, -int(a.volumes.size()), a.reading.turn) < std::make_tuple(b.solid, !b.used, -int(b.volumes.size()), b.reading.turn);
+    });
+}
+
 void Planner::plan_pieces(const SolidPlan &solid)
 {
     const Journal &            journal = recipe.journal;
@@ -238,8 +261,11 @@ void Planner::plan_pieces(const SolidPlan &solid)
                 std::optional<Level> level;
                 if (seen_before && (note == Reason::InferredCut || note == Reason::InferredAmbiguous))
                     level = Level::Silent;
-                else if (note == Reason::InferredAmbiguous && options.same_part && options.levels.count(note) == 0)
-                    level = Level::Ask;
+                else if (note == Reason::InferredAmbiguous) {
+                    add_readings(solid.solid, op, *l.v);
+                    if (options.levels.count(note) == 0)
+                        level = has_likely(o.readings) ? Level::Warn : Level::Ask;
+                }
                 find(note, solid.solid, op, output, 0., 0., level);
             }
             if (o.mode == Mode::Unsupported && o.notes.empty())
@@ -461,6 +487,8 @@ SourceChange compare_source(const indexed_triangle_set &old_file, const indexed_
         out.reason = f->reason;
         // Nothing depends on the old shape of an uncut part, so there is nothing to decide.
         out.level  = f->reason == Reason::LargeChange ? std::min(f->level, Level::Warn) : f->level;
+        if (f->reason == Reason::SurfaceChanged && options.same_part)
+            out.level = Level::Silent; // that is about cuts
     }
     return out;
 }
