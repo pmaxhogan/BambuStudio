@@ -130,3 +130,41 @@ TEST_CASE("A loaded project leaves nothing in the folder for temporary files", "
         boost::nowide::unsetenv(Name);
     CHECK(boost::filesystem::is_empty(temp));
 }
+
+TEST_CASE("Paths that are too long for Windows are named before anything is written", "[onslicer]")
+{
+    // The limit counts UTF-16 units: one for a letter with an accent, two for an emoji.
+    const Folder      folder;
+    const auto        path = [&folder](size_t length, const std::string &begin = {}, size_t units = 0) {
+        const std::string start = boost::filesystem::absolute(folder.file(begin)).string();
+        return start + std::string(length - (start.size() - begin.size() + units) - 4, 'x') + ".3mf";
+    };
+    const auto what = [](auto call) -> std::string {
+        try {
+            call();
+        } catch (const Error &e) {
+            return e.what();
+        }
+        return "";
+    };
+    const std::string backups = folder.file("b");
+    CHECK(what([&] { check_path(path(259), 259); }) == "");
+    CHECK(what([&] { check_path(path(260), 259); }).find("260 characters, and Windows allows 259") != std::string::npos);
+    CHECK(what([&] { check_path(path(259, "\xc3\xa9\xf0\x9f\x98\x80", 3), 259); }) == "");
+    CHECK(what([&] { check_path(path(260, "\xc3\xa9\xf0\x9f\x98\x80", 3), 259); }) != "");
+    CHECK(what([&] { check_path("\\\\?\\" + path(300), 259); }) == "");
+    // The names that are written, too.
+    for (const size_t length : { 200, 221, 222, 240, 241, 259 }) {
+        const std::string project = path(length);
+        INFO(length << " " << temporary_name(project).size() << " " << (boost::filesystem::path(project).parent_path() / ".onslicer/backups" / (boost::filesystem::path(project).stem().string() + ".20260102T030405Z-00.3mf")).size());
+        const bool temporary = temporary_name(project).size() <= 259;
+        const bool backup    = (boost::filesystem::path(project).parent_path() / ".onslicer/backups" / (boost::filesystem::path(project).stem().string() + ".20260102T030405Z-00.3mf")).size() <= 259;
+        CHECK(temporary == (length <= 240)); // as onslicer/CLI.md says
+        CHECK(backup == (length <= 221));
+        CHECK((what([&] { check_paths_to_write(project, true, {}, 259); }) == "") == (temporary && backup));
+        CHECK((what([&] { check_paths_to_write(project, false, {}, 259); }) == "") == temporary);
+        if (temporary && !backup)
+            CHECK(what([&] { check_paths_to_write(project, true, {}, 259); }).find("--backup-dir") != std::string::npos);
+    }
+    CHECK(what([&] { check_paths_to_write(path(400), true, backups, 0); }) == "");
+}

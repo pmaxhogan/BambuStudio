@@ -21,8 +21,10 @@ namespace Onslicer {
 
 TriangleMesh load_mesh_file(const std::string &path)
 {
-    if (!boost::filesystem::is_regular_file(path))
+    if (!boost::filesystem::is_regular_file(path)) {
+        check_path(path);
         throw Error("there is no mesh file " + path);
+    }
     if (!boost::algorithm::iends_with(path, ".stl"))
         throw Error("only STL files are supported: " + path);
     TriangleMesh mesh;

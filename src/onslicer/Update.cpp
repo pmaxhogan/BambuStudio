@@ -222,6 +222,8 @@ public:
             out["status"] = "unchanged";
         else {
             // Also in a dry run, so that everything that can go wrong does.
+            const bool in_place = m_options.output.empty();
+            check_paths_to_write(in_place ? boost::filesystem::canonical(m_path).string() : m_options.output, in_place, m_options.backup_folder);
             write_entries();
             out["added"]    = m_new.empty() ? Json::array() : new_objects_json(m_new, m_places, *m_grid);
             out["findings"] = m_findings.json();
