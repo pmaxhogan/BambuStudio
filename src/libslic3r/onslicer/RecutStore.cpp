@@ -230,7 +230,13 @@ static bool is_same_volume(const ModelVolume &a, const ModelVolume &b)
 {
     // Undo can give back another copy of the same mesh.
     const auto same_mesh = [&] { return a.mesh_ptr() == b.mesh_ptr() || (a.mesh().its.vertices == b.mesh().its.vertices && a.mesh().its.indices == b.mesh().its.indices); };
-    return a.type() == b.type() && a.get_matrix().isApprox(b.get_matrix(), 1e-9) && same_mesh();
+    return a.type() == b.type() && a.get_matrix().isApprox(b.get_matrix(), 1e-9) && a.config == b.config && a.supported_facets.equals(b.supported_facets) &&
+           a.seam_facets.equals(b.seam_facets) && a.mmu_segmentation_facets.equals(b.mmu_segmentation_facets) && a.fuzzy_skin_facets.equals(b.fuzzy_skin_facets) && same_mesh();
+}
+static bool is_same_object(const ModelObject &a, const ModelObject &b)
+{
+    return a.config == b.config && a.layer_config_ranges == b.layer_config_ranges && a.layer_height_profile.get() == b.layer_height_profile.get() && a.brim_points == b.brim_points &&
+           std::equal(a.volumes.begin(), a.volumes.end(), b.volumes.begin(), b.volumes.end(), [](const ModelVolume *v, const ModelVolume *w) { return is_same_volume(*v, *w); });
 }
 
 bool is_as_sliced(const Model &sliced, const std::set<ObjectID> &printed, const Model &now, const std::set<std::pair<int, int>> &on_plate)
@@ -246,10 +252,9 @@ bool is_as_sliced(const Model &sliced, const std::set<ObjectID> &printed, const 
         const auto was = std::find_if(sliced.objects.begin(), sliced.objects.end(), [&object](const ModelObject *x) { return x->id() == object.id(); });
         if (was == sliced.objects.end())
             return false;
-        if (std::none_of((*was)->instances.begin(), (*was)->instances.end(), [&instance](const ModelInstance *x) { return x->id() == instance.id() && x->get_matrix().isApprox(instance.get_matrix(), 1e-9); }))
+        if (std::none_of((*was)->instances.begin(), (*was)->instances.end(), [&instance](const ModelInstance *x) { return x->id() == instance.id() && x->printable == instance.printable && x->get_matrix().isApprox(instance.get_matrix(), 1e-9); }))
             return false;
-        if (here.insert(object.id()).second && !std::equal(object.volumes.begin(), object.volumes.end(), (*was)->volumes.begin(), (*was)->volumes.end(),
-                                                          [](const ModelVolume *a, const ModelVolume *b) { return is_same_volume(*a, *b); }))
+        if (here.insert(object.id()).second && !is_same_object(object, **was))
             return false;
     }
     return std::includes(here.begin(), here.end(), printed.begin(), printed.end());

@@ -29,9 +29,10 @@ std::shared_ptr<const ProjectState> project_state(Model &model);
 // Null for a project without any. False when a file could not be written.
 bool   restore_project_state(Model &model, const ProjectState *state);
 
-// After undo or redo of an update: is what is on a plate still what it was sliced from? `sliced` is the copy of the model
+// After undo or redo: is what is on a plate still what it was sliced from? `sliced` is the copy of the model
 // that Print keeps, `printed` are the objects of its G-code, and `on_plate` are object and instance numbers in `now`.
-// Shapes and places count, settings do not. True when the plate was not sliced since the project was opened.
+// Shapes, places, paint and the settings of the parts count, those of the whole project do not. True when the plate was
+// not sliced since the project was opened.
 bool is_as_sliced(const Model &sliced, const std::set<ObjectID> &printed, const Model &now, const std::set<std::pair<int, int>> &on_plate);
 
 // Before the project is saved: removes the mesh files that nothing in it needs, which are older versions and those of
