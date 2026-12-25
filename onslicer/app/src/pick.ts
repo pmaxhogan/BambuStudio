@@ -23,14 +23,15 @@ export function readsAtOnce(auth: AuthSettings | null): boolean {
   return auth?.mode === "password" || auth?.mode === "session";
 }
 
-// True at most once every `ms`.
-export function atMostEvery(ms: number): (now: number) => boolean {
-  let last = -Infinity;
-  return (now) => {
-    if (now - last < ms) return false;
-    last = now;
-    return true;
-  };
+// What `read` answers, or nothing when the user has something open before it or
+// opened something meanwhile: a pick never changes that, however late it comes.
+export async function ifFree<T>(
+  busy: () => boolean,
+  read: () => Promise<T>,
+): Promise<T | undefined> {
+  if (busy()) return undefined;
+  const answer = await read();
+  return busy() ? undefined : answer;
 }
 
 // Something typed into the search field that is an address, not a search.

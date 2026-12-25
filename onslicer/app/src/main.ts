@@ -3,10 +3,21 @@ import { check } from "@tauri-apps/plugin-updater";
 import * as api from "./api";
 import { configFormHtml, picksFrom } from "./config";
 import { Host, type ApplyResult } from "./host";
-import { atMostEvery, isLink, pickTarget, readsAtOnce } from "./pick";
+import { ifFree, isLink, pickTarget, readsAtOnce } from "./pick";
 import { problem, sendRows, sendTargets, sentText, type SendRow } from "./send";
 import { emptyText, filterProjects, projectHtml, updatable, usesDocument } from "./projects";
-import { appliedText, updatedText, updateKeys, question, type Question } from "./updates";
+import {
+  addAnswers,
+  appliedText,
+  linkWarnings,
+  type Note,
+  readNotes,
+  writeNotes,
+  updatedText,
+  updateKeys,
+  question,
+  type Question,
+} from "./updates";
 import type {
   Answers,
   AddParts,
@@ -144,13 +155,24 @@ function onPending(p: Pending): void {
   const check = JSON.stringify(p.webCheck);
   if (check !== webCheckShown) showWebCheck(p.webCheck);
   webCheckShown = check;
-  if (!p.picked) return;
-  api.takePicked().catch(() => {});
-  if (mayFocus(Date.now())) host?.send("host.focus", {}).catch(() => {});
-  void showPicked(p.picked).finally(() => void api.pickClosed().catch(() => {}));
+  const tell = (id: string, problem: string | null) => {
+    $(id).hidden = !problem;
+    $(id).textContent = problem ?? "";
+  };
+  tell("#menu-problem", p.menuProblem);
+  tell("#tool-problem", p.toolProblem);
+  if (p.picked) void takePicked(p.picked);
 }
 
-const mayFocus = atMostEvery(5000);
+async function takePicked(pick: Pick): Promise<void> {
+  const taken = api.takePicked().catch(() => {});
+  const timer = setInterval(() => void api.pickOpen().catch(() => {}), 20_000);
+  const seen = await showPicked(pick).catch(() => false);
+  clearInterval(timer);
+  // One that is not taken yet cannot be closed.
+  await taken;
+  api.pickClosed(!seen).catch(() => {});
+}
 
 const closed = (dlg: HTMLDialogElement): Promise<void> =>
   new Promise((r) => {
@@ -158,25 +180,35 @@ const closed = (dlg: HTMLDialogElement): Promise<void> =>
     else r();
   });
 
+// What a pick must not get in the way of. Its own dialogs are among them: ask
+// before each one opens.
+const OTHERS = "#settings[open], #question[open], #send[open], #picked[open]";
+const somethingOpen = () => document.querySelector(`${OTHERS}, #dlg[open]`) !== null;
+
+function notOpened(): false {
+  toast("Not opened: something else was open here. Close it, then send it again.", true, 8000);
+  return false;
+}
+
 // Until the user is done with it. Any web page can cause a pick, so it closes
-// nothing that is open here.
-async function showPicked(pick: Pick): Promise<void> {
+// and changes nothing that is open here. False if there was nothing to decide.
+async function showPicked(pick: Pick): Promise<boolean> {
   const send = $<HTMLDialogElement>("#send");
-  const busy = () => document.querySelector("#settings[open], #question[open], #send[open]");
-  const drop = () =>
-    toast("Not opened: something else was open here. Close it, then send it again.", true, 8000);
-  if (busy()) return drop();
-  const auth = authSettings ?? (await api.getAuthSettings().catch(() => null));
-  if (!readsAtOnce(auth) && !(await confirmPicked(pick))) return;
-  if (busy()) return drop();
-  const choosing = await openPick(pick);
+  const auth = await ifFree(
+    somethingOpen,
+    async () => authSettings ?? (await api.getAuthSettings().catch(() => null)),
+  );
+  if (auth === undefined) return notOpened();
+  if (!readsAtOnce(auth) && !(await confirmPicked(pick))) return true;
+  const opened = await openPick(pick);
   // Then the send screen comes later, from the same dialog, or not at all.
-  if (choosing)
+  if (opened === "choose")
     await Promise.race([
       closed($<HTMLDialogElement>("#dlg")),
       new Promise((r) => send.addEventListener("close", r, { once: true })),
     ]);
-  await closed(send);
+  if (opened) await closed(send);
+  return Boolean(opened);
 }
 
 // Says what came, from its address alone. True if it may be read from Onshape.
@@ -210,13 +242,18 @@ async function openLink(text: string): Promise<void> {
   }
 }
 
-// Opens the send screen for a pick, or as much of the way as Onshape tells.
-// True if the user has to choose a configuration first.
-async function openPick(pick: Pick): Promise<boolean> {
+// Opens the send screen for a pick, or as much of the way as Onshape tells:
+// "choose" if the user has to choose a configuration first. Each step can take
+// a while, and what the user opened meanwhile stays as it is.
+async function openPick(pick: Pick): Promise<"send" | "choose" | false> {
   try {
     // As it is now, unless that uses up one of the limited calls.
     const listed = authSettings?.mode === "apiKey" && docs.find((d) => d.id === pick.documentId);
-    const doc = listed || (await api.findDoc(pick.documentId));
+    const doc = await ifFree(
+      somethingOpen,
+      async () => listed || (await api.findDoc(pick.documentId)),
+    );
+    if (!doc) return notOpened();
     if (doc.workspaceId !== pick.workspaceId)
       throw new Error("That is a branch of the document. Only its main workspace can be used.");
     await openDoc(doc);
@@ -231,15 +268,16 @@ async function openPick(pick: Pick): Promise<boolean> {
     entry.row.scrollIntoView({ block: "center" });
     const known = await usePickedConfig(doc, entry, target.configuration);
     if (gen !== dlgGen) return false;
-    if (!known) return true;
+    if (!known) return "choose";
     if (!entry.parts && !(await loadParts(entry))) return false;
     const part = entry.parts?.find((p) => p.partId === target.item) ?? null;
-    await openSend(entry, part);
+    if (!(await openSend(entry, part))) return false;
     if (target.item && !part) toast("Onshape no longer lists that part. Choose here.", true, 6000);
+    return "send";
   } catch (e) {
     toast(errMsg(e), true, 6000);
+    return false;
   }
-  return false;
 }
 
 // False when the user has to choose the configuration first.
@@ -313,26 +351,27 @@ function updateSendForm(): void {
   open.disabled = only.disabled = blocked;
 }
 
-async function openSend(entry: Entry, part: Part | null): Promise<void> {
+// False if it did not open. Never changes one that is open.
+async function openSend(entry: Entry, part: Part | null): Promise<boolean> {
   const doc = currentDoc;
-  if (!doc) return;
+  if (!doc) return false;
   const gen = dlgGen;
   // The whole list, so that a single part can still become more.
   if (!entry.parts && !(await loadParts(entry))) {
     if (gen === dlgGen) toast("Cannot list the parts of this tab", true, 6000);
-    return;
+    return false;
   }
   try {
     [projectTool] = await Promise.all([api.getProjectTool(), loadProjects()]);
   } catch (e) {
     toast(errMsg(e), true, 6000);
-    return;
+    return false;
   }
-  if (gen !== dlgGen) return;
+  if (gen !== dlgGen || document.querySelector(OTHERS)) return false;
   const rows = sendRows(entry.parts ?? []);
   if (!rows.length) {
     toast("Nothing in this tab can be printed", true, 5000);
-    return;
+    return false;
   }
   sending = { doc, el: entry.el, configuration: entry.config?.chosen ?? null, rows };
   const label = sending.configuration?.label;
@@ -350,6 +389,7 @@ async function openSend(entry: Entry, part: Part | null): Promise<void> {
   sendError(projectTool.missing);
   updateSendForm();
   $<HTMLDialogElement>("#send").showModal();
+  return true;
 }
 
 function fillSendTargets(doc: Doc): void {
@@ -448,6 +488,7 @@ async function addToOpen(sent: Sent, staged: AddParts): Promise<void> {
   );
   const to = fileName(staged.projectPath).replace(/\.3mf$/i, "");
   const results = (await applyToOpen("host.addParts", staged, [...names.keys()], to)) ?? [];
+  keepWarnings(to, linkWarnings(results, names));
   const { text, bad } = appliedText(results, names, "added");
   const rest = [
     ...sent.present.map((p) => `${p}: already there`),
@@ -713,13 +754,34 @@ function tellNews(): void {
   const seen = (seenUpdates ??= new Set(now));
   const news = now.filter((k) => !seen.has(k));
   news.forEach((k) => seen.add(k));
-  if (!news.length || projectSettings?.updates === "automatic") return;
-  const text = `${plural(news.length, "part")} in your projects changed in Onshape`;
-  if (host)
-    host
-      .send("host.notify", { level: "info", title: "Update available", text })
-      .catch(() => toast(text, false, 6000));
-  else toast(text, false, 6000);
+  // The program around the page says so itself, also when this is hidden.
+  if (host || !news.length || projectSettings?.updates === "automatic") return;
+  toast(`${plural(news.length, "part")} in your projects changed in Onshape`, false, 6000);
+}
+
+let notes: Note[] = [];
+
+function showNotes(next: Note[]): void {
+  notes = next;
+  writeNotes(sessionStorage, notes);
+  const box = $("#notes");
+  box.hidden = !notes.length;
+  box.replaceChildren(
+    ...notes.map((note) => {
+      const row = document.createElement("div");
+      const text = document.createElement("span");
+      text.textContent = [`${note.project}:`, ...note.lines].join("\n");
+      const close = document.createElement("button");
+      close.textContent = "Dismiss";
+      close.onclick = () => showNotes(notes.filter((n) => n !== note));
+      row.append(text, close);
+      return row;
+    }),
+  );
+}
+
+function keepWarnings(project: string, lines: string[]): void {
+  if (lines.length) showNotes([...notes, { project, lines }]);
 }
 
 async function updateProject(p: ProjectView): Promise<void> {
@@ -730,14 +792,16 @@ async function updateProject(p: ProjectView): Promise<void> {
     if (openInHost(p.path)) return await updateOpen(p);
     let answers: Answers = {};
     let done = await api.updateProject(p.path, answers);
-    // There can be a second question; the tool wants all answers together.
+    // There can be more questions; the tool wants all answers together.
+    let { updated } = done;
     for (let asked; (asked = question(done.outcome));) {
       const answer = await askQuestion(p.name, asked);
       if (!answer) return;
-      answers = { ...answers, ...answer };
+      answers = { ...addAnswers(answers, answer), projectState: done.projectState };
       done = await api.updateProject(p.path, answers);
+      updated += done.updated;
     }
-    const { text, bad } = updatedText(done, p.name);
+    const { text, bad } = updatedText({ ...done, updated }, p.name);
     toast(text, bad, text.includes("\n") ? 12000 : 5000);
   } finally {
     updating.delete(p.path);
@@ -753,6 +817,7 @@ async function updateOpen(p: ProjectView): Promise<void> {
   const results = await applyToOpen("host.reloadLinked", staged, ids, p.name);
   if (!results) return;
   const names = new Map(p.links.map((l) => [l.id, l.source.part_name]));
+  keepWarnings(p.name, linkWarnings(results, names));
   const { text, bad } = appliedText(results, names, "updated");
   toast(text, bad, 8000);
 }
@@ -764,7 +829,14 @@ async function askQuestion(name: string, asked: Question): Promise<Answers | nul
   $("#question-text").textContent = asked.text;
   $("#question-parts").innerHTML = `<dl>${asked.parts
     .map(
-      (part) => `<dt>${esc(part.name)}</dt>${part.lines.map((l) => `<dd>${esc(l)}</dd>`).join("")}`,
+      (part, i) =>
+        `<dt>${esc(part.name)}</dt>${part.lines.map((l) => `<dd>${esc(l)}</dd>`).join("")}` +
+        (part.options ?? [])
+          .map(
+            (o, j) =>
+              `<dd><label><input type="radio" name="question-part-${i}" value="${j}"${o.first ? " checked" : ""} /> ${esc(o.label)}</label></dd>`,
+          )
+          .join(""),
     )
     .join("")}</dl>`;
   let answer: Answers | null = null;
@@ -773,7 +845,11 @@ async function askQuestion(name: string, asked: Question): Promise<Answers | nul
     const button = $(`#question-${i}`);
     button.textContent = choice.label;
     button.onclick = () => {
-      answer = choice.answers;
+      const picked = [...dlg.querySelectorAll<HTMLInputElement>("#question-parts input:checked")];
+      const options = asked.parts.filter((part) => part.options);
+      answer = options
+        .map((part, at) => part.options?.[Number(picked[at].value)].answers ?? {})
+        .reduce(addAnswers, choice.answers);
       dlg.close();
     };
   });
@@ -899,10 +975,6 @@ function showChecks(now: CheckStatus): void {
   const box = $("#project-problems");
   box.hidden = !now.error;
   box.textContent = now.error ?? "";
-  const projects = now.perProject
-    .filter((p) => p.count > 0)
-    .map(({ path, count }) => ({ path, count }));
-  host?.send("host.updatesAvailable", { count: now.updatesAvailable, projects }).catch(() => {});
   // What was there when the page came is no news.
   if (before && now.done && now.done !== before.done) toast(now.done, false, 6000);
   void loadProjects().then(tellNews);
@@ -1859,7 +1931,7 @@ if (host) {
   host.ready().catch(() => {});
   // What this page had open before it was loaded again is gone.
   void api
-    .pickClosed()
+    .pickClosed(false)
     .catch(() => {})
     .then(() => api.onPending(onPending));
 }
@@ -1867,6 +1939,7 @@ if (host) {
 void (async () => {
   void checkForUpdate();
   void refreshSlicers();
+  showNotes(readNotes(sessionStorage));
   api.onChecks(showChecks);
   // For the "automatic" setting; the settings dialog reads them again.
   api

@@ -15,19 +15,27 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use hmac::{Hmac, KeyInit, Mac};
+use hyper::server::conn::http1;
+use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::service::TowerToHyperService;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
-use tokio::sync::watch;
+use tokio::sync::{watch, Semaphore};
 
 use crate::receiver::Pick;
 
 /// Of `onslicer/bridge/protocol.json` in the host's repo.
 pub const PROTOCOL: u32 = 1;
 const MAX_BODY: usize = 32 << 20;
+const MAX_CONNECTIONS: usize = 200;
+/// For the head of a request, not for its body or the answer.
+const HEADER_TIMEOUT: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 10_000 });
 /// How long a request for news is held. Below the usual 30 s and 60 s limits.
 pub const HOLD: Duration = Duration::from_secs(25);
+const CHALLENGE: &str = "x-onslicer-challenge";
 const PAGE_POLICY: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; \
     img-src 'self' blob: data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 
@@ -52,6 +60,10 @@ pub struct Pending {
     pub web_check: Option<WebCheck>,
     /// Pointed at in Onshape, until the page took it.
     pub picked: Option<Pick>,
+    /// Why Onshape's menu item does not reach this app.
+    pub menu_problem: Option<String>,
+    /// See `tool::problem`.
+    pub tool_problem: Option<String>,
 }
 
 /// Onshape wants to see a browser, and maybe a person (waf.rs).
@@ -76,6 +88,8 @@ pub trait Backend: Send + Sync + 'static {
 struct Shared<B> {
     backend: B,
     token: [u8; 32],
+    /// For [`proof`].
+    key: Hmac<Sha256>,
     /// The only Host this server answers to.
     host: String,
 }
@@ -111,12 +125,27 @@ async fn own_requests_only<B: Backend>(
     next.run(request).await
 }
 
-async fn with_token<B: Backend>(State(app): App<B>, request: Request, next: Next) -> Response {
-    let given = header(request.headers(), header::AUTHORIZATION)
+fn has_token<B>(app: &Shared<B>, headers: &HeaderMap) -> bool {
+    header(headers, header::AUTHORIZATION)
         .and_then(|v| v.strip_prefix("Bearer "))
         // Hashes, so that the time a comparison takes tells nothing.
-        .is_some_and(|t| digest(t) == app.token);
-    if !given {
+        .is_some_and(|t| digest(t) == app.token)
+}
+
+/// That we know the token of `key`: 64 hex digits, for 64 of them.
+fn proof(key: &Hmac<Sha256>, challenge: &str) -> Option<String> {
+    let random = challenge.len() == 64 && challenge.bytes().all(|b| b.is_ascii_hexdigit());
+    random.then(|| {
+        let mut mac = key.clone();
+        mac.update(b"onslicer-engine:");
+        mac.update(challenge.as_bytes());
+        let code = mac.finalize().into_bytes();
+        code.iter().map(|b| format!("{b:02x}")).collect()
+    })
+}
+
+async fn with_token<B: Backend>(State(app): App<B>, request: Request, next: Next) -> Response {
+    if !has_token(&app, request.headers()) {
         return refuse(StatusCode::UNAUTHORIZED, "no valid token");
     }
     let mut response = next.run(request).await;
@@ -126,13 +155,24 @@ async fn with_token<B: Backend>(State(app): App<B>, request: Request, next: Next
     response
 }
 
-async fn health() -> Response {
-    Json(json!({
+/// Also for a host that has not given its token yet: it asks with a random
+/// challenge, and only who knows the token can give the right proof.
+async fn health<B: Backend>(State(app): App<B>, headers: HeaderMap) -> Response {
+    let challenge = headers.get(CHALLENGE).and_then(|v| v.to_str().ok());
+    let proof = challenge.and_then(|c| proof(&app.key, c));
+    if proof.is_none() && !has_token(&app, &headers) {
+        return refuse(StatusCode::UNAUTHORIZED, "no valid token");
+    }
+    let mut answer = json!({
         "ok": true,
         "protocol": PROTOCOL,
         "version": env!("CARGO_PKG_VERSION"),
-    }))
-    .into_response()
+    });
+    if let Some(proof) = proof {
+        answer["proof"] = proof.into();
+    }
+    let headers = [(header::CACHE_CONTROL, "no-store")];
+    (headers, Json(answer)).into_response()
 }
 
 async fn call<B: Backend>(
@@ -239,10 +279,10 @@ pub async fn serve<B: Backend>(
     let shared = Arc::new(Shared {
         backend,
         token: digest(token),
+        key: Hmac::new_from_slice(token.as_bytes()).map_err(std::io::Error::other)?,
         host: listener.local_addr()?.to_string(),
     });
     let api = Router::new()
-        .route("/health", get(health))
         .route("/pending", get(pending::<B>))
         .route("/call/{command}", post(call::<B>))
         .route("/host/web-check", post(web_check::<B>))
@@ -255,6 +295,7 @@ pub async fn serve<B: Backend>(
             with_token::<B>,
         ));
     let app = Router::new()
+        .route("/api/health", get(health::<B>))
         .nest("/api", api)
         .fallback(get(page::<B>))
         .layer(middleware::from_fn_with_state(
@@ -262,7 +303,35 @@ pub async fn serve<B: Backend>(
             own_requests_only::<B>,
         ))
         .with_state(shared);
-    axum::serve(listener, app).await
+    serve_app(listener, app, MAX_CONNECTIONS).await;
+    Ok(())
+}
+
+/// Like `axum::serve`, for as long as the program runs, but nobody can keep
+/// it busy with half a request. One request for each connection: a client
+/// never sends one into a connection that is just being closed.
+pub async fn serve_app(listener: TcpListener, app: Router, most: usize) {
+    let places = Arc::new(Semaphore::new(most));
+    let mut http = http1::Builder::new();
+    http.timer(TokioTimer::new())
+        .header_read_timeout(HEADER_TIMEOUT)
+        .keep_alive(false);
+    while let Ok(place) = places.clone().acquire_owned().await {
+        let stream = match listener.accept().await {
+            Ok((stream, _)) => stream,
+            Err(_) => {
+                // Too many open files, say.
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            }
+        };
+        let app = TowerToHyperService::new(app.clone());
+        let connection = http.serve_connection(TokioIo::new(stream), app);
+        tokio::spawn(async move {
+            let _ = connection.await;
+            drop(place);
+        });
+    }
 }
 
 #[cfg(test)]
@@ -270,6 +339,8 @@ mod tests {
     use std::sync::Mutex;
 
     use reqwest::{Client, RequestBuilder};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
 
     use super::*;
 
@@ -351,6 +422,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_host_can_check_who_answers_before_it_gives_its_token() {
+        // The same in the tests of the host.
+        let key = Hmac::new_from_slice("a".repeat(64).as_bytes()).unwrap();
+        assert_eq!(
+            proof(&key, &"0".repeat(64)).unwrap(),
+            "2539ae8a14bf0e20b297afe87d8270433dde47ab279dd9c3349d476b632d1f3d"
+        );
+        let r = start().await;
+        let ask = |path: &str, challenge: &str| r.get(path).header(CHALLENGE, challenge);
+        let challenge = "0f".repeat(32);
+        let answer = ask("/api/health", &challenge).send().await.unwrap();
+        assert_eq!(answer.status(), 200);
+        let answer: Value = answer.json().await.unwrap();
+        let key = Hmac::new_from_slice(TOKEN.as_bytes()).unwrap();
+        assert_eq!(answer["proof"], proof(&key, &challenge).unwrap());
+        assert_eq!(answer["ok"], true);
+        for wrong in ["", "0f", &"0g".repeat(32), &"0f".repeat(33)] {
+            assert_eq!(status(ask("/api/health", wrong)).await, 401, "{wrong}");
+        }
+        // It opens nothing else.
+        assert_eq!(status(ask("/api/pending", &challenge)).await, 401);
+    }
+
+    #[tokio::test]
     async fn the_host_has_its_own_addresses_for_status_and_open_project() {
         let r = start().await;
         assert_eq!(status(r.get("/api/host/status")).await, 401);
@@ -397,6 +492,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn half_a_request_does_not_keep_others_out() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new().route("/", get(|| async { "hello" }));
+        tokio::spawn(serve_app(listener, app, 4));
+        let mut slow = vec![];
+        for _ in 0..12 {
+            let mut half = TcpStream::connect(addr).await.unwrap();
+            half.write_all(b"GET / HTTP/1.1\r\nHost: x").await.unwrap();
+            slow.push(half);
+        }
+        let get = crate::onshape::http_client().get(format!("http://{addr}/"));
+        let mut get = Box::pin(get.send());
+        let soon = tokio::time::timeout(Duration::from_millis(100), &mut get).await;
+        assert!(soon.is_err(), "only so many at once");
+        let answer = tokio::time::timeout(Duration::from_secs(5), get).await;
+        assert_eq!(answer.unwrap().unwrap().text().await.unwrap(), "hello");
+        let mut rest = vec![];
+        let end = slow[0].read_to_end(&mut rest);
+        let ended = tokio::time::timeout(Duration::from_secs(5), end).await;
+        assert!(ended.is_ok(), "it is closed");
+    }
+
+    #[tokio::test]
     async fn commands_answer_like_through_tauri() {
         let s = start().await;
         let echo = s.post("/api/call/echo", json!({ "a": 1 })).send().await;
@@ -433,7 +552,8 @@ mod tests {
         let first: Value = ask("").send().await.unwrap().json().await.unwrap();
         assert_eq!(
             first,
-            json!({ "version": 0, "webCheck": null, "picked": null })
+            json!({ "version": 0, "webCheck": null, "picked": null, "menuProblem": null,
+                "toolProblem": null })
         );
         let waiting = tokio::spawn(ask("?after=0").send());
         tokio::time::sleep(Duration::from_millis(50)).await;

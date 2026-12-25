@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use crate::configs::Configuration;
 use crate::mesh::sha256_hex;
 use crate::model::{check_id, Doc, Element, Part};
+use crate::names;
 use crate::onshape::api_url;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,15 +30,17 @@ pub enum Kind {
 pub struct Source {
     pub kind: Kind,
     pub document_id: String,
+    #[serde(deserialize_with = "names::clean")]
     pub document_name: String,
     /// "w" follows the workspace; "v" and "m" are frozen.
     pub wvm: String,
     pub wvm_id: String,
     pub element_id: String,
+    #[serde(deserialize_with = "names::clean")]
     pub element_name: String,
     pub element_type: String,
     pub part_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "names::clean")]
     pub part_name: String,
     /// The name is one Onshape made up ("Part 3").
     #[serde(default)]
@@ -49,7 +52,7 @@ pub struct Source {
     pub body_type: String,
     #[serde(default)]
     pub configuration: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "names::clean")]
     pub configuration_label: String,
     /// "picked" or "assembly".
     #[serde(default)]
@@ -65,6 +68,7 @@ pub struct InAssembly {
     pub wvm: String,
     pub wvm_id: String,
     pub element_id: String,
+    #[serde(deserialize_with = "names::clean")]
     pub element_name: String,
     /// Instance ids of this part as `assembly_items` lists them.
     pub instance_path: Vec<String>,
@@ -276,6 +280,7 @@ impl Source {
         if !matches!(self.wvm.as_str(), "w" | "v" | "m") {
             return Err(format!("bad workspace kind {:?}", self.wvm));
         }
+        check_configuration(&self.configuration)?;
         check_id("part", &self.part_id)
     }
 
@@ -309,6 +314,17 @@ impl Source {
             }
         }
         Ok(url)
+    }
+}
+
+/// It is part of the link, where the host takes no control characters, and
+/// without them it would be another one.
+pub fn check_configuration(value: &str) -> Result<(), String> {
+    match value.chars().any(char::is_control) {
+        true => {
+            Err("a text in its configuration has a line break, which a link cannot hold".into())
+        }
+        false => Ok(()),
     }
 }
 
@@ -523,6 +539,16 @@ pub mod tests {
         (frozen.wvm, frozen.wvm_id) = ("v".into(), "v7".into());
         let url = frozen.stl_url(&route, Some("mid9")).unwrap();
         assert!(url.path().contains("/v/v7/"), "{url}");
+    }
+
+    #[test]
+    fn a_configuration_with_a_line_break_is_not_asked_for() {
+        let get = |c: &str| {
+            let s = &sources(&el("e1", "PARTSTUDIO"), c, &[part("JHD", "pin")])[0];
+            s.stl_url(&Route::current(), Some("mid9"))
+        };
+        assert!(get("t=a b").is_ok());
+        assert!(get("t=a\nb").unwrap_err().contains("line break"));
     }
 
     #[test]

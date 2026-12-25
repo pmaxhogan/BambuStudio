@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { atMostEvery, isLink, pickTarget, readsAtOnce } from "./pick";
+import { ifFree, isLink, pickTarget, readsAtOnce } from "./pick";
 import type { AuthMode, AuthSettings, Pick } from "./types";
 
 const part: Pick = {
@@ -37,23 +37,26 @@ describe("isLink", () => {
 });
 
 describe("what any web page can cause", () => {
+  it("changes nothing that the user has open, also when they opened it meanwhile", async () => {
+    let open = false;
+    let asked = 0;
+    const read = (then: boolean) => () => {
+      asked++;
+      open = then;
+      return Promise.resolve("doc");
+    };
+    expect(await ifFree(() => open, read(false))).toBe("doc");
+    expect(await ifFree(() => open, read(true))).toBeUndefined();
+    expect(asked).toBe(2);
+    expect(await ifFree(() => open, read(false))).toBeUndefined();
+    expect(asked).toBe(2);
+  });
+
   it("uses no limited calls without a click", () => {
     const auth = (mode: AuthMode) => ({ mode }) as AuthSettings;
     expect(readsAtOnce(auth("password"))).toBe(true);
     expect(readsAtOnce(auth("session"))).toBe(true);
     expect(readsAtOnce(auth("apiKey"))).toBe(false);
     expect(readsAtOnce(null)).toBe(false);
-  });
-
-  it("does not bring the app to the front again and again", () => {
-    const front = atMostEvery(5000);
-    expect([0, 1000, 4999, 5000, 9999, 20000].map(front)).toEqual([
-      true,
-      false,
-      false,
-      true,
-      false,
-      true,
-    ]);
   });
 });

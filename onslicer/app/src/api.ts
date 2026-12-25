@@ -38,7 +38,13 @@ import type {
   Tracked,
 } from "./types";
 
-const token = embeddedToken(window.location);
+const token = embeddedToken(window);
+// The host started the engine again on the same port: only the token differs, so
+// the browser does not load the page again by itself.
+if (token !== null)
+  window.addEventListener("hashchange", () => {
+    if (embeddedToken(window) !== token) window.location.reload();
+  });
 const engine = token === null ? null : httpEngine(token, (url, init) => fetch(url, init));
 
 export const embedded = engine !== null;
@@ -84,8 +90,12 @@ export const webCheckHere = () => invoke<void>("web_check_here");
 // The page shows the pick now; only inside another program.
 export const takePicked = () => invoke<void>("take_picked");
 
-// Nothing the page took is open any more: the next one may come.
-export const pickClosed = () => invoke<void>("pick_closed");
+// Still on the screen: the next one has to wait.
+export const pickOpen = () => invoke<void>("pick_open");
+
+// Nothing the page took is open any more: the next one may come, later if this
+// one came to nothing.
+export const pickClosed = (failed: boolean) => invoke<void>("pick_closed", { failed });
 
 export const readLink = (text: string) => invoke<Pick>("read_link", { text });
 
