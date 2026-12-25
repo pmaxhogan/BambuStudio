@@ -89,3 +89,24 @@ TEST_CASE("Any character can be in a path", "[onslicer][cli]")
         CHECK(boost::filesystem::is_empty(temp));
     }
 }
+
+TEST_CASE("Other programs can ask what this version can do", "[onslicer][cli]")
+{
+    const Run version = run_exactly({ "--version" });
+    CHECK(version.code == 0);
+    // Only ever longer. In CLI.md each number has its features.
+    CHECK(version.json["features"] == Json::array({ "add", "one-object", "reading", "strip", "when-unsure" }));
+    for (const std::string feature : version.json["features"]) {
+        const Run result = run_exactly({ "--supports", feature });
+        CHECK(result.code == 0);
+        CHECK(result.json["feature"] == feature);
+        CHECK(result.json["supported"] == true);
+    }
+    for (const std::string feature : { "", "Reading", "--reading", "time-travel" }) {
+        const Run result = run_exactly({ "--supports", feature });
+        CHECK(result.code == 1);
+        CHECK(result.json["supported"] == false);
+    }
+    CHECK(run_exactly({ "--supports" }).code == 2);
+    CHECK(run_exactly({ "--supports", "add", "strip" }).code == 2);
+}

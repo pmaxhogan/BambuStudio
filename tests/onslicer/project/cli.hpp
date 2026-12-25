@@ -4,6 +4,8 @@
 
 #include "fixtures.hpp"
 
+#include <catch2/catch.hpp>
+
 #include "onslicer/Policy.hpp"
 
 #include <boost/nowide/convert.hpp>
@@ -56,9 +58,8 @@ struct Run
     Json json;
 };
 
-inline Run run(std::vector<std::string> args, const Folder &folder)
+inline Run run_exactly(const std::vector<std::string> &args)
 {
-    args.insert(args.end(), { "--temp-dir", folder.folder("tmp") });
     boost::process::ipstream out;
 #ifdef _WIN32
     // Otherwise the arguments go through the code page of the PC, which does not have all characters.
@@ -73,7 +74,15 @@ inline Run run(std::vector<std::string> args, const Folder &folder)
     boost::process::child    child(program, boost::process::args(given), boost::process::std_out > out, boost::process::std_err > boost::process::null);
     const std::string        text{ std::istreambuf_iterator<char>(out), std::istreambuf_iterator<char>() };
     child.wait();
-    return { child.exit_code(), Json::parse(text) };
+    const Run result{ child.exit_code(), Json::parse(text) };
+    CHECK(result.json.begin().key() == "contract");
+    CHECK(result.json["contract"] == 3);
+    return result;
+}
+inline Run run(std::vector<std::string> args, const Folder &folder)
+{
+    args.insert(args.end(), { "--temp-dir", folder.folder("tmp") });
+    return run_exactly(args);
 }
 
 } // namespace Fixtures
