@@ -17,6 +17,7 @@ on:
       - "onslicer/ci/build-*.sh"
       - "onslicer/ci/install-cmake.sh"
       - "onslicer/ci/check-helpers.sh"
+      - "onslicer/ci/dlls.py"
   pull_request:
     branches: [onslicer]
   workflow_dispatch:
