@@ -147,13 +147,14 @@ jobs:
             if ($failed) { throw "Failed: $($failed -join ', ')" }
           }
 
-      # The command line tool alone, to try it on a real PC. A full build has it in the app.
-      # Also after failed tests, as long as the tool was built.
+      # The command line tool alone, to try it on a real PC. Its check also has to pass before
+      # a release. Also after failed tests, as long as the tool was built.
       - name: Pack onslicer-cli and check it the way a real PC does (Windows x64)
-        if: "!cancelled() && !inputs.app && hashFiles('build/src/onslicer/Release/onslicer-cli.exe') != ''"
+        if: "!cancelled() && hashFiles('build/src/onslicer/Release/onslicer-cli.exe') != ''"
         timeout-minutes: 15
         shell: bash
         run: onslicer/ci/pack-cli.sh
+      # A full build has the tool in the app.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: "!cancelled() && !inputs.app && hashFiles('build/src/onslicer/Release/onslicer-cli.exe') != ''"
         with:
