@@ -165,17 +165,31 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $prefix = "deps/build/BambuStudio_dep/usr/local"
-          python onslicer/ci/dlls.py collect build/src/onslicer/Release/onslicer-cli.exe onslicer-cli `
+          python onslicer/ci/dlls.py collect build/src/onslicer/Release/onslicer-cli.exe cli-artifact/cli `
             "$prefix/bin/occt" "$prefix/bin" deps/GMP/gmp/lib/win64 deps/MPFR/mpfr/lib/win64
-          python onslicer/ci/dlls.py check onslicer-cli
+          python onslicer/ci/dlls.py check cli-artifact/cli
           # Complete? Then it starts with nothing but Windows in the path.
           $env:PATH = "$env:SystemRoot\System32"
-          & ./onslicer-cli/onslicer-cli.exe --version
+          & ./cli-artifact/cli/onslicer-cli.exe --version
+      # The same check that runs on the PC later (check.cmd in the artifact).
+      - name: Check onslicer-cli the way a real PC does (Windows x64)
+        if: "!inputs.app && runner.os == 'Windows' && hashFiles('src/onslicer/CMakeLists.txt') != '' && hashFiles('onslicer/ci/cli-check/check.ps1') != ''"
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          Copy-Item onslicer/ci/cli-check/* cli-artifact -Recurse
+          # Windows PowerShell 5.1 must not get the module path of PowerShell 7.
+          $env:PSModulePath = [Environment]::GetEnvironmentVariable("PSModulePath", "Machine")
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+          & cmd.exe /d /c cli-artifact\check.cmd
+          # Only a warning until it has passed once: some of its checks never ran before.
+          if ($LASTEXITCODE -ne 0) { Write-Output "::warning::onslicer/ci/cli-check failed with exit code $LASTEXITCODE, see the FAIL lines." }
+          exit 0
       - uses: actions/upload-artifact@v7
         if: "!inputs.app && runner.os == 'Windows' && hashFiles('src/onslicer/CMakeLists.txt') != ''"
         with:
           name: onslicer-cli-windows-x64
-          path: onslicer-cli
+          path: cli-artifact
           if-no-files-found: error
           retention-days: 14
 
