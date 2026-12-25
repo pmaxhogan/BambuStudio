@@ -55,6 +55,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
+      actions: read # which workflows are disabled
       contents: write
     outputs:
       result: ${{ steps.run.outputs.result }}
@@ -65,6 +66,7 @@ jobs:
           filter: blob:none
       - id: run
         env:
+          GH_TOKEN: ${{ github.token }}
           SYNC_TOKEN: ${{ secrets.SYNC_TOKEN }}
         run: onslicer/ci/sync-upstream.sh mirror
 
@@ -73,6 +75,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
+      actions: read # which workflows are disabled
       contents: write
       pull-requests: write
       statuses: read
@@ -209,7 +212,8 @@ jobs:
           BUILD: ${{ needs.prepare.outputs.pretend == 'pretend-pass' && 'success' || needs.build.result }}
           LAND: ${{ needs.land.outputs.result }}
         run: onslicer/ci/sync-upstream.sh report
-      - if: needs.build.result != 'success' && needs.build.result != 'skipped'
+      # Also when the step above failed: the next try reports again.
+      - if: "!cancelled() && needs.build.result != 'success' && needs.build.result != 'skipped'"
         env:
           GH_TOKEN: ${{ github.token }}
         run: onslicer/ci/lost-runner.sh quiet "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"

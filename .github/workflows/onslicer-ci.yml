@@ -1,4 +1,6 @@
 name: onslicer CI
+# lost-runner.sh looks for this title. Empty: GitHub's own.
+run-name: ${{ github.event_name == 'workflow_dispatch' && !inputs.app && 'Tests only, by hand' || '' }}
 
 # The full build. Every green build of onslicer becomes a release.
 
@@ -32,7 +34,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: onslicer-ci-${{ github.ref }}
+  # Tests by hand must not cancel a full build.
+  group: onslicer-ci-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && !inputs.app && '-tests' || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -77,7 +80,10 @@ jobs:
     name: Waiting for a runner?
     needs: checks
     # Not always(): GitHub does not cancel such a job, and lost-runner.sh cancels the run.
-    if: "!cancelled() && needs.checks.result != 'success' && needs.checks.result != 'skipped'"
+    # Not for pull requests: nothing repeats those.
+    if: >-
+      !cancelled() && github.event_name != 'pull_request' &&
+      needs.checks.result != 'success' && needs.checks.result != 'skipped'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

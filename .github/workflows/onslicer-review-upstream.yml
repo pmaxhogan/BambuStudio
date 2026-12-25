@@ -11,6 +11,10 @@ on:
         description: Upstream's version, for example 02.09.03.50. You have looked at the list in its issue.
         required: true
         type: string
+      list:
+        description: The id of the list that you have looked at. It is in the command in the issue.
+        required: true
+        type: string
 
 permissions: {}
 
@@ -21,7 +25,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Not at the same time as another release.
-    concurrency: onslicer-release
+    concurrency:
+      group: onslicer-release
+      queue: max
     permissions:
       contents: write
       issues: write
@@ -35,8 +41,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PUBLISH: ${{ vars.ONSLICER_PUBLISH }}
           UPSTREAM_VERSION: ${{ inputs.version }}
+          LIST: ${{ inputs.list }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           git remote add upstream https://github.com/bambulab/BambuStudio.git
           git fetch --quiet --no-tags --filter=tree:0 upstream '+refs/tags/v*:refs/tags/v*'
-          onslicer/ci/upstream-review.sh approve "$UPSTREAM_VERSION"
+          onslicer/ci/upstream-review.sh approve "$UPSTREAM_VERSION" "$LIST"

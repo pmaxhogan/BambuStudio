@@ -45,7 +45,8 @@ The JSON block in the body has:
 | `red-<tag>` | Step 3, then 4. |
 | `version-<tag>`, `markers-<tag>` | Step 3: restore `version.inc` from the tag, or remove the conflict markers. |
 | `token-<tag>`, `land-<tag>`, `mirror` | A token problem. The issue has the exact commands. |
-| `no-runner-<tag>` | Nothing to fix. The daily run starts over. |
+| `new-workflow-<tag>`, `land-new-workflow-<tag>`, `mirror-new-workflow` | Upstream added a workflow file, and a push could start it. Report what its `on:`, `permissions:` and jobs do. The push is the owner's. |
+| `no-runner-<tag>` | Nothing to fix. It is tried again every hour, and lands by itself. |
 | `skipped-<tag>` | See "Skipped stable release" below. |
 | `release-<tag>` | The merge is in, only the release is missing. The issue has the command. |
 | anything else | Read the log of the job that the issue names. |
@@ -91,8 +92,8 @@ No conflict, build or test shows most of what the last command lists, for exampl
 line. A new hook needs a row in `HOOKS.md`. The search knows only the patterns in `new-code-patterns.txt`. If you find
 another way to print, add a pattern.
 
-The release of such a version waits as a draft ("New upstream code" in `FORK.md`). Do not publish it yourself. Report what
-you found for each line, and leave the decision to the owner.
+The release of such a version waits as a draft ("New upstream code" in `FORK.md`). Do not publish it yourself, and do not
+touch that issue or its labels. Report what you found for each line, and leave the decision to the owner.
 
 ## 3. Red build
 

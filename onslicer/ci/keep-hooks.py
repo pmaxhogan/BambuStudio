@@ -8,7 +8,7 @@
                                                 new lines of upstream that may need a hook. No conflict shows them.
     onslicer/ci/keep-hooks.py --hold <base tag> <new tag>
                                                 only those that keep a release back. Exit code: 0 = none, 3 = some,
-                                                anything else = the search failed
+                                                4 = git failed, anything else = the search failed
 
 What --new and --hold look for is in new-code-patterns.txt. They skip a line that only moved within its file.
 
@@ -28,12 +28,14 @@ import tempfile
 
 PATTERNS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "new-code-patterns.txt")
 HELD = 3
+GIT_FAILED = 4
 
 
 def git(*args, ok=(0,)):
     run = subprocess.run(["git", *args], capture_output=True)
     if run.returncode not in ok:
-        sys.exit(f"git {' '.join(args)}: {run.stderr.decode(errors='replace').strip()}")
+        print(f"git {' '.join(args)}: {run.stderr.decode(errors='replace').strip()}", file=sys.stderr)
+        sys.exit(GIT_FAILED)
     return run.stdout.decode("utf-8", "surrogateescape")
 
 
