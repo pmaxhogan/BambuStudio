@@ -1,5 +1,6 @@
 #include <catch2/catch.hpp>
 
+#include <algorithm>
 #include <fstream>
 
 #include "onslicer/shell/Bridge.hpp"
@@ -104,8 +105,14 @@ TEST_CASE("Messages to the page", "[bridge]")
 {
     CHECK(result_message("p1", true) == json{ { "v", 1 }, { "type", "host.result" }, { "id", "p1" }, { "ok", true } });
     CHECK(result_message("p1", false, "no")["error"] == "no");
-    CHECK(project_changed_message("", false)["payload"]["path"].is_null());
-    CHECK(project_changed_message("/a.3mf", true)["payload"]["dirty"] == true);
+    CHECK(project_changed_message("", "", false)["payload"] == json{ { "path", nullptr }, { "projectId", nullptr }, { "dirty", false } });
+    CHECK(project_changed_message("/a.3mf", "p_1", true)["payload"] == json{ { "path", "/a.3mf" }, { "projectId", "p_1" }, { "dirty", true } });
+
+    // Messages that are only accepted, but not acted on yet, must not be listed.
+    const json ready = ready_message("p1");
+    CHECK(ready["ok"] == true);
+    CHECK(std::count(ready["methods"].begin(), ready["methods"].end(), "host.saveTemplate") == 1);
+    CHECK(std::count(ready["methods"].begin(), ready["methods"].end(), "host.reloadLinked") == 0);
     CHECK(theme_message(true)["payload"]["dark"] == true);
 
     const json applied = apply_result_message("/p.3mf", { { "l_1", "updated", "" }, { "l_2", "declined", "" }, { "l_3", "failed", "bad" } });
