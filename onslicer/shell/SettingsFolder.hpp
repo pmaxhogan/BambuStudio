@@ -1,0 +1,66 @@
+#ifndef ONSLICER_SETTINGS_FOLDER_HPP
+#define ONSLICER_SETTINGS_FOLDER_HPP
+
+// Where the fork keeps its settings, and what it shares with the stock app.
+//
+// The fork always has a settings folder of its own, next to the stock app's one. In shared mode two things
+// come from the stock app:
+//   - user presets: <own>/user is a link to <stock>/user, so both apps read and write the same preset files;
+//   - app settings: every start copies the settings that changed in the stock app since the last start.
+// Everything else is separate in both modes: network plugin, sign-in, system profiles, caches, logs, backups.
+// So the fork cannot install, update or remove the stock app's plugin and cannot sign the stock app out: it
+// never has a path to those files. Nothing in the stock app's folder is written except user presets.
+
+#include <map>
+#include <string>
+
+#include <boost/filesystem/path.hpp>
+#include <nlohmann/json.hpp>
+
+namespace Onslicer {
+
+enum class SettingsMode { Own, Shared };
+
+// "own" and "shared" select a mode. Not set means the compile-time default. Anything else means Own.
+SettingsMode parse_settings_mode(const char *value, SettingsMode default_mode);
+
+struct SettingsFolders
+{
+    boost::filesystem::path own;
+    boost::filesystem::path stock;
+};
+
+// upstream_default is the folder that unchanged upstream code would use: the stock app's one.
+// root, when not empty, replaces its parent folder. For tests on a copy.
+SettingsFolders settings_folders(const boost::filesystem::path &upstream_default, const std::string &root = {});
+
+enum class LinkResult {
+    Linked,          // <own>/user now leads to <stock>/user
+    NoStockPresets,  // the stock app has no presets here, nothing was changed
+    Failed           // the link could not be made, own presets are back in place
+};
+
+// Presets that the fork had of its own are kept in <own>/user.own and come back with unlink_presets().
+LinkResult link_presets(const SettingsFolders &folders);
+void       unlink_presets(const SettingsFolders &folders);
+bool       is_link(const boost::filesystem::path &path);
+
+// Copies into own what changed in stock since the last call. A setting that was changed in the fork stays,
+// until the stock app changes the same one. seen holds one fingerprint per setting and is updated.
+void import_settings(nlohmann::json &own, const nlohmann::json &stock, std::map<std::string, std::string> &seen);
+
+// The above for the files on disk. Returns false and changes nothing when a file cannot be read or written.
+bool import_settings_file(const SettingsFolders &folders);
+
+// Name of the folder below <stock>/user that the stock app uses, or empty.
+std::string stock_preset_folder(const boost::filesystem::path &stock);
+
+// All of the above, for app start. Never throws. Returns the folder to use.
+std::string prepare_settings_folder(const std::string &upstream_default);
+
+// After prepare_settings_folder(): the folder below user/ with the shared presets, or empty when not shared.
+const std::string &shared_preset_folder();
+
+} // namespace Onslicer
+
+#endif

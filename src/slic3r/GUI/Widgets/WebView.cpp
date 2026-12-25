@@ -25,6 +25,7 @@
 #endif
 #include <wx/uri.h>
 #include "libslic3r/Log.hpp"
+#include "slic3r/GUI/onslicer/ClientName.hpp"
 #if defined(__WIN32__) || defined(__WXMAC__)
 #include "wx/private/jsscriptwrapper.h"
 #endif
@@ -1108,6 +1109,7 @@ wxString WebView::BuildEdgeUserDataPath()
     if (!data_dir.empty()) { return data_dir; }
 
     data_dir = wxStandardPaths::Get().GetUserLocalDataDir();
+    data_dir.Replace(SLIC3R_APP_KEY, "Onslicer");
     data_dir.append("\\WebView2Cache\\");
 
     // find a path
@@ -1300,9 +1302,9 @@ wxWebView *WebView::CreateWebView(wxWindow *parent, wxString const &url, wxStrin
         language_code          = language_code.ToStdString();
 #ifdef __WIN32__
         webView->SetUserAgent(wxString::Format("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                                               "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/107.0.0.0 Safari/537.36 Edg/%s BBL-Slicer/v%s (%s) BBL-Language/%s",
-                                               kEdgeUserAgentFallbackVersion, SLIC3R_VERSION,
-                                               Slic3r::GUI::wxGetApp().dark_mode() ? "dark" : "light", language_code.mb_str()));
+                                               "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/107.0.0.0 Safari/537.36 Edg/%s " ONSLICER_USER_AGENT " (%s)",
+                                               kEdgeUserAgentFallbackVersion,
+                                               Slic3r::GUI::wxGetApp().dark_mode() ? "dark" : "light"));
         if (!webView->Create(parent, wxID_ANY, url2, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE)) {
             creation_fault = Slic3r::GUI::WebViewWatcher::Fault::BackendUnavailable;
             log_webview(Slic3r::GUI::WebViewTraceLogger::Stage::L0_BACKEND, name, "create_failed");
@@ -1333,8 +1335,8 @@ wxWebView *WebView::CreateWebView(wxWindow *parent, wxString const &url, wxStrin
             delete webView;
             webView = make_fake_webview(parent, name);
         }
-        webView->SetUserAgent(wxString::Format("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) BBL-Slicer/v%s (%s) BBL-Language/%s",
-                                               SLIC3R_VERSION, Slic3r::GUI::wxGetApp().dark_mode() ? "dark" : "light", language_code.mb_str()));
+        webView->SetUserAgent(wxString::Format("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) " ONSLICER_USER_AGENT " (%s)",
+                                               Slic3r::GUI::wxGetApp().dark_mode() ? "dark" : "light"));
 #endif
 #ifdef __WXMAC__
         WKWebView * wkWebView = (WKWebView *) webView->GetNativeBackend();
@@ -1672,8 +1674,8 @@ void WebView::RecreateAll()
     wxString language_code = Slic3r::GUI::wxGetApp().current_language_code().BeforeFirst('_');
     language_code          = language_code.ToStdString();
     for (auto webView : g_webviews) {
-        webView->SetUserAgent(wxString::Format("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) BBL-Slicer/v%s (%s) BBL-Language/%s",
-                                               SLIC3R_VERSION, dark ? "dark" : "light", language_code.mb_str()));
+        webView->SetUserAgent(wxString::Format("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) " ONSLICER_USER_AGENT " (%s)",
+                                               dark ? "dark" : "light"));
         webView->Reload();
     }
 }
