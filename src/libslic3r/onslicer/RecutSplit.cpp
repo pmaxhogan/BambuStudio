@@ -210,22 +210,40 @@ ShellLinks link_shells(const std::vector<indexed_triangle_set> &old_shells, cons
             if (!taken[j] && old[i].is_void == now[j].is_void && old[i].fp.facets == now[j].fp.facets && close_rel(old[i].fp.volume, now[j].fp.volume, 1e-5) &&
                 close_abs(old[i].box.min, now[j].box.min, 1e-3) && close_abs(old[i].box.max, now[j].box.max, 1e-3) && close_abs(old[i].fp.centroid, now[j].fp.centroid, 1e-3))
                 link(i, j);
+    auto same = [&](size_t i, size_t j) {
+        return old[i].is_void == now[j].is_void && close_abs(old[i].box.size(), now[j].box.size(), 0.02) && close_rel(old[i].fp.volume, now[j].fp.volume, 1e-3) &&
+               close_rel(old[i].fp.area, now[j].fp.area, 1e-3) &&
+               close_abs(old[i].fp.centroid - old[i].box.center(), now[j].fp.centroid - now[j].box.center(), 0.02);
+    };
+    // When nothing was edited and the bodies only changed places, each belongs to its shape. Flat ones in one layer have more
+    // than half of their surface on each other then, and nobody would hear of it. With one edit among them this is no proof:
+    // a post can get the old size of its neighbour, which grew as well.
+    std::vector<int> only_of(now.size(), -1);
+    std::vector<int> wants(old.size(), 0);
+    bool             permuted = true;
+    for (size_t j = 0; j < now.size(); ++j) {
+        int fits = 0;
+        for (size_t i = 0; i < old.size() && !taken[j]; ++i)
+            if (out.now[i].empty() && same(i, j)) {
+                only_of[j] = int(i);
+                ++wants[i];
+                ++fits;
+            }
+        permuted &= taken[j] || fits == 1;
+    }
+    for (size_t i = 0; i < old.size(); ++i)
+        permuted &= !out.now[i].empty() || wants[i] == 1;
     // Half of its surface is where it was, or half of the new surface is old. One can become several and the reverse.
     const std::vector<char> settled = taken;
     for (size_t i = 0; i < old.size(); ++i) {
         if (!out.now[i].empty())
             continue;
         for (size_t j = 0; j < now.size(); ++j)
-            if (!settled[j] && old[i].is_void == now[j].is_void && near_box(old[i].box, now[j].box) &&
+            if (!settled[j] && (!permuted || only_of[j] == int(i)) && old[i].is_void == now[j].is_void && near_box(old[i].box, now[j].box) &&
                 (shared_surface(old_shells[i], new_shells[j], now[j].tree, On) >= 0.5 || shared_surface(new_shells[j], old_shells[i], old[i].tree, On) >= 0.5))
                 link(i, j);
     }
     // The same shape at another place.
-    auto same = [&](size_t i, size_t j) {
-        return old[i].is_void == now[j].is_void && close_abs(old[i].box.size(), now[j].box.size(), 0.02) && close_rel(old[i].fp.volume, now[j].fp.volume, 1e-3) &&
-               close_rel(old[i].fp.area, now[j].fp.area, 1e-3) &&
-               close_abs(old[i].fp.centroid - old[i].box.center(), now[j].fp.centroid - now[j].box.center(), 0.02);
-    };
     std::vector<std::vector<size_t>> twins(old.size());
     std::vector<int>                 wanted(now.size(), 0);
     for (size_t i = 0; i < old.size(); ++i)
@@ -259,10 +277,11 @@ ShellLinks link_shells(const std::vector<indexed_triangle_set> &old_shells, cons
     std::stable_sort(edges.begin(), edges.end(), [](const Edge &a, const Edge &b) { return a.overlap > b.overlap; });
     for (bool alike : { true, false }) {
         std::vector<Edge> open;
-        std::copy_if(edges.begin(), edges.end(), std::back_inserter(open), [&](const Edge &e) { return e.alike == alike && out.now[e.i].empty() && !taken[e.j]; });
+        std::copy_if(edges.begin(), edges.end(), std::back_inserter(open), [&](const Edge &e) { return out.now[e.i].empty() && !taken[e.j]; });
         for (const Edge &e : open)
-            if (out.now[e.i].empty() && !taken[e.j]) {
-                const bool rival = std::any_of(open.begin(), open.end(), [&e](const Edge &o) { return (o.i == e.i) != (o.j == e.j); });
+            if (e.alike == alike && out.now[e.i].empty() && !taken[e.j]) {
+                // Every other new body is a rival. Another old body is none when it has another shape, as that sleeve.
+                const bool rival = std::any_of(open.begin(), open.end(), [&e](const Edge &o) { return (o.i == e.i && o.j != e.j) || (o.i != e.i && o.j == e.j && o.alike == e.alike); });
                 out.guess[e.i]   = !old[e.i].is_void && (rival || !alike);
                 link(e.i, e.j);
             }

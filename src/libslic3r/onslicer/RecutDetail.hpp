@@ -172,6 +172,8 @@ bool                   is_from_other_file(const ModelVolume &v, const std::strin
 std::vector<BodyMatch> match_bodies(const std::vector<const ModelVolume *> &volumes, const indexed_triangle_set &file, const std::string &name);
 // Share of the boxes that they have in common.
 double box_overlap(const BoundingBoxf3 &a, const BoundingBoxf3 &b);
+// What a plan was made for. The id only names the project; it can come later, as onslicer-cli writes none.
+std::string state_of(Journal journal);
 // Which new bodies the old ones became.
 struct ShellLinks
 {

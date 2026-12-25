@@ -216,6 +216,12 @@ std::string to_json(const Journal &journal)
     return out;
 }
 
+std::string state_of(Journal journal)
+{
+    journal.id.clear();
+    return to_json(journal);
+}
+
 static bool can_be_inverted(const Transform3d &t)
 {
     // Relative to its size, as a part can be scaled to a thousandth.
