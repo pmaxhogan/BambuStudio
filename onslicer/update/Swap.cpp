@@ -54,6 +54,23 @@ fs::path aside_of(const fs::path &fresh)
     return aside;
 }
 
+// Beside the app's place while there may be no app in it. If the computer stops then, nothing of ours runs any more.
+fs::path note_of(const fs::path &installed) { return installed.parent_path() / path_from_utf8(path_to_utf8(installed.filename()) + " - where is it.txt"); }
+
+void write_note(const fs::path &installed, const fs::path &aside)
+{
+    const std::string name = "\"" + path_to_utf8(installed.filename()) + "\"";
+    std::ofstream(note_of(installed)) << "An update of " << name << " was interrupted, so the app is not here. It is not lost. Your version from before is this folder:\n\n"
+                                      << path_to_utf8(aside) << "\n\nMove that folder here and rename it to " << name << ". Then the app is back, and you can delete this text.\n"
+                                      << "The folder .onslicer-update is hidden. Paste its path into the file manager to open it.\n";
+}
+
+void drop_note(const fs::path &installed)
+{
+    std::error_code ec;
+    if (is_there(installed)) fs::remove(note_of(installed), ec);
+}
+
 // Again and again until `action` returns true or the time is over. At least once.
 template<class Action> bool within(double seconds, double pause, Action &&action)
 {
@@ -72,6 +89,7 @@ bool swap_folders(const fs::path &installed, const fs::path &fresh, std::string 
     const Rename    rename = given ? given : Rename([](const fs::path &from, const fs::path &to, std::error_code &ec) { fs::rename(from, to, ec); });
     const fs::path  aside  = aside_of(fresh);
     std::error_code ec;
+    struct DropNote { const fs::path &installed; ~DropNote() { drop_note(installed); } } at_the_end{ installed };
     // An earlier call stopped after the first rename: go on there.
     const bool half_done = !is_there(installed) && is_there(aside) && is_there(fresh);
     if (!half_done) {
@@ -96,6 +114,7 @@ bool swap_folders(const fs::path &installed, const fs::path &fresh, std::string 
             }
         }
 #endif
+        write_note(installed, aside);
         rename(installed, aside, ec);
         if (ec) {
             error = "moving the installed app: " + ec.message();
@@ -189,6 +208,7 @@ bool run_swap(const SwapPlan &plan)
             tell("The update did not work, and there is no app in its place now.", aside);
             back(); // the message may have been open for a while
         }
+        drop_note(plan.installed);
         if (is_there(plan.installed)) start_old();
         return false;
     }
