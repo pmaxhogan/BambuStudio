@@ -84,8 +84,13 @@ void EngineHost::stop()
         m_stop = true;
     }
     m_wake.notify_all();
-    if (m_thread.joinable())
+    if (m_thread.joinable()) {
+        if (m_config.log)
+            m_config.log("engine: asked to stop");
         m_thread.join();
+        if (m_config.log)
+            m_config.log("engine: its thread has ended");
+    }
     std::lock_guard<std::mutex> lock(m_mutex);
     m_status = {};
 }
@@ -180,6 +185,7 @@ bool EngineHost::run_once(std::string &problem, bool &was_stable)
     auto child = ChildProcess::start(m_config.command, m_config.log_file, problem);
     if (!child)
         return wait_stop(milliseconds(0));
+    child->on_stage = m_config.log;
 
     EngineStatus status;
     status.token        = random_token();

@@ -13,6 +13,8 @@ add_library(onslicer_shell STATIC
     LinkFile.hpp
     LocalHttp.cpp
     LocalHttp.hpp
+    PlainLog.cpp
+    PlainLog.hpp
     SettingsFolder.cpp
     SettingsFolder.hpp
     TestScript.cpp
@@ -29,6 +31,6 @@ target_link_libraries(onslicer_shell PUBLIC boost_libs PRIVATE OpenSSL::Crypto)
 add_executable(onslicer_stub_engine EXCLUDE_FROM_ALL stub/stub_engine.cpp)
 target_link_libraries(onslicer_stub_engine PRIVATE boost_libs onslicer_shell)
 if (WIN32)
-    target_link_libraries(onslicer_shell PUBLIC ws2_32 mswsock)
+    target_link_libraries(onslicer_shell PUBLIC ws2_32 mswsock crypt32) # crypt32: for OpenSSL
     target_link_libraries(onslicer_stub_engine PRIVATE ws2_32 mswsock)
 endif ()

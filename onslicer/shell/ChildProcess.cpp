@@ -136,11 +136,19 @@ public:
 
     void stop(milliseconds grace) override
     {
+        if (to_child == nullptr)
+            return; // it was stopped before
         close_handle(to_child);
-        if (process != nullptr && ::WaitForSingleObject(process, DWORD(grace.count())) == WAIT_TIMEOUT) {
-            ::TerminateJobObject(job, 1);
-            ::WaitForSingleObject(process, 2000);
+        if (process == nullptr)
+            return;
+        stage("engine: input closed");
+        if (::WaitForSingleObject(process, DWORD(grace.count())) != WAIT_TIMEOUT) {
+            stage("engine: exited");
+            return;
         }
+        stage("engine: did not exit in time, killing it");
+        ::TerminateJobObject(job, 1);
+        stage(::WaitForSingleObject(process, 2000) == WAIT_TIMEOUT ? "engine: still there" : "engine: killed");
     }
 
     long id() const override { return long(pid); }
@@ -329,12 +337,20 @@ public:
 
     void stop(milliseconds grace) override
     {
+        if (to_child < 0)
+            return; // it was stopped before
         close_fd(to_child);
-        if (pid < 0 || wait_exit(grace))
+        if (pid < 0)
             return;
+        stage("engine: input closed");
+        if (wait_exit(grace)) {
+            stage("engine: exited");
+            return;
+        }
+        stage("engine: did not exit in time, killing it");
         // The process has not been waited for, so its id cannot belong to another program.
         ::kill(pid, SIGKILL);
-        wait_exit(milliseconds(2000));
+        stage(wait_exit(milliseconds(2000)) ? "engine: killed" : "engine: still there");
     }
 
     long id() const override { return long(pid); }

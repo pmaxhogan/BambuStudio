@@ -83,6 +83,7 @@ private:
     bool                                     m_engine_counts = false; // the engine tells how many parts have a newer version
     int                                      m_to_front = 0; // what the engine said last
     bool                                     m_page_ready    = false;
+    bool                                     m_window_up     = false; // the first tick of the timer has come
     // What the page was told last.
     std::string m_project_path;
     std::string m_project_id;
