@@ -140,7 +140,8 @@ jobs:
             -DCMAKE_PREFIX_PATH="$prefix" `
             -DCMAKE_INSTALL_PREFIX="$PWD\install-dir\BambuStudio" `
             -DCMAKE_BUILD_TYPE=Release
-          cmake --build build --target libslic3r_cut_mesh_tests --config Release -- -m
+          # Not in the top-level solution, because tests/libslic3r is EXCLUDE_FROM_ALL.
+          msbuild build/tests/libslic3r/libslic3r_cut_mesh_tests.vcxproj /m /p:Configuration=Release /p:Platform=x64 /v:minimal
           # The tests link the OCCT, GMP and MPFR import libraries.
           $env:PATH = "$prefix\bin;$prefix\bin\occt;$PWD\deps\GMP\gmp\lib\win64;$PWD\deps\MPFR\mpfr\lib\win64;$env:PATH"
           $exe = (Get-ChildItem build/tests -Recurse -Filter libslic3r_cut_mesh_tests.exe | Select-Object -First 1).FullName
