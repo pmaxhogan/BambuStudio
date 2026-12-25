@@ -21,6 +21,7 @@ import argparse, collections, concurrent.futures, glob, hashlib, json, os, struc
 import numpy as np
 import fidelity
 
+MODES = "same,grow,guess,create,strip"
 STEP = 3.0  # mm, less on small parts
 # What may differ in the comparison by index, because a mesh file has no vertex order.
 BY_INDEX = ("mesh topology and order", "vertex bytes", "world position of vertices")
@@ -248,8 +249,11 @@ def main():
     parser.add_argument("--work", required=True)
     parser.add_argument("--official")
     parser.add_argument("--jobs", type=int, default=6)
-    parser.add_argument("--modes", default="same,grow,guess,create,strip")
+    parser.add_argument("--modes", default=MODES)
     args = parser.parse_args()
+    unknown = set(args.modes.split(",")) - set(MODES.split(","))
+    if unknown:
+        parser.error("no such mode: " + ", ".join(sorted(unknown)))
     jobs, seen = [], set()
     for folder in filter(None, os.environ.get("ONSLICER_CORPUS", "").split(os.pathsep)):
         for path in sorted(glob.glob(os.path.join(folder, "**", "*.3mf"), recursive=True)):
