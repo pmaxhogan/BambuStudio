@@ -259,3 +259,26 @@ TEST_CASE("Other processes of a program are found", "[update][swap]")
 }
 
 #endif // _WIN32
+
+#ifdef __APPLE__
+TEST_CASE("A new version is only accepted when its start check ends with 0", "[update][swap]")
+{
+    const auto try_app = [](const std::string &body) {
+        TempFolder     temp;
+        const fs::path app = temp.path / "New.app", program = app / "Contents" / "MacOS" / "New";
+        write_file(app / "Contents" / "Info.plist", "<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>New</string><key>CFBundleIdentifier</key><string>test.new</string></dict></plist>");
+        write_file(program, body);
+        fs::permissions(program, fs::perms::owner_all);
+        ChildProcess sign;
+        std::string  error;
+        REQUIRE(sign.start({ "/usr/bin/codesign", "--force", "-s", "-", app.string() }, error));
+        REQUIRE(sign.wait(30.) == 0);
+        const bool ok = starts(app, error);
+        CHECK(ok == error.empty());
+        return ok;
+    };
+    CHECK(try_app("#!/bin/sh\nexit 0\n"));
+    CHECK_FALSE(try_app("#!/bin/sh\nexit 3\n"));
+    CHECK_FALSE(try_app("#!/no/such/interpreter\n")); // cannot be started at all
+}
+#endif
