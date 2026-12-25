@@ -5,7 +5,8 @@ plates, as `.gcode.3mf` into a temporary folder and open it in the official Bamb
 picks the AMS slots and starts the print there. The target is a row in the preferences, group "Onslicer".
 
 The changed places in upstream files are in onslicer/HOOKS.md. There are two locks: the actions are rerouted, and the
-functions that start a print or upload a file refuse, in case upstream adds another way to them.
+functions that start a print, or upload a file to a printer or a print server, refuse, in case upstream adds another way
+to them.
 
 ## Filament sync (AMS)
 
@@ -16,9 +17,13 @@ filtered. tests/onslicer/handoff/test_hooks.cpp checks both after each merge.
 
 ## Left as upstream has it
 
-The printer's self-test (MachineObject::command_start_calibration), pause, resume and stop of a running print, moving,
-heating and loading filament, and the hand-off to the Bambu Farm Manager Client (Plater::priv::do_send_to_multi_app),
-which has no menu entry in the fork.
+- The printer's self-test (MachineObject::command_start_calibration), pause, resume and stop of a running print, moving,
+  heating and loading filament.
+- The hand-off to the Bambu Farm Manager Client (Plater::priv::do_send_to_multi_app), which has no menu entry in the fork.
+- The Helio button. It sends the sliced G-code of the plate to the simulation service of another company, Helio Additive
+  (Plater::priv::on_helio_process, HelioBackgroundProcess::helio_thread_start, HelioQuery::upload_file_to_presigned_url).
+  It is no print and does not go to a printer. The user has to turn Helio on and accept its terms, and confirms a dialog
+  each time. Slicing alone sends nothing.
 
 ## Settings
 
