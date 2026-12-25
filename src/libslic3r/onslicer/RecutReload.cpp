@@ -429,7 +429,7 @@ std::string report(const RefreshPlan &plan, const Recipe &recipe, const UsedFile
     std::string repaired;
     for (const Finding &f : plan.findings)
         if (f.reason == Reason::StockCutBroken && std::none_of(plan.findings.begin(), plan.findings.end(), [&f](const Finding &g) { return g.reason == Reason::PieceNotClosed && g.op == f.op && g.output == f.output; }))
-            repaired += (repaired.empty() ? " Repaired, as the cut had left it damaged: " : ", ") + f.object_name;
+            repaired += (repaired.empty() ? " Repaired, as the cut had left it damaged: " : ", ") + (f.part_name.empty() ? f.object_name : f.part_name);
     out += repaired.empty() ? "" : repaired + ".";
     // At the end, so that nothing follows a path.
     std::string paths;
