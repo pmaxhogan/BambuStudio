@@ -1101,6 +1101,29 @@ TEST_CASE("A piece that an update leaves behind stays noted in its link", "[onsl
     CHECK_FALSE(link(without)["bind"].contains("left"));
 }
 
+TEST_CASE("The note about a piece that was left behind stays when the app updates the link", "[onslicer][split][links]")
+{
+    const auto   both = [](float height) { return all_of({ RT::box({ 0., 0., 0. }, { 20., 12., height }), RT::box({ 40., 0., 0. }, { 60., 12., height }) }); };
+    const Folder folder;
+    const Json   note                         = Json::array({ Json{ { "guid", "guid-part.stl_7-0" }, { "name", "part.stl_7" } } });
+    Json         links                        = Json::parse(links_of({ File }, "e:2"));
+    links["links"][0]["applied"]["src_entry"] = "Auxiliaries/Onshape/src/l_0.stl";
+    links["links"][0]["bind"]                 = { { "guids", { "guid-whole-0" } }, { "pieces", Json::array() }, { "left", note } };
+    std::vector<FixtureObject> objects{ { "whole", { { File, both(8.f) } }, { place({ 60, 60, 4 }) } } };
+    objects.push_back({ "part.stl_7", { { "part.stl_7", RT::box({ 0., 0., 0. }, { 20., 12., 7. }), Transform3d::Identity(), "normal_part", "", -1, false } }, { place({ 60, 150, 4 }) } });
+    const std::string path  = make_project(folder, "p.3mf", objects, { { LinkDataEntry, links.dump() }, { "Auxiliaries/Onshape/src/l_0.stl", read_file(folder.stl("l_0.stl", both(8.f), "kept")) } });
+    REQUIRE(inspect(path, {})["links"][0]["left"].size() == 1);
+    Json entry = Json::parse(links_of({ File }, "e:3"))["links"][0]; // the page does not know of the note
+    if (GENERATE(true, false))
+        entry["bind"] = { { "guids", { "guid-whole-0" } }, { "pieces", Json::array() } };
+    const std::string saved = folder.file("app.3mf");
+    const auto        app   = update_in_app(path, folder.stl(File, both(10.f)), saved, GENERATE(true, false) ? entry.dump() : "");
+    INFO(app.message);
+    REQUIRE(app.status == Recut::LinkStatus::Updated);
+    CHECK(Json::parse(Project(saved).zip().read(LinkDataEntry))["links"][0]["bind"]["left"] == note);
+    CHECK(inspect(saved, {})["links"][0]["left"].size() == 1);
+}
+
 TEST_CASE("The halves of a piece that was left behind are named by the next update", "[onslicer][split][links]")
 {
     // The app gives them new guids at the cut, so the note says nothing about them until then.

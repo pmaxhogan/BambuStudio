@@ -361,6 +361,39 @@ TEST_CASE("A part that grew on one side did not move", "[onslicer][update]")
     }
 }
 
+TEST_CASE("A part that got thicker on both sides is asked about", "[onslicer][update]")
+{
+    // It could also have been moved and made longer at one end.
+    const Folder      folder;
+    const auto        before = block({ 0, 0, 0 }, { 40, 30, 4 }), thicker = block({ 0, 0, -1 }, { 40, 30, 5 });
+    const std::string links   = Json{ { "schema", "onslicer.link/1" }, { "links", { { { "id", "l_a" }, { "mesh_file", "plate.stl" } } } } }.dump();
+    const std::string project = make_project(folder, "p.3mf", { { "plate", { { "plate.stl", before } }, { on_bed(before, place({ 60, 60, 0 })) } } }, { { LinkDataEntry, links } });
+    UpdateOptions     options = with({ folder.stl("plate.stl", thicker) }, { folder.stl("plate.stl", before, "old") });
+    const std::string hash    = sha256(read_file(project));
+    options.policy.apply("unsure", GENERATE("ask", "skip", "apply")); // is about something else
+    const Json asked = update(project, options);
+    INFO(asked.dump(1));
+    REQUIRE(asked["status"] == "needs-decision");
+    CHECK(asked["decision"]["about"] == "moved");
+    REQUIRE(asked["decision"]["moved"].size() == 1);
+    CHECK(asked["decision"]["moved"][0]["link"] == "l_a");
+    CHECK(std::abs(asked["decision"]["moved"][0]["by"][2].get<double>()) == Approx(1.).margin(1e-3));
+    CHECK(sha256(read_file(project)) == hash);
+    options.policy.apply("moved", GENERATE("stay", "follow"));
+    const Json done = update(project, options);
+    INFO(done.dump(1));
+    REQUIRE(done["status"] == "written");
+    const Loaded        is(project);
+    const BoundingBoxf3 box = is.model.objects[0]->instance_bounding_box(0);
+    CHECK(box.min.z() == Approx(0.).margin(1e-3));
+    CHECK(box.size().z() == Approx(6.).margin(1e-3));
+    CHECK(update(project, options)["status"] == "unchanged");
+
+    // Longer at one end only: nothing to ask.
+    UpdateOptions longer = with({ folder.stl("plate.stl", block({ 0, 0, -1 }, { 44, 30, 5 })) });
+    CHECK(update(project, longer)["status"] == "written");
+}
+
 TEST_CASE("A stale position in the project is not believed", "[onslicer][update]")
 {
     const Folder      folder;
