@@ -24,3 +24,6 @@ upstream file differs from the merged upstream tag and is not listed here (`onsl
 | src/slic3r/GUI/Plater.cpp | Plater::priv::take_snapshot | `snapshot_data.onslicer_record = Onslicer::record_for_undo(model);` | Below `UndoRedo::SnapshotData snapshot_data;`. Each snapshot keeps the record of its time. |
 | src/slic3r/GUI/Plater.cpp | Plater::priv::undo_redo_to(iterator) | `top_snapshot_data.onslicer_record = Onslicer::record_for_undo(model);` | Below `UndoRedo::SnapshotData top_snapshot_data;`. For redo. Not in the function of the same shape for the assembly view, which has a model of its own. |
 | src/slic3r/GUI/Plater.cpp | Plater::priv::undo_redo_to(iterator) | `Onslicer::restore_record(model, snapshot_copy.snapshot_data.onslicer_record);` | First line after the jump succeeded. |
+| src/libslic3r/Model.cpp | includes | `#include "onslicer/OpenedFiles.hpp"` | For the two rows below. |
+| src/libslic3r/Model.cpp | Model::read_from_step | `Recut::note_opened(input_file);` | First line. A cut reads the source of a part again, but only a file that the user opened: a project can name any path. All ways to import a part end in this function or the next. |
+| src/libslic3r/Model.cpp | Model::read_from_file | `Recut::note_opened(input_file);` | First line. Same reason. |

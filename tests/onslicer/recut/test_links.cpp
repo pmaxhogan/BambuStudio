@@ -2,6 +2,7 @@
 #include "recut_utils.hpp"
 
 #include "libslic3r/onslicer/MeshFingerprint.hpp"
+#include "libslic3r/onslicer/OpenedFiles.hpp"
 #include "libslic3r/onslicer/RecutLinks.hpp"
 #include "libslic3r/onslicer/RecutReload.hpp"
 #include "libslic3r/onslicer/RecutStore.hpp"
@@ -423,6 +424,7 @@ struct Stored
         for (const char *name : { "a", "b" }) {
             ModelObject *object = p.add(std::string("l_") + name, std::string(name) + ".stl", block());
             object->volumes[0]->source.input_file = write(name, block());
+            CR::note_opened(object->volumes[0]->source.input_file); // as an import does
             REQUIRE(CR::set_link(p.project.model, p.project.recipe.journal, p.links, entry(std::string("l_") + name, std::string(name) + ".stl").dump(), { p.project.model.objects.size() - 1 }, "p_1", error, aux));
             object->volumes[0]->source.input_file = std::string(name) + ".stl";
         }

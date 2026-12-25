@@ -1,5 +1,7 @@
 // Parts with a link to a CAD document: link.json, and new meshes for them.
+#include "Json.hpp"
 #include "MeshFingerprint.hpp"
+#include "OpenedFiles.hpp"
 #include "RecutLinks.hpp"
 #include "RecutDetail.hpp"
 #include "RecutReload.hpp"
@@ -36,6 +38,9 @@ std::optional<std::string> read_link_file(Model &model)
     boost::nowide::ifstream file(link_file(model).string(), std::ios::binary);
     if (!file)
         return {};
+    // Read for each step of undo. Too long for parse_json() too, so it only has to be there and make no sense.
+    if (boost::system::error_code ec; fs::file_size(link_file(model), ec) > MaxJsonBytes || ec)
+        return std::string();
     return std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
 }
 
@@ -70,7 +75,7 @@ static json &object_at(json &object, const char *key)
 // Nothing for a text that is not of this schema.
 static std::optional<json> parse_links(const std::string &text)
 {
-    json data = json::parse(text, nullptr, false);
+    json data = parse_json(text);
     if (!data.is_object() || text_at(data, "schema") != LinkSchema || (data.contains("links") && !data["links"].is_array()))
         return {};
     return data;
@@ -239,7 +244,7 @@ static void store_source(json &entry, const std::string &auxiliaries, const std:
 
 static std::optional<json> parse_entry(const std::string &text, std::string &error)
 {
-    json              entry = json::parse(text, nullptr, false);
+    json              entry = parse_json(text);
     const std::string id    = text_at(entry, "id");
     if (!entry.is_object())
         error = "The entry of the link is not JSON.";
@@ -292,7 +297,8 @@ bool set_link(Model &model, const Journal &journal, std::string &link_data, cons
     bind_entry(*entry, model, journal, named);
     const ModelVolume &first = *model.objects[named.front().object]->volumes[named.front().volume];
     set_applied(*entry, first.source.input_file.empty() ? std::nullopt : std::optional<Vec3d>(first.source.mesh_offset), true);
-    store_source(*entry, auxiliaries, first.source.input_file);
+    // Only a file that was read just now. A part of a project may name any path.
+    store_source(*entry, auxiliaries, was_opened(first.source.input_file) ? first.source.input_file : std::string());
     json &links = (*data)["links"];
     if (!links.is_array())
         links = json::array();
@@ -327,9 +333,8 @@ static Vec3d old_center(const ModelVolume &v, const json &entry, const indexed_t
         known.emplace_back(c[0].get<double>(), c[1].get<double>(), c[2].get<double>());
 
     // The mesh file that it was made from proves it.
-    static const std::string In = "Auxiliaries/";
-    if (const std::string old = text_at(applied, "src_entry"); !auxiliaries.empty() && old.compare(0, In.size(), In) == 0 && old.find("..") == std::string::npos)
-        if (const std::optional<indexed_triangle_set> source = read_source((fs::path(auxiliaries) / old.substr(In.size())).string()))
+    if (const std::string old = stored_mesh(text_at(applied, "src_entry")); !auxiliaries.empty() && !old.empty())
+        if (const std::optional<indexed_triangle_set> source = read_source((fs::path(auxiliaries) / old).string()))
             if (const std::optional<Located> at = locate_in_file(mesh, *source, known.empty() ? Vec3d(Vec3d::Zero()) : known.front(), options.same_vertex))
                 return at->shift;
 
@@ -620,7 +625,7 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
                     const std::vector<LinkedVolume> volumes = find_entry(model, recipe.journal, *data, entry).volumes;
                     const bool                      fresh   = !plan.update.entry.empty();
                     if (fresh)
-                        entry = json::parse(plan.update.entry);
+                        entry = parse_json(plan.update.entry);
                     set_applied(entry, used_bounding_box(plan.mesh).center(), fresh);
                     store_source(entry, auxiliaries, plan.update.file);
                     bind_entry(entry, model, recipe.journal, volumes);
