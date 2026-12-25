@@ -13,6 +13,9 @@
 #include <vector>
 
 #ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX // or there is no std::max
+#endif
 #include <windows.h>
 #else
 #include <fcntl.h>

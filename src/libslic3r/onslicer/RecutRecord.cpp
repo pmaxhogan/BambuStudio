@@ -117,23 +117,6 @@ static bool caps_are_sound(const indexed_triangle_set &source, double scale, con
     return close_rel(volume, std::abs(scale) * std::abs(mesh_volume(source)), 1e-4);
 }
 
-// Largest distance of a vertex of one mesh to the surface of the other, both ways. Vertices on the cut plane do not
-// count: a broken stock cut leaves sheets there that reach far beyond the piece.
-static double deviation_off_plane(const indexed_triangle_set &a, const indexed_triangle_set &b, const Transform3d &C)
-{
-    if (a.indices.empty() || b.indices.empty())
-        return a.indices.empty() == b.indices.empty() ? 0. : std::numeric_limits<double>::infinity();
-    const Transform3d to_plane = C.inverse();
-    double            dev      = 0.;
-    for (const auto &[from, to] : { std::make_pair(&a, &b), std::make_pair(&b, &a) }) {
-        const Tree tree = build_tree(*to);
-        for (const Vec3d &p : points_of(*from))
-            if (std::abs((to_plane * p).z()) > 3e-3)
-                dev = std::max(dev, distance_to(*to, tree, p));
-    }
-    return dev;
-}
-
 // Index of the solid in the journal, which is extended when it is not there yet.
 static int add_solid(Recipe &recipe, const std::string &file, bool whole_file, indexed_triangle_set mesh)
 {
@@ -268,9 +251,9 @@ RecordResult record_cut(Recipe &recipe, const ModelObject &before, const CutCall
         if (dev.within(1.5e-3 * scale, 1e-4))
             continue;
         // Snapping a corner of a shallow face to the plane moves the outline along the plane.
-        if (dev.within(0.05 * scale, 1e-4) && deviation_off_plane(is, want, op.C) < 1.5e-3 * scale)
+        if (dev.within(0.05 * scale, 1e-4) && deviation_off_planes(is, want, faces_in_out(view), AtPlane * scale) < 1.5e-3 * scale)
             continue;
-        if (broken && deviation_off_plane(is, want, op.C) < 2.5e-3 * scale)
+        if (broken && deviation_off_planes(is, want, faces_in_out(view), AtPlane * scale) < 2.5e-3 * scale)
             add_reason(op.notes, Reason::StockCutBroken);
         else {
             unsupported(Reason::SelfCheckFailed);
@@ -377,6 +360,31 @@ RecordResult adopt_piece(Recipe &recipe, ModelVolume &volume, const Inferred &in
         out.object_name = volume.get_object()->name;
     out.gens.front().fp = fingerprint(volume.mesh().its);
     return { parent, true, last.notes };
+}
+
+bool use_reading(Recipe &recipe, const RefreshPlan &plan, size_t reading)
+{
+    if (reading >= plan.readings.size() || plan.journal != to_json(recipe.journal))
+        return false;
+    Journal next = recipe.journal;
+    for (const auto &[at, index] : std::set<std::pair<int, size_t>>(plan.readings[reading].places.begin(), plan.readings[reading].places.end())) {
+        Op &          op     = next.ops[at];
+        const Reading chosen = op.readings[index];
+        if (!chosen.M)
+            return false;
+        // The planes stay where they are on the piece, with their connectors. The part moves behind them.
+        int first = at;
+        while (next.ops[first].inputs.front().op >= 0)
+            first = next.ops[first].inputs.front().op;
+        next.ops[first].inputs.front().X = *chosen.M;
+        int seen = at;
+        if (!has_view(next, seen, 0) || !same_planes(derive_view(next, at, 0).cells.front(), chosen.planes))
+            return false;
+        std::replace(op.notes.begin(), op.notes.end(), Reason::InferredAmbiguous, Reason::ReadingChosen);
+        op.readings.clear();
+    }
+    recipe.journal = std::move(next);
+    return true;
 }
 
 // ---- Connectors ----------------------------------------------------------------------------
