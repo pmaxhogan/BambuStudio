@@ -7,6 +7,8 @@ add_library(onslicer_shell STATIC
     ChildProcess.hpp
     EngineHost.cpp
     EngineHost.hpp
+    LinkFile.cpp
+    LinkFile.hpp
     LocalHttp.cpp
     LocalHttp.hpp
     SettingsFolder.cpp

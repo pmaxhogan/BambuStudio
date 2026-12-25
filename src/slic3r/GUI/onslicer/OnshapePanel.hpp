@@ -38,6 +38,7 @@ private:
     void on_engine(const ::Onslicer::EngineStatus &status);
     void show_text(const wxString &text, bool offer_retry);
     void on_timer();
+    void report_project(bool always);
 
     void on_navigating(wxWebViewEvent &event);
     void on_message(wxWebViewEvent &event);
@@ -69,6 +70,7 @@ private:
     bool                                     m_page_ready   = false;
     // What the page was told last.
     std::string m_project_path;
+    std::string m_project_id;
     bool        m_project_dirty = false;
     bool        m_dark          = false;
 };

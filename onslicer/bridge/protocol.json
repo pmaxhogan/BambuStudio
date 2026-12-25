@@ -44,8 +44,13 @@
 
   "host_to_page": {
     "how": "window.onslicerHost.receive(object). The page defines it before it sends host.ready.",
-    "host.result": { "id": "same id", "ok": true, "error": "text, only when ok is false" },
-    "host.projectChanged": { "path": "absolute path or null", "dirty": false },
+    "host.result": { "id": "same id", "ok": true, "error": "text, only when ok is false", "methods": "only in the answer to host.ready: list of the message types that this app acts on" },
+    "host.projectChanged": {
+      "path": "absolute path, or null when the open project was never saved",
+      "projectId": "project_id in the link data of the open project, or null",
+      "dirty": false,
+      "note": "Sent after host.ready and after each change, up to a second later."
+    },
     "host.applyResult": {
       "projectPath": "absolute path",
       "results": [{ "linkId": "l_...", "ok": true, "status": "updated | unchanged | declined | refused | notFound | failed", "error": "text" }],

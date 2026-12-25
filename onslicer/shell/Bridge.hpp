@@ -41,7 +41,9 @@ struct LinkOutcome
 };
 
 nlohmann::json result_message(const std::string &id, bool ok, const std::string &error = {});
-nlohmann::json project_changed_message(const std::string &path, bool dirty);
+// The answer to host.ready: lists the messages that this version of the app acts on.
+nlohmann::json ready_message(const std::string &id);
+nlohmann::json project_changed_message(const std::string &path, const std::string &project_id, bool dirty);
 nlohmann::json apply_result_message(const std::string &project, const std::vector<LinkOutcome> &results);
 nlohmann::json theme_message(bool dark);
 

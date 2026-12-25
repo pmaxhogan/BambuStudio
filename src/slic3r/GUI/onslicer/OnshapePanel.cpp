@@ -10,6 +10,7 @@
 #include <wx/stdpaths.h>
 #include <wx/webview.h>
 
+#include "libslic3r/Model.hpp"
 #include "libslic3r/Utils.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
 #include "slic3r/GUI/I18N.hpp"
@@ -22,6 +23,7 @@
 #include "Shell.hpp"
 #include "TemplateFile.hpp"
 #include "WebCheckDialog.hpp"
+#include "onslicer/shell/LinkFile.hpp"
 #include "onslicer/shell/LocalHttp.hpp"
 
 namespace Slic3r { namespace GUI { namespace Onslicer {
@@ -177,20 +179,27 @@ void OnshapePanel::on_timer()
         start_engine();
     if (!m_page_ready)
         return;
-    const Plater *plater = wxGetApp().plater();
-    if (plater != nullptr) {
-        const std::string path  = into_u8(plater->get_project_filename(".3mf"));
-        const bool        dirty = plater->is_project_dirty();
-        if (path != m_project_path || dirty != m_project_dirty) {
-            m_project_path  = path;
-            m_project_dirty = dirty;
-            send(::Onslicer::project_changed_message(path, dirty));
-        }
-    }
+    report_project(false);
     if (wxGetApp().dark_mode() != m_dark) {
         m_dark = !m_dark;
         send(::Onslicer::theme_message(m_dark));
     }
+}
+
+void OnshapePanel::report_project(bool always)
+{
+    Plater *plater = wxGetApp().plater();
+    if (plater == nullptr)
+        return;
+    const std::string path  = into_u8(plater->get_project_filename(".3mf"));
+    const std::string id    = ::Onslicer::read_project_id(::Onslicer::link_file(plater->model().get_auxiliary_file_temp_path()));
+    const bool        dirty = plater->is_project_dirty();
+    if (!always && path == m_project_path && id == m_project_id && dirty == m_project_dirty)
+        return;
+    m_project_path  = path;
+    m_project_id    = id;
+    m_project_dirty = dirty;
+    send(::Onslicer::project_changed_message(path, id, dirty));
 }
 
 // ---- page ----
@@ -238,11 +247,9 @@ void OnshapePanel::handle(const HostMessage &message)
         break;
     case HostMessage::Ready:
         m_page_ready = true;
-        m_project_path.clear();
-        m_project_dirty = false;
-        answer(message.id, true);
+        send(::Onslicer::ready_message(message.id));
         send(::Onslicer::theme_message(m_dark));
-        send(::Onslicer::project_changed_message({}, false)); // the timer reports the open project
+        report_project(true);
         return;
     case HostMessage::OpenProject: problem = open_project(message.path); break;
     case HostMessage::SaveTemplate: problem = save_template(message.path); break;

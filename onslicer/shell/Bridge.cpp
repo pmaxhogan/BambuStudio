@@ -126,10 +126,17 @@ json result_message(const std::string &id, bool ok, const std::string &error)
     return message;
 }
 
-json project_changed_message(const std::string &path, bool dirty)
+json ready_message(const std::string &id)
+{
+    json message       = result_message(id, true);
+    message["methods"] = { "host.openProject", "host.saveTemplate", "host.notify", "host.focus", "host.updatesAvailable", "host.webCheck" };
+    return message;
+}
+
+json project_changed_message(const std::string &path, const std::string &project_id, bool dirty)
 {
     json message       = host_message("host.projectChanged");
-    message["payload"] = { { "path", path.empty() ? json() : json(path) }, { "dirty", dirty } };
+    message["payload"] = { { "path", path.empty() ? json() : json(path) }, { "projectId", project_id.empty() ? json() : json(project_id) }, { "dirty", dirty } };
     return message;
 }
 
