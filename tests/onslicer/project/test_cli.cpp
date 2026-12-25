@@ -8,12 +8,6 @@
 #include "onslicer/Verify.hpp"
 
 #include <boost/nowide/filesystem.hpp>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 
 using namespace Fixtures;
 
@@ -89,11 +83,9 @@ TEST_CASE("Any character can be in a path", "[onslicer][cli]")
     CHECK(boost::filesystem::exists(stripped["backup"].get<std::string>()));
     CHECK(run({ "inspect", cut }, base).json["links"].empty());
 
-#ifdef _WIN32
-    // This program has the code page of the PC, like onslicer-cli before Windows 10 version 1903.
-    if (GetACP() != CP_UTF8) {
+    // On Windows this program has the code page of the PC, like onslicer-cli before Windows 10 version 1903.
+    if (encode_path(temp.c_str()) != temp) {
         CHECK_THROWS_WITH(LoadedProject(template_project), Catch::Contains("version 1903"));
         CHECK(boost::filesystem::is_empty(temp));
     }
-#endif
 }

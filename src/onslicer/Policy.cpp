@@ -4,26 +4,6 @@ using namespace Slic3r;
 
 namespace Onslicer {
 
-Json parse_json(const std::string &text)
-{
-    constexpr int MaxDepth = 64;
-    int           depth = 0;
-    bool          quoted = false;
-    for (size_t i = 0; i < text.size(); ++i) {
-        const char c = text[i];
-        if (quoted) {
-            i += c == '\\';
-            quoted = c != '"';
-        } else if (c == '"')
-            quoted = true;
-        else if (c == ']' || c == '}')
-            --depth;
-        else if ((c == '[' || c == '{') && ++depth > MaxDepth)
-            return Json(Json::value_t::discarded);
-    }
-    return Json::parse(text, nullptr, false);
-}
-
 static std::string one_of(const std::string &name, const Json &value, const std::vector<std::string> &allowed)
 {
     if (value.is_string())
