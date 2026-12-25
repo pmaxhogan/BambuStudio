@@ -1,0 +1,24 @@
+#ifndef onslicer_shell_WhileOpen_hpp_
+#define onslicer_shell_WhileOpen_hpp_
+
+#include <functional>
+#include <memory>
+
+namespace Onslicer {
+
+// Work that waits in the queue of the main thread for a window. It runs only while the window is open: not after close(),
+// and not after this object is gone. wrap() may be called on any thread, everything else belongs to the main thread.
+class WhileOpen
+{
+public:
+    // `dropped` runs in the place of `action` after close(). Nothing runs when this object is gone.
+    std::function<void()> wrap(std::function<void()> action, std::function<void()> dropped = {}) const;
+    void                  close() { *m_open = false; }
+
+private:
+    std::shared_ptr<bool> m_open = std::make_shared<bool>(true);
+};
+
+} // namespace Onslicer
+
+#endif

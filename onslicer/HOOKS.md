@@ -64,6 +64,7 @@ in the settings folder.
 | src/slic3r/GUI/MainFrame.cpp | MainFrame::init_menubar_as_editor | File menu entry "Open Project in Bambu Studio" | Saves the project and opens it in the official app. The filament sync does not pass here. |
 | src/slic3r/GUI/MainFrame.cpp | MainFrame::show_sync_dialog | `if (Onslicer::presets_are_shared()) return;` | Do not offer that sync after a sign-in. |
 | src/slic3r/GUI/MainFrame.cpp | MainFrame::update_title | `" - Onslicer"` | Windows: window title. |
+| src/slic3r/GUI/MainFrame.cpp | MainFrame::shutdown | `Onslicer::window_closes(m_tabpanel);` first | From here on the Onshape tab handles no message of its page. Here it is certain that the window closes, also when a new one is built for another language. |
 | src/slic3r/GUI/MainFrame.cpp | MainFrame::init_tabpanel | `Onslicer::add_onshape_tab(m_tabpanel);` | The Onshape tab. After the last upstream tab, because upstream finds its tabs by position. |
 | src/slic3r/GUI/MsgDialog.cpp | Newer3mfVersionDialog::get_msg_sizer | `download_url = Onslicer::release_page();` before the link is made | The notice for a project from a newer version: its link opened the vendor's download page. |
 | src/slic3r/GUI/MsgDialog.cpp | Newer3mfVersionDialog::get_btn_sizer | `return (void) wxLaunchDefaultBrowser(Onslicer::release_page());` after `EndModal(wxID_OK)` | The same for its "Update" button. |

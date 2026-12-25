@@ -1232,6 +1232,7 @@ void MainFrame::update_layout()
 // Called when closing the application and when switching the application language.
 void MainFrame::shutdown()
 {
+    Onslicer::window_closes(m_tabpanel); // fork code
     BOOST_LOG_TRIVIAL(info) << "enter";
 
     // The rich parameter tooltip is a wxPopupTransientWindow parented to this frame. Both teardown

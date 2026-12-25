@@ -147,4 +147,11 @@ void add_onshape_tab(Notebook *tabs)
     tabs->AddPage(new OnshapePanel(tabs), OnshapePanel::TITLE, std::string("tab_onshape_active"), std::string("tab_onshape_active"), false);
 }
 
+void window_closes(Notebook *tabs)
+{
+    for (size_t page = 0; tabs != nullptr && page < tabs->GetPageCount(); ++page)
+        if (auto *panel = dynamic_cast<OnshapePanel *>(tabs->GetPage(page)))
+            panel->window_closes();
+}
+
 }}} // namespace Slic3r::GUI::Onslicer

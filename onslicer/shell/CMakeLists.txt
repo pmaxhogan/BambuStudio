@@ -25,6 +25,8 @@ add_library(onslicer_shell STATIC
     UpdateNotice.hpp
     UserAgent.cpp
     UserAgent.hpp
+    WhileOpen.cpp
+    WhileOpen.hpp
 )
 target_include_directories(onslicer_shell PUBLIC ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(onslicer_shell PUBLIC boost_libs PRIVATE OpenSSL::Crypto)

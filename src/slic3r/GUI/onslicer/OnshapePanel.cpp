@@ -29,6 +29,7 @@
 #include "PartActions.hpp"
 #include "Shell.hpp"
 #include "TemplateFile.hpp"
+#include "TestPicker.hpp"
 #include "WebCheckDialog.hpp"
 #include "onslicer/shell/LinkFile.hpp"
 #include "onslicer/shell/LocalHttp.hpp"
@@ -100,11 +101,14 @@ OnshapePanel::~OnshapePanel()
 
 void OnshapePanel::later(std::function<void()> action)
 {
-    std::weak_ptr<bool> alive = m_alive;
-    wxGetApp().CallAfter([alive, action] {
-        if (!alive.expired())
-            action();
-    });
+    wxGetApp().CallAfter(m_while_open.wrap(std::move(action), [] { ::Onslicer::plain_log("dropped, the window closes"); }));
+}
+
+void OnshapePanel::window_closes()
+{
+    ::Onslicer::plain_log("the window closes");
+    m_timer.Stop();
+    m_while_open.close();
 }
 
 // ---- engine ----
@@ -343,12 +347,13 @@ void OnshapePanel::handle(const HostMessage &message)
 
 // ---- tests ----
 
+static bool s_test_script_ran = false; // the page may load again
+
 void OnshapePanel::run_test_script()
 {
-    static bool done = false; // the page may load again
-    if (m_test_script.empty() || done)
+    if (m_test_script.empty() || s_test_script_ran)
         return;
-    done = true;
+    s_test_script_ran = true;
     boost::nowide::ifstream file(m_test_script, std::ios::binary);
     if (!file) {
         test_log("test", "failed: cannot read the script");
@@ -389,6 +394,21 @@ void OnshapePanel::test_action(const std::string &id, const std::string &action)
         wxGetApp().obj_list()->delete_from_model_and_list(itObject, int(plater->model().objects.size()) - 1, 0); // as the Delete key does
     else if (action == "save" && !plater->get_project_filename(".3mf").empty()) // else it asks for a name
         plater->save_project();
+    else if (action == "close")
+        wxGetTopLevelParent(this)->Close();
+    else if (action == "rebuild") // as after the choice of another language
+        wxGetApp().CallAfter([] {
+            s_test_script_ran = false; // it runs once more in the new tab
+            wxGetApp().recreate_GUI("Test");
+        });
+#ifdef __APPLE__
+    else if (action == "reload" && !plater->model().objects.empty()) { // the last object. A file picker is canceled after 6 seconds
+        plater->canvas3D()->get_selection().add_object((unsigned int) plater->model().objects.size() - 1);
+        cancel_file_picker_after(6, [this](bool open) { test_log("test", open ? "the file picker is canceled" : "no file picker is open"); });
+        plater->reload_from_disk();
+        test_log("test", "the reload is over");
+    }
+#endif
     else if (action == "slice")
         wxPostEvent(plater, SimpleEvent(EVT_GLTOOLBAR_SLICE_ALL));
     else if ((action == "paint" || action == "ears") && !plater->model().objects.empty()) { // opens a tool on the last object
