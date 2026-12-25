@@ -13,13 +13,14 @@ list(APPEND SLIC3R_GUI_SOURCES
     GUI/onslicer/Shell.hpp
     GUI/onslicer/TemplateFile.cpp
     GUI/onslicer/TemplateFile.hpp
+    GUI/onslicer/TestPicker.hpp
     GUI/onslicer/WebCheckDialog.cpp
     GUI/onslicer/WebCheckDialog.hpp
     GUI/onslicer/WebCookies.hpp
     GUI/onslicer/WebUserAgent.hpp
 )
 if (APPLE)
-    list(APPEND SLIC3R_GUI_SOURCES GUI/onslicer/WebCookies.mm)
+    list(APPEND SLIC3R_GUI_SOURCES GUI/onslicer/TestPicker.mm GUI/onslicer/WebCookies.mm)
 else ()
     list(APPEND SLIC3R_GUI_SOURCES GUI/onslicer/WebCookies.cpp)
 endif ()
