@@ -20,13 +20,13 @@ struct ProjectState
     std::map<std::string, std::shared_ptr<const std::string>> files;  // the named mesh files, by path below Auxiliaries
 };
 
-// Null when there is neither a record nor a link. States share everything that did not change in between.
+// Null when there is nothing of all this. States share everything that did not change in between.
 std::shared_ptr<const ProjectState> project_state(Model &model);
 // Null for a project without any. False when a file could not be written.
 bool   restore_project_state(Model &model, const ProjectState *state);
 
 // Before the project is saved: removes the mesh files that nothing in it needs, which are older versions and those of
-// links that are gone. The number of removed files.
+// links that are gone. A file with the name of a part that has no link stays. The number of removed files.
 size_t remove_unneeded_files(Model &model);
 
 }} // namespace Slic3r::Recut
