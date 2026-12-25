@@ -97,13 +97,23 @@ TEST_CASE("Moved or grown, on given files", "[recut][moved_files]")
         TriangleMesh mesh;
         if (!mesh.ReadSTLFile(files[i].c_str()))
             continue;
-        const indexed_triangle_set &old  = mesh.its;
+        // RECUT_FLAT=1: each part with its thinnest side pressed to 1 % of its longest one.
+        const bool           flat = std::getenv("RECUT_FLAT") != nullptr;
+        indexed_triangle_set old  = mesh.its;
+        if (flat) {
+            const Vec3d is = CR::used_bounding_box(old).size();
+            int         thin;
+            is.minCoeff(&thin);
+            old = stretched(old, thin, std::min(1., 0.01 * is.maxCoeff() / std::max(is[thin], 1e-3)));
+        }
         const Vec3d                 size = CR::used_bounding_box(old).size();
         auto show = [&](const char *kind, int axis, double value, const Vec3d &want, const indexed_triangle_set &now) {
             const auto found = CR::frame_shift(old, now, search);
             const auto e     = found ? CR::move_evidence(old, now, *found) : CR::MoveEvidence();
-            std::printf("%s file %zu facets %zu axis %d value %.2f found %d right %d stayed %.3f landed %.3f ends %d\n", kind, i, old.indices.size(), axis, value, int(bool(found)),
-                        int(found && (*found - want).norm() < 0.06), e.stayed, e.landed, int(e.ends_moved));
+            // What the rule makes of it.
+            const auto asked = CR::frame_shift(old, now);
+            std::printf("%s file %zu facets %zu axis %d value %.2f found %d right %d stayed %.3f landed %.3f ends %d asked %d right %d\n", kind, i, old.indices.size(), axis, value, int(bool(found)),
+                        int(found && (*found - want).norm() < 0.06), e.stayed, e.landed, int(e.ends_moved), int(bool(asked)), int(asked && (*asked - want).norm() < 0.03));
         };
         for (int axis = 0; axis < 3; ++axis) {
             for (double by : { 0.1, 0.5, 1., 2., 3., 5., 10. })

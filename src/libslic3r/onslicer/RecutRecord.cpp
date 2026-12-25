@@ -213,6 +213,9 @@ RecordResult record_cut(Recipe &recipe, const ModelObject &before, const CutCall
     }
     if (!known || live.empty())
         return { -1, false, { Reason::SourceNotFound } };
+    const Chain chain = chain_of(op, journal);
+    if (chain.cuts > MaxChain)
+        return { -1, false, { Reason::SelfCheckFailed } };
 
     // Which piece is which: repeat the cut and look for the same meshes.
     bool broken = false;
@@ -244,6 +247,8 @@ RecordResult record_cut(Recipe &recipe, const ModelObject &before, const CutCall
     };
     if (std::any_of(live.begin(), live.end(), [](const Live &l) { return !l.claimed; }))
         unsupported(call.by_contour ? Reason::ContourCut : Reason::SelfCheckFailed);
+    else if (chain.dovetails > MaxDovetails)
+        unsupported(Reason::SelfCheckFailed);
 
     // The view has to give the same pieces. This is what every later refresh relies on.
     journal.ops.push_back(op);
@@ -337,6 +342,9 @@ RecordResult adopt_piece(Recipe &recipe, ModelVolume &volume, const Inferred &in
         return { -1, false, { Reason::SelfCheckFailed } };
     if (const Match match = resolve(recipe.journal, volume); match.how != Match::How::None)
         return { match.op, match.found(), {} };
+    // Taking the first one would give the piece the shape of another part one day.
+    if (inferred.equal_bodies > 0)
+        return { -1, false, { Reason::BodyAmbiguous } };
     // A cut may have turned it, so there the way without a turn proves nothing.
     if (inferred.shift && !(volume.get_object() && volume.get_object()->is_cut())) {
         // As if the split had been recorded: one split of the file for all of its parts.
