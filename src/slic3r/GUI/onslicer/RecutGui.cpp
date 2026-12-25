@@ -635,8 +635,9 @@ Reload::~Reload()
 
 // ---- Linked parts --------------------------------------------------------------------------
 
-std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdate> &updates, const UpdateAnswers &answers)
+std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdate> &given, const UpdateAnswers &answers)
 {
+    std::vector<LinkUpdate> updates = given;
     std::vector<LinkResult> results;
     auto                    all_failed = [&](const std::string &message) {
         results.clear();
@@ -663,14 +664,30 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
             return Recut::plan_links(model, recipe, links, updates, answers, [](const std::string &path) { return Recut::read_source(path, mesh_settings()); }, model.get_auxiliary_file_temp_path(), refresh_options());
         };
         std::vector<Recut::LinkPlan> plans  = plan();
-        // The user wants the update, but nobody can say yet how an old cut was made. The answer stays in the project.
-        // Who gives none leaves that part as it is, and the others are updated.
+        // The user wants the update, but nobody can say yet how an old cut was made, or whether a new body is the old
+        // part. The answer about the cut stays in the project. Who gives none leaves that part as it is, and the others
+        // are updated.
         bool                  chosen = false;
         std::set<std::string> left;
         while (answers.unsure == WhenUnsure::Apply) {
-            const auto open = std::find_if(plans.begin(), plans.end(), [&left](const Recut::LinkPlan &p) { return p.result.code == Recut::CutReadingUndecided && left.count(p.update.link) == 0; });
+            const auto open = std::find_if(plans.begin(), plans.end(), [&left](const Recut::LinkPlan &p) {
+                return p.result.status == LinkStatus::Declined && (p.result.code == Recut::CutReadingUndecided || p.result.code == Recut::BodyUndecided) && left.count(p.update.link) == 0;
+            });
             if (open == plans.end())
                 break;
+            if (open->result.code == Recut::BodyUndecided) {
+                const std::string link = open->update.link;
+                wait.reset();
+                const bool same = ask(plater, _L("One part is gone from the file and another one is new:"), Recut::question(open->refresh, recipe, {}).text, _L("Is it the same part?"));
+                wait.emplace();
+                if (same) {
+                    for (LinkUpdate &update : updates)
+                        update.body_is_same |= update.link == link;
+                    plans = plan();
+                } else
+                    left.insert(link);
+                continue;
+            }
             const Recut::ReadingChoice choice = Recut::reading_choice(open->refresh, recipe);
             wait.reset();
             const std::optional<size_t> reading = choice.readings.empty() ? std::nullopt : ask_reading(plater, choice);
