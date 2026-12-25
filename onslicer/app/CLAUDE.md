@@ -117,10 +117,24 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
   update. One link can own several slicer parts. A mesh beside a project is replaced before the tool runs and put back
   when it refuses, asks or skips (`project::Swap`).
 - A part that the user deleted in the slicer leaves its link in the project ("no-part" in `inspect`). Adding that part
-  again replaces the link (`project::drop_deleted`).
+  again replaces the link (`project::drop_deleted`), but only when no part or cut piece of it is left: say "all".
 - An old cut that can be read in several ways is asked about before anything else, and `--when-unsure` is not sent
   while that is open: with "apply" the tool takes the likely reading without asking. The numbers of the readings hold
   only for the project they were listed for (`Answers::project_state`). Without a user it is `Answers::careful`.
+  A body of a split part may be another part now (`Unsure::replaced`): `--same-part` goes out only after the user said yes
+  to that very question (`replaced_id`), never by itself.
+- Every answer of the user holds only for what was asked about (`Answers::project_state`: the saved project, and the new
+  version of each part); anything else in the call gives "changed", and the user is asked again.
+- An update must not change link data that nothing else changes (no new time in it): the tool would write the project, and
+  only the last few backups are kept.
+- A part without a guid, from an older version of the slicer, goes to the tool as `part:<object>/<index>` (`project::target`).
+- What an open project has and its file does not is in `Checks::unsaved` / `added`: go by it, not only by the file.
+- Whether a project is ahead of this computer is decided by Onshape's own time of the document (`doc_modified_at`). Our
+  clocks decide only when that time is missing or the same, and never when the mesh is of the same revision.
+- `--old-part` only when the project keeps no mesh for the link (`applied.src_entry` in `inspect`): the mesh beside it can be
+  older, and then stops the update.
+- After an update that was refused or declined, the old mesh is put back beside the project: never advise "Reload from
+  disk" there.
 - What the host can do is what it lists in `methods`; never call `host.reloadLinked` or `host.addParts` without that.
 - The menu item's address can be opened by any web page: it only fills in the send screen, one at a time (the page ends
   it with `pick_closed`), and with API keys nothing is read from Onshape before a click. Never log its user or company

@@ -37,6 +37,10 @@ pub struct Link {
     pub mesh_file: String,
     pub sig: Option<String>,
     pub fp_cad: Option<String>,
+    /// When the part's document was last changed at that revision, as Onshape
+    /// said it. Unlike our own clock it is the same on every computer.
+    pub modified_at: Option<String>,
+    /// By the clock of the computer that exported the mesh.
     pub exported_at: Option<String>,
     /// Cut or split-off bodies made from this part in the slicer.
     pub pieces: usize,
@@ -57,6 +61,7 @@ fn parse_link(v: &Value) -> Option<Link> {
         mesh_file: text(&v["mesh_file"])?,
         sig: text(&applied["sig"]),
         fp_cad: text(&applied["fp"]["cad"]),
+        modified_at: text(&applied["doc_modified_at"]),
         exported_at: text(&applied["exported_at"]),
         pieces: v["bind"]["pieces"].as_array().map_or(0, Vec::len),
         detached: v["detached"].as_bool().unwrap_or(false),
