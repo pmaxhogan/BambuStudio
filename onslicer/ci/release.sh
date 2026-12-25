@@ -5,6 +5,8 @@
 #
 # Environment: GH_TOKEN, GITHUB_REPOSITORY, SHA, VERSION (upstream's), BUILD (see
 # build-number.sh). DRAFT=true leaves the release unpublished, for tests.
+# As long as the packages do not carry the fork's own name and bundle id, every release
+# stays a draft: nobody should get a self-made app under the vendor's name.
 # Needs the full commit history and the upstream tags. Running it again is harmless.
 # The app itself runs on macOS 11, but the Onshape engine in it is built for 13.
 #
@@ -33,6 +35,13 @@ win="$base-windows-x64.zip"
 for file in "$mac" "$win"; do
   [ -s "$dist/$file" ] || { echo "::error::$file is missing. A release needs both."; exit 1; }
 done
+
+checker="$(dirname "$0")/check-package.py"
+DRAFT=${DRAFT:-false}
+if ! python3 "$checker" identity "$dist/$mac" "$dist/$win"; then
+  echo "::notice::The packages do not have the fork's identity. The release stays a draft."
+  DRAFT=true
+fi
 
 previous=$(gh api "repos/$repo/releases/latest" --jq .tag_name 2> /dev/null || true)
 previous_build=0
@@ -76,7 +85,7 @@ The macOS app is not notarized. After a download with a browser: \`xattr -dr com
 BODY
 # gh uploads to a draft and publishes last, so nobody sees a half release.
 draft=()
-if [ "${DRAFT:-false}" = true ]; then draft=(--draft); fi
+if [ "$DRAFT" = true ]; then draft=(--draft); fi
 gh release create "$tag" "$dist/$mac" "$dist/$win" "$manifest" --repo "$repo" --target "$SHA" \
   --title "Onslicer $VERSION build $BUILD" --notes-file "$body" --latest="$latest" ${draft[@]+"${draft[@]}"}
 
@@ -88,4 +97,4 @@ if [ "$stored" != "$wanted" ]; then
   printf 'stored:\n%s\nwanted:\n%s\n' "$stored" "$wanted"
   exit 1
 fi
-echo "Published $tag (latest: $latest)"
+if [ "$DRAFT" = true ]; then echo "Made the draft $tag"; else echo "Published $tag (latest: $latest)"; fi
