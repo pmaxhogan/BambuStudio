@@ -6,7 +6,7 @@
 # tests/onslicer; the others of upstream (fff_print, sla_print, libslic3r and so on) are not
 # tried on Windows, and a symbol that is not in the library is a link error there now.
 #
-# tests/CMakeLists.txt includes this file after it made test_common and test_gui.
+# tests/onslicer/CMakeLists.txt includes this file, after ../CMakeLists.txt made test_common and test_gui.
 if (NOT TARGET onslicer_gui_symbols)
     return()
 endif()
@@ -42,4 +42,4 @@ function(_onslicer_link_cut_tests_completely)
         set_property(TARGET libslic3r_cut_mesh_tests PROPERTY LINK_OPTIONS "${_options}")
     endif()
 endfunction()
-cmake_language(DEFER CALL _onslicer_link_cut_tests_completely) # at the end of tests/CMakeLists.txt
+cmake_language(DEFER DIRECTORY ${PROJECT_SOURCE_DIR}/tests CALL _onslicer_link_cut_tests_completely) # at the end of tests/CMakeLists.txt

@@ -18,7 +18,7 @@ set -euo pipefail
 
 # One try per hour, so about 48 hours. GitHub allows 50 re-runs of a run.
 MAX_ATTEMPTS=48
-MAX_ATTEMPTS_OTHER=6 # full builds of other branches than onslicer
+MAX_ATTEMPTS_OTHER=6 # other branches than onslicer
 repo=$GITHUB_REPOSITORY
 
 # Names of the jobs that never got a runner.
@@ -48,11 +48,11 @@ cmd_state() {
   cap=$(cap_for "$branch")
   {
     if [ "$attempt" -lt "$cap" ]; then
-      echo "### Waiting for a macOS arm64 runner since $since"
+      echo "### Waiting for a macOS runner since $since"
       echo
       echo "GitHub had no runner for try $attempt of $cap. The next try starts by itself within about an hour."
     else
-      echo "### No macOS arm64 runner since $since"
+      echo "### No macOS runner since $since"
       echo
       echo "GitHub had none in $cap tries. Start it once more with \`gh run rerun $run --failed\`, or push a new commit."
     fi
@@ -76,17 +76,23 @@ cmd_quiet() {
 }
 
 cmd_retry() {
-  local workflow runs id attempt branch conclusion lost
-  for workflow in onslicer-ci.yml onslicer-sync-upstream.yml; do
+  local workflow runs id attempt branch conclusion sha lost
+  for workflow in onslicer-ci.yml onslicer-branch-checks.yml onslicer-sync-upstream.yml; do
     # Only the newest run per branch (the sync: per target, which is in its title). An
     # older one was replaced by it.
     runs=$(gh api "repos/$repo/actions/workflows/$workflow/runs?per_page=100" --jq '
       [.workflow_runs[] | select(.event != "pull_request")] |
-      group_by(if .path | endswith("onslicer-ci.yml") then .head_branch else .display_title end) |
+      group_by(if .path | endswith("onslicer-sync-upstream.yml") then .display_title else .head_branch end) |
       map(max_by(.id)) | .[] | select(.status == "completed" and .conclusion != "success") |
-      "\(.id) \(.run_attempt) \(.head_branch) \(.conclusion)"')
-    while read -r id attempt branch conclusion; do
+      "\(.id) \(.run_attempt) \(.head_branch) \(.conclusion) \(.head_sha)"')
+    while read -r id attempt branch conclusion sha; do
       [ -n "$id" ] || continue
+      # Macs are scarce: none for the old state of a work branch.
+      if [ "$branch" != onslicer ] &&
+        [ "$(gh api "repos/$repo/branches/$branch" --jq .commit.sha 2> /dev/null || true)" != "$sha" ]; then
+        echo "$workflow $id ($branch): the branch has moved on or is gone"
+        continue
+      fi
       if [ "$attempt" -ge "$(cap_for "$branch")" ]; then
         echo "$workflow $id ($branch): $conclusion, no tries left after $attempt"
         continue

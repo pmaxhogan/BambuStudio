@@ -205,15 +205,33 @@ cmd_prepare() {
   finish_prepare candidate
 }
 
+# New code of upstream that may need a hook of the fork, for example a new way to print. No
+# conflict, build or test shows it. The text is upstream's, so it stays inside a code block.
+new_code() {
+  local list all rc=0
+  all=$(python3 "$here/keep-hooks.py" --new "$1" "$2" 2>&1) || all="The search failed. Compare the versions by hand."$'\n'"$all"
+  list=$(tr -d '`' <<< "$all" | cut -c1-240 | head -n 100)
+  printf '**New code of upstream that may need a hook of the fork**\n\n```\n%s\n```\n\n' "${list:-Nothing found.}"
+  echo "The search only knows the patterns in \`onslicer/ci/new-code-patterns.txt\`. It can miss other new ways to print."
+  python3 "$here/keep-hooks.py" --hold "$1" "$2" > /dev/null 2>&1 || rc=$?
+  if [ "$rc" != 0 ]; then
+    echo "The merge lands when it is green, but **the release stays a draft until somebody has looked** at the new code that may print, upload or update. An issue will say how to publish it."
+  fi
+}
+
 open_pr() {
-  local branch=$1 tag=$2 current=$3 pr old
+  local branch=$1 tag=$2 current=$3 pr old new
   pr=$(find_pr "$branch")
   if [ -z "$pr" ]; then
+    new=$(new_code "$current" "$tag")
+    echo "$new" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
     pr=$(gh pr create --repo "$GITHUB_REPOSITORY" --base "$TARGET" --head "$branch" \
       --title "chore(sync): merge upstream $tag" \
       --body "Automated merge of upstream \`$tag\` into \`$TARGET\` (currently on \`$current\`).
 
-It lands by itself when the full build and the tests pass. If it conflicts or the build is red it stays open with the \`$LABEL\` label. See FORK.md." |
+It lands by itself when the full build and the tests pass. If it conflicts or the build is red it stays open with the \`$LABEL\` label. See FORK.md.
+
+$new" |
       grep -oE '[0-9]+$')
   fi
   output pr "$pr"
