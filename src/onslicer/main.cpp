@@ -10,6 +10,11 @@
 #include <boost/nowide/args.hpp>
 #include <boost/nowide/filesystem.hpp>
 #include <boost/nowide/iostream.hpp>
+#include <chrono>
+#include <thread>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 using namespace Onslicer;
 
@@ -36,6 +41,8 @@ update:
   --when-moved stay|follow   the answer when a part was moved as a whole inside its file; without it: exit code 4
 
   --when-unsure apply|skip   the answer when a part changed so much that its cut may be in the wrong place
+  --same-part <link>=yes:<id>, or no
+                             whether a new body is a part of a split that is gone, after a large change; id: replaced_id in the question
   --reading <link>=<n>       which of the listed readings of an old cut is right; without a link: <mesh file>=<n>
 
 create and update:
@@ -53,6 +60,7 @@ do, --supports <feature> asks for one thing (exit code 0: yes). Parts are named 
 
 all:
   --json                     accepted, this is the only format
+  --parent-pid <pid>         end when the program with this process id, which has started this one, is gone (not on Windows)
   --temp-dir <folder>        where running apps keep their open projects; default: found automatically
 
 Exit code: 0 done, planned or nothing to do; 6 the same with warnings, see "findings";
@@ -63,8 +71,8 @@ nothing was written: 1 error; 2 wrong usage; 3 refused, see "findings"; 4 needs 
 namespace {
 
 // See onslicer/CLI.md. A new feature gets a new number, unless no version with the present one was given to anybody.
-constexpr int     Contract   = 4;
-const char *const Features[] = { "add", "new-bodies", "old-splits", "one-object", "reading", "split", "strip", "when-unsure" };
+constexpr int     Contract   = 5;
+const char *const Features[] = { "add", "new-bodies", "old-splits", "one-object", "parent-pid", "reading", "same-part", "split", "strip", "when-unsure" };
 
 struct UsageError : Error
 {
@@ -78,6 +86,35 @@ std::pair<std::string, std::string> split(const std::string &option, const std::
     if (at == std::string::npos || at == 0)
         throw UsageError(option + " needs <name>=<value>");
     return { value.substr(0, at), value.substr(at + 1) };
+}
+
+// <part>=<mesh file>, and both can have a "=" in them. The first one ends a guid or a number. After a name, the file says it.
+Replacement named_part(const std::string &option, const std::string &value)
+{
+    const bool  exact = value.rfind("guid:", 0) == 0 || value.rfind("part:", 0) == 0;
+    auto        out   = split(option, value, !exact);
+    for (size_t at = value.find('=', 1); !exact && at != std::string::npos && !boost::filesystem::exists(out.second); at = value.find('=', at + 1))
+        if (boost::filesystem::exists(value.substr(at + 1)))
+            out = { value.substr(0, at), value.substr(at + 1) };
+    if (out.first == "guid:" || out.first == "part:" || out.first == "cut:")
+        throw UsageError(option + " has nothing after " + out.first + (out.first == "guid:" ? ", use part:<object id>/<position> for a part without a guid" : ""));
+    return { out.second, out.first };
+}
+
+// A program that ends or crashes does not end those that it has started. Windows has jobs for that. This can be at any
+// moment: a project is replaced in one step, or not at all.
+void end_with(const std::string &parent)
+{
+    if (parent.empty() || parent.size() > 9 || parent.find_first_not_of("0123456789") != std::string::npos)
+        throw UsageError("--parent-pid needs a process id");
+#ifndef _WIN32
+    const pid_t pid = pid_t(std::atol(parent.c_str()));
+    std::thread([pid] {
+        while (::getppid() == pid)
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        std::_Exit(1);
+    }).detach();
+#endif
 }
 
 // <file>*<copies>
@@ -152,7 +189,9 @@ int run(int argc, char **argv)
                 throw UsageError("one project at a time");
             project = arg;
         } else if (arg == "--json") {
-        } else if (arg == "--temp-dir")
+        } else if (arg == "--parent-pid")
+            end_with(value());
+        else if (arg == "--temp-dir")
             temp_folders.push_back(value());
         else if (arg == "--source") {
             only({ "inspect" });
@@ -177,15 +216,13 @@ int run(int argc, char **argv)
             create_options.template_project = value();
         } else if (arg == "--part") {
             only({ "update" });
-            const auto [part, file] = split(arg, value(), true);
-            update_options.replacements.push_back({ file, part });
+            update_options.replacements.push_back(named_part(arg, value()));
         } else if (arg == "--old-mesh") {
             only({ "update" });
             update_options.old_meshes.push_back({ value(), {} });
         } else if (arg == "--old-part") {
             only({ "update" });
-            const auto [part, file] = split(arg, value(), true);
-            update_options.old_meshes.push_back({ file, part });
+            update_options.old_meshes.push_back(named_part(arg, value()));
         } else if (arg == "--output") {
             only({ "update", "strip" });
             update_options.output = value();
@@ -204,6 +241,13 @@ int run(int argc, char **argv)
             if (answer != "apply" && answer != "skip")
                 throw UsageError("--when-unsure needs apply or skip");
             policy_values.emplace_back("unsure", answer);
+        } else if (arg == "--same-part") {
+            only({ "update" });
+            const auto [part, answer] = split(arg, value(), true);
+            const bool yes = answer.size() == 20 && answer.compare(0, 4, "yes:") == 0 && answer.find_first_not_of("0123456789abcdef", 4) == std::string::npos;
+            if (answer != "no" && !yes)
+                throw UsageError("--same-part needs <link>=no or <link>=yes:<id>, with replaced_id from the question");
+            update_options.same_parts.emplace_back(part, yes ? answer.substr(4) : answer);
         } else if (arg == "--reading") {
             only({ "update" });
             const auto [part, number] = split(arg, value(), true);

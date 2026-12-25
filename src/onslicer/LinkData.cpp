@@ -75,22 +75,32 @@ LinkData::LinkData(const std::string &text)
 
 std::string LinkData::project_id() const { return m_managed ? text_at(m_data, "project_id") : std::string(); }
 
-int LinkData::find(const PartRef &part) const
+int LinkData::find_bound(const std::string &guid) const
 {
-    if (!m_managed || part.guid.empty())
-        return m_managed ? find_file(part.name) : -1;
+    if (!m_managed || guid.empty())
+        return -1;
     const Json &links = child(m_data, "links");
     for (size_t i = 0; i < links.size(); ++i) {
         const Json &bind = child(links[i], "bind");
-        for (const Json &guid : child(bind, "guids"))
-            if (guid.is_string() && boost::algorithm::iequals(guid.get<std::string>(), part.guid))
+        for (const Json &bound : child(bind, "guids"))
+            if (bound.is_string() && boost::algorithm::iequals(bound.get<std::string>(), guid))
                 return int(i);
         for (const Json &piece : child(bind, "pieces"))
-            if (boost::algorithm::iequals(text_at(piece, "guid"), part.guid))
+            if (boost::algorithm::iequals(text_at(piece, "guid"), guid))
                 return int(i);
     }
-    return find_file(part.name);
+    return -1;
 }
+
+int LinkData::find(const PartRef &part) const
+{
+    if (const int bound = find_bound(part.guid); bound >= 0)
+        return bound;
+    return is_left_out(part.guid) ? -1 : find_file(part.name);
+}
+
+void LinkData::leave_out(const std::string &guid) { m_left_out.insert(boost::algorithm::to_lower_copy(guid)); }
+bool LinkData::is_left_out(const std::string &guid) const { return m_left_out.count(boost::algorithm::to_lower_copy(guid)) > 0; }
 
 int LinkData::find_file(const std::string &mesh_file) const
 {

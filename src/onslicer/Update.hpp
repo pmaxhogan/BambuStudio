@@ -37,6 +37,9 @@ struct UpdateOptions
 {
     std::vector<Replacement> replacements;
     std::vector<Replacement> old_meshes; // what the parts were made from
+    // Link, or mesh file of a part without one -> whether its new bodies are the parts that are gone: "no", or the id of the
+    // question for a yes.
+    std::vector<std::pair<std::string, std::string>> same_parts;
     std::vector<std::pair<std::string, int>> readings; // link, or mesh file of a part without one -> the number of the reading of its old cut
     std::vector<NewPart>     additions;  // new objects
     std::string              one_object; // the name of the one that all additions become parts of; empty = one object each

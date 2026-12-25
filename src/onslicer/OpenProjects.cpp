@@ -19,6 +19,7 @@
 #else
 #include <cerrno>
 #include <csignal>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 #ifdef __APPLE__
@@ -105,6 +106,16 @@ static bool wrote(long pid, const fs::path &lock)
 {
     boost::system::error_code ec;
     const std::time_t         written = fs::last_write_time(lock, ec);
+#ifdef _WIN32
+    // Nothing that is older than the last start of the computer is still running. That helps with processes that we may not ask.
+    if (!ec && written < std::time(nullptr) - std::time_t(GetTickCount64() / 1000) - 60)
+        return false;
+#else
+    // We may not ask a process of another user, and that one has not written a file of ours.
+    struct stat info;
+    if (pid > 0 && ::kill(pid_t(pid), 0) != 0 && errno == EPERM && ::stat(lock.string().c_str(), &info) == 0 && info.st_uid == ::geteuid())
+        return false;
+#endif
     return alive(pid) && (ec || start_time(pid) <= written + 2);
 }
 
