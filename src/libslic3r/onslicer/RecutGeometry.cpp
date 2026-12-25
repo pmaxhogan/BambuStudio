@@ -195,6 +195,8 @@ struct PlaneStep { Transform3d matrix; bool upper; };
 // The cells of one side. Mirrors the sequence of plane cuts in Cut::perform_with_groove().
 static std::vector<std::vector<PlaneStep>> side_cells(const Op &op, bool upper)
 {
+    if (op.mode == Mode::Split)
+        return { {} };
     if (op.mode == Mode::Planar)
         return { { { op.C, upper } } };
 
@@ -225,17 +227,17 @@ static HalfSpace to_half_space(const PlaneStep &step, const Transform3d &M)
     return { n / l, -t.translation().z() / l, step.upper };
 }
 
-View derive_view(const Journal &journal, int op_idx, int output)
+View derive_view(const Journal &journal, int op_idx, int output, OutputId from)
 {
     const Op &   op    = journal.ops[op_idx];
     const Input &input = op.inputs[op.outputs[output].input];
     View         view;
-    if (input.op < 0) {
+    if (input.op < 0 || OutputId(input.op, input.output) == from) {
         view.solid = input.solid;
         view.cells = { Cell() };
         view.M     = op.I0 * input.X;
     } else {
-        view   = derive_view(journal, input.op, input.output);
+        view   = derive_view(journal, input.op, input.output, from);
         view.M = op.I0 * input.X * view.M;
     }
     std::vector<Cell> cells;

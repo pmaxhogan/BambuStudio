@@ -74,6 +74,8 @@ PieceSignals piece_signals(const indexed_triangle_set &old_piece, const indexed_
     s.agreement     = surface_agreement(old_piece, new_piece, 0.05, faces);
     // A dovetail has no single cut face. C goes through the tongue, and the shoulders are half a depth away.
     std::vector<double> levels { SectionOffset };
+    if (op.mode == Mode::Split)
+        levels.clear();
     if (op.mode == Mode::Groove)
         levels.push_back(0.5 * double(op.groove.depth) + SectionOffset);
     auto holes = [](const ExPolygons &p) { int n = 0; for (const ExPolygon &e : p) n += int(e.holes.size()); return n; };
