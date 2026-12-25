@@ -10,3 +10,4 @@ upstream file differs from the merged upstream tag and is not listed here (`onsl
 | deps/FREETYPE/FREETYPE.cmake | - | passes the deployment target to the script below | Same reason. |
 | deps/FREETYPE/strip_libfreetype_zlib.sh | - | links with the given deployment target | Same reason. |
 | tests/CMakeLists.txt | - | `target_link_options(test_common INTERFACE "LINKER:-dead_strip")` on macOS | Without it the headless tests do not link on macOS. |
+| tests/CMakeLists.txt | - | `target_link_libraries(test_common INTERFACE bcrypt)` on Windows | The id of a new part comes from the Windows random generator. Without the library, `/FORCE:UNRESOLVED` links it to address 0 and every test that makes a part crashes. |
