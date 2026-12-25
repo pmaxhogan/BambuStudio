@@ -6,6 +6,7 @@
 //   links[].id, links[].mesh_file
 //   links[].bind.guids          the parts in one piece, by ModelVolume::part_guid()
 //   links[].bind.pieces[].guid  the pieces of recorded cuts
+//   links[].bind.<other>        kept as it is, also when a new entry takes the place of the old one and does not have it
 //   links[].applied.cad_center  center of the mesh in its file
 //   links[].applied.src_entry   the mesh file, "Auxiliaries/Onshape/src/<link id>.stl", the only one of this link. Undo
 //                               keeps the older ones, see RecutStore.hpp.
@@ -36,6 +37,25 @@ bool                       write_link_file(Model &model, const std::optional<std
 bool carry_not_this(std::string &link_data, const std::vector<RecordResult> &records);
 // Before that: when `before` has such a part, its file gets a name in the record that no other source has, "a.stl~2".
 void name_apart(CutSources &sources, const ModelObject &before, const std::string &link_data, const Journal &journal);
+// The same for "Reload from disk" and "Replace with STL" on a part in one piece: they put a new volume without a guid in the
+// place of the old one. Make one before, call carry() after it. True when `link_data` changed.
+class PartsInPlace
+{
+public:
+    explicit PartsInPlace(const Model &model);
+    bool replaced(const Model &model) const; // is any other volume in one of the places?
+    bool carry(const Model &model, std::string &link_data) const;
+
+private:
+    struct Place { ObjectID object; size_t index; ObjectID volume; std::string guid; };
+    std::vector<Place> m_places;
+};
+
+// For "Reload from disk", which finds a file by its name beside the project. The mesh of a link can be there, too. When
+// `path` is that and one of `parts` does not belong to the link: the name of the linked part, for a question. A part whose
+// link is only known by the name of the file belongs to it.
+std::optional<std::string> linked_part_of_file(const Model &model, const Journal &journal, const std::string &link_data, const std::string &project_file, const std::string &path,
+                                               const std::vector<const ModelVolume *> &parts, const std::string &auxiliaries = {});
 
 struct LinkedVolume
 {
