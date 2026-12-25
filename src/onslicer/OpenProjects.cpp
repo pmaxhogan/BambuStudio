@@ -5,8 +5,10 @@
 #include <algorithm>
 #include <boost/algorithm/string/trim.hpp>
 #include <boost/filesystem.hpp>
+#include <boost/nowide/cstdlib.hpp>
 #include <boost/nowide/fstream.hpp>
 #include <cstdlib>
+#include <ctime>
 #include <iterator>
 
 #ifdef _WIN32
@@ -15,6 +17,9 @@
 #include <cerrno>
 #include <csignal>
 #include <unistd.h>
+#endif
+#ifdef __APPLE__
+#include <libproc.h>
 #endif
 
 namespace fs = boost::filesystem;
@@ -34,6 +39,16 @@ std::vector<std::string> bambu_temp_folders()
         if (std::none_of(out.begin(), out.end(), [&buffer](const std::string &p) { boost::system::error_code e; return fs::equivalent(p, buffer, e); }))
             out.push_back(buffer);
 #endif
+    // With little space left there, the app uses its settings folder instead, see Model::get_backup_path().
+#ifdef _WIN32
+    const char *const home = boost::nowide::getenv("APPDATA"), *const settings = "BambuStudio/tmp";
+#elif defined(__APPLE__)
+    const char *const home = boost::nowide::getenv("HOME"), *const settings = "Library/Application Support/BambuStudio/tmp";
+#else
+    const char *const home = boost::nowide::getenv("HOME"), *const settings = ".config/BambuStudio/tmp";
+#endif
+    if (home)
+        out.push_back((fs::path(home) / settings).string());
     return out;
 }
 
@@ -62,6 +77,34 @@ static bool alive(long pid)
 #endif
 }
 
+// When the process was started, in seconds since 1970, or 0 when nobody says.
+static std::time_t start_time(long pid)
+{
+#if defined(_WIN32)
+    std::time_t  out     = 0;
+    const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, DWORD(pid));
+    FILETIME     created, ended, kernel, user;
+    if (process && GetProcessTimes(process, &created, &ended, &kernel, &user))
+        out = std::time_t(((uint64_t(created.dwHighDateTime) << 32 | created.dwLowDateTime) - 116444736000000000ull) / 10000000ull);
+    if (process)
+        CloseHandle(process);
+    return out;
+#elif defined(__APPLE__)
+    proc_bsdinfo info;
+    return proc_pidinfo(int(pid), PROC_PIDTBSDINFO, 0, &info, sizeof(info)) == int(sizeof(info)) ? std::time_t(info.pbi_start_tvsec) : 0;
+#else
+    return 0;
+#endif
+}
+
+// After a crash the folder stays, and another process can get the number. It is younger than the file.
+static bool wrote(long pid, const fs::path &lock)
+{
+    boost::system::error_code ec;
+    const std::time_t         written = fs::last_write_time(lock, ec);
+    return alive(pid) && (ec || start_time(pid) <= written + 2);
+}
+
 std::vector<OpenProject> open_projects(const std::vector<std::string> &temp_folders)
 {
     std::vector<OpenProject>  out;
@@ -76,7 +119,7 @@ std::vector<OpenProject> open_projects(const std::vector<std::string> &temp_fold
                     break;
                 const std::string origin = read_text(session->path() / "origin.txt");
                 const long        pid    = std::atol(read_text(session->path() / "lock.txt").c_str());
-                if (!origin.empty() && alive(pid))
+                if (!origin.empty() && wrote(pid, session->path() / "lock.txt"))
                     out.push_back({ pid, origin });
             }
         }

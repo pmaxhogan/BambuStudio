@@ -149,7 +149,7 @@ def check(job):
     out = os.path.join(folder, "out.3mf")
     if os.path.exists(out):
         os.remove(out)
-    args += ["--output", out, "--set", "paint=keep", "--set", "embed_sources=false"]
+    args += ["--output", out, "--set", "paint=keep", "--set", "embed_sources=false", "--when-moved", "follow"]
     args += ["--rewrite-unchanged"] if mode == "same" else []
     r = subprocess.run([tool, "update", path] + args + ["--temp-dir", folder], capture_output=True, timeout=300)
     try:

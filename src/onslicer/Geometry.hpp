@@ -56,6 +56,11 @@ std::vector<Displacement> displacements(const indexed_triangle_set &a, const ind
 // Low for another part, a turned export or a wrong unit.
 double surface_fit(const indexed_triangle_set &a, const indexed_triangle_set &b, const Slic3r::Vec3d &shift);
 
+// a lies at a + shift in b, or most of it at a + shift + move. Tells a part that moved from one that grew on one side:
+// the share of the surface across the move that is still at a + shift, facing the same way. Surface along the move
+// says nothing, because it slides on itself.
+double stayed_across(const indexed_triangle_set &a, const indexed_triangle_set &b, const Slic3r::Vec3d &shift, const Slic3r::Vec3d &move, double tolerance);
+
 } // namespace Onslicer
 
 #endif

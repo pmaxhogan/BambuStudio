@@ -8,6 +8,7 @@ add_executable(onslicer_project_tests
     ../../libslic3r/cut_mesh_catch_main.cpp
     fixtures.hpp
     test_basics.cpp
+    test_cli.cpp
     test_create.cpp
     test_cuts.cpp
     test_links.cpp
@@ -22,4 +23,6 @@ add_test(NAME onslicer_project_tests COMMAND onslicer_project_tests ${CATCH_EXTR
 add_dependencies(onslicer_project_tests onslicer-cli)
 add_test(NAME onslicer_cli_starts COMMAND onslicer-cli --help)
 
-target_compile_definitions(onslicer_project_tests PRIVATE ONSLICER_TRI_SET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tri_set")
+target_compile_definitions(onslicer_project_tests PRIVATE
+    ONSLICER_TRI_SET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tri_set"
+    ONSLICER_CLI="$<TARGET_FILE:onslicer-cli>")

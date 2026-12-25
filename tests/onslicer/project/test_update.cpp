@@ -196,13 +196,59 @@ TEST_CASE("A part that was moved inside its file", "[onslicer][update]")
 
     SECTION("follows on the plate when the old mesh file proves it")
     {
-        const Json result = update(project, with({ folder.stl("bracket.stl", moved) }, { folder.stl("bracket.stl", before, "old") }));
+        UpdateOptions options = with({ folder.stl("bracket.stl", moved) }, { folder.stl("bracket.stl", before, "old") });
+        options.policy.moved  = "follow";
+        const Json result     = update(project, options);
         REQUIRE(result["status"] == "written");
         CHECK(found(result, "moved-in-file"));
         CHECK(result["parts"][0]["action"] == "move");
         const Loaded is(project);
         near(is.world(0, 0, 0, moved, new_corner), corner + Vec3d(0, 20, 0)); // turned by 90 degrees
         CHECK_FALSE(is.model.objects[0]->volumes[0]->mmu_segmentation_facets.empty()); // same shape, so the paint is still right
+    }
+    SECTION("is a question at first")
+    {
+        const auto        mesh    = GENERATE_COPY(moved, moved_and_longer);
+        const std::string hash    = sha256(read_file(project));
+        UpdateOptions     options = with({ folder.stl("bracket.stl", mesh) }, { folder.stl("bracket.stl", before, "old") });
+        options.dry_run           = GENERATE(true, false);
+        options.extras.link_data  = Json{ { "schema", "onslicer.link/1" }, { "links", { { { "id", "l_a" }, { "mesh_file", "bracket.stl" } } } } }.dump();
+        const Json result         = update(project, options);
+        INFO(result.dump(1));
+        REQUIRE(result["status"] == "needs-decision");
+        CHECK(result["level"] == "ask");
+        CHECK(sha256(read_file(project)) == hash);
+        CHECK_FALSE(boost::filesystem::exists(folder.file(".onslicer")));
+        const Json &decision = result["decision"];
+        CHECK(decision["about"] == "moved");
+        REQUIRE(decision["moved"].size() == 1);
+        CHECK(decision["moved"][0]["link"] == "l_a");
+        CHECK(decision["moved"][0]["mesh_file"] == "bracket.stl");
+        CHECK(decision["moved"][0]["cut"] == false);
+        CHECK(decision["moved"][0]["parts"][0]["name"] == "bracket.stl");
+        near(Vec3d(decision["moved"][0]["by"][0], decision["moved"][0]["by"][1], decision["moved"][0]["by"][2]), Vec3d(20, 0, 0), 1e-4);
+
+        // Each answer does what its plan said.
+        for (const std::string choice : { "stay", "follow" }) {
+            UpdateOptions answer = options;
+            answer.dry_run       = false;
+            answer.policy.moved  = choice;
+            answer.output        = folder.file(choice + ".3mf");
+            const Json done      = update(project, answer), &plan = decision["choices"][choice];
+            REQUIRE(plan["status"] == "planned");
+            REQUIRE(done["status"] == "written");
+            for (const char *key : { "level", "parts", "objects", "findings" })
+                CHECK(plan[key] == done[key]);
+            near(Loaded(answer.output).world(0, 0, 0, mesh, new_corner), choice == "stay" ? corner : Vec3d(corner + Vec3d(0, 20, 0)));
+        }
+    }
+    SECTION("a refusal comes before the question")
+    {
+        UpdateOptions options = with({ folder.stl("bracket.stl", moved_and_longer) }, { folder.stl("bracket.stl", before, "old") });
+        options.policy.apply("levels.paint-dropped", "refuse");
+        const Json result = update(project, options);
+        CHECK(result["status"] == "refused");
+        CHECK(result.count("decision") == 0);
     }
     SECTION("stays when the policy says so")
     {
@@ -225,9 +271,45 @@ TEST_CASE("A part that was moved inside its file", "[onslicer][update]")
         REQUIRE(update(project, options)["status"] == "written");
         near(Loaded(options.output).world(0, 0, 0, moved_and_longer, new_corner), corner);
         options.policy.old_center = "stored";
+        options.policy.moved      = "follow";
         options.output            = folder.file("stored.3mf");
         REQUIRE(update(project, options)["status"] == "written");
         near(Loaded(options.output).world(0, 0, 0, moved_and_longer, new_corner), corner + Vec3d(0, 20, 0));
+    }
+}
+
+TEST_CASE("A part that grew on one side did not move", "[onslicer][update]")
+{
+    // Towers on a base. A thicker base moves nearly all vertices, but not the underside.
+    const auto towers = [](float thick, const Vec3f &at) {
+        indexed_triangle_set out = block(at, at + Vec3f(40, 40, thick));
+        for (int i = 0; i < 9; ++i) {
+            const Vec3f low = at + Vec3f(2.f + 13.f * float(i % 3), 2.f + 13.f * float(i / 3), thick);
+            its_merge(out, block(low, low + Vec3f(10, 10, 20)));
+        }
+        return out;
+    };
+    const Folder      folder;
+    const Vec3f       at(3, 5, 7);
+    const auto        before = towers(3, at), grown = towers(5, at);
+    const std::string project = make_project(folder, "p.3mf", { { "towers", { { "towers.stl", before } }, { on_bed(before, place({ 60, 60, 0 }, { 0, 90, 0 })) } } });
+    const Loaded      was(project);
+    UpdateOptions     options = with({ folder.stl("towers.stl", grown) }, { folder.stl("towers.stl", before, "old") });
+    options.policy.moved      = GENERATE(as<std::string>{}, "ask", "stay", "follow");
+    options.policy.bed        = "leave";
+    const Json result         = update(project, options);
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    CHECK_FALSE(found(result, "moved-in-file"));
+    const Vec3d corner = at.cast<double>(); // of the underside
+    near(Loaded(project).world(0, 0, 0, grown, corner), was.world(0, 0, 0, before, corner));
+
+    // The same part, moved, and also with another base.
+    options.policy.moved = "ask";
+    for (const auto &mesh : { towers(5, at + Vec3f(0, 0, 2)), towers(5, at + Vec3f(4, 0, 0)) }) {
+        options.replacements = with({ folder.stl("towers.stl", mesh) }).replacements;
+        options.old_meshes   = { { folder.stl("towers.stl", grown, "old"), {} } };
+        CHECK(update(project, options)["status"] == "needs-decision");
     }
 }
 
@@ -331,11 +413,17 @@ TEST_CASE("Things that stop an update", "[onslicer][update]")
         UpdateOptions options = with({ longer });
         options.temp_folders  = { folder.file("tmp") };
         const Json result     = update(project, options);
-        CHECK(result["status"] == "refused");
+        CHECK(result["status"] == "project-open");
         CHECK(found(result, "project-open"));
+        CHECK_THROWS_AS(options.policy.apply("levels.project-open", "warn"), Error);
         InspectOptions look;
         look.temp_folders = options.temp_folders;
         CHECK(inspect(project, look)["open"]["open"] == true);
+        // A process that is younger than the lock file only got the same number.
+        const std::time_t now = std::time(nullptr);
+        boost::filesystem::last_write_time(session + "/lock.txt", now - 365 * 24 * 3600);
+        CHECK_FALSE(inspect(project, look)["open"]["open"] == true);
+        boost::filesystem::last_write_time(session + "/lock.txt", now);
         // A dead process does not count, another project does not either.
         write_file(session + "/lock.txt", "99999999");
         CHECK_FALSE(inspect(project, look)["open"]["open"] == true);
