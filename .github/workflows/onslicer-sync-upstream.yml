@@ -1,4 +1,5 @@
 name: onslicer sync upstream
+run-name: Sync upstream into ${{ inputs.target || 'onslicer' }}
 
 # Daily: fast-forward the master mirror, and merge a new upstream STABLE tag into
 # onslicer through a PR that lands only after the full build and the tests passed on
@@ -42,7 +43,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: onslicer-sync-upstream
+  group: onslicer-sync-upstream-${{ inputs.target || 'onslicer' }}
   cancel-in-progress: false
 
 env:
