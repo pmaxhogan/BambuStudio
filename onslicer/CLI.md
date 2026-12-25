@@ -161,7 +161,7 @@ that is so for all, exit 3 with `split-part`. Both have a `reason`:
 |---|---|
 | no-old-file | the old mesh file was not given, and the project has no copy |
 | not-in-old-file | the part is no body of the old file: it is another version, or the part was changed or cut in a way that cannot be read |
-| equal-bodies | the old file has several equal bodies, and nothing says which one the part is |
+| equal-bodies | the old file has several equal bodies, and nothing says which one the part is; (5) also for a piece of an old cut |
 
 Equal bodies are told apart by their places to each other inside an object, then by the number in the name (`x.stl_2`), then by the places
 of the objects. A part is `equal-bodies` when all three fail, for example when parts were renamed and their objects moved. Copies of a part
@@ -338,9 +338,10 @@ removed data is read, so `strip` also helps with a project whose link data is da
 - `links[]`: `id`, `mesh_file`, `state`, `by` (hash, vertices, null), `parts[]` and `pieces[]` with `object_id` and `part`, and
   `same_name[]` (5) with the same fields: parts that have the name `mesh_file` and do not belong to the link
 
-Which parts belong to a link (5): those whose guid is in its `bind`, and those with the name `mesh_file`, as the app gives a new guid
-to a pasted copy. But names repeat. While a part with a bound guid is in the project, another one with that name only belongs to the link
-when it has the same mesh as such a part or as the mesh file of the link. An update leaves the others alone, also with `--mesh`,
+Which parts belong to a link (5): those whose guid is in its `bind`, recorded pieces of `mesh_file`, and those with the name `mesh_file`, as the
+app gives a new guid to a pasted copy. But names repeat. While a part with a bound guid or a recorded piece is in the project, another one
+with that name, or with that source file, only belongs to the link when it has the same mesh as a bound part or as the mesh file of the link.
+The app has the same rule. An update leaves the others alone, also with `--mesh`,
 and names each one in a warning `same-name-not-linked`, unless it has the new shape already. The size, the turn and the mirroring that a
 copy got on the plate do not count. Parts without a guid and pieces of a cut without a record go by the name alone.
 
@@ -400,7 +401,7 @@ copy got on the plate do not count. Parts without a guid and pieces of a cut wit
 | split-part | the part is one body that the app split off from its file, and nobody knows which one; the field `reason` says why, see "Without a record" |
 | cut-inferred-split | (4) the split was not recorded, and the old mesh file has shown which body the part is; once |
 | cut-body-added | a new body is a new part now, see `new_parts`; the text names it and its object |
-| same-name-not-linked | (5) a part has the name of a link of this call, but another shape, and it stays as it is: `object_id`, `part`, `name`, `guid`, `link` |
+| same-name-not-linked | (5) a part has the name of a link of this call, but another shape, or nothing is left to compare it with, and it stays as it is: `object_id`, `part`, `name`, `guid`, `link` |
 | split-part-left | such a part is in the project, its body is not known, and it stays as it is; `reason` as in split-part |
 | cut-part | a piece of a cut that is not known; give the file that was cut with `--old-part` |
 | different-part | the part changed a lot (`size_before`, `size_after`, `fit`); a warning for a part that is named by guid, else refused |

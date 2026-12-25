@@ -143,6 +143,7 @@ struct CutRefresh
     std::vector<AddedBody>             added;  // in the order of the parts they become
     std::set<std::pair<size_t, size_t>> kept;           // parts of a split whose body is gone; they stay as they are
     std::set<std::pair<size_t, size_t>> not_reproduced; // unrecorded pieces that do not come from their old mesh
+    std::set<std::pair<size_t, size_t>> equal_bodies;   // unrecorded pieces that can come from several bodies of it
     bool                               refused   = false; // the findings say why
     bool                               asks      = false; // see `moved`, or else the doubts in `solids`; what depends on the answer is left out
     bool                               unchanged = false; // at least one of the files has the solid that was cut

@@ -1,6 +1,6 @@
 #include <catch2/catch.hpp>
 
-#include "fixtures.hpp"
+#include "app_project.hpp"
 
 #include "onslicer/Create.hpp"
 #include "onslicer/Inspect.hpp"
@@ -386,4 +386,62 @@ TEST_CASE("A part that only has the name of a linked one is left alone and named
     bind({ "gone" });
     CHECK(inspect(project, {})["links"][0]["parts"].size() == 4);
     CHECK(inspect(project, {})["links"][0]["same_name"].empty());
+}
+
+TEST_CASE("A renamed part and a recorded piece count for the rule about names", "[onslicer][links]")
+{
+    const Folder folder;
+    const bool   pieces = GENERATE(false, true), kept = GENERATE(false, true), by_id = GENERATE(false, true);
+    INFO("the linked part was cut " << pieces << ", its mesh file is in the project " << kept);
+    const TempFolder scratch;
+    set_temporary_dir(scratch.path());
+    RT::Project project;
+    const auto  add = [&](const std::string &name, const indexed_triangle_set &mesh, double x) {
+        ModelObject *object                          = project.import(name, { mesh });
+        object->volumes.front()->name                = name;
+        object->volumes.front()->source.input_file   = "part.stl";
+        object->instances.front()->set_offset(Vec3d(x, 60., 20.));
+        return object;
+    };
+    const std::string key = by_id ? "l_a" : "part.stl"; // both can be in the record
+    ModelObject      *object = add("part.stl", RT::bracket(), 50.);
+    add("copy", RT::bracket(), 120.);
+    add("other", RT::box({ 0., 0., 0. }, { 15., 12., 40. }), 190.);
+    project.files = { { key, RT::bracket() } };
+    if (pieces) {
+        Recut::CutCall call;
+        call.C          = RT::plane_at(object->instance_bounding_box(0, true).center() - Vec3d(0., 0., 4.), Transform3d::Identity());
+        call.attributes = RT::Attrs(RT::Attr::KeepUpper) | RT::Attr::KeepLower;
+        int op          = -1;
+        project.cut(object, call, op);
+        REQUIRE(project.recorded.can_refresh);
+        REQUIRE(Recut::save_recipe(project.model, project.recipe).ok);
+    }
+    const std::string path = save(project.model, folder.file("p.3mf"));
+    const Project     was(path);
+    Json              link = make_link("l_a", "part.stl");
+    // A cut in the app gives new guids, so the link knows none of the pieces.
+    link["bind"] = Json{ { "guids", { pieces ? std::string("gone") : was.objects()[0].parts[0].uuid } } };
+    ZipChanges changes;
+    if (kept) {
+        link["applied"]["src_entry"]                       = "Auxiliaries/Onshape/src/l_a.stl";
+        changes.add["Auxiliaries/Onshape/src/l_a.stl"] = read_file(folder.stl("l_a.stl", RT::bracket()));
+    }
+    changes.add[LinkDataEntry] = link_data({ link });
+    rewrite_zip(ZipReader(path), folder.file("q.3mf"), changes);
+
+    UpdateOptions options;
+    options.replacements = { { folder.stl("part.stl", RT::operator+(RT::bracket(), RT::box({ 55., 8., 8. }, { 63., 18., 20. }))), {} } };
+    const Json result    = update(folder.file("q.3mf"), options);
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    const bool            known = kept || !pieces; // else there is nothing to compare with
+    std::set<std::string> left;
+    for (const Json &f : result["findings"])
+        if (f["code"] == "same-name-not-linked") {
+            left.insert(f["name"].get<std::string>());
+            CHECK((f["text"].get<std::string>().find("nothing tells") == std::string::npos) == known);
+        }
+    CHECK(left == (known ? std::set<std::string>{ "other" } : std::set<std::string>{ "copy", "other" }));
+    CHECK(result["objects"].size() == (pieces ? 2u : 1u) + (known ? 1u : 0u));
 }

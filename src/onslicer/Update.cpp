@@ -14,6 +14,8 @@
 #include "Save.hpp"
 #include "Verify.hpp"
 
+#include "libslic3r/onslicer/RecutReload.hpp" // file_name_of()
+
 #include <algorithm>
 #include <boost/algorithm/string.hpp>
 #include <boost/filesystem.hpp>
@@ -346,7 +348,7 @@ private:
             if (!c.cut)
                 links.emplace(link_of(c), c.source_path);
         for (const CutFile &file : m_cut_files)
-            links.emplace(m_links.find_key(file.name), file.path);
+            links.emplace(m_links.find_key(Recut::file_name_of(file.name)), file.path);
         for (const SameName &other : m_same_names) {
             const bool is_named = std::any_of(m_changes.begin(), m_changes.end(), [&](const MeshChange &c) { return std::find(c.parts.begin(), c.parts.end(), PartAt(other.object, other.part)) != c.parts.end(); });
             const auto link     = links.find(other.link);
@@ -358,7 +360,8 @@ private:
             Json ref    = part_ref(object(other.object), other.part);
             ref["guid"] = object(other.object).parts[other.part].uuid;
             ref["link"] = m_links.id(other.link);
-            m_findings.add("same-name-not-linked", "another part has the same name as the linked one, but another shape, so it was not updated", ref);
+            m_findings.add("same-name-not-linked", std::string("another part has the same name as the linked one") +
+                           (other.compared ? ", but another shape, so it was not updated" : " and was not updated, because nothing tells whether it is the same part"), ref);
         }
     }
 
@@ -412,14 +415,16 @@ private:
             check_same_order(m_loaded->model, m_project);
         }
         UnrecordedSplit whole{ split.file, split.old_mesh, {} };
-        std::set<PartAt> out;
+        std::set<PartAt> out, equal;
         for (const auto &[o, p] : split.parts) {
             if (!is_piece(o, p)) {
                 whole.parts.push_back({ o, p });
                 continue;
             }
             const std::optional<Recut::Inferred> is = Recut::infer_view(to_its(m_project.mesh(object(o).parts[p].mesh)), split.old_mesh, options_of(m_policy));
-            if (is && is->reproduced && !is->whole_file)
+            if (is && is->reproduced && is->equal_bodies > 0)
+                equal.insert({ o, p });
+            else if (is && is->reproduced && !is->whole_file)
                 out.insert({ o, p });
         }
         SplitSearch is = find_split(m_loaded->model, whole, m_policy);
@@ -428,7 +433,7 @@ private:
             m_split_matched[at] = by;
         for (const PartAt &at : split.parts)
             if (!out.count(at))
-                m_split_why[at] = is.unsure.count(at) ? "equal-bodies" : "not-in-old-file";
+                m_split_why[at] = is.unsure.count(at) || equal.count(at) ? "equal-bodies" : "not-in-old-file";
         return out;
     }
 
@@ -485,7 +490,7 @@ private:
                 continue;
             }
             m_split_pieces[{ i, j }] = split.file;
-            m_selected_pieces.push_back({ i, j, cut, split.file });
+            m_selected_pieces.push_back({ i, j, cut, !r.part.empty(), split.file });
             if (cut)
                 m_unrecorded.push_back({ i, j, split.file, split.old_mesh });
         }
@@ -517,7 +522,7 @@ private:
             return false;
         const int         link = m_links.find({ part.uuid, part.name });
         const std::string file = known ? recorded->second : link >= 0 ? m_links.id(link) : source.name;
-        m_selected_pieces.push_back({ o, p, marked, file });
+        m_selected_pieces.push_back({ o, p, marked, !r.part.empty(), file });
         if (!known) {
             if (!old)
                 if (const std::optional<EmbeddedSource> embedded = embedded_source(m_project, m_links, part)) {
@@ -622,6 +627,15 @@ private:
         for (const SelectedPiece &s : m_selected_pieces) {
             if (m_cuts.kept.count({ s.object, s.part }))
                 continue; // see cut-body-gone
+            if (m_cuts.equal_bodies.count({ s.object, s.part }))
+                m_split_why[{ s.object, s.part }] = "equal-bodies";
+            if (const auto why = m_split_why.find({ s.object, s.part }); why != m_split_why.end() && why->second == "equal-bodies") {
+                if (s.asked || m_changes.empty())
+                    m_findings.add("split-part", split_text(split_ref(s.object, s.part)), split_ref(s.object, s.part));
+                else
+                    leave_split(s.object, s.part);
+                continue;
+            }
             const auto solid = std::find_if(m_cuts.solids.begin(), m_cuts.solids.end(), [&s](const CutSummary &c) { return c.file == s.file; });
             if (solid != m_cuts.solids.end() && solid->details["size_after"].is_null()) {
                 m_findings.add("cut-piece-empty", "the changed part could not be matched to the cut part, so there is nothing to cut", part_ref(object(s.object), s.part));
@@ -1872,6 +1886,7 @@ private:
     {
         size_t object, part;
         bool   marked; // the project says that it is a piece
+        bool   asked;  // by guid, place or name, and not with all parts of the file
         std::string file; // in the record
     };
     std::vector<SelectedPiece>   m_selected_pieces;
