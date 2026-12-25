@@ -249,7 +249,7 @@ TEST_CASE("While the version from before is put back, the text names that one", 
         if (++calls == 2) throw Killed();
         fs::rename(from, to, ec);
     };
-    CHECK_THROWS_AS(swap_folders(apps.app, apps.fresh, error, 0., dies, true), Killed);
+    CHECK_THROWS_AS(swap_folders(apps.app, apps.fresh, error, 0., dies, Exchange::Back), Killed);
     REQUIRE_FALSE(fs::exists(apps.app));
     const std::string text = read_file(apps.note);
     INFO(text);
@@ -341,6 +341,32 @@ TEST_CASE("Both versions are locked while the version from before is put back: m
         CHECK(has_line(text, path_to_utf8(apps.fresh)));
         CHECK(text.find(path_to_utf8(apps.aside)) == std::string::npos);
     }
+}
+
+TEST_CASE("After a step back that does not work, message and text name the newer version", "[update][swap][locked]")
+{
+    Apps         apps("exit|3\n");
+    LockedRename rename{ 5, 1000., { apps.aside, apps.fresh } }; // in the exchange back to the newer one
+    write_file(apps.app / "who", "new");
+    write_file(apps.fresh / "who", "old");
+    apps.plan.way_back     = true;
+    apps.plan.rename       = std::ref(rename);
+    apps.plan.lock_timeout = 0.5;
+    apps.plan.pid          = apps.quitting("0.1");
+    CHECK_FALSE(run_swap(apps.plan));
+    CHECK(rename.refused > 0);
+    CHECK_FALSE(fs::exists(apps.app));
+    CHECK(read_file(apps.fresh / "who") == "new");
+    REQUIRE(apps.told.size() == 1);
+    for (const std::string &text : { apps.told[0], read_file(apps.note) }) {
+        INFO(text);
+        CHECK(has_line(text, path_to_utf8(apps.fresh)));
+        CHECK(text.find("The newer version is ") != std::string::npos);
+        CHECK(text.find("our version from before") == std::string::npos);
+    }
+    CHECK(apps.told[0].find("The version from before does not start, and the newer one could not be put back.") == 0);
+    CHECK(apps.result().find("the version from before ended with code 3") != std::string::npos);
+    CHECK(apps.result().find("the newer version could not be put back") != std::string::npos);
 }
 
 TEST_CASE("The old version cannot be put back: the user hears where it is", "[update][swap][locked]")

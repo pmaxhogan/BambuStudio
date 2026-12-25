@@ -40,6 +40,8 @@ fs::path path_from_utf8(const std::string &text)
 
 namespace {
 
+const char FROM_BEFORE[] = "Your version from before", NEWER[] = "The newer version";
+
 // Also true for something that cannot be looked at.
 bool is_there(const fs::path &path)
 {
@@ -57,14 +59,6 @@ fs::path aside_of(const fs::path &fresh)
 // Beside the app's place while there may be no app in it. If the computer stops then, nothing of ours runs any more.
 fs::path note_of(const fs::path &installed) { return installed.parent_path() / path_from_utf8(path_to_utf8(installed.filename()) + " - where is it.txt"); }
 
-void write_note(const fs::path &installed, const fs::path &before)
-{
-    const std::string name = "\"" + path_to_utf8(installed.filename()) + "\"";
-    std::ofstream(note_of(installed)) << "An update of " << name << " was interrupted, so the app is not here. It is not lost. Your version from before is this folder:\n\n"
-                                      << path_to_utf8(before) << "\n\nMove that folder here and rename it to " << name << ". Then the app is back, and you can delete this text.\n"
-                                      << "The folder .onslicer-update is hidden. Paste its path into the file manager to open it.\n";
-}
-
 // Again and again until `action` returns true or the time is over. At least once.
 template<class Action> bool within(double seconds, double pause, Action &&action)
 {
@@ -78,13 +72,22 @@ template<class Action> bool within(double seconds, double pause, Action &&action
 
 } // namespace
 
+void write_note(const fs::path &installed, const fs::path &folder, const std::string &which)
+{
+    const std::string name = "\"" + path_to_utf8(installed.filename()) + "\"";
+    const std::string text = "An update of " + name + " was interrupted, so the app is not here. It is not lost. " + which + " is this folder:\n\n" + path_to_utf8(folder) +
+                             "\n\nMove that folder here and rename it to " + name + ". Then the app is back, and you can delete this text.\n" +
+                             "The folder .onslicer-update is hidden. Paste its path into the file manager to open it.\n";
+    std::ofstream(note_of(installed)) << text;
+}
+
 void drop_note(const fs::path &installed)
 {
     std::error_code ec;
     if (is_there(installed)) fs::remove(note_of(installed), ec);
 }
 
-bool swap_folders(const fs::path &installed, const fs::path &fresh, std::string &error, double patience, const Rename &given, bool back)
+bool swap_folders(const fs::path &installed, const fs::path &fresh, std::string &error, double patience, const Rename &given, Exchange kind)
 {
     const Rename    rename = given ? given : Rename([](const fs::path &from, const fs::path &to, std::error_code &ec) { fs::rename(from, to, ec); });
     const fs::path  aside  = aside_of(fresh);
@@ -114,7 +117,7 @@ bool swap_folders(const fs::path &installed, const fs::path &fresh, std::string 
             }
         }
 #endif
-        write_note(installed, back ? fresh : aside);
+        write_note(installed, kind == Exchange::Update ? aside : fresh, kind == Exchange::Undo ? NEWER : FROM_BEFORE);
         rename(installed, aside, ec);
         if (ec) {
             error = "moving the installed app: " + ec.message();
@@ -164,12 +167,12 @@ bool run_swap(const SwapPlan &plan)
         if (!app.start(launch, error, folder)) log("the old app did not start: " + error);
     };
     std::string error;
-    auto        swap = [&](bool way_back) {
-        return within(plan.lock_timeout, 0.5, [&] { return swap_folders(plan.installed, plan.fresh, error, std::min(plan.lock_timeout, 10.), plan.rename, way_back); });
+    auto        swap = [&](Exchange kind) {
+        return within(plan.lock_timeout, 0.5, [&] { return swap_folders(plan.installed, plan.fresh, error, std::min(plan.lock_timeout, 10.), plan.rename, kind); });
     };
-    // The old app is not where it belongs, and only the user can change that now.
-    auto tell = [&](const std::string &what, const fs::path &old_app) {
-        const std::string text = what + " Your version from before is in this folder:\n\n" + path_to_utf8(old_app) + "\n\nIts place is:\n\n" + path_to_utf8(plan.installed) +
+    // The version that the user should have is not where it belongs, and only the user can change that now.
+    auto tell = [&](const std::string &what, const std::string &which, const fs::path &wanted) {
+        const std::string text = what + " " + which + " is in this folder:\n\n" + path_to_utf8(wanted) + "\n\nIts place is:\n\n" + path_to_utf8(plan.installed) +
                                  "\n\nClose other programs that use these folders and move it there, or restart the computer first. (" + error + ")";
         log(text);
         if (plan.tell) plan.tell(text);
@@ -195,7 +198,7 @@ bool run_swap(const SwapPlan &plan)
         return false;
     }
 
-    if (!swap(plan.way_back)) {
+    if (!swap(plan.way_back ? Exchange::Back : Exchange::Update)) {
         // The old app may stand aside. It comes first now.
         const fs::path aside  = aside_of(plan.fresh);
         const Rename   rename = plan.rename ? plan.rename : Rename([](const fs::path &from, const fs::path &to, std::error_code &failed) { fs::rename(from, to, failed); });
@@ -205,7 +208,7 @@ bool run_swap(const SwapPlan &plan)
         };
         finish("failed: " + error);
         if (!within(plan.lock_timeout, 0.5, back)) {
-            tell("The update did not work, and there is no app in its place now.", plan.way_back ? plan.fresh : aside);
+            tell("The update did not work, and there is no app in its place now.", FROM_BEFORE, plan.way_back ? plan.fresh : aside);
             back(); // the message may have been open for a while
         }
         drop_note(plan.installed);
@@ -219,14 +222,16 @@ bool run_swap(const SwapPlan &plan)
         return bool(std::ifstream(started) >> build) && build == plan.build;
     };
     fs::remove(started, ec);
-    ChildProcess app;
-    bool         up = false;
+    // After a step back the version from before is the one that was started, and the newer one returns.
+    const std::string started_now = plan.way_back ? "the version from before" : "the new version", other = plan.way_back ? "the newer version" : "the old version";
+    ChildProcess      app;
+    bool              up = false;
     if (app.start(plan.launch, error, folder)) {
         while (!(up = is_up()) && !app.poll())
             sleep_seconds(0.2);
         // It may have come up and quit between the two looks.
         up = up || is_up();
-        if (!up) error = "the new version ended with code " + std::to_string(*app.poll()) + " before it was up";
+        if (!up) error = started_now + " ended with code " + std::to_string(*app.poll()) + " before it was up";
     }
     if (up) {
         if (with_open) app.kill();
@@ -235,12 +240,13 @@ bool run_swap(const SwapPlan &plan)
 
     log(error);
     const std::string why = error;
-    const bool        restored = swap(true);
-    finish("failed: " + why + (restored ? "" : "; the old version could not be put back: " + error));
+    const bool        restored = swap(plan.way_back ? Exchange::Undo : Exchange::Back);
+    finish("failed: " + why + (restored ? "" : "; " + other + " could not be put back: " + error));
     if (restored)
         start_old();
     else
-        tell("The new version does not start, and the old one could not be put back.", is_there(plan.fresh) ? plan.fresh : aside_of(plan.fresh));
+        tell(plan.way_back ? "The version from before does not start, and the newer one could not be put back." : "The new version does not start, and the old one could not be put back.",
+             plan.way_back ? NEWER : FROM_BEFORE, is_there(plan.fresh) ? plan.fresh : aside_of(plan.fresh));
     return false;
 }
 

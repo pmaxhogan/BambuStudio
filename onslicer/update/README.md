@@ -63,7 +63,8 @@ changes anything of a printer. `onslicer-updater --version` prints its version a
   folder `.onslicer-update\new`, are both versions. The text file `<name of the app> - where is it.txt` beside the app's
   place has the full path of the version from before. Moved back to the app's place and renamed to the app's name, it is
   the app again. In an update that is the folder with `.old` at the end of its name. When the version from before was just
-  being put back, it is the one without `.old`. The text is written before the first rename and removed after the last, or
+  being put back, it is the one without `.old`. If that one does not start and the newer one returns, the text names the
+  newer one. The text is written before the first rename and removed after the last, or
   by the next start of the app. The same goes for a macOS disk that is not APFS.
 - A version that starts but hangs is left alone. When it ends without having come up, the old one returns.
 - A version that comes up once and later always ends before its main window cannot offer the way back. The old version is

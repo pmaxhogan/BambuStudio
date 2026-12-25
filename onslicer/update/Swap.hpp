@@ -14,15 +14,23 @@ namespace Slic3r { namespace Onslicer {
 
 using Rename = std::function<void(const std::filesystem::path &from, const std::filesystem::path &to, std::error_code &ec)>;
 
+// As long as there may be no app in its place, a text beside it says where the version is that the user should take.
+enum class Exchange
+{
+    Update, // the version from before, which is the installed one
+    Back,   // the version from before, which is in `fresh`
+    Undo,   // the newer version, which is in `fresh`: the one from before was put back and does not come up
+};
+
 // Exchanges two folders on the same disk. macOS does it in one step, so there is no moment without an app. Windows needs
 // three renames, over <fresh>.old. When the second one fails, it and the way back are tried in turns for `patience`
 // seconds. A call that finds an exchange half done goes on with it.
 // Tests pass a `rename`; then macOS takes three steps too.
-// As long as there may be no app in its place, a text beside it says where the version from before is: in an update the
-// installed one, on the way `back` the one in `fresh`.
-bool swap_folders(const std::filesystem::path &installed, const std::filesystem::path &fresh, std::string &error, double patience = 10., const Rename &rename = {}, bool back = false);
+bool swap_folders(const std::filesystem::path &installed, const std::filesystem::path &fresh, std::string &error, double patience = 10., const Rename &rename = {}, Exchange kind = Exchange::Update);
 
-// Removes that text when the app is there. A computer that stopped at the wrong moment leaves it.
+// That text: `which`, for example "Your version from before", is in `folder`.
+void write_note(const std::filesystem::path &installed, const std::filesystem::path &folder, const std::string &which);
+// Removes it when the app is there. A computer that stopped at the wrong moment leaves it.
 void drop_note(const std::filesystem::path &installed);
 
 struct SwapPlan
