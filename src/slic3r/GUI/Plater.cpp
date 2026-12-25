@@ -15244,6 +15244,7 @@ void Plater::priv::split_object(ModelObject *mo, bool ignore_warning)
         //        _u8L("All non-solid parts (modifiers) were deleted"));
 
         Plater::TakeSnapshot snapshot(q, "Split to Objects");
+        Onslicer::record_split_objects(*q, *model.objects[obj_idx], new_objects); // fork code
 
         // split removes the original prepare object and re-adds the per-volume products. That internal
         // remove must not propagate as a delete to the assembly model: the products keep the source

@@ -24,6 +24,7 @@
 #include <wx/utils.h>
 
 #include <algorithm>
+#include <map>
 #include <optional>
 #include <set>
 
@@ -162,38 +163,42 @@ class SceneUpdate
 public:
     explicit SceneUpdate(Plater &plater) : m_plater(plater)
     {
-        for (const ModelObject *object : plater.model().objects)
+        for (const ModelObject *object : plater.model().objects) {
+            m_parts[object->id()] = object->volumes.size();
             if (object->bounding_box().min.z() < SINKING_Z_THRESHOLD)
                 m_sinking.insert(object->id());
+        }
     }
     // Before the change. As ObjectList::del_subobject_from_object() does it: the assembly view has copies of the parts.
     void drop_connectors(const Recut::RefreshPlan &plan)
     {
-        for (const Recut::DroppedConnector &d : plan.dropped) {
-            m_smaller.insert(d.object_id);
+        for (const Recut::DroppedConnector &d : plan.dropped)
             for (const ModelObject *object : m_plater.model().objects)
                 if (object->id() == d.object_id)
                     for (const ModelVolume *volume : object->volumes)
                         if (volume->id() == d.volume_id)
                             m_plater.propagate_volume_delete_to_assemble(*volume);
-        }
     }
     void finish(const std::set<ObjectID> &changed)
     {
         Model &             model = m_plater.model();
         ObjectList &        list  = *wxGetApp().obj_list();
         std::vector<size_t> objects;
+        bool                new_rows = false;
         for (size_t i = 0; i < model.objects.size(); ++i) {
-            const ObjectID id = model.objects[i]->id();
+            const ObjectID id   = model.objects[i]->id();
+            const auto     was  = m_parts.find(id);
+            const bool     rows = was != m_parts.end() && was->second != model.objects[i]->volumes.size(); // lost a connector, or got a new body
+            new_rows |= rows;
             if (changed.count(id) != 0 && m_sinking.count(id) == 0)
                 model.objects[i]->ensure_on_bed(); // parts that were pushed into the bed stay there
-            if (m_smaller.count(id) != 0) {
+            if (rows) {
                 list.add_volumes_to_object_in_list(i); // removes the old rows first
                 // The settings of a single part belong to its object now.
                 if (const ModelConfigObject &config = model.objects[i]->config; config.has("extruder"))
                     list.GetModel()->SetExtruder(wxString::Format("%d", config.extruder()), list.GetModel()->GetItemById(int(i)));
             }
-            if (changed.count(id) != 0 || m_smaller.count(id) != 0)
+            if (changed.count(id) != 0 || rows)
                 objects.push_back(i);
         }
         m_plater.changed_objects(objects);
@@ -201,13 +206,14 @@ public:
             list.update_item_error_icon(int(i), -1);
             list.update_info_items(i);
         }
-        if (!m_smaller.empty())
+        if (new_rows)
             list.update_selections();
     }
 
 private:
     Plater &           m_plater;
-    std::set<ObjectID> m_sinking, m_smaller; // the second: objects that lose a connector
+    std::set<ObjectID> m_sinking;
+    std::map<ObjectID, size_t> m_parts; // number of volumes before the change
 };
 
 void save(Plater &plater, const Recut::Recipe &recipe)
@@ -232,6 +238,8 @@ bool apply(Plater &plater, Recut::Recipe &recipe, const Recut::RefreshPlan &plan
     std::set<ObjectID> changed;
     for (const auto &[object, volume] : result.changed)
         changed.insert(model.objects[object]->id());
+    for (size_t object : result.extended)
+        changed.insert(model.objects[object]->id());
     scene.finish(changed);
     return true;
 }
@@ -253,43 +261,110 @@ void note_cut(const ModelObject &object, int instance, const Transform3d &cut_ma
     }
 }
 
-void record_cut(Plater &plater, size_t object, const ModelObjectPtrs &pieces)
+// Finds the files behind `before` and stores what `record` adds to the recipe.
+template<class Record> static void record_step(Plater &plater, const char *what, const ModelObject &before, Record record)
 {
-    try {
-        Model &model = plater.model();
-        if (!s_note || object >= model.objects.size() || model.objects[object]->id() != s_note->object)
-            return;
-        wxBusyCursor       wait;
-        const ModelObject &before = *model.objects[object];
-        Recut::Recipe      recipe;
-        if (Recut::load_recipe(model, recipe) == Recut::LoadStatus::Unreadable) {
-            BOOST_LOG_TRIVIAL(warning) << "recut: the project holds cuts of another version, this one is not recorded";
-            return;
-        }
-        ensure_id(recipe.journal);
-        const std::string                  project = project_file(plater);
-        std::map<std::string, std::string> known;
-        for (const Recut::Solid &solid : recipe.journal.solids)
-            if (const Recut::SourcePath found = Recut::find_source_file(project, solid.file, remembered_path(recipe.journal, solid), recipe.journal); !found.path.empty())
-                known[solid.file] = found.path;
-        // Here the full path comes first: the part was read from there, and its mesh is compared with the file.
-        auto find_file = [&](const std::string &path) { return Recut::is_full_path_of_file(path) ? path : Recut::find_source_file(project, Recut::source_name(path)).path; };
+    wxBusyCursor  wait;
+    Model &       model = plater.model();
+    Recut::Recipe recipe;
+    if (Recut::load_recipe(model, recipe) == Recut::LoadStatus::Unreadable) {
+        BOOST_LOG_TRIVIAL(warning) << "recut: the project holds cuts of another version, this " << what << " is not recorded";
+        return;
+    }
+    ensure_id(recipe.journal);
+    const std::string                  project = project_file(plater);
+    std::map<std::string, std::string> known;
+    for (const Recut::Solid &solid : recipe.journal.solids)
+        if (const Recut::SourcePath found = Recut::find_source_file(project, solid.file, remembered_path(recipe.journal, solid), recipe.journal); !found.path.empty())
+            known[solid.file] = found.path;
+    // Here the full path comes first: the part was read from there, and its mesh is compared with the file.
+    auto find_file = [&](const std::string &path) { return Recut::is_full_path_of_file(path) ? path : Recut::find_source_file(project, Recut::source_name(path)).path; };
 
-        const Recut::CutSources   sources = Recut::sources_at_cut(before, find_file, known, mesh_settings());
-        const Recut::RecordResult result  = Recut::record_cut(recipe, before, s_note->call, pieces, sources.files, refresh_options());
-        s_note.reset();
+    const Recut::CutSources sources = Recut::sources_at_cut(before, find_file, known, mesh_settings());
+    const size_t            first   = recipe.journal.ops.size();
+    for (const Recut::RecordResult &result : record(recipe, sources.files))
         for (Recut::Reason reason : result.reasons)
-            BOOST_LOG_TRIVIAL(info) << "recut: recording the cut: " << Recut::to_string(reason);
-        if (result.op < 0)
-            return;
-        for (const Recut::Input &input : recipe.journal.ops[result.op].inputs)
+            BOOST_LOG_TRIVIAL(info) << "recut: recording the " << what << ": " << Recut::to_string(reason);
+    if (recipe.journal.ops.size() == first)
+        return;
+    for (size_t op = first; op < recipe.journal.ops.size(); ++op)
+        for (const Recut::Input &input : recipe.journal.ops[op].inputs)
             if (input.solid >= 0)
                 if (const auto it = sources.paths.find(recipe.journal.solids[input.solid].file); it != sources.paths.end())
                     remember_path(recipe.journal, recipe.journal.solids[input.solid], it->second);
-        const bool saved = Recut::save_recipe(model, recipe).ok;
-        BOOST_LOG_TRIVIAL(info) << "recut: cut " << result.op << " recorded, can be reloaded: " << result.can_refresh << ", saved: " << saved;
+    const bool saved = Recut::save_recipe(model, recipe).ok;
+    BOOST_LOG_TRIVIAL(info) << "recut: " << what << " recorded as " << first << ", saved: " << saved;
+}
+
+void record_cut(Plater &plater, size_t object, const ModelObjectPtrs &pieces)
+{
+    try {
+        const Model &model = plater.model();
+        if (!s_note || object >= model.objects.size() || model.objects[object]->id() != s_note->object)
+            return;
+        const ModelObject &before = *model.objects[object];
+        record_step(plater, "cut", before, [&](Recut::Recipe &recipe, const Recut::SourceFiles &files) {
+            return std::vector<Recut::RecordResult> { Recut::record_cut(recipe, before, s_note->call, pieces, files, refresh_options()) };
+        });
+        s_note.reset();
     } catch (const std::exception &e) {
         BOOST_LOG_TRIVIAL(error) << "recut: the cut was not recorded: " << e.what();
+    }
+}
+
+SplitRecorder::SplitRecorder(Plater &plater, const ModelVolume &volume) : m_plater(plater), m_before(std::make_unique<Model>()), m_object(volume.get_object())
+{
+    m_index = size_t(std::find(m_object->volumes.begin(), m_object->volumes.end(), &volume) - m_object->volumes.begin());
+    m_before->add_object(*m_object);
+}
+
+SplitRecorder::~SplitRecorder()
+{
+    try {
+        const ModelObject &before = *m_before->objects.front();
+        if (m_index >= before.volumes.size() || m_object->volumes.size() <= before.volumes.size())
+            return; // it was not split
+        const auto                       first = m_object->volumes.begin() + long(m_index);
+        const std::vector<ModelVolume *> pieces(first, first + long(m_object->volumes.size() - before.volumes.size() + 1));
+        record_step(m_plater, "split", before, [&](Recut::Recipe &recipe, const Recut::SourceFiles &files) {
+            return std::vector<Recut::RecordResult> { Recut::record_split(recipe, *before.volumes[m_index], pieces, files, refresh_options()) };
+        });
+    } catch (const std::exception &e) {
+        BOOST_LOG_TRIVIAL(error) << "recut: the split was not recorded: " << e.what();
+    }
+}
+
+// Known to the record, also when it was changed or cannot be told from another one.
+static bool is_piece(const Recut::Journal &journal, const ModelVolume &volume) { return !Recut::find_pieces(journal, { &volume }).volumes.empty(); }
+
+void record_split_objects(Plater &plater, const ModelObject &before, const ModelObjectPtrs &pieces)
+{
+    try {
+        std::vector<const ModelVolume *> parts;
+        for (const ModelVolume *volume : before.volumes)
+            if (volume->is_model_part() && volume->mesh().facets_count() >= 3)
+                parts.push_back(volume);
+        std::vector<ModelVolume *> volumes;
+        for (const ModelObject *object : pieces)
+            volumes.push_back(object->volumes.empty() ? nullptr : object->volumes.front());
+        if (parts.empty() || (parts.size() != 1 && parts.size() != volumes.size()) || std::count(volumes.begin(), volumes.end(), nullptr) != 0)
+            return;
+        // A recorded piece keeps its guid, so there is nothing to add for it.
+        const Recut::Journal *journal = journal_of(plater.model());
+        if (journal && std::all_of(volumes.begin(), volumes.end(), [&](const ModelVolume *v) { return is_piece(*journal, *v); }))
+            return;
+        record_step(plater, "split", before, [&](Recut::Recipe &recipe, const Recut::SourceFiles &files) {
+            std::vector<Recut::RecordResult> out;
+            if (parts.size() == 1)
+                out.push_back(Recut::record_split(recipe, *parts.front(), volumes, files, refresh_options()));
+            else
+                for (size_t i = 0; i < parts.size(); ++i)
+                    if (!is_piece(recipe.journal, *volumes[i]))
+                        out.push_back(Recut::record_split(recipe, *parts[i], { volumes[i] }, files, refresh_options()));
+            return out;
+        });
+    } catch (const std::exception &e) {
+        BOOST_LOG_TRIVIAL(error) << "recut: the split was not recorded: " << e.what();
     }
 }
 
