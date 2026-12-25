@@ -154,6 +154,35 @@ static void add_reason(std::vector<Reason> &reasons, Reason reason)
         reasons.push_back(reason);
 }
 
+Input input_of(Recipe &recipe, const ModelVolume &volume, const SourceFiles &files, const Options &options, bool &known, Vec3d *shift)
+{
+    Input input;
+    Vec3d c = Vec3d::Zero();
+    if (const Match match = resolve(recipe.journal, volume); match.found()) {
+        input.op     = match.op;
+        input.output = match.output;
+        c            = recipe.journal.ops[match.op].outputs[match.output].gens[match.generation].c;
+        known        = true;
+    } else {
+        std::optional<Located> located;
+        std::string            name;
+        for (const auto &[key, file] : files)
+            if ((located = locate_in_file(volume.mesh().its, file, volume.source.mesh_offset, options.same_vertex))) {
+                name  = key;
+                known = true;
+                break;
+            }
+        if (!located)
+            located = Located { Vec3d::Zero(), normalized(volume.mesh().its), true };
+        c           = located->shift;
+        input.solid = add_solid(recipe, name, located->whole_file, std::move(located->solid));
+    }
+    input.X = volume.get_matrix() * translation_transform(-c);
+    if (shift)
+        *shift = c;
+    return input;
+}
+
 RecordResult record_cut(Recipe &recipe, const ModelObject &before, const CutCall &call, const ModelObjectPtrs &pieces, const SourceFiles &files, const Options &options)
 {
     if (!is_rigid(call.C))
@@ -185,27 +214,7 @@ RecordResult record_cut(Recipe &recipe, const ModelObject &before, const CutCall
     for (const ModelVolume *v : before.volumes) {
         if (!is_solid(*v))
             continue;
-        Input input;
-        if (const Match match = resolve(journal, *v); match.found()) {
-            input.op     = match.op;
-            input.output = match.output;
-            input.X      = v->get_matrix() * translation_transform(-journal.ops[match.op].outputs[match.output].gens[match.generation].c);
-            known        = true;
-        } else {
-            std::optional<Located> located;
-            std::string            name;
-            for (const auto &[key, file] : files)
-                if ((located = locate_in_file(v->mesh().its, file, v->source.mesh_offset, options.same_vertex))) {
-                    name  = key;
-                    known = true;
-                    break;
-                }
-            if (!located)
-                located = Located { Vec3d::Zero(), normalized(v->mesh().its), true };
-            input.X     = v->get_matrix() * translation_transform(-located->shift);
-            input.solid = add_solid(next, name, located->whole_file, std::move(located->solid));
-        }
-        op.inputs.push_back(input);
+        op.inputs.push_back(input_of(next, *v, files, options, known));
         solids.push_back(v);
     }
     if (!known || live.empty())
@@ -262,7 +271,9 @@ RecordResult record_cut(Recipe &recipe, const ModelObject &before, const CutCall
             add_reason(op.notes, Reason::OldSourceMissing); // cannot be checked
             continue;
         }
-        const indexed_triangle_set is = translated(l.volume->mesh().its, gen.c), want = apply_view(view, translated(source->second, -version.follow), options.plane_snap);
+        Pieces                     pieces_now(journal, translated(source->second, -version.follow), gen.version, options.plane_snap);
+        const indexed_triangle_set *mesh = pieces_now.mesh({ index, output });
+        const indexed_triangle_set is = translated(l.volume->mesh().its, gen.c), want = mesh ? *mesh : indexed_triangle_set();
         const double               scale = std::max(1., view.M.linear().colwise().norm().maxCoeff());
         const Deviation            dev   = compare(is, want);
         if (dev.within(1.5e-3 * scale, 1e-4))
@@ -332,13 +343,23 @@ static std::map<const ModelVolume *, std::pair<double, ConnectorDef>> connectors
 
 RecordResult adopt_piece(Recipe &recipe, ModelVolume &volume, const Inferred &inferred, const std::string &file)
 {
-    if (!is_solid(volume) || !inferred.reproduced || inferred.view.cells.size() != 1 || inferred.view.cells.front().empty() || !is_rigid(inferred.view.M))
+    if (!is_solid(volume) || !inferred.reproduced || inferred.view.cells.size() != 1 || !is_rigid(inferred.view.M))
         return { -1, false, { Reason::SelfCheckFailed } };
     if (const Match match = resolve(recipe.journal, volume); match.how != Match::How::None)
         return { match.op, match.found(), {} };
     // One planar cut per plane. The frame of the mesh serves as OUT, so the centering shift is zero.
     const int first = add_solid(recipe, file, inferred.whole_file, normalized(inferred.solid));
     int       parent = -1;
+    if (inferred.view.cells.front().empty()) {
+        // Not cut at all: one body of the file, or the whole of it, that the program split off.
+        Op op;
+        op.mode = Mode::Split;
+        op.inputs.push_back({ first, -1, -1, inferred.view.M });
+        op.outputs.push_back({ 0, true, "", "", { Generation() } });
+        op.outputs.front().gens.front().all = true;
+        recipe.journal.ops.push_back(std::move(op));
+        parent = int(recipe.journal.ops.size()) - 1;
+    }
     // Which connector stands on which face: where it starts closest to the plane.
     std::vector<std::map<const ModelVolume *, std::pair<double, ConnectorDef>>> faces;
     for (const HalfSpace &h : inferred.view.cells.front())

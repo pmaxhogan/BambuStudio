@@ -1,5 +1,5 @@
 // What a finding means, in words.
-#include "Recut.hpp"
+#include "RecutDetail.hpp"
 
 #include <cstdarg>
 #include <cstdio>
@@ -31,6 +31,17 @@ static std::string size_change(const Finding &finding, const RefreshPlan &plan)
         if (s.solid == finding.solid && !s.size_old.isZero())
             return " Its outer size is the same.";
     return "";
+}
+
+static std::string new_bodies(const Finding &finding, const RefreshPlan &plan, bool added)
+{
+    std::string out;
+    for (const NewBody &b : plan.new_bodies)
+        if (b.op == finding.op && b.next_to.empty() != added) {
+            const Vec3d size = used_bounding_box(b.mesh).size();
+            out += (out.empty() ? "" : ", ") + (added ? b.name + " " : std::string()) + text("(%.1f x %.1f x %.1f mm)", size.x(), size.y(), size.z());
+        }
+    return out;
 }
 
 std::string describe(const Finding &f, const RefreshPlan &plan)
@@ -74,6 +85,13 @@ std::string describe(const Finding &f, const RefreshPlan &plan)
     case Reason::SectionChanged: return text("The old and new cut face overlap by only %.0f%%.", percent);
     case Reason::ShellCount: return text("The piece has another number of separate bodies: %.0f before, %.0f now.", f.limit, f.value);
     case Reason::VolumeChanged: return text("The volume of the piece changed by %.0f%%.", percent);
+    case Reason::BodyGone: return "The body of this piece is no longer in the part. The piece stays as it is.";
+    case Reason::BodyDivided: return text("The body of this piece is now %.0f separate bodies. The piece holds all of them.", f.value);
+    case Reason::BodiesMerged: return "Two bodies that are pieces of their own are now one body.";
+    case Reason::BodyAmbiguous: return "Several equal bodies moved, so it is not clear which one this piece is.";
+    case Reason::BodyMoved: return text("The body of this piece moved by %.2f mm within the part.", f.value);
+    case Reason::BodyAdded: return text("New separate bodies in the part: %.0f. They are added as parts: ", f.value) + new_bodies(f, plan, true) + ".";
+    case Reason::BodyLeftOut: return text("New separate bodies in the part that are not in this project: %.0f, ", f.value) + new_bodies(f, plan, false) + ".";
     case Reason::ConnectorSticksOut: return connector + text(" no longer fits, it would stick out by %.1f mm. It is removed from both pieces.", -f.value);
     case Reason::ConnectorNearEdge: return connector + text(" is only %.1f mm from the edge of the part.", f.value);
     }
