@@ -3,6 +3,7 @@
 
 #include "libslic3r/onslicer/RecutLinks.hpp"
 #include "libslic3r/onslicer/RecutReload.hpp"
+#include "libslic3r/onslicer/RecutStore.hpp"
 
 #include <boost/filesystem.hpp>
 #include <nlohmann/json.hpp>
@@ -341,31 +342,6 @@ TEST_CASE("The old place in the file is found when the project has a wrong one",
     CHECK(CR::compare(in_world(*a), block(48.)).within(known ? 5e-3 : 0.04, 1e-3));
 }
 
-TEST_CASE("Undo gets back the record and link.json of its time", "[recut][links][undo]")
-{
-    using Text = std::optional<std::string>;
-    for (const Text &record : { Text(), Text(""), Text("{\"a\": 1}\n1 1 5\n") })
-        for (const Text &link : { Text(), Text(""), Text("{\n  \"schema\": 1\n}\n") }) {
-            Text r("x"), l("x");
-            CR::unpack_from_undo(CR::pack_for_undo(record, link), r, l);
-            CHECK(r == record);
-            CHECK(l == link);
-        }
-    // Update, undo, something else, undo. Each snapshot takes the texts of its moment, as the program does it.
-    Linked p;
-    p.add("l_a", "a.stl", block());
-    const std::string original = p.links;
-    auto              snapshot = [&p] { return CR::pack_for_undo({}, p.links); };
-    auto              undo_to  = [&p](const std::string &text) { Text record, link; CR::unpack_from_undo(text, record, link); p.links = link.value_or(""); };
-    const std::string before_update = snapshot();
-    p.run({ p.update("l_a", "a.stl", block(44.)) });
-    CHECK(p.links != original);
-    undo_to(before_update);
-    const std::string before_move = snapshot();
-    undo_to(before_move);
-    CHECK(p.links == original);
-}
-
 TEST_CASE("link.json is a file of the project", "[recut][links]")
 {
     const boost::filesystem::path folder = boost::filesystem::temp_directory_path() / boost::filesystem::unique_path("onslicer-links-%%%%%%%%");
@@ -385,46 +361,180 @@ TEST_CASE("link.json is a file of the project", "[recut][links]")
     boost::filesystem::remove_all(folder, ec);
 }
 
-TEST_CASE("The mesh file of a link is kept in the project, also over an undo", "[recut][links]")
-{
-    const boost::filesystem::path folder = boost::filesystem::temp_directory_path() / boost::filesystem::unique_path("onslicer-links-%%%%%%%%");
-    const std::string             aux = (folder / "aux").string();
-    boost::filesystem::create_directories(folder / "v2");
-    auto write = [&](const std::string &dir, const indexed_triangle_set &mesh) {
-        const std::string path = (folder / dir / "a.stl").string();
-        REQUIRE(CR::write_solid(path, mesh));
-        return path;
-    };
-    {
-        Model              model;
-        CR::Recipe         recipe;
-        std::string        links, error;
-        std::set<ObjectID> changed;
-        auto               read = [](const std::string &path) { return CR::read_source(path); };
-        ModelObject *      object = model.add_object();
-        object->add_volume(TriangleMesh(block()));
-        object->add_instance();
-        object->volumes[0]->source.input_file = write("", block());
-        REQUIRE(CR::set_link(model, recipe.journal, links, entry("l_a", "a.stl").dump(), { 0 }, "p_1", error, aux));
-        const auto stored = [&] { return json::parse(links)["links"][0]["applied"]["src_entry"]; };
-        const auto kept   = [&](const std::string &name) { return CR::read_source((folder / "aux" / name.substr(std::string("Auxiliaries/").size())).string()); };
-        const std::string first = stored().get<std::string>(), before = links;
-        CHECK(first.find("Auxiliaries/Onshape/src/l_a.") == 0);
-        CHECK(same(*kept(first), block()));
+namespace {
 
-        // The project has a wrong center everywhere; the stored file proves the right one.
-        object->volumes[0]->source.mesh_offset = Vec3d(3., 3., 3.);
-        const std::string path = write("v2", block(48., 23.));
-        const auto        r    = CR::apply_links(model, recipe, links, CR::plan_links(model, recipe, links, { { "l_a", path, "" } }, {}, read, aux), changed, aux);
-        CHECK(r[0].status == LinkStatus::Updated);
-        CHECK(same(in_world(*object), block(48., 23.)));
-        const std::string second = stored().get<std::string>();
-        CHECK(second != first);
-        CHECK(same(*kept(second), block(48., 23.)));
-        // What link.json said before is still true after an undo.
-        links = before;
-        CHECK(same(*kept(stored().get<std::string>()), block()));
+// A project with a folder, one whole part and one that is cut, both with a link.
+struct Stored
+{
+    boost::filesystem::path folder { boost::filesystem::temp_directory_path() / boost::filesystem::unique_path("onslicer-links-%%%%%%%%") };
+    Linked                  p;
+    std::string             aux;
+
+    Stored()
+    {
+        p.project.model.set_backup_path((folder / "project").string());
+        aux = p.project.model.get_auxiliary_file_temp_path();
+        std::string error;
+        for (const char *name : { "a", "b" }) {
+            ModelObject *object = p.add(std::string("l_") + name, std::string(name) + ".stl", block());
+            object->volumes[0]->source.input_file = write(name, block());
+            REQUIRE(CR::set_link(p.project.model, p.project.recipe.journal, p.links, entry(std::string("l_") + name, std::string(name) + ".stl").dump(), { p.project.model.objects.size() - 1 }, "p_1", error, aux));
+            object->volumes[0]->source.input_file = std::string(name) + ".stl";
+        }
+        p.cut(p.project.model.objects[1]);
+        store();
     }
-    boost::system::error_code ec;
-    boost::filesystem::remove_all(folder, ec);
+    ~Stored() { boost::system::error_code ec; boost::filesystem::remove_all(folder, ec); }
+
+    std::string write(const std::string &name, const indexed_triangle_set &mesh) const
+    {
+        const boost::filesystem::path path = folder / "disk" / (name + ".stl");
+        boost::filesystem::create_directories(path.parent_path());
+        REQUIRE(CR::write_solid(path.string(), mesh));
+        return path.string();
+    }
+    void store()
+    {
+        REQUIRE(CR::save_recipe(p.project.model, p.project.recipe).ok);
+        REQUIRE(CR::write_link_file(p.project.model, p.links));
+    }
+    // As the program does it: from the project's files and back into them.
+    void update(double x)
+    {
+        Model &model = p.project.model;
+        REQUIRE(CR::load_recipe(model, p.project.recipe) == CR::LoadStatus::Loaded);
+        p.links = CR::read_link_file(model).value();
+        const std::vector<CR::LinkUpdate> updates { { "l_a", write("a", block(x)), "" }, { "l_b", write("b", block(x)), "" } };
+        std::set<ObjectID>                changed;
+        const auto r = CR::apply_links(model, p.project.recipe, p.links, CR::plan_links(model, p.project.recipe, p.links, updates, {}, [](const std::string &path) { return CR::read_source(path); }, aux), changed, aux);
+        for (const CR::LinkResult &one : r) {
+            INFO(one.message);
+            CHECK(one.status == LinkStatus::Updated);
+        }
+        store();
+    }
+    std::set<std::string> files(const std::string &below) const
+    {
+        std::set<std::string> out;
+        const auto            path = boost::filesystem::path(aux) / below;
+        if (boost::filesystem::exists(path))
+            for (const auto &f : boost::filesystem::directory_iterator(path))
+                out.insert(f.path().filename().string());
+        return out;
+    }
+    indexed_triangle_set kept(const std::string &link) const { return CR::read_source((boost::filesystem::path(aux) / CR::LinkSources / (link + ".stl")).string()).value(); }
+    void                 check(double x) const
+    {
+        INFO("size " << x);
+        const json links = json::parse(CR::read_link_file(const_cast<Model &>(p.project.model)).value())["links"];
+        for (size_t i = 0; i < 2; ++i)
+            CHECK(links[i]["applied"]["src_entry"] == std::string("Auxiliaries/Onshape/src/") + (i == 0 ? "l_a" : "l_b") + ".stl");
+        CHECK(same(kept("l_a"), block(x)));
+        CHECK(same(kept("l_b"), block(x)));
+    }
+};
+
+} // namespace
+
+TEST_CASE("A project keeps one mesh file for each link, and undo has the older ones", "[recut][links][store]")
+{
+    Stored s;
+    Model &model = s.p.project.model;
+    const std::set<std::string> both { "l_a.stl", "l_b.stl" };
+    s.check(40.);
+
+    // Snapshots before each change, as the program takes them.
+    std::vector<std::shared_ptr<const CR::ProjectState>> undo;
+    for (double x : { 44., 47., 50. }) {
+        undo.push_back(CR::project_state(model));
+        s.update(x);
+        s.check(x);
+        CHECK(s.files(CR::LinkSources) == both);
+    }
+    const auto redo = CR::project_state(model);
+    CHECK(CR::project_state(model) == redo); // shared as long as nothing changes
+    CHECK(s.files(".recut").size() == 4);
+
+    // Saved: only what the present shapes were made from.
+    CHECK(CR::remove_unneeded_files(model) == 3);
+    CHECK(s.files(".recut").size() == 1);
+    CHECK(s.files(CR::LinkSources) == both);
+    CHECK(CR::remove_unneeded_files(model) == 0);
+    CR::Recipe recipe;
+    CHECK(CR::load_recipe(model, recipe) == CR::LoadStatus::Loaded);
+    s.check(50.);
+
+    // Undo also after the project was saved, and redo.
+    REQUIRE(CR::restore_project_state(model, undo[1].get()));
+    s.check(44.);
+    CHECK(CR::load_recipe(model, recipe) == CR::LoadStatus::Loaded);
+    CHECK(recipe.solids.size() == 2);
+    REQUIRE(CR::restore_project_state(model, undo[0].get()));
+    s.check(40.);
+    REQUIRE(CR::restore_project_state(model, redo.get()));
+    s.check(50.);
+    CHECK(CR::load_recipe(model, recipe) == CR::LoadStatus::Loaded);
+    CHECK(recipe.solids.size() == 4);
+
+    // Back to before there was any link.
+    REQUIRE(CR::restore_project_state(model, nullptr));
+    CHECK_FALSE(CR::read_link_file(model));
+    CHECK_FALSE(CR::project_state(model));
+    CHECK(CR::remove_unneeded_files(model) == 6);
+    CHECK(s.files(CR::LinkSources).empty());
+    REQUIRE(CR::restore_project_state(model, redo.get()));
+    s.check(50.);
+}
+
+TEST_CASE("A saved project loses no mesh that something still needs", "[recut][links][store]")
+{
+    Stored s;
+    Model &model = s.p.project.model;
+    SECTION("a piece that still has the shape of an older version")
+    {
+        const Model before = model;
+        s.update(44.);
+        // Undone by a program that knows nothing about the record: the pieces are older than the record.
+        model.delete_object(size_t(2));
+        model.delete_object(size_t(1));
+        for (size_t i : { 1, 2 })
+            model.add_object(*before.objects[i]);
+        CHECK(CR::remove_unneeded_files(model) == 0);
+        CHECK(s.files(".recut").size() == 2);
+    }
+    SECTION("link.json or the record is from a newer version")
+    {
+        s.update(44.);
+        REQUIRE(CR::write_link_file(model, std::string("{\"schema\": \"onslicer.link/2\"}")));
+        model.model_info->metadata_items[CR::MetadataKey] = "{\"schema\":99}";
+        CHECK(CR::remove_unneeded_files(model) == 0);
+    }
+    SECTION("other files in the project are not ours")
+    {
+        const std::string other = (boost::filesystem::path(s.aux) / "Onshape" / "notes.txt").string();
+        REQUIRE(CR::write_bytes(other, "x"));
+        json links = json::parse(s.p.links);
+        links["links"][0]["applied"]["src_entry"] = "Auxiliaries/Onshape/src/../notes.txt";
+        REQUIRE(CR::write_link_file(model, links.dump()));
+        CHECK(CR::project_state(model)->files.count("Onshape/src/../notes.txt") == 0);
+        CHECK(CR::remove_unneeded_files(model) == 1); // l_a.stl has no name any more
+        CHECK(boost::filesystem::exists(other));
+    }
+    SECTION("the mesh of an undone version was missing")
+    {
+        boost::filesystem::remove(boost::filesystem::path(s.aux) / CR::LinkSources / "l_a.stl");
+        const auto state = CR::project_state(model);
+        s.update(44.);
+        REQUIRE(CR::restore_project_state(model, state.get()));
+        CHECK(s.files(CR::LinkSources) == std::set<std::string>{ "l_b.stl" });
+    }
+}
+
+TEST_CASE("The stored mesh file proves where a part was", "[recut][links][store]")
+{
+    Stored s;
+    // The project has a wrong center everywhere.
+    s.p.project.model.objects[0]->volumes[0]->source.mesh_offset = Vec3d(3., 3., 3.);
+    s.update(48.);
+    CHECK(same(in_world(*s.p.project.model.objects[0]), block(48.)));
 }

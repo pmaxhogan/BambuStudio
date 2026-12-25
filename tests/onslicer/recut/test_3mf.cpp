@@ -2,6 +2,9 @@
 #include "recut_utils.hpp"
 
 #include "libslic3r/Format/bbs_3mf.hpp"
+#include "libslic3r/onslicer/RecutLinks.hpp"
+#include "libslic3r/onslicer/RecutReload.hpp"
+#include "libslic3r/onslicer/RecutStore.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/Utils.hpp"
 
@@ -452,4 +455,69 @@ TEST_CASE("Pieces of a given project are derived from given sources", "[recut_3m
                 std::printf("siblings [%s] source %zu: %d common planes\n", na.c_str(), i, shared);
             }
         }
+}
+
+TEST_CASE("Three updates, saved and opened: one mesh file for each link", "[recut_3mf][links]")
+{
+    TempDir             dir;
+    Project             project;
+    const auto          part = [](double x) { return box({ 5., 5., 0. }, { 5. + x, 35., 20. }) - moved(its_make_cylinder(3., 60., PI / 16.), Vec3d(15., 22., -10.)); };
+    Model &             model = project.model;
+    const std::string   aux   = model.get_auxiliary_file_temp_path();
+    std::string         links;
+    auto write = [&](const std::string &name, const indexed_triangle_set &mesh) {
+        const std::string path = (dir.path / name).string();
+        REQUIRE(CR::write_solid(path, mesh));
+        return path;
+    };
+    for (const std::string id : { "whole", "halves" }) {
+        const std::string name   = id + ".stl";
+        ModelObject *     object = project.import(name, { part(40.) });
+        object->volumes[0]->name = name;
+        object->volumes[0]->source.input_file = write(name, part(40.));
+        std::string error;
+        REQUIRE(CR::set_link(model, project.recipe.journal, links, "{\"id\":\"" + id + "\",\"mesh_file\":\"" + name + "\"}", { model.objects.size() - 1 }, "p_0123456789abcdef", error, aux));
+        project.files = { { name, part(40.) } };
+        object->volumes[0]->source.input_file = name;
+    }
+    CR::CutCall call;
+    call.C          = plane_at(Vec3d(25., 20., 10.), rotation_to(Vec3d::UnitX()));
+    call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+    int op          = -1;
+    project.cut(model.objects.back(), call, op);
+    REQUIRE(project.recorded.can_refresh);
+    set_metadata(model, "OnslicerProjectId", "p_0123456789abcdef");
+    for (double x : { 43., 46., 49. }) {
+        std::set<ObjectID> changed;
+        const auto r = CR::apply_links(model, project.recipe, links,
+            CR::plan_links(model, project.recipe, links, { { "whole", write("whole.stl", part(x)), "" }, { "halves", write("halves.stl", part(x)), "" } }, {}, [](const std::string &path) { return CR::read_source(path); }, aux),
+            changed, aux);
+        for (const CR::LinkResult &one : r) {
+            INFO(one.message);
+            REQUIRE(one.status == CR::LinkStatus::Updated);
+        }
+        REQUIRE(CR::save_recipe(model, project.recipe).ok);
+        REQUIRE(CR::write_link_file(model, links));
+    }
+    CR::remove_unneeded_files(model); // the program does this when it saves
+
+    Model out;
+    REQUIRE(round_trip(dir, model, out));
+    std::set<std::string>         files;
+    const boost::filesystem::path root = out.get_auxiliary_file_temp_path();
+    for (const auto &f : boost::filesystem::recursive_directory_iterator(root))
+        if (boost::filesystem::is_regular_file(f.path()))
+            files.insert(boost::filesystem::relative(f.path(), root).generic_string());
+    CR::Recipe recipe;
+    REQUIRE(CR::load_recipe(out, recipe) == CR::LoadStatus::Loaded);
+    REQUIRE(recipe.journal.solids.size() == 1);
+    CHECK(files == std::set<std::string>{ "Onshape/link.json", "Onshape/src/whole.stl", "Onshape/src/halves.stl", ".recut/src-" + recipe.journal.solids[0].versions.back().id + ".stl" });
+    CHECK(CR::read_link_file(out) == std::optional<std::string>(links));
+    for (const char *id : { "whole", "halves" }) {
+        CHECK(CR::compare(*CR::read_source((root / "Onshape" / "src" / (std::string(id) + ".stl")).string()), part(49.)).within(1e-4, 1e-6));
+        CHECK(CR::find_link(out, recipe.journal, links, id).size() == (std::string(id) == "whole" ? 1 : 2));
+    }
+    // For a try with onslicer-cli.
+    if (const char *copy = std::getenv("RECUT_SAVE_LINKED"))
+        boost::filesystem::copy_file(dir.path / "project.3mf", copy);
 }

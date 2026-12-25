@@ -7,8 +7,8 @@
 //   links[].bind.guids          the parts in one piece, by ModelVolume::part_guid()
 //   links[].bind.pieces[].guid  the pieces of recorded cuts
 //   links[].applied.cad_center  center of the mesh in its file
-//   links[].applied.src_entry   the mesh file, "Auxiliaries/Onshape/src/<link id>.<content>.stl". The content is in the
-//                               name, because undo brings back link.json and not the file.
+//   links[].applied.src_entry   the mesh file, "Auxiliaries/Onshape/src/<link id>.stl", the only one of this link. Undo
+//                               keeps the older ones, see RecutStore.hpp.
 // No GUI types, so that tests reach all of it.
 
 #include "Recut.hpp"
@@ -22,6 +22,9 @@
 namespace Slic3r { namespace Recut {
 
 // ---- link.json -----------------------------------------------------------------------------
+
+extern const char *const LinkSchema;         // "schema" in link.json
+extern const char *const LinkSources;        // the folder of src_entry, below Auxiliaries
 
 // Nothing when there is no file.
 std::optional<std::string> read_link_file(Model &model);
@@ -114,12 +117,6 @@ bool                  changes_model(const std::vector<LinkPlan> &plans);
 // Does what the plans say to the model, the recipe and the text of link.json, and returns the results. `changed` gets
 // the objects with a new mesh. The caller brings the objects down to the bed and stores the recipe and the text.
 std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &link_data, std::vector<LinkPlan> plans, std::set<ObjectID> &changed, const std::string &auxiliaries = {});
-
-// ---- Undo ----------------------------------------------------------------------------------
-
-// The record of cuts and link.json, neither of which undo knows, in one text for each snapshot.
-std::string pack_for_undo(const std::optional<std::string> &record, const std::optional<std::string> &link_data);
-void        unpack_from_undo(const std::string &text, std::optional<std::string> &record, std::optional<std::string> &link_data);
 
 }} // namespace Slic3r::Recut
 
