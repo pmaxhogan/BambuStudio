@@ -5,6 +5,7 @@
 #include "Verify.hpp"
 
 #include "libslic3r/onslicer/RecutDetail.hpp" // derive_view()
+#include "libslic3r/onslicer/RecutStore.hpp"
 
 #include <boost/filesystem.hpp>
 
@@ -62,16 +63,14 @@ Recut::Options options_of(const Policy &policy)
     out.clear_stretch           = policy.clear_change;
     out.moved_part              = policy.moved == "follow" ? Recut::MovedPart::FollowPart : policy.moved == "stay" ? Recut::MovedPart::KeepPlane : Recut::MovedPart::Ask;
     out.new_bodies              = policy.cut_new_bodies == "keep" ? Recut::NewBodyPolicy::Keep : policy.cut_new_bodies == "drop" ? Recut::NewBodyPolicy::Drop : Recut::NewBodyPolicy::Auto;
-    for (const Recut::Reason reason : cut_reasons()) {
-        const std::string level = Findings::level_of(cut_code(reason), policy);
-        out.levels[reason]      = level == "info" ? Recut::Level::Silent : level == "warn" ? Recut::Level::Warn : Recut::Level::Refuse;
-    }
-    // Without a level of ours the re-cut code tells a part that was only stretched, which is no reason to warn.
-    if (!policy.levels.count(cut_code(Recut::Reason::SurfaceChanged)))
-        out.levels.erase(Recut::Reason::SurfaceChanged);
+    // The re-cut code decides how bad something is. Here are only the answers to its questions, and what the caller sets.
+    out.levels[Recut::Reason::PartMoved] = Recut::Level::Silent; // the question is asked in refresh_cuts()
+    // Without an answer both doubts are a question, also when one reading of an old cut is likely.
     for (const Recut::Reason reason : Doubts)
-        if (!policy.levels.count(cut_code(reason)))
-            out.levels[reason] = policy.unsure == "apply" ? Recut::Level::Warn : Recut::Level::Ask;
+        out.levels[reason] = policy.unsure == "apply" ? Recut::Level::Warn : Recut::Level::Ask;
+    for (const Recut::Reason reason : cut_reasons())
+        if (const auto set = policy.levels.find(cut_code(reason)); set != policy.levels.end())
+            out.levels[reason] = set->second == "info" ? Recut::Level::Silent : set->second == "warn" ? Recut::Level::Warn : Recut::Level::Refuse;
     return out;
 }
 
@@ -111,6 +110,20 @@ static void report_unchecked_connectors(const Model &model, const Project &proje
             findings.add("connectors-unchecked", "nobody checked whether the connectors of this piece still fit, and they stay as they are; look at the cut face",
                          Json{ { "object_id", project.objects()[o].id }, { "name", project.objects()[o].name }, { "count", present - checked } });
     }
+}
+
+// Then there is no new shape, and what else the plan says about its size means nothing.
+static bool is_lost(const Recut::RefreshPlan &plan, int solid)
+{
+    return std::any_of(plan.findings.begin(), plan.findings.end(), [solid](const Recut::Finding &f) { return f.solid == solid && f.reason == Recut::Reason::BodyNotFound; });
+}
+
+// Whether one reading of an old cut is clearly the right one, for all pieces of the solid.
+static bool has_likely_reading(const Recut::Journal &journal, const Recut::RefreshPlan &plan, int solid)
+{
+    return std::all_of(plan.readings.begin(), plan.readings.end(), [&](const Recut::PlanReading &r) {
+        return r.solid != solid || std::all_of(r.places.begin(), r.places.end(), [&journal](const auto &place) { return Recut::has_likely(journal.ops.at(size_t(place.first)).readings); });
+    });
 }
 
 static std::vector<CutSummary> summarize(const Model &model, const Recut::Recipe &recipe, const Recut::RefreshPlan &plan)
@@ -159,14 +172,25 @@ static std::vector<CutSummary> summarize(const Model &model, const Recut::Recipe
                                                    { "range_before", before ? range(*before, half.n) : Json() },
                                                    { "range_after", range(solid.mesh, half.n) } });
                     }
+        // The ways to read a cut that nobody recorded, when there are several.
+        Json       readings = Json::array();
+        const bool likely   = has_likely_reading(recipe.journal, plan, solid.solid);
+        for (const Recut::PlanReading &r : plan.readings)
+            if (r.solid == solid.solid) {
+                Json cut_at = Json::array();
+                for (const Recut::HalfSpace &half : r.reading.planes)
+                    cut_at.push_back(Json{ { "normal", to_json(half.n) }, { "offset", half.d } });
+                readings.push_back(Json{ { "n", readings.size() + 1 }, { "text", Recut::describe(r.reading) }, { "used", r.used && likely }, { "planes", cut_at }, { "turn", r.reading.turn }, { "ways", r.reading.ways }, { "matched", r.reading.matched }, { "pieces", r.pieces } });
+            }
         summary.details = Json{ { "size_before", before ? to_json(box_of(*before).size()) : Json() },
                                 { "size_after", solid.mesh.vertices.empty() ? Json() : to_json(box_of(solid.mesh).size()) },
                                 { "fit", solid.fit },
                                 { "stayed", before ? Json(1. - solid.changed) : Json() },
-                                { "planes", planes } };
+                                { "planes", planes },
+                                { "readings", readings } };
 
         for (const Recut::Finding &f : plan.findings)
-            if (f.solid == solid.solid && is_doubt(f) && std::count(summary.doubts.begin(), summary.doubts.end(), cut_code(f.reason)) == 0)
+            if (f.solid == solid.solid && is_doubt(f) && !is_lost(plan, f.solid) && std::count(summary.doubts.begin(), summary.doubts.end(), cut_code(f.reason)) == 0)
                 summary.doubts.push_back(cut_code(f.reason));
         out.push_back(std::move(summary));
     }
@@ -210,15 +234,23 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
     Recut::SourceFiles  given = read_files(files);
     Recut::RefreshPlan  plan  = Recut::plan_refresh(model, recipe, given, options);
     out.solids                = summarize(model, recipe, plan);
-    if (policy.unsure == "skip") {
+    if (policy.unsure != "ask") {
         for (const Recut::Finding &f : plan.findings) {
-            if (!is_doubt(f) || f.level != Recut::Level::Ask)
+            // Also with "apply" nobody guesses where a cut was.
+            const bool unclear = f.reason == Recut::Reason::InferredAmbiguous && f.level >= Recut::Level::Warn && !has_likely_reading(recipe.journal, plan, f.solid);
+            if (policy.unsure == "skip" ? !is_doubt(f) || f.level != Recut::Level::Ask : !unclear)
                 continue;
             const std::string &file = recipe.journal.solids.at(size_t(f.solid)).file;
-            if (!out.skipped.insert(file).second)
+            SkippedCut         skipped{ unclear ? "cut-reading-undecided" : cut_code(is_lost(plan, f.solid) ? Recut::Reason::BodyNotFound : f.reason) };
+            if (unclear)
+                for (const CutSummary &solid : out.solids)
+                    if (solid.file == file)
+                        skipped.readings = solid.details["readings"];
+            if (!out.skipped.emplace(file, skipped).second)
                 continue;
             given.erase(file);
-            findings.add("cut-skipped", "the cut could end up in the wrong place, so this part stays as it is", Json{ { "file", file }, { "reason", cut_code(f.reason) } });
+            findings.add("cut-skipped", unclear ? "the old cut can be read in several ways, and nothing says which one is right, so this part stays as it is" : "the cut could end up in the wrong place, so this part stays as it is",
+                         Json{ { "file", file }, { "reason", skipped.reason } });
         }
         if (!out.skipped.empty()) {
             if (given.empty()) {
@@ -238,6 +270,8 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
             continue;
         if (f.reason == Recut::Reason::Unchanged || f.reason == Recut::Reason::NothingToRefresh)
             continue; // the caller sees that from the pieces
+        if (f.reason == Recut::Reason::LargeChange && is_lost(plan, f.solid))
+            continue;
         Json details = Json::object();
         if (f.solid >= 0)
             details["file"] = recipe.journal.solids[size_t(f.solid)].file;
@@ -259,7 +293,17 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
                                 if (model.objects[o]->volumes[v]->id() == piece.volume_id)
                                     out.moved.back().pieces.emplace_back(o, v);
             }
-        findings.add(cut_code(f.reason), Recut::describe(f, plan), details, f.level == Recut::Level::Ask ? out.asks ? "ask" : "warn" : f.level == Recut::Level::Refuse ? "refuse" : f.level == Recut::Level::Warn ? "warn" : "info");
+        std::string words = f.reason == Recut::Reason::BodyNotFound ? "the changed part could not be matched to the cut part: it cannot be told which body of the new file it is" : Recut::describe(f, plan);
+        // The one that was taken, by its number in `readings`.
+        if (f.reason == Recut::Reason::InferredAmbiguous && !out.asks)
+            for (const CutSummary &solid : out.solids)
+                if (solid.file == details["file"])
+                    for (const Json &reading : solid.details["readings"])
+                        if (reading["used"] == true) {
+                            details["reading"] = reading["n"];
+                            words += " It was taken as: " + reading["text"].get<std::string>() + ".";
+                        }
+        findings.add(cut_code(f.reason), words, details, f.level == Recut::Level::Ask ? out.asks ? "ask" : "warn" : f.level == Recut::Level::Refuse ? "refuse" : f.level == Recut::Level::Warn ? "warn" : "info");
     }
     if (out.asks)
         return out;
@@ -286,8 +330,15 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
     if (!saved.ok)
         throw Error("cannot write the record of the cuts");
     out.metadata[saved.metadata_key] = model.model_info->metadata_items.at(saved.metadata_key);
+    const boost::filesystem::path folder(model.get_auxiliary_file_temp_path());
     for (const std::string &file : saved.files)
-        out.auxiliaries[file] = read_file((boost::filesystem::path(model.get_auxiliary_file_temp_path()) / file).string());
+        out.auxiliaries[file] = read_file((folder / file).string());
+    // Older versions that no piece has any more. The mesh files of links are up to remove_old_sources().
+    Recut::remove_unneeded_files(model);
+    const std::string prefix = std::string("Auxiliaries/") + Recut::SidecarFolder + "/";
+    for (const std::string &entry : project.zip().names())
+        if (entry.size() > prefix.size() && entry.compare(0, prefix.size(), prefix) == 0 && entry.back() != '/' && !boost::filesystem::exists(folder / entry.substr(12)))
+            out.removed.push_back(entry);
 
     for (size_t i = 0; i < applied.changed.size(); ++i) {
         const auto        [o, v] = applied.changed[i];

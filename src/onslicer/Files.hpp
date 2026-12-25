@@ -38,6 +38,17 @@ std::string replace_project(const std::string &finished, const std::string &proj
 // A name for the finished file in the folder of the project.
 std::string temporary_name(const std::string &project);
 
+// Windows does not open files with longer paths, and says no more than that they do not exist. 0 = no limit.
+#ifdef _WIN32
+constexpr size_t MaxPath = 259;
+#else
+constexpr size_t MaxPath = 0;
+#endif
+// These throw an error that says so. The first is for a file that is there or gets written as it is.
+void check_path(const std::string &path, size_t limit = MaxPath);
+// For a new or changed project: it is written under a longer name first, and with `in_place` it gets a backup.
+void check_paths_to_write(const std::string &project, bool in_place, const std::string &backup_folder, size_t limit = MaxPath);
+
 } // namespace Onslicer
 
 #endif

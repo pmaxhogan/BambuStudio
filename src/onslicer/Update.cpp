@@ -153,7 +153,11 @@ public:
     Updater(const std::string &path, const UpdateOptions &options)
         : m_path(path), m_options(options), m_policy(options.policy), m_hash(sha256(read_file(path))), m_project(path), m_findings(m_policy), m_record(read_cut_record(m_project)),
           m_links(!options.extras.link_data.empty() ? options.extras.link_data : m_project.zip().has(LinkDataEntry) ? m_project.zip().read(LinkDataEntry) : std::string())
-    {}
+    {
+        // The caller does not have to know where the project keeps its mesh files.
+        if (!options.extras.link_data.empty() && m_project.zip().has(LinkDataEntry))
+            m_inherited = m_links.inherit_source_entries(LinkData(m_project.zip().read(LinkDataEntry)));
+    }
 
     Json run()
     {
@@ -193,8 +197,11 @@ public:
             if (!m_findings.asks())
                 out["cuts"].push_back(cut_json(solid));
         out["skipped"] = Json::array();
-        for (const std::string &file : m_cuts.skipped)
+        for (const auto &[file, skipped] : m_cuts.skipped) {
             out["skipped"].push_back(link_and_file(file));
+            out["skipped"].back()["reason"]   = skipped.reason;
+            out["skipped"].back()["readings"] = skipped.readings;
+        }
         out["added"]    = Json::array();
         out["policy"]   = m_policy.to_json();
         out["findings"] = m_findings.json();
@@ -218,6 +225,8 @@ public:
             out["status"] = "unchanged";
         else {
             // Also in a dry run, so that everything that can go wrong does.
+            const bool in_place = m_options.output.empty();
+            check_paths_to_write(in_place ? boost::filesystem::canonical(m_path).string() : m_options.output, in_place, m_options.backup_folder);
             write_entries();
             out["added"]    = m_new.empty() ? Json::array() : new_objects_json(m_new, m_places, *m_grid);
             out["findings"] = m_findings.json();
@@ -377,7 +386,7 @@ private:
             m_findings.add("cut-record-unreadable", "the record of the cuts is damaged or was written by a newer version");
         else if (!m_cut_files.empty())
             m_cuts = refresh_cuts(m_path, m_project, m_cut_files, m_unrecorded, m_policy, m_findings);
-        const std::set<std::string> &skipped = m_cuts.skipped;
+        const auto &skipped = m_cuts.skipped;
         m_cut_files.erase(std::remove_if(m_cut_files.begin(), m_cut_files.end(), [&](const CutFile &file) { return skipped.count(file.name) > 0; }), m_cut_files.end());
         m_selected_pieces.erase(std::remove_if(m_selected_pieces.begin(), m_selected_pieces.end(), [&](const SelectedPiece &s) { return skipped.count(s.file) > 0; }), m_selected_pieces.end());
 
@@ -1194,8 +1203,10 @@ private:
         for (size_t o = 0; o < m_project.objects().size(); ++o)
             for (size_t i = 0; i < object(o).instances.size(); ++i)
                 copies.push_back({ o, i, object_box(object(o), m_before.boxes[o][i]), object_box(object(o), m_after.boxes[o][i]) });
+        // Objects that touch, like the two halves of a straight cut, do not overlap, whichever way their numbers are rounded.
         const auto overlap = [](const BoundingBoxf3 &a, const BoundingBoxf3 &b) {
-            return a.min.x() < b.max.x() && b.min.x() < a.max.x() && a.min.y() < b.max.y() && b.min.y() < a.max.y();
+            constexpr double Touch = 0.01; // mm
+            return a.min.x() + Touch < b.max.x() && b.min.x() + Touch < a.max.x() && a.min.y() + Touch < b.max.y() && b.min.y() + Touch < a.max.y();
         };
         for (size_t a = 0; a < copies.size(); ++a) {
             const Copy &copy = copies[a];
@@ -1270,6 +1281,7 @@ private:
         for (const Extras *extras : { static_cast<const Extras *>(&cut_record), static_cast<const Extras *>(&given) })
             extras->add_metadata(m_project.root_text(), m_project.root(), m_root_edits);
         cut_record.add_to(m_zip);
+        m_zip.remove.insert(m_zip.remove.end(), m_cuts.removed.begin(), m_cuts.removed.end());
         given.add_to(m_zip);
         if (!m_root_edits.empty())
             m_zip.replace[real_name(m_project.root_entry())] = m_root_edits.apply(m_project.root_text());
@@ -1330,7 +1342,7 @@ private:
         }
         if (from_caller && !m_cuts.skipped.empty()) {
             const LinkData before(m_project.zip().has(LinkDataEntry) ? m_project.zip().read(LinkDataEntry) : std::string());
-            for (const std::string &file : m_cuts.skipped)
+            for (const auto &[file, skipped] : m_cuts.skipped)
                 if (const int link = links.find_key(file); link >= 0) {
                     links.restore(link, before);
                     restored = true;
@@ -1364,10 +1376,41 @@ private:
                     pieces.push_back(Json{ { "guid", piece.guid }, { "journal_op", piece.op }, { "output", piece.output } });
             links.bind_pieces(link, pieces);
         }
-        if (!files.empty() || added || restored)
+        if (!files.empty() || added || restored || m_inherited)
             extras.link_data = links.dump();
+        remove_old_sources(links);
         if (from_caller && !links.project_id().empty())
             extras.metadata.emplace(ProjectIdName, links.project_id()); // unless it was given
+    }
+
+    // A project has one mesh file for each link, the one that the present shape was made from. Parts without a link have
+    // theirs under its own name, which no link knows.
+    void remove_old_sources(const LinkData &links)
+    {
+        const auto is_needed = [&](const std::string &entry) {
+            const auto same = [&entry](const std::string &other) { return boost::algorithm::iequals(entry, other); };
+            for (int i = 0; i < links.count(); ++i)
+                if (same(links.source_entry(i)))
+                    return true;
+            for (const auto &added : m_zip.add)
+                if (same(added.first))
+                    return true;
+            for (const auto &given : m_options.extras.auxiliaries)
+                if (same("Auxiliaries/" + given.first))
+                    return true;
+            const std::string file = entry.substr(SourcesFolder.size());
+            for (const RecordedPiece &piece : m_record.pieces)
+                if (boost::algorithm::iequals(piece.file, file) && links.find_key(piece.file) < 0)
+                    return true;
+            for (const Object &o : m_project.objects())
+                for (const Part &part : o.parts)
+                    if (is_source_of(file, part) && links.find({ part.uuid, part.name }) < 0)
+                        return true;
+            return false;
+        };
+        for (const std::string &entry : m_project.zip().names())
+            if (entry.size() > SourcesFolder.size() && boost::algorithm::istarts_with(entry, SourcesFolder) && entry.back() != '/' && !is_needed(entry))
+                m_zip.remove.push_back(entry);
     }
 
     // As it is spelled in the archive.
@@ -1507,7 +1550,8 @@ private:
     const Project        m_project;
     Findings             m_findings;
     const CutRecord      m_record;
-    const LinkData       m_links; // of the caller, or else of the project
+    LinkData             m_links; // of the caller, or else of the project
+    bool                 m_inherited = false; // see LinkData::inherit_source_entries()
 
     std::vector<SourceMesh>      m_sources, m_old_sources;
     std::vector<MeshChange>      m_changes;

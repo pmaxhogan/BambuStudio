@@ -4,15 +4,14 @@
 #include "Geometry.hpp"
 #include "Policy.hpp"
 
+#include "libslic3r/onslicer/MeshFingerprint.hpp"
+
 namespace Onslicer {
 
 extern const char *const ProjectIdName; // of the model metadata
 
-// The fingerprint "tri-set/1" of a mesh file: two hashes that do not depend on the order of the triangles, and some
-// measures. "cad" is about the triangles in the file as they are. "local" is about the mesh that a project gets from
-// it, which is centered, and in which the import turned over triangles that faced the wrong way.
-Json        triangle_set(const std::string &mesh_file);
-std::string triangle_set_hash(const indexed_triangle_set &its); // 32 hex digits
+using Slic3r::Recut::triangle_set_hash;
+Json triangle_set(const std::string &mesh_file); // mesh_fingerprint(), or an error
 
 // Auxiliaries/Onshape/link.json with the schema onslicer.link/1. The caller owns what it says about the source of a
 // part. What only the writer of a project knows is filled in here: which mesh the project has now, where its center
@@ -42,6 +41,8 @@ public:
     Json        applied_fingerprint(int link) const; // null when there is none
     std::string source_entry(int link) const;     // where the project has a copy of the mesh file, or empty
     std::string new_source_entry(int link) const; // where a new copy goes
+    // For links that do not say where the copy is: what `before`, the link data in the project, says. True if any did.
+    bool        inherit_source_entries(const LinkData &before);
 
     // `forget_revision`: nobody said which revision of the source the new mesh is.
     void set_applied(int link, const Json &fingerprint, const Slic3r::Vec3d &center, const std::string &source_entry, const std::string &by, bool forget_revision);

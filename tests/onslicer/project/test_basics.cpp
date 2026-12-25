@@ -3,7 +3,10 @@
 #include "fixtures.hpp"
 
 #include "onslicer/Policy.hpp"
+#include "onslicer/Verify.hpp"
 #include "onslicer/Xml.hpp"
+
+#include <boost/nowide/cstdlib.hpp>
 
 using namespace Fixtures;
 
@@ -98,4 +101,70 @@ TEST_CASE("Policies are checked", "[onslicer][policy]")
     CHECK(copy.to_json() == policy.to_json());
     for (const auto &[name, value] : std::map<std::string, std::string>{ { "paint", "maybe" }, { "nothing", "1" }, { "min_fit", "x" }, { "levels.nothing", "warn" }, { "levels.overlap", "bad" }, { "vote_share", "-1" } })
         CHECK_THROWS_AS(policy.apply(name, value), Error);
+}
+
+TEST_CASE("A loaded project leaves nothing in the folder for temporary files", "[onslicer]")
+{
+    const Folder folder;
+    // Files to unpack, so that it takes a while to delete them.
+    std::map<std::string, std::string> extra;
+    for (int i = 0; i < 40; ++i)
+        extra["Auxiliaries/Others/" + std::to_string(i) + ".txt"] = "text";
+    const std::string project = make_project(folder, "p.3mf", { { "part", { { "part.stl", block({ 0, 0, 0 }, { 10, 20, 30 }) } }, { place({ 50, 50, 15 }) } } }, extra);
+    const std::string temp    = folder.folder("temp");
+#ifdef _WIN32
+    const char *const Name = "TMP";
+#else
+    const char *const Name = "TMPDIR";
+#endif
+    const char *const before = boost::nowide::getenv(Name);
+    const std::string kept   = before ? before : "";
+    boost::nowide::setenv(Name, temp.c_str(), 1);
+    REQUIRE(boost::filesystem::equivalent(boost::filesystem::temp_directory_path(), temp));
+    for (int i = 0; i < 30; ++i)
+        LoadedProject loaded(project);
+    CHECK_THROWS(LoadedProject(folder.stl("no.3mf", block({ 0, 0, 0 }, { 1, 1, 1 }))));
+    if (before)
+        boost::nowide::setenv(Name, kept.c_str(), 1);
+    else
+        boost::nowide::unsetenv(Name);
+    CHECK(boost::filesystem::is_empty(temp));
+}
+
+TEST_CASE("Paths that are too long for Windows are named before anything is written", "[onslicer]")
+{
+    // The limit counts UTF-16 units: one for a letter with an accent, two for an emoji.
+    const Folder      folder;
+    const auto        path = [&folder](size_t length, const std::string &begin = {}, size_t units = 0) {
+        const std::string start = boost::filesystem::absolute(folder.file(begin)).string();
+        return start + std::string(length - (start.size() - begin.size() + units) - 4, 'x') + ".3mf";
+    };
+    const auto what = [](auto call) -> std::string {
+        try {
+            call();
+        } catch (const Error &e) {
+            return e.what();
+        }
+        return "";
+    };
+    const std::string backups = folder.file("b");
+    CHECK(what([&] { check_path(path(259), 259); }) == "");
+    CHECK(what([&] { check_path(path(260), 259); }).find("260 characters, and Windows allows 259") != std::string::npos);
+    CHECK(what([&] { check_path(path(259, "\xc3\xa9\xf0\x9f\x98\x80", 3), 259); }) == "");
+    CHECK(what([&] { check_path(path(260, "\xc3\xa9\xf0\x9f\x98\x80", 3), 259); }) != "");
+    CHECK(what([&] { check_path("\\\\?\\" + path(300), 259); }) == "");
+    // The names that are written, too.
+    for (const size_t length : { 200, 221, 222, 240, 241, 259 }) {
+        const std::string project = path(length);
+        INFO(length << " " << temporary_name(project).size() << " " << (boost::filesystem::path(project).parent_path() / ".onslicer/backups" / (boost::filesystem::path(project).stem().string() + ".20260102T030405Z-00.3mf")).size());
+        const bool temporary = temporary_name(project).size() <= 259;
+        const bool backup    = (boost::filesystem::path(project).parent_path() / ".onslicer/backups" / (boost::filesystem::path(project).stem().string() + ".20260102T030405Z-00.3mf")).size() <= 259;
+        CHECK(temporary == (length <= 240)); // as onslicer/CLI.md says
+        CHECK(backup == (length <= 221));
+        CHECK((what([&] { check_paths_to_write(project, true, {}, 259); }) == "") == (temporary && backup));
+        CHECK((what([&] { check_paths_to_write(project, false, {}, 259); }) == "") == temporary);
+        if (temporary && !backup)
+            CHECK(what([&] { check_paths_to_write(project, true, {}, 259); }).find("--backup-dir") != std::string::npos);
+    }
+    CHECK(what([&] { check_paths_to_write(path(400), true, backups, 0); }) == "");
 }

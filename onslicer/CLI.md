@@ -52,13 +52,16 @@ the link, because the app looks for that name when it reloads.
 ## Is it still the same part? (2)
 
 A part that is named by `guid:` is the same part, whatever its new shape is. A change of shape alone is never a reason to refuse it,
-with one exception: the cut of a cut part does not meet the new part any more (`cut-piece-empty`).
+with two exceptions for a cut part: its cut does not meet the new part any more (`cut-piece-empty`), or nobody can tell which
+body of the new file it is (`cut-body-not-found`). The only body of a file is always the part, whatever its size.
+`--when-unsure skip` leaves a part that was not found alone and updates the others.
 
 | Change | A whole part | A part that was cut |
 |---|---|---|
 | small, or only stretched by up to 25 percent along X, Y or Z | replaced, no warning about the shape, exit 0 | cut again, no warning about the shape, exit 0 |
 | large | replaced, warning `different-part` with the sizes, exit 6 | question, exit 4, see `--when-unsure` |
 | the cut does not meet the new part any more | - | refused, `cut-piece-empty`, exit 3 |
+| the new file has several bodies, and it cannot be told which one is the part | - | refused, `cut-body-not-found`, exit 3 |
 
 "Exit 0" is about the shape: a lost paint, for example, is still a warning and exit 6. How much of the surface is in another place
 is in `cut-surface-changed`; for a part that was only stretched it has the level info. When a cut part changed in another
@@ -132,8 +135,15 @@ new links, or their revision stays empty.
   the surface that is near the other version, 0 to 1), `stayed` (share of the old surface that is still in its place), and
   `planes[]` with `normal`, `offset_before`, `offset_after`, `range_before` and `range_after`. An offset is where the plane is
   along its normal, a range is where the part begins and ends there; all in mm, in the CAD file. What is not
-  known is null
-- `skipped[]` (2): `link` and `mesh_file` of the parts that `--when-unsure skip` left alone
+  known is null. `readings[]` is empty, except when an old cut without a record can be read in several ways. Then it has these
+  ways: `n` (from 1), `text` ("cut at x = 18.00 mm, part turned by 180 degrees"), `used` (`--when-unsure apply` takes this one),
+  `planes[]` with `normal` and `offset`, `turn` (degrees between the file and the piece), `ways` (so many turns give the same
+  planes), `matched` (0 to 1) and `pieces[]` (names). A cut turns nothing, so a reading is `used` when it is the only one without
+  a turn. When the part was turned on the plate before it was cut, none is: nothing in the project says which one is right. There
+  can be a single one with `ways` over 1: the plane is certain then, but not how the part was turned
+- `skipped[]` (2): the parts that were left alone because of a doubt: `link`, `mesh_file`, `reason` and `readings[]`. `reason` is
+  `cut-large-change`, `cut-body-not-found`, `cut-inferred-ambiguous`, or `cut-reading-undecided`: no reading is `used`. Only then
+  `readings[]` has them, as in `cuts[]`
 - `added[]` (2): the new objects, with the fields of `objects[]` of `create`
 - `findings[]`: `code`, `level` (info, warn, ask, refuse), `text`, and details that depend on the code
 - `policy`: all values that were used
@@ -165,7 +175,8 @@ cut may end up in the wrong place.
 
 - `unsure[]`: the parts in doubt, with the fields of `cuts[]`; `reasons[]` is `cut-large-change` or `cut-inferred-ambiguous`.
   `size_after` is null when nothing in the new file was recognized as the part; "apply" is refused then
-- `choices.apply`: the same cut on the new part, with a warning. `choices.skip`: these parts stay as they are, all others are
+- `choices.apply`: the same cut on the new part, with a warning. An old cut without a `used` reading is not guessed: that part
+  is left alone and is in `skipped[]`, and the others are updated. `choices.skip`: these parts stay as they are, all others are
   updated. The result has the warning `cut-skipped`. The links of skipped parts keep the entry that the project had, so that
   a new revision is not recorded for a part that does not have it
 
@@ -209,6 +220,11 @@ the same fields of the object itself are null.
   `applied.sig`, `applied.sig16`, `applied.mid`, `applied.exported_at`, `history`, and all fields unknown to the tool.
 - The tool fills in `applied.fp`, `applied.cad_center`, `applied.src_entry` and `bind`, for the links whose mesh is part of
   the call, and `applied.applied_at` and `applied.by` when they are missing.
+- A project has one mesh file for each link, the one that the present shape was made from: `Auxiliaries/Onshape/src/<link id>.stl`,
+  named by `applied.src_entry`. An update replaces it and removes the files in that folder that no link names. Files of parts
+  without a link stay, under the name of the mesh file. `Auxiliaries/.recut/` has the solids that recorded cuts were made
+  from, also one for each part, and an update removes the older ones. An entry that is passed without `src_entry` keeps the one that the
+  project has.
 - `project_id` is copied to the model metadata `OnslicerProjectId`.
 - When a mesh changes and no link data is passed, the revision fields of its link become null.
 - Two links with the same `id` or the same `mesh_file` (ignoring case) are an error, and so is a newer schema.
@@ -220,11 +236,15 @@ the same fields of the object itself are null.
 - An open project is found by what the app writes down after it has read the file. A project that the app is still loading
   is not seen as open.
 - On Windows, finding open projects has not been tried with a running app yet.
+- On Windows, paths over 259 characters do not work: exit code 1, and nothing is changed. The names that an update writes are
+  longer than the one of the project: 19 characters more for a temporary file beside it, and 38 for the backup below
+  `.onslicer`. With a project path of more than 221 characters, give a short folder as `--backup-dir`; with more than 240, move
+  the project. The error says which path it is.
+- A project that another program than Bambu Studio holds open: on Windows an update can end with exit code 1 then, and the
+  project stays as it was. Exit code 5 only means "open in Bambu Studio".
 - When a cut was made before there was a record of cuts, its connectors are read off the pieces. A connector that does not
   stand on the cut face any more, because somebody moved it, is not found there and stays. The finding
   `connectors-unchecked` says so.
-- After a very large change of a cut part, the part may not be found in the new file, even when it is the only one there. "apply"
-  is refused then (exit 3, `cut-piece-empty`), and "skip" leaves the part as it is.
 - A move of a part inside its file by less than about half a millimeter can be taken for a change of its shape. Nobody is asked
   then: a whole part moves on the plate as it did in the file, and the plane of a cut stays where it is in the file.
 - `--add` looks at the boxes of the parts only. It does not leave room for a prime tower, or the larger distance that
@@ -244,7 +264,8 @@ the same fields of the object itself are null.
 | cut-large-change, cut-inferred-ambiguous | (2) see `decision`, "unsure" |
 | cut-skipped | (2) see `skipped` |
 | cut-another-part | like different-part, for a cut whose part is not named by guid |
-| cut-piece-empty | the cut does not meet the new part any more, or the part was not found in the new file |
+| cut-piece-empty | the cut does not meet the new part any more |
+| cut-body-not-found | (2) the new file has several bodies, and it cannot be told which one is the part |
 | plates-moved | (2) a new plate changed the grid of plates, and everything moved along with its plate |
 | loose-object | (2) an object that was on no plate is on a new one now, because the new plate is where it was |
 | settings-incomplete | (2) the project, or the template, lacks print settings (`missing[]`) without which the command line of the official Bambu Studio can crash |
