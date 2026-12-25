@@ -2,6 +2,10 @@
 #include "recut_utils.hpp"
 
 #include "libslic3r/onslicer/RecutReload.hpp"
+#include "libslic3r/onslicer/RecutStore.hpp"
+#include "libslic3r/Utils.hpp"
+
+#include <boost/filesystem.hpp>
 
 using namespace RecutTest;
 namespace CR = Slic3r::Recut;
@@ -209,6 +213,57 @@ TEST_CASE("What happens when the bodies change", "[recut][split][bodies]")
         check_places(*s.object, { block(25.), ell(), post() });
         REQUIRE(s.apply(s.plan(all_of({ block(25.), ell(18.), post() }))).ok);
         check_places(*s.object, { block(25.), ell(18.), post() });
+    }
+    SECTION("after a split to objects the text has the name that the object has now") {
+        Split s;
+        const std::vector<ModelObject *> objects = s.project.split_to_objects(s.object);
+        for (size_t i = 0; i < objects.size(); ++i)
+            objects[i]->name = "body " + std::to_string(i + 1);
+        const std::string text = CR::question(s.plan(all_of({ block(24.), post() })), s.project.recipe, {}).text;
+        INFO(text);
+        CHECK(text.find("- body 2: The body of this piece is no longer in the part.") != std::string::npos);
+    }
+    SECTION("one is gone and back, saved and opened after each step") {
+        struct Folder {
+            boost::filesystem::path path { test_folder() };
+            Folder() { boost::filesystem::create_directories(path); set_temporary_dir(path.string()); }
+            ~Folder() { boost::system::error_code ec; boost::filesystem::remove_all(path, ec); }
+        } folder;
+        Split      s;
+        const bool cut_too = GENERATE(false, true); // then the pieces of the cut wait for the body
+        INFO("cut too " << cut_too);
+        if (cut_too) {
+            CR::CutCall call;
+            call.C          = plane_at(Vec3d(40., 15., 8.), Transform3d::Identity());
+            call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+            int op          = -1;
+            s.project.cut(s.object, call, op);
+            REQUIRE(s.project.recorded.can_refresh);
+        }
+        auto save = [&s] {
+            REQUIRE(CR::save_recipe(s.project.model, s.project.recipe).ok);
+            const size_t removed = CR::remove_unneeded_files(s.project.model);
+            REQUIRE(CR::load_recipe(s.project.model, s.project.recipe) == CR::LoadStatus::Loaded);
+            return removed;
+        };
+        auto count = [&s] { size_t n = 0; for (const ModelObject *o : s.project.model.objects) n += o->volumes.size(); return n; };
+        const size_t pieces = count();
+        save();
+        REQUIRE(s.apply(s.plan(all_of({ block(24.), post() }))).ok);
+        CHECK(save() == 0); // the first version is the only one that has the body
+        REQUIRE(s.apply(s.plan(all_of({ block(25.), post() }))).ok);
+        CHECK(save() == 1); // the second one has nothing that others do not have
+        const auto plan = s.plan(all_of({ block(25.), ell(18.), post() }));
+        CHECK_FALSE(plan.has(Reason::BodyAdded));
+        CHECK(plan.new_bodies.empty());
+        REQUIRE(s.apply(plan).ok);
+        CHECK(count() == pieces);
+        double volume = 0.;
+        for (const ModelObject *o : s.project.model.objects)
+            for (const ModelVolume *v : o->volumes)
+                volume += CR::mesh_volume(v->mesh().its);
+        CHECK(volume == Approx(CR::mesh_volume(block(25.)) + CR::mesh_volume(ell(18.)) + CR::mesh_volume(post())).epsilon(1e-4));
+        CHECK(save() == 2); // back to one
     }
     SECTION("one became two: the part holds both") {
         Split      s;
