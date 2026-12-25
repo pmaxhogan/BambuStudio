@@ -28,7 +28,7 @@ Folders of the PC are shown as <dir> in messages about the synthetic files. All 
 LINES           EXPECTED                                        A FAILURE IS
 INFO at the top Windows build, six runtime DLLs with versions   a runtime DLL "missing", or older than 14.52 (what our build tools have): not
                                                                 counted as FAIL, but then the app may not start or may crash on this PC
-1               exit 0, contract 3                              anything else. -1073741515 = a DLL is missing, -1073741511 = a DLL
+1               exit 0, contract 4                              anything else. -1073741515 = a DLL is missing, -1073741511 = a DLL
                                                                 is too old, -1073741795 = the processor lacks
                                                                 an instruction, -1073741819 = crash. The rest is left out then
 2 to 4          exit 0; right counts, size, id of the new part  anything else

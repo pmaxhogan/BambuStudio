@@ -110,7 +110,7 @@ function Checks {
 
     # ---- 1 to 6: the basics
     $r = Run @("--version")
-    Report "1 version" $r 0 @{ "contract 3" = ($r.json.contract -eq 3) }
+    Report "1 version" $r 0 @{ "contract 4" = ($r.json.contract -eq 4) }
     if ($r.code -ne 0) { Info "the program does not start, all other checks are left out"; return }
 
     Section (2..8) {

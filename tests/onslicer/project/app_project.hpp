@@ -4,6 +4,8 @@
 
 #include "fixtures.hpp"
 
+#include "onslicer/LinkData.hpp"
+
 #include <catch2/catch.hpp>
 
 #include "../recut/recut_utils.hpp"
@@ -35,6 +37,15 @@ inline std::string save(Model &model, const std::string &path)
     REQUIRE(store_bbs_3mf(params));
     model.set_backup_path("detach"); // or a thread in the background deletes the folder together with TempFolder
     return path;
+}
+
+// Link data with the links "l_0", "l_1" and so on.
+inline std::string links_of(const std::vector<std::string> &files, const std::string &sig)
+{
+    Json links = Json::array();
+    for (const std::string &file : files)
+        links.push_back(Json{ { "id", "l_" + std::to_string(links.size()) }, { "mesh_file", file }, { "applied", { { "sig", sig } } } });
+    return Json{ { "schema", "onslicer.link/1" }, { "project_id", "p_1" }, { "links", links } }.dump();
 }
 
 } // namespace Fixtures

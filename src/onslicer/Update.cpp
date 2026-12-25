@@ -303,17 +303,24 @@ private:
                         throw Error("two mesh files are meant for the same part: " + object(o).parts[p].name);
                 }
             // Bodies of this file, which the app made to parts of their own.
-            bool split_only = false;
+            bool                                   any_split = false;
+            std::vector<std::pair<size_t, size_t>> unknown;
             if (r.part.empty())
                 for (size_t o = 0; o < m_project.objects().size(); ++o)
                     for (size_t p = 0; p < object(o).parts.size(); ++p)
                         if (boost::algorithm::iequals(split_parent(m_project, object(o).parts[p]), source.name) && !m_record.file_of_guid.count(object(o).parts[p].uuid)) {
-                            m_findings.add(found ? "split-part-left" : "split-part",
-                                           found ? "the part was split off from an earlier version of this mesh file and stays as it is" : "the part is one body that was split off from this mesh file; it can not be updated yet",
-                                           part_ref(object(o), p));
-                            split_only |= found == 0;
+                            any_split = true;
+                            if (select_split(r, o, p))
+                                ++found;
+                            else
+                                unknown.emplace_back(o, p);
                         }
-            if (found == 0 && !split_only)
+            for (const auto &[o, p] : unknown)
+                if (found == 0)
+                    m_findings.add("split-part", "the part is one body that was split off from this mesh file; give the old mesh file that shows which one", part_ref(object(o), p));
+                else
+                    leave_split(o, p);
+            if (found == 0 && !any_split)
                 throw Error("the project has no part for " + (r.part.empty() ? source.name : r.part));
         }
     }
@@ -333,12 +340,82 @@ private:
         m_cut_files.push_back({ name, path, certain });
     }
 
+    void leave_split(size_t o, size_t p)
+    {
+        if (m_split_left.insert({ o, p }).second)
+            m_findings.add("split-part-left", "the part was split off from an earlier version of this mesh file, and it cannot be told which body it is; it stays as it is", part_ref(object(o), p));
+    }
+
+    bool is_selected_split(size_t o, size_t p) const { return m_split_pieces.count({ o, p }) > 0; }
+
+    // Whether this is one of several bodies of the file, and which one is certain.
+    bool is_body_of(const Part &part, const indexed_triangle_set &file) const
+    {
+        const indexed_triangle_set           its = to_its(m_project.mesh(part.mesh));
+        const std::optional<Recut::Inferred> is  = Recut::infer_view(its, file, options_of(m_policy));
+        if (!is || !is->reproduced || !is->shift || is->whole_file)
+            return false;
+        SourceMesh source;
+        source.its = file;
+        return find_bodies(its, source, m_policy.mesh_tolerance).bodies.size() < 2;
+    }
+
+    // A body that the app split off without a record of it. The old mesh file shows which body it is, and then all parts
+    // from this split get a record. The others would be out of reach once the project has the next version of the file.
+    bool select_split(const Replacement &r, size_t o, size_t p)
+    {
+        const Part &part = object(o).parts[p];
+        if (is_selected_split(o, p)) {
+            add_cut_file(m_split_pieces.at({ o, p }), r.mesh_file, is_certain(r));
+            return true;
+        }
+        if (part.type != "normal_part" || part.setting("source_file"))
+            return false;
+        const std::string                   parent = split_parent(m_project, part);
+        std::optional<indexed_triangle_set> old;
+        for (size_t i = 0; i < m_old_sources.size() && !old; ++i)
+            if (selects(m_options.old_meshes[i], m_old_sources[i], object(o), p) || (m_options.old_meshes[i].part.empty() && !parent.empty() && boost::algorithm::iequals(parent, m_old_sources[i].name)))
+                if (indexed_triangle_set its = load_mesh_file(m_options.old_meshes[i].mesh_file).its; is_body_of(part, its))
+                    old = std::move(its);
+        if (!old && !parent.empty())
+            if (const std::optional<EmbeddedSource> embedded = embedded_source_file(m_project, m_links, parent)) {
+                const TempFolder folder;
+                write_file(folder.path() + "/old.stl", m_project.zip().read(embedded->entry));
+                if (indexed_triangle_set its = load_mesh_file(folder.path() + "/old.stl").its; is_body_of(part, its))
+                    old = std::move(its);
+            }
+        if (!old)
+            return false;
+        int link = m_links.find({ part.uuid, part.name });
+        if (link < 0 && !parent.empty())
+            link = m_links.find_file(parent);
+        const std::string file = link >= 0 ? m_links.id(link) : parent.empty() ? boost::filesystem::path(r.mesh_file).filename().string() : parent;
+        for (size_t i = 0; i < m_project.objects().size(); ++i)
+            for (size_t j = 0; j < object(i).parts.size(); ++j) {
+                const Part &other = object(i).parts[j];
+                const bool  named = i == o && j == p;
+                if (m_record.file_of_guid.count(other.uuid) || (!named && (parent.empty() || other.type != "normal_part" || object(i).is_cut() || split_parent(m_project, other) != parent)))
+                    continue;
+                if (!named && !is_body_of(other, *old)) {
+                    leave_split(i, j);
+                    continue;
+                }
+                m_split_pieces[{ i, j }] = file;
+                m_selected_pieces.push_back({ i, j, false, file });
+                m_unrecorded.push_back({ i, j, file, *old });
+            }
+        add_cut_file(file, r.mesh_file, is_certain(r));
+        return true;
+    }
+
     // True when the part is a piece of a cut, which gets a cut mesh and not the whole one.
     bool select_piece(const Replacement &r, const SourceMesh &source, size_t o, size_t p)
     {
         const Part &part     = object(o).parts[p];
         const auto  recorded = m_record.file_of_guid.find(part.uuid);
         const bool  known = recorded != m_record.file_of_guid.end(), marked = known || object(o).is_cut() || is_named_as_piece(object(o), part);
+        if (!marked && select_split(r, o, p))
+            return true;
         std::optional<indexed_triangle_set> old;
         if (!known)
             for (size_t i = 0; i < m_old_sources.size() && !old; ++i)
@@ -596,7 +673,7 @@ private:
         const SourceMesh          &source = *c.source;
         std::optional<Vec3d>       center;
         if (is_split_off(c, stored)) {
-            m_findings.add("split-part", "the part is one body that was split off from a mesh file; it can not be updated yet, and the whole mesh would be wrong", ref);
+            m_findings.add("split-part", "the part is one body that was split off from a mesh file; give the old mesh file that shows which one, because the whole mesh would be wrong", ref);
             if (m_findings.refuses("split-part"))
                 return;
         }
@@ -1667,6 +1744,8 @@ private:
     };
     std::vector<SelectedPiece>   m_selected_pieces;
     std::vector<CutFile>         m_cut_files;
+    std::map<std::pair<size_t, size_t>, std::string> m_split_pieces; // without a record, also those that nobody named -> file for the record
+    std::set<std::pair<size_t, size_t>> m_split_left;
     std::vector<UnrecordedPiece> m_unrecorded;
     CutRefresh                   m_cuts;
     Expected                     m_before, m_after;

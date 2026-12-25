@@ -241,8 +241,14 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
     for (const UnrecordedPiece &piece : unrecorded) {
         ModelVolume                         &volume   = *model.objects[piece.object]->volumes[piece.part];
         const std::optional<Recut::Inferred> inferred = Recut::infer_view(volume.mesh().its, piece.old_mesh, options);
-        if (!inferred || !inferred->reproduced || !Recut::adopt_piece(recipe, volume, *inferred, piece.file))
+        const Recut::RecordResult            adopted  = inferred && inferred->reproduced ? Recut::adopt_piece(recipe, volume, *inferred, piece.file) : Recut::RecordResult();
+        if (!adopted)
             out.not_reproduced.insert({ piece.object, piece.part });
+        else if (inferred->shift)
+            // A copy of a body is known by the id that it shares with the first one. Older projects have no ids.
+            for (const Recut::Output &output : recipe.journal.ops.at(size_t(adopted.op)).outputs)
+                if (volume.part_guid() != output.guid && Recut::same_shape(output.gens.back().fp, Recut::fingerprint(volume.mesh().its)))
+                    volume.set_part_guid(output.guid);
     }
 
     Recut::SourceFiles  given = read_files(files);
@@ -327,6 +333,16 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
                             details["reading"] = reading["n"];
                             words += " It was taken as: " + reading["text"].get<std::string>() + ".";
                         }
+        if (f.reason == Recut::Reason::BodyAdded) {
+            std::string names;
+            for (const ModelObject *object : model.objects)
+                for (const Recut::NewBody &body : plan.new_bodies)
+                    if (body.op == f.op && std::any_of(body.next_to.begin(), body.next_to.end(), [object](const auto &part) { return part.first == object->id(); })) {
+                        names += (names.empty() ? "" : ", ") + object->name;
+                        break;
+                    }
+            words += " In the object: " + names + ".";
+        }
         findings.add(cut_code(f.reason), words, details, f.level == Recut::Level::Ask ? out.asks ? "ask" : "warn" : f.level == Recut::Level::Refuse ? "refuse" : f.level == Recut::Level::Warn ? "warn" : "info");
     }
     if (out.asks)
@@ -397,10 +413,12 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
         throw Error("cannot write the record of the cuts");
     out.metadata[saved.metadata_key] = model.model_info->metadata_items.at(saved.metadata_key);
     const boost::filesystem::path folder(model.get_auxiliary_file_temp_path());
-    for (const std::string &file : saved.files)
-        out.auxiliaries[file] = read_file((folder / file).string());
-    // Older versions that no piece has any more. The mesh files of links are up to remove_old_sources().
+    // Older versions that no piece has any more, also of a cut that got its record just now. The mesh files of links are up
+    // to remove_old_sources().
     Recut::remove_unneeded_files(model);
+    for (const std::string &file : saved.files)
+        if (boost::filesystem::exists(folder / file))
+            out.auxiliaries[file] = read_file((folder / file).string());
     const std::string prefix = std::string("Auxiliaries/") + Recut::SidecarFolder + "/";
     for (const std::string &entry : project.zip().names())
         if (entry.size() > prefix.size() && entry.compare(0, prefix.size(), prefix) == 0 && entry.back() != '/' && !boost::filesystem::exists(folder / entry.substr(12)))
