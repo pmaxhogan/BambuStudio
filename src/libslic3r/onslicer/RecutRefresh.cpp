@@ -245,35 +245,57 @@ void Planner::plan_file(const std::string &name, const indexed_triangle_set &giv
 
     // Each solid has its own way to the new file: the same file can have been imported twice, before and after a move. Some
     // bodies of a file say little about the whole, so they go with a solid that they lie on, or else together.
-    struct Group { indexed_triangle_set old; std::vector<int> solids; bool there { false }; std::optional<Vec3d> moved, grew; };
+    struct Group { indexed_triangle_set old; std::vector<int> solids; bool there { false }, whole { true }, stayed { false }; std::optional<Vec3d> moved, grew; };
     std::vector<Group> groups;
     const std::string  file_id = content_id(file);
-    for (bool whole : { true, false }) {
-        const size_t given_by_whole = groups.size();
-        for (int i : solids) {
-            const SolidVersion &        v   = journal.solids[i].versions[current_version(i)];
-            const indexed_triangle_set *old = mesh_of(v);
-            if (journal.solids[i].whole_file != whole || !old)
-                continue;
-            auto to = groups.end();
-            if (!whole) {
-                to = std::find_if(groups.begin(), groups.begin() + given_by_whole, [&](const Group &g) { return surface_agreement(*old, g.old, options.stayed_distance) > 0.999; });
-                if (to == groups.begin() + given_by_whole && groups.size() > given_by_whole)
-                    to = groups.end() - 1;
-                else if (to == groups.begin() + given_by_whole)
-                    to = groups.end();
-            }
-            if (to == groups.end())
-                to = groups.insert(groups.end(), Group());
-            if (whole || size_t(to - groups.begin()) >= given_by_whole)
-                its_merge(to->old, *old);
-            to->solids.push_back(i);
-            to->there |= v.id == file_id;
+    auto               add     = [&](std::vector<Group>::iterator to, int i, const indexed_triangle_set *old) {
+        if (old)
+            its_merge(to->old, *old);
+        to->solids.push_back(i);
+        to->there |= journal.solids[i].versions[current_version(i)].id == file_id;
+    };
+    auto stored = [&](int i) { return mesh_of(journal.solids[i].versions[current_version(i)]); };
+    for (int i : solids)
+        if (journal.solids[i].whole_file && stored(i))
+            add(groups.insert(groups.end(), Group()), i, stored(i));
+    const size_t     by_whole = groups.size();
+    std::vector<int> some;
+    for (int i : solids)
+        if (!journal.solids[i].whole_file && stored(i)) {
+            const auto on = std::find_if(groups.begin(), groups.begin() + by_whole, [&](const Group &g) { return surface_agreement(*stored(i), g.old, options.stayed_distance) > 0.999; });
+            if (on != groups.begin() + by_whole)
+                add(on, i, nullptr);
+            else
+                some.push_back(i);
         }
+    // The same body twice, one a little beside the other: from before a move and from after it. Then those that are where
+    // the new file has them go together, and the others.
+    auto twice = [&](int a, int b) {
+        const indexed_triangle_set &x = *stored(a), &y = *stored(b);
+        const Fingerprint           p = fingerprint(x), q = fingerprint(y);
+        const BoundingBoxf3         u = used_bounding_box(x), v = used_bounding_box(y);
+        return close_abs(u.size(), v.size(), 0.02) && close_rel(p.volume, q.volume, 1e-3) && close_rel(p.area, q.area, 1e-3) && !close_abs(u.center(), v.center(), options.moved_distance) && box_overlap(u, v) > 0.;
+    };
+    bool mixed = false;
+    for (size_t a = 0; a < some.size(); ++a)
+        for (size_t b = 0; b < a; ++b)
+            mixed |= twice(some[a], some[b]);
+    for (int i : some) {
+        const bool stayed = mixed && surface_agreement(*stored(i), file, options.moved_distance) >= 1.;
+        auto       to     = std::find_if(groups.begin() + by_whole, groups.end(), [&](const Group &g) {
+            return g.stayed == stayed && std::none_of(g.solids.begin(), g.solids.end(), [&](int other) { return twice(i, other); });
+        });
+        if (to == groups.end()) {
+            to         = groups.insert(groups.end(), Group());
+            to->whole  = false;
+            to->stayed = stayed;
+        }
+        add(to, i, stored(i));
     }
+    const std::vector<indexed_triangle_set> bodies = groups.size() > by_whole ? split_solid(file) : std::vector<indexed_triangle_set>();
     for (Group &g : groups)
         if (!g.there)
-            g.moved = frame_shift(g.old, file, options, &g.grew);
+            g.moved = frame_shift(g.old, file, options, &g.grew, g.whole ? nullptr : &bodies);
 
     for (int i : solids) {
         const Solid &       solid = journal.solids[i];

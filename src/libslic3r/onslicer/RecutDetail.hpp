@@ -243,7 +243,7 @@ struct MoveEvidence
     double landed { 0. };          // share of them that is there after the shift; of the two directions the lower one
     bool   ends_moved { false };   // both ends of the part went the way of the shift
 };
-MoveEvidence         move_evidence(const indexed_triangle_set &old_solid, const indexed_triangle_set &new_file, const Vec3d &shift, const Options &options = {});
+MoveEvidence         move_evidence(const indexed_triangle_set &old_solid, const indexed_triangle_set &new_file, const Vec3d &shift, const Options &options = {}, const std::optional<BoundingBoxf3> &new_box = {});
 // Both meshes in the OUT frame of `op`. `faces` are the cut planes that bound the piece, in that frame.
 PieceSignals         piece_signals(const indexed_triangle_set &old_piece, const indexed_triangle_set &new_piece, const Op &op, bool upper, const Cell &faces);
 ConnectorCheck       check_connector(const ConnectorDef &connector, const Op &op, bool upper, const indexed_triangle_set &piece_out);
