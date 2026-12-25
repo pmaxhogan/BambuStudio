@@ -237,6 +237,19 @@ TEST_CASE("While there is no app in its place, a text beside it says where the o
     }
 }
 
+TEST_CASE("Writing the text says whether it is on the disk", "[update][swap]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / path_from_utf8("My \xC3\xBC App"), before = temp.path / "before";
+    CHECK(write_note(app, before, "Your version from before"));
+    const std::string text = read_file(temp.path / path_from_utf8("My \xC3\xBC App - where is it.txt"));
+    INFO(text);
+    CHECK(has_line(text, path_to_utf8(before)));
+    CHECK(text.find("Your version from before is this folder:") != std::string::npos);
+    CHECK(text.back() == '\n');
+    CHECK_FALSE(write_note(temp.path / "no such folder" / "App", before, "Your version from before"));
+}
+
 TEST_CASE("While the version from before is put back, the text names that one", "[update][swap]")
 {
     struct Killed {};

@@ -11,6 +11,14 @@
 #include <cstring>
 #include <ctime>
 #include <fstream>
+#include <memory>
+
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 namespace Slic3r { namespace Onslicer {
 
@@ -70,15 +78,32 @@ template<class Action> bool within(double seconds, double pause, Action &&action
     return true;
 }
 
+bool to_disk(FILE *file)
+{
+#ifdef _WIN32
+    return _commit(_fileno(file)) == 0;
+#else
+#ifdef __APPLE__
+    if (fcntl(fileno(file), F_FULLFSYNC) == 0) return true; // fsync() may leave it in the disk's own memory. Not every disk format has this.
+#endif
+    return fsync(fileno(file)) == 0;
+#endif
+}
+
 } // namespace
 
-void write_note(const fs::path &installed, const fs::path &folder, const std::string &which)
+bool write_note(const fs::path &installed, const fs::path &folder, const std::string &which)
 {
     const std::string name = "\"" + path_to_utf8(installed.filename()) + "\"";
     const std::string text = "An update of " + name + " was interrupted, so the app is not here. It is not lost. " + which + " is this folder:\n\n" + path_to_utf8(folder) +
                              "\n\nMove that folder here and rename it to " + name + ". Then the app is back, and you can delete this text.\n" +
                              "The folder .onslicer-update is hidden. Paste its path into the file manager to open it.\n";
-    std::ofstream(note_of(installed)) << text;
+#ifdef _WIN32
+    std::unique_ptr<FILE, int (*)(FILE *)> file(_wfopen(note_of(installed).c_str(), L"w"), std::fclose);
+#else
+    std::unique_ptr<FILE, int (*)(FILE *)> file(std::fopen(note_of(installed).c_str(), "w"), std::fclose);
+#endif
+    return file && std::fwrite(text.data(), 1, text.size(), file.get()) == text.size() && std::fflush(file.get()) == 0 && to_disk(file.get());
 }
 
 void drop_note(const fs::path &installed)
