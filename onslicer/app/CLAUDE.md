@@ -56,7 +56,7 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
 - For v2, in `src-tauri/src/`: `embedded.rs` arguments, start and state of the engine, `server.rs` its HTTP side (token,
   own origin only), `bridge.rs` command name -> command (a test keeps it equal to `api.ts` and `lib.rs`),
   `receiver.rs` Onshape's menu item (port 47631) and pasted links, `configs.rs` configuration inputs and their encoding,
-  `source.rs` / `pinned.rs` which part an export is of, and exports of one revision, `mesh.rs` STL fingerprint,
+  `names.rs` cleaning of every name from Onshape (a new field that holds one is read with it), `source.rs` / `pinned.rs` which part an export is of, and exports of one revision, `mesh.rs` STL fingerprint,
   `link.rs` the link data in a project, `library.rs` the projects and their states, `project.rs` making and changing
   them, `checks.rs` when to look for changes and what the page and the host are told of it, auto-save and "automatic"
   updates, `updates.rs` finding changed parts, `tool.rs` the program `onslicer-cli`, which alone writes `.3mf` files
@@ -78,6 +78,9 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
 - Only API key calls (and those of a private OAuth app) count toward Onshape's yearly limit, on 2xx
   and 3xx answers; signed-in sessions do not. With keys nothing looks for changes by
   itself, and `quota.rs` caps what is left; a new background call must go through `background_allowed`.
+- Failed sign-ins can lock the owner's account. `LoginGate` in `auth.rs` never repeats a refused one
+  by itself and signs in at most every 5 minutes; sign in only through `Auth::sign_in`. Never try a
+  wrong password against Onshape: the tests in `auth.rs` have a made-up server.
 - Onshape gives a part a new id after some edits. Its tracked export is then "gone": it stops
   updating and shows in Settings > Tracked exports.
 - `cache/exported.json` cannot be fetched again, unlike the other files in `cache/`. An unreadable
@@ -113,10 +116,20 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
 - `onslicer-cli` names parts by guid, and the slicer gives new guids to cut pieces: ask `inspect` right before every
   update. One link can own several slicer parts. A mesh beside a project is replaced before the tool runs and put back
   when it refuses, asks or skips (`project::Swap`).
+- A part that the user deleted in the slicer leaves its link in the project ("no-part" in `inspect`). Adding that part
+  again replaces the link (`project::drop_deleted`).
+- An old cut that can be read in several ways is asked about before anything else, and `--when-unsure` is not sent
+  while that is open: with "apply" the tool takes the likely reading without asking. The numbers of the readings hold
+  only for the project they were listed for (`Answers::project_state`). Without a user it is `Answers::careful`.
 - What the host can do is what it lists in `methods`; never call `host.reloadLinked` or `host.addParts` without that.
 - The menu item's address can be opened by any web page: it only fills in the send screen, one at a time (the page ends
   it with `pick_closed`), and with API keys nothing is read from Onshape before a click. Never log its user or company
   id.
+- A project that was not made or opened on this computer (`known-projects.json`, by path) is listed, but not checked in
+  the background nor updated by itself: a file from somebody else names the documents that are asked for.
+- The engine's token is taken out of the page's address at once and kept in `sessionStorage` for a reload.
+- `exports/<doc>/<tab>-<id>/`: before v2 there was no id. Exports from then stay where they are and are not written any more.
+- A library can be a shared folder: write there with `files::write`, read what gets copied with `files::read_real`.
 - No settings or cache migration code: change the stored shape and move existing data by hand.
 - Secrets: never in `settings.json`; keyring service `com.pmaxhogan.onslicer`, long values
   chunked (see `auth.rs`).

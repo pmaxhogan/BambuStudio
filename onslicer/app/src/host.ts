@@ -8,6 +8,8 @@ export interface ApplyResult {
   ok: boolean;
   status: "updated" | "unchanged" | "declined" | "refused" | "notFound" | "failed";
   error?: string;
+  // Of a refusal, for a program.
+  code?: string;
   // Also of a change that was made.
   warnings?: string[];
 }
@@ -23,11 +25,8 @@ export interface HostMessages {
   "host.openProject": { path: string };
   "host.reloadLinked": ReloadLinked;
   "host.addParts": AddParts;
-  "host.notify": { level: "info" | "warning" | "error"; title: string; text: string };
-  "host.focus": Record<string, never>;
   // Writes a project without parts, with the settings selected now.
   "host.saveTemplate": { path: string };
-  "host.updatesAvailable": { count: number; projects: { path: string; count: number }[] };
   "host.webCheck": { url: string; cookie: string };
 }
 

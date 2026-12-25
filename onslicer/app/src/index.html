@@ -307,6 +307,22 @@
         font-size: 12.5px;
         text-decoration: underline;
       }
+      #tool-problem,
+      #menu-problem {
+        padding: 10px 24px;
+        color: #e74c3c;
+        font-size: 13px;
+      }
+      #notes div {
+        display: flex;
+        gap: 16px;
+        align-items: flex-start;
+        justify-content: space-between;
+        padding: 10px 24px;
+        border-bottom: 1px solid var(--border);
+        font-size: 13px;
+        white-space: pre-line;
+      }
       #project-problems {
         margin-bottom: 12px;
         color: #e74c3c;
@@ -323,6 +339,20 @@
         margin: 2px 0 0;
         color: var(--muted);
         font-size: 13px;
+      }
+      #question-parts label {
+        display: flex;
+        flex-direction: row;
+        align-items: baseline;
+        gap: 8px;
+        margin: 6px 0;
+        color: var(--text);
+        cursor: pointer;
+      }
+      #question-parts input {
+        flex: none;
+        width: auto;
+        margin: 0;
       }
       .project-actions {
         display: flex;
@@ -895,6 +925,10 @@
         <button id="check-cancel">Not now</button>
       </div>
     </div>
+
+    <div id="tool-problem" hidden></div>
+    <div id="menu-problem" hidden></div>
+    <div id="notes" role="status" hidden></div>
 
     <div id="update-banner">
       <div class="inner">

@@ -192,6 +192,8 @@ struct State {
     problems: Vec<String>,
     unsaved: BTreeMap<String, String>,
     not_updated: BTreeMap<PathBuf, String>,
+    /// To look at in a project that was updated, until it is opened.
+    to_look_at: BTreeMap<PathBuf, String>,
 }
 
 /// Managed state.
@@ -244,7 +246,8 @@ impl Checks {
         let all = state.problems.iter();
         let all = all
             .chain(state.unsaved.values())
-            .chain(state.not_updated.values());
+            .chain(state.not_updated.values())
+            .chain(state.to_look_at.values());
         let text = all.map(String::as_str).collect::<Vec<_>>().join("\n");
         drop(state);
         self.show(|s| s.error = Some(text).filter(|t| !t.is_empty()));
@@ -326,6 +329,9 @@ impl Checks {
         let away = open.active == Some(false);
         let since = state.schedule.away_since;
         state.schedule.away_since = away.then(|| since.unwrap_or_else(Instant::now));
+        if let Some(path) = &open.path {
+            state.to_look_at.remove(path);
+        }
         state.open = open;
         true
     }
@@ -343,6 +349,14 @@ impl Checks {
         state.tried.len() > before
     }
 
+    /// Nobody saw this update happen.
+    fn look_at(&self, path: &Path, name: &str, what: &[String]) {
+        if !what.is_empty() {
+            let text = format!("{name} was updated. Look at it: {}", what.join("; "));
+            self.state().to_look_at.insert(path.into(), text);
+        }
+    }
+
     fn is_open(&self, path: &Path) -> bool {
         self.state().open.path.as_deref() == Some(path)
     }
@@ -351,7 +365,15 @@ impl Checks {
 /// `from_host`: not by way of the page, which is then not listened to any more.
 pub async fn opened(app: &AppHandle, open: Open, from_host: bool) -> Result<(), String> {
     let checks = app.state::<Checks>();
+    let project = open.path.clone();
     if checks.set_open(open, from_host) {
+        if let Some(path) = project {
+            // Others can be open too.
+            if library::known_project(app, &path).await.is_ok() {
+                library::know(app, &path).await?;
+            }
+        }
+        checks.show_error();
         checks.reconsider();
         library::list(app).await?;
     }
@@ -359,12 +381,15 @@ pub async fn opened(app: &AppHandle, open: Open, from_host: bool) -> Result<(), 
 }
 
 /// The links whose parts are followed. In the background as far as the user
-/// wants that.
+/// wants that, and only in projects that they made or opened.
 async fn followed(app: &AppHandle, background: bool) -> Result<Vec<(PathBuf, Link)>, String> {
     if background && library::project_settings(app)?.updates == UpdatePolicy::Manual {
         return Ok(vec![]);
     }
-    let mut links = library::links(app, None).await?;
+    let mut links = match background {
+        true => library::known_links(app).await?,
+        false => library::links(app, None).await?,
+    };
     links.retain(|(_, l)| !l.detached);
     Ok(links)
 }
@@ -379,12 +404,19 @@ async fn idle(app: &AppHandle) -> Result<Option<&'static str>, String> {
         let manual = library::project_settings(app)?.updates == UpdatePolicy::Manual;
         return Ok(Some(if manual {
             "Only Refresh looks for changes, as set below."
+        } else if !followed(app, false).await?.is_empty() {
+            "Open a project once, then its parts are looked after."
         } else {
             "Nothing here comes from Onshape yet."
         }));
     }
     if !data::made_up() && !app.state::<Auth>().is_set(app)? {
         return Ok(Some("Not signed in to Onshape."));
+    }
+    if app.state::<Auth>().refused() {
+        return Ok(Some(
+            "Onshape refused the sign-in. Save it again in Settings.",
+        ));
     }
     let stopped = app.state::<Checks>().state().schedule.stopped;
     Ok(stopped.then_some("Stopped. Refresh tries again."))
@@ -512,17 +544,20 @@ async fn act(app: AppHandle, view: LibraryView, due: Vec<String>) {
             if !checks.may_update(path, updates, embedded::active(&app)) {
                 continue;
             }
-            let result = commands::update_closed(&app, path, &Answers::default()).await;
+            let result = commands::update_closed(&app, path, &Answers::careful()).await;
             let text = match result {
-                Ok(u) => match not_done(&u.updated.outcome) {
-                    None => {
-                        let n = u.updated.updated;
+                Ok(u) => {
+                    let n = u.updated.updated;
+                    if n > 0 {
                         let s = if n == 1 { "" } else { "s" };
                         done.push(format!("{n} part{s} updated in {name}"));
-                        continue;
                     }
-                    Some(why) => why,
-                },
+                    checks.look_at(path, name, &u.updated.notable);
+                    match not_done(&u.updated) {
+                        None => continue,
+                        Some(why) => why,
+                    }
+                }
                 Err(e) => e,
             };
             let text = format!("{name}: {text}");
@@ -537,8 +572,12 @@ async fn act(app: AppHandle, view: LibraryView, due: Vec<String>) {
 }
 
 /// Why an update without the user did not go in.
-fn not_done(outcome: &Updated) -> Option<String> {
-    match outcome {
+fn not_done(all: &crate::project::Updated) -> Option<String> {
+    match &all.outcome {
+        // Those the tool is not sure about, see `Answers::careful`.
+        Updated::Done { .. } if all.skipped > 0 => {
+            Some("a cut part needs a decision. Click Update there.".into())
+        }
         Updated::Done { .. } => None,
         Updated::Moved { .. } | Updated::Unsure { .. } => {
             Some("an update needs a decision. Click Update there.".into())
@@ -752,6 +791,43 @@ mod tests {
             assert!(json.get(name).is_some(), "{name}");
         }
         assert_eq!(json["perProject"][0]["path"], "/a");
+    }
+
+    #[test]
+    fn a_part_that_was_left_alone_is_told() {
+        let of = |skipped| {
+            not_done(&crate::project::Updated {
+                updated: 1,
+                skipped,
+                outcome: Updated::Done { warnings: vec![] },
+                project_state: None,
+                notable: vec![],
+            })
+        };
+        assert_eq!(of(0), None);
+        assert!(of(1).unwrap().contains("decision"));
+    }
+
+    #[test]
+    fn what_an_automatic_update_left_out_is_told_until_the_project_is_opened() {
+        let checks = Checks::new();
+        checks.look_at(Path::new("/a.3mf"), "a", &[]);
+        checks.look_at(Path::new("/b.3mf"), "b", &["a new body".into()]);
+        checks.count(&LibraryView::default());
+        let error = || checks.status.borrow().error.clone();
+        assert_eq!(error().unwrap(), "b was updated. Look at it: a new body");
+        for (path, told) in [("/a.3mf", true), ("/b.3mf", false)] {
+            let path = Some(path.into());
+            checks.set_open(
+                Open {
+                    path,
+                    ..Open::default()
+                },
+                false,
+            );
+            checks.show_error();
+            assert_eq!(error().is_some(), told);
+        }
     }
 
     #[test]

@@ -14,7 +14,7 @@ use tauri::async_runtime::Mutex as AsyncMutex;
 use tauri::{AppHandle, Manager, Wry};
 use tauri_plugin_store::Store;
 
-use crate::auth::{self, Auth, AuthMode};
+use crate::auth::{self, Auth, AuthMode, Tries};
 use crate::checks;
 use crate::data;
 use crate::embedded::Embedded;
@@ -130,12 +130,23 @@ fn add_cookie(headers: &mut HeaderMap, name: &str, value: &str) -> Result<(), St
     Ok(())
 }
 
-/// Auth is only ever sent to Onshape itself over https.
-fn is_onshape(url: &Url) -> bool {
+/// One of Onshape's own that gets no sign-in. Asked without, it would only say
+/// that the user is not signed in.
+fn unknown_server(url: &Url) -> Option<&str> {
+    let host = url.host_str()?;
+    (host.ends_with(".onshape.com") && !is_onshape(url)).then_some(host)
+}
+
+/// Auth is only ever sent to Onshape itself over https: to `BASE`, and to the
+/// servers it sends exports to, such as `cad-usw2`.
+pub fn is_onshape(url: &Url) -> bool {
     if let Some(base) = stand_in() {
         return url.as_str().starts_with(base);
     }
-    url.scheme() == "https" && url.host_str().is_some_and(|h| h.ends_with(".onshape.com"))
+    let name = url.host_str().and_then(|h| h.strip_suffix(".onshape.com"));
+    url.scheme() == "https"
+        && url.port().is_none()
+        && name.is_some_and(|n| n == "cad" || n.starts_with("cad-") && !n.contains('.'))
 }
 
 /// An error with its source chain, which is where reqwest keeps the cause.
@@ -273,9 +284,9 @@ impl Onshape {
     }
 
     /// GET `start`. Onshape redirects some endpoints (e.g. STL export) to a
-    /// sibling *.onshape.com host; an automatic redirect would drop the auth
+    /// sibling cad-*.onshape.com host; an automatic redirect would drop the auth
     /// headers on that cross-origin hop, so redirects are followed here (at
-    /// most 5) and auth is re-attached while the URL stays on onshape.com.
+    /// most 5) and auth is re-attached while the URL stays on those.
     /// On a 401/403 from Onshape, auth gets one chance to refresh its
     /// credentials, after which the request starts over once.
     pub async fn get(&self, app: &AppHandle, start: Url, accept: &str) -> Result<Response, String> {
@@ -308,7 +319,7 @@ impl Onshape {
         let auth = app.state::<Auth>();
         let mut url = start.clone();
         let mut hops = 0;
-        let mut retried = false;
+        let mut auth_tries = Tries::default();
         let mut waf_tries = 0;
         let mut waited = false;
         while hops < MAX_HOPS {
@@ -325,9 +336,11 @@ impl Onshape {
             }
             // Whether this request counts toward the plan's yearly limit.
             let mut metered = false;
+            let mut session = None;
             let waf_token = if onshape { self.waf_token() } else { None };
             if onshape {
-                let mut headers = auth.headers_for(app, &url).await?;
+                let (mut headers, sent) = auth.headers_for(app, &url).await?;
+                session = sent;
                 metered = headers.contains_key(AUTHORIZATION);
                 if let Some(t) = &waf_token {
                     add_cookie(&mut headers, waf::TOKEN_COOKIE, t)?;
@@ -399,21 +412,20 @@ impl Onshape {
             if onshape && status.as_u16() < 400 {
                 self.count_call(app, metered);
                 self.out_of_calls.store(false, Ordering::Relaxed);
-                auth.note_response_cookies(res.headers());
+                auth.note_response_cookies(res.headers(), session.as_ref());
                 if let Some(t) = waf::token_from_response(res.headers()) {
                     self.set_waf_token(t);
                 }
             }
             if onshape
-                && !retried
                 && (status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN)
+                && auth
+                    .handle_auth_failure(app, status, session.as_ref(), &mut auth_tries)
+                    .await?
             {
-                retried = true;
-                if auth.handle_auth_failure(app, status).await? {
-                    url = start.clone();
-                    hops = 0;
-                    continue;
-                }
+                url = start.clone();
+                hops = 0;
+                continue;
             }
             if status.is_redirection() && method == Method::GET {
                 let loc = res
@@ -424,6 +436,11 @@ impl Onshape {
                 url = url
                     .join(loc)
                     .map_err(|e| format!("bad redirect location {loc}: {e}"))?;
+                if let Some(host) = unknown_server(&url) {
+                    return Err(format!(
+                        "Onshape sent the request on to {host}, which this version does not know"
+                    ));
+                }
                 hops += 1;
                 continue;
             }
@@ -542,8 +559,21 @@ mod tests {
     fn auth_only_goes_to_onshape_over_https() {
         assert!(is_onshape(&api_url("/api/v6/documents").unwrap()));
         assert!(is_onshape(
-            &Url::parse("https://us-east-1.onshape.com/x").unwrap()
+            &Url::parse("https://cad-usw2.onshape.com:443/x").unwrap()
         ));
+        for other in [
+            "https://cad.onshape.com:8443/x",
+            "https://forum.onshape.com/x",
+            "https://cad-usw2.evil.onshape.com/x",
+            "https://cad-usw2.onshape.com.evil.io/x",
+        ] {
+            let url = Url::parse(other).unwrap();
+            assert!(!is_onshape(&url), "{other}");
+            assert_eq!(unknown_server(&url).is_some(), !other.contains(".io/"));
+        }
+        for known in ["https://cad-usw2.onshape.com/x", "https://s3.example.com/x"] {
+            assert_eq!(unknown_server(&Url::parse(known).unwrap()), None);
+        }
         assert!(!is_onshape(
             &Url::parse("http://cad.onshape.com/x").unwrap()
         ));
