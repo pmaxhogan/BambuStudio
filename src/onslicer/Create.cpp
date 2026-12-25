@@ -31,6 +31,7 @@ Json create(const std::string &output, const CreateOptions &options)
         extras.metadata.emplace(ProjectIdName, links.project_id()); // unless it was given
     if (options.parts.empty())
         throw Error("there are no mesh files");
+    check_paths_to_write(output, false, {});
     if (fs::exists(output))
         throw Error("the output file exists already");
     const Project          base(options.template_project);

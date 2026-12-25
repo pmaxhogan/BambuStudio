@@ -76,12 +76,18 @@ struct DroppedConnector
     int    connector = 0;        // number in the cut, from 1
     double sticks_out = 0;       // mm
 };
+// A solid that stays as it is, because its cut could end up in the wrong place.
+struct SkippedCut
+{
+    std::string reason;                    // finding code
+    Json        readings = Json::array();  // as in CutSummary::details; only when nobody can tell which one is right
+};
 struct CutRefresh
 {
     std::vector<DroppedConnector>      dropped;
     std::vector<MovedCut>              moved;
     std::vector<CutSummary>            solids;
-    std::set<std::string>              skipped; // files in the record that the policy says to leave alone, because of a doubt
+    std::map<std::string, SkippedCut>  skipped; // by file in the record
     std::vector<CutPiece>              pieces; // empty when refused or unchanged
     std::set<std::pair<size_t, size_t>> not_reproduced; // unrecorded pieces that do not come from their old mesh
     bool                               refused   = false; // the findings say why
@@ -89,6 +95,7 @@ struct CutRefresh
     bool                               unchanged = false; // at least one of the files has the solid that was cut
     std::map<std::string, std::string> metadata;    // of the model
     std::map<std::string, std::string> auxiliaries; // path below Auxiliaries/ -> content
+    std::vector<std::string>           removed;     // entries that the record does not need any more
 };
 // Loads the project with the loader of the app, and cuts again in memory. Nothing is written.
 CutRefresh refresh_cuts(const std::string &path, const Project &project, const std::vector<CutFile> &files, const std::vector<UnrecordedPiece> &unrecorded, const Policy &policy, Findings &findings);

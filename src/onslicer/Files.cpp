@@ -13,6 +13,9 @@
 #include <vector>
 
 #ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX // or there is no std::max
+#endif
 #include <windows.h>
 #else
 #include <fcntl.h>
@@ -26,8 +29,10 @@ namespace Onslicer {
 std::string read_file(const std::string &path)
 {
     boost::nowide::ifstream in(path, std::ios::binary);
-    if (!in)
+    if (!in) {
+        check_path(path);
         throw Error("cannot read " + path);
+    }
     std::string out{ std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>() };
     if (in.bad())
         throw Error("cannot read " + path);
@@ -74,6 +79,46 @@ std::string temporary_name(const std::string &project)
 {
     const fs::path path(project);
     return (path.parent_path() / ("." + path.stem().string() + fs::unique_path(".%%%%%%%%.onslicer-tmp").string())).string();
+}
+
+// In UTF-16 units, which is what Windows counts: two for each character with four bytes in UTF-8, one for all others.
+static size_t utf16_length(const std::string &text)
+{
+    size_t out = 0;
+    for (const char c : text)
+        out += (c & 0xC0) == 0x80 ? 0 : (c & 0xF8) == 0xF0 ? 2 : 1;
+    return out;
+}
+static size_t length_of(const fs::path &path) { return utf16_length(fs::absolute(path).string()); }
+
+static std::string too_long(const char *what, size_t length, size_t limit)
+{
+    return std::string(what) + " has " + std::to_string(length) + " characters, and Windows allows " + std::to_string(limit);
+}
+
+void check_path(const std::string &path, size_t limit)
+{
+    if (path.rfind("\\\\?\\", 0) == 0)
+        return; // this form has no limit
+    if (const size_t length = length_of(path); limit != 0 && length > limit)
+        throw Error(too_long("the path of a file", length, limit) + ": move it to a folder with a shorter path");
+}
+
+void check_paths_to_write(const std::string &project, bool in_place, const std::string &backup_folder, size_t limit)
+{
+    if (limit == 0 || project.rfind("\\\\?\\", 0) == 0)
+        return;
+    check_path(project, limit);
+    if (const size_t length = length_of(temporary_name(project)); length > limit)
+        throw Error(too_long("the path of the temporary file beside the project", length, limit) + ": move the project to a folder with a shorter path");
+    if (!in_place)
+        return;
+    const fs::path target(project);
+    const fs::path folder = backup_folder.empty() ? target.parent_path() / ".onslicer" / "backups" : fs::path(backup_folder);
+    // <stem>.20260102T030405Z-00.3mf, and a folder must leave room for a name of 12 characters.
+    const size_t length = std::max(length_of(folder) + 1 + utf16_length(target.stem().string()) + 24, length_of(folder) + 12);
+    if (length > limit)
+        throw Error(too_long("the path of the backup", length, limit) + ": give a folder with a shorter path as --backup-dir, or move the project");
 }
 
 // The new content must be on the disk before the rename is, or a power cut can leave an empty project.

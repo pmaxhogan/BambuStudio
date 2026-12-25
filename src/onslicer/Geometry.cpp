@@ -21,8 +21,10 @@ namespace Onslicer {
 
 TriangleMesh load_mesh_file(const std::string &path)
 {
-    if (!boost::filesystem::is_regular_file(path))
+    if (!boost::filesystem::is_regular_file(path)) {
+        check_path(path);
         throw Error("there is no mesh file " + path);
+    }
     if (!boost::algorithm::iends_with(path, ".stl"))
         throw Error("only STL files are supported: " + path);
     TriangleMesh mesh;
@@ -123,7 +125,8 @@ bool same(const Fingerprint &a, const Fingerprint &b, double tolerance)
 
 namespace {
 
-// Finds the vertex at a place, within a tolerance.
+// Finds the nearest vertex to a place, within a tolerance. Of several that are equally near the first one in the list: the order
+// inside the table is not the same with every standard library.
 class VertexGrid
 {
 public:
@@ -146,7 +149,7 @@ public:
                 continue;
             seen[count++] = k;
             for (auto [it, end] = m_grid.equal_range(k); it != end; ++it)
-                if (const double d = (m_points[size_t(it->second)].cast<double>() - p).cwiseAbs().maxCoeff(); d <= limit) {
+                if (const double d = (m_points[size_t(it->second)].cast<double>() - p).cwiseAbs().maxCoeff(); d < limit || (d == limit && (best < 0 || it->second < best))) {
                     best  = it->second;
                     limit = d;
                 }
@@ -167,7 +170,8 @@ private:
     std::unordered_multimap<Key, int, Hash> m_grid;
 };
 
-// Random points on the surface, the same ones in every run.
+// Random points on the surface, the same ones in every run and on every system. So no distributions of the standard library,
+// which differ. The engine is the same everywhere.
 template<class Use> void sample_surface(const indexed_triangle_set &its, size_t count, Use use)
 {
     std::vector<double> sums(its.indices.size());
@@ -181,7 +185,9 @@ template<class Use> void sample_surface(const indexed_triangle_set &its, size_t 
     for (size_t i = 0; i < count; ++i) {
         const double at   = (double(i) + uniform()) / double(count) * total;
         const size_t face = std::min(size_t(std::upper_bound(sums.begin(), sums.end(), at) - sums.begin()), sums.size() - 1);
-        use(face, uniform(), uniform());
+        // In two steps: which argument of a call comes first is up to the compiler.
+        const double u = uniform(), v = uniform();
+        use(face, u, v);
     }
 }
 
