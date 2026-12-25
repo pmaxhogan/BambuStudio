@@ -6,6 +6,8 @@
 
 #include "libslic3r/onslicer/MeshFingerprint.hpp"
 
+#include <set>
+
 namespace Onslicer {
 
 extern const char *const ProjectIdName; // of the model metadata
@@ -33,6 +35,10 @@ public:
     };
     // Position in links, by a guid that is bound to it or else by the name of its mesh file. -1 = none.
     int         find(const PartRef &part) const;
+    int         find_bound(const std::string &guid) const; // only by guid
+    // This part has the name by chance: find() does not go by the name for it.
+    void        leave_out(const std::string &guid);
+    bool        is_left_out(const std::string &guid) const;
     int         find_file(const std::string &mesh_file) const;
     int         find_key(const std::string &id_or_mesh_file) const; // as in the record of a cut
     int         count() const { return m_managed && m_data.contains("links") ? int(m_data.at("links").size()) : 0; }
@@ -56,6 +62,7 @@ private:
 
     Json m_data;
     bool m_managed = false;
+    std::set<std::string> m_left_out; // guids in lower case
 };
 
 } // namespace Onslicer

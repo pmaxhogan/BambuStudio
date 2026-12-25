@@ -315,3 +315,65 @@ TEST_CASE("What a project still has of its links", "[onslicer][links]")
     CHECK(states()[1] == "l_b unverified");
     CHECK(states()[0] == "l_a applied hash");
 }
+
+TEST_CASE("A part that only has the name of a linked one is left alone and named", "[onslicer][links]")
+{
+    const Folder folder;
+    // The linked part, a copy of it as the app pastes it, an older version kept for comparison, and something else.
+    const std::string project = make_project(folder, "p.3mf", { { "linked", { { "part.stl", bracket() } }, { place({ 40, 40, 5 }) } }, { "copy", { { "part.stl", bracket() } }, { place({ 100, 40, 5 }) } },
+                                                                { "older", { { "part.stl", bracket(36) } }, { place({ 40, 100, 5 }) } }, { "other", { { "part.stl", block({ 0, 0, 0 }, { 15, 12, 40 }) } }, { place({ 120, 120, 20 }) } } });
+    const auto guid = [&](size_t object) { return Project(project).objects()[object].parts[0].uuid; };
+    const auto bind = [&](const Json &guids) {
+        Json link    = make_link("l_a", "part.stl");
+        link["bind"] = Json{ { "guids", guids } };
+        ZipChanges changes;
+        changes.add[LinkDataEntry] = link_data({ link });
+        rewrite_zip(ZipReader(project), project + ".new", changes);
+        boost::filesystem::rename(project + ".new", project);
+    };
+    const std::string longer = folder.stl("part.stl", bracket(48));
+    const auto        sizes  = [&](const std::string &path) {
+        std::vector<int> out;
+        const Project    now(path);
+        for (const Object &object : now.objects())
+            out.push_back(int(std::lround(box_of(to_its(now.mesh(object.parts[0].mesh))).size().x())));
+        return out;
+    };
+
+    bind({ guid(0) });
+    const Json link = inspect(project, {})["links"][0];
+    CHECK(link["parts"].size() == 2);
+    CHECK(link["same_name"].size() == 2);
+    UpdateOptions options;
+    options.output       = folder.file("out.3mf");
+    options.replacements = { { longer, {} } };
+    if (GENERATE(true, false))
+        options.replacements = { { longer, "guid:" + guid(0) }, { longer, "guid:" + guid(1) } };
+    const Json result = update(project, options);
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    CHECK(sizes(options.output) == std::vector<int>{ 48, 48, 36, 15 });
+    std::set<std::string> named;
+    for (const Json &f : result["findings"])
+        if (f["code"] == "same-name-not-linked") {
+            CHECK(f["level"] == "warn");
+            CHECK(f["name"] == "part.stl");
+            CHECK(f["link"] == "l_a");
+            named.insert(f["guid"].get<std::string>());
+        }
+    CHECK(named == std::set<std::string>{ guid(2), guid(3) });
+    CHECK(inspect(options.output, {})["links"][0]["parts"].size() == 2); // the link does not take the others later either
+
+    // Somebody who names one of the others by its guid means it. Then it is no news.
+    options.output       = folder.file("out2.3mf");
+    options.replacements = { { longer, "guid:" + guid(0) }, { longer, "guid:" + guid(2) } };
+    const Json chosen    = update(project, options);
+    INFO(chosen.dump(1));
+    CHECK(chosen["status"] == "written");
+    CHECK(sizes(options.output) == std::vector<int>{ 48, 40, 48, 15 });
+
+    // When the link knows none of the parts, only the name is left.
+    bind({ "gone" });
+    CHECK(inspect(project, {})["links"][0]["parts"].size() == 4);
+    CHECK(inspect(project, {})["links"][0]["same_name"].empty());
+}

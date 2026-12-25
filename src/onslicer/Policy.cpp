@@ -154,6 +154,7 @@ const std::map<std::string, std::string> &Findings::default_levels()
             { "cut-skipped", "warn" },            // the answer was not to touch this part
             { "connectors-unchecked", "warn" },   // of a cut that was read off the pieces
             { "split-part", "refuse" },           // a body of a mesh that was split, which would become the whole mesh
+            { "same-name-not-linked", "warn" },   // it is named and stays as it is
             { "split-part-left", "warn" },        // the same, but it was not asked for and stays as it is
             { "split-by-place", "info" },         // several bodies are equal, and the place of the part tells which one it is
             { "split-by-number", "warn" },        // several bodies are equal, and only the number in the name of the part tells which one it is
