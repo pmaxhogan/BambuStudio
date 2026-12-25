@@ -1,0 +1,236 @@
+#ifndef slic3r_test_cut_recipe_utils_hpp_
+#define slic3r_test_cut_recipe_utils_hpp_
+
+#include <catch2/catch.hpp>
+
+#include "libslic3r/onslicer/CutRecipe.hpp"
+#include "libslic3r/Geometry.hpp"
+#include "libslic3r/MeshBoolean.hpp"
+#include "libslic3r/Model.hpp"
+#include "libslic3r/TriangleMesh.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <functional>
+#include <limits>
+#include <map>
+#include <random>
+#include <string>
+#include <vector>
+
+namespace CutRecipeTest {
+
+using namespace Slic3r;
+using Attr  = ModelObjectCutAttribute;
+using Attrs = ModelObjectCutAttributes;
+
+// ---- Random numbers. Own mapping, so that a seed gives the same case with every standard library.
+struct Rng
+{
+    std::mt19937_64 engine;
+    explicit Rng(uint64_t seed) : engine(seed) {}
+    double uniform(double lo, double hi) { return lo + (hi - lo) * double(engine() >> 11) / 9007199254740992.; }
+    int    index(int n) { return int(engine() % uint64_t(n)); }
+    bool   chance(double p) { return uniform(0., 1.) < p; }
+    Transform3d rotation()
+    {
+        const Vec3d axis = Vec3d(uniform(-1., 1.), uniform(-1., 1.), uniform(-1., 1.)) + Vec3d(1e-3, 0., 0.);
+        Transform3d t = Transform3d::Identity();
+        t.linear() = Eigen::AngleAxisd(uniform(-PI, PI), axis.normalized()).toRotationMatrix();
+        return t;
+    }
+};
+
+// ---- Meshes in the CAD frame. All are made in code.
+inline indexed_triangle_set moved(indexed_triangle_set its, const Vec3d &by)
+{
+    for (stl_vertex &v : its.vertices)
+        v = (v.cast<double>() + by).cast<float>();
+    return its;
+}
+inline indexed_triangle_set box(const Vec3d &min, const Vec3d &max)
+{
+    const Vec3d s = max - min;
+    return moved(its_make_cube(s.x(), s.y(), s.z()), min);
+}
+inline indexed_triangle_set operator+(indexed_triangle_set a, const indexed_triangle_set &b) { MeshBoolean::cgal::plus(a, b); return a; }
+inline indexed_triangle_set operator-(indexed_triangle_set a, const indexed_triangle_set &b) { MeshBoolean::cgal::minus(a, b); return a; }
+
+// 60 x 40 x 30 bracket with a leg, a boss and a through hole. Not symmetric in any axis.
+inline indexed_triangle_set bracket()
+{
+    indexed_triangle_set part = box({ 10., 5., 0. }, { 70., 45., 12. }) + box({ 10., 5., 6. }, { 22., 45., 30. });
+    part = part + moved(its_make_cylinder(5., 10., PI / 24.), Vec3d(50., 30., 8.));
+    return part - moved(its_make_cylinder(3., 40., PI / 18.), Vec3d(35., 18., -5.));
+}
+
+inline indexed_triangle_set make_shape(int kind)
+{
+    switch (kind % 5) {
+    case 0: return box({ 0., 0., 0. }, { 40., 30., 20. });
+    case 1: return moved(its_make_cylinder(14., 35., PI / 30.), Vec3d(-20., 8., 3.));
+    case 2: return moved(its_make_sphere(17., PI / 20.), Vec3d(5., 100., 40.));
+    case 3: return bracket();
+    default: return box({ -30., -20., 5. }, { 30., 20., 35. }) - box({ -10., -30., 15. }, { 10., 30., 50. });
+    }
+}
+
+// ---- Matrices
+inline Transform3d plane_at(const Vec3d &point, const Transform3d &rotation) { return Geometry::translation_transform(point) * rotation; }
+inline Transform3d rotation_to(const Vec3d &normal)
+{
+    Transform3d t = Transform3d::Identity();
+    t.linear() = Eigen::Quaterniond::FromTwoVectors(Vec3d::UnitZ(), normal).toRotationMatrix();
+    return t;
+}
+inline Transform3d scaling(const Vec3d &s)
+{
+    Transform3d t = Transform3d::Identity();
+    t.linear() = s.asDiagonal();
+    return t;
+}
+inline Transform3d without_offset(Transform3d t) { t.translation().setZero(); return t; }
+
+inline bool is_solid(const ModelVolume &v) { return v.is_model_part() && !v.cut_info.is_connector && !v.mesh().empty(); }
+
+inline std::vector<Vec3d> mapped_vertices(const indexed_triangle_set &its, const Transform3d &t)
+{
+    std::vector<char> used(its.vertices.size(), 0);
+    for (const auto &f : its.indices)
+        used[f[0]] = used[f[1]] = used[f[2]] = 1;
+    std::vector<Vec3d> out;
+    for (size_t i = 0; i < used.size(); ++i)
+        if (used[i])
+            out.emplace_back(t * its.vertices[i].cast<double>());
+    return out;
+}
+
+// Nearest vertex lookup over a sorted x coordinate.
+struct PointSet
+{
+    std::vector<Vec3d> points;
+    explicit PointSet(std::vector<Vec3d> p) : points(std::move(p))
+    {
+        std::sort(points.begin(), points.end(), [](const Vec3d &a, const Vec3d &b) { return a.x() < b.x(); });
+    }
+    double distance(const Vec3d &p) const
+    {
+        double best = std::numeric_limits<double>::infinity();
+        auto   mid  = std::lower_bound(points.begin(), points.end(), p.x(), [](const Vec3d &a, double x) { return a.x() < x; });
+        for (auto it = mid; it != points.end() && it->x() - p.x() < best; ++it)
+            best = std::min(best, (*it - p).norm());
+        for (auto it = mid; it != points.begin() && p.x() - std::prev(it)->x() < best; --it)
+            best = std::min(best, (*std::prev(it) - p).norm());
+        return best;
+    }
+};
+
+// Largest distance from a vertex of one mesh to the nearest vertex of the other, both ways.
+inline double vertex_set_deviation(const indexed_triangle_set &a, const indexed_triangle_set &b)
+{
+    const std::vector<Vec3d> pa = mapped_vertices(a, Transform3d::Identity()), pb = mapped_vertices(b, Transform3d::Identity());
+    if (pa.empty() || pb.empty())
+        return pa.empty() == pb.empty() ? 0. : std::numeric_limits<double>::infinity();
+    const PointSet sa(pa), sb(pb);
+    double         dev = 0.;
+    for (const Vec3d &p : pa) dev = std::max(dev, sb.distance(p));
+    for (const Vec3d &p : pb) dev = std::max(dev, sa.distance(p));
+    return dev;
+}
+
+// ---- A project: live objects, the journal, and the source files.
+struct Project
+{
+    Model              model;
+    CutRecipe::Journal journal;
+    CutRecipe::Sources sources;
+
+    // Like an import: the mesh is centered and source.mesh_offset holds the shift.
+    ModelObject *import(const std::string &name, const std::vector<indexed_triangle_set> &solids)
+    {
+        ModelObject *object = model.add_object();
+        object->name = name;
+        for (size_t i = 0; i < solids.size(); ++i) {
+            ModelVolume *v = object->add_volume(TriangleMesh(solids[i]));
+            v->name        = name + "#" + std::to_string(i);
+            sources[v->name] = solids[i];
+        }
+        object->add_instance();
+        return object;
+    }
+
+    // Runs the upstream cut and replaces the object with the results, as
+    // Plater::apply_cut_object_to_model() does. `op` receives the index of the recorded cut.
+    std::vector<ModelObject *> cut(ModelObject *object, const CutRecipe::CutCall &call, int &op)
+    {
+        Cut cut(object, call.instance, call.C, call.attributes);
+        cut.set_offset_for_two_part = true;
+        const ModelObjectPtrs &results = call.groove ? cut.perform_with_groove(*call.groove, call.rotation_m) : cut.perform_with_plane();
+        ModelObjectPtrs live;
+        for (const ModelObject *r : results)
+            live.push_back(model.add_object(*r));
+        op = CutRecipe::record(journal, *object, call, live, sources);
+        model.delete_object(object);
+        return live;
+    }
+
+    static size_t solids(const std::vector<ModelObject *> &objects)
+    {
+        size_t n = 0;
+        for (const ModelObject *o : objects)
+            for (const ModelVolume *v : o->volumes)
+                n += is_solid(*v);
+        return n;
+    }
+};
+
+// Mirror of GLGizmoAdvancedCut::apply_connectors_in_model(), which is not reachable without the GUI.
+// Input positions are on the plane, in the frame of the cut matrix.
+inline void prepare_connectors(ModelObject &object, const std::vector<CutRecipe::ConnectorDef> &defs, const Transform3d &C)
+{
+    const Transform3d rotation = without_offset(C);
+    for (const CutRecipe::ConnectorDef &d : defs) {
+        const CutConnectorAttributes attributes { CutConnectorType(d.type), CutConnectorStyle(d.style), CutConnectorShape(d.shape) };
+        CutConnector c(d.pos, rotation, float(d.radius), float(d.height), float(d.radius_tolerance), float(d.height_tolerance), attributes);
+        if (attributes.type == CutConnectorType::Dowel) {
+            if (attributes.style == CutConnectorStyle::Prizm)
+                c.height *= 2;
+        } else
+            c.pos += rotation * Vec3d::UnitZ() * 0.5 * double(c.height);
+        object.cut_connectors.push_back(c);
+    }
+    object.apply_cut_connectors("Connector");
+}
+
+inline CutRecipe::ConnectorDef connector(CutConnectorType type, const Vec3d &pos, double radius, double height, double tolerance)
+{
+    CutRecipe::ConnectorDef d;
+    d.type             = int(type);
+    d.style            = int(CutConnectorStyle::Prizm);
+    d.shape            = int(CutConnectorShape::Circle);
+    d.pos              = pos;
+    d.radius           = radius;
+    d.height           = height;
+    d.radius_tolerance = d.height_tolerance = tolerance;
+    return d;
+}
+
+struct LivePiece { ModelObject *object; ModelVolume *volume; int op, output; };
+
+// Every live solid that the journal knows, found by guid.
+inline std::vector<LivePiece> live_pieces(const Project &project)
+{
+    std::vector<LivePiece> out;
+    for (ModelObject *o : project.model.objects)
+        for (ModelVolume *v : o->volumes)
+            if (is_solid(*v))
+                for (int k = 0; k < int(project.journal.ops.size()); ++k)
+                    for (int i = 0; i < int(project.journal.ops[k].outputs.size()); ++i)
+                        if (project.journal.ops[k].outputs[i].guid == v->part_guid())
+                            out.push_back({ o, v, k, i });
+    return out;
+}
+
+} // namespace CutRecipeTest
+
+#endif
