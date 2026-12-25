@@ -896,17 +896,8 @@ std::shared_ptr<const void> record_for_undo(Model &model)
 void restore_record(Model &model, const std::shared_ptr<const void> &state)
 {
     try {
-        auto       record = [&model] {
-            const Recut::Journal *journal = journal_of(model);
-            return std::make_pair(journal ? model.model_info->metadata_items[Recut::MetadataKey] : std::string(), Recut::read_link_file(model));
-        };
-        const auto before = record();
         if (!Recut::restore_project_state(model, static_cast<const Recut::ProjectState *>(state.get())))
             BOOST_LOG_TRIVIAL(error) << "onslicer: undo could not put back all files";
-        // This step may have changed meshes, see SceneUpdate::finish().
-        if (record() != before)
-            for (ModelObject *object : model.objects)
-                Slic3r::save_object_mesh(*object);
     } catch (const std::exception &e) {
         BOOST_LOG_TRIVIAL(error) << "onslicer: undo could not put back the record: " << e.what();
     }
