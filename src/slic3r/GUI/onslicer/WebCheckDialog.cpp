@@ -1,0 +1,121 @@
+#include "WebCheckDialog.hpp"
+
+#include <boost/log/trivial.hpp>
+
+#include <wx/sizer.h>
+#include <wx/stattext.h>
+#include <wx/webview.h>
+
+#include "slic3r/GUI/GUI_App.hpp"
+#include "slic3r/GUI/I18N.hpp"
+#include "slic3r/GUI/Widgets/WebView.hpp"
+
+#include "WebCookies.hpp"
+#include "onslicer/shell/Bridge.hpp"
+
+namespace Slic3r { namespace GUI { namespace Onslicer {
+
+static const char *const SITE = "onshape.com";
+
+WebCheckDialog::WebCheckDialog(wxWindow *parent, const std::string &url, const std::string &cookie, Done done)
+    : wxDialog(parent, wxID_ANY, "Onshape", wxDefaultPosition, wxDefaultSize, wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER)
+    , m_url(wxString::FromUTF8(url))
+    , m_cookie(cookie)
+    , m_done(std::move(done))
+    , m_timer(this)
+{
+    auto *sizer = new wxBoxSizer(wxVERTICAL);
+    auto *text  = new wxStaticText(this, wxID_ANY, _L("Onshape wants to check that you are a person. Please answer the check on this page. The window closes by itself afterwards."));
+    text->Wrap(FromDIP(760));
+    sizer->Add(text, 0, wxALL, FromDIP(12));
+    m_address = new wxStaticText(this, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END | wxST_NO_AUTORESIZE);
+    sizer->Add(m_address, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(12));
+    m_browser = WebView::CreateWebView(this, "about:blank", "OnshapeCheck");
+    if (m_browser != nullptr) {
+        sizer->Add(m_browser, 1, wxEXPAND);
+        m_browser->Bind(wxEVT_WEBVIEW_NEWWINDOW, [](wxWebViewEvent &event) { event.Veto(); });
+        // The window stays on pages of Onshape. This event is for the page itself. NAVIGATING comes on macOS also for the
+        // frames in it, with nothing to tell them apart, and the check may use frames of another site.
+        m_browser->Bind(wxEVT_WEBVIEW_NAVIGATED, [this](wxWebViewEvent &) { on_page(); });
+        // Only now is the web view there on Windows, and with it the cookies.
+        m_browser->Bind(wxEVT_WEBVIEW_LOADED, [this](wxWebViewEvent &) { begin(); });
+    }
+    SetSizer(sizer);
+    SetSize(FromDIP(wxSize(800, 700)));
+    CentreOnParent();
+
+    Bind(wxEVT_CLOSE_WINDOW, [this](wxCloseEvent &) { finish({}); });
+    Bind(wxEVT_TIMER, [this](wxTimerEvent &) { look(); });
+
+    m_timer.Start(1000);
+}
+
+// Loads the check, once the empty first page is there.
+void WebCheckDialog::begin()
+{
+    if (m_begun)
+        return;
+    m_begun = true;
+    // A cookie from an earlier check is no longer good enough, otherwise this window would not be here.
+    std::weak_ptr<bool> alive = m_alive;
+    delete_cookie(m_browser, m_cookie, SITE, [this, alive] {
+        if (alive.expired() || m_browser == nullptr)
+            return;
+        WebView::LoadUrl(m_browser, m_url);
+        m_loading = true;
+    });
+}
+
+void WebCheckDialog::on_page()
+{
+    const wxString url = m_browser->GetCurrentURL();
+    if (url.empty() || url.StartsWith("about:"))
+        return;
+    if (!::Onslicer::is_onshape_page(into_u8(url))) {
+        BOOST_LOG_TRIVIAL(warning) << "onslicer: the check left the pages of Onshape";
+        std::weak_ptr<bool> alive = m_alive;
+        // Not from inside the web view's own event. Back to the check, but not for ever.
+        wxGetApp().CallAfter([this, alive] {
+            if (alive.expired())
+                return;
+            if (++m_strayed > 3)
+                finish({});
+            else
+                WebView::LoadUrl(m_browser, m_url);
+        });
+        return;
+    }
+    // Without what follows the ?, which is long and says nothing.
+    m_address->SetLabelText(url.BeforeFirst('?').BeforeFirst('#'));
+}
+
+WebCheckDialog::~WebCheckDialog() { m_timer.Stop(); }
+
+void WebCheckDialog::look()
+{
+    if (!m_loading) {
+        if (++m_waited >= 5) // the first page never reported that it is there
+            begin();
+        return;
+    }
+    std::weak_ptr<bool> alive = m_alive;
+    read_cookie(m_browser, m_cookie, SITE, [this, alive](const std::string &value) {
+        if (!alive.expired() && !value.empty())
+            finish(value);
+    });
+}
+
+void WebCheckDialog::finish(const std::string &value)
+{
+    if (!m_done)
+        return;
+    m_timer.Stop();
+    const Done        done       = std::move(m_done);
+    const std::string user_agent = m_browser == nullptr ? std::string() : into_u8(m_browser->GetUserAgent());
+    m_done          = nullptr;
+    Hide();
+    Destroy();
+    done(value, user_agent);
+}
+
+}}} // namespace Slic3r::GUI::Onslicer

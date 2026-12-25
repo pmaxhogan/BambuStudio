@@ -1,2 +1,6 @@
 add_subdirectory(project)
 add_subdirectory(recut)
+add_subdirectory(shell)
+add_subdirectory(handoff)
+add_subdirectory(update)
+add_subdirectory(model)

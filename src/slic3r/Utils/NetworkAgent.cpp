@@ -8,6 +8,7 @@
 
 #include <boost/nowide/convert.hpp>
 #include "libslic3r/Utils.hpp"
+#include "onslicer/handoff/NoPrint.hpp" // fork code
 #include "slic3r/Utils/BBLUtil.hpp"
 #include "NetworkAgent.hpp"
 
@@ -1219,6 +1220,7 @@ int NetworkAgent::set_user_selected_machine(std::string dev_id)
 
 int NetworkAgent::start_print(PrintParams params, OnUpdateStatusFn update_fn, WasCancelledFn cancel_fn, OnWaitFn wait_fn)
 {
+    if (Onslicer::refuse_print("start_print")) return BAMBU_NETWORK_ERR_INVALID_HANDLE; // fork code
     int ret = 0;
     if (network_agent && start_print_ptr) {
         ret = start_print_ptr(network_agent, params, update_fn, cancel_fn, wait_fn);
@@ -1230,6 +1232,7 @@ int NetworkAgent::start_print(PrintParams params, OnUpdateStatusFn update_fn, Wa
 
 int NetworkAgent::start_print_queue_task(PrintQueueTaskParams params, OnUpdateStatusFn update_fn, WasCancelledFn cancel_fn, OnWaitFn wait_fn)
 {
+    if (Onslicer::refuse_print("start_print_queue_task")) return BAMBU_NETWORK_ERR_INVALID_HANDLE; // fork code
     if (!network_agent || !start_print_queue_task_ptr)
         return BAMBU_NETWORK_ERR_INVALID_HANDLE;
     return start_print_queue_task_ptr(network_agent, std::move(params), update_fn, cancel_fn, wait_fn);
@@ -1237,6 +1240,7 @@ int NetworkAgent::start_print_queue_task(PrintQueueTaskParams params, OnUpdateSt
 
 int NetworkAgent::upload_print_queue_content(PrintParams params, OnUpdateStatusFn update_fn, WasCancelledFn cancel_fn, std::string* response_body)
 {
+    if (Onslicer::refuse_print("upload_print_queue_content")) return BAMBU_NETWORK_ERR_INVALID_HANDLE; // fork code
     if (!network_agent || !upload_print_queue_content_ptr || !response_body)
         return BAMBU_NETWORK_ERR_INVALID_HANDLE;
     return upload_print_queue_content_ptr(network_agent, params, update_fn, cancel_fn, response_body);
@@ -1244,6 +1248,7 @@ int NetworkAgent::upload_print_queue_content(PrintParams params, OnUpdateStatusF
 
 int NetworkAgent::start_local_print_with_record(PrintParams params, OnUpdateStatusFn update_fn, WasCancelledFn cancel_fn, OnWaitFn wait_fn)
 {
+    if (Onslicer::refuse_print("start_local_print_with_record")) return BAMBU_NETWORK_ERR_INVALID_HANDLE; // fork code
     int ret = 0;
     if (network_agent && start_local_print_with_record_ptr) {
         ret = start_local_print_with_record_ptr(network_agent, params, update_fn, cancel_fn, wait_fn);
@@ -1255,6 +1260,7 @@ int NetworkAgent::start_local_print_with_record(PrintParams params, OnUpdateStat
 
 int NetworkAgent::start_send_gcode_to_sdcard(PrintParams params, OnUpdateStatusFn update_fn, WasCancelledFn cancel_fn, OnWaitFn wait_fn)
 {
+    if (Onslicer::refuse_upload("start_send_gcode_to_sdcard", params.project_name, bool(update_fn))) return BAMBU_NETWORK_ERR_INVALID_HANDLE; // fork code
     int ret = 0;
     if (network_agent && start_send_gcode_to_sdcard_ptr) {
         ret = start_send_gcode_to_sdcard_ptr(network_agent, params, update_fn, cancel_fn, wait_fn);
@@ -1266,6 +1272,7 @@ int NetworkAgent::start_send_gcode_to_sdcard(PrintParams params, OnUpdateStatusF
 
 int NetworkAgent::start_local_print(PrintParams params, OnUpdateStatusFn update_fn, WasCancelledFn cancel_fn)
 {
+    if (Onslicer::refuse_print("start_local_print")) return BAMBU_NETWORK_ERR_INVALID_HANDLE; // fork code
     int ret = BAMBU_NETWORK_ERR_INVALID_HANDLE;
     if (network_agent && start_local_print_ptr) {
         ret = start_local_print_ptr(network_agent, params, update_fn, cancel_fn);
@@ -1280,6 +1287,7 @@ int NetworkAgent::start_local_print(PrintParams params, OnUpdateStatusFn update_
 
 int NetworkAgent::start_sdcard_print(PrintParams params, OnUpdateStatusFn update_fn, WasCancelledFn cancel_fn)
 {
+    if (Onslicer::refuse_print("start_sdcard_print")) return BAMBU_NETWORK_ERR_INVALID_HANDLE; // fork code
     int ret = 0;
     if (network_agent && start_sdcard_print_ptr) {
         ret = start_sdcard_print_ptr(network_agent, params, update_fn, cancel_fn);

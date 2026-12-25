@@ -362,3 +362,5 @@ else ()
         install(DIRECTORY "${_bbl_dsym_install}" DESTINATION "${CMAKE_INSTALL_BINDIR}")
     endif ()
 endif ()
+
+include(${CMAKE_SOURCE_DIR}/onslicer/update/app.cmake) # fork code

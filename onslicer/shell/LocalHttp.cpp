@@ -1,0 +1,55 @@
+#include "LocalHttp.hpp"
+
+#include <boost/asio/io_context.hpp>
+#include <boost/beast/core.hpp>
+#include <boost/beast/http.hpp>
+
+namespace Onslicer {
+
+int local_http(unsigned short port, const std::string &method, const std::string &target, const std::string &token,
+               const std::string &json_body, std::chrono::milliseconds timeout, std::string &reply, const std::string &challenge)
+{
+    namespace beast = boost::beast;
+    namespace http  = beast::http;
+    using tcp       = boost::asio::ip::tcp;
+
+    boost::asio::io_context           context;
+    beast::tcp_stream                 stream(context);
+    beast::flat_buffer                buffer;
+    http::request<http::string_body>  request;
+    http::response<http::string_body> response;
+    bool                              done = false;
+
+    request.version(11);
+    request.method_string(method);
+    request.target(target);
+    request.set(http::field::host, "127.0.0.1:" + std::to_string(port));
+    if (!token.empty())
+        request.set(http::field::authorization, "Bearer " + token);
+    if (!challenge.empty())
+        request.set("X-Onslicer-Challenge", challenge);
+    request.set(http::field::connection, "close");
+    if (!json_body.empty()) {
+        request.set(http::field::content_type, "application/json");
+        request.body() = json_body;
+    }
+    request.prepare_payload();
+
+    stream.expires_after(timeout);
+    stream.async_connect(tcp::endpoint(boost::asio::ip::address_v4::loopback(), port), [&](beast::error_code error) {
+        if (error)
+            return;
+        http::async_write(stream, request, [&](beast::error_code error, size_t) {
+            if (error)
+                return;
+            http::async_read(stream, buffer, response, [&](beast::error_code error, size_t) { done = !error; });
+        });
+    });
+    context.run();
+    if (!done)
+        return 0;
+    reply = response.body();
+    return int(response.result_int());
+}
+
+} // namespace Onslicer

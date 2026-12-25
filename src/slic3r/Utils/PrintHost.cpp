@@ -3,6 +3,7 @@
 #include <vector>
 #include <thread>
 #include <exception>
+#include "onslicer/handoff/NoPrint.hpp" // fork code
 #include <boost/optional.hpp>
 #include <boost/filesystem.hpp>
 
@@ -277,6 +278,7 @@ void PrintHostJobQueue::priv::perform_job(PrintHostJob the_job)
 
 void PrintHostJobQueue::enqueue(PrintHostJob job)
 {
+    if (Onslicer::refuse_print("PrintHostJobQueue::enqueue")) return; // fork code
     // Create the dialog before the upload thread runs. The worker only posts to it.
     if (PrintHostQueueDialog *dlg = p->ensure_dialog())
         dlg->append_job(job);

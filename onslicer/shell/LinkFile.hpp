@@ -1,0 +1,27 @@
+#ifndef ONSLICER_LINK_FILE_HPP
+#define ONSLICER_LINK_FILE_HPP
+
+// Reads the link data that a linked project carries as Auxiliaries/Onshape/link.json.
+
+#include <functional>
+#include <string>
+#include <vector>
+
+#include <boost/filesystem/path.hpp>
+
+namespace Onslicer {
+
+// Where it is in the folder with the auxiliary files of an open project.
+boost::filesystem::path link_file(const boost::filesystem::path &auxiliaries);
+
+// The id of the project, or an empty text when there is no link data that this version knows. Never throws.
+std::string read_project_id(const boost::filesystem::path &link_file);
+
+// For parts that are added again after the user deleted them: takes out each link that asks Onshape for the same as one of
+// these new entries for links[] (the same request_key) and has no part any more. Two links for the same thing are fine as
+// long as both have parts. True when the file changed. A file that this version does not know, or cannot write, stays.
+bool drop_replaced_links(const boost::filesystem::path &link_file, const std::vector<std::string> &new_entries, const std::function<bool(const std::string &link_id)> &has_part);
+
+} // namespace Onslicer
+
+#endif

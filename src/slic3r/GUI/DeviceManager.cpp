@@ -1,5 +1,6 @@
 #include "libslic3r/libslic3r.h"
 #include "DeviceManager.hpp"
+#include "onslicer/handoff/NoPrint.hpp" // fork code
 #include "libslic3r/Time.hpp"
 #include "libslic3r/Thread.hpp"
 #include "slic3r/Utils/BBLUtil.hpp"
@@ -1952,6 +1953,7 @@ int MachineObject::command_ams_drying_stop()
 
 int MachineObject::command_start_extrusion_cali(int tray_index, int nozzle_temp, int bed_temp, float max_volumetric_speed, std::string setting_id)
 {
+    if (Slic3r::Onslicer::refuse_print("command_start_extrusion_cali")) return -1; // fork code
     BOOST_LOG_TRIVIAL(trace) << "extrusion_cali: " << KV(log_key::tray_id, tray_index) << "nozzle_temp = " << nozzle_temp << ", bed_temp = "
                              << bed_temp << ", max_volumetric_speed = " << max_volumetric_speed;
 
@@ -2100,6 +2102,7 @@ int MachineObject::command_start_calibration(bool vibration, bool bed_leveling, 
 
 int MachineObject::command_start_pa_calibration(const X1CCalibInfos &pa_data, int mode)
 {
+    if (Slic3r::Onslicer::refuse_print("command_start_pa_calibration")) return -1; // fork code
     CNumericLocalesSetter locales_setter;
 
     json j;
@@ -2265,6 +2268,7 @@ int MachineObject::commnad_select_pa_calibration(const PACalibIndexInfo& pa_cali
 
 int MachineObject::command_start_flow_ratio_calibration(const X1CCalibInfos& calib_data)
 {
+    if (Slic3r::Onslicer::refuse_print("command_start_flow_ratio_calibration")) return -1; // fork code
     CNumericLocalesSetter locales_setter;
 
     if (calib_data.calib_datas.size() > 0) {

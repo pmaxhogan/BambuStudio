@@ -2,6 +2,7 @@
 #include "../GUI/I18N.hpp"
 #include "../GUI/GUI_App.hpp"
 #include "../GUI/DeviceManager.hpp"
+#include "slic3r/GUI/onslicer/HandoffActions.hpp" // fork code
 #include "../GUI/Jobs/ProgressIndicator.hpp"
 #include "../GUI/PartPlate.hpp"
 #include "../GUI/GLCanvas3D.hpp"
@@ -729,6 +730,7 @@ std::array<Vec3d, 4> get_cut_plane_points(const BoundingBoxf3 &bbox, const doubl
 
 void CalibUtils::calib_PA(const X1CCalibInfos& calib_infos, int mode, wxString& error_message)
 {
+    if (GUI::Onslicer::no_print(error_message)) return; // fork code
     DeviceManager *dev = Slic3r::GUI::wxGetApp().getDeviceManager();
     if (!dev)
         return;
@@ -847,6 +849,7 @@ void CalibUtils::delete_PA_calib_result(const PACalibIndexInfo& pa_calib_info)
 
 void CalibUtils::calib_flowrate_X1C(const X1CCalibInfos& calib_infos, wxString& error_message)
 {
+    if (GUI::Onslicer::no_print(error_message)) return; // fork code
     DeviceManager *dev = Slic3r::GUI::wxGetApp().getDeviceManager();
     if (!dev)
         return;
@@ -2400,6 +2403,7 @@ bool CalibUtils::process_and_store_3mf(Model *model, const DynamicPrintConfig &f
 
 void CalibUtils::send_to_print(const CalibInfo &calib_info, wxString &error_message, int flow_ratio_mode)
 {
+    if (GUI::Onslicer::no_print(error_message)) return; // fork code
     {  // before send
         json j;
         j["print"]["cali_mode"]       = calib_info.params.mode;
@@ -2535,6 +2539,7 @@ void CalibUtils::send_to_print(const CalibInfo &calib_info, wxString &error_mess
 
 void CalibUtils::send_to_print(const std::vector<CalibInfo> &calib_infos, wxString &error_message, int flow_ratio_mode)
 {
+    if (GUI::Onslicer::no_print(error_message)) return; // fork code
     if (calib_infos.empty()) {
         BOOST_LOG_TRIVIAL(error) << "calib_infos is empty, abort sending calibration job";
         error_message = _L("Please select filament to calibrate.");
