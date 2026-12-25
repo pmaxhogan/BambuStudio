@@ -879,12 +879,12 @@ TEST_CASE("A body is gone and another one is new, by the link", "[recut][links][
     SplitElsewhere    s(GENERATE(SplitElsewhere::How::Parts, SplitElsewhere::How::Objects));
     const bool        near_it = GENERATE(true, false); // where the old one was
     const std::string before  = s.state();
-    const auto        now     = box({ 0., 0., 0. }, { 60., 40., 20. }) + box({ 70., 0., 0. }, { 90., 20., 30. }) + (near_it ? box({ 76., 34., 0. }, { 110., 80., 35. }) : box({ 0., 100., 0. }, { 34., 146., 35. }));
+    const auto        now     = box({ 0., 0., 0. }, { 60., 40., 20. }) + box({ 70., 0., 0. }, { 90., 20., 30. }) + (near_it ? box({ 62., 21., 0. }, { 96., 55., 16. }) : box({ 0., 100., 0. }, { 34., 134., 16. }));
     CR::LinkResult    r       = s.update(now);
     INFO(r.message);
     CHECK(r.status == LinkStatus::NeedsDecision);
     CHECK(r.decision == "unsure");
-    CHECK(r.message.find("c.stl_3: The new file has no body like this one, but another one: 12.0 x 10.0 x 9.0 mm before, 34.0 x 46.0 x 35.0 mm now") != std::string::npos);
+    CHECK(r.message.find("c.stl_3: The new file has no body like this one, but another one: 12.0 x 10.0 x 9.0 mm before, 34.0 x 34.0 x 16.0 mm now") != std::string::npos);
     CHECK(r.message.find("delete the old one") != std::string::npos);
     CHECK(s.state() == before);
     s.unsure = CR::WhenUnsure::Skip;
@@ -895,7 +895,7 @@ TEST_CASE("A body is gone and another one is new, by the link", "[recut][links][
     INFO(r.message);
     if (near_it) {
         CHECK(r.status == LinkStatus::Updated);
-        CHECK(height(*s.parts[2]) == Approx(35.));
+        CHECK(height(*s.parts[2]) == Approx(16.));
         CHECK(r.pieces == 3);
     } else {
         CHECK(r.status == LinkStatus::Declined);

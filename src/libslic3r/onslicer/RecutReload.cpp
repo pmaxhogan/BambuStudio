@@ -496,6 +496,11 @@ static std::string from_elsewhere(const UsedFiles &files)
     return list(lines, 8);
 }
 
+static std::string about_replaced(const RefreshPlan &plan)
+{
+    return plan.replaced.empty() ? "" : "\n\nIf it is the same part after a large change, it gets the new shape. If they are different parts, change nothing here, delete the old one, and reload again.";
+}
+
 Question question(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles &files)
 {
     Question          out;
@@ -512,8 +517,7 @@ Question question(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles
         const bool same  = std::all_of(plan.findings.begin(), plan.findings.end(), [](const Finding &f) { return f.reason == Reason::BodyReplaced || f.level != Level::Ask; });
         out.ask          = where ? Ask::Choose : same ? Ask::Replace : Ask::Override;
         out.text += list(findings_of(plan, recipe, Level::Warn), 5) + pieces_of(plan);
-        if (out.ask == Ask::Replace)
-            out.text += "\n\nIf it is the same part after a large change, it gets the new shape. If they are different parts, choose No, delete the old one, and reload again.";
+        out.text += about_replaced(plan);
     }
     else if (plan.pieces.empty())
         out.ask = plan.has(Reason::Unchanged) ? Ask::Unchanged : Ask::Nothing;
@@ -567,7 +571,7 @@ Choice choice(const RefreshPlan &keep, const RefreshPlan &follow, const Recipe &
         for (Level level : { Level::Ask, Level::Warn })
             for (std::string &line : findings_of(plan, recipe, level, Reason::PartMoved))
                 lines.push_back(std::move(line));
-        return list(lines, 5) + pieces_of(plan);
+        return list(lines, 5) + pieces_of(plan) + about_replaced(plan);
     };
     out.keep   = text(keep);
     out.follow = text(follow);

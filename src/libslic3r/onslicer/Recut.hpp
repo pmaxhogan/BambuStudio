@@ -430,7 +430,7 @@ struct ReplacedBody                                             // of a piece, w
 {
     int   op { -1 }, output { -1 };
     Vec3d size_old { Vec3d::Zero() }, size_new { Vec3d::Zero() };
-    bool  likely { false };                                     // the new one is where the old one was, at least partly
+    bool  likely { false };                                     // each box holds the middle of the other. No limit from data
 };
 struct NewBody
 {
