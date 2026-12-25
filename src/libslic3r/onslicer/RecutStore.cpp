@@ -1,9 +1,11 @@
 #include "RecutStore.hpp"
 #include "RecutDetail.hpp"
 #include "RecutLinks.hpp"
+#include "RecutReload.hpp"
 
 #include "libslic3r/Model.hpp"
 
+#include <boost/algorithm/string/case_conv.hpp>
 #include <boost/filesystem.hpp>
 #include <boost/log/trivial.hpp>
 #include <boost/nowide/fstream.hpp>
@@ -101,6 +103,16 @@ static std::optional<std::set<std::string>> named_by(const std::optional<std::st
     return out;
 }
 
+static std::vector<std::string> files_in(Model &model, const std::string &folder)
+{
+    boost::system::error_code ec;
+    std::vector<std::string>  out;
+    for (fs::directory_iterator it(in_project(model, folder), ec), end; !ec && it != end; it.increment(ec))
+        if (boost::system::error_code no; fs::is_regular_file(it->path(), no))
+            out.push_back(it->path().filename().string());
+    return out;
+}
+
 static std::optional<std::string> record_of(const Model &model)
 {
     if (model.model_info)
@@ -119,7 +131,8 @@ std::shared_ptr<const ProjectState> project_state(Model &model)
     static std::map<std::string, std::optional<Stamp>> last_stamps;
 
     std::optional<std::string> record = record_of(model), links = read_link_file(model);
-    if (!record && !links)
+    const std::vector<std::string> stored = files_in(model, LinkSources); // also those of parts without a link
+    if (!record && !links && stored.empty())
         return {};
     const std::string                         folder = model.get_auxiliary_file_temp_path();
     const std::shared_ptr<const ProjectState> before = last_folder == folder ? last.lock() : nullptr;
@@ -137,6 +150,8 @@ std::shared_ptr<const ProjectState> project_state(Model &model)
         for (const std::string &name : named_by(links).value_or(std::set<std::string>()))
             stamps[name];
     }
+    for (const std::string &name : stored)
+        stamps[std::string(LinkSources) + "/" + name];
     for (auto &[name, stamp] : stamps)
         stamp = stamp_of(in_project(model, name));
     if (same_text && stamps == last_stamps)
@@ -193,32 +208,48 @@ bool restore_project_state(Model &model, const ProjectState *state)
 
 // ---- Saving --------------------------------------------------------------------------------
 
-static size_t remove_others(const fs::path &folder, const std::set<std::string> &keep)
+template<class Keep> static size_t remove_others(Model &model, const std::string &folder, Keep keep)
 {
-    boost::system::error_code ec;
-    std::vector<fs::path>     found;
-    for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec))
-        if (fs::is_regular_file(it->path(), ec) && keep.count(it->path().filename().string()) == 0)
-            found.push_back(it->path());
     size_t removed = 0;
-    for (const fs::path &path : found)
-        removed += fs::remove(path, ec) ? 1 : 0;
+    for (const std::string &name : files_in(model, folder))
+        if (boost::system::error_code ec; !keep(name))
+            removed += fs::remove(in_project(model, folder + "/" + name), ec) ? 1 : 0;
     return removed;
+}
+
+// onslicer-cli stores the mesh file of a part without a link too, under its own name.
+static std::set<std::string> names_without_link(const Model &model, const Journal &journal, const std::string &links)
+{
+    std::set<const ModelVolume *> linked;
+    const json                    data = json::parse(links, nullptr, false);
+    if (data.is_object() && data.contains("links"))
+        for (const json &link : data["links"])
+            if (link.is_object() && link.contains("id") && link["id"].is_string())
+                for (const LinkedVolume &v : find_link(model, journal, links, link["id"].get<std::string>()))
+                    linked.insert(model.objects[v.object]->volumes[v.volume]);
+    std::set<std::string> out;
+    for (const ModelObject *object : model.objects)
+        for (const ModelVolume *volume : object->volumes)
+            if (linked.count(volume) == 0)
+                for (const std::string &name : { volume->name, source_name(volume->source.input_file) })
+                    if (!name.empty())
+                        out.insert(boost::algorithm::to_lower_copy(name));
+    return out;
 }
 
 size_t remove_unneeded_files(Model &model)
 {
-    size_t removed = 0;
+    const std::optional<std::string>           record  = record_of(model), links = read_link_file(model);
+    const std::optional<Journal>               journal = record ? from_json(*record) : std::optional<Journal>(Journal());
+    const std::optional<std::set<std::string>> named   = named_by(links);
+    size_t                                     removed = 0;
     // What cannot be read may come from a newer version, which knows what it needs.
-    if (const std::optional<std::set<std::string>> named = named_by(read_link_file(model))) {
-        std::set<std::string> keep;
-        for (const std::string &name : *named)
-            keep.insert(fs::path(name).filename().string());
-        removed += remove_others(in_project(model, LinkSources), keep);
+    if (journal && named && !files_in(model, LinkSources).empty()) {
+        const std::set<std::string> parts = names_without_link(model, *journal, links.value_or(""));
+        removed += remove_others(model, LinkSources, [&](const std::string &name) {
+            return named->count(std::string(LinkSources) + "/" + name) != 0 || parts.count(boost::algorithm::to_lower_copy(name)) != 0;
+        });
     }
-
-    const std::optional<std::string> record  = record_of(model);
-    const std::optional<Journal>     journal = record ? from_json(*record) : std::optional<Journal>(Journal());
     if (!journal)
         return removed;
     std::set<std::string> keep;
@@ -236,7 +267,7 @@ size_t remove_unneeded_files(Model &model)
                     const Solid &solid = journal->solids[root_solid(*journal, m.op, m.output)];
                     keep.insert(fs::path(solid_file(solid.versions[journal->ops[m.op].outputs[m.output].gens[m.generation].version].id)).filename().string());
                 }
-    return removed + remove_others(in_project(model, SidecarFolder), keep);
+    return removed + remove_others(model, SidecarFolder, [&keep](const std::string &name) { return keep.count(name) != 0; });
 }
 
 }} // namespace Slic3r::Recut
