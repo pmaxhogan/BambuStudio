@@ -11,5 +11,6 @@ list(APPEND lisbslic3r_sources
     onslicer/RecutReload.hpp
     onslicer/RecutSignals.cpp
     onslicer/RecutSource.cpp
+    onslicer/RecutSplit.cpp
     onslicer/RecutText.cpp
 )

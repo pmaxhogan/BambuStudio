@@ -22,6 +22,8 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <array>
+#include <set>
 #include <vector>
 
 namespace Slic3r { namespace Recut {
@@ -70,6 +72,14 @@ enum class Reason {
     SectionChanged,       // the cut face covers another area
     ShellCount,           // the piece has another number of separate bodies
     VolumeChanged,
+    // About the bodies of a part that was split
+    BodyGone,             // the body of a piece is no longer there; the piece stays as it is
+    BodyDivided,          // it became several bodies; the piece holds all of them
+    BodiesMerged,         // the bodies of two pieces became one
+    BodyAmbiguous,        // equal bodies moved, and nothing tells which is which
+    BodyMoved,            // it moved by `value` mm, others did not
+    BodyAdded,            // new bodies became parts next to the others, see RefreshPlan::new_bodies
+    BodyLeftOut,          // new bodies are not in the project, as the others are objects of their own
     ConnectorSticksOut,   // it no longer fits into the cut face and is removed from both pieces
     ConnectorNearEdge,
 };
@@ -169,11 +179,20 @@ struct Input
     int         op { -1 }, output { -1 };                         // the piece of an earlier cut, or -1
     Transform3d X { Transform3d::Identity() };                    // CAD, or OUT of the earlier cut -> OBJ
 };
+struct BodyMark                                                   // finds a body again in the same mesh
+{
+    Vec3d  center { Vec3d::Zero() };                              // of its bounding box
+    double area { 0. };                                           // negative for the surface of a void
+};
 struct Generation
 {
-    int         version { 0 };                                    // index in Solid::versions
-    Vec3d       c { Vec3d::Zero() };
-    Fingerprint fp;
+    int                   version { 0 };                          // index in Solid::versions
+    Vec3d                 c { Vec3d::Zero() };
+    Fingerprint           fp;
+    // Mode::Split only: the bodies of the input that the piece holds.
+    std::vector<BodyMark> bodies;
+    bool                  all { false };                          // all of them, whatever they are
+    bool                  gone { false };                         // none in this version: the piece shows an older one
 };
 struct Output
 {
@@ -186,6 +205,8 @@ struct Output
 enum class Mode {
     Planar,
     Groove,
+    // Split to parts or to objects. OUT is the frame of the input, so I0 and C are identity.
+    Split,
     Unsupported          // kept so that a refresh refuses with a reason instead of missing the piece
 };
 struct Op
@@ -263,6 +284,11 @@ struct RecordResult
 // `before` is the object as it was given to Cut, connectors included. `pieces` are the resulting objects that are
 // in the project now. Their volumes get a part guid. The cut is repeated at once and compared with the pieces.
 RecordResult record_cut(Recipe &recipe, const ModelObject &before, const CutCall &call, const ModelObjectPtrs &pieces, const SourceFiles &files, const Options &options = {});
+
+// After "split to parts", or "split to objects" of one part. `before` is a copy of the volume as it was, `pieces` are
+// the volumes that it became and get a part guid. When the parts of an object became objects of their own, each part
+// is a call with one piece. Only needed for parts that the recipe does not know: a recorded piece keeps its guid.
+RecordResult record_split(Recipe &recipe, const ModelVolume &before, const std::vector<ModelVolume *> &pieces, const SourceFiles &files, const Options &options = {});
 
 // The connectors of an object that is about to be cut, in the form CutCall wants. Call it before
 // add_connector_volumes() and before the gizmo prepares them.
@@ -345,6 +371,24 @@ struct PiecePlan
     Fingerprint          current;                               // of the mesh that will be replaced
     indexed_triangle_set mesh;                                  // the new piece, OUT frame
     PieceSignals         signals;
+    Vec3d                body_moved { Vec3d::Zero() };          // OUT frame, see Reason::BodyMoved
+    bool                 stay { false };                        // an object of its own does not follow its body
+};
+// Which bodies the piece of a split has now. Also for pieces that were cut again.
+struct SplitPlan
+{
+    int        op { -1 }, output { -1 };
+    Generation gen;                                             // without its version
+};
+struct NewBody
+{
+    int                  op { -1 };                             // the split
+    indexed_triangle_set mesh;                                  // OUT frame
+    std::vector<BodyMark> bodies;
+    std::string          name;
+    // A part of the same split, once per copy of the object: the new part is added to its object. None: left out.
+    std::vector<std::pair<ObjectID, ObjectID>> next_to;         // object, volume
+    int                  output { -1 }, generation { -1 };      // what those volumes show
 };
 struct SolidPlan
 {
@@ -379,6 +423,9 @@ struct RefreshPlan
     std::vector<PiecePlan> pieces;
     std::vector<ConnectorPlan>    connectors;
     std::vector<DroppedConnector> dropped;
+    std::vector<SplitPlan>        splits;
+    std::vector<NewBody>          new_bodies;
+    std::vector<std::array<int, 3>> kept;                       // op, output, generation of pieces whose body is gone
     std::string            journal;                             // the journal this was planned with
     bool has(Reason reason) const;
     bool can_apply() const { return level < Level::Ask && !pieces.empty(); }
@@ -412,13 +459,14 @@ struct ApplyResult
     bool                  ok { false };
     std::optional<Reason> error;
     std::vector<std::pair<size_t, size_t>> changed;             // (object index, volume index), as they were when planned
+    std::set<size_t>                       extended;            // objects that got new parts, at their end
 };
 // One or two plain sentences for a dialog or a terminal, in English.
 std::string describe(const Finding &finding, const RefreshPlan &plan);
 
 // All pieces or none: when it fails, model and recipe are as before. Changes in a volume: mesh, matrix, paint,
 // source.mesh_offset, part guid when it had another one, ObjectID, convex hull. The volumes in RefreshPlan::dropped
-// are removed. Objects, instances, all other volumes and their order stay as they are.
+// are removed, those for RefreshPlan::new_bodies added. Objects, instances, all other volumes and their order stay as they are.
 ApplyResult apply_refresh(Model &model, Recipe &recipe, const RefreshPlan &plan, const Options &options = {});
 
 }} // namespace Slic3r::Recut
