@@ -1,4 +1,5 @@
 // Parts with a link to a CAD document: link.json, and new meshes for them.
+#include "MeshFingerprint.hpp"
 #include "RecutLinks.hpp"
 #include "RecutDetail.hpp"
 #include "RecutReload.hpp"
@@ -212,12 +213,14 @@ static void set_applied(json &entry, const std::optional<Vec3d> &center, bool ke
         applied["cad_center"] = { center->x(), center->y(), center->z() };
 }
 
-// Keeps the mesh file in the project, byte by byte. onslicer-cli proves with it where the old mesh was. Null when that
-// is not possible: an entry must never name the file of another mesh.
+// Keeps the mesh file in the project, byte by byte. onslicer-cli proves with it where the old mesh was. The fingerprint
+// is of the same file: the next change in the document is found by comparing with it. Both are null when that is not
+// possible: an entry must never describe another mesh.
 static void store_source(json &entry, const std::string &auxiliaries, const std::string &file)
 {
     json &applied = object_at(entry, "applied");
     applied["src_entry"] = nullptr;
+    applied["fp"]        = mesh_fingerprint(file);
     boost::nowide::ifstream in(file, std::ios::binary);
     if (auxiliaries.empty())
         return;
@@ -423,6 +426,17 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
     if (!plan.files.empty()) {
         plan.options.moved_part = answers.moved == WhenMoved::Stay ? MovedPart::KeepPlane : answers.moved == WhenMoved::Follow ? MovedPart::FollowPart : MovedPart::Ask;
         plan.refresh            = plan_refresh(model, recipe, plan.files, plan.options);
+        const bool undecided    = std::any_of(plan.refresh.findings.begin(), plan.refresh.findings.end(), [](const Finding &f) { return f.reason == Reason::InferredAmbiguous && f.level == Level::Ask; });
+        if (undecided && answers.unsure != WhenUnsure::Ask) {
+            std::string message = "The part was left as it is.";
+            for (const Finding &f : plan.refresh.findings)
+                if (const std::string line = describe(f, plan.refresh); f.reason == Reason::InferredAmbiguous && message.find(line) == std::string::npos)
+                    message += " " + line;
+            plan.swaps.clear();
+            r.parts = 0;
+            r.warnings.clear();
+            return end(LinkStatus::Declined, message, CutReadingUndecided);
+        }
         if (answers.unsure == WhenUnsure::Apply && plan.refresh.level == Level::Ask) {
             plan.options = overridden(plan.options, plan.refresh, Level::Ask);
             plan.refresh = plan_refresh(model, recipe, plan.files, plan.options);

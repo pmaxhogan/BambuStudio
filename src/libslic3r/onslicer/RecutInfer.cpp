@@ -34,6 +34,12 @@ bool same_planes(const Cell &a, const Cell &b)
            std::all_of(b.begin(), b.end(), [&](const HalfSpace &h) { return in(h, a); });
 }
 
+bool has_likely(const std::vector<Reading> &readings)
+{
+    auto unturned = [](const Reading &r) { return r.turn < 0.05; }; // degrees
+    return !readings.empty() && unturned(readings.front()) && std::count_if(readings.begin(), readings.end(), unturned) == 1;
+}
+
 std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const indexed_triangle_set &file, const Options &options)
 {
     constexpr double Near = 0.005; // mm, vertex on vertex
@@ -232,7 +238,7 @@ std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const inde
         else
             same->poses.push_back(pose);
     }
-    out->readings.push_back({ out->view.cells.front(), 1, turn_of(out->view.M), out->matched });
+    out->readings.push_back({ out->view.cells.front(), 1, turn_of(out->view.M), out->matched, out->view.M });
     size_t tries = 0;
     for (Group &g : groups) {
         const bool own  = &g == &groups.front(); // its first pose is `out`
@@ -242,8 +248,10 @@ std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const inde
             const std::optional<Inferred> other = read(g.poses[i]);
             if (!other || !other->reproduced)
                 continue;
-            if (ways == 0)
-                out->readings.push_back({ other->view.cells.front(), 1, turn_of(other->view.M), other->matched });
+            if (ways == 0) {
+                const bool same_bodies = other->solid.indices == out->solid.indices && other->solid.vertices == out->solid.vertices;
+                out->readings.push_back({ other->view.cells.front(), 1, turn_of(other->view.M), other->matched, same_bodies ? std::optional<Transform3d>(other->view.M) : std::nullopt });
+            }
             // The rest of a group is the same symmetry again.
             ways = own ? int(g.poses.size()) : int(g.poses.size() - i);
             break;

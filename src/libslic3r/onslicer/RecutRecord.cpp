@@ -362,6 +362,31 @@ RecordResult adopt_piece(Recipe &recipe, ModelVolume &volume, const Inferred &in
     return { parent, true, last.notes };
 }
 
+bool use_reading(Recipe &recipe, const RefreshPlan &plan, size_t reading)
+{
+    if (reading >= plan.readings.size() || plan.journal != to_json(recipe.journal))
+        return false;
+    Journal next = recipe.journal;
+    for (const auto &[at, index] : std::set<std::pair<int, size_t>>(plan.readings[reading].places.begin(), plan.readings[reading].places.end())) {
+        Op &          op     = next.ops[at];
+        const Reading chosen = op.readings[index];
+        if (!chosen.M)
+            return false;
+        // The planes stay where they are on the piece, with their connectors. The part moves behind them.
+        int first = at;
+        while (next.ops[first].inputs.front().op >= 0)
+            first = next.ops[first].inputs.front().op;
+        next.ops[first].inputs.front().X = *chosen.M;
+        int seen = at;
+        if (!has_view(next, seen, 0) || !same_planes(derive_view(next, at, 0).cells.front(), chosen.planes))
+            return false;
+        std::replace(op.notes.begin(), op.notes.end(), Reason::InferredAmbiguous, Reason::ReadingChosen);
+        op.readings.clear();
+    }
+    recipe.journal = std::move(next);
+    return true;
+}
+
 // ---- Connectors ----------------------------------------------------------------------------
 
 std::vector<ConnectorDef> connector_defs(const ModelObject &object)
