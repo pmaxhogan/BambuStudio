@@ -1071,6 +1071,13 @@ TEST_CASE("A piece that an update leaves behind stays noted in its link", "[onsl
         Json data                          = links;
         data["links"][0]["applied"]["sig"] = revision;
         options.extras.link_data           = data.dump(); // knows nothing of the note
+        if (const char *const keep = std::getenv("ONSLICER_KEEP"); keep && by_guid && revision == std::string("e:2")) { // sample/piece-noted
+            const std::string dir = std::string(keep) + "/piece-noted/";
+            boost::filesystem::create_directories(dir + "new");
+            write_file(dir + "piece-noted.3mf", read_file(path));
+            write_file(dir + "new/" + File, read_file(options.replacements[0].mesh_file));
+            write_file(dir + "new/link.json", data.dump());
+        }
         const Json result                  = update(path, options);
         INFO(result.dump(1));
         CHECK(result["status"] == "written");
