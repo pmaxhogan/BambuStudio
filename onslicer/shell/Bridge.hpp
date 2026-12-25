@@ -4,6 +4,7 @@
 // Messages between the page in the Onshape tab and the app, as described in onslicer/bridge/protocol.json.
 // Only checks and builds messages; src/slic3r/GUI/onslicer/OnshapePanel.cpp acts on them.
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -14,19 +15,30 @@ namespace Onslicer {
 struct LinkedUpdate
 {
     std::string link_id;
-    std::string old_file;
-    std::string new_file;
+    std::string    old_file; // empty when it is not known
+    std::string    new_file;
+    nlohmann::json link;     // the new entry for the link data
+};
+
+struct AddedPart
+{
+    std::string    file;
+    int            copies = 1;
+    nlohmann::json link;
 };
 
 struct HostMessage
 {
-    enum Type { Invalid, Ready, OpenProject, SaveTemplate, ReloadLinked, Notify, Focus, UpdatesAvailable, WebCheck } type = Invalid;
+    enum Type { Invalid, Ready, OpenProject, SaveTemplate, ReloadLinked, AddParts, Notify, Focus, UpdatesAvailable, WebCheck } type = Invalid;
     std::string               id;    // empty: the page wants no answer
     std::string               error; // why it is Invalid
-    std::string               path;  // OpenProject, ReloadLinked: the project; SaveTemplate: the file to write
+    std::string               path;  // OpenProject, ReloadLinked, AddParts: the project; SaveTemplate: the file to write
     std::vector<LinkedUpdate> updates;
+    std::vector<AddedPart>    parts;
+    std::string               one_object;         // AddParts: name of the object for all parts; empty: one object per part
     std::string               level, title, text; // Notify
-    int                       count = 0;          // UpdatesAvailable
+    int                        count = 0;         // UpdatesAvailable
+    std::map<std::string, int> projects;          // the same per project file
     std::string               url, cookie;        // WebCheck
 };
 

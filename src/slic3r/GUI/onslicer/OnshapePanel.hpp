@@ -13,6 +13,7 @@
 
 #include "onslicer/shell/Bridge.hpp"
 #include "onslicer/shell/EngineHost.hpp"
+#include "onslicer/shell/UpdateNotice.hpp"
 
 class wxButton;
 class wxStaticText;
@@ -47,9 +48,9 @@ private:
     void answer(const std::string &id, bool ok, const std::string &error = {});
 
     std::string open_project(const std::string &path);
-    void        reload_linked(const ::Onslicer::HostMessage &message);
     void        notify(const std::string &level, const std::string &title, const std::string &text);
-    void        show_update_count(int count);
+    void        show_update_count();
+    void        tell(const ::Onslicer::UpdateNotice::Notice &notice);
     void        web_check(const ::Onslicer::HostMessage &message);
     void        select_tab();
 
@@ -66,7 +67,7 @@ private:
     wxTimer                                  m_timer;
     WebCheckDialog                          *m_check = nullptr;
     std::thread                              m_cookie_sender;
-    int                                      m_update_count = 0;
+    ::Onslicer::UpdateNotice                 m_updates;
     bool                                     m_page_ready   = false;
     // What the page was told last.
     std::string m_project_path;

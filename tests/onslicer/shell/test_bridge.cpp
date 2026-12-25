@@ -36,17 +36,31 @@ TEST_CASE("Messages from the page", "[bridge]")
 
     const HostMessage reload = parse("host.reloadLinked",
                                      { { "projectPath", ROOT + "p.3mf" },
-                                       { "updates", { { { "linkId", "l_1" }, { "oldFile", ROOT + "prev/l_1.stl" }, { "newFile", ROOT + "bracket.stl" } } } } });
+                                       { "updates", { { { "linkId", "l_1" }, { "oldFile", ROOT + "prev/l_1.stl" }, { "newFile", ROOT + "bracket.stl" }, { "link", { { "id", "l_1" } } } } } } });
     REQUIRE(reload.type == HostMessage::ReloadLinked);
     REQUIRE(reload.updates.size() == 1);
     CHECK(reload.path == ROOT + "p.3mf");
     CHECK(reload.updates[0].link_id == "l_1");
     CHECK(reload.updates[0].new_file == ROOT + "bracket.stl");
+    CHECK(reload.updates[0].link["id"] == "l_1");
+
+    json added = { { "projectPath", ROOT + "p.3mf" }, { "parts", { { { "file", ROOT + "a.stl" }, { "copies", 3 }, { "link", json::object() } }, { { "file", ROOT + "b.stl" }, { "link", json::object() } } } } };
+    REQUIRE(parse("host.addParts", added).type == HostMessage::AddParts);
+    CHECK(parse("host.addParts", added).parts.size() == 2);
+    CHECK(parse("host.addParts", added).parts[0].copies == 3);
+    CHECK(parse("host.addParts", added).parts[1].copies == 1);
+    CHECK(parse("host.addParts", added).one_object.empty());
+    added["oneObject"] = "Bracket";
+    CHECK(parse("host.addParts", added).one_object == "Bracket");
+    added["parts"][0]["copies"] = 0;
+    CHECK(parse("host.addParts", added).type == HostMessage::Invalid);
 
     const HostMessage notify = parse("host.notify", { { "level", "warning" }, { "title", "T" }, { "text", "x" } });
     CHECK(notify.type == HostMessage::Notify);
     CHECK(notify.level == "warning");
     CHECK(parse("host.updatesAvailable", { { "count", 3 }, { "projects", json::array() } }).count == 3);
+    const HostMessage counts = parse("host.updatesAvailable", { { "count", 3 }, { "projects", { { { "path", ROOT + "p.3mf" }, { "count", 2 } } } } });
+    CHECK(counts.projects == std::map<std::string, int>{ { ROOT + "p.3mf", 2 } });
 
     const HostMessage check = parse("host.webCheck", { { "url", "https://cad.onshape.com/documents" }, { "cookie", "aws-waf-token" } });
     CHECK(check.type == HostMessage::WebCheck);
@@ -73,6 +87,9 @@ TEST_CASE("Messages that are refused", "[bridge]")
     CHECK(refused(parse("host.saveTemplate", { { "path", "onslicer-template.3mf" } })));
     CHECK(refused(parse("host.reloadLinked", { { "projectPath", ROOT + "p.3mf" }, { "updates", json::array() } })));
     CHECK(refused(parse("host.reloadLinked", { { "projectPath", ROOT + "p.3mf" }, { "updates", { 1 } } })));
+    CHECK(refused(parse("host.addParts", { { "projectPath", ROOT + "p.3mf" }, { "parts", json::array() } })));
+    CHECK(refused(parse("host.addParts", { { "projectPath", ROOT + "p.3mf" }, { "parts", { { { "file", ROOT + "a.stl" } } } } })));
+    CHECK(refused(parse("host.addParts", { { "projectPath", ROOT + "p.3mf" }, { "parts", { { { "file", ROOT + "a.txt" }, { "link", json::object() } } } } })));
     CHECK(refused(parse("host.notify", { { "level", "loud" }, { "title", "" }, { "text", "" } })));
     CHECK(refused(parse("host.notify", { { "level", "info" }, { "title", "" }, { "text", std::string(501, 'x') } })));
     CHECK(refused(parse("host.updatesAvailable", { { "count", -1 } })));
@@ -132,7 +149,7 @@ TEST_CASE("The contract file is valid and names every message", "[bridge]")
     std::ifstream file(ONSLICER_PROTOCOL_FILE);
     const json    protocol = json::parse(file, nullptr, false);
     REQUIRE(protocol.is_object());
-    for (const char *type : { "host.ready", "host.openProject", "host.reloadLinked", "host.notify", "host.focus", "host.updatesAvailable", "host.webCheck" }) {
+    for (const char *type : { "host.ready", "host.openProject", "host.saveTemplate", "host.reloadLinked", "host.addParts", "host.notify", "host.focus", "host.updatesAvailable", "host.webCheck" }) {
         CHECK(protocol["page_to_host"].contains(type));
         CHECK(parse(type, json::object()).error != "unknown type");
     }

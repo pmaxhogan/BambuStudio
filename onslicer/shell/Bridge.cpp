@@ -12,6 +12,7 @@ using json = nlohmann::json;
 
 static const int    VERSION       = 1;
 static const size_t MAX_TEXT      = 500;
+static const int    MAX_COUNT     = 100000;
 static const char  *TEMPLATE_NAME = "onslicer-template.3mf"; // the only file the page may have written
 static const char  *CHECK_COOKIE  = "aws-waf-token"; // the only cookie the page may ask for
 
@@ -35,6 +36,35 @@ static std::string file_field(const json &payload, const char *name, const char 
     return text;
 }
 
+static json object_field(const json &payload, const char *name)
+{
+    const auto field = payload.find(name);
+    if (field == payload.end() || !field->is_object())
+        throw std::runtime_error(std::string("missing object: ") + name);
+    return *field;
+}
+
+static const json &list_field(const json &payload, const char *name)
+{
+    const auto field = payload.find(name);
+    if (field == payload.end() || !field->is_array() || field->empty())
+        throw std::runtime_error(std::string("missing list: ") + name);
+    for (const json &item : *field)
+        if (!item.is_object())
+            throw std::runtime_error(std::string("not an object in ") + name);
+    return *field;
+}
+
+static bool is_null(const json &payload, const char *name) { return !payload.contains(name) || payload[name].is_null(); }
+
+static int number_field(const json &payload, const char *name, int least, int most)
+{
+    const auto field = payload.find(name);
+    if (field == payload.end() || !field->is_number_integer() || *field < least || *field > most)
+        throw std::runtime_error(std::string("missing number: ") + name);
+    return field->get<int>();
+}
+
 static void read_payload(const std::string &type, const json &payload, HostMessage &message)
 {
     if (type == "host.ready")
@@ -50,16 +80,18 @@ static void read_payload(const std::string &type, const json &payload, HostMessa
             throw std::runtime_error(std::string("the file must be named ") + TEMPLATE_NAME);
         message.type = HostMessage::SaveTemplate;
     } else if (type == "host.reloadLinked") {
-        message.path       = file_field(payload, "projectPath", ".3mf");
-        const auto updates = payload.find("updates");
-        if (updates == payload.end() || !updates->is_array() || updates->empty())
-            throw std::runtime_error("missing list: updates");
-        for (const json &update : *updates) {
-            if (!update.is_object())
-                throw std::runtime_error("not an object in updates");
-            message.updates.push_back({ text_field(update, "linkId"), file_field(update, "oldFile", ".stl"), file_field(update, "newFile", ".stl") });
-        }
+        message.path = file_field(payload, "projectPath", ".3mf");
+        for (const json &update : list_field(payload, "updates"))
+            message.updates.push_back({ text_field(update, "linkId"), is_null(update, "oldFile") ? std::string() : file_field(update, "oldFile", ".stl"),
+                                        file_field(update, "newFile", ".stl"), object_field(update, "link") });
         message.type = HostMessage::ReloadLinked;
+    } else if (type == "host.addParts") {
+        message.path = file_field(payload, "projectPath", ".3mf");
+        for (const json &part : list_field(payload, "parts"))
+            message.parts.push_back({ file_field(part, "file", ".stl"), is_null(part, "copies") ? 1 : number_field(part, "copies", 1, 1000), object_field(part, "link") });
+        if (!is_null(payload, "oneObject"))
+            message.one_object = text_field(payload, "oneObject");
+        message.type = HostMessage::AddParts;
     } else if (type == "host.notify") {
         message.level = text_field(payload, "level");
         message.title = text_field(payload, "title");
@@ -70,10 +102,10 @@ static void read_payload(const std::string &type, const json &payload, HostMessa
             throw std::runtime_error("text is too long");
         message.type = HostMessage::Notify;
     } else if (type == "host.updatesAvailable") {
-        const auto count = payload.find("count");
-        if (count == payload.end() || !count->is_number_integer() || *count < 0 || *count > 100000)
-            throw std::runtime_error("missing number: count");
-        message.count = count->get<int>();
+        message.count = number_field(payload, "count", 0, MAX_COUNT);
+        if (payload.contains("projects") && !payload["projects"].empty())
+            for (const json &project : list_field(payload, "projects"))
+                message.projects[file_field(project, "path", ".3mf")] = number_field(project, "count", 0, MAX_COUNT);
         message.type  = HostMessage::UpdatesAvailable;
     } else if (type == "host.webCheck") {
         message.url    = text_field(payload, "url");
