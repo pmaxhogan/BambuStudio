@@ -8,6 +8,7 @@
 // ends with this program.
 
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -33,6 +34,16 @@ public:
     // Ends stdin, waits for the program to exit, and kills it when the time is up.
     virtual void stop(std::chrono::milliseconds grace) = 0;
     virtual long id() const = 0;
+
+    // Gets one line for each stage of stop(), so that a log shows what took long.
+    std::function<void(const std::string &)> on_stage;
+
+protected:
+    void stage(const std::string &text) const
+    {
+        if (on_stage)
+            on_stage(text);
+    }
 };
 
 } // namespace Onslicer

@@ -296,6 +296,30 @@ TEST_CASE("Unexpected output does not block the engine", "[engine]")
     CHECK(answer == 200);
 }
 
+TEST_CASE("The log names each stage of stopping", "[engine]")
+{
+    const bool               stubborn = GENERATE(false, true);
+    Fixture                  fixture;
+    std::mutex               mutex;
+    std::vector<std::string> lines;
+    EngineConfig             config = fixture.config(stubborn ? "ignore-eof" : "serve");
+    if (stubborn)
+        config.stop_grace = milliseconds(200);
+    config.log = [&](const std::string &text) {
+        std::lock_guard<std::mutex> lock(mutex);
+        lines.push_back(text);
+    };
+    EngineHost host(config, fixture.callback());
+    host.start();
+    fixture.wait(EngineStatus::Running);
+    host.stop();
+    host.stop(); // nothing more to do, nothing more to say
+    if (stubborn)
+        CHECK(lines == std::vector<std::string>{ "engine: asked to stop", "engine: input closed", "engine: did not exit in time, killing it", "engine: killed", "engine: its thread has ended" });
+    else
+        CHECK(lines == std::vector<std::string>{ "engine: asked to stop", "engine: input closed", "engine: exited", "engine: its thread has ended" });
+}
+
 TEST_CASE("Stopping while the engine starts", "[engine]")
 {
     Fixture    fixture;

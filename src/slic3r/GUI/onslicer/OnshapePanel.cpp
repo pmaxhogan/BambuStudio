@@ -28,6 +28,7 @@
 #include "WebCheckDialog.hpp"
 #include "onslicer/shell/LinkFile.hpp"
 #include "onslicer/shell/LocalHttp.hpp"
+#include "onslicer/shell/PlainLog.hpp"
 #include "onslicer/shell/TestScript.hpp"
 
 namespace Slic3r { namespace GUI { namespace Onslicer {
@@ -83,12 +84,14 @@ OnshapePanel::OnshapePanel(wxWindow *parent) : wxPanel(parent), m_timer(this)
 
 OnshapePanel::~OnshapePanel()
 {
+    ::Onslicer::plain_log("the tab closes");
     m_timer.Stop();
     if (m_engine)
         m_engine->stop();
     m_alive.reset(); // after the engine's thread has ended, which uses it too
     if (m_cookie_sender.joinable()) // ends at once now that the engine is gone
         m_cookie_sender.join();
+    ::Onslicer::plain_log("the tab is closed");
 }
 
 void OnshapePanel::later(std::function<void()> action)
@@ -123,6 +126,7 @@ void OnshapePanel::start_engine()
         }
         config.log_file = fs::path(data_dir()) / "log" / "onslicer-engine.log";
         fs::create_directories(config.log_file.parent_path(), ec);
+        config.log = ::Onslicer::plain_log;
         m_engine = std::make_unique<::Onslicer::EngineHost>(config, [this](const EngineStatus &status) {
             later([this, status] { on_engine(status); });
         }, [this](const ::Onslicer::UpdateCount &count) {
@@ -193,6 +197,16 @@ void OnshapePanel::show_text(const wxString &text, bool offer_retry)
 
 void OnshapePanel::on_timer()
 {
+    if (!m_window_up) {
+        m_window_up = true;
+        ::Onslicer::open_plain_log(fs::path(data_dir()) / "log");
+        ::Onslicer::plain_log("the main window is up");
+        // Bound after upstream's handler, so it runs before that one, which may ask about unsaved changes.
+        wxGetTopLevelParent(this)->Bind(wxEVT_CLOSE_WINDOW, [](wxCloseEvent &event) {
+            ::Onslicer::plain_log("the main window is asked to close");
+            event.Skip();
+        });
+    }
     if (!m_engine && m_status.state == EngineStatus::Stopped)
         start_engine();
     // The engine wants to know this also while the page is not there.

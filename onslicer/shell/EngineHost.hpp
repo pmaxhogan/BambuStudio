@@ -28,6 +28,7 @@ struct EngineConfig
     // After running this long the engine may be started again once more.
     std::chrono::milliseconds stable_after{ 5 * 60 * 1000 };
     std::chrono::milliseconds count_every{ 1000 };
+    std::function<void(const std::string &)> log; // one line for each stage of stopping; called from both threads
 };
 
 struct EngineStatus
