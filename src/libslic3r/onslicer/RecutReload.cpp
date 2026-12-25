@@ -1,0 +1,217 @@
+// Around the plan: files, selections and texts.
+#include "RecutReload.hpp"
+#include "RecutDetail.hpp"
+
+#include <boost/algorithm/string/predicate.hpp>
+#include <boost/filesystem.hpp>
+#include <boost/log/trivial.hpp>
+
+#include <algorithm>
+#include <cstdio>
+#include <set>
+
+namespace Slic3r { namespace Recut {
+
+// ---- Files ---------------------------------------------------------------------------------
+
+std::optional<indexed_triangle_set> read_source(const std::string &path, const MeshSettings &settings)
+{
+    if (source_name(path).empty())
+        return {};
+    try {
+        // Without AddDefaultInstances nothing is put on the bed.
+        Model model = boost::iends_with(path, ".step") || boost::iends_with(path, ".stp") ?
+                          Model::read_from_step(path, LoadStrategy::LoadModel, nullptr, nullptr, nullptr, settings.linear_deflection, settings.angle_deflection, settings.split_compound) :
+                          Model::read_from_file(path, nullptr, nullptr, LoadStrategy::LoadModel);
+        indexed_triangle_set out;
+        for (const ModelObject *object : model.objects)
+            for (const ModelVolume *volume : object->volumes)
+                if (is_solid(*volume))
+                    // Volumes are centered when they are made. This is the way back.
+                    its_merge(out, translated(volume->mesh().its, volume->source.mesh_offset));
+        if (!out.indices.empty())
+            return out;
+    } catch (const std::exception &e) {
+        BOOST_LOG_TRIVIAL(warning) << "recut: cannot read a source file: " << e.what();
+    }
+    return {};
+}
+
+std::string source_name(const std::string &path)
+{
+    // Both kinds of separator: a project may come from another system.
+    const std::string name = path.substr(path.find_last_of("/\\") + 1);
+    return boost::iends_with(name, ".3mf") || name.find('.') == std::string::npos ? std::string() : name;
+}
+
+std::string file_name_of(const std::string &source)
+{
+    const size_t at = source.rfind('~');
+    if (at == std::string::npos || at + 1 == source.size() || source.find_first_not_of("0123456789", at + 1) != std::string::npos)
+        return source;
+    return source.substr(0, at);
+}
+
+CutSources sources_at_cut(const ModelObject &before, const std::function<std::string(const std::string &)> &find_file, const std::map<std::string, std::string> &known, const MeshSettings &settings)
+{
+    // Volumes of the same file belong together.
+    std::map<std::string, std::vector<const ModelVolume *>> by_file;
+    for (const ModelVolume *v : before.volumes)
+        // A file in another unit would have to be scaled at every reload. Not supported.
+        if (is_solid(*v) && !v->source.is_converted_from_inches && !v->source.is_converted_from_meters && !source_name(v->source.input_file).empty())
+            by_file[v->source.input_file].push_back(v);
+
+    CutSources                         out;
+    std::map<std::string, std::string> used = known;
+    for (const auto &[input_file, volumes] : by_file) {
+        std::string path;
+        if (find_file)
+            path = find_file(input_file);
+        else if (boost::system::error_code ec; boost::filesystem::is_regular_file(input_file, ec))
+            path = input_file;
+
+        std::string name = source_name(input_file);
+        for (int n = 2; ; ++n) {
+            const auto it = used.find(name);
+            if (it == used.end() || path.empty() || it->second == path)
+                break;
+            name = source_name(input_file) + "~" + std::to_string(n);
+        }
+
+        std::optional<indexed_triangle_set> mesh;
+        if (!path.empty()) {
+            used[name] = out.paths[name] = path;
+            mesh                         = read_source(path, settings);
+        }
+        if (mesh && std::any_of(volumes.begin(), volumes.end(), [&](const ModelVolume *v) { return !locate_in_file(v->mesh().its, *mesh, v->source.mesh_offset, Options().same_vertex); }))
+            mesh.reset();
+        if (!mesh) {
+            mesh.emplace();
+            for (const ModelVolume *v : volumes)
+                its_merge(*mesh, translated(v->mesh().its, v->source.mesh_offset));
+        }
+        out.files[name] = std::move(*mesh);
+    }
+    return out;
+}
+
+// ---- Pieces --------------------------------------------------------------------------------
+
+bool may_be_piece(const Journal &journal, const ModelVolume &volume)
+{
+    if (!is_solid(volume))
+        return false;
+    for (const Op &op : journal.ops)
+        for (const Output &out : op.outputs) {
+            if (!volume.part_guid().empty() && volume.part_guid() == out.guid)
+                return true;
+            for (const Generation &gen : out.gens)
+                if (gen.fp.facets == volume.mesh().its.indices.size())
+                    return true;
+        }
+    return false;
+}
+
+PiecesFound find_pieces(const Journal &journal, const std::vector<const ModelVolume *> &volumes)
+{
+    PiecesFound   out;
+    std::set<int> solids;
+    for (const ModelVolume *v : volumes) {
+        if (!may_be_piece(journal, *v))
+            continue;
+        const Match match = resolve(journal, *v);
+        if (match.op < 0)
+            continue;
+        out.volumes.push_back(v);
+        if (const int solid = root_solid(journal, match.op, match.output); solids.insert(solid).second)
+            out.solids[journal.solids[solid].file].push_back(solid);
+    }
+    return out;
+}
+
+// ---- What to tell the user -----------------------------------------------------------------
+
+static std::string about(const Finding &f, const RefreshPlan &plan, const Recipe &recipe)
+{
+    std::string who = f.object_name;
+    if (who.empty() && f.solid >= 0)
+        who = file_name_of(recipe.journal.solids[f.solid].file);
+    return (who.empty() ? "" : who + ": ") + describe(f, plan);
+}
+
+static std::string size_of(const Fingerprint &before, const indexed_triangle_set &now, double volume_now)
+{
+    const Vec3d a = before.bb_max - before.bb_min, b = used_bounding_box(now).size();
+    char        line[200];
+    std::snprintf(line, sizeof(line), "%.1f x %.1f x %.1f mm, %.2f cm3 before; %.1f x %.1f x %.1f mm, %.2f cm3 now", a.x(), a.y(), a.z(), std::abs(before.volume) / 1000., b.x(), b.y(), b.z(), volume_now / 1000.);
+    return line;
+}
+
+// At most `most` lines, then how many more there are.
+static std::string list(const std::vector<std::string> &lines, size_t most)
+{
+    std::string out;
+    for (size_t i = 0; i < std::min(most, lines.size()); ++i)
+        out += "- " + lines[i] + "\n";
+    if (lines.size() > most)
+        out += "- and " + std::to_string(lines.size() - most) + " more\n";
+    return out;
+}
+
+Question question(const RefreshPlan &plan, const Recipe &recipe)
+{
+    Question out;
+    // The worst level only, each thing once.
+    std::vector<std::string> lines;
+    bool                     insist = true;
+    for (const Finding &f : plan.findings) {
+        if (f.level != plan.level || (f.level == Level::Silent && f.reason != Reason::Unchanged))
+            continue;
+        insist &= can_override(f.reason);
+        if (std::string line = about(f, plan, recipe); std::find(lines.begin(), lines.end(), line) == lines.end())
+            lines.push_back(std::move(line));
+    }
+
+    if (plan.level == Level::Refuse) {
+        out.ask  = plan.has(Reason::NothingToRefresh) ? Ask::Nothing : insist ? Ask::Override : Ask::Refuse;
+        out.text = list(lines, 8);
+        return out;
+    }
+    if (plan.pieces.empty()) {
+        out.ask  = plan.has(Reason::Unchanged) ? Ask::Unchanged : Ask::Nothing;
+        out.text = list(lines, 8);
+        return out;
+    }
+    if (plan.level == Level::Silent) {
+        out.ask = Ask::Apply;
+        return out;
+    }
+    std::vector<std::string> pieces;
+    for (const PiecePlan &p : plan.pieces)
+        pieces.push_back(p.object_name + ": " + size_of(p.current, p.mesh, p.signals.volume_new));
+    out.ask  = Ask::Confirm;
+    out.text = list(lines, 8) + "\nPieces:\n" + list(pieces, 8);
+    return out;
+}
+
+Options overridden(Options options, const RefreshPlan &plan)
+{
+    for (const Finding &f : plan.findings)
+        if (f.level == Level::Refuse && can_override(f.reason))
+            options.levels[f.reason] = Level::Warn;
+    return options;
+}
+
+std::string report(const RefreshPlan &plan, const Recipe &recipe)
+{
+    std::set<std::string> files;
+    for (const SolidPlan &s : plan.solids)
+        files.insert(file_name_of(recipe.journal.solids[s.solid].file));
+    std::string out;
+    for (const std::string &file : files)
+        out += (out.empty() ? "Reloaded " : ", ") + file;
+    const size_t n = plan.pieces.size();
+    return out + ": " + std::to_string(n) + (n == 1 ? " cut piece updated." : " cut pieces updated.");
+}
+
+}} // namespace Slic3r::Recut

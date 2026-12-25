@@ -184,12 +184,8 @@ void Planner::plan_pieces(const SolidPlan &solid)
         return mesh_of(v) ? std::optional<indexed_triangle_set>(translated(*mesh_of(v), -v.follow)) : std::nullopt;
     };
 
-    std::set<OutputId>            seen, consumed;
+    std::set<OutputId>            seen;
     std::map<OutputId, PiecePlan> computed; // copies of a piece share the mesh
-    for (const Op &op : journal.ops)
-        for (const Input &in : op.inputs)
-            if (in.op >= 0)
-                consumed.insert({ in.op, in.output });
 
     for (const Live &l : live) {
         if (l.match.op < 0 || root_solid(journal, l.match.op, l.match.output) != solid.solid)
@@ -255,10 +251,25 @@ void Planner::plan_pieces(const SolidPlan &solid)
         p.current     = fingerprint(l.v->mesh().its);
         plan.pieces.push_back(std::move(p));
     }
-    for (int o = 0; o < int(journal.ops.size()); ++o)
-        for (int i = 0; i < int(journal.ops[o].outputs.size()); ++i)
-            if (journal.ops[o].mode != Mode::Unsupported && consumed.count({ o, i }) == 0 && seen.count({ o, i }) == 0 && root_solid(journal, o, i) == solid.solid)
+    // Undo removes a cut from the project, but not from the journal. So only a cut that something is left of can
+    // miss a piece. A piece that was cut again is there as long as one of its own pieces is.
+    std::set<OutputId> there;
+    for (const Live &l : live)
+        for (int op = l.match.op, output = l.match.output; op >= 0 && there.insert({ op, output }).second;) {
+            const Input &in = journal.ops[op].inputs[journal.ops[op].outputs[output].input];
+            op              = in.op;
+            output          = in.output;
+        }
+    for (int o = 0; o < int(journal.ops.size()); ++o) {
+        const int  n    = int(journal.ops[o].outputs.size());
+        const auto left = [&](int i) { return there.count({ o, i }) > 0; };
+        bool       any  = false;
+        for (int i = 0; i < n; ++i)
+            any |= left(i);
+        for (int i = 0; i < n; ++i)
+            if (any && !left(i) && journal.ops[o].mode != Mode::Unsupported && root_solid(journal, o, i) == solid.solid)
                 find(Reason::PieceMissing, solid.solid, o, i);
+    }
 }
 
 void Planner::judge(const PieceSignals &s, int solid, int op, int output, bool is_live)
