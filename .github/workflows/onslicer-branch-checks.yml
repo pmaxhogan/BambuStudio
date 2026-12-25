@@ -42,6 +42,27 @@ jobs:
       app: false
       stand_in: true
 
+  # Without this, a missing Mac runner makes the run red and sends an email.
+  state:
+    name: Waiting for a runner?
+    needs: [checks, engine]
+    # Not always(): GitHub does not cancel such a job, and lost-runner.sh cancels the run.
+    if: "!cancelled() && !inputs.tests_of && needs.checks.result != 'success'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # to end the run as cancelled
+      checks: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: onslicer/ci
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: onslicer/ci/lost-runner.sh quiet "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+
   engine:
     name: Onshape engine tests
     if: "!inputs.tests_of"

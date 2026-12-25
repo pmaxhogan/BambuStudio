@@ -64,7 +64,8 @@ These parts switch on when their files exist: `onslicer/app/ci/build-helper.sh` 
 `onslicer/package-macos.sh` (renames and signs the bundle).
 
 GitHub often has no macOS arm64 runner free and then drops the job after about 15 minutes.
-`onslicer-retry-lost-runner.yml` starts such jobs again every hour, up to 48 times on `onslicer` (6 on other branches).
+`onslicer-retry-lost-runner.yml` starts such jobs again every hour, up to 48 times on `onslicer` (6 on other branches,
+and only for the newest commit there).
 Finished jobs keep their results. The summary of the run says since when it is waiting. A green Intel job says nothing about
 arm64; the sync and the releases need the arm64 one.
 
