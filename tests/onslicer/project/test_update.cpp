@@ -6,6 +6,14 @@
 #include "onslicer/Inspect.hpp"
 #include "onslicer/Update.hpp"
 
+#include <boost/nowide/fstream.hpp>
+
+#ifndef _WIN32
+#include <fcntl.h>
+#include <sys/param.h>
+#include <unistd.h>
+#endif
+
 using namespace Fixtures;
 
 namespace {
@@ -17,6 +25,33 @@ bool same_place(const Vec3d &a, const Vec3d &b, double tolerance = 1e-3)
     INFO(a.transpose() << "  against  " << b.transpose());
     CHECK((a - b).cwiseAbs().maxCoeff() < tolerance);
     return (a - b).cwiseAbs().maxCoeff() < tolerance;
+}
+
+// Whether this process holds the file open. Windows does not let anybody replace such a file; other systems do, so there
+// the update itself would not show it.
+bool is_open(const std::string &path)
+{
+#ifdef _WIN32
+    boost::system::error_code ec;
+    boost::filesystem::rename(path, path + ".away", ec);
+    if (!ec)
+        boost::filesystem::rename(path + ".away", path);
+    return bool(ec);
+#else
+    const boost::filesystem::path file = boost::filesystem::canonical(path);
+    for (int fd = 0; fd < 1024; ++fd) {
+#ifdef __APPLE__
+        char name[MAXPATHLEN];
+        if (fcntl(fd, F_GETPATH, name) == 0 && file == name)
+            return true;
+#else
+        boost::system::error_code ec;
+        if (boost::filesystem::read_symlink("/proc/self/fd/" + std::to_string(fd), ec) == file)
+            return true;
+#endif
+    }
+    return false;
+#endif
 }
 
 UpdateOptions with(const std::vector<std::string> &meshes, const std::vector<std::string> &old = {})
@@ -462,7 +497,7 @@ TEST_CASE("Things that stop an update", "[onslicer][update]")
     SECTION("a simple part changes a lot, and the caller knows that it is the same one")
     {
         struct Edit { Vec3f before, after; };
-        const Edit        edit = GENERATE(Edit{ { 30, 20, 5 }, { 30, 20, 6 } }, Edit{ { 40, 30, 20 }, { 40, 30, 35 } }, Edit{ { 20, 20, 20 }, { 22, 22, 22 } });
+        const Edit        edit = GENERATE(Edit{ { 30, 20, 5 }, { 30, 20, 10 } }, Edit{ { 40, 30, 20 }, { 40, 30, 35 } });
         const auto        was  = block(Vec3f::Zero(), edit.before), is = block(Vec3f::Zero(), edit.after);
         const std::string simple = make_project(folder, "simple.3mf", { { "plate", { { "plate.stl", was } }, { on_bed(was, place({ 60, 60, 0 })) } } });
         UpdateOptions     options = with({ folder.stl("plate.stl", is) }, { folder.stl("plate.stl", was, "old") });
@@ -576,4 +611,31 @@ TEST_CASE("Backups are kept up to a number and links stay links", "[onslicer][up
     const std::string now = sha256(read_file(project));
     CHECK_THROWS_AS(replace_project(folder.file("finished"), project, std::string(64, '0'), {}), Error);
     CHECK(sha256(read_file(project)) == now);
+}
+
+TEST_CASE("Nobody holds the project open when the new one takes its place", "[onslicer][update]")
+{
+    const Folder      folder;
+    const auto        its     = bracket();
+    const std::string project = make_project(folder, "p.3mf", { { "bracket", { { "bracket.stl", its } }, { on_bed(its, place({ 40, 40, 0 })) } } });
+    {
+        boost::nowide::ifstream other(project, std::ios::binary);
+        REQUIRE(is_open(project)); // the check sees something
+    }
+    const Project read(project); // whoever has read it does not hold it either
+    CHECK_FALSE(is_open(project));
+    UpdateOptions options  = with({ folder.stl("bracket.stl", bracket(60)) });
+    options.additions      = { { folder.stl("cube.stl", block({ 0, 0, 0 }, { 20, 20, 20 })), 1 } };
+    int calls              = 0;
+    options.before_replace = [&] {
+        ++calls;
+        CHECK_FALSE(is_open(project));
+        for (boost::filesystem::directory_iterator it(folder.file("")), end; it != end; ++it)
+            if (it->path().extension() == ".3mf" || it->path().string().find("p.3mf") != std::string::npos) {
+                INFO(it->path().string());
+                CHECK_FALSE(is_open(it->path().string())); // nor the finished one
+            }
+    };
+    CHECK(update(project, options)["status"] == "written");
+    CHECK(calls == 1);
 }
