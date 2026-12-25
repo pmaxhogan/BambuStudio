@@ -36,6 +36,7 @@ update:
   --when-moved stay|follow   the answer when a part was moved as a whole inside its file; without it: exit code 4
 
   --when-unsure apply|skip   the answer when a part changed so much that its cut may be in the wrong place
+  --same-part <link>=yes|no  whether a new body is a part of a split that is gone, after a large change; without a link: <mesh file>=yes|no
   --reading <link>=<n>       which of the listed readings of an old cut is right; without a link: <mesh file>=<n>
 
 create and update:
@@ -63,8 +64,8 @@ nothing was written: 1 error; 2 wrong usage; 3 refused, see "findings"; 4 needs 
 namespace {
 
 // See onslicer/CLI.md. A new feature gets a new number, unless no version with the present one was given to anybody.
-constexpr int     Contract   = 4;
-const char *const Features[] = { "add", "new-bodies", "old-splits", "one-object", "reading", "split", "strip", "when-unsure" };
+constexpr int     Contract   = 5;
+const char *const Features[] = { "add", "new-bodies", "old-splits", "one-object", "reading", "same-part", "split", "strip", "when-unsure" };
 
 struct UsageError : Error
 {
@@ -204,6 +205,12 @@ int run(int argc, char **argv)
             if (answer != "apply" && answer != "skip")
                 throw UsageError("--when-unsure needs apply or skip");
             policy_values.emplace_back("unsure", answer);
+        } else if (arg == "--same-part") {
+            only({ "update" });
+            const auto [part, answer] = split(arg, value(), true);
+            if (answer != "yes" && answer != "no")
+                throw UsageError("--same-part needs <link>=yes or <link>=no");
+            update_options.same_parts.emplace_back(part, answer == "yes");
         } else if (arg == "--reading") {
             only({ "update" });
             const auto [part, number] = split(arg, value(), true);

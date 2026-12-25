@@ -640,7 +640,7 @@ TEST_CASE("A cut part that changed very much is a question", "[onslicer][cuts]")
     if (apply)
         CHECK(answered["skipped"].empty());
     else {
-        CHECK(answered["skipped"] == Json::array({ Json{ { "link", "l_0" }, { "mesh_file", File }, { "reason", "cut-large-change" }, { "readings", Json::array() } } }));
+        CHECK(answered["skipped"] == Json::array({ Json{ { "link", "l_0" }, { "mesh_file", File }, { "reason", "cut-large-change" }, { "readings", Json::array() }, { "replaced", Json::array() } } }));
         CHECK(answered["cuts"].empty());
         CHECK(world(is, 0) == world(was, 0));
     }

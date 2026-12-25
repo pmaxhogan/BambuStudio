@@ -55,6 +55,9 @@ struct UnrecordedSplit
 struct SplitSearch
 {
     std::set<std::pair<size_t, size_t>> found;  // some bodies of the file, and which ones is certain
+    // Of these, the ones that have equal bodies next to them, with what told which one it is: "place" in the object, "number"
+    // in the name, "object-place" of the object.
+    std::map<std::pair<size_t, size_t>, std::string> matched_by;
     std::set<std::pair<size_t, size_t>> unsure; // equal to several, and nothing tells which one
 };
 // The project as the loader of the app sees it. It is as before afterwards.
@@ -66,6 +69,11 @@ struct ChosenReading
 {
     std::string file;  // in the record
     int         n = 0; // as in CutSummary::details
+};
+struct CutAnswers
+{
+    std::vector<ChosenReading>  readings;
+    std::map<std::string, bool> same_parts; // file in the record -> whether new bodies are the parts of a split that are gone
 };
 
 // A piece after its cut was made again on the new mesh.
@@ -113,7 +121,8 @@ struct DroppedConnector
 struct SkippedCut
 {
     std::string reason;                    // finding code
-    Json        readings = Json::array();  // as in CutSummary::details; only when nobody can tell which one is right
+    // As in CutSummary::details; only when nobody can tell which reading is right, or whether it is the same body.
+    Json readings = Json::array(), replaced = Json::array();
 };
 struct CutRefresh
 {
@@ -134,7 +143,7 @@ struct CutRefresh
 };
 // Loads the project with the loader of the app, and cuts again in memory. Nothing is written.
 CutRefresh refresh_cuts(const std::string &path, const Project &project, const std::vector<CutFile> &files, const std::vector<UnrecordedSplit> &splits, const std::vector<UnrecordedPiece> &unrecorded,
-                        const std::vector<ChosenReading> &readings, const Policy &policy, Findings &findings);
+                        const CutAnswers &answers, const Policy &policy, Findings &findings);
 
 // Throws unless a written project has a record that knows these files as current.
 void verify_cuts(const std::string &path, const std::vector<CutFile> &files, const Policy &policy);

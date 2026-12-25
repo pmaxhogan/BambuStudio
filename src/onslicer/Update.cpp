@@ -203,6 +203,7 @@ public:
             out["skipped"].push_back(link_and_file(file));
             out["skipped"].back()["reason"]   = skipped.reason;
             out["skipped"].back()["readings"] = skipped.readings;
+            out["skipped"].back()["replaced"] = skipped.replaced;
         }
         out["new_parts"] = Json::array();
         out["added"]    = Json::array();
@@ -212,6 +213,8 @@ public:
             out["status"] = "project-open";
         else if (m_findings.refused())
             out["status"] = "refused";
+        else if (m_findings.asks() && m_is_choice)
+            out["status"] = "needs-decision"; // a question that this answer leaves open; planning its answers would never end
         else if (m_findings.asks()) {
             const Json question = decision(), &choices = question["choices"], &first = choices.front();
             if (std::all_of(choices.begin(), choices.end(), [](const Json &choice) { return choice["status"] == "refused"; })) {
@@ -391,6 +394,7 @@ private:
         }
         SplitSearch is = find_split(m_loaded->model, whole, m_policy);
         out.merge(is.found);
+        m_split_matched = is.matched_by;
         for (const PartAt &at : split.parts)
             if (!out.count(at))
                 m_split_why[at] = is.unsure.count(at) ? "equal-bodies" : "not-in-old-file";
@@ -448,6 +452,14 @@ private:
                 m_split_undecided.insert({ i, j });
                 leave_split(i, j);
                 continue;
+            }
+            if (const auto by = m_split_matched.find({ i, j }); by != m_split_matched.end()) {
+                Json ref          = part_ref(object(i), j);
+                ref["matched_by"] = by->second;
+                m_findings.add(by->second == "number" ? "split-by-number" : "split-by-place",
+                               std::string("the part was split off from its mesh file, which has several equal bodies; ") +
+                                   (by->second == "number" ? "only the number in its name says which one it is" : by->second == "place" ? "its place in the object says which one it is" : "the place of its object on the plate says which one it is"),
+                               ref);
             }
             m_split_pieces[{ i, j }] = split.file;
             m_selected_pieces.push_back({ i, j, cut, split.file });
@@ -510,18 +522,22 @@ private:
         return true;
     }
 
-    std::vector<ChosenReading> chosen_readings() const
+    // The name in the record of what an option calls by its link, or by its mesh file when it has none.
+    std::string cut_file_of(const std::string &name, const std::string &option) const
     {
-        std::vector<ChosenReading> out;
-        for (const auto &[name, n] : m_options.readings) {
-            const auto file = std::find_if(m_cut_files.begin(), m_cut_files.end(), [&, &name = name](const CutFile &f) {
-                const Json is = link_and_file(f.name);
-                return is[is["link"].is_null() ? "mesh_file" : "link"] == name;
-            });
-            if (file == m_cut_files.end())
-                throw Error("--reading is not about a cut part that gets a new mesh: " + name);
-            out.push_back({ file->name, n });
-        }
+        for (const CutFile &file : m_cut_files)
+            if (const Json is = link_and_file(file.name); is[is["link"].is_null() ? "mesh_file" : "link"] == name)
+                return file.name;
+        throw Error(option + " is not about a cut part that gets a new mesh: " + name);
+    }
+    CutAnswers cut_answers() const
+    {
+        CutAnswers out;
+        for (const auto &[name, n] : m_options.readings)
+            out.readings.push_back({ cut_file_of(name, "--reading"), n });
+        for (const auto &[name, same] : m_options.same_parts)
+            if (const auto [at, is_new] = out.same_parts.emplace(cut_file_of(name, "--same-part"), same); !is_new && at->second != same)
+                throw Error("--same-part has two answers for " + name);
         return out;
     }
 
@@ -531,9 +547,9 @@ private:
         if (m_record.present && !m_record.readable)
             m_findings.add("cut-record-unreadable", "the record of the cuts is damaged or was written by a newer version");
         else if (!m_cut_files.empty())
-            m_cuts = refresh_cuts(m_path, m_project, m_cut_files, m_unrecorded_splits, m_unrecorded, chosen_readings(), m_policy, m_findings);
-        else if (!m_options.readings.empty())
-            chosen_readings();
+            m_cuts = refresh_cuts(m_path, m_project, m_cut_files, m_unrecorded_splits, m_unrecorded, cut_answers(), m_policy, m_findings);
+        else
+            cut_answers(); // throws when there are any
         const auto &skipped = m_cuts.skipped;
         m_cut_files.erase(std::remove_if(m_cut_files.begin(), m_cut_files.end(), [&](const CutFile &file) { return skipped.count(file.name) > 0; }), m_cut_files.end());
         m_selected_pieces.erase(std::remove_if(m_selected_pieces.begin(), m_selected_pieces.end(), [&](const SelectedPiece &s) { return skipped.count(s.file) > 0; }), m_selected_pieces.end());
@@ -681,8 +697,10 @@ private:
             options.policy.unsure = "apply";
         options.policy.*answer = choice;
         options.dry_run        = true;
-        const Json plan        = Updater(m_path, options).run();
-        Json       out         = Json::object();
+        Updater updater(m_path, options);
+        updater.m_is_choice = true;
+        const Json plan     = updater.run();
+        Json       out      = Json::object();
         for (const char *key : ChoiceKeys)
             out[key] = plan.at(key);
         return out;
@@ -1799,6 +1817,8 @@ private:
     std::vector<CutFile>         m_cut_files;
     std::map<std::pair<size_t, size_t>, std::string> m_split_pieces; // without a record, also those that nobody named -> file for the record
     std::map<std::pair<size_t, size_t>, std::string> m_split_why;
+    bool                                             m_is_choice = false; // a plan for one of the answers in decision()
+    std::map<std::pair<size_t, size_t>, std::string> m_split_matched; // see SplitSearch
     std::set<std::pair<size_t, size_t>>              m_split_undecided; // others of the same split were found
     std::set<std::pair<size_t, size_t>>              m_split_left;      // it was reported
     std::vector<UnrecordedPiece> m_unrecorded;

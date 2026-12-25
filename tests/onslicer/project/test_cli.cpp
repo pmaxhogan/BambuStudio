@@ -35,6 +35,9 @@ TEST_CASE("The exit code tells the outcome", "[onslicer][cli]")
     for (const char *wrong : { "x", "x=", "x=0", "x=-1", "x=1a", "=1" })
         CHECK(check({ "update", project, "--mesh", longer, "--reading", wrong }, 2, "error")["code"] == "usage");
     CHECK(check({ "update", project, "--mesh", longer, "--reading", "x=1" }, 1, "error")["code"] == "error");
+    for (const char *wrong : { "x", "x=", "x=1", "=yes", "x=Yes" })
+        CHECK(check({ "update", project, "--mesh", longer, "--same-part", wrong }, 2, "error")["code"] == "usage");
+    CHECK(check({ "update", project, "--mesh", longer, "--same-part", "x=yes" }, 1, "error")["code"] == "error");
     CHECK(check({ "update", project, "--mesh", longer, "--old-mesh", old, "--set", "levels.paint-dropped=refuse" }, 3, "refused")["level"] == "refuse");
     CHECK(check({ "update", project, "--mesh", moved, "--old-mesh", old }, 4, "needs-decision")["level"] == "ask");
     CHECK(check({ "update", project, "--mesh", longer, "--old-mesh", old, "--dry-run" }, 6, "planned")["level"] == "warn");
@@ -95,7 +98,7 @@ TEST_CASE("Other programs can ask what this version can do", "[onslicer][cli]")
     const Run version = run_exactly({ "--version" });
     CHECK(version.code == 0);
     // Only ever longer. In CLI.md each number has its features.
-    CHECK(version.json["features"] == Json::array({ "add", "new-bodies", "old-splits", "one-object", "reading", "split", "strip", "when-unsure" }));
+    CHECK(version.json["features"] == Json::array({ "add", "new-bodies", "old-splits", "one-object", "reading", "same-part", "split", "strip", "when-unsure" }));
     for (const std::string feature : version.json["features"]) {
         const Run result = run_exactly({ "--supports", feature });
         CHECK(result.code == 0);
