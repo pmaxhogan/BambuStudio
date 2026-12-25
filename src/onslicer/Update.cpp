@@ -528,9 +528,10 @@ private:
         CutAnswers out;
         for (const auto &[name, n] : m_options.readings)
             out.readings.push_back({ cut_file_of(name, "--reading"), n });
-        for (const auto &[name, same] : m_options.same_parts)
-            if (const auto [at, is_new] = out.same_parts.emplace(cut_file_of(name, "--same-part"), same); !is_new && at->second != same)
-                throw Error("--same-part has two answers for " + name);
+        out.project = m_hash;
+        for (const auto &[name, answer] : m_options.same_parts)
+            if (!out.same_parts.emplace(cut_file_of(name, "--same-part"), SamePart{ answer != "no", answer, name }).second)
+                throw Error("--same-part is there twice for " + name);
         return out;
     }
 
@@ -701,6 +702,8 @@ private:
             options.policy.unsure = "apply";
         options.policy.*answer = choice;
         options.dry_run        = true;
+        auto &same_parts = options.same_parts;
+        same_parts.erase(std::remove_if(same_parts.begin(), same_parts.end(), [this](const auto &a) { return m_cuts.outdated.count(a.first) > 0; }), same_parts.end());
         Updater updater(m_path, options);
         updater.m_is_choice = true;
         const Json plan     = updater.run();

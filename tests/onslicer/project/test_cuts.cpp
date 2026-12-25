@@ -197,6 +197,34 @@ TEST_CASE("The guid of a piece is enough to make its cut again", "[onslicer][cut
     CHECK_THROWS_AS(update(project, options), Error);
 }
 
+TEST_CASE("An old mesh that is wrong, for a project that keeps the right one", "[onslicer][cuts][links]")
+{
+    const Folder folder;
+    Cut2         how;
+    how.recorded              = GENERATE(true, false);
+    const std::string cut     = make_cut_project(folder, "cut.3mf", RT::bracket(), how);
+    const std::string whole   = make_project(folder, "whole.3mf", { { "o", { { File, RT::bracket() } }, { place({ 50, 50, 5 }) } } });
+    const std::string old     = folder.stl(File, RT::bracket(), "old"), wrong = folder.stl(File, RT::box({ 0., 0., 0. }, { 20., 31., 9. }), "wrong");
+    UpdateOptions     options = replace(folder.stl(File, changed_part()));
+    options.dry_run           = true;
+    for (const std::string &project : { cut, whole }) {
+        add_link(project, File, old);
+        options.old_meshes.clear();
+        CHECK(update(project, options)["status"] == "planned");
+        options.old_meshes = { { wrong, {} } };
+        const Json result  = update(project, options);
+        INFO(result.dump(1));
+        if (project == cut && how.recorded)
+            CHECK(result["status"] == "planned"); // the record is enough
+        else {
+            CHECK(result["status"] == "refused"); // no guess which of the two files is right
+            const Json *why = finding(result, project == cut ? "cut-part" : "old-mesh-differs");
+            REQUIRE(why);
+            CHECK((*why)["level"] == "refuse");
+        }
+    }
+}
+
 TEST_CASE("An old cut that the open app leaves undecided has its readings once the project is closed", "[onslicer][cuts][links]")
 {
     using RT::operator-;

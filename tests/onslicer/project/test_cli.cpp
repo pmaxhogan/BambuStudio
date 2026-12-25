@@ -35,9 +35,9 @@ TEST_CASE("The exit code tells the outcome", "[onslicer][cli]")
     for (const char *wrong : { "x", "x=", "x=0", "x=-1", "x=1a", "=1" })
         CHECK(check({ "update", project, "--mesh", longer, "--reading", wrong }, 2, "error")["code"] == "usage");
     CHECK(check({ "update", project, "--mesh", longer, "--reading", "x=1" }, 1, "error")["code"] == "error");
-    for (const char *wrong : { "x", "x=", "x=1", "=yes", "x=Yes" })
+    for (const char *wrong : { "x", "x=", "x=1", "=no", "x=yes", "x=yes:", "x=yes:0123456789abcde", "x=yes:0123456789ABCDEF", "x=no:0123456789abcdef" })
         CHECK(check({ "update", project, "--mesh", longer, "--same-part", wrong }, 2, "error")["code"] == "usage");
-    CHECK(check({ "update", project, "--mesh", longer, "--same-part", "x=yes" }, 1, "error")["code"] == "error");
+    CHECK(check({ "update", project, "--mesh", longer, "--same-part", "x=yes:0123456789abcdef" }, 1, "error")["code"] == "error");
     CHECK(check({ "update", project, "--mesh", longer, "--old-mesh", old, "--set", "levels.paint-dropped=refuse" }, 3, "refused")["level"] == "refuse");
     CHECK(check({ "update", project, "--mesh", moved, "--old-mesh", old }, 4, "needs-decision")["level"] == "ask");
     CHECK(check({ "update", project, "--mesh", longer, "--old-mesh", old, "--dry-run" }, 6, "planned")["level"] == "warn");

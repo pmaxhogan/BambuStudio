@@ -709,7 +709,7 @@ TEST_CASE("What the open app leaves because it may be another part is a question
     CHECK(unsure["replaced"].size() == 1);
     CHECK(unsure["replaced"][0]["likely"] == false);
 
-    options.same_parts = { { "l_0", true } };
+    options.same_parts = { { "l_0", unsure["replaced_id"].get<std::string>() } };
     const Json result  = update(project, options);
     INFO(result.dump(1));
     REQUIRE(result["status"] == "written");
@@ -757,8 +757,16 @@ TEST_CASE("Each split part has its own answer whether a new body is the same par
             }
         return out;
     };
-    CHECK(asked(update(path, options)) == std::set<std::string>{ "one.stl", "two.stl" });
-    options.same_parts = { { "one.stl", true } };
+    const Json first = update(path, options);
+    CHECK(asked(first) == std::set<std::string>{ "one.stl", "two.stl" });
+    const auto id_of = [](const Json &result, const std::string &file) {
+        for (const Json &part : result["decision"]["unsure"])
+            if (part["mesh_file"] == file)
+                return part["replaced_id"].get<std::string>();
+        return std::string();
+    };
+    CHECK(id_of(first, "one.stl").size() == 16);
+    options.same_parts = { { "one.stl", id_of(first, "one.stl") } };
     const Json half    = update(path, options);
     INFO(half.dump(1));
     CHECK(asked(half) == std::set<std::string>{ "two.stl" });
@@ -766,11 +774,17 @@ TEST_CASE("Each split part has its own answer whether a new body is the same par
 
     // An answer counts more than --when-unsure.
     options.policy.apply("unsure", GENERATE(as<std::string>(), "ask", "apply", "skip"));
-    options.same_parts.emplace_back("two.stl", false);
+    options.same_parts.emplace_back("two.stl", "no");
     const Json result = update(path, options);
     INFO(result.dump(1));
     REQUIRE(result["status"] == "written");
-    CHECK(finding_at(result, "cut-body-replaced", "warn"));
+    const Json *paired = finding_at(result, "cut-body-replaced", "warn");
+    REQUIRE(paired);
+    CHECK((*paired)["answered"] == true);
+    CHECK((*paired)["size_before"][0].get<double>() == Approx(9.));
+    CHECK((*paired)["size_after"][0].get<double>() == Approx(45.));
+    CHECK(Project(result["backup"].get<std::string>()).objects().size() == 2); // the way back
+    CHECK(boxes(result["backup"].get<std::string>())[2].size().x() == Approx(9.));
     REQUIRE(result["skipped"].size() == 1);
     CHECK(result["skipped"][0]["mesh_file"] == "two.stl");
     CHECK(result["skipped"][0]["reason"] == "cut-body-replaced");
@@ -783,8 +797,68 @@ TEST_CASE("Each split part has its own answer whether a new body is the same par
 
     // There is nothing to answer about the first one any more, and one part cannot have two answers.
     CHECK_THROWS(update(path, options));
-    options.same_parts = { { "two.stl", true }, { "two.stl", false } };
+    options.same_parts = { { "two.stl", "0123456789abcdef" }, { "two.stl", "no" } };
     CHECK_THROWS(update(path, options));
+}
+
+TEST_CASE("A yes is only good for the question that was asked", "[onslicer][split]")
+{
+    const Folder      folder;
+    const std::string project = make_split_project(folder, How::Parts);
+    // The first one would be paired without a question by --when-unsure apply.
+    const bool        likely  = GENERATE(true, false);
+    const auto        mesh    = [&](double more) {
+        const Vec3d at = box_of(small()).center() + Vec3d(likely ? 0. : 26., 0., 0.), half(22.5, 27.5, 17.5 + more);
+        return all_of({ tall(24.), flat(), RT::box(at - half, at + half) });
+    };
+    UpdateOptions options;
+    options.replacements = { { folder.stl(File, mesh(0.)), {} } };
+    const auto id_of     = [](const Json &result) { return result["decision"]["unsure"][0]["replaced_id"].get<std::string>(); };
+    const Json asked     = update(project, options);
+    REQUIRE(asked["status"] == "needs-decision");
+    options.same_parts   = { { File, id_of(asked) } };
+    options.dry_run      = true;
+    CHECK(update(project, options)["status"] == "planned");
+    options.dry_run      = false;
+
+    const std::string change = GENERATE(as<std::string>(), "mesh", "project", "other id");
+    options.policy.apply("unsure", GENERATE(as<std::string>(), "ask", "apply", "skip"));
+    if (change == "mesh")
+        options.replacements = { { folder.stl(File, mesh(0.5), "later"), {} } };
+    else if (change == "project") {
+        LoadedProject app(project);
+        app.model.objects.front()->instances.front()->set_offset(Vec3d(70., 80., app.model.objects.front()->instances.front()->get_offset().z()));
+        save(app.model, project);
+    } else
+        options.same_parts = { { File, "0123456789abcdef" } };
+    const std::string before = read_file(project);
+    const Json        again  = update(project, options);
+    INFO(again.dump(1));
+    REQUIRE(again["status"] == "needs-decision");
+    CHECK(finding_at(again, "cut-body-replaced", "ask"));
+    CHECK(read_file(project) == before);
+    CHECK((id_of(again) == id_of(asked)) == (change == "other id"));
+    CHECK(again["decision"]["choices"]["skip"]["status"] == "unchanged");
+    options.same_parts = { { File, id_of(again) } };
+    const Json result  = update(project, options);
+    REQUIRE(result["status"] == "written");
+    CHECK((*finding_at(result, "cut-body-replaced", "warn"))["answered"] == true);
+}
+
+TEST_CASE("The same mesh from another file is no other question", "[onslicer][split]")
+{
+    const Folder               folder;
+    const std::string          project = make_split_project(folder, How::Parts);
+    const indexed_triangle_set mesh    = all_of({ tall(24.), flat(), RT::box({ 80., 40., 0. }, { 125., 95., 35. }) });
+    indexed_triangle_set       turned  = mesh;
+    std::reverse(turned.indices.begin(), turned.indices.end());
+    std::vector<std::string> ids;
+    for (const indexed_triangle_set &m : { mesh, turned }) {
+        UpdateOptions options;
+        options.replacements = { { folder.stl(File, m, "d" + std::to_string(ids.size())), {} } };
+        ids.push_back(update(project, options)["decision"]["unsure"][0]["replaced_id"].get<std::string>());
+    }
+    CHECK(ids[0] == ids[1]);
 }
 
 TEST_CASE("Somebody can say that a new body is another part", "[onslicer][split]")
