@@ -7,6 +7,7 @@
 #include "StateColor.hpp"
 #include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/LocalesUtils.hpp"
+#include "slic3r/GUI/onslicer/OwnTraces.hpp" // fork code
 #include <wx/sizer.h>
 #include "libslic3r/Log.hpp"
 
@@ -539,7 +540,7 @@ void HotEndTable::OnPaint(wxPaintEvent& evt)
 
 NozzleListTable::NozzleListTable(wxWindow* parent) : wxPanel(parent,wxID_ANY,wxDefaultPosition,wxDefaultSize ,wxNO_BORDER)
 {
-    m_web_view = wxWebView::New(this, wxID_ANY, wxEmptyString, wxDefaultPosition,wxDefaultSize,wxString::FromAscii(wxWebViewBackendDefault),wxNO_BORDER);
+    m_web_view = Slic3r::GUI::Onslicer::new_web_view(this, wxID_ANY, wxEmptyString, wxDefaultPosition,wxDefaultSize,wxString::FromAscii(wxWebViewBackendDefault),wxNO_BORDER);
     m_web_view->AddScriptMessageHandler("nozzleListTable");
     m_web_view->EnableContextMenu(false);
     fs::path filepath = fs::path(resources_dir()) / "web/flush/NozzleListTable.html";
