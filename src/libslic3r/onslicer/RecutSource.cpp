@@ -368,7 +368,8 @@ LoadStatus load_recipe(Model &model, Recipe &out)
             auto mesh = read_solid((folder / ("src-" + version.id + ".stl")).string());
             if (mesh && content_id(*mesh) == version.id)
                 out.solids.emplace(version.id, std::move(*mesh));
-            else
+            // Older versions are left out of a saved project when no piece has their shape any more.
+            else if (version.id == solid.versions.back().id || boost::filesystem::exists(folder / ("src-" + version.id + ".stl")))
                 missing = true;
         }
     return missing ? LoadStatus::SolidsMissing : LoadStatus::Loaded;
