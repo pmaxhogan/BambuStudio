@@ -106,7 +106,8 @@ TEST_CASE("A sidecar below Auxiliaries survives two saves", "[recut_3mf][sidecar
     std::string blob(200000, 0);
     for (size_t i = 0; i < blob.size(); ++i)
         blob[i] = char((i * 31 + i / 251) & 0xff);
-    const std::map<std::string, std::string> files { { ".recut/recut.json", "{\"schema\":1}" }, { ".recut/src-0123456789ab.stl", blob }, { "Onshape/link.json", "{}" }, { ".recut/empty", "" } };
+    const std::string                        folder = CR::SidecarFolder;
+    const std::map<std::string, std::string> files { { folder + "/recut.json", "{\"schema\":1}" }, { folder + "/src-0123456789ab.stl", blob }, { "Onshape/link.json", "{}" }, { folder + "/empty", "" } };
     auto path = [](Model &m, const std::string &name) { return boost::filesystem::path(m.get_auxiliary_file_temp_path()) / name; };
     auto read = [](const boost::filesystem::path &p) {
         std::ifstream in(p.string(), std::ios::binary);

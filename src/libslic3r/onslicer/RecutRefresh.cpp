@@ -123,7 +123,10 @@ void Planner::plan_file(const std::string &name, const indexed_triangle_set &giv
                         next.fit = fit;
                     }
                 }
-                next.mesh = std::move(picked.solid);
+                next.mesh     = std::move(picked.solid);
+                next.changed  = 1. - surface_agreement(old, next.mesh, options.surface_distance);
+                next.size_old = used_bounding_box(old).size();
+                next.size_new = used_bounding_box(next.mesh).size();
                 if (solid.whole_file && picked.new_bodies > 0)
                     find(Reason::NewBodies, i, -1, -1, picked.new_bodies);
                 if (picked.missing_bodies > 0)
@@ -165,6 +168,8 @@ void Planner::plan_file(const std::string &name, const indexed_triangle_set &giv
         }
         if (next.fit < options.min_fit)
             find(Reason::AnotherPart, i, -1, -1, next.fit, options.min_fit);
+        else if (next.changed > options.max_surface_change)
+            find(Reason::SurfaceChanged, i, -1, -1, next.changed, options.max_surface_change);
         plan.solids.push_back(std::move(next));
     }
 }

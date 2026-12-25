@@ -50,6 +50,7 @@ enum class Reason {
     StockCutBroken,       // the live piece has open edges or a wrong volume from the stock cut; a refresh repairs it
     // About the new source
     AnotherPart,          // too little of the surface is where it was: other part, frame or unit
+    SurfaceChanged,       // still the same part, but much of its surface is not where it was
     PartMoved,            // the part moved in its file
     NewBodies,            // the file has bodies that the old solid did not have
     BodyMissing,          // a body of the old solid is gone
@@ -84,6 +85,9 @@ struct Options
     // Limits
     double min_fit { 0.7 };                  // share of the surface that has to be near the other solid
     double fit_distance { 0.02 };            // "near" for min_fit, as share of the part diagonal
+    // PROVISIONAL: 0.2 is a first guess, not derived from examples.
+    double max_surface_change { 0.2 };       // share of the old surface that may be gone without a warning
+    double surface_distance { 0.05 };        // "gone" for max_surface_change
     double min_section_iou { 0.8 };          // overlap of old and new cut face
     double max_volume_change { 0.5 };        // of one piece, relative
     double min_connector_clearance { 3. };   // from connector to the outline of the cut face
@@ -207,7 +211,7 @@ std::string            to_json(const Journal &journal);
 // same schema added are ignored; missing ones get their default.
 std::optional<Journal> from_json(const std::string &text);
 
-// The journal goes into the model metadata, the solids into Auxiliaries/.recut/. Both reach the project file only
+// The journal goes into the model metadata, the solids into a folder of the auxiliary files (SidecarFolder in RecutSource.cpp). Both reach the project file only
 // when it is written without SaveStrategy::SkipAuxiliary, and come back only with LoadStrategy::LoadAuxiliary.
 struct SaveResult
 {
@@ -330,6 +334,8 @@ struct SolidPlan
     int                  solid { -1 };
     indexed_triangle_set mesh;                                  // the new solid, CAD frame
     double               fit { 1. };
+    double               changed { 0. };                        // share of the old surface that is gone
+    Vec3d                size_old { Vec3d::Zero() }, size_new { Vec3d::Zero() }; // zero when the old solid is missing
     std::optional<Vec3d> moved;                                 // set when the part moved in its file
     Vec3d                follow { Vec3d::Zero() };
 };
@@ -354,6 +360,9 @@ struct ApplyResult
     std::optional<Reason> error;
     std::vector<std::pair<size_t, size_t>> changed;             // (object index, volume index)
 };
+// One or two plain sentences for a dialog or a terminal, in English.
+std::string describe(const Finding &finding, const RefreshPlan &plan);
+
 // All pieces or none: when it fails, model and recipe are as before. Changes in a volume: mesh, matrix, paint,
 // source.mesh_offset, part guid when it had another one, ObjectID, convex hull. Objects, instances and the order of
 // objects and volumes stay as they are.
