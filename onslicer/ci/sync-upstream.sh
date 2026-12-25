@@ -95,6 +95,15 @@ finish_prepare() {
   exit 0
 }
 
+# stdin: upstream's releases. The highest stable one that is newer by date than $1 but
+# lower by number.
+newest_skipped() {
+  jq -r --arg current "$1" --arg re "$TAG_RE" '
+    ([.[] | select(.tag_name == $current)][0].published_at // "9999") as $since |
+    [.[] | select((.draft or .prerelease) | not) | select(.published_at > $since) | .tag_name |
+      select(test($re) and . < $current)] | max // empty'
+}
+
 cmd_prepare() {
   fetch_upstream 'v*'
   git fetch --quiet --no-tags origin "+refs/heads/$TARGET:refs/remotes/origin/$TARGET"
@@ -115,6 +124,16 @@ cmd_prepare() {
   output tag "$tag"
   output current "$current"
   output target_sha "$target"
+
+  # A stable release that came out after the merged pre-release but has a lower number is
+  # never merged by itself. Say so instead of passing over it in silence.
+  if [ -z "${TAG:-}" ]; then
+    local hotfix
+    hotfix=$(gh api "repos/$UPSTREAM/releases?per_page=50" | newest_skipped "$current")
+    if [ -n "$hotfix" ] && ! git merge-base --is-ancestor "refs/tags/$hotfix" "$target"; then
+      output skipped "$hotfix"
+    fi
+  fi
 
   if git merge-base --is-ancestor "$tag_sha" "$target" || [[ ! $tag > $current ]]; then
     echo "$TARGET is on $current; $tag is not newer."
@@ -175,10 +194,22 @@ cmd_prepare() {
   fi
   open_pr "$branch" "$tag" "$current"
 
-  if [ "${FORCE:-false}" != true ] && [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$cand/status" \
-      --jq "[.statuses[] | select(.context == \"$STATUS_CONTEXT\")][0].state // empty")" = failure ]; then
-    echo "$cand already failed its build and nothing changed since. Not building it again."
-    finish_prepare known-red
+  # Results of earlier runs for this very commit. GitHub's arm64 job may be missing while
+  # the local builder has done it (onslicer/ci/local-mac-build.sh).
+  local results
+  results=$(gh api "repos/$GITHUB_REPOSITORY/commits/$cand/status?per_page=100" \
+    --jq '.statuses[] | "\(.context) \(.state)"')
+  has() { grep -qxF -- "$1" <<< "$results"; }
+  if [ "${FORCE:-false}" != true ]; then
+    if has "$STATUS_CONTEXT failure" || has "onslicer/macos-arm64-local failure"; then
+      echo "$cand already failed its build and nothing changed since. Not building it again."
+      finish_prepare known-red
+    fi
+    if has "onslicer/files success" && has "onslicer/windows-x64 success" &&
+        has "onslicer/macos-arm64-local success"; then
+      echo "$cand has all its results already, arm64 from the local builder."
+      output built true
+    fi
   fi
   finish_prepare candidate
 }
@@ -279,10 +310,14 @@ git fetch upstream && git push origin upstream/master:refs/heads/master
     *) add mirror-error "The master mirror was not updated" "See the \`mirror\` job of the run. \`master\` must only ever hold upstream commits." ;;
   esac
 
+  if [ -n "${SKIPPED:-}" ]; then
+    add "skipped-$SKIPPED" "The stable release $SKIPPED is not merged" "It came out after \`$CURRENT\`, which \`$TARGET\` has, but its number is lower, and the sync only moves up. See \"Skipped stable release\" in \`onslicer/ci/FIX-SYNC.md\`."
+  fi
+
   case "$STATE" in
     up-to-date) ;;
     conflict) add "conflict-$TAG" "$TAG conflicts with the fork's changes" "$(local_merge_steps)" ;;
-    known-red) add "red-$TAG" "$TAG does not build with the fork's changes" "The same commit failed before, so it was not built again. Fix it on \`$TARGET\` or on \`$BRANCH\`; to retry unchanged, run the sync workflow with \`force\`." ;;
+    known-red) add "red-$TAG" "$TAG does not build with the fork's changes" "The same commit failed before, so it was not built again. Fix it on \`$TARGET\` or on \`$BRANCH\`; to retry unchanged, run the sync workflow with \`force\`. If the status \`onslicer/macos-arm64-local\` is red, the log is on the owner's Mac in \`~/Library/Logs/onslicer-builder\`." ;;
     blocked)
       case "$REASON" in
         workflows) add "token-$TAG" "$TAG has to be pushed by hand" "$token_note
@@ -304,7 +339,8 @@ $(local_merge_steps)" ;;
         success)
           case "$LAND" in
             landed)
-              if [ "$TARGET" = "$DEFAULT_TARGET" ] && [ "$RELEASE" != success ]; then
+              # What the local builder built, it also publishes.
+              if [ "$TARGET" = "$DEFAULT_TARGET" ] && [ "${BUILT:-}" != true ] && [ "$RELEASE" != success ]; then
                 add "release-$TAG" "$TAG landed but was not released" "Run \`gh workflow run onslicer-ci.yml --ref $TARGET\` to build and publish it again."
               fi ;;
             moved) ;;
@@ -323,7 +359,7 @@ git fetch origin && git push origin $SHA:refs/heads/$TARGET
             output needs_person false
             exit 0
           fi
-          add "no-runner-$TAG" "$TAG could not be built: no runner" "GitHub had no macOS arm64 runner in 6 attempts. The next daily run tries again." ;;
+          add "no-runner-$TAG" "$TAG could not be built: no runner" "GitHub had no macOS arm64 runner in 6 attempts. The next daily run tries again; \`onslicer/ci/local-mac-build.sh\` on the owner's Mac is faster." ;;
         *)
           set_status "$SHA" failure "Build or tests failed"
           add "red-$TAG" "$TAG does not build with the fork's changes" "Merged, but the build or the tests failed. Fix it on \`$TARGET\` or on \`$BRANCH\`; the next sync picks it up." ;;

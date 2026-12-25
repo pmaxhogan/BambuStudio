@@ -32,6 +32,7 @@ on:
 
 permissions:
   contents: read
+  statuses: write
 
 jobs:
   # The checks come last, so that their failure does not hide the build number and the
@@ -71,6 +72,14 @@ jobs:
       - name: Changed upstream files are listed in onslicer/HOOKS.md
         if: success() || failure()
         run: onslicer/ci/check-hooks.sh HEAD
+      - name: Record the result
+        if: inputs.release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --silent "repos/$GITHUB_REPOSITORY/statuses/$(git rev-parse HEAD)" -f state=success \
+            -f context=onslicer/files -f description="Fork files and hooks are fine" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 
   build:
     name: ${{ matrix.name }}

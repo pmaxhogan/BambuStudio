@@ -13,6 +13,9 @@ on:
       - "!.github/workflows/onslicer-macos-intel.yml"
       - "!.github/workflows/onslicer-branch-checks.yml"
       - "!onslicer/ci/**"
+      # These are part of the build. The last matching pattern wins.
+      - "onslicer/ci/build-*.sh"
+      - "onslicer/ci/install-cmake.sh"
   pull_request:
     branches: [onslicer]
   workflow_dispatch:
@@ -61,6 +64,9 @@ jobs:
     name: Checks
     needs: gate
     if: needs.gate.outputs.skip != 'true'
+    permissions:
+      contents: read
+      statuses: write
     uses: ./.github/workflows/onslicer-checks.yml
     with:
       ref: ${{ github.sha }}
