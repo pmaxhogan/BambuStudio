@@ -36,8 +36,10 @@ struct LinkedVolume
     size_t object { 0 }, volume { 0 };       // indices in the model
     bool   piece { false };                  // of a recorded cut
 };
-// First by guid, then by the name of the mesh file: a cut in the program gives new guids.
-std::vector<LinkedVolume> find_link(const Model &model, const Journal &journal, const std::string &link_data, const std::string &link);
+// First by guid, then by the name of the mesh file: a cut in the program gives new guids. While a bound part is left, one
+// with a guid of its own needs more than the name: the mesh of a bound part, or of the file that the project keeps for the
+// link. `auxiliaries`: folder of the project's auxiliary files, for that file; may be empty.
+std::vector<LinkedVolume> find_link(const Model &model, const Journal &journal, const std::string &link_data, const std::string &link, const std::string &auxiliaries = {});
 
 // Puts the entry, the JSON text for links[], in place of the one with the same id or adds it, and binds it to the parts
 // of these objects that come from its mesh file. `link_data` may be empty; the project gets `project_id` then. False
@@ -115,6 +117,7 @@ struct LinkPlan
     LinkUpdate            update;
     indexed_triangle_set  mesh;
     std::vector<PartSwap> swaps;
+    std::set<ObjectID>    others;            // volumes with only the name of the link's part
     bool                  has_refresh { false };
     RefreshPlan           refresh;
     SourceFiles           files;             // what `refresh` was planned with
