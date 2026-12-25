@@ -245,7 +245,8 @@ ShellLinks link_shells(const std::vector<indexed_triangle_set> &old_shells, cons
     for (size_t i = 0; i < old.size(); ++i)
         out.sure[i] = !out.now[i].empty();
     // It changed all over, but it is still there: the best overlap, both ways. First the bodies that only have another
-    // size: a sleeve around a pin overlaps the thicker pin more than the old pin does.
+    // size: a sleeve around a pin overlaps the thicker pin more than the old pin does. Another shape is always a guess:
+    // different bodies of one real file share up to 0.70 of their boxes, and versions of one body as little as 0.36.
     constexpr double Alike = 0.9; // of a sleeve on a solid pin it is 0.73
     struct Edge { size_t i, j; double overlap; bool alike; };
     std::vector<Edge> edges;
@@ -262,7 +263,7 @@ ShellLinks link_shells(const std::vector<indexed_triangle_set> &old_shells, cons
         for (const Edge &e : open)
             if (out.now[e.i].empty() && !taken[e.j]) {
                 const bool rival = std::any_of(open.begin(), open.end(), [&e](const Edge &o) { return (o.i == e.i) != (o.j == e.j); });
-                out.guess[e.i]   = !old[e.i].is_void && (rival || (!alike && e.overlap < 0.5));
+                out.guess[e.i]   = !old[e.i].is_void && (rival || !alike);
                 link(e.i, e.j);
             }
     }
