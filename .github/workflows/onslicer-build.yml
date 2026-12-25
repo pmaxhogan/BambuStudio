@@ -245,10 +245,7 @@ jobs:
               exit 1
             fi
           fi
-          # Do the helpers start? From the package, because they need the DLLs next to them.
-          for name in onslicer-cli onslicer-engine; do
-            if [ -f "$app/$name.exe" ]; then timeout 60 "$app/$name.exe" --version; fi
-          done
+          onslicer/ci/check-helpers.sh "$app"
           # The app downloads the proprietary network plugin at run time. Never pack it.
           if find "install-dir" | grep -iE 'bambu_networking|BambuSource'; then
             echo "::error::The package contains the proprietary network plugin."
