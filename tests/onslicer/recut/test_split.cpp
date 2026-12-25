@@ -359,7 +359,7 @@ TEST_CASE("One body is gone and another one is new: is it the same part?", "[rec
         CHECK(q.ask == CR::Ask::Replace);
         CHECK(q.text.find("The new file has no body like this one, but another one: ") != std::string::npos);
         CHECK(q.text.find(around ? "mm before, 42.0 x 50.0 x 50.0 mm now." : "mm before, 42.0 x 50.0 x 50.0 mm now, at another place.") != std::string::npos);
-        CHECK(q.text.find("If they are different parts, change nothing here, delete the old one, and reload again.") != std::string::npos);
+        CHECK(q.text.find("If they are different parts, change nothing here, delete the old one, and do this again.") != std::string::npos);
         const CR::RefreshPlan yes = s.plan(now, CR::overridden(options, plan, Level::Ask));
         CHECK(yes.level == Level::Warn);
         REQUIRE(s.apply(yes, CR::overridden(options, plan, Level::Ask)).ok);
@@ -446,6 +446,7 @@ TEST_CASE("A body is replaced in other plans", "[recut][split][replaced]")
             UNSCOPED_INFO(CR::to_string(f.reason) << " op " << f.op << " output " << f.output << " value " << f.value);
         CHECK(plan.level == Level::Ask);
         REQUIRE(plan.replaced.size() == 1);
+        CHECK(CR::question(plan, s.project.recipe, {}).text.find("- part#0_3: The new file has no body like this one") != std::string::npos);
         options = CR::overridden(options, plan, Level::Ask);
         REQUIRE(s.apply(s.plan(now(), options), options).ok);
         double volume = 0.;
@@ -453,6 +454,22 @@ TEST_CASE("A body is replaced in other plans", "[recut][split][replaced]")
             for (const ModelVolume *v : o->volumes)
                 volume += CR::mesh_volume(v->mesh().its);
         CHECK(volume == Approx(CR::mesh_volume(now())).epsilon(1e-4));
+    }
+    SECTION("only the replaced body was cut after a split to objects: the line names both halves")
+    {
+        ModelObject *last = s.project.split_to_objects(s.object).back();
+        last->name        = "post";
+        CR::CutCall call;
+        call.C          = plane_at(last->instance_bounding_box(0).center() - last->instances.front()->get_offset(), Transform3d::Identity());
+        call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+        int op          = -1;
+        s.project.cut(last, call, op);
+        REQUIRE(s.project.recorded.can_refresh);
+        const CR::RefreshPlan plan = s.plan(now(), options);
+        REQUIRE(plan.replaced.size() == 1);
+        const std::string text = CR::question(plan, s.project.recipe, {}).text;
+        INFO(text);
+        CHECK(text.find("- post_A, post_B: The new file has no body like this one") != std::string::npos);
     }
     SECTION("only one of the bodies stays: that may be another file")
     {
