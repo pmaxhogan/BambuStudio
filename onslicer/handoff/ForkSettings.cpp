@@ -39,6 +39,13 @@ std::string ForkSettings::get(const std::string &section, const std::string &key
     return it != values.end() && it->is_string() ? it->get<std::string>() : fallback;
 }
 
+bool ForkSettings::flag(const std::string &section, const std::string &key, bool fallback) const
+{
+    const json values = get(section);
+    const auto it     = values.find(key);
+    return it != values.end() && it->is_boolean() ? it->get<bool>() : fallback;
+}
+
 bool ForkSettings::set(const std::string &section, const std::string &key, const json &value) const
 {
     boost::system::error_code ec;
