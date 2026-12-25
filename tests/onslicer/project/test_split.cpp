@@ -32,12 +32,11 @@ indexed_triangle_set all_of(const std::vector<indexed_triangle_set> &bodies)
 
 enum class How { Parts, Objects, PartsAndCut, OnlySmall };
 
-std::string make_split_project(const Folder &folder, How how, const std::string &file_key = File)
+std::string make_split_project(const Folder &folder, How how, const std::string &file_key = File, const indexed_triangle_set &mesh = all_of({ tall(), flat(), small() }))
 {
     const TempFolder scratch;
     set_temporary_dir(scratch.path());
-    const indexed_triangle_set mesh = all_of({ tall(), flat(), small() });
-    RT::Project                project;
+    RT::Project project;
     ModelObject               *object = project.import(File, { mesh });
     object->volumes.front()->name     = File;
     project.files                     = { { file_key, mesh } };
@@ -423,6 +422,59 @@ TEST_CASE("A split without a record follows when the old mesh file is given", "[
     CHECK(boxes(project).size() == 3);
 }
 
+TEST_CASE("A split and then a cut, both without a record", "[onslicer][split]")
+{
+    using RT::operator+;
+    const Folder folder;
+    // Plain boxes fit too many places for a cut to be read off them, so the part that is cut is a bracket.
+    const bool plain = GENERATE(false, true);
+    const auto part  = [plain](double more) { return plain ? tall(20. + more) : RT::bracket() + RT::box({ 55., 8., 8. }, { 63., 18., 20. + more }); };
+    const auto file  = [&part](double more, double x) { return all_of({ part(more), RT::moved(flat(x), Vec3d(60., 0., 0.)), RT::moved(small(), Vec3d(60., 0., 0.)) }); };
+
+    const std::string project = folder.file("old.3mf");
+    StripOptions      options;
+    options.output = project;
+    REQUIRE(strip(make_split_project(folder, How::PartsAndCut, File, file(0., 60.)), options)["status"] == "written");
+    if (GENERATE(false, true))
+        save_again(project);
+    const Project old(project);
+    REQUIRE(old.objects().size() == 4);
+    REQUIRE(old.objects()[2].parts[0].name == old.objects()[3].parts[0].name); // the two pieces
+    const auto    before = boxes(project);
+    const size_t  named  = GENERATE(0, 2, 3, 4); // a whole body, a piece, or the file
+    UpdateOptions change;
+    change.replacements = { { folder.stl(File, file(4., 66.)), {} } };
+    if (named < 4)
+        change.replacements.front().part = "guid:" + old.objects()[named].parts[0].uuid;
+    change.old_meshes = { { folder.stl(File, file(0., 60.), "old"), change.replacements.front().part } };
+    const Json result = update(project, change);
+    INFO(result.dump(1));
+    const auto after = boxes(project);
+    if (plain && (named == 2 || named == 3)) {
+        CHECK(result["status"] == "refused");
+        CHECK(finding_at(result, "cut-part", "refuse"));
+        return;
+    }
+    REQUIRE(result["status"] == "written");
+    CHECK(after[0].size().x() == Approx(36.));
+    CHECK(same_box(after[1], before[1]));
+    const Json *left = finding_at(result, "split-part-left", "warn");
+    CHECK((left != nullptr) == plain);
+    if (plain) {
+        CHECK((*left)["reason"] == "not-in-old-file");
+        CHECK(same_box(after[2], before[2]));
+        CHECK(same_box(after[3], before[3]));
+        return;
+    }
+    CHECK(finding_at(result, "cut-inferred-cut", "warn"));
+    // Only the upper piece has the post that is longer now.
+    CHECK(after[2].size().z() + after[3].size().z() == Approx(30.));
+    const LoadedProject is(project);
+    const auto          volume = [&is](size_t o) { return std::abs(fingerprint(is.model.objects[o]->volumes.front()->mesh().its).volume); };
+    CHECK(volume(2) + volume(3) == Approx(std::abs(fingerprint(part(4.)).volume)).epsilon(2e-3));
+    CHECK(update(project, by_guid(project, change.replacements.front().mesh_file))["status"] == "unchanged");
+}
+
 TEST_CASE("Copies of a part from a split without a record follow, too", "[onslicer][split]")
 {
     const Folder     folder;
@@ -508,7 +560,8 @@ TEST_CASE("Of equal bodies nobody guesses which one a part without a record is",
     const Json result    = update(path, options);
     INFO(result.dump(1));
     REQUIRE(result["status"] == "written");
-    CHECK(finding_at(result, "split-part-left", "warn"));
+    REQUIRE(finding_at(result, "split-part-left", "warn"));
+    CHECK((*finding(result, "split-part-left"))["reason"] == "equal-bodies");
     CHECK(boxes(path).size() == 3);
     CHECK(boxes(path)[0].size().z() == Approx(24.));
 }
@@ -596,6 +649,8 @@ TEST_CASE("An old mesh file is asked for only when the project has none, and a w
     Json result           = update(project, options);
     CHECK(result["status"] == (inside ? "planned" : "refused"));
     CHECK((finding_at(result, "split-part", "refuse") != nullptr) != inside);
+    if (!inside)
+        CHECK((*finding(result, "split-part"))["reason"] == "no-old-file");
 
     for (const bool right : { false, true }) {
         options.old_meshes = options.replacements;
