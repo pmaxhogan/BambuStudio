@@ -135,7 +135,8 @@ Each part gets its own body of the new file.
   exit 3). When the parts are objects of their own, the body is left out with the warning `cut-body-left-out`, once.
 - (5) One body is gone and another one is new in the same update: it may be the same part after a large change. That is a question, exit 4
   with `cut-body-replaced`, also when the parts are objects of their own. There is no question when at least half of the surface, of the old
-  body or of the new one, is still where it was, or when the body only has another size at its place.
+  body or of the new one, is still where it was. There is none either when the body only has another size at its place and no other new body
+  overlaps that place.
   `--same-part <link>=yes:<id>` gives the old part the new shape, `no` changes nothing from this mesh file. `--when-unsure apply` is a yes
   only when that is likely for all bodies of the file: the box around each of the two bodies holds the middle of the other one. The policy `levels.cut-body-replaced=warn` answers this question the
   same way and leaves the others open. To the rest only a person can say yes, there is no other way. `cut_pair_bodies=false` asks nothing:
