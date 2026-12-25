@@ -8,6 +8,8 @@
 #include "onslicer/LinkData.hpp"
 #include "onslicer/Update.hpp"
 
+#include "libslic3r/onslicer/RecutLinks.hpp"
+
 using namespace Fixtures;
 
 namespace {
@@ -488,6 +490,52 @@ TEST_CASE("Links know the pieces that were cut from their mesh", "[onslicer][cut
     CHECK(link["bind"]["guids"].empty());
     CHECK(link["applied"]["src_entry"] == "Auxiliaries/Onshape/src/l_a.stl");
     CHECK(is.metadata("OnslicerProjectId") == "p_1");
+}
+
+TEST_CASE("The app still knows the pieces of a link after it has cut them again", "[onslicer][cuts][links]")
+{
+    // An old cut of the app that this tool gave a record, under the id of the link. Every cut in the app gives new guids.
+    const Folder folder;
+    Cut2         how;
+    how.recorded              = false;
+    how.dowel                 = false;
+    const std::string project = make_cut_project(folder, "p.3mf", RT::bracket(), how);
+    UpdateOptions     options = replace(folder.stl(File, changed_part()));
+    options.old_meshes        = { { folder.stl(File, RT::bracket(), "old"), {} } };
+    options.extras.link_data  = Json{ { "schema", "onslicer.link/1" }, { "project_id", "p_1" }, { "links", { { { "id", "l_a" }, { "mesh_file", File } } } } }.dump();
+    REQUIRE(update(project, options)["status"] == "written");
+
+    const LoadedProject loaded(project);
+    const std::string   links = Project(project).zip().read(LinkDataEntry);
+    const TempFolder    scratch;
+    set_temporary_dir(scratch.path());
+    RT::Project app;
+    app.model = loaded.model;
+    REQUIRE(Recut::load_recipe(app.model, app.recipe) != Recut::LoadStatus::Unreadable);
+    REQUIRE(Recut::find_link(app.model, app.recipe.journal, links, "l_a").size() == 2);
+    app.files                = { { app.recipe.journal.solids.front().file, changed_part() } };
+    const size_t        again = GENERATE(1, 2);
+    std::vector<ModelObject *> objects(app.model.objects.begin(), app.model.objects.begin() + again);
+    for (ModelObject *object : objects) {
+        Recut::CutCall call;
+        call.C          = RT::plane_at(object->instance_bounding_box(0, true).center(), RT::rotation_to(Vec3d::UnitX()));
+        call.attributes = RT::Attrs(RT::Attr::KeepUpper) | RT::Attr::KeepLower;
+        int op          = -1;
+        app.cut(object, call, op);
+        REQUIRE(app.recorded.can_refresh);
+    }
+    REQUIRE(app.model.objects.size() == 2 + again);
+    CHECK(Recut::find_link(app.model, app.recipe.journal, links, "l_a").size() == 2 + again);
+
+    // And so does this tool, with what the app saves then.
+    REQUIRE(Recut::save_recipe(app.model, app.recipe).ok);
+    ZipChanges changes;
+    changes.add[LinkDataEntry] = links;
+    rewrite_zip(ZipReader(save(app.model, folder.file("cut.3mf"))), folder.file("again.3mf"), changes);
+    const Json result = update(folder.file("again.3mf"), replace(folder.stl(File, RT::bracket())));
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    CHECK(Json::parse(Project(folder.file("again.3mf")).zip().read(LinkDataEntry))["links"][0]["bind"]["pieces"].size() == 2 + again);
 }
 
 TEST_CASE("A piece without any mark is found when the old mesh is given", "[onslicer][cuts]")
