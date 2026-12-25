@@ -136,12 +136,14 @@ new links, or their revision stays empty.
   `planes[]` with `normal`, `offset_before`, `offset_after`, `range_before` and `range_after`. An offset is where the plane is
   along its normal, a range is where the part begins and ends there; all in mm, in the CAD file. What is not
   known is null. `readings[]` is empty, except when an old cut without a record can be read in several ways. Then it has these
-  ways: `text` ("cut at x = 18.00 mm, part turned by 180 degrees"), `used` (`--when-unsure apply` takes
-  this one), `planes[]` with `normal` and `offset`, `turn` (degrees between the file and the piece; the one
-  with the least is used, which is only a guess when the part was turned on the plate before it was cut), `ways` (so many turns give the same planes), `matched` (0 to 1) and `pieces[]` (names). There can be one with
-  `ways` over 1: the plane is certain then, but not how the part was turned. With two that are `used`, the pieces of one cut
-  were read in different ways
-- `skipped[]` (2): `link` and `mesh_file` of the parts that `--when-unsure skip` left alone
+  ways: `n` (from 1), `text` ("cut at x = 18.00 mm, part turned by 180 degrees"), `used` (`--when-unsure apply` takes this one),
+  `planes[]` with `normal` and `offset`, `turn` (degrees between the file and the piece), `ways` (so many turns give the same
+  planes), `matched` (0 to 1) and `pieces[]` (names). A cut turns nothing, so a reading is `used` when it is the only one without
+  a turn. When the part was turned on the plate before it was cut, none is: nothing in the project says which one is right. There
+  can be a single one with `ways` over 1: the plane is certain then, but not how the part was turned
+- `skipped[]` (2): the parts that were left alone because of a doubt: `link`, `mesh_file`, `reason` and `readings[]`. `reason` is
+  `cut-large-change`, `cut-body-not-found`, `cut-inferred-ambiguous`, or `cut-reading-undecided`: no reading is `used`. Only then
+  `readings[]` has them, as in `cuts[]`
 - `added[]` (2): the new objects, with the fields of `objects[]` of `create`
 - `findings[]`: `code`, `level` (info, warn, ask, refuse), `text`, and details that depend on the code
 - `policy`: all values that were used
@@ -173,7 +175,8 @@ cut may end up in the wrong place.
 
 - `unsure[]`: the parts in doubt, with the fields of `cuts[]`; `reasons[]` is `cut-large-change` or `cut-inferred-ambiguous`.
   `size_after` is null when nothing in the new file was recognized as the part; "apply" is refused then
-- `choices.apply`: the same cut on the new part, with a warning. `choices.skip`: these parts stay as they are, all others are
+- `choices.apply`: the same cut on the new part, with a warning. An old cut without a `used` reading is not guessed: that part
+  is left alone and is in `skipped[]`, and the others are updated. `choices.skip`: these parts stay as they are, all others are
   updated. The result has the warning `cut-skipped`. The links of skipped parts keep the entry that the project had, so that
   a new revision is not recorded for a part that does not have it
 

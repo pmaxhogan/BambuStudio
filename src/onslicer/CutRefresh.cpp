@@ -118,6 +118,19 @@ static bool is_lost(const Recut::RefreshPlan &plan, int solid)
     return std::any_of(plan.findings.begin(), plan.findings.end(), [solid](const Recut::Finding &f) { return f.solid == solid && f.reason == Recut::Reason::BodyNotFound; });
 }
 
+// Whether one reading of an old cut is clearly the right one, for all pieces of the solid. A cut turns nothing, so that is the
+// only one without a turn between the file and the piece. There is none when the part was turned on the plate before the cut.
+static bool has_likely_reading(const Recut::RefreshPlan &plan, int solid)
+{
+    constexpr double         NoTurn = 0.05; // degrees
+    std::map<ObjectID, int>  likely;
+    for (const Recut::PlanReading &r : plan.readings)
+        if (r.solid == solid)
+            for (const ObjectID &volume : r.volumes)
+                likely[volume] += r.reading.turn >= NoTurn ? 0 : r.used ? 1 : 2; // 2: not the one that would be taken
+    return std::all_of(likely.begin(), likely.end(), [](const auto &l) { return l.second == 1; });
+}
+
 static std::vector<CutSummary> summarize(const Model &model, const Recut::Recipe &recipe, const Recut::RefreshPlan &plan)
 {
     std::vector<CutSummary> out;
@@ -165,13 +178,14 @@ static std::vector<CutSummary> summarize(const Model &model, const Recut::Recipe
                                                    { "range_after", range(solid.mesh, half.n) } });
                     }
         // The ways to read a cut that nobody recorded, when there are several.
-        Json readings = Json::array();
+        Json       readings = Json::array();
+        const bool likely   = has_likely_reading(plan, solid.solid);
         for (const Recut::PlanReading &r : plan.readings)
             if (r.solid == solid.solid) {
                 Json cut_at = Json::array();
                 for (const Recut::HalfSpace &half : r.reading.planes)
                     cut_at.push_back(Json{ { "normal", to_json(half.n) }, { "offset", half.d } });
-                readings.push_back(Json{ { "text", Recut::describe(r.reading) }, { "used", r.used }, { "planes", cut_at }, { "turn", r.reading.turn }, { "ways", r.reading.ways }, { "matched", r.reading.matched }, { "pieces", r.pieces } });
+                readings.push_back(Json{ { "n", readings.size() + 1 }, { "text", Recut::describe(r.reading) }, { "used", r.used && likely }, { "planes", cut_at }, { "turn", r.reading.turn }, { "ways", r.reading.ways }, { "matched", r.reading.matched }, { "pieces", r.pieces } });
             }
         summary.details = Json{ { "size_before", before ? to_json(box_of(*before).size()) : Json() },
                                 { "size_after", solid.mesh.vertices.empty() ? Json() : to_json(box_of(solid.mesh).size()) },
@@ -225,15 +239,23 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
     Recut::SourceFiles  given = read_files(files);
     Recut::RefreshPlan  plan  = Recut::plan_refresh(model, recipe, given, options);
     out.solids                = summarize(model, recipe, plan);
-    if (policy.unsure == "skip") {
+    if (policy.unsure != "ask") {
         for (const Recut::Finding &f : plan.findings) {
-            if (!is_doubt(f) || f.level != Recut::Level::Ask)
+            // Also with "apply" nobody guesses where a cut was.
+            const bool unclear = f.reason == Recut::Reason::InferredAmbiguous && f.level >= Recut::Level::Warn && !has_likely_reading(plan, f.solid);
+            if (policy.unsure == "skip" ? !is_doubt(f) || f.level != Recut::Level::Ask : !unclear)
                 continue;
             const std::string &file = recipe.journal.solids.at(size_t(f.solid)).file;
-            if (!out.skipped.insert(file).second)
+            SkippedCut         skipped{ unclear ? "cut-reading-undecided" : cut_code(is_lost(plan, f.solid) ? Recut::Reason::BodyNotFound : f.reason) };
+            if (unclear)
+                for (const CutSummary &solid : out.solids)
+                    if (solid.file == file)
+                        skipped.readings = solid.details["readings"];
+            if (!out.skipped.emplace(file, skipped).second)
                 continue;
             given.erase(file);
-            findings.add("cut-skipped", "the cut could end up in the wrong place, so this part stays as it is", Json{ { "file", file }, { "reason", cut_code(is_lost(plan, f.solid) ? Recut::Reason::BodyNotFound : f.reason) } });
+            findings.add("cut-skipped", unclear ? "the old cut can be read in several ways, and nothing says which one is right, so this part stays as it is" : "the cut could end up in the wrong place, so this part stays as it is",
+                         Json{ { "file", file }, { "reason", skipped.reason } });
         }
         if (!out.skipped.empty()) {
             if (given.empty()) {
@@ -276,7 +298,16 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
                                 if (model.objects[o]->volumes[v]->id() == piece.volume_id)
                                     out.moved.back().pieces.emplace_back(o, v);
             }
-        const std::string words = f.reason == Recut::Reason::BodyNotFound ? "the changed part could not be matched to the cut part: it cannot be told which body of the new file it is" : Recut::describe(f, plan);
+        std::string words = f.reason == Recut::Reason::BodyNotFound ? "the changed part could not be matched to the cut part: it cannot be told which body of the new file it is" : Recut::describe(f, plan);
+        // The one that was taken, by its number in `readings`.
+        if (f.reason == Recut::Reason::InferredAmbiguous && !out.asks)
+            for (const CutSummary &solid : out.solids)
+                if (solid.file == details["file"])
+                    for (const Json &reading : solid.details["readings"])
+                        if (reading["used"] == true) {
+                            details["reading"] = reading["n"];
+                            words += " It was taken as: " + reading["text"].get<std::string>() + ".";
+                        }
         findings.add(cut_code(f.reason), words, details, f.level == Recut::Level::Ask ? out.asks ? "ask" : "warn" : f.level == Recut::Level::Refuse ? "refuse" : f.level == Recut::Level::Warn ? "warn" : "info");
     }
     if (out.asks)
