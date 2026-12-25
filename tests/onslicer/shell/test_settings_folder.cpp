@@ -252,7 +252,7 @@ TEST_CASE("Settings that belong to one app are never imported", "[settings]")
     CHECK(own["app"]["sync_user_preset"] == false);
 }
 
-TEST_CASE("Credentials are never imported", "[settings]")
+TEST_CASE("Sections that belong to one app are never imported", "[settings]")
 {
     std::map<std::string, std::string> seen;
     json own   = json::object();

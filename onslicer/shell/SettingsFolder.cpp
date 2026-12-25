@@ -181,7 +181,7 @@ static bool is_private(const std::string &section, const std::string &key)
 {
     // Sections that make sense in one app only.
     static const std::set<std::string> sections = { "header", "recent_projects", "upgrade",
-        // Printer credentials. The fork gets its own when the user signs in there or types them in.
+        // Belongs to one app. The fork asks for its own.
         "access_code", "user_access_code", "ip_address" };
     static const std::set<std::string> app_keys = {
         "version",               // decides whether upstream code deletes its plugin folder
@@ -192,7 +192,7 @@ static bool is_private(const std::string &section, const std::string &key)
         "preset_folder",         // follows the sign-in, see shared_preset_folder()
         "sync_user_preset",      // see import_settings()
         "cloud_version", "cloud_software_url", "skip_version",
-        "enable_webview_devtools", "internal_developer_mode", // open the pages of this app to inspection
+        "enable_webview_devtools", "internal_developer_mode", // for developers
         "single_instance", "window_mainframe", "window_layout"
     };
     if (sections.count(section) != 0)
