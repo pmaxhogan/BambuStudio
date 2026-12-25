@@ -319,6 +319,10 @@ double stayed_across(const indexed_triangle_set &a, const indexed_triangle_set &
 {
     if (a.indices.empty() || b.indices.empty() || move.norm() <= tolerance)
         return 0.;
+    const Slic3r::BoundingBoxf3 before = box_of(a), after = box_of(b);
+    for (int axis = 0; axis < 3; ++axis)
+        if (std::abs(move[axis]) > tolerance && std::abs(before.min[axis] + shift[axis] - after.min[axis]) > tolerance && std::abs(before.max[axis] + shift[axis] - after.max[axis]) > tolerance)
+            return 0.;
     const auto normal = [](const indexed_triangle_set &its, size_t face) {
         const auto &t = its.indices[face];
         const Vec3d p = its.vertices[size_t(t[0])].cast<double>();

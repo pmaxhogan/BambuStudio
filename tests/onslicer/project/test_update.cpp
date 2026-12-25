@@ -311,6 +311,11 @@ TEST_CASE("A part that grew on one side did not move", "[onslicer][update]")
         options.old_meshes   = { { folder.stl("towers.stl", grown, "old"), {} } };
         CHECK(update(project, options)["status"] == "needs-decision");
     }
+    // By the distance of the towers: most walls are where another wall was.
+    for (const float thick : { 5.f, 6.f }) {
+        options.replacements = with({ folder.stl("towers.stl", towers(thick, at + Vec3f(13, 0, 0))) }).replacements;
+        CHECK(update(project, options)["status"] == "needs-decision");
+    }
 }
 
 TEST_CASE("A stale position in the project is not believed", "[onslicer][update]")
