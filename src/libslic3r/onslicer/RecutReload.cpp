@@ -199,6 +199,8 @@ static std::vector<std::string> findings_of(const RefreshPlan &plan, const Recip
     return lines;
 }
 
+std::vector<std::string> lines_of(const RefreshPlan &plan, const Recipe &recipe, Level level) { return findings_of(plan, recipe, level); }
+
 static std::string pieces_of(const RefreshPlan &plan)
 {
     std::vector<std::string> lines;
