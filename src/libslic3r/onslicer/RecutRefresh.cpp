@@ -79,8 +79,11 @@ struct Planner
         if (op >= 0 && output >= 0) {
             f.object_name = recipe.journal.ops[op].outputs[output].object_name;
             for (const Live &l : live)
-                if (l.match.op == op && l.match.output == output)
-                    f.part_name = part_name(*l.v);
+                if (l.match.op == op && l.match.output == output) {
+                    f.object_name = model.objects[l.object]->name; // as the user sees it now
+                    f.part_name   = part_name(*l.v);
+                    break;
+                }
         }
         plan.level = std::max(plan.level, level);
         plan.findings.push_back(std::move(f));
@@ -95,6 +98,22 @@ struct Planner
     void plan_file(const std::string &name, const indexed_triangle_set &given);
     void plan_pieces(const SolidPlan &solid);
     void plan_splits(const SolidPlan &solid, int version, Pieces &old, Pieces &now);
+    // Did a body of a split leave, so that a piece here still shows its last shape? It may be back in the new file, and
+    // plan_splits() has to see it then.
+    bool waits_for_body(int solid) const
+    {
+        for (const Live &l : live)
+            if (l.match.op >= 0 && root_solid(recipe.journal, l.match.op, l.match.output) == solid)
+                for (int op = l.match.op, output = l.match.output; op >= 0;) {
+                    const Output &of = recipe.journal.ops[op].outputs[output];
+                    if (!of.gens.empty() && of.gens.back().gone)
+                        return true;
+                    const Input &in = recipe.journal.ops[op].inputs[of.input];
+                    op              = in.op;
+                    output          = in.output;
+                }
+        return false;
+    }
     // Is there anything whose place a move of the whole part could change? A split alone has no plane.
     bool was_cut(int solid) const
     {
@@ -180,7 +199,7 @@ void Planner::plan_file(const std::string &name, const indexed_triangle_set &giv
                 Picked     picked = pick_bodies(old, file, all, options);
                 next.fit          = source_fit(old, picked.solid, options.fit_distance);
                 // Of a part that was only split, plan_splits() looks at each body.
-                if (cut && all && options.new_bodies == NewBodyPolicy::Auto && picked.new_bodies > 0 && next.fit < options.min_fit) {
+                if (cut && all && !waits_for_body(i) && options.new_bodies == NewBodyPolicy::Auto && picked.new_bodies > 0 && next.fit < options.min_fit) {
                     Picked       without = pick_bodies(old, file, false, options);
                     const double fit     = source_fit(old, without.solid, options.fit_distance);
                     if (fit >= options.min_fit) {
@@ -193,7 +212,7 @@ void Planner::plan_file(const std::string &name, const indexed_triangle_set &giv
                 next.size_old = used_bounding_box(old).size();
                 next.size_new = used_bounding_box(next.mesh).size();
                 // A split tells about each body.
-                if (cut && solid.whole_file && picked.new_bodies > 0)
+                if (cut && solid.whole_file && picked.new_bodies > 0 && !waits_for_body(i))
                     find(Reason::NewBodies, i, -1, -1, picked.new_bodies);
                 if (next.mesh.indices.empty())
                     find(Reason::BodyNotFound, i);
@@ -305,11 +324,16 @@ void Planner::plan_pieces(const SolidPlan &solid)
         seen.insert(id);
 
         // What the recorded cuts say about themselves.
+        bool damaged = false;
         for (int op = l.match.op, output = l.match.output; op >= 0;) {
             const Op &o = journal.ops[op];
             // That a cut was inferred matters once. After the first refresh the user has seen the result.
             const bool seen_before = o.outputs[output].gens.size() > 1;
             for (Reason note : o.notes) {
+                if (note == Reason::StockCutBroken) {
+                    damaged = damaged || l.match.generation == 0;
+                    continue; // of the whole cut; which piece it is comes below
+                }
                 std::optional<Level> level;
                 if (seen_before && (note == Reason::InferredCut || note == Reason::InferredSplit || note == Reason::InferredAmbiguous))
                     level = Level::Silent;
@@ -362,6 +386,8 @@ void Planner::plan_pieces(const SolidPlan &solid)
                 const Input &in = journal.ops[from.first].inputs[journal.ops[from.first].outputs[from.second].input];
                 from            = { in.op, in.output };
             }
+            if (damaged && (!was || !same_piece(translated(l.v->mesh().its, gen.c), *was, view)))
+                find(Reason::StockCutBroken, solid.solid, p.op, p.output);
             p.signals = piece_signals(was ? *was : translated(l.v->mesh().its, gen.c), p.mesh, journal.ops[p.op], journal.ops[p.op].outputs[p.output].upper, faces_in_out(view));
             judge(p.signals, solid.solid, p.op, p.output, true);
             it = computed.emplace(id, std::move(p)).first;

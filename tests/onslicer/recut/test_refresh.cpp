@@ -282,6 +282,15 @@ TEST_CASE("A cut that upstream breaks is recorded, and the refresh repairs it", 
         CHECK(c.plan(part(7.)).has(Reason::Unchanged)); // not taken for an edited piece
         const CR::RefreshPlan plan = c.plan(part(8.));
         CHECK(plan.has(Reason::StockCutBroken) == open);
+        // By piece: a sound one is not called damaged. And the message at the end names those that were repaired.
+        const std::string report = CR::report(plan, c.project.recipe);
+        for (const ModelObject *o : c.pieces) {
+            const bool damaged = its_num_open_edges(o->volumes[0]->mesh().its) > 0;
+            const bool said    = std::any_of(plan.findings.begin(), plan.findings.end(), [&](const CR::Finding &f) { return f.reason == Reason::StockCutBroken && f.object_name == o->name; });
+            if (damaged || !open)
+                CHECK(said == damaged);
+            CHECK((report.find("Repaired, as the cut had left it damaged: ") != std::string::npos && report.find(o->name) != std::string::npos) == said);
+        }
         REQUIRE(plan.level != Level::Refuse);
         REQUIRE(c.apply(plan).ok);
         double volume = 0.;
@@ -290,6 +299,10 @@ TEST_CASE("A cut that upstream breaks is recorded, and the refresh repairs it", 
             volume += CR::mesh_volume(o->volumes[0]->mesh().its);
         }
         CHECK(volume == Approx(40. * 30. * top + 13. * 11. * 8.).epsilon(1e-4));
+        // Only once.
+        const CR::RefreshPlan next = c.plan(part(9.));
+        CHECK_FALSE(next.has(Reason::StockCutBroken));
+        CHECK(CR::report(next, c.project.recipe).find("Repaired") == std::string::npos);
     }
     CHECK(broken > 0); // when this fails, upstream has fixed its cut and the case is gone
 }
