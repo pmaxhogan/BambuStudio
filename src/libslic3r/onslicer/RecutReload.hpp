@@ -120,8 +120,10 @@ struct OldPieces
 // the pieces of a part change together. Changes nothing when none of the selected ones is from the file.
 //   path, file   what the user picked, and what read_source() gave for it
 //   known        see known_paths()
+//   link_data    see read_link_file(). Parts of a link go into the record under the name of its mesh, whatever the name
+//                of the picked file is: the link finds them by that.
 OldPieces   adopt_old_pieces(Model &model, Recipe &recipe, const std::vector<const ModelVolume *> &selected, const std::string &path, const indexed_triangle_set &file,
-                             const std::map<std::string, std::string> &known = {}, const Options &options = {});
+                             const std::map<std::string, std::string> &known = {}, const Options &options = {}, const std::string &link_data = {});
 // When the user gives up after that. The recipe is a copy of the caller.
 void        take_back(const OldPieces &old);
 std::string describe(const OldPieces &old);

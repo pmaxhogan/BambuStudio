@@ -438,6 +438,29 @@ static std::vector<ModelVolume *> split_off(const Model &model, const Journal &j
     return out;
 }
 
+std::string linked_mesh_file(const Model &model, const Journal &journal, const std::string &link_data, const std::vector<const ModelVolume *> &parts, const indexed_triangle_set &old, const Options &options)
+{
+    const std::optional<json> data = parse_links(link_data);
+    std::string               out;
+    std::set<const ModelVolume *> linked;
+    if (data)
+        for (const json &entry : child(*data, "links")) {
+            std::set<const ModelVolume *> of_entry;
+            for (const LinkedVolume &at : find_entry(model, journal, *data, entry).volumes)
+                of_entry.insert(model.objects[at.object]->volumes[at.volume]);
+            for (const ModelVolume *v : split_off(model, journal, *data, entry, old, options))
+                of_entry.insert(v);
+            if (std::none_of(parts.begin(), parts.end(), [&of_entry](const ModelVolume *v) { return of_entry.count(v) > 0; }))
+                continue;
+            const std::string name = text_at(entry, "mesh_file");
+            if (!is_file_name(name) || (!out.empty() && !iequals(out, name)))
+                return {};
+            out = name;
+            linked.insert(of_entry.begin(), of_entry.end());
+        }
+    return std::all_of(parts.begin(), parts.end(), [&linked](const ModelVolume *v) { return linked.count(v) > 0; }) ? out : std::string();
+}
+
 static std::string name_of(const ModelVolume &v)
 {
     const ModelObject &object = *v.get_object();

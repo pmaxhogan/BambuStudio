@@ -312,14 +312,15 @@ template<class Volumes> static std::string names_of(const Volumes &volumes)
 }
 
 OldPieces adopt_old_pieces(Model &model, Recipe &recipe, const std::vector<const ModelVolume *> &selected, const std::string &path, const indexed_triangle_set &file,
-                           const std::map<std::string, std::string> &known, const Options &options)
+                           const std::map<std::string, std::string> &known, const Options &options, const std::string &link_data)
 {
     OldPieces         out;
     const std::string id = content_id(normalized(file));
     out.file             = source_name(path);
+    const std::string linked = linked_mesh_file(model, recipe.journal, link_data, selected, file, options), &name = linked.empty() ? out.file : linked;
     // Another file of the same name gets a number.
     for (int n = 1; ; ++n) {
-        out.source       = n == 1 ? out.file : out.file + "~" + std::to_string(n);
+        out.source       = n == 1 ? name : name + "~" + std::to_string(n);
         const auto at    = known.find(out.source);
         bool       taken = at != known.end(), same = taken && at->second == path;
         for (const Solid &solid : recipe.journal.solids)
