@@ -5,8 +5,15 @@
 
 #include "onslicer/Files.hpp"
 #include "onslicer/Inspect.hpp"
+#include "onslicer/Verify.hpp"
 
 #include <boost/nowide/filesystem.hpp>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 using namespace Fixtures;
 
@@ -47,8 +54,8 @@ TEST_CASE("The exit code tells the outcome", "[onslicer][cli]")
 TEST_CASE("Any character can be in a path", "[onslicer][cli]")
 {
     boost::nowide::nowide_filesystem(); // like the program itself
-    // An e with an accent, which most code pages of Windows have, and a Chinese character, which few have.
-    const std::string Odd = "caf\xC3\xA9 \xE4\xB8\xAD x";
+    // An e with an accent, which most code pages of Windows have, a Chinese character, which few have, and an emoji.
+    const std::string Odd = "caf\xC3\xA9 \xE4\xB8\xAD \xF0\x9F\x98\x80 x";
     const Folder      base;
     const std::string dir = base.folder(Odd), temp = base.folder(Odd + "/temp"), project = dir + "/" + Odd + ".3mf", cut = dir + "/cut " + Odd + ".3mf";
     write_file(cut, read_file(std::string(ONSLICER_SAMPLE_DIR) + "/cut.3mf"));
@@ -75,5 +82,15 @@ TEST_CASE("Any character can be in a path", "[onslicer][cli]")
     const Run shown = run({ "inspect", project }, base);
     CHECK(shown.code == 0);
     CHECK(shown.json["objects"][0]["parts"][0]["name"] == Odd + ".stl");
-    check({ "strip", cut }, 0, "written"); // unpacks the files of a project, too
+    const Json   stripped = check({ "strip", cut, "--backup-dir", base.folder(Odd + "/kept " + Odd) }, 0, "written"); // unpacks the files of a project, too
+    CHECK(boost::filesystem::exists(stripped["backup"].get<std::string>()));
+    CHECK(run({ "inspect", cut }, base).json["links"].empty());
+
+#ifdef _WIN32
+    // This program has the code page of the PC, like onslicer-cli before Windows 10 version 1903.
+    if (GetACP() != CP_UTF8) {
+        CHECK_THROWS_WITH(LoadedProject(template_project), Catch::Contains("version 1903"));
+        CHECK(boost::filesystem::is_empty(temp));
+    }
+#endif
 }

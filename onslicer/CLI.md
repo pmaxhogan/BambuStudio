@@ -174,6 +174,8 @@ for the plate.
 
 **`about` "unsure"** (2), `option` "--when-unsure": a part changed so much, or its old cut can be read in so many ways, that the
 cut may end up in the wrong place.
+  This is a question also when one reading is likely, while the app takes that one with a warning: the tool writes into a closed
+  project, where nobody sees the result before the print and there is no undo.
 
 - `unsure[]`: the parts in doubt, with the fields of `cuts[]`; `reasons[]` is `cut-large-change` or `cut-inferred-ambiguous`.
   `size_after` is null when nothing in the new file was recognized as the part; "apply" is refused then
@@ -256,6 +258,9 @@ removed data is read, so `strip` also helps with a project whose link data is da
   longer than the one of the project: 19 characters more for a temporary file beside it, and 38 for the backup below
   `.onslicer`. With a project path of more than 221 characters, give a short folder as `--backup-dir`; with more than 240, move
   the project. The error says which path it is.
+- On Windows 10 before version 1903, the path of the folder for temporary files (`TMP`) must not have characters that the code
+  page of the PC lacks. Otherwise the call ends with exit code 1 and says so, and nothing is changed. Newer versions take all
+  characters. The path of the project has no such limit.
 - A project that another program than Bambu Studio holds open: on Windows an update can end with exit code 1 then, and the
   project stays as it was. Exit code 5 only means "open in Bambu Studio".
 - When a cut was made before there was a record of cuts, its connectors are read off the pieces. A connector that does not
