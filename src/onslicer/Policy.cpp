@@ -44,6 +44,8 @@ void Policy::apply(const Json &values)
             bed_tolerance = number(name, value);
         else if (name == "confirm_share")
             confirm_share = number(name, value);
+        else if (name == "split_share")
+            split_share = number(name, value);
         else if (name == "vote_share")
             vote_share = number(name, value);
         else if (name == "vote_margin")
@@ -91,6 +93,7 @@ Json Policy::to_json() const
               { "mesh_tolerance", mesh_tolerance },
               { "bed_tolerance", bed_tolerance },
               { "confirm_share", confirm_share },
+              { "split_share", split_share },
               { "vote_share", vote_share },
               { "vote_margin", vote_margin },
               { "min_fit", min_fit },

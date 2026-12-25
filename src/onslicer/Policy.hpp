@@ -30,6 +30,7 @@ struct Policy
     double mesh_tolerance = 1e-3; // mm, vertices closer than this are the same
     double bed_tolerance  = 0.01; // mm
     double confirm_share  = 0.1;  // share of the old surface that must be found again to confirm the stored position
+    double split_share    = 0.25; // the same when another place fits better, because one side of the part was moved
     double vote_share     = 0.5;  // the same to find a position with nothing else to go by
     double vote_margin    = 0.1;  // and by how much it must beat the next best place
     double min_fit        = 0.7;  // below this it is another part

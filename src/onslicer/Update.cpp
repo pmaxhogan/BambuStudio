@@ -201,8 +201,8 @@ private:
     void select_parts()
     {
         m_sources.reserve(m_options.replacements.size()); // pointers into it must stay valid
-        for (const std::string &file : m_options.old_mesh_files)
-            m_old_sources.push_back(load_source(file));
+        for (const Replacement &r : m_options.old_meshes)
+            m_old_sources.push_back(load_source(r.mesh_file));
         for (const Replacement &r : m_options.replacements) {
             m_sources.push_back(load_source(r.mesh_file));
             const SourceMesh &source = m_sources.back();
@@ -258,8 +258,8 @@ private:
         const std::optional<Vec3d> stored = stored_center(part);
         const SourceMesh          &source = *c.source;
         std::optional<Vec3d>       center;
-        for (const SourceMesh &old : m_old_sources)
-            if (is_source_of(old.name, part)) {
+        for (size_t i = 0; i < m_old_sources.size() && !center; ++i)
+            if (const SourceMesh &old = m_old_sources[i]; selects(m_options.old_meshes[i], old, object(c.parts.front().first), c.parts.front().second)) {
                 center = center_in_file(c.old_its, old, stored, m_policy.mesh_tolerance);
                 // The same update a second time is fine: the project has the new mesh already.
                 if (!center && center_in_file(c.old_its, source, stored, m_policy.mesh_tolerance))
@@ -293,12 +293,14 @@ private:
                 second = d.share;
                 break;
             }
+        // An edit can move one side of a part against the other. Then both places have support, and the one that is on
+        // record is right even when the other side is larger. A wrong position has next to none.
+        const auto refuted = [&](double share) { return share < best - m_policy.vote_margin / 2 && (share < m_policy.split_share || best > 1. - m_policy.vote_margin); };
         const bool unique = best >= m_policy.vote_share && best >= second + m_policy.vote_margin;
 
         if (!center && stored) {
             const double share = share_at(*stored - source.center);
-            // Few vertices stay after a large edit, but no other place may fit better.
-            if (share >= m_policy.confirm_share && share >= best - m_policy.vote_margin / 2) {
+            if (share >= m_policy.confirm_share && !refuted(share)) {
                 center            = stored;
                 c.old_center_from = "position in the project, confirmed by the new mesh";
             }
@@ -326,7 +328,7 @@ private:
 
         // Whether the part as a whole was moved inside its file.
         const Vec3d expected = c.old_center - source.center;
-        if (unique && best > share_at(expected) + m_policy.vote_margin) {
+        if (unique && refuted(share_at(expected))) {
             const Vec3d by = places.front().by - expected;
             m_findings.add("moved-in-file", m_policy.moved == "stay" ? "the part was moved inside its file; it stays where it is on the plate" : "the part was moved inside its file and moves on the plate too",
                            with(Json{ { "by", to_json(by) }, { "share", best } }));
