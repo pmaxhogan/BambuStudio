@@ -1,0 +1,93 @@
+name: onslicer checks (reusable)
+
+# Everything that has to be green for one commit. Called by onslicer-ci.yml, by
+# onslicer-branch-checks.yml and by onslicer-sync-upstream.yml.
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to check.
+        required: true
+        type: string
+      app:
+        description: Build and upload the full app too (slow).
+        required: true
+        type: boolean
+      release:
+        description: Give the build its fork build number, so that it can be published.
+        default: false
+        type: boolean
+      stand_in:
+        description: Use an Intel macOS runner. It is always available, but says nothing about arm64.
+        default: false
+        type: boolean
+    outputs:
+      version:
+        description: Upstream version (SLIC3R_VERSION).
+        value: ${{ jobs.files.outputs.version }}
+      build:
+        description: Fork build number of the commit.
+        value: ${{ jobs.files.outputs.build }}
+
+permissions:
+  contents: read
+
+jobs:
+  # The checks come last, so that their failure does not hide the build number and the
+  # builds still run: a session wants its test results also when HOOKS.md lacks a row.
+  files:
+    name: Fork files and hooks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      build: ${{ steps.version.outputs.build }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          filter: tree:0
+          persist-credentials: false
+      - name: Version and build number
+        id: version
+        run: |
+          git remote add upstream https://github.com/bambulab/BambuStudio.git
+          git fetch --quiet --no-tags --filter=tree:0 upstream '+refs/tags/v*:refs/tags/v*'
+          version="$(sed -n 's/^set(SLIC3R_VERSION "\(.*\)").*/\1/p' version.inc)"
+          test -n "$version"
+          build="$(onslicer/ci/build-number.sh HEAD)"
+          echo "version=$version" | tee -a "$GITHUB_OUTPUT"
+          echo "build=$build" | tee -a "$GITHUB_OUTPUT"
+      - name: Fork-owned files are ASCII with LF line endings
+        run: |
+          files="$(git ls-files FORK.md 'onslicer/*' '.github/workflows/onslicer-*' '.github/actions/onslicer-*')"
+          bad="$(xargs -r grep -lIP '[^\x00-\x7F]|\r' <<< "$files" || true)"
+          if [ -n "$bad" ]; then
+            echo "::error::Non-ASCII characters or CRLF in: $bad"
+            exit 1
+          fi
+      - name: Changed upstream files are listed in onslicer/HOOKS.md
+        if: success() || failure()
+        run: onslicer/ci/check-hooks.sh HEAD
+
+  build:
+    name: ${{ matrix.name }}
+    needs: files
+    if: "!cancelled() && needs.files.outputs.build != ''"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - ${{ fromJSON(inputs.stand_in && '{"name":"macOS x86_64 (Intel, not arm64)","runner":"macos-15-intel","arch":"x86_64"}' || '{"name":"macOS arm64","runner":"macos-15","arch":"arm64"}') }}
+          - name: Windows x64
+            runner: windows-2025-vs2026
+            arch: x64
+    uses: ./.github/workflows/onslicer-build.yml
+    with:
+      runner: ${{ matrix.runner }}
+      arch: ${{ matrix.arch }}
+      ref: ${{ inputs.ref }}
+      app: ${{ inputs.app }}
+      build_number: ${{ inputs.release && needs.files.outputs.build || '0' }}

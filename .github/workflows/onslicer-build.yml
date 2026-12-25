@@ -1,6 +1,6 @@
 name: onslicer build (one OS)
 
-# Reusable: deps -> headless tests -> full app, for one OS. Called by onslicer-ci.yml.
+# Reusable: deps -> headless tests -> full app, for one OS. Called by onslicer-checks.yml.
 # One job on purpose: macOS arm64 runners are scarce, and every extra job is another
 # chance to get none (see onslicer-retry-lost-runner.yml). It also lets the app build
 # reuse the libslic3r objects of the tests. The deps are cached as soon as they are
@@ -25,9 +25,16 @@ on:
         description: Also build and upload the full app.
         required: true
         type: boolean
+      build_number:
+        description: Fork build number of a release build. 0 = not a release, the app then offers no updates.
+        default: "0"
+        type: string
 
 permissions:
   contents: read
+
+env:
+  BUILD_NUMBER: ${{ inputs.build_number }}
 
 jobs:
   build:
@@ -104,16 +111,17 @@ jobs:
           path: ${{ steps.vars.outputs.path }}
           key: ${{ steps.vars.outputs.key }}
 
-      # Only this target: the full libslic3r_tests is EXCLUDE_FROM_ALL upstream and
-      # no longer compiles (see tests/CMakeLists.txt).
-      - name: Build and run libslic3r_cut_mesh_tests (macOS)
+      # Upstream's cut tests plus every test of the fork (tests/onslicer). Not more: the
+      # full libslic3r_tests is EXCLUDE_FROM_ALL upstream and no longer compiles (see
+      # tests/CMakeLists.txt).
+      - name: Build and run the tests (macOS)
         if: runner.os == 'macOS'
         env:
           ARCH: ${{ inputs.arch }}
           CMAKE_BUILD_PARALLEL_LEVEL: 3 # arm64 runners have 3 cores and only 7 GB
         run: |
           cmake -S . -B "build/$ARCH" -G Ninja \
-            -DSLIC3R_BUILD_TESTS=ON \
+            -DSLIC3R_BUILD_TESTS=ON -DONSLICER_BUILD_NUMBER="$BUILD_NUMBER" \
             -DBBL_RELEASE_TO_PUBLIC=1 -DBBL_INTERNAL_TESTING=0 \
             -DCMAKE_PREFIX_PATH="$PWD/deps/build/$ARCH/BambuStudio_deps/usr/local" \
             -DCMAKE_INSTALL_PREFIX="$PWD/build/$ARCH/BambuStudio" \
@@ -124,8 +132,12 @@ jobs:
           cmake --build "build/$ARCH" --target libslic3r_cut_mesh_tests
           exe="$(find "build/$ARCH/tests" -type f -perm -u+x -name libslic3r_cut_mesh_tests | head -n 1)"
           "$exe"
+          if [ -d tests/onslicer ]; then
+            cmake --build "build/$ARCH" --target tests/onslicer/all
+            ctest --test-dir "build/$ARCH/tests/onslicer" --output-on-failure --no-tests=error
+          fi
 
-      - name: Build and run libslic3r_cut_mesh_tests (Windows x64)
+      - name: Build and run the tests (Windows x64)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -135,7 +147,7 @@ jobs:
           $env:PSModulePath = [Environment]::GetEnvironmentVariable("PSModulePath", "Machine")
           $prefix = "$PWD\deps\build\BambuStudio_dep\usr\local"
           cmake -S . -B build -G "Visual Studio 18 2026" -A x64 `
-            -DSLIC3R_BUILD_TESTS=ON `
+            -DSLIC3R_BUILD_TESTS=ON "-DONSLICER_BUILD_NUMBER=$env:BUILD_NUMBER" `
             -DBBL_RELEASE_TO_PUBLIC=1 -DBBL_INTERNAL_TESTING=0 `
             -DCMAKE_PREFIX_PATH="$prefix" `
             -DCMAKE_INSTALL_PREFIX="$PWD\install-dir\BambuStudio" `
@@ -146,6 +158,15 @@ jobs:
           $env:PATH = "$prefix\bin;$prefix\bin\occt;$PWD\deps\GMP\gmp\lib\win64;$PWD\deps\MPFR\mpfr\lib\win64;$env:PATH"
           $exe = (Get-ChildItem build/tests -Recurse -Filter libslic3r_cut_mesh_tests.exe | Select-Object -First 1).FullName
           & $exe
+          if (Test-Path tests/onslicer) {
+            # One project per target; CMake's own helper projects are not among the names.
+            $projects = Get-ChildItem build/tests/onslicer -Recurse -Filter *.vcxproj |
+              Where-Object { $_.BaseName -notin "ALL_BUILD", "RUN_TESTS", "INSTALL", "ZERO_CHECK" }
+            foreach ($project in $projects) {
+              msbuild $project.FullName /m /p:Configuration=Release /p:Platform=x64 /v:minimal
+            }
+            ctest --test-dir build/tests/onslicer -C Release --output-on-failure --no-tests=error
+          }
 
       - name: Artifact name
         id: name
@@ -154,7 +175,38 @@ jobs:
         run: |
           ver="$(sed -n 's/^set(SLIC3R_VERSION "\(.*\)").*/\1/p' version.inc)"
           test -n "$ver"
-          echo "base=onslicer-V${ver}-$(git rev-parse --short=9 HEAD)" >> "$GITHUB_OUTPUT"
+          if [ "$BUILD_NUMBER" = 0 ]; then id="$(git rev-parse --short=9 HEAD)"; else id="b$BUILD_NUMBER"; fi
+          echo "base=onslicer-$ver-$id" >> "$GITHUB_OUTPUT"
+
+      # The Onshape engine, a helper program of the app. Its own script knows how to
+      # build it: programs go to bin/, data files to resources/ of the output folder.
+      - uses: actions/setup-node@v7
+        if: inputs.app && hashFiles('onslicer/app/ci/build-helper.sh') != ''
+        with:
+          node-version-file: onslicer/app/.node-version
+          cache: npm
+          cache-dependency-path: onslicer/app/package-lock.json
+      - uses: actions/cache@v6
+        if: inputs.app && hashFiles('onslicer/app/ci/build-helper.sh') != ''
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            onslicer/app/src-tauri/target
+          key: onslicer-engine-${{ inputs.runner }}-${{ inputs.arch }}-${{ hashFiles('onslicer/app/src-tauri/Cargo.lock') }}
+          restore-keys: onslicer-engine-${{ inputs.runner }}-${{ inputs.arch }}-
+      - name: Build the Onshape engine
+        if: inputs.app && hashFiles('onslicer/app/ci/build-helper.sh') != ''
+        shell: bash
+        env:
+          ARCH: ${{ inputs.arch }}
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          case "$RUNNER_OS" in macOS) os=macos ;; Windows) os=windows ;; esac
+          mkdir -p helpers
+          bash onslicer/app/ci/build-helper.sh "$os" "$ARCH" "$PWD/helpers"
+          ls -lR helpers
+          test -n "$(ls helpers/bin)"
 
       - name: Build app (macOS)
         if: inputs.app && runner.os == 'macOS'
@@ -164,6 +216,12 @@ jobs:
         run: |
           cmake -DSLIC3R_BUILD_TESTS=OFF "build/$ARCH"
           ./BuildMac.sh -s -x -a "$ARCH" -t 11.0
+          if [ -f src/onslicer/CMakeLists.txt ]; then
+            cmake --build "build/$ARCH" --target onslicer-cli
+            mkdir -p helpers/bin
+            find "build/$ARCH/src" -type f -perm -u+x -name onslicer-cli -exec cp {} helpers/bin/ \;
+            test -f helpers/bin/onslicer-cli
+          fi
 
       - name: Sign ad hoc, smoke test and pack (macOS)
         if: inputs.app && runner.os == 'macOS'
@@ -173,14 +231,34 @@ jobs:
         run: |
           app="build/$ARCH/BambuStudio/BambuStudio.app"
           test ! -L "$app/Contents/Resources"
-          # Anything but system libraries would exist only on the build machine.
-          if otool -L "$app/Contents/MacOS/BambuStudio" | tail -n +2 | grep -vE '^[[:space:]]+(/usr/lib/|/System/)'; then
-            echo "::error::The app links libraries that are not part of macOS."
-            exit 1
+          if [ -d helpers/bin ]; then
+            mkdir -p "$app/Contents/Helpers"
+            cp -R helpers/bin/. "$app/Contents/Helpers/"
           fi
-          codesign --force --deep --sign - "$app"
+          if [ -d helpers/resources ]; then
+            mkdir -p "$app/Contents/Resources/onslicer"
+            cp -R helpers/resources/. "$app/Contents/Resources/onslicer/"
+          fi
+          # Anything but system libraries would exist only on the build machine.
+          for program in "$app"/Contents/MacOS/* "$app"/Contents/Helpers/*; do
+            [ -f "$program" ] || continue
+            if otool -L "$program" | tail -n +2 | grep -vE '^[[:space:]]+(/usr/lib/|/System/)'; then
+              echo "::error::$program links libraries that are not part of macOS."
+              exit 1
+            fi
+          done
+          if [ -f onslicer/package-macos.sh ]; then
+            # Renames the bundle and signs it ad hoc.
+            mkdir -p package
+            bash onslicer/package-macos.sh "$app" "$PWD/package"
+            [ "$(find package -mindepth 1 -maxdepth 1 | wc -l)" -eq 1 ]
+            app="$(echo package/*.app)"
+          else
+            codesign --force --deep --sign - "$app"
+          fi
           codesign --verify --deep --strict "$app"
-          "$app/Contents/MacOS/BambuStudio" --help > "$RUNNER_TEMP/help.txt"
+          exe="$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")"
+          "$app/Contents/MacOS/$exe" --help > "$RUNNER_TEMP/help.txt"
           head -n 5 "$RUNNER_TEMP/help.txt"
           # The app downloads the proprietary network plugin at run time. Never pack it.
           if find "$app" | grep -iE 'bambu_networking|BambuSource'; then
@@ -200,15 +278,34 @@ jobs:
           $env:PSModulePath = [Environment]::GetEnvironmentVariable("PSModulePath", "Machine")
           cmake -DSLIC3R_BUILD_TESTS=OFF build
           cmake --build build --target install --config Release -- -m
+          if (Test-Path src/onslicer/CMakeLists.txt) {
+            msbuild build/src/onslicer/onslicer-cli.vcxproj /m /p:Configuration=Release /p:Platform=x64 /v:minimal
+            New-Item -ItemType Directory -Force helpers/bin | Out-Null
+            Get-ChildItem build/src -Recurse -Filter onslicer-cli.exe | Copy-Item -Destination helpers/bin/
+            if (-not (Test-Path helpers/bin/onslicer-cli.exe)) { throw "onslicer-cli.exe was not built" }
+          }
 
       - name: Pack (Windows x64)
         if: inputs.app && runner.os == 'Windows'
         shell: bash
         env:
-          ZIP: ${{ steps.name.outputs.base }}-windows-x64-portable.zip
+          ZIP: ${{ steps.name.outputs.base }}-windows-x64.zip
         run: |
-          ls install-dir/BambuStudio
-          test -f install-dir/BambuStudio/bambu-studio.exe
+          app=install-dir/BambuStudio
+          if [ -d helpers/bin ]; then cp -R helpers/bin/. "$app/"; fi
+          if [ -d helpers/resources ]; then
+            mkdir -p "$app/resources/onslicer"
+            cp -R helpers/resources/. "$app/resources/onslicer/"
+          fi
+          ls "$app"
+          exe="$app/onslicer.exe"
+          [ -f "$exe" ] || exe="$app/bambu-studio.exe"
+          test -f "$exe"
+          # Only a report for now. The updater wants to use this as its self-test.
+          code=0
+          timeout 120 "$exe" --help > help.txt 2>&1 || code=$?
+          echo "$exe --help: exit code $code, $(wc -l < help.txt) lines of output"
+          head -n 5 help.txt
           # The app downloads the proprietary network plugin at run time. Never pack it.
           if find "install-dir" | grep -iE 'bambu_networking|BambuSource'; then
             echo "::error::The package contains the proprietary network plugin."
