@@ -14,7 +14,7 @@ upstream file differs from the merged upstream tag and is not listed here (`onsl
 | tests/CMakeLists.txt | - | `add_subdirectory(onslicer)` | Adds the fork's tests. |
 | src/slic3r/CMakeLists.txt | - | `include(GUI/onslicer/sources.cmake)` | Adds src/slic3r/GUI/onslicer to the GUI library. Before add_library(). |
 | src/slic3r/GUI/Plater.cpp | include block | `#include "onslicer/RecutGui.hpp"` | |
-| src/slic3r/GUI/Plater.cpp | Plater::priv::reload_from_disk | `if (Onslicer::reload(*q, get_selection())) return;` | First line. Cuts the new file again for recorded pieces. The normal reload then sees only the other volumes. |
+| src/slic3r/GUI/Plater.cpp | Plater::priv::reload_from_disk | `Onslicer::Reload cut_parts(*q, get_selection()); if (cut_parts.done()) return;` | First line. Cuts the new file again for recorded pieces. The normal reload then sees only the other volumes, until the function ends. |
 | src/slic3r/GUI/Plater.cpp | Plater::priv::can_reload_from_disk | `if (Onslicer::can_reload(model, get_selection())) return true;` | First line. Upstream turns the menu item off for cut objects. |
 | src/slic3r/GUI/Plater.cpp | Plater::apply_cut_object_to_model | `Onslicer::record_cut(*this, obj_idx, cut_objects);` | First line, because the function then deletes the object that was cut. |
 | src/slic3r/GUI/Gizmos/GLGizmoAdvancedCut.cpp | include block | `#include "slic3r/GUI/onslicer/RecutGui.hpp"` | |
