@@ -16,6 +16,8 @@ on:
       # These are part of the build. The last matching pattern wins.
       - "onslicer/ci/build-*.sh"
       - "onslicer/ci/install-cmake.sh"
+      - "onslicer/ci/check-helpers.sh"
+      - "onslicer/ci/dlls.py"
   pull_request:
     branches: [onslicer]
   workflow_dispatch:
@@ -73,11 +75,12 @@ jobs:
   state:
     name: Waiting for a runner?
     needs: checks
-    if: always() && needs.checks.result != 'success' && needs.checks.result != 'skipped'
+    # Not always(): GitHub does not cancel such a job, and lost-runner.sh cancels the run.
+    if: "!cancelled() && needs.checks.result != 'success' && needs.checks.result != 'skipped'"
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      actions: read
+      actions: write # to end the run as cancelled
       checks: read
       contents: read
     steps:
@@ -87,7 +90,7 @@ jobs:
           sparse-checkout: onslicer/ci
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: onslicer/ci/lost-runner.sh state "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" || [ $? = 1 ]
+        run: onslicer/ci/lost-runner.sh quiet "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
 
   release:
     name: Release

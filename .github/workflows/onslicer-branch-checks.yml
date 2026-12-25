@@ -7,23 +7,35 @@ name: onslicer branch checks
 #
 # GitHub takes this file from the pushed branch, so a branch gets the checks only after
 # it merged onslicer.
+#
+# Only the fork's own tests, only on Windows, for any branch, in a few minutes:
+#   gh workflow run onslicer-branch-checks.yml --ref onslicer-ci-next -f tests_of=<branch or full sha>
+# Always start it from the same --ref: the saved build belongs to that branch.
+# GREEN ONLY MEANS THAT IT BUILT. Failed tests are in the summary of the run and in its
+# artifact windows-tests, because a red run sends an email for each look at a known problem.
 
 on:
   push:
     branches: [recut-core, recut-gui, recut-spike, onslicer-tool, fork-shell, fork-handoff, merge-staging, tmp-engine-import]
     paths: ["**", "!**.md", "onslicer/HOOKS.md"]
   workflow_dispatch:
+    inputs:
+      tests_of:
+        description: "Only the fork's tests on Windows, of this branch or full commit id"
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
 concurrency:
-  group: onslicer-branch-checks-${{ github.ref }}
+  group: onslicer-branch-checks-${{ github.ref }}-${{ inputs.tests_of }}
   cancel-in-progress: true
 
 jobs:
   checks:
     name: Checks
+    if: "!inputs.tests_of"
     uses: ./.github/workflows/onslicer-checks.yml
     with:
       ref: ${{ github.sha }}
@@ -32,6 +44,7 @@ jobs:
 
   engine:
     name: Onshape engine tests
+    if: "!inputs.tests_of"
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -47,3 +60,139 @@ jobs:
       - name: Run the engine's tests
         if: hashFiles('onslicer/app/ci/test.sh') != ''
         run: bash onslicer/app/ci/test.sh
+
+  # libslic3r takes 24 minutes to compile here. So the build folder is saved once per
+  # upstream version, and a run compiles only what differs from that. Ninja instead of
+  # Visual Studio, because it goes by file times alone. This is a quick look, not the gate.
+  windows:
+    name: Fork tests on Windows
+    if: inputs.tests_of
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tests_of }}
+          persist-credentials: false
+      # The tools of this workflow's own commit, so that the tested branch needs none.
+      - uses: actions/checkout@v7
+        with:
+          path: .ci-tools
+          sparse-checkout: |
+            .github/actions
+            onslicer/ci
+          persist-credentials: false
+      - uses: ./.github/actions/onslicer-toolchain
+        id: toolchain
+
+      # The same key as in onslicer-build.yml.
+      - name: Cache keys
+        id: vars
+        shell: bash
+        env:
+          DEPS: ${{ hashFiles('deps/**') }}
+          CMAKE_VERSION: ${{ steps.toolchain.outputs.cmake-version }}
+        run: |
+          wx="$(git ls-remote https://github.com/bambulab/wxWidgets refs/heads/master | cut -f1)"
+          test -n "$wx"
+          version="$(sed -n 's/^set(SLIC3R_VERSION "\(.*\)").*/\1/p' version.inc)"
+          test -n "$version"
+          deps="onslicer-deps-windows-2025-vs2026-x64-cmake$CMAKE_VERSION-wx${wx:0:9}-$DEPS"
+          {
+            echo "deps=$deps"
+            echo "tree=onslicer-tests-tree-1-$version-image$ImageVersion-$deps"
+          } | tee -a "$GITHUB_OUTPUT"
+          git log -1 --format='Testing %H %s' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Restore cached deps
+        uses: actions/cache/restore@v6
+        with:
+          path: deps/build/BambuStudio_dep
+          key: ${{ steps.vars.outputs.deps }}
+          fail-on-cache-miss: true
+      - name: Restore the saved build
+        id: tree
+        uses: actions/cache/restore@v6
+        with:
+          path: build
+          key: ${{ steps.vars.outputs.tree }}
+      - name: What changed since the saved build
+        if: steps.tree.outputs.cache-hit == 'true'
+        shell: bash
+        run: python .ci-tools/onslicer/ci/source-times.py restore build
+
+      - name: Visual C++ environment
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          cmd /d /c "call `"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object {
+            $name, $value = $_ -split "=", 2
+            if ($name -and [Environment]::GetEnvironmentVariable($name) -cne $value) { "$name=$value" >> $env:GITHUB_ENV }
+          }
+      - name: Configure
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          # See onslicer-build.yml.
+          $env:PSModulePath = [Environment]::GetEnvironmentVariable("PSModulePath", "Machine")
+          ninja --version
+          cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl `
+            -DSLIC3R_BUILD_TESTS=ON -DONSLICER_BUILD_NUMBER=0 `
+            -DBBL_RELEASE_TO_PUBLIC=1 -DBBL_INTERNAL_TESTING=0 `
+            -DCMAKE_PREFIX_PATH="$PWD\deps\build\BambuStudio_dep\usr\local" `
+            -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        id: build
+        shell: pwsh
+        run: |
+          # A program that no longer builds must not pass with its version of last time.
+          Get-ChildItem build -Recurse -Filter *.exe |
+            Where-Object { $_.FullName -match "\\tests\\onslicer\\|\\src\\onslicer\\" } | Remove-Item
+          cmake --build build --target tests/onslicer/all -- -k 0
+      - name: Note the state of the sources
+        if: steps.tree.outputs.cache-hit != 'true'
+        shell: bash
+        run: python .ci-tools/onslicer/ci/source-times.py save build
+      - name: Save the build
+        if: steps.tree.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: build
+          key: ${{ steps.vars.outputs.tree }}
+
+      # Also when some did not build: ctest reports those as "Not Run".
+      - name: Run the tests
+        id: tests
+        if: "!cancelled() && (steps.build.outcome == 'success' || steps.build.outcome == 'failure')"
+        shell: pwsh
+        run: |
+          $prefix = "$PWD\deps\build\BambuStudio_dep\usr\local"
+          $env:PATH = "$prefix\bin;$prefix\bin\occt;$PWD\deps\GMP\gmp\lib\win64;$PWD\deps\MPFR\mpfr\lib\win64;$env:PATH"
+          ctest --test-dir build/tests/onslicer --no-tests=error -j 4 | Tee-Object -Variable result
+          $code = $LASTEXITCODE
+          Copy-Item build/tests/onslicer/Testing/Temporary/LastTest.log windows-tests.txt
+          Get-Content windows-tests.txt
+          $title = $code -eq 0 ? "All tests passed" : "TESTS FAILED (that alone does not make the run red)"
+          if ("${{ steps.build.outcome }}" -ne "success") { $title = "DID NOT BUILD COMPLETELY. Of the rest: $title" }
+          "## $title", '```', ($result -match "tests passed|\*\*\*"), '```' | ForEach-Object { $_ } >> $env:GITHUB_STEP_SUMMARY
+          if ($code -ne 0) { "::error::$title, see the summary and the artifact windows-tests" }
+          exit 0
+      - uses: actions/upload-artifact@v7
+        if: "!cancelled() && steps.tests.outcome == 'success'"
+        with:
+          name: windows-tests
+          path: windows-tests.txt
+          retention-days: 14
+
+      # Also after failed tests: the program may be fine for a look on a PC.
+      - name: Pack onslicer-cli and check it the way a real PC does
+        if: "!cancelled() && steps.tests.outcome == 'success' && hashFiles('build/src/onslicer/onslicer-cli.exe') != ''"
+        timeout-minutes: 15
+        shell: bash
+        run: .ci-tools/onslicer/ci/pack-cli.sh
+      - uses: actions/upload-artifact@v7
+        if: "!cancelled() && steps.tests.outcome == 'success' && hashFiles('build/src/onslicer/onslicer-cli.exe') != ''"
+        with:
+          name: onslicer-cli-windows-x64
+          path: cli-artifact
+          if-no-files-found: error
+          retention-days: 14
