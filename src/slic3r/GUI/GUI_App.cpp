@@ -4,8 +4,8 @@
 #include "BindDialog.hpp"
 #include "GUI_Init.hpp"
 #include "GUI_ObjectList.hpp"
-#include "onslicer/ClientName.hpp"
-#include "onslicer/Shell.hpp"
+#include "onslicer/ClientName.hpp" // fork code
+#include "onslicer/Shell.hpp" // fork code
 #include "GUI_Factories.hpp"
 #include "slic3r/GUI/DeviceWeb/DeviceWebPage.hpp"
 #include "slic3r/GUI/DeviceWeb/ViewModels/DevicePage/AmsControlWeb/ViewModel.hpp"
@@ -286,7 +286,7 @@ bool is_associate_files(std::wstring extend)
     wchar_t app_path[MAX_PATH];
     ::GetModuleFileNameW(nullptr, app_path, sizeof(app_path));
 
-    std::wstring prog_id             = L" Onslicer.1";
+    std::wstring prog_id             = L" Onslicer.1"; // fork code
     std::wstring reg_base            = L"Software\\Classes";
     std::wstring reg_extension       = reg_base + L"\\." + extend;
 
@@ -2795,7 +2795,7 @@ void GUI_App::init_app_config()
 #if BBL_INTERNAL_TESTING
             data_dir += BBL_INTERNAL_TESTING == 1 ? "Internal" : "Beta";
 #endif
-            data_dir = Onslicer::settings_folder(data_dir);
+            data_dir = Onslicer::settings_folder(data_dir); // fork code
             //BBS create folder if not exists
             boost::filesystem::path data_dir_path(data_dir);
             boost::filesystem::path log_dir_path = data_dir_path / "log";
@@ -2893,7 +2893,7 @@ std::map<std::string, std::string> GUI_App::get_extra_header()
 {
     std::map<std::string, std::string> extra_headers;
     extra_headers.insert(std::make_pair("X-BBL-Client-Type", "slicer"));
-    extra_headers.insert(std::make_pair("X-BBL-Client-Name", ONSLICER_CLIENT_NAME));
+    extra_headers.insert(std::make_pair("X-BBL-Client-Name", ONSLICER_CLIENT_NAME)); // fork code
     extra_headers.insert(std::make_pair("X-BBL-Client-Version", VersionInfo::convert_full_version(SLIC3R_VERSION)));
 #if defined(__WINDOWS__)
 #ifdef _M_X64
@@ -6185,7 +6185,7 @@ void GUI_App::enable_user_preset_folder(bool enable)
         std::string user_id = m_agent->get_user_id();
         app_config->set("preset_folder", user_id);
         GUI::wxGetApp().preset_bundle->update_user_presets_directory(user_id);
-    } else if (!Onslicer::select_shared_presets(*this)) {
+    } else if (!Onslicer::select_shared_presets(*this)) { // fork code
         BOOST_LOG_TRIVIAL(info) << "preset_folder: set to empty";
         app_config->set("preset_folder", "");
         GUI::wxGetApp().preset_bundle->update_user_presets_directory(DEFAULT_USER_FOLDER_NAME);
@@ -7242,7 +7242,7 @@ void GUI_App::sync_preset(Preset* preset)
 void GUI_App::start_sync_user_preset(bool with_progress_dlg)
 {
     if (!m_agent || !m_agent->is_user_login()) return;
-    if (Onslicer::presets_are_shared()) return;
+    if (Onslicer::presets_are_shared()) return; // fork code
 
     // has already start sync
     if (m_user_sync_token) return;
@@ -9416,8 +9416,8 @@ void GUI_App::associate_files(std::wstring extend)
     ::GetModuleFileNameW(nullptr, app_path, sizeof(app_path));
 
     std::wstring prog_path = L"\"" + std::wstring(app_path) + L"\"";
-    std::wstring prog_id = L" Onslicer.1";
-    std::wstring prog_desc = L"Onslicer";
+    std::wstring prog_id = L" Onslicer.1"; // fork code
+    std::wstring prog_desc = L"Onslicer"; // fork code
     std::wstring prog_command = prog_path + L" \"%1\"";
     std::wstring reg_base = L"Software\\Classes";
     std::wstring reg_extension = reg_base + L"\\." + extend;
@@ -9439,8 +9439,8 @@ void GUI_App::disassociate_files(std::wstring extend)
     ::GetModuleFileNameW(nullptr, app_path, sizeof(app_path));
 
     std::wstring prog_path = L"\"" + std::wstring(app_path) + L"\"";
-    std::wstring prog_id = L" Onslicer.1";
-    std::wstring prog_desc = L"Onslicer";
+    std::wstring prog_id = L" Onslicer.1"; // fork code
+    std::wstring prog_desc = L"Onslicer"; // fork code
     std::wstring prog_command = prog_path + L" \"%1\"";
     std::wstring reg_base = L"Software\\Classes";
     std::wstring reg_extension = reg_base + L"\\." + extend;

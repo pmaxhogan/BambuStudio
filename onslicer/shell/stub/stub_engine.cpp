@@ -91,6 +91,7 @@ int main(int argc, char **argv)
             chat_done = true;
         }).detach();
 
+    std::string project; // the open one, as the app told it
     while (true) {
         beast::error_code                 error;
         tcp::socket                       socket(context);
@@ -118,7 +119,16 @@ int main(int argc, char **argv)
             reply.body() = "{\"ok\":true,\"protocol\":1,\"version\":\"stub\",\"pid\":" + std::to_string(onslicer_getpid()) + "}";
         else if (target == "/api/host/web-check" && request.method() == http::verb::post)
             reply.body() = request.body();
-        else if (target == "/api/stub/messages") {
+        else if (target == "/api/host/open-project" && request.method() == http::verb::post) {
+            project      = request.body();
+            reply.body() = "{}";
+        } else if (target == "/api/host/status" && mode != "old") {
+            // Finds one newer part as soon as a project with a file is open.
+            const size_t start = project.find("\"path\":\"");
+            const size_t end   = start == std::string::npos ? start : project.find('"', start + 8);
+            reply.body()       = end == std::string::npos ? "{\"updatesAvailable\":0,\"perProject\":[]}" :
+                                                            "{\"updatesAvailable\":1,\"perProject\":[{" + project.substr(start, end - start + 1) + ",\"count\":1}]}";
+        } else if (target == "/api/stub/messages") {
             // For tests without a hand on the mouse: a JSON list of {type, payload} that the page sends by itself.
             const char *messages = std::getenv("ONSLICER_STUB_MESSAGES");
             reply.body()         = messages == nullptr ? "[]" : messages;
