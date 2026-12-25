@@ -1,6 +1,6 @@
 // onslicer-updater: replaces the app after it has quit. See Swap.hpp. The packaging and the updater of an installed
 // version use the other commands, so these and their exit codes have to stay:
-//   --version                 prints "onslicer-updater <version> build <number>"
+//   --version                 prints "onslicer-updater <version> build <number>"; the same text is in the file, in one piece
 //   --is-build <number>       0 when that is its build number, else 1
 //   --write-file-list <app>   see FileList.hpp
 //   --check-file-list <app>   0 when the list and the folder name the same files, else 1 and the differences
@@ -18,6 +18,8 @@
 #ifndef ONSLICER_UPDATER_BUILD
 #define ONSLICER_UPDATER_BUILD 0
 #endif
+#define ONSLICER_TEXT_(x) #x
+#define ONSLICER_TEXT(x) ONSLICER_TEXT_(x)
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -36,6 +38,19 @@
 using namespace Slic3r::Onslicer;
 
 namespace {
+
+// The one place with the build number. onslicer/ci/check-package.py looks for "<version> build <number>" in the file of this
+// program, because the release is made on a system that cannot start it. Read through a volatile pointer, so that the
+// compiler keeps the text in one piece.
+const char                 VERSION_LINE[] = "onslicer-updater " ONSLICER_UPDATER_VERSION " build " ONSLICER_TEXT(ONSLICER_UPDATER_BUILD) "\n";
+const char *const volatile version_line = VERSION_LINE;
+
+std::string own_build()
+{
+    const std::string line = version_line;
+    const size_t      from = line.rfind(' ') + 1;
+    return line.substr(from, line.size() - 1 - from);
+}
 
 void print(const std::string &text)
 {
@@ -66,11 +81,11 @@ int run(const std::vector<std::string> &argv)
 {
     std::string error;
     if (argv.size() == 2 && argv[1] == "--version") {
-        print("onslicer-updater " ONSLICER_UPDATER_VERSION " build " + std::to_string(ONSLICER_UPDATER_BUILD) + "\n");
+        print(version_line);
         return 0;
     }
     if (argv.size() == 3 && argv[1] == "--is-build")
-        return argv[2] == std::to_string(ONSLICER_UPDATER_BUILD) ? 0 : 1;
+        return argv[2] == own_build() ? 0 : 1;
     if (argv.size() == 3 && argv[1] == "--write-file-list") {
         if (write_file_list(path_from_utf8(argv[2]), error)) return 0;
         print(error + "\n");

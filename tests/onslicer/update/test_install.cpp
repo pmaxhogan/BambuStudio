@@ -6,6 +6,9 @@
 
 #include "onslicer/update/FileList.hpp"
 
+#include <cctype>
+#include <cstdio>
+
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -265,6 +268,43 @@ TEST_CASE("The commands of the helper", "[update][install][helper]")
     CHECK(has_build(app, ONSLICER_TEST_HELPER_BUILD, error));
     CHECK_FALSE(has_build(app, ONSLICER_TEST_HELPER_BUILD + 1, error));
     CHECK(error.find(std::to_string(ONSLICER_TEST_HELPER_BUILD + 1)) != std::string::npos);
+}
+
+TEST_CASE("The version and the build stand in the helper's file, and its commands say the same", "[update][install][helper]")
+{
+    // onslicer/ci/check-package.py reads the file, because the release is made on a system that cannot start it.
+    const std::string bytes = read_file(path_from_utf8(ONSLICER_HELPER)), text = std::string(ONSLICER_TEST_HELPER_VERSION) + " build ";
+    std::vector<std::string> numbers;
+    for (size_t at = bytes.find(text); at != std::string::npos; at = bytes.find(text, at + 1)) {
+        CHECK_FALSE((at > 0 && isdigit((unsigned char) bytes[at - 1])));
+        const size_t from = at + text.size(), to = bytes.find_first_not_of("0123456789", from);
+        numbers.push_back(bytes.substr(from, to - from));
+    }
+    REQUIRE(numbers.size() == 1);
+    CHECK(numbers[0] == std::to_string(ONSLICER_TEST_HELPER_BUILD));
+
+    std::string output;
+#ifdef _WIN32
+    FILE *pipe = _popen((std::string("\"\"") + ONSLICER_HELPER + "\" --version\"").c_str(), "rb");
+#else
+    FILE *pipe = popen((std::string("'") + ONSLICER_HELPER + "' --version").c_str(), "r");
+#endif
+    REQUIRE(pipe != nullptr);
+    for (int c; (c = fgetc(pipe)) != EOF;) output += char(c);
+#ifdef _WIN32
+    _pclose(pipe);
+#else
+    pclose(pipe);
+#endif
+    CHECK(output == "onslicer-updater " + text + numbers[0] + "\n");
+
+    const auto is_build = [](const std::string &number) {
+        ChildProcess helper;
+        REQUIRE(helper.start({ ONSLICER_HELPER, "--is-build", number }, error));
+        return helper.wait(20.).value_or(-1);
+    };
+    CHECK(is_build(numbers[0]) == 0);
+    for (const std::string &other : { numbers[0] + "0", "1" + numbers[0], "0" + numbers[0], std::string(), std::string("x") }) CHECK(is_build(other) == 1);
 }
 
 TEST_CASE("The new version is started under its own name, the old one under its old name", "[update][install]")
