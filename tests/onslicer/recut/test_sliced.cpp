@@ -1,11 +1,12 @@
 #include "recut_utils.hpp"
 
 #include "libslic3r/onslicer/RecutStore.hpp"
+#include "libslic3r/TriangleSelector.hpp"
 
 using namespace RecutTest;
 namespace CR = Slic3r::Recut;
 
-// Which plates have to be sliced again after undo or redo of an update.
+// Which plates have to be sliced again after undo or redo.
 
 namespace {
 
@@ -64,6 +65,40 @@ TEST_CASE("A plate stays sliced as long as its own parts are the same", "[recut]
     SECTION("the object is at another place")
     {
         first.instances[0]->set_offset(Vec3d(51., 50., 15.));
+        CHECK_FALSE(plates.same(sliced));
+    }
+    SECTION("the paint of a part")
+    {
+        TriangleSelector painter(part.mesh());
+        painter.set_facet(0, EnforcerBlockerType::ENFORCER);
+        for (FacetsAnnotation *paint : { &part.supported_facets, &part.seam_facets, &part.mmu_segmentation_facets, &part.fuzzy_skin_facets }) {
+            paint->set(painter);
+            CHECK_FALSE(plates.same(sliced));
+            CHECK(plates.same(Model(model)));
+            paint->reset();
+            CHECK(plates.same(sliced));
+        }
+    }
+    SECTION("a setting of the part, the object or some of its layers")
+    {
+        part.config.set("wall_loops", 7);
+        CHECK_FALSE(plates.same(sliced));
+        part.config.erase("wall_loops");
+        CHECK(plates.same(sliced));
+        first.config.set("wall_loops", 7);
+        CHECK_FALSE(plates.same(sliced));
+        first.config.erase("wall_loops");
+        CHECK(plates.same(sliced));
+        first.layer_config_ranges[{ 1., 2. }].set("wall_loops", 7);
+        CHECK_FALSE(plates.same(sliced));
+        first.layer_config_ranges.clear();
+        CHECK(plates.same(sliced));
+        first.layer_height_profile.set({ 0., 0.2, 30., 0.1 });
+        CHECK_FALSE(plates.same(sliced));
+    }
+    SECTION("an instance is not printed any more")
+    {
+        first.instances[0]->printable = false;
         CHECK_FALSE(plates.same(sliced));
     }
     SECTION("a modifier became a part")
