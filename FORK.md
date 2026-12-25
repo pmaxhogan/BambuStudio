@@ -63,13 +63,9 @@ These parts switch on when their files exist: `onslicer/app/ci/build-helper.sh` 
 `onslicer/package-macos.sh` (renames and signs the bundle).
 
 GitHub often has no macOS arm64 runner free and then drops the job after about 15 minutes.
-`onslicer-retry-lost-runner.yml` re-runs such jobs, up to 6 attempts per run. A green Intel job says nothing about
+`onslicer-retry-lost-runner.yml` starts such jobs again every hour, up to 48 times on `onslicer` (6 on other branches).
+Finished jobs keep their results. The summary of the run says since when it is waiting. A green Intel job says nothing about
 arm64; the sync and the releases need the arm64 one.
-
-The fallback is `onslicer/ci/local-mac-build.sh` on the owner's Mac: it builds and tests arm64 with the same scripts
-for a commit whose Windows job is green, sets the commit status `onslicer/macos-arm64-local`, and publishes the
-release or lets the sync land the merge. When GitHub delivered the arm64 build, it does nothing. There is a launchd
-timer for it (`install` / `uninstall`); read the top of the script first.
 
 CMake is pinned in `.github/actions/onslicer-toolchain`; the reasons are in that file.
 
@@ -79,6 +75,9 @@ Every green build of `onslicer` is published as `onslicer-v<upstream version>-b<
 `onslicer-update.json`, the manifest for the in-app updater:
 <https://github.com/pmaxhogan/BambuStudio/releases/latest/download/onslicer-update.json>. A push that replaces a
 running build cancels it, so only the newest commit is released.
+
+As long as the packages do not carry the fork's own name and bundle id (`onslicer/ci/check-package.py`), the release
+stays a draft.
 
 The build number is the number of fork commits (`onslicer/ci/build-number.sh`). It goes up with every push and every
 upstream merge, as long as nobody force-pushes `onslicer`. CMake gets it as `ONSLICER_BUILD_NUMBER`; other builds
@@ -95,9 +94,8 @@ get 0. Never mark a release as a pre-release: the manifest URL would skip it.
 3. Runs the whole CI on that exact merge commit.
 4. Green: fast-forwards `onslicer` to the tested commit, which marks the PR as merged, and
    publishes that build as a release.
-   Green means Windows x64 and native macOS arm64 both succeeded, the latter on GitHub or
-   with the local builder. If GitHub had
-   no macOS runner, nothing is merged. The retry workflow makes up to 6 attempts, then the
+   Green means every CI job succeeded: Windows x64 and native macOS arm64. If GitHub had
+   no macOS runner, nothing is merged. The retry workflow makes up to 48 attempts, then the
    tracking issue is opened and the next daily run starts over.
 5. Conflict, red build or any other problem: the PR stays open with the label
    `needs-manual-merge`, and one issue, "Upstream sync needs attention", says what to do.
