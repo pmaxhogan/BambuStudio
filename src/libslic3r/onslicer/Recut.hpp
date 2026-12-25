@@ -83,6 +83,7 @@ enum class Reason {
     BodyMoved,            // it moved by `value` mm, others did not
     BodyAdded,            // new bodies became parts next to the others, see RefreshPlan::new_bodies
     BodyLeftOut,          // new bodies are not in the project, as the others are objects of their own
+    BodyReplaced,         // the body of a piece is gone and another one is new: maybe the same, see RefreshPlan::replaced
     ConnectorSticksOut,   // it no longer fits into the cut face and is removed from both pieces
     ConnectorNearEdge,
 };
@@ -126,6 +127,8 @@ struct Options
     bool            same_part { false };
     MovedPart       moved_part { MovedPart::Ask };
     NewBodyPolicy   new_bodies { NewBodyPolicy::Auto };
+    // Off: a body that is new is never taken for one that is gone. The old piece stays, and the new body is added.
+    bool            pair_bodies { true };
     // Replaces default_level(). Silent keeps the finding in the plan. The reasons that make a refresh
     // impossible, see can_override(), stay at Refuse.
     std::map<Reason, Level> levels;
@@ -186,6 +189,8 @@ struct BodyMark                                                   // finds a bod
 {
     Vec3d  center { Vec3d::Zero() };                              // of its bounding box
     double area { 0. };                                           // negative for the surface of a void
+    // Tells bodies with the same center and area apart. Not in records of older builds.
+    std::optional<double> form;
 };
 struct Generation
 {
@@ -255,6 +260,8 @@ struct Journal
     std::vector<Solid> solids;
     std::vector<Op>    ops;
     std::string        id;                                       // random, tells projects apart; copies share it
+    // Not stored, see name_links(): onslicer-cli names the solids of a part with a link by the id of the link.
+    std::map<std::string, std::string> link_files;
 };
 // Everything a project stores. `solids` holds the exact meshes that were cut, in CAD coordinates, by content id.
 struct Recipe
@@ -345,6 +352,9 @@ struct Inferred
     std::optional<Vec3d> shift;
     indexed_triangle_set file;
     std::vector<Reading> readings;           // all that reproduce the piece, the most likely one first; `view` is that one
+    // Other bodies of the file that give the same piece. More than zero: nobody knows which one it was, and adopt_piece()
+    // refuses. The count ends at 16.
+    int                  equal_bodies { 0 };
 };
 std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const indexed_triangle_set &file, const Options &options = {});
 // Adds an inferred piece to the journal, so that plan_refresh() handles it. Only when `reproduced`, and only when
@@ -354,9 +364,11 @@ RecordResult            adopt_piece(Recipe &recipe, ModelVolume &volume, const I
 
 // Parts that were split off without a record. Bodies can be equal, so all parts of the split belong into one call: their
 // places to each other in an object tell which is which, then the number in the name, then the places of the objects.
+enum class MatchedBy { Recorded, Shape, Place, Number, ObjectPlace };
 struct SplitParts
 {
     std::vector<ModelVolume *> found;        // in the recipe now
+    std::vector<MatchedBy>     by;           // as `found`: what told which body it is
     std::vector<ModelVolume *> other;        // not some of the bodies of this file
     std::vector<ModelVolume *> unsure;       // equal to several bodies, and nothing tells which
     std::vector<ModelVolume *> marked;       // that got a guid; no guid is ever changed, the assembly view goes by it
@@ -421,6 +433,12 @@ struct SplitPlan
     int        op { -1 }, output { -1 };
     Generation gen;                                             // without its version
 };
+struct ReplacedBody                                             // of a piece, when the user says that it is the same part
+{
+    int   op { -1 }, output { -1 };
+    Vec3d size_old { Vec3d::Zero() }, size_new { Vec3d::Zero() };
+    bool  likely { false };                                     // each box holds the middle of the other. No limit from data
+};
 struct NewBody
 {
     int                  op { -1 };                             // the split
@@ -476,6 +494,7 @@ struct RefreshPlan
     std::vector<DroppedConnector> dropped;
     std::vector<SplitPlan>        splits;
     std::vector<NewBody>          new_bodies;
+    std::vector<ReplacedBody>     replaced;                     // one for each finding BodyReplaced
     std::vector<std::array<int, 3>> kept;                       // op, output, generation of pieces whose body is gone
     std::vector<PlanReading>      readings;                     // the most likely one of each solid first
     std::string            journal;                             // the journal this was planned with

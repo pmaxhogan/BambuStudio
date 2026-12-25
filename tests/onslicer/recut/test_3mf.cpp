@@ -455,6 +455,27 @@ TEST_CASE("Pieces of a given project are derived from given sources", "[recut_3m
                 std::printf("siblings [%s] source %zu: %d common planes\n", na.c_str(), i, shared);
             }
         }
+
+    // As "Reload from disk" does it: the user picks one of the files for a part, then the file is another one.
+    std::vector<const ModelVolume *> all;
+    for (const ModelObject *o : model.objects)
+        for (const ModelVolume *v : o->volumes)
+            if (is_solid(*v))
+                all.push_back(v);
+    for (size_t i = 0; i < sources.size(); ++i) {
+        CR::Recipe          recipe;
+        const CR::OldPieces old = CR::adopt_old_pieces(model, recipe, all, "/x/" + names[i] + ".stl", sources[i], {});
+        std::printf("pick source %zu: found %zu, equal %zu, missing %zu\n", i, old.found.size(), old.equal.size(), old.missing.size());
+        for (size_t k = 0; k < sources.size(); ++k)
+            if (!old.found.empty()) {
+                const CR::RefreshPlan plan = CR::plan_refresh(model, recipe, { { old.source, sources[k] } });
+                std::string           reasons;
+                for (const CR::Finding &f : plan.findings)
+                    reasons += std::string(" ") + CR::to_string(f.reason);
+                std::printf("    then source %zu: level %s, ask %d, pieces %zu |%s\n", k, CR::to_string(plan.level), int(CR::question(plan, recipe).ask), plan.pieces.size(), reasons.c_str());
+            }
+        CR::take_back(old);
+    }
 }
 
 TEST_CASE("Three updates, saved and opened: one mesh file for each link", "[recut_3mf][links]")

@@ -358,6 +358,53 @@ TEST_CASE("Whose file the project does not know", "[reload][old]")
 // With enough corners to know a piece by.
 static indexed_triangle_set stand(double y, double z = 20.) { return block(y, z) - box({ 40., 11., 2. }, { 60., 30., 4. + z }); }
 
+TEST_CASE("An old piece that cannot be worked out is named", "[reload][old]")
+{
+    // The second cut makes a plain box of one part of the stand: too few corners to know it by.
+    Folder            dir;
+    App               app;
+    const std::string path = dir.write("cad/part.stl", stand(40.));
+    const auto        file = *CR::read_source(path);
+    app.cut(app.import(path), 2.);
+    ModelObject *other = app.import(dir.write("other.stl", box({ 0., 0., 0. }, { 31., 17., 5. })));
+    other->name        = "other";
+    ModelObject *box_piece = app.model.objects[0];
+    box_piece->volumes[0]->set_mesh(box({ -4., -15., -5.5 }, { 4., 15., 5.5 }));
+    const std::string left = box_piece->name;
+    forget(app);
+    const auto adopt = [&](size_t i) { return CR::adopt_old_pieces(app.model, app.recipe, { app.model.objects[i]->volumes[0] }, path, file); };
+    SECTION("another one of the same cut is selected")
+    {
+        const CR::OldPieces old = adopt(1);
+        INFO(old.doubt);
+        INFO(CR::describe(old));
+        REQUIRE(old.found.size() == 1);
+        CHECK(old.missing == std::vector<const ModelVolume *> { box_piece->volumes[0] });
+        CHECK(CR::describe(old).find(" Not found in it: " + left + ".") != std::string::npos);
+        CHECK(old.doubt.find("This piece could not be worked out, so it may be the other side: " + left + ".") != std::string::npos);
+        CHECK(old.doubt.find("If it is, or if you deleted the other side, this is right.") != std::string::npos);
+        CHECK(old.question == "Is this the file as it was when the part was cut?");
+        CHECK(CR::describe(old).find("other.") == std::string::npos);
+    }
+    SECTION("only its name tells that it belongs to the file")
+    {
+        for (ModelObject *o : app.model.objects)
+            o->cut_id.invalidate();
+        const CR::OldPieces old = adopt(1);
+        INFO(CR::describe(old));
+        CHECK(old.missing == std::vector<const ModelVolume *> { box_piece->volumes[0] });
+    }
+    SECTION("nothing is missing but the deleted half")
+    {
+        app.model.delete_object(size_t(0));
+        const CR::OldPieces old = adopt(0);
+        INFO(old.doubt);
+        CHECK(old.missing.empty());
+        CHECK(old.question == "Did you delete the other side?");
+        CHECK(old.doubt.find("If you deleted the other side, this is right.") != std::string::npos);
+    }
+}
+
 TEST_CASE("Old pieces are found in the file that they were made from", "[reload][old]")
 {
     Folder            dir;
@@ -721,7 +768,7 @@ TEST_CASE("What the user is asked", "[reload]")
         stay.moved_part     = CR::MovedPart::KeepPlane;
         follow.moved_part   = CR::MovedPart::FollowPart;
         const CR::Choice c  = CR::choice(app.plan("part.stl", path, stay), app.plan("part.stl", path, follow), app.recipe);
-        CHECK(c.moved == "part.stl: The part moved by 5.00 mm in its CAD file.\n");
+        CHECK(c.moved == "part.stl: The part seems to have moved by 5.00 mm in its CAD file.\n");
         CHECK(c.keep.find("part.stl_A: ") != std::string::npos);
         CHECK(c.keep != c.follow);
         CHECK(c.keep.find("moved") == std::string::npos);
@@ -816,6 +863,28 @@ TEST_CASE("A part that is known by its link is never refused for a large change"
         CHECK(plan(now, CR::overridden(follow, followed, Level::Ask)).can_apply());
         // To insist on the size does not say where the cut should be.
         CHECK(CR::question(plan(now, CR::overridden(linked, both)), app.recipe).ask == Ask::Choose);
+    }
+    SECTION("moved past the cut: staying is impossible, moving along is not")
+    {
+        const auto            now  = moved(box({ 0., 0., 0. }, { 40., 30., 20. }), Vec3d(60. * (Rng(3).rotation() * Vec3d::UnitZ())));
+        const CR::RefreshPlan both = plan(now, linked);
+        std::string           why;
+        for (const CR::Finding &f : both.findings)
+            why += std::string(" ") + CR::to_string(f.reason) + " " + CR::to_string(f.level);
+        INFO(why);
+        REQUIRE(both.level == Level::Refuse);
+        CHECK(CR::question(both, app.recipe).ask == Ask::Choose);
+        CR::Options stay = linked, follow = linked;
+        stay.moved_part   = CR::MovedPart::KeepPlane;
+        follow.moved_part = CR::MovedPart::FollowPart;
+        const CR::RefreshPlan kept = plan(now, stay), followed = plan(now, follow);
+        const CR::Choice      c    = CR::choice(kept, followed, app.recipe);
+        CHECK(c.possible);
+        CHECK(c.keep.find("Not possible: ") != std::string::npos);
+        CHECK(c.follow.find("Not possible: ") == std::string::npos);
+        CHECK(CR::question(kept, app.recipe).ask == Ask::Refuse);
+        CHECK(followed.can_apply());
+        CHECK_FALSE(CR::choice(kept, kept, app.recipe).possible);
     }
     SECTION("no part on one side of the cut: impossible, and the reason says so")
     {
