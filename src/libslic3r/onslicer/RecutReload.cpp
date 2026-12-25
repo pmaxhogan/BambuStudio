@@ -109,9 +109,12 @@ bool is_beside(const std::string &project_file, const std::string &path)
     return boost::filesystem::equivalent(boost::filesystem::path(project_file).parent_path(), boost::filesystem::path(path).parent_path(), ec) && !ec;
 }
 
-SourcePath find_source_file(const std::string &project_file, const std::string &source, const std::string &remembered)
+SourcePath find_source_file(const std::string &project_file, const std::string &source, const std::string &remembered, const Journal &journal)
 {
     const std::string name = file_name_of(source);
+    const bool        twin = std::any_of(journal.solids.begin(), journal.solids.end(), [&](const Solid &s) { return s.file != source && file_name_of(s.file) == name; });
+    if (twin && is_full_path_of_file(remembered))
+        return { remembered, is_beside(project_file, remembered) };
     if (!project_file.empty() && !name.empty())
         if (const std::string path = (boost::filesystem::path(project_file).parent_path() / name).string(); is_full_path_of_file(path))
             return { path, true };

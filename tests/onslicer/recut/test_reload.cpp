@@ -105,6 +105,13 @@ TEST_CASE("Where a source is read from", "[reload][files]")
     CHECK_FALSE(far.beside);
     CHECK_FALSE(CR::find_source_file("", "part.stl", original).beside); // a project that was never saved
 
+    // Two sources with the same file name in one project.
+    CR::Journal twins;
+    twins.solids = { { "part.stl", true, {} }, { "part.stl~2", true, {} } };
+    CHECK(CR::find_source_file(in_a, "part.stl~2", copy, twins).path == copy);
+    CHECK_FALSE(CR::find_source_file(in_a, "part.stl~2", copy, twins).beside);
+    CHECK(CR::find_source_file(in_a, "part.stl", original, twins).beside);
+
     CHECK(CR::find_source_file(in_c, "part.stl").path.empty());
     CHECK(CR::find_source_file(in_c, "part.stl", (dir.path / "gone.stl").string()).path.empty());
     // A bare name depends on the folder that the program was started in.
