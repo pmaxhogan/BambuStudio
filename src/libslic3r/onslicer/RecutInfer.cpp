@@ -168,6 +168,13 @@ std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const inde
         out.solid = source;
     out.whole_file = out.solid.indices.size() == whole;
     out.reproduced = compare(piece, apply_view(out.view, out.solid, options.plane_snap)).within(5e-3, 1e-3);
+    // A box fits itself in many ways. "Split to parts" does not turn a mesh, so the way without a turn is the one.
+    if (cell.empty())
+        if (std::optional<Located> at = locate_in_file(normalized(piece), source, Vec3d::Zero(), options.same_vertex)) {
+            out.shift = at->shift;
+            out.file  = source;
+            out.solid = std::move(at->solid);
+        }
     return out;
 }
 

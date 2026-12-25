@@ -95,7 +95,7 @@ Choice      choice(const RefreshPlan &keep, const RefreshPlan &follow, const Rec
 Options     overridden(Options options, const RefreshPlan &plan, Level highest = Level::Refuse);
 // The findings of one level, each line once.
 std::vector<std::string> lines_of(const RefreshPlan &plan, const Recipe &recipe, Level level);
-// "Reloaded bracket.stl: 2 cut pieces updated."
+// "Reloaded bracket.stl: 2 pieces updated."
 std::string report(const RefreshPlan &plan, const Recipe &recipe);
 
 }} // namespace Slic3r::Recut

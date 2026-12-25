@@ -347,6 +347,33 @@ RecordResult adopt_piece(Recipe &recipe, ModelVolume &volume, const Inferred &in
         return { -1, false, { Reason::SelfCheckFailed } };
     if (const Match match = resolve(recipe.journal, volume); match.how != Match::How::None)
         return { match.op, match.found(), {} };
+    // A cut may have turned it, so there the way without a turn proves nothing.
+    if (inferred.shift && !(volume.get_object() && volume.get_object()->is_cut())) {
+        // As if the split had been recorded: one split of the file for all of its parts.
+        const int  solid = add_solid(recipe, file, true, inferred.file);
+        Journal &  j     = recipe.journal;
+        const auto found = std::find_if(j.ops.begin(), j.ops.end(), [solid, &inferred](const Op &o) {
+            return o.mode == Mode::Split && o.inputs.front().solid == solid && std::count(o.notes.begin(), o.notes.end(), Reason::InferredSplit) > 0 && !inferred.whole_file &&
+                   !o.outputs.front().gens.front().all;
+        });
+        const int  index = int(found - j.ops.begin());
+        if (found == j.ops.end()) {
+            Op op;
+            op.mode = Mode::Split;
+            op.inputs.push_back({ solid, -1, -1, Transform3d::Identity() });
+            op.notes.push_back(Reason::InferredSplit);
+            j.ops.push_back(std::move(op));
+        }
+        Generation gen;
+        gen.version = int(j.solids[solid].versions.size()) - 1;
+        gen.c       = *inferred.shift;
+        gen.fp      = fingerprint(volume.mesh().its);
+        gen.all     = inferred.whole_file;
+        for (const indexed_triangle_set &shell : split_shells(inferred.solid))
+            gen.bodies.push_back(mark_of(shell));
+        j.ops[index].outputs.push_back({ 0, true, volume.ensure_part_guid(), volume.get_object() ? volume.get_object()->name : "", { gen } });
+        return { index, true, j.ops[index].notes };
+    }
     // One planar cut per plane. The frame of the mesh serves as OUT, so the centering shift is zero.
     const int first = add_solid(recipe, file, inferred.whole_file, normalized(inferred.solid));
     int       parent = -1;

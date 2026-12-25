@@ -281,7 +281,7 @@ void Planner::plan_pieces(const SolidPlan &solid)
             const bool seen_before = o.outputs[output].gens.size() > 1;
             for (Reason note : o.notes) {
                 std::optional<Level> level;
-                if (seen_before && (note == Reason::InferredCut || note == Reason::InferredAmbiguous))
+                if (seen_before && (note == Reason::InferredCut || note == Reason::InferredSplit || note == Reason::InferredAmbiguous))
                     level = Level::Silent;
                 else if (note == Reason::InferredAmbiguous && options.same_part && options.levels.count(note) == 0)
                     level = Level::Ask;
