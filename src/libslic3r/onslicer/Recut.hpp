@@ -201,7 +201,8 @@ struct Reading
 {
     Cell   planes;                           // CAD frame
     int    ways { 1 };                       // so many turns of the part give these same planes
-    double turn { 0. };                      // degrees between file and piece. A cut turns nothing, so less is more likely.
+    double turn { 0. };                      // degrees between file and piece. 0 is the likely one: a cut turns nothing,
+                                             // but the pieces keep how the part was turned on the plate before it
     double matched { 0. };                   // share of the piece vertices that are source vertices
 };
 
@@ -218,7 +219,7 @@ struct Op
     std::vector<Input>        inputs;
     std::vector<Output>       outputs;
     std::vector<ConnectorDef> connectors;
-    std::vector<Reading>      readings;                           // of an inferred cut. Not stored: asked before the first refresh only
+    std::vector<Reading>      readings;                           // of an inferred cut that can be read in several ways
 };
 struct Journal
 {

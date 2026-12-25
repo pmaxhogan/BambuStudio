@@ -740,6 +740,21 @@ TEST_CASE("The readings of an old cut are listed, the most likely one first", "[
     REQUIRE(finding != plan.findings.end());
     CHECK(CR::describe(*finding, plan).find("x = 18.00 mm") != std::string::npos);
     CHECK(CR::describe(*finding, plan).find("x = -18.00 mm") != std::string::npos);
+    CHECK(CR::describe(*finding, plan).find("Most likely: cut at x = 18.00 mm") != std::string::npos);
+    {
+        // A program can save the project with the question open.
+        CR::Recipe later = project.recipe;
+        const auto read  = CR::from_json(CR::to_json(project.recipe.journal));
+        REQUIRE(read);
+        later.journal                 = *read;
+        const CR::RefreshPlan reopened = CR::plan_refresh(project.model, later, { { "part#0", bar(23.) } });
+        CHECK(reopened.level == Level::Ask);
+        REQUIRE(reopened.readings.size() == 2);
+        CHECK(reopened.readings[0].used);
+        CHECK(CR::describe(reopened.readings[0].reading) == CR::describe(plan.readings[0].reading));
+        CHECK(reopened.readings[1].reading.turn == Approx(180.).margin(1e-3));
+        CHECK(reopened.readings[1].reading.ways == plan.readings[1].reading.ways);
+    }
 
     CR::Options yes;
     yes.levels[Reason::InferredAmbiguous] = Level::Warn;
@@ -753,6 +768,35 @@ TEST_CASE("The readings of an old cut are listed, the most likely one first", "[
     CHECK(volumes[1] == Approx(48. * (23. * 12. - 6. * 4.)).epsilon(1e-4));
     // Asked once.
     CHECK(CR::plan_refresh(project.model, project.recipe, { { "part#0", bar(25.) } }).readings.empty());
+}
+
+TEST_CASE("Nothing is called likely when the part was turned on the plate before the cut", "[recut][infer]")
+{
+    // The pieces of such a cut are turned, too. So the reading with the least turn can be the wrong one.
+    const auto   part   = box({ -30., 0., 0. }, { 30., 20., 12. }) - box({ -31., 7., 8. }, { 31., 13., 13. });
+    Project      project;
+    ModelObject *object = project.import("bar", { part });
+    object->instances[0]->set_rotation(Vec3d(0.3, 0.2, 2.1));
+    CR::CutCall  call;
+    call.C          = plane_at(object->instance_bounding_box(0, true).center() + Vec3d(8., 5., 0.), rotation_to(Vec3d(1., 0.1, 0.2).normalized()));
+    call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+    int        op   = -1;
+    const auto live = project.cut(object, call, op);
+    project.recipe  = CR::Recipe();
+    ModelVolume &v  = *live[0]->volumes[0];
+    v.set_part_guid("");
+    const auto inferred = CR::infer_view(v.mesh().its, part);
+    REQUIRE(inferred);
+    REQUIRE(inferred->readings.size() == 2);
+    CHECK(inferred->readings[0].turn > 1.);
+    REQUIRE(CR::adopt_piece(project.recipe, v, *inferred, "part#0").can_refresh);
+    const CR::RefreshPlan plan    = CR::plan_refresh(project.model, project.recipe, { { "part#0", moved(part, Vec3d::Zero()) - box({ -5., 1., 11. }, { -3., 2., 13. }) } });
+    const auto            finding = std::find_if(plan.findings.begin(), plan.findings.end(), [](const CR::Finding &f) { return f.reason == Reason::InferredAmbiguous; });
+    REQUIRE(finding != plan.findings.end());
+    const std::string text = CR::describe(*finding, plan);
+    INFO(text);
+    CHECK(text.find("ikely") == std::string::npos);
+    CHECK(text.find("It could be: cut at ") != std::string::npos);
 }
 
 TEST_CASE("A pose that only nearly fits is no reading", "[recut][infer]")
