@@ -99,6 +99,7 @@ jobs:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/onslicer' && (github.event_name == 'push' || inputs.app)
     permissions:
       contents: write
+      issues: write
     uses: ./.github/workflows/onslicer-release.yml
     with:
       ref: ${{ github.sha }}

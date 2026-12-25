@@ -5,11 +5,13 @@
 #
 # Environment: GH_TOKEN, GITHUB_REPOSITORY, SHA, VERSION (upstream's), BUILD (see
 # build-number.sh), PUBLISH.
-# A release goes public only if both are true, else it stays a draft:
+# A release goes public only if all of these are true, else it stays a draft:
 # - PUBLISH is exactly "yes". It is the repository variable ONSLICER_PUBLISH, which the
 #   owner sets when the fork is ready for others.
 # - The packages carry the fork's own name and bundle id. Nobody should get a self-made
 #   app under the vendor's name.
+# - Upstream added nothing that may print, upload or update, or somebody has looked at it
+#   (upstream-review.sh).
 # Needs the full commit history and the upstream tags. Running it again is harmless.
 # The app itself runs on macOS 11, but the Onshape engine in it is built for 13.
 #
@@ -44,6 +46,9 @@ python3 "$checker" openssl "$dist/$mac" "$dist/$win"
 if git cat-file -e "$SHA:onslicer/update/app.cmake" 2> /dev/null; then
   python3 "$checker" build "$VERSION" "$BUILD" "$dist/$mac" "$dist/$win"
 fi
+previous=$(gh api "repos/$repo/releases/latest" --jq .tag_name 2> /dev/null || true)
+previous_build=0
+if [[ $previous =~ ^onslicer-v.*-b([0-9]+)$ ]]; then previous_build=${BASH_REMATCH[1]}; else previous=""; fi
 DRAFT=false
 stay_draft() {
   echo "::notice::$1 The release stays a draft."
@@ -54,10 +59,11 @@ if [ "${PUBLISH:-}" != yes ]; then stay_draft "The repository variable ONSLICER_
 if ! python3 "$checker" identity "$dist/$mac" "$dist/$win"; then
   stay_draft "The packages do not have the fork's identity."
 fi
+public=${previous#onslicer-v}
+if ! "$(dirname "$0")/upstream-review.sh" check "$VERSION" "${public%-b*}"; then
+  stay_draft "Somebody has to look at upstream's new code first, see the issue \"Release $VERSION waits\"."
+fi
 
-previous=$(gh api "repos/$repo/releases/latest" --jq .tag_name 2> /dev/null || true)
-previous_build=0
-if [[ $previous =~ ^onslicer-v.*-b([0-9]+)$ ]]; then previous_build=${BASH_REMATCH[1]}; else previous=""; fi
 latest=true
 if [ "$previous_build" -ge "$BUILD" ]; then latest=false; fi
 
