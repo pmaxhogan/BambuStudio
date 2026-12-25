@@ -301,13 +301,20 @@ TEST_CASE("Questions of an update", "[recut][links]")
             CHECK_FALSE(one.message.empty());
     }
     SECTION("a cut that was never recorded is not replaced by the whole part") {
+        // Three signs of a cut in another program. Each is enough.
         p.project.recipe = CR::Recipe();
-        ModelObject *half = p.project.model.objects.back();
-        half->cut_id.init();
-        half->volumes[0]->name = "c.stl";
-        const auto r = p.run({ large });
-        CHECK(r[0].status == LinkStatus::Refused);
-        CHECK(p.volume() == volume);
+        for (int sign = 0; sign < 3; ++sign) {
+            for (ModelObject *half : { p.project.model.objects[2], p.project.model.objects[3] }) {
+                sign == 0 ? half->cut_id.init() : half->cut_id.invalidate();
+                half->name             = sign == 1 ? "c.stl_A" : "Body";
+                half->volumes[0]->name = sign == 2 ? "c.stl_B_A" : "c.stl";
+            }
+            const auto r = p.run({ large });
+            CHECK(r[0].status == LinkStatus::Refused);
+            CHECK(r[0].code == CR::CutNotRecorded);
+            CHECK(r[0].message.find("outside Onslicer") != std::string::npos);
+            CHECK(p.volume() == volume);
+        }
     }
 }
 
@@ -373,6 +380,50 @@ TEST_CASE("link.json is a file of the project", "[recut][links]")
         CHECK(CR::write_link_file(model, {}));
         CHECK_FALSE(CR::read_link_file(model));
         CHECK(CR::write_link_file(model, {}));
+    }
+    boost::system::error_code ec;
+    boost::filesystem::remove_all(folder, ec);
+}
+
+TEST_CASE("The mesh file of a link is kept in the project, also over an undo", "[recut][links]")
+{
+    const boost::filesystem::path folder = boost::filesystem::temp_directory_path() / boost::filesystem::unique_path("onslicer-links-%%%%%%%%");
+    const std::string             aux = (folder / "aux").string();
+    boost::filesystem::create_directories(folder / "v2");
+    auto write = [&](const std::string &dir, const indexed_triangle_set &mesh) {
+        const std::string path = (folder / dir / "a.stl").string();
+        REQUIRE(CR::write_solid(path, mesh));
+        return path;
+    };
+    {
+        Model              model;
+        CR::Recipe         recipe;
+        std::string        links, error;
+        std::set<ObjectID> changed;
+        auto               read = [](const std::string &path) { return CR::read_source(path); };
+        ModelObject *      object = model.add_object();
+        object->add_volume(TriangleMesh(block()));
+        object->add_instance();
+        object->volumes[0]->source.input_file = write("", block());
+        REQUIRE(CR::set_link(model, recipe.journal, links, entry("l_a", "a.stl").dump(), { 0 }, "p_1", error, aux));
+        const auto stored = [&] { return json::parse(links)["links"][0]["applied"]["src_entry"]; };
+        const auto kept   = [&](const std::string &name) { return CR::read_source((folder / "aux" / name.substr(std::string("Auxiliaries/").size())).string()); };
+        const std::string first = stored().get<std::string>(), before = links;
+        CHECK(first.find("Auxiliaries/Onshape/src/l_a.") == 0);
+        CHECK(same(*kept(first), block()));
+
+        // The project has a wrong center everywhere; the stored file proves the right one.
+        object->volumes[0]->source.mesh_offset = Vec3d(3., 3., 3.);
+        const std::string path = write("v2", block(48., 23.));
+        const auto        r    = CR::apply_links(model, recipe, links, CR::plan_links(model, recipe, links, { { "l_a", path, "" } }, {}, read, aux), changed, aux);
+        CHECK(r[0].status == LinkStatus::Updated);
+        CHECK(same(in_world(*object), block(48., 23.)));
+        const std::string second = stored().get<std::string>();
+        CHECK(second != first);
+        CHECK(same(*kept(second), block(48., 23.)));
+        // What link.json said before is still true after an undo.
+        links = before;
+        CHECK(same(*kept(stored().get<std::string>()), block()));
     }
     boost::system::error_code ec;
     boost::filesystem::remove_all(folder, ec);
