@@ -26,11 +26,6 @@ target_link_libraries(test_common INTERFACE Catch2::Catch2)
 target_link_libraries(test_common INTERFACE libcurl OpenSSL::SSL OpenSSL::Crypto)
 if (MSVC)
     target_link_options(test_common INTERFACE /FORCE:UNRESOLVED)
-    target_link_libraries(test_common INTERFACE bcrypt) # fork code: random_generator needs it, see onslicer/HOOKS.md
-elseif (APPLE)
-    # ld only reports undefined symbols that live code references, so stripping unreachable
-    # code is enough here; a symbol a test really needs still fails the link.
-    target_link_options(test_common INTERFACE "LINKER:-dead_strip")
 endif()
 
 if (APPLE)
@@ -49,9 +44,8 @@ if (MSVC)
     target_link_libraries(test_gui INTERFACE Setupapi.lib)
 endif ()
 
-include(${PROJECT_SOURCE_DIR}/onslicer/cmake/test-symbols.cmake) # fork code
-
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
+add_subdirectory(onslicer) # fork code
 
 add_subdirectory(slic3rutils)
 add_subdirectory(fff_print)
@@ -59,7 +53,6 @@ add_subdirectory(fila_manager)
 add_subdirectory(filament_group)
 add_subdirectory(nozzle_inventory)
 add_subdirectory(libslic3r_utils)
-add_subdirectory(onslicer) # fork code
 add_subdirectory(alert_dialog_gallery EXCLUDE_FROM_ALL) # interactive, build explicitly
 
 # These suites were not kept in sync with libslic3r after the fork and no longer compile.

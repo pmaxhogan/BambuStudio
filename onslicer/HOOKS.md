@@ -17,3 +17,4 @@ upstream file differs from the merged upstream tag and is not listed here (`onsl
 | tests/CMakeLists.txt | - | `add_subdirectory(onslicer)` | Adds the fork's tests. |
 | tests/CMakeLists.txt | - | `target_link_libraries(test_common INTERFACE bcrypt)` on Windows | The id of a new part comes from the Windows random generator. Without the library, `/FORCE:UNRESOLVED` links it to address 0 and every test that makes a part crashes. |
 | tests/CMakeLists.txt | - | `include(${PROJECT_SOURCE_DIR}/onslicer/cmake/test-symbols.cmake)` after test_gui is made | The tests link completely, without `/FORCE:UNRESOLVED`, so a missing function fails the build instead of crashing a test. |
+| tests/CMakeLists.txt | - | `add_subdirectory(onslicer)` after `set_property(GLOBAL PROPERTY USE_FOLDERS ON)` | Tests of the fork's code, and what upstream's test_common needs for the fork (tests/onslicer/CMakeLists.txt). |
