@@ -509,7 +509,7 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
                 return end(LinkStatus::Refused, name_of(**cut) + ": This cut was made outside Onslicer. Save and close the project, and update it from the Projects tab.", CutNotRecorded);
             if (matches[what].unsure)
                 return end(LinkStatus::Refused, name_of(*split[what]) + ": This part was split outside Onslicer. It is equal to several parts of the old " + mesh_file +
-                                                    ", and nothing tells which one it is. Delete the parts of " + mesh_file + " and import the new file.", SplitNotRecorded);
+                                                    ", and nothing tells which one it is. Delete the parts of " + mesh_file + " and import the new file.", SplitEqualBodies);
             return end(LinkStatus::Refused, name_of(*split[what]) + ": This part was split outside Onslicer, and " +
                                                 (many ? "it is not a part of the old " + mesh_file + " that this project keeps." : "this project does not keep the old " + mesh_file + ".") +
                                                 " Right-click it, choose \"Reload from disk\", and pick the file as it was when the part was split. After that it can be updated.",
@@ -695,6 +695,12 @@ std::vector<LinkPlan> plan_links(const Model &model, const Recipe &recipe, const
 bool changes_model(const std::vector<LinkPlan> &plans)
 {
     return std::any_of(plans.begin(), plans.end(), [](const LinkPlan &p) { return p.result.status == LinkStatus::Updated; });
+}
+
+bool stores_recipe(const std::vector<LinkPlan> &plans, const Journal &before, const Journal &now)
+{
+    const bool found = to_json(before) != to_json(now);
+    return std::any_of(plans.begin(), plans.end(), [found](const LinkPlan &p) { return p.has_refresh || (found && p.result.status == LinkStatus::Unchanged && !p.update.entry.empty()); });
 }
 
 static ModelVolume *find_volume(Model &model, const PartSwap &swap)
