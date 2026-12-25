@@ -18,6 +18,8 @@ Nothing is exchanged, and the next start says why, when
 - the app's folder has files that are not on the list that came with that version (below). They belong to the user, and
   an update would take them away. This is checked before the download and again right before the exchange. The list has
   only names: a file that came with the app and that the user edited is replaced, as with any updater;
+- another copy of the app in the same folder still keeps its version from before. Two updates at the same place would take
+  each other's versions away. The message says what to do: use the other copy two times for two minutes, or move this one;
 - the package has another build in it than the manifest says, no complete list of its files, or a link that leads out.
 
 If other programs keep the folders locked so that neither version can be put in its place, a message names the folder

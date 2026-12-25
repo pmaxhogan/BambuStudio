@@ -6,6 +6,8 @@
 
 #include "onslicer/update/FileList.hpp"
 
+#include <boost/asio.hpp>
+
 #include <cctype>
 #include <cstdio>
 
@@ -480,10 +482,13 @@ TEST_CASE("Who may use the folder for updates", "[update][install]")
     {
         make_app(app);
         remove_state_folder(state);
-        std::string while_loading;
-        // Asked at the first byte or not at all: the address answers nobody. The folder is gone after the failure.
-        CHECK_FALSE(prepare_update({ "http://127.0.0.1:1/m.json", "http://127.0.0.1:1/", true }, { 12, "1", "t", "", "", "", "http://127.0.0.1:1/p.zip", 1, "" }, app,
-                                   [&](uint64_t, uint64_t) { while_loading = other_owner(other); return true; }, error));
+        // Takes the connection and never answers, so that the download is still running when it is asked.
+        boost::asio::io_context        io;
+        boost::asio::ip::tcp::acceptor silent(io, { boost::asio::ip::address_v4::loopback(), 0 });
+        const std::string              address = "http://127.0.0.1:" + std::to_string(silent.local_endpoint().port()) + "/";
+        std::string                    while_loading;
+        CHECK_FALSE(prepare_update({ address + "m.json", address, true }, { 12, "1", "t", "", "", "", address + "p.zip", 1, "" }, app,
+                                   [&](uint64_t, uint64_t) { while_loading = other_owner(other); return false; }, error));
         CHECK(while_loading == "App");
         CHECK_FALSE(fs::exists(state));
     }
