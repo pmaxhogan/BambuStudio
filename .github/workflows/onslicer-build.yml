@@ -233,11 +233,19 @@ jobs:
           exe="$app/onslicer.exe"
           [ -f "$exe" ] || exe="$app/bambu-studio.exe"
           test -f "$exe"
-          # Only a report for now. The updater wants to use this as its self-test.
           code=0
           timeout 120 "$exe" --help > help.txt 2>&1 || code=$?
           echo "$exe --help: exit code $code, $(wc -l < help.txt) lines of output"
           head -n 5 help.txt
+          if [ -f onslicer/update/app.cmake ]; then
+            # Without the helper, the app could never install an update. And the updater
+            # refuses a new version whose --help does not exit with 0.
+            test -f "$app/onslicer-updater.exe"
+            if [ "$code" != 0 ]; then
+              echo "::error::--help must exit with 0, or no installed version will accept this build."
+              exit 1
+            fi
+          fi
           # The app downloads the proprietary network plugin at run time. Never pack it.
           if find "install-dir" | grep -iE 'bambu_networking|BambuSource'; then
             echo "::error::The package contains the proprietary network plugin."
