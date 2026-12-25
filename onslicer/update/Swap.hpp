@@ -18,12 +18,18 @@ using Rename = std::function<void(const std::filesystem::path &from, const std::
 // three renames, over <fresh>.old. When the second one fails, it and the way back are tried in turns for `patience`
 // seconds. A call that finds an exchange half done goes on with it.
 // Tests pass a `rename`; then macOS takes three steps too.
-bool swap_folders(const std::filesystem::path &installed, const std::filesystem::path &fresh, std::string &error, double patience = 10., const Rename &rename = {});
+// As long as there may be no app in its place, a text beside it says where the version from before is: in an update the
+// installed one, on the way `back` the one in `fresh`.
+bool swap_folders(const std::filesystem::path &installed, const std::filesystem::path &fresh, std::string &error, double patience = 10., const Rename &rename = {}, bool back = false);
+
+// Removes that text when the app is there. A computer that stopped at the wrong moment leaves it.
+void drop_note(const std::filesystem::path &installed);
 
 struct SwapPlan
 {
     long                     pid{0};       // the app that is quitting
     int                      build{0};     // of `fresh`: what it writes into STARTED_FILE
+    bool                     way_back{false}; // `fresh` is the version from before the last update
     std::filesystem::path    installed;    // what gets replaced
     std::filesystem::path    fresh;        // what replaces it. Holds the old app afterwards.
     std::filesystem::path    state;        // folder for the three files below
@@ -48,7 +54,8 @@ extern const char LOG_FILE[];    // "log.txt"
 // the old one. True when the update went through.
 bool run_swap(const SwapPlan &plan);
 
-// onslicer-updater <pid> <build> <installed> <fresh> <state> <program> <launch...>
+// Only between an app and the helper that it copied out of itself, so this may change.
+// onslicer-updater <pid> <build> <update|back> <installed> <fresh> <state> <program> <launch...>
 std::vector<std::string> to_arguments(const std::string &helper, const SwapPlan &plan);
 bool                     from_arguments(const std::vector<std::string> &argv, SwapPlan &plan);
 

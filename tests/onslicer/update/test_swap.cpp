@@ -231,6 +231,28 @@ TEST_CASE("While there is no app in its place, a text beside it says where the o
     }
 }
 
+TEST_CASE("While the version from before is put back, the text names that one", "[update][swap]")
+{
+    struct Killed {};
+    Apps        apps("");
+    std::string error;
+    REQUIRE(swap_folders(apps.app, apps.fresh, error, 0., PLAIN));
+    REQUIRE(read_file(apps.fresh / "who") == "old");
+    int          calls = 0;
+    const Rename dies  = [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
+        if (++calls == 2) throw Killed();
+        fs::rename(from, to, ec);
+    };
+    CHECK_THROWS_AS(swap_folders(apps.app, apps.fresh, error, 0., dies, true), Killed);
+    REQUIRE_FALSE(fs::exists(apps.app));
+    const std::string text = read_file(apps.note);
+    INFO(text);
+    CHECK(text.find("\n" + path_to_utf8(apps.fresh) + "\n") != std::string::npos);
+    CHECK(text.find(path_to_utf8(apps.aside)) == std::string::npos);
+    fs::rename(apps.fresh, apps.app); // as it says
+    CHECK(apps.installed() == "old");
+}
+
 TEST_CASE("The old app is locked right after the exchange, and the new one does not work", "[update][swap][locked]")
 {
     Apps         apps("exit|3\n");
@@ -288,6 +310,33 @@ TEST_CASE("Both versions are locked in the middle of the exchange", "[update][sw
     }
 }
 
+TEST_CASE("Both versions are locked while the version from before is put back: message and text name that one", "[update][swap][locked]")
+{
+    Apps         apps("exit|3\n");
+    LockedRename rename{ 5, 1000., { apps.aside, apps.fresh } }; // two renames after the three of the update
+    SECTION("because the new one does not come up") {}
+    SECTION("because the user wants to go back")
+    {
+        rename.from_call    = 2;
+        apps.plan.way_back = true;
+        write_file(apps.app / "who", "new");
+        write_file(apps.fresh / "who", "old");
+    }
+    apps.plan.rename       = std::ref(rename);
+    apps.plan.lock_timeout = 0.5;
+    apps.plan.pid          = apps.quitting("0.1");
+    CHECK_FALSE(run_swap(apps.plan));
+    CHECK(rename.refused > 0);
+    CHECK_FALSE(fs::exists(apps.app));
+    CHECK(read_file(apps.fresh / "who") == "old");
+    REQUIRE(apps.told.size() == 1);
+    for (const std::string &text : { apps.told[0], read_file(apps.note) }) {
+        INFO(text);
+        CHECK(text.find("\n" + path_to_utf8(apps.fresh) + "\n") != std::string::npos);
+        CHECK(text.find(path_to_utf8(apps.aside)) == std::string::npos);
+    }
+}
+
 TEST_CASE("The old version cannot be put back: the user hears where it is", "[update][swap][locked]")
 {
     Apps         apps("exit|3\n");
@@ -314,7 +363,11 @@ TEST_CASE("Arguments of the helper", "[update][swap]")
     plan.state       = temp.path / "c";
     plan.program     = "/usr/bin/old";
     plan.launch      = { "/usr/bin/open", "a b" };
-    REQUIRE(from_arguments(to_arguments("helper", plan), back));
+    for (const bool way_back : { true, false }) {
+        plan.way_back = way_back;
+        REQUIRE(from_arguments(to_arguments("helper", plan), back));
+        CHECK(back.way_back == way_back);
+    }
     CHECK(back.pid == plan.pid);
     CHECK(back.build == plan.build);
     CHECK(back.installed == plan.installed);
@@ -324,11 +377,13 @@ TEST_CASE("Arguments of the helper", "[update][swap]")
     CHECK(back.launch == plan.launch);
     const std::string a = path_to_utf8(plan.fresh);
     CHECK_FALSE(from_arguments({ "helper" }, back));
-    CHECK_FALSE(from_arguments({ "helper", "12x", "1", a, a, a, "/o", "/l" }, back));
-    CHECK_FALSE(from_arguments({ "helper", "0", "1", a, a, a, "/o", "/l" }, back));
-    CHECK_FALSE(from_arguments({ "helper", "12", "0", a, a, a, "/o", "/l" }, back));
-    CHECK_FALSE(from_arguments({ "helper", "12", "1", "a", a, a, "/o", "/l" }, back));
-    CHECK_FALSE(from_arguments({ "helper", "12", "1", a, a, a, "/o" }, back));
+    CHECK_FALSE(from_arguments({ "helper", "12x", "1", "update", a, a, a, "/o", "/l" }, back));
+    CHECK_FALSE(from_arguments({ "helper", "0", "1", "update", a, a, a, "/o", "/l" }, back));
+    CHECK_FALSE(from_arguments({ "helper", "12", "0", "update", a, a, a, "/o", "/l" }, back));
+    CHECK_FALSE(from_arguments({ "helper", "12", "1", "update", "a", a, a, "/o", "/l" }, back));
+    CHECK_FALSE(from_arguments({ "helper", "12", "1", "update", a, a, a, "/o" }, back));
+    CHECK_FALSE(from_arguments({ "helper", "12", "1", "other", a, a, a, "/o", "/l" }, back));
+    CHECK(from_arguments({ "helper", "12", "1", "back", a, a, a, "/o", "/l" }, back));
 }
 
 TEST_CASE("The new version comes up and stays", "[update][swap][helper]")
