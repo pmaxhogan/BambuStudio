@@ -59,8 +59,11 @@ changes anything of a printer. `onslicer-updater --version` prints its version a
 ## Limits
 
 - Windows has no call that exchanges two folders at once, so there are two renames. If the computer stops between them,
-  the app's folder is missing. Both versions are then in `.onslicer-update\new`, the old one with `.old` at the end of
-  its name. The same goes for a macOS disk that is not APFS.
+  the app's folder is missing, and nothing repairs that by itself. Nothing is lost: next to the app's place, in the hidden
+  folder `.onslicer-update\new`, are both versions. The old one is the folder with `.old` at the end of its name. Moved
+  back to the app's place and renamed to the app's name (without `.old`), it is the app again. The text file
+  `<name of the app> - where is it.txt` beside the app's place says the same with the full path. It is written before the
+  first rename and removed after the last. The same goes for a macOS disk that is not APFS.
 - A version that starts but hangs is left alone. When it ends without having come up, the old one returns.
 - A version that comes up once and later always ends before its main window cannot offer the way back. The old version is
   then still in `.onslicer-update/new`.
