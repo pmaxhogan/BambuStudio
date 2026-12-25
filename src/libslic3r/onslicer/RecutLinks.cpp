@@ -878,7 +878,7 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
             bool ok = true;
             // The pieces first: only they can still fail, and then the link stays as it is.
             if (plan.has_refresh) {
-                if (to_json(recipe.journal) != plan.refresh.journal) // another link of this call was updated
+                if (state_of(recipe.journal) != plan.refresh.journal) // another link of this call was updated
                     plan.refresh = plan_refresh(model, recipe, plan.files, plan.options);
                 const ApplyResult done = apply_refresh(model, recipe, plan.refresh, plan.options);
                 if ((ok = done.ok))
