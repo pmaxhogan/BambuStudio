@@ -771,9 +771,9 @@ TEST_CASE("A large change away from the cut warns", "[recut][plan]")
     CHECK(large.findings[0].value == large.solids[0].changed);
     CHECK(large.can_apply());
 
-    const CR::RefreshPlan small = c.plan(top_only);
-    CHECK(small.level == Level::Silent);
-    CHECK(small.solids[0].changed == Approx(1000. / 8800.).margin(0.02));
+    const CR::RefreshPlan minor = c.plan(top_only);
+    CHECK(minor.level == Level::Silent);
+    CHECK(minor.solids[0].changed == Approx(1000. / 8800.).margin(0.02));
 
     CR::Options strict, off;
     strict.max_surface_change = 0.05;
