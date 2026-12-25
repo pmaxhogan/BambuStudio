@@ -54,7 +54,7 @@ TEST_CASE("Connectors stay in place when the solid next to them is refreshed", "
         pose.translation()  = Vec3d(100., 80., 12.);
         object->instances.front()->set_transformation(Geometry::Transformation(pose));
         const Transform3d to_cut = without_offset(pose); // import() keeps OBJ equal to CAD
-        const Transform3d tilt   = rotation_to(Vec3d(1., rng.uniform(-.2, .2), rng.uniform(-.2, .2)).normalized());
+        const Transform3d tilt   = rotation_to(rng.vec({ 1., -.2, -.2 }, { 1., .2, .2 }).normalized());
         CR::CutCall       call;
         call.C          = plane_at(to_cut * Vec3d(30., 20., 10.), to_cut * tilt);
         call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower | Attr::CreateDowels;
