@@ -45,7 +45,8 @@ The JSON block in the body has:
 | `red-<tag>` | Step 3, then 4. |
 | `version-<tag>`, `markers-<tag>` | Step 3: restore `version.inc` from the tag, or remove the conflict markers. |
 | `token-<tag>`, `land-<tag>`, `mirror` | A token problem. The issue has the exact commands. |
-| `no-runner-<tag>` | Nothing to fix. The daily run tries again. |
+| `no-runner-<tag>` | Nothing to fix. The daily run tries again; `onslicer/ci/local-mac-build.sh` on the owner's Mac is faster. |
+| `skipped-<tag>` | See "Skipped stable release" below. |
 | `release-<tag>` | The merge is in, only the release is missing. The issue has the command. |
 | anything else | Read the log of the job that the issue names. |
 
@@ -92,6 +93,16 @@ gh run view <run id> --repo pmaxhogan/BambuStudio --log-failed
 - A download or runner error is not a code problem: run the sync again with `-f force=true`.
 
 Commit the fix on top with a conventional subject, for example `fix(sync): follow the renamed cut API`.
+
+## Skipped stable release
+
+A known limitation. The sync only moves to a higher version number. After a pre-release is merged (say v02.10.00.50),
+a stable hotfix of the older line (v02.09.03.51) is not merged by itself, although it came out later. The issue stays
+open until upstream publishes a higher version after that and it is merged, or until someone merges the hotfix.
+
+Usually the right answer is to wait: upstream puts its hotfixes into the next version too. Look at what the hotfix
+changes: `git log --oneline <the stable tag before it>..<tag>`. If it matters to the owner (a crash, lost data,
+security), say so and let the owner decide. Do not merge it on your own: its `version.inc` is older than ours.
 
 ## 4. Test and push
 
