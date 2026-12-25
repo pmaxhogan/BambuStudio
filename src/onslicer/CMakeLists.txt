@@ -40,6 +40,10 @@ add_library(onslicer_project STATIC EXCLUDE_FROM_ALL
     )
 target_include_directories(onslicer_project PUBLIC ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(onslicer_project PUBLIC libslic3r)
+if (MSVC)
+    # Every new part gets a random id. The linker does not complain when this is missing, see /FORCE:UNRESOLVED below.
+    target_link_libraries(onslicer_project PUBLIC bcrypt)
+endif ()
 
 add_executable(onslicer-cli EXCLUDE_FROM_ALL main.cpp)
 target_link_libraries(onslicer-cli PRIVATE onslicer_project)
