@@ -286,6 +286,20 @@ TEST_CASE("A part whose body was deleted does not take the body of its neighbour
     for (const CR::PiecePlan &p : plan.pieces)
         if (p.volume_id == parts[1]->id())
             CHECK((plan.level >= Level::Ask || same(p.mesh, parts[1]->mesh().its)));
+
+    // Something else in the place of the sleeve, or of both: nobody can know, so it is a question.
+    const auto wedge = box({ -9., -3., 10. }, { 4., 12., 24. }) + box({ -9., -3., 10. }, { 12., 2., 14. });
+    for (const auto &now : { all_of({ plate, wedge, pin }), all_of({ plate, wedge }) }) {
+        const CR::RefreshPlan other = CR::plan_refresh(project.model, project.recipe, { { "part#0", now } });
+        INFO(reasons(other));
+        CHECK(other.level == Level::Ask);
+        CHECK(other.has(Reason::BodyReplaced));
+        CR::Options both;
+        both.pair_bodies = false;
+        const CR::RefreshPlan kept = CR::plan_refresh(project.model, project.recipe, { { "part#0", now } }, both);
+        for (const CR::PiecePlan &p : kept.pieces)
+            CHECK(p.volume_id != parts[1]->id());
+    }
 }
 
 TEST_CASE("Half of a tube that equals a spacer in the same file can be both", "[recut][infer][equal]")
