@@ -10,7 +10,6 @@ upstream file differs from the merged upstream tag and is not listed here (`onsl
 | deps/FREETYPE/FREETYPE.cmake | - | passes the deployment target to the script below | Same reason. |
 | deps/FREETYPE/strip_libfreetype_zlib.sh | - | links with the given deployment target | Same reason. |
 | tests/CMakeLists.txt | - | `target_link_options(test_common INTERFACE "LINKER:-dead_strip")` on macOS | Without it the headless tests do not link on macOS. |
-| src/CMakeLists.txt | - | `add_subdirectory(onslicer)` | Builds onslicer-cli, the tool for projects that are not open. After add_subdirectory(libslic3r). |
 | src/libslic3r/CMakeLists.txt | - | `include(onslicer/sources.cmake)` before the library is made | Adds the re-cut code to libslic3r. The list of files is in the included file. |
 | tests/CMakeLists.txt | - | `add_subdirectory(onslicer)` | Adds the fork's tests. |
 | src/CMakeLists.txt | - | `add_subdirectory(onslicer)` | Builds onslicer-cli, the tool for projects that are not open. After add_subdirectory(libslic3r). |
