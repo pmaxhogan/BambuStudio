@@ -7,7 +7,8 @@
                                                       other accounts can create, and nothing
                                                       names the build folder
   check-package.py build <version> <number> <zip>...  the updater in it says the same build
-                                                      as the manifest
+                                                      as the manifest. Needs the whole text
+                                                      "<version> build <number>" in the file
 
 Exits with 1 and says why if something is wrong. The names must match
 onslicer/shell/identity.cmake and onslicer/package-macos.sh.
