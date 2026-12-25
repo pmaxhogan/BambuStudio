@@ -72,6 +72,9 @@ public:
     void restore(int link, const LinkData &before);
     void bind(int link, const std::vector<PartRef> &parts);
     void bind_pieces(int link, const Json &pieces);
+    // Pieces that have an older shape than the link says: a list of { guid, name }.
+    void        set_left(int link, const Json &pieces);
+    const Json &left(int link) const;
 
 private:
     Json &link(int i) { return m_data["links"][size_t(i)]; }

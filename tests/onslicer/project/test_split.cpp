@@ -600,7 +600,7 @@ TEST_CASE("Equal bodies of a split without a record are told apart by their plac
     REQUIRE((left != nullptr) == (how == "nothing"));
     if (left) {
         CHECK((*left)["reason"] == "equal-bodies");
-        CHECK((*left)["text"] == "the part was split off from its mesh file, which has several equal bodies, and nothing says which one it is, so it was not updated");
+        CHECK((*left)["text"] == "the part was split off from its mesh file, which has several equal bodies, and nothing says which one it is, so it was not updated; delete it and split the updated part again, or leave it as it is");
         CHECK(same_box(after[2], before[2]));
         // Somebody who asks for these parts by name gets an answer and no guess.
         const Json named = update(save(project.model, folder.file("named.3mf")), [&] {
@@ -1041,6 +1041,86 @@ TEST_CASE("Make split projects", "[.kit]")
         const Folder folder;
         write_file(dir + name + ".3mf", read_file(make_split_project(folder, how)));
     }
+}
+
+TEST_CASE("A piece that an update leaves behind stays noted in its link", "[onslicer][split][links]")
+{
+    // The whole part, and one of its two equal bodies that was split off from a copy. Its number says nothing.
+    const auto        both   = [](float height) { return all_of({ RT::box({ 0., 0., 0. }, { 20., 12., height }), RT::box({ 40., 0., 0. }, { 60., 12., height }) }); };
+    const Folder      folder;
+    const auto        make_it = [&](const std::string &name, bool piece, const std::string &links) {
+        std::vector<FixtureObject> objects{ { "whole", { { File, both(8.f) } }, { place({ 60, 60, 4 }) } } };
+        if (piece)
+            objects.push_back({ "part.stl_7", { { "part.stl_7", RT::box({ 0., 0., 0. }, { 20., 12., 8. }) } }, { place({ 60, 150, 4 }) } });
+        std::map<std::string, std::string> extra{ { LinkDataEntry, links }, { "Auxiliaries/Onshape/src/l_0.stl", read_file(folder.stl("l_0.stl", both(8.f), "kept")) } };
+        return make_project(folder, name, objects, extra);
+    };
+    Json links                                = Json::parse(links_of({ File }, "e:1"));
+    links["links"][0]["applied"]["src_entry"] = "Auxiliaries/Onshape/src/l_0.stl";
+    const std::string path                    = make_it("p.3mf", true, links.dump());
+    const Project     was(path);
+    const std::string whole = was.objects()[0].parts[0].uuid, piece = was.objects()[1].parts[0].uuid;
+    const Json        noted = Json::array({ Json{ { "guid", piece }, { "name", "part.stl_7" } } });
+    const auto        link  = [](const std::string &project) { return Json::parse(Project(project).zip().read(LinkDataEntry))["links"][0]; };
+    CHECK(inspect(path, {})["links"][0]["left"].empty());
+
+    const bool    by_guid = GENERATE(true, false); // as programs do it, which name only the parts that can follow
+    UpdateOptions options;
+    options.replacements = { { folder.stl(File, both(10.f)), by_guid ? "guid:" + whole : "" } };
+    for (const char *revision : { "e:2", "e:3" }) {
+        Json data                          = links;
+        data["links"][0]["applied"]["sig"] = revision;
+        options.extras.link_data           = data.dump(); // knows nothing of the note
+        const Json result                  = update(path, options);
+        INFO(result.dump(1));
+        CHECK(result["status"] == "written");
+        const Json *left = finding_at(result, "split-part-left", "warn");
+        REQUIRE(left);
+        CHECK((*left)["name"] == "part.stl_7");
+        CHECK((*left)["text"].get<std::string>().find("; delete it and split the updated part again, or leave it as it is") != std::string::npos);
+        CHECK(link(path)["applied"]["sig"] == revision);
+        CHECK(link(path)["bind"]["left"] == noted);
+        const Json seen = inspect(path, {});
+        CHECK(seen["links"][0]["left"] == Json::array({ Json{ { "object_id", was.objects()[1].id }, { "part", 0 } } }));
+    }
+
+    // The note goes away with the piece.
+    const std::string without = make_it("q.3mf", false, Json{ { "schema", "onslicer.link/1" }, { "project_id", "p_1" }, { "links", { link(path) } } }.dump());
+    CHECK(inspect(without, {})["links"][0]["left"].empty());
+    options.replacements[0].part = {};
+    options.extras.link_data.clear();
+    REQUIRE(update(without, options)["status"] == "written");
+    CHECK_FALSE(link(without)["bind"].contains("left"));
+}
+
+TEST_CASE("Old pieces of a cut are not taken for new ones when the project has the new mesh file already", "[onslicer][split][cuts][links]")
+{
+    // Version 5 could leave such a project behind.
+    const auto       hook = [](double z) { return RT::operator+(RT::box({ 0., 0., 0. }, { 40., 20., 10. }), RT::box({ 4., 4., 5. }, { 12., 12., z })); };
+    const Folder     folder;
+    const TempFolder scratch;
+    set_temporary_dir(scratch.path());
+    RT::Project  project;
+    ModelObject *object           = project.import(File, { hook(30.) });
+    object->volumes.front()->name = File;
+    object->instances.front()->set_offset(Vec3d(60., 60., 15.));
+    Recut::CutCall call;
+    call.C          = RT::plane_at(object->instance_bounding_box(0, true).center() + Vec3d(0., 0., 2.), Transform3d::Identity());
+    call.attributes = RT::Attrs(RT::Attr::KeepUpper) | RT::Attr::KeepLower;
+    int op          = -1;
+    project.cut(object, call, op);
+    const std::string path = save(project.model, folder.file("p.3mf"));
+    const std::string now  = folder.stl(File, hook(36.));
+    add_link(path, File, now);
+    const auto    before = contents(path);
+    UpdateOptions options;
+    options.replacements = { { now, GENERATE(true, false) ? "guid:" + Project(path).objects()[0].parts[0].uuid : "" } };
+    options.policy.apply("unsure", GENERATE("ask", "skip", "apply"));
+    const Json result    = update(path, options);
+    INFO(result.dump(1));
+    CHECK(result["status"] == "refused");
+    CHECK(finding_at(result, "cut-part", "refuse"));
+    CHECK(contents(path) == before);
 }
 
 // To make sample/split.3mf, sample/split-not-recorded.3mf, sample/split-no-source.3mf and their mesh files again: set
