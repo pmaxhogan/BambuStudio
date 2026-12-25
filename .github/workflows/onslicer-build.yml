@@ -152,6 +152,27 @@ jobs:
             ctest --test-dir build/tests/onslicer -C Release --output-on-failure --no-tests=error
           }
 
+      # The command line tool alone, to try it on a real PC. A full build has it in the app.
+      - name: Put onslicer-cli and its DLLs into a folder (Windows x64)
+        if: "!inputs.app && runner.os == 'Windows' && hashFiles('src/onslicer/CMakeLists.txt') != ''"
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $prefix = "deps/build/BambuStudio_dep/usr/local"
+          python onslicer/ci/dlls.py collect build/src/onslicer/Release/onslicer-cli.exe onslicer-cli `
+            "$prefix/bin/occt" "$prefix/bin" deps/GMP/gmp/lib/win64 deps/MPFR/mpfr/lib/win64
+          python onslicer/ci/dlls.py check onslicer-cli
+          # Complete? Then it starts with nothing but Windows in the path.
+          $env:PATH = "$env:SystemRoot\System32"
+          & ./onslicer-cli/onslicer-cli.exe --version
+      - uses: actions/upload-artifact@v7
+        if: "!inputs.app && runner.os == 'Windows' && hashFiles('src/onslicer/CMakeLists.txt') != ''"
+        with:
+          name: onslicer-cli-windows-x64
+          path: onslicer-cli
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Artifact name
         id: name
         if: inputs.app
@@ -245,6 +266,7 @@ jobs:
               exit 1
             fi
           fi
+          python onslicer/ci/dlls.py check "$app"
           onslicer/ci/check-helpers.sh "$app"
           # The app downloads the proprietary network plugin at run time. Never pack it.
           if find "install-dir" | grep -iE 'bambu_networking|BambuSource'; then

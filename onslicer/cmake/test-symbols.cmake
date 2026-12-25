@@ -2,6 +2,10 @@
 # come from onslicer_gui_symbols (src/onslicer), so /FORCE:UNRESOLVED can go. With that option,
 # a missing function only shows as a crash when a test calls it.
 #
+# All programs that link test_common change this way. CI builds only the cut tests and
+# tests/onslicer; the others of upstream (fff_print, sla_print, libslic3r and so on) are not
+# tried on Windows, and a symbol that is not in the library is a link error there now.
+#
 # tests/CMakeLists.txt includes this file after it made test_common and test_gui.
 if (NOT TARGET onslicer_gui_symbols)
     return()
