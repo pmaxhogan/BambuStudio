@@ -297,7 +297,7 @@ double surface_fit(const indexed_triangle_set &a, const indexed_triangle_set &b,
     auto         share = [limit](const indexed_triangle_set &from, const indexed_triangle_set &to, const Vec3d &by) {
         const auto       tree  = AABBTreeIndirect::build_aabb_tree_over_indexed_triangle_set(to.vertices, to.indices);
         constexpr size_t Count = 2000;
-        size_t           near  = 0;
+        size_t           close = 0;
         sample_surface(from, Count, [&](size_t face, double u, double v) {
             if (u + v > 1.) {
                 u = 1. - u;
@@ -308,9 +308,9 @@ double surface_fit(const indexed_triangle_set &a, const indexed_triangle_set &b,
             size_t      hit;
             Vec3f       point;
             const Vec3f q = p.cast<float>();
-            near += AABBTreeIndirect::squared_distance_to_indexed_triangle_set(to.vertices, to.indices, tree, q, hit, point) <= float(limit * limit);
+            close += AABBTreeIndirect::squared_distance_to_indexed_triangle_set(to.vertices, to.indices, tree, q, hit, point) <= float(limit * limit);
         });
-        return double(near) / double(Count);
+        return double(close) / double(Count);
     };
     return std::min(share(a, b, shift), share(b, a, -shift));
 }

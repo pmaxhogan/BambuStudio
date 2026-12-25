@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <numeric>
+#include <set>
 
 using namespace Slic3r;
 
@@ -65,66 +66,62 @@ bool PlateGrid::contains(int index, const BoundingBoxf3 &box) const
            (height <= 0. || box.max.z() <= height + 1e-3);
 }
 
-std::vector<Place> place_in_rows(const std::vector<Vec3d> &sizes, const PlateGrid &grid, double spacing)
+Vec2d PlateGrid::origin_of_loose() const
 {
-    struct Row
-    {
-        double y, depth, x;
-    };
-    struct Used
-    {
-        std::vector<Row> rows;
-        double           y;
-    };
+    const int columns = int(std::ceil(std::sqrt(double(count)) - 1e-6));
+    if (count < columns * columns)
+        return origin(count);
+    // The grid is full: at the right end of the first row, where the next column would be.
+    PlateGrid larger = *this;
+    larger.count     = (columns + 1) * (columns + 1);
+    return larger.origin(count + columns - 1);
+}
+
+std::vector<Place> place_on_plates(const std::vector<Vec3d> &sizes, const PlateGrid &grid, std::vector<std::vector<BoundingBoxf>> occupied, double spacing)
+{
     std::vector<Place>  out(sizes.size());
-    std::vector<Used>   plates;
     std::vector<size_t> order(sizes.size());
     std::iota(order.begin(), order.end(), 0);
     std::stable_sort(order.begin(), order.end(), [&sizes](size_t a, size_t b) { return sizes[a].y() > sizes[b].y(); });
     const Vec2d low = grid.min + Vec2d(spacing, spacing), high = grid.min + grid.size - Vec2d(spacing, spacing);
 
-    // Moves x to the right until the box is clear of the excluded areas.
-    auto free_x = [&](double x, double y, const Vec3d &size) {
-        for (bool again = true; again;) {
-            again = false;
-            for (const BoundingBoxf &e : grid.excluded)
-                if (x < e.max.x() && x + size.x() > e.min.x() && y < e.max.y() && y + size.y() > e.min.y()) {
-                    x     = e.max.x() + spacing;
-                    again = true;
-                }
-        }
-        return x;
-    };
-    auto put = [&](Used &plate, size_t i, int index) {
-        const Vec3d &size = sizes[i];
-        for (Row &row : plate.rows)
-            if (const double x = free_x(row.x, row.y, size); size.y() <= row.depth && x + size.x() <= high.x() + 1e-6) {
-                out[i] = { index, Vec2d(x, row.y) };
-                row.x  = x + size.x() + spacing;
-                return true;
-            }
-        if (plate.y + size.y() > high.y() + 1e-6)
-            return false;
-        const double x = free_x(low.x(), plate.y, size);
-        if (x + size.x() > high.x() + 1e-6)
-            return false;
-        out[i] = { index, Vec2d(x, plate.y) };
-        plate.rows.push_back({ plate.y, size.y(), x + size.x() + spacing });
-        plate.y += size.y() + spacing;
-        return true;
+    // The lowest free place, and there the one that is farthest to the left. Each is beside something or at the edge.
+    const auto put = [&](const std::vector<BoundingBoxf> &boxes, const Vec3d &size) -> std::optional<Vec2d> {
+        std::set<double> xs{ low.x() }, ys{ low.y() };
+        const auto       add = [&](const BoundingBoxf &box, double gap) {
+            xs.insert(box.max.x() + gap);
+            ys.insert(box.max.y() + gap);
+        };
+        for (const BoundingBoxf &box : boxes)
+            add(box, spacing);
+        for (const BoundingBoxf &box : grid.excluded)
+            add(box, spacing);
+        const auto free = [&](double x, double y, const BoundingBoxf &box, double gap) {
+            return x >= box.max.x() + gap - 1e-6 || x + size.x() <= box.min.x() - gap + 1e-6 || y >= box.max.y() + gap - 1e-6 || y + size.y() <= box.min.y() - gap + 1e-6;
+        };
+        for (const double y : ys)
+            for (const double x : xs)
+                if (x >= low.x() && y >= low.y() && x + size.x() <= high.x() + 1e-6 && y + size.y() <= high.y() + 1e-6 &&
+                    std::all_of(boxes.begin(), boxes.end(), [&](const BoundingBoxf &box) { return free(x, y, box, spacing); }) &&
+                    std::all_of(grid.excluded.begin(), grid.excluded.end(), [&](const BoundingBoxf &box) { return free(x, y, box, 0.); }))
+                    return Vec2d(x, y);
+        return {};
     };
     for (const size_t i : order) {
-        if (grid.height > 0. && sizes[i].z() > grid.height)
+        const Vec3d &size = sizes[i];
+        if ((grid.height > 0. && size.z() > grid.height) || !put({}, size))
             continue;
-        bool done = false;
-        for (size_t p = 0; p < plates.size() && !done; ++p)
-            done = put(plates[p], i, int(p));
-        if (!done) {
-            Used fresh{ {}, low.y() };
-            if (put(fresh, i, int(plates.size())))
-                plates.push_back(std::move(fresh));
+        for (size_t p = 0; out[i].plate < 0; ++p) {
+            if (p == occupied.size())
+                occupied.emplace_back();
+            if (const std::optional<Vec2d> corner = put(occupied[p], size)) {
+                out[i] = { int(p), *corner };
+                occupied[p].emplace_back(*corner, Vec2d(*corner + size.head<2>()));
+            }
         }
     }
+    if (occupied.size() > PlateGrid::MaxCount)
+        throw Error("this needs more plates than the app allows");
     return out;
 }
 

@@ -7,6 +7,7 @@ set_property(TARGET onslicer_roundtrip PROPERTY FOLDER "tests")
 add_executable(onslicer_project_tests
     ../../libslic3r/cut_mesh_catch_main.cpp
     fixtures.hpp
+    test_add.cpp
     test_basics.cpp
     test_cli.cpp
     test_create.cpp
@@ -22,7 +23,12 @@ add_test(NAME onslicer_project_tests COMMAND onslicer_project_tests ${CATCH_EXTR
 
 add_dependencies(onslicer_project_tests onslicer-cli)
 add_test(NAME onslicer_cli_starts COMMAND onslicer-cli --help)
+# On a project that was made on another computer. Both must end with exit code 0.
+add_test(NAME onslicer_cli_inspects COMMAND onslicer-cli inspect ${CMAKE_CURRENT_SOURCE_DIR}/sample/sample.3mf)
+add_test(NAME onslicer_cli_plans COMMAND onslicer-cli update ${CMAKE_CURRENT_SOURCE_DIR}/sample/sample.3mf
+    --mesh ${CMAKE_CURRENT_SOURCE_DIR}/sample/bracket.stl --dry-run)
 
 target_compile_definitions(onslicer_project_tests PRIVATE
     ONSLICER_TRI_SET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tri_set"
+    ONSLICER_SAMPLE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/sample"
     ONSLICER_CLI="$<TARGET_FILE:onslicer-cli>")

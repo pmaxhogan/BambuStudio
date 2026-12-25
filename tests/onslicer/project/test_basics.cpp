@@ -71,6 +71,20 @@ TEST_CASE("Comparing meshes", "[onslicer][geometry]")
     CHECK(surface_fit(a, a, { 0, 0, 30 }) < 0.3);
 }
 
+TEST_CASE("Every reason of the cuts has a level", "[onslicer][policy]")
+{
+    // These are about a call and not about a project. A new reason has to go here or into cut_reasons().
+    using R = Recut::Reason;
+    const std::set<R> about_the_call{ R::SourceNotFound, R::PlaneNotRigid, R::NothingToRefresh, R::Unchanged, R::PlanOutdated, R::PlanRefused, R::Canceled };
+    const Json        levels = Policy().to_json()["levels"];
+    int               known  = 0;
+    for (int i = 0; std::string(Recut::to_string(R(i))) != "unknown"; ++i, ++known) {
+        INFO(Recut::to_string(R(i)));
+        CHECK(levels.contains(cut_code(R(i))) == (about_the_call.count(R(i)) == 0));
+    }
+    CHECK(known == int(cut_reasons().size() + about_the_call.size()));
+}
+
 TEST_CASE("Policies are checked", "[onslicer][policy]")
 {
     Policy policy;

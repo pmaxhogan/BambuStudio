@@ -16,12 +16,13 @@ static const char *const Usage = R"(Works on closed Bambu Studio projects withou
 
 onslicer-cli inspect <project.3mf> [--source <mesh.stl>]...
 onslicer-cli create <new.3mf> --template <project.3mf> --mesh <mesh.stl>[*copies]... [common options]
-onslicer-cli update <project.3mf> --mesh <mesh.stl>... [--part <part>=<mesh.stl>]... [common options]
+onslicer-cli update <project.3mf> --mesh <mesh.stl>... [--part <part>=<mesh.stl>]... [--add <mesh.stl>[*copies]]... [common options]
 
 update:
   --mesh <file>              new mesh for the parts with the name of this file
   --part <part>=<file>       new mesh for a part: its name, guid:<guid> or part:<object id>/<index>;
                              cut:<name> = all pieces that were cut from the file recorded under this name
+  --add <file>[*copies]      a new object on free space, or on a new plate
   --old-mesh <file>          what a part was made from before, same name as the part; more reliable than a guess
   --old-part <part>=<file>   the same for a part, named as in --part
   --output <file>            write a new project and leave this one alone
@@ -29,6 +30,7 @@ update:
   --when-moved stay|follow   the answer when a part was moved as a whole inside its file; without it: exit code 4
 
 create and update:
+  --one-object <name>        all files of --add, or of --mesh in create, become parts of one object with this name
   --dry-run                  print the plan, write nothing
   --set <name>=<value>       one policy value, for example --set paint=keep or --set levels.overlap=refuse
   --policy <file.json>       policy values from a file; the names are in the output of a dry run
@@ -64,6 +66,19 @@ std::pair<std::string, std::string> split(const std::string &option, const std::
     return { value.substr(0, at), value.substr(at + 1) };
 }
 
+// <file>*<copies>
+NewPart with_copies(const std::string &value)
+{
+    NewPart out{ value, 1 };
+    if (const size_t star = value.rfind('*'); star != std::string::npos) {
+        out.copies = std::atoi(value.substr(star + 1).c_str());
+        out.mesh_file.resize(star);
+        if (out.copies < 1)
+            throw UsageError("the number of copies must be at least 1");
+    }
+    return out;
+}
+
 int run(int argc, char **argv)
 {
     if (argc == 2 && std::string(argv[1]) == "--version") {
@@ -88,6 +103,8 @@ int run(int argc, char **argv)
     Extras                   extras;
     Policy                   policy;
     std::vector<std::pair<std::string, std::string>> policy_values; // stronger than the file, wherever they are
+    std::vector<NewPart>     additions;
+    std::string              one_object;
     bool                     dry_run = false;
     for (int i = 2; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -112,13 +129,19 @@ int run(int argc, char **argv)
             inspect_options.sources.push_back(value());
         } else if (arg == "--mesh") {
             only({ "create", "update" });
-            NewPart part{ value(), 1 };
-            if (const size_t star = part.mesh_file.rfind('*'); command == "create" && star != std::string::npos) {
-                part.copies = std::atoi(part.mesh_file.substr(star + 1).c_str());
-                part.mesh_file.resize(star);
-            }
-            create_options.parts.push_back(part);
-            update_options.replacements.push_back({ part.mesh_file, {} });
+            const std::string file = value();
+            if (command == "create")
+                additions.push_back(with_copies(file));
+            else
+                update_options.replacements.push_back({ file, {} });
+        } else if (arg == "--add") {
+            only({ "update" });
+            additions.push_back(with_copies(value()));
+        } else if (arg == "--one-object") {
+            only({ "create", "update" });
+            one_object = value();
+            if (one_object.empty())
+                throw UsageError("--one-object needs a name");
         } else if (arg == "--template") {
             only({ "create" });
             create_options.template_project = value();
@@ -172,6 +195,10 @@ int run(int argc, char **argv)
     }
     if (project.empty())
         throw UsageError(command + " needs a project file");
+    if (!one_object.empty() && additions.empty())
+        throw UsageError(command == "create" ? "--one-object needs --mesh" : "--one-object needs --add");
+    if (!one_object.empty() && std::any_of(additions.begin(), additions.end(), [](const NewPart &part) { return part.copies != 1; }))
+        throw UsageError("--one-object does not go with copies");
     for (const auto &[name, value] : policy_values)
         policy.apply(name, value);
     if (temp_folders.empty())
@@ -184,13 +211,17 @@ int run(int argc, char **argv)
     } else if (command == "create") {
         if (create_options.template_project.empty())
             throw UsageError("create needs --template");
+        create_options.parts      = additions;
+        create_options.one_object = one_object;
         create_options.extras  = extras;
         create_options.policy  = policy;
         create_options.dry_run = dry_run;
         out                    = create(project, create_options);
     } else {
-        if (update_options.replacements.empty() && extras.empty())
-            throw UsageError("update needs --mesh or --part");
+        if (update_options.replacements.empty() && additions.empty() && extras.empty())
+            throw UsageError("update needs --part, --mesh or --add");
+        update_options.additions    = additions;
+        update_options.one_object   = one_object;
         update_options.extras       = extras;
         update_options.policy       = policy;
         update_options.dry_run      = dry_run;

@@ -1,5 +1,7 @@
 #include "Zip.hpp"
 
+#include "Files.hpp"
+
 #include "libslic3r/miniz_extension.hpp"
 
 #include <algorithm>
@@ -11,12 +13,12 @@ namespace Onslicer {
 
 static mz_zip_archive *zip(void *p) { return static_cast<mz_zip_archive *>(p); }
 
-ZipReader::ZipReader(const std::string &path) : m_path(path)
+ZipReader::ZipReader(const std::string &path) : m_path(path), m_data(read_file(path))
 {
     auto *archive = new mz_zip_archive;
     mz_zip_zero_struct(archive);
     m_zip = archive;
-    if (!Slic3r::open_zip_reader(archive, path)) {
+    if (!mz_zip_reader_init_mem(archive, m_data.data(), m_data.size(), 0)) {
         delete archive;
         m_zip = nullptr;
         throw Error("cannot open the archive");
@@ -36,7 +38,7 @@ ZipReader::ZipReader(const std::string &path) : m_path(path)
 ZipReader::~ZipReader()
 {
     if (m_zip) {
-        Slic3r::close_zip_reader(zip(m_zip));
+        mz_zip_reader_end(zip(m_zip));
         delete zip(m_zip);
     }
 }
