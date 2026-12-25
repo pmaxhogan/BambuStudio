@@ -74,6 +74,7 @@ TEST_CASE("The functions that print or upload refuse", "[handoff][hooks]")
         check_hook(agent, "int NetworkAgent::" + fn + "(", "refuse_print(\"" + fn + "\")) return", fn + "_ptr(");
     check_hook(agent, "int NetworkAgent::start_send_gcode_to_sdcard(", "refuse_upload(\"start_send_gcode_to_sdcard\", params.project_name, bool(update_fn))) return", "start_send_gcode_to_sdcard_ptr(");
     check_hook("Utils/PrintHost.cpp", "void PrintHostJobQueue::enqueue(", "refuse_print(", "channel_jobs.push");
+    check_hook("GUI/SendToPrinter.cpp", "void SendToPrinterDialog::on_ok(", "refuse_print(\"SendToPrinterDialog::on_ok\")) return;", "m_is_canceled = false");
     for (const std::string fn : { "command_start_extrusion_cali", "command_start_pa_calibration", "command_start_flow_ratio_calibration" })
         check_hook("GUI/DeviceManager.cpp", "int MachineObject::" + fn + "(", "refuse_print(", "publish_json");
 

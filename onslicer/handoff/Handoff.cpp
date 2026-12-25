@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <stdexcept>
 
 namespace Slic3r { namespace Onslicer {
 
@@ -27,6 +28,35 @@ bool contains(const std::string &text, const char *part) { return text.find(part
 bool ends_with(const std::string &text, const std::string &end)
 {
     return text.size() >= end.size() && lower(text.substr(text.size() - end.size())) == lower(end);
+}
+
+// Marks that turn the direction of the text around, so that a name reads differently from what it is: U+200E, U+200F,
+// U+061C, U+202A to U+202E, U+2066 to U+2069.
+void remove_direction_marks(std::string &name)
+{
+    for (size_t at = 0; at < name.size();) {
+        const unsigned char last = at + 2 < name.size() ? (unsigned char) name[at + 2] : 0;
+        if (name.compare(at, 2, "\xE2\x80") == 0 && (last == 0x8E || last == 0x8F || (last >= 0xAA && last <= 0xAE)))
+            name.erase(at, 3);
+        else if (name.compare(at, 2, "\xE2\x81") == 0 && last >= 0xA6 && last <= 0xA9)
+            name.erase(at, 3);
+        else if (name.compare(at, 2, "\xD8\x9C") == 0)
+            name.erase(at, 2);
+        else
+            ++at;
+    }
+}
+
+// Names of devices on Windows, with any extension and with spaces before it. The digit may also be a superscript one.
+bool is_reserved(const std::string &name)
+{
+    std::string stem = lower(name.substr(0, name.find('.')));
+    while (!stem.empty() && stem.back() == ' ') stem.pop_back();
+    for (const char *word : { "con", "prn", "aux", "nul", "conin$", "conout$" })
+        if (stem == word) return true;
+    if (stem.rfind("com", 0) != 0 && stem.rfind("lpt", 0) != 0) return false;
+    const std::string digit = stem.substr(3);
+    return (digit.size() == 1 && std::isdigit((unsigned char) digit[0])) || digit == "\xC2\xB9" || digit == "\xC2\xB2" || digit == "\xC2\xB3";
 }
 
 // Both file systems the app runs on ignore case by default.
@@ -96,7 +126,8 @@ std::string connect_import_url(const std::string &file, const std::string &name)
 
 Command open_command(Platform platform, Target target, const std::string &app, const std::string &file, const std::string &name)
 {
-    const std::string what = target == Target::Connect ? connect_import_url(file, name) : file;
+    // The same limit as for the file: Windows refuses very long URLs.
+    const std::string what = target == Target::Connect ? connect_import_url(file, file_name_for(name, {})) : file;
     if (platform == Platform::MacOS)
         return { "/usr/bin/open", { "-a", app, what } };
     return { target == Target::Connect ? std::string() : app, { what } };
@@ -107,6 +138,7 @@ std::string file_name_for(const std::string &project_name, const std::string &ex
     std::string name = project_name;
     if (ends_with(name, extension))
         name.resize(name.size() - extension.size());
+    remove_direction_marks(name);
     for (char &c : name)
         if ((unsigned char) c < 32 || c == 127 || std::string_view("/\\:*?\"<>|").find(c) != std::string_view::npos)
             c = '_';
@@ -120,17 +152,30 @@ std::string file_name_for(const std::string &project_name, const std::string &ex
     name.erase(0, name.find_first_not_of(' ') == std::string::npos ? name.size() : name.find_first_not_of(' '));
     if (name.empty())
         name = "project";
-    const std::string stem = lower(name.substr(0, name.find('.')));
-    const bool numbered = stem.size() == 4 && (stem.rfind("com", 0) == 0 || stem.rfind("lpt", 0) == 0) && std::isdigit((unsigned char) stem[3]);
-    if (numbered || stem == "con" || stem == "prn" || stem == "aux" || stem == "nul")
+    if (is_reserved(name))
         name.insert(0, "_");
     return name + extension;
+}
+
+// Not a link to one: in a temp folder that others can write to, it could lead anywhere.
+static bool is_folder(const fs::path &path)
+{
+    boost::system::error_code ec;
+    return fs::symlink_status(path, ec).type() == fs::directory_file;
+}
+
+// <10 digits>-<digits>
+static bool is_handoff_name(const std::string &name)
+{
+    return name.size() > 11 && name.size() < 21 && name[10] == '-' && name.find_first_not_of("0123456789") == 10 && name.find_first_not_of("0123456789", 11) == std::string::npos;
 }
 
 fs::path make_handoff_folder(const fs::path &temp, std::time_t now)
 {
     const fs::path root = temp / FOLDER_NAME;
     fs::create_directories(root);
+    if (!is_folder(root))
+        throw std::runtime_error(root.string() + " is a link");
     for (int n = 0;; ++n) {
         const fs::path folder = root / (std::to_string((long long) now) + "-" + std::to_string(n));
         if (fs::create_directory(folder)) // false: it was there already
@@ -142,12 +187,11 @@ void prune_handoff_folders(const fs::path &temp, std::time_t now, int days)
 {
     boost::system::error_code ec;
     std::vector<fs::path>     old;
+    if (!is_folder(temp / FOLDER_NAME))
+        return;
     for (fs::directory_iterator it(temp / FOLDER_NAME, ec), end; !ec && it != end; it.increment(ec)) {
         const std::string name = it->path().filename().string();
-        const size_t      dash = name.find('-');
-        if (dash == 0 || dash > 15 || dash == std::string::npos || !std::all_of(name.begin(), name.begin() + dash, [](char c) { return c >= '0' && c <= '9'; }))
-            continue;
-        if (std::stoll(name.substr(0, dash)) < (long long) now - 24LL * 60 * 60 * days)
+        if (is_handoff_name(name) && std::stoll(name.substr(0, 10)) < (long long) now - 24LL * 60 * 60 * days)
             old.push_back(it->path());
     }
     for (const fs::path &folder : old)
@@ -156,9 +200,11 @@ void prune_handoff_folders(const fs::path &temp, std::time_t now, int days)
 
 std::optional<std::string> find_target(const System &system, Target target, const std::string &configured)
 {
-    // A path that was set by hand is the only choice. If it is wrong, nothing else is opened in its place.
+    // A path that was set by hand is the only choice. If it is wrong, nothing else is opened in its place. An app, not a
+    // script or a folder: Windows would run a .cmd file through its shell.
     if (target != Target::Ask && !configured.empty())
-        return !same_path(configured, system.own_path) && system.exists(configured) ? std::optional<std::string>(configured) : std::nullopt;
+        return ends_with(configured, system.platform == Platform::Windows ? ".exe" : ".app") && !same_path(configured, system.own_path) && system.exists(configured) ?
+                   std::optional<std::string>(configured) : std::nullopt;
     switch (target) {
     case Target::Studio: return pick_studio(system.studio_candidates(), system.own_path);
     case Target::Connect: return system.connect_app();
