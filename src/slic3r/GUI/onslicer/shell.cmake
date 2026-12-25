@@ -13,6 +13,7 @@ list(APPEND SLIC3R_GUI_SOURCES
     GUI/onslicer/WebCheckDialog.cpp
     GUI/onslicer/WebCheckDialog.hpp
     GUI/onslicer/WebCookies.hpp
+    GUI/onslicer/WebUserAgent.hpp
 )
 if (APPLE)
     list(APPEND SLIC3R_GUI_SOURCES GUI/onslicer/WebCookies.mm)
