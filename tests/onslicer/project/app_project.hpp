@@ -65,14 +65,14 @@ inline void add_link(const std::string &project, const std::string &file, const 
 
 // "Update" of that link in the app, with the user's wish to go on in spite of doubts, but without an answer to what only the
 // user can tell. Then the user saves the project. Returns what the app said.
-inline Recut::LinkResult update_in_app(const std::string &project, const std::string &mesh, const std::string &saved)
+inline Recut::LinkResult update_in_app(const std::string &project, const std::string &mesh, const std::string &saved, const std::string &entry = {})
 {
     LoadedProject     app(project);
     Recut::Recipe     recipe;
     Recut::load_recipe(app.model, recipe);
     std::string       links       = Recut::read_link_file(app.model).value();
     const std::string auxiliaries = app.model.get_auxiliary_file_temp_path();
-    const std::vector<Recut::LinkUpdate> updates{ { "l_0", mesh, {} } };
+    const std::vector<Recut::LinkUpdate> updates{ { "l_0", mesh, entry } };
     const Recut::Recipe                  known  = recipe;
     const std::vector<ModelVolume *>     marked = Recut::record_link_splits(app.model, recipe, links, updates, auxiliaries);
     const auto read  = [](const std::string &path) -> std::optional<indexed_triangle_set> { return load_mesh_file(path).its; };

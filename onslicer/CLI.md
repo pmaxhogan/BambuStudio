@@ -32,6 +32,7 @@ What came with version 2 is marked (2), what came with version 3 is marked (3).
 | 6 | `skipped[]` also has links with nothing updated for the reasons `split-part-left` and `same-name-other-shape` | - |
 | 6 | `bind.left` and `links[].left[]`: pieces that an update left behind; `split-part-left` also for pieces that the call did not name | - |
 | 6 | `--when-unsure skip` leaves all parts of a link alone when its cut is left, not only the cut pieces | - |
+| 6 | exit 4 about "moved" also for a part that got thicker on both sides, or was moved and changed in one step; before, it was taken as grown | - |
 | 6 | the first link data of a project takes over the mesh files that it has | - |
 
 Two versions that can do different things never have the same number, once one of them was released. Names of features stay.
@@ -274,13 +275,15 @@ Positions of parts are those before the update.
 Only for needs-decision. `about` says what the question is, `option` which option answers it, and `choices` has the plan for
 each answer: `status`, `level`, `parts`, `objects`, `dropped_connectors`, `findings`, (2) `cuts`, `skipped` and `added`, and (4) `new_parts`.
 One of them can be refused; when all are, the result is "refused" and there is no question. `parts` and `objects` of the
-main output are empty then. When different parts need different answers, call `update` once for each.
+main output are empty then. When different parts need different answers, call `update` once for each link, never for
+some parts of a link only: the link says the new revision after the first call.
 
 There is one question at a time, "moved" first. After its answer the next call can end with 4 again, about "unsure". Give both
 options then.
 
 **`about` "moved"**, `option` "--when-moved": a part was moved as a whole inside its file, and nobody has said what that means
-for the plate.
+for the plate. (6) Also a part that got thicker on both sides: the mesh looks the same as after a move with one end made longer. A part that got
+longer at one end only is not asked about.
 
 - `moved[]`: `link` (id or null), `mesh_file`, `cut`, `by` (mm, in the CAD file), `parts[]`, `stay` and `follow` (a sentence
   each about what this answer does). With `cut` false it is about a whole part: it stays on the plate, or moves on the plate
