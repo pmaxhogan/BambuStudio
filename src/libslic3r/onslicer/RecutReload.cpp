@@ -274,7 +274,7 @@ void keep_origin(const ModelObject &before, const std::vector<ModelVolume *> &pi
     const auto from = std::find_if(before.volumes.begin(), before.volumes.end(), [](const ModelVolume *v) { return lacks_file(*v); });
     if (from != before.volumes.end())
         for (ModelVolume *piece : pieces)
-            if (piece->source.input_file.empty())
+            if (is_solid(*piece) && piece->source.input_file.empty())
                 piece->source.input_file = (*from)->source.input_file;
 }
 
