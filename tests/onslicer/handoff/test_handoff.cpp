@@ -7,9 +7,12 @@
 #include <boost/filesystem.hpp>
 #include <boost/filesystem/fstream.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <stdexcept>
+#include <thread>
 
 using namespace Slic3r::Onslicer;
 namespace fs = boost::filesystem;
@@ -165,6 +168,21 @@ TEST_CASE("Nobody waits for the other app, and a failure is still told", "[hando
     std::string error;
     CHECK_FALSE(mac.run({ "/no/such/program", {} }, tell, error));
     CHECK_FALSE(error.empty());
+}
+
+TEST_CASE("News about the other app that cannot be told is logged", "[handoff]")
+{
+    const System      mac = this_computer();
+    std::atomic<int>  asked{ 0 };
+    std::string       error;
+    const LateFailure standard = [&](const std::string &) { ++asked; throw std::runtime_error("no window"); };
+    const LateFailure other    = [&](const std::string &) { ++asked; throw 1; };
+    CHECK(mac.run({ "/bin/sh", { "-c", "exit 3" } }, standard, error));
+    CHECK(mac.run({ "/bin/sh", { "-c", "exit 3" } }, other, error));
+    CHECK(error.empty());
+    for (int i = 0; i < 300 && asked < 2; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(asked == 2);
+    std::this_thread::sleep_for(std::chrono::milliseconds(500)); // the threads end after that
 }
 #endif
 
