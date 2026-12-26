@@ -40,6 +40,10 @@ bool a_dialog_is_open();
 // Adds the Onshape tab behind the tabs that are there. In the G-code viewer it does nothing.
 void add_onshape_tab(Notebook *tabs);
 
+// MainFrame::shutdown(), when it is certain that the window goes away: after the question about unsaved changes, and also when
+// the app builds a new window for another language.
+void window_closes(Notebook *tabs);
+
 } // namespace Onslicer
 }} // namespace Slic3r::GUI
 

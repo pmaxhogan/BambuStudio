@@ -3,7 +3,10 @@
 #include <boost/filesystem.hpp>
 #include <boost/nowide/fstream.hpp>
 
+#include <functional>
 #include <iterator>
+#include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -28,23 +31,60 @@ TEST_CASE("A part that is added again replaces the link of the deleted one", "[l
     const std::string again = R"({"id":"l_new","request_key":"k1"})";
     write(text);
 
-    CHECK_FALSE(drop_replaced_links(file, { R"({"id":"l_new"})", R"({"id":"l_new","request_key":""})", "broken" }, has_part)); // no key, no match
-    CHECK_FALSE(drop_replaced_links(file, { R"({"id":"l_new","request_key":"k3"})" }, has_part));
-    CHECK_FALSE(drop_replaced_links(file, { R"({"id":"l_gone","request_key":"k1"})" }, has_part)); // the same link comes back
-    CHECK_FALSE(drop_replaced_links(file, { again }, [](const std::string &) { return true; }));
+    const auto drop = [&file](std::vector<std::string> entries, const std::function<bool(const std::string &)> &parts) { return drop_replaced_links(file, entries, parts); };
+    CHECK_FALSE(drop({ R"({"id":"l_new"})", R"({"id":"l_new","request_key":""})", "broken" }, has_part)); // no key, no match
+    CHECK_FALSE(drop({ R"({"id":"l_new","request_key":"k3"})" }, has_part));
+    CHECK_FALSE(drop({ R"({"id":"l_gone","request_key":"k1"})" }, has_part)); // the same link comes back
+    CHECK_FALSE(drop({ again }, [](const std::string &) { return true; }));
     CHECK(read() == text);
 
-    CHECK(drop_replaced_links(file, { again }, has_part));
+    CHECK(drop({ again }, has_part));
     const auto data = nlohmann::json::parse(read());
     CHECK(data["links"] == nlohmann::json::parse(R"([{"id":"l_used","request_key":"k1","more":{"a":2}},{"id":"l_else","request_key":"k2"},{"id":"l_none"}])"));
     CHECK(data["other"] == nlohmann::json::parse("[1]"));
-    CHECK_FALSE(drop_replaced_links(file, { again }, has_part)); // nothing left to do
+    CHECK_FALSE(drop({ again }, has_part)); // nothing left to do
 
     const std::string newer = R"({"schema":"onslicer.link/2","links":[{"id":"l_gone","request_key":"k1"}]})";
     write(newer);
-    CHECK_FALSE(drop_replaced_links(file, { again }, has_part));
+    CHECK_FALSE(drop({ again }, has_part));
     CHECK(read() == newer);
-    CHECK_FALSE(drop_replaced_links(folder / "missing.json", { again }, has_part));
+    std::vector<std::string> entries{ again };
+    CHECK_FALSE(drop_replaced_links(folder / "missing.json", entries, has_part));
+    fs::remove_all(folder);
+}
+
+TEST_CASE("A new link takes over what is known about parts that are not its own", "[linkfile]")
+{
+    const fs::path folder = fs::temp_directory_path() / fs::unique_path("onslicer-link-%%%%%%%%");
+    const fs::path file   = link_file(folder);
+    fs::create_directories(file.parent_path());
+    using nlohmann::json;
+    const std::string used = R"({"id":"l_used","request_key":"k1","bind":{"guids":["g9"],"not_this":["g4"],"newer":{"a":1}}})";
+    boost::nowide::ofstream(file.string(), std::ios::binary)
+        << R"({"schema":"onslicer.link/1","links":[)"
+           R"({"id":"l_1","request_key":"k1","bind":{"guids":["g0"],"pieces":[{"guid":"p0"}],"object_names":["old"],"not_this":["g1","G2"],"left":[{"guid":"g7","name":"half"}],"newer":true}},)"
+           R"({"id":"l_2","request_key":"k2","bind":{"not_this":["g3"]}},{"id":"l_3","request_key":"k3"},{"id":"l_4","request_key":"k4","bind":5},)" + used + "]}";
+
+    const std::string        other = R"({"id":"n_5","request_key":"k5"})", plain = R"({"id":"n_3","request_key":"k3"})", odd = R"({"id":"n_4","request_key":"k4"})";
+    std::vector<std::string> entries{ R"({"id":"n_1","request_key":"k1"})",
+                                      R"({"id":"n_2","request_key":"k1","bind":{"guids":["n0"],"not_this":["g2","g6"],"left":[{"guid":"g8"}],"newer":false}})", other, plain, odd, "broken" };
+    CHECK(drop_replaced_links(file, entries, [](const std::string &id) { return id == "l_used"; }));
+    REQUIRE(entries.size() == 6);
+    // Not the parts of the old link: those are gone, and the new parts must not count as its parts.
+    CHECK(json::parse(entries[0]) == json::parse(R"({"id":"n_1","request_key":"k1","bind":{"not_this":["g1","G2"],"left":[{"guid":"g7","name":"half"}],"newer":true}})"));
+    CHECK(json::parse(entries[1]) == json::parse(R"({"id":"n_2","request_key":"k1","bind":{"guids":["n0"],"not_this":["g2","g6","g1"],"left":[{"guid":"g8"}],"newer":false}})"));
+    CHECK(json::parse(entries[2]) == json::parse(other));
+    CHECK(json::parse(entries[3]) == json::parse(plain));
+    CHECK(json::parse(entries[4]) == json::parse(odd));
+    CHECK(entries[5] == "broken");
+
+    // The links that stay have all their fields.
+    boost::nowide::ifstream stream(file.string(), std::ios::binary);
+    const json              links = json::parse(stream)["links"];
+    REQUIRE(links.size() == 2);
+    CHECK(links[0]["id"] == "l_2");
+    CHECK(links[1] == json::parse(used));
+    stream.close();
     fs::remove_all(folder);
 }
 
@@ -67,5 +107,25 @@ TEST_CASE("Project id in the link data", "[linkfile]")
     CHECK(id_of("[1]").empty());
     CHECK(id_of("{ broken").empty());
     CHECK(id_of("").empty());
+    CHECK(read_project_id(file, "p_0").empty());
+    fs::remove(file);
+    CHECK(read_project_id(file, "p_0").empty());
+
+    fs::create_directory(file); // it is there, and no file that can be read
+    CHECK(read_project_id(file, "p_0") == "p_0");
     fs::remove_all(folder);
+}
+
+TEST_CASE("The links that the open project has now", "[linkfile]")
+{
+    using nlohmann::json;
+    CHECK(json::parse(current_links("", {})) == json{ { "links", json::array() }, { "withoutPart", json::array() } }); // no link data
+
+    const json        links = json::parse(R"([{"id":"l_1","applied":{"sig":"a"},"new":[1]},{"id":"l_2"},{"no":"id"},5])");
+    const std::string text  = json{ { "schema", "onslicer.link/1" }, { "links", links } }.dump();
+    CHECK(json::parse(current_links(text, {})) == json{ { "links", links }, { "withoutPart", json::array() } });
+    CHECK(json::parse(current_links(text, { "l_1", "l_2" })) == json{ { "links", links }, { "withoutPart", { "l_1", "l_2" } } });
+
+    for (const char *unknown : { R"({"schema":"onslicer.link/2","links":[]})", R"({"schema":"onslicer.link/1"})", R"({"schema":"onslicer.link/1","links":{}})", "[]", "{ broken" })
+        CHECK(current_links(unknown, {}).empty());
 }

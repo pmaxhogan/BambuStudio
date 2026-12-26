@@ -14,13 +14,20 @@ namespace Onslicer {
 // Where it is in the folder with the auxiliary files of an open project.
 boost::filesystem::path link_file(const boost::filesystem::path &auxiliaries);
 
-// The id of the project, or an empty text when there is no link data that this version knows. Never throws.
-std::string read_project_id(const boost::filesystem::path &link_file);
+// The id of the project, or an empty text when there is no link data that this version knows. `last` when the file is there
+// but cannot be read now: another program may have it open for a moment. Never throws.
+std::string read_project_id(const boost::filesystem::path &link_file, const std::string &last = {});
 
 // For parts that are added again after the user deleted them: takes out each link that asks Onshape for the same as one of
 // these new entries for links[] (the same request_key) and has no part any more. Two links for the same thing are fine as
-// long as both have parts. True when the file changed. A file that this version does not know, or cannot write, stays.
-bool drop_replaced_links(const boost::filesystem::path &link_file, const std::vector<std::string> &new_entries, const std::function<bool(const std::string &link_id)> &has_part);
+// long as both have parts. The new entry takes over "bind" of the link that goes, except for the parts it had: not_this has parts
+// of which somebody said that they are another one, and a newer version may have more. True when the file changed. A file that this version does not know, or cannot write, stays.
+bool drop_replaced_links(const boost::filesystem::path &link_file, std::vector<std::string> &new_entries, const std::function<bool(const std::string &link_id)> &has_part);
+
+// What the engine is told about the link data of the open project, see open_project in onslicer/bridge/protocol.json: a JSON
+// object with links and withoutPart. link_data: the text of link.json, empty without link data. Empty when this version does
+// not know the text. Never throws.
+std::string current_links(const std::string &link_data, const std::vector<std::string> &without_part);
 
 } // namespace Onslicer
 

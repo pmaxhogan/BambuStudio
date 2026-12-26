@@ -17,6 +17,7 @@
 #include "onslicer/shell/Bridge.hpp"
 #include "onslicer/shell/EngineHost.hpp"
 #include "onslicer/shell/UpdateNotice.hpp"
+#include "onslicer/shell/WhileOpen.hpp"
 
 class wxButton;
 class wxStaticText;
@@ -37,12 +38,15 @@ public:
     explicit OnshapePanel(wxWindow *parent);
     ~OnshapePanel() override; // returns when the engine has exited
 
+    void window_closes(); // from here on no message from the page is handled
+
 private:
     void start_engine();
     void on_engine(const ::Onslicer::EngineStatus &status);
     void show_text(const wxString &text, bool offer_retry);
     void on_timer();
     void report_project(bool always);
+    void tell_engine();
 
     void on_navigating(wxWebViewEvent &event);
     void on_message(wxWebViewEvent &event);
@@ -50,7 +54,7 @@ private:
     void send(const nlohmann::json &message);
     void answer(const std::string &id, bool ok, const std::string &error = {});
 
-    std::string open_project(const std::string &path);
+    std::string why_not_open(const std::string &path);
     void        notify(const std::string &level, const std::string &title, const std::string &text);
     void        show_updates(const ::Onslicer::UpdateCount &count);
     void        tell(const ::Onslicer::UpdateNotice::Notice &notice);
@@ -63,11 +67,12 @@ private:
     void test_action(const std::string &id, const std::string &action);
     void test_log(const char *who, const std::string &text);
 
-    // Runs action on the main thread, unless this panel is gone by then.
-    void later(std::function<void()> action);
+    // Runs action on the main thread, or dropped when the window began to close before that.
+    void later(std::function<void()> action, std::function<void()> dropped = {});
 
     std::string                              m_test_script; // file name, empty in normal use
     std::shared_ptr<bool>                    m_alive = std::make_shared<bool>(true);
+    ::Onslicer::WhileOpen                    m_while_open;
     std::unique_ptr<::Onslicer::EngineHost> m_engine;
     ::Onslicer::EngineStatus                m_status;
     wxPanel                                 *m_message_panel = nullptr;
