@@ -33,11 +33,10 @@ struct NewPart
     int         copies = 1;
 };
 
-// Whether a part that has the name of a linked part is that part.
+// A part that only has the name of a linked part is that part.
 struct SameNameAnswer
 {
     std::string link, id; // of the part, from the question
-    bool        yes;
 };
 
 struct UpdateOptions

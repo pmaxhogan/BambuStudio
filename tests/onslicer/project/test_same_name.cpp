@@ -23,7 +23,7 @@ struct Case
     bool                     known, guid; // the linked part is there as well; the other one has a guid
     Shape                    shape;       // of the other one
     bool                     kept;        // the project has the mesh file of the link
-    std::vector<std::string> guids, not_this;
+    std::vector<std::string> guids;
     Is                       is;
 };
 
@@ -31,25 +31,23 @@ indexed_triangle_set shape_of(Shape shape) { return bracket(shape == Shape::Stor
 
 Json link_of(const std::string &project) { return Json::parse(Project(project).zip().read(LinkDataEntry))["links"][0]; }
 
-std::string link_json(const std::vector<std::string> &guids, const std::vector<std::string> &not_this, bool kept, const std::string &revision = "e:1")
+std::string link_json(const std::vector<std::string> &guids, bool kept, const std::string &revision = "e:1")
 {
     Json link{ { "id", "l_a" }, { "mesh_file", File }, { "applied", { { "sig", revision } } }, { "bind", { { "guids", guids }, { "pieces", Json::array() } } } };
-    if (!not_this.empty())
-        link["bind"]["not_this"] = not_this;
     if (kept)
         link["applied"]["src_entry"] = Kept;
     return Json{ { "schema", "onslicer.link/1" }, { "links", { link } } }.dump();
 }
 
 // The object "linked" first, if it is there, then those in `others`.
-std::string make(const Folder &folder, bool known, const std::vector<std::pair<Shape, bool>> &others, bool kept, const std::vector<std::string> &guids, const std::vector<std::string> &not_this)
+std::string make(const Folder &folder, bool known, const std::vector<std::pair<Shape, bool>> &others, bool kept, const std::vector<std::string> &guids)
 {
     std::vector<FixtureObject> objects;
     if (known)
         objects.push_back({ "linked", { { File, shape_of(Shape::Stored) } }, { place({ 40, 40, 5 }) } });
     for (size_t i = 0; i < others.size(); ++i)
         objects.push_back({ "other" + std::to_string(i), { { File, shape_of(others[i].first) } }, { place({ 40. + 60. * double(i), 120, 5 }) } });
-    std::map<std::string, std::string> extra{ { LinkDataEntry, link_json(guids, not_this, kept) } };
+    std::map<std::string, std::string> extra{ { LinkDataEntry, link_json(guids, kept) } };
     if (kept)
         extra[Kept] = read_file(folder.stl("l_a.stl", shape_of(Shape::Stored), "kept"));
     const std::string path = make_project(folder, "p.3mf", objects, extra);
@@ -141,31 +139,26 @@ std::string make_cut_beside(const Folder &folder, const indexed_triangle_set &be
 
 TEST_CASE("Which parts with the name of a linked part belong to the link", "[onslicer][links][same-name]")
 {
-    const std::string mine = "guid-other0-0", linked = "guid-linked-0", foreign = "guid-of-another-part";
+    const std::string mine = "guid-other0-0", linked = "guid-linked-0";
     const Case        c    = GENERATE_REF(values<Case>({
-        { "0 said no", true, true, Shape::Stored, true, { linked }, { mine }, Is::Left },
-        { "0 said no, nothing else there", false, true, Shape::Stored, true, {}, { mine }, Is::Left },
-        { "0 said no, and still bound", false, true, Shape::Other, true, { mine }, { mine }, Is::Left },
-        { "1a same", true, true, Shape::Stored, false, { linked }, {}, Is::Linked },
-        { "1a other", true, true, Shape::Other, true, { linked }, {}, Is::Left },
-        { "1b same", true, false, Shape::Stored, false, { linked }, {}, Is::Linked },
-        { "1b other", true, false, Shape::Other, true, { linked }, {}, Is::Asked },
-        { "1b other, no file", true, false, Shape::Other, false, { linked }, {}, Is::Asked },
-        { "2 never knew one", false, true, Shape::Stored, true, {}, {}, Is::Linked },
-        { "2 knew one", false, true, Shape::Stored, true, { Gone }, { foreign }, Is::Linked },
-        { "2 without a guid", false, false, Shape::Stored, true, { Gone }, {}, Is::Linked },
-        { "3a knew one", false, true, Shape::Stored, false, { Gone }, {}, Is::Asked },
-        { "3a said no to another", false, true, Shape::Stored, false, {}, { foreign }, Is::Asked },
-        { "3b", false, true, Shape::Other, false, {}, {}, Is::Linked },
-        { "4 knew one", false, true, Shape::Other, true, { Gone }, {}, Is::Asked },
-        { "4 without a guid", false, false, Shape::Other, true, { Gone }, {}, Is::Asked },
-        { "4 said no to another", false, true, Shape::Other, true, {}, { foreign }, Is::Asked },
-        { "5", false, true, Shape::Other, true, {}, {}, Is::Linked },
-        { "5 without a guid", false, false, Shape::Other, true, {}, {}, Is::Linked },
+        { "1a same", true, true, Shape::Stored, false, { linked }, Is::Linked },
+        { "1a other", true, true, Shape::Other, true, { linked }, Is::Left },
+        { "1b same", true, false, Shape::Stored, false, { linked }, Is::Linked },
+        { "1b other", true, false, Shape::Other, true, { linked }, Is::Asked },
+        { "1b other, no file", true, false, Shape::Other, false, { linked }, Is::Asked },
+        { "2 never knew one", false, true, Shape::Stored, true, {}, Is::Linked },
+        { "2 knew one", false, true, Shape::Stored, true, { Gone }, Is::Linked },
+        { "2 without a guid", false, false, Shape::Stored, true, { Gone }, Is::Linked },
+        { "3a knew one", false, true, Shape::Stored, false, { Gone }, Is::Asked },
+        { "3b", false, true, Shape::Other, false, {}, Is::Linked },
+        { "4 knew one", false, true, Shape::Other, true, { Gone }, Is::Asked },
+        { "4 without a guid", false, false, Shape::Other, true, { Gone }, Is::Asked },
+        { "5", false, true, Shape::Other, true, {}, Is::Linked },
+        { "5 without a guid", false, false, Shape::Other, true, {}, Is::Linked },
     }));
     INFO("row " << c.row);
     const Folder      folder;
-    const std::string project = make(folder, c.known, { { c.shape, c.guid } }, c.kept, c.guids, c.not_this);
+    const std::string project = make(folder, c.known, { { c.shape, c.guid } }, c.kept, c.guids);
     const size_t      other   = c.known ? 1 : 0;
     const std::string hash    = sha256(read_file(project));
 
@@ -181,7 +174,7 @@ TEST_CASE("Which parts with the name of a linked part belong to the link", "[ons
     if (!c.known && c.is == Is::Left)
         CHECK(link["state"] == "no-part");
 
-    // The app goes by the same rule. It does not tell the undecided ones apart here, but when it updates the link.
+    // The app goes by the same rule. It does not tell the undecided ones apart.
     {
         LoadedProject app(project);
         Recut::Recipe recipe;
@@ -212,7 +205,7 @@ TEST_CASE("Which parts with the name of a linked part belong to the link", "[ons
         CHECK(length_of(project, other) == int(std::lround(box_of(shape_of(c.shape)).size().x())));
         const Json *named = entry_about(result, "findings", "same-name-not-linked");
         REQUIRE(named);
-        CHECK((*named)["level"] == (c.not_this.empty() ? "warn" : "info")); // nobody has to hear again what somebody has said
+        CHECK((*named)["level"] == "warn");
         CHECK(result["skipped"].size() == size_t(!c.known));
         return;
     }
@@ -249,22 +242,21 @@ TEST_CASE("Which parts with the name of a linked part belong to the link", "[ons
         CHECK(update(project, named)["status"] == "needs-decision");
     }
     // Neither is an answer to something else.
-    options.same_names = { { "l_a", "0123456789abcdef", true } };
+    options.same_names = { { "l_a", "0123456789abcdef" } };
     CHECK(update(project, options)["status"] == "needs-decision");
     options.policy.apply("unsure", "apply");
     CHECK(update(project, options)["status"] == "needs-decision");
     CHECK(sha256(read_file(project)) == hash);
 
-    const int answer = GENERATE(0, 1, 2, 3); // yes, no, nobody to ask twice
+    const int answer = GENERATE(0, 1, 2); // yes, and two times nobody to ask
     options          = longer(folder);
-    if (answer < 2)
-        options.same_names = { { "l_a", id, answer == 0 } };
+    if (answer == 0)
+        options.same_names = { { "l_a", id } };
     else
-        options.policy.apply("unsure", answer == 2 ? "apply" : "skip");
-    const Json        done    = update(project, options);
+        options.policy.apply("unsure", answer == 1 ? "apply" : "skip");
+    const Json done   = update(project, options);
     INFO("answer " << answer << "\n" << done.dump(1));
-    const std::string choice  = answer == 2 ? "apply" : "skip";
-    const bool        writes  = answer < 2 || c.known;
+    const bool writes = answer == 0 || c.known;
     CHECK(done["status"] == (writes ? "written" : "unchanged"));
     CHECK(backups_in(folder) == size_t(writes));
     CHECK((sha256(read_file(project)) == hash) != writes);
@@ -277,48 +269,72 @@ TEST_CASE("Which parts with the name of a linked part belong to the link", "[ons
     if (skipped)
         CHECK((*skipped)["link"] == "l_a");
     const Json *left = entry_about(done, "findings", "same-name-other-shape");
-    CHECK((left != nullptr) == (answer > 1));
+    CHECK((left != nullptr) == (answer > 0));
     if (left)
         CHECK((*left)["level"] == "warn");
 
     const Json        after = link_of(project);
     const std::string guid  = Project(project).objects()[other].parts[0].uuid;
     INFO(after.dump(1));
-    const auto has = [&guid](const Json &list) { return std::find(list.begin(), list.end(), Json(guid)) != list.end(); };
     if (answer == 0) {
+        const Json &guids = after["bind"]["guids"];
         CHECK_FALSE(guid.empty());
-        CHECK(has(after["bind"]["guids"]));
-        CHECK(after["bind"]["guids"].size() == 1 + size_t(c.known));
-    } else if (answer == 1) {
-        CHECK_FALSE(guid.empty());
-        CHECK(has(after["bind"]["not_this"]));
-        CHECK(after["bind"]["not_this"].size() == c.not_this.size() + 1);
-        CHECK(after["bind"]["guids"].size() == size_t(c.known)); // a guid of a part that is gone says nothing any more
-        const Json now = inspect(project, {})["links"][0];
-        CHECK(now["same_name"].size() == 1);
-        CHECK(now["undecided"].empty());
-        const Json *told = entry_about(done, "findings", "same-name-not-linked");
-        REQUIRE(told);
-        CHECK((*told)["level"] == "info");
+        CHECK(std::find(guids.begin(), guids.end(), Json(guid)) != guids.end());
+        CHECK(guids.size() == 1 + size_t(c.known));
     } else
-        CHECK((after["bind"].contains("not_this") ? after["bind"]["not_this"].size() : 0) == c.not_this.size());
+        CHECK(after["bind"]["guids"] == Json(c.guids));
 
     // An answer of a person is kept.
     const Json next = update(project, longer(folder, 52));
     INFO(next.dump(1));
-    CHECK((next["status"] == "needs-decision") == (answer > 1));
+    CHECK((next["status"] == "needs-decision") == (answer > 0));
     if (answer == 0)
         CHECK(length_of(project, other) == 52);
-    // The caller does not have to know of it.
-    if (answer == 1) {
-        UpdateOptions given        = longer(folder, 56);
-        given.extras.link_data     = link_json(c.known ? std::vector<std::string>{ linked } : std::vector<std::string>{}, {}, c.kept, "e:2");
-        const Json    told         = update(project, given);
+    else {
+        UpdateOptions given    = longer(folder, 56);
+        given.extras.link_data = link_json(c.guids, c.kept, "e:2");
+        given.policy.apply("unsure", answer == 1 ? "apply" : "skip");
+        const Json told        = update(project, given);
         INFO(told.dump(1));
         CHECK(told["status"] != "needs-decision");
-        CHECK(has(link_of(project)["bind"]["not_this"]));
+        CHECK(length_of(project, other) == int(std::lround(box_of(shape_of(c.shape)).size().x())));
         CHECK((link_of(project)["applied"]["sig"] == "e:2") == c.known); // no part has the new revision
     }
+}
+
+TEST_CASE("The link keeps fields of its binding that are not known here", "[onslicer][links][same-name]")
+{
+    // `not_this` was read once. The part on that list is updated like any other.
+    const Json                     not_this = Json::array({ "guid-other0-0", "GUID-of-another-part" }), more = { { "x", 1 } };
+    const Folder                   folder;
+    const std::string              path = make(folder, true, { { Shape::Stored, true } }, true, { "guid-linked-0" });
+    Json                           data = Json::parse(Project(path).zip().read(LinkDataEntry));
+    data["links"][0]["bind"]["not_this"] = not_this;
+    data["links"][0]["bind"]["more"]     = more;
+    ZipChanges changes;
+    changes.replace[LinkDataEntry] = data.dump();
+    const std::string project      = folder.file("q.3mf");
+    rewrite_zip(ZipReader(path), project, changes);
+    CHECK(inspect(project, {})["links"][0]["parts"].size() == 2);
+
+    const int     given   = GENERATE(0, 1, 2); // no link data, some with `bind`, some without
+    INFO("given " << given);
+    UpdateOptions options = longer(folder);
+    if (given > 0) {
+        Json passed = Json::parse(link_json({ "guid-linked-0" }, true, "e:2"));
+        if (given == 2)
+            passed["links"][0].erase("bind");
+        options.extras.link_data = passed.dump();
+    }
+    const Json result = update(project, options);
+    INFO(result.dump(1));
+    CHECK(result["status"] == "written");
+    CHECK(length_of(project, 0) == 48);
+    CHECK(length_of(project, 1) == 48);
+    const Json bind = link_of(project)["bind"];
+    CHECK(bind["guids"].size() == 2);
+    CHECK(bind.value("not_this", Json()) == not_this);
+    CHECK(bind.value("more", Json()) == more);
 }
 
 TEST_CASE("A part that has the new shape already is bound without a question", "[onslicer][links][same-name]")
@@ -326,7 +342,7 @@ TEST_CASE("A part that has the new shape already is bound without a question", "
     const bool        known = GENERATE(false, true), guid = known ? false : GENERATE(false, true), kept = GENERATE(false, true);
     INFO("the linked part is there " << known << ", guid " << guid << ", kept " << kept);
     const Folder      folder;
-    const std::string project = make(folder, known, { { Shape::New, guid } }, kept, { known ? "guid-linked-0" : Gone }, {});
+    const std::string project = make(folder, known, { { Shape::New, guid } }, kept, { known ? "guid-linked-0" : Gone });
     CHECK(inspect(project, {})["links"][0]["undecided"].size() == 1);
     const Json result = update(project, longer(folder));
     INFO(result.dump(1));
@@ -341,7 +357,7 @@ TEST_CASE("A part that has the new shape already is bound without a question", "
 TEST_CASE("Each part with the name of a linked one gets its own answer", "[onslicer][links][same-name]")
 {
     const Folder      folder;
-    const std::string project = make(folder, false, { { Shape::Other, true }, { Shape::New, true }, { Shape::Other, false } }, true, { Gone }, {});
+    const std::string project = make(folder, false, { { Shape::Other, true }, { Shape::New, true }, { Shape::Other, false } }, true, { Gone });
     UpdateOptions     options = longer(folder, 52);
     const Json        result  = update(project, options);
     INFO(result.dump(1));
@@ -349,28 +365,31 @@ TEST_CASE("Each part with the name of a linked one gets its own answer", "[onsli
     const Json parts = result["decision"]["unsure"][0]["same_name"];
     REQUIRE(parts.size() == 3);
     CHECK(parts[0]["id"] != parts[2]["id"]);
-    options.same_names = { { "l_a", parts[0]["id"], true }, { "l_a", parts[1]["id"], false } };
+    options.same_names = { { "l_a", parts[0]["id"] }, { "l_a", parts[2]["id"] } };
     CHECK(update(project, options)["status"] == "needs-decision"); // one is missing
-    options.same_names.push_back({ "l_a", parts[2]["id"], true });
-    SECTION("all")
+    const bool all = GENERATE(true, false);
+    if (all)
+        options.same_names.push_back({ "l_a", parts[1]["id"] });
+    else
+        options.policy.apply("unsure", "skip");
+    SECTION("written")
     {
         const Json done = update(project, options);
         INFO(done.dump(1));
         CHECK(done["status"] == "written");
         CHECK(length_of(project, 0) == 52);
-        CHECK(length_of(project, 1) == 48);
+        CHECK(length_of(project, 1) == (all ? 52 : 48));
         CHECK(length_of(project, 2) == 52);
-        CHECK(link_of(project)["bind"]["guids"].size() == 2);
-        CHECK(link_of(project)["bind"]["not_this"].size() == 1);
+        CHECK(link_of(project)["bind"]["guids"].size() == (all ? 3 : 2));
     }
     SECTION("twice for one")
     {
-        options.same_names.push_back({ "l_a", parts[2]["id"], false });
+        options.same_names.push_back({ "l_a", parts[2]["id"] });
         CHECK_THROWS_WITH(update(project, options), Catch::Contains("--same-name is there twice"));
     }
     SECTION("about another link")
     {
-        options.same_names.push_back({ "l_b", parts[2]["id"], false });
+        options.same_names.push_back({ "l_b", parts[2]["id"] });
         CHECK_THROWS_WITH(update(project, options), Catch::Contains("--same-name is not about a link of this call"));
     }
 }
@@ -378,7 +397,7 @@ TEST_CASE("Each part with the name of a linked one gets its own answer", "[onsli
 TEST_CASE("A part with the stored mesh stands for the linked one", "[onslicer][links][same-name]")
 {
     const Folder      folder;
-    const std::string project = make(folder, false, { { Shape::Stored, true }, { Shape::Other, true }, { Shape::Other, false } }, true, { Gone }, {});
+    const std::string project = make(folder, false, { { Shape::Stored, true }, { Shape::Other, true }, { Shape::Other, false } }, true, { Gone });
     const Json        link    = inspect(project, {})["links"][0];
     CHECK(link["parts"].size() == 1);
     CHECK(link["same_name"].size() == 1);
@@ -393,7 +412,7 @@ TEST_CASE("A part with the stored mesh stands for the linked one", "[onslicer][l
 TEST_CASE("The question whether a part was moved comes before the one about a name", "[onslicer][links][same-name]")
 {
     const Folder      folder;
-    const std::string project = make(folder, true, { { Shape::Other, false } }, true, { "guid-linked-0" }, {});
+    const std::string project = make(folder, true, { { Shape::Other, false } }, true, { "guid-linked-0" });
     indexed_triangle_set moved = bracket(40);
     for (stl_vertex &v : moved.vertices)
         v.x() += 10.f;
@@ -409,8 +428,8 @@ TEST_CASE("The question whether a part was moved comes before the one about a na
     REQUIRE(second["status"] == "needs-decision");
     CHECK(second["decision"]["about"] == "unsure");
     CHECK(second["decision"]["choices"]["skip"]["status"] == "planned");
-    options.same_names = { { "l_a", second["decision"]["unsure"][0]["same_name"][0]["id"], false } };
-    const Json done    = update(project, options);
+    options.policy.apply("unsure", "skip");
+    const Json done = update(project, options);
     INFO(done.dump(1));
     CHECK(done["status"] == "written");
     CHECK(length_of(project, 1) == 36);
@@ -436,19 +455,27 @@ TEST_CASE("One link can have a question about its cut and one about a name", "[o
     CHECK(unsure["size_before"][0].get<double>() == Approx(60.));
     CHECK(unsure["bound"] == true);
     REQUIRE(unsure["same_name"].size() == 1);
-    options.same_names = { { "l_0", unsure["same_name"][0]["id"], false } };
-    const Json one     = update(ready, options);
-    REQUIRE(one["status"] == "needs-decision"); // the cut is still open
-    CHECK(one["decision"]["unsure"][0]["reasons"] == Json::array({ "cut-large-change" }));
-    const bool apply = GENERATE(true, false);
+    const bool yes = GENERATE(true, false), apply = GENERATE(true, false);
+    INFO("yes " << yes << ", apply " << apply);
+    if (yes) {
+        options.same_names = { { "l_0", unsure["same_name"][0]["id"] } };
+        const Json one     = update(ready, options);
+        REQUIRE(one["status"] == "needs-decision"); // the cut is still open
+        CHECK(one["decision"]["unsure"][0]["reasons"] == Json::array({ "cut-large-change" }));
+    }
     options.policy.apply("unsure", apply ? "apply" : "skip");
     const Json done = update(ready, options);
     INFO(done.dump(1));
-    CHECK(done["status"] == "written");
+    CHECK(done["status"] == (yes || apply ? "written" : "unchanged"));
     REQUIRE(done["skipped"].size() == (apply ? 0 : 1));
     if (!apply)
         CHECK(done["skipped"][0]["reason"] == "cut-large-change");
-    CHECK(link_of(ready)["bind"]["not_this"].size() == 1);
+    CHECK((entry_about(done, "findings", "same-name-other-shape") != nullptr) == !yes);
+    const Project now(ready);
+    for (size_t o = 0; o < now.objects().size(); ++o)
+        if (now.objects()[o].name == "other")
+            CHECK(length_of(ready, o) == (yes && apply ? 120 : 15));
+    CHECK(link_of(ready)["bind"]["guids"].size() == size_t(yes));
     CHECK(inspect(ready, {})["links"][0]["pieces"].size() == 2);
 }
 
@@ -481,7 +508,7 @@ TEST_CASE("The parts of a link stay together when its cut is left alone", "[onsl
     const std::string kept = Project(project).zip().read(link["applied"]["src_entry"].get<std::string>());
     if (!copy) {
         const Json asked   = update(project, options);
-        options.same_names = { { "l_0", asked["decision"]["unsure"][0]["same_name"][0]["id"], true } };
+        options.same_names = { { "l_0", asked["decision"]["unsure"][0]["same_name"][0]["id"] } };
     }
     options.policy.apply("unsure", "skip");
     auto       old  = contents(project);
@@ -527,7 +554,7 @@ TEST_CASE("The parts of a link stay together when its cut is left alone", "[onsl
 TEST_CASE("A call that is not about a link does not ask about its name", "[onslicer][links][same-name]")
 {
     const Folder      folder;
-    const std::string project = make(folder, false, { { Shape::Other, true } }, true, { Gone }, {});
+    const std::string project = make(folder, false, { { Shape::Other, true } }, true, { Gone });
     UpdateOptions     options;
     options.additions = { { folder.stl("new.stl", block({ 0, 0, 0 }, { 10, 10, 10 })), 1 } };
     const Json result = update(project, options);
@@ -545,7 +572,7 @@ TEST_CASE("Make the sample projects with the name of a linked part", "[.sample]"
     boost::filesystem::create_directories(dir + "longer");
     const auto write = [&dir](const std::string &name, bool known, const std::vector<std::pair<Shape, bool>> &others, bool kept) {
         const Folder folder;
-        write_file(dir + name + ".3mf", read_file(make(folder, known, others, kept, { known ? "guid-linked-0" : Gone }, {})));
+        write_file(dir + name + ".3mf", read_file(make(folder, known, others, kept, { known ? "guid-linked-0" : Gone })));
     };
     write("beside-the-linked-part", true, { { Shape::Other, false } }, true);
     write("linked-part-gone", false, { { Shape::Other, true } }, true);
@@ -557,17 +584,17 @@ TEST_CASE("Make the sample projects with the name of a linked part", "[.sample]"
 TEST_CASE("The answer about a name on the command line", "[onslicer][links][same-name][cli]")
 {
     const Folder      folder;
-    const std::string project = make(folder, false, { { Shape::Other, true } }, true, { Gone }, {}), stl = longer(folder).replacements[0].mesh_file;
+    const std::string project = make(folder, false, { { Shape::Other, true } }, true, { Gone }), stl = longer(folder).replacements[0].mesh_file;
     const Run         asked   = run({ "update", project, "--mesh", stl }, folder);
     CHECK(asked.code == 4);
     const std::string id = asked.json["decision"]["unsure"][0]["same_name"][0]["id"];
-    for (const std::string wrong : { std::string("l_a"), std::string("l_a=yes"), std::string("l_a=no"), "l_a=maybe:" + id, "l_a=yes:" + id + "0", std::string("l_a=yes:zzzzzzzzzzzzzzzz") })
+    for (const std::string wrong : { std::string("l_a"), std::string("l_a=yes"), std::string("l_a=no"), "l_a=no:" + id, "l_a=maybe:" + id, "l_a=yes:" + id + "0", std::string("l_a=yes:zzzzzzzzzzzzzzzz") })
         CHECK(run({ "update", project, "--mesh", stl, "--same-name", wrong }, folder).code == 2);
     CHECK(run({ "update", project, "--mesh", stl, "--same-name", "l_a=yes:0000000000000000" }, folder).code == 4);
     CHECK(run_exactly({ "--supports", "same-name" }).code == 0);
-    const bool yes  = GENERATE(true, false);
-    const Run  done = run({ "update", project, "--mesh", stl, "--same-name", std::string("l_a=") + (yes ? "yes:" : "no:") + id }, folder);
+    CHECK(length_of(project, 0) == 36);
+    const Run done = run({ "update", project, "--mesh", stl, "--same-name", "l_a=yes:" + id }, folder);
     INFO(done.json.dump(1));
     CHECK((done.code == 0 || done.code == 6));
-    CHECK(length_of(project, 0) == (yes ? 48 : 36));
+    CHECK(length_of(project, 0) == 48);
 }

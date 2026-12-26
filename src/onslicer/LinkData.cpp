@@ -77,11 +77,6 @@ LinkData::LinkData(const std::string &text)
 
 std::string LinkData::project_id() const { return m_managed ? text_at(m_data, "project_id") : std::string(); }
 
-static bool has_guid(const Json &list, const std::string &guid)
-{
-    return std::any_of(list.begin(), list.end(), [&guid](const Json &g) { return g.is_string() && boost::algorithm::iequals(g.get<std::string>(), guid); });
-}
-
 int LinkData::find_bound(const std::string &guid) const
 {
     if (!m_managed || guid.empty())
@@ -89,8 +84,6 @@ int LinkData::find_bound(const std::string &guid) const
     const Json &links = child(m_data, "links");
     for (size_t i = 0; i < links.size(); ++i) {
         const Json &bind = child(links[i], "bind");
-        if (has_guid(child(bind, "not_this"), guid))
-            continue;
         for (const Json &bound : child(bind, "guids"))
             if (bound.is_string() && boost::algorithm::iequals(bound.get<std::string>(), guid))
                 return int(i);
@@ -118,8 +111,6 @@ void LinkData::assign(const Part &part, int link)
     m_assigned[&part] = link;
 }
 
-bool LinkData::is_not_this(int link, const std::string &guid) const { return link >= 0 && !guid.empty() && has_guid(child(child(m_data.at("links").at(size_t(link)), "bind"), "not_this"), guid); }
-
 void LinkData::add_guid(int link, const std::string &guid)
 {
     Json &list = object_at(this->link(link), "bind")["guids"];
@@ -128,21 +119,12 @@ void LinkData::add_guid(int link, const std::string &guid)
     if (std::find(list.begin(), list.end(), Json(guid)) == list.end())
         list.push_back(guid);
 }
-void LinkData::add_not_this(int link, const std::string &guid)
-{
-    if (is_not_this(link, guid))
-        return;
-    Json &list = object_at(this->link(link), "bind")["not_this"];
-    if (!list.is_array())
-        list = Json::array();
-    list.push_back(guid);
-}
 
 bool LinkData::has_known_a_part(int link) const
 {
     const Json &bind = child(m_data.at("links").at(size_t(link)), "bind");
     const auto  any  = [&bind](const char *key) { return child(bind, key).is_array() && !child(bind, key).empty(); };
-    return any("guids") || any("pieces") || any("not_this");
+    return any("guids") || any("pieces");
 }
 
 void LinkData::set_left(int link, const Json &pieces)
@@ -154,13 +136,6 @@ void LinkData::set_left(int link, const Json &pieces)
         bind["left"] = pieces;
 }
 const Json &LinkData::left(int link) const { return child(child(m_data.at("links").at(size_t(link)), "bind"), "left"); }
-
-void LinkData::forget_parts(int link)
-{
-    Json &bind = object_at(this->link(link), "bind");
-    for (const char *key : { "guids", "pieces" })
-        bind[key] = Json::array();
-}
 
 int LinkData::find_file(const std::string &mesh_file) const
 {
@@ -217,14 +192,12 @@ bool LinkData::inherit_binding(const LinkData &before)
                 any             = true;
                 continue;
             }
-            if (bind.contains("left") && link(i)["bind"].is_object() && !link(i)["bind"].contains("left")) {
-                link(i)["bind"]["left"] = bind["left"];
-                any                     = true;
-            }
-            for (const Json &guid : child(bind, "not_this"))
-                if (guid.is_string() && !is_not_this(i, guid.get<std::string>())) {
-                    add_not_this(i, guid.get<std::string>());
-                    any = true;
+            if (!link(i)["bind"].is_object())
+                continue;
+            for (const auto &[key, value] : bind.items())
+                if (key != "guids" && key != "pieces" && key != "object_names" && !link(i)["bind"].contains(key)) {
+                    link(i)["bind"][key] = value;
+                    any                  = true;
                 }
         }
     return any;

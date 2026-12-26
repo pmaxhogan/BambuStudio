@@ -11,7 +11,6 @@ struct SameName
     size_t object, part;
     int    link;
     bool   undecided; // nobody but a person can tell whether it is the linked part
-    bool   said_no;   // somebody has said that it is another part
     bool   compared;  // it has another shape; else nothing is left in the project to compare it with
     bool   bound;     // a part that does belong to the link is there as well
 };
@@ -20,7 +19,6 @@ struct SameName
 // "Reload from disk" in the app gives a new guid, too. But names repeat: an unrelated part can have the same one. This looks
 // at the parts in one piece that only have the name of a link and finds those that do not belong to it, or may not:
 //
-// 0   somebody has said that it is another part (bind.not_this): it is
 // 1a  a part that the link knows, by guid or as a recorded piece, is in the project, and this one has a guid of its own: it
 //     belongs to the link when it has the same mesh as such a part or as the mesh file of the link; else it is another part
 // 1b  the same, but this one has no guid: with another mesh it is undecided

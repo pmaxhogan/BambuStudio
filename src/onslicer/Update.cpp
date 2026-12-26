@@ -227,7 +227,7 @@ public:
         }
         for (const auto &[link, path] : m_called_links) {
             const Json id = m_links.id(link);
-            if (is_updated(link) || std::none_of(m_same_names.begin(), m_same_names.end(), [link = link](const Named &n) { return n.is.link == link && (n.is.undecided || n.is.said_no); }) ||
+            if (is_updated(link) || std::none_of(m_same_names.begin(), m_same_names.end(), [link = link](const Named &n) { return n.is.link == link && n.is.undecided; }) ||
                 std::any_of(out["skipped"].begin(), out["skipped"].end(), [&id](const Json &s) { return s["link"] == id; }))
                 continue;
             out["skipped"].push_back(Json{ { "link", id }, { "mesh_file", m_links.mesh_file(link) }, { "reason", "same-name-other-shape" }, { "readings", Json::array() }, { "replaced", Json::array() } });
@@ -329,7 +329,7 @@ private:
             for (size_t o = 0; o < m_project.objects().size(); ++o)
                 for (size_t p = 0; p < object(o).parts.size(); ++p) {
                     // To name a part is no answer to the question whether it is the linked one.
-                    if (const Named *left = named_at(o, p); left && (left->is.undecided || (left->is.said_no && (left->answered || r.part.empty()))) && names(r, source, object(o), p)) {
+                    if (const Named *left = named_at(o, p); left && left->is.undecided && names(r, source, object(o), p)) {
                         ++found;
                         continue;
                     }
@@ -380,8 +380,7 @@ private:
     struct Named
     {
         SameName is;
-        bool     answered = false; // in this call
-        bool     taken    = false; // it belongs to the link from now on: somebody has said so, or it has the new shape
+        bool     taken = false; // it belongs to the link from now on: somebody has said so, or it has the new shape
     };
     const Named *named_at(size_t o, size_t p) const
     {
@@ -394,7 +393,7 @@ private:
     // Whether this call finds out something about them that the project has to remember.
     bool learned() const
     {
-        return std::any_of(m_same_names.begin(), m_same_names.end(), [](const Named &n) { return n.taken || (n.is.said_no && n.answered); });
+        return std::any_of(m_same_names.begin(), m_same_names.end(), [](const Named &n) { return n.taken; });
     }
     std::string question_of(const Named &n) const
     {
@@ -423,35 +422,29 @@ private:
                     }
         }
 
-        std::map<std::pair<int, std::string>, bool> answers;
+        std::set<std::pair<int, std::string>> answers;
         for (const SameNameAnswer &a : m_options.same_names) {
             const int link = m_links.find_key(a.link);
             if (!m_called_links.count(link))
                 throw Error("--same-name is not about a link of this call: " + a.link);
-            if (!answers.emplace(std::make_pair(link, a.id), a.yes).second)
+            if (!answers.emplace(link, a.id).second)
                 throw Error("--same-name is there twice for " + a.id);
         }
         // With an answer to another question none of the link counts: the project is not the one that somebody has looked at.
-        for (const auto &[answer, yes] : answers)
-            if (std::none_of(m_same_names.begin(), m_same_names.end(), [&, &answer = answer](const Named &n) { return n.is.undecided && n.is.link == answer.first && question_of(n) == answer.second; }))
+        for (const auto &answer : answers)
+            if (std::none_of(m_same_names.begin(), m_same_names.end(), [&](const Named &n) { return n.is.undecided && n.is.link == answer.first && question_of(n) == answer.second; }))
                 m_outdated_names.insert(answer.first);
 
         for (Named &n : m_same_names) {
             const auto called = m_called_links.find(n.is.link);
             if (!n.is.undecided || called == m_called_links.end())
                 continue;
-            const auto answer = answers.find({ n.is.link, question_of(n) });
-            if (center_in_file(to_its(m_project.mesh(part_of(n).mesh)), load_source(called->second), {}, m_policy.mesh_tolerance))
-                n.taken = answer == answers.end() || answer->second || m_outdated_names.count(n.is.link); // by a reload in the app
-            else if (answer == answers.end() || m_outdated_names.count(n.is.link))
+            const bool has_new_shape = center_in_file(to_its(m_project.mesh(part_of(n).mesh)), load_source(called->second), {}, m_policy.mesh_tolerance).has_value(); // by a reload in the app
+            if (!has_new_shape && (!answers.count({ n.is.link, question_of(n) }) || m_outdated_names.count(n.is.link)))
                 continue;
-            else
-                n.taken = answer->second;
+            n.taken        = true;
             n.is.undecided = false;
-            n.is.said_no   = !n.taken;
-            n.answered     = answer != answers.end();
-            if (n.taken)
-                m_links.assign(part_of(n), n.is.link);
+            m_links.assign(part_of(n), n.is.link);
             if (part_of(n).uuid.empty())
                 new_guid_for(part_of(n));
         }
@@ -572,8 +565,7 @@ private:
             ref["guid"] = object(other.object).parts[other.part].uuid;
             ref["link"] = m_links.id(other.link);
             m_findings.add("same-name-not-linked", std::string("another part has the same name as the linked one") +
-                           (other.said_no ? "; somebody has said that it is not the same part, so it was not updated" : other.compared ? ", but another shape, so it was not updated" : " and was not updated, because nothing tells whether it is the same part"), ref,
-                           other.said_no ? "info" : "");
+                           (other.compared ? ", but another shape, so it was not updated" : " and was not updated, because nothing tells whether it is the same part"), ref);
         }
     }
 
@@ -1986,7 +1978,7 @@ private:
         for (const auto &[file, skipped] : m_cuts.skipped)
             not_updated.insert(file);
         for (const Named &n : m_same_names)
-            if ((n.is.undecided || n.is.said_no) && m_called_links.count(n.is.link) && !is_updated(n.is.link))
+            if (n.is.undecided && m_called_links.count(n.is.link) && !is_updated(n.is.link))
                 not_updated.insert(m_links.id(n.is.link));
         if (from_caller && !not_updated.empty()) {
             const LinkData before(m_project.zip().has(LinkDataEntry) ? m_project.zip().read(LinkDataEntry) : std::string());
@@ -2034,11 +2026,6 @@ private:
         for (const Named &n : m_same_names)
             if (n.taken && !files.count(n.is.link))
                 links.add_guid(n.is.link, guid_of(part_of(n))); // it was left alone with the others
-            else if (n.is.said_no && n.answered) {
-                links.add_not_this(n.is.link, guid_of(part_of(n)));
-                if (!files.count(n.is.link) && !n.is.bound)
-                    links.forget_parts(n.is.link); // all of them are gone
-            }
         if (!files.empty() || added || restored || m_inherited || learned())
             extras.link_data = links.dump();
         remove_old_sources(links);
