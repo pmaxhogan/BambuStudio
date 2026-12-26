@@ -29,5 +29,6 @@ add_test(NAME onslicer_shell_tests COMMAND onslicer_shell_tests ${CATCH_EXTRA_AR
 if (WIN32)
     # By itself, because ctest does not show the warnings of a test that passed: "Skipped" says that no picker was checked.
     add_test(NAME onslicer_file_picker COMMAND onslicer_shell_tests "[github]")
-    set_tests_properties(onslicer_file_picker PROPERTIES SKIP_REGULAR_EXPRESSION "Left out:;Not checked:")
+    # The test closes the picker after about 10 s, but only while the picker handles messages. ctest itself sets no limit.
+    set_tests_properties(onslicer_file_picker PROPERTIES SKIP_REGULAR_EXPRESSION "Left out:;Not checked:" TIMEOUT 60)
 endif ()
