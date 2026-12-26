@@ -389,12 +389,14 @@ repeat. The first line that fits counts (6):
 | has another mesh, or there is none to compare with, and `bind` has a guid or a piece: the link has known a part before | undecided |
 | the link never knew a part | belongs to the link |
 
-The app has nearly the same rule, but it does not ask. It gives every part a guid when it opens a project, so beside a part of the link one
-that had none is another part there. All other undecided parts belong to the link there, and when the project has no bound part and no
-recorded piece, so does every part with the name. An update leaves other parts alone, also with `--mesh`, and names each one in a
-finding `same-name-not-linked`, unless it has the new shape already. It asks about undecided ones, see `--same-name`; one that has the
-new shape already is bound without a question. The size, the turn and the mirroring that a copy got on the plate do not count. Pieces of a cut
-without a record go by the name alone.
+The app has nearly the same rule, but it does not ask, and it gives every part a guid when it opens a project. While the project has a bound
+part or a recorded piece of the link, a part with the name belongs to the link there only when it has the mesh of a bound part or the one
+that the project keeps for the link; any other one is another part. Without a bound part and a recorded piece, every part with the name
+belongs to the link there.
+
+An update with this tool leaves other parts alone, also with `--mesh`, and names each one in a finding `same-name-not-linked`, unless it has
+the new shape already. It asks about undecided ones, see `--same-name`; one that has the new shape already is bound without a question.
+The size, the turn and the mirroring that a copy got on the plate do not count. Pieces of a cut without a record go by the name alone.
 
 | `links[].state` | Meaning |
 |---|---|
