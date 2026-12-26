@@ -283,7 +283,7 @@ std::optional<Vec3d> frame_shift(const indexed_triangle_set &old_source, const i
             shift = by;
         }
     }
-    if (best <= options.moved_min_agreement || best < stayed)
+    if (best <= std::min(options.moved_min_agreement, options.moved_min_share) || best < stayed)
         return {};
     // The votes are counted in cells. A plane that follows the part may lie on a face of it, so that is not enough: the
     // vertices that were not edited have the shift. The median, as an edit can bring another vertex close.
@@ -321,8 +321,12 @@ std::optional<Vec3d> frame_shift(const indexed_triangle_set &old_source, const i
         return {};
     if (sure)
         *sure = evidence.all_moved && best > options.moved_min_agreement && (clear || evidence.landed >= options.moved_sure_landed || best >= 1.);
-    if (clear ? (evidence.ends_moved && evidence.landed >= options.moved_min_landed) || (evidence.stayed <= options.moved_max_stayed && evidence.landed >= options.moved_clear_landed) :
-                evidence.ends_moved && (evidence.landed >= options.moved_clear_landed || best >= 1.))
+    // On a thin plate that got thicker on both sides, only one of the two large faces is where a move brings it.
+    const bool off = evidence.stayed <= options.moved_max_stayed;
+    if (best <= options.moved_min_agreement && !off)
+        return {};
+    if ((off && evidence.landed >= options.moved_clear_landed) ||
+        (evidence.ends_moved && (clear ? evidence.landed >= options.moved_min_landed : evidence.landed >= options.moved_clear_landed || best >= 1.)))
         return exact(shift);
     // A flat part that got longer at one end lies on the new one best where it was, so this is not said of it.
     if (grew && (clear || evidence.ends_moved))

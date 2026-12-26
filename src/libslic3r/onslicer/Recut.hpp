@@ -110,6 +110,9 @@ struct Options
     double max_volume_change { 0.5 };        // of one piece, relative
     double min_connector_clearance { 3. };   // from connector to the outline of the cut face
     double moved_min_agreement { 0.6 };      // share of the old surface that lies on the new one after the move
+    // Enough when none of the faces across the move is where it was. On a thin plate that got thicker on both sides, one of
+    // the two large faces and the rim are where a move brings them: more than half.
+    double moved_min_share { 0.48 };
     double moved_min_gain { 0.05 };          // and how much better than without a move
     double moved_distance { 0.05 };          // "on" for the two above
     double moved_max_stayed { 0.02 };        // more than this of the faces across the move is where it was: it only grew
