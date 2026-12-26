@@ -202,11 +202,16 @@ TEST_CASE("A part of a file that moved is asked about whatever else is in the fi
     const auto        tile  = [](double x) { return box({ x, 0., 0. }, { x + 60., 60., 3. }); };
     const auto        plate = box({ 0., 0., 0. }, { 100., 100., 5. }) - box({ 40., 10., 1. }, { 60., 30., 6. });
     const auto        block = box({ 0., 0., 0. }, { 200., 40., 20. });
+    auto              slots = box({ 0., 0., 0. }, { 160., 40., 6. }) - box({ 110., 10., 2. }, { 130., 30., 7. });
+    for (int i = 1; i <= 9; ++i)
+        slots = slots - box({ 10. * i - 2., 5., -1. }, { 10. * i + 2., 35., 7. });
     const Case        one   = GENERATE_COPY(
         Case { "a plate with an inlay", { plate }, { box({ 40.02, 10.02, 1. }, { 59.98, 29.98, 5. }) }, { 50., 50., 2. }, 8. },
         Case { "a plate with an inlay, a little further", { plate }, { box({ 40.02, 10.02, 1. }, { 59.98, 29.98, 5. }) }, { 50., 50., 2. }, 10. },
         Case { "the second of two tiles", { tile(62.) - hole(72., 2.) - hole(112., 2.) }, { tile(0.) - hole(15., 4.) }, { 92., 30., 1. }, 55. },
         Case { "a block with a magnet in it", { block - box({ 20., 15., 15. }, { 30.04, 25.04, 21. }) }, { box({ 20.02, 15.02, 15. }, { 30.02, 25.02, 20. }) }, { 100., 20., 5. }, 5. },
+        Case { "a plate with a row of slots and an inlay, by the pitch of the slots", { slots }, { box({ 110.02, 10.02, 2. }, { 129.98, 29.98, 6. }) }, { 55., 20., 3. }, 10. },
+        Case { "the same by two of them", { slots }, { box({ 110.02, 10.02, 2. }, { 129.98, 29.98, 6. }) }, { 55., 20., 3. }, 20. },
         Case { "a block and a cube, both in the project", { block, box({ 0., 50., 0. }, { 10., 60., 10. }) }, {}, { 100., 20., 5. }, 5. });
     INFO(one.name);
     std::vector<indexed_triangle_set> all = one.parts;
@@ -326,6 +331,25 @@ TEST_CASE("A flat part that moved and got longer is asked about", "[recut][moved
             CHECK_FALSE(CR::frame_shift(plate(0., 200., 0.), now, options, &grew));
             CHECK_FALSE(grew);
         }
+}
+
+TEST_CASE("A flat part that got thicker on both sides is asked about and not taken for another one", "[recut][moved][flat]")
+{
+    // Known by its file only, so that another part is refused.
+    for (const Vec3d &size : { Vec3d(40., 40., 6.5), Vec3d(40., 30., 20.) }) {
+        INFO(size.transpose());
+        const auto   plate  = [&size](double more) { return box({ 0., 0., -more }, { size.x(), size.y(), size.z() + more }); };
+        Project      project;
+        ModelObject *object = project.import("part", { plate(0.) });
+        int          op = -1;
+        project.cut(object, cut_at(*object, { size.x() / 2., 0., 0. }, Vec3d::UnitX()), op);
+        REQUIRE(project.recorded.can_refresh);
+        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", plate(1.) } });
+        INFO(reasons(plan));
+        CHECK(plan.has(Reason::PartMoved));
+        CHECK(plan.level == Level::Ask);
+        CHECK_FALSE(plan.has(Reason::AnotherPart));
+    }
 }
 
 TEST_CASE("A plane that follows the part is exactly where it was in the part", "[recut][moved][exact]")

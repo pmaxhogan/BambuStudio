@@ -125,6 +125,27 @@ TEST_CASE("Each part of a split follows its own body", "[recut][split]")
     }
 }
 
+TEST_CASE("Parts that were only split stay where they are in the object, unless both ends moved", "[recut][split][moved]")
+{
+    const auto two = [](double from, double to) {
+        const auto one = [&](double x) { return box({ x, 0., from }, { x + 40., 30., to }) - moved(its_make_cylinder(4., 60., PI / 24.), Vec3d(x + 12., 15., -20.)); };
+        return std::vector<indexed_triangle_set> { one(0.), one(50.) };
+    };
+    struct Case { std::string name; double from, to, follow; };
+    const Case c = GENERATE(Case { "thicker on both sides", -1., 21., 0. }, Case { "much thicker on both sides", -5., 25., 0. }, Case { "more on one side", -1., 23., 0. },
+                            Case { "thicker at the top", 0., 22., 0. }, Case { "thicker at the bottom", -2., 20., 0. }, Case { "moved", 5., 25., 5. }, Case { "moved and thicker", 5., 27., 5. });
+    INFO(c.name);
+    Split                 s(all_of(two(0., 20.)));
+    REQUIRE(s.parts.size() == 2);
+    const CR::RefreshPlan plan = s.plan(all_of(two(c.from, c.to)));
+    REQUIRE_FALSE(plan.solids.empty());
+    for (const auto &solid : plan.solids)
+        CHECK((solid.follow - Vec3d(0., 0., c.follow)).norm() < 0.03);
+    CHECK(plan.level < Level::Ask);
+    REQUIRE(s.apply(plan).ok);
+    check_places(*s.object, two(c.from - c.follow, c.to - c.follow));
+}
+
 TEST_CASE("Split, cut one part, refresh twice, with an undo in between", "[recut][split][chain]")
 {
     Split                 s;
