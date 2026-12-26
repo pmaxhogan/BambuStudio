@@ -1450,6 +1450,34 @@ TEST_CASE("A part that somebody said is another one stays that when it gets a ne
     CHECK(CR::mesh_volume(other->mesh().its) == Approx(was));
 }
 
+TEST_CASE("What a link says about a part follows it when the parts are put in order by type", "[recut][links][names][not_this]")
+{
+    // [linked, modifier, other, third], and one of the last two gets a new volume. Then the program sorts by type.
+    const size_t at = GENERATE(2, 3);
+    INFO("new volume at " << at);
+    Linked       p;
+    Model &      model  = p.project.model;
+    ModelObject *object = p.add("l_a", "a.stl", block());
+    for (int i = 0; i < 3; ++i)
+        object->add_volume(*object->volumes.front())->set_part_guid("");
+    object->volumes[1]->set_type(ModelVolumeType::PARAMETER_MODIFIER);
+    const std::string guid = object->volumes[2]->ensure_part_guid(), third = object->volumes[3]->ensure_part_guid();
+    json              data = json::parse(p.links);
+    data["links"][0]["bind"]["not_this"] = json::array({ guid });
+    p.links                              = data.dump();
+    const CR::PartsInPlace before(model);
+    ModelVolume *          now = replace_volume(*object, at, block(41.));
+    object->sort_volumes(true);
+    REQUIRE(object->volumes[1]->type() == ModelVolumeType::MODEL_PART);
+    CHECK(before.replaced(model));
+    CHECK(before.carry(model, p.links) == (at == 2));
+    const json said = p.link(0)["bind"]["not_this"];
+    if (at == 2)
+        CHECK(said == json::array({ guid, now->part_guid() }));
+    else
+        CHECK(said == json::array({ guid }));
+}
+
 TEST_CASE("A new link starts with what its entry says about other parts", "[recut][links][names][not_this]")
 {
     Linked            p;
@@ -1608,6 +1636,125 @@ TEST_CASE("A part that was cut together with another one of its name is not upda
     CHECK(r[0].code == CR::CutWithAnother);
     CHECK(p.volume() == Approx(volume));
     CHECK(p.links == links);
+}
+
+TEST_CASE("A whole linked part is not updated alone next to old pieces of it without a record", "[recut][links][old]")
+{
+    const bool renamed = GENERATE(false, true), with_guid = GENERATE(true, false);
+    INFO("objects renamed " << renamed << " guids " << with_guid);
+    Linked       p;
+    Model &      model  = p.project.model;
+    ModelObject *whole  = p.add("l_a", "a.stl", block()), *second = model.add_object(*whole);
+    second->instances[0]->set_offset(second->instances[0]->get_offset() + Vec3d(100., 0., 0.));
+    second->volumes[0]->set_part_guid("");
+    auto pieces = p.cut(second);
+    REQUIRE(pieces.size() == 2);
+    p.project.recipe = CR::Recipe(); // cut by the program alone
+    for (ModelObject *o : pieces) {
+        o->cut_id.init();
+        for (ModelVolume *v : o->volumes) {
+            v->set_part_guid("");
+            if (with_guid)
+                v->ensure_part_guid();
+            v->source.input_file.clear();
+        }
+        if (renamed)
+            o->name = "Bracket";
+    }
+    const double before = p.volume();
+    const auto   r      = p.run({ p.update("l_a", "a.stl", block(34.)) }, { CR::WhenMoved::Stay, CR::WhenUnsure::Apply });
+    REQUIRE(r.size() == 1);
+    INFO("piece " << pieces[0]->volumes[0]->name << " status " << int(r[0].status) << " parts " << r[0].parts << " pieces " << r[0].pieces << " code " << r[0].code << " " << r[0].message);
+    CHECK(r[0].status == LinkStatus::Refused);
+    CHECK(r[0].code == CR::CutNotRecorded);
+    CHECK(p.volume() == Approx(before));
+}
+
+TEST_CASE("The better reading of a part that moved or grew leads to the question and not to an update", "[recut][moved][flat][identity]")
+{
+    // Half of the plate is another one: only without the shift enough of it is near the old plate, or with neither.
+    const bool   another = GENERATE(false, true);
+    const auto   unsure  = GENERATE(CR::WhenUnsure::Ask, CR::WhenUnsure::Apply, CR::WhenUnsure::Skip);
+    INFO("another part: " << another << ", when unsure " << int(unsure));
+    const auto   old     = box({ 0., 0., 0. }, { 40., 40., 6.5 });
+    const auto   now     = another ? box({ 0., 0., -1. }, { 14., 90., 7.5 }) : box({ 0., 0., -1. }, { 40., 40., 7.5 });
+    Linked p;
+    p.cut(p.add("l_a", "part.stl", old), 20.);
+    REQUIRE(p.project.recorded.can_refresh);
+    const double was = p.volume();
+    if (!another) {
+        const auto shift = CR::frame_shift(old, now);
+        REQUIRE(shift);
+        CHECK(CR::source_fit(moved(old, *shift), now) < CR::Options().min_fit);
+        CHECK(CR::source_fit(old, now) > CR::Options().min_fit);
+    }
+    const auto r = p.run({ p.update("l_a", "part.stl", now) }, { CR::WhenMoved::Ask, unsure });
+    REQUIRE(r.size() == 1);
+    INFO("status " << int(r[0].status) << " code " << r[0].code << " decision " << r[0].decision << " " << r[0].message);
+    CHECK(r[0].status != LinkStatus::Updated);
+    CHECK(p.volume() == Approx(was)); // and that is how it stays after "No"
+    CHECK(p.changed.empty());
+    if (!another) {
+        CHECK(r[0].status == LinkStatus::NeedsDecision);
+        CHECK(r[0].decision == "moved");
+    }
+}
+
+TEST_CASE("Pieces of the linked part that were cut together with another part are named when others are updated", "[recut][links][names][not_this]")
+{
+    // The linked part twice, both cut: alone, and in one object with a part that is another one.
+    Linked       p;
+    Model &      model  = p.project.model;
+    ModelObject *alone  = p.add("l_a", "a.stl", block());
+    ModelObject *second = model.add_object(*alone);
+    second->name        = "second";
+    second->instances[0]->set_offset(second->instances[0]->get_offset() + Vec3d(100., 0., 0.));
+    second->volumes[0]->set_part_guid("");
+    second->volumes[0]->ensure_part_guid();
+    const bool said = GENERATE(true, false);
+    INFO("somebody said that it is another part: " << said);
+    ModelVolume *other = second->add_volume(*second->volumes.front());
+    other->set_offset(other->get_offset() + Vec3d(0., 60., 0.));
+    other->set_part_guid("");
+    const std::string guid = other->ensure_part_guid();
+    if (said) {
+        json data = json::parse(p.links);
+        data["links"][0]["bind"]["not_this"] = json::array({ guid });
+        p.links                              = data.dump();
+    }
+    for (ModelObject *object : { alone, second }) {
+        p.cut(object);
+        REQUIRE(p.project.recorded.can_refresh);
+        CR::carry_not_this(p.links, { p.project.recorded });
+    }
+    // Also when the pieces of the other part are not there any more: then all that is left is the linked part.
+    const bool deleted = said && GENERATE(false, true);
+    INFO("deleted later: " << deleted);
+    if (deleted)
+        for (ModelObject *object : model.objects)
+            for (size_t i = object->volumes.size(); i-- > 0;)
+                if (const json list = p.link(0)["bind"]["not_this"]; std::count(list.begin(), list.end(), object->volumes[i]->part_guid()) > 0)
+                    object->delete_volume(i);
+    const double before = p.volume();
+    const auto   r      = p.run({ p.update("l_a", "a.stl", block(34.)) }, { CR::WhenMoved::Stay, CR::WhenUnsure::Apply });
+    REQUIRE(r.size() == 1);
+    INFO("status " << int(r[0].status) << " parts " << r[0].parts << " pieces " << r[0].pieces << " " << r[0].message);
+    for (const std::string &w : r[0].warnings)
+        UNSCOPED_INFO("warning " << w);
+    const double old = CR::mesh_volume(block()), now = CR::mesh_volume(block(34.));
+    CHECK(before == Approx((deleted ? 2. : 3.) * old));
+    if (deleted) {
+        CHECK(r[0].status == LinkStatus::Updated);
+        CHECK(p.volume() == Approx(2. * now));
+    } else if (said) {
+        // All or nothing, and never a word less.
+        CHECK(r[0].status == LinkStatus::Refused);
+        CHECK(r[0].code == CR::CutWithAnother);
+        CHECK(p.volume() == Approx(before));
+    } else {
+        CHECK(r[0].status == LinkStatus::Updated);
+        CHECK(p.volume() == Approx(3. * now));
+    }
 }
 
 // ---- What is remembered between two looks at the links ---------------------------------------
