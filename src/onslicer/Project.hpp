@@ -103,6 +103,8 @@ struct Object
     bool is_cut() const { return cut_id != 0; }
 };
 
+bool is_named_as_piece(const Object &object, const Part &part); // of a cut
+
 struct Plate
 {
     int                              index = 0; // from 1

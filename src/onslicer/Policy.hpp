@@ -50,6 +50,9 @@ struct Policy
     double spacing        = 5;    // mm between new parts, and to the edge of the plate
     // Parts that were cut. min_fit and volume_change count for them too.
     std::string cut_new_bodies = "auto"; // bodies that the file did not have before: "keep", "drop" or "auto"
+    // A body of a split that is gone while another one is new may be the same one after a large change, see `unsure`. Off: it
+    // never is, so the old part stays and the new body is added.
+    bool        cut_pair_bodies         = true;
     double      cut_section_overlap     = 0.8; // of the old and the new cut face
     double      cut_surface_change      = 0.2; // share of the old surface that may change without a warning
     double      cut_surface_distance    = 0.05; // mm, surface that moved more than this has changed

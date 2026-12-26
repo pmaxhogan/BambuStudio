@@ -5,6 +5,7 @@
 #include "Files.hpp"
 #include "Geometry.hpp"
 #include "LinkData.hpp"
+#include "SameName.hpp"
 #include "OpenProjects.hpp"
 #include "Splits.hpp"
 
@@ -140,6 +141,7 @@ Json inspect(const std::string &path, const InspectOptions &options)
         links = LinkData(project.zip().has(LinkDataEntry) ? project.zip().read(LinkDataEntry) : std::string());
     } catch (const Error &) {
     }
+    const std::vector<SameName> same_names = leave_out_others(project, links, options.mesh_tolerance);
     out["auxiliaries"] = Json::array();
     bool gcode         = false;
     for (const std::string &name : project.zip().names()) {
@@ -212,7 +214,7 @@ Json inspect(const std::string &path, const InspectOptions &options)
                     }
             const auto cut_from = cuts.file_of_guid.find(part.uuid);
             source["cut_from"]  = cut_from == cuts.file_of_guid.end() ? Json() : Json(cut_from->second);
-            const int link      = links.find({ part.uuid, part.name });
+            const int link      = links.find(part);
             source["link"]      = link < 0 ? Json() : Json(links.id(link));
             source["split_from"] = Json();
             if (source["computed_offset"].is_null() && part.type == "normal_part" && !has_source_file(part)) {
@@ -236,7 +238,9 @@ Json inspect(const std::string &path, const InspectOptions &options)
             // A piece of a cut or a split belongs to a link, but its mesh is not the one of the link.
             const Json ref{ { "object_id", object.id }, { "part", index } };
             const std::string parent = cut_from != cuts.file_of_guid.end() ? cut_from->second : source["split_from"].is_null() ? std::string() : source["split_from"]["mesh"].get<std::string>();
-            if (!parent.empty() || object.is_cut()) {
+            if (links.is_left_out(part)) {
+                // see same_names
+            } else if (!parent.empty() || object.is_cut()) {
                 if (const int of = parent.empty() ? link : links.find_key(parent); of >= 0)
                     link_check.add_piece(of, ref);
             } else if (link >= 0 && part.type == "normal_part")
@@ -252,6 +256,21 @@ Json inspect(const std::string &path, const InspectOptions &options)
         out["objects"].push_back(std::move(o));
     }
     out["links"] = link_check.json();
+    for (Json &l : out["links"])
+        l["same_name"] = l["undecided"] = l["left"] = Json::array();
+    // Without those that are gone or that a later cut or split has a record of.
+    for (int i = 0; i < links.count(); ++i)
+        for (const Json &piece : links.left(i))
+            for (const Object &object : project.objects())
+                for (size_t p = 0; p < object.parts.size(); ++p)
+                    if (piece.is_object() && piece.value("guid", Json()) == Json(object.parts[p].uuid) && !cuts.file_of_guid.count(object.parts[p].uuid))
+                        out["links"][size_t(i)]["left"].push_back(Json{ { "object_id", object.id }, { "part", p } });
+    for (const SameName &other : same_names) {
+        Json &l = out["links"][size_t(other.link)];
+        l[other.undecided ? "undecided" : "same_name"].push_back(Json{ { "object_id", project.objects()[other.object].id }, { "part", other.part } });
+        if (other.undecided && l["state"] == "no-part")
+            l["state"] = "undecided";
+    }
     return out;
 }
 

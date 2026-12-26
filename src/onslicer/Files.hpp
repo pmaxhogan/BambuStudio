@@ -26,7 +26,7 @@ private:
 
 struct SaveOptions
 {
-    std::string backup_folder; // empty = .onslicer/backups beside the project
+    std::string backup_folder; // empty = .onslicer/backups beside the project; other projects can use the same one
     int         keep_backups = 5; // older ones that this function made for the same project are deleted; 0 = keep all
     std::function<void()> before_replace; // for tests
 };
@@ -34,6 +34,13 @@ struct SaveOptions
 // Puts a finished file, which must be in the same folder, in the place of the project. Keeps a copy of the old
 // project and returns its path. Fails without changing anything when the project no longer has the expected hash.
 std::string replace_project(const std::string &finished, const std::string &project, const std::string &expected_sha256, const SaveOptions &options);
+
+// For a new project. Fails when there is a file with this name already, also when that one is only just there.
+void place_new_project(const std::string &finished, const std::string &output);
+
+// A run that was ended from outside, for example with its caller, cannot delete its temporary files. This deletes those of
+// other runs for this project that are older than a day, which no run takes.
+void remove_leftovers(const std::string &project, const std::string &backup_folder);
 
 // A name for the finished file in the folder of the project.
 std::string temporary_name(const std::string &project);

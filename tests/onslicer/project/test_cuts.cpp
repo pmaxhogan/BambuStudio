@@ -8,6 +8,8 @@
 #include "onslicer/LinkData.hpp"
 #include "onslicer/Update.hpp"
 
+#include "libslic3r/onslicer/RecutLinks.hpp"
+
 using namespace Fixtures;
 
 namespace {
@@ -22,6 +24,9 @@ struct Cut2
     bool dowel = true;
     Vec3d at = { 42., 25., 6. }; // in the file
     bool turned = true; // on the plate, before the cut
+    bool groove    = false; // tongue and groove, without a dowel
+    bool as_in_app = false; // the dialog gives a cut with connectors a number
+    bool whole = false; // with a copy that is not cut
     double lost = 0; // mm between the cut and its connectors, as after somebody moved them by hand
 };
 
@@ -46,6 +51,22 @@ std::string make_cut_project(const Folder &folder, const std::string &name, cons
     if (how.dowel) {
         call.connectors = { RT::connector(CutConnectorType::Dowel, call.C * Vec3d(0., 0., 0.), 1., 3., 0.1) };
         Recut::add_connector_volumes(*object, call.connectors, call.C);
+    }
+    Groove groove;
+    if (how.groove) {
+        groove.depth       = 4.f;
+        groove.width       = 8.f;
+        groove.flaps_angle = float(PI / 3.);
+        call.groove        = &groove;
+        call.rotation_m    = RT::without_offset(call.C);
+        call.attributes    = RT::Attrs(RT::Attr::KeepUpper) | RT::Attr::KeepLower;
+    }
+    if (how.as_in_app)
+        object->apply_cut_attributes(call.attributes);
+    if (how.whole) {
+        ModelObject *copy           = project.import(File, { mesh });
+        copy->volumes.front()->name = File;
+        copy->instances.front()->set_offset(Vec3d(100., 200., -bounding_box(mesh).min.z()));
     }
     int op = -1;
     project.cut(object, call, op);
@@ -197,6 +218,80 @@ TEST_CASE("The guid of a piece is enough to make its cut again", "[onslicer][cut
     CHECK_THROWS_AS(update(project, options), Error);
 }
 
+TEST_CASE("An old mesh that is wrong, for a project that keeps the right one", "[onslicer][cuts][links]")
+{
+    const Folder folder;
+    Cut2         how;
+    how.recorded              = GENERATE(true, false);
+    const std::string cut     = make_cut_project(folder, "cut.3mf", RT::bracket(), how);
+    const std::string whole   = make_project(folder, "whole.3mf", { { "o", { { File, RT::bracket() } }, { place({ 50, 50, 5 }) } } });
+    const std::string old     = folder.stl(File, RT::bracket(), "old"), wrong = folder.stl(File, RT::box({ 0., 0., 0. }, { 20., 31., 9. }), "wrong");
+    UpdateOptions     options = replace(folder.stl(File, changed_part()));
+    options.dry_run           = true;
+    for (const std::string &project : { cut, whole }) {
+        add_link(project, File, old);
+        options.old_meshes.clear();
+        CHECK(update(project, options)["status"] == "planned");
+        options.old_meshes = { { wrong, {} } };
+        const Json result  = update(project, options);
+        INFO(result.dump(1));
+        if (project == cut && how.recorded)
+            CHECK(result["status"] == "planned"); // the record is enough
+        else {
+            CHECK(result["status"] == "refused"); // no guess which of the two files is right
+            const Json *why = finding(result, project == cut ? "cut-part" : "old-mesh-differs");
+            REQUIRE(why);
+            CHECK((*why)["level"] == "refuse");
+        }
+    }
+}
+
+TEST_CASE("An old cut that the open app leaves undecided has its readings once the project is closed", "[onslicer][cuts][links]")
+{
+    using RT::operator-;
+    const auto   bar = [](double y) { return RT::box({ -30., 0., 0. }, { 30., y, 12. }) - RT::box({ -31., 0.5 * y - 3., 8. }, { 31., 0.5 * y + 3., 13. }); };
+    const Folder folder;
+    Cut2         how;
+    how.recorded           = false;
+    how.dowel              = false;
+    how.turned             = true;
+    how.at                 = { 15., 10., 6. };
+    const std::string open = make_cut_project(folder, "open.3mf", bar(20.), how), project = folder.file("saved.3mf"), mesh = folder.stl(File, bar(21.));
+    add_link(open, File, folder.stl(File, bar(20.), "old"));
+    const bool        known = GENERATE(true, false); // whether a "Reload from disk" has given the old cut a record before
+    if (known) {
+        LoadedProject app(open);
+        Recut::Recipe recipe;
+        for (ModelObject *object : app.model.objects) {
+            const std::optional<Recut::Inferred> is = Recut::infer_view(object->volumes.front()->mesh().its, bar(20.));
+            REQUIRE((is && is->reproduced));
+            REQUIRE(Recut::adopt_piece(recipe, *object->volumes.front(), *is, File));
+        }
+        REQUIRE(Recut::save_recipe(app.model, recipe).ok);
+        save(app.model, open);
+    }
+
+    const Recut::LinkResult app = update_in_app(open, mesh, project);
+    INFO(app.message);
+    CHECK(app.status == (known ? Recut::LinkStatus::Declined : Recut::LinkStatus::Refused));
+    CHECK(app.code == (known ? Recut::CutReadingUndecided : Recut::CutNotRecorded));
+
+    UpdateOptions options = replace(mesh);
+    const Json    asked   = update(project, options);
+    INFO(asked.dump(1));
+    REQUIRE(asked["status"] == "needs-decision");
+    REQUIRE(asked["decision"]["unsure"].size() == 1);
+    CHECK(asked["decision"]["unsure"][0]["link"] == "l_0");
+    CHECK(asked["decision"]["unsure"][0]["reasons"] == Json::array({ "cut-inferred-ambiguous" }));
+    REQUIRE(asked["decision"]["unsure"][0]["readings"].size() == 2);
+    CHECK(asked["decision"]["unsure"][0]["readings"][1]["selectable"] == true);
+    options.readings  = { { "l_0", 2 } };
+    const Json result = update(project, options);
+    INFO(result.dump(1));
+    CHECK(result["status"] == "written");
+    CHECK(finding(result, "cut-reading-chosen"));
+}
+
 TEST_CASE("An old cut with several readings is a question that lists them", "[onslicer][cuts]")
 {
     using RT::operator-;
@@ -288,6 +383,63 @@ TEST_CASE("An old cut with several readings is a question that lists them", "[on
     result                  = update(project, options);
     CHECK(result["status"] == "written");
     CHECK(result["cuts"][0]["readings"].empty());
+}
+
+TEST_CASE("A body that touches the cut one in its file hides no reading of an old cut", "[onslicer][cuts]")
+{
+    using RT::operator-;
+    using RT::operator+;
+    const bool twice = GENERATE(false, true), turned = GENERATE(false, true);
+    INFO("cut twice " << twice << ", turned " << turned);
+    // It is the same when it is turned around, so each piece fits in two ways.
+    const auto bar   = RT::box({ -30., 0., 0. }, { 30., 20., 12. }) - RT::box({ -31., 7., 8. }, { 31., 13., 13. });
+    const auto now   = bar + RT::box({ 10., 2., 11. }, { 16., 5., 16. });
+    const auto block = [](double x) { return RT::box({ x, -10., -10. }, { x + 40., 30., 30. }); };
+    const auto both  = [](indexed_triangle_set a, const indexed_triangle_set &b) {
+        its_merge(a, b);
+        return a;
+    };
+
+    const Folder      folder;
+    const TempFolder  scratch;
+    set_temporary_dir(scratch.path());
+    RT::Project  project;
+    ModelObject *object           = project.import(File, { bar });
+    object->volumes.front()->name = File;
+    object->instances.front()->set_offset(Vec3d(100., 100., 6.));
+    object->instances.front()->set_rotation(Vec3d(0., 0., turned ? PI : 0.));
+    const auto cut = [&project](ModelObject *o, bool along) {
+        const BoundingBoxf3 box = o->instance_bounding_box(0, true);
+        Recut::CutCall      call;
+        call.C          = along ? RT::plane_at(Vec3d(box.center().x(), box.center().y(), box.min.z() + 5.), Transform3d::Identity()) : RT::plane_at(box.center() + Vec3d(20., 0., 0.), RT::rotation_to(Vec3d::UnitX()));
+        call.attributes = RT::Attrs(RT::Attr::KeepUpper) | RT::Attr::KeepLower;
+        int op          = -1;
+        return project.cut(o, call, op);
+    };
+    const auto halves = cut(object, false);
+    if (twice)
+        for (ModelObject *half : halves)
+            cut(half, true);
+    REQUIRE(project.model.objects.size() == (twice ? 4 : 2));
+    const std::string path = save(project.model, folder.file("p.3mf")); // without a record
+
+    const auto readings = [&](const std::string &name, const indexed_triangle_set &before, const indexed_triangle_set &after) {
+        UpdateOptions options = replace(folder.stl(File, after, name + "-new"));
+        options.old_meshes    = { { folder.stl(File, before, name + "-old"), {} } };
+        options.dry_run       = true;
+        const Json result     = update(path, options);
+        INFO(name << " " << result.dump(1));
+        CHECK(result["status"] == "needs-decision");
+        const Json *decision = result.contains("decision") ? &result["decision"] : nullptr;
+        return decision && decision->contains("unsure") && !(*decision)["unsure"].empty() ? (*decision)["unsure"][0]["readings"].size() : size_t(0);
+    };
+    const size_t alone = readings("alone", bar, now);
+    CHECK(alone >= 2);
+    for (const double x : { 30., -70. }) {
+        const std::string at = std::to_string(int(x));
+        CHECK(readings("block first " + at, both(block(x), bar), both(block(x), now)) == alone);
+        CHECK(readings("block last " + at, both(bar, block(x)), both(now, block(x))) == alone);
+    }
 }
 
 TEST_CASE("Somebody says how an old cut is to be read", "[onslicer][cuts]")
@@ -414,6 +566,61 @@ TEST_CASE("Links know the pieces that were cut from their mesh", "[onslicer][cut
     CHECK(link["bind"]["guids"].empty());
     CHECK(link["applied"]["src_entry"] == "Auxiliaries/Onshape/src/l_a.stl");
     CHECK(is.metadata("OnslicerProjectId") == "p_1");
+}
+
+TEST_CASE("The app still knows the pieces of a link after it has cut them again", "[onslicer][cuts][links]")
+{
+    // An old cut of the app that this tool gave a record, under the id of the link. Every cut in the app gives new guids.
+    const Folder folder;
+    Cut2         how;
+    how.recorded              = false;
+    how.dowel                 = false;
+    const std::string project = make_cut_project(folder, "p.3mf", RT::bracket(), how);
+    UpdateOptions     options = replace(folder.stl(File, changed_part()));
+    options.old_meshes        = { { folder.stl(File, RT::bracket(), "old"), {} } };
+    options.extras.link_data  = Json{ { "schema", "onslicer.link/1" }, { "project_id", "p_1" }, { "links", { { { "id", "l_a" }, { "mesh_file", File } } } } }.dump();
+    REQUIRE(update(project, options)["status"] == "written");
+
+    const LoadedProject loaded(project);
+    const std::string   links = Project(project).zip().read(LinkDataEntry);
+    const TempFolder    scratch;
+    set_temporary_dir(scratch.path());
+    RT::Project app;
+    app.model = loaded.model;
+    REQUIRE(Recut::load_recipe(app.model, app.recipe) != Recut::LoadStatus::Unreadable);
+    REQUIRE(Recut::find_link(app.model, app.recipe.journal, links, "l_a").size() == 2);
+    app.files                = { { app.recipe.journal.solids.front().file, changed_part() } };
+    const size_t        again = GENERATE(1, 2);
+    std::vector<ModelObject *> objects(app.model.objects.begin(), app.model.objects.begin() + again);
+    for (ModelObject *object : objects) {
+        Recut::CutCall call;
+        call.C          = RT::plane_at(object->instance_bounding_box(0, true).center(), RT::rotation_to(Vec3d::UnitX()));
+        call.attributes = RT::Attrs(RT::Attr::KeepUpper) | RT::Attr::KeepLower;
+        int op          = -1;
+        app.cut(object, call, op);
+        REQUIRE(app.recorded.can_refresh);
+    }
+    REQUIRE(app.model.objects.size() == 2 + again);
+    CHECK(Recut::find_link(app.model, app.recipe.journal, links, "l_a").size() == 2 + again);
+
+    // And so does this tool, with what the app saves then. In older versions the app lost the link when all pieces were cut
+    // again, and an update of the closed project was the way around.
+    REQUIRE(Recut::save_recipe(app.model, app.recipe).ok);
+    ZipChanges changes;
+    changes.add[LinkDataEntry] = links;
+    rewrite_zip(ZipReader(save(app.model, folder.file("cut.3mf"))), folder.file("again.3mf"), changes);
+    const Json result = update(folder.file("again.3mf"), replace(folder.stl(File, RT::bracket())));
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    CHECK(Json::parse(Project(folder.file("again.3mf")).zip().read(LinkDataEntry))["links"][0]["bind"]["pieces"].size() == 2 + again);
+    // All pieces together are the new part.
+    const Loaded now(folder.file("again.3mf"));
+    REQUIRE(now.model.objects.size() == 2 + again);
+    double volume = 0;
+    for (size_t o = 0; o < now.model.objects.size(); ++o)
+        volume += volume_of(now, o);
+    CHECK(volume == Approx(std::abs(fingerprint(RT::bracket()).volume)).epsilon(1e-4));
+    CHECK(volume != Approx(std::abs(fingerprint(changed_part()).volume)).epsilon(1e-3));
 }
 
 TEST_CASE("A piece without any mark is found when the old mesh is given", "[onslicer][cuts]")
@@ -640,7 +847,7 @@ TEST_CASE("A cut part that changed very much is a question", "[onslicer][cuts]")
     if (apply)
         CHECK(answered["skipped"].empty());
     else {
-        CHECK(answered["skipped"] == Json::array({ Json{ { "link", "l_0" }, { "mesh_file", File }, { "reason", "cut-large-change" }, { "readings", Json::array() } } }));
+        CHECK(answered["skipped"] == Json::array({ Json{ { "link", "l_0" }, { "mesh_file", File }, { "reason", "cut-large-change" }, { "readings", Json::array() }, { "replaced", Json::array() } } }));
         CHECK(answered["cuts"].empty());
         CHECK(world(is, 0) == world(was, 0));
     }
@@ -732,6 +939,66 @@ TEST_CASE("Three updates of a cut part leave one mesh file", "[onslicer][cuts]")
     }
 }
 
+TEST_CASE("An old cut with a groove is refused, and nothing is written", "[onslicer][cuts][links]")
+{
+    // The pieces are not made by flat planes, so the cut cannot be read off them.
+    const Folder folder;
+    Cut2         how;
+    how.recorded = false;
+    how.dowel    = false;
+    how.groove = how.as_in_app = true;
+    how.turned                = GENERATE(true, false);
+    how.at                    = { 42., 25., 12. };
+    const auto        mesh    = cut_block(60, 40, 24);
+    const std::string project = make_cut_project(folder, "p.3mf", mesh, how), old_file = folder.stl(File, mesh, "old");
+    const bool        linked  = GENERATE(true, false);
+    if (linked)
+        add_link(project, File, old_file);
+    const Project before(project);
+    REQUIRE(before.objects().size() == 2);
+    UpdateOptions options;
+    for (const Object &o : before.objects()) {
+        CHECK(o.is_cut());
+        REQUIRE(o.parts.size() == 1);
+        options.replacements.push_back({ folder.stl(File, cut_block(60, 40, 26)), "guid:" + o.parts[0].uuid });
+    }
+    options.old_meshes = { { old_file, {} } };
+    options.policy.apply("unsure", GENERATE("ask", "apply", "skip"));
+    const auto old    = contents(project);
+    const Json result = update(project, options);
+    INFO(result.dump(1));
+    CHECK(result["status"] == "refused");
+    const Json *reason = finding(result, "cut-part");
+    REQUIRE(reason);
+    CHECK((*reason)["level"] == "refuse");
+    CHECK(contents(project) == old);
+}
+
+TEST_CASE("Whether a cut plate moved or got thicker on both sides is a question", "[onslicer][cuts]")
+{
+    // The cut stays at its place in the part or in the file, and nobody else can know which. Without a cut it makes no difference.
+    const float  height = GENERATE(20.f, 10.f, 6.5f, 4.f);
+    const Folder folder;
+    Cut2         how;
+    how.dowel = false;
+    how.at    = { 15., 10., height / 2. };
+    const auto        plate   = [height](float more) { return RT::box({ 0., 0., -more }, { 60., 40., height + more }); };
+    const std::string project = make_cut_project(folder, "p.3mf", plate(0.f), how);
+    const std::string hash    = sha256(read_file(project));
+    UpdateOptions     options = replace(folder.stl(File, plate(1.f)));
+    INFO("height " << height);
+    const Json asked = update(project, options);
+    INFO(asked.dump(1));
+    REQUIRE(asked["status"] == "needs-decision");
+    CHECK(asked["decision"]["about"] == "moved");
+    CHECK(sha256(read_file(project)) == hash);
+    options.policy.apply("moved", GENERATE("stay", "follow"));
+    options.policy.apply("unsure", "apply");
+    const Json done = update(project, options);
+    INFO(done.dump(1));
+    CHECK(done["status"] == "written");
+}
+
 TEST_CASE("The changed surface of a stretched part is no warning", "[onslicer][cuts]")
 {
     const Folder folder;
@@ -785,6 +1052,7 @@ static indexed_triangle_set sample_bar(double x = 30.)
 
 // The same for sample/readings.3mf (turned on the plate before the cut, so nothing says which reading is right) and
 // sample/readings-likely.3mf. As after a cut in the official app: the project has the link and the mesh file, but no record.
+// sample/readings-dowel.3mf is like the first one, cut with a dowel, so the cut has a number, and with a copy that is not cut.
 TEST_CASE("Make the sample projects with an old cut", "[.sample]")
 {
     const char *const keep = std::getenv("ONSLICER_KEEP");
@@ -796,15 +1064,15 @@ TEST_CASE("Make the sample projects with an old cut", "[.sample]")
     Json links                                    = Json::parse(links_of({ File }, "e:1"));
     links["links"][0]["applied"]["src_entry"]     = "Auxiliaries/Onshape/src/l_0.stl";
     links["links"][0]["applied"]["fp"]            = triangle_set(mesh);
-    for (const bool turned : { true, false }) {
+    for (const std::string name : { "readings.3mf", "readings-likely.3mf", "readings-dowel.3mf" }) {
         const Folder folder;
         Cut2         how;
         how.recorded = false;
-        how.dowel    = false;
-        how.turned   = turned;
-        how.at       = { 15., 10., 6. };
+        how.dowel = how.as_in_app = how.whole = name == "readings-dowel.3mf";
+        how.turned   = name != "readings-likely.3mf";
+        how.at       = { 15., 10., how.dowel ? 4. : 6. };
         UpdateOptions options;
-        options.output                                = dir + (turned ? "readings.3mf" : "readings-likely.3mf");
+        options.output                                = dir + name;
         options.extras.link_data                      = links.dump();
         options.extras.auxiliaries["Onshape/src/l_0.stl"] = read_file(mesh);
         REQUIRE(update(make_cut_project(folder, "p.3mf", sample_bar(), how), options)["status"] == "written");
@@ -865,6 +1133,42 @@ TEST_CASE("The sample projects with an old cut ask how it is to be read", "[onsl
     }
 }
 
+TEST_CASE("The sample project with an old cut with a dowel", "[onslicer][cuts][links]")
+{
+    const Folder      folder;
+    const std::string path = folder.file("p.3mf"), dir = std::string(ONSLICER_SAMPLE_DIR) + "/";
+    write_file(path, read_file(dir + "readings-dowel.3mf"));
+    const Json shown = inspect(path, {});
+    INFO(shown.dump(1));
+    CHECK(shown["cut_record"].is_null());
+    REQUIRE(shown["links"].size() == 1);
+    const Project project(path);
+    size_t        cut = 0;
+    for (const Object &o : project.objects())
+        cut += o.is_cut() && o.parts[0].name == File;
+    CHECK(cut == 2);
+    const Json &link = shown["links"][0];
+    REQUIRE(link["parts"].size() == 1);
+    REQUIRE(link["pieces"].size() == 2);
+    for (const Json &piece : link["pieces"])
+        for (const Json &o : shown.at("objects"))
+            if (o.at("id") == piece.at("object_id")) {
+                const Json &source = o.at("parts").at(piece.at("part").get<size_t>()).at("source");
+                CHECK(source.at("cut_from").is_null());
+                CHECK(source.at("link") == "l_0");
+                --cut;
+            }
+    CHECK(cut == 0); // both were looked at
+
+    const Json asked = update(path, replace(dir + "readings/longer/" + File));
+    INFO(asked.dump(1));
+    REQUIRE(asked["status"] == "needs-decision");
+    CHECK(asked["decision"]["unsure"][0]["readings"].size() == 2);
+    UpdateOptions options = replace(dir + "readings/longer/" + File);
+    options.readings      = { { "l_0", 1 } };
+    CHECK(update(path, options)["status"] == "written");
+}
+
 TEST_CASE("The sample project with a cut asks both questions", "[onslicer][cuts]")
 {
     const Folder      folder;
@@ -919,6 +1223,40 @@ TEST_CASE("The question about a move comes before the one about a doubt", "[onsl
     REQUIRE(result["status"] == "needs-decision");
     CHECK(result["decision"]["about"] == "unsure");
     options.policy.unsure = "apply";
+    CHECK(update(project, options)["status"] == "written");
+}
+
+TEST_CASE("The answer about a whole part that was moved is enough when a cut has another question", "[onslicer][cuts]")
+{
+    const Folder      folder;
+    Cut2              how;
+    how.dowel                 = false;
+    const std::string project = make_cut_project(folder, "p.3mf", cut_block(), how);
+    UpdateOptions     add;
+    add.additions        = { { folder.stl("cube.stl", bracket()), 1 } };
+    add.extras.link_data = links_of({ File, "cube.stl" }, "e:old");
+    REQUIRE(update(project, add)["status"] == "written");
+
+    auto twice = cut_block();
+    for (stl_vertex &v : twice.vertices)
+        v *= 2.f;
+    const Project before(project);
+    UpdateOptions options = replace(folder.stl(File, twice), "guid:" + before.objects()[0].parts[0].uuid);
+    options.replacements.push_back({ folder.stl("cube.stl", bracket(40, 10, Vec3f(13, 5, 7))), "guid:" + before.objects()[2].parts[0].uuid });
+    if (const char *const keep = std::getenv("ONSLICER_KEEP")) { // sample/two-questions
+        const std::string dir = std::string(keep) + "/two-questions/";
+        boost::filesystem::create_directories(dir);
+        write_file(dir + "two-questions.3mf", read_file(project));
+        for (const Replacement &r : options.replacements)
+            write_file(dir + boost::filesystem::path(r.mesh_file).filename().string(), read_file(r.mesh_file));
+    }
+    CHECK(update(project, options)["decision"]["about"] == "moved");
+    options.policy.apply("moved", GENERATE("stay", "follow"));
+    const Json second = update(project, options);
+    INFO(second.dump(1));
+    REQUIRE(second["status"] == "needs-decision");
+    CHECK(second["decision"]["about"] == "unsure");
+    options.policy.apply("unsure", "apply");
     CHECK(update(project, options)["status"] == "written");
 }
 
