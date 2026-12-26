@@ -5,6 +5,7 @@
 // scene or the undo stack is in libslic3r/onslicer. Each function is called from one line of upstream code.
 
 #include "libslic3r/Model.hpp"
+#include "libslic3r/onslicer/RecutLinks.hpp"
 
 #include <memory>
 #include <string>
@@ -53,6 +54,21 @@ void record_split_objects(Plater &plater, const ModelObject &before, const Model
 // Plater::priv::can_reload_from_disk(). False: let the normal check decide.
 bool can_reload(const Model &model, const Selection &selection);
 
+// Plater::priv::replace_volume_with_stl(), and a member of Reload: around new volumes in the place of old ones. A plate
+// whose parts changed is sliced again, and links[].bind.not_this follows to the new volume.
+class PartsReplaced
+{
+public:
+    explicit PartsReplaced(Plater &plater);
+    ~PartsReplaced();
+    PartsReplaced(const PartsReplaced &) = delete;
+    void parts_changed(); // volumes were added or deleted meanwhile: links follow from here
+
+private:
+    Plater &            m_plater;
+    Recut::PartsInPlace m_parts, m_linked; // for the plates, for the links
+};
+
 // Plater::priv::reload_from_disk(). Cuts the new file again for all pieces that come from the files of the selected
 // ones. For parts whose file the project does not know, the user picks it. done(): the user canceled. Otherwise the
 // normal reload goes on; it does not see the pieces while this exists, and its changes belong to the same undo step.
@@ -67,6 +83,7 @@ public:
 
 private:
     Model &                                                  m_model;
+    PartsReplaced                                            m_replaced;
     bool                                                     m_done { false };
     std::vector<std::pair<const ModelVolume *, std::string>> m_hidden; // and their input files
     std::shared_ptr<void>                                    m_step;   // a Plater::TakeSnapshot, once something changes

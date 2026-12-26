@@ -13,6 +13,8 @@
 
 namespace Slic3r { namespace Recut {
 
+class Shapes; // see RecutRemember.hpp
+
 using OutputId = std::pair<int, int>;              // op, output
 
 // ---- Mesh measurements ---------------------------------------------------------------------
@@ -218,10 +220,13 @@ struct Match
 // `taken` are outputs that other volumes were found for; only a guid can still match those.
 // The mesh was centered anew: moves the volume by that, on the plate and in the assembly view. In the frame of the mesh.
 void  shift_volume(ModelVolume &volume, const Vec3d &by);
-Match resolve(const Journal &journal, const ModelVolume &volume, const std::set<OutputId> &taken = {});
+// `shapes` remembers the fingerprints.
+Match resolve(const Journal &journal, const ModelVolume &volume, const std::set<OutputId> &taken = {}, Shapes *shapes = nullptr);
+// Is the mesh of the volume one of several bodies of the file, or some of them? Its name and place do not count.
+bool  is_body_of(const ModelVolume &v, const indexed_triangle_set &file, const Options &options);
 // The volumes of the project that come from the journal, in the order of the model.
 struct Live { size_t object, volume; const ModelVolume *v; Match match; };
-std::vector<Live> find_live(const Model &model, const Journal &journal);
+std::vector<Live> find_live(const Model &model, const Journal &journal, Shapes *shapes = nullptr);
 // The solid a piece goes back to, over all earlier cuts.
 int   root_solid(const Journal &journal, int op, int output);
 
@@ -241,9 +246,10 @@ struct MoveEvidence
 {
     double stayed { 1. };          // share of them that is still where it was, facing the same way
     double landed { 0. };          // share of them that is there after the shift; of the two directions the lower one
-    bool   ends_moved { false };   // both ends of the part went the way of the shift
+    bool   ends_moved { false };   // both ends of the part went the way of the shift, on some axis
+    bool   all_moved { false };    // and on each axis that the shift has a part of
 };
-MoveEvidence         move_evidence(const indexed_triangle_set &old_solid, const indexed_triangle_set &new_file, const Vec3d &shift, const Options &options = {});
+MoveEvidence         move_evidence(const indexed_triangle_set &old_solid, const indexed_triangle_set &new_file, const Vec3d &shift, const Options &options = {}, const std::optional<BoundingBoxf3> &new_box = {});
 // Both meshes in the OUT frame of `op`. `faces` are the cut planes that bound the piece, in that frame.
 PieceSignals         piece_signals(const indexed_triangle_set &old_piece, const indexed_triangle_set &new_piece, const Op &op, bool upper, const Cell &faces);
 ConnectorCheck       check_connector(const ConnectorDef &connector, const Op &op, bool upper, const indexed_triangle_set &piece_out);

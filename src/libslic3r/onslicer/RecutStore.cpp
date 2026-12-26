@@ -3,6 +3,7 @@
 #include "RecutDetail.hpp"
 #include "RecutLinks.hpp"
 #include "RecutReload.hpp"
+#include "RecutRemember.hpp"
 
 #include "libslic3r/Model.hpp"
 
@@ -38,6 +39,7 @@ static std::shared_ptr<const std::string> read_bytes(const fs::path &path)
 
 bool write_bytes(const std::string &to, const std::string &bytes)
 {
+    count_write();
     const fs::path            path = to, part = to + ".part";
     boost::system::error_code ec;
     fs::create_directories(path.parent_path(), ec);
@@ -139,14 +141,15 @@ std::shared_ptr<const ProjectState> project_state(Model &model)
     static std::string                                last_folder;
     static std::map<std::string, std::optional<Stamp>> last_stamps;
 
-    std::optional<std::string> record = record_of(model), links = read_link_file(model);
+    bool                       links_known = true;
+    std::optional<std::string> record      = record_of(model), links = read_link_file(model, &links_known);
     const std::vector<std::string> stored = files_in(model, LinkSources); // also those of parts without a link
     if (!record && !links && stored.empty())
         return {};
     const std::string                         folder = model.get_auxiliary_file_temp_path();
     const std::shared_ptr<const ProjectState> before = last_folder == folder ? last.lock() : nullptr;
     std::map<std::string, std::optional<Stamp>> stamps;
-    const bool                                same_text = before && before->record == record && before->links == links;
+    const bool                                same_text = before && before->record == record && before->links == links && before->links_known == links_known;
     if (same_text)
         for (const auto &[name, stamp] : last_stamps)
             stamps[name];
@@ -169,6 +172,7 @@ std::shared_ptr<const ProjectState> project_state(Model &model)
     auto out    = std::make_shared<ProjectState>();
     out->record = std::move(record);
     out->links  = std::move(links);
+    out->links_known = links_known;
     for (const auto &[name, stamp] : stamps) {
         if (!stamp)
             continue;
@@ -210,7 +214,7 @@ bool restore_project_state(Model &model, const ProjectState *state)
         model.model_info->metadata_items[MetadataKey] = *to.record;
     } else if (model.model_info)
         model.model_info->metadata_items.erase(MetadataKey);
-    if (read_link_file(model) != to.links)
+    if (to.links_known && read_link_file(model) != to.links)
         ok = write_link_file(model, to.links) && ok;
     return ok;
 }
@@ -230,14 +234,39 @@ static bool is_same_volume(const ModelVolume &a, const ModelVolume &b)
 {
     // Undo can give back another copy of the same mesh.
     const auto same_mesh = [&] { return a.mesh_ptr() == b.mesh_ptr() || (a.mesh().its.vertices == b.mesh().its.vertices && a.mesh().its.indices == b.mesh().its.indices); };
-    return a.type() == b.type() && a.get_matrix().isApprox(b.get_matrix(), 1e-9) && same_mesh();
+    // Print takes over the settings and the paint of these only.
+    const bool has_settings = a.is_model_part() || a.is_modifier();
+    return a.type() == b.type() && a.get_matrix().isApprox(b.get_matrix(), 1e-9) &&
+           (!has_settings || (a.config == b.config && a.supported_facets.equals(b.supported_facets) && a.seam_facets.equals(b.seam_facets) &&
+                              a.mmu_segmentation_facets.equals(b.mmu_segmentation_facets) && a.fuzzy_skin_facets.equals(b.fuzzy_skin_facets))) && same_mesh();
+}
+static bool is_same_object(const ModelObject &a, const ModelObject &b)
+{
+    return a.config == b.config && a.layer_config_ranges == b.layer_config_ranges && a.layer_height_profile.get() == b.layer_height_profile.get() && a.brim_points == b.brim_points &&
+           std::equal(a.volumes.begin(), a.volumes.end(), b.volumes.begin(), b.volumes.end(), [](const ModelVolume *v, const ModelVolume *w) { return is_same_volume(*v, *w); });
 }
 
-bool is_as_sliced(const Model &sliced, const std::set<ObjectID> &printed, const Model &now, const std::set<std::pair<int, int>> &on_plate)
+bool is_as_sliced(const Model &sliced, const std::set<ObjectID> &printed, const Model &now, const std::set<std::pair<int, int>> &on_plate, const Vec2d &stride)
 {
     if (sliced.objects.empty())
         return true;
-    std::set<ObjectID> here;
+    std::set<ObjectID>   objects, copies;
+    // What was on this plate and still is, but whole plates further, went with the plate.
+    std::optional<Vec3d> went;
+    auto                 is_same_place = [&](const ModelInstance &was, const ModelInstance &is) {
+        Transform3d back = is.get_matrix();
+        Vec3d       by   = back.translation() - was.get_matrix().translation();
+        for (int axis = 0; axis < 3; ++axis) {
+            const double whole = axis < 2 && stride[axis] > 0. ? std::round(by[axis] / stride[axis]) * stride[axis] : 0.;
+            by[axis]           = whole;
+        }
+        if (went && !close_abs(*went, by, 1e-6))
+            return false;
+        went = by;
+        back.translation() -= by;
+        // Less than the G-code can say. The program rounds when it moves a plate.
+        return back.linear().isApprox(was.get_matrix().linear(), 1e-9) && (back.translation() - was.get_matrix().translation()).cwiseAbs().maxCoeff() < 5e-4;
+    };
     for (const auto &[o, i] : on_plate) {
         if (o < 0 || size_t(o) >= now.objects.size() || i < 0 || size_t(i) >= now.objects[o]->instances.size())
             return false;
@@ -246,13 +275,13 @@ bool is_as_sliced(const Model &sliced, const std::set<ObjectID> &printed, const 
         const auto was = std::find_if(sliced.objects.begin(), sliced.objects.end(), [&object](const ModelObject *x) { return x->id() == object.id(); });
         if (was == sliced.objects.end())
             return false;
-        if (std::none_of((*was)->instances.begin(), (*was)->instances.end(), [&instance](const ModelInstance *x) { return x->id() == instance.id() && x->get_matrix().isApprox(instance.get_matrix(), 1e-9); }))
+        if (std::none_of((*was)->instances.begin(), (*was)->instances.end(), [&](const ModelInstance *x) { return x->id() == instance.id() && x->printable == instance.printable && is_same_place(*x, instance); }))
             return false;
-        if (here.insert(object.id()).second && !std::equal(object.volumes.begin(), object.volumes.end(), (*was)->volumes.begin(), (*was)->volumes.end(),
-                                                          [](const ModelVolume *a, const ModelVolume *b) { return is_same_volume(*a, *b); }))
+        if (objects.insert(object.id()).second && !is_same_object(object, **was))
             return false;
+        copies.insert(instance.id());
     }
-    return std::includes(here.begin(), here.end(), printed.begin(), printed.end());
+    return std::includes(copies.begin(), copies.end(), printed.begin(), printed.end());
 }
 
 // onslicer-cli stores the mesh file of a part without a link too, under its own name.
