@@ -1,0 +1,319 @@
+"""No picture in a package may show the official app's mark as if it were the fork's own.
+
+The fork has its own mark (onslicer/shell/make_branding.py). The official one may only stand where it means the
+vendor and its products: STAYS. A find that is not listed there fails the check, so a new picture needs a
+decision: a file of the fork's own in onslicer/shell/branding, or a line in STAYS.
+
+The mark is searched by its shape, in any color and also mirrored: four pieces around a cross of gaps. Not found:
+a mark lower than 14 pixels or so, a faint one, one inside a photo, one whose pieces are drawn with curves, and
+pictures inside of web pages. PNG files with a side of more than LARGEST pixels and JPG files are not read: they
+are photos. An icon file that cannot be read fails the check. Only the standard library is used.
+"""
+import hashlib
+import re
+import struct
+import zlib
+
+LARGEST = 520
+# Below resources/. The build plates, the vendor's filaments, and files from its printers or from its camera.
+STAYS = re.compile(r"""images/(
+    bbl_bed_(3de|pei|pte|st)_bottom | bbl_bed_(3de|ep|pc|pei|pte|st)_left_bottom | bbl_bed_ep_left_bottom_h3c |
+    BambuStudioBlack | bambu_mark | printer_file | liveview_logo)\.svg | images/bed_engineering_330\.png""", re.X)
+# Icons that this script cannot read. Somebody looked at exactly this content (SHA-256).
+LOOKED_AT = {
+    "0e8d118fc326a795f991ef3422a3fab8829c0bcd0d69af7a217b1f974f779ac5",  # images/stl.icns: a yellow solid on a page, "STL"
+}
+
+# The mark in a box of 1 x 1. Each piece: its own box, and points inside of it. Each gap: a line.
+PIECES = [(0.0, 0.0, 0.464, 0.62), (0.0, 0.55, 0.464, 1.0), (0.536, 0.0, 1.0, 0.485), (0.536, 0.373, 1.0, 1.0)]
+INSIDE = [(x, y) for x, rows in ((0.1, (0.06, 0.25, 0.45, 0.82, 0.94)), (0.23, (0.06, 0.25, 0.42, 0.8, 0.94)),
+                                 (0.37, (0.06, 0.22, 0.38, 0.75, 0.94)), (0.63, (0.06, 0.2, 0.55, 0.75, 0.94)),
+                                 (0.77, (0.06, 0.25, 0.6, 0.78, 0.94)), (0.9, (0.06, 0.28, 0.65, 0.8, 0.94))) for y in rows]
+GAPS = [((0.5, 0.06), (0.5, 0.3), (1, 0)), ((0.5, 0.65), (0.5, 0.94), (1, 0)),
+        ((0.04, 0.636), (0.42, 0.515), (0, 1)), ((0.58, 0.36), (0.96, 0.475), (0, 1))]
+
+
+def shows_mark(boxes, cover):
+    """`boxes`: areas that could be a piece or the whole mark. `cover(x, y)`: 0 to 1, is there ink at this point?"""
+    seen = set()
+    for left, top, right, bottom in boxes:
+        for x0, y0, x1, y1 in [(0.0, 0.0, 1.0, 1.0)] + PIECES:
+            for flip_x, flip_y in ((False, False), (True, False), (False, True), (True, True)):
+                a, b = (1 - x1, 1 - x0) if flip_x else (x0, x1)
+                c, d = (1 - y1, 1 - y0) if flip_y else (y0, y1)
+                width, height = (right - left) / (b - a), (bottom - top) / (d - c)
+                if not 0.55 < width / height < 1.0:
+                    continue
+                x, y = left - a * width, top - c * height
+                key = (flip_x, flip_y, *(round(v / height * 40) for v in (x, y, width)), round(height))
+                if key in seen:
+                    continue
+                seen.add(key)
+
+                def at(u, v):
+                    return cover(x + (1 - u if flip_x else u) * width, y + (1 - v if flip_y else v) * height)
+
+                missing = 0
+                for u, v in INSIDE:
+                    missing += at(u, v) < 0.75
+                    if missing > 2:
+                        break
+                if missing <= 2 and all(gap_is_open(at, *gap) for gap in GAPS):
+                    return True
+    return False
+
+
+def gap_is_open(at, start, end, aside):
+    for off in (0, 0.012, -0.012, 0.025, -0.025, 0.04, -0.04, 0.05, -0.05):
+        total = 0.0
+        for i in range(12):
+            u, v = (start[k] + (end[k] - start[k]) * i / 11 + aside[k] * off for k in (0, 1))
+            total += at(u, v)
+        if total / 12 < 0.6:
+            return True
+    return False
+
+
+# Vector files
+
+def corners(path):
+    """The corners of the parts of a path that consist of straight lines. A part with curves gives None."""
+    out, now, x, y, start = [], [], 0.0, 0.0, (0.0, 0.0)
+    for command, text in re.findall(r"([A-Za-z])([^A-Za-z]*(?:e-?\d+[^A-Za-z]*)*)", path):
+        v = [float(n) for n in re.findall(r"-?(?:\d+\.?\d*|\.\d+)(?:e-?\d+)?", text)]
+        low = command.islower()
+        kind = command.upper()
+        if kind == "Z":
+            out.append(now)
+            now, (x, y) = [], start
+        elif kind == "H" or kind == "V":
+            for n in v:
+                x, y = (n + x * low, y) if kind == "H" else (x, n + y * low)
+                if now is not None:
+                    now.append((x, y))
+        elif kind == "M" or kind == "L":
+            for i in range(0, len(v) - 1, 2):
+                x, y = v[i] + x * low, v[i + 1] + y * low
+                if kind == "M" and i == 0:
+                    if now:
+                        out.append(now)
+                    now, start = [], (x, y)
+                if now is not None:
+                    now.append((x, y))
+        else:
+            step = {"C": 6, "S": 4, "Q": 4, "T": 2, "A": 7}.get(kind, 0)
+            if not step or len(v) < step:
+                continue
+            for i in range(0, len(v) - step + 1, step):
+                x, y = v[i + step - 2] + x * low, v[i + step - 1] + y * low
+            now = None
+    return out + [now]
+
+
+def quads_of(text):
+    """Four corners, two sides upright and one level: only such parts can be a piece."""
+    text = re.sub(r"<(mask|clipPath)\b.*?</\1>", "", text, flags=re.S)
+    out = []
+    for path in re.findall(r"\sd=[\"']([^\"']*)[\"']", text):
+        for points in corners(path):
+            points = [p for i, p in enumerate(points or []) if i == 0 or max(abs(p[0] - points[i - 1][0]), abs(p[1] - points[i - 1][1])) > 1e-6]
+            if len(points) > 1 and max(abs(points[0][0] - points[-1][0]), abs(points[0][1] - points[-1][1])) < 1e-6:
+                points.pop()
+            if len(points) != 4:
+                continue
+            (left, right), (top, bottom) = ((min(p[k] for p in points), max(p[k] for p in points)) for k in (0, 1))
+            w, h = right - left, bottom - top
+            if w > 0 and 0.6 < h / w < 3 and all(min(p[0] - left, right - p[0]) < w * 0.06 for p in points) and \
+                    sum(min(p[1] - top, bottom - p[1]) < h * 0.03 for p in points) == 3:
+                out.append(((left, top, right, bottom), sorted(points)))
+    return out
+
+
+def svg_shows_mark(text):
+    quads = quads_of(text)
+    if len(quads) < 4:
+        return False
+
+    def cover(x, y):
+        for (left, top, right, bottom), points in quads:
+            if left <= x <= right and top <= y <= bottom:
+                (a, b), (c, d) = sorted(p[1] for p in points[:2]), sorted(p[1] for p in points[2:])
+                part = (x - left) / (right - left)
+                if a + (c - a) * part <= y <= b + (d - b) * part:
+                    return 1.0
+        return 0.0
+
+    return shows_mark([box for box, _ in quads], cover)
+
+
+# Pictures made of pixels: (width, height, a list of (red, green, blue, alpha))
+
+def read_png(data):
+    width, height, depth, kind, _, _, laced = struct.unpack(">IIBBBBB", data[16:29])
+    if depth != 8 or laced:
+        return None
+    at, packed, palette, clear = 8, b"", b"", b""
+    while at < len(data):
+        size, name = struct.unpack(">I4s", data[at:at + 8])
+        part = data[at + 8:at + 8 + size]
+        packed += part if name == b"IDAT" else b""
+        palette = part if name == b"PLTE" else palette
+        clear = part if name == b"tRNS" else clear
+        at += size + 12
+    raw, n = zlib.decompress(packed), {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[kind]
+    line, above, rows = width * n, bytearray(width * n), []
+    for y in range(height):
+        how, row = raw[y * (line + 1)], bytearray(raw[y * (line + 1) + 1:(y + 1) * (line + 1)])
+        if how == 1:
+            for i in range(n, line):
+                row[i] = (row[i] + row[i - n]) & 255
+        elif how == 2:
+            row = bytearray((a + b) & 255 for a, b in zip(row, above))
+        elif how == 3:
+            for i in range(line):
+                row[i] = (row[i] + ((row[i - n] if i >= n else 0) + above[i] >> 1)) & 255
+        elif how == 4:
+            for i in range(line):
+                a, b, c = row[i - n] if i >= n else 0, above[i], above[i - n] if i >= n else 0
+                p, q, r = abs(b - c), abs(a - c), abs(a + b - c - c)
+                row[i] = (row[i] + (a if p <= q and p <= r else b if q <= r else c)) & 255
+        rows.append(row)
+        above = row
+    if kind == 3:
+        table = [tuple(palette[3 * i:3 * i + 3]) + (clear[i] if i < len(clear) else 255,) for i in range(len(palette) // 3)]
+        return width, height, [table[i] for row in rows for i in row]
+    get = {0: lambda r, i: (r[i], r[i], r[i], 255), 2: lambda r, i: (r[i], r[i + 1], r[i + 2], 255),
+           4: lambda r, i: (r[i], r[i], r[i], r[i + 1]), 6: lambda r, i: tuple(r[i:i + 4])}[kind]
+    return width, height, [get(row, i) for row in rows for i in range(0, line, n)]
+
+
+def read_dib(data, at=0):
+    """The kind of bitmap that icons have: 32 bits for each pixel, from the bottom up."""
+    size, width, height, _, depth, packed = struct.unpack("<IiiHHI", data[at:at + 20])
+    height //= 2
+    raw = data[at + size:at + size + 4 * width * height]
+    if depth != 32 or packed or len(raw) != 4 * width * height:
+        return None
+    return width, height, [(raw[i + 2], raw[i + 1], raw[i], raw[i + 3]) for y in reversed(range(height))
+                           for i in range(4 * width * y, 4 * width * (y + 1), 4)]
+
+
+def small(picture):
+    """At most 160 pixels each way: every nth one."""
+    width, height, pixels = picture
+    step = -(-max(width, height) // 160)
+    return picture if step == 1 else (-(-width // step), -(-height // step),
+                                      [pixels[y * width + x] for y in range(0, height, step) for x in range(0, width, step)])
+
+
+def pixels_show_mark(picture):
+    width, height, pixels = small(picture)
+    counts = {}
+    for p in pixels:
+        p = p if p[3] > 60 else (0, 0, 0, 0)
+        counts[p] = counts.get(p, 0) + 1
+    colors = []
+    for color in sorted(counts, key=counts.get, reverse=True):
+        if all(sum(abs(a - b) for a, b in zip(color, c)) > 90 for c in colors):
+            colors.append(color)
+        if len(colors) == 5 or counts[color] < len(pixels) / 200:
+            break
+    for ink in colors:
+        if ink[3] == 0:
+            continue
+        # How much of the ink a pixel has: 1 is the ink itself, 0 is a color that is far from it.
+        far = min([sum(abs(a - b) for a, b in zip(ink, c)) for c in colors if c != ink] or [255])
+        known = {}
+        share = [known[p] if p in known else known.setdefault(p, max(0.0, 1 - sum(abs(a - b) for a, b in zip(ink, p)) / far))
+                 for p in pixels]
+        boxes = areas(share, width, height)
+        if not 1 <= len(boxes) <= 400:
+            continue
+
+        def cover(x, y):
+            x, y = x - 0.5, y - 0.5
+            left, top = int(x // 1), int(y // 1)
+            total = 0.0
+            for i, wx in ((left, 1 - x + left), (left + 1, x - left)):
+                for j, wy in ((top, 1 - y + top), (top + 1, y - top)):
+                    if wx * wy > 0:
+                        i2, j2 = min(max(i, 0), width - 1), min(max(j, 0), height - 1)
+                        total += wx * wy * share[j2 * width + i2]
+            return total
+
+        if shows_mark(boxes, cover):
+            return True
+    return False
+
+
+def areas(share, width, height):
+    """Boxes around connected ink, and one around all of it."""
+    todo, out = {i for i, s in enumerate(share) if s > 0.6}, []
+    while todo:
+        stack, xs, ys, count = [todo.pop()], [], [], 0
+        while stack:
+            i = stack.pop()
+            y, x = divmod(i, width)
+            xs.append(x)
+            ys.append(y)
+            for j in ([i - 1] if x else []) + ([i + 1] if x < width - 1 else []) + [i - width, i + width]:
+                if j in todo:
+                    todo.discard(j)
+                    stack.append(j)
+        out.append((min(xs), min(ys), max(xs) + 1, max(ys) + 1))
+    if out:
+        out.append((min(b[0] for b in out), min(b[1] for b in out), max(b[2] for b in out), max(b[3] for b in out)))
+    return [b for b in out if b[3] - b[1] >= 5 and b[2] - b[0] >= 5]
+
+
+def pngs_in(data):
+    """All PNG pictures inside a file."""
+    at = data.find(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
+    while at >= 0:
+        end = data.find(b"IEND", at)
+        if end < 0:
+            return
+        yield data[at:end + 8]
+        at = data.find(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR", end)
+
+
+def pictures_in(name, data):
+    if name.endswith(".png"):
+        if data[:4] == b"\x89PNG" and max(struct.unpack(">II", data[16:24])) <= LARGEST:
+            yield read_png(data)
+        return
+    for png in pngs_in(data):  # an icon, or a Windows program with its icons
+        if max(struct.unpack(">II", png[16:24])) <= 1024:
+            yield read_png(png)
+    for match in re.finditer(rb"\x28\0\0\0([\x10-\xff]\0\0\0|\0\x01\0\0).{4}\x01\0\x20\0\0\0\0\0", data, re.S):
+        width, height = struct.unpack("<ii", data[match.start() + 4:match.start() + 12])
+        if height == 2 * width:
+            yield read_dib(data, match.start())
+
+
+def problem_of(name, data):
+    """What is wrong with this file, or "". None: this kind of file is not searched."""
+    low = name.lower()
+    if re.search(r"(^|/)\._[^/]*$", low):  # what macOS notes about a file, in some zips
+        return None
+    shown = False
+    if low.endswith(".svg"):
+        shown = svg_shows_mark(data.decode("utf-8", "replace"))
+    elif low.endswith((".png", ".ico", ".icns", ".exe")):
+        pictures = [p for p in pictures_in(low, data) if p]
+        if not pictures and low.endswith((".ico", ".icns")):
+            return "" if hashlib.sha256(data).hexdigest() in LOOKED_AT else "no picture in this icon can be read"
+        shown = any(pixels_show_mark(p) for p in pictures)
+    else:
+        return None
+    if shown and not STAYS.fullmatch(re.sub(r"^.*?/?resources/", "", name, flags=re.I)):
+        return "shows the official app's mark, and is not listed in onslicer/ci/pictures.py"
+    return ""
+
+
+def problems_of(package):
+    """Of an open zip file."""
+    found = {name: problem_of(name, package.read(name)) for name in package.namelist() if not name.endswith("/")}
+    if all(problem is None for problem in found.values()):
+        return ["the package has no pictures"]
+    return [f"{name}: {problem}" for name, problem in found.items() if problem]

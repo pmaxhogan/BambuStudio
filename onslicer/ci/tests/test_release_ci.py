@@ -108,10 +108,12 @@ class Case(unittest.TestCase):
         with zipfile.ZipFile(base + "macos-arm64.zip", "w") as package:
             package.writestr("Onslicer.app/Contents/Info.plist", plistlib.dumps(info))
             package.writestr("Onslicer.app/Contents/Helpers/onslicer-updater", updater)
+            package.writestr("Onslicer.app/Contents/Resources/images/a.svg", "<svg/>")
         with zipfile.ZipFile(base + "windows-x64.zip", "w") as package:
             package.writestr("Onslicer/onslicer.exe", b"".join(
                 f"{key}\0\0{name}\0".encode("utf-16-le") for key in ("ProductName", "FileDescription")))
             package.writestr("Onslicer/onslicer-updater.exe", updater)
+            package.writestr("Onslicer/resources/images/a.svg", "<svg/>")
         return dist
 
     def run_script(self, *command, **env):
