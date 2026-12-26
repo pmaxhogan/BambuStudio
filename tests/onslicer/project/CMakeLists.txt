@@ -16,6 +16,8 @@ add_executable(onslicer_project_tests
     test_cuts.cpp
     test_links.cpp
     test_split.cpp
+    test_safety.cpp
+    test_same_name.cpp
     test_splits.cpp
     test_strip.cpp
     test_update.cpp

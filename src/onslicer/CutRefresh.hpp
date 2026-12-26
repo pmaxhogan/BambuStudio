@@ -55,6 +55,9 @@ struct UnrecordedSplit
 struct SplitSearch
 {
     std::set<std::pair<size_t, size_t>> found;  // some bodies of the file, and which ones is certain
+    // Of these, the ones that have equal bodies next to them, with what told which one it is: "place" in the object, "number"
+    // in the name, "object-place" of the object.
+    std::map<std::pair<size_t, size_t>, std::string> matched_by;
     std::set<std::pair<size_t, size_t>> unsure; // equal to several, and nothing tells which one
 };
 // The project as the loader of the app sees it. It is as before afterwards.
@@ -66,6 +69,19 @@ struct ChosenReading
 {
     std::string file;  // in the record
     int         n = 0; // as in CutSummary::details
+};
+// The answer to the question whether new bodies are the parts of a split that are gone.
+struct SamePart
+{
+    bool        same = false;
+    std::string id;     // a yes is only good for the question with this id, see CutSummary::details
+    std::string option; // how the caller calls the file
+};
+struct CutAnswers
+{
+    std::vector<ChosenReading>      readings;
+    std::map<std::string, SamePart> same_parts; // file in the record -> answer
+    std::string                     project;    // hash of the project file, for the ids
 };
 
 // A piece after its cut was made again on the new mesh.
@@ -113,11 +129,13 @@ struct DroppedConnector
 struct SkippedCut
 {
     std::string reason;                    // finding code
-    Json        readings = Json::array();  // as in CutSummary::details; only when nobody can tell which one is right
+    // As in CutSummary::details; only when nobody can tell which reading is right, or whether it is the same body.
+    Json readings = Json::array(), replaced = Json::array();
 };
 struct CutRefresh
 {
     std::vector<DroppedConnector>      dropped;
+    std::set<std::string>              outdated; // SamePart::option of answers to another question than the one there is now
     std::vector<MovedCut>              moved;
     std::vector<CutSummary>            solids;
     std::map<std::string, SkippedCut>  skipped; // by file in the record
@@ -125,6 +143,7 @@ struct CutRefresh
     std::vector<AddedBody>             added;  // in the order of the parts they become
     std::set<std::pair<size_t, size_t>> kept;           // parts of a split whose body is gone; they stay as they are
     std::set<std::pair<size_t, size_t>> not_reproduced; // unrecorded pieces that do not come from their old mesh
+    std::set<std::pair<size_t, size_t>> equal_bodies;   // unrecorded pieces that can come from several bodies of it
     bool                               refused   = false; // the findings say why
     bool                               asks      = false; // see `moved`, or else the doubts in `solids`; what depends on the answer is left out
     bool                               unchanged = false; // at least one of the files has the solid that was cut
@@ -134,7 +153,7 @@ struct CutRefresh
 };
 // Loads the project with the loader of the app, and cuts again in memory. Nothing is written.
 CutRefresh refresh_cuts(const std::string &path, const Project &project, const std::vector<CutFile> &files, const std::vector<UnrecordedSplit> &splits, const std::vector<UnrecordedPiece> &unrecorded,
-                        const std::vector<ChosenReading> &readings, const Policy &policy, Findings &findings);
+                        const CutAnswers &answers, const Policy &policy, Findings &findings);
 
 // Throws unless a written project has a record that knows these files as current.
 void verify_cuts(const std::string &path, const std::vector<CutFile> &files, const Policy &policy);

@@ -1,6 +1,8 @@
 #include "LinkData.hpp"
 
+#include "Centers.hpp"
 #include "Files.hpp"
+#include "Project.hpp"
 
 #include <algorithm>
 #include <boost/algorithm/string/case_conv.hpp>
@@ -75,22 +77,65 @@ LinkData::LinkData(const std::string &text)
 
 std::string LinkData::project_id() const { return m_managed ? text_at(m_data, "project_id") : std::string(); }
 
-int LinkData::find(const PartRef &part) const
+int LinkData::find_bound(const std::string &guid) const
 {
-    if (!m_managed || part.guid.empty())
-        return m_managed ? find_file(part.name) : -1;
+    if (!m_managed || guid.empty())
+        return -1;
     const Json &links = child(m_data, "links");
     for (size_t i = 0; i < links.size(); ++i) {
         const Json &bind = child(links[i], "bind");
-        for (const Json &guid : child(bind, "guids"))
-            if (guid.is_string() && boost::algorithm::iequals(guid.get<std::string>(), part.guid))
+        for (const Json &bound : child(bind, "guids"))
+            if (bound.is_string() && boost::algorithm::iequals(bound.get<std::string>(), guid))
                 return int(i);
         for (const Json &piece : child(bind, "pieces"))
-            if (boost::algorithm::iequals(text_at(piece, "guid"), part.guid))
+            if (boost::algorithm::iequals(text_at(piece, "guid"), guid))
                 return int(i);
     }
-    return find_file(part.name);
+    return -1;
 }
+
+int LinkData::find(const Part &part) const
+{
+    if (const auto assigned = m_assigned.find(&part); assigned != m_assigned.end())
+        return assigned->second;
+    if (const int bound = find_bound(part.uuid); bound >= 0)
+        return bound;
+    return is_left_out(part) ? -1 : find_file(part.name);
+}
+
+void LinkData::leave_out(const Part &part) { m_left_out.insert(&part); }
+bool LinkData::is_left_out(const Part &part) const { return m_left_out.count(&part) > 0; }
+void LinkData::assign(const Part &part, int link)
+{
+    m_left_out.erase(&part);
+    m_assigned[&part] = link;
+}
+
+void LinkData::add_guid(int link, const std::string &guid)
+{
+    Json &list = object_at(this->link(link), "bind")["guids"];
+    if (!list.is_array())
+        list = Json::array();
+    if (std::find(list.begin(), list.end(), Json(guid)) == list.end())
+        list.push_back(guid);
+}
+
+bool LinkData::has_known_a_part(int link) const
+{
+    const Json &bind = child(m_data.at("links").at(size_t(link)), "bind");
+    const auto  any  = [&bind](const char *key) { return child(bind, key).is_array() && !child(bind, key).empty(); };
+    return any("guids") || any("pieces");
+}
+
+void LinkData::set_left(int link, const Json &pieces)
+{
+    Json &bind = object_at(this->link(link), "bind");
+    if (pieces.empty())
+        bind.erase("left");
+    else
+        bind["left"] = pieces;
+}
+const Json &LinkData::left(int link) const { return child(child(m_data.at("links").at(size_t(link)), "bind"), "left"); }
 
 int LinkData::find_file(const std::string &mesh_file) const
 {
@@ -130,6 +175,49 @@ bool LinkData::inherit_source_entries(const LinkData &before)
                 object_at(link(i), "applied")["src_entry"] = before.source_entry(old);
                 any = true;
             }
+    }
+    return any;
+}
+
+bool LinkData::inherit_binding(const LinkData &before)
+{
+    bool any = false;
+    for (int i = 0; i < count(); ++i)
+        for (int old = 0; old < before.count(); ++old) {
+            const Json &bind = child(before.m_data.at("links").at(size_t(old)), "bind");
+            if (before.id(old) != id(i) || !bind.is_object())
+                continue;
+            if (!link(i).contains("bind")) {
+                link(i)["bind"] = bind;
+                any             = true;
+                continue;
+            }
+            if (!link(i)["bind"].is_object())
+                continue;
+            for (const auto &[key, value] : bind.items())
+                if (key != "guids" && key != "pieces" && key != "object_names" && !link(i)["bind"].contains(key)) {
+                    link(i)["bind"][key] = value;
+                    any                  = true;
+                }
+        }
+    return any;
+}
+
+bool LinkData::adopt_source_entries(const LinkData &before, const std::vector<std::string> &entries)
+{
+    bool any = false;
+    for (int i = 0; i < count(); ++i) {
+        const std::string id = this->id(i), file = mesh_file(i);
+        bool              known = false;
+        for (int old = 0; old < before.count(); ++old)
+            known |= before.id(old) == id;
+        if (known || !source_entry(i).empty() || file.empty() || find_file(file) != i)
+            continue;
+        const auto entry = std::find_if(entries.begin(), entries.end(), [&file](const std::string &e) { return boost::algorithm::iequals(e, SourcesFolder + file); });
+        if (entry != entries.end()) {
+            object_at(link(i), "applied")["src_entry"] = *entry;
+            any                                        = true;
+        }
     }
     return any;
 }

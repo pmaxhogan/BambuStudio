@@ -296,7 +296,7 @@ TEST_CASE("A project whose meshes are in the model itself", "[onslicer][add]")
 
 TEST_CASE("Incomplete print settings are not passed on silently", "[onslicer][add]")
 {
-    // Bambu Studio reads each of these without a look whether it is there.
+    // Each of these belongs to a complete project.
     const Folder      folder;
     const std::string complete = make_project(folder, "p.3mf", { { "cube", { { "cube.stl", block({ 0, 0, 0 }, { 20, 20, 20 }) } }, { place({ 50, 50, 10 }) } } });
     const std::string key      = GENERATE(as<std::string>{}, "", "printer_settings_id", "print_settings_id", "filament_settings_id", "filament_diameter", "nozzle_diameter", "printable_height");

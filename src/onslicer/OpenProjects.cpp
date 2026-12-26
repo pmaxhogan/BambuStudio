@@ -3,8 +3,10 @@
 #include "libslic3r/Utils.hpp"
 
 #include <algorithm>
+#include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/trim.hpp>
 #include <boost/filesystem.hpp>
+#include <boost/nowide/convert.hpp>
 #include <boost/nowide/cstdlib.hpp>
 #include <boost/nowide/fstream.hpp>
 #include <cstdlib>
@@ -16,9 +18,12 @@
 #define NOMINMAX // or there is no std::max
 #endif
 #include <windows.h>
+
+#include <tlhelp32.h> // after windows.h
 #else
 #include <cerrno>
 #include <csignal>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 #ifdef __APPLE__
@@ -63,49 +68,93 @@ static std::string read_text(const fs::path &path)
     return text;
 }
 
-static bool alive(long pid)
+bool wrote_lock(const LockProcess &process, const std::optional<std::time_t> &written, std::time_t now, std::time_t uptime)
 {
-    if (pid <= 0)
+    if (!process.running)
         return false;
+    // A younger process than the file has got the number of another one. Both times are from the same clock, so it does no harm
+    // when somebody has set it since then.
+    if (process.may_ask)
+        return !written || process.started <= *written + 2;
+    // Windows does not say when this one was started. It has not written the file when that is older than the start of the
+    // computer, or when it is another program.
+    if (written && *written < now - uptime - 60)
+        return false;
+    const auto has = [&process](const char *word) { return boost::algorithm::icontains(process.name, word); };
+    return process.name.empty() || has("bambu") || has("onslicer");
+}
+
 #ifdef _WIN32
+// The list of processes has the names of all, also of those that may not be opened.
+std::string program_name(long pid)
+{
+    std::string  out;
+    const HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (all == INVALID_HANDLE_VALUE)
+        return out;
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    for (BOOL more = Process32FirstW(all, &entry); more && out.empty(); more = Process32NextW(all, &entry))
+        if (entry.th32ProcessID == DWORD(pid))
+            out = boost::nowide::narrow(entry.szExeFile);
+    CloseHandle(all);
+    return out;
+}
+
+static LockProcess look_at(long pid, const fs::path &)
+{
+    LockProcess out;
+    if (pid <= 0)
+        return out;
     const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, DWORD(pid));
-    if (!process)
-        return GetLastError() == ERROR_ACCESS_DENIED;
-    DWORD      code = 0;
-    const bool out  = GetExitCodeProcess(process, &code) && code == STILL_ACTIVE;
+    if (!process) {
+        out.running = GetLastError() == ERROR_ACCESS_DENIED;
+        out.may_ask = false;
+        if (out.running)
+            out.name = program_name(pid);
+        return out;
+    }
+    DWORD    code = 0;
+    FILETIME created, ended, kernel, user;
+    out.running = GetExitCodeProcess(process, &code) && code == STILL_ACTIVE;
+    if (GetProcessTimes(process, &created, &ended, &kernel, &user))
+        out.started = std::time_t(((uint64_t(created.dwHighDateTime) << 32 | created.dwLowDateTime) - 116444736000000000ull) / 10000000ull);
     CloseHandle(process);
     return out;
-#else
-    return ::kill(pid_t(pid), 0) == 0 || errno == EPERM;
-#endif
 }
 
-// When the process was started, in seconds since 1970, or 0 when nobody says.
-static std::time_t start_time(long pid)
+static std::time_t uptime() { return std::time_t(GetTickCount64() / 1000); }
+#else
+static LockProcess look_at(long pid, const fs::path &lock)
 {
-#if defined(_WIN32)
-    std::time_t  out     = 0;
-    const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, DWORD(pid));
-    FILETIME     created, ended, kernel, user;
-    if (process && GetProcessTimes(process, &created, &ended, &kernel, &user))
-        out = std::time_t(((uint64_t(created.dwHighDateTime) << 32 | created.dwLowDateTime) - 116444736000000000ull) / 10000000ull);
-    if (process)
-        CloseHandle(process);
-    return out;
-#elif defined(__APPLE__)
+    LockProcess out;
+    if (pid <= 0)
+        return out;
+    out.running = ::kill(pid_t(pid), 0) == 0;
+    if (!out.running && errno == EPERM) {
+        // We may not ask a process of another user, and that one has not written a file of ours.
+        struct stat info;
+        out.running = ::stat(lock.string().c_str(), &info) != 0 || info.st_uid != ::geteuid();
+    }
+#ifdef __APPLE__
     proc_bsdinfo info;
-    return proc_pidinfo(int(pid), PROC_PIDTBSDINFO, 0, &info, sizeof(info)) == int(sizeof(info)) ? std::time_t(info.pbi_start_tvsec) : 0;
-#else
-    return 0;
+    if (out.running && proc_pidinfo(int(pid), PROC_PIDTBSDINFO, 0, &info, sizeof(info)) == int(sizeof(info)))
+        out.started = std::time_t(info.pbi_start_tvsec);
 #endif
+    return out;
 }
 
-// After a crash the folder stays, and another process can get the number. It is younger than the file.
+static std::time_t uptime() { return 0; } // only needed for processes that may not be asked
+#endif
+
 static bool wrote(long pid, const fs::path &lock)
 {
-    boost::system::error_code ec;
-    const std::time_t         written = fs::last_write_time(lock, ec);
-    return alive(pid) && (ec || start_time(pid) <= written + 2);
+    boost::system::error_code  ec;
+    const std::time_t          at = fs::last_write_time(lock, ec);
+    std::optional<std::time_t> written;
+    if (!ec)
+        written = at;
+    return wrote_lock(look_at(pid, lock), written, std::time(nullptr), uptime());
 }
 
 std::vector<OpenProject> open_projects(const std::vector<std::string> &temp_folders)

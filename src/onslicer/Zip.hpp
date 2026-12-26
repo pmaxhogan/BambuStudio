@@ -55,6 +55,8 @@ struct ZipChanges
     std::map<std::string, std::string> replace; // must exist
     std::map<std::string, std::string> add;     // appended at the end; replaces an entry of the same name
     std::vector<std::string>           remove;
+
+    bool empty() const { return replace.empty() && add.empty() && remove.empty(); }
 };
 
 // Copies the archive to a new file. Entries that are not named in the changes keep their compressed bytes,

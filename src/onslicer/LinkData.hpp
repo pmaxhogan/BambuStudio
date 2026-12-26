@@ -6,7 +6,12 @@
 
 #include "libslic3r/onslicer/MeshFingerprint.hpp"
 
+#include <map>
+#include <set>
+
 namespace Onslicer {
+
+struct Part;
 
 extern const char *const ProjectIdName; // of the model metadata
 
@@ -31,8 +36,17 @@ public:
     {
         std::string guid, name;
     };
-    // Position in links, by a guid that is bound to it or else by the name of its mesh file. -1 = none.
-    int         find(const PartRef &part) const;
+    // Position in links: the one that was assigned, or by a guid that is bound to it, or else by the name of its mesh file.
+    // -1 = none.
+    int         find(const Part &part) const;
+    int         find_bound(const std::string &guid) const; // only by guid
+    // For a part of the project, which must stay where it is in memory. leave_out(): it has the name by chance, so find()
+    // does not go by the name for it. assign(): it belongs to this link.
+    void        leave_out(const Part &part);
+    bool        is_left_out(const Part &part) const;
+    void        assign(const Part &part, int link);
+    void        add_guid(int link, const std::string &guid); // of its part
+    bool        has_known_a_part(int link) const; // also one that is gone
     int         find_file(const std::string &mesh_file) const;
     int         find_key(const std::string &id_or_mesh_file) const; // as in the record of a cut
     int         count() const { return m_managed && m_data.contains("links") ? int(m_data.at("links").size()) : 0; }
@@ -43,6 +57,10 @@ public:
     std::string new_source_entry(int link) const; // where a new copy goes
     // For links that do not say where the copy is: what `before`, the link data in the project, says. True if any did.
     bool        inherit_source_entries(const LinkData &before);
+    // The caller does not have to know all fields of `bind`. An entry without `bind` gets all of it.
+    bool        inherit_binding(const LinkData &before);
+    // For links that are new to the project: until now it kept the mesh file under the name of the part. `entries` of the archive.
+    bool        adopt_source_entries(const LinkData &before, const std::vector<std::string> &entries);
 
     // `forget_revision`: nobody said which revision of the source the new mesh is.
     void set_applied(int link, const Json &fingerprint, const Slic3r::Vec3d &center, const std::string &source_entry, const std::string &by, bool forget_revision);
@@ -50,12 +68,17 @@ public:
     void restore(int link, const LinkData &before);
     void bind(int link, const std::vector<PartRef> &parts);
     void bind_pieces(int link, const Json &pieces);
+    // Pieces that have an older shape than the link says: a list of { guid, name }.
+    void        set_left(int link, const Json &pieces);
+    const Json &left(int link) const;
 
 private:
     Json &link(int i) { return m_data["links"][size_t(i)]; }
 
     Json m_data;
     bool m_managed = false;
+    std::set<const Part *>      m_left_out;
+    std::map<const Part *, int> m_assigned;
 };
 
 } // namespace Onslicer

@@ -69,6 +69,7 @@ struct FixturePart
     std::string          type      = "normal_part";
     std::string          triangle_attributes; // of the first triangle
     int                  shares_mesh_of = -1; // a part of the same object
+    bool                 has_source     = true; // not after a split in the app
 };
 
 struct FixtureObject
@@ -99,7 +100,7 @@ private:
     TempFolder m_folder;
 };
 
-// All that Bambu Studio needs to load a project, see check_settings(). Less makes its command line crash.
+// The print settings of a complete project, see check_settings().
 inline const char *settings_json()
 {
     return R"({"version":"02.09.02.62","name":"project_settings","from":"project","printer_settings_id":"Test Printer","print_settings_id":"Test Process","filament_settings_id":["Test Filament"],"filament_colour":["#00AE42"],"filament_type":["PLA"],)"
@@ -151,10 +152,11 @@ inline std::string make_project(const Folder &folder, const std::string &name, c
             }
             components += "    <component p:path=\"/" + entry + "\" objectid=\"" + std::to_string(ids.back()) + "\" transform=\"" + matrix_to_3mf(part.transform) + "\"/>\n";
             parts += "    <part id=\"" + std::to_string(ids.back()) + "\" subtype=\"" + part.type + "\" uuid=\"guid-" + object.name + "-" + std::to_string(ids.size() - 1) + "\">\n      <metadata key=\"name\" value=\"" + Onslicer::xml_escape(part.name) +
-                     "\"/>\n      <metadata key=\"matrix\" value=\"" + matrix_to_config(part.transform) + "\"/>\n      <metadata key=\"source_file\" value=\"" + Onslicer::xml_escape(part.name) +
+                     "\"/>\n      <metadata key=\"matrix\" value=\"" + matrix_to_config(part.transform) + "\"/>\n" +
+                     (!part.has_source ? "" : "      <metadata key=\"source_file\" value=\"" + Onslicer::xml_escape(part.name) +
                      "\"/>\n      <metadata key=\"source_object_id\" value=\"0\"/>\n      <metadata key=\"source_volume_id\" value=\"0\"/>\n      <metadata key=\"source_offset_x\" value=\"" + std::to_string(c.x() + offset_error.x()) +
-                     "\"/>\n      <metadata key=\"source_offset_y\" value=\"" + std::to_string(c.y() + offset_error.y()) + "\"/>\n      <metadata key=\"source_offset_z\" value=\"" + std::to_string(c.z() + offset_error.z()) +
-                     "\"/>\n      <metadata key=\"wall_loops\" value=\"5\"/>\n      <mesh_stat face_count=\"" + count + "\" edges_fixed=\"0\" degenerate_facets=\"0\" facets_removed=\"0\" facets_reversed=\"0\" backwards_edges=\"0\"/>\n    </part>\n";
+                     "\"/>\n      <metadata key=\"source_offset_y\" value=\"" + std::to_string(c.y() + offset_error.y()) + "\"/>\n      <metadata key=\"source_offset_z\" value=\"" + std::to_string(c.z() + offset_error.z()) + "\"/>\n") +
+                     "      <metadata key=\"wall_loops\" value=\"5\"/>\n      <mesh_stat face_count=\"" + count + "\" edges_fixed=\"0\" degenerate_facets=\"0\" facets_removed=\"0\" facets_reversed=\"0\" backwards_edges=\"0\"/>\n    </part>\n";
         }
         const std::string object_id = std::to_string(id++);
         resources += "  <object id=\"" + object_id + "\" type=\"model\">\n   <components>\n" + components + "   </components>\n  </object>\n";

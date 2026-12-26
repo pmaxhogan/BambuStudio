@@ -1,0 +1,389 @@
+// What may go wrong outside of the tool: a full disk, an end at any moment, odd names, broken files.
+#include "cli.hpp"
+
+#include "onslicer/Inspect.hpp"
+#include "onslicer/OpenProjects.hpp"
+#include "onslicer/Update.hpp"
+#include "onslicer/Verify.hpp"
+
+#include <boost/algorithm/string/replace.hpp>
+#include <boost/process/environment.hpp>
+#include <chrono>
+#include <ctime>
+#include <thread>
+#ifndef _WIN32
+#include <csignal>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#endif
+
+using namespace Fixtures;
+namespace fs = boost::filesystem;
+
+static std::string make(const Folder &folder, const std::string &name, std::map<std::string, std::string> extra = {})
+{
+    return make_project(folder, name, { { "bracket", { { "bracket.stl", bracket() } }, { place({ 40, 40, 5 }) } }, { "block", { { "block.stl", block({ 0, 0, 0 }, { 30, 20, 10 }) } }, { place({ 120, 120, 5 }) } } }, std::move(extra));
+}
+
+static UpdateOptions longer(const Folder &folder, float arm, const std::string &name = "bracket.stl")
+{
+    UpdateOptions options;
+    options.replacements = { { folder.stl(name, bracket(arm), "arm" + std::to_string(arm)), {} } };
+    return options;
+}
+
+static std::vector<std::string> names_in(const std::string &folder)
+{
+    std::vector<std::string> out;
+    if (fs::exists(folder))
+        for (fs::directory_iterator it(folder), end; it != end; ++it)
+            out.push_back(it->path().filename().string());
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+// Changes one entry of a project by hand.
+static void edit(const std::string &project, const std::string &entry, const std::function<void(std::string &)> &change)
+{
+    ZipChanges changes;
+    {
+        const ZipReader zip(project);
+        std::string     text = zip.read(entry);
+        change(text);
+        changes.replace[entry] = text;
+        rewrite_zip(zip, project + ".new", changes);
+    }
+    fs::rename(project + ".new", project);
+}
+
+TEST_CASE("An empty guid names no part", "[onslicer][safety]")
+{
+    const Folder      folder;
+    const std::string project = make(folder, "p.3mf");
+    // As an app writes it that does not know the guids of parts yet.
+    edit(project, "Metadata/model_settings.config", [](std::string &text) {
+        for (size_t at; (at = text.find(" uuid=\"")) != std::string::npos;)
+            text.erase(at, text.find('"', at + 7) + 1 - at);
+    });
+    const Json seen = inspect(project, {});
+    for (const Json &object : seen["objects"])
+        REQUIRE(object["parts"][0]["guid"] == "");
+    const std::string before = read_file(project), mesh = folder.stl("bracket.stl", bracket(48));
+    for (const char *option : { "--part", "--old-part" }) {
+        const Run result = run({ "update", project, option, "guid:=" + mesh }, folder);
+        CHECK(result.code == 2);
+        CHECK(result.json["code"] == "usage");
+    }
+    UpdateOptions options;
+    options.replacements = { { mesh, "guid:" } };
+    CHECK_THROWS_WITH(update(project, options), Catch::Contains("has no part for"));
+    CHECK(read_file(project) == before);
+
+    // The way for a part without a guid.
+    const Json &object = seen["objects"][0];
+    const Run   result = run({ "update", project, "--dry-run", "--part", "part:" + std::to_string(object["id"].get<int>()) + "/0=" + mesh }, folder);
+    INFO(result.json.dump(1));
+    CHECK(result.json["status"] == "planned");
+    REQUIRE(result.json["parts"].size() == 1);
+    CHECK(result.json["parts"][0]["used_by"].size() == 1);
+}
+
+TEST_CASE("A name or a path can have an equals sign", "[onslicer][safety]")
+{
+    const Folder      folder;
+    const std::string project = make(folder, "p.3mf");
+    const std::string guid    = "guid:" + inspect(project, {})["objects"][0]["parts"][0]["guid"].get<std::string>();
+    const std::string mesh = folder.stl("bracket.stl", bracket(48), "size=20"), old = folder.stl("bracket.stl", bracket(), "old=1");
+    for (const std::string &part : { guid, std::string("bracket.stl") }) {
+        const Run result = run({ "update", project, "--dry-run", "--part", part + "=" + mesh, "--old-part", part + "=" + old }, folder);
+        INFO(result.json.dump(1));
+        CHECK(result.json["status"] == "planned");
+        CHECK(result.json["parts"][0]["old_center_from"] == "old mesh file");
+    }
+    const std::string odd = make_project(folder, "odd.3mf", { { "o", { { "a=b.stl", bracket() } }, { place({ 40, 40, 5 }) } } });
+    CHECK(run({ "update", odd, "--dry-run", "--part", "a=b.stl=" + mesh }, folder).json["status"] == "planned");
+}
+
+#ifndef _WIN32
+TEST_CASE("A backup that does not fit on the disk is not kept", "[onslicer][safety]")
+{
+    const Folder      folder;
+    const std::string project = folder.file("p.3mf"), finished = folder.file("finished"), backups = folder.file(".onslicer/backups");
+    write_file(project, std::string(100000, 'a'));
+    write_file(finished, "new");
+    const std::string hash = sha256(read_file(project));
+    // A limit for the size of a file stops a write in the middle, as a full disk does.
+    struct rlimit before;
+    REQUIRE(::getrlimit(RLIMIT_FSIZE, &before) == 0);
+    struct rlimit small = before;
+    small.rlim_cur      = 50000;
+    const auto handler  = std::signal(SIGXFSZ, SIG_IGN);
+    REQUIRE(::setrlimit(RLIMIT_FSIZE, &small) == 0);
+    std::string error;
+    try {
+        replace_project(finished, project, hash, {});
+    } catch (const Error &e) {
+        error = e.what();
+    }
+    ::setrlimit(RLIMIT_FSIZE, &before);
+    std::signal(SIGXFSZ, handler);
+    CHECK_THAT(error, Catch::Contains("cannot write"));
+    CHECK(names_in(backups).empty());
+    CHECK(sha256(read_file(project)) == hash);
+    CHECK(read_file(replace_project(finished, project, hash, {})) == std::string(100000, 'a'));
+}
+#endif
+
+TEST_CASE("Updates that fail do not push out the backups of others", "[onslicer][safety]")
+{
+    const Folder      folder;
+    const std::string project = make(folder, "p.3mf"), backups = folder.file(".onslicer/backups");
+    REQUIRE(update(project, longer(folder, 41))["status"] == "written");
+    const std::vector<std::string> good = names_in(backups);
+    REQUIRE(good.size() == 1);
+    UpdateOptions options  = longer(folder, 42);
+    options.before_replace = [] { throw Error("no"); };
+    for (int i = 0; i < 6; ++i)
+        CHECK_THROWS_AS(update(project, options), Error);
+    CHECK(names_in(backups) == good);
+}
+
+TEST_CASE("Projects with the same name can share a folder for backups", "[onslicer][safety]")
+{
+    const Folder      folder;
+    const std::string made = make(folder, "p.3mf"), a = folder.folder("a") + "/p.3mf", b = folder.folder("b") + "/p.3mf";
+    fs::copy_file(made, a);
+    fs::copy_file(made, b);
+    const auto change = [&](const std::string &project, float arm) {
+        UpdateOptions options       = longer(folder, arm);
+        options.backup_folder       = folder.file("shared");
+        options.policy.keep_backups = 1;
+        return update(project, options)["backup"].get<std::string>();
+    };
+    const std::string first = change(a, 41);
+    CHECK(read_file(first) == read_file(made));
+    std::string last;
+    for (int i = 0; i < 3; ++i)
+        CHECK(fs::exists(last = change(b, float(42 + i)))); // more than one in the same second, too
+    CHECK(fs::exists(first));
+    CHECK(fs::exists(last));
+    CHECK(names_in(folder.file("shared")).size() == 2);
+}
+
+TEST_CASE("A new project never takes the place of another file", "[onslicer][safety]")
+{
+    const Folder folder;
+    write_file(folder.file("finished"), "new");
+    write_file(folder.file("there"), "old");
+    CHECK_THROWS_WITH(place_new_project(folder.file("finished"), folder.file("there")), Catch::Contains("exists already"));
+    CHECK(read_file(folder.file("there")) == "old");
+    place_new_project(folder.file("finished"), folder.file("new"));
+    CHECK(read_file(folder.file("new")) == "new");
+    CHECK_FALSE(fs::exists(folder.file("finished")));
+}
+
+TEST_CASE("A process of another user has not opened the project", "[onslicer][safety]")
+{
+    const Folder      folder;
+    const std::string project = make(folder, "p.3mf"), session = folder.folder("tmp/bamboo_model/Mon_Jan_01/00_00_00#1#1");
+#ifdef _WIN32
+    write_file(session + "/lock.txt", "4"); // the system. What we may not ask is only sorted out by the last start of the PC.
+    fs::last_write_time(session + "/lock.txt", std::time(nullptr) - 365 * 24 * 3600);
+#else
+    write_file(session + "/lock.txt", "1");
+#endif
+    write_file(session + "/origin.txt", project);
+    CHECK(open_in(project, { folder.file("tmp") }).empty());
+}
+
+TEST_CASE("Which process a lock file belongs to", "[onslicer][safety]")
+{
+    const std::time_t now = 1000000, uptime = 5000, hour = 3600;
+    const auto        asked   = [](std::time_t started) { return LockProcess{ true, true, started, "" }; };
+    const auto        refused = [](const std::string &name) { return LockProcess{ true, false, 0, name }; };
+    CHECK_FALSE(wrote_lock({}, now, now, uptime));
+
+    CHECK(wrote_lock(asked(now - 100), now - 90, now, uptime));
+    CHECK_FALSE(wrote_lock(asked(now - 80), now - 90, now, uptime)); // it got the number later
+    CHECK(wrote_lock(asked(0), now - 90, now, uptime));
+    CHECK(wrote_lock(asked(now - 100), std::nullopt, now, uptime));
+    // The clock was set forward by an hour after the project was opened, ten minutes after the start of the computer.
+    CHECK(wrote_lock(asked(now - hour - 1000), now - hour - 990, now, 1600));
+
+    // One that does not answer. What is older than the start of the computer is not from a process that still runs.
+    CHECK_FALSE(wrote_lock(refused("bambu-studio.exe"), now - uptime - 100, now, uptime));
+    CHECK(wrote_lock(refused("bambu-studio.exe"), now - 90, now, uptime));
+    CHECK(wrote_lock(refused("Onslicer.exe"), now - 90, now, uptime));
+    CHECK(wrote_lock(refused(""), now - 90, now, uptime)); // nobody knows
+    CHECK_FALSE(wrote_lock(refused("csrss.exe"), now - 90, now, uptime));
+#ifdef _WIN32
+    CHECK_THAT(program_name(long(boost::this_process::get_id())), Catch::Contains("onslicer_project_tests"));
+    CHECK(program_name(4) == "System");
+    CHECK(program_name(3).empty()); // numbers are multiples of 4
+#endif
+}
+
+TEST_CASE("Files that would use up the memory are refused", "[onslicer][safety]")
+{
+    const Folder      folder;
+    const std::string project = make(folder, "p.3mf");
+    SECTION("an object that is a component of itself")
+    {
+        edit(project, "3D/3dmodel.model", [](std::string &text) {
+            const size_t at = text.find("<components>"), id = text.rfind("<object id=\"", at) + 12;
+            REQUIRE(at != std::string::npos);
+            std::string all;
+            for (int i = 0; i < 10; ++i)
+                all += "<component objectid=\"" + text.substr(id, text.find('"', id) - id) + "\"/>";
+            text.insert(at + 12, all);
+        });
+        CHECK_THROWS_WITH(Project(project), Catch::Contains("too many components"));
+    }
+    SECTION("an entry that says that it is much larger than it can be")
+    {
+        std::string  bytes = read_file(project);
+        const size_t at    = bytes.rfind(std::string("PK\x01\x02", 4), bytes.rfind("3D/3dmodel.model"));
+        REQUIRE(at != std::string::npos);
+        const std::string huge("\xF0\xFF\xFF\xFE", 4);
+        bytes.replace(at + 24, 4, huge); // the size of the unpacked entry in the directory of the archive
+        write_file(project, bytes);
+        CHECK_THROWS_WITH(Project(project), Catch::Contains("damaged"));
+    }
+}
+
+TEST_CASE("The project keeps one mesh file when its name changes in upper and lower case", "[onslicer][safety]")
+{
+    const Folder      folder;
+    const std::string project = make(folder, "p.3mf");
+    int               arm     = 41;
+    for (const char *name : { "bracket.stl", "Bracket.STL", "bracket.stl" }) {
+        const Json result = update(project, longer(folder, float(arm), name));
+        INFO(result.dump(1));
+        REQUIRE(result["status"] == "written");
+        if (arm > 41)
+            CHECK(result["parts"][0]["old_center_from"] == "mesh file in the project");
+        ++arm;
+        std::vector<std::string> kept;
+        const Project            now(project);
+        for (const std::string &entry : now.zip().names())
+            if (entry.rfind("Auxiliaries/Onshape/src/", 0) == 0)
+                kept.push_back(entry);
+        REQUIRE(kept.size() == 1);
+        CHECK(now.zip().read(kept.front()) == read_file(folder.file("arm" + std::to_string(float(arm - 1)) + "/" + name)));
+    }
+}
+
+TEST_CASE("What a run left that was ended from outside is removed after a day", "[onslicer][safety]")
+{
+    const Folder      folder;
+    const std::string project = make(folder, "p.3mf"), temp = folder.folder("temp"), backups = folder.folder(".onslicer/backups");
+    const OtherTemp   other(temp);
+    const std::time_t old  = std::time(nullptr) - 2 * 24 * 3600;
+    const auto        file = [&](const std::string &path, bool is_old) {
+        write_file(path, "x");
+        if (is_old)
+            fs::last_write_time(path, old);
+        return path;
+    };
+    const std::vector<std::string> gone = { file(folder.file(".p.0123abcd.onslicer-tmp"), true), file(backups + "/p.20200101T000000Z-00.tmp", true) };
+    const std::vector<std::string> kept = { file(folder.file(".p.0123abce.onslicer-tmp"), false), file(folder.file(".q.0123abcd.onslicer-tmp"), true), file(folder.file(".p.x.0123abcd.onslicer-tmp"), true),
+                                            file(backups + "/p.20200101T000000Z-01.tmp", false), file(backups + "/p.20200101T000000Z-02.3mf", true) };
+    const std::string old_folder = folder.folder("temp/onslicer-0123-4567-89ab-cdef"), new_folder = folder.folder("temp/onslicer-0123-4567-89ab-cdee"), other_folder = folder.folder("temp/onslicer-mine");
+    write_file(old_folder + "/x", "x");
+    fs::last_write_time(old_folder, old);
+    fs::last_write_time(other_folder, old);
+    REQUIRE(update(project, longer(folder, 41))["status"] == "written");
+    for (const std::string &path : gone)
+        CHECK_FALSE(fs::exists(path));
+    for (const std::string &path : kept) {
+        INFO(path);
+        CHECK(fs::exists(path));
+    }
+    CHECK_FALSE(fs::exists(old_folder));
+    CHECK(fs::exists(new_folder));
+    CHECK(fs::exists(other_folder));
+}
+
+TEST_CASE("A run that is ended at any moment leaves the old project or the new one", "[onslicer][safety]")
+{
+    const Folder    folder;
+    const OtherTemp temp(folder.folder("temp")); // such runs leave something there
+    std::string     noise; // does not get smaller in the archive, so that writing takes a while
+    for (unsigned i = 0, x = 1; i < 6000000; ++i, x = x * 1664525u + 1013904223u)
+        noise += char(x >> 24);
+    const std::string project = make(folder, "p.3mf", { { "Auxiliaries/Others/noise.bin", noise } }), backups = folder.file(".onslicer/backups");
+    const std::string mesh = folder.stl("bracket.stl", bracket(48)), before = read_file(project), old = sha256(before);
+    const auto        start = [&] {
+#ifdef _WIN32
+        const std::vector<std::wstring> args{ L"update", boost::nowide::widen(project), L"--mesh", boost::nowide::widen(mesh), L"--temp-dir", boost::nowide::widen(folder.folder("tmp")) };
+        return boost::process::child(boost::nowide::widen(ONSLICER_CLI), boost::process::args(args), boost::process::std_out > boost::process::null);
+#else
+        const std::vector<std::string> args{ "update", project, "--mesh", mesh, "--temp-dir", folder.folder("tmp") };
+        return boost::process::child(ONSLICER_CLI, boost::process::args(args), boost::process::std_out > boost::process::null);
+#endif
+    };
+    using Clock = std::chrono::steady_clock;
+    const auto began = Clock::now();
+    {
+        boost::process::child child = start();
+        child.wait();
+        REQUIRE(child.exit_code() == 0);
+    }
+    const auto        whole = Clock::now() - began;
+    const std::string done  = read_file(project);
+    REQUIRE(done != before);
+    // The time stamps of the entries differ between two runs, but not the size or the content.
+    int              ended_before = 0;
+    constexpr int    Tries        = 30;
+    for (int i = 0; i < Tries; ++i) {
+        fs::remove_all(backups);
+        write_file(project, before);
+        boost::process::child child = start();
+        std::this_thread::sleep_for(whole * (Tries / 2 + i) / Tries); // most is written in the second half
+        std::error_code ec;
+        child.terminate(ec);
+        child.wait(ec);
+        if (sha256(read_file(project)) == old)
+            ++ended_before;
+        else {
+            const Json seen = inspect(project, {});
+            CHECK(seen["objects"].size() == 2);
+            CHECK(Project(project).zip().read("Auxiliaries/Others/noise.bin") == noise);
+            CHECK_NOTHROW(LoadedProject(project));
+            REQUIRE(names_in(backups).size() == 1); // the way back
+        }
+        for (const std::string &name : names_in(backups))
+            if (name.size() > 4 && name.substr(name.size() - 4) == ".3mf")
+                CHECK(sha256(read_file(backups + "/" + name)) == old);
+    }
+    WARN("ended before the project was replaced: " << ended_before << " of " << Tries);
+}
+
+#ifndef _WIN32
+TEST_CASE("A run ends with the program that started it", "[onslicer][safety]")
+{
+    const Folder      folder;
+    const std::string project = make(folder, "p.3mf"), links = folder.file("pipe");
+    const OtherTemp   temp(folder.folder("temp"));
+    REQUIRE(::mkfifo(links.c_str(), 0600) == 0); // reading it takes until somebody writes to it
+    const auto is_ended = [&](const std::string &options) {
+        boost::process::ipstream out;
+        boost::process::child    parent("/bin/sh", "-c", "\"$0\" update \"$1\" " + options + " --link-data \"$2\" > /dev/null 2>&1 & echo $!; sleep 1", ONSLICER_CLI, project, links, boost::process::std_out > out);
+        long                     pid = 0;
+        out >> pid;
+        REQUIRE(pid > 1);
+        CHECK(::kill(pid_t(pid), 0) == 0);
+        parent.wait();
+        for (int i = 0; i < 20 && ::kill(pid_t(pid), 0) == 0; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        const bool out_of_the_way = ::kill(pid_t(pid), 0) != 0;
+        if (!out_of_the_way)
+            ::kill(pid_t(pid), SIGKILL);
+        return out_of_the_way;
+    };
+    CHECK(is_ended("--parent-pid $$"));
+    CHECK_FALSE(is_ended(""));
+    CHECK(run({ "inspect", project, "--parent-pid", "x" }, folder).code == 2);
+    CHECK(run({ "inspect", project, "--parent-pid", std::to_string(::getpid()) }, folder).code == 0);
+}
+#endif
