@@ -12,6 +12,7 @@
 
 #ifndef _WIN32
 #include <csignal>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -389,5 +390,37 @@ TEST_CASE("The engine ends when the app is killed, even with another child of th
     CHECK(gone);
     ::close(report[0]);
     ::close(report[1]);
+}
+#endif
+
+#ifndef _WIN32
+TEST_CASE("The engine goes on when the app has no free file number", "[engine]")
+{
+    Fixture    fixture;
+    EngineHost host(fixture.config("ok"), fixture.callback());
+    host.start();
+    const EngineStatus status = fixture.wait(EngineStatus::Running);
+    REQUIRE(get(status, "/api/health", status.token) == 200);
+
+    rlimit before;
+    REQUIRE(::getrlimit(RLIMIT_NOFILE, &before) == 0);
+    rlimit none = before;
+    none.rlim_cur = 0; // what is open stays open
+    REQUIRE(::setrlimit(RLIMIT_NOFILE, &none) == 0);
+    int  code = -1;
+    bool threw = false;
+    try {
+        code = get(status, "/api/health", status.token);
+    } catch (const std::exception &) {
+        threw = true;
+    }
+    host.set_project("/tmp/p.3mf", false, true, {}); // its thread sends this now
+    std::this_thread::sleep_for(milliseconds(300));
+    const bool restored = ::setrlimit(RLIMIT_NOFILE, &before) == 0;
+    REQUIRE(restored);
+    CHECK_FALSE(threw);
+    CHECK(code == 0);
+    CHECK(host.status().state == EngineStatus::Running);
+    CHECK(get(status, "/api/health", status.token) == 200);
 }
 #endif

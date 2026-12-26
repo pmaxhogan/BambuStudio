@@ -4,10 +4,12 @@
 #include <boost/beast/core.hpp>
 #include <boost/beast/http.hpp>
 
+#include "PlainLog.hpp"
+
 namespace Onslicer {
 
-int local_http(unsigned short port, const std::string &method, const std::string &target, const std::string &token,
-               const std::string &json_body, std::chrono::milliseconds timeout, std::string &reply, const std::string &challenge)
+static int request_to(unsigned short port, const std::string &method, const std::string &target, const std::string &token,
+                      const std::string &json_body, std::chrono::milliseconds timeout, std::string &reply, const std::string &challenge)
 {
     namespace beast = boost::beast;
     namespace http  = beast::http;
@@ -50,6 +52,17 @@ int local_http(unsigned short port, const std::string &method, const std::string
         return 0;
     reply = response.body();
     return int(response.result_int());
+}
+
+int local_http(unsigned short port, const std::string &method, const std::string &target, const std::string &token,
+               const std::string &json_body, std::chrono::milliseconds timeout, std::string &reply, const std::string &challenge)
+{
+    try {
+        return request_to(port, method, target, token, json_body, timeout, reply, challenge);
+    } catch (const std::exception &problem) {
+        plain_log("no request to the engine: " + std::string(problem.what()));
+        return 0;
+    }
 }
 
 } // namespace Onslicer
