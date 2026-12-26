@@ -152,6 +152,38 @@ TEST_CASE("A split part that moved in its file is no question", "[onslicer][spli
     CHECK(same_box(boxes(project)[1], before[1]));
 }
 
+TEST_CASE("A split part that moved in its file and got longer at one end stays where it is", "[onslicer][split]")
+{
+    // Towers on a base, and a small block next to them; all of it moved.
+    const auto file = [](float dx, float longer) {
+        indexed_triangle_set towers = block(Vec3f(dx - longer, 0, 0), Vec3f(40 + dx, 40, 5));
+        for (int i = 0; i < 9; ++i) {
+            const Vec3f low(dx + 2.f + 13.f * float(i % 3), 2.f + 13.f * float(i / 3), 5);
+            its_merge(towers, block(low, low + Vec3f(10, 10, 20)));
+        }
+        return all_of({ towers, block(Vec3f(4 + dx, 60, 0), Vec3f(31 + dx, 75, 8)) });
+    };
+    const float              longer = GENERATE(0.f, 1.f, 2.2f);
+    const Folder             folder;
+    const std::string        project = make_split_project(folder, How::Parts, File, file(0, 0)), out = folder.file("out.3mf");
+    const auto               before  = boxes(project);
+    std::vector<std::string> args    = { "update", project, "--output", out };
+    for (const auto &replacement : by_guid(project, folder.stl(File, file(4, longer))).replacements)
+        args.insert(args.end(), { "--part", replacement.part + "=" + replacement.mesh_file });
+    const Run result = run(args, folder);
+    INFO("longer by " << longer);
+    INFO(result.json.dump(1));
+    CHECK(result.code == 0);
+    REQUIRE(result.json["status"] == "written");
+    const auto after = boxes(out);
+    REQUIRE(after.size() == before.size());
+    for (size_t i = 0; i < after.size(); ++i) {
+        INFO("part " << i);
+        CHECK(after[i].max.x() == Approx(before[i].max.x()).margin(1e-3));
+        CHECK(after[i].min.x() == Approx(before[i].min.x() - (before[i].size().z() < 5.5 ? longer : 0.f)).margin(1e-3));
+    }
+}
+
 TEST_CASE("A split part that got thicker on both sides keeps its middle", "[onslicer][split]")
 {
     const Folder      folder;

@@ -1,5 +1,6 @@
 #include <catch2/catch.hpp>
 
+#include "cli.hpp"
 #include "fixtures.hpp"
 
 #include "onslicer/Centers.hpp"
@@ -433,6 +434,101 @@ TEST_CASE("A part that moved in its file, changed a little, or both, lands at th
         }
         REQUIRE(result["status"] == "written");
         same_place(Loaded(options.output).world(0, 0, 0, after, now), was.world(0, 0, 0, before, corner) + (answer == "follow" ? by : Vec3f(0, 0, 0)).cast<double>());
+    }
+}
+
+TEST_CASE("A part that moved in its file and got longer or shorter at one end is asked about", "[onslicer][update]")
+{
+    // Nine towers on a base. The base begins earlier than the move alone would say, or ends earlier.
+    const auto towers = [](const Vec3f &at, float at_start, float at_end) {
+        indexed_triangle_set out = block(at + Vec3f(-at_start, 0, 0), at + Vec3f(40 + at_end, 40, 5));
+        for (int i = 0; i < 9; ++i) {
+            const Vec3f low = at + Vec3f(2.f + 13.f * float(i % 3), 2.f + 13.f * float(i / 3), 5);
+            its_merge(out, block(low, low + Vec3f(10, 10, 20)));
+        }
+        return out;
+    };
+    struct Row { float by, at_start, at_end; };
+    const Row row = GENERATE(Row{ 2, 1.1f, 0 }, Row{ 2, 0, -1.1f }, Row{ 4, 1, 0 }, Row{ 4, 2.2f, 0 }, Row{ 4, 8, 0 }, Row{ 4, 0, 4 }, Row{ 7, 3.8f, 0 },
+                             Row{ 7, 0, -3.8f }, Row{ 10, 5.4f, 0 }, Row{ 20, 10.8f, 0 }, Row{ 50, 27, 0 });
+    INFO("by " << row.by << ", longer by " << row.at_start << " and " << row.at_end);
+    const Vec3f       at(3, 5, 7), by(row.by, 0, 0);
+    const Folder      folder;
+    const auto        before = towers(at, 0, 0), after = towers(at + by, row.at_start, row.at_end);
+    const std::string project = make_project(folder, "p.3mf", { { "towers", { { "towers.stl", before } }, { on_bed(before, place({ 60, 60, 0 })) } } });
+    const std::string mesh = folder.stl("towers.stl", after), old = folder.stl("towers.stl", before, "old");
+    const Loaded      was(project);
+    const Vec3d       tower = (at + Vec3f(2, 2, 25)).cast<double>();
+    for (const std::string answer : { "", "stay", "follow" }) {
+        INFO("answer " << answer);
+        const std::string        out  = folder.file("out" + answer + ".3mf");
+        std::vector<std::string> args = { "update", project, "--mesh", mesh, "--old-mesh", old, "--output", out };
+        if (!answer.empty())
+            args.insert(args.end(), { "--when-moved", answer });
+        const Run result = run(args, folder);
+        INFO(result.json.dump(1));
+        CHECK(found(result.json, "moved-in-file"));
+        if (answer.empty()) {
+            CHECK(result.code == 4);
+            CHECK(result.json["status"] == "needs-decision");
+            CHECK((result.json.contains("decision") && result.json["decision"]["about"] == "moved"));
+            CHECK_FALSE(boost::filesystem::exists(out));
+            continue;
+        }
+        CHECK(result.code == 0);
+        CHECK(result.json["status"] == "written");
+        if (result.json["status"] == "written")
+            same_place(Loaded(out).world(0, 0, 0, after, tower + by.cast<double>()), was.world(0, 0, 0, before, tower) + (answer == "follow" ? by : Vec3f(0, 0, 0)).cast<double>());
+    }
+}
+
+TEST_CASE("The towers say whether a part with another base moved", "[onslicer][update]")
+{
+    // High towers on a thin plate: nearly all of the surface is theirs.
+    const auto part = [](float left, float right, float towers, float high) {
+        indexed_triangle_set out = block({ left, 0, 0 }, { right, 40, 3 });
+        for (int i = 0; i < 8; ++i) {
+            const Vec3f low(towers + 15.f + 20.f * float(i % 4), 6.f + 18.f * float(i / 4), 3);
+            its_merge(out, block(low, low + Vec3f(8, 8, high)));
+        }
+        return out;
+    };
+    struct Row { bool moved; float high; };
+    const auto [moved, high] = GENERATE(Row{ false, 40 }, Row{ false, 60 }, Row{ true, 60 });
+    const bool        by_name = GENERATE(true, false);
+    const float       by      = moved ? 10.f : 0.f;
+    const Folder      folder;
+    // The towers moved with the right end and the left end stayed, or they stayed and both ends of the base went the same way.
+    const auto        before = part(0, 100, 0, high), after = part(moved ? 0.f : 10.f, 110, by, high);
+    const std::string project = make_project(folder, "p.3mf", { { "plate", { { "plate.stl", before } }, { on_bed(before, place({ 60, 60, 0 })) } } });
+    const std::string mesh = folder.stl("plate.stl", after), old = folder.stl("plate.stl", before, "old");
+    const std::string guid = Project(project).objects()[0].parts[0].uuid;
+    const Loaded      was(project);
+    const Vec3d       tower(15, 6, 3 + high), now = tower + Vec3d(by, 0, 0);
+    INFO("moved " << moved << ", by name " << by_name << ", height " << high);
+    for (const std::string answer : { "", "stay", "follow" }) {
+        INFO("answer " << answer);
+        const std::string        out  = folder.file("out" + answer + ".3mf");
+        std::vector<std::string> args = { "update", project, "--output", out };
+        if (by_name)
+            args.insert(args.end(), { "--mesh", mesh, "--old-mesh", old });
+        else
+            args.insert(args.end(), { "--part", "guid:" + guid + "=" + mesh, "--old-part", "guid:" + guid + "=" + old });
+        if (!answer.empty())
+            args.insert(args.end(), { "--when-moved", answer });
+        const Run result = run(args, folder);
+        INFO(result.json.dump(1));
+        CHECK(found(result.json, "moved-in-file") == moved);
+        if (moved && answer.empty()) {
+            CHECK(result.code == 4);
+            CHECK(result.json["status"] == "needs-decision");
+            CHECK_FALSE(boost::filesystem::exists(out));
+            continue;
+        }
+        CHECK(result.code == 0);
+        CHECK(result.json["status"] == "written");
+        if (result.json["status"] == "written")
+            same_place(Loaded(out).world(0, 0, 0, after, now), was.world(0, 0, 0, before, tower) + Vec3d(answer == "follow" ? by : 0., 0, 0));
     }
 }
 
