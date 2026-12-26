@@ -154,7 +154,7 @@ Each part gets its own body of the new file.
 
 ### Without a record (4)
 
-The official app records nothing. Its parts have only a name like "x.stl_2" and no source file. `inspect` shows them with `split_from`.
+A project that was split without a record has parts with only a name like "x.stl_2" and no source file. `inspect` shows them with `split_from`.
 The old mesh file proves which body each part is, and from then on they are parts with a record. `update` takes it
 
 - from `--old-part` or `--old-mesh`, when one of the parts is in that file as one of several bodies,
@@ -387,9 +387,10 @@ repeat. The first line that fits counts (6):
 | has another mesh, or there is none to compare with, and `bind` has a guid or a piece: the link has known a part before | undecided |
 | the link never knew a part | belongs to the link |
 
-The app has the same rule, but it does not ask: undecided parts belong to the link there. An update leaves other parts alone, also with
-`--mesh`, and names each one in a finding `same-name-not-linked`, unless it has the new shape already. It asks about undecided ones, see
-`--same-name`; one that has the new shape already is bound without a question. The size, the turn and the mirroring that a copy got on the plate do not count. Pieces of a cut
+The app has nearly the same rule, but it does not ask: undecided parts belong to the link there, and when the project has no bound part
+and no recorded piece, so does every part with the name. An update leaves other parts alone, also with `--mesh`, and names each one in a
+finding `same-name-not-linked`, unless it has the new shape already. It asks about undecided ones, see `--same-name`; one that has the
+new shape already is bound without a question. The size, the turn and the mirroring that a copy got on the plate do not count. Pieces of a cut
 without a record go by the name alone.
 
 | `links[].state` | Meaning |
