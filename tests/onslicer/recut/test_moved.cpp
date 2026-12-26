@@ -122,8 +122,10 @@ TEST_CASE("Moved or grown, on given files", "[recut][moved_files]")
             const auto e     = found ? CR::move_evidence(old, now, *found) : CR::MoveEvidence();
             // What the rule makes of it.
             const auto asked = CR::frame_shift(old, now, rule);
-            std::printf("%s file %zu facets %zu axis %d value %.2f found %d right %d stayed %.3f landed %.3f ends %d asked %d right %d\n", kind, i, old.indices.size(), axis, value, int(bool(found)),
-                        int(found && (*found - want).norm() < 0.06), e.stayed, e.landed, int(e.ends_moved), int(bool(asked)), int(asked && (*asked - want).norm() < 0.03));
+            // And of a part that was not cut: it follows without a question.
+            const auto uncut = CR::compare_source(old, now, rule).moved;
+            std::printf("%s file %zu facets %zu axis %d value %.2f found %d right %d stayed %.3f landed %.3f ends %d asked %d right %d by %.2f size %.1f wrong %.2f uncut %d off %.2f\n", kind, i, old.indices.size(), axis, value, int(bool(found)),
+                        int(found && (*found - want).norm() < 0.06), e.stayed, e.landed, int(e.ends_moved), int(bool(asked)), int(asked && (*asked - want).norm() < 0.03), asked ? asked->norm() : 0., size.norm(), asked ? (*asked - want).norm() : 0., int(bool(uncut)), uncut ? (*uncut - want).norm() : 0.);
         };
         for (int axis = 0; axis < 3; ++axis) {
             for (double by : { 0.1, 0.5, 1., 2., 3., 5., 10. })

@@ -247,13 +247,14 @@ void Planner::plan_file(const std::string &name, const indexed_triangle_set &giv
 
     // Each solid has its own way to the new file: the same file can have been imported twice, before and after a move. Some
     // bodies of a file say little about the whole, so they go with a solid that they lie on, or else together.
-    struct Group { indexed_triangle_set old; std::vector<int> solids; bool there { false }, whole { true }, stayed { false }; std::optional<Vec3d> moved, grew; };
+    struct Group { indexed_triangle_set old; std::vector<int> solids; bool there { false }, whole { true }, stayed { false }, cut { false }, sure { false }; std::optional<Vec3d> moved, grew; };
     std::vector<Group> groups;
     const std::string  file_id = content_id(file);
     auto               add     = [&](std::vector<Group>::iterator to, int i, const indexed_triangle_set *old) {
         if (old)
             its_merge(to->old, *old);
         to->solids.push_back(i);
+        to->cut |= was_cut(i);
         to->there |= journal.solids[i].versions[current_version(i)].id == file_id;
     };
     auto stored = [&](int i) { return mesh_of(journal.solids[i].versions[current_version(i)]); };
@@ -297,19 +298,26 @@ void Planner::plan_file(const std::string &name, const indexed_triangle_set &giv
     const std::vector<indexed_triangle_set> bodies = groups.size() > by_whole ? split_solid(file) : std::vector<indexed_triangle_set>();
     for (Group &g : groups)
         if (!g.there)
-            g.moved = frame_shift(g.old, file, options, &g.grew, g.whole ? nullptr : &bodies);
+            g.moved = frame_shift(g.old, file, options, &g.grew, g.whole ? nullptr : &bodies, &g.sure);
 
     for (int i : solids) {
         const Solid &       solid = journal.solids[i];
         const int           at    = current_version(i);
         const SolidVersion &last  = solid.versions[at];
         const auto          group = std::find_if(groups.begin(), groups.end(), [i](const Group &g) { return std::count(g.solids.begin(), g.solids.end(), i) > 0; });
-        const std::optional<Vec3d> moved = group == groups.end() ? std::nullopt : group->moved, grew = group == groups.end() ? std::nullopt : group->grew;
+        const bool           cut = was_cut(i);
+        std::optional<Vec3d> moved, grew;
+        if (group != groups.end()) {
+            moved = group->moved;
+            grew  = group->grew;
+            // Nobody is asked about a part that was not cut. It goes with a cut one of its file, or it has to be sure.
+            if (moved && !cut && !group->sure && !(group->cut && options.moved_part == MovedPart::FollowPart))
+                std::swap(moved, grew);
+        }
         SolidPlan           next;
         next.solid  = i;
         next.moved  = moved;
         next.follow = last.follow;
-        const bool cut = was_cut(i);
         if (moved && (options.moved_part == MovedPart::FollowPart || !cut))
             next.follow += *moved;
 
@@ -334,6 +342,11 @@ void Planner::plan_file(const std::string &name, const indexed_triangle_set &giv
                 }
                 next.mesh     = std::move(picked.solid);
                 next.changed  = 1. - surface_agreement(old, next.mesh, options.surface_distance);
+                // While only the user knows whether it moved or grew, it is as much the same part as the better one says.
+                if (moved && !group->sure) {
+                    next.fit     = std::max(next.fit, source_fit(*stored, next.mesh, options.fit_distance));
+                    next.changed = std::min(next.changed, 1. - surface_agreement(*stored, next.mesh, options.surface_distance));
+                }
                 next.size_old = used_bounding_box(old).size();
                 next.size_new = used_bounding_box(next.mesh).size();
                 // A split tells about each body.
@@ -1022,7 +1035,10 @@ SourceChange compare_source(const indexed_triangle_set &old_file, const indexed_
         out.unchanged = true;
         return out;
     }
-    out.moved                      = frame_shift(was, is, options, &out.grew);
+    bool sure                      = false;
+    out.moved                      = frame_shift(was, is, options, &out.grew, nullptr, &sure);
+    if (out.moved && !sure) // as in Planner::plan_file()
+        std::swap(out.moved, out.grew);
     const indexed_triangle_set old = translated(was, out.moved.value_or(Vec3d::Zero()));
     out.fit                        = source_fit(old, is, options.fit_distance);
     out.changed                    = 1. - surface_agreement(old, is, options.surface_distance);
