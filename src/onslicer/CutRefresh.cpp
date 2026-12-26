@@ -373,18 +373,6 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
     for (const auto &[file, answer] : answers.same_parts)
         if (std::none_of(plan.findings.begin(), plan.findings.end(), [&, &file = file](const Recut::Finding &f) { return f.reason == Recut::Reason::BodyReplaced && file_of_solid(f) == file; }))
             throw Error("there is no question whether a new body is the same part for " + file);
-    // One cannot be cut again without the other. The app says the same.
-    std::set<std::string> with_other;
-    for (const Recut::PiecePlan &piece : plan.pieces)
-        for (const ModelObject *object : model.objects)
-            for (const ModelVolume *volume : object->volumes)
-                if (const std::string &file = recipe.journal.solids.at(size_t(piece.solid)).file; volume->id() == piece.volume_id && answers.is_other && answers.is_other(file, volume->part_guid()) && with_other.insert(file).second) {
-                    findings.add("cut-with-another-part", "a part with the same name that is not the linked one was cut or split together with it, so the linked one cannot be updated alone; delete the pieces of both and add the new file",
-                                 Json{ { "file", file }, { "piece", object->name }, { "part", volume->name } });
-                    out.refused = true;
-                }
-    if (out.refused)
-        return out;
     out.solids = summaries(plan);
     {
         for (const Recut::Finding &f : plan.findings) {
