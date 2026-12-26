@@ -137,7 +137,7 @@ ConnectorCheck check_connector(const ConnectorDef &c, const Op &op, bool upper, 
     return check;
 }
 
-MoveEvidence move_evidence(const indexed_triangle_set &old_source, const indexed_triangle_set &new_source, const Vec3d &shift, const Options &options)
+MoveEvidence move_evidence(const indexed_triangle_set &old_source, const indexed_triangle_set &new_source, const Vec3d &shift, const Options &options, const std::optional<BoundingBoxf3> &new_box)
 {
     auto normal = [](const indexed_triangle_set &its, const stl_triangle_vertex_indices &f) {
         const Vec3d a = its.vertices[f[0]].cast<double>(), b = its.vertices[f[1]].cast<double>(), c = its.vertices[f[2]].cast<double>();
@@ -146,12 +146,18 @@ MoveEvidence move_evidence(const indexed_triangle_set &old_source, const indexed
     MoveEvidence out;
     if (old_source.indices.empty() || new_source.indices.empty() || shift.norm() == 0.)
         return out;
-    const BoundingBoxf3 was = used_bounding_box(old_source), is = used_bounding_box(new_source);
+    const BoundingBoxf3 was = used_bounding_box(old_source), is = new_box ? *new_box : used_bounding_box(new_source);
+    bool one_stayed = false;
     for (int axis = 0; axis < 3; ++axis) {
         const double low = is.min[axis] - was.min[axis], high = is.max[axis] - was.max[axis], by = shift[axis];
+        if (std::abs(by) <= options.moved_distance)
+            continue;
         // The same way as the shift, at both ends.
-        out.ends_moved |= std::abs(by) > options.moved_distance && low * by > 0. && high * by > 0. && std::min(std::abs(low), std::abs(high)) > 0.5 * std::abs(by);
+        const bool went = low * by > 0. && high * by > 0. && std::min(std::abs(low), std::abs(high)) > 0.5 * std::abs(by);
+        out.ends_moved |= went;
+        one_stayed |= !went;
     }
+    out.all_moved = out.ends_moved && !one_stayed;
     const Vec3d      along = shift.normalized();
     const Tree       tree  = build_tree(new_source);
     constexpr size_t N     = 2000;
@@ -199,8 +205,10 @@ MoveEvidence move_evidence(const indexed_triangle_set &old_source, const indexed
     return out;
 }
 
-std::optional<Vec3d> frame_shift(const indexed_triangle_set &old_source, const indexed_triangle_set &new_source, const Options &options, std::optional<Vec3d> *grew)
+std::optional<Vec3d> frame_shift(const indexed_triangle_set &old_source, const indexed_triangle_set &new_source, const Options &options, std::optional<Vec3d> *grew, const std::vector<indexed_triangle_set> *bodies, bool *sure)
 {
+    if (sure)
+        *sure = false;
     constexpr double Cell = 0.02; // mm
     if (old_source.indices.empty() || new_source.indices.empty())
         return {};
@@ -208,7 +216,19 @@ std::optional<Vec3d> frame_shift(const indexed_triangle_set &old_source, const i
     // The usual case: all of the part is where it was. Most of it is not enough: a flat part that slides in its own plane
     // has nearly all of its surface on itself. Its rim is too small for the samples, so the size has a say, too.
     const double        stayed = agreement(Vec3d::Zero());
-    const BoundingBoxf3 was = used_bounding_box(old_source), is = used_bounding_box(new_source);
+    // The old solid can be some bodies of a file. Then only those count that it lies on.
+    std::vector<size_t> here;
+    auto                box_at = [&](const Vec3d &by, std::vector<size_t> &which) {
+        BoundingBoxf3              box;
+        const indexed_triangle_set there = translated(old_source, by);
+        for (size_t i = 0; i < bodies->size(); ++i)
+            if (surface_agreement((*bodies)[i], there, options.moved_distance) >= options.body_min_agreement) {
+                box.merge(used_bounding_box((*bodies)[i]));
+                which.push_back(i);
+            }
+        return which.empty() ? used_bounding_box(new_source) : box;
+    };
+    const BoundingBoxf3 was = used_bounding_box(old_source), is = bodies ? box_at(Vec3d::Zero(), here) : used_bounding_box(new_source);
     if (stayed >= 1. && close_abs(was.min, is.min, options.moved_distance) && close_abs(was.max, is.max, options.moved_distance))
         return {};
     // Old vertices, drawn by the area around them: a finely tessellated hole must not outvote the rest of the part.
@@ -263,7 +283,7 @@ std::optional<Vec3d> frame_shift(const indexed_triangle_set &old_source, const i
             shift = by;
         }
     }
-    if (best <= options.moved_min_agreement || best < stayed)
+    if (best <= std::min(options.moved_min_agreement, options.moved_min_share) || best < stayed)
         return {};
     // The votes are counted in cells. A plane that follows the part may lie on a face of it, so that is not enough: the
     // vertices that were not edited have the shift. The median, as an edit can bring another vertex close.
@@ -287,13 +307,29 @@ std::optional<Vec3d> frame_shift(const indexed_triangle_set &old_source, const i
     // the faces across the move have to be where it brings them, or else the whole surface.
     const bool clear = best > stayed + options.moved_min_gain;
     // Walls along the shift lie on the new part with and without it, so the faces across the shift decide. When a part
-    // got thicker, its top face and what stands on it go up, but the bottom stays, or goes the other way: it grew, it
-    // did not move. In a regular pattern that moved by its pitch, many faces seem to have stayed, but both ends moved.
-    const MoveEvidence evidence = move_evidence(old_source, new_source, shift, options);
-    if (clear ? (evidence.ends_moved ? evidence.landed >= options.moved_min_landed : evidence.stayed <= options.moved_max_stayed && evidence.landed >= options.moved_clear_landed) :
-                evidence.ends_moved && (evidence.landed >= options.moved_clear_landed || best >= 1.))
+    // got thicker, its top face and what stands on it go up, but the bottom stays: it grew, it did not move. When the
+    // bottom goes the other way, nothing can tell, see Options::moved_clear_landed. In a regular pattern that moved by
+    // its pitch, many faces seem to have stayed, but both ends moved.
+    std::optional<BoundingBoxf3> box;
+    std::vector<size_t>          there;
+    if (bodies)
+        box = box_at(shift, there);
+    const MoveEvidence evidence = move_evidence(old_source, new_source, shift, options, box);
+    // An equal body beside a part that stayed is none that it moved to: then a body that it lay on is not one of those after
+    // the move. Other bodies alone say nothing: a small one can be off its old place when a large one still lies on it.
+    if (evidence.stayed > options.moved_max_stayed && !std::includes(there.begin(), there.end(), here.begin(), here.end()))
+        return {};
+    if (sure)
+        *sure = evidence.all_moved && best > options.moved_min_agreement && (clear || evidence.landed >= options.moved_sure_landed || best >= 1.);
+    // On a thin plate that got thicker on both sides, only one of the two large faces is where a move brings it.
+    const bool off = evidence.stayed <= options.moved_max_stayed;
+    if (best <= options.moved_min_agreement && !off)
+        return {};
+    if ((off && evidence.landed >= options.moved_clear_landed) ||
+        (evidence.ends_moved && (clear ? evidence.landed >= options.moved_min_landed : evidence.landed >= options.moved_clear_landed || best >= 1.)))
         return exact(shift);
-    if (grew && clear)
+    // A flat part that got longer at one end lies on the new one best where it was, so this is not said of it.
+    if (grew && (clear || evidence.ends_moved))
         *grew = shift;
     return {};
 }

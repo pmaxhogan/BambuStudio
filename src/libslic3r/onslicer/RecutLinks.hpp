@@ -6,12 +6,13 @@
 //   links[].id, links[].mesh_file
 //   links[].bind.guids          the parts in one piece, by ModelVolume::part_guid()
 //   links[].bind.pieces[].guid  the pieces of recorded cuts
+//   links[].bind.<other>        kept as it is, also when a new entry takes the place of the old one and does not have it
 //   links[].applied.cad_center  center of the mesh in its file
 //   links[].applied.src_entry   the mesh file, "Auxiliaries/Onshape/src/<link id>.stl", the only one of this link. Undo
 //                               keeps the older ones, see RecutStore.hpp.
 // No GUI types, so that tests reach all of it.
 
-#include "Recut.hpp"
+#include "RecutReload.hpp"
 
 #include <functional>
 #include <optional>
@@ -26,24 +27,61 @@ namespace Slic3r { namespace Recut {
 extern const char *const LinkSchema;         // "schema" in link.json
 extern const char *const LinkSources;        // the folder of src_entry, below Auxiliaries
 
-// Nothing when there is no file.
-std::optional<std::string> read_link_file(Model &model);
+// Nothing when there is no file. An empty text when it cannot be opened or is too long; `readable` is false then.
+std::optional<std::string> read_link_file(Model &model, bool *readable = nullptr);
 // Without a text the file is removed. False when it cannot be written.
 bool                       write_link_file(Model &model, const std::optional<std::string> &text);
+
+// links[].bind.not_this has the guids of parts of which somebody said that they are not the part of the link, though they
+// have its name. After a cut or split the new pieces of such a part are added. True when the text changed.
+bool carry_not_this(std::string &link_data, const std::vector<RecordResult> &records);
+// Before that: when `before` has such a part, its file gets a name in the record that no other source has, "a.stl~2".
+void name_apart(CutSources &sources, const ModelObject &before, const std::string &link_data, const Journal &journal);
+// The same for "Reload from disk" and "Replace with STL" on a part in one piece: they put a new volume without a guid in the
+// place of the old one. Make one before, after everything that adds or deletes other volumes, and call carry() after it.
+// True when `link_data` changed.
+class PartsInPlace
+{
+public:
+    explicit PartsInPlace(const Model &model);
+    bool replaced(const Model &model) const; // is any other volume in one of the places?
+    bool carry(const Model &model, std::string &link_data) const;
+
+private:
+    struct Place { ObjectID object; size_t index; ObjectID volume; std::string guid; };
+    std::vector<Place> m_places;
+};
+
+// For "Reload from disk", which finds a file by its name beside the project. The mesh of a link can be there, too. When
+// `path` is that and one of `parts` does not belong to the link: the name of the linked part, for a question. A part whose
+// link is only known by the name of the file belongs to it.
+std::optional<std::string> linked_part_of_file(const Model &model, const Journal &journal, const std::string &link_data, const std::string &project_file, const std::string &path,
+                                               const std::vector<const ModelVolume *> &parts, const std::string &auxiliaries = {});
 
 struct LinkedVolume
 {
     size_t object { 0 }, volume { 0 };       // indices in the model
     bool   piece { false };                  // of a recorded cut
 };
+// Never a part that is in links[].bind.not_this.
 // First by guid, then by the name of the mesh file: a cut in the program gives new guids. While a bound part is left, one
 // with a guid of its own needs more than the name: the mesh of a bound part, or of the file that the project keeps for the
 // link. `auxiliaries`: folder of the project's auxiliary files, for that file; may be empty.
 std::vector<LinkedVolume> find_link(const Model &model, const Journal &journal, const std::string &link_data, const std::string &link, const std::string &auxiliaries = {});
 
 // The ids of the links that an update could do nothing for, because their part is not in the project. Parts that somebody
-// split without a record are there. Empty when the links cannot be read. May read mesh files of the project.
+// split without a record are there, whatever their names, if the project keeps their mesh file. Empty when the links cannot be read. May read mesh files of the project.
 std::vector<std::string> links_without_part(const Model &model, const Journal &journal, const std::string &link_data, const std::string &auxiliaries, const Options &options = {});
+
+// The links of the project as they are now, also after undo and redo. It can be asked again and again: what takes long is
+// remembered, see RecutRemember.hpp. Everything else is looked up each time.
+struct LinkState
+{
+    bool                     readable { true }; // false: link.json is there and cannot be read now, or is too long. The rest is empty then.
+    std::string              links;             // the text of link.json; empty: none
+    std::vector<std::string> without_part;      // ids, see links_without_part()
+};
+LinkState link_state(Model &model, const Journal &journal, const Options &options = {});
 
 // Puts the entry, the JSON text for links[], in place of the one with the same id or adds it, and binds it to the parts
 // of these objects that come from its mesh file. `link_data` may be empty; the project gets `project_id` then. False
@@ -93,6 +131,9 @@ constexpr const char *CutReadingUndecided = "cut-reading-undecided";
 // The same: a body of the part is gone and another one is new, but not where the old one was, see Reason::BodyReplaced.
 // Only LinkUpdate::body_is_same makes them one part. The app asks for it when it gets WhenUnsure::Apply.
 constexpr const char *BodyUndecided = "cut-body-replaced";
+// Refused: in the same cut or split was a part of the same name that is not this one, see links[].bind.not_this, and one
+// cannot be made again without the other.
+constexpr const char *CutWithAnother = "cut-with-another-part";
 
 struct LinkResult
 {

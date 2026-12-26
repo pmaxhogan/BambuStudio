@@ -62,15 +62,42 @@ TEST_CASE("A part that grew did not move", "[recut][moved]")
     const auto pitch = CR::frame_shift(towers, moved(towers, { 13., 0., 0. }));
     REQUIRE(pitch);
     CHECK((*pitch - Vec3d(13., 0., 0.)).norm() < 0.03);
-    // Thicker to both sides.
+    // Thicker to both sides, or moved and longer at one end: the user is asked about both, unless the option says that
+    // such a part grew.
+    CR::Options grew;
+    grew.moved_clear_landed = 0.8;
     for (double t : { 0.5, 1., 4. }) {
         INFO("both sides by " << t);
-        CHECK_FALSE(CR::frame_shift(plate(0.), moved(plate(2. * t), { 0., 0., -t })));
+        const indexed_triangle_set thicker = moved(plate(2. * t), { 0., 0., -t });
+        CHECK(CR::frame_shift(plate(0.), thicker));
+        CHECK_FALSE(CR::frame_shift(plate(0.), thicker, grew));
+        const indexed_triangle_set longer = moved(grown(plate(0.), 2, 0.5, 2.), { 0., 0., t });
+        CHECK(CR::frame_shift(plate(0.), longer));
     }
     // Moved and edited: still found.
     const auto both = CR::frame_shift(plate(0.), moved(plate(0.) + box({ 50., 30., 10. }, { 58., 38., 30. }), { 0., 0., 12. }));
     REQUIRE(both);
     CHECK((*both - Vec3d(0., 0., 12.)).norm() < 0.03);
+}
+
+TEST_CASE("A thin plate that got thicker or longer on both sides is asked about", "[recut][moved][flat]")
+{
+    // It could as well have moved, and got thicker or longer on one side.
+    const auto plate = [](const Vec3d &from, const Vec3d &to) { return box(from, to); };
+    const Vec3d size = GENERATE(Vec3d(40., 30., 4.), Vec3d(100., 100., 2.), Vec3d(200., 60., 3.), Vec3d(30., 20., 15.));
+    const indexed_triangle_set old = plate(Vec3d::Zero(), size);
+    for (int axis = 0; axis < 3; ++axis)
+        for (const double by : { 0.5, 1., 3. }) {
+            const Vec3d d = by * Vec3d::Unit(axis);
+            INFO(size.transpose() << ", axis " << axis << ", by " << by);
+            CHECK(CR::frame_shift(old, plate(-d, size + d)));
+            const auto moved_on = CR::frame_shift(old, plate(5. * d, size + 7. * d)); // moved, and longer
+            CHECK(moved_on);
+            // On one side only: the other side is where it was.
+            CHECK_FALSE(CR::frame_shift(old, plate(Vec3d::Zero(), size + 2. * d)));
+            CHECK_FALSE(CR::frame_shift(old, plate(-2. * d, size)));
+            CHECK_FALSE(CR::frame_shift(old, plate(Vec3d::Zero(), size - 0.2 * d)));
+        }
 }
 
 // Optional: RECUT_STLS is a folder with STL files, searched with its subfolders. Prints numbers, no names.
@@ -93,6 +120,11 @@ TEST_CASE("Moved or grown, on given files", "[recut][moved_files]")
     CR::Options search; // without the rule, to see what it has to decide
     search.moved_max_stayed = 1.;
     search.moved_min_landed = 0.;
+    CR::Options rule;
+    if (const char *landed = std::getenv("RECUT_CLEAR_LANDED")) // to compare another Options::moved_clear_landed
+        rule.moved_clear_landed = std::atof(landed);
+    if (const char *share = std::getenv("RECUT_MIN_SHARE")) // and Options::moved_min_share
+        rule.moved_min_share = std::atof(share);
     for (size_t i = size_t(which); i < files.size(); i += size_t(of)) {
         TriangleMesh mesh;
         if (!mesh.ReadSTLFile(files[i].c_str()))
@@ -111,9 +143,11 @@ TEST_CASE("Moved or grown, on given files", "[recut][moved_files]")
             const auto found = CR::frame_shift(old, now, search);
             const auto e     = found ? CR::move_evidence(old, now, *found) : CR::MoveEvidence();
             // What the rule makes of it.
-            const auto asked = CR::frame_shift(old, now);
-            std::printf("%s file %zu facets %zu axis %d value %.2f found %d right %d stayed %.3f landed %.3f ends %d asked %d right %d\n", kind, i, old.indices.size(), axis, value, int(bool(found)),
-                        int(found && (*found - want).norm() < 0.06), e.stayed, e.landed, int(e.ends_moved), int(bool(asked)), int(asked && (*asked - want).norm() < 0.03));
+            const auto asked = CR::frame_shift(old, now, rule);
+            // And of a part that was not cut: it follows without a question.
+            const auto uncut = CR::compare_source(old, now, rule).moved;
+            std::printf("%s file %zu facets %zu axis %d value %.2f found %d right %d stayed %.3f landed %.3f ends %d asked %d right %d by %.2f size %.1f wrong %.2f uncut %d off %.2f\n", kind, i, old.indices.size(), axis, value, int(bool(found)),
+                        int(found && (*found - want).norm() < 0.06), e.stayed, e.landed, int(e.ends_moved), int(bool(asked)), int(asked && (*asked - want).norm() < 0.03), asked ? asked->norm() : 0., size.norm(), asked ? (*asked - want).norm() : 0., int(bool(uncut)), uncut ? (*uncut - want).norm() : 0.);
         };
         for (int axis = 0; axis < 3; ++axis) {
             for (double by : { 0.1, 0.5, 1., 2., 3., 5., 10. })
