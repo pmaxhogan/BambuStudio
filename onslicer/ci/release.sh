@@ -95,7 +95,8 @@ guard() {
     return 4
   fi
   [ "$rc" = 0 ] || return 1
-  later=$(git -c core.quotePath=false diff --name-only --no-renames "$SHA" "$head" |
+  # An update of the actions does not count: the app in this build is the same.
+  later=$(python3 "$(dirname "$0")/updates.py" other-changes "$SHA" "$head" |
     python3 "$(dirname "$0")/needs-build.py") || return 1
   if [ -n "$later" ]; then
     echo "onslicer has a later commit that gets its own build."

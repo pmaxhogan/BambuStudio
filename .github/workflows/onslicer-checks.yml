@@ -80,7 +80,9 @@ jobs:
         run: onslicer/ci/check-deps.py
       - name: The release and sync scripts do what FORK.md says
         if: success() || failure()
-        run: python3 onslicer/ci/tests/test_release_ci.py
+        run: |
+          python3 onslicer/ci/tests/test_release_ci.py
+          python3 onslicer/ci/tests/test_updates.py
 
   build:
     name: ${{ matrix.name }}

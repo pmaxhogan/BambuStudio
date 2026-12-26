@@ -23,7 +23,7 @@ set -euo pipefail
 
 # One try per hour, so about 48 hours. GitHub allows 50 re-runs of a run.
 MAX_ATTEMPTS=48
-MAX_ATTEMPTS_OTHER=6 # other branches than onslicer
+MAX_ATTEMPTS_OTHER=6 # other branches than onslicer and Dependabot's
 WAIT_MINUTES=55
 # What a newer run replaces: the one of the same branch, but tests by hand do not replace a
 # full build (their titles are set in the workflows). The sync: per target, also in the title.
@@ -32,6 +32,10 @@ KEY='def key: if (.path | endswith("onslicer-sync-upstream.yml")) or
   (.display_title | test("^(Tests only, by hand|Quick look at )"))
   then [.head_branch, .display_title] else [.head_branch] end;'
 repo=$GITHUB_REPOSITORY
+# Pull requests are not repeated, except Dependabot's (the id of its account): nobody watches
+# those, and onslicer-merge-updates.yml waits for them.
+RUNS='[.workflow_runs[] | select(.event != "pull_request" or (.actor.id == 49699333 and
+  (.head_branch | startswith("dependabot/")) and .head_repository.full_name == "'$repo'"))]'
 
 # Names of the jobs that never got a runner.
 lost_jobs() {
@@ -67,7 +71,7 @@ cmd_failed() {
 # Is run $3 of workflow $1 on branch $2 still the newest one of its kind?
 is_newest() {
   [ "$(gh api "repos/$repo/actions/workflows/$1/runs?branch=$2&per_page=50" --jq "$KEY
-    [.workflow_runs[] | select(.event != \"pull_request\")] | (map(select(.id == $3))[0] | key) as \$mine |
+    $RUNS | (map(select(.id == $3))[0] | key) as \$mine |
     map(select(key == \$mine)) | max_by(.id).id")" = "$3" ]
 }
 
@@ -76,7 +80,7 @@ is_newest() {
 BOOKKEEPING='^(Waiting for a runner\\?|Tracking issue|Mirror master)'
 real_failures() { cmd_failed "$1" "$2" | jq -r --arg skip "$BOOKKEEPING" 'select(.name | test($skip) | not) | .name'; }
 
-cap_for() { if [ "$1" = onslicer ]; then echo "$MAX_ATTEMPTS"; else echo "$MAX_ATTEMPTS_OTHER"; fi; }
+cap_for() { if [[ $1 == onslicer || $1 == dependabot/* ]]; then echo "$MAX_ATTEMPTS"; else echo "$MAX_ATTEMPTS_OTHER"; fi; }
 
 cmd_state() {
   local run=$1 attempt=$2 lost facts branch since cap
@@ -131,8 +135,7 @@ cmd_retry() {
   local workflow runs id attempt branch conclusion sha lost
   for workflow in onslicer-ci.yml onslicer-branch-checks.yml onslicer-sync-upstream.yml; do
     # Only the newest run of each kind. An older one was replaced by it.
-    runs=$(gh api "repos/$repo/actions/workflows/$workflow/runs?per_page=100" --jq "$KEY"'
-      [.workflow_runs[] | select(.event != "pull_request")] | group_by(key) |
+    runs=$(gh api "repos/$repo/actions/workflows/$workflow/runs?per_page=100" --jq "$KEY $RUNS"' | group_by(key) |
       map(max_by(.id)) | .[] | select(.status == "completed" and .conclusion != "success") |
       "\(.id) \(.run_attempt) \(.head_branch) \(.conclusion) \(.head_sha)"')
     while read -r id attempt branch conclusion sha; do

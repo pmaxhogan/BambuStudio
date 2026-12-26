@@ -86,6 +86,14 @@ if rest[0] == "api":
         if not public:
             fail("gh: Not Found (HTTP 404)")
         answer({"tag_name": public[-1]["tag"]}, jq)
+    elif parts[:1] == ["pulls"]:
+        answer(state["pulls"][0] if parts[1:] else state["pulls"], jq)
+    elif parts[:1] in (["commits"], ["compare"]):
+        # With owner and name: the same tag can be another commit in another repository.
+        name = "/".join(url.split("/")[1:3] + parts)
+        if name not in state["answers"]:
+            fail("gh: Not Found (HTTP 404)")
+        answer(state["answers"][name], jq)
     elif parts[:1] == ["statuses"]:
         state["statuses"].insert(0, dict([f.split("=", 1) for f in opts["-f"]], sha=parts[1]))
     elif parts[:1] == ["branches"]:

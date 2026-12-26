@@ -43,6 +43,7 @@ Upstream cuts release tags on branches that are not all merged back to `master`
 | `onslicer-sync-upstream.yml` | daily, by hand | See "Upstream sync". |
 | `onslicer-macos-intel.yml` | push to `onslicer` that changes the engine code | Fills the Intel deps cache that the branch checks use. |
 | `onslicer-retry-lost-runner.yml` | after a run | See below. |
+| `onslicer-merge-updates.yml` | after the full checks, daily | Merges updates of the actions, see "Updates of the actions". |
 | `onslicer-review-upstream.yml` | by hand | Publishes a release that waited, see "New upstream code". |
 
 GitHub takes a workflow from the pushed branch, so a work branch gets its checks only after it merged `onslicer`.
@@ -65,7 +66,7 @@ These parts switch on when their files exist: `onslicer/app/ci/build-helper.sh` 
 
 GitHub often has no macOS arm64 runner free and then drops the job after about 15 minutes.
 The run then starts `onslicer-retry-lost-runner.yml`, which waits about an hour and starts such jobs again, up to 48
-times on `onslicer` (6 on other branches, and only for the newest commit there). It repeats nothing when another job
+times on `onslicer` and for Dependabot's pull requests (6 on other branches, and only for the newest commit there). It repeats nothing when another job
 really failed. To try at once, start that workflow by hand. A build that runs into its time limit makes the run red;
 GitHub alone would only call it cancelled. It also has an hourly schedule, but GitHub can run schedules of a fork many
 hours late. Finished jobs keep their results. The summary of the run says since when it is waiting. A green Intel job
@@ -73,13 +74,42 @@ says nothing about arm64; the sync and the releases need the arm64 one.
 
 CMake is pinned in `.github/actions/onslicer-toolchain`; the reasons are in that file.
 
+### Updates of the actions
+
+Dependabot looks every Monday for new versions of the pinned actions, and leaves each one alone for its first 14 days. The
+full checks run in its pull request. `onslicer-merge-updates.yml` then pushes exactly the tested commit to `onslicer`, if
+all of this is true (`onslicer/ci/updates.py`):
+
+- Dependabot opened the pull request, from a branch of this repository, with one commit on top of the present `onslicer`.
+- Only versions in the fork's own workflow files changed: the same action, from `actions` or `microsoft`, a higher minor or
+  patch version, and the commit that the action's repository has for that version.
+- "Fork files and hooks", macOS arm64, Windows x64 and the dry run of the release each ended in success. Skipped is not enough.
+- Nobody merges at the moment: `merge-staging` and `merge-staging-wip` have nothing that `onslicer` lacks, there is no
+  `onslicer-sync/*` branch, and the newest build of `onslicer` ended green.
+
+Else it waits, and the summary of the run says why. A major update always waits for a person. Not covered: an update also
+changes workflows that no pull request runs (sync, retry, review, branch checks, publishing). A fault there shows at their
+next run. And nobody reads the new version of an action before it runs here.
+
+A merged update gets a full build like every push, but its release stays a draft, also when `ONSLICER_PUBLISH` is `yes`: the
+app is the same, so nobody has to install it. It can still go public in two ways, both started by a person: a full build by
+hand, and the approval of a release that waits, which takes the newest draft (see "New upstream code"). Nothing deletes old
+drafts. For no build at all, set `AFTER_MERGE` in `onslicer/ci/updates.py` to `success`.
+
+It is off until the repository variable `ONSLICER_AUTOMERGE` is exactly `yes`; before that it only says what it would do. It
+also needs `SYNC_TOKEN`, see below. So `gh variable list` shows that one name while it is on, and `ONSLICER_PUBLISH` only
+after the owner has set it.
+
+Whoever merges into `onslicer` by hand: push to `merge-staging-wip` first, then check that `onslicer` is an ancestor of it.
+A forced update of `onslicer` always names the commit that it replaces: `--force-with-lease=onslicer:<sha>`.
+
 ## Releases
 
 Every green build of `onslicer` is published as `onslicer-v<upstream version>-b<build>`, always with both zips and
 `onslicer-update.json`, the manifest for the in-app updater:
 <https://github.com/pmaxhogan/BambuStudio/releases/latest/download/onslicer-update.json>. A push that replaces a
 running build cancels it, so only the newest commit is released. No release is made, not even a draft, when the commit is
-not on `onslicer`, when `onslicer` has a later commit that gets its own build, or when a later build is public already.
+not on `onslicer`, when `onslicer` has a later commit that gets its own build (updates of the actions do not count), or when a later build is public already.
 Releases wait for each other. When GitHub does not answer a question, nothing is released and the job is red; repeat it.
 
 In two cases the script expects such a build and GitHub starts none: a later push with `[skip ci]` in a commit message, and
@@ -178,7 +208,7 @@ for one of these it stops at the issue, which lists the commands to run.
 ### Testing the scripts
 
 `python3 onslicer/ci/tests/test_release_ci.py` runs the release, approval, sync and retry scripts against a stand-in for
-`gh`. The job "Fork files and hooks" does it too.
+`gh`, and `test_updates.py` beside it the rules for updates of the actions. The job "Fork files and hooks" does it too.
 
 ### Testing the sync
 

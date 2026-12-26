@@ -14,6 +14,7 @@ on:
       - "!.github/workflows/onslicer-retry-lost-runner.yml"
       - "!.github/workflows/onslicer-macos-intel.yml"
       - "!.github/workflows/onslicer-branch-checks.yml"
+      - "!.github/workflows/onslicer-merge-updates.yml"
       - "!onslicer/ci/**"
       # These are part of the build. The last matching pattern wins.
       - "onslicer/ci/build-*.sh"
@@ -41,15 +42,17 @@ concurrency:
 
 jobs:
   # The sync builds and publishes its merge commits itself. When it pushes with
-  # SYNC_TOKEN, that push starts this workflow for a commit that is already tested.
+  # SYNC_TOKEN, that push starts this workflow for a commit that is already tested. For
+  # updates of the actions, onslicer/ci/updates.py says whether to skip or to make a draft.
   gate:
-    name: Already tested by the sync?
+    name: Already tested?
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       statuses: read
     outputs:
       skip: ${{ steps.run.outputs.skip }}
+      draft: ${{ steps.run.outputs.draft }}
     steps:
       - id: run
         env:
@@ -60,12 +63,13 @@ jobs:
             github.event.pull_request.head.repo.full_name == github.repository }}
         run: |
           skip="$SYNC_PR"
+          draft=false
           if [ "$GITHUB_EVENT_NAME" = push ]; then
-            state="$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/status" \
-              --jq '[.statuses[] | select(.context == "onslicer-sync/build")][0].state // empty')"
-            if [ "$state" = success ]; then skip=true; fi
+            states="$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/status" --jq '.statuses[] | "\(.context) \(.state)"')"
+            if grep -qxE "(onslicer-sync/build|onslicer-updates/tested) success" <<< "$states"; then skip=true; fi
+            if grep -qx "onslicer-updates/tested pending" <<< "$states"; then draft=true; fi
           fi
-          echo "skip=$skip" | tee -a "$GITHUB_OUTPUT"
+          printf 'skip=%s\ndraft=%s\n' "$skip" "$draft" | tee -a "$GITHUB_OUTPUT"
 
   checks:
     name: Checks
@@ -81,7 +85,7 @@ jobs:
     name: Waiting for a runner?
     needs: checks
     # Not always(): GitHub does not cancel such a job, and lost-runner.sh cancels the run.
-    # Not for pull requests: nothing repeats those.
+    # Not for pull requests: only Dependabot's are repeated, by the clock of the retry.
     if: >-
       !cancelled() && github.event_name != 'pull_request' &&
       needs.checks.result != 'success' && needs.checks.result != 'skipped'
@@ -102,7 +106,7 @@ jobs:
 
   release:
     name: Release
-    needs: checks
+    needs: [gate, checks]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/onslicer' && (github.event_name == 'push' || inputs.app)
     permissions:
       contents: write
@@ -112,3 +116,4 @@ jobs:
       ref: ${{ github.sha }}
       version: ${{ needs.checks.outputs.version }}
       build: ${{ needs.checks.outputs.build }}
+      draft: ${{ needs.gate.outputs.draft == 'true' }}

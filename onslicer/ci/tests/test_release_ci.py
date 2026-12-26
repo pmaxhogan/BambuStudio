@@ -379,7 +379,7 @@ class NeedsBuild(unittest.TestCase):
         names = {"src/a/b.cpp": 1, "deps/CMakeLists.txt": 1, "version.inc": 1, "FORK.md": 0, "src/x/README.md": 0,
                  "onslicer/ci/release.sh": 0, "onslicer/ci/tests/a.py": 0, "onslicer/ci/build-number.sh": 1,
                  "onslicer/ci/dlls.py": 1, "onslicer/ci/check-engine.sh": 1, "onslicer/app/a.ts": 1, ".github/workflows/onslicer-build.yml": 1,
-                 ".github/workflows/onslicer-branch-checks.yml": 0}
+                 ".github/workflows/onslicer-branch-checks.yml": 0, ".github/workflows/onslicer-merge-updates.yml": 0}
         run = subprocess.run(["python3", os.path.join(CI, "needs-build.py")], input="\n".join(names), text=True,
                              capture_output=True, check=True)
         self.assertEqual(run.stdout.split(), [name for name, built in names.items() if built])
@@ -486,7 +486,7 @@ class Approval(Case):
     def test_8_a_failed_download_in_the_search_does_not_take_an_approval_away(self):
         self.held()
         seen = self.list_id()
-        once = self.break_git("diff")
+        once = self.break_git(r"diff\ --no-renames")  # the search. The guard of release.sh uses --raw
         self.assertNotEqual(self.approve(seen), 0, self.output)
         self.assertFalse(os.path.exists(once))
         self.assertIn("could not fetch", self.output)

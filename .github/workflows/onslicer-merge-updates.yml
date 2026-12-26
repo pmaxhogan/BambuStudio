@@ -1,0 +1,56 @@
+name: onslicer merge updates
+
+# Merges Dependabot's updates of the pinned actions, when all checks passed on exactly that
+# commit and nothing but versions changed. The rules are in onslicer/ci/updates.py and FORK.md.
+#
+# SECURITY: the last step holds SYNC_TOKEN, which may push workflow files. So this job uses no
+# action, runs only the scripts of onslicer, and never checks out or runs anything from an
+# update. The events only wake it up: it takes nothing from them and looks for itself.
+# workflow_run and schedule always use the version of this file on the default branch.
+
+on:
+  workflow_run:
+    workflows: [onslicer CI]
+    types: [completed]
+  schedule:
+    - cron: "52 13 * * *" # for one that waited until a gate was open again
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: onslicer-merge-updates
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    name: Merge tested updates
+    if: github.ref == 'refs/heads/onslicer'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      statuses: write
+    steps:
+      - name: Get the scripts of onslicer
+        run: |
+          git clone --quiet --depth 1 --filter=blob:none --sparse --branch onslicer "https://github.com/$GITHUB_REPOSITORY.git" .
+          git sparse-checkout set onslicer/ci
+      - name: Look at the open pull requests
+        id: judge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AUTOMERGE: ${{ vars.ONSLICER_AUTOMERGE }}
+        run: python3 onslicer/ci/updates.py judge
+      # The owner's switch. Not set, or anything but yes: the step before only says what it would do.
+      - name: Merge
+        if: vars.ONSLICER_AUTOMERGE == 'yes' && steps.judge.outputs.sha != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SYNC_TOKEN: ${{ secrets.SYNC_TOKEN }}
+          SHA: ${{ steps.judge.outputs.sha }}
+          PR: ${{ steps.judge.outputs.pr }}
+          BRANCH: ${{ steps.judge.outputs.branch }}
+        run: python3 onslicer/ci/updates.py land
