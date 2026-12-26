@@ -16,6 +16,7 @@
 
 #include "onslicer/shell/Bridge.hpp"
 #include "onslicer/shell/EngineHost.hpp"
+#include "onslicer/shell/Trouble.hpp"
 #include "onslicer/shell/UpdateNotice.hpp"
 #include "onslicer/shell/WhileOpen.hpp"
 
@@ -67,8 +68,12 @@ private:
     void test_action(const std::string &id, const std::string &action);
     void test_log(const char *who, const std::string &text);
 
-    // Runs action on the main thread, or dropped when the window began to close before that.
-    void later(std::function<void()> action, std::function<void()> dropped = {});
+    // Runs action on the main thread, or dropped when the window began to close before that. failed: action threw. It is
+    // logged already; without failed, the user is told that something in the tab went wrong and the project is as before.
+    void later(std::function<void()> action, std::function<void()> dropped = {}, std::function<void(const std::string &why)> failed = {});
+    // For what wxWidgets calls directly.
+    void now(const char *what, const std::function<void()> &action, const std::function<void()> &failed = {});
+    void tell_trouble(const std::string &text);
 
     std::string                              m_test_script; // file name, empty in normal use
     std::shared_ptr<bool>                    m_alive = std::make_shared<bool>(true);
@@ -89,6 +94,7 @@ private:
     int                                      m_to_front = 0; // what the engine said last
     bool                                     m_page_ready    = false;
     std::string                              m_unread_links; // the link data that cannot be read, of which the user was told
+    ::Onslicer::ToldOnce                     m_tick_trouble;
     bool                                     m_window_up     = false; // the first tick of the timer has come
     // What the page was told last.
     std::string m_project_path;

@@ -21,6 +21,8 @@ add_library(onslicer_shell STATIC
     SettingsFolder.hpp
     TestScript.cpp
     TestScript.hpp
+    Trouble.cpp
+    Trouble.hpp
     UpdateNotice.cpp
     UpdateNotice.hpp
     UserAgent.cpp

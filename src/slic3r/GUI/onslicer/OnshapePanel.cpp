@@ -33,6 +33,7 @@
 #include "TemplateFile.hpp"
 #include "TestPicker.hpp"
 #include "WebCheckDialog.hpp"
+#include "onslicer/process/Guard.hpp"
 #include "onslicer/shell/LinkFile.hpp"
 #include "onslicer/shell/LocalHttp.hpp"
 #include "onslicer/shell/PlainLog.hpp"
@@ -43,6 +44,7 @@ namespace Slic3r { namespace GUI { namespace Onslicer {
 namespace fs = boost::filesystem;
 using ::Onslicer::EngineStatus;
 using ::Onslicer::HostMessage;
+using ::Onslicer::trouble_text;
 
 const char *const OnshapePanel::TITLE = "Onshape";
 
@@ -70,7 +72,7 @@ OnshapePanel::OnshapePanel(wxWindow *parent) : wxPanel(parent), m_timer(this)
     m_message_panel = new wxPanel(this);
     m_message       = new wxStaticText(m_message_panel, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxALIGN_CENTRE_HORIZONTAL);
     m_retry         = new wxButton(m_message_panel, wxID_ANY, _L("Try again"));
-    m_retry->Bind(wxEVT_BUTTON, [this](wxCommandEvent &) { start_engine(); });
+    m_retry->Bind(wxEVT_BUTTON, [this](wxCommandEvent &) { now("starting the engine", [this] { start_engine(); }); });
     auto *lines = new wxBoxSizer(wxVERTICAL);
     lines->AddStretchSpacer();
     lines->Add(m_message, 0, wxALIGN_CENTRE_HORIZONTAL | wxALL, FromDIP(12));
@@ -86,7 +88,15 @@ OnshapePanel::OnshapePanel(wxWindow *parent) : wxPanel(parent), m_timer(this)
         m_test_script = test_script();
 
     m_dark = wxGetApp().dark_mode();
-    Bind(wxEVT_TIMER, [this](wxTimerEvent &) { on_timer(); });
+    Bind(wxEVT_TIMER, [this](wxTimerEvent &) {
+        std::string why;
+        if (Slic3r::Onslicer::guarded("the look at the project", [this] { on_timer(); }, [&why](const std::string &problem) { why = problem; }))
+            m_tick_trouble.works();
+        else if (m_tick_trouble.is_new(why)) {
+            ::Onslicer::plain_log("the look at the project failed: " + why);
+            tell_trouble(into_u8(_L("The Onshape tab cannot read your project at the moment, so what it shows may be out of date. Your project was not changed.")));
+        }
+    });
     // The first tick comes when the main window is up. The engine is started there, so it does not slow the start.
     m_timer.Start(1000);
 }
@@ -103,14 +113,31 @@ OnshapePanel::~OnshapePanel()
     ::Onslicer::plain_log("the tab is closed");
 }
 
-void OnshapePanel::later(std::function<void()> action, std::function<void()> dropped)
+void OnshapePanel::later(std::function<void()> action, std::function<void()> dropped, std::function<void(const std::string &why)> failed)
 {
+    if (!failed)
+        failed = [this](const std::string &) { tell_trouble(trouble_text()); };
     wxGetApp().CallAfter(m_while_open.wrap(std::move(action), [dropped = std::move(dropped)] {
         ::Onslicer::plain_log("dropped, the window closes");
         if (dropped)
             dropped();
+    }, [failed = std::move(failed)](const std::string &why) {
+        ::Onslicer::plain_log("an action in the tab failed: " + why);
+        failed(why);
     }));
 }
+
+void OnshapePanel::now(const char *what, const std::function<void()> &action, const std::function<void()> &failed)
+{
+    Slic3r::Onslicer::guarded(what, action, [&](const std::string &why) {
+        ::Onslicer::plain_log(std::string(what) + " failed: " + why);
+        if (failed)
+            failed();
+        tell_trouble(trouble_text());
+    });
+}
+
+void OnshapePanel::tell_trouble(const std::string &text) { notify("error", {}, text); }
 
 void OnshapePanel::window_closes()
 {
@@ -182,12 +209,13 @@ void OnshapePanel::on_engine(const EngineStatus &status)
             }
             GetSizer()->Add(m_browser, 1, wxEXPAND);
             m_browser->Bind(wxEVT_WEBVIEW_NAVIGATING, &OnshapePanel::on_navigating, this);
-            m_browser->Bind(wxEVT_WEBVIEW_SCRIPT_MESSAGE_RECEIVED, &OnshapePanel::on_message, this);
-            m_browser->Bind(wxEVT_WEBVIEW_NEWWINDOW, [](wxWebViewEvent &event) {
-                const wxString target = event.GetURL();
+            m_browser->Bind(wxEVT_WEBVIEW_SCRIPT_MESSAGE_RECEIVED, [this](wxWebViewEvent &event) { now("reading a message of the page", [&event, this] { on_message(event); }); });
+            m_browser->Bind(wxEVT_WEBVIEW_NEWWINDOW, [this](wxWebViewEvent &event) {
                 event.Veto();
-                if (target.StartsWith("https://"))
-                    wxLaunchDefaultBrowser(target);
+                now("opening a page in the browser", [&event] {
+                    if (const wxString target = event.GetURL(); target.StartsWith("https://"))
+                        wxLaunchDefaultBrowser(target);
+                });
             });
         } else
             WebView::LoadUrl(m_browser, url);
@@ -272,12 +300,14 @@ void OnshapePanel::report_project(bool always)
 
 void OnshapePanel::on_navigating(wxWebViewEvent &event)
 {
-    const wxString url = event.GetURL();
-    if (::Onslicer::is_engine_page(into_u8(url), m_status.port) || url.StartsWith("about:"))
-        return;
-    event.Veto();
-    if (url.StartsWith("https://"))
-        wxLaunchDefaultBrowser(url);
+    now("opening a page", [&event, this] {
+        const wxString url = event.GetURL();
+        if (::Onslicer::is_engine_page(into_u8(url), m_status.port) || url.StartsWith("about:"))
+            return;
+        event.Veto();
+        if (url.StartsWith("https://"))
+            wxLaunchDefaultBrowser(url);
+    }, [&event] { event.Veto(); });
 }
 
 void OnshapePanel::on_message(wxWebViewEvent &event)
@@ -304,7 +334,10 @@ void OnshapePanel::on_message(wxWebViewEvent &event)
     if (message.type == HostMessage::AddParts || message.type == HostMessage::ReloadLinked)
         dropped = [this, id = message.id] { answer(id, false, WINDOW_CLOSES); };
     // Not from inside the web view's own event: an action may show a dialog or replace the page.
-    later([this, message] { handle(message); }, dropped);
+    later([this, message] { handle(message); }, dropped, [this, id = message.id, text = trouble_text(message.type)](const std::string &) {
+        tell_trouble(text);
+        answer(id, false, text);
+    });
 }
 
 void OnshapePanel::send(const nlohmann::json &message)
@@ -366,7 +399,10 @@ void OnshapePanel::handle(const HostMessage &message)
                 tell_engine(); // before the page hears of it and asks the engine
                 send(result);
                 report_project(false);
-            }, [refuse] { refuse(WINDOW_CLOSES); });
+            }, [refuse] { refuse(WINDOW_CLOSES); }, [this, refuse, text = trouble_text(message.type)](const std::string &) {
+                tell_trouble(text);
+                refuse(text);
+            });
         }
         break;
     case HostMessage::Notify: notify(message.level, message.title, message.text); break;

@@ -24,6 +24,7 @@ public:
     ~WebCheckDialog() override;
 
 private:
+    void safely(const std::function<void()> &action); // for what wxWidgets calls: when it fails, the check is over
     void begin();
     void on_page();
     void look();

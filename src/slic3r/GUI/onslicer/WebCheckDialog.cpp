@@ -11,7 +11,9 @@
 #include "slic3r/GUI/Widgets/WebView.hpp"
 
 #include "WebCookies.hpp"
+#include "onslicer/process/Guard.hpp"
 #include "onslicer/shell/Bridge.hpp"
+#include "onslicer/shell/PlainLog.hpp"
 
 namespace Slic3r { namespace GUI { namespace Onslicer {
 
@@ -36,18 +38,26 @@ WebCheckDialog::WebCheckDialog(wxWindow *parent, const std::string &url, const s
         m_browser->Bind(wxEVT_WEBVIEW_NEWWINDOW, [](wxWebViewEvent &event) { event.Veto(); });
         // The window stays on pages of Onshape. This event is for the page itself. NAVIGATING comes on macOS also for the
         // frames in it, with nothing to tell them apart, and the check may use frames of another site.
-        m_browser->Bind(wxEVT_WEBVIEW_NAVIGATED, [this](wxWebViewEvent &) { on_page(); });
+        m_browser->Bind(wxEVT_WEBVIEW_NAVIGATED, [this](wxWebViewEvent &) { safely([this] { on_page(); }); });
         // Only now is the web view there on Windows, and with it the cookies.
-        m_browser->Bind(wxEVT_WEBVIEW_LOADED, [this](wxWebViewEvent &) { begin(); });
+        m_browser->Bind(wxEVT_WEBVIEW_LOADED, [this](wxWebViewEvent &) { safely([this] { begin(); }); });
     }
     SetSizer(sizer);
     SetSize(FromDIP(wxSize(800, 700)));
     CentreOnParent();
 
-    Bind(wxEVT_CLOSE_WINDOW, [this](wxCloseEvent &) { finish({}); });
-    Bind(wxEVT_TIMER, [this](wxTimerEvent &) { look(); });
+    Bind(wxEVT_CLOSE_WINDOW, [this](wxCloseEvent &) { safely([this] { finish({}); }); });
+    Bind(wxEVT_TIMER, [this](wxTimerEvent &) { safely([this] { look(); }); });
 
     m_timer.Start(1000);
+}
+
+void WebCheckDialog::safely(const std::function<void()> &action)
+{
+    Slic3r::Onslicer::guarded("the window with the check", action, [this](const std::string &why) {
+        ::Onslicer::plain_log("the window with the check failed: " + why);
+        finish({});
+    });
 }
 
 // Loads the check, once the empty first page is there.
@@ -61,8 +71,10 @@ void WebCheckDialog::begin()
     delete_cookie(m_browser, m_cookie, SITE, [this, alive] {
         if (alive.expired() || m_browser == nullptr)
             return;
-        WebView::LoadUrl(m_browser, m_url);
-        m_loading = true;
+        safely([this] {
+            WebView::LoadUrl(m_browser, m_url);
+            m_loading = true;
+        });
     });
 }
 
@@ -78,10 +90,12 @@ void WebCheckDialog::on_page()
         wxGetApp().CallAfter([this, alive] {
             if (alive.expired())
                 return;
-            if (++m_strayed > 3)
-                finish({});
-            else
-                WebView::LoadUrl(m_browser, m_url);
+            safely([this] {
+                if (++m_strayed > 3)
+                    finish({});
+                else
+                    WebView::LoadUrl(m_browser, m_url);
+            });
         });
         return;
     }
@@ -101,7 +115,7 @@ void WebCheckDialog::look()
     std::weak_ptr<bool> alive = m_alive;
     read_cookie(m_browser, m_cookie, SITE, [this, alive](const std::string &value) {
         if (!alive.expired() && !value.empty())
-            finish(value);
+            safely([this, &value] { finish(value); });
     });
 }
 
@@ -110,8 +124,8 @@ void WebCheckDialog::finish(const std::string &value)
     if (!m_done)
         return;
     m_timer.Stop();
+    const std::string user_agent = m_browser == nullptr || value.empty() ? std::string() : into_u8(m_browser->GetUserAgent());
     const Done        done       = std::move(m_done);
-    const std::string user_agent = m_browser == nullptr ? std::string() : into_u8(m_browser->GetUserAgent());
     m_done          = nullptr;
     Hide();
     Destroy();

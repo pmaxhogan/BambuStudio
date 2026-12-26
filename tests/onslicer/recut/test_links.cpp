@@ -1650,6 +1650,30 @@ TEST_CASE("A second look at the links works nothing out again", "[recut][links][
     CHECK(look().work == 0);
 }
 
+TEST_CASE("A look at the links leaves the project as it is", "[recut][links][remember]")
+{
+    SplitElsewhere    s(SplitElsewhere::How::Objects);
+    const std::string kept = s.aux + "/" + CR::LinkSources + "/l_c.stl";
+    SECTION("a good project") {}
+    SECTION("the kept file is gone") { fs::remove(kept); }
+    SECTION("the kept file is broken") { boost::nowide::ofstream(kept, std::ios::binary | std::ios::trunc) << "solid no"; }
+    const auto all = [&] {
+        std::string text = CR::read_link_file(s.model).value_or("none");
+        for (const ModelObject *o : s.model.objects) {
+            text += "\n" + o->name + " " + std::to_string(o->id().id) + " " + std::to_string(o->timestamp()) + " " + std::to_string(o->instances.size());
+            for (const ModelVolume *v : o->volumes)
+                text += "\n  " + v->name + " " + std::to_string(v->id().id) + " " + std::to_string(size_t(v->mesh_ptr())) + " " + v->source.input_file + " " + v->part_guid();
+        }
+        for (auto entry = fs::recursive_directory_iterator(s.aux); entry != fs::recursive_directory_iterator(); ++entry)
+            text += "\n" + entry->path().string();
+        return text;
+    };
+    const std::string before = all();
+    CR::link_state(s.model, s.p.project.recipe.journal);
+    CR::link_state(s.model, s.p.project.recipe.journal);
+    CHECK(all() == before);
+}
+
 TEST_CASE("What is remembered of the links follows each change", "[recut][links][remember]")
 {
     SplitElsewhere     s(SplitElsewhere::How::Objects);

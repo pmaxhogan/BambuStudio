@@ -3,6 +3,7 @@
 
 #include <functional>
 #include <memory>
+#include <string>
 
 namespace Onslicer {
 
@@ -11,8 +12,9 @@ namespace Onslicer {
 class WhileOpen
 {
 public:
-    // `dropped` runs in the place of `action` after close(). Nothing runs when this object is gone.
-    std::function<void()> wrap(std::function<void()> action, std::function<void()> dropped = {}) const;
+    // `dropped` runs in the place of `action` after close(). Nothing runs when this object is gone. The result never throws:
+    // `failed` gets the reason when `action` did, to tell the user.
+    std::function<void()> wrap(std::function<void()> action, std::function<void()> dropped = {}, std::function<void(const std::string &)> failed = {}) const;
     void                  close() { *m_open = false; }
 
 private:

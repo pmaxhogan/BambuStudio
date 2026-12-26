@@ -1,0 +1,44 @@
+#ifndef ONSLICER_TROUBLE_HPP
+#define ONSLICER_TROUBLE_HPP
+
+// What the user is told when something in the Onshape tab went wrong that nobody expected.
+
+#include <functional>
+#include <string>
+
+#include "Bridge.hpp"
+
+namespace Onslicer {
+
+// Can this action change the open project? The one table for this. What is not in it counts as yes.
+bool can_change_project(HostMessage::Type action);
+
+// The action from the page did not come to its end.
+std::string trouble_text(HostMessage::Type action);
+// The same for what does not come from the page and only shows something in the tab.
+std::string trouble_text();
+
+// A problem that comes back again and again, such as each second, is told once. Again after it worked in between.
+class ToldOnce
+{
+public:
+    bool is_new(const std::string &problem);
+    void works() { m_told.clear(); }
+
+private:
+    std::string m_told;
+};
+
+// A change to the project of which either all or nothing stays.
+struct AllOrNothing
+{
+    enum State { Done, Unchanged, LeftInPart } state = Unchanged;
+    std::string problem; // from an exception
+};
+// change: sets `begun` once there is a step to take back, and returns whether everything went through. take_back runs when
+// it did not, after change has ended, and never without `begun`: it would take back a step of the user.
+AllOrNothing all_or_nothing(const std::function<bool(bool &begun)> &change, const std::function<void()> &take_back);
+
+} // namespace Onslicer
+
+#endif

@@ -9,6 +9,7 @@ add_executable(onslicer_shell_tests
     test_link_file.cpp
     test_settings_folder.cpp
     test_test_script.cpp
+    test_trouble.cpp
     test_update_notice.cpp
     test_user_agent.cpp
     test_user_names.cpp

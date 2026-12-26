@@ -1,6 +1,7 @@
 #include <catch2/catch.hpp>
 
 #include <optional>
+#include <stdexcept>
 #include <string>
 
 #include "onslicer/shell/WhileOpen.hpp"
@@ -28,6 +29,26 @@ TEST_CASE("Queued work runs only while the window is open", "[whileopen]")
     early();
     quiet();
     CHECK(done == "abxy");
+}
+
+TEST_CASE("Queued work that fails is told and goes no further", "[whileopen]")
+{
+    std::string done;
+    WhileOpen   window;
+    const auto  fail   = [] { throw std::runtime_error("made up"); };
+    const auto  failed = [&done](const std::string &why) { done += why; };
+    window.wrap(fail, {}, failed)();
+    CHECK(done == "made up");
+    window.wrap(fail, {}, [](const std::string &) { throw std::runtime_error("again"); })();
+    window.wrap(fail)();
+    window.wrap([] { throw 5; }, {}, [&done](const std::string &) { done += "+"; })();
+    CHECK(done == "made up+");
+    std::optional<WhileOpen> other(std::in_place);
+    other->wrap([&] { other.reset(); throw std::runtime_error("gone"); }, {}, failed)();
+    CHECK(done == "made up+");
+    window.wrap([&] { window.close(); throw std::runtime_error("closed"); }, {}, failed)();
+    window.wrap({}, fail, failed)(); // the window closes: nobody to tell
+    CHECK(done == "made up+");
 }
 
 TEST_CASE("Work that closes the window stops the work behind it", "[whileopen]")
