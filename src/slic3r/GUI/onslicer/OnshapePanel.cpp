@@ -37,6 +37,7 @@
 #include "onslicer/shell/LinkFile.hpp"
 #include "onslicer/shell/LocalHttp.hpp"
 #include "onslicer/shell/PlainLog.hpp"
+#include "onslicer/shell/SettingsFolder.hpp"
 #include "onslicer/shell/TestScript.hpp"
 
 namespace Slic3r { namespace GUI { namespace Onslicer {
@@ -138,6 +139,20 @@ void OnshapePanel::now(const char *what, const std::function<void()> &action, co
 }
 
 void OnshapePanel::tell_trouble(const std::string &text) { notify("error", {}, text); }
+
+// The app starts before there is a log or a window that could tell it.
+void OnshapePanel::tell_sharing_problem()
+{
+    using Problem = ::Onslicer::SharingProblem;
+    const Problem &problem = ::Onslicer::sharing_problem();
+    if (problem.kind == Problem::None)
+        return;
+    ::Onslicer::plain_log("sharing with the stock app: " + problem.reason);
+    notify("warning", {}, into_u8(
+        problem.kind == Problem::OnlyPresets ? _L("Your presets are shared with Bambu Studio, but its settings could not be taken over this time.") :
+        problem.kind == Problem::NotShared ? _L("Your presets and settings could not be shared with Bambu Studio this time. This app uses its own for now. Nothing in Bambu Studio was changed.") :
+        _L("Your presets and settings could not be shared with Bambu Studio this time. Nothing in Bambu Studio was changed.")));
+}
 
 void OnshapePanel::window_closes()
 {
@@ -250,6 +265,7 @@ void OnshapePanel::on_timer()
             ::Onslicer::plain_log("the main window is asked to close");
             event.Skip();
         });
+        tell_sharing_problem();
     }
     if (!m_engine && m_status.state == EngineStatus::Stopped)
         start_engine();

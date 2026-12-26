@@ -74,6 +74,7 @@ private:
     // For what wxWidgets calls directly.
     void now(const char *what, const std::function<void()> &action, const std::function<void()> &failed = {});
     void tell_trouble(const std::string &text);
+    void tell_sharing_problem();
 
     std::string                              m_test_script; // file name, empty in normal use
     std::shared_ptr<bool>                    m_alive = std::make_shared<bool>(true);
