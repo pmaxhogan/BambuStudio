@@ -318,7 +318,6 @@ struct RecordResult
     int                   op { -1 };              // index in the journal, or -1 when nothing was recorded
     bool                  can_refresh { false };  // false: recorded as Mode::Unsupported, or not at all
     std::vector<Reason>   reasons;
-    std::vector<std::pair<std::string, std::string>> guids {}; // of a part that went in, and of one of its pieces
     explicit operator bool() const { return can_refresh; }
 };
 // `before` is the object as it was given to Cut, connectors included. `pieces` are the resulting objects that are
