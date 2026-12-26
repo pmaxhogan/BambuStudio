@@ -1779,9 +1779,10 @@ TEST_CASE("A linked part that moved and changed on another axis is asked about, 
         return;
     }
     REQUIRE(r[0].status == LinkStatus::Updated);
-    const double went = answer == CR::WhenMoved::Stay ? 0. : by;
-    CHECK((is.min - was.min - Vec3d(went, -side, 0.)).norm() < 0.03);
-    CHECK((is.max - was.max - Vec3d(went, side, top)).norm() < 0.03);
+    // "Move along" is as in the file. "Stay" takes the whole shift back, also what the part grew by.
+    const Vec3d back = answer == CR::WhenMoved::Stay ? Vec3d(by, -side, top) : Vec3d(0., 0., 0.);
+    CHECK((is.min - was.min - Vec3d(by, -side, 0.) + back).norm() < 0.03);
+    CHECK((is.max - was.max - Vec3d(by, side, top) + back).norm() < 0.03);
 }
 
 TEST_CASE("Copies of the pieces of another part do not belong to the link", "[recut][links][names][not_this][copies]")
