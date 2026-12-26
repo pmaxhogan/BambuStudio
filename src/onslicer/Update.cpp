@@ -450,7 +450,9 @@ private:
         }
         for (const Named &n : m_same_names)
             if (n.is.undecided && m_called_links.count(n.is.link)) {
-                const bool asks = m_policy.unsure == "ask" || m_outdated_names.count(n.is.link);
+                // One mesh has one shape: it cannot be new for one part and stay for the other.
+                const bool half = std::any_of(m_same_names.begin(), m_same_names.end(), [&](const Named &other) { return other.taken && part_of(other).mesh == part_of(n).mesh; });
+                const bool asks = m_policy.unsure == "ask" || half || m_outdated_names.count(n.is.link);
                 Json       ref  = part_ref(object(n.is.object), n.is.part);
                 ref.update(same_name_json(n));
                 ref["link"] = m_links.id(n.is.link);
