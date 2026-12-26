@@ -8,6 +8,7 @@
 
 #include "ChildProcess.hpp"
 #include "LocalHttp.hpp"
+#include "onslicer/process/Guard.hpp"
 #include "libslic3r/onslicer/Json.hpp"
 
 namespace Onslicer {
@@ -75,7 +76,18 @@ void EngineHost::start()
     lock.unlock();
     if (old.joinable())
         old.join(); // it has reported Failed or Stopped as its last action
-    m_thread = std::thread([this] { run(); });
+    m_thread = std::thread([this] {
+        // What is not caught here would end the app.
+        const auto tell = [this](const std::string &why) {
+            if (m_config.log)
+                m_config.log("engine: its thread failed: " + why);
+            EngineStatus failed;
+            failed.state   = EngineStatus::Failed;
+            failed.message = "It stopped because of a problem in the app.";
+            set(failed); // the engine itself is gone by now
+        };
+        Slic3r::Onslicer::guarded("the thread of the engine", [this] { run(); }, tell);
+    });
 }
 
 void EngineHost::stop()

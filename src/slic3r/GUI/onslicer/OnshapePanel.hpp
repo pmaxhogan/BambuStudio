@@ -60,6 +60,7 @@ private:
     void        show_updates(const ::Onslicer::UpdateCount &count);
     void        tell(const ::Onslicer::UpdateNotice::Notice &notice);
     void        web_check(const ::Onslicer::HostMessage &message);
+    void        send_cookie(const std::string &id, const std::string &cookie, const std::string &user_agent);
     void        select_tab();
     void        come_to_front();
 
@@ -88,7 +89,7 @@ private:
     wxTimer                                  m_timer;
     WebCheckDialog                          *m_check = nullptr;
     std::thread                              m_cookie_sender;
-    std::shared_ptr<std::atomic<bool>>       m_sending_cookie = std::make_shared<std::atomic<bool>>(false);
+    std::atomic<bool>                        m_sending_cookie{ false };
     std::optional<std::chrono::steady_clock::time_point> m_was_in_front; // when the engine or the page last asked for it
     ::Onslicer::UpdateNotice                 m_updates;
     bool                                     m_engine_counts = false; // the engine tells how many parts have a newer version

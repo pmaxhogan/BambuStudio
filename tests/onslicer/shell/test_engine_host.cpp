@@ -1,8 +1,10 @@
 #include <catch2/catch.hpp>
 
+#include <atomic>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
+#include <stdexcept>
 
 #include <boost/filesystem.hpp>
 
@@ -424,3 +426,25 @@ TEST_CASE("The engine goes on when the app has no free file number", "[engine]")
     CHECK(get(status, "/api/health", status.token) == 200);
 }
 #endif
+
+TEST_CASE("A problem in the thread of the engine is reported and does not end the program", "[engine]")
+{
+    Fixture           fixture;
+    EngineConfig      config = fixture.config("ok");
+    std::atomic<bool> broken{ true };
+    EngineHost        host(config, [&, seen = fixture.callback()](const EngineStatus &status) {
+        seen(status);
+        if (broken && status.state != EngineStatus::Starting)
+            throw std::runtime_error("made up"); // also when it is told that the engine failed
+    });
+    host.start();
+    const EngineStatus running = fixture.wait(EngineStatus::Running);
+    CHECK(fixture.wait(EngineStatus::Failed).message == "It stopped because of a problem in the app.");
+    CHECK(host.status().state == EngineStatus::Failed);
+    CHECK(get(running, "/api/health", running.token) == 0); // the engine is gone too
+
+    broken = false;
+    host.start(); // "Try again"
+    fixture.wait(EngineStatus::Running, 2);
+    host.stop();
+}

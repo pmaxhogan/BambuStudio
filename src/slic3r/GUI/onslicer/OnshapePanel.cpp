@@ -66,6 +66,7 @@ static fs::path engine_program()
 }
 
 static const char *const WINDOW_CLOSES = "The window closes.";
+static const char *const NOT_SENT      = "The answer to the check could not be sent. Try again.";
 
 OnshapePanel::OnshapePanel(wxWindow *parent) : wxPanel(parent), m_timer(this)
 {
@@ -611,7 +612,7 @@ void OnshapePanel::web_check(const HostMessage &message)
         answer(message.id, false, "The check is already open.");
         return;
     }
-    if (*m_sending_cookie) {
+    if (m_sending_cookie) {
         answer(message.id, false, "The answer to the last check is still on its way.");
         return;
     }
@@ -624,26 +625,39 @@ void OnshapePanel::web_check(const HostMessage &message)
             return;
         }
         // From here to the engine directly, so that the page never handles the cookie.
-        const EngineStatus engine = m_status;
-        if (m_cookie_sender.joinable())
-            m_cookie_sender.join(); // it has ended, see above
-        nlohmann::json body = { { "cookie", cookie } };
-        if (!user_agent.empty())
-            body["userAgent"] = user_agent;
-        *m_sending_cookie = true;
-        m_cookie_sender   = std::thread([this, alive = std::weak_ptr<bool>(m_alive), sending = m_sending_cookie, engine, id, text = body.dump()] {
-            std::string reply;
-            const int   code = ::Onslicer::local_http(engine.port, "POST", "/api/host/web-check", engine.token,
-                                                    text, std::chrono::seconds(10), reply);
-            *sending = false;
-            wxGetApp().CallAfter([this, alive, id, code] {
-                if (!alive.expired())
-                    answer(id, code >= 200 && code < 300, code == 409 ? "Onshape did not accept the check." : "The engine did not accept the answer.");
-            });
-        });
+        if (!Slic3r::Onslicer::guarded("sending the answer to the check", [&] { send_cookie(id, cookie, user_agent); })) {
+            m_sending_cookie = false; // no thread was started
+            answer(id, false, NOT_SENT);
+        }
     });
     m_check->Show();
     m_check->Raise();
+}
+
+void OnshapePanel::send_cookie(const std::string &id, const std::string &cookie, const std::string &user_agent)
+{
+    const EngineStatus engine = m_status;
+    if (m_cookie_sender.joinable())
+        m_cookie_sender.join(); // it has ended, see above
+    nlohmann::json body = { { "cookie", cookie } };
+    if (!user_agent.empty())
+        body["userAgent"] = user_agent;
+    // Its end is waited for before this object goes, see the destructor.
+    m_sending_cookie = true;
+    m_cookie_sender  = std::thread([this, engine, id, text = body.dump()] {
+        const auto send_it = [&] {
+            std::string reply;
+            const int   code = ::Onslicer::local_http(engine.port, "POST", "/api/host/web-check", engine.token, text, std::chrono::seconds(10), reply);
+            m_sending_cookie = false; // before the page hears of it and tries again
+            later([this, id, code] {
+                answer(id, code >= 200 && code < 300, code == 0 ? NOT_SENT : code == 409 ? "Onshape did not accept the check." : "The engine did not accept the answer.");
+            });
+        };
+        if (!Slic3r::Onslicer::guarded("sending the answer to the check", send_it)) {
+            m_sending_cookie = false;
+            Slic3r::Onslicer::guarded("telling that the answer was not sent", [&] { later([this, id] { answer(id, false, NOT_SENT); }); });
+        }
+    });
 }
 
 }}} // namespace Slic3r::GUI::Onslicer
