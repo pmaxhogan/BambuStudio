@@ -312,13 +312,16 @@ void name_links(Journal &journal, const std::string &link_data)
                 journal.link_files[id] = file;
 }
 
-// A copy of a piece has a guid that nobody was asked about. It is a piece of what the first one was cut from.
+// A copy of a piece has a guid that nobody was asked about. It is a piece of what the first one was cut from. The record of
+// a cut that cannot be repeated does not say which of several parts that was.
 static bool is_piece_of_another(const json &entry, const Journal &journal, int op, int output)
 {
     while (op >= 0) {
         const Output &out = journal.ops[size_t(op)].outputs[size_t(output)];
         if (is_not_this(entry, out.guid))
             return true;
+        if (journal.ops[size_t(op)].mode == Mode::Unsupported && journal.ops[size_t(op)].inputs.size() > 1)
+            return false;
         const Input &in = journal.ops[size_t(op)].inputs[size_t(out.input)];
         op     = in.op;
         output = in.output;
@@ -341,7 +344,7 @@ static Found find_entry(const Model &model, const Journal &journal, const json &
             Candidate c { { o, i, false }, v.part_guid(), "", false, false };
             // Also a piece that was edited since: it is no part in one piece.
             if (const Match match = resolve(journal, v, {}, &shapes); match.op >= 0) {
-                if (is_piece_of_another(entry, journal, match.op, match.output))
+                if (match.how != Match::How::Ambiguous && is_piece_of_another(entry, journal, match.op, match.output))
                     continue;
                 c.at.piece = true;
                 c.source   = journal.solids[root_solid(journal, match.op, match.output)].file;
