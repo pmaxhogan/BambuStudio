@@ -20,6 +20,8 @@
 #include "../Selection.hpp"
 #include "../format.hpp"
 
+#include "onslicer/shell/Trouble.hpp"
+
 #include <boost/algorithm/string/join.hpp>
 #include <boost/filesystem.hpp>
 #include <boost/log/trivial.hpp>
@@ -929,11 +931,15 @@ std::vector<LinkedVolume> find_link(Plater &plater, const std::string &link)
 
 LinkState link_state(Plater &plater)
 {
+    static ::Onslicer::ToldOnce told; // the tab asks each second
     try {
         const Recut::Journal *journal = journal_of(plater.model());
-        return Recut::link_state(plater.model(), journal ? *journal : Recut::Journal(), refresh_options());
+        const LinkState       state   = Recut::link_state(plater.model(), journal ? *journal : Recut::Journal(), refresh_options());
+        told.works();
+        return state;
     } catch (const std::exception &e) {
-        BOOST_LOG_TRIVIAL(error) << "onslicer: the links cannot be listed: " << e.what();
+        if (told.is_new(e.what()))
+            BOOST_LOG_TRIVIAL(error) << "onslicer: the links cannot be listed: " << e.what();
         LinkState out;
         out.readable = false;
         return out;
