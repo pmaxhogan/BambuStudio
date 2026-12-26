@@ -1757,6 +1757,33 @@ TEST_CASE("Pieces of the linked part that were cut together with another part ar
     }
 }
 
+TEST_CASE("A linked part that moved and changed on another axis is asked about, and the answer decides where it is", "[recut][links][moved][across]")
+{
+    const Vec3d size(40., 30., 20.);
+    const auto  block_at = [&](double x, double side, double top) { return box({ x, -side, 0. }, { x + size.x(), size.y() + side, size.z() + top }); };
+    const double by = GENERATE(4., 13., 50.);
+    const auto [side, top] = GENERATE(std::pair(1., 0.), std::pair(0., 1.), std::pair(0., 0.));
+    const auto answer = GENERATE(CR::WhenMoved::Ask, CR::WhenMoved::Stay, CR::WhenMoved::Follow);
+    INFO("by " << by << ", wider " << side << ", higher " << top << ", answer " << int(answer));
+    Linked       p;
+    ModelObject *object = p.add("l_a", "part.stl", block_at(0., 0., 0.));
+    const auto   place  = [&] { return CR::used_bounding_box(in_world(*object)); };
+    const auto   was    = place();
+    const auto   r      = p.run({ p.update("l_a", "part.stl", block_at(by, side, top)) }, { answer, CR::WhenUnsure::Ask });
+    REQUIRE(r.size() == 1);
+    const auto   is     = place();
+    if (answer == CR::WhenMoved::Ask) {
+        CHECK(r[0].status == LinkStatus::NeedsDecision);
+        CHECK(r[0].decision == "moved");
+        CHECK((is.min - was.min).norm() < 1e-3);
+        return;
+    }
+    REQUIRE(r[0].status == LinkStatus::Updated);
+    const double went = answer == CR::WhenMoved::Stay ? 0. : by;
+    CHECK((is.min - was.min - Vec3d(went, -side, 0.)).norm() < 0.03);
+    CHECK((is.max - was.max - Vec3d(went, side, top)).norm() < 0.03);
+}
+
 // ---- What is remembered between two looks at the links ---------------------------------------
 
 namespace {
