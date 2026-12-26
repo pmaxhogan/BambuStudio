@@ -32,7 +32,7 @@ What came with version 2 is marked (2), what came with version 3 is marked (3).
 | 6 | `skipped[]` also has links with nothing updated for the reasons `split-part-left` and `same-name-other-shape` | - |
 | 6 | `bind.left` and `links[].left[]`: pieces that an update left behind; `split-part-left` also for pieces that the call did not name | - |
 | 6 | `--when-unsure skip` leaves all parts of a link alone when its cut is left, not only the cut pieces | - |
-| 6 | exit 4 about "moved" also for most parts that got thicker on both sides, or were moved and made longer; before, they were taken as grown | - |
+| 6 | exit 4 about "moved" also for most cut parts that got thicker on both sides, or were moved and made longer; before, they were taken as grown | - |
 | 6 | the first link data of a project takes over the mesh files that it has | - |
 
 Two versions that can do different things never have the same number, once one of them was released. Names of features stay.
@@ -282,13 +282,15 @@ There is one question at a time, "moved" first. After its answer the next call c
 options then.
 
 **`about` "moved"**, `option` "--when-moved": a part was moved as a whole inside its file, and nobody has said what that means
-for the plate. (6) Also most parts that got thicker on both sides: the mesh looks the same as after a move with one end made longer. Not asked
-about: a part that got longer at one end only, and one where too little is left of the old surface, like a thin plate without details.
+for the plate. (6) Also most cut parts that got thicker on both sides: the mesh looks the same as after a move with one end made longer. Not asked
+about: a part that got longer at one end only, and one that was never cut, which grows to both sides of its place.
 
 - `moved[]`: `link` (id or null), `mesh_file`, `cut`, `by` (mm, in the CAD file), `parts[]`, `stay` and `follow` (a sentence
   each about what this answer does). With `cut` false it is about a whole part: it stays on the plate, or moves on the plate
   as it did in the file. With `cut` true it is about the plane of a cut: it stays in the file, or moves along with the part
 - `choices.stay` and `choices.follow`
+- Given without this question, `--when-moved` also decides for a part that is like the old one in only one of the two readings:
+  it is updated, also with the other answer, and `cut-section-changed` warns when the cut faces are no longer like the old ones
 
 **`about` "unsure"** (2), `option` "--when-unsure": a part changed so much, or its old cut can be read in so many ways, that the
 cut may end up in the wrong place; or (5) a body of a split is gone and another one is new, so that nobody knows whether it is the same part.

@@ -24,6 +24,7 @@ struct Cut2
     bool dowel = true;
     Vec3d at = { 42., 25., 6. }; // in the file
     bool turned = true; // on the plate, before the cut
+    bool groove    = false; // tongue and groove, without a dowel
     bool as_in_app = false; // the dialog gives a cut with connectors a number
     bool whole = false; // with a copy that is not cut
     double lost = 0; // mm between the cut and its connectors, as after somebody moved them by hand
@@ -50,6 +51,15 @@ std::string make_cut_project(const Folder &folder, const std::string &name, cons
     if (how.dowel) {
         call.connectors = { RT::connector(CutConnectorType::Dowel, call.C * Vec3d(0., 0., 0.), 1., 3., 0.1) };
         Recut::add_connector_volumes(*object, call.connectors, call.C);
+    }
+    Groove groove;
+    if (how.groove) {
+        groove.depth       = 4.f;
+        groove.width       = 8.f;
+        groove.flaps_angle = float(PI / 3.);
+        call.groove        = &groove;
+        call.rotation_m    = RT::without_offset(call.C);
+        call.attributes    = RT::Attrs(RT::Attr::KeepUpper) | RT::Attr::KeepLower;
     }
     if (how.as_in_app)
         object->apply_cut_attributes(call.attributes);
@@ -929,6 +939,66 @@ TEST_CASE("Three updates of a cut part leave one mesh file", "[onslicer][cuts]")
     }
 }
 
+TEST_CASE("An old cut with a groove is refused, and nothing is written", "[onslicer][cuts][links]")
+{
+    // The pieces are not made by flat planes, so the cut cannot be read off them.
+    const Folder folder;
+    Cut2         how;
+    how.recorded = false;
+    how.dowel    = false;
+    how.groove = how.as_in_app = true;
+    how.turned                = GENERATE(true, false);
+    how.at                    = { 42., 25., 12. };
+    const auto        mesh    = cut_block(60, 40, 24);
+    const std::string project = make_cut_project(folder, "p.3mf", mesh, how), old_file = folder.stl(File, mesh, "old");
+    const bool        linked  = GENERATE(true, false);
+    if (linked)
+        add_link(project, File, old_file);
+    const Project before(project);
+    REQUIRE(before.objects().size() == 2);
+    UpdateOptions options;
+    for (const Object &o : before.objects()) {
+        CHECK(o.is_cut());
+        REQUIRE(o.parts.size() == 1);
+        options.replacements.push_back({ folder.stl(File, cut_block(60, 40, 26)), "guid:" + o.parts[0].uuid });
+    }
+    options.old_meshes = { { old_file, {} } };
+    options.policy.apply("unsure", GENERATE("ask", "apply", "skip"));
+    const auto old    = contents(project);
+    const Json result = update(project, options);
+    INFO(result.dump(1));
+    CHECK(result["status"] == "refused");
+    const Json *reason = finding(result, "cut-part");
+    REQUIRE(reason);
+    CHECK((*reason)["level"] == "refuse");
+    CHECK(contents(project) == old);
+}
+
+TEST_CASE("Whether a cut plate moved or got thicker on both sides is a question", "[onslicer][cuts]")
+{
+    // The cut stays at its place in the part or in the file, and nobody else can know which. Without a cut it makes no difference.
+    const float  height = GENERATE(20.f, 10.f, 6.5f, 4.f);
+    const Folder folder;
+    Cut2         how;
+    how.dowel = false;
+    how.at    = { 15., 10., height / 2. };
+    const auto        plate   = [height](float more) { return RT::box({ 0., 0., -more }, { 60., 40., height + more }); };
+    const std::string project = make_cut_project(folder, "p.3mf", plate(0.f), how);
+    const std::string hash    = sha256(read_file(project));
+    UpdateOptions     options = replace(folder.stl(File, plate(1.f)));
+    INFO("height " << height);
+    const Json asked = update(project, options);
+    INFO(asked.dump(1));
+    REQUIRE(asked["status"] == "needs-decision");
+    CHECK(asked["decision"]["about"] == "moved");
+    CHECK(sha256(read_file(project)) == hash);
+    options.policy.apply("moved", GENERATE("stay", "follow"));
+    options.policy.apply("unsure", "apply");
+    const Json done = update(project, options);
+    INFO(done.dump(1));
+    CHECK(done["status"] == "written");
+}
+
 TEST_CASE("The changed surface of a stretched part is no warning", "[onslicer][cuts]")
 {
     const Folder folder;
@@ -1081,7 +1151,14 @@ TEST_CASE("The sample project with an old cut with a dowel", "[onslicer][cuts][l
     REQUIRE(link["parts"].size() == 1);
     REQUIRE(link["pieces"].size() == 2);
     for (const Json &piece : link["pieces"])
-        CHECK(piece["cut_from"].is_null());
+        for (const Json &o : shown.at("objects"))
+            if (o.at("id") == piece.at("object_id")) {
+                const Json &source = o.at("parts").at(piece.at("part").get<size_t>()).at("source");
+                CHECK(source.at("cut_from").is_null());
+                CHECK(source.at("link") == "l_0");
+                --cut;
+            }
+    CHECK(cut == 0); // both were looked at
 
     const Json asked = update(path, replace(dir + "readings/longer/" + File));
     INFO(asked.dump(1));

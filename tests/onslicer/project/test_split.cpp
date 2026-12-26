@@ -152,6 +152,30 @@ TEST_CASE("A split part that moved in its file is no question", "[onslicer][spli
     CHECK(same_box(boxes(project)[1], before[1]));
 }
 
+TEST_CASE("A split part that got thicker on both sides keeps its middle", "[onslicer][split]")
+{
+    const Folder      folder;
+    const std::string project = make_split_project(folder, How::Parts);
+    const auto        before  = boxes(project);
+    const bool        all     = GENERATE(true, false); // the parts of the file, or one of them
+    const auto        thicker = [](indexed_triangle_set its) {
+        const float middle = float(bounding_box(its).center().x());
+        for (stl_vertex &v : its.vertices)
+            v.x() += v.x() < middle ? -1.f : 1.f;
+        return its;
+    };
+    const Json result = update(project, by_guid(project, folder.stl(File, all_of({ thicker(tall()), all ? thicker(flat()) : flat(), all ? thicker(small()) : small() }))));
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written"); // and no question
+    const auto after = boxes(project);
+    REQUIRE(after.size() == 3);
+    for (size_t i = 0; i < after.size(); ++i) {
+        const double by = all || i == 0 ? 1. : 0.;
+        CHECK(after[i].min.x() == Approx(before[i].min.x() - by).margin(1e-3));
+        CHECK(after[i].max.x() == Approx(before[i].max.x() + by).margin(1e-3));
+    }
+}
+
 TEST_CASE("A part whose body is gone stays as it is, with a warning", "[onslicer][split]")
 {
     const Folder      folder;
@@ -506,7 +530,8 @@ TEST_CASE("Copies of a part from a split without a record follow, too", "[onslic
     }
     const auto all_guids = [&path] {
         std::vector<std::string> out;
-        for (const Object &o : Project(path).objects())
+        const Project            project(path);
+        for (const Object &o : project.objects())
             for (const Part &part : o.parts)
                 out.push_back(part.uuid);
         return out;

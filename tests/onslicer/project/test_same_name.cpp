@@ -538,9 +538,9 @@ TEST_CASE("A call that is not about a link does not ask about its name", "[onsli
 
 TEST_CASE("The pieces of a part that is not the linked one are left out like the part itself", "[onslicer][links][same-name][cuts]")
 {
-    const std::string cut = GENERATE(as<std::string>{}, "both", "the other one", "both, with one name in the record", "together");
+    const std::string cut = GENERATE(as<std::string>{}, "both", "the other one", "both, with one name in the record", "together", "together, and a copy alone");
     INFO("cut: " << cut);
-    const bool       together = cut == "together", refused = together || cut == "both, with one name in the record";
+    const bool       alone = cut == "together, and a copy alone", together = alone || cut == "together", refused = together || cut == "both, with one name in the record";
     const Folder     folder;
     const TempFolder scratch;
     set_temporary_dir(scratch.path());
@@ -562,8 +562,17 @@ TEST_CASE("The pieces of a part that is not the linked one are left out like the
         other->source.input_file = File;
     }
     other->set_part_guid("");
-    const std::string is_linked = linked->volumes.front()->ensure_part_guid(), is_other = other->ensure_part_guid();
-    std::string       links     = link_json({ is_linked }, { is_other }, true);
+    std::vector<std::string> are_linked{ linked->volumes.front()->ensure_part_guid() };
+    const std::string        is_other = other->ensure_part_guid();
+    ModelObject             *copy     = alone ? project.import(File, { mesh }) : nullptr;
+    if (copy) {
+        copy->volumes.front()->name = File;
+        copy->instances.front()->set_offset(Vec3d(60., 200., 6.));
+        copy->volumes.front()->set_part_guid("");
+        are_linked.push_back(copy->volumes.front()->ensure_part_guid());
+    }
+    std::string links = link_json(are_linked, { is_other }, true);
+    ModelObject *others = other->get_object();
     const auto        halve     = [&](ModelObject *object, const indexed_triangle_set &its) {
         Recut::CutSources sources{ { { File, its } } };
         if (!refused)
@@ -575,9 +584,10 @@ TEST_CASE("The pieces of a part that is not the linked one are left out like the
         int op          = -1;
         project.cut(object, call, op);
         REQUIRE(project.recorded.can_refresh);
-        CHECK(Recut::carry_not_this(links, { project.recorded }) == (object != linked || together));
+        CHECK(Recut::carry_not_this(links, { project.recorded }) == (object == others));
     };
-    ModelObject *others = other->get_object();
+    if (copy)
+        halve(copy, mesh);
     if (cut != "the other one")
         halve(linked, mesh);
     if (!together)
@@ -593,7 +603,7 @@ TEST_CASE("The pieces of a part that is not the linked one are left out like the
     INFO(seen.dump(1));
     CHECK(seen["state"] == (cut == "the other one" ? "unverified" : "only-pieces"));
     CHECK(seen["parts"].size() == (cut == "the other one" ? 1 : 0));
-    CHECK(seen["pieces"].size() == (cut == "the other one" ? 0 : 2));
+    CHECK(seen["pieces"].size() == (cut == "the other one" ? 0 : alone ? 4 : 2));
     CHECK(seen["same_name"].size() == 2);
     CHECK(seen["undecided"].empty());
 
@@ -612,7 +622,7 @@ TEST_CASE("The pieces of a part that is not the linked one are left out like the
                 for (const Object &o : was.objects())
                     if (at["object_id"] == o.id)
                         options.replacements.push_back({ file, "guid:" + o.parts[at["part"].get<size_t>()].uuid });
-        REQUIRE(options.replacements.size() == (cut == "the other one" ? 1 : 2));
+        REQUIRE(options.replacements.size() == (cut == "the other one" ? 1 : alone ? 4 : 2));
     }
     const auto old    = contents(path);
     const Json result = update(path, options);
