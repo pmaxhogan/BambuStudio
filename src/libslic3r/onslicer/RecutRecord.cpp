@@ -286,8 +286,7 @@ RecordResult record_cut(Recipe &recipe, const ModelObject &before, const CutCall
     }
 
     // Two pieces, or a piece and what it was cut from, must not share a guid.
-    std::set<std::string>                            guids;
-    std::vector<std::pair<std::string, std::string>> given;
+    std::set<std::string> guids;
     for (const Op &o : recipe.journal.ops)
         for (const Output &out : o.outputs)
             guids.insert(out.guid);
@@ -296,12 +295,10 @@ RecordResult record_cut(Recipe &recipe, const ModelObject &before, const CutCall
             l.volume->ensure_part_guid(true);
         guids.insert(l.volume->part_guid());
         op.outputs[l.fp.facets].guid = l.volume->part_guid();
-        if (op.mode != Mode::Unsupported || solids.size() == 1)
-            given.emplace_back(solids[size_t(op.outputs[l.fp.facets].input)]->part_guid(), l.volume->part_guid());
     }
     journal.ops.back() = op;
     recipe             = std::move(next);
-    return { index, op.mode != Mode::Unsupported, op.notes, std::move(given) };
+    return { index, op.mode != Mode::Unsupported, op.notes };
 }
 
 // The connectors that stand on a cut face of an old piece, in the frame of its mesh. `C` has the plane at z = 0.

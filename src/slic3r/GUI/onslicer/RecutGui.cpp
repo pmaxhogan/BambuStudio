@@ -349,13 +349,9 @@ template<class Record> static void record_step(Plater &plater, const char *what,
     const std::map<std::string, std::string> known   = Recut::known_paths(path_memory(), project, recipe.journal);
     auto find_file = [&](const std::string &path) { return Recut::file_of_part(path, project, known); };
 
-    std::string       links   = Recut::read_link_file(model).value_or("");
     Recut::CutSources sources = Recut::sources_at_cut(before, find_file, known, mesh_settings());
-    Recut::name_apart(sources, before, links, recipe.journal);
     const size_t      first   = recipe.journal.ops.size();
     const std::vector<Recut::RecordResult> results = record(recipe, sources.files);
-    if (Recut::carry_not_this(links, results))
-        store_links(plater, links);
     for (const Recut::RecordResult &result : results)
         for (Recut::Reason reason : result.reasons)
             BOOST_LOG_TRIVIAL(info) << "recut: recording the " << what << ": " << Recut::to_string(reason);
