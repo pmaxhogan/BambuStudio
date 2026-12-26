@@ -54,9 +54,7 @@ struct Linked
         // As in the program, only with the file of this object: the others may hold the same mesh.
         const CR::SourceFiles all  = project.files;
         const std::string     file = object->volumes.front()->source.input_file;
-        CR::CutSources        sources { { { file, all.at(file) } } };
-        CR::name_apart(sources, *object, links, project.recipe.journal);
-        project.files              = sources.files;
+        project.files              = { { file, all.at(file) } };
         const auto out             = project.cut(object, call, op);
         project.files              = all;
         return out;
@@ -1380,16 +1378,19 @@ TEST_CASE("A part that somebody said is another one stays also when it has the s
     for (const ModelObject *o : theirs)
         before.push_back(CR::mesh_volume(o->volumes[0]->mesh().its));
     CHECK(CR::find_link(model, p.project.recipe.journal, p.links, "l_a").size() == mine.size());
+    // Both have the same file in the record, so with pieces of both there one is not updated without the other.
+    const bool refused = cut.find("both") == 0;
     for (const double x : { 34., 36. }) {
         const auto r = p.run({ p.update("l_a", "a.stl", block(x)) }, { CR::WhenMoved::Stay, CR::WhenUnsure::Apply });
         REQUIRE(r.size() == 1);
         INFO(r[0].message);
-        CHECK(r[0].status == LinkStatus::Updated);
-        CHECK(r[0].parts + r[0].pieces == int(mine.size()));
+        CHECK(r[0].status == (refused ? LinkStatus::Refused : LinkStatus::Updated));
+        CHECK(r[0].code == (refused ? CR::CutWithAnother : ""));
+        CHECK(r[0].parts + r[0].pieces == (refused ? 0 : int(mine.size())));
         double volume = 0.;
         for (const ModelObject *o : mine)
             volume += CR::mesh_volume(o->volumes[0]->mesh().its);
-        CHECK(volume == Approx(CR::mesh_volume(block(x))));
+        CHECK(volume == Approx(CR::mesh_volume(refused ? block() : block(x))));
         for (size_t i = 0; i < theirs.size(); ++i)
             CHECK(CR::mesh_volume(theirs[i]->volumes[0]->mesh().its) == Approx(before[i]));
         const json now = p.link(0)["bind"];
@@ -1787,7 +1788,9 @@ TEST_CASE("A linked part that moved and changed on another axis is asked about, 
 
 TEST_CASE("Copies of the pieces of another part do not belong to the link", "[recut][links][names][not_this][copies]")
 {
-    // Both parts are cut, each in an object of its own. A copy has a guid that nobody was asked about.
+    // Each part is in an object of its own. A copy has a guid that nobody was asked about. When the linked part is cut, too,
+    // it is not updated without the other one.
+    const bool   whole = GENERATE(false, true);
     Linked       p;
     Model &      model = p.project.model;
     ModelObject *mine  = p.add("l_a", "a.stl", block());
@@ -1797,6 +1800,8 @@ TEST_CASE("Copies of the pieces of another part do not belong to the link", "[re
     p.links                              = data.dump();
     other->volumes[0]->name = other->volumes[0]->source.input_file = "a.stl";
     for (ModelObject *object : { mine, other }) {
+        if (object == mine && whole)
+            continue;
         p.project.files["a.stl"] = object == mine ? block() : block(41.);
         p.cut(object);
         REQUIRE(p.project.recorded.can_refresh);
@@ -1810,7 +1815,7 @@ TEST_CASE("Copies of the pieces of another part do not belong to the link", "[re
             pieces.push_back(object);
     REQUIRE(pieces.size() == 2);
     const bool first_ones = GENERATE(true, false), again = GENERATE(false, true);
-    INFO("the first pieces are still there: " << first_ones << ", a copy is cut again: " << again);
+    INFO("the linked part is whole: " << whole << ", the first pieces are still there: " << first_ones << ", a copy is cut again: " << again);
     std::vector<ModelObject *> copies;
     for (ModelObject *piece : pieces) {
         copies.push_back(model.add_object(*piece));
@@ -1828,9 +1833,9 @@ TEST_CASE("Copies of the pieces of another part do not belong to the link", "[re
     const auto r = p.run({ p.update("l_a", "a.stl", block(38.)) }, { CR::WhenMoved::Stay, CR::WhenUnsure::Apply });
     REQUIRE(r.size() == 1);
     INFO("status " << int(r[0].status) << " parts " << r[0].parts << " pieces " << r[0].pieces << " " << r[0].message);
-    CHECK(r[0].status == LinkStatus::Updated);
-    CHECK(r[0].pieces == 2);
-    CHECK(p.volume() == Approx(CR::mesh_volume(block(38.)) + others));
+    CHECK(r[0].status == (whole ? LinkStatus::Updated : LinkStatus::Refused));
+    CHECK(r[0].parts == (whole ? 1 : 0));
+    CHECK(p.volume() == Approx(CR::mesh_volume(whole ? block(38.) : block()) + others));
 }
 
 TEST_CASE("After a cut that cannot be repeated nothing is taken for a piece of another part", "[recut][links][names][not_this][contour]")
@@ -1912,9 +1917,7 @@ TEST_CASE("Pieces of the linked part are not left out when a cut with another pa
     // The pieces do not come from this plane.
     call.by_contour = by_contour;
     call.C          = plane_at(Vec3d(27., 20., 10.), rotation_to(Vec3d::UnitX()));
-    CR::CutSources sources { { { "a.stl", linked_first ? block() : block(41.) } } };
-    CR::name_apart(sources, *both, p.links, p.project.recipe.journal);
-    const CR::RecordResult recorded = CR::record_cut(p.project.recipe, *both, call, live, sources.files);
+    const CR::RecordResult recorded = CR::record_cut(p.project.recipe, *both, call, live, { { "a.stl", linked_first ? block() : block(41.) } });
     REQUIRE_FALSE(recorded.can_refresh);
     REQUIRE(p.project.recipe.journal.ops.back().mode == CR::Mode::Unsupported);
     REQUIRE(p.project.recipe.journal.ops.back().inputs.size() == 2);
