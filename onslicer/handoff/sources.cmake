@@ -6,6 +6,7 @@ set(ONSLICER_HANDOFF_SOURCES
     ${CMAKE_SOURCE_DIR}/onslicer/handoff/Handoff.hpp
     ${CMAKE_SOURCE_DIR}/onslicer/handoff/NoPrint.cpp
     ${CMAKE_SOURCE_DIR}/onslicer/handoff/NoPrint.hpp
+    ${CMAKE_SOURCE_DIR}/onslicer/process/Guard.hpp
     ${CMAKE_SOURCE_DIR}/onslicer/process/Process.cpp
     ${CMAKE_SOURCE_DIR}/onslicer/process/Process.hpp
 )
