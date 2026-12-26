@@ -913,6 +913,11 @@ TEST_CASE("How much a part that was not cut changed", "[recut][reload][same_part
     const CR::SourceChange unknown = CR::compare_source(size(20.), size(35.));
     CHECK(unknown.reason == Reason::AnotherPart);
     CHECK(unknown.level == Level::Refuse);
+    // Thicker on both sides is no move of a part that was not cut.
+    for (const double more : { 1., 5. }) {
+        const CR::SourceChange both = CR::compare_source(size(20.), moved(size(20. + 2. * more), Vec3d(0., 0., -more)), linked);
+        CHECK_FALSE(both.moved);
+    }
     const CR::SourceChange shifted = CR::compare_source(size(20.), moved(size(20.), Vec3d(0., 0., 5.)), linked);
     CHECK(shifted.moved);
     CHECK_FALSE(shifted.reason);

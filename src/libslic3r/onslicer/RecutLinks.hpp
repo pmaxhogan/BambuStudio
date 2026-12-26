@@ -38,7 +38,8 @@ bool carry_not_this(std::string &link_data, const std::vector<RecordResult> &rec
 // Before that: when `before` has such a part, its file gets a name in the record that no other source has, "a.stl~2".
 void name_apart(CutSources &sources, const ModelObject &before, const std::string &link_data, const Journal &journal);
 // The same for "Reload from disk" and "Replace with STL" on a part in one piece: they put a new volume without a guid in the
-// place of the old one. Make one before, call carry() after it. True when `link_data` changed.
+// place of the old one. Make one before, after everything that adds or deletes other volumes, and call carry() after it.
+// True when `link_data` changed.
 class PartsInPlace
 {
 public:
