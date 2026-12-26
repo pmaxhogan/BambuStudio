@@ -106,8 +106,6 @@ static bool is_not_this(const json &entry, const std::string &guid) { return has
 static bool is_bound(const json &entry, const std::string &guid)
 {
     const json &bind = child(entry, "bind");
-    if (is_not_this(entry, guid))
-        return false;
     if (has_guid(child(bind, "guids"), guid))
         return true;
     for (const json &p : child(bind, "pieces"))
@@ -137,22 +135,6 @@ static void keep_binding(json &entry, const json &before)
     for (const json &guid : child(child(before, "bind"), "not_this"))
         if (guid.is_string())
             add_not_this(entry, guid.get<std::string>());
-}
-
-bool carry_not_this(std::string &link_data, const std::vector<RecordResult> &records)
-{
-    std::optional<json> data = parse_links(link_data);
-    if (!data || !data->contains("links"))
-        return false;
-    bool changed = false;
-    for (json &entry : (*data)["links"])
-        for (const RecordResult &record : records)
-            for (const auto &[part, piece] : record.guids)
-                if (is_not_this(entry, part))
-                    changed |= add_not_this(entry, piece);
-    if (changed)
-        link_data = dump(*data);
-    return changed;
 }
 
 // As ModelObject::sort_volumes(true) puts them. The program can do that after it replaced a part, and a new volume has the
@@ -283,23 +265,6 @@ void name_links(Journal &journal, const std::string &link_data)
                 journal.link_files[id] = file;
 }
 
-// A copy of a piece has a guid that nobody was asked about. It is a piece of what the first one was cut from. The record of
-// a cut that cannot be repeated does not say which of several parts that was.
-static bool is_piece_of_another(const json &entry, const Journal &journal, int op, int output)
-{
-    while (op >= 0) {
-        const Output &out = journal.ops[size_t(op)].outputs[size_t(output)];
-        if (is_not_this(entry, out.guid))
-            return true;
-        if (journal.ops[size_t(op)].mode == Mode::Unsupported && journal.ops[size_t(op)].inputs.size() > 1)
-            return false;
-        const Input &in = journal.ops[size_t(op)].inputs[size_t(out.input)];
-        op     = in.op;
-        output = in.output;
-    }
-    return false;
-}
-
 // `sure`: beside a bound part, one that has no guid, or was cut, needs more than the name, too.
 static Found find_entry(const Model &model, const Journal &journal, const json &data, const json &entry, const std::string &auxiliaries, Shapes &shapes, bool sure = false)
 {
@@ -310,13 +275,11 @@ static Found find_entry(const Model &model, const Journal &journal, const json &
     for (size_t o = 0; o < model.objects.size(); ++o)
         for (size_t i = 0; i < model.objects[o]->volumes.size(); ++i) {
             const ModelVolume &v = *model.objects[o]->volumes[i];
-            if (!is_solid(v) || is_not_this(entry, v.part_guid()))
+            if (!is_solid(v))
                 continue;
             Candidate c { { o, i, false }, v.part_guid(), "", false, false };
             // Also a piece that was edited since: it is no part in one piece.
             if (const Match match = resolve(journal, v, {}, &shapes); match.op >= 0) {
-                if (match.how != Match::How::Ambiguous && is_piece_of_another(entry, journal, match.op, match.output))
-                    continue;
                 c.at.piece = true;
                 c.source   = journal.solids[root_solid(journal, match.op, match.output)].file;
             }
@@ -618,7 +581,7 @@ static std::vector<ModelVolume *> split_off(const Model &model, const Journal &j
         std::vector<ModelVolume *> others;
         bool                       any = by_shape;
         for (ModelVolume *v : object->volumes) {
-            if (!is_solid(*v) || is_not_this(entry, v->part_guid()) || std::any_of(live.begin(), live.end(), [v](const Live &l) { return l.v == v; }))
+            if (!is_solid(*v) || std::any_of(live.begin(), live.end(), [v](const Live &l) { return l.v == v; }))
                 continue;
             bool elsewhere = false;
             for (const json &other : child(data, "links"))
@@ -894,16 +857,6 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
             plan.options = overridden(plan.options, plan.refresh, Level::Ask);
             plan.refresh = plan_refresh(model, recipe, plan.files, plan.options);
         }
-        for (const PiecePlan &piece : plan.refresh.pieces)
-            for (const ModelObject *object : model.objects)
-                for (const ModelVolume *v : object->volumes)
-                    if (v->id() == piece.volume_id && (is_not_this(*entry, v->part_guid()) || is_piece_of_another(*entry, recipe.journal, piece.op, piece.output))) {
-                        plan.swaps.clear();
-                        r.parts = 0;
-                        r.warnings.clear();
-                        return end(LinkStatus::Refused, name_of(*v) + ": This part is not the linked one, but both were cut or split together, so " + mesh_file +
-                                                            " cannot be updated alone. Delete the pieces of both and import the new file.", CutWithAnother);
-                    }
         std::string reasons;
         for (const std::string &line : lines_of(plan.refresh, recipe, plan.refresh.level))
             reasons += (reasons.empty() ? "" : " ") + line;

@@ -1,5 +1,5 @@
 // Several parts of one file name in a project, each step recorded as the program does it: sources_at_cut(), record_cut() or
-// record_split(), carry_not_this(). The record names a file once, also when somebody said that one of the parts is another one.
+// record_split(). The record names a file once, and the links may say that one of the parts is another one.
 #include "recut_utils.hpp"
 
 #include "libslic3r/onslicer/OpenedFiles.hpp"
@@ -21,8 +21,6 @@ namespace {
 indexed_triangle_set block(double x, double z = 20.) { return box({ 5., 5., 0. }, { 5. + x, 35., z }); }
 // Two bodies, so that it can be split, too.
 indexed_triangle_set part(double x, double z = 20.) { return block(x, z) + box({ 60., 5., 0. }, { 80., 30., z }); }
-
-enum class By { Plane, Contour, OtherPlace }; // OtherPlace: the pieces do not come from the plane that is recorded
 
 struct SameFile
 {
@@ -100,25 +98,21 @@ struct SameFile
     void store(const CR::CutSources &used, const CR::RecordResult &result, size_t first)
     {
         recorded = result.can_refresh;
-        CR::carry_not_this(links, { result });
         for (size_t op = first; op < recipe.journal.ops.size(); ++op)
             for (const CR::Input &input : recipe.journal.ops[op].inputs)
                 if (input.solid >= 0)
                     if (const auto it = used.paths.find(recipe.journal.solids[input.solid].file); it != used.paths.end())
                         CR::remember_path(memory, recipe.journal, { input.solid }, it->second);
     }
-    void cut(ModelObject *object, By by = By::Plane)
+    std::vector<ModelObject *> cut(ModelObject *object, bool across = false)
     {
         CR::CutCall call;
-        call.C          = plane_at(Vec3d(0., 0., 1.), rotation_to(Vec3d::UnitX()));
+        call.C          = plane_at(Vec3d(0., 0., 1.), rotation_to(across ? Vec3d::UnitY() : Vec3d::UnitX()));
         call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
         Cut             tool(object, 0, call.C, call.attributes);
         ModelObjectPtrs live;
         for (const ModelObject *r : tool.perform_with_plane())
             live.push_back(model.add_object(*r));
-        if (by != By::Plane) // the pieces do not come from this plane
-            call.C = plane_at(Vec3d(2., 0., 1.), rotation_to(Vec3d::UnitX()));
-        call.by_contour            = by == By::Contour;
         const CR::CutSources   used   = sources(*object);
         const size_t           first  = recipe.journal.ops.size();
         const CR::RecordResult result = CR::record_cut(recipe, *object, call, live, used.files);
@@ -132,6 +126,7 @@ struct SameFile
             }
         store(used, result, first);
         model.delete_object(object);
+        return live;
     }
     void split(ModelObject *object, size_t index)
     {
@@ -236,8 +231,6 @@ struct WithAnother : SameFile
     ModelObject *join_both(bool other_first = false) { return other_first ? join(other, two) : join(two, other); }
 };
 
-std::string code_of(By by) { return by == By::Contour ? std::string("contour-cut") : by == By::OtherPlace ? std::string("self-check-failed") : std::string(CR::CutWithAnother); }
-
 } // namespace
 
 TEST_CASE("A linked part that was split beside another part is updated with the others", "[recut][links][same_file][split]")
@@ -275,80 +268,71 @@ TEST_CASE("A linked part that is cut after an update is updated with the others"
     CHECK(p.changed(was) == "1:2/2 2:2/2");
 }
 
-TEST_CASE("A linked part that was cut together with another one is not updated alone", "[recut][links][same_file][not_this]")
+TEST_CASE("A linked part that is cut after an update gets the new shape, also beside parts of the same name", "[recut][links][same_file]")
 {
-    const By   by         = GENERATE(By::Plane, By::Contour, By::OtherPlace);
-    const bool same_shape = GENERATE(true, false), saved_other = GENERATE(false, true), other_first = GENERATE(false, true);
-    INFO("cut " << int(by) << ", same shape " << same_shape << ", the file has the other shape " << saved_other << ", the other part is first " << other_first);
-    const indexed_triangle_set another = block(same_shape ? 40. : 41.);
-    WithAnother                p(block(40.), another, saved_other ? another : block(40.));
-    p.cut(p.one);
-    p.cut(p.join_both(other_first), by);
-    CHECK(p.recorded == (by == By::Plane));
-    CHECK(p.one_name());
-    auto           was = p.volumes();
-    CR::LinkResult r   = p.update(block(38., 22.));
-    INFO(r.code << " " << r.message);
-    CHECK(r.status == LinkStatus::Refused);
-    CHECK(r.code == code_of(by));
-    CHECK(p.changed(was) == "1:0/2 2:0/2 B:0/2");
-
-    p.remove('B');
-    was = p.volumes();
-    r   = p.update(block(38., 22.));
-    CHECK(r.status == (by == By::Plane ? LinkStatus::Updated : LinkStatus::Refused));
-    CHECK(p.changed(was) == (by == By::Plane ? "1:2/2 2:2/2" : "1:0/2 2:0/2"));
-}
-
-TEST_CASE("Pieces of another part never get the shape of the linked one", "[recut][links][same_file][not_this]")
-{
-    // The other part is cut or split alone, or together with the linked one, whose pieces are deleted then.
-    const std::string how   = GENERATE("plane", "contour", "split", "together");
-    const bool        whole = GENERATE(true, false);
-    INFO(how << ", one is whole " << whole);
-    WithAnother p;
-    if (!whole)
-        p.cut(p.one);
-    if (how == "split")
-        p.split(p.other, 0);
-    else if (how == "together") {
-        p.cut(p.join_both());
-        p.remove('2');
-    } else
-        p.cut(p.other, how == "contour" ? By::Contour : By::Plane);
-    CHECK(p.recorded == (how != "contour"));
-    const std::string  two = how == "together" ? "" : whole ? " 2:1/1" : " 2:0/1";
-    const auto         was = p.volumes();
-    const CR::LinkResult r = p.update(part(38., 22.));
-    INFO(r.code << " " << r.message);
-    CHECK(r.status == (whole ? LinkStatus::Updated : LinkStatus::Refused));
-    CHECK(r.code == (whole ? std::string() : code_of(how == "contour" ? By::Contour : By::Plane)));
-    CHECK(p.changed(was) == (whole ? "1:1/1" + two : "1:0/2" + two) + " B:0/2");
-}
-
-TEST_CASE("Parts of the same file name from another folder keep their shape and do not stop an update", "[recut][links][same_file][not_this]")
-{
-    // "X" and "Z" are another a.stl, "Y" is c.stl.
-    const By          by     = GENERATE(By::Plane, By::Contour, By::OtherPlace);
-    const std::string beside = GENERATE("", "Y", "Z");
-    const bool        about  = GENERATE(false, true); // somebody said it of X, not of B
-    INFO("cut " << int(by) << ", beside " << beside << ", about X " << about);
+    // "X" is an a.stl from another folder. It is cut after the other part.
+    const bool split = GENERATE(false, true);
+    INFO("the others are split " << split);
     WithAnother p;
     p.write("other/a.stl", part(45., 18.));
-    p.write("other/c.stl", part(33., 17.));
-    p.cut(p.one);
     ModelObject *x = p.add('X', "other/a.stl", part(45., 18.));
-    if (about)
-        p.link({ p.two }, x);
-    if (!beside.empty())
-        x = p.join(x, beside == "Y" ? p.add('Y', "other/c.stl", part(33., 17.)) : p.add('Z', "other/a.stl", part(45., 18.)));
-    p.cut(x, by);
-    CHECK(p.recorded == (by == By::Plane));
+    for (ModelObject *object : { p.other, x }) {
+        if (split)
+            p.split(object, 0);
+        else
+            p.cut(object);
+        REQUIRE(p.recorded);
+    }
+    auto was = p.volumes();
+    CHECK(p.update(part(38., 22.)).status == LinkStatus::Updated);
+    CHECK_THAT(p.changed(was), Catch::StartsWith("1:1/1 2:1/1 ") && Catch::EndsWith(" X:0/2"));
+    p.cut(p.one);
+    REQUIRE(p.recorded);
+    was = p.volumes();
+    CHECK(p.update(part(37., 23.)).status == LinkStatus::Updated);
+    CHECK_THAT(p.changed(was), Catch::StartsWith("1:2/2 2:1/1 ") && Catch::EndsWith(" X:0/2"));
+}
+
+TEST_CASE("A part with another shape stays when the linked one has a new guid and another part of that name is cut", "[recut][links][same_file]")
+{
+    const double size = GENERATE(20., 44.);
+    INFO("size " << size);
+    WithAnother p(block(40.), block(41.), block(40.));
+    p.remove('2');
+    p.add('C', "other/a.stl", block(size));
+    p.who[p.one->volumes.front()->ensure_part_guid(true)] = '1';
+    p.cut(p.other);
+    REQUIRE(p.recorded);
     const auto           was = p.volumes();
-    const CR::LinkResult r   = p.update(part(38., 22.));
+    const CR::LinkResult r   = p.update(block(38., 22.));
     INFO(r.code << " " << r.message);
-    CHECK(r.status == LinkStatus::Updated);
-    CHECK(p.changed(was) == std::string("1:2/2 2:1/1 B:") + (about ? "1/1" : "0/1") + " X:0/2" + (beside.empty() ? "" : " " + beside + ":0/2"));
+    CHECK_THAT(p.changed(was), Catch::Contains("C:0/1"));
+    CHECK(r.warnings.size() > 0);
+}
+
+TEST_CASE("A copy of a piece is updated when the piece was cut again and is gone", "[recut][links][same_file][copies]")
+{
+    const bool other_first = GENERATE(false, true);
+    INFO("the other part is cut first " << other_first);
+    WithAnother p(block(40.), block(40.), block(40.));
+    for (const ModelObject *object : p.model.objects)
+        object->volumes.front()->source.mesh_offset = Vec3d::Zero(); // as in an opened project
+    std::vector<ModelObject *> pieces;
+    if (other_first)
+        p.cut(p.other);
+    pieces = p.cut(p.one);
+    if (!other_first)
+        p.cut(p.other);
+    ModelObject *copy = p.model.add_object(*pieces.front());
+    copy->volumes.front()->source.mesh_offset = Vec3d::Zero();
+    p.who[copy->volumes.front()->ensure_part_guid(true)] = 'C';
+    p.cut(pieces.front(), true);
+    REQUIRE(p.recorded);
+    p.remove('1');
+    p.remove('B');
+    const auto was = p.volumes();
+    CHECK(p.update(block(38., 22.)).status == LinkStatus::Updated);
+    CHECK(p.changed(was) == "2:1/1 C:1/1");
 }
 
 TEST_CASE("A reload takes the file beside the project, also with another part of its name", "[recut][reload][same_file]")
