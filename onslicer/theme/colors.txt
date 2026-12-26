@@ -19,7 +19,9 @@ press = main 80% in #000000
 #1C8A46 = press
 # Shades next to the main green, for the same things
 #00AD42 = main
-#00AF42 = main
+# The ground of the version in the About window. It stands on a picture in the main color. If it had the same number, the
+# dark theme would give it the lighter blue, and the picture not.
+#00AF42 = main 99% in #FFFFFF
 #00B142 = main
 #06AE42 = main
 #00B12C = main

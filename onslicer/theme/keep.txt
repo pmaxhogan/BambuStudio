@@ -56,9 +56,15 @@ resources/images/hms_notify_lv3.svg: *
 # "Completed" and "created"
 resources/images/completed.svg: *
 resources/images/create_success.svg: *
+src/slic3r/GUI/SelectMachine.cpp: m_statictext_finish->SetForegroundColour(wxColour(0, 174, 66))
+src/slic3r/GUI/SendToPrinter.cpp: m_statictext_finish->SetForegroundColour(wxColour(0, 174, 66))
 # The test of a connection went well. The other answer is red
 src/slic3r/GUI/ReleaseNote.cpp: m_test_right_msg->SetForegroundColour(wxColour(61, 203, 115))
-# The dryer has power
+# New firmware is being installed, or was. The other answer is orange
+src/slic3r/GUI/UpgradePanel.cpp: TEXT_NORMAL_CLR = wxColour(0, 174, 66)
+# The memory card is there, the camera is on, the dryer has power
+resources/images/sdcard_state_normal.svg: *
+resources/images/video_state_on.svg: *
 resources/images/dev_ams_dry_ctr_plugedin.svg: *
 # How much better a result is, on the page of another company
 src/slic3r/GUI/HelioReleaseNote.cpp: value_color = wxColour(106, 174, 89)

@@ -270,6 +270,11 @@ TEST_CASE("The dark theme still has an answer of its own for each tint", "[theme
     for (std::sregex_iterator it(text.begin(), text.end(), line), none; it != none; ++it)
         CHECK(seen.insert((*it)[1]).second);
     CHECK(seen.size() > 20);
+    // The ground of the version in the About window stands on a picture in the main color. The dark theme must not change it.
+    const Rgb main = theme().main, ground = theme().colors.at(0x00AF42);
+    CHECK(ground != main);
+    for (int shift : { 0, 8, 16 })
+        CHECK(std::abs(int(main >> shift & 0xFF) - int(ground >> shift & 0xFF)) <= 2);
 }
 
 TEST_CASE("Numbers that are no colors do not count", "[theme]")
