@@ -5,6 +5,7 @@
 
 #include "libslic3r/onslicer/Json.hpp"
 #include "libslic3r/onslicer/RecutDetail.hpp"
+#include "libslic3r/onslicer/RecutReload.hpp"
 #include "libslic3r/Geometry.hpp"
 #include "libslic3r/MeshBoolean.hpp"
 #include "libslic3r/Model.hpp"
@@ -191,7 +192,9 @@ struct Project
         object->name = name;
         for (size_t i = 0; i < solids.size(); ++i) {
             ModelVolume *v = object->add_volume(TriangleMesh(solids[i]));
-            v->name        = name + "#" + std::to_string(i);
+            // Each part has a file of its own, also when several are in one object.
+            v->name        = name + "#" + std::to_string(i) + ".stl";
+            v->source.input_file = v->name;
             files[v->name] = solids[i];
         }
         object->add_instance();
@@ -236,7 +239,7 @@ struct Project
         std::vector<ModelObject *> out;
         for (size_t i = 0; i < made.size(); ++i) {
             out.push_back(model.add_object(*made[i]));
-            if (!Recut::resolve(recipe.journal, *out.back()->volumes.front()).found())
+            if (!Recut::is_recorded(recipe.journal, *out.back()->volumes.front()))
                 recorded = Recut::record_split(recipe, *object->volumes[i], { out.back()->volumes.front() }, files);
         }
         model.delete_object(object);

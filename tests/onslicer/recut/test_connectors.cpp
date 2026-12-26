@@ -191,7 +191,7 @@ TEST_CASE("A connector that no longer fits is removed from both pieces, the othe
             const size_t                     n_objects = project.model.objects.size();
             REQUIRE(before.size() == 6);
 
-            const CR::SourceFiles files { { "part#0", narrow } };
+            const CR::SourceFiles files { { "part#0.stl", narrow } };
             const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, files);
             CHECK(plan.level == CR::Level::Warn);
             REQUIRE(plan.dropped.size() == 3);
@@ -228,7 +228,7 @@ TEST_CASE("A connector that no longer fits is removed from both pieces, the othe
                 for (ModelVolume *v : o->volumes)
                     if (is_solid(*v))
                         v->config.set("extruder", 3);
-            const CR::SourceFiles none { { "part#0", box({ 0., 14., 0. }, { 60., 30., 20. }) } };
+            const CR::SourceFiles none { { "part#0.stl", box({ 0., 14., 0. }, { 60., 30., 20. }) } };
             CR::Options           bold;
             bold.moved_part                      = CR::MovedPart::KeepPlane;
             bold.levels[CR::Reason::AnotherPart] = CR::Level::Warn;
@@ -281,7 +281,7 @@ TEST_CASE("Connectors of a cut that was never recorded are found on the pieces",
             REQUIRE(project.recorded.can_refresh);
             CR::Options bold;
             bold.levels[CR::Reason::AnotherPart] = CR::Level::Warn;
-            const CR::SourceFiles files { { "part#0", *now } };
+            const CR::SourceFiles files { { "part#0.stl", *now } };
             auto                  gone = [&](const CR::RefreshPlan &plan) { std::set<std::pair<size_t, size_t>> out; for (const auto &d : plan.dropped) out.insert({ d.object, d.volume }); return out; };
             const auto            want = gone(CR::plan_refresh(project.model, project.recipe, files, bold));
             REQUIRE(want.size() == 2);
@@ -296,10 +296,10 @@ TEST_CASE("Connectors of a cut that was never recorded are found on the pieces",
                     const auto inferred = CR::infer_view(v->mesh().its, old_mesh);
                     REQUIRE(inferred);
                     REQUIRE(inferred->poses == 1);
-                    REQUIRE(CR::adopt_piece(project.recipe, *v, *inferred, "part#0").can_refresh);
+                    REQUIRE(CR::adopt_piece(project.recipe, *v, *inferred, "part#0.stl").can_refresh);
                     CHECK(project.recipe.journal.ops.back().connectors.size() == 2);
                 }
-            const CR::RefreshPlan same = CR::plan_refresh(project.model, project.recipe, { { "part#0", old_mesh } }, bold);
+            const CR::RefreshPlan same = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", old_mesh } }, bold);
             CHECK(same.has(CR::Reason::Unchanged));
             const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, files, bold);
             CHECK(gone(plan) == want);
@@ -313,7 +313,7 @@ TEST_CASE("Connectors of a cut that was never recorded are found on the pieces",
             CHECK(live[1]->volumes.size() == 2);
 
             // The warning about the inferred cut comes once.
-            const CR::RefreshPlan next = CR::plan_refresh(project.model, project.recipe, { { "part#0", *now + box({ 1., 20., 15. }, { 4., 24., 22. }) } }, bold);
+            const CR::RefreshPlan next = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", *now + box({ 1., 20., 15. }, { 4., 24., 22. }) } }, bold);
             CHECK(next.can_apply());
             CHECK(std::none_of(next.findings.begin(), next.findings.end(), [](const CR::Finding &f) { return f.reason == CR::Reason::InferredCut && f.level != CR::Level::Silent; }));
         }
@@ -336,7 +336,7 @@ TEST_CASE("Many connectors of one size need no more sections and views than one"
         REQUIRE(op == 0);
         REQUIRE(project.recorded.can_refresh);
         const Counts          before { CR::sections_made(), CR::views_made() };
-        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", box({ 0., 0., 0. }, { 200., 121., 41. }) } });
+        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", box({ 0., 0., 0. }, { 200., 121., 41. }) } });
         const Counts          out { CR::sections_made() - before.sections, CR::views_made() - before.views };
         std::printf("%d connectors, one size %d: %zu sections, %zu views\n", count, int(one_size), out.sections, out.views);
         CHECK(plan.connectors.size() == size_t(count));

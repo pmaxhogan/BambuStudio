@@ -1203,7 +1203,7 @@ TEST_CASE("The table of changed parts that is shared with onslicer-cli", "[recut
             int op          = -1;
             project.cut(object, call, op);
             REQUIRE(project.recorded.can_refresh);
-            const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", c.after } }, linked);
+            const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", c.after } }, linked);
             std::string           why;
             for (const CR::Finding &f : plan.findings)
                 why += std::string(CR::to_string(f.reason)) + " " + std::to_string(int(f.level)) + " " + std::to_string(f.value) + "\n";
@@ -1214,7 +1214,7 @@ TEST_CASE("The table of changed parts that is shared with onslicer-cli", "[recut
                 continue;
             // "Apply anyway" makes the cut.
             const CR::Options     insist = CR::overridden(linked, plan, Level::Ask);
-            const CR::RefreshPlan again  = CR::plan_refresh(project.model, project.recipe, { { "part#0", c.after } }, insist);
+            const CR::RefreshPlan again  = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", c.after } }, insist);
             CHECK(again.pieces.size() == 2);
             CHECK(again.level == Level::Warn);
             CHECK(CR::apply_refresh(project.model, project.recipe, again, insist).ok);
@@ -1238,7 +1238,7 @@ TEST_CASE("A body that is found by its shape when it has another size", "[recut]
     };
     Project      project;
     ModelObject *object = project.import("part", { mine });
-    project.files["part#0"] = file({ other, mine });
+    project.files["part#0.stl"] = file({ other, mine });
     CR::CutCall call;
     call.C          = plane_at({ 42., 25., 6. }, rotation_to(Vec3d::UnitX()));
     call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
@@ -1249,7 +1249,7 @@ TEST_CASE("A body that is found by its shape when it has another size", "[recut]
     CR::Options linked;
     linked.same_part  = true;
     linked.moved_part = CR::MovedPart::KeepPlane;
-    auto plan = [&](const indexed_triangle_set &now, const CR::Options &options) { return CR::plan_refresh(project.model, project.recipe, { { "part#0", now } }, options); };
+    auto plan = [&](const indexed_triangle_set &now, const CR::Options &options) { return CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", now } }, options); };
 
     for (double by : { 1.45, 1.6, 2. }) {
         INFO("scaled by " << by);

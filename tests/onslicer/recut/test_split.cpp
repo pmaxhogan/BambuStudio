@@ -48,7 +48,7 @@ struct Split
         object->instances.front()->set_transformation(Geometry::Transformation(pose));
         parts = project.split(object);
     }
-    CR::RefreshPlan plan(const indexed_triangle_set &now, const CR::Options &options = {}) const { return CR::plan_refresh(project.model, project.recipe, { { "part#0", now } }, options); }
+    CR::RefreshPlan plan(const indexed_triangle_set &now, const CR::Options &options = {}) const { return CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", now } }, options); }
     CR::ApplyResult apply(const CR::RefreshPlan &plan, const CR::Options &options = {})
     {
         const CR::ApplyResult out = CR::apply_refresh(project.model, project.recipe, plan, options);
@@ -240,7 +240,7 @@ TEST_CASE("Cut, then split a half", "[recut][split][chain]")
     REQUIRE(parts.size() == 2);
     REQUIRE(project.recorded.can_refresh);
     CHECK(project.recipe.journal.ops[1].inputs[0].op == 0);
-    const auto plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", u(33., 44.) } });
+    const auto plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", u(33., 44.) } });
     REQUIRE(plan.pieces.size() == 3);
     REQUIRE(CR::apply_refresh(project.model, project.recipe, plan).ok);
     std::multiset<int> volumes;
@@ -300,7 +300,7 @@ TEST_CASE("The record of a reload is stored before a part changes, or nothing is
     };
     const std::string     before = look();
     // With a new part in the first one.
-    const CR::RefreshPlan plan = CR::plan_refresh(model, s.project.recipe, { { "part#0", all_of({ block(24.), ell(), post(), box({ 200., 0., 0. }, { 212., 9., 14. }) }) }, { "other#0", two(35.) } });
+    const CR::RefreshPlan plan = CR::plan_refresh(model, s.project.recipe, { { "part#0.stl", all_of({ block(24.), ell(), post(), box({ 200., 0., 0. }, { 212., 9., 14. }) }) }, { "other#0.stl", two(35.) } });
     REQUIRE(plan.solids.size() == 2);
     REQUIRE(plan.can_apply());
     REQUIRE(plan.new_bodies.size() == 1);
@@ -656,7 +656,7 @@ TEST_CASE("A body is replaced in other plans", "[recut][split][replaced]")
             UNSCOPED_INFO(CR::to_string(f.reason) << " op " << f.op << " output " << f.output << " value " << f.value);
         CHECK(plan.level == Level::Ask);
         REQUIRE(plan.replaced.size() == 1);
-        CHECK(CR::question(plan, s.project.recipe, {}).text.find("- part#0_3: The new file has no body like this one") != std::string::npos);
+        CHECK(CR::question(plan, s.project.recipe, {}).text.find("- part#0.stl_3: The new file has no body like this one") != std::string::npos);
         options = CR::overridden(options, plan, Level::Ask);
         REQUIRE(s.apply(s.plan(now(), options), options).ok);
         double volume = 0.;
@@ -820,7 +820,7 @@ TEST_CASE("Objects of a file with several parts follow after split to objects", 
         CHECK(op.mode == CR::Mode::Split);
         CHECK(op.outputs[0].gens[0].all);
     }
-    const auto plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", block(24.) }, { "part#1", ell(18.) } });
+    const auto plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", block(24.) }, { "part#1.stl", ell(18.) } });
     REQUIRE(plan.pieces.size() == 2);
     REQUIRE(CR::apply_refresh(project.model, project.recipe, plan).ok);
     CHECK(same(in_world(*made[0]->volumes[0]), block(24.)));
@@ -849,7 +849,7 @@ TEST_CASE("Splits of old projects are read off the parts, and end where recorded
             REQUIRE(inferred->reproduced);
             CHECK(inferred->view.cells.front().empty());
             CHECK_FALSE(inferred->whole_file);
-            REQUIRE(CR::adopt_piece(old.project.recipe, *v, *inferred, "part#0").can_refresh);
+            REQUIRE(CR::adopt_piece(old.project.recipe, *v, *inferred, "part#0.stl").can_refresh);
         }
         const CR::RefreshPlan plan = old.plan(all_of(changes[c]));
         for (const CR::Finding &f : plan.findings)
@@ -872,7 +872,7 @@ TEST_CASE("Equal bodies of an old split cannot be told apart", "[recut][split][i
     const auto inferred = CR::infer_view(s.parts[1]->mesh().its, two);
     REQUIRE(inferred);
     CHECK(inferred->poses > 1);
-    const CR::RecordResult adopted = CR::adopt_piece(s.project.recipe, *s.parts[1], *inferred, "part#0");
+    const CR::RecordResult adopted = CR::adopt_piece(s.project.recipe, *s.parts[1], *inferred, "part#0.stl");
     CHECK((!adopted.can_refresh || s.plan(box({ 0., 0., 0. }, { 10., 10., 14. }) + box({ 50., 0., 0. }, { 60., 10., 12. })).has(Reason::InferredAmbiguous)));
 }
 
@@ -910,8 +910,13 @@ struct Unrecorded : Split
     CR::Recipe recipe; // knows nothing
     explicit Unrecorded(const Transform3d &pose = Transform3d::Identity()) : Split(pegs(), pose)
     {
-        for (ModelVolume *v : parts)
+        for (ModelVolume *v : parts) {
             v->set_part_guid("");
+            // The names of a part of the file that it is looked for in.
+            v->name = "part.stl" + v->name.substr(std::string("part#0.stl").size());
+            if (!v->source.input_file.empty())
+                v->source.input_file = "part.stl";
+        }
     }
     CR::SplitParts adopt() { return CR::adopt_split(recipe, parts, pegs(), "part.stl"); }
     // The x of the body in the file that each part was taken for.

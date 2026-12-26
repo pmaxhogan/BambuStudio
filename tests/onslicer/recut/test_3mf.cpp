@@ -140,8 +140,7 @@ TEST_CASE("The centering shift is saved only for volumes with an input file", "[
     Project      project;
     Model        out;
     ModelVolume &v = *project.import("part", { bracket() })->volumes.front();
-    if (from_file)
-        v.source.input_file = "/some/folder/part.stl";
+    v.source.input_file = from_file ? "/some/folder/part.stl" : "";
     REQUIRE(v.source.mesh_offset.norm() > 1.);
     REQUIRE(round_trip(dir, project.model, out));
     const ModelVolume &loaded = *out.objects.front()->volumes.front();
@@ -287,7 +286,7 @@ TEST_CASE("Pieces loaded from a project file are found and refreshed in place", 
                 const CR::View    view  = CR::derive_view(*journal, 0, m.output);
                 const PointSet    before(world_points(*o, v));
 if (seen.size() == 1) // the first of two; both are put in at once
-                    planned = CR::plan_refresh(out, { *journal, project.recipe.solids }, { { "part#0", new_mesh } });
+                    planned = CR::plan_refresh(out, { *journal, project.recipe.solids }, { { "part#0.stl", new_mesh } });
                 CR::RefreshPlan one = planned;
                 one.pieces.erase(std::remove_if(one.pieces.begin(), one.pieces.end(), [&v](const CR::PiecePlan &q) { return q.volume_id != v.id(); }), one.pieces.end());
                 CR::Recipe recipe { *journal, project.recipe.solids };

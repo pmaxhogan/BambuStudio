@@ -3,6 +3,7 @@ add_executable(onslicer_recut_tests
     ../../libslic3r/cut_mesh_catch_main.cpp
     recut_utils.hpp
     own_folder.cpp
+    time_limit.cpp
     test_unchanged.cpp
     test_untrusted.cpp
     test_changed.cpp
@@ -33,6 +34,7 @@ add_executable(onslicer_recut_3mf_tests
     ../../libslic3r/cut_mesh_catch_main.cpp
     recut_utils.hpp
     own_folder.cpp
+    time_limit.cpp
     test_3mf.cpp
     test_reload.cpp
     test_same_file.cpp

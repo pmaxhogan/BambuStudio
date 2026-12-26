@@ -265,13 +265,13 @@ TEST_CASE("A split part beside a cut one of its file goes the same way", "[recut
     indexed_triangle_set pair   = tile(70., 0.);
     its_merge(pair, tile(140., 0.));
     ModelObject *two = project.import("part", { pair });
-    two->volumes.front()->name = single->volumes.front()->name = "part#0";
-    project.files = { { "part#0", file(0.) } };
+    two->volumes.front()->name = single->volumes.front()->name = "part#0.stl";
+    project.files = { { "part#0.stl", file(0.) } };
     REQUIRE(project.split(two).size() == 2);
     REQUIRE(project.recorded.can_refresh);
     const auto shifts = [&](const CR::Options &options) {
         std::vector<double> out;
-        for (const CR::SolidPlan &s : CR::plan_refresh(project.model, project.recipe, { { "part#0", file(1.) } }, options).solids)
+        for (const CR::SolidPlan &s : CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", file(1.) } }, options).solids)
             out.push_back(s.follow.norm());
         return out;
     };
@@ -300,7 +300,7 @@ TEST_CASE("A split part is compared where it went and not where it was", "[recut
     REQUIRE(project.split(project.import("part", { old })).size() == 2);
     REQUIRE(project.recorded.can_refresh);
     const CR::Options     options;
-    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", now } }, options);
+    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", now } }, options);
     REQUIRE(plan.solids.size() == 1);
     REQUIRE(plan.solids[0].moved);
     CHECK((*plan.solids[0].moved - Vec3d(4., 0., 0.)).norm() < 0.03);

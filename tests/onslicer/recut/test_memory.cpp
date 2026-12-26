@@ -67,8 +67,8 @@ struct Case
             };
             ModelObject *object = project.import("part", { file(20., 0.) });
             REQUIRE(project.split(object).size() == 3);
-            files["part#0"] = file(24., 2.);
-            its_merge(files["part#0"], box({ 200., 0., 0. }, { 212., 9., 14. }));
+            files["part#0.stl"] = file(24., 2.);
+            its_merge(files["part#0.stl"], box({ 200., 0., 0. }, { 212., 9., 14. }));
         } else {
             ModelObject *object = project.import("part", { box({ 0., 0., 0. }, { 60., 40., 20. }) });
             object->volumes.front()->config.set("extruder", 2);
@@ -81,7 +81,7 @@ struct Case
             CR::add_connector_volumes(*object, call.connectors, call.C);
             int op = -1;
             REQUIRE(project.cut(object, call, op).size() == 2);
-            files["part#0"] = box({ 0., 0., 0. }, { 60., 30., 20. });
+            files["part#0.stl"] = box({ 0., 0., 0. }, { 60., 30., 20. });
         }
         REQUIRE(project.recorded.can_refresh);
         // One that is found by its shape. It gets the id of the record with the new shape.

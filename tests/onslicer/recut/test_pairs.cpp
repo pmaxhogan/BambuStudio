@@ -86,7 +86,7 @@ TEST_CASE("Pairs of old and new parts: level, fit and a new cut as reference", "
                 std::printf("result %s %s record-failed fit 0 moved 0 dev -1 stock-open 0 |%s\n", pair.c_str(), plane.name.c_str(), notes.c_str());
                 continue;
             }
-            const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", new_mesh } });
+            const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", new_mesh } });
             // The stock cut of the solid that the plan chose.
             double dev = -1.;
             int    stock_open = 0;
@@ -154,7 +154,7 @@ TEST_CASE("Pairs of old and new parts: cuts without a record", "[recut][pairs][p
                 if (split && project.split(object).size() < 2)
                     continue;
                 const auto            halves = project.cut(object, call, op);
-                const CR::SourceFiles files { { "part#0", is.its } };
+                const CR::SourceFiles files { { "part#0.stl", is.its } };
                 const CR::RefreshPlan with = CR::plan_refresh(project.model, project.recipe, files);
                 project.recipe             = CR::Recipe();
                 std::vector<const ModelVolume *> volumes;
@@ -215,7 +215,7 @@ TEST_CASE("Pairs of old and new parts: what became of the bodies", "[recut][pair
                 CR::Options off, on;
                 off.same_part = on.same_part = same_part;
                 off.pair_bodies              = false;
-                const CR::RefreshPlan a = CR::plan_refresh(project.model, project.recipe, { { "part#0", is } }, off), b = CR::plan_refresh(project.model, project.recipe, { { "part#0", is } }, on);
+                const CR::RefreshPlan a = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", is } }, off), b = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", is } }, on);
                 const auto            count = [](const CR::RefreshPlan &plan, CR::Reason reason) { return std::count_if(plan.findings.begin(), plan.findings.end(), [reason](const CR::Finding &f) { return f.reason == reason; }); };
                 std::printf("split %s%s same_part %d bodies %zu -> %zu, level %s -> %s, gone %d added %zu, replaced %zu, likely %d\n", pair.c_str(), back ? " back" : "", int(same_part), its_split(was).size(),
                             its_split(is).size(), CR::to_string(a.level), CR::to_string(b.level), int(count(a, CR::Reason::BodyGone)), a.new_bodies.size(), b.replaced.size(),

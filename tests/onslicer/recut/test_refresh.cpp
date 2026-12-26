@@ -38,7 +38,7 @@ struct Cut30
         int op = -1;
         pieces = project.cut(object, call, op);
     }
-    CR::RefreshPlan plan(const indexed_triangle_set &now, const CR::Options &options = {}) const { return CR::plan_refresh(project.model, project.recipe, { { "part#0", now } }, options); }
+    CR::RefreshPlan plan(const indexed_triangle_set &now, const CR::Options &options = {}) const { return CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", now } }, options); }
     CR::ApplyResult apply(const CR::RefreshPlan &plan, const CR::Options &options = {}) { return CR::apply_refresh(project.model, project.recipe, plan, options); }
 };
 
@@ -169,7 +169,7 @@ TEST_CASE("Refresh after refresh gives what a new cut of the last mesh gives", "
     CHECK(c.project.recipe.journal.ops[0].outputs[0].gens.size() == 5);
 
     // Undo brings back an old piece while the recipe has gone on: the next refresh starts from what is there.
-    const CR::RefreshPlan plan = CR::plan_refresh(undo, c.project.recipe, { { "part#0", block(42., 21., 18.) } });
+    const CR::RefreshPlan plan = CR::plan_refresh(undo, c.project.recipe, { { "part#0.stl", block(42., 21., 18.) } });
     CHECK(plan.pieces.size() == 2);
     CHECK_FALSE(plan.has(Reason::Unchanged));
     CHECK(CR::apply_refresh(undo, c.project.recipe, plan).ok);
@@ -379,7 +379,7 @@ TEST_CASE("A cut by contour is kept in mind and refused", "[recut][plan][contour
         const auto journal = CR::from_json(CR::to_json(project.recipe.journal));
         REQUIRE(journal);
         CHECK(CR::to_json(*journal) == CR::to_json(project.recipe.journal));
-        const CR::RefreshPlan plan = CR::plan_refresh(project.model, { *journal, project.recipe.solids }, { { "part#0", mesh + box({ 20., 5., 5. }, { 25., 9., 13. }) } });
+        const CR::RefreshPlan plan = CR::plan_refresh(project.model, { *journal, project.recipe.solids }, { { "part#0.stl", mesh + box({ 20., 5., 5. }, { 25., 9., 13. }) } });
         CHECK(plan.has(Reason::ContourCut) == !recorded.can_refresh);
         CHECK((plan.level == Level::Refuse) == !recorded.can_refresh);
         if (!moved_part)
@@ -393,7 +393,7 @@ TEST_CASE("A cut by contour is kept in mind and refused", "[recut][plan][contour
         project.cut(live[1], next, op);
         CHECK(op == 1);
         CHECK(project.recorded.reasons == std::vector<Reason> { Reason::ContourCut });
-        CHECK(CR::plan_refresh(project.model, project.recipe, { { "part#0", box({ 0., 0., 0. }, { 61., 20., 10. }) } }).has(Reason::ContourCut));
+        CHECK(CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", box({ 0., 0., 0. }, { 61., 20., 10. }) } }).has(Reason::ContourCut));
     }
 }
 
@@ -411,20 +411,20 @@ TEST_CASE("Bodies of a file are given to the right solid", "[recut][plan][bodies
         // The object holds body a alone; the file has both.
         Project      project;
         ModelObject *object      = project.import("part", { a });
-        project.files["part#0"] = file({ b, a });
+        project.files["part#0.stl"] = file({ b, a });
         int op = -1;
         const auto pieces = project.cut(object, cut_at_30(), op);
         REQUIRE(project.recorded.can_refresh);
         CHECK_FALSE(project.recipe.journal.solids[0].whole_file);
         const indexed_triangle_set taller = block(44.);
-        const CR::RefreshPlan      plan   = CR::plan_refresh(project.model, project.recipe, { { "part#0", file({ box({ 0., 50., 0. }, { 60., 74., 8. }), taller, box({ 0., 80., 0. }, { 9., 90., 9. }) }) } });
+        const CR::RefreshPlan      plan   = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", file({ box({ 0., 50., 0. }, { 60., 74., 8. }), taller, box({ 0., 80., 0. }, { 9., 90., 9. }) }) } });
         CHECK(plan.level == Level::Silent); // the others are not news: they were never part of this
         REQUIRE(plan.solids.size() == 1);
         CHECK(CR::compare(plan.solids[0].mesh, taller).max_dev < 1e-6);
         REQUIRE(CR::apply_refresh(project.model, project.recipe, plan).ok);
-        CHECK_FALSE(CR::plan_refresh(project.model, project.recipe, { { "part#0", file({ b, taller }) } }).has(Reason::BodyMissing));
+        CHECK_FALSE(CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", file({ b, taller }) } }).has(Reason::BodyMissing));
         // Only the other body is left.
-        CHECK(CR::plan_refresh(project.model, project.recipe, { { "part#0", b } }).level == Level::Refuse);
+        CHECK(CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", b } }).level == Level::Refuse);
     }
     SECTION("the whole file was cut")
     {
@@ -492,11 +492,11 @@ TEST_CASE("Several parts of one object, from files and from the program", "[recu
 {
     Project      project;
     ModelObject *object = project.import("part", { block(), box({ 0., 50., 0. }, { 60., 70., 8. }) });
-    project.files.erase("part#1"); // made in the program
+    project.files.erase("part#1.stl"); // made in the program
     int        op     = -1;
     const auto pieces = project.cut(object, cut_at_30(), op);
     REQUIRE(project.recorded.can_refresh);
-    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", block(44.) } });
+    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", block(44.) } });
     REQUIRE(plan.level == Level::Silent);
     CHECK(plan.pieces.size() == 2);
     const CR::ApplyResult result = CR::apply_refresh(project.model, project.recipe, plan);
@@ -510,7 +510,7 @@ TEST_CASE("Several parts of one object, from files and from the program", "[recu
     two.cut(both, cut_at_30(), op);
     two.cut(twin, cut_at_30(), op);
     CHECK(two.recipe.journal.solids.size() == 2);
-    const CR::RefreshPlan all = CR::plan_refresh(two.model, two.recipe, { { "part#0", block(44.) }, { "part#1", box({ 0., 50., 0. }, { 60., 71., 8. }) } });
+    const CR::RefreshPlan all = CR::plan_refresh(two.model, two.recipe, { { "part#0.stl", block(44.) }, { "part#1.stl", box({ 0., 50., 0. }, { 60., 71., 8. }) } });
     CHECK(all.pieces.size() == 6);
     CHECK(CR::apply_refresh(two.model, two.recipe, all).ok);
 }
@@ -670,15 +670,15 @@ TEST_CASE("An inferred piece can be refreshed, and always says that it was infer
         CHECK(inferred->reproduced);
         CHECK_FALSE(inferred->whole_file);
         CHECK(CR::compare(inferred->solid, part).max_dev < 1e-6);
-        const CR::RecordResult adopted = CR::adopt_piece(project.recipe, v, *inferred, "part#0");
+        const CR::RecordResult adopted = CR::adopt_piece(project.recipe, v, *inferred, "part#0.stl");
         REQUIRE(adopted.can_refresh);
         CHECK(adopted.reasons.front() == Reason::InferredCut);
-        CHECK(CR::adopt_piece(project.recipe, v, *inferred, "part#0").op == adopted.op); // not twice
+        CHECK(CR::adopt_piece(project.recipe, v, *inferred, "part#0.stl").op == adopted.op); // not twice
     }
     CHECK(project.recipe.journal.solids.size() == 1);
     indexed_triangle_set taller = part + box({ 12., 8., 25. }, { 20., 20., 36. }), now = other;
     its_merge(now, taller);
-    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", now } });
+    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", now } });
     CHECK(plan.has(Reason::InferredCut));
     CHECK(plan.level == Level::Warn);
     REQUIRE(CR::apply_refresh(project.model, project.recipe, plan).changed.size() == 2);
@@ -701,7 +701,7 @@ TEST_CASE("An inferred piece can be refreshed, and always says that it was infer
     REQUIRE(twin);
     CHECK(twin->poses > 1);
     REQUIRE(twin->reproduced);
-    const CR::RecordResult adopted = CR::adopt_piece(c.project.recipe, v, *twin, "part#0");
+    const CR::RecordResult adopted = CR::adopt_piece(c.project.recipe, v, *twin, "part#0.stl");
     CHECK(adopted.reasons == std::vector<Reason> { Reason::InferredCut, Reason::InferredAmbiguous });
     // One of them is without a turn: that one is taken, with a warning.
     CHECK(c.plan(rod(8.3)).level == Level::Warn);
@@ -736,9 +736,9 @@ TEST_CASE("The readings of an old cut are listed, the most likely one first", "[
         CHECK(inferred->readings[0].planes[0].n.x() * inferred->readings[0].planes[0].d == Approx(18.).margin(1e-3));
         CHECK(inferred->readings[1].planes[0].n.x() * inferred->readings[1].planes[0].d == Approx(-18.).margin(1e-3));
         CHECK(inferred->view.cells.front()[0].n.x() * inferred->view.cells.front()[0].d == Approx(18.).margin(1e-3));
-        REQUIRE(CR::adopt_piece(project.recipe, v, *inferred, "part#0").can_refresh);
+        REQUIRE(CR::adopt_piece(project.recipe, v, *inferred, "part#0.stl").can_refresh);
     }
-    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", bar(23.) } });
+    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", bar(23.) } });
     // The likely one is taken, and the warning names it.
     CHECK(plan.level == Level::Warn);
     // One list for both pieces: they lie on two sides of the same plane.
@@ -762,7 +762,7 @@ TEST_CASE("The readings of an old cut are listed, the most likely one first", "[
         const auto read  = CR::from_json(CR::to_json(project.recipe.journal));
         REQUIRE(read);
         later.journal                 = *read;
-        const CR::RefreshPlan reopened = CR::plan_refresh(project.model, later, { { "part#0", bar(23.) } });
+        const CR::RefreshPlan reopened = CR::plan_refresh(project.model, later, { { "part#0.stl", bar(23.) } });
         CHECK(reopened.level == Level::Warn);
         REQUIRE(reopened.readings.size() == 2);
         CHECK(reopened.readings[0].used);
@@ -779,7 +779,7 @@ TEST_CASE("The readings of an old cut are listed, the most likely one first", "[
     CHECK(volumes[0] == Approx(12. * (23. * 12. - 6. * 4.)).epsilon(1e-4));
     CHECK(volumes[1] == Approx(48. * (23. * 12. - 6. * 4.)).epsilon(1e-4));
     // Asked once.
-    CHECK(CR::plan_refresh(project.model, project.recipe, { { "part#0", bar(25.) } }).readings.empty());
+    CHECK(CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", bar(25.) } }).readings.empty());
 }
 
 TEST_CASE("The user picks a reading of an old cut", "[recut][infer][readings]")
@@ -800,9 +800,9 @@ TEST_CASE("The user picks a reading of an old cut", "[recut][infer][readings]")
         v.set_part_guid("");
         const auto inferred = CR::infer_view(v.mesh().its, bar(20.));
         REQUIRE(inferred);
-        REQUIRE(CR::adopt_piece(project.recipe, v, *inferred, "part#0").can_refresh);
+        REQUIRE(CR::adopt_piece(project.recipe, v, *inferred, "part#0.stl").can_refresh);
     }
-    const CR::SourceFiles files { { "part#0", knob } };
+    const CR::SourceFiles files { { "part#0.stl", knob } };
     auto                  knobs = [&](const CR::RefreshPlan &plan) { // the volume that each piece gets, sorted
         std::vector<double> out;
         for (const CR::PiecePlan &p : plan.pieces)
@@ -818,7 +818,7 @@ TEST_CASE("The user picks a reading of an old cut", "[recut][infer][readings]")
     const CR::ReadingChoice pick = CR::reading_choice(likely, project.recipe);
     INFO(pick.about);
     CHECK(pick.likely);
-    CHECK(pick.about == "part#0: The cut was not recorded, and the pieces fit the file in 2 ways.");
+    CHECK(pick.about == "part#0.stl: The cut was not recorded, and the pieces fit the file in 2 ways.");
     REQUIRE(pick.readings.size() == 2);
     CHECK(pick.readings[0].first == 0);
     CHECK(pick.readings[1].first == 1);
@@ -850,7 +850,7 @@ TEST_CASE("The user picks a reading of an old cut", "[recut][infer][readings]")
         chosen.journal = *read;
     }
     // The pieces stay where they are: with the file as it was, nothing changes but the reading.
-    const CR::RefreshPlan back = CR::plan_refresh(project.model, chosen, { { "part#0", bar(20.) + box({ 24., 1., 11.9 }, { 28., 4., 12.001 }) } });
+    const CR::RefreshPlan back = CR::plan_refresh(project.model, chosen, { { "part#0.stl", bar(20.) + box({ 24., 1., 11.9 }, { 28., 4., 12.001 }) } });
     for (const CR::PiecePlan &p : back.pieces)
         for (const ModelObject *o : live)
             if (p.volume_id == o->volumes[0]->id())
@@ -888,8 +888,8 @@ TEST_CASE("Nothing is called likely when the part was turned on the plate before
     REQUIRE(inferred);
     REQUIRE(inferred->readings.size() == 2);
     CHECK(inferred->readings[0].turn > 1.);
-    REQUIRE(CR::adopt_piece(project.recipe, v, *inferred, "part#0").can_refresh);
-    const CR::RefreshPlan plan    = CR::plan_refresh(project.model, project.recipe, { { "part#0", moved(part, Vec3d::Zero()) - box({ -5., 1., 11. }, { -3., 2., 13. }) } });
+    REQUIRE(CR::adopt_piece(project.recipe, v, *inferred, "part#0.stl").can_refresh);
+    const CR::RefreshPlan plan    = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", moved(part, Vec3d::Zero()) - box({ -5., 1., 11. }, { -3., 2., 13. }) } });
     const auto            finding = std::find_if(plan.findings.begin(), plan.findings.end(), [](const CR::Finding &f) { return f.reason == Reason::InferredAmbiguous; });
     REQUIRE(finding != plan.findings.end());
     CHECK(plan.level == Level::Ask);
@@ -897,7 +897,7 @@ TEST_CASE("Nothing is called likely when the part was turned on the plate before
     CHECK_FALSE(CR::reading_choice(plan, project.recipe).likely);
     CR::Recipe picked = project.recipe;
     REQUIRE(CR::use_reading(picked, plan, CR::reading_choice(plan, project.recipe).readings[0].first));
-    CHECK(CR::question(CR::plan_refresh(project.model, picked, { { "part#0", part - box({ -5., 1., 11. }, { -3., 2., 13. }) } }), picked).ask == CR::Ask::Confirm);
+    CHECK(CR::question(CR::plan_refresh(project.model, picked, { { "part#0.stl", part - box({ -5., 1., 11. }, { -3., 2., 13. }) } }), picked).ask == CR::Ask::Confirm);
     const std::string text = CR::describe(*finding, plan);
     INFO(text);
     CHECK(text.find("ikely") == std::string::npos);

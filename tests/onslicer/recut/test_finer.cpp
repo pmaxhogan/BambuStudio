@@ -138,7 +138,7 @@ TEST_CASE("Parts that were only split and moved stay in the object when they als
             ModelObject * object = project.import("part", { together(two(0., 0., 0.)) });
             const auto    parts  = project.split(object);
             REQUIRE(parts.size() == 2);
-            const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", together(two(x, top, side)) } });
+            const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", together(two(x, top, side)) } });
             REQUIRE_FALSE(plan.solids.empty());
             for (const auto &solid : plan.solids)
                 CHECK((solid.follow - Vec3d(x, 0., 0.)).norm() < 0.03);
