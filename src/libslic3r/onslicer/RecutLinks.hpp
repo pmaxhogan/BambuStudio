@@ -33,13 +33,10 @@ std::optional<std::string> read_link_file(Model &model, bool *readable = nullptr
 bool                       write_link_file(Model &model, const std::optional<std::string> &text);
 
 // links[].bind.not_this has the guids of parts of which somebody said that they are not the part of the link, though they
-// have its name. After a cut or split the new pieces of such a part are added. True when the text changed.
-bool carry_not_this(std::string &link_data, const std::vector<RecordResult> &records);
-// Before that: when `before` has such a part, its file gets a name in the record that no other source has, "a.stl~2".
-void name_apart(CutSources &sources, const ModelObject &before, const std::string &link_data, const Journal &journal);
-// The same for "Reload from disk" and "Replace with STL" on a part in one piece: they put a new volume without a guid in the
-// place of the old one. Make one before, after everything that adds or deletes other volumes, and call carry() after it.
-// True when `link_data` changed.
+// have its name. Nothing is decided by it here, the list is only kept: also when a new entry takes the place of the old
+// one, and when "Reload from disk" or "Replace with STL" puts a new volume without a guid in the place of such a part. Make
+// one of these before, after everything that adds or deletes other volumes, and call carry() after it. True when
+// `link_data` changed.
 class PartsInPlace
 {
 public:
@@ -63,7 +60,6 @@ struct LinkedVolume
     size_t object { 0 }, volume { 0 };       // indices in the model
     bool   piece { false };                  // of a recorded cut
 };
-// Never a part that is in links[].bind.not_this.
 // First by guid, then by the name of the mesh file: a cut in the program gives new guids. While a bound part is left, one
 // with a guid of its own needs more than the name: the mesh of a bound part, or of the file that the project keeps for the
 // link. `auxiliaries`: folder of the project's auxiliary files, for that file; may be empty.
@@ -131,9 +127,6 @@ constexpr const char *CutReadingUndecided = "cut-reading-undecided";
 // The same: a body of the part is gone and another one is new, but not where the old one was, see Reason::BodyReplaced.
 // Only LinkUpdate::body_is_same makes them one part. The app asks for it when it gets WhenUnsure::Apply.
 constexpr const char *BodyUndecided = "cut-body-replaced";
-// Refused: in the same cut or split was a part of the same name that is not this one, see links[].bind.not_this, and one
-// cannot be made again without the other.
-constexpr const char *CutWithAnother = "cut-with-another-part";
 
 struct LinkResult
 {
