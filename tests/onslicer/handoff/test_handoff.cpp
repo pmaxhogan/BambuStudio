@@ -186,6 +186,49 @@ TEST_CASE("News about the other app that cannot be told is logged", "[handoff]")
 }
 #endif
 
+TEST_CASE("After a failure it is known whether the other app was started", "[handoff]")
+{
+    std::vector<Command> ran;
+    System               mac = fake_system(Platform::MacOS, {}, {}, &ran);
+    std::vector<bool>    told;
+    const auto           tell = [&](bool started) { told.push_back(started); };
+    std::string          error;
+    const auto           open = [&](bool &started, const char *file) { return open_in_target(mac, Target::Studio, "/Applications/BambuStudio.app", file, "", error, {}, &started); };
+
+    SECTION("before the start")
+    {
+        CHECK_FALSE(guarded_handoff([&](bool &) { throw std::runtime_error("bad path"); }, tell));
+        CHECK_FALSE(guarded_handoff([&](bool &) { throw 1; }, tell));
+        CHECK(ran.empty());
+        CHECK(told == std::vector<bool>{ false, false });
+    }
+    SECTION("the start itself")
+    {
+        mac.run = [](const Command &, const LateFailure &, std::string &) -> bool { throw std::runtime_error("no memory"); };
+        CHECK_FALSE(guarded_handoff([&](bool &started) { open(started, "/tmp/a.3mf"); }, tell));
+        CHECK(told == std::vector<bool>{ false });
+    }
+    SECTION("it was not started, and then something else fails")
+    {
+        mac.run = [](const Command &, const LateFailure &, std::string &why) { why = "no such program"; return false; };
+        CHECK_FALSE(guarded_handoff([&](bool &started) { if (!open(started, "/tmp/a.3mf")) throw std::runtime_error("no window"); }, tell));
+        CHECK_FALSE(guarded_handoff([&](bool &started) { if (!open(started, "/tmp/missing.3mf")) throw std::runtime_error("no window"); }, tell));
+        CHECK(told == std::vector<bool>{ false, false });
+    }
+    SECTION("after the start")
+    {
+        CHECK_FALSE(guarded_handoff([&](bool &started) { if (open(started, "/tmp/a.3mf")) throw std::runtime_error("no window"); }, tell));
+        CHECK_FALSE(guarded_handoff([&](bool &started) { if (open(started, "/tmp/a.3mf")) throw 1; }, tell));
+        CHECK(ran.size() == 2);
+        CHECK(told == std::vector<bool>{ true, true });
+    }
+    SECTION("nothing fails")
+    {
+        CHECK(guarded_handoff([&](bool &started) { CHECK(open(started, "/tmp/a.3mf")); CHECK(started); }, tell));
+        CHECK(told.empty());
+    }
+}
+
 TEST_CASE("Project names become file names", "[handoff]")
 {
     CHECK(file_name_for("Bracket", ".gcode.3mf") == "Bracket.gcode.3mf");

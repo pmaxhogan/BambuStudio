@@ -213,7 +213,7 @@ std::optional<std::string> find_target(const System &system, Target target, cons
     }
 }
 
-bool open_in_target(const System &system, Target target, const std::string &app, const std::string &file, const std::string &name, std::string &error, const LateFailure &late)
+bool open_in_target(const System &system, Target target, const std::string &app, const std::string &file, const std::string &name, std::string &error, const LateFailure &late, bool *started)
 {
     if (target == Target::Ask || app.empty()) {
         error = "no target";
@@ -223,7 +223,10 @@ bool open_in_target(const System &system, Target target, const std::string &app,
         error = "the file does not exist";
         return false;
     }
-    return system.run(open_command(system.platform, target, app, file, name), late, error);
+    if (!system.run(open_command(system.platform, target, app, file, name), late, error))
+        return false;
+    if (started) *started = true;
+    return true;
 }
 
 }} // namespace Slic3r::Onslicer

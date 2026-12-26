@@ -5,6 +5,8 @@
 // supports: the official Bambu Studio, or Bambu Connect. This part knows no GUI, so all of it can be tested.
 // Paths and names are UTF-8 strings.
 
+#include "../process/Guard.hpp"
+
 #include <boost/filesystem/path.hpp>
 
 #include <ctime>
@@ -81,8 +83,17 @@ System this_computer();
 // Where the target is, or nothing. `configured` is a path from the settings file and wins when it exists.
 std::optional<std::string> find_target(const System &system, Target target, const std::string &configured = {});
 
-// Opens `file` in `target` and returns at once. On failure `error` says why, for the log.
-bool open_in_target(const System &system, Target target, const std::string &app, const std::string &file, const std::string &name, std::string &error, const LateFailure &late = {});
+// Opens `file` in `target` and returns at once. On failure `error` says why, for the log. `started` becomes true as soon
+// as the other app was started.
+bool open_in_target(const System &system, Target target, const std::string &app, const std::string &file, const std::string &name, std::string &error, const LateFailure &late = {}, bool *started = nullptr);
+
+// Runs work(started) under the guard. When it goes wrong, failed(started) tells the user what is known: was the other app
+// started by then?
+template<class Work, class Failed> bool guarded_handoff(Work &&work, Failed &&failed) noexcept
+{
+    bool started = false;
+    return guarded("the hand-off", [&] { work(started); }, [&](const std::string &) { failed(started); });
+}
 
 }} // namespace Slic3r::Onslicer
 
