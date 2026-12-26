@@ -30,15 +30,6 @@ std::vector<SameName> leave_out_others(const Project &project, LinkData &links, 
                 continue;
             const auto recorded = record.file_of_guid.find(part.uuid);
             const bool is_piece = recorded != record.file_of_guid.end();
-            if (is_piece || object.is_cut()) {
-                int other = 0; // after a cut in the app the pieces of such a part are in the list, too
-                while (other < links.count() && !links.is_not_this(other, part.uuid))
-                    ++other;
-                if (other < links.count()) {
-                    named.push_back({ o, p, other, false, true, true, false });
-                    continue;
-                }
-            }
             if (const int link = links.find_bound(part.uuid); link >= 0) {
                 std::vector<const Part *> &whole = bound[link];
                 if (!is_piece)

@@ -20,7 +20,7 @@ struct SameName
 // "Reload from disk" in the app gives a new guid, too. But names repeat: an unrelated part can have the same one. This looks
 // at the parts in one piece that only have the name of a link and finds those that do not belong to it, or may not:
 //
-// 0   somebody has said that it is another part (bind.not_this): it is, and so are its pieces after a cut
+// 0   somebody has said that it is another part (bind.not_this): it is
 // 1a  a part that the link knows, by guid or as a recorded piece, is in the project, and this one has a guid of its own: it
 //     belongs to the link when it has the same mesh as such a part or as the mesh file of the link; else it is another part
 // 1b  the same, but this one has no guid: with another mesh it is undecided

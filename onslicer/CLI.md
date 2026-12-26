@@ -381,7 +381,7 @@ repeat. The first line that fits counts (6):
 
 | The part that only has the name | It |
 |---|---|
-| somebody has said that it is another part: its guid is in `bind.not_this` | is another part, and so are the pieces when the app cuts it: they get into the list, too |
+| somebody has said that it is another part: its guid is in `bind.not_this` | is another part |
 | has the mesh that the project keeps for the link, or that of a part with a bound guid | belongs to the link |
 | has another mesh, and a part that belongs to the link by one of the other rules is in the project | is another part when it has a guid of its own, else undecided |
 | has another mesh, or there is none to compare with, and `bind` has a guid, a piece or an answer: the link has known a part before | undecided |
@@ -469,7 +469,6 @@ without a record go by the name alone.
 | split-by-number, split-by-place | (5) several bodies of the old file are equal; `matched_by` says what told which one the part is |
 | cut-skipped | (2) see `skipped` |
 | cut-another-part | like different-part, for a cut whose part is not named by guid |
-| cut-with-another-part | (6) a part that somebody has said "no" about (`bind.not_this`) was cut or split together with the linked one, or under the same name in the record, so the linked one cannot be updated alone: `file`, `piece`, `part`. Nothing is written |
 | cut-piece-empty | the cut does not meet the new part any more |
 | cut-body-not-found | (2) the new file has several bodies, and it cannot be told which one is the part |
 | plates-moved | (2) a new plate changed the grid of plates, and everything moved along with its plate |
