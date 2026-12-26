@@ -10,6 +10,7 @@
 # depend on them) and the names of the build outputs on macOS (see onslicer/package-macos.sh).
 
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR})
+include(${CMAKE_CURRENT_LIST_DIR}/../theme/theme.cmake)
 if (TARGET libslic3r_gui)
     target_link_libraries(libslic3r_gui onslicer_shell)
 endif ()

@@ -1,0 +1,152 @@
+# The main color of the app. To change it, change the first line only: all other shades follow from it.
+main = #2F6FED
+# Lines, links and symbols on a dark ground. A fill with white text stays "main": src/slic3r/GUI/onslicer/ThemeFill.hpp
+dark = main 80% in #FFFFFF
+# Under the mouse, and pressed
+hover = main 90% in #000000
+press = main 80% in #000000
+
+# The greens of the upstream theme, and what the fork shows instead. "main 78% in #FFFFFF" is 78 parts of the main color
+# mixed with 22 parts of white.
+
+# Buttons, selected borders, links: normal, hovered, pressed
+#00AE42 = main
+#3DCB73 = hover
+#1B8844 = press
+# The same in dark mode
+#21A452 = dark
+#37B865 = hover
+#1C8A46 = press
+# Shades next to the main green, for the same things
+#00AD42 = main
+#00AF42 = main
+#00B142 = main
+#06AE42 = main
+#00B12C = main
+# Light tints behind selected things
+#EDFAF2 = main 8% in #FFFFFF
+#EBF9F0 = main 9% in #FFFFFF
+#DBFDE7 = main 17% in #FFFFFF
+#DBFCE8 = main 16% in #FFFFFF
+# Dark tints
+#2B4036 = main 25% in #2A2C33
+#1F3529 = main 18% in #1D2129
+# Buttons and links, other shades
+#01AE42 = main
+#30DD70 = hover
+#00F05B = hover
+#37EE7C = hover
+#17813F = press
+#1A8439 = press
+#15803D = press
+#009632 = press
+#009639 = press
+#009638 = press
+#009938 = press
+#009A3A = press
+#009438 = press
+#00A03D = press
+#00B35C = main
+#00B731 = main
+#00BF4D = hover
+#00BE4A = hover
+#00C74E = hover
+#00C74F = hover
+#00A85A = main
+#08992E = main
+#07933C = main
+#19A64D = main
+#3A8F44 = main
+#00C850 = hover
+#4C8F66 = main
+# Light tints and light borders
+#EAFBF1 = main 6% in #FFFFFF
+#E6F7ED = main 8% in #FFFFFF
+#E5F7EC = main 8% in #FFFFFF
+#DEF5E7 = main 11% in #FFFFFF
+#DBF4E4 = main 12% in #FFFFFF
+#D6F0DC = main 15% in #FFFFFF
+#D7E8DE = main 19% in #FFFFFF
+#E0FCEB = main 7% in #FFFFFF
+#EAF8F0 = main 7% in #FFFFFF
+#D9EFE1 = main 14% in #FFFFFF
+#CAFCD5 = main 10% in #FFFFFF
+#C8EBD5 = main 19% in #FFFFFF
+#9FD9B4 = main 35% in #FFFFFF
+#99DFB2 = main 32% in #FFFFFF
+#73CA94 = main 49% in #FFFFFF
+#6DC48D = main 53% in #FFFFFF
+#B8EADA = main 21% in #FFFFFF
+#DFEEE4 = main 12% in #FFFFFF
+#CFE8D3 = main 19% in #FFFFFF
+#9ED3AE = main 37% in #FFFFFF
+# Dark tints
+#1F2B27 = main 9% in #1D2129
+#293F34 = main 31% in #1D2129
+#244135 = main 32% in #1D2129
+#284030 = main 32% in #1D2129
+#245C3A = main 58% in #1D2129
+#1A2E22 = main 11% in #1D2129
+#243E30 = main 29% in #1D2129
+#223A2A = main 25% in #1D2129
+#293933 = main 26% in #1D2129
+#004E3B = main 42% in #1D2129
+#005F46 = main 60% in #1D2129
+# Signs that only say that something went well, is live or is recommended stay green: green keeps its plain meaning, and
+# blue means "you can click this" or "this is chosen". Such signs in the main green are in keep.txt.
+#22C55E = keep
+#4CAF50 = keep
+#28A745 = keep
+#2E7D32 = keep
+#81C784 = keep
+#E8F5E9 = keep
+#1E3C28 = keep
+#4CD964 = keep
+#00C853 = keep
+# Controls and hints in other greens: an entry of a menu under the mouse, a new version, a chosen mode, digits of a code
+#4CAA50 = main 73% in #FFFFFF
+#00A854 = main
+#16A34A = main
+#228B22 = main
+# Named greens of the device page, as it is built
+#00C758 = main
+#00A544 = main
+#B9F8CF = main 34% in #FFFFFF
+# Pictures
+#24C891 = main 54% in #FFFFFF
+#11A572 = main
+#20E86A = main 36% in #FFFFFF
+#29C865 = main 56% in #FFFFFF
+#78D578 = main 43% in #FFFFFF
+#00BB00 = main 66% in #FFFFFF
+# The other end of the gradients that begin with the main green
+#A5F960 = main 45% in #FFFFFF
+#EBFFD7 = main 10% in #FFFFFF
+# Not colors of the theme: axes, supports and marks in the 3D view, colors of lines in the G-code preview
+#00FF00 = keep
+#33CC33 = keep
+#80FF80 = keep
+#99FF99 = keep
+#00B300 = keep
+#009C1C = keep
+#00FF33 = keep
+#45B545 = keep
+#33A633 = keep
+#00FF4D = keep
+#00FF61 = keep
+#32EE3D = keep
+#003300 = keep
+#004000 = keep
+#008000 = keep
+#5ED194 = keep
+#52F083 = keep
+#00B27C = keep
+#04D70F = keep
+# Not colors of the theme: filaments in the samples that the page of the Device tab carries along
+#1F8B4C = keep
+#28F451 = keep
+#00E64D = keep
+#B7F6CA = keep
+#00CC00 = keep
+#009933 = keep
+#006633 = keep

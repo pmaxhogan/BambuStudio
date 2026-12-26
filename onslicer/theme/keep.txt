@@ -1,0 +1,41 @@
+# Lines of upstream files that keep their green, because it is the color of a filament or of a printer, or a sign that
+# all is well, and not the color of the app: "<path>: <a part of the line>". A part that is no longer there fails the check.
+# "*" keeps the whole file.
+
+# The vendor's logo
+resources/web/filament_create/img/logo.svg: *
+resources/images/BambuStudio.svg: *
+resources/images/BambuStudio_about.svg: *
+resources/images/splash_logo.svg: *
+
+# Pictures of printers
+resources/images/printer_thumbnail_n2s.svg: *
+resources/images/printer_thumbnail_n2s_dark.svg: *
+resources/images/placeholder_excel.svg: *
+
+# Signs that all is well. Next to them are orange, red and gray ones, or they show for a moment after a success.
+# A printer that is online and free
+resources/images/printer_status_idle.svg: *
+# The same on the page for firmware. Also the dot for a new firmware
+resources/images/monitor_upgrade_online.svg: *
+# The mildest of three kinds of messages from the printer
+resources/images/hms_notify_lv3.svg: *
+# "Completed" and "created"
+resources/images/completed.svg: *
+resources/images/create_success.svg: *
+
+# Colors to choose a filament from, samples of filaments, and a list of names of colors
+src/slic3r/GUI/AMSMaterialsSetting.cpp: m_def_colors.push_back
+src/slic3r/GUI/Plater.cpp: wxColour(127,255,212)
+resources/web/fila_manager/index.js: "#00CC00"
+resources/web/fila_manager/index.js: "#006633"
+
+# The text editor that the page of a model uses
+resources/web/include/ckeditor5/ckeditor5.css: *
+resources/web/include/ckeditor5/ckeditor5-content.css: *
+resources/web/include/ckeditor5/ckeditor5-editor.css: *
+resources/web/include/ckeditor5/ckeditor5.js: *
+resources/web/include/ckeditor5/ckeditor5.umd.js: *
+
+# A setting whose default looks like a color
+src/slic3r/GUI/Preferences.cpp: texture_import_color_tolerance
