@@ -50,7 +50,7 @@ std::vector<SameName> leave_out_others(const Project &project, LinkData &links, 
                 continue;
             const std::string file = links.mesh_file(link);
             if (!object.is_cut() && !Recut::is_piece_name(object.name, part.name) && !Recut::is_piece_name(object.name, file))
-                named.push_back({ o, p, link, false, false, true, false });
+                named.push_back({ o, p, link, false, true, false });
         }
     const auto part_of = [&project](const SameName &n) -> const Part & { return project.objects()[n.object].parts[n.part]; };
     std::map<int, std::optional<SourceMesh>> kept; // the mesh files of these links that the project has
@@ -64,9 +64,8 @@ std::vector<SameName> leave_out_others(const Project &project, LinkData &links, 
     // Those with the mesh of the mesh file come first, because they count for the others.
     std::vector<bool> has_kept_mesh;
     for (SameName &n : named) {
-        n.said_no              = links.is_not_this(n.link, part_of(n).uuid);
         const SourceMesh *file = kept_of(n.link);
-        has_kept_mesh.push_back(!n.said_no && file && center_in_file(to_its(project.mesh(part_of(n).mesh)), *file, {}, tolerance));
+        has_kept_mesh.push_back(file && center_in_file(to_its(project.mesh(part_of(n).mesh)), *file, {}, tolerance));
         if (has_kept_mesh.back())
             bound[n.link];
     }
@@ -75,23 +74,21 @@ std::vector<SameName> leave_out_others(const Project &project, LinkData &links, 
         const Part &part = part_of(n);
         const auto known = bound.find(n.link);
         n.bound          = known != bound.end();
-        if (!n.said_no) {
-            if (has_kept_mesh[i] || (!n.bound && !links.has_known_a_part(n.link)))
+        if (has_kept_mesh[i] || (!n.bound && !links.has_known_a_part(n.link)))
+            continue;
+        if (n.bound) {
+            const indexed_triangle_set its     = to_its(project.mesh(part.mesh));
+            const auto                 is_same = [&](const Part *other) {
+                if (other->mesh == part.mesh)
+                    return true;
+                const indexed_triangle_set of_other = to_its(project.mesh(other->mesh));
+                return same_mesh(its, of_other, box_of(of_other).center() - box_of(its).center(), tolerance);
+            };
+            if (std::any_of(known->second.begin(), known->second.end(), is_same))
                 continue;
-            if (n.bound) {
-                const indexed_triangle_set its     = to_its(project.mesh(part.mesh));
-                const auto                 is_same = [&](const Part *other) {
-                    if (other->mesh == part.mesh)
-                        return true;
-                    const indexed_triangle_set of_other = to_its(project.mesh(other->mesh));
-                    return same_mesh(its, of_other, box_of(of_other).center() - box_of(its).center(), tolerance);
-                };
-                if (std::any_of(known->second.begin(), known->second.end(), is_same))
-                    continue;
-            }
-            n.undecided = !n.bound || part.uuid.empty();
-            n.compared  = kept_of(n.link) || (n.bound && !known->second.empty());
         }
+        n.undecided = !n.bound || part.uuid.empty();
+        n.compared  = kept_of(n.link) || (n.bound && !known->second.empty());
         out.push_back(n);
     }
     for (const SameName &n : out)

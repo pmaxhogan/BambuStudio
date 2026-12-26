@@ -45,12 +45,8 @@ public:
     void        leave_out(const Part &part);
     bool        is_left_out(const Part &part) const;
     void        assign(const Part &part, int link);
-    // Somebody has said that the part with this guid is not the one of the link.
-    bool        is_not_this(int link, const std::string &guid) const;
     void        add_guid(int link, const std::string &guid); // of its part
-    void        add_not_this(int link, const std::string &guid);
-    bool        has_known_a_part(int link) const; // also one that is gone, or such an answer
-    void        forget_parts(int link);           // but not those answers
+    bool        has_known_a_part(int link) const; // also one that is gone
     int         find_file(const std::string &mesh_file) const;
     int         find_key(const std::string &id_or_mesh_file) const; // as in the record of a cut
     int         count() const { return m_managed && m_data.contains("links") ? int(m_data.at("links").size()) : 0; }
@@ -61,7 +57,7 @@ public:
     std::string new_source_entry(int link) const; // where a new copy goes
     // For links that do not say where the copy is: what `before`, the link data in the project, says. True if any did.
     bool        inherit_source_entries(const LinkData &before);
-    // The caller does not have to know which parts are not the one of a link. An entry without `bind` gets all of it.
+    // The caller does not have to know all fields of `bind`. An entry without `bind` gets all of it.
     bool        inherit_binding(const LinkData &before);
     // For links that are new to the project: until now it kept the mesh file under the name of the part. `entries` of the archive.
     bool        adopt_source_entries(const LinkData &before, const std::vector<std::string> &entries);
