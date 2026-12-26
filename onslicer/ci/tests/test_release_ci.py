@@ -1041,6 +1041,77 @@ class Hooks(Case):
         self.assertNotRegex(self.output, "old row|both about")
 
 
+class CheckZip(Case):
+    """check-zip.sh, which both build jobs run on the package that they have just made."""
+
+    def setUp(self):
+        super().setUp()
+        self.commit({"version.inc": f'set(SLIC3R_VERSION "{OLD}")\n', "onslicer/shell/identity.cmake": "x\n", "onslicer/update/app.cmake": "x\n"}, "base")
+
+    def check(self, dist, system, **env):
+        (name,) = [name for name in os.listdir(dist) if system in name]
+        return self.run_script("check-zip.sh", os.path.join(dist, name), **{"BUILD_NUMBER": "5", **env})
+
+    def test_a_good_package_of_each_system(self):
+        for system in "macos", "windows":
+            with self.subTest(system):
+                self.assertEqual(self.check(self.packages(OLD, 5), system), 0, self.output)
+                self.assertNotIn("::error", self.output)
+
+    def test_a_package_with_the_official_name(self):
+        for system, words in ("macos", "macOS: CFBundleName is 'BambuStudio'"), ("windows", "Windows: ProductName of onslicer.exe is not 'Onslicer'"):
+            with self.subTest(system):
+                self.assertEqual(self.check(self.packages(OLD, 5, name="BambuStudio"), system), 1, self.output)
+                self.assertIn(words, self.output)
+                self.assertIn("::error::This package does not look like the fork's own app.", self.output)
+
+    def test_a_package_with_the_official_mark(self):
+        if not os.path.exists(os.path.join(CI, "pictures.py")):
+            self.skipTest("this source has no check of the pictures")
+        with open(os.path.join(CI, "../../resources/images/BambuStudio.ico"), "rb") as file:
+            mark = file.read()
+        for system, name in ("macos", "Onslicer.app/Contents/Resources/images/mark.ico"), ("windows", "Onslicer/resources/images/mark.ico"):
+            with self.subTest(system):
+                dist = self.packages(OLD, 5)
+                (path,) = [os.path.join(dist, name) for name in os.listdir(dist) if system in name]
+                with zipfile.ZipFile(path, "a") as package:
+                    package.writestr(name, mark)
+                self.assertEqual(self.check(dist, system), 1, self.output)
+                self.assertRegex(self.output, f"(?m)^(macOS|Windows): {re.escape(name)}: shows the official app's mark")
+
+    def test_the_other_checks_still_run(self):
+        self.assertEqual(self.check(self.packages(OLD, 5, number=4), "macos"), 1, self.output)
+        self.assertIn(f"is not {OLD} build 5", self.output)
+        self.assertEqual(self.check(self.packages(OLD, 5, name="D:/a/x/x/"), "windows"), 1, self.output)
+        self.assertIn("names the folder of the build machine", self.output)
+
+    def test_a_mac_package_with_any_name(self):
+        """By hand, build-mac.sh gets whatever name somebody types."""
+        dist = self.packages(OLD, 5)
+        path = os.path.join(dist, "mine.zip")
+        os.rename(os.path.join(dist, f"onslicer-{OLD}-b5-macos-arm64.zip"), path)
+        self.assertEqual(self.check(dist, "mine"), 0, self.output)
+
+    def test_a_source_without_the_identity(self):
+        self.git("rm", "-q", "onslicer/shell/identity.cmake")
+        self.commit({}, "refactor: no identity")
+        self.assertEqual(self.check(self.packages(OLD, 5, name="BambuStudio"), "macos"), 0, self.output)
+
+    def test_both_build_jobs_run_it_before_the_upload(self):
+        with open(os.path.join(CI, "../../.github/workflows/onslicer-build.yml")) as file:
+            steps = re.split(r"(?m)^      - ", file.read())
+        with open(os.path.join(CI, "build-mac.sh")) as file:
+            package = file.read().split("  package)")[1]
+        self.assertRegex(package, r"ditto -c -k [^\n]*\n(?s:.*)\n    BUILD_NUMBER=\"\$BUILD_NUMBER\" onslicer/ci/check-zip.sh \"\$zip\"\n")
+        (windows,) = [i for i, step in enumerate(steps) if step.startswith("name: Pack (Windows x64)")]
+        (mac,) = [i for i, step in enumerate(steps) if "build-mac.sh package" in step]
+        self.assertRegex(steps[windows], r"7z a (?s:.*)\n          onslicer/ci/check-zip.sh \"\$ZIP\"\n")
+        (upload,) = [i for i, step in enumerate(steps) if "steps.name.outputs.base }}-*.zip" in step]
+        self.assertLess(max(windows, mac), upload)
+        for i in windows, mac, upload:
+            self.assertNotRegex(steps[i], r"always\(\)|cancelled\(\)|failure\(\)|continue-on-error")
+
+
 class Engine(Case):
     """check-engine.sh with a cargo that only prints a result."""
 

@@ -103,9 +103,9 @@ Every full build ends with a dry run of the release (`release.sh --dry-run`, job
 manifest, but nothing on GitHub changes. A check that no package can pass turns that build red, not the first real release.
 Only the packages count there: a question that GitHub does not answer is a warning.
 
-What the package step checks: `check-package.py` (no account names, no build folder, OpenSSL's folders are the ones
-that the fork sets, the updater has the build number of the manifest), the app and its helpers start, the updater's list of
-files is complete, and on Windows a real HTTPS request.
+What the package step checks: `check-zip.sh` (no account names, no build folder, OpenSSL's folders are the ones
+that the fork sets, the updater has the build number of the manifest, the app has the fork's own identity), the app and
+its helpers start, the updater's list of files is complete, and on Windows a real HTTPS request.
 
 The build number is the number of fork commits (`onslicer/ci/build-number.sh`). It goes up with every push and every
 upstream merge, as long as nobody force-pushes `onslicer`. CMake gets it as `ONSLICER_BUILD_NUMBER`; other builds

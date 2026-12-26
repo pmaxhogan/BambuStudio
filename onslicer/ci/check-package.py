@@ -135,7 +135,12 @@ def main():
     elif sys.argv[1:2] == ["identity"] and len(sys.argv) > 2:
         problems = []
         for path in sys.argv[2:]:
-            problems += check_identity_mac(path) if "-macos-" in path.split("/")[-1] else check_identity_windows(path)
+            name = path.split("/")[-1]
+            mac = "-macos-" in name
+            if not mac and "-windows-" not in name:  # any other name, by hand
+                with zipfile.ZipFile(path) as package:
+                    mac = any(".app/" in entry for entry in package.namelist())
+            problems += check_identity_mac(path) if mac else check_identity_windows(path)
     elif sys.argv[1:2] == ["openssl"] and len(sys.argv) > 2:
         problems = check_openssl(sys.argv[2:])
     elif sys.argv[1:2] == ["build"] and len(sys.argv) > 4:

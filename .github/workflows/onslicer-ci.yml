@@ -20,6 +20,7 @@ on:
       - "onslicer/ci/install-cmake.sh"
       - "onslicer/ci/check-engine.sh"
       - "onslicer/ci/check-helpers.sh"
+      - "onslicer/ci/check-zip.sh"
       - "onslicer/ci/dlls.py"
       - "onslicer/ci/hide-build-path.py"
   pull_request:
