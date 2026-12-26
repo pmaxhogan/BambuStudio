@@ -14,13 +14,16 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use crate::files;
 use crate::library::ObjectLayout;
-use crate::link;
+use crate::link::{self, InOpen};
 use crate::model::sanitize;
 use crate::names::clean_link;
 use crate::pinned::{self, Pinned, Snapshots};
 use crate::settings::now_iso;
 use crate::source::{sig16, Kind, Source};
-use crate::tool::{outcome, skipped, Answers, Chosen, Outcome, Tool};
+use crate::tool::{
+    changed, outcome, say_what_can_wait, skipped, Answers, Chosen, Moved, Outcome, Skipped, Told,
+    Tool, Unsure,
+};
 
 /// One write at a time, so that two sends cannot pick the same names.
 static WRITING: LazyLock<AsyncMutex<()>> = LazyLock::new(|| AsyncMutex::new(()));
@@ -145,6 +148,15 @@ fn stamped(mut mesh: Vec<u8>, link: &str, sig: &str, cad: &str) -> Vec<u8> {
         }
     }
     mesh
+}
+
+/// The revision in the header of a mesh that is `link`'s, see `stamped`.
+fn revision_of<'a>(mesh: &'a [u8], link: &str) -> Option<&'a str> {
+    let header = std::str::from_utf8(mesh.get(..80)?).ok()?;
+    let rest = header.strip_prefix(&format!("onslicer/1 l={link} s="))?;
+    let sig = rest.split(' ').next()?;
+    let hex = sig.len() == 16 && sig.bytes().all(|b| b.is_ascii_hexdigit());
+    hex.then_some(sig)
 }
 
 /// What this app knows about the mesh a link has now; the project tool adds
@@ -304,14 +316,16 @@ pub struct Swap {
     pub file: PathBuf,
     /// The one before, if there was one.
     pub old: Option<PathBuf>,
-    /// The revision of the new one.
-    pub sig: String,
-    /// The request key of a part that was not in the project before.
-    pub added: Option<String>,
+    /// The link of the new one, with its mesh hash.
+    pub entry: Value,
 }
 
-/// By link: the revision (as `sig16`) that an open project has and its file does not yet.
-pub type Unsaved = BTreeMap<String, String>;
+/// `entry` as `Unsaved` has it.
+fn with_hash(entry: &Value, part: &NewPart) -> Value {
+    let mut entry = entry.clone();
+    entry["applied"]["fp"] = json!({ "cad": part.pinned.export.fp.cad });
+    entry
+}
 
 impl Swap {
     async fn undo(&self) {
@@ -347,7 +361,7 @@ async fn swap(
     folder: &Path,
     entry: &Value,
     change: &Change,
-    unsaved: &Unsaved,
+    saved: Option<&String>,
 ) -> Result<Swap, String> {
     let name = plain_name(entry["mesh_file"].as_str().unwrap_or_default())?;
     let id = plain_id(&change.link)?;
@@ -359,17 +373,21 @@ async fn swap(
         .map_err(|e| format!("cannot read {}: {e}", from.display()))?;
     let mut old = None;
     if let Some(bytes) = files::read_real(&file).await? {
-        let saved = entry["applied"]["sig"].as_str();
-        let sig = unsaved.get(id).cloned().or(saved.map(sig16));
-        let name = sig.as_deref().unwrap_or("unknown");
-        let kept = files::real_dir(&own_dir(folder)?, "prev")?.join(format!("{id}.{name}.stl"));
-        // One that is there is the right one: the file beside the project is
-        // already newer if the slicer took it and was closed without saving.
-        let ours = bytes.starts_with(format!("onslicer/1 l={id} ").as_bytes());
-        if (sig.is_none() && !ours) || !kept.is_file() || kept.is_symlink() {
-            files::write(&kept, bytes).await?;
+        let prev = files::real_dir(&own_dir(folder)?, "prev")?;
+        let is_kept = |f: &PathBuf| f.is_file() && !f.is_symlink();
+        let sig = entry["applied"]["sig"].as_str().map(sig16);
+        let own = revision_of(&bytes, id).map(String::from).or(sig.clone());
+        let copy = |sig: &str| prev.join(format!("{id}.{sig}.stl"));
+        let beside = copy(own.as_deref().unwrap_or("unknown"));
+        if own.is_none() || !is_kept(&beside) {
+            files::write(&beside, bytes).await?;
         }
-        drop_oldest(&kept, id).await;
+        // The project can have another one than its folder: when it was closed
+        // without saving, or after an undo.
+        let has = sig.as_deref().map(copy).filter(is_kept);
+        let kept = has.unwrap_or(beside);
+        let saved = saved.map(|sig| format!("{id}.{sig}.stl"));
+        drop_oldest(&kept, id, saved).await;
         old = Some(kept);
     }
     files::write(&file, stamped(mesh, id, &change.part.sig, &export.fp.cad)).await?;
@@ -377,19 +395,20 @@ async fn swap(
         link: change.link.clone(),
         file,
         old,
-        sig: change.part.sig.clone(),
-        added: None,
+        entry: Value::Null,
     })
 }
 
-/// Keeps the newest replaced meshes of a link, always the `current` one.
-async fn drop_oldest(current: &Path, id: &str) {
+/// Keeps the newest replaced meshes of a link, always the `current` one and
+/// that of the project file, which can be older than what is open.
+async fn drop_oldest(current: &Path, id: &str, saved: Option<String>) {
     let Some(entries) = current.parent().and_then(|d| std::fs::read_dir(d).ok()) else {
         return;
     };
     let mut old: Vec<_> = entries
         .flatten()
         .filter(|e| e.path() != current)
+        .filter(|e| saved.as_deref().is_none_or(|s| e.file_name() != s))
         .filter(|e| {
             e.file_name()
                 .to_string_lossy()
@@ -444,13 +463,25 @@ fn change_entry(entry: &mut Value, change: &Change, now: &str) {
     }
 }
 
+/// By link: the revision, as `sig16`.
+fn revisions(data: &Value) -> BTreeMap<String, String> {
+    let mut all = BTreeMap::new();
+    for link in data["links"].as_array().into_iter().flatten() {
+        if let (Some(id), Some(sig)) = (link["id"].as_str(), link["applied"]["sig"].as_str()) {
+            all.insert(id.into(), sig16(sig));
+        }
+    }
+    all
+}
+
 /// Swaps the mesh files of `changes` and changes their links in `data`. All or
-/// nothing; the ids that are not in the project any more are left out.
+/// nothing; the ids that are not in the project any more are left out. `saved`:
+/// the revisions in the project file.
 async fn swap_all(
     project: &Path,
     changes: &[Change],
     data: &mut Value,
-    unsaved: &Unsaved,
+    saved: &BTreeMap<String, String>,
 ) -> Result<Vec<Swap>, String> {
     let folder = project.parent().ok_or("not a project file")?;
     let now = now_iso();
@@ -459,7 +490,7 @@ async fn swap_all(
         let links = data["links"].as_array_mut();
         let entry = links.and_then(|l| l.iter_mut().find(|l| l["id"] == change.link.as_str()));
         let Some(entry) = entry else { continue };
-        match swap(folder, entry, change, unsaved).await {
+        match swap(folder, entry, change, saved.get(&change.link)).await {
             Ok(done) => swaps.push(done),
             Err(e) => {
                 undo(&swaps).await;
@@ -467,6 +498,9 @@ async fn swap_all(
             }
         }
         change_entry(entry, change, &now);
+        if let Some(swap) = swaps.last_mut() {
+            swap.entry = with_hash(entry, &change.part);
+        }
     }
     // Not signed: when the user skips all of them, the tool must find nothing
     // new in `data`, or it writes the project and spends a backup on it.
@@ -477,14 +511,21 @@ async fn swap_all(
 #[serde(rename_all = "camelCase")]
 pub struct Updated {
     pub updated: usize,
-    /// Left as they were, as the user answered.
+    /// Left as they were, as the user answered. A link of which only the cut was
+    /// left counts in both.
     pub skipped: usize,
+    /// Which those are and why, for when nobody was asked.
+    #[serde(skip)]
+    pub left: Vec<String>,
     pub outcome: Outcome,
     /// To give back with the answer, see `Answers::project_state`.
     pub project_state: Option<String>,
     /// About all that was written, also when the outcome is a question about
     /// the rest, and why some of the parts were refused.
     pub warnings: Vec<String>,
+    /// Which parts are new and which are not, when it was stopped halfway. Only
+    /// about this call.
+    pub last_step: Option<String>,
 }
 
 impl Updated {
@@ -492,9 +533,11 @@ impl Updated {
         Self {
             updated: 0,
             skipped: 0,
+            left: vec![],
             outcome,
             project_state: None,
             warnings: vec![],
+            last_step: None,
         }
     }
 }
@@ -552,14 +595,18 @@ fn target(seen: &Value, link: &str) -> Target {
     };
     let whole: Vec<_> = list(&entry["parts"]).iter().filter_map(find).collect();
     let pieces: Vec<_> = list(&entry["pieces"]).iter().filter_map(find).collect();
-    let cut = pieces
-        .iter()
-        .filter(|(_, p)| !p["source"]["cut_from"].is_null());
-    let mut parts: Vec<_> = whole.iter().chain(cut).collect();
-    if parts.is_empty() {
-        // Split off: the tool says what it cannot do with them.
-        parts = pieces.iter().collect();
-    }
+    // A piece of a cut without a record is asked about only when it is named. One
+    // that was split off without a record can stop the update, and the tool notes
+    // it when it is left out: it is named only when there is nothing else.
+    let recorded = |p: &Value| !p["source"]["cut_from"].is_null();
+    let alone = whole.is_empty() && !pieces.iter().any(|(_, p)| recorded(p));
+    let named = |p: &Value| alone || recorded(p) || p["source"]["split_from"].is_null();
+    let pieces = pieces.iter().filter(|(_, p)| named(p));
+    let mut parts: Vec<_> = whole.iter().chain(pieces).collect();
+    // Only the name says that they belong to it: the tool asks about them.
+    let undecided = list(&entry["undecided"]);
+    let undecided: Vec<_> = undecided.iter().filter_map(find).collect();
+    parts.extend(&undecided);
     let data = list(&seen["link_data"]["links"]);
     let kept = data.iter().filter(|l| l["id"] == link);
     let mut kept = kept.filter_map(|l| l["applied"]["src_entry"].as_str());
@@ -589,13 +636,142 @@ pub async fn update(
     let mut done = if changes.is_empty() {
         Updated::none(Outcome::Done { warnings: vec![] })
     } else {
-        update_all(tool, project, &changes, answers).await?
+        update_by_move(tool, project, &changes, answers).await?
     };
-    if matches!(done.outcome, Outcome::Done { .. }) {
-        done.skipped += left.len();
+    match done.outcome {
+        Outcome::Done { .. } => done.skipped += left.len(),
+        Outcome::Open | Outcome::Changed | Outcome::Failed { .. } if done.updated > 0 => {
+            say_what_went_in(project, &changes, &mut done).await;
+        }
+        _ => {}
     }
     done.project_state = project_state(project, all).await;
     Ok(done)
+}
+
+/// For an update that was stopped halfway: by what the project has now, since
+/// the last call can have written it, too.
+async fn say_what_went_in(project: &Path, changes: &[Change], done: &mut Updated) {
+    let Ok((data, _)) = read_links(project).await else {
+        return;
+    };
+    let now = revisions(&data);
+    let is_in = |c: &&Change| now.get(&c.link) == Some(&sig16(&c.part.sig));
+    let (new, old): (Vec<_>, Vec<_>) = changes.iter().partition(is_in);
+    let names = |of: &[&Change]| {
+        let names = of.iter().map(|c| c.part.source().part_name.as_str());
+        names.collect::<Vec<_>>().join(", ")
+    };
+    done.updated = new.len();
+    let mut said = format!("In the last step, updated: {}.", names(&new));
+    if !old.is_empty() {
+        said += &format!(" Not updated: {}.", names(&old));
+    }
+    done.last_step = Some(said);
+}
+
+/// What came of several calls for one update.
+#[derive(Default)]
+struct Sum {
+    updated: usize,
+    skipped: usize,
+    left: Vec<String>,
+    refused: Vec<String>,
+    said: Vec<String>,
+    moved: Vec<Moved>,
+    unsure: Vec<Unsure>,
+}
+
+impl Sum {
+    /// Gives back what stops the whole update, if this does.
+    fn add(&mut self, done: Updated) -> Option<Outcome> {
+        self.updated += done.updated;
+        self.skipped += done.skipped;
+        self.left.extend(done.left);
+        match done.outcome {
+            Outcome::Done { warnings } => self.said.extend(warnings),
+            outcome => {
+                // What was written before the question.
+                self.said.extend(done.warnings);
+                match outcome {
+                    Outcome::Refused { reasons } => self.refused.extend(reasons),
+                    Outcome::Moved { parts } => self.moved.extend(parts),
+                    Outcome::Unsure { parts } => self.unsure.extend(parts),
+                    outcome => return Some(outcome),
+                }
+            }
+        }
+        None
+    }
+
+    fn end(mut self, stopped: Option<Outcome>) -> Updated {
+        // One question at a time: what is not answered yet is asked again.
+        let outcome = if let Some(outcome) = stopped {
+            outcome
+        } else if !self.moved.is_empty() {
+            Outcome::Moved { parts: self.moved }
+        } else if !self.unsure.is_empty() {
+            say_what_can_wait(&mut self.unsure);
+            Outcome::Unsure { parts: self.unsure }
+        } else if self.updated + self.skipped == 0 {
+            Outcome::Refused {
+                reasons: self.refused,
+            }
+        } else {
+            // With nothing new nobody looks at the warnings.
+            if self.updated == 0 {
+                self.left.extend(self.refused.iter().cloned());
+            }
+            self.said.extend(self.refused);
+            Outcome::Done {
+                warnings: self.said.clone(),
+            }
+        };
+        Updated {
+            updated: self.updated,
+            skipped: self.skipped,
+            left: self.left,
+            warnings: self.said,
+            ..Updated::none(outcome)
+        }
+    }
+}
+
+/// The tool takes one answer about moved parts for a whole call, so parts with
+/// another answer get a call of their own.
+async fn update_by_move(
+    tool: &impl Tool,
+    project: &Path,
+    changes: &[Change],
+    answers: &Answers,
+) -> Result<Updated, String> {
+    let said = |c: &Change| answers.moves.get(&c.link).or(answers.when_moved.as_ref());
+    let with = |said: Option<&String>| Answers {
+        when_moved: said.cloned(),
+        ..answers.clone()
+    };
+    let follows = |c: &&Change| said(c).is_some_and(|s| s == "follow");
+    // One that was not asked about did not move, so it can go with any of them.
+    let Some(stay) = changes.iter().find(|c| said(c).is_some() && !follows(c)) else {
+        let any = changes.iter().find_map(said);
+        return update_all(tool, project, changes, &with(any)).await;
+    };
+    let (follow, rest): (Vec<_>, Vec<_>) = changes.iter().cloned().partition(|c| follows(&c));
+    if follow.is_empty() {
+        return update_all(tool, project, &rest, &with(said(stay))).await;
+    }
+    let mut sum = Sum::default();
+    // Always in this order, so the same answers always make the same project.
+    for part in [follow, rest] {
+        let answers = with(part.iter().find_map(said));
+        let done = update_all(tool, project, &part, &answers).await;
+        // Also after an error it is told what was written before that.
+        let done = done.unwrap_or_else(|error| Updated::none(Outcome::Failed { error }));
+        if let Some(stopped) = sum.add(done) {
+            return Ok(sum.end(Some(stopped)));
+        }
+    }
+    Ok(sum.end(None))
 }
 
 async fn update_all(
@@ -604,54 +780,40 @@ async fn update_all(
     changes: &[Change],
     answers: &Answers,
 ) -> Result<Updated, String> {
-    let all = update_again(tool, project, changes, answers).await?;
+    let mut all = update_again(tool, project, changes, answers).await?;
+    let mut changes = changes.to_vec();
+    let mut sum = Sum::default();
+    // Without a user the moved parts wait, but do not hold up the others.
+    if let (Outcome::Moved { parts }, true) = (&all.outcome, answers.alone()) {
+        let waits = |c: &Change| parts.iter().any(|p| p.link == c.link);
+        let (moved, rest): (Vec<_>, Vec<_>) = changes.iter().cloned().partition(waits);
+        if moved.is_empty() || rest.is_empty() {
+            return Ok(all);
+        }
+        let of = |c: &Change| parts.iter().find(|p| p.link == c.link);
+        let names = moved.iter().filter_map(of);
+        sum.left = names
+            .map(|p| format!("{}: it may have moved in Onshape", p.mesh_file))
+            .collect();
+        sum.skipped = moved.len();
+        all = update_again(tool, project, &rest, answers).await?;
+        changes = rest;
+    }
     if changes.len() < 2 || !matches!(all.outcome, Outcome::Refused { .. }) {
-        return Ok(all);
+        let stopped = sum.add(all);
+        return Ok(sum.end(stopped));
     }
     // One part that cannot be updated does not hold up the others.
-    let (mut updated, mut skipped) = (0, 0);
-    let (mut refused, mut said, mut moved, mut unsure) = (vec![], vec![], vec![], vec![]);
-    for change in changes {
+    for change in &changes {
         let one = std::slice::from_ref(change);
         // Also after an error it is told what was written before that.
         let done = update_again(tool, project, one, answers).await;
         let done = done.unwrap_or_else(|error| Updated::none(Outcome::Failed { error }));
-        updated += done.updated;
-        skipped += done.skipped;
-        match done.outcome {
-            Outcome::Done { warnings } => said.extend(warnings),
-            Outcome::Refused { reasons } => refused.extend(reasons),
-            Outcome::Moved { parts } => moved.extend(parts),
-            Outcome::Unsure { parts } => unsure.extend(parts),
-            outcome => {
-                return Ok(Updated {
-                    updated,
-                    skipped,
-                    warnings: said,
-                    ..Updated::none(outcome)
-                })
-            }
+        if let Some(stopped) = sum.add(done) {
+            return Ok(sum.end(Some(stopped)));
         }
     }
-    // One question at a time: what is not answered yet is asked again.
-    let outcome = if !moved.is_empty() {
-        Outcome::Moved { parts: moved }
-    } else if !unsure.is_empty() {
-        Outcome::Unsure { parts: unsure }
-    } else if updated + skipped == 0 {
-        Outcome::Refused { reasons: refused }
-    } else {
-        said.extend(refused);
-        Outcome::Done {
-            warnings: said.clone(),
-        }
-    };
-    Ok(Updated {
-        updated,
-        skipped,
-        warnings: said,
-        ..Updated::none(outcome)
-    })
+    Ok(sum.end(None))
 }
 
 /// A second time if somebody saved the project in between.
@@ -681,9 +843,15 @@ async fn update_once(
     answers: &Answers,
 ) -> Result<Updated, String> {
     let folder = project.parent().ok_or("not a project file")?;
+    let before = project_state(project, &[]).await;
     let (code, seen) = tool.run(vec!["inspect".into(), project.into()]).await?;
     if code != 0 && code != 6 {
         return Ok(Updated::none(outcome(code, &seen)));
+    }
+    // Before any mesh is replaced: another window can have a newer one, that it
+    // did not save, and only knows it by the file beside the project.
+    if seen["open"]["open"] == true {
+        return Ok(Updated::none(Outcome::Open));
     }
     let (here, away): (Vec<_>, Vec<_>) = changes
         .iter()
@@ -700,8 +868,9 @@ async fn update_once(
         return Ok(Updated::none(Outcome::Refused { reasons: away }));
     }
     let (mut data, _) = read_links(project).await?;
+    let saved = revisions(&data);
     let link_data = own_dir(folder)?.join(format!("{}.json", new_id("link-", 6)?));
-    let swaps = swap_all(project, &here, &mut data, &Unsaved::new()).await?;
+    let swaps = swap_all(project, &here, &mut data, &saved).await?;
     if swaps.is_empty() {
         return Err("nothing to update".into());
     }
@@ -738,41 +907,67 @@ async fn update_once(
         for (link, id) in answers.same_part.iter().filter(|(link, _)| here(link)) {
             args.extend(["--same-part".into(), format!("{link}=yes:{id}").into()]);
         }
+        for Told { link, id } in answers.same_name.iter().filter(|t| here(&t.link)) {
+            args.extend(["--same-name".into(), format!("{link}=yes:{id}").into()]);
+        }
         let (code, answer) = tool.run(args).await?;
-        Ok::<_, String>((outcome(code, &answer), skipped(&answer)))
+        Ok::<_, String>((outcome(code, &answer), skipped(&answer), changed(&answer)))
     }
     .await;
     let _ = tokio::fs::remove_file(&link_data).await;
-    let (kept, back) = match &run {
+    let (mut left, mut partly, mut kept_yes) = (vec![], 0, vec![]);
+    let (kept, back): (Vec<_>, Vec<_>) = match &run {
         // The tool kept the link entries of those, so the old meshes stay too.
-        Ok((Outcome::Done { .. }, skipped)) => swaps
-            .into_iter()
-            .partition(|swap| !skipped.contains(&swap.link)),
-        // It can have written the project before it was stopped.
-        Err(_) => {
-            let links = read_links(project).await.map(|(data, _)| data);
-            let links = links.unwrap_or_default();
-            swaps.into_iter().partition(|swap| {
-                let links = links["links"].as_array().into_iter().flatten();
-                let mut entry = links.filter(|l| l["id"] == swap.link.as_str());
-                entry.any(|l| l["applied"]["sig"] == swap.sig.as_str())
-            })
+        Ok((Outcome::Done { .. }, skipped, changed)) => {
+            left.extend(skipped.iter().map(|s| s.why.clone()));
+            let yes = |s: &&Skipped| answers.same_name.iter().any(|t| t.link == s.link);
+            let files = skipped.iter().filter(yes).map(|s| &s.mesh_file);
+            kept_yes.extend(files.map(|file| {
+                format!(
+                    "{file}: your \"Yes\" is kept, but no part from this file was changed, \
+                     because its cut was left as it is. The next update comes back to this file."
+                )
+            }));
+            let is_left = |swap: &Swap| skipped.iter().any(|s| s.link == swap.link);
+            let has_new = |swap: &&Swap| {
+                let name = swap.file.file_name().unwrap_or_default().to_string_lossy();
+                is_left(swap) && changed.iter().any(|c| *c == name)
+            };
+            partly = swaps.iter().filter(has_new).count();
+            swaps.into_iter().partition(|swap| !is_left(swap))
         }
+        // It can have written the project before it was stopped.
+        Err(_) => match read_links(project).await {
+            Ok((now, _)) => swaps.into_iter().partition(|swap| {
+                let links = now["links"].as_array().into_iter().flatten();
+                let mut entry = links.filter(|l| l["id"] == swap.link.as_str());
+                entry.any(|l| l["applied"]["sig"] == swap.entry["applied"]["sig"])
+            }),
+            // Nobody knows. A new mesh too many does no harm.
+            Err(_) => (swaps, vec![]),
+        },
         Ok(_) => (vec![], swaps),
     };
     undo(&back).await;
-    let (mut outcome, _) = run?;
+    let (mut outcome, ..) = run?;
+    // The answer would count for the project as it is now.
+    let asks = matches!(outcome, Outcome::Moved { .. } | Outcome::Unsure { .. });
+    if asks && project_state(project, &[]).await != before {
+        outcome = Outcome::Changed;
+    }
     let mut said = vec![];
     if let Outcome::Done { warnings } = &mut outcome {
+        warnings.extend(kept_yes);
         warnings.extend(away);
         said.clone_from(warnings);
     }
     Ok(Updated {
-        updated: kept.len(),
+        updated: kept.len() + partly,
         skipped: match outcome {
             Outcome::Done { .. } => back.len(),
             _ => 0,
         },
+        left,
         warnings: said,
         ..Updated::none(outcome)
     })
@@ -796,11 +991,13 @@ fn entries(data: &Value, swaps: &[Swap]) -> Vec<Value> {
 pub async fn stage_update(
     project: &Path,
     changes: &[Change],
-    unsaved: &Unsaved,
+    open: &InOpen,
 ) -> Result<Staged, String> {
     let _guard = WRITING.lock().await;
     let (mut data, _) = read_links(project).await?;
-    let swaps = swap_all(project, changes, &mut data, unsaved).await?;
+    let saved = revisions(&data);
+    link::put_open_data(&mut data, open);
+    let swaps = swap_all(project, changes, &mut data, &saved).await?;
     let links = entries(&data, &swaps);
     Ok(Staged { swaps, links })
 }
@@ -814,19 +1011,27 @@ pub struct StagedParts {
     pub present: Vec<String>,
 }
 
-/// `unsaved`: request keys that the open project has and its file does not yet.
 pub async fn stage_add(
     tool: &impl Tool,
     project: &Path,
     parts: &[NewPart],
     layout: ObjectLayout,
-    unsaved: HashSet<String>,
+    open: &InOpen,
 ) -> Result<StagedParts, String> {
     let _guard = WRITING.lock().await;
     let folder = project.parent().ok_or("not a project file")?;
     let (mut data, mut used) = read_links(project).await?;
-    drop_deleted(tool, project, &mut data, parts).await?;
-    let have = &request_keys(&data) | &unsaved;
+    match open {
+        // Its file says which parts were deleted.
+        InOpen::Taken(_) => drop_deleted(tool, project, &mut data, parts).await?,
+        InOpen::Told(..) => {}
+    }
+    link::put_open_data(&mut data, open);
+    if let (InOpen::Told(_, without_part), Some(links)) = (open, data["links"].as_array_mut()) {
+        let deleted = |l: &Value| l["id"].as_str().is_some_and(|id| without_part.contains(id));
+        links.retain(|l| !(is_of(l, parts) && deleted(l)));
+    }
+    let have = request_keys(&data);
     let (parts, present) = distinct(parts, have);
     used.extend(names_in(folder));
     let before = data["links"].as_array().map_or(0, Vec::len);
@@ -839,12 +1044,12 @@ pub async fn stage_add(
         return Err(e);
     }
     let links = data["links"].as_array().map_or(&[][..], |l| &l[before..]);
-    let swaps = files.iter().zip(links).map(|((file, _), link)| Swap {
+    let swaps = files.iter().zip(links).zip(&parts);
+    let swaps = swaps.map(|(((file, _), link), part)| Swap {
         link: link["id"].as_str().unwrap_or_default().into(),
         file: file.clone(),
         old: None,
-        sig: link["applied"]["sig"].as_str().unwrap_or_default().into(),
-        added: link["request_key"].as_str().map(String::from),
+        entry: with_hash(link, part),
     });
     let one = in_one_object(layout, &parts);
     Ok(StagedParts {
@@ -865,6 +1070,21 @@ fn request_keys(data: &Value) -> HashSet<String> {
         .collect()
 }
 
+fn link_ids(data: &Value) -> HashSet<String> {
+    let links = data["links"].as_array().into_iter().flatten();
+    links
+        .filter_map(|l| Some(l["id"].as_str()?.to_string()))
+        .collect()
+}
+
+/// Whether `link` is of one of `parts`.
+fn is_of(link: &Value, parts: &[NewPart]) -> bool {
+    let key = link["request_key"].as_str();
+    parts
+        .iter()
+        .any(|p| key == Some(p.pinned.export.request_key.as_str()))
+}
+
 /// The slicer keeps the link of a part that the user deleted. It must not be
 /// in the way of adding that part again.
 async fn drop_deleted(
@@ -873,11 +1093,7 @@ async fn drop_deleted(
     data: &mut Value,
     parts: &[NewPart],
 ) -> Result<(), String> {
-    let asked: HashSet<_> = parts
-        .iter()
-        .map(|p| p.pinned.export.request_key.as_str())
-        .collect();
-    let again = |l: &Value| l["request_key"].as_str().is_some_and(|k| asked.contains(k));
+    let again = |l: &Value| is_of(l, parts);
     let Some(links) = data["links"].as_array_mut() else {
         return Ok(());
     };
@@ -1033,6 +1249,7 @@ async fn add_once(
     }
     used.extend(names_in(folder));
     let mut files = vec![];
+    let before = link_ids(&data);
     let link_data = own_dir(folder)?.join(format!("{}.json", new_id("link-", 6)?));
     let run = async {
         place(folder, &parts, &mut used, &mut data, &mut files).await?;
@@ -1052,7 +1269,18 @@ async fn add_once(
     .await;
     let _ = tokio::fs::remove_file(&link_data).await;
     let written = matches!(run, Ok(Outcome::Done { .. }));
-    if !written {
+    // It can have written the project before it was stopped.
+    let landed = run.is_err()
+        && match read_links(project).await {
+            // By id: a part that was deleted and sent again has its old link.
+            Ok((now, _)) => {
+                let (now, sent) = (link_ids(&now), &link_ids(&data) - &before);
+                sent.len() == parts.len() && sent.is_subset(&now)
+            }
+            // Nobody knows. A mesh too many does no harm.
+            Err(_) => true,
+        };
+    if !written && !landed {
         for (file, _) in &files {
             let _ = tokio::fs::remove_file(file).await;
         }
@@ -1072,13 +1300,19 @@ pub mod tests {
     use super::*;
     use crate::files::tests::TempDir;
     use crate::link::tests::write_zip;
-    use crate::link::{parse, read_data, LinkedProject, LINK_ENTRY};
+    use crate::link::{read_data, LinkedProject, LINK_ENTRY};
     use crate::pinned::tests::{sources, state, Fake};
     use crate::source::InAssembly;
 
     /// Not codes of the tool: `run` fails before or after it wrote the project.
     const STOPPED_BEFORE: i32 = -1;
     const STOPPED_AFTER: i32 = -2;
+    /// The same, and nobody can read the project then: it is `away`.
+    const STOPPED_AND_AWAY: i32 = -3;
+
+    fn away(project: &Path) -> PathBuf {
+        project.with_extension("away")
+    }
 
     /// Stands in for the project tool: writes a file with the link data it was
     /// given and answers with the next of `answers` (0 when there is none).
@@ -1088,6 +1322,10 @@ pub mod tests {
         pub answers: Mutex<Vec<(i32, Value)>>,
         /// Mesh files whose parts the user deleted.
         pub deleted: Vec<String>,
+        /// Mesh files of which only the name is left.
+        pub undecided: Vec<String>,
+        /// The slicer has the project open.
+        pub open: bool,
     }
 
     impl FakeTool {
@@ -1104,14 +1342,24 @@ pub mod tests {
             let args: Vec<String> = args.into_iter().map(|a| a.into_string().unwrap()).collect();
             self.calls.lock().unwrap().push(args.clone());
             if args[0] == "inspect" {
-                return Ok((0, seen(Path::new(&args[1]), &self.deleted)));
+                let mut seen = seen(Path::new(&args[1]), &self.deleted);
+                seen["open"] = json!({ "open": self.open, "pids": [] });
+                for link in seen["links"].as_array_mut().unwrap() {
+                    let file = link["mesh_file"].as_str().unwrap().to_string();
+                    if self.undecided.contains(&file) {
+                        link["undecided"] = link["parts"].take();
+                        link["parts"] = json!([]);
+                        link["state"] = json!("undecided");
+                    }
+                }
+                return Ok((0, seen));
             }
             let mut answers = self.answers.lock().unwrap();
             let answer = match answers.is_empty() {
                 true => (0, json!({ "findings": [] })),
                 false => answers.remove(0),
             };
-            if matches!(answer.0, 0 | 6 | STOPPED_AFTER) {
+            if matches!(answer.0, 0 | 6 | STOPPED_AFTER | STOPPED_AND_AWAY) {
                 let at = args.iter().position(|a| a == "--link-data").unwrap();
                 let data = std::fs::read(&args[at + 1]).unwrap();
                 for pair in args
@@ -1123,7 +1371,14 @@ pub mod tests {
                 }
                 write_zip(Path::new(&args[1]), &[(LINK_ENTRY, &data)]);
             }
-            if matches!(answer.0, STOPPED_BEFORE | STOPPED_AFTER) {
+            if answer.1["saved_by_others"] == true {
+                let data = std::fs::read(&args[1]).unwrap();
+                std::fs::write(&args[1], data).unwrap();
+            }
+            if answer.0 == STOPPED_AND_AWAY {
+                std::fs::rename(&args[1], away(Path::new(&args[1]))).unwrap();
+            }
+            if matches!(answer.0, STOPPED_BEFORE | STOPPED_AFTER | STOPPED_AND_AWAY) {
                 return Err("stopped".into());
             }
             Ok(answer)
@@ -1135,8 +1390,12 @@ pub mod tests {
         let links = linked(project).links;
         let at = |i: usize| json!({ "object_id": i, "part": 0 });
         let link = |(i, l): (usize, &crate::link::Link)| match deleted.contains(&l.mesh_file) {
-            true => json!({ "id": l.id, "state": "no-part", "parts": [], "pieces": [] }),
-            false => json!({ "id": l.id, "state": "applied", "parts": [at(i)], "pieces": [] }),
+            true => {
+                json!({ "id": l.id, "mesh_file": l.mesh_file, "state": "no-part", "parts": [], "pieces": [] })
+            }
+            false => {
+                json!({ "id": l.id, "mesh_file": l.mesh_file, "state": "applied", "parts": [at(i)], "pieces": [] })
+            }
         };
         let object = |(i, l): (usize, &crate::link::Link)| {
             let guid = format!("g-{}", l.id);
@@ -1161,7 +1420,7 @@ pub mod tests {
     }
 
     fn linked(project: &Path) -> LinkedProject {
-        parse(&read_data(project).unwrap().unwrap()).unwrap()
+        link::read(project).unwrap().unwrap()
     }
 
     fn listing(dir: &Path) -> Vec<String> {
@@ -1508,6 +1767,237 @@ pub mod tests {
     }
 
     #[tokio::test]
+    async fn each_moved_part_has_its_own_answer() {
+        let dir = TempDir::new();
+        let tool = FakeTool::default();
+        let (project, first) = with_update(&dir.0, &tool).await;
+        let second = change(&linked(&project).links[1].id, &first.part);
+        let (one, two) = (first.link.clone(), second.link.clone());
+        let both = [first, second];
+        let moved = json!({ "decision": { "moved": [
+            { "link": one, "mesh_file": "JHD.stl", "by": [0, 0, 5] },
+            { "link": two, "mesh_file": "JFD.stl" }] } });
+        *tool.answers.lock().unwrap() = vec![(4, moved)];
+        let asked = update(&tool, &project, &both, &Answers::default()).await;
+        let asked = asked.unwrap();
+        let Outcome::Moved { parts } = &asked.outcome else {
+            panic!("{asked:?}");
+        };
+        assert_eq!((&parts[0].link, &parts[1].link), (&one, &two));
+        assert_eq!(
+            (&parts[0].by[..], parts[1].by.len()),
+            (&[0.0, 0.0, 5.0][..], 0)
+        );
+
+        let calls = || {
+            let calls = tool.calls.lock().unwrap();
+            let updates = calls.iter().filter(|c| c[0] == "update");
+            let read = |c: &Vec<String>| {
+                let at = c.iter().position(|a| a == "--when-moved");
+                let parts = c.iter().filter(|a| *a == "--part").count();
+                (at.map(|at| c[at + 1].clone()), parts)
+            };
+            updates.map(read).collect::<Vec<_>>()
+        };
+        let answers = |state: &Updated| Answers {
+            moves: [(one.clone(), "follow".into()), (two.clone(), "stay".into())].into(),
+            project_state: state.project_state.clone(),
+            ..Answers::default()
+        };
+        // A question of one call: the other part is written, and only the rest
+        // is asked about again.
+        let mut answers = answers(&asked);
+        let before = calls().len();
+        let unsure = json!({ "decision": { "unsure": [{ "link": two, "mesh_file": "JFD.stl",
+            "reasons": ["cut-large-change"] }] } });
+        *tool.answers.lock().unwrap() = vec![(6, json!({})), (4, unsure)];
+        let next = update(&tool, &project, &both, &answers).await.unwrap();
+        assert!(matches!(next.outcome, Outcome::Unsure { .. }), "{next:?}");
+        let said = |answer: &str| (Some(answer.to_string()), 1);
+        assert_eq!(calls()[before..], [said("follow"), said("stay")]);
+        assert_eq!(next.updated, 1);
+
+        answers.project_state = next.project_state;
+        answers.when_unsure = Some("apply".into());
+        let done = update(&tool, &project, &both[1..], &answers).await.unwrap();
+        assert!(matches!(done.outcome, Outcome::Done { .. }), "{done:?}");
+        assert_eq!((done.updated, done.skipped), (1, 0));
+        assert_eq!(calls()[before + 2..], [said("stay")]);
+    }
+
+    #[tokio::test]
+    async fn it_is_told_what_went_in_when_the_second_call_does_not_end_well() {
+        let refused =
+            json!({ "findings": [{ "level": "refuse", "text": "no", "name": "JFD.stl" }] });
+        let ends = [
+            (1, json!({ "error": "disk full" })),
+            (5, json!({})),
+            (STOPPED_BEFORE, json!({})),
+            (STOPPED_AFTER, json!({})),
+            (3, refused),
+        ];
+        for (code, answer) in ends {
+            let dir = TempDir::new();
+            let tool = FakeTool::default();
+            let (project, first) = with_update(&dir.0, &tool).await;
+            let mut second = change(&linked(&project).links[1].id, &first.part);
+            second.part.pinned.export.source.part_name = "pin".into();
+            let both = [first, second];
+            let answers = Answers {
+                // The one that moves along always goes first.
+                moves: [
+                    (both[1].link.clone(), "stay".into()),
+                    (both[0].link.clone(), "follow".into()),
+                ]
+                .into(),
+                project_state: project_state(&project, &both).await,
+                ..Answers::default()
+            };
+            *tool.answers.lock().unwrap() = vec![(0, json!({})), (code, answer)];
+            let old = std::fs::read(project.with_file_name("JFD.stl")).unwrap();
+            let done = update(&tool, &project, &both, &answers).await.unwrap();
+            let both_in = code == STOPPED_AFTER;
+            assert_eq!(done.updated, 1 + usize::from(both_in), "{done:?}");
+            let is_new = |at: usize| linked(&project).links[at].sig == Some("e:t2".into());
+            assert!(is_new(0));
+            let told = done.last_step.unwrap_or_default();
+            let part = &both[0].part.source().part_name;
+            match code {
+                // The reason names it.
+                3 => assert_eq!(
+                    (told.as_str(), &done.warnings[..]),
+                    ("", &["JFD.stl: no".to_string()][..])
+                ),
+                // It was written before the tool was stopped.
+                STOPPED_AFTER => {
+                    assert_eq!(told, format!("In the last step, updated: {part}, pin."))
+                }
+                _ => assert_eq!(
+                    told,
+                    format!("In the last step, updated: {part}. Not updated: pin.")
+                ),
+            }
+            assert_eq!(is_new(1), both_in);
+            let now = std::fs::read(project.with_file_name("JFD.stl")).unwrap();
+            assert_eq!(now == old, !both_in);
+        }
+    }
+
+    /// One call where one is enough: each that writes uses up a backup.
+    #[tokio::test]
+    async fn parts_that_did_not_move_need_no_call_of_their_own() {
+        for (answer, moved) in [("follow", 1), ("stay", 1), ("follow", 2), ("stay", 2)] {
+            let dir = TempDir::new();
+            let tool = FakeTool::default();
+            let (project, first) = with_update(&dir.0, &tool).await;
+            let second = change(&linked(&project).links[1].id, &first.part);
+            let both = [first, second];
+            let links = both.iter().take(moved).map(|c| c.link.clone());
+            let answers = Answers {
+                moves: links.map(|l| (l, answer.into())).collect(),
+                project_state: project_state(&project, &both).await,
+                ..Answers::default()
+            };
+            let done = update(&tool, &project, &both, &answers).await.unwrap();
+            assert_eq!(done.updated, 2);
+            let calls = tool.calls.lock().unwrap();
+            let updates: Vec<_> = calls.iter().filter(|c| c[0] == "update").collect();
+            assert_eq!(updates.len(), 1);
+            let said = |a: &[String]| a == ["--when-moved", answer];
+            assert!(updates[0].windows(2).any(said));
+        }
+    }
+
+    /// Without the user a moved part waits, but not the others.
+    #[tokio::test]
+    async fn an_automatic_update_leaves_out_only_the_moved_parts() {
+        let dir = TempDir::new();
+        let tool = FakeTool::default();
+        let (project, first) = with_update(&dir.0, &tool).await;
+        let second = change(&linked(&project).links[1].id, &first.part);
+        let moved = |links: &[&Change]| {
+            let moved = links
+                .iter()
+                .map(|c| json!({ "link": c.link, "mesh_file": "JHD.stl" }));
+            json!({ "decision": { "moved": moved.collect::<Vec<_>>() } })
+        };
+        let old = std::fs::read(project.with_file_name("JHD.stl")).unwrap();
+        let both = [first.clone(), second.clone()];
+        let run = async |answers: Vec<(i32, Value)>| {
+            *tool.answers.lock().unwrap() = answers;
+            let done = update(&tool, &project, &both, &Answers::careful()).await;
+            tool.answers.lock().unwrap().clear();
+            done.unwrap()
+        };
+        let all = run(vec![(4, moved(&[&first, &second]))]).await;
+        assert!(matches!(all.outcome, Outcome::Moved { .. }), "{all:?}");
+        assert_eq!(all.updated, 0);
+
+        let no = json!({ "findings": [{ "level": "refuse", "text": "no", "name": "JFD.stl" }] });
+        let none = run(vec![(4, moved(&[&first])), (3, no)]).await;
+        assert_eq!((none.updated, none.skipped), (0, 1), "{none:?}");
+        assert_eq!(none.left.len(), 2);
+        assert_eq!(none.left[1], "JFD.stl: no");
+
+        let done = run(vec![(4, moved(&[&first]))]).await;
+        assert!(matches!(done.outcome, Outcome::Done { .. }), "{done:?}");
+        assert_eq!((done.updated, done.skipped), (1, 1));
+        assert_eq!(done.left.len(), 1);
+        assert!(done.left[0].starts_with("JHD.stl: it may have moved"));
+        let now = |name| std::fs::read(project.with_file_name(name)).unwrap();
+        assert!(now("JHD.stl") == old);
+        assert!(now("JFD.stl")[80..] != old[80..]);
+    }
+
+    /// The link of a cut that stays as it is can have a whole part, too.
+    #[tokio::test]
+    async fn a_part_that_was_changed_is_counted_although_its_link_was_skipped() {
+        for (action, updated) in [("replace", 1), ("move", 1), ("cut", 1), ("unchanged", 0)] {
+            let dir = TempDir::new();
+            let tool = FakeTool::default();
+            let (project, first) = with_update(&dir.0, &tool).await;
+            let said = json!({ "skipped": [{ "link": first.link, "mesh_file": "JHD.stl" }],
+                "parts": [{ "mesh_file": "JHD.stl", "action": action }] });
+            *tool.answers.lock().unwrap() = vec![(6, said)];
+            let done = update(&tool, &project, &[first], &Answers::careful()).await;
+            let done = done.unwrap();
+            assert_eq!((done.updated, done.skipped), (updated, 1), "{action}");
+        }
+    }
+
+    /// The tool only says that the link was skipped.
+    #[tokio::test]
+    async fn it_is_told_that_a_yes_is_kept_beside_a_cut_that_was_left() {
+        for skips in [true, false] {
+            let dir = TempDir::new();
+            let tool = FakeTool::default();
+            let (project, first) = with_update(&dir.0, &tool).await;
+            let skipped = [json!({ "link": first.link, "mesh_file": "JHD.stl",
+                "reason": "cut-large-change" })];
+            let skipped = if skips { &skipped[..] } else { &[] };
+            *tool.answers.lock().unwrap() = vec![(6, json!({ "skipped": skipped }))];
+            let answers = Answers {
+                same_name: vec![Told {
+                    link: first.link.clone(),
+                    id: "0a".into(),
+                }],
+                when_unsure: Some("skip".into()),
+                project_state: project_state(&project, std::slice::from_ref(&first)).await,
+                ..Answers::default()
+            };
+            let done = update(&tool, &project, &[first], &answers).await.unwrap();
+            let counts = (done.updated, done.skipped);
+            assert_eq!(counts, if skips { (0, 1) } else { (1, 0) });
+            // Not that it asks about the cut: it can also be refused, when the part
+            // does not fit, and the tool does not say so yet.
+            let told = "JHD.stl: your \"Yes\" is kept, but no part from this file was changed, \
+                        because its cut was left as it is. The next update comes back to this file.";
+            let is_told = done.warnings.iter().any(|w| w == told);
+            assert_eq!(is_told, skips, "{done:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_reading_is_only_given_for_the_part_and_the_project_it_was_asked_of() {
         let dir = TempDir::new();
         let tool = FakeTool::default();
@@ -1585,7 +2075,8 @@ pub mod tests {
         let moved = json!({ "decision": { "moved": [{ "mesh_file": "x.stl" }] } });
         for (question, answer) in [
             (unsure, json!({ "whenUnsure": "apply" })),
-            (moved, json!({ "whenMoved": "follow" })),
+            (moved.clone(), json!({ "whenMoved": "follow" })),
+            (moved, json!({ "moves": { first.link.clone(): "follow" } })),
         ] {
             *tool.answers.lock().unwrap() = vec![(4, question)];
             let asked = std::slice::from_ref(&first);
@@ -1667,6 +2158,62 @@ pub mod tests {
     }
 
     #[tokio::test]
+    async fn only_the_user_says_that_a_part_with_the_name_is_the_linked_one() {
+        let dir = TempDir::new();
+        let mut tool = FakeTool::default();
+        let (project, new) = with_update(&dir.0, &tool).await;
+        let link = new.link.clone();
+        let one = std::slice::from_ref(&new);
+        let mesh = || std::fs::read(project.with_file_name("JHD.stl")).unwrap();
+        let before = mesh();
+        tool.undecided = vec!["JHD.stl".into()];
+        let given = |flag: &str| {
+            let last = tool.calls.lock().unwrap().last().unwrap().clone();
+            let pairs = last.windows(2).filter(|a| a[0] == flag);
+            pairs.map(|a| a[1].clone()).collect::<Vec<_>>()
+        };
+        let next = |answer: (i32, Value)| *tool.answers.lock().unwrap() = vec![answer];
+        let named = |id: &str| json!({ "id": id, "name": "JHD.stl", "size_here": [1, 2, 3] });
+        let question = json!({ "contract": 6, "decision": { "unsure": [{ "link": link,
+            "mesh_file": "JHD.stl", "reasons": ["same-name-other-shape"], "bound": false,
+            "same_name": [named("7a"), named("7b")] }] } });
+        next((4, question));
+        let asked = update(&tool, &project, one, &Answers::default()).await;
+        let asked = asked.unwrap();
+        let Outcome::Unsure { parts } = &asked.outcome else {
+            panic!("{asked:?}");
+        };
+        assert_eq!(parts[0].same_name.len(), 2);
+        // The tool has to be told which part is meant, or it asks nothing.
+        let named = given("--part");
+        assert_eq!(named.len(), 1);
+        assert!(
+            named[0].starts_with(&format!("guid:g-{link}=")),
+            "{named:?}"
+        );
+        assert!(given("--same-name").is_empty());
+        assert!(mesh() == before);
+
+        let told = |id: &str| Told {
+            link: link.clone(),
+            id: id.into(),
+        };
+        let mut answers = Answers {
+            same_name: vec![told("7a"), told("7b")],
+            ..Answers::default()
+        };
+        // Not without saying what was asked about.
+        let unasked = update(&tool, &project, one, &answers).await.unwrap();
+        assert_eq!(unasked.outcome, Outcome::Changed);
+        answers.project_state = asked.project_state.clone();
+        let yes = update(&tool, &project, one, &answers).await.unwrap();
+        assert_eq!((yes.updated, yes.skipped), (1, 0));
+        let both = [format!("{link}=yes:7a"), format!("{link}=yes:7b")];
+        assert_eq!(given("--same-name"), both);
+        assert!(mesh() != before);
+    }
+
+    #[tokio::test]
     async fn a_part_that_is_refused_does_not_hold_up_the_others() {
         let dir = TempDir::new();
         let tool = FakeTool::default();
@@ -1725,12 +2272,47 @@ pub mod tests {
         );
     }
 
+    /// "Not now" is "skip" for all calls of an update, so each has to be without
+    /// another doubt, also when it was asked in a call of its own.
+    #[tokio::test]
+    async fn a_name_cannot_wait_beside_a_doubt_of_another_call() {
+        let dir = TempDir::new();
+        let tool = FakeTool::default();
+        let (project, first) = with_update(&dir.0, &tool).await;
+        let second = change(&linked(&project).links[1].id, &first.part);
+        let no = json!({ "findings": [{ "level": "refuse", "text": "no" }] });
+        let name = json!({ "link": first.link, "mesh_file": "JHD.stl", "bound": true,
+            "reasons": ["same-name-other-shape"], "same_name": [{ "id": "7a" }] });
+        let cut = json!({ "link": second.link, "mesh_file": "JFD.stl",
+            "reasons": ["cut-large-change"] });
+        let mut other = name.clone();
+        other["link"] = second.link.as_str().into();
+        // Wherever the doubt is in the list.
+        for (one, two, can_wait) in [
+            (&name, &cut, false),
+            (&cut, &name, false),
+            (&name, &other, true),
+        ] {
+            let asks = |u: &Value| (4, json!({ "decision": { "unsure": [u] } }));
+            *tool.answers.lock().unwrap() = vec![(3, no.clone()), asks(one), asks(two)];
+            let both = [first.clone(), second.clone()];
+            let done = update(&tool, &project, &both, &Answers::default()).await;
+            let done = done.unwrap();
+            let Outcome::Unsure { parts } = &done.outcome else {
+                panic!("{done:?}");
+            };
+            let not_now: Vec<_> = parts.iter().map(|p| p.not_now).collect();
+            assert_eq!(not_now, [can_wait; 2]);
+        }
+    }
+
     #[test]
     fn parts_are_named_by_what_the_project_has_now() {
         let part = |i: u32, guid: &str, cut: Value, split: &str| {
             json!({ "index": i, "guid": guid,
             "source": { "cut_from": cut, "split_from": { "by": split } } })
         };
+        let unrecorded = |i: u32, guid: &str| json!({ "index": i, "guid": guid, "source": { "cut_from": null, "split_from": null } });
         let link = |state: &str, parts: Value, pieces: Value| json!({ "id": "l_1", "state": state, "parts": parts, "pieces": pieces });
         let at = |i: u32| json!({ "object_id": 7, "part": i });
         let of = |link: Value| {
@@ -1739,6 +2321,8 @@ pub mod tests {
                 part(1, "b", json!("lid.stl"), ""),
                 part(2, "c", json!(null), "name"),
                 part(3, "", json!(null), "mesh"),
+                unrecorded(4, "e"),
+                unrecorded(5, "f"),
             ];
             let seen = json!({ "links": [link], "objects": [{ "id": 7, "parts": parts }] });
             target(&seen, "l_1").parts.join(",")
@@ -1751,6 +2335,16 @@ pub mod tests {
         // Nothing but split-off bodies.
         let split = link("only-pieces", json!([]), json!([at(2), at(3)]));
         assert_eq!(of(split.clone()), "guid:c,part:7/3");
+        // A cut without a record beside a whole part: nobody else asks about it.
+        let beside = link("applied", json!([at(0)]), json!([at(4), at(5)]));
+        assert_eq!(of(beside), "guid:a,guid:e,guid:f");
+        // A split-off body is only noted there, but is not lost beside a cut.
+        let mixed = |parts: Value| link("applied", parts, json!([at(4), at(2)]));
+        assert_eq!(of(mixed(json!([at(0)]))), "guid:a,guid:e");
+        assert_eq!(of(mixed(json!([]))), "guid:e,guid:c");
+        // Also left out beside a recorded piece, without a whole part.
+        let recorded = link("only-pieces", json!([]), json!([at(1), at(2)]));
+        assert_eq!(of(recorded), "guid:b");
         assert_eq!(of(link("no-part", json!([]), json!([]))), "");
         assert_eq!(target(&json!({}), "l_1"), Target::default());
 
@@ -1771,7 +2365,7 @@ pub mod tests {
         let (project, change) = with_update(&dir.0, &tool).await;
         let before = std::fs::read(project.with_file_name("JHD.stl")).unwrap();
         for _ in 0..2 {
-            let staged = stage_update(&project, std::slice::from_ref(&change), &Unsaved::new())
+            let staged = stage_update(&project, std::slice::from_ref(&change), &InOpen::default())
                 .await
                 .unwrap();
             let old = staged.swaps[0].old.as_ref().unwrap();
@@ -1786,12 +2380,12 @@ pub mod tests {
         let (project, second) = with_update(&dir.0, &tool).await;
         let mesh = || std::fs::read(project.with_file_name("JHD.stl")).unwrap();
         let saved = mesh();
-        let none = Unsaved::new();
+        let none = InOpen::default();
         let staged = stage_update(&project, std::slice::from_ref(&second), &none).await;
         let taken = staged.unwrap().swaps.remove(0);
         let has = mesh();
         assert!(has != saved);
-        let unsaved = Unsaved::from([(taken.link.clone(), sig16(&taken.sig))]);
+        let unsaved = InOpen::Taken([(taken.link.clone(), taken.entry)].into());
         let mut newer = second.clone();
         // The second one comes before there is an answer to the first.
         for sig in ["e:t3", "e:t4"] {
@@ -1811,18 +2405,262 @@ pub mod tests {
     }
 
     #[tokio::test]
+    async fn the_mesh_of_the_saved_project_is_kept_through_many_unsaved_updates() {
+        let dir = TempDir::new();
+        let tool = FakeTool::default();
+        let (project, mut new) = with_update(&dir.0, &tool).await;
+        let mesh = || std::fs::read(project.with_file_name("JHD.stl")).unwrap();
+        let saved = mesh();
+        let mut unsaved = link::Unsaved::new();
+        for n in 2..=6 {
+            new.part.sig = format!("e:t{n}");
+            let one = std::slice::from_ref(&new);
+            let open = InOpen::Taken(unsaved.clone());
+            let taken = stage_update(&project, one, &open).await.unwrap();
+            let swap = taken.swaps[0].clone();
+            unsaved.insert(swap.link, swap.entry);
+        }
+        let kept = project.with_file_name(".onslicer").join("prev");
+        assert!(listing(&kept).len() <= KEEP_OLD + 1);
+        // Closed without saving, and the next update is not taken either.
+        new.part.sig = "e:t7".into();
+        let staged = stage_update(&project, &[new], &InOpen::default()).await;
+        undo(&staged.unwrap().swaps).await;
+        assert!(mesh() == saved);
+    }
+
+    /// After an undo the open project has an older mesh than its folder.
+    #[test]
+    fn only_our_own_header_names_a_revision() {
+        let mesh = |header: &str| format!("{header:<80}rest").into_bytes();
+        let ours = mesh("onslicer/1 l=l_a s=0123456789abcdef h=00");
+        assert_eq!(revision_of(&ours, "l_a"), Some("0123456789abcdef"));
+        assert_eq!(revision_of(&ours, "l_b"), None);
+        assert_eq!(revision_of(&ours[..60], "l_a"), None);
+        for other in [
+            "",
+            "solid part",
+            "onslicer/1 l=l_a s=",
+            "onslicer/1 l=l_a s=0123 h=00",
+            "onslicer/1 l=l_a s=../../../../abcd h=00",
+        ] {
+            assert_eq!(revision_of(&mesh(other), "l_a"), None, "{other}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_mesh_is_kept_under_its_own_revision() {
+        let dir = TempDir::new();
+        let tool = FakeTool::default();
+        let (project, second) = with_update(&dir.0, &tool).await;
+        let (cache, fake) = (dir.0.join("cache"), Fake::new());
+        let source = second.part.source().clone();
+        let mut versions = vec![];
+        for n in 2..=7u8 {
+            fake.change(
+                &format!("mid{n}"),
+                &[("e1", &format!("t{n}"))],
+                f32::from(n),
+            );
+            let s = state(&fake, &cache, &n.to_string()).await;
+            let export = pinned::export(&fake, &cache, &source, &s).await.unwrap();
+            let mut version = change(&second.link, &NewPart::new(export, &s));
+            // The cache only keeps the newest ones.
+            let file = dir.0.join(format!("{n}.stl"));
+            std::fs::copy(&version.part.pinned.file, &file).unwrap();
+            version.part.pinned.file = file;
+            versions.push(version);
+        }
+        let mesh = || std::fs::read(project.with_file_name("JHD.stl")).unwrap();
+        let first = read_data(&project).unwrap().unwrap()["links"].take();
+        let first = first.as_array().unwrap().clone();
+        let has = |entry: &Value| {
+            let mut links = first.clone();
+            links[0] = entry.clone();
+            InOpen::Told(links, [].into())
+        };
+        let take = async |version: &Change, open: &InOpen| {
+            let staged = stage_update(&project, std::slice::from_ref(version), open).await;
+            staged.unwrap()
+        };
+        let kept = project.with_file_name(".onslicer").join("prev");
+        let honest = || {
+            for name in listing(&kept) {
+                let bytes = std::fs::read(kept.join(&name)).unwrap();
+                let header = String::from_utf8_lossy(&bytes[..80]).into_owned();
+                let sig = name.split('.').nth(1).unwrap();
+                assert!(header.contains(&format!(" s={sig} ")), "{name}: {header}");
+            }
+        };
+
+        // Taken, undone, the next one declined, redone, the next one declined.
+        let saved = mesh();
+        let taken = take(&versions[0], &has(&first[0])).await;
+        let (second, has_second) = (taken.links[0].clone(), mesh());
+        undo(&take(&versions[1], &has(&first[0])).await.swaps).await;
+        assert!(mesh() == saved);
+        undo(&take(&versions[2], &has(&second)).await.swaps).await;
+        assert!(mesh() == has_second);
+        honest();
+
+        // Five that were taken, and back to the first of them, which is not
+        // kept any more: then at least nothing changes.
+        let mut open = second.clone();
+        for version in &versions[1..5] {
+            open = take(version, &has(&open)).await.links[0].clone();
+        }
+        let sixth = mesh();
+        undo(&take(&versions[5], &has(&second)).await.swaps).await;
+        assert!(mesh() == sixth);
+        honest();
+        assert!(listing(&kept).len() <= KEEP_OLD + 1);
+    }
+
+    /// The program around the page takes the entry as a whole, also a list in it
+    /// that nobody reads.
+    #[tokio::test]
+    async fn an_open_project_gets_the_whole_link_back() {
+        let dir = TempDir::new();
+        let tool = FakeTool::default();
+        let (project, new) = with_update(&dir.0, &tool).await;
+        let bind = json!({ "guids": ["g1"], "object_names": [], "pieces": [], "not_this": ["g9"] });
+        rewrite(&project, LINK_ENTRY, |text| {
+            let mut data: Value = serde_json::from_str(&text).unwrap();
+            data["links"][0]["bind"] = bind.clone();
+            data.to_string()
+        });
+        let saved = read_data(&project).unwrap().unwrap()["links"].take();
+        let told = InOpen::Told(saved.as_array().unwrap().clone(), [].into());
+        for open in [InOpen::default(), told] {
+            let staged = stage_update(&project, std::slice::from_ref(&new), &open).await;
+            let staged = staged.unwrap();
+            assert_eq!(staged.links[0]["bind"], bind);
+            undo(&staged.swaps).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn new_links_are_made_from_what_the_open_project_says() {
+        let dir = TempDir::new();
+        let tool = FakeTool::default();
+        let (project, new) = with_update(&dir.0, &tool).await;
+        let mut says = read_data(&project).unwrap().unwrap()["links"].take();
+        says[0]["bind"] = json!({ "guids": ["g1"], "not_this": ["g9"] });
+        says[0]["source"]["part_name"] = json!("a\nb");
+        let says = says.as_array().unwrap().clone();
+        let open = InOpen::Told(says.clone(), [].into());
+        let staged = stage_update(&project, std::slice::from_ref(&new), &open).await;
+        let staged = staged.unwrap();
+        assert_eq!(staged.links[0]["bind"], says[0]["bind"]);
+        assert_eq!(staged.links[0]["source"]["part_name"], "a b");
+        undo(&staged.swaps).await;
+
+        // The user deleted the first part and did not save that yet.
+        let parts = parts(&dir.0.join("other"), &sources("e1", &["JHD", "JFD"])).await;
+        for (without, added) in [(vec![], 0), (vec![new.link.clone()], 1)] {
+            let without = without.into_iter().collect();
+            let open = InOpen::Told(says.clone(), without);
+            let staged = stage_add(&tool, &project, &parts, PER_PART, &open).await;
+            let staged = staged.unwrap();
+            assert_eq!(
+                (staged.staged.links.len(), staged.present.len()),
+                (added, 2 - added)
+            );
+            undo(&staged.staged.swaps).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_project_that_is_open_in_another_window_keeps_its_mesh() {
+        let dir = TempDir::new();
+        let mut tool = FakeTool::default();
+        let (project, new) = with_update(&dir.0, &tool).await;
+        let mesh = project.with_file_name("JHD.stl");
+        // The other window took this and did not save it.
+        let one = std::slice::from_ref(&new);
+        stage_update(&project, one, &InOpen::default())
+            .await
+            .unwrap();
+        let taken = std::fs::read(&mesh).unwrap();
+        tool.open = true;
+        *tool.answers.lock().unwrap() = vec![(5, json!({}))];
+        let mut newer = new.clone();
+        newer.part.sig = "e:t3".into();
+        let done = update(&tool, &project, &[newer], &Answers::default()).await;
+        assert_eq!(done.unwrap().outcome, Outcome::Open);
+        assert!(std::fs::read(&mesh).unwrap() == taken);
+    }
+
+    #[tokio::test]
+    async fn a_question_about_a_project_that_was_saved_since_is_not_asked() {
+        let dir = TempDir::new();
+        let tool = FakeTool::default();
+        let (project, new) = with_update(&dir.0, &tool).await;
+        let asks = |saved: bool| {
+            let moved = json!([{ "mesh_file": "JHD.stl" }]);
+            let answer = json!({ "decision": { "moved": moved }, "saved_by_others": saved });
+            (4, answer)
+        };
+        let one = std::slice::from_ref(&new);
+        for (saved, asked) in [(vec![true, false], true), (vec![true, true], false)] {
+            *tool.answers.lock().unwrap() = saved.into_iter().map(asks).collect();
+            let done = update(&tool, &project, one, &Answers::default()).await;
+            let outcome = done.unwrap().outcome;
+            assert_eq!(matches!(outcome, Outcome::Moved { .. }), asked);
+            assert_eq!(outcome == Outcome::Changed, !asked);
+        }
+    }
+
+    #[tokio::test]
+    async fn parts_that_were_added_before_the_tool_was_stopped_keep_their_mesh() {
+        for (code, stays) in [
+            (STOPPED_BEFORE, false),
+            (STOPPED_AFTER, true),
+            (STOPPED_AND_AWAY, true),
+        ] {
+            let dir = TempDir::new();
+            let mut tool = FakeTool::default();
+            let cache = dir.0.join("cache");
+            let new = parts(&cache, &sources("e1", &["JHD", "JFD"])).await;
+            let made = create(&tool, &dir.0, "box", &dir.0, &new[..1], PER_PART).await;
+            let project = made.unwrap().path.unwrap();
+            let stop = async |tool: &FakeTool, parts: &[NewPart]| {
+                *tool.answers.lock().unwrap() = vec![(code, json!({}))];
+                assert!(add(tool, &project, parts, PER_PART).await.is_err());
+                let _ = std::fs::rename(away(&project), &project);
+            };
+            stop(&tool, &new).await;
+            assert_eq!(linked(&project).links.len() == 2, stays);
+            assert_eq!(project.with_file_name("JFD.stl").is_file(), stays);
+
+            // Again after the user deleted it. Its old link is still there.
+            tool.deleted = vec!["JHD.stl".into()];
+            stop(&tool, &new[..1]).await;
+            let again = project.with_file_name("JHD 2.stl").is_file();
+            assert_eq!(again, stays, "{code}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_tool_that_is_stopped_after_writing_leaves_the_new_mesh() {
         let dir = TempDir::new();
         let tool = FakeTool::default();
         let (project, change) = with_update(&dir.0, &tool).await;
         let mesh = || std::fs::read(project.with_file_name("JHD.stl")).unwrap();
         let old = mesh();
-        for (code, stays) in [(STOPPED_BEFORE, true), (STOPPED_AFTER, false)] {
+        let saved = std::fs::read(&project).unwrap();
+        for (code, stays) in [
+            (STOPPED_BEFORE, true),
+            (STOPPED_AND_AWAY, false),
+            (STOPPED_AFTER, false),
+        ] {
+            std::fs::write(&project, &saved).unwrap();
+            std::fs::write(project.with_file_name("JHD.stl"), &old).unwrap();
             *tool.answers.lock().unwrap() = vec![(code, json!({}))];
             let one = std::slice::from_ref(&change);
             let stopped = update(&tool, &project, one, &Answers::default()).await;
             assert!(stopped.is_err());
-            assert_eq!(mesh() == old, stays);
+            assert_eq!(mesh() == old, stays, "{code}");
         }
     }
 
@@ -1836,8 +2674,7 @@ pub mod tests {
         let made = create(&tool, &lib, "box", &dir.0, &new[..1], PER_PART).await;
         let project = made.unwrap().path.unwrap();
         let before = std::fs::read(&project).unwrap();
-        let none = HashSet::new();
-        let added = stage_add(&tool, &project, &new, PER_PART, none)
+        let added = stage_add(&tool, &project, &new, PER_PART, &InOpen::default())
             .await
             .unwrap();
         assert_eq!(added.present, ["JHD"]);
@@ -1847,8 +2684,9 @@ pub mod tests {
         let mesh = project.with_file_name("JFD.stl");
         assert!(mesh.is_file());
         // The project that is open has it, although its file does not say so.
-        let has = added.staged.swaps[0].added.clone().into_iter().collect();
-        let again = stage_add(&tool, &project, &new, PER_PART, has)
+        let swap = added.staged.swaps[0].clone();
+        let has = InOpen::Taken([(swap.link, swap.entry)].into());
+        let again = stage_add(&tool, &project, &new, PER_PART, &has)
             .await
             .unwrap();
         assert_eq!(again.present, ["JHD", "JFD"]);
@@ -1869,8 +2707,7 @@ pub mod tests {
         let before = ids();
         tool.deleted = vec!["JHD.stl".into()];
         std::fs::remove_file(project.with_file_name("JHD.stl")).unwrap();
-        let none = HashSet::new();
-        let staged = stage_add(&tool, &project, &new, PER_PART, none)
+        let staged = stage_add(&tool, &project, &new, PER_PART, &InOpen::default())
             .await
             .unwrap();
         assert_eq!(staged.present, ["JFD"]);
@@ -1902,7 +2739,7 @@ pub mod tests {
             std::fs::read(&mesh).unwrap(),
             std::fs::read(&project).unwrap(),
         );
-        let staged = stage_update(&project, &[change], &Unsaved::new())
+        let staged = stage_update(&project, &[change], &InOpen::default())
             .await
             .unwrap();
         assert_eq!(staged.swaps[0].file, mesh);
@@ -2251,6 +3088,27 @@ pub mod tests {
         }
     }
 
+    /// The link has the new revision then, so only its note tells of the piece.
+    #[tokio::test]
+    #[ignore = "needs onslicer-cli"]
+    async fn the_real_tool_notes_a_piece_that_stays_old() {
+        let tool = crate::tool::Cli::find().unwrap();
+        let sample = PathBuf::from(std::env::var_os("ONSLICER_SAMPLE").unwrap());
+        let sample = sample.join("piece-noted");
+        let dir = TempDir::new();
+        let project = dir.0.join("p.3mf");
+        linked_sample(&sample.join("piece-noted.3mf"), &project);
+        let new = [new_mesh(&dir.0.join("cache"), "l_0", &sample.join("new/part.stl")).await];
+        assert_ne!(linked(&project).links[0].sig, Some(new[0].part.sig.clone()));
+        let done = update(&tool, &project, &new, &Answers::default()).await;
+        let done = done.unwrap();
+        assert_eq!((done.updated, done.skipped), (1, 0), "{done:?}");
+        let link = &linked(&project).links[0];
+        assert_eq!(link.sig.as_ref(), Some(&new[0].part.sig));
+        let left: Vec<_> = link.left.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(left, ["part.stl_7"], "{done:?}");
+    }
+
     /// One body gone and another one new: maybe the same, and maybe not.
     #[tokio::test]
     #[ignore = "needs onslicer-cli"]
@@ -2471,6 +3329,856 @@ pub mod tests {
             let asks = matches!(done.outcome, Outcome::Moved { .. } | Outcome::Unsure { .. });
             let cut = matches!(name, "cut" | "readings");
             assert_eq!((done.updated == 1, asks), (!cut, cut), "{name}: {done:?}");
+        }
+    }
+
+    /// Copies a sample project, and gives its links what they are links to.
+    fn linked_sample(from: &Path, project: &Path) {
+        std::fs::copy(from, project).unwrap();
+        rewrite(project, LINK_ENTRY, |text| {
+            let mut data: Value = serde_json::from_str(&text).unwrap();
+            let links = data["links"].as_array_mut().unwrap();
+            let ids = ["JHD", "JFD"];
+            for (link, source) in links.iter_mut().zip(sources("e1", &ids)) {
+                let route = crate::source::Route::current();
+                link["request_key"] = crate::source::request_key(&source, &route).into();
+                link["source"] = serde_json::to_value(source).unwrap();
+            }
+            data.to_string()
+        });
+    }
+
+    /// A new version of a linked part with the mesh of a sample.
+    async fn new_mesh(cache: &Path, link: &str, mesh: &Path) -> Change {
+        let mut part = parts(cache, &sources("e1", &["JHD"])).await.remove(0);
+        part.pinned.file = mesh.to_path_buf();
+        let bytes = std::fs::read(mesh).unwrap();
+        part.pinned.export.fp = crate::mesh::fingerprint(&bytes).unwrap();
+        change(link, &part)
+    }
+
+    /// The width of each part, in the order of the project.
+    async fn widths(tool: &impl Tool, project: &Path) -> Vec<f64> {
+        let args = vec!["inspect".into(), project.into()];
+        let (_, seen) = tool.run(args).await.unwrap();
+        let objects = seen["objects"].as_array().unwrap().iter();
+        let all = objects.flat_map(|o| o["parts"].as_array().unwrap());
+        all.map(|p| p["mesh"]["size"][0].as_f64().unwrap())
+            .collect()
+    }
+
+    /// By the name of the part: its corners on the plate and its size.
+    async fn places(tool: &impl Tool, project: &Path) -> Vec<(String, Value, Value)> {
+        let args = vec!["inspect".into(), project.into()];
+        let (_, seen) = tool.run(args).await.unwrap();
+        let objects = seen["objects"].as_array().unwrap().iter();
+        let all = objects.flat_map(|o| o["parts"].as_array().unwrap());
+        let all = all.map(|p| {
+            let name = p["name"].as_str().unwrap().to_string();
+            (name, p["world"][0].clone(), p["mesh"]["size"].clone())
+        });
+        all.collect()
+    }
+
+    /// On `same-name` of `ONSLICER_SAMPLE`: the linked part was 40 mm wide and
+    /// is 52 now. Parts that only have its name are 36 and 48.
+    #[tokio::test]
+    #[ignore = "needs onslicer-cli"]
+    async fn the_real_tool_asks_whether_a_part_with_the_name_is_the_linked_one() {
+        let tool = crate::tool::Cli::find().unwrap();
+        let sample = PathBuf::from(std::env::var_os("ONSLICER_SAMPLE").unwrap()).join("same-name");
+        // The widths before, and after a yes to all.
+        type Case = (&'static str, bool, bool, &'static [f64], &'static [f64]);
+        let cases: [Case; 4] = [
+            (
+                "beside-the-linked-part",
+                true,
+                true,
+                &[40.0, 36.0],
+                &[52.0, 52.0],
+            ),
+            ("linked-part-gone", false, true, &[36.0], &[52.0]),
+            (
+                "linked-part-gone-no-mesh-file",
+                false,
+                false,
+                &[36.0],
+                &[52.0],
+            ),
+            (
+                "linked-part-gone-two",
+                false,
+                true,
+                &[36.0, 48.0],
+                &[52.0, 52.0],
+            ),
+        ];
+        for (name, bound, known_size, before, after) in cases {
+            let cache = TempDir::new();
+            let longer = [new_mesh(&cache.0, "l_a", &sample.join("longer/part.stl")).await];
+            let shorter = [new_mesh(&cache.0, "l_a", &sample.join("../part.stl")).await];
+            let dir = TempDir::new();
+            let project = dir.0.join("p.3mf");
+            linked_sample(&sample.join(format!("{name}.3mf")), &project);
+            let ask = async |answers: Answers| {
+                let done = update(&tool, &project, &longer, &answers).await;
+                done.unwrap()
+            };
+            let asked = ask(Answers::default()).await;
+            let Outcome::Unsure { parts } = &asked.outcome else {
+                panic!("{name}: {asked:?}");
+            };
+            let named = &parts[0].same_name;
+            assert_eq!(
+                (parts.len(), named.len()),
+                (1, before.len() - usize::from(bound)),
+                "{name}"
+            );
+            for part in named {
+                assert_eq!(part.bound, bound, "{name}");
+                assert_eq!(!part.size_linked.is_empty(), known_size, "{name}");
+            }
+            let told = |ids: &[String]| Answers {
+                same_name: (ids.iter())
+                    .map(|id| Told {
+                        link: "l_a".into(),
+                        id: id.clone(),
+                    })
+                    .collect(),
+                project_state: asked.project_state.clone(),
+                ..Answers::default()
+            };
+            let ids: Vec<_> = named.iter().map(|n| n.id.clone()).collect();
+            let other: Vec<_> = ids.iter().map(|id| id.chars().rev().collect()).collect();
+            let again = ask(told(&other)).await;
+            assert_eq!(again.outcome, asked.outcome, "{name}: another question");
+            assert_eq!(widths(&tool, &project).await, before, "{name}: only asked");
+
+            let done = ask(told(&ids)).await;
+            assert!(
+                matches!(done.outcome, Outcome::Done { .. }),
+                "{name}: {done:?}"
+            );
+            assert_eq!((done.updated, done.skipped), (1, 0), "{name}");
+            assert_eq!(widths(&tool, &project).await, after, "{name}");
+            let link = &linked(&project).links[0];
+            let taken = longer[0].part.pinned.export.sig.as_str();
+            assert_eq!(link.sig.as_deref(), Some(taken), "{name}");
+            assert!(project.with_file_name("part.stl").exists(), "{name}");
+
+            // Nobody is asked again.
+            let done = update(&tool, &project, &shorter, &Answers::default()).await;
+            let done = done.unwrap();
+            let asks = matches!(done.outcome, Outcome::Moved { .. } | Outcome::Unsure { .. });
+            assert!(!asks, "{name}: {done:?}");
+            assert_eq!(done.updated, 1, "{name}");
+            assert!(widths(&tool, &project).await.iter().all(|now| *now != 52.0));
+
+            // Without a user such a part is left alone, and the question stays.
+            let dir = TempDir::new();
+            let project = dir.0.join("p.3mf");
+            linked_sample(&sample.join(format!("{name}.3mf")), &project);
+            let done = update(&tool, &project, &longer, &Answers::careful()).await;
+            let done = done.unwrap();
+            assert_eq!(done.updated, usize::from(bound), "{name}: {done:?}");
+            assert!(!done.warnings.is_empty(), "{name}");
+            let now = widths(&tool, &project).await;
+            assert_eq!(now.last(), before.last(), "{name}");
+            let asked = update(&tool, &project, &shorter, &Answers::default()).await;
+            let asked = asked.unwrap();
+            assert!(
+                matches!(asked.outcome, Outcome::Unsure { .. }),
+                "{name}: {asked:?}"
+            );
+        }
+    }
+
+    /// The linked part gets its new shape while the user has not decided about
+    /// another one with its name. Without the linked part there is no rest, and
+    /// the tool then changes nothing.
+    #[tokio::test]
+    #[ignore = "needs onslicer-cli"]
+    async fn the_real_tool_updates_the_rest_while_a_name_waits() {
+        let tool = crate::tool::Cli::find().unwrap();
+        let sample = PathBuf::from(std::env::var_os("ONSLICER_SAMPLE").unwrap()).join("same-name");
+        for (name, before, after) in [
+            ("beside-the-linked-part", [40.0, 36.0], [52.0, 36.0]),
+            ("linked-part-gone-two", [36.0, 48.0], [36.0, 48.0]),
+        ] {
+            let dir = TempDir::new();
+            let project = dir.0.join("p.3mf");
+            linked_sample(&sample.join(format!("{name}.3mf")), &project);
+            let cache = dir.0.join("cache");
+            let new = [new_mesh(&cache, "l_a", &sample.join("longer/part.stl")).await];
+            let asked = update(&tool, &project, &new, &Answers::default()).await;
+            let asked = asked.unwrap();
+            let Outcome::Unsure { parts } = &asked.outcome else {
+                panic!("{name}: {asked:?}");
+            };
+            let bound = parts[0].same_name[0].bound;
+            assert_eq!(parts[0].not_now, bound, "{name}");
+            assert_eq!(widths(&tool, &project).await, before, "{name}");
+            let file = std::fs::read(&project).unwrap();
+
+            let skip = Answers {
+                when_unsure: Some("skip".into()),
+                project_state: asked.project_state.clone(),
+                ..Answers::default()
+            };
+            let done = update(&tool, &project, &new, &skip).await.unwrap();
+            assert!(
+                matches!(done.outcome, Outcome::Done { .. }),
+                "{name}: {done:?}"
+            );
+            let counts = (done.updated, done.skipped);
+            assert_eq!(counts, if bound { (1, 0) } else { (0, 1) }, "{name}");
+            assert!(!done.warnings.is_empty(), "{name}: {done:?}");
+            assert_eq!(widths(&tool, &project).await, after, "{name}");
+            let sig = linked(&project).links[0].sig.clone();
+            let is_new = sig.as_deref() == Some(new[0].part.pinned.export.sig.as_str());
+            assert_eq!(is_new, bound, "{name}");
+            let is_same = std::fs::read(&project).unwrap() == file;
+            assert_eq!(is_same, !bound, "{name}");
+
+            // The user is asked again with the next new version.
+            let next = [new_mesh(&cache, "l_a", &sample.join("../part.stl")).await];
+            let asked = update(&tool, &project, &next, &Answers::default()).await;
+            let asked = asked.unwrap();
+            let Outcome::Unsure { parts } = &asked.outcome else {
+                panic!("{name}: {asked:?}");
+            };
+            let waiting = parts[0].same_name.len();
+            assert_eq!(waiting, before.len() - usize::from(bound), "{name}");
+        }
+    }
+
+    /// A copy of a sample with one more part, `mesh`, that only has the name of
+    /// the linked one.
+    async fn with_named(tool: &impl Tool, sample: &Path, mesh: &[u8], project: &Path) {
+        with_other(tool, sample, mesh, project, |text| {
+            text.replace("other.stl", "part.stl")
+        })
+        .await;
+    }
+
+    /// A copy of a sample with one more part, `other.stl`, and with `change` made to
+    /// what the project says about its parts.
+    async fn with_other(
+        tool: &impl Tool,
+        sample: &Path,
+        mesh: &[u8],
+        project: &Path,
+        change: impl Fn(String) -> String,
+    ) {
+        let other = project.with_file_name("other.stl");
+        linked_sample(sample, project);
+        std::fs::write(&other, mesh).unwrap();
+        let args = [
+            "update".into(),
+            project.into(),
+            "--add".into(),
+            other.into(),
+        ];
+        let (code, said) = tool.run(args.into()).await.unwrap();
+        assert!([0, 6].contains(&code), "{said}");
+        rewrite(project, "Metadata/model_settings.config", change);
+    }
+
+    /// The same mesh with its far end 3 mm nearer.
+    fn shorter(mesh: &[u8]) -> Vec<u8> {
+        shorter_along(0, mesh)
+    }
+
+    /// 0 is X, 1 is Y.
+    fn shorter_along(axis: usize, mesh: &[u8]) -> Vec<u8> {
+        let mut mesh = mesh.to_vec();
+        let xs = (84 + 4 * axis..mesh.len()).step_by(50);
+        let xs: Vec<_> = xs.flat_map(|t| [t + 12, t + 24, t + 36]).collect();
+        let x = |mesh: &[u8], at: usize| f32::from_le_bytes(mesh[at..at + 4].try_into().unwrap());
+        let end = xs.iter().map(|at| x(&mesh, *at)).fold(f32::MIN, f32::max);
+        for at in xs {
+            if end - x(&mesh, at) < 0.001 {
+                mesh[at..at + 4].copy_from_slice(&(end - 3.0).to_le_bytes());
+            }
+        }
+        mesh
+    }
+
+    /// A part that only has the name of a link whose cut stays as it is: a yes is
+    /// kept, and no part of the link gets a new shape.
+    #[tokio::test]
+    #[ignore = "needs onslicer-cli"]
+    async fn the_real_tool_keeps_an_answer_beside_a_cut_that_is_left() {
+        let tool = crate::tool::Cli::find().unwrap();
+        let sample = PathBuf::from(std::env::var_os("ONSLICER_SAMPLE").unwrap());
+        let longer = sample.join("readings/longer/part.stl");
+        let cases = [
+            ("readings.3mf", "readings", longer.clone()),
+            ("readings-dowel.3mf", "readings", longer),
+            ("cut.3mf", "", sample.join("large/part.stl")),
+        ];
+        for (name, old, mesh) in cases {
+            let old = std::fs::read(sample.join(old).join("part.stl")).unwrap();
+            let dir = TempDir::new();
+            let project = dir.0.join("p.3mf");
+            with_named(&tool, &sample.join(name), &shorter(&old), &project).await;
+            if name == "readings-dowel.3mf" {
+                // Beside a whole copy that fits, the tool does not ask about others.
+                rewrite(&project, "Metadata/model_settings.config", |text| {
+                    let (copy, rest) = text.split_once("</object>").unwrap();
+                    copy.replace("part.stl", "spare.stl") + "</object>" + rest
+                });
+            }
+            // The link has known a part before.
+            rewrite(&project, LINK_ENTRY, |text| {
+                let mut data: Value = serde_json::from_str(&text).unwrap();
+                data["links"][0]["bind"] = json!({ "object_names": [], "pieces": [],
+                        "guids": ["11111111-2222-4333-8444-555555555555"] });
+                data.to_string()
+            });
+            if name == "cut.3mf" {
+                // Beside a recorded cut the tool only asks about a part without
+                // a guid, as an older version of the slicer saves it.
+                rewrite(&project, "Metadata/model_settings.config", |text| {
+                    let (before, id) = text.rsplit_once(" uuid=\"").unwrap();
+                    before.to_string() + id.split_once('"').unwrap().1
+                });
+            }
+            let link = linked(&project).links[0].clone();
+            let new = [new_mesh(&dir.0.join("cache"), &link.id, &mesh).await];
+            let ask =
+                async |answers: Answers| update(&tool, &project, &new, &answers).await.unwrap();
+            let before = widths(&tool, &project).await;
+            let asked = ask(Answers::default()).await;
+            let Outcome::Unsure { parts } = &asked.outcome else {
+                panic!("{name}: {asked:?}");
+            };
+            let named = &parts[0].same_name;
+            assert_eq!(named.len(), 1, "{name}: {asked:?}");
+            assert!(!parts[0].not_now, "{name}: {asked:?}");
+            let said = Told {
+                link: link.id.clone(),
+                id: named[0].id.clone(),
+            };
+            let done = ask(Answers {
+                same_name: vec![said],
+                when_unsure: Some("skip".into()),
+                project_state: asked.project_state.clone(),
+                ..Answers::default()
+            })
+            .await;
+            assert!(
+                matches!(done.outcome, Outcome::Done { .. }),
+                "{name}: {done:?}"
+            );
+            assert_eq!((done.updated, done.skipped), (0, 1), "{name}: {done:?}");
+            let told = "part.stl: your \"Yes\" is kept";
+            let is_told = done.warnings.iter().any(|w| w.starts_with(told));
+            assert!(is_told, "{name}: {done:?}");
+            assert_eq!(widths(&tool, &project).await, before, "{name}");
+            let now = linked(&project).links[0].clone();
+            assert_eq!(now.sig, link.sig, "{name}");
+
+            // Only about the cut.
+            let asked = ask(Answers::default()).await;
+            let Outcome::Unsure { parts } = &asked.outcome else {
+                panic!("{name}: {asked:?}");
+            };
+            assert!(parts[0].same_name.is_empty(), "{name}: {asked:?}");
+            assert_eq!(parts[0].unclear, name.starts_with("readings"), "{name}");
+            assert_eq!(linked(&project).links[0].sig, link.sig, "{name}");
+            if !parts[0].unclear {
+                continue;
+            }
+            let done = ask(Answers {
+                readings: vec![Chosen {
+                    link: link.id.clone(),
+                    n: parts[0].readings[0].n,
+                }],
+                project_state: asked.project_state.clone(),
+                ..Answers::default()
+            })
+            .await;
+            assert_eq!((done.updated, done.skipped), (1, 0), "{name}: {done:?}");
+            let now = widths(&tool, &project).await;
+            // One piece and the part that the yes was about.
+            let grown = before.iter().zip(&now).filter(|(a, b)| *b - *a > 1.0);
+            assert_eq!(grown.count(), 2, "{name}: {before:?} {now:?}");
+        }
+    }
+
+    /// A whole part, and another copy of it that was cut without a record. In the
+    /// last case there is a split-off body as well: naming it would stop the update.
+    #[tokio::test]
+    #[ignore = "needs onslicer-cli"]
+    async fn the_real_tool_asks_about_an_old_cut_beside_a_whole_copy() {
+        let tool = crate::tool::Cli::find().unwrap();
+        let sample = PathBuf::from(std::env::var_os("ONSLICER_SAMPLE").unwrap());
+        let old = std::fs::read(sample.join("readings/part.stl")).unwrap();
+        // It has a cut id, as every cut with a dowel.
+        let dowel = sample.join("readings-dowel.3mf");
+        for case in ["no cut id", "dowel", "dowel and split"] {
+            let dir = TempDir::new();
+            let project = dir.0.join("p.3mf");
+            match case {
+                "no cut id" => {
+                    with_named(&tool, &sample.join("readings.3mf"), &old, &project).await;
+                }
+                "dowel" => linked_sample(&dowel, &project),
+                _ => {
+                    with_other(&tool, &dowel, &old, &project, |text| {
+                        text.replace("key=\"source_file\" value=\"other.stl\"", "key=\"x\"")
+                            .replace("other.stl", "part.stl_7")
+                    })
+                    .await;
+                }
+            }
+            let link = linked(&project).links[0].clone();
+            let mesh = sample.join("readings/longer/part.stl");
+            let new = [new_mesh(&dir.0.join("cache"), &link.id, &mesh).await];
+            let ask = async |answers| update(&tool, &project, &new, &answers).await.unwrap();
+            let before = std::fs::read(&project).unwrap();
+            let asked = ask(Answers::default()).await;
+            let Outcome::Unsure { parts } = &asked.outcome else {
+                panic!("{case}: {asked:?}");
+            };
+            assert!(parts[0].unclear, "{case}: {asked:?}");
+            assert!(std::fs::read(&project).unwrap() == before);
+
+            let was = widths(&tool, &project).await;
+            let done = ask(Answers {
+                readings: vec![Chosen {
+                    link: link.id.clone(),
+                    n: parts[0].readings[0].n,
+                }],
+                project_state: asked.project_state.clone(),
+                ..Answers::default()
+            })
+            .await;
+            assert_eq!((done.updated, done.skipped), (1, 0), "{case}: {done:?}");
+            let now = widths(&tool, &project).await;
+            // One piece has the longer end, and so has the whole part.
+            let grown = was.iter().zip(&now).filter(|(a, b)| *b - *a > 1.0).count();
+            assert_eq!(grown, 2, "{case}: {was:?} {now:?}");
+            let now = linked(&project).links[0].clone();
+            assert_ne!(now.sig, link.sig, "{case}");
+            let left: Vec<_> = now.left.iter().map(|l| l.name.as_str()).collect();
+            let noted = case == "dowel and split";
+            assert_eq!(left, ["part.stl_7"][usize::from(!noted)..], "{case}");
+        }
+    }
+
+    /// The user said yes to a part of quite another shape, beside a cut that was
+    /// left. Nothing of the link can be updated then, and the way out works.
+    #[tokio::test]
+    #[ignore = "needs onslicer-cli"]
+    async fn the_real_tool_updates_a_link_again_without_a_part_that_did_not_fit() {
+        let tool = crate::tool::Cli::find().unwrap();
+        let sample = PathBuf::from(std::env::var_os("ONSLICER_SAMPLE").unwrap());
+        let dir = TempDir::new();
+        let project = dir.0.join("p.3mf");
+        let other = std::fs::read(sample.join("same-name/longer/part.stl")).unwrap();
+        with_named(&tool, &sample.join("readings.3mf"), &other, &project).await;
+        rewrite(&project, LINK_ENTRY, |text| {
+            let mut data: Value = serde_json::from_str(&text).unwrap();
+            data["links"][0]["bind"] = json!({ "object_names": [], "pieces": [],
+                "guids": ["11111111-2222-4333-8444-555555555555"] });
+            data.to_string()
+        });
+        let link = linked(&project).links[0].id.clone();
+        let mesh = sample.join("readings/longer/part.stl");
+        let new = [new_mesh(&dir.0.join("cache"), &link, &mesh).await];
+        let ask = async |answers: Answers| update(&tool, &project, &new, &answers).await.unwrap();
+        let asked = ask(Answers::default()).await;
+        let Outcome::Unsure { parts } = &asked.outcome else {
+            panic!("{asked:?}");
+        };
+        let yes = Told {
+            link,
+            id: parts[0].same_name[0].id.clone(),
+        };
+        let done = ask(Answers {
+            same_name: vec![yes],
+            when_unsure: Some("skip".into()),
+            project_state: asked.project_state.clone(),
+            ..Answers::default()
+        })
+        .await;
+        assert_eq!((done.updated, done.skipped), (0, 1), "{done:?}");
+
+        let before = std::fs::read(&project).unwrap();
+        let refused = ask(Answers::default()).await;
+        let Outcome::Refused { reasons } = &refused.outcome else {
+            panic!("{refused:?}");
+        };
+        let way_out = "delete it in the slicer, save, and update again.";
+        assert!(reasons.iter().any(|r| r.contains(way_out)), "{reasons:?}");
+        assert!(std::fs::read(&project).unwrap() == before);
+
+        // Without that part, and with all that the link says about it.
+        let data = read_data(&project).unwrap().unwrap().to_string();
+        std::fs::copy(sample.join("readings.3mf"), &project).unwrap();
+        rewrite(&project, LINK_ENTRY, |_| data.clone());
+        let asked = ask(Answers::default()).await;
+        let Outcome::Unsure { parts } = &asked.outcome else {
+            panic!("{asked:?}");
+        };
+        assert!(parts[0].unclear && parts[0].same_name.is_empty());
+        let done = ask(Answers {
+            readings: vec![Chosen {
+                link: parts[0].link.clone(),
+                n: parts[0].readings[0].n,
+            }],
+            project_state: asked.project_state.clone(),
+            ..Answers::default()
+        })
+        .await;
+        assert!(matches!(done.outcome, Outcome::Done { .. }), "{done:?}");
+        assert_eq!((done.updated, done.skipped), (1, 0), "{done:?}");
+    }
+
+    /// The tool, as if it was called without these parts.
+    struct Without<'a, T>(&'a T, Vec<String>);
+
+    impl<T: Tool> Tool for Without<'_, T> {
+        async fn run(&self, args: Vec<OsString>) -> Result<(i32, Value), String> {
+            let (mut kept, mut args) = (vec![], args.into_iter());
+            while let Some(arg) = args.next() {
+                if arg != "--part" {
+                    kept.push(arg);
+                    continue;
+                }
+                let part = args.next().unwrap();
+                let named = part.to_string_lossy().into_owned();
+                if !self.1.iter().any(|guid| named.contains(guid)) {
+                    kept.extend([arg, part]);
+                }
+            }
+            self.0.run(kept).await
+        }
+    }
+
+    /// Deletes these objects, given by their place in the project and their id.
+    fn delete_objects(project: &Path, gone: &[(usize, u64)]) {
+        let without = |text: &mut String, from: String, to: &str| {
+            let at = text.find(&from).unwrap();
+            let end = at + text[at..].find(to).unwrap() + to.len();
+            text.replace_range(at..end, "");
+        };
+        rewrite(project, "3D/3dmodel.model", |mut text| {
+            for (_, id) in gone {
+                without(&mut text, format!("<object id=\"{id}\""), "</object>");
+                without(&mut text, format!("<item objectid=\"{id}\""), "/>");
+            }
+            text
+        });
+        rewrite(project, "Metadata/model_settings.config", |mut text| {
+            for (_, id) in gone {
+                without(&mut text, format!("<object id=\"{id}\""), "</object>");
+            }
+            text
+        });
+        // Numbered by place.
+        rewrite(project, "Metadata/cut_information.xml", |text| {
+            let mut objects = text.split("<object id=\"");
+            let mut now = objects.next().unwrap().to_string();
+            let left = objects.enumerate();
+            let left = left.filter(|(i, _)| !gone.iter().any(|(at, _)| at == i));
+            for (n, (_, object)) in left.enumerate() {
+                let (_, rest) = object.split_once('"').unwrap();
+                now += &format!("<object id=\"{}\"{rest}", n + 1);
+            }
+            if !now.ends_with("</objects>") {
+                now += "</objects>";
+            }
+            now
+        });
+    }
+
+    /// The whole part of a link was updated without the pieces of an old cut, as
+    /// older versions did. They do not fit the mesh that the project keeps now.
+    #[tokio::test]
+    #[ignore = "needs onslicer-cli"]
+    async fn the_real_tool_updates_a_link_again_without_pieces_that_do_not_fit() {
+        let tool = crate::tool::Cli::find().unwrap();
+        let sample = PathBuf::from(std::env::var_os("ONSLICER_SAMPLE").unwrap());
+        let dir = TempDir::new();
+        let (project, cache) = (dir.0.join("p.3mf"), dir.0.join("cache"));
+        linked_sample(&sample.join("readings-dowel.3mf"), &project);
+        let link = linked(&project).links[0].id.clone();
+        let args = vec!["inspect".into(), project.clone().into()];
+        let (_, seen) = tool.run(args).await.unwrap();
+        let objects = seen["objects"].as_array().unwrap();
+        let pieces: Vec<_> = seen["links"][0]["pieces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .collect();
+        assert_eq!(pieces.len(), 2);
+        let place = |id: &Value| objects.iter().position(|o| o["id"] == *id).unwrap();
+        let halves: Vec<_> = pieces.iter().map(|p| place(&p["object_id"])).collect();
+        let guid = |i: &usize| {
+            objects[*i]["parts"][0]["guid"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        let older = Without(&tool, halves.iter().map(guid).collect());
+
+        // Both halves are narrower in the new mesh.
+        let (narrow, next) = (dir.0.join("narrow.stl"), dir.0.join("next.stl"));
+        let mesh = shorter_along(1, &std::fs::read(sample.join("readings/part.stl")).unwrap());
+        std::fs::write(&narrow, &mesh).unwrap();
+        std::fs::write(&next, shorter(&mesh)).unwrap();
+        let new = [new_mesh(&cache, &link, &narrow).await];
+        let done = update(&older, &project, &new, &Answers::default()).await;
+        assert_eq!(done.unwrap().updated, 1);
+
+        let mut new = [new_mesh(&cache, &link, &next).await];
+        new[0].part.pinned.export.sig = "e:3".into();
+        let before = std::fs::read(&project).unwrap();
+        let refused = update(&tool, &project, &new, &Answers::default()).await;
+        let refused = refused.unwrap();
+        let Outcome::Refused { reasons } = &refused.outcome else {
+            panic!("{refused:?}");
+        };
+        let way_out = "delete all pieces of that cut in the slicer, save, and update again.";
+        assert!(reasons.iter().any(|r| r.contains(way_out)), "{reasons:?}");
+        assert!(std::fs::read(&project).unwrap() == before);
+
+        let id = |i: &usize| (*i, objects[*i]["id"].as_u64().unwrap());
+        delete_objects(&project, &halves.iter().map(id).collect::<Vec<_>>());
+        let was = widths(&tool, &project).await;
+        assert_eq!(was.len(), 2, "the whole part and the dowel");
+        let done = update(&tool, &project, &new, &Answers::default()).await;
+        let done = done.unwrap();
+        assert!(matches!(done.outcome, Outcome::Done { .. }), "{done:?}");
+        assert_eq!((done.updated, done.skipped), (1, 0), "{done:?}");
+        let now = widths(&tool, &project).await;
+        assert!(
+            (was[0] - now[0] - 3.0).abs() < 0.01 && now[1] == was[1],
+            "{was:?} {now:?}"
+        );
+    }
+
+    /// On `piece-left` of `ONSLICER_SAMPLE`: nothing says which body the parts
+    /// of the first link are. They stay as they are, and hold up no other.
+    #[tokio::test]
+    #[ignore = "needs onslicer-cli"]
+    async fn the_real_tool_leaves_split_parts_that_it_cannot_tell_apart() {
+        let tool = crate::tool::Cli::find().unwrap();
+        let sample = PathBuf::from(std::env::var_os("ONSLICER_SAMPLE").unwrap()).join("piece-left");
+        let dir = TempDir::new();
+        let (project, cache) = (dir.0.join("p.3mf"), dir.0.join("cache"));
+        linked_sample(&sample.join("piece-left.3mf"), &project);
+        let sigs = || -> Vec<_> { linked(&project).links.into_iter().map(|l| l.sig).collect() };
+        let before = sigs();
+        let new = [
+            new_mesh(&cache, "l_a", &sample.join("new/a.stl")).await,
+            new_mesh(&cache, "l_b", &sample.join("new/b.stl")).await,
+        ];
+        let done = update(&tool, &project, &new, &Answers::default()).await;
+        let done = done.unwrap();
+        assert_eq!(done.updated, 1, "{done:?}");
+        let why = |w: &String| w.starts_with("a.stl: ") && w.contains("equal bodies");
+        assert!(done.warnings.iter().any(why), "{:?}", done.warnings);
+        let now = sigs();
+        assert_eq!((&now[0], now[1] != before[1]), (&before[0], true));
+        let beside = ["a.stl", "b.stl"].map(|name| project.with_file_name(name).exists());
+        assert_eq!(beside, [false, true]);
+    }
+
+    /// On `two-questions` of `ONSLICER_SAMPLE`, with both parts only moved.
+    #[tokio::test]
+    #[ignore = "needs onslicer-cli"]
+    async fn the_real_tool_takes_an_answer_for_each_moved_part() {
+        let tool = crate::tool::Cli::find().unwrap();
+        let sample = PathBuf::from(std::env::var_os("ONSLICER_SAMPLE").unwrap());
+        let sample = sample.join("two-questions/two-questions.3mf");
+        let dir = TempDir::new();
+        // What the project was made from, `by` mm further along X. (Along Z it would
+        // be put back on the plate.)
+        let mesh = async |link: &str, by: f32| {
+            let mut zip = zip::ZipArchive::new(std::fs::File::open(&sample).unwrap()).unwrap();
+            // The slicer keeps that of the cut one.
+            let of = if link == "l_0" {
+                "/.recut/src-"
+            } else {
+                "/src/l_1.stl"
+            };
+            let name = zip
+                .file_names()
+                .flatten()
+                .find(|n| n.contains(of))
+                .unwrap()
+                .to_string();
+            let mut bytes = vec![];
+            std::io::Read::read_to_end(&mut zip.by_name(&name).unwrap(), &mut bytes).unwrap();
+            for triangle in bytes[84..].as_chunks_mut::<50>().0 {
+                for at in [12, 24, 36] {
+                    let x = f32::from_le_bytes(triangle[at..at + 4].try_into().unwrap()) + by;
+                    triangle[at..at + 4].copy_from_slice(&x.to_le_bytes());
+                }
+            }
+            let file = dir.0.join(format!("{link}-{by}.stl"));
+            std::fs::write(&file, bytes).unwrap();
+            new_mesh(&dir.0.join("cache"), link, &file).await
+        };
+        let left = |places: &[(String, Value, Value)]| {
+            let cube = places.iter().find(|p| p.0 == "cube.stl").unwrap();
+            cube.1["min"][0].as_f64().unwrap()
+        };
+        let both = [mesh("l_0", 5.0).await, mesh("l_1", 5.0).await];
+        for (cut, cube, by) in [("stay", "follow", 5.0), ("follow", "stay", 0.0)] {
+            let project = dir.0.join(format!("{cube}.3mf"));
+            linked_sample(&sample, &project);
+            let before = left(&places(&tool, &project).await);
+            let asked = update(&tool, &project, &both, &Answers::default()).await;
+            let asked = asked.unwrap();
+            let Outcome::Moved { parts } = &asked.outcome else {
+                panic!("{asked:?}");
+            };
+            let mut links: Vec<_> = parts.iter().map(|p| p.link.as_str()).collect();
+            links.sort_unstable();
+            assert_eq!(links, ["l_0", "l_1"]);
+            assert!(
+                parts.iter().all(|p| (p.by[0] - 5.0).abs() < 0.01),
+                "{parts:?}"
+            );
+            let answers = Answers {
+                moves: [("l_0".into(), cut.into()), ("l_1".into(), cube.into())].into(),
+                project_state: asked.project_state,
+                ..Answers::default()
+            };
+            let done = update(&tool, &project, &both, &answers).await.unwrap();
+            assert!(matches!(done.outcome, Outcome::Done { .. }), "{done:?}");
+            assert_eq!(done.updated, 2);
+            let now = left(&places(&tool, &project).await);
+            assert!((now - before - by).abs() < 0.01, "{cube}: {before} {now}");
+        }
+
+        // Without a user the moved one waits, and the other one is updated.
+        let project = dir.0.join("alone.3mf");
+        linked_sample(&sample, &project);
+        let before = places(&tool, &project).await;
+        let one = [mesh("l_0", 0.0).await, mesh("l_1", 5.0).await];
+        let done = update(&tool, &project, &one, &Answers::careful()).await;
+        let done = done.unwrap();
+        assert_eq!((done.updated, done.skipped), (1, 1), "{done:?}");
+        assert!(done.left[0].starts_with("cube.stl: "), "{done:?}");
+        assert_eq!(places(&tool, &project).await, before);
+        let links = linked(&project).links;
+        assert_eq!(links[1].sig.as_deref(), Some("e:old"));
+        assert_ne!(links[0].sig.as_deref(), Some("e:old"));
+    }
+
+    /// Two calls, as the parts have other answers about moving: a part that only has
+    /// the name in one, and a cut that changed a lot in the other.
+    #[tokio::test]
+    #[ignore = "needs onslicer-cli"]
+    async fn the_real_tool_asks_about_a_cut_beside_a_name_of_another_call() {
+        let tool = crate::tool::Cli::find().unwrap();
+        let sample = PathBuf::from(std::env::var_os("ONSLICER_SAMPLE").unwrap());
+        let sample = sample.join("two-questions");
+        let dir = TempDir::new();
+        let (project, cache) = (dir.0.join("p.3mf"), dir.0.join("cache"));
+        let cube = std::fs::read(sample.join("cube.stl")).unwrap();
+        let from = sample.join("two-questions.3mf");
+        with_other(&tool, &from, &shorter(&cube), &project, |text| {
+            // Without a guid, as an older version of the slicer saves it.
+            let (before, id) = text.rsplit_once(" uuid=\"").unwrap();
+            (before.to_string() + id.split_once('"').unwrap().1).replace("other.stl", "cube.stl")
+        })
+        .await;
+        let new = [
+            new_mesh(&cache, "l_0", &sample.join("part.stl")).await,
+            new_mesh(&cache, "l_1", &sample.join("cube.stl")).await,
+        ];
+        let ask = async |answers: Answers| update(&tool, &project, &new, &answers).await.unwrap();
+        let asked = ask(Answers::default()).await;
+        assert!(matches!(asked.outcome, Outcome::Moved { .. }), "{asked:?}");
+        let answers = |when_unsure: Option<&str>, asked: &Updated| Answers {
+            moves: [
+                ("l_0".into(), "stay".into()),
+                ("l_1".into(), "follow".into()),
+            ]
+            .into(),
+            when_unsure: when_unsure.map(String::from),
+            project_state: asked.project_state.clone(),
+            ..Answers::default()
+        };
+        let asked = ask(answers(None, &asked)).await;
+        let Outcome::Unsure { parts } = &asked.outcome else {
+            panic!("{asked:?}");
+        };
+        let mut seen: Vec<_> = parts
+            .iter()
+            .map(|p| (p.link.as_str(), p.same_name.len(), p.not_now))
+            .collect();
+        seen.sort_unstable();
+        assert_eq!(seen, [("l_0", 0, false), ("l_1", 1, false)]);
+
+        // Who leaves the cut is told which part that is.
+        let done = ask(answers(Some("skip"), &asked)).await;
+        assert_eq!((done.updated, done.skipped), (1, 1), "{done:?}");
+        let cut = |w: &&String| w.contains("the cut could end up in the wrong place");
+        let said = done.warnings.iter().find(cut).unwrap();
+        assert!(said.starts_with("part.stl: "), "{said}");
+    }
+
+    /// On `two-questions` of `ONSLICER_SAMPLE`: one part was moved, and a cut
+    /// one changed a lot. Each is asked about once.
+    #[tokio::test]
+    #[ignore = "needs onslicer-cli"]
+    async fn the_real_tool_goes_on_to_the_next_question() {
+        let tool = crate::tool::Cli::find().unwrap();
+        let sample = PathBuf::from(std::env::var_os("ONSLICER_SAMPLE").unwrap());
+        let sample = sample.join("two-questions");
+        let dir = TempDir::new();
+        let (project, cache) = (dir.0.join("p.3mf"), dir.0.join("cache"));
+        linked_sample(&sample.join("two-questions.3mf"), &project);
+        let new = [
+            new_mesh(&cache, "l_0", &sample.join("part.stl")).await,
+            new_mesh(&cache, "l_1", &sample.join("cube.stl")).await,
+        ];
+        let before = places(&tool, &project).await;
+        let ask = async |answers: Answers| update(&tool, &project, &new, &answers).await.unwrap();
+        let first = ask(Answers::default()).await;
+        let Outcome::Moved { parts } = &first.outcome else {
+            panic!("{first:?}");
+        };
+        assert_eq!((parts.len(), parts[0].mesh_file.as_str()), (1, "cube.stl"));
+        let moved = Answers {
+            when_moved: Some("stay".into()),
+            project_state: first.project_state,
+            ..Answers::default()
+        };
+        let second = ask(moved.clone()).await;
+        let Outcome::Unsure { parts } = &second.outcome else {
+            panic!("{second:?}");
+        };
+        assert_eq!((parts.len(), parts[0].mesh_file.as_str()), (1, "part.stl"));
+        let both = Answers {
+            when_unsure: Some("apply".into()),
+            project_state: second.project_state,
+            ..moved
+        };
+        let done = ask(both).await;
+        assert_eq!((done.updated, done.skipped), (2, 0), "{done:?}");
+        assert!(matches!(done.outcome, Outcome::Done { .. }));
+        let now = places(&tool, &project).await;
+        // The cut one is twice as large, the other one stays where it was.
+        assert_eq!((before.len(), now.len()), (3, 3));
+        for (before, now) in before.iter().zip(&now) {
+            assert_eq!(before.0, now.0);
+            if before.0 == "cube.stl" {
+                assert_eq!(before, now);
+                continue;
+            }
+            for axis in 0..3 {
+                let size = |part: &Value| part[axis].as_f64().unwrap();
+                assert!(size(&now.2) > 1.1 * size(&before.2), "{before:?} {now:?}");
+            }
         }
     }
 }

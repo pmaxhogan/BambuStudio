@@ -19,6 +19,8 @@ import {
   refreshSummary,
   secretPlaceholder,
   selectedSlicer,
+  noticeTime,
+  setText,
   slicerName,
   slicerOptionLabel,
   tabLayout,
@@ -312,5 +314,38 @@ describe("metered API calls", () => {
     const idle = { ...status, lastCheck: null, nextCheck: null, idle: "Not signed in." };
     expect(checksText(idle, {}, now)).toMatch(/^Not checked yet\. Not signed in\. .*today: 0,/);
     expect(checksText(null, {})).toContain("Not checked yet.");
+  });
+});
+
+describe("noticeTime", () => {
+  it("leaves the time to read a long text, and a short one as it was", () => {
+    expect(noticeTime("Settings saved", 3500)).toBe(3500);
+    expect(noticeTime("Two lines\nof text", 12000)).toBe(12000);
+    // Why a part cannot be updated and what to do then: some 75 words.
+    const seconds = noticeTime("x".repeat(400), 5000) / 1000;
+    expect(seconds).toBeGreaterThan(20);
+    expect(seconds).toBeLessThan(40);
+    // It cannot be closed, so it must go at some time.
+    expect(noticeTime("x".repeat(5000), 5000)).toBe(30000);
+  });
+});
+
+describe("setText", () => {
+  it("leaves a text alone that is there already", () => {
+    let set = 0;
+    const button = {
+      text: "Create",
+      get textContent() {
+        return this.text;
+      },
+      set textContent(text: string) {
+        this.text = text;
+        set += 1;
+      },
+    };
+    setText(button, "Create");
+    expect(set).toBe(0);
+    setText(button, "Add");
+    expect([button.text, set]).toEqual(["Add", 1]);
   });
 });

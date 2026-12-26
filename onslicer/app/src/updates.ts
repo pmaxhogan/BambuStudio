@@ -1,7 +1,15 @@
 // The pure half of bringing projects up to date: what is new, what the open
 // project already has, and what is said about a result.
 import type { ApplyResult } from "./host";
-import type { Answers, LinkView, Outcome, ProjectUpdate, ProjectView, UnsurePart } from "./types";
+import type {
+  Answers,
+  LinkView,
+  MovedPart,
+  Outcome,
+  ProjectUpdate,
+  ProjectView,
+  UnsurePart,
+} from "./types";
 import { problem } from "./send";
 import { plural } from "./ui";
 
@@ -16,9 +24,19 @@ export function updateKeys(projects: ProjectView[]): string[] {
   );
 }
 
+// What the user picked in one dialog. `leaveCut`: links of which only the pieces
+// stay as they are, while other parts from the same file have their own answers.
+// `leaveSplit`: those of them that are bodies of a split part.
+export interface Picked extends Answers {
+  leaveCut?: string[];
+  leaveSplit?: string[];
+  // Links whose `sameName` wait while the rest is updated.
+  notNow?: string[];
+}
+
 interface Option {
   label: string;
-  answers: Answers;
+  answers: Picked;
   // Chosen until the user takes another one.
   first: boolean;
 }
@@ -26,19 +44,26 @@ interface Option {
 export interface Question {
   text: string;
   // `options`: one of them has to be chosen for the part.
-  parts: { name: string; lines: string[]; options?: Option[] }[];
-  choices: { label: string; answers: Answers }[];
+  parts: { name: string; lines: string[]; link?: string; options?: Option[] }[];
+  // `forAll`: whatever is chosen for the parts.
+  choices: { label: string; answers: Picked; forAll?: boolean }[];
 }
 
 const partName = (file: string) => file.replace(/\.stl$/i, "");
 const size = (mm: number[]) =>
   mm.length ? `${mm.map((x) => Number(x.toFixed(2))).join(" x ")} mm` : "not known";
 
+const leaveCut = ({ link, sameName }: UnsurePart): Picked =>
+  sameName?.length ? { leaveCut: [link] } : { leave: [link] };
+
 // Where the old cut of a part was. Nobody knows, so what is not certain is only
 // proposed, and without a proposal the part stays as it is.
 function readingOptions(part: UnsurePart): Option[] {
   const { link, readings } = part;
   const likely = readings.find((r) => r.likely);
+  // With more questions about the same file all of it waits until the user picks.
+  const waits =
+    !likely || fitsNoneTogether(part) || Boolean(part.sameName?.length || part.replaced?.length);
   const pieces = new Set(readings.map((r) => r.pieces.join(", ")));
   return [
     ...readings.map((r) => ({
@@ -47,14 +72,23 @@ function readingOptions(part: UnsurePart): Option[] {
         (pieces.size > 1 ? ` (${r.pieces.join(", ")})` : "") +
         (r === likely ? " - the likely one" : ""),
       answers: { readings: [{ link, n: r.n }] },
-      first: r === likely,
+      first: r === likely && !waits,
     })),
-    { label: "Leave this part as it is", answers: { leave: [link] }, first: !likely },
+    { label: "Leave this part as it is", answers: leaveCut(part), first: waits },
   ];
 }
 
+// Whether each place fits only one of the two pieces. A cut has the same place for
+// both sides, so the mesh that the project keeps may not be the one that was cut. A
+// hint and no proof. Not for more pieces: after two cuts each has places of its own.
+function fitsNoneTogether({ readings }: UnsurePart): boolean {
+  const all = new Set(readings.flatMap((r) => r.pieces));
+  return all.size === 2 && readings.every((r) => new Set(r.pieces).size < 2);
+}
+
 // Never proposes that it is the same: only the user can know.
-function sameOptions({ link, replaced, replacedId }: UnsurePart): Option[] {
+function sameOptions(part: UnsurePart): Option[] {
+  const { link, replaced, replacedId, sameName } = part;
   const many = (replaced?.length ?? 0) > 1;
   return [
     {
@@ -65,50 +99,236 @@ function sameOptions({ link, replaced, replacedId }: UnsurePart): Option[] {
       first: false,
     },
     {
-      label: "Not the same: leave all parts from this file as they are",
-      answers: { leave: [link] },
+      label: `Not the same: leave ${sameName?.length ? "the split parts" : "all parts from this file"} as they are`,
+      answers: { ...leaveCut(part), ...(sameName?.length ? { leaveSplit: [link] } : {}) },
       first: true,
     },
   ];
 }
 
-export function addAnswers(all: Answers, more: Answers): Answers {
+// One question for each part that only has the name of the linked one. Until
+// the user knows, everything from that file waits, or only these parts when nothing
+// else is in doubt (`notNow`). No label may say that such a part is left for good: an
+// update of the open project does not ask.
+function namedParts(part: UnsurePart): Question["parts"] {
+  const { link, meshFile, sameName = [] } = part;
+  const cut = part.unclear || Boolean(part.replaced?.length);
+  return sameName.map(({ id, object, sizeHere, sizeLinked, bound }) => {
+    const all =
+      cut || bound || sameName.length > 1 ? "all parts from this file as they are" : "it as it is";
+    return {
+      link,
+      name: partName(meshFile) + (object ? ` in ${object}` : ""),
+      lines: [
+        sizeLinked.length
+          ? `${size(sizeHere)} here, ${size(sizeLinked)} when it was linked`
+          : `${size(sizeHere)} here; its size when it was linked is not known`,
+        bound
+          ? "The linked part is in the project, too."
+          : "No other part in the project is linked to this one in Onshape.",
+      ],
+      options: [
+        part.notNow
+          ? {
+              label: "Not now: leave this one as it is and update the rest",
+              answers: { notNow: [link] },
+              first: true,
+            }
+          : {
+              label: `Decide later: leave ${all} for now`,
+              answers: { leave: [link] },
+              first: true,
+            },
+        {
+          label: "Yes: update it and link it again",
+          answers: { sameName: [{ link, id }] },
+          first: false,
+        },
+      ],
+    };
+  });
+}
+
+// Files of which a split part stays as it is although the user said yes to a part
+// with its name. With that part the next update would no longer ask about the
+// split ones, so such a yes cannot be kept. One beside a cut can.
+function yesBesideSplit(all: Answers, more: Picked): string[] {
+  const yes = new Set(all.sameName?.map((s) => s.link));
+  const split = new Set([...(more.leaveSplit ?? []), ...Object.keys(all.samePart ?? {})]);
+  return (more.leaveCut ?? []).filter((link) => yes.has(link) && split.has(link));
+}
+
+// Files with a yes about one part and "Not now" about another one. Parts that share a
+// mesh cannot get different answers, and nothing here says which ones do.
+function yesBesideNotNow(all: Picked): string[] {
+  const yes = new Set(all.sameName?.map((s) => s.link));
+  return [...new Set(all.notNow)].filter((link) => yes.has(link));
+}
+
+// Why the answers cannot be taken like that, if so.
+export function notKept(asked: Question, picked: Picked): string | null {
+  const names = (parts: Question["parts"]) => [...new Set(parts.map((p) => p.name))].join(", ");
+  const of = (links: string[] = []) =>
+    asked.parts.filter((p) => p.link !== undefined && links.includes(p.link));
+  // The tool wants the answers about one file together, so one part that waits
+  // would drop the others.
+  const answered = new Set([
+    ...(picked.sameName ?? []).map((s) => s.link),
+    ...(picked.readings ?? []).map((r) => r.link),
+    ...Object.keys(picked.samePart ?? {}),
+  ]);
+  const waiting = of(picked.leave?.filter((link) => answered.has(link)));
+  if (waiting.length) {
+    return (
+      `${names(waiting)}: an answer is only kept when nothing from the same file waits. ` +
+      "If one of them is another part, or you are not sure, leave all of them as they are " +
+      "for now. Otherwise answer for all of them."
+    );
+  }
+  const some = of(yesBesideNotNow(picked));
+  if (some.length) {
+    return (
+      `${names(some)}: these have the same name, so one answer goes for all of them. ` +
+      'If one is another part, or you are not sure, choose "Not now" for all of them.'
+    );
+  }
+  const mixed = of(yesBesideSplit(picked, picked));
+  if (!mixed.length) return null;
+  const named = mixed.filter((p) => p.options?.some((o) => o.answers.sameName));
+  return (
+    `${names(named)}: "Yes" cannot be taken while a split part from the same file stays as it ` +
+    'is. Choose "Decide later" for all from this file. If you do not need the old pieces, ' +
+    "delete them in the slicer, save, and update again."
+  );
+}
+
+// The answers in the tool's words. A yes is kept also when the tool skips
+// the cut of the same file. "skip" holds for the whole update: another cut that
+// changed a lot is then left as it is, too, and asked about at the next one.
+export function toSend({ leaveCut = [], leaveSplit, notNow = [], ...answers }: Picked): Answers {
+  const wait = [
+    ...yesBesideSplit(answers, { leaveCut, leaveSplit }),
+    ...yesBesideNotNow({ ...answers, notNow }),
+  ];
+  const leave = [...(answers.leave ?? []), ...wait];
+  const skips = [...leaveCut, ...notNow].some((link) => !leave.includes(link));
+  return {
+    ...answers,
+    ...(wait.length
+      ? { leave, sameName: answers.sameName?.filter((s) => !wait.includes(s.link)) }
+      : {}),
+    ...(skips ? { whenUnsure: "skip" } : {}),
+  };
+}
+
+// What to say when a yes about the same file is dropped with a cut that the user
+// skips.
+export function skippedYes(all: Answers, more: Picked): string | null {
+  return yesBesideSplit(all, more).length
+    ? "All parts from the same file as the cut that you skipped were left as they are. " +
+        "What you said about the part with its name is asked again."
+    : null;
+}
+
+export function addAnswers(all: Picked, more: Picked): Picked {
+  const leaveCut = [...(all.leaveCut ?? []), ...(more.leaveCut ?? [])];
+  const leaveSplit = [...(all.leaveSplit ?? []), ...(more.leaveSplit ?? [])];
+  const notNow = [...(all.notNow ?? []), ...(more.notNow ?? [])];
   return {
     ...all,
     ...more,
     readings: [...(all.readings ?? []), ...(more.readings ?? [])],
     samePart: { ...all.samePart, ...more.samePart },
+    sameName: [...(all.sameName ?? []), ...(more.sameName ?? [])],
     leave: [...(all.leave ?? []), ...(more.leave ?? [])],
+    ...(all.moves || more.moves ? { moves: { ...all.moves, ...more.moves } } : {}),
+    ...(leaveCut.length ? { leaveCut } : {}),
+    ...(leaveSplit.length ? { leaveSplit } : {}),
+    ...(notNow.length ? { notNow } : {}),
+  };
+}
+
+// The same with the answers to the next question: when it is about the same
+// names again, the ones from before were for something that has changed.
+export function nextAnswers(all: Answers, more: Picked): Answers {
+  const again = new Set([...(more.sameName ?? []).map((s) => s.link), ...(more.notNow ?? [])]);
+  const before = all.sameName?.filter((s) => !again.has(s.link));
+  return toSend(addAnswers({ ...all, sameName: before }, more));
+}
+
+const along = (by: number[] = []) =>
+  by
+    .map((mm, axis) => [Number(mm.toFixed(2)), "XYZ"[axis]] as const)
+    .filter(([mm]) => mm)
+    .map(([mm, axis]) => `${mm} mm along ${axis}`)
+    .join(", ");
+
+function movedQuestion(moved: MovedPart[], oneAnswer: boolean): Question {
+  const many = moved.length > 1;
+  const cut = moved.some((p) => p.cut);
+  const text =
+    (many
+      ? "These parts seem to have moved as a whole inside their Onshape tabs. "
+      : "The part seems to have moved as a whole inside its Onshape tab. ") +
+    // A cut part that only grew can look the same to the tool.
+    (cut
+      ? `Should ${many ? "they, or their cuts," : "it, or its cut,"} move here as well? ` +
+        `If ${many ? "one" : "it"} only grew, keep the place.`
+      : `Should ${many ? "they" : "it"} move on the plate as well?`) +
+    (oneAnswer && many ? " Your answer goes for all of them." : "");
+  const links = [...new Set(moved.map((p) => p.link ?? ""))];
+  if (oneAnswer || links.length < 2 || links.includes("")) {
+    return {
+      text,
+      parts: moved.map((p) => ({
+        name: partName(p.meshFile),
+        lines: [along(p.by), `Keep: ${p.stay}`, `Move: ${p.follow}`].filter(Boolean),
+      })),
+      choices: [
+        { label: many ? "Keep their places" : "Keep its place", answers: { whenMoved: "stay" } },
+        { label: many ? "Move them along" : "Move it along", answers: { whenMoved: "follow" } },
+      ],
+    };
+  }
+  const answer = (link: string, move: "stay" | "follow") => ({ moves: { [link]: move } });
+  return {
+    text,
+    // A cut and a whole part can be of one link.
+    parts: links.map((link) => {
+      const parts = moved.filter((p) => p.link === link);
+      const say = (key: "stay" | "follow") => [...new Set(parts.map((p) => p[key]))].join(" ");
+      return {
+        link,
+        name: partName(parts[0].meshFile),
+        lines: [...new Set(parts.map((p) => along(p.by)))].filter(Boolean),
+        options: [
+          { label: `Keep: ${say("stay")}`, answers: answer(link, "stay"), first: true },
+          { label: `Move: ${say("follow")}`, answers: answer(link, "follow"), first: false },
+        ],
+      };
+    }),
+    choices: [
+      { label: "Continue", answers: {} },
+      {
+        label: "Move all along",
+        answers: links.map((link) => answer(link, "follow")).reduce(addAnswers, {}),
+        forAll: true,
+      },
+    ],
   };
 }
 
 // What the user has to decide before the update can go on, if anything. The
-// first choice is the careful one.
-export function question(outcome: Outcome): Question | null {
-  if (outcome.kind === "moved") {
-    // A cut part that only grew at one end looks the same to the tool.
-    const cut = outcome.parts.some((p) => p.cut);
-    return {
-      text:
-        "The part seems to have moved as a whole inside its Onshape tab. " +
-        (cut
-          ? "Should it, or its cut, move here as well? If it only grew at one end, keep the place."
-          : "Should it move on the plate as well?"),
-      parts: outcome.parts.map((p) => ({
-        name: partName(p.meshFile),
-        lines: [`Keep: ${p.stay}`, `Move: ${p.follow}`],
-      })),
-      choices: [
-        { label: "Keep its place", answers: { whenMoved: "stay" } },
-        { label: "Move it along", answers: { whenMoved: "follow" } },
-      ],
-    };
-  }
+// first choice is the careful one. The program around the page takes only one
+// answer for all moved parts (`oneAnswer`).
+export function question(outcome: Outcome, oneAnswer = false): Question | null {
+  if (outcome.kind === "moved") return movedQuestion(outcome.parts, oneAnswer);
   // Before anything else about cuts: "Update anyway" would take the likely one.
   const parts = outcome.kind === "unsure" ? outcome.parts : [];
   const unclear = parts.filter((p) => p.unclear);
   const replaced = parts.filter((p) => p.replaced?.length);
-  if (unclear.length || replaced.length) {
+  const named = parts.flatMap(namedParts);
+  if (unclear.length || replaced.length || named.length) {
     const where =
       "This was cut in the slicer without a record of the cut, and the pieces fit more than " +
       "one. Where was it cut? Positions are those in the Onshape part.";
@@ -118,21 +338,42 @@ export function question(outcome: Outcome): Question | null {
       "after a large change? If not, delete the old one in the slicer and update again. " +
       "A yes cannot be undone here, but the project from before is kept beside it, in " +
       `.onslicer/backups${kept ? `, for the next ${plural(kept, "update")}` : ""}.`;
+    const name =
+      "A part here has the name of a linked part, but nothing else says that it is that part. " +
+      "Is it?";
     return {
-      text: [...(unclear.length ? [where] : []), ...(replaced.length ? [same] : [])].join("\n\n"),
+      text: [
+        ...(unclear.length ? [where] : []),
+        ...(replaced.length ? [same] : []),
+        ...(named.length ? [name] : []),
+      ].join("\n\n"),
       parts: [
         ...unclear.map((p) => ({
+          link: p.link,
           name: partName(p.meshFile),
-          lines: p.stuck ? [p.stuck] : [],
+          lines: [
+            ...(p.stuck ? [p.stuck] : []),
+            ...(fitsNoneTogether(p)
+              ? [
+                  "No place fits more than one piece, so the part in the project may be newer " +
+                    "than the pieces. Then none of these places is right: leave the part as it " +
+                    "is, or delete the pieces in the slicer, save, and update again. The update " +
+                    "does not bring them back. If nothing from that file is left in the project " +
+                    "then, send the part again instead.",
+                ]
+              : []),
+          ],
           options: readingOptions(p),
         })),
         ...replaced.map((p) => ({
+          link: p.link,
           name: partName(p.meshFile),
           lines: (p.replaced ?? []).map(
             (r) => `${r.part}: ${size(r.sizeBefore)} before, ${size(r.sizeAfter)} now`,
           ),
           options: sameOptions(p),
         })),
+        ...named,
       ],
       choices: [{ label: "Continue", answers: {} }],
     };
@@ -143,7 +384,7 @@ export function question(outcome: Outcome): Question | null {
     const asks = (p: UnsurePart) => Boolean(p.code);
     const skip = {
       label: many ? "Skip these parts" : "Skip this part",
-      answers: { whenUnsure: "skip" as const },
+      answers: { whenUnsure: "skip" as const, leaveCut: outcome.parts.map((p) => p.link) },
     };
     const apply = (label: string) => ({ label, answers: { whenUnsure: "apply" as const } });
     if (outcome.parts.every(asks)) {
@@ -184,16 +425,29 @@ export function question(outcome: Outcome): Question | null {
   return null;
 }
 
-// What came of an update of a closed project; not for a question.
 // What was updated although the rest was not.
-export const closedText = (updated: number, name: string): string =>
+const partly = (updated: number, name: string): string =>
   `${plural(updated, "part")} updated in ${name}, the rest is as before`;
 
+// What is said when the user closes a question, after `answers` to the ones
+// before it. Those were promised to be kept, and are only with the last one.
+export function closedText(updated: number, name: string, answers: Answers): string | null {
+  const lost = answers.sameName?.length
+    ? ". The update was not finished, so what you said about parts with the name of a linked " +
+      "one may be asked again"
+    : "";
+  if (updated) return partly(updated, name) + lost;
+  return lost ? `Nothing updated in ${name}${lost}` : null;
+}
+
+// What came of an update of a closed project; not for a question.
 export function updatedText(done: ProjectUpdate, name: string): { text: string; bad: boolean } {
   const why = problem(done.outcome);
   const left = done.skipped ? `${done.skipped} left as before` : "";
   const lines = why
-    ? [why, ...(done.updated ? [closedText(done.updated, name)] : [])]
+    ? [why, ...(done.updated ? [partly(done.updated, name)] : []), done.lastStep ?? ""].filter(
+        Boolean,
+      )
     : left && !done.updated
       ? [`Nothing updated in ${name}, ${left}`]
       : [`${plural(done.updated, "part")} updated in ${name}${left && `, ${left}`}`];
@@ -243,11 +497,24 @@ export function appliedText(
   return { text: lines.join("\n") || "Nothing changed", bad };
 }
 
+// What was refused in an update of a closed project. Only that says what to do
+// then, so it is kept like a warning.
+export function refusals(outcome: Outcome): string[] {
+  return outcome.kind === "refused" ? outcome.reasons : [];
+}
+
 // Warnings about a project stay until the user dismisses them: most matter
 // before a print, and they are said only once.
 export interface Note {
   project: string;
   lines: string[];
+}
+
+// What is there already is not said twice.
+export function addNote(notes: Note[], project: string, lines: string[]): Note[] {
+  const said = lines.join("\n");
+  const there = notes.some((n) => n.project === project && n.lines.join("\n") === said);
+  return there || !lines.length ? notes : [...notes, { project, lines }];
 }
 
 const NOTES = "onslicer-notes";

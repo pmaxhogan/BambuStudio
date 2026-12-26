@@ -202,6 +202,8 @@ export type LinkState =
   | "sourceMissing"
   | "notChecked"
   | "detached"
+  // Nothing in the project belongs to the link any more.
+  | "noPart"
   // Only in this page: the open project has it and is not saved yet.
   | "inOpenProject";
 
@@ -211,6 +213,8 @@ export interface LinkView {
   meshFile: string;
   // Cut or split-off bodies made from this part in the slicer.
   pieces: number;
+  // Parts that stayed old when the rest was updated.
+  left: { name: string }[];
   state: LinkState;
   // The newest state known of the source, to tell one update from the next.
   newest: string | null;
@@ -283,11 +287,24 @@ export type SendTo =
 // What came of a write to a project; only "done" has written anything.
 // The user has to decide before anything changes.
 export type Undecided =
-  | { kind: "moved"; parts: { meshFile: string; cut: boolean; stay: string; follow: string }[] }
+  | { kind: "moved"; parts: MovedPart[] }
   | {
       kind: "unsure";
       parts: UnsurePart[];
     };
+
+// A part that was moved as a whole in Onshape. `stay` and `follow`: what each
+// answer does.
+export interface MovedPart {
+  // Not from the program around the page. Empty: not known.
+  link?: string;
+  meshFile: string;
+  cut: boolean;
+  // In mm; not from the program around the page. Empty: not known.
+  by?: number[];
+  stay: string;
+  follow: string;
+}
 
 // A cut part that changed a lot. Sizes in mm; `stayed` 0 to 1.
 export interface UnsurePart {
@@ -303,6 +320,18 @@ export interface UnsurePart {
   // closed projects.
   replaced?: { part: string; sizeBefore: number[]; sizeAfter: number[] }[];
   replacedId?: string;
+  // Or whether each of these is the linked part, of which it only has the
+  // name. `bound`: the linked part is there as well. Only for closed projects.
+  sameName?: {
+    id: string;
+    name: string;
+    object: string;
+    sizeHere: number[];
+    sizeLinked: number[];
+    bound: boolean;
+  }[];
+  // All of `sameName` can wait while the rest is updated.
+  notNow?: boolean;
   // How many of the projects from before an update are kept.
   backups?: number | null;
   sizeBefore: number[];
@@ -381,6 +410,8 @@ export interface ProjectUpdate {
   outcome: Outcome;
   // Also of what was written before a question.
   warnings: string[];
+  // Which parts are new and which are not, when it was stopped halfway.
+  lastStep?: string | null;
   problems: string[];
   // To give back with the answers.
   projectState: string | null;
@@ -389,12 +420,16 @@ export interface ProjectUpdate {
 // To the outcomes "moved" and "unsure".
 export interface Answers {
   whenMoved?: "stay" | "follow";
+  // By link, only for closed projects.
+  moves?: Record<string, "stay" | "follow">;
   whenUnsure?: "apply" | "skip";
   // In the order of the questions; a part can be asked about twice.
   readings?: { link: string; n: number }[];
   // Links of which all of `replaced` are the same parts, with `replacedId`.
   // Only when the user said so.
   samePart?: Record<string, string>;
+  // Parts of `sameName` that are the linked one.
+  sameName?: { link: string; id: string }[];
   // Links of parts that stay as they are.
   leave?: string[];
   projectState?: string | null;

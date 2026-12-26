@@ -123,16 +123,49 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
   only for the project they were listed for (`Answers::project_state`). Without a user it is `Answers::careful`.
   A body of a split part may be another part now (`Unsure::replaced`): `--same-part` goes out only after the user said yes
   to that very question (`replaced_id`), never by itself.
+- A part can have the name of a linked one and another shape ("undecided" in `inspect`): the user says whether it is that part
+  (`Unsure::same_name`), and without a yes it stays as it is in this update. When the linked part is gone, each update asks.
+  While it is there, the next one asks again only until a slicer has saved the project: that gives the part a guid, and then
+  the tool leaves it and only a warning says so. Only closed projects: the program around the page does not ask. A list
+  `bind.not_this` in a link is passed on and read by nobody.
+- `--when-unsure skip` leaves only cuts and split parts alone, and holds for the whole call. A yes about a name is
+  kept with it, and no part of a link gets a new shape while its cut is left. A yes beside split parts that are left is not
+  sent (`yesBesideSplit` in `updates.ts`): with that part, `project::target` no longer names the split ones, so nobody would
+  be asked about them again. `leave` sends nothing of the link (`toSend`).
+- "Not now" for a part that only has the name (`Unsure::not_now`) is `--when-unsure skip` too, so it is offered only when the
+  linked part is there and nothing else in the whole update is in doubt, whatever calls it takes (`tool::say_what_can_wait`).
+  One choice for all such parts of a file (`yesBesideNotNow`): parts that share a mesh cannot get different answers. Where
+  the linked part is gone, the tool never asks again about a part with a guid that was skipped beside a yes.
+- `--when-moved` holds for the whole call of the tool, so an update with both answers takes two calls (`update_by_move`), each
+  with a backup of its own. Without a user only the moved parts wait (`Answers::alone`). An open project takes one answer for
+  all of them (`oneAnswer` in `updates.ts`).
+- Beside a whole part, `project::target` names the pieces of every cut, also of one without a record: a piece that is not
+  named stays old and nobody is told. Only split-off bodies without a record are left out, also those of a cut piece, since
+  the tool notes them.
+- The tool can make a cut without a record again only if flat cuts of the mesh that the project keeps give its pieces. If
+  not (a groove, or a piece that the change to a newer kept mesh touched), it refuses the whole link ("cut-part"), also its
+  whole parts, until the pieces are deleted. But pieces older than the kept mesh can still fit it, each for itself: then it
+  asks, and no place may be right (`fitsNoneTogether` in `updates.ts`), or it cuts them again with only a warning, and what
+  the part grew by is missing between them.
+- `bind.left` of a link: pieces that stayed old although the link has the new revision. The list names them while a part with
+  that guid is in the saved project. Tools without that field leave no trace of such a piece.
+- A link in the tool's `skipped[]` can still have a part that was changed: count by `parts[]` (`tool::changed`).
 - Every answer of the user holds only for what was asked about (`Answers::project_state`: the saved project, and the new
   version of each part); anything else in the call gives "changed", and the user is asked again.
 - An update must not change link data that nothing else changes (no new time in it): the tool would write the project, and
   only the last few backups are kept.
 - A part without a guid, from an older version of the slicer, goes to the tool as `part:<object>/<index>` (`project::target`).
-- What an open project has and its file does not is in `Checks::unsaved` / `added`: go by it, not only by the file.
+- What an open project has, which its file may not say yet, is in `Checks::in_open` (only in memory): all its links as the
+  program around the page reports them (`links` and `withoutPart` of `/api/host/open-project`), or with one that does not,
+  what it took from us. `library::links` and `list` put it over the file's links: compare with Onshape by those, never by the
+  file alone.
 - Whether a project is ahead of this computer is decided by Onshape's own time of the document (`doc_modified_at`). Our
   clocks decide only when that time is missing or the same, and never when the mesh is of the same revision.
 - `--old-part` only when the project keeps no mesh for the link (`applied.src_entry` in `inspect`): the mesh beside it can be
   older, and then stops the update.
+- A project can be open in two copies of the program, each with an engine of its own, and it can be undone to an older
+  update: the mesh beside it need not be the one it has. A kept mesh is named after the revision in its own header
+  (`project::revision_of`).
 - After an update that was refused or declined, the old mesh is put back beside the project: never advise "Reload from
   disk" there.
 - What the host can do is what it lists in `methods`; never call `host.reloadLinked` or `host.addParts` without that.

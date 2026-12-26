@@ -160,6 +160,8 @@ pub struct Abilities {
     pub reading: bool,
     /// Take an answer to whether a new body is the same part as an old one.
     pub same_part: bool,
+    /// Take an answer to whether a part with the name of a linked one is it.
+    pub same_name: bool,
     /// End when the program that started it is gone.
     pub parent_pid: bool,
 }
@@ -178,6 +180,7 @@ impl Abilities {
             group: contract >= 2,
             reading: has("reading"),
             same_part: has("same-part"),
+            same_name: has("same-name"),
             parent_pid: has("parent-pid"),
         })
     }
@@ -194,6 +197,10 @@ impl Abilities {
             (
                 self.same_part,
                 "update a split part of which one body changed a lot",
+            ),
+            (
+                self.same_name,
+                "ask about a part that only has the name of a linked one",
             ),
         ];
         let not: Vec<_> = all.iter().filter(|(can, _)| !can).map(|a| a.1).collect();
@@ -229,7 +236,8 @@ pub enum Outcome {
     /// Cut parts that changed so much that nobody can say whether the cuts are
     /// still in the right place, asked again with `--when-unsure apply|skip`,
     /// or whose old cut can be read in several ways (`Unsure::unclear`), or
-    /// that may be another part now (`Unsure::replaced`).
+    /// that may be another part now (`Unsure::replaced`), or parts that only
+    /// have the name of a linked one (`Unsure::same_name`).
     Unsure {
         parts: Vec<Unsure>,
     },
@@ -245,8 +253,12 @@ pub enum Outcome {
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Moved {
+    /// Empty when the tool names none.
+    pub link: String,
     pub mesh_file: String,
     pub cut: bool,
+    /// How far in Onshape, in mm. Empty when it is not known.
+    pub by: Vec<f64>,
     /// What each answer means, in the tool's words.
     pub stay: String,
     pub follow: String,
@@ -270,6 +282,15 @@ pub struct Unsure {
     pub replaced: Vec<Replaced>,
     /// Which question about `replaced` this is, to be named with a yes.
     pub replaced_id: String,
+    /// It has to be said of each whether it is the linked part, with
+    /// `--same-name`.
+    pub same_name: Vec<SameName>,
+    /// Nothing else is in doubt.
+    #[serde(skip)]
+    pub only_names: bool,
+    /// All of `same_name` can wait while the rest is updated, with
+    /// `--when-unsure skip`. See `say_what_can_wait`.
+    pub not_now: bool,
     /// How many of the projects from before an update are kept.
     pub backups: Option<u64>,
     /// In mm, along x, y and z.
@@ -277,6 +298,21 @@ pub struct Unsure {
     pub size_after: Vec<f64>,
     /// The share of the old surface that is still there, 0 to 1.
     pub stayed: Option<f64>,
+}
+
+/// A part that has the name of a linked one, but another shape than that had.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SameName {
+    /// Which question this is, to be named with the answer.
+    pub id: String,
+    pub name: String,
+    pub object: String,
+    /// In mm. `size_linked` is that of the part when it was linked.
+    pub size_here: Vec<f64>,
+    pub size_linked: Vec<f64>,
+    /// The linked part is in the project as well.
+    pub bound: bool,
 }
 
 /// A body of a split part that is gone, and the new one in its place.
@@ -300,6 +336,13 @@ pub struct Reading {
     pub pieces: Vec<String>,
 }
 
+/// The user said that this `SameName` is the linked part.
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+pub struct Told {
+    pub link: String,
+    pub id: String,
+}
+
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 pub struct Chosen {
     pub link: String,
@@ -310,7 +353,10 @@ pub struct Chosen {
 #[derive(Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Answers {
+    /// For all parts of the call that are not in `moves`.
     pub when_moved: Option<String>,
+    /// By link: "stay" or "follow".
+    pub moves: BTreeMap<String, String>,
     pub when_unsure: Option<String>,
     /// In the order of the questions.
     pub readings: Vec<Chosen>,
@@ -318,6 +364,8 @@ pub struct Answers {
     /// with the `Unsure::replaced_id` that the user has seen. Only the user
     /// says so. When something changed since, the tool asks again.
     pub same_part: BTreeMap<String, String>,
+    /// Only what the user said.
+    pub same_name: Vec<Told>,
     /// The links of parts that stay as they are.
     pub leave: Vec<String>,
     /// `Updated::project_state` of the question: what the user was asked about.
@@ -333,14 +381,21 @@ impl Answers {
         }
     }
 
+    /// Whether nobody can be asked, see `careful`.
+    pub fn alone(&self) -> bool {
+        !self.decided() && self.when_unsure.as_deref() == Some("skip")
+    }
+
     /// Whether the user decided something, which holds for what was asked about
     /// and nothing else.
     pub fn decided(&self) -> bool {
         self.project_state.is_some()
             || self.when_moved.is_some()
+            || !self.moves.is_empty()
             || self.when_unsure.as_deref() == Some("apply")
             || !self.readings.is_empty()
             || !self.same_part.is_empty()
+            || !self.same_name.is_empty()
     }
 }
 
@@ -357,6 +412,25 @@ fn refusal(finding: &Value, said: String) -> String {
         }
         (Some("old-mesh-differs"), _) | (Some("split-part"), Some("not-in-old-file")) => {
             "It no longer matches the mesh that it was made from"
+        }
+        // Only for a part in one piece. Sending it again does nothing as long as
+        // pieces of a cut from the same file are there.
+        (Some("center-unverified"), _) => {
+            return "Nothing says where this part was in the file that it was made from, so it \
+                    could end up in another place. To update the rest, delete it in the slicer, \
+                    save, and update again. It is then gone, with its paint and settings: the \
+                    update does not bring it back. Pieces of a cut can stay. If nothing from that \
+                    file is left in the project, send the part again instead."
+                .into();
+        }
+        // Also when a whole part of the link is there, which then waits with it.
+        (Some("cut-part"), _) => {
+            return "It is a piece of a cut, and nothing in the project says how it was cut, so it \
+                    cannot be updated. To update the rest, delete all pieces of that cut in the \
+                    slicer, save, and update again. They are then gone, with their paint and \
+                    settings: the update does not bring them back. If nothing from that file is \
+                    left in the project, send the part again instead."
+                .into();
         }
         (Some("split-part"), Some("no-old-file")) => "The mesh that it was made from is missing",
         (Some("split-part"), Some("equal-bodies")) => {
@@ -381,7 +455,7 @@ fn refusal(finding: &Value, said: String) -> String {
 }
 
 /// The part that a finding is about, as the user knows it. About a cut it can
-/// name a piece, or only the link.
+/// name a piece, or only the link or its mesh file.
 fn about(json: &Value, finding: &Value) -> Option<String> {
     let named = ["name", "part", "piece"].iter().map(|key| &finding[key]);
     if let Some(name) = named
@@ -390,12 +464,12 @@ fn about(json: &Value, finding: &Value) -> Option<String> {
     {
         return Some(name.into());
     }
-    let link = finding["file"].as_str()?;
+    let of = finding["file"].as_str()?;
     let lists = ["cuts", "skipped"]
         .iter()
         .filter_map(|key| json[key].as_array());
     let mut entries = lists.flatten();
-    let entry = entries.find(|entry| entry["link"] == link)?;
+    let entry = entries.find(|entry| entry["link"] == of || entry["mesh_file"] == of)?;
     entry["mesh_file"].as_str().map(String::from)
 }
 
@@ -421,10 +495,60 @@ fn findings(json: &Value, levels: &[&str]) -> Vec<String> {
     all
 }
 
-/// The links whose parts were left as they were because the user said so.
-pub fn skipped(json: &Value) -> Vec<String> {
+/// The mesh files of which a part in the project was changed. That can be a part
+/// beside a cut whose link is in `skipped`.
+pub fn changed(json: &Value) -> Vec<String> {
+    let all = json["parts"].as_array().into_iter().flatten();
+    all.filter(|p| matches!(p["action"].as_str(), Some("replace" | "move" | "cut")))
+        .map(|p| text(&p["mesh_file"]))
+        .collect()
+}
+
+/// A link of which something was not updated because of a doubt, or because the
+/// user said so. The project still has its old entry.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Skipped {
+    pub link: String,
+    pub mesh_file: String,
+    /// For when nobody was asked. Begins with the mesh file.
+    pub why: String,
+}
+
+pub fn skipped(json: &Value) -> Vec<Skipped> {
     let all = json["skipped"].as_array().into_iter().flatten();
-    all.map(|s| text(&s["link"])).collect()
+    all.filter_map(|s| {
+        let why = match s["reason"].as_str() {
+            Some("same-name-other-shape") => "a part has its name, but may be another one",
+            Some("split-part-left") => "nothing says which body of it a part is",
+            _ => "a cut part needs a decision",
+        };
+        let mesh_file = text(&s["mesh_file"]);
+        Some(Skipped {
+            link: s["link"].as_str()?.into(),
+            why: format!("{mesh_file}: {why}"),
+            mesh_file,
+        })
+    })
+    .collect()
+}
+
+/// What `Unsure` can say. Anything else has to be an error, or it would look
+/// like the question about a large change.
+const REASONS: [&str; 4] = [
+    "cut-large-change",
+    "cut-inferred-ambiguous",
+    "cut-body-replaced",
+    "same-name-other-shape",
+];
+
+/// `all`: what a whole update asks, of all its calls. "skip" goes to each of them, so
+/// nothing in any may be in doubt but names. And the linked part has to be there as
+/// well, or there is no rest to update.
+pub fn say_what_can_wait(all: &mut [Unsure]) {
+    let only_names = all.iter().all(|u| u.only_names);
+    for u in all {
+        u.not_now = only_names && u.same_name.iter().any(|n| n.bound);
+    }
 }
 
 /// `json`: the whole result. The tool says its contract in it since it takes an
@@ -454,6 +578,17 @@ fn unsure(u: &Value, json: &Value) -> Unsure {
             size_after: sizes(&r["size_after"]),
         })
         .collect();
+    let same_name: Vec<_> = list(&u["same_name"])
+        .iter()
+        .map(|p| SameName {
+            id: text(&p["id"]),
+            name: text(&p["name"]),
+            object: text(&p["object_name"]),
+            size_here: sizes(&p["size_here"]),
+            size_linked: sizes(&p["size_stored"]),
+            bound: u["bound"] == true,
+        })
+        .collect();
     let stuck = (unclear && readings.is_empty()).then(|| match current {
         true => {
             "It cannot be told how the part was turned, so its cut cannot be made again.".into()
@@ -468,6 +603,11 @@ fn unsure(u: &Value, json: &Value) -> Unsure {
         stuck,
         replaced,
         replaced_id: text(&u["replaced_id"]),
+        same_name,
+        only_names: u["reasons"].as_array().is_some_and(|reasons| {
+            !reasons.is_empty() && reasons.iter().all(|r| r == "same-name-other-shape")
+        }),
+        not_now: false,
         backups: json["policy"]["keep_backups"].as_u64(),
         size_before: sizes(&u["size_before"]),
         size_after: sizes(&u["size_after"]),
@@ -493,8 +633,10 @@ pub fn outcome(code: i32, json: &Value) -> Outcome {
                 .into_iter()
                 .flatten()
                 .map(|m| Moved {
+                    link: text(&m["link"]),
                     mesh_file: text(&m["mesh_file"]),
                     cut: m["cut"].as_bool().unwrap_or(false),
+                    by: serde_json::from_value(m["by"].clone()).unwrap_or_default(),
                     stay: text(&m["stay"]),
                     follow: text(&m["follow"]),
                 })
@@ -504,14 +646,30 @@ pub fn outcome(code: i32, json: &Value) -> Outcome {
             }
             let all = json["decision"]["unsure"].as_array();
             let all = all.into_iter().flatten();
-            let parts: Vec<_> = all.map(|u| unsure(u, json)).collect();
+            let all: Vec<_> = all.collect();
+            let parts: Vec<_> = all.iter().map(|u| unsure(u, json)).collect();
             // Every part we name has a link, and the answer goes by it.
             let mute = |p: &Unsure| {
                 let replaced = !p.replaced.is_empty();
-                (p.unclear || replaced) && p.link.is_empty() || replaced && p.replaced_id.is_empty()
+                let named = !p.same_name.is_empty();
+                (p.unclear || replaced || named) && p.link.is_empty()
+                    || replaced && p.replaced_id.is_empty()
+                    || p.same_name.iter().any(|n| n.id.is_empty())
             };
-            if parts.is_empty() || parts.iter().any(mute) {
-                let error = "the project tool asks something this version does not know".into();
+            // It must not look like the question about a large change.
+            let empty = |(u, p): (&&Value, &Unsure)| {
+                let reasons = u["reasons"].as_array();
+                p.same_name.is_empty()
+                    && reasons.is_some_and(|r| r.contains(&"same-name-other-shape".into()))
+            };
+            let reasons = all.iter().filter_map(|u| u["reasons"].as_array()).flatten();
+            let mut reasons = reasons.map(|r| r.as_str().unwrap_or_default());
+            let unknown = reasons.find(|r| !REASONS.contains(r));
+            let odd = parts.iter().any(mute) || all.iter().zip(&parts).any(empty);
+            if parts.is_empty() || odd || unknown.is_some() {
+                let what = unknown.map(|r| format!(" ({r})")).unwrap_or_default();
+                let error =
+                    format!("the project tool asks something this version does not know{what}");
                 return Outcome::Failed { error };
             }
             Outcome::Unsure { parts }
@@ -559,6 +717,79 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
             assert_eq!(size(), before);
         }
+    }
+
+    #[test]
+    fn what_was_left_alone_is_known_by_its_link() {
+        let entry = |link| {
+            json!({ "link": link, "mesh_file": "a.stl", "reason": "split-part-left",
+            "readings": [], "replaced": [] })
+        };
+        let left = json!({ "level": "warn", "code": "split-part-left", "name": "a.stl_2", "text": "left" });
+        let answer = json!({ "contract": 6, "skipped": [entry(json!("l_1")), entry(json!(null))],
+            "findings": [left] });
+        let left = skipped(&answer);
+        assert_eq!((left.len(), left[0].link.as_str()), (1, "l_1"));
+        assert!(left[0].why.starts_with("a.stl: "), "{left:?}");
+        let warnings = vec!["a.stl_2: left".to_string()];
+        assert_eq!(outcome(6, &answer), Outcome::Done { warnings });
+    }
+
+    #[test]
+    fn a_part_that_only_has_the_name_is_asked_about() {
+        let part = json!({ "id": "7a", "name": "lid.stl", "object_name": "box",
+            "size_here": [60, 40, 5], "size_stored": null });
+        let mut u = json!({ "link": "l_1", "mesh_file": "lid.stl", "bound": true,
+            "reasons": ["same-name-other-shape"], "same_name": [part] });
+        let ask = |u: &Value| outcome(4, &json!({ "contract": 6, "decision": { "unsure": [u] } }));
+        let Outcome::Unsure { parts } = ask(&u) else {
+            panic!("not a question");
+        };
+        let one = SameName {
+            id: "7a".into(),
+            name: "lid.stl".into(),
+            object: "box".into(),
+            size_here: vec![60.0, 40.0, 5.0],
+            size_linked: vec![],
+            bound: true,
+        };
+        assert_eq!(parts[0].same_name, [one]);
+        // It could not be answered, and must not look like another question.
+        for (key, value) in [("link", json!(null)), ("same_name", json!([]))] {
+            let mut odd = u.clone();
+            odd[key] = value;
+            assert!(matches!(ask(&odd), Outcome::Failed { .. }), "{key}");
+        }
+        u["same_name"][0]["id"] = json!(null);
+        assert!(matches!(ask(&u), Outcome::Failed { .. }));
+    }
+
+    #[test]
+    fn a_name_can_wait_only_beside_the_linked_part_and_without_other_doubts() {
+        let entry = |link: &str, bound: bool, reasons: &[&str]| {
+            json!({ "link": link, "mesh_file": "lid.stl", "bound": bound, "reasons": reasons,
+                "same_name": [{ "id": "7a", "name": "lid.stl" }] })
+        };
+        let not_now = |all: &[Value]| {
+            let asked = outcome(4, &json!({ "contract": 6, "decision": { "unsure": all } }));
+            let Outcome::Unsure { mut parts } = asked else {
+                panic!("{asked:?}");
+            };
+            say_what_can_wait(&mut parts);
+            parts.iter().map(|p| p.not_now).collect::<Vec<_>>()
+        };
+        let name = "same-name-other-shape";
+        let (here, gone) = (entry("l_1", true, &[name]), entry("l_2", false, &[name]));
+        assert_eq!(not_now(&[here.clone(), gone]), [true, false]);
+        for other in REASONS.iter().filter(|r| **r != name) {
+            let same = entry("l_1", true, &[name, other]);
+            assert_eq!(not_now(&[same]), [false], "{other}");
+            let mut cut = entry("l_2", true, &[other]);
+            cut["same_name"] = json!([]);
+            assert_eq!(not_now(&[here.clone(), cut]), [false, false], "{other}");
+        }
+        // Nothing says that there is no other one.
+        assert_eq!(not_now(&[entry("l_1", true, &[])]), [false]);
     }
 
     #[test]
@@ -634,6 +865,21 @@ mod tests {
             assert!(text.starts_with("a.stl: ") && text.contains(said), "{text}");
             assert!(text.contains("add the part again"), "{text}");
         }
+        let lost = why("center-unverified", None);
+        assert!(lost.starts_with("a.stl: Nothing says where"), "{lost}");
+        assert!(lost.contains("delete it in the slicer, save, and update again."));
+        assert!(lost.contains("the update does not bring it back"));
+        assert!(lost.contains("send the part again"));
+        let piece = why("cut-part", None);
+        assert!(
+            piece.starts_with("a.stl: It is a piece of a cut"),
+            "{piece}"
+        );
+        assert!(
+            piece.contains("delete all pieces of that cut in the slicer, save, and update again.")
+        );
+        assert!(piece.contains("the update does not bring them back"));
+        assert!(piece.contains("send the part again"));
         assert_eq!(why("cut-bodies-merged", None), "a.stl: no");
         // Later tools only warn of it: they have done it themselves.
         let added = json!({ "level": "warn", "code": "cut-body-added", "text": "new" });
@@ -653,12 +899,14 @@ mod tests {
         };
         let said = findings(
             &json!({ "cuts": [{ "link": "l_0", "mesh_file": "lid.stl" }],
-                "skipped": [{ "link": "l_1", "mesh_file": "pin.stl" }], "findings": [
+                "skipped": [{ "link": "l_1", "mesh_file": "pin.stl" },
+                    { "link": "l_3", "mesh_file": "nut.stl" }], "findings": [
                 warn(json!({ "name": "a.stl", "part": 0 })),
                 warn(json!({ "file": "l_0", "piece": "lid.stl", "part": "lid.stl_2" })),
                 warn(json!({ "file": "l_0", "piece": "lid.stl_A" })),
                 warn(json!({ "file": "l_0" })),
                 warn(json!({ "file": "l_1" })),
+                warn(json!({ "file": "nut.stl" })),
                 warn(json!({ "first": { "name": "b.stl" }, "second": { "name": "b.stl" } })),
                 warn(json!({ "name": "a.stl", "part": 1 })),
                 warn(json!({ "file": "l_2" })),
@@ -671,6 +919,7 @@ mod tests {
             "lid.stl_A",
             "lid.stl",
             "pin.stl",
+            "nut.stl",
             "b.stl",
         ];
         let mut expected: Vec<_> = names.iter().map(|n| format!("{n}: w")).collect();
@@ -691,7 +940,8 @@ mod tests {
             said.contains("old cut") && !said.contains("add parts"),
             "{said}"
         );
-        let new = of(json!({ "contract": 5, "features": ["reading", "same-part", "x"] }));
+        let new =
+            of(json!({ "contract": 6, "features": ["reading", "same-part", "same-name", "x"] }));
         assert_eq!(new.unwrap().lacks(), None);
     }
 
@@ -708,7 +958,8 @@ mod tests {
         };
         let old = says(r#"{"contract": 2}"#).await.unwrap();
         assert!(old.contains("older than the app expects"), "{old}");
-        let new = says(r#"{"contract": 5, "features": ["reading", "same-part"]}"#).await;
+        let new =
+            says(r#"{"contract": 6, "features": ["reading", "same-part", "same-name"]}"#).await;
         assert_eq!(new, None);
         assert!(says("").await.is_some());
         assert_eq!(problem(Err("missing".into())).await, Some("missing".into()));
@@ -724,7 +975,7 @@ mod tests {
         assert_eq!((parts[0].cut, parts[0].follow.as_str()), (true, "f"));
         assert!(matches!(outcome(4, &json!({})), Outcome::Failed { .. }));
         let unsure = json!({ "mesh_file": "lid.stl", "size_before": [30, 20, 5.5],
-            "size_after": [30, 20, 9], "stayed": 0.4, "reasons": ["x"] });
+            "size_after": [30, 20, 9], "stayed": 0.4, "reasons": ["cut-large-change"] });
         let asked = outcome(
             4,
             &json!({ "decision": { "about": "unsure", "unsure": [unsure] } }),
@@ -735,6 +986,16 @@ mod tests {
         assert_eq!(parts[0].size_before, [30.0, 20.0, 5.5]);
         assert_eq!(parts[0].stayed, Some(0.4));
         assert!(!parts[0].unclear);
+        // It would look like the question about a large change.
+        for reasons in [json!(["x"]), json!(["cut-large-change", "x"])] {
+            let mut odd = unsure.clone();
+            odd["reasons"] = reasons;
+            let Outcome::Failed { error } = outcome(4, &json!({ "decision": { "unsure": [odd] } }))
+            else {
+                panic!("not an error")
+            };
+            assert!(error.contains("(x)"), "{error}");
+        }
     }
 
     #[test]

@@ -19,6 +19,10 @@ const STATES: Record<LinkState, { text: string; title: string }> = {
     text: "updated, not saved",
     title: "The project open in the slicer has the new part; save it there to keep it",
   },
+  noPart: {
+    text: "no linked part here",
+    title: "Nothing in the project belongs to it any more; send the part again to add it",
+  },
   detached: { text: "not followed", title: "Kept as it is; changes in Onshape are ignored" },
 };
 
@@ -71,6 +75,11 @@ function chip(state: LinkState, text = STATES[state].text): string {
   return `<span class="chip ${state}" title="${esc(STATES[state].title)}">${esc(text)}</span>`;
 }
 
+// Until the part is gone from the project: the link says the new version.
+const leftText = (name: string) =>
+  `${name || "A part"} was not updated: nothing says which body of the new version it is. ` +
+  "Delete it and split the updated part again, or leave it as it is.";
+
 function linkHtml(l: LinkView): string {
   const s = l.source;
   const label = s.configuration_label ? ` (${s.configuration_label})` : "";
@@ -83,7 +92,7 @@ function linkHtml(l: LinkView): string {
   const doc = s.assembly?.document_id ?? s.document_id;
   return `<li><span class="part">${esc(count + s.part_name + label)}</span>${pieces}
     <button class="link" data-doc="${esc(doc)}">${esc(from.filter(Boolean).join(" / ") || "Onshape")}</button>
-    ${chip(l.state)}</li>`;
+    ${chip(l.state)}${l.left.map((part) => `<div class="left">${esc(leftText(part.name))}</div>`).join("")}</li>`;
 }
 
 // What the project needs, worst first; nothing when all is well.

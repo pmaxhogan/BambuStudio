@@ -8,12 +8,19 @@ import { problem, sendRows, sendTargets, sentText, type SendRow } from "./send";
 import { emptyText, filterProjects, projectHtml, updatable, usesDocument } from "./projects";
 import {
   addAnswers,
+  addNote,
   appliedText,
   linkWarnings,
   type Note,
   readNotes,
+  refusals,
   writeNotes,
   closedText,
+  nextAnswers,
+  notKept,
+  toSend,
+  skippedYes,
+  type Picked,
   updatedText,
   updateKeys,
   question,
@@ -64,6 +71,8 @@ import {
   refreshSummary,
   secretPlaceholder,
   selectedSlicer,
+  noticeTime,
+  setText,
   slicerName,
   slicerOptionLabel,
   tabLayout,
@@ -350,8 +359,8 @@ function updateSendForm(): void {
   const open = $<HTMLButtonElement>("#send-open");
   const only = $<HTMLButtonElement>("#send-only");
   const verb = isNew ? "Create" : "Add";
-  open.textContent = `${verb} and open`;
-  only.textContent = verb;
+  setText(open, `${verb} and open`);
+  setText(only, verb);
   const blocked = on === 0 || Boolean(projectTool?.missing);
   open.disabled = only.disabled = blocked;
 }
@@ -469,14 +478,14 @@ async function applyToOpen(
       const message = answers ? { ...payload, answers } : payload;
       const applied = await host.apply(type, message as AddParts & ReloadLinked);
       results = applied.results;
-      const asked = applied.question && question(applied.question);
+      const asked = applied.question && question(applied.question, true);
       if (!asked) break;
       const answer = await askQuestion(name, asked);
       if (!answer) {
         await api.finishStaged(path, [], ids);
         return null;
       }
-      answers = { ...answers, ...answer };
+      answers = { ...answers, ...toSend(answer) };
     }
     const of = (ok: boolean) => results.filter((r) => r.ok === ok).map((r) => r.linkId);
     await api.finishStaged(path, of(true), of(false));
@@ -589,7 +598,7 @@ function toast(msg: string, isErr = false, ms = 3500): void {
   t.textContent = msg;
   t.className = "show" + (isErr ? " err" : "");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (t.className = ""), ms);
+  toastTimer = setTimeout(() => (t.className = ""), noticeTime(msg, ms));
 }
 
 function render(): void {
@@ -797,7 +806,7 @@ function showNotes(next: Note[]): void {
 }
 
 function keepWarnings(project: string, lines: string[]): void {
-  if (lines.length) showNotes([...notes, { project, lines }]);
+  if (lines.length) showNotes(addNote(notes, project, lines));
 }
 
 async function updateProject(p: ProjectView): Promise<void> {
@@ -816,14 +825,18 @@ async function updateProject(p: ProjectView): Promise<void> {
     for (let asked; (asked = question(done.outcome));) {
       const answer = await askQuestion(p.name, asked);
       if (!answer) {
-        if (updated) toast(closedText(updated, p.name), false, 8000);
+        const text = closedText(updated, p.name, answers);
+        if (text) toast(text, false, 8000);
         return;
       }
-      answers = { ...addAnswers(answers, answer), projectState: done.projectState };
+      const again = skippedYes(answers, answer);
+      if (again) warnings.add(again);
+      answers = { ...nextAnswers(answers, answer), projectState: done.projectState };
       done = await api.updateProject(p.path, answers);
       done.warnings.forEach((w) => warnings.add(w));
       updated += done.updated;
     }
+    refusals(done.outcome).forEach((w) => warnings.add(w));
     const { text, bad } = updatedText({ ...done, updated }, p.name);
     toast(text, bad, text.includes("\n") ? 12000 : 5000);
   } finally {
@@ -847,7 +860,7 @@ async function updateOpen(p: ProjectView): Promise<void> {
 }
 
 // Null when the user closes it without an answer.
-async function askQuestion(name: string, asked: Question): Promise<Answers | null> {
+async function askQuestion(name: string, asked: Question): Promise<Picked | null> {
   const dlg = $<HTMLDialogElement>("#question");
   $("#question-title").textContent = `Update ${name}`;
   $("#question-text").textContent = asked.text;
@@ -863,17 +876,24 @@ async function askQuestion(name: string, asked: Question): Promise<Answers | nul
           .join(""),
     )
     .join("")}</dl>`;
-  let answer: Answers | null = null;
+  let answer: Picked | null = null;
+  const problem = $("#question-problem");
+  problem.hidden = true;
   $("#question-1").hidden = asked.choices.length < 2;
   asked.choices.forEach((choice, i) => {
     const button = $(`#question-${i}`);
     button.textContent = choice.label;
     button.onclick = () => {
       const picked = [...dlg.querySelectorAll<HTMLInputElement>("#question-parts input:checked")];
-      const options = asked.parts.filter((part) => part.options);
-      answer = options
+      const options = asked.parts.filter((part) => part.options && !choice.forAll);
+      const given = options
         .map((part, at) => part.options?.[Number(picked[at].value)].answers ?? {})
         .reduce(addAnswers, choice.answers);
+      const why = notKept(asked, given);
+      problem.hidden = !why;
+      problem.textContent = why;
+      if (why) return;
+      answer = given;
       dlg.close();
     };
   });

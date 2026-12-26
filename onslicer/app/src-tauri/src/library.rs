@@ -12,9 +12,9 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 use tokio::sync::Mutex as AsyncMutex;
 
-use crate::checks::{Checks, Taken};
+use crate::checks::{Checks, Due};
 use crate::data;
-use crate::link::{self, Link, LinkedProject};
+use crate::link::{self, InOpen, Link, LinkedProject};
 use crate::names::cleaned;
 use crate::pinned::{self, Snapshots};
 use crate::settings;
@@ -139,8 +139,7 @@ fn project_files(root: &Path) -> std::io::Result<Vec<PathBuf>> {
 }
 
 fn read_row(path: &Path, size: u64, modified_ms: u64) -> Row {
-    let read = link::read_data(path).and_then(|d| d.map(|d| link::parse(&d)).transpose());
-    let (project, error) = match read {
+    let (project, error) = match link::read(path) {
         Ok(project) => (project, None),
         Err(e) => (None, Some(e)),
     };
@@ -242,6 +241,8 @@ pub enum LinkState {
     NotChecked,
     /// The project that is open has the update, its file does not yet.
     InOpenProject,
+    /// No part in the project belongs to the link any more.
+    NoPart,
     Detached,
 }
 
@@ -262,6 +263,9 @@ pub struct Known {
 pub fn link_state(link: &Link, known: &Known) -> LinkState {
     if link.detached {
         return LinkState::Detached;
+    }
+    if link.no_part {
+        return LinkState::NoPart;
     }
     let Some(sig) = &known.sig else {
         return LinkState::NotChecked;
@@ -317,7 +321,7 @@ pub struct ProjectView {
     modified_ms: u64,
     links: Vec<LinkView>,
     #[serde(skip)]
-    updates: Vec<Taken>,
+    updates: Vec<Due>,
     unreadable: usize,
     error: Option<String>,
     /// Made or opened on this computer, see [`know`].
@@ -363,52 +367,52 @@ impl LibraryView {
     }
 
     /// The known projects that have updates, with their names.
-    pub fn updates(&self) -> impl Iterator<Item = (&PathBuf, &str, &[Taken])> {
+    pub fn updates(&self) -> impl Iterator<Item = (&PathBuf, &str, &[Due])> {
         let waiting = self
             .projects
             .iter()
             .filter(|p| p.known && !p.updates.is_empty());
         waiting.map(|p| (&p.path, p.name.as_str(), p.updates.as_slice()))
     }
-
-    fn settle(&mut self, is_taken: impl Fn(&Taken) -> bool) {
-        for p in &mut self.projects {
-            for l in &mut p.links {
-                if l.state != LinkState::UpdateAvailable {
-                    continue;
-                }
-                let update = (p.path.clone(), l.link.id.clone(), l.newest.clone());
-                if is_taken(&update) {
-                    l.state = LinkState::InOpenProject;
-                } else {
-                    p.updates.push(update);
-                }
-            }
-        }
-    }
 }
 
 /// Whether a document of `link` changed since its state was read. `listed`:
-/// when each document was last changed.
+/// when each document was last changed. A send can read a newer state than the
+/// list has.
 fn may_have_changed(link: &Link, snapshots: &Snapshots, listed: &Modified) -> bool {
     updates::documents(link).any(|id| {
         let (Some(read), Some(now)) = (snapshots.get(id), listed.get(id)) else {
             return false;
         };
-        read.modified_at.as_ref() != Some(now)
+        read.modified_at.as_ref().is_none_or(|read| read < now)
     })
 }
 
 /// By document id.
 pub type Modified = BTreeMap<String, String>;
 
+/// Makes the links of the open project what it has, which its file may not say
+/// yet. Everything that compares with Onshape has to go by that. Returns the
+/// ids of the links that are not saved.
+fn put_open(index: &mut Index, open: Option<(PathBuf, InOpen)>) -> Option<Loose> {
+    let (path, open) = open?;
+    let project = index.get_mut(&path)?.project.as_mut()?;
+    let ids = link::put_open(&mut project.links, &open);
+    Some((path, ids))
+}
+
+/// The open project, and its links that are not saved.
+type Loose = (PathBuf, BTreeSet<String>);
+
 async fn view(
     root: &Path,
     cache: &Path,
-    index: Index,
+    mut index: Index,
+    open: Option<(PathBuf, InOpen)>,
     listed: &Modified,
     ours: &BTreeSet<PathBuf>,
 ) -> LibraryView {
+    let loose = put_open(&mut index, open);
     let snapshots = cached_snapshots(cache, &index).await;
     let found = updates::found_parts(cache).await;
     let mut projects = vec![];
@@ -419,18 +423,26 @@ async fn view(
             None if row.error.is_some() => (vec![], 0),
             None => continue,
         };
-        let mut shown = vec![];
+        let loose = loose.as_ref().filter(|(open, _)| *open == path);
+        let (mut shown, mut updates) = (vec![], vec![]);
         for link in links {
             let known = pinned::known(cache, &link.source, &snapshots, &found).await;
             let state = match link_state(&link, &known) {
                 LinkState::Current if may_have_changed(&link, &snapshots, listed) => {
                     LinkState::TabChanged
                 }
+                LinkState::Current if loose.is_some_and(|(_, ids)| ids.contains(&link.id)) => {
+                    LinkState::InOpenProject
+                }
                 state => state,
             };
+            let newest = known.sig.as_deref().map(sig16);
+            if state == LinkState::UpdateAvailable {
+                updates.push((path.clone(), link.id.clone(), newest.clone()));
+            }
             shown.push(LinkView {
                 state,
-                newest: known.sig.as_deref().map(sig16),
+                newest,
                 link,
             });
         }
@@ -445,7 +457,7 @@ async fn view(
                 .unwrap_or_default(),
             modified_ms: row.modified_ms,
             links: shown,
-            updates: vec![],
+            updates,
             unreadable,
             error: row.error,
             known: ours.contains(&path),
@@ -468,9 +480,9 @@ pub async fn list(app: &AppHandle) -> Result<LibraryView, String> {
         .filter_map(|d| Some((d.id, d.modified_at?)));
     let (root, cache) = (library_dir(app)?, pinned::cache_dir(app)?);
     let ours = known(&data::data_path(app, KNOWN_FILE)?).await?;
-    let mut view = view(&root, &cache, index, &listed.collect(), &ours).await;
     let checks = app.state::<Checks>();
-    view.settle(|t| checks.is_taken(t));
+    let open = checks.open_project();
+    let view = view(&root, &cache, index, open, &listed.collect(), &ours).await;
     checks.count(&view);
     Ok(view)
 }
@@ -488,7 +500,8 @@ fn only_known(mut links: Vec<(PathBuf, Link)>, ours: &BTreeSet<PathBuf>) -> Vec<
 
 /// What the library knows of one project, or of all.
 pub async fn links(app: &AppHandle, only: Option<&Path>) -> Result<Vec<(PathBuf, Link)>, String> {
-    let index = current_index(app).await?;
+    let mut index = current_index(app).await?;
+    put_open(&mut index, app.state::<Checks>().open_project());
     Ok(index
         .into_iter()
         .filter(|(path, _)| only.is_none_or(|o| o == path))
@@ -545,6 +558,8 @@ pub fn check_template(path: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::Value;
+
     use super::*;
     use crate::files::tests::TempDir;
     use crate::link::tests::{link_json, write_project, write_zip};
@@ -616,6 +631,7 @@ mod tests {
             &dir.0,
             &cache.0,
             rescan(&dir.0),
+            None,
             &Modified::new(),
             &BTreeSet::new(),
         )
@@ -641,7 +657,15 @@ mod tests {
         let used = link_json("l_1", &source, "e:t1", &first.export.fp.cad);
         write_project(&file, &[used]);
         let shown = async || {
-            let v = view(&dir.0, &cache.0, rescan(&dir.0), &Modified::new(), &ours).await;
+            let v = view(
+                &dir.0,
+                &cache.0,
+                rescan(&dir.0),
+                None,
+                &Modified::new(),
+                &ours,
+            )
+            .await;
             v.projects[0].links[0].state
         };
         assert_eq!(shown().await, LinkState::Current);
@@ -649,7 +673,7 @@ mod tests {
         // The list of documents alone tells that it may have changed.
         for (modified, state) in [("1", LinkState::Current), ("2", LinkState::TabChanged)] {
             let listed = [("doc1".to_string(), modified.to_string())].into();
-            let v = view(&dir.0, &cache.0, rescan(&dir.0), &listed, &ours).await;
+            let v = view(&dir.0, &cache.0, rescan(&dir.0), None, &listed, &ours).await;
             assert_eq!(v.projects[0].links[0].state, state);
         }
 
@@ -670,14 +694,17 @@ mod tests {
         let calls = fake.calls();
         assert_eq!(shown().await, LinkState::UpdateAvailable);
 
-        let mut v = view(&dir.0, &cache.0, rescan(&dir.0), &Modified::new(), &ours).await;
+        let mut v = view(
+            &dir.0,
+            &cache.0,
+            rescan(&dir.0),
+            None,
+            &Modified::new(),
+            &ours,
+        )
+        .await;
         let newest = v.projects[0].links[0].newest.clone();
-        let all: Vec<Taken> = vec![(file.clone(), "l_1".into(), newest)];
-        let mut taken = v.clone();
-        taken.settle(|t| all.contains(t));
-        assert_eq!(taken.projects[0].links[0].state, LinkState::InOpenProject);
-        assert_eq!(taken.updates().count(), 0);
-        v.settle(|_| false);
+        let all: Vec<Due> = vec![(file.clone(), "l_1".into(), newest)];
         assert_eq!(v.updates().next().unwrap().2, all);
         assert_eq!(v.counts().next(), Some((file.as_path(), 1, 0)));
         // Nothing in a project from somebody else: not asked for ...
@@ -695,6 +722,92 @@ mod tests {
         state(&fake, &cache.0, "4").await;
         assert_eq!(shown().await, LinkState::SourceMissing);
         assert_eq!(fake.calls(), calls + 2, "looking costs nothing");
+    }
+
+    #[tokio::test]
+    async fn an_unsaved_update_is_not_up_to_date_when_onshape_goes_back() {
+        let (dir, cache, fake) = (TempDir::new(), TempDir::new(), Fake::new());
+        let file = dir.0.join("box/box.3mf");
+        let ours = [file.clone()].into();
+        let mut sources = sources("e1", &["JHD", "JFD"]).into_iter();
+        let (lid, pin) = (sources.next().unwrap(), sources.next().unwrap());
+        // What each part is at a state of the document, as an entry of a link.
+        let at = async |n: &str, height: f32| {
+            fake.change(&format!("mid{n}"), &[("e1", &format!("t{n}"))], height);
+            let now = state(&fake, &cache.0, n).await;
+            let mut entries = vec![];
+            for (id, source) in [("l_1", &lid), ("l_2", &pin)] {
+                let e = pinned::export(&fake, &cache.0, source, &now).await;
+                let cad = e.unwrap().export.fp.cad;
+                entries.push(link_json(id, source, &format!("e:t{n}"), &cad));
+            }
+            entries
+        };
+        let shows = async |open: InOpen| {
+            let open = Some((file.clone(), open));
+            let index = rescan(&dir.0);
+            let v = view(&dir.0, &cache.0, index, open, &Modified::new(), &ours).await;
+            let states: Vec<_> = v.projects[0].links.iter().map(|l| l.state).collect();
+            // The list, the number for the program around the page, and what
+            // the command behind "Update" takes.
+            let updates = states.iter().filter(|s| **s == LinkState::UpdateAvailable);
+            let updates = updates.count();
+            assert_eq!(v.counts().next().unwrap().1, updates);
+            assert_eq!(v.projects[0].updates.len(), updates);
+            states
+        };
+        let shown = async |unsaved: &[Value]| {
+            let id = |l: &Value| l["id"].as_str().unwrap().to_string();
+            let unsaved = unsaved.iter().map(|l| (id(l), l.clone())).collect();
+            shows(InOpen::Taken(unsaved)).await
+        };
+        let told = async |links: &[Value], without: &[&str]| {
+            let without = without.iter().map(|s| s.to_string()).collect();
+            shows(InOpen::Told(links.to_vec(), without)).await
+        };
+        let saved = at("1", 5.0).await;
+        write_project(&file, &saved[..1]);
+        // Read for a send, after the list of documents.
+        let index = rescan(&dir.0);
+        let read = cached_snapshots(&cache.0, &index).await;
+        let link = &index[&file].project.as_ref().unwrap().links[0];
+        for (listed, changed) in [("0", false), ("1", false), ("2", true)] {
+            let listed = [("doc1".to_string(), listed.to_string())].into();
+            assert_eq!(may_have_changed(link, &read, &listed), changed);
+        }
+        assert_eq!(shown(&[]).await, [LinkState::Current]);
+        // The open project gets the lid as it is now, and the pin.
+        let has = at("2", 6.0).await;
+        let not_saved = LinkState::InOpenProject;
+        assert_eq!(shown(&has[..1]).await, [not_saved]);
+        assert_eq!(shown(&has).await, [not_saved, not_saved]);
+        // Back to the shape that is in the file.
+        at("3", 5.0).await;
+        assert_eq!(shown(&[]).await, [LinkState::Current]);
+        let update = LinkState::UpdateAvailable;
+        assert_eq!(
+            shown(&has[..1]).await,
+            [update],
+            "the app has another shape"
+        );
+        assert_eq!(shown(&has).await, [update, update]);
+        // Saved without a word of it: what is remembered is in the file.
+        write_project(&file, &has);
+        assert_eq!(shown(&has).await, [update, update]);
+        at("4", 6.0).await;
+        assert_eq!(shown(&has).await, [LinkState::Current, LinkState::Current]);
+        // The project says itself what it has: that, one undone since, one
+        // undone to before the last save, and one whose part was deleted.
+        let current = LinkState::Current;
+        assert_eq!(told(&has, &[]).await, [current, current]);
+        assert_eq!(told(&has[..1], &[]).await, [current]);
+        assert_eq!(told(&saved, &[]).await, [update, update]);
+        let deleted = told(&has, &["l_2"]).await;
+        assert_eq!(deleted, [current, LinkState::NoPart]);
+        at("5", 5.0).await;
+        assert_eq!(told(&has, &[]).await, [update, update]);
+        assert_eq!(told(&saved, &[]).await, [not_saved, not_saved]);
+        assert!(told(&[], &[]).await.is_empty());
     }
 
     #[tokio::test]
@@ -769,6 +882,8 @@ mod tests {
             ..known.clone()
         };
         assert_eq!(link_state(&link, &version), LinkState::Current);
+        link.no_part = true;
+        assert_eq!(link_state(&link, &known), LinkState::NoPart);
         link.detached = true;
         assert_eq!(link_state(&link, &old), LinkState::Detached);
     }

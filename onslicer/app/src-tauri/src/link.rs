@@ -2,6 +2,7 @@
 //! project file. A link this version cannot read is reported, not dropped: the
 //! file may come from a newer version.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::Path;
@@ -9,13 +10,16 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::names::{clean_link, cleaned};
 use crate::source::Source;
 
 pub const SCHEMA: &str = "onslicer.link/1";
 pub const LINK_ENTRY: &str = "Auxiliaries/Onshape/link.json";
 const SCHEMA_NAME: &str = "onslicer.link/";
+const PARTS_ENTRY: &str = "Metadata/model_settings.config";
 const MAX_LINK_DATA: u64 = 32 << 20;
 const MAX_THUMB: u64 = 8 << 20;
+const MAX_PARTS: u64 = 64 << 20;
 
 /// What the library needs to know about a project.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -46,6 +50,26 @@ pub struct Link {
     pub pieces: usize,
     /// Kept without a source on purpose; never checked.
     pub detached: bool,
+    /// The program that has the project open says that no part belongs to it.
+    /// Nothing to update before it is sent again.
+    pub no_part: bool,
+    /// Parts that stayed old when the rest of the link was updated, since
+    /// nothing says which body of the new mesh they are.
+    #[serde(default)]
+    pub left: Vec<Left>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Left {
+    pub guid: String,
+    pub name: String,
+}
+
+impl Link {
+    /// Whether changes in Onshape matter to it.
+    pub fn followed(&self) -> bool {
+        !self.detached && !self.no_part
+    }
 }
 
 fn text(v: &Value) -> Option<String> {
@@ -53,7 +77,7 @@ fn text(v: &Value) -> Option<String> {
 }
 
 fn parse_link(v: &Value) -> Option<Link> {
-    let applied = &v["applied"];
+    let (applied, bind) = (&v["applied"], &v["bind"]);
     Some(Link {
         id: text(&v["id"])?,
         source: serde_json::from_value(v["source"].clone()).ok()?,
@@ -63,9 +87,122 @@ fn parse_link(v: &Value) -> Option<Link> {
         fp_cad: text(&applied["fp"]["cad"]),
         modified_at: text(&applied["doc_modified_at"]),
         exported_at: text(&applied["exported_at"]),
-        pieces: v["bind"]["pieces"].as_array().map_or(0, Vec::len),
+        pieces: bind["pieces"].as_array().map_or(0, Vec::len),
         detached: v["detached"].as_bool().unwrap_or(false),
+        no_part: false,
+        left: bind["left"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(left)
+            .collect(),
     })
+}
+
+fn left(v: &Value) -> Left {
+    Left {
+        guid: text(&v["guid"]).unwrap_or_default(),
+        name: cleaned(v["name"].as_str().unwrap_or_default()),
+    }
+}
+
+/// By link id: entries that a project open in the slicer has and its file does
+/// not yet, with the mesh hash (`applied.fp.cad`) of what the part got.
+pub type Unsaved = BTreeMap<String, Value>;
+
+/// Leaves out what the file says by now: a save can go unnoticed when the next
+/// edit follows at once.
+fn newer<'a>(unsaved: &'a Unsaved, id: &str, sig: Option<&str>) -> Option<&'a Value> {
+    let entry = unsaved.get(id)?;
+    (entry["applied"]["sig"].as_str() != sig).then_some(entry)
+}
+
+/// What the open project has, which its file may not say yet.
+#[derive(Clone, Debug, PartialEq)]
+pub enum InOpen {
+    /// All that it took from us. It does not say when the user undoes that.
+    Taken(Unsaved),
+    /// All its links as it says itself, and the ids of those without a part.
+    Told(Vec<Value>, BTreeSet<String>),
+}
+
+impl Default for InOpen {
+    fn default() -> Self {
+        Self::Taken(Unsaved::new())
+    }
+}
+
+/// Makes `links` what the open project has. Returns the ids of those that its
+/// file does not have like that.
+pub fn put_open(links: &mut Vec<Link>, open: &InOpen) -> BTreeSet<String> {
+    match open {
+        InOpen::Taken(unsaved) => put_unsaved(links, unsaved),
+        InOpen::Told(all, without_part) => {
+            let saved = std::mem::take(links);
+            let is_saved = |l: &Link| saved.iter().any(|s| s.id == l.id && s.sig == l.sig);
+            *links = all.iter().filter_map(parse_link).collect();
+            for link in links.iter_mut() {
+                link.no_part = without_part.contains(&link.id);
+                // Only its file says which of them are still there.
+                let saved = saved.iter().find(|s| s.id == link.id);
+                link.left = saved.map(|s| s.left.clone()).unwrap_or_default();
+            }
+            let new = links.iter().filter(|l| !is_saved(l));
+            new.map(|l| l.id.clone()).collect()
+        }
+    }
+}
+
+/// The same for link data as it is in the file.
+pub fn put_open_data(data: &mut Value, open: &InOpen) {
+    match open {
+        InOpen::Taken(unsaved) => put_unsaved_data(data, unsaved),
+        InOpen::Told(all, _) => {
+            data["links"] = all.clone().into();
+            let links = data["links"].as_array_mut().into_iter().flatten();
+            links.for_each(clean_link);
+        }
+    }
+}
+
+fn put_unsaved(links: &mut Vec<Link>, unsaved: &Unsaved) -> BTreeSet<String> {
+    let mut put = BTreeSet::new();
+    let mut new: BTreeMap<_, _> = unsaved.iter().collect();
+    for link in links.iter_mut() {
+        new.remove(&link.id);
+        let entry = newer(unsaved, &link.id, link.sig.as_deref());
+        if let Some(l) = entry.and_then(parse_link) {
+            put.insert(l.id.clone());
+            // Only the slicer knows how the part is cut, and its file.
+            *link = Link {
+                pieces: link.pieces,
+                left: std::mem::take(&mut link.left),
+                ..l
+            };
+        }
+    }
+    for l in new.into_values().filter_map(parse_link) {
+        put.insert(l.id.clone());
+        links.push(l);
+    }
+    put
+}
+
+fn put_unsaved_data(data: &mut Value, unsaved: &Unsaved) {
+    let Some(links) = data["links"].as_array_mut() else {
+        return;
+    };
+    let mut new: BTreeMap<_, _> = unsaved.iter().collect();
+    for link in links.iter_mut() {
+        let Some(id) = text(&link["id"]) else {
+            continue;
+        };
+        new.remove(&id);
+        if let Some(entry) = newer(unsaved, &id, link["applied"]["sig"].as_str()) {
+            *link = entry.clone();
+        }
+    }
+    links.extend(new.into_values().cloned());
 }
 
 /// Fails for data that is not link data, or of a newer major version.
@@ -118,6 +255,56 @@ pub fn read_data(file: &Path) -> Result<Option<Value>, String> {
     serde_json::from_slice(&bytes)
         .map(Some)
         .map_err(|_| "its Onshape links are not readable".into())
+}
+
+/// What the library needs of a project file; None for one without links.
+pub fn read(file: &Path) -> Result<Option<LinkedProject>, String> {
+    let Some(data) = read_data(file)? else {
+        return Ok(None);
+    };
+    let mut project = parse(&data)?;
+    if project.links.iter().any(|l| !l.left.is_empty()) {
+        // Without that list a part too many is the safe answer.
+        let parts = read_entry(file, PARTS_ENTRY, MAX_PARTS).ok().flatten();
+        let parts = parts.unwrap_or_default();
+        let parts = String::from_utf8_lossy(&parts);
+        if !parts.is_empty() {
+            let there: Vec<_> = parts.split("<part ").skip(1).flat_map(guids).collect();
+            let is_there = |l: &Left| there.iter().any(|g| g.eq_ignore_ascii_case(&l.guid));
+            for link in &mut project.links {
+                link.left.retain(is_there);
+            }
+        }
+    }
+    Ok(Some(project))
+}
+
+/// The values of the attribute `key` in XML.
+fn values(text: &str, key: &str) -> Vec<String> {
+    let key = format!(" {key}=\"");
+    text.split(&key)
+        .skip(1)
+        .filter_map(|t| Some(unescape(t.split_once('"')?.0)))
+        .collect()
+}
+
+/// Of one part, given as what comes after its "<part ".
+fn guids(part: &str) -> Vec<String> {
+    let head = part.split('>').next().unwrap_or_default();
+    values(&format!(" {head}"), "uuid")
+}
+
+fn unescape(text: &str) -> String {
+    [
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&quot;", "\""),
+        ("&apos;", "'"),
+        ("&#39;", "'"),
+        ("&amp;", "&"),
+    ]
+    .iter()
+    .fold(text.to_string(), |text, (from, to)| text.replace(from, to))
 }
 
 /// The picture of the first plate, which the slicer writes when it saves.
@@ -177,6 +364,72 @@ pub mod tests {
 
     fn source() -> Source {
         crate::pinned::tests::sources("e1", &["JHD"]).remove(0)
+    }
+
+    #[test]
+    fn a_part_that_was_left_is_told_as_long_as_it_is_there() {
+        let dir = TempDir::new();
+        let file = dir.0.join("a.3mf");
+        let mut link = link_json("l_1", &source(), "e:t2", "abc");
+        link["bind"]["left"] = json!([{ "guid": "G1", "name": "a.stl_2" },
+            { "guid": "g2", "name": "a.stl_3" }]);
+        let data = json!({ "schema": SCHEMA, "project_id": "p_1", "links": [link] });
+        let text = data.to_string();
+        let names = |links: &[Link]| -> Vec<String> {
+            links[0].left.iter().map(|l| l.name.clone()).collect()
+        };
+        let part = |guid| format!("<part id=\"1\" uuid=\"{guid}\" subtype=\"x\"></part>");
+        for (parts, left) in [
+            (part("g1") + &part("g2"), vec!["a.stl_2", "a.stl_3"]),
+            (part("g1") + &part("g4"), vec!["a.stl_2"]),
+            (part("g4"), vec![]),
+            // Better one too many than one too few.
+            (String::new(), vec!["a.stl_2", "a.stl_3"]),
+        ] {
+            write_zip(
+                &file,
+                &[
+                    (LINK_ENTRY, text.as_bytes()),
+                    (PARTS_ENTRY, parts.as_bytes()),
+                ],
+            );
+            let read = read(&file).unwrap().unwrap().links;
+            assert_eq!(names(&read), left, "{parts}");
+            // An open project shows what was saved.
+            let mut newer = data["links"][0].clone();
+            newer["applied"]["sig"] = "e:t3".into();
+            newer["applied"]["fp"]["cad"] = "def".into();
+            let taken = InOpen::Taken([("l_1".to_string(), newer.clone())].into());
+            for open in [InOpen::Told(vec![newer], BTreeSet::new()), taken] {
+                let mut links = read.clone();
+                put_open(&mut links, &open);
+                assert_eq!(links[0].sig.as_deref(), Some("e:t3"));
+                assert_eq!(names(&links), left, "{open:?}");
+            }
+        }
+        // As every tool before wrote it.
+        write_project(&file, &[link_json("l_1", &source(), "e:t2", "abc")]);
+        assert!(names(&read(&file).unwrap().unwrap().links).is_empty());
+    }
+
+    /// Nothing but the slicer knows whether a part belongs to it, and it may still
+    /// have a list of parts that do not.
+    #[test]
+    fn only_the_open_project_says_that_a_link_has_no_part() {
+        let mut raw = link_json("l_1", &source(), "e:t1", "abc");
+        raw["bind"] = json!({ "guids": [], "pieces": [], "not_this": ["g1"] });
+        let read = parse_link(&raw).unwrap();
+        assert!(!read.no_part && read.followed());
+        for (without, no_part) in [(vec![], false), (vec!["l_1".to_string()], true)] {
+            let mut links = vec![read.clone()];
+            let told = InOpen::Told(vec![raw.clone()], without.into_iter().collect());
+            put_open(&mut links, &told);
+            assert_eq!(links[0].no_part, no_part);
+            assert_eq!(links[0].followed(), !no_part);
+        }
+        let mut links = vec![read];
+        put_open(&mut links, &InOpen::default());
+        assert!(!links[0].no_part);
     }
 
     #[test]
