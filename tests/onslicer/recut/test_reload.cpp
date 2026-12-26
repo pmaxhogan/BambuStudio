@@ -521,6 +521,26 @@ TEST_CASE("The pieces of a cut that was not recorded can still be found in their
         CHECK(CR::adopt_old_pieces(app.model, app.recipe, { pieces[0] }, path, *CR::read_source(path)).found.size() == 2);
 }
 
+TEST_CASE("Only solid parts take over the file name of the project", "[reload][old]")
+{
+    Folder            dir;
+    App               app;
+    const std::string path   = dir.write("part.stl", block(40.));
+    ModelObject *     object = app.import(path);
+    object->volumes[0]->source.input_file = "/somewhere/plate.3mf";
+    for (const ModelVolumeType type : { ModelVolumeType::MODEL_PART, ModelVolumeType::PARAMETER_MODIFIER, ModelVolumeType::NEGATIVE_VOLUME, ModelVolumeType::SUPPORT_BLOCKER, ModelVolumeType::SUPPORT_ENFORCER }) {
+        ModelVolume *v = object->add_volume(TriangleMesh(box({ 0., 0., 0. }, { 5., 5., 5. })), type);
+        v->source      = {};
+    }
+    Model              copy;
+    const ModelObject &before = *copy.add_object(*object);
+    CR::keep_origin(before, object->volumes);
+    for (const ModelVolume *v : object->volumes) {
+        INFO("type " << int(v->type()));
+        CHECK(v->source.input_file == (v->type() == ModelVolumeType::MODEL_PART ? "/somewhere/plate.3mf" : ""));
+    }
+}
+
 TEST_CASE("Old parts of a split, and an old part that was never cut", "[reload][old][split]")
 {
     Folder            dir;
@@ -913,6 +933,11 @@ TEST_CASE("How much a part that was not cut changed", "[recut][reload][same_part
     const CR::SourceChange unknown = CR::compare_source(size(20.), size(35.));
     CHECK(unknown.reason == Reason::AnotherPart);
     CHECK(unknown.level == Level::Refuse);
+    // Thicker on both sides is no move of a part that was not cut.
+    for (const double more : { 1., 5. }) {
+        const CR::SourceChange both = CR::compare_source(size(20.), moved(size(20. + 2. * more), Vec3d(0., 0., -more)), linked);
+        CHECK_FALSE(both.moved);
+    }
     const CR::SourceChange shifted = CR::compare_source(size(20.), moved(size(20.), Vec3d(0., 0., 5.)), linked);
     CHECK(shifted.moved);
     CHECK_FALSE(shifted.reason);
