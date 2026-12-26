@@ -351,7 +351,6 @@ template<class Record> static void record_step(Plater &plater, const char *what,
 
     std::string       links   = Recut::read_link_file(model).value_or("");
     Recut::CutSources sources = Recut::sources_at_cut(before, find_file, known, mesh_settings());
-    Recut::name_apart(sources, before, links, recipe.journal);
     const size_t      first   = recipe.journal.ops.size();
     const std::vector<Recut::RecordResult> results = record(recipe, sources.files);
     if (Recut::carry_not_this(links, results))
