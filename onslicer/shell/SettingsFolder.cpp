@@ -13,6 +13,8 @@
 #include <boost/nowide/cstdlib.hpp>
 #include <boost/nowide/fstream.hpp>
 
+#include "libslic3r/onslicer/Json.hpp"
+
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -255,7 +257,7 @@ static bool read_json(const fs::path &file, json &out)
     const size_t end = all.find_last_of('}');
     if (end == std::string::npos)
         return false;
-    out = json::parse(all.begin(), all.begin() + end + 1, nullptr, false);
+    out = Slic3r::Recut::parse_json(all.substr(0, end + 1));
     return out.is_object();
 }
 

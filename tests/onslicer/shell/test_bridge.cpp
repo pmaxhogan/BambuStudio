@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <fstream>
 
+#include "deep_text.hpp"
 #include "onslicer/shell/Bridge.hpp"
 
 using namespace Onslicer;
@@ -254,6 +255,15 @@ TEST_CASE("The engine tells how many parts have a newer version", "[bridge]")
     CHECK_FALSE(parse_update_count("{}", count));
     CHECK_FALSE(parse_update_count("no json", count));
     CHECK_FALSE(parse_update_count(R"({"updatesAvailable":-1})", count));
+}
+
+TEST_CASE("A message that is nested too deep is refused", "[bridge][deep]")
+{
+    const auto message = parse_host_message(R"({"v":1,"id":"a","type":"host.focus","payload":{"x":)" + deep_list() + "}}");
+    CHECK(message.type == HostMessage::Invalid);
+    CHECK_FALSE(message.error.empty());
+    UpdateCount count;
+    CHECK_FALSE(parse_update_count(R"({"updatesAvailable":1,"x":)" + deep_list() + "}", count));
 }
 
 TEST_CASE("The contract file is valid and names every message", "[bridge]")

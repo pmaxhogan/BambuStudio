@@ -3,18 +3,19 @@
 #include <algorithm>
 #include <random>
 
-#include <nlohmann/json.hpp>
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
 
 #include "ChildProcess.hpp"
 #include "LocalHttp.hpp"
+#include "libslic3r/onslicer/Json.hpp"
 
 namespace Onslicer {
 
 using Clock = std::chrono::steady_clock;
 using std::chrono::milliseconds;
 using json = nlohmann::json;
+using Slic3r::Recut::parse_json;
 
 static const int PROTOCOL = 1;
 
@@ -52,7 +53,7 @@ static bool proves_itself(unsigned short port, const std::string &token)
     std::string       reply;
     if (local_http(port, "GET", "/api/health", {}, {}, milliseconds(1000), reply, challenge) != 200)
         return false;
-    const json answer = json::parse(reply, nullptr, false);
+    const json answer = parse_json(reply);
     return !expected.empty() && answer.is_object() && answer.contains("proof") && answer["proof"] == expected;
 }
 
@@ -104,8 +105,8 @@ EngineStatus EngineHost::status() const
 void EngineHost::set_project(const std::string &path, bool dirty, bool active, const std::string &links)
 {
     json message{ { "path", path.empty() ? json() : json(path) }, { "dirty", dirty }, { "active", active } };
-    if (!links.empty())
-        message.update(json::parse(links));
+    if (const json more = parse_json(links); more.is_object())
+        message.update(more);
     const std::string           text = message.dump(-1, ' ', false, json::error_handler_t::replace);
     std::lock_guard<std::mutex> lock(m_mutex);
     if (text == m_project)
@@ -220,7 +221,7 @@ bool EngineHost::run_once(std::string &problem, bool &was_stable)
         return wait_stop(milliseconds(0));
     }
 
-    const json hello = json::parse(line, nullptr, false);
+    const json hello = parse_json(line);
     if (!hello.is_object() || !hello.contains("port") || !hello["port"].is_number_unsigned() || !hello.contains("protocol") || !hello["protocol"].is_number_integer()) {
         problem = "The engine sent an unexpected answer.";
         return wait_stop(milliseconds(0));

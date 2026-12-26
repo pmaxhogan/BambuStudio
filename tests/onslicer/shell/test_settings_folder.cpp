@@ -6,6 +6,7 @@
 #include <boost/filesystem.hpp>
 
 #include "onslicer/handoff/ForkSettings.hpp"
+#include "deep_text.hpp"
 #include "onslicer/shell/SettingsFolder.hpp"
 
 namespace fs = boost::filesystem;
@@ -301,6 +302,15 @@ TEST_CASE("Settings files", "[settings]")
         write(folders.own / "BambuStudio.conf", "{\"app\": {\"units\": \"0\"}}");
         CHECK_FALSE(import_settings_file(folders));
         CHECK(read(folders.own / "BambuStudio.conf") == "{\"app\": {\"units\": \"0\"}}");
+    }
+    SECTION("so does one that is nested too deep")
+    {
+        write(folders.stock / "BambuStudio.conf", "{\"app\": {\"units\": \"1\", \"new\": " + deep_list() + "}}");
+        CHECK_FALSE(import_settings_file(folders));
+        CHECK_FALSE(fs::exists(folders.own / "BambuStudio.conf"));
+        CHECK(stock_preset_folder(folders.stock).empty());
+        write(folders.own / "onslicer" / "settings.json", "{\"settings\": {\"share_with_stock\": true, \"new\": " + deep_list() + "}}");
+        CHECK(chosen_settings_mode(folders.own, SettingsMode::Own) == SettingsMode::Own);
     }
     SECTION("a broken own file is left for the app to report")
     {

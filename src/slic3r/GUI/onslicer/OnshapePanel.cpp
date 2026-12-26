@@ -241,8 +241,12 @@ void OnshapePanel::tell_engine()
     if (!m_engine || plater == nullptr)
         return;
     const LinkState state = link_state(*plater);
-    m_engine->set_project(into_u8(plater->get_project_filename(".3mf")), plater->is_project_dirty(), wxGetApp().IsActive(),
-                          state.readable ? ::Onslicer::current_links(state.links, state.without_part) : std::string()); // the engine keeps what it knows
+    const std::string links = state.readable ? ::Onslicer::current_links(state.links, state.without_part) : std::string();
+    m_engine->set_project(into_u8(plater->get_project_filename(".3mf")), plater->is_project_dirty(), wxGetApp().IsActive(), links); // no links: the engine keeps what it knows
+    if (state.readable && links.empty() && state.links != m_unread_links)
+        notify("warning", {}, into_u8(_L("This version of the app cannot read the links to Onshape in this project. You can use its parts as always, but they get no updates from Onshape.")));
+    if (state.readable)
+        m_unread_links = links.empty() ? state.links : std::string();
 }
 
 void OnshapePanel::report_project(bool always)

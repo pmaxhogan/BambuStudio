@@ -10,6 +10,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "deep_text.hpp"
 #include "onslicer/shell/LinkFile.hpp"
 
 using namespace Onslicer;
@@ -128,4 +129,45 @@ TEST_CASE("The links that the open project has now", "[linkfile]")
 
     for (const char *unknown : { R"({"schema":"onslicer.link/2","links":[]})", R"({"schema":"onslicer.link/1"})", R"({"schema":"onslicer.link/1","links":{}})", "[]", "{ broken" })
         CHECK(current_links(unknown, {}).empty());
+}
+
+TEST_CASE("Link data that is nested too deep is refused", "[linkfile][deep]")
+{
+    const auto        data = [](const std::string &link) { return R"({"schema":"onslicer.link/1","project_id":"p_1","links":[)" + link + "]}"; };
+    const std::string deep = data(deep_list()), fine = data(deep_list(20));
+    SECTION("what the engine is told")
+    {
+        CHECK(current_links(deep, {}).empty());
+        CHECK_FALSE(current_links(fine, {}).empty());
+    }
+    SECTION("files")
+    {
+        const fs::path folder = fs::temp_directory_path() / fs::unique_path("onslicer-link-%%%%%%%%");
+        const fs::path file   = link_file(folder);
+        fs::create_directories(file.parent_path());
+        const auto write = [&file](const std::string &text) { boost::nowide::ofstream(file.string(), std::ios::binary) << text; };
+        const auto read  = [&file] {
+            boost::nowide::ifstream stream(file.string(), std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(stream), {});
+        };
+        const auto no_part = [](const std::string &) { return false; };
+        const std::string gone = R"({"id":"l_gone","request_key":"k1"})", again = R"({"id":"l_new","request_key":"k1"})";
+
+        write(deep);
+        CHECK(read_project_id(file).empty());
+        write(fine);
+        CHECK(read_project_id(file) == "p_1");
+
+        const std::string deep_file = data(gone + "," + deep_list());
+        write(deep_file);
+        std::vector<std::string> entries{ again };
+        CHECK_FALSE(drop_replaced_links(file, entries, no_part));
+        CHECK(read() == deep_file);
+
+        write(data(gone));
+        entries = { R"({"id":"l_new","request_key":"k1","more":)" + deep_list() + "}" };
+        CHECK_FALSE(drop_replaced_links(file, entries, no_part));
+        CHECK(read() == data(gone));
+        fs::remove_all(folder);
+    }
 }

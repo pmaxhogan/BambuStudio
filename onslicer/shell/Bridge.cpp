@@ -8,9 +8,12 @@
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/filesystem/operations.hpp>
 
+#include "libslic3r/onslicer/Json.hpp"
+
 namespace Onslicer {
 
 using json = nlohmann::json;
+using Slic3r::Recut::parse_json;
 
 static const int    VERSION       = 1;
 static const size_t MAX_TEXT      = 500;
@@ -200,7 +203,7 @@ static void read_payload(const std::string &type, const json &payload, HostMessa
 
 bool parse_update_count(const std::string &text, UpdateCount &count)
 {
-    const json root = json::parse(text, nullptr, false);
+    const json root = parse_json(text);
     if (!root.is_object())
         return false;
     try {
@@ -219,7 +222,7 @@ bool parse_update_count(const std::string &text, UpdateCount &count)
 HostMessage parse_host_message(const std::string &text)
 {
     HostMessage message;
-    const json  root = json::parse(text, nullptr, false);
+    const json  root = parse_json(text);
     if (!root.is_object()) {
         message.error = "not a JSON object";
         return message;

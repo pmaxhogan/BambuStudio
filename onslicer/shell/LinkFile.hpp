@@ -26,7 +26,7 @@ bool drop_replaced_links(const boost::filesystem::path &link_file, std::vector<s
 
 // What the engine is told about the link data of the open project, see open_project in onslicer/bridge/protocol.json: a JSON
 // object with links and withoutPart. link_data: the text of link.json, empty without link data. Empty when this version does
-// not know the text. Never throws.
+// not know the text, or when it is nested too deep. Never throws.
 std::string current_links(const std::string &link_data, const std::vector<std::string> &without_part);
 
 } // namespace Onslicer
