@@ -11,7 +11,10 @@ resources/images/splash_logo.svg: *
 # Pictures of printers
 resources/images/printer_thumbnail_n2s.svg: *
 resources/images/printer_thumbnail_n2s_dark.svg: *
+
+# The symbol of a spreadsheet, in the color that people know it by
 resources/images/placeholder_excel.svg: *
+resources/web/model_new/img/icon_xcl.svg: *
 
 # Signs that all is well. Next to them are orange, red and gray ones, or they show for a moment after a success.
 # A printer that is online and free
