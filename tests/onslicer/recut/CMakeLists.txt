@@ -29,6 +29,7 @@ add_executable(onslicer_recut_3mf_tests
     recut_utils.hpp
     test_3mf.cpp
     test_reload.cpp
+    test_same_file.cpp
     )
 target_include_directories(onslicer_recut_3mf_tests PRIVATE ${CMAKE_SOURCE_DIR}/tests)
 target_link_libraries(onslicer_recut_3mf_tests PRIVATE test_common libslic3r)
