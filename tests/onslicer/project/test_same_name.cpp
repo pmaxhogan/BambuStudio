@@ -435,6 +435,33 @@ TEST_CASE("Each part with the name of a linked one gets its own answer", "[onsli
     }
 }
 
+TEST_CASE("A yes for one of two parts that share a mesh is not enough", "[onslicer][links][same-name]")
+{
+    const Folder folder;
+    FixturePart  copy{ File, shape_of(Shape::Other) };
+    copy.shares_mesh_of       = 0;
+    const std::string project = make_project(folder, "p.3mf", { { "two", { { File, shape_of(Shape::Other) }, copy }, { place({ 40, 40, 5 }) } } },
+                                             { { LinkDataEntry, link_json({ Gone }, true) }, { Kept, read_file(folder.stl("l_a.stl", shape_of(Shape::Stored), "kept")) } });
+    const std::string before  = read_file(project);
+    UpdateOptions     options = longer(folder, 52);
+    const Json        parts   = update(project, options)["decision"]["unsure"][0]["same_name"];
+    REQUIRE(parts.size() == 2);
+    const size_t first = GENERATE(0, 1);
+    options.same_names = { { "l_a", parts[first]["id"] } };
+    options.policy.apply("unsure", GENERATE("ask", "skip", "apply"));
+    const Json asked = update(project, options);
+    INFO(asked.dump(1));
+    CHECK(asked["status"] == "needs-decision");
+    const Json left = asked["decision"]["unsure"][0]["same_name"];
+    REQUIRE(left.size() == 1);
+    CHECK(left[0]["id"] == parts[1 - first]["id"]);
+    CHECK(read_file(project) == before);
+
+    options.same_names.push_back({ "l_a", parts[1 - first]["id"] });
+    CHECK(update(project, options)["status"] == "written");
+    CHECK(link_of(project)["bind"]["guids"].size() == 2);
+}
+
 TEST_CASE("A part with the stored mesh stands for the linked one", "[onslicer][links][same-name]")
 {
     const Folder      folder;

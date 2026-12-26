@@ -334,7 +334,9 @@ cut may end up in the wrong place; or (5) a body of a split is gone and another 
   the part the new mesh, and it is known by its guid from now on. There is no "no": it is wrong usage (exit code 2).
   When a cut of the same link is left alone, a part with a "yes" stays as it is, too, but the project keeps the answer.
   With `--when-unsure`, both "apply" and "skip" leave the parts without a "yes" alone, with the warning `same-name-other-shape`. The next update asks
-  again, but not about a part with a guid of its own once another part belongs to the link, see the table in "Output of inspect"
+  again, but not about a part with a guid of its own once another part belongs to the link, see the table in "Output of inspect".
+  Parts that share one mesh cannot get different answers: when only one of them has a "yes", the question comes again for the others, also
+  with `--when-unsure`
 
 ## Output of create
 
