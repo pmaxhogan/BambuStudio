@@ -1779,9 +1779,10 @@ TEST_CASE("A linked part that moved and changed on another axis is asked about, 
         return;
     }
     REQUIRE(r[0].status == LinkStatus::Updated);
-    const double went = answer == CR::WhenMoved::Stay ? 0. : by;
-    CHECK((is.min - was.min - Vec3d(went, -side, 0.)).norm() < 0.03);
-    CHECK((is.max - was.max - Vec3d(went, side, top)).norm() < 0.03);
+    // "Move along" is as in the file. "Stay" takes the whole shift back, also what the part grew by.
+    const Vec3d back = answer == CR::WhenMoved::Stay ? Vec3d(by, -side, top) : Vec3d(0., 0., 0.);
+    CHECK((is.min - was.min - Vec3d(by, -side, 0.) + back).norm() < 0.03);
+    CHECK((is.max - was.max - Vec3d(by, side, top) + back).norm() < 0.03);
 }
 
 TEST_CASE("Copies of the pieces of another part do not belong to the link", "[recut][links][names][not_this][copies]")
@@ -1830,6 +1831,91 @@ TEST_CASE("Copies of the pieces of another part do not belong to the link", "[re
     CHECK(r[0].status == LinkStatus::Updated);
     CHECK(r[0].pieces == 2);
     CHECK(p.volume() == Approx(CR::mesh_volume(block(38.)) + others));
+}
+
+TEST_CASE("After a cut that cannot be repeated nothing is taken for a piece of another part", "[recut][links][names][not_this][contour]")
+{
+    // One object with a piece of the other part and the whole linked part, in this order. It was cut by contour.
+    Linked       p;
+    Model &      model = p.project.model;
+    ModelObject *first = p.add("l_a", "a.stl", block());
+    ModelObject *other = p.project.import("a.stl", { block(41.) });
+    json         data  = json::parse(p.links);
+    data["links"][0]["bind"]["not_this"] = json::array({ other->volumes[0]->ensure_part_guid() });
+    p.links                              = data.dump();
+    other->volumes[0]->name = other->volumes[0]->source.input_file = "a.stl";
+    p.project.files["a.stl"] = block(41.);
+    ModelObject *both = p.cut(other).front();
+    REQUIRE(p.project.recorded.can_refresh);
+    CR::carry_not_this(p.links, { p.project.recorded });
+    ModelVolume *second = both->add_volume(*first->volumes[0]);
+    second->ensure_part_guid(true);
+    second->set_offset(second->get_offset() + Vec3d(0., 60., 0.));
+    p.project.files["a.stl"] = block();
+
+    CR::CutCall call;
+    call.C          = plane_at(Vec3d(12., 20., 10.), rotation_to(Vec3d::UnitX()));
+    call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+    Cut             cut(both, 0, call.C, call.attributes);
+    ModelObjectPtrs live;
+    for (const ModelObject *r : cut.perform_with_plane())
+        live.push_back(model.add_object(*r));
+    // The pieces do not come from one plane.
+    call.by_contour = true;
+    call.C          = plane_at(Vec3d(14., 20., 10.), rotation_to(Vec3d::UnitX()));
+    const CR::RecordResult recorded = CR::record_cut(p.project.recipe, *both, call, live, p.project.files);
+    REQUIRE_FALSE(recorded.can_refresh);
+    REQUIRE(p.project.recipe.journal.ops.back().mode == CR::Mode::Unsupported);
+    REQUIRE(p.project.recipe.journal.ops.back().inputs.size() == 2);
+    model.delete_object(both);
+    CR::carry_not_this(p.links, { recorded });
+
+    const double before = p.volume();
+    const auto   r      = p.run({ p.update("l_a", "a.stl", block(38.)) }, { WhenMoved::Stay, WhenUnsure::Apply });
+    REQUIRE(r.size() == 1);
+    INFO("status " << int(r[0].status) << " parts " << r[0].parts << " pieces " << r[0].pieces << " " << r[0].message);
+    CHECK(r[0].status == LinkStatus::Refused);
+    CHECK(p.volume() == Approx(before));
+}
+
+TEST_CASE("A copy that can be a piece of either part is not left out without a word", "[recut][links][names][not_this][copies]")
+{
+    // Equal at one end, and cut at the same place. The other part was cut first.
+    Linked       p;
+    Model &      model = p.project.model;
+    ModelObject *mine  = p.add("l_a", "a.stl", block());
+    ModelObject *other = p.project.import("a.stl", { block(41.) });
+    json         data  = json::parse(p.links);
+    data["links"][0]["bind"]["not_this"] = json::array({ other->volumes[0]->ensure_part_guid() });
+    p.links                              = data.dump();
+    other->volumes[0]->name = other->volumes[0]->source.input_file = "a.stl";
+    mine->volumes[0]->source.mesh_offset = other->volumes[0]->source.mesh_offset = Vec3d::Zero(); // as in an opened project
+    std::vector<ModelObject *> pieces;
+    for (ModelObject *object : { other, mine }) {
+        p.project.files["a.stl"] = object == mine ? block() : block(41.);
+        for (ModelObject *piece : p.cut(object))
+            if (object == mine)
+                pieces.push_back(piece);
+        REQUIRE(p.project.recorded.can_refresh);
+        CR::carry_not_this(p.links, { p.project.recorded });
+    }
+    // The half with the equal end is a copy, and nothing else is left of the linked part.
+    for (ModelObject *piece : pieces) {
+        const bool   equal_end = CR::used_bounding_box(in_world(*piece)).min.x() < 10.;
+        ModelObject *copy      = equal_end ? model.add_object(*piece) : nullptr;
+        if (copy) {
+            copy->volumes[0]->ensure_part_guid(true);
+            copy->volumes[0]->source.mesh_offset = Vec3d::Zero();
+            const CR::Match match = CR::resolve(p.project.recipe.journal, *copy->volumes[0]);
+            CHECK(match.how == CR::Match::How::Ambiguous);
+        }
+        model.delete_object(piece);
+    }
+    const auto r = p.run({ p.update("l_a", "a.stl", block(38.)) }, { WhenMoved::Stay, WhenUnsure::Apply });
+    REQUIRE(r.size() == 1);
+    INFO("status " << int(r[0].status) << " parts " << r[0].parts << " pieces " << r[0].pieces << " " << r[0].message);
+    CHECK(r[0].status == LinkStatus::Refused);
+    CHECK(r[0].parts == 0);
 }
 
 // ---- What is remembered between two looks at the links ---------------------------------------
