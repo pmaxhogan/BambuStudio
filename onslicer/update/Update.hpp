@@ -7,11 +7,13 @@
 
 #include "Swap.hpp"
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <optional>
 #include <string>
+#include <thread>
 
 namespace Slic3r { namespace Onslicer {
 
@@ -55,6 +57,8 @@ using Progress = std::function<bool(uint64_t done, uint64_t total)>;
 CheckResult read_manifest(const std::string &json, const Feed &feed, int current_build, const std::string &platform, const std::string &os);
 
 CheckResult check(const Feed &feed, int current_build, const Progress &progress = {});
+// For a thread: what goes wrong in `work` becomes the error of the result.
+CheckResult guarded_check(const std::function<CheckResult()> &work);
 
 // Up to `limit` bytes.
 bool fetch_text(const Feed &feed, const std::string &url, size_t limit, std::string &out, std::string &error, const Progress &progress = {}, long *http_status = nullptr);
@@ -97,6 +101,32 @@ bool copy_helper(const std::filesystem::path &from, const std::filesystem::path 
 
 // Everything between the click and the restart. The plan is ready for start_helper().
 std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release, const std::filesystem::path &installed, const Progress &progress, std::string &error);
+
+// prepare_update() on a thread of its own, for a window that shows the progress. Always waits for the end of the thread.
+class BackgroundUpdate
+{
+public:
+    using Prepare = std::function<std::optional<SwapPlan>(const Progress &progress, std::string &error)>;
+    explicit BackgroundUpdate(Prepare prepare);
+    // Stops the work, and removes what it made when nobody took it.
+    ~BackgroundUpdate();
+    BackgroundUpdate(const BackgroundUpdate &) = delete;
+    BackgroundUpdate &operator=(const BackgroundUpdate &) = delete;
+
+    uint64_t bytes() const { return m_bytes; }
+    bool     done() const { return m_done; }
+    void     stop() { m_stopped = true; }
+    bool     stopped() const { return m_stopped; }
+    // Waits for the end. Nothing after stop(), or with a reason in `error`.
+    std::optional<SwapPlan> take(std::string &error);
+
+private:
+    std::atomic<uint64_t>   m_bytes{0};
+    std::atomic<bool>       m_stopped{false}, m_done{false};
+    std::optional<SwapPlan> m_plan;
+    std::string             m_error;
+    std::thread             m_thread;
+};
 
 // How the new and the old app are started. They may have different names.
 void set_launch(SwapPlan &plan, const std::vector<std::string> &app_arguments);

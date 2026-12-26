@@ -2,6 +2,7 @@
 
 #include "Shell.hpp"
 #include "onslicer/handoff/ForkSettings.hpp"
+#include "onslicer/process/Guard.hpp"
 #include "onslicer/process/Process.hpp"
 #include "onslicer/update/Update.hpp"
 
@@ -127,9 +128,9 @@ public:
         m_last_check = std::time(nullptr);
         if (m_thread.joinable()) m_thread.join(); // it has delivered its result
         m_thread = std::thread([this] {
-            const CheckResult result = Slic3r::Onslicer::check(release_feed(), build_number(), [this](uint64_t, uint64_t) { return !m_exiting; });
-            if (!m_exiting)
-                wxGetApp().CallAfter([this, result] { on_result(result); });
+            const CheckResult result = guarded_check([this] { return Slic3r::Onslicer::check(release_feed(), build_number(), [this](uint64_t, uint64_t) { return !m_exiting; }); });
+            guarded("the result of the update check", [&] { if (!m_exiting) wxGetApp().CallAfter([this, result] { on_result(result); }); },
+                    [this](const std::string &) { m_checking = false; });
         });
     }
 
@@ -293,48 +294,43 @@ private:
         }
         if (!only_window()) return;
 
-        struct Work
-        {
-            std::atomic<uint64_t>   bytes{ 0 };
-            std::atomic<bool>       cancelled{ false }, done{ false };
-            std::optional<SwapPlan> plan;
-            std::string             error;
-        } work;
-        std::thread worker([&] {
-            work.plan = prepare_update(release_feed(), release, m_installed, [&](uint64_t bytes, uint64_t) { work.bytes = bytes; return !work.cancelled; }, work.error);
-            work.done = true;
-        });
-        {
-            ProgressDialog progress(wxString::Format(_L("Update %s"), SLIC3R_APP_FULL_NAME), _L("Downloading ..."), 100, parent(), wxPD_APP_MODAL | wxPD_CAN_ABORT);
-            while (!work.done) {
-                const int  percent  = int(work.bytes * 95 / release.size);
-                const bool loaded   = work.bytes >= release.size;
-                const bool continues = progress.Update(percent, work.cancelled ? _L("Stopping ...") : loaded ? _L("Checking the new version ...") : _L("Downloading ..."));
-                if (!continues) work.cancelled = true;
-                wxMilliSleep(50);
+        std::optional<SwapPlan> plan;
+        std::string             error;
+        bool                    stopped = false;
+        guarded("the update", [&] {
+            // Ends before this block is left, also when the window fails.
+            BackgroundUpdate work([&](const Progress &progress, std::string &why) { return prepare_update(release_feed(), release, m_installed, progress, why); });
+            {
+                ProgressDialog progress(wxString::Format(_L("Update %s"), SLIC3R_APP_FULL_NAME), _L("Downloading ..."), 100, parent(), wxPD_APP_MODAL | wxPD_CAN_ABORT);
+                while (!work.done()) {
+                    const int  percent   = int(work.bytes() * 95 / release.size);
+                    const bool loaded    = work.bytes() >= release.size;
+                    const bool continues = progress.Update(percent, work.stopped() ? _L("Stopping ...") : loaded ? _L("Checking the new version ...") : _L("Downloading ..."));
+                    if (!continues) work.stop();
+                    wxMilliSleep(50);
+                }
             }
-        }
-        worker.join();
-        if (work.cancelled) {
-            if (work.plan) remove_state_folder(work.plan->state);
-            return;
-        }
-        if (!work.plan) {
-            BOOST_LOG_TRIVIAL(error) << "onslicer: the update failed: " << work.error;
-            show_message(with_release_page(_L("The update did not work. Nothing was changed.") + "\n" + from_u8(work.error)), wxICON_WARNING);
+            stopped = work.stopped();
+            plan    = work.take(error);
+        }, [&](const std::string &) { error = "an unexpected error"; });
+        if (stopped) return;
+        if (!plan) {
+            BOOST_LOG_TRIVIAL(error) << "onslicer: the update failed: " << error;
+            show_message(with_release_page(_L("The update did not work. Nothing was changed.") + "\n" + from_u8(error)), wxICON_WARNING);
             return;
         }
         if (!only_window()) {
-            remove_state_folder(work.plan->state);
+            remove_state_folder(plan->state);
             return;
         }
-        m_plan = work.plan;
+        m_plan = plan;
     }
 
     wxTimer                 m_timer;
     std::thread             m_thread;
     std::atomic<bool>       m_exiting{ false };
-    bool                    m_started{ false }, m_checking{ false }, m_by_user{ false }, m_busy{ false }, m_lasted{ false };
+    std::atomic<bool>       m_checking{ false };
+    bool                    m_started{ false }, m_by_user{ false }, m_busy{ false }, m_lasted{ false };
     std::time_t             m_start{ 0 }, m_last_check{ 0 };
     std::filesystem::path   m_installed;
     std::optional<Release>  m_offer;
