@@ -186,7 +186,7 @@ private:
     {
         if (failed.empty()) return;
         BOOST_LOG_TRIVIAL(error) << "onslicer: the last update failed: " << failed;
-        show_message(with_release_page(_L("The update did not work, so you still have the version from before.") + "\n" + from_u8(failed)), wxICON_WARNING);
+        show_message(with_release_page(from_u8(failure_message(build_number(), failed))), wxICON_WARNING);
     }
 
     void offer_way_back(int before)

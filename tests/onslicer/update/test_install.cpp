@@ -344,6 +344,30 @@ TEST_CASE("The app tells the helper which build is up, and hears about a failure
     CHECK(report_started(temp.path / "elsewhere" / "App", 7).empty());
 }
 
+TEST_CASE("A text that says where the app is goes when the app is there", "[update][install]")
+{
+    struct Killed {};
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", state = state_folder(app), fresh = state / "new" / "App", note = temp.path / "App - where is it.txt", others = temp.path / "App2 - where is it.txt";
+    REQUIRE(prepare_state_folder(state, error));
+    make_app(app);
+    make_app(fresh);
+    write_file(others, "of another copy");
+    int       last  = 0;
+    const int after = GENERATE(1, 3); // no rename yet, or only the last one is missing
+    CHECK_THROWS_AS(swap_folders(app, fresh, error, 0., [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
+        if (++last == after) throw Killed();
+        fs::rename(from, to, ec);
+    }), Killed);
+    REQUIRE(fs::exists(app));
+    write_file(note, "An update of App was interrupted"); // a real stop leaves it; the exception above took it along
+    SECTION("the folder for updates is there") {}
+    SECTION("the user removed it") { fs::remove_all(state); }
+    report_started(app, 7);
+    CHECK_FALSE(fs::exists(note));
+    CHECK(fs::exists(others));
+}
+
 TEST_CASE("The old version stays until the new one has lasted twice", "[update][install][sessions]")
 {
     TempFolder     temp;
@@ -372,6 +396,7 @@ TEST_CASE("The old version stays until the new one has lasted twice", "[update][
         const std::optional<SwapPlan> back = prepare_way_back(app, 2, error);
         REQUIRE(back);
         CHECK(back->build == 1);
+        CHECK(back->way_back);
         CHECK(back->installed == app);
         CHECK(back->fresh == kept);
         CHECK(fs::exists(state / HELPER));

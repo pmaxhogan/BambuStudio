@@ -14,16 +14,31 @@ namespace Slic3r { namespace Onslicer {
 
 using Rename = std::function<void(const std::filesystem::path &from, const std::filesystem::path &to, std::error_code &ec)>;
 
+// As long as there may be no app in its place, a text beside it says where the version is that the user should take.
+enum class Exchange
+{
+    Update, // the version from before, which is the installed one
+    Back,   // the version from before, which is in `fresh`
+    Undo,   // the newer version, which is in `fresh`: the one from before was put back and does not come up
+};
+
 // Exchanges two folders on the same disk. macOS does it in one step, so there is no moment without an app. Windows needs
 // three renames, over <fresh>.old. When the second one fails, it and the way back are tried in turns for `patience`
 // seconds. A call that finds an exchange half done goes on with it.
-// Tests pass a `rename`; then macOS takes three steps too.
-bool swap_folders(const std::filesystem::path &installed, const std::filesystem::path &fresh, std::string &error, double patience = 10., const Rename &rename = {});
+// Tests pass a `rename`; then macOS takes three steps too. `noted` becomes false when the text could not be written.
+bool swap_folders(const std::filesystem::path &installed, const std::filesystem::path &fresh, std::string &error, double patience = 10., const Rename &rename = {}, Exchange kind = Exchange::Update, bool *noted = nullptr);
+
+// That text: `which`, for example "Your version from before", is in `folder`. True when it is on the disk, not only in the
+// system's memory: the computer may stop right after it. The exchange goes on without it.
+bool write_note(const std::filesystem::path &installed, const std::filesystem::path &folder, const std::string &which);
+// Removes it when the app is there. A computer that stopped at the wrong moment leaves it.
+void drop_note(const std::filesystem::path &installed);
 
 struct SwapPlan
 {
     long                     pid{0};       // the app that is quitting
     int                      build{0};     // of `fresh`: what it writes into STARTED_FILE
+    bool                     way_back{false}; // `fresh` is the version from before the last update
     std::filesystem::path    installed;    // what gets replaced
     std::filesystem::path    fresh;        // what replaces it. Holds the old app afterwards.
     std::filesystem::path    state;        // folder for the three files below
@@ -48,7 +63,8 @@ extern const char LOG_FILE[];    // "log.txt"
 // the old one. True when the update went through.
 bool run_swap(const SwapPlan &plan);
 
-// onslicer-updater <pid> <build> <installed> <fresh> <state> <program> <launch...>
+// Only between an app and the helper that it copied out of itself, so this may change.
+// onslicer-updater <pid> <build> <update|back> <installed> <fresh> <state> <program> <launch...>
 std::vector<std::string> to_arguments(const std::string &helper, const SwapPlan &plan);
 bool                     from_arguments(const std::vector<std::string> &argv, SwapPlan &plan);
 

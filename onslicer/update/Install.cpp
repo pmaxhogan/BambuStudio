@@ -445,6 +445,7 @@ std::string report_started(const fs::path &installed, int own_build)
 {
     const fs::path  state = state_folder(installed);
     std::error_code ec;
+    if (!installed.empty()) drop_note(installed);
     if (installed.empty() || !fs::is_regular_file(state / OWNER_FILE, ec) || !other_owner(installed).empty())
         return {};
     std::string   result;
@@ -459,6 +460,11 @@ std::string report_started(const fs::path &installed, int own_build)
     // Taken, so that it is told once.
     fs::remove(state / RESULT_FILE, ec);
     return result.rfind(failed, 0) == 0 ? result.substr(failed.size()) : std::string();
+}
+
+std::string failure_message(int own_build, const std::string &reason)
+{
+    return "Changing to the other version did not work as planned. This is build " + std::to_string(own_build) + ".\n" + reason;
 }
 
 }} // namespace Slic3r::Onslicer

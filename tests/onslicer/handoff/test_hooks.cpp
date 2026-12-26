@@ -5,6 +5,7 @@
 #include <boost/filesystem.hpp>
 #include <boost/filesystem/fstream.hpp>
 
+#include <algorithm>
 #include <iterator>
 #include <string>
 #include <utility>
@@ -18,6 +19,7 @@ std::string read(const std::string &file)
 {
     fs::ifstream in(fs::path(ONSLICER_SOURCE_DIR) / "src/slic3r" / file, std::ios::binary);
     std::string  text((std::istreambuf_iterator<char>(in)), {});
+    text.erase(std::remove(text.begin(), text.end(), '\r'), text.end()); // git may write CRLF on Windows
     INFO(file);
     REQUIRE_FALSE(text.empty());
     return text;
@@ -63,6 +65,12 @@ TEST_CASE("Every action that would print or upload is rerouted", "[handoff][hook
     check_hook(plater, "void Plater::send_gcode_legacy(", "return Onslicer::send_to(this, false);", "PrintHostJob");
     check_hook("GUI/ExtrusionCalibration.cpp", "void ExtrusionCalibration::on_click_cali(", "return Onslicer::explain_no_print(this);", "command_start_extrusion_cali");
     check_hook("Utils/CalibUtils.cpp", "void CalibUtils::send_to_print(", "no_print(error_message)) return;", "print_job", 2);
+    // Every calibration that is sliced: refused before it writes files of its own.
+    for (const std::string later : { "export_gcode(temp_gcode_path", "store_bbs_3mf(" })
+        check_hook("Utils/CalibUtils.cpp", "bool CalibUtils::process_and_store_3mf(", "no_print(error_message)) return false;", later);
+    // These three pass the refusal on, so that the page shows the message.
+    for (const std::string fn : { "calib_flowrate(", "calib_generic_PA(", "calib_generic_auto_pa_cali(" })
+        check_hook("Utils/CalibUtils.cpp", "bool CalibUtils::" + fn, "if (!process_and_store_3mf(&model, full_config, params, error_message))\n        return false;", "send_to_print(");
     check_hook("Utils/CalibUtils.cpp", "void CalibUtils::calib_PA(", "no_print(error_message)) return;", "command_start_pa_calibration");
     check_hook("Utils/CalibUtils.cpp", "void CalibUtils::calib_flowrate_X1C(", "no_print(error_message)) return;", "command_start_flow_ratio_calibration");
 }
