@@ -347,7 +347,9 @@ void SideButton::mouseDown(wxMouseEvent& event)
     event.Skip();
     pressedDown = true;
     SetFocus();
-    CaptureMouse();
+    // fork code: take the mouse once, and only while the left button is down. A late mouse-down has no mouse-up after it.
+    if (!HasCapture() && wxGetMouseState().LeftIsDown())
+        CaptureMouse();
 }
 
 void SideButton::mouseReleased(wxMouseEvent& event)
