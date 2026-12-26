@@ -13,6 +13,7 @@
 Exits with 1 and says why if something is wrong. The names must match
 onslicer/shell/identity.cmake and onslicer/package-macos.sh.
 """
+import functools
 import plistlib
 import re
 import sys
@@ -33,20 +34,48 @@ def wide(text):
     return text.encode("utf-16-le")
 
 
+def read(package, name, problems, parse=lambda data: data):
+    """The bytes of a file, or what parse makes of them. None and a problem if it cannot be read, so that the other
+    finds are still printed."""
+    try:
+        return parse(package.read(name))
+    except Exception as error:  # zipfile, zlib and plistlib have many of them
+        problems.append(f"{getattr(name, 'filename', name)}: cannot be read ({type(error).__name__}: {error})")
+        return None
+
+
+def contents(package, problems, skip=lambda entry: False):
+    """The name and the bytes of every file that can be read."""
+    for entry in package.infolist():
+        data = None if entry.is_dir() or skip(entry) else read(package, entry, problems)
+        if data is not None:
+            yield entry.filename, data
+
+
+def check_names(system, package):
+    """An unpacked package must stay in its own folder, and one file must not replace another."""
+    problems, seen = [], set()
+    for entry in package.infolist():
+        name = entry.orig_filename  # Python on Windows changes the other one
+        if name.startswith("/") or ".." in name.split("/") or re.search(r"[\\:\0]", name):
+            problems.append(f"{system}: {name!r} leaves the folder of the app, or may do so on Windows")
+        if name.lower() in seen:
+            problems.append(f"{system}: {name!r} is there twice")
+        seen.add(name.lower())
+    return problems
+
+
 def check_paths(zips):
     problems = []
     for path in zips:
         with zipfile.ZipFile(path) as package:
-            for entry in package.infolist():
-                if entry.is_dir() or UPSTREAM_FILES.search(entry.filename):
-                    continue
-                data = package.read(entry)
+            for name, data in contents(package, problems, lambda entry: UPSTREAM_FILES.search(entry.filename)):
                 # The second pass finds text with 16 or 32 bit characters.
                 for content in (data, data.replace(b"\0", b"")):
                     names = {name for name in HOME.findall(content) if not HARMLESS.fullmatch(name)}
                     if names:
                         # Not the name itself: this log is public.
-                        problems.append(f"{entry.filename}: path of a home folder ({len(names)} account names)")
+                        problems.append(f"{name}: path of a home folder ({len(names)} account names)")
                         break
     return problems
 
@@ -54,12 +83,13 @@ def check_paths(zips):
 def check_identity_mac(path):
     problems = []
     with zipfile.ZipFile(path) as package:
+        problems += check_names("macOS", package)
         names = package.namelist()
         apps = {name.split("/")[0] for name in names if not name.startswith("__MACOSX")}
         if apps != {f"{NAME}.app"}:
             problems.append(f"macOS: the zip holds {sorted(apps)}, not {NAME}.app")
         plists = [name for name in names if re.fullmatch(r"[^/]+\.app/Contents/Info\.plist", name)]
-        info = plistlib.loads(package.read(plists[0])) if plists else {}
+        info = (read(package, plists[0], problems, plistlib.loads) if plists else None) or {}
         wanted = {
             "CFBundleIdentifier": BUNDLE_ID,
             "CFBundleName": NAME,
@@ -77,13 +107,20 @@ def check_identity_mac(path):
 def check_identity_windows(path):
     problems = []
     with zipfile.ZipFile(path) as package:
+        problems += check_names("Windows", package)
+        tops = {name.split("/")[0] + "/" * ("/" in name) for name in package.namelist()}
+        if len(tops) != 1 or not tops.pop().endswith("/"):
+            problems.append(f"Windows: the zip holds {sorted({name.split('/')[0] for name in package.namelist()})}, not one folder")
+        found = [name for name in package.namelist() if name.split("/")[-1].lower() == WINDOWS_EXE]
+        if len(found) > 1:
+            problems.append(f"Windows: {len(found)} times {WINDOWS_EXE}, not once")
         programs = {name.split("/")[-1].lower(): name for name in package.namelist() if name.lower().endswith(".exe")}
         if "bambu-studio.exe" in programs:
             problems.append("Windows: bambu-studio.exe is in the package")
         if WINDOWS_EXE not in programs:
             problems.append(f"Windows: {WINDOWS_EXE} is missing")
         else:
-            data = package.read(programs[WINDOWS_EXE])
+            data = read(package, programs[WINDOWS_EXE], problems) or b""
             for key in ("ProductName", "FileDescription"):
                 # Version resource: key, zero, padding to 4 bytes, value, zero.
                 if not re.search(re.escape(wide(key)) + rb"(?:\0\0){1,3}" + re.escape(wide(NAME + "\0")), data):
@@ -103,14 +140,13 @@ def check_openssl(zips):
     for path in zips:
         found = 0
         with zipfile.ZipFile(path) as package:
-            for entry in package.infolist():
-                data = b"" if entry.is_dir() else package.read(entry)
+            for name, data in contents(package, problems):
                 if build_folder.search(data):
-                    problems.append(f"{entry.filename}: names the folder of the build machine")
+                    problems.append(f"{name}: names the folder of the build machine")
                 for kind, folder in re.findall(rb'(OPENSSLDIR|ENGINESDIR|MODULESDIR): "([^"\0]*)"', data):
                     found += 1
                     if not safe.match(folder):
-                        problems.append(f"{entry.filename}: {kind.decode()} is a path of the build machine")
+                        problems.append(f"{name}: {kind.decode()} is a path of the build machine")
         if not found:
             problems.append(f"{path}: no program with OpenSSL. This check no longer understands the package.")
     return problems
@@ -124,29 +160,40 @@ def check_build(version, number, zips):
             helpers = [name for name in package.namelist() if re.search(r"/onslicer-updater(\.exe)?$", name)]
             if len(helpers) != 1:
                 problems.append(f"{path}: {len(helpers)} times onslicer-updater, not once")
-            elif not re.search(wanted, package.read(helpers[0])):
+            elif not re.search(wanted, read(package, helpers[0], problems) or b""):
                 problems.append(f"{helpers[0]} is not {version} build {number}")
     return problems
 
 
+def check_identity(zips):
+    problems = []
+    for path in zips:
+        name = path.split("/")[-1]
+        mac = "-macos-" in name
+        if not mac and "-windows-" not in name:  # any other name, by hand
+            with zipfile.ZipFile(path) as package:
+                mac = any(".app/" in entry for entry in package.namelist())
+        problems += check_identity_mac(path) if mac else check_identity_windows(path)
+    return problems
+
+
 def main():
-    if sys.argv[1:2] == ["paths"] and len(sys.argv) > 2:
-        problems = check_paths(sys.argv[2:])
-    elif sys.argv[1:2] == ["identity"] and len(sys.argv) > 2:
-        problems = []
-        for path in sys.argv[2:]:
-            name = path.split("/")[-1]
-            mac = "-macos-" in name
-            if not mac and "-windows-" not in name:  # any other name, by hand
-                with zipfile.ZipFile(path) as package:
-                    mac = any(".app/" in entry for entry in package.namelist())
-            problems += check_identity_mac(path) if mac else check_identity_windows(path)
-    elif sys.argv[1:2] == ["openssl"] and len(sys.argv) > 2:
-        problems = check_openssl(sys.argv[2:])
-    elif sys.argv[1:2] == ["build"] and len(sys.argv) > 4:
-        problems = check_build(sys.argv[2], sys.argv[3], sys.argv[4:])
+    what, args = sys.argv[1:2], sys.argv[2:]
+    checks = {"paths": check_paths, "identity": check_identity, "openssl": check_openssl}
+    if what == ["build"] and len(args) > 2:
+        zips = args[2:]
+        check = functools.partial(check_build, args[0], args[1])
+    elif what and what[0] in checks and args:
+        zips = args
+        check = checks[what[0]]
     else:
         sys.exit(__doc__)
+    problems = []
+    for path in zips:
+        try:
+            problems += check([path])
+        except Exception as error:  # a broken package has to be refused with its name
+            problems.append(f"{path}: cannot be read ({type(error).__name__}: {error})")
     for problem in problems:
         print(problem)
     sys.exit(1 if problems else 0)

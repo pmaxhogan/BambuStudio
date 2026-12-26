@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# What both build jobs check in the package that they have just made. If this fails, nothing is uploaded.
-# It only reads files and starts no program of the package. release.sh checks most of it again.
+# What both build jobs check in the package that they have just made. If it fails, the job is red and no
+# release gets the package. It starts no program of the package. release.sh checks most of it again.
+#
+# A package that only does not look like the fork's own app is renamed to refused-<zip>, and the job uploads it for a look.
 #
 #   onslicer/ci/check-zip.sh <zip>
 #
 # Environment: BUILD_NUMBER (default 0 = not a release)
 set -euo pipefail
 
+[ $# -eq 1 ] || { echo "usage: $0 <zip>" >&2; exit 2; }
 zip="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 cd "$(dirname "$0")/../.."
 python=python3
@@ -17,15 +20,25 @@ case "$OSTYPE" in
     zip="$(cygpath -m "$zip")"
     ;;
 esac
-check() { "$python" onslicer/ci/check-package.py "$@" "$zip"; }
+# For names with other letters.
+export PYTHONUTF8=1
+refused=""
+check() { "$python" onslicer/ci/check-package.py "$@" "$zip" || refused="$refused $1"; }
 
+# All of them, because the build before took hours.
 check paths
 check openssl
 if [ -f onslicer/update/app.cmake ]; then
   version="$(sed -n 's/^set(SLIC3R_VERSION "\(.*\)").*/\1/p' version.inc)"
   check build "$version" "${BUILD_NUMBER:-0}"
 fi
-if [ -f onslicer/shell/identity.cmake ] && ! check identity; then
-  echo "::error::This package does not look like the fork's own app."
+if [ -f onslicer/shell/identity.cmake ]; then check identity; fi
+
+if [ "$refused" = " identity" ]; then
+  mv "$zip" "$(dirname "$zip")/refused-$(basename "$zip")"
+  echo "The package is now refused-$(basename "$zip"), so that somebody can look at it. No release takes this name."
+fi
+if [ -n "$refused" ]; then
+  echo "::error::This package is refused by:$refused."
   exit 1
 fi

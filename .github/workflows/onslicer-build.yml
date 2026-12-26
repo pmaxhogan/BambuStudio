@@ -317,3 +317,13 @@ jobs:
           archive: false
           if-no-files-found: error
           retention-days: 30
+
+      # check-zip.sh gives this name to a package that only does not look like the fork's own app.
+      # Somebody has to look at it. The release and its dry run take only "onslicer-*".
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure() && inputs.app && hashFiles('refused-*.zip') != ''
+        with:
+          path: refused-*.zip
+          archive: false
+          overwrite: true
+          retention-days: 3
