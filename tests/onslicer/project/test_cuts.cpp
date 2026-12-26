@@ -24,6 +24,8 @@ struct Cut2
     bool dowel = true;
     Vec3d at = { 42., 25., 6. }; // in the file
     bool turned = true; // on the plate, before the cut
+    bool as_in_app = false; // the dialog gives a cut with connectors a number
+    bool whole = false; // with a copy that is not cut
     double lost = 0; // mm between the cut and its connectors, as after somebody moved them by hand
 };
 
@@ -48,6 +50,13 @@ std::string make_cut_project(const Folder &folder, const std::string &name, cons
     if (how.dowel) {
         call.connectors = { RT::connector(CutConnectorType::Dowel, call.C * Vec3d(0., 0., 0.), 1., 3., 0.1) };
         Recut::add_connector_volumes(*object, call.connectors, call.C);
+    }
+    if (how.as_in_app)
+        object->apply_cut_attributes(call.attributes);
+    if (how.whole) {
+        ModelObject *copy           = project.import(File, { mesh });
+        copy->volumes.front()->name = File;
+        copy->instances.front()->set_offset(Vec3d(100., 200., -bounding_box(mesh).min.z()));
     }
     int op = -1;
     project.cut(object, call, op);
@@ -973,6 +982,7 @@ static indexed_triangle_set sample_bar(double x = 30.)
 
 // The same for sample/readings.3mf (turned on the plate before the cut, so nothing says which reading is right) and
 // sample/readings-likely.3mf. As after a cut in the official app: the project has the link and the mesh file, but no record.
+// sample/readings-dowel.3mf is like the first one, cut with a dowel, so the cut has a number, and with a copy that is not cut.
 TEST_CASE("Make the sample projects with an old cut", "[.sample]")
 {
     const char *const keep = std::getenv("ONSLICER_KEEP");
@@ -984,15 +994,15 @@ TEST_CASE("Make the sample projects with an old cut", "[.sample]")
     Json links                                    = Json::parse(links_of({ File }, "e:1"));
     links["links"][0]["applied"]["src_entry"]     = "Auxiliaries/Onshape/src/l_0.stl";
     links["links"][0]["applied"]["fp"]            = triangle_set(mesh);
-    for (const bool turned : { true, false }) {
+    for (const std::string name : { "readings.3mf", "readings-likely.3mf", "readings-dowel.3mf" }) {
         const Folder folder;
         Cut2         how;
         how.recorded = false;
-        how.dowel    = false;
-        how.turned   = turned;
-        how.at       = { 15., 10., 6. };
+        how.dowel = how.as_in_app = how.whole = name == "readings-dowel.3mf";
+        how.turned   = name != "readings-likely.3mf";
+        how.at       = { 15., 10., how.dowel ? 4. : 6. };
         UpdateOptions options;
-        options.output                                = dir + (turned ? "readings.3mf" : "readings-likely.3mf");
+        options.output                                = dir + name;
         options.extras.link_data                      = links.dump();
         options.extras.auxiliaries["Onshape/src/l_0.stl"] = read_file(mesh);
         REQUIRE(update(make_cut_project(folder, "p.3mf", sample_bar(), how), options)["status"] == "written");
@@ -1051,6 +1061,35 @@ TEST_CASE("The sample projects with an old cut ask how it is to be read", "[onsl
         INFO(result.dump(1));
         CHECK(result["status"] == "written");
     }
+}
+
+TEST_CASE("The sample project with an old cut with a dowel", "[onslicer][cuts][links]")
+{
+    const Folder      folder;
+    const std::string path = folder.file("p.3mf"), dir = std::string(ONSLICER_SAMPLE_DIR) + "/";
+    write_file(path, read_file(dir + "readings-dowel.3mf"));
+    const Json shown = inspect(path, {});
+    INFO(shown.dump(1));
+    CHECK(shown["cut_record"].is_null());
+    REQUIRE(shown["links"].size() == 1);
+    const Project project(path);
+    size_t        cut = 0;
+    for (const Object &o : project.objects())
+        cut += o.is_cut() && o.parts[0].name == File;
+    CHECK(cut == 2);
+    const Json &link = shown["links"][0];
+    REQUIRE(link["parts"].size() == 1);
+    REQUIRE(link["pieces"].size() == 2);
+    for (const Json &piece : link["pieces"])
+        CHECK(piece["cut_from"].is_null());
+
+    const Json asked = update(path, replace(dir + "readings/longer/" + File));
+    INFO(asked.dump(1));
+    REQUIRE(asked["status"] == "needs-decision");
+    CHECK(asked["decision"]["unsure"][0]["readings"].size() == 2);
+    UpdateOptions options = replace(dir + "readings/longer/" + File);
+    options.readings      = { { "l_0", 1 } };
+    CHECK(update(path, options)["status"] == "written");
 }
 
 TEST_CASE("The sample project with a cut asks both questions", "[onslicer][cuts]")
