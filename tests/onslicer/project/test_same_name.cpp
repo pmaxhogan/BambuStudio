@@ -538,16 +538,16 @@ TEST_CASE("A call that is not about a link does not ask about its name", "[onsli
 
 TEST_CASE("The pieces of a part that is not the linked one are left out like the part itself", "[onslicer][links][same-name][cuts]")
 {
-    const std::string cut = GENERATE(as<std::string>{}, "both", "the other one", "both, with one name in the record", "together", "together, and a copy alone");
+    const std::string cut = GENERATE(as<std::string>{}, "both, from two folders", "the other one", "both, from one folder", "together", "together, and a copy alone");
     INFO("cut: " << cut);
-    const bool       alone = cut == "together, and a copy alone", together = alone || cut == "together", refused = together || cut == "both, with one name in the record";
+    const bool       alone = cut == "together, and a copy alone", together = alone || cut == "together", one_name = together || cut == "both, from one folder";
     const Folder     folder;
     const TempFolder scratch;
     set_temporary_dir(scratch.path());
     const auto   mesh = RT::box({ 0., 0., 0. }, { 60., 20., 12. }), beside = RT::box({ 0., 0., 0. }, { 60., 20., 16. });
     RT::Project  project;
     ModelObject *linked            = project.import(File, { mesh });
-    linked->volumes.front()->name  = File;
+    linked->volumes.front()->name  = linked->volumes.front()->source.input_file = File;
     linked->name                   = "linked";
     linked->instances.front()->set_offset(Vec3d(60., 60., 6.));
     ModelVolume *other = nullptr;
@@ -566,17 +566,19 @@ TEST_CASE("The pieces of a part that is not the linked one are left out like the
     const std::string        is_other = other->ensure_part_guid();
     ModelObject             *copy     = alone ? project.import(File, { mesh }) : nullptr;
     if (copy) {
-        copy->volumes.front()->name = File;
+        copy->volumes.front()->name = copy->volumes.front()->source.input_file = File;
         copy->instances.front()->set_offset(Vec3d(60., 200., 6.));
         copy->volumes.front()->set_part_guid("");
         are_linked.push_back(copy->volumes.front()->ensure_part_guid());
     }
     std::string links = link_json(are_linked, { is_other }, true);
     ModelObject *others = other->get_object();
-    const auto        halve     = [&](ModelObject *object, const indexed_triangle_set &its) {
-        Recut::CutSources sources{ { { File, its } } };
-        if (!refused)
-            Recut::name_apart(sources, *object, links, project.recipe.journal);
+    // As the app does it: a file of the same name from another folder gets a name of its own, "part.stl~2".
+    const std::string                  ours = folder.stl(File, mesh, "linked"), theirs = one_name ? ours : folder.stl(File, beside, "other");
+    std::map<std::string, std::string> known;
+    const auto                         halve = [&](ModelObject *object, const std::string &path) {
+        const Recut::CutSources sources = Recut::sources_at_cut(*object, [&path](const std::string &) { return path; }, known);
+        known.insert(sources.paths.begin(), sources.paths.end());
         project.files = sources.files;
         Recut::CutCall call;
         call.C          = RT::plane_at(object->instance_bounding_box(0, true).center(), RT::rotation_to(Vec3d::UnitX()));
@@ -587,11 +589,11 @@ TEST_CASE("The pieces of a part that is not the linked one are left out like the
         CHECK(Recut::carry_not_this(links, { project.recorded }) == (object == others));
     };
     if (copy)
-        halve(copy, mesh);
+        halve(copy, ours);
     if (cut != "the other one")
-        halve(linked, mesh);
+        halve(linked, ours);
     if (!together)
-        halve(others, beside);
+        halve(others, theirs);
     REQUIRE(Recut::save_recipe(project.model, project.recipe).ok);
     const std::string path = folder.file("p.3mf");
     ZipChanges        changes;
@@ -624,9 +626,11 @@ TEST_CASE("The pieces of a part that is not the linked one are left out like the
                         options.replacements.push_back({ file, "guid:" + o.parts[at["part"].get<size_t>()].uuid });
         REQUIRE(options.replacements.size() == (cut == "the other one" ? 1 : alone ? 4 : 2));
     }
-    const auto old    = contents(path);
-    const Json result = update(path, options);
-    INFO(result.dump(1));
+    // One name in the record: nobody can tell which of the two the file is meant for.
+    const bool refused = one_name || (cut == "the other one" && !by_guid);
+    const auto old     = contents(path);
+    const Json result  = update(path, options);
+    INFO("by guid " << by_guid << " " << result.dump(1));
     if (refused) {
         CHECK(result["status"] == "refused");
         REQUIRE(entry_about(result, "findings", "cut-with-another-part"));
@@ -642,7 +646,7 @@ TEST_CASE("The pieces of a part that is not the linked one are left out like the
             const Vec3d size = box_of(to_its(now.mesh(part.mesh))).size();
             heights.insert(int(std::lround(size.minCoeff())));
         }
-    CHECK(heights.count(13) == (cut == "both" ? 2 : 1));
+    CHECK(heights.count(13) == (cut == "the other one" ? 1 : 2));
     CHECK(heights.count(16) == 2);
     CHECK(link_of(path)["bind"]["not_this"].size() == 3); // the part and both pieces
     const Json again = inspect(path, {})["links"][0];
