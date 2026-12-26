@@ -1878,6 +1878,58 @@ TEST_CASE("After a cut that cannot be repeated nothing is taken for a piece of a
     CHECK(p.volume() == Approx(before));
 }
 
+TEST_CASE("Pieces of the linked part are not left out when a cut with another part cannot be repeated", "[recut][links][names][not_this][contour]")
+{
+    // The linked part is there twice. One is cut by a plane. The other one is in an object with a part that is another one,
+    // and this object gets a cut that cannot be repeated. The file has the shape of the first part in the object.
+    const bool   linked_first = GENERATE(true, false), by_contour = GENERATE(true, false);
+    Linked       p;
+    Model &      model = p.project.model;
+    ModelObject *first = p.add("l_a", "a.stl", block());
+    ModelObject *other = p.project.import("a.stl", { block(41.) });
+    ModelObject *both  = model.add_object(linked_first ? *first : *other);
+    ModelVolume *end   = both->add_volume(*(linked_first ? other : first)->volumes[0]);
+    model.delete_object(other);
+    end->set_offset(end->get_offset() + Vec3d(0., 60., 0.));
+    for (ModelVolume *v : both->volumes) {
+        v->ensure_part_guid(true);
+        v->name = v->source.input_file = "a.stl";
+    }
+    json data = json::parse(p.links);
+    data["links"][0]["bind"]["not_this"] = json::array({ both->volumes[linked_first ? 1 : 0]->part_guid() });
+    p.links                              = data.dump();
+    p.project.files["a.stl"]             = block();
+    p.cut(first);
+    REQUIRE(p.project.recorded.can_refresh);
+
+    CR::CutCall call;
+    call.C          = plane_at(Vec3d(25., 20., 10.), rotation_to(Vec3d::UnitX()));
+    call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+    Cut             cut(both, 0, call.C, call.attributes);
+    ModelObjectPtrs live;
+    for (const ModelObject *r : cut.perform_with_plane())
+        live.push_back(model.add_object(*r));
+    // The pieces do not come from this plane.
+    call.by_contour = by_contour;
+    call.C          = plane_at(Vec3d(27., 20., 10.), rotation_to(Vec3d::UnitX()));
+    CR::CutSources sources { { { "a.stl", linked_first ? block() : block(41.) } } };
+    CR::name_apart(sources, *both, p.links, p.project.recipe.journal);
+    const CR::RecordResult recorded = CR::record_cut(p.project.recipe, *both, call, live, sources.files);
+    REQUIRE_FALSE(recorded.can_refresh);
+    REQUIRE(p.project.recipe.journal.ops.back().mode == CR::Mode::Unsupported);
+    REQUIRE(p.project.recipe.journal.ops.back().inputs.size() == 2);
+    CR::carry_not_this(p.links, { recorded });
+    model.delete_object(both);
+
+    const double before = p.volume();
+    CHECK(before == Approx(2. * CR::mesh_volume(block()) + CR::mesh_volume(block(41.))));
+    const auto r = p.run({ p.update("l_a", "a.stl", block(38.)) }, { WhenMoved::Stay, WhenUnsure::Apply });
+    REQUIRE(r.size() == 1);
+    INFO("status " << int(r[0].status) << " parts " << r[0].parts << " pieces " << r[0].pieces << " " << r[0].code << " " << r[0].message);
+    CHECK(r[0].status == LinkStatus::Refused);
+    CHECK(p.volume() == Approx(before));
+}
+
 TEST_CASE("A copy that can be a piece of either part is not left out without a word", "[recut][links][names][not_this][copies]")
 {
     // Equal at one end, and cut at the same place. The other part was cut first.
