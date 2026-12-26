@@ -1670,6 +1670,36 @@ TEST_CASE("A whole linked part is not updated alone next to old pieces of it wit
     CHECK(p.volume() == Approx(before));
 }
 
+TEST_CASE("The better reading of a part that moved or grew leads to the question and not to an update", "[recut][moved][flat][identity]")
+{
+    // Half of the plate is another one: only without the shift enough of it is near the old plate, or with neither.
+    const bool   another = GENERATE(false, true);
+    const auto   unsure  = GENERATE(CR::WhenUnsure::Ask, CR::WhenUnsure::Apply, CR::WhenUnsure::Skip);
+    INFO("another part: " << another << ", when unsure " << int(unsure));
+    const auto   old     = box({ 0., 0., 0. }, { 40., 40., 6.5 });
+    const auto   now     = another ? box({ 0., 0., -1. }, { 14., 90., 7.5 }) : box({ 0., 0., -1. }, { 40., 40., 7.5 });
+    Linked p;
+    p.cut(p.add("l_a", "part.stl", old), 20.);
+    REQUIRE(p.project.recorded.can_refresh);
+    const double was = p.volume();
+    if (!another) {
+        const auto shift = CR::frame_shift(old, now);
+        REQUIRE(shift);
+        CHECK(CR::source_fit(moved(old, *shift), now) < CR::Options().min_fit);
+        CHECK(CR::source_fit(old, now) > CR::Options().min_fit);
+    }
+    const auto r = p.run({ p.update("l_a", "part.stl", now) }, { CR::WhenMoved::Ask, unsure });
+    REQUIRE(r.size() == 1);
+    INFO("status " << int(r[0].status) << " code " << r[0].code << " decision " << r[0].decision << " " << r[0].message);
+    CHECK(r[0].status != LinkStatus::Updated);
+    CHECK(p.volume() == Approx(was)); // and that is how it stays after "No"
+    CHECK(p.changed.empty());
+    if (!another) {
+        CHECK(r[0].status == LinkStatus::NeedsDecision);
+        CHECK(r[0].decision == "moved");
+    }
+}
+
 TEST_CASE("Pieces of the linked part that were cut together with another part are named when others are updated", "[recut][links][names][not_this]")
 {
     // The linked part twice, both cut: alone, and in one object with a part that is another one.
