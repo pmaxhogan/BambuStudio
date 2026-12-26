@@ -104,7 +104,9 @@ struct SameFile
                     if (const auto it = used.paths.find(recipe.journal.solids[input.solid].file); it != used.paths.end())
                         CR::remember_path(memory, recipe.journal, { input.solid }, it->second);
     }
-    std::vector<ModelObject *> cut(ModelObject *object, bool across = false)
+    // How a cut is recorded: so that it can be repeated, or not.
+    enum class Record { Full, Contour, Different };
+    std::vector<ModelObject *> cut(ModelObject *object, bool across = false, Record how = Record::Full)
     {
         CR::CutCall call;
         call.C          = plane_at(Vec3d(0., 0., 1.), rotation_to(across ? Vec3d::UnitY() : Vec3d::UnitX()));
@@ -113,6 +115,9 @@ struct SameFile
         ModelObjectPtrs live;
         for (const ModelObject *r : tool.perform_with_plane())
             live.push_back(model.add_object(*r));
+        if (how != Record::Full)
+            call.C = plane_at(Vec3d(2., 0., 1.), rotation_to(Vec3d::UnitX())); // not where the pieces were made
+        call.by_contour = how == Record::Contour;
         const CR::CutSources   used   = sources(*object);
         const size_t           first  = recipe.journal.ops.size();
         const CR::RecordResult result = CR::record_cut(recipe, *object, call, live, used.files);
@@ -285,12 +290,35 @@ TEST_CASE("A linked part that is cut after an update gets the new shape, also be
     }
     auto was = p.volumes();
     CHECK(p.update(part(38., 22.)).status == LinkStatus::Updated);
-    CHECK_THAT(p.changed(was), Catch::StartsWith("1:1/1 2:1/1 ") && Catch::EndsWith(" X:0/2"));
+    // The record has "B" under the name of the link's file. That the link calls it another part is only kept.
+    CHECK(p.changed(was) == "1:1/1 2:1/1 B:2/2 X:0/2");
     p.cut(p.one);
     REQUIRE(p.recorded);
     was = p.volumes();
     CHECK(p.update(part(37., 23.)).status == LinkStatus::Updated);
-    CHECK_THAT(p.changed(was), Catch::StartsWith("1:2/2 2:1/1 ") && Catch::EndsWith(" X:0/2"));
+    CHECK(p.changed(was) == "1:2/2 2:1/1 B:2/2 X:0/2");
+}
+
+TEST_CASE("A cut of another a.stl that cannot be repeated does not stop the update of a link that was cut before", "[recut][links][same_file][contour]")
+{
+    const auto how        = GENERATE(SameFile::Record::Contour, SameFile::Record::Different);
+    const bool same_shape = GENERATE(false, true);
+    INFO("by contour " << (how == SameFile::Record::Contour) << ", same shape " << same_shape);
+    const auto  shape = same_shape ? part(40.) : part(45., 18.);
+    WithAnother p;
+    p.remove('B');
+    p.write("other/a.stl", shape);
+    ModelObject *x = p.add('X', "other/a.stl", shape);
+    p.cut(p.one);
+    REQUIRE(p.recorded);
+    p.cut(x, false, how);
+    REQUIRE_FALSE(p.recorded);
+    CHECK_FALSE(p.one_name());
+    const auto           was = p.volumes();
+    const CR::LinkResult r   = p.update(part(38., 22.));
+    INFO(r.code << " " << r.message);
+    CHECK(r.status == LinkStatus::Updated);
+    CHECK(p.changed(was) == "1:2/2 2:1/1 X:0/2");
 }
 
 TEST_CASE("A part with another shape stays when the linked one has a new guid and another part of that name is cut", "[recut][links][same_file]")
@@ -306,7 +334,9 @@ TEST_CASE("A part with another shape stays when the linked one has a new guid an
     const auto           was = p.volumes();
     const CR::LinkResult r   = p.update(block(38., 22.));
     INFO(r.code << " " << r.message);
-    CHECK_THAT(p.changed(was), Catch::Contains("C:0/1"));
+    CHECK(r.status == LinkStatus::Updated);
+    // The pieces of "B" are what the project knows of this file. The whole parts of its name stay, and a warning names them.
+    CHECK(p.changed(was) == "1:0/1 B:2/2 C:0/1");
     CHECK(r.warnings.size() > 0);
 }
 
