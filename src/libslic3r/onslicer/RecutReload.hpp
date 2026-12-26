@@ -97,6 +97,9 @@ struct PiecesFound
 };
 // Measures each volume once.
 PiecesFound find_pieces(const Journal &journal, const std::vector<const ModelVolume *> &volumes);
+// Known to the record, also when it was changed or cannot be told from another one. After "split to objects" only the
+// parts without this need record_split().
+bool        is_recorded(const Journal &journal, const ModelVolume &volume);
 
 // ---- Pieces without a record ---------------------------------------------------------------
 

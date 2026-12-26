@@ -273,6 +273,8 @@ PiecesFound find_pieces(const Journal &journal, const std::vector<const ModelVol
     return out;
 }
 
+bool is_recorded(const Journal &journal, const ModelVolume &volume) { return !find_pieces(journal, { &volume }).volumes.empty(); }
+
 // ---- Pieces without a record ---------------------------------------------------------------
 
 static bool is_from_file(const ModelVolume &volume)

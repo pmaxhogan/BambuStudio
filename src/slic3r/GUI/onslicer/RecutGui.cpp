@@ -579,9 +579,6 @@ SplitRecorder::~SplitRecorder()
         s_told = m_object->id();
 }
 
-// Known to the record, also when it was changed or cannot be told from another one.
-static bool is_piece(const Recut::Journal &journal, const ModelVolume &volume) { return !Recut::find_pieces(journal, { &volume }).volumes.empty(); }
-
 void record_split_objects(Plater &plater, const ModelObject &before, const ModelObjectPtrs &pieces)
 {
     recording(plater, "the record of a split to objects", [&] {
@@ -596,7 +593,7 @@ void record_split_objects(Plater &plater, const ModelObject &before, const Model
             return;
         // A recorded piece keeps its guid, so there is nothing to add for it.
         const Recut::Journal *journal = journal_of(plater.model());
-        if (journal && std::all_of(volumes.begin(), volumes.end(), [&](const ModelVolume *v) { return is_piece(*journal, *v); }))
+        if (journal && std::all_of(volumes.begin(), volumes.end(), [&](const ModelVolume *v) { return Recut::is_recorded(*journal, *v); }))
             return;
         std::vector<Made> made;
         if (parts.size() == 1)
@@ -605,7 +602,7 @@ void record_split_objects(Plater &plater, const ModelObject &before, const Model
             for (size_t i = 0; i < parts.size(); ++i)
                 made.push_back({ { parts[i] }, { volumes[i] } });
         record_step(plater, "split", before, made, [&](Recut::Recipe &recipe, const Recut::SourceFiles &files, const Made &m) -> std::optional<Recut::RecordResult> {
-            if (parts.size() > 1 && is_piece(recipe.journal, *m.pieces.front()))
+            if (parts.size() > 1 && Recut::is_recorded(recipe.journal, *m.pieces.front()))
                 return {};
             return Recut::record_split(recipe, *m.from.front(), m.pieces, files, refresh_options());
         });
