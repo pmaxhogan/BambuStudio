@@ -521,6 +521,26 @@ TEST_CASE("The pieces of a cut that was not recorded can still be found in their
         CHECK(CR::adopt_old_pieces(app.model, app.recipe, { pieces[0] }, path, *CR::read_source(path)).found.size() == 2);
 }
 
+TEST_CASE("Only solid parts take over the file name of the project", "[reload][old]")
+{
+    Folder            dir;
+    App               app;
+    const std::string path   = dir.write("part.stl", block(40.));
+    ModelObject *     object = app.import(path);
+    object->volumes[0]->source.input_file = "/somewhere/plate.3mf";
+    for (const ModelVolumeType type : { ModelVolumeType::MODEL_PART, ModelVolumeType::PARAMETER_MODIFIER, ModelVolumeType::NEGATIVE_VOLUME, ModelVolumeType::SUPPORT_BLOCKER, ModelVolumeType::SUPPORT_ENFORCER }) {
+        ModelVolume *v = object->add_volume(TriangleMesh(box({ 0., 0., 0. }, { 5., 5., 5. })), type);
+        v->source      = {};
+    }
+    Model              copy;
+    const ModelObject &before = *copy.add_object(*object);
+    CR::keep_origin(before, object->volumes);
+    for (const ModelVolume *v : object->volumes) {
+        INFO("type " << int(v->type()));
+        CHECK(v->source.input_file == (v->type() == ModelVolumeType::MODEL_PART ? "/somewhere/plate.3mf" : ""));
+    }
+}
+
 TEST_CASE("Old parts of a split, and an old part that was never cut", "[reload][old][split]")
 {
     Folder            dir;
