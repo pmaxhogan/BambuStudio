@@ -189,6 +189,22 @@ git push origin v02.09.02.62^{commit}:refs/heads/sync-test
 gh workflow run onslicer-sync-upstream.yml -f target=sync-test -f tag=v02.09.02.65 -f checks=pretend-pass
 ```
 
+## Main color
+
+The fork's main color is one line in `onslicer/theme/colors.txt`. No upstream `.cpp` file is changed for it:
+the build runs `onslicer_recolor` (onslicer/theme) over src/slic3r/GUI and compiles the copies, which it writes to
+`<build>/onslicer/themed`. Errors, debug information and crash reports name the original file and line. The
+package gets copies of the pictures (SVG) and web pages in the same way. PNG and GIF files stay as they are.
+
+- `colors.txt` says what becomes of each upstream green; `keep.txt` names the places where a green stays, because it
+  means a filament, a printer, somebody's logo, or that something went well.
+- Only the look of the app changes. The rule does not touch libslic3r, profiles, or anything that is saved.
+- A new upstream file is covered without any work. A shade that `colors.txt` does not know fails the test
+  `onslicer_theme_check` with file and line: add one line to `colors.txt`, or an exception to `keep.txt`.
+- A green in a header fails the test too. Include `onslicer/ThemeColors.hpp` there, use the name of the color, and
+  add a row to HOOKS.md.
+- An app that runs from the build folder uses `resources/` itself, so its pictures and web pages are still green.
+
 ## Building locally
 
 macOS arm64 (Xcode, CMake 3.31, `brew install ninja automake texinfo nasm yasm`):
