@@ -336,7 +336,7 @@ TEST_CASE("A flat part that moved and got longer is asked about", "[recut][moved
 TEST_CASE("A flat part that got thicker on both sides is asked about and not taken for another one", "[recut][moved][flat]")
 {
     // Known by its file only, so that another part is refused.
-    for (const Vec3d &size : { Vec3d(40., 40., 6.5), Vec3d(40., 30., 20.) }) {
+    for (const Vec3d &size : { Vec3d(40., 40., 6.5), Vec3d(60., 40., 5.), Vec3d(40., 30., 20.) }) {
         INFO(size.transpose());
         const auto   plate  = [&size](double more) { return box({ 0., 0., -more }, { size.x(), size.y(), size.z() + more }); };
         Project      project;
