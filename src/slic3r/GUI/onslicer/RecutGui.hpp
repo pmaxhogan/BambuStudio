@@ -62,10 +62,11 @@ public:
     explicit PartsReplaced(Plater &plater);
     ~PartsReplaced();
     PartsReplaced(const PartsReplaced &) = delete;
+    void parts_changed(); // volumes were added or deleted meanwhile: links follow from here
 
 private:
     Plater &            m_plater;
-    Recut::PartsInPlace m_parts;
+    Recut::PartsInPlace m_parts, m_linked; // for the plates, for the links
 };
 
 // Plater::priv::reload_from_disk(). Cuts the new file again for all pieces that come from the files of the selected
