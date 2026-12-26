@@ -108,6 +108,14 @@ def about():
     return svg(562, 238, [bar(0, 0, 562, 238, 0, MAIN)] + mark + name(197, 134, 0.93))
 
 
+def nothing_yet():
+    """The place of a print's picture while there is none: a part on a plate, in gray."""
+    gray = lambda points: f'<path d="M{"L".join(points.split(","))}Z" fill="#ACACAC"/>'
+    return svg(1000, 1000, [bar(0, 0, 1000, 1000, 0, "#EEEEEE"),
+                            gray("500 330,602 382,500 434,398 382"), gray("390 400,492 452,492 568,390 516"),
+                            gray("610 400,508 452,508 568,610 516"), bar(340, 600, 320, 18, 9, "#ACACAC")])
+
+
 def pixels(text, width, height=None):
     data = resvg_py.svg_to_bytes(svg_string=text, width=width, height=height or width)
     return Image.open(io.BytesIO(bytes(data))).convert("RGBA")
@@ -197,6 +205,8 @@ def files():
         "web/image/logo.png": png(picture(154)),
         "web/image/logo2.png": png(on_white),
         "web/filament_create/img/logo.svg": svg(14, 22, fitted(PLAIN_SMALL, 14, 22, MAIN)),
+        # Not the mark: it would say nothing about the print.
+        "images/monitor_placeholder.svg": nothing_yet(),
     }
 
 
