@@ -7,6 +7,7 @@
 #include "onslicer/Verify.hpp"
 
 #include <boost/algorithm/string/replace.hpp>
+#include <boost/process/environment.hpp>
 #include <chrono>
 #include <ctime>
 #include <thread>
@@ -193,6 +194,33 @@ TEST_CASE("A process of another user has not opened the project", "[onslicer][sa
 #endif
     write_file(session + "/origin.txt", project);
     CHECK(open_in(project, { folder.file("tmp") }).empty());
+}
+
+TEST_CASE("Which process a lock file belongs to", "[onslicer][safety]")
+{
+    const std::time_t now = 1000000, uptime = 5000, hour = 3600;
+    const auto        asked   = [](std::time_t started) { return LockProcess{ true, true, started, "" }; };
+    const auto        refused = [](const std::string &name) { return LockProcess{ true, false, 0, name }; };
+    CHECK_FALSE(wrote_lock({}, now, now, uptime));
+
+    CHECK(wrote_lock(asked(now - 100), now - 90, now, uptime));
+    CHECK_FALSE(wrote_lock(asked(now - 80), now - 90, now, uptime)); // it got the number later
+    CHECK(wrote_lock(asked(0), now - 90, now, uptime));
+    CHECK(wrote_lock(asked(now - 100), std::nullopt, now, uptime));
+    // The clock was set forward by an hour after the project was opened, ten minutes after the start of the computer.
+    CHECK(wrote_lock(asked(now - hour - 1000), now - hour - 990, now, 1600));
+
+    // One that does not answer. What is older than the start of the computer is not from a process that still runs.
+    CHECK_FALSE(wrote_lock(refused("bambu-studio.exe"), now - uptime - 100, now, uptime));
+    CHECK(wrote_lock(refused("bambu-studio.exe"), now - 90, now, uptime));
+    CHECK(wrote_lock(refused("Onslicer.exe"), now - 90, now, uptime));
+    CHECK(wrote_lock(refused(""), now - 90, now, uptime)); // nobody knows
+    CHECK_FALSE(wrote_lock(refused("csrss.exe"), now - 90, now, uptime));
+#ifdef _WIN32
+    CHECK_THAT(program_name(long(boost::this_process::get_id())), Catch::Contains("onslicer_project_tests"));
+    CHECK(program_name(4) == "System");
+    CHECK(program_name(3).empty()); // numbers are multiples of 4
+#endif
 }
 
 TEST_CASE("Files that would use up the memory are refused", "[onslicer][safety]")

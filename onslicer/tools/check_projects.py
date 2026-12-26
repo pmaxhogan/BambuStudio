@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks `onslicer-cli update`, `create` and `strip` on real projects, which stay on this computer.
 
-  ONSLICER_CORPUS=<folder>[:<folder>...] check_projects.py --tool <onslicer-cli> --work <dir> [--official <app binary>]
+  ONSLICER_CORPUS=<folder>[:<folder>...] check_projects.py --tool <onslicer-cli> --work <dir> [--official <binary in a copy of the app>]
 
 Every distinct uncut mesh of every project gets a new mesh file, in three ways:
   same   the mesh that it has already. The result must mean the same in every detail.
@@ -15,7 +15,8 @@ Every distinct uncut mesh of every project gets a new mesh file, in three ways:
          wrong half when the project does not say where the part was ("center-from-geometry").
 Needs numpy: uv run --with numpy onslicer/tools/check_projects.py ...
 The results are read by fidelity.py, which shares no code with the tool. With --official the app itself also loads
-each result, without a window, with its own settings folder and a time limit.
+each result, without a window, with its own settings folder and a time limit. It has to be a copy: an installed app is
+never used for tests.
 """
 import argparse, collections, concurrent.futures, glob, hashlib, json, os, struct, subprocess, sys, zipfile
 import numpy as np
@@ -254,6 +255,8 @@ def main():
     unknown = set(args.modes.split(",")) - set(MODES.split(","))
     if unknown:
         parser.error("no such mode: " + ", ".join(sorted(unknown)))
+    if args.official and os.path.realpath(args.official).startswith("/Applications/"):
+        parser.error("--official takes a copy of the app, not the installed one")
     jobs, seen = [], set()
     for folder in filter(None, os.environ.get("ONSLICER_CORPUS", "").split(os.pathsep)):
         for path in sorted(glob.glob(os.path.join(folder, "**", "*.3mf"), recursive=True)):

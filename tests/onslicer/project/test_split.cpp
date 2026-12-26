@@ -1,5 +1,6 @@
 // Parts that the app split into their bodies, and that the record knows. Each one follows its own body of the file.
 #include "app_project.hpp"
+#include "libslic3r/onslicer/RecutReload.hpp"
 #include "cli.hpp"
 
 #include "onslicer/CutRefresh.hpp"
@@ -149,6 +150,62 @@ TEST_CASE("A split part that moved in its file is no question", "[onslicer][spli
     REQUIRE(result["status"] == "written"); // there is no plane whose place could be in doubt
     CHECK(finding_at(result, "cut-part-moved", "info"));
     CHECK(same_box(boxes(project)[1], before[1]));
+}
+
+TEST_CASE("A split part that moved in its file and got longer at one end stays where it is", "[onslicer][split]")
+{
+    // Towers on a base, and a small block next to them; all of it moved.
+    const auto file = [](float dx, float longer) {
+        indexed_triangle_set towers = block(Vec3f(dx - longer, 0, 0), Vec3f(40 + dx, 40, 5));
+        for (int i = 0; i < 9; ++i) {
+            const Vec3f low(dx + 2.f + 13.f * float(i % 3), 2.f + 13.f * float(i / 3), 5);
+            its_merge(towers, block(low, low + Vec3f(10, 10, 20)));
+        }
+        return all_of({ towers, block(Vec3f(4 + dx, 60, 0), Vec3f(31 + dx, 75, 8)) });
+    };
+    const float              longer = GENERATE(0.f, 1.f, 2.2f);
+    const Folder             folder;
+    const std::string        project = make_split_project(folder, How::Parts, File, file(0, 0)), out = folder.file("out.3mf");
+    const auto               before  = boxes(project);
+    std::vector<std::string> args    = { "update", project, "--output", out };
+    for (const auto &replacement : by_guid(project, folder.stl(File, file(4, longer))).replacements)
+        args.insert(args.end(), { "--part", replacement.part + "=" + replacement.mesh_file });
+    const Run result = run(args, folder);
+    INFO("longer by " << longer);
+    INFO(result.json.dump(1));
+    CHECK(result.code == 0);
+    REQUIRE(result.json["status"] == "written");
+    const auto after = boxes(out);
+    REQUIRE(after.size() == before.size());
+    for (size_t i = 0; i < after.size(); ++i) {
+        INFO("part " << i);
+        CHECK(after[i].max.x() == Approx(before[i].max.x()).margin(1e-3));
+        CHECK(after[i].min.x() == Approx(before[i].min.x() - (before[i].size().z() < 5.5 ? longer : 0.f)).margin(1e-3));
+    }
+}
+
+TEST_CASE("A split part that got thicker on both sides keeps its middle", "[onslicer][split]")
+{
+    const Folder      folder;
+    const std::string project = make_split_project(folder, How::Parts);
+    const auto        before  = boxes(project);
+    const bool        all     = GENERATE(true, false); // the parts of the file, or one of them
+    const auto        thicker = [](indexed_triangle_set its) {
+        const float middle = float(bounding_box(its).center().x());
+        for (stl_vertex &v : its.vertices)
+            v.x() += v.x() < middle ? -1.f : 1.f;
+        return its;
+    };
+    const Json result = update(project, by_guid(project, folder.stl(File, all_of({ thicker(tall()), all ? thicker(flat()) : flat(), all ? thicker(small()) : small() }))));
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written"); // and no question
+    const auto after = boxes(project);
+    REQUIRE(after.size() == 3);
+    for (size_t i = 0; i < after.size(); ++i) {
+        const double by = all || i == 0 ? 1. : 0.;
+        CHECK(after[i].min.x() == Approx(before[i].min.x() - by).margin(1e-3));
+        CHECK(after[i].max.x() == Approx(before[i].max.x() + by).margin(1e-3));
+    }
 }
 
 TEST_CASE("A part whose body is gone stays as it is, with a warning", "[onslicer][split]")
@@ -505,7 +562,8 @@ TEST_CASE("Copies of a part from a split without a record follow, too", "[onslic
     }
     const auto all_guids = [&path] {
         std::vector<std::string> out;
-        for (const Object &o : Project(path).objects())
+        const Project            project(path);
+        for (const Object &o : project.objects())
             for (const Part &part : o.parts)
                 out.push_back(part.uuid);
         return out;
@@ -600,7 +658,7 @@ TEST_CASE("Equal bodies of a split without a record are told apart by their plac
     REQUIRE((left != nullptr) == (how == "nothing"));
     if (left) {
         CHECK((*left)["reason"] == "equal-bodies");
-        CHECK((*left)["text"] == "the part was split off from its mesh file, which has several equal bodies, and nothing says which one it is, so it was not updated");
+        CHECK((*left)["text"] == "the part was split off from its mesh file, which has several equal bodies, and nothing says which one it is, so it was not updated; delete it and split the updated part again, or leave it as it is");
         CHECK(same_box(after[2], before[2]));
         // Somebody who asks for these parts by name gets an answer and no guess.
         const Json named = update(save(project.model, folder.file("named.3mf")), [&] {
@@ -656,12 +714,14 @@ TEST_CASE("Whether a new body is one that is gone is a question", "[onslicer][sp
     by_level.policy.apply("unsure", "ask");
     by_level.policy.apply("levels.cut-body-replaced", "warn");
     const Json level    = update(project, by_level);
+    by_level.policy.apply("levels.cut-body-replaced", "info");
+    const Json quiet    = update(project, by_level); // nobody has confirmed it, so somebody has to hear of it
     const Json answered = update(project, options);
     INFO(answered.dump(1));
     if (likely) {
         CHECK(answered["status"] == "written");
         CHECK(level["status"] == "planned");
-        for (const Json &result : { answered, level }) {
+        for (const Json &result : { answered, level, quiet }) {
             const Json *paired = finding_at(result, "cut-body-replaced", "warn");
             REQUIRE(paired);
             CHECK((*paired)["answered"] == false); // only a person makes it true
@@ -1041,6 +1101,175 @@ TEST_CASE("Make split projects", "[.kit]")
     }
 }
 
+TEST_CASE("A piece that an update leaves behind stays noted in its link", "[onslicer][split][links]")
+{
+    // The whole part, and one of its two equal bodies that was split off from a copy. Its number says nothing.
+    const auto        both   = [](float height) { return all_of({ RT::box({ 0., 0., 0. }, { 20., 12., height }), RT::box({ 40., 0., 0. }, { 60., 12., height }) }); };
+    const Folder      folder;
+    const auto        make_it = [&](const std::string &name, bool piece, const std::string &links) {
+        std::vector<FixtureObject> objects{ { "whole", { { File, both(8.f) } }, { place({ 60, 60, 4 }) } } };
+        if (piece)
+            objects.push_back({ "part.stl_7", { { "part.stl_7", RT::box({ 0., 0., 0. }, { 20., 12., 8. }), Transform3d::Identity(), "normal_part", "", -1, false } }, { place({ 60, 150, 4 }) } });
+        std::map<std::string, std::string> extra{ { LinkDataEntry, links }, { "Auxiliaries/Onshape/src/l_0.stl", read_file(folder.stl("l_0.stl", both(8.f), "kept")) } };
+        return make_project(folder, name, objects, extra);
+    };
+    Json links                                = Json::parse(links_of({ File }, "e:1"));
+    links["links"][0]["applied"]["src_entry"] = "Auxiliaries/Onshape/src/l_0.stl";
+    const std::string path                    = make_it("p.3mf", true, links.dump());
+    const Project     was(path);
+    const std::string whole = was.objects()[0].parts[0].uuid, piece = was.objects()[1].parts[0].uuid;
+    const Json        noted = Json::array({ Json{ { "guid", piece }, { "name", "part.stl_7" } } });
+    const auto        link  = [](const std::string &project) { return Json::parse(Project(project).zip().read(LinkDataEntry))["links"][0]; };
+    CHECK(inspect(path, {})["links"][0]["left"].empty());
+
+    const bool    by_guid = GENERATE(true, false); // as programs do it, which name only the parts that can follow
+    UpdateOptions options;
+    options.replacements = { { folder.stl(File, both(10.f)), by_guid ? "guid:" + whole : "" } };
+    for (const char *revision : { "e:2", "e:3" }) {
+        Json data                          = links;
+        data["links"][0]["applied"]["sig"] = revision;
+        options.extras.link_data           = data.dump(); // knows nothing of the note
+        if (const char *const keep = std::getenv("ONSLICER_KEEP"); keep && by_guid && revision == std::string("e:2")) { // sample/piece-noted
+            const std::string dir = std::string(keep) + "/piece-noted/";
+            boost::filesystem::create_directories(dir + "new");
+            write_file(dir + "piece-noted.3mf", read_file(path));
+            write_file(dir + "new/" + File, read_file(options.replacements[0].mesh_file));
+            write_file(dir + "new/link.json", data.dump());
+        }
+        const Json result                  = update(path, options);
+        INFO(result.dump(1));
+        CHECK(result["status"] == "written");
+        const Json *left = finding_at(result, "split-part-left", "warn");
+        REQUIRE(left);
+        CHECK((*left)["name"] == "part.stl_7");
+        CHECK((*left)["text"].get<std::string>().find("; delete it and split the updated part again, or leave it as it is") != std::string::npos);
+        CHECK(link(path)["applied"]["sig"] == revision);
+        CHECK(link(path)["bind"]["left"] == noted);
+        const Json seen = inspect(path, {});
+        CHECK(seen["links"][0]["left"] == Json::array({ Json{ { "object_id", was.objects()[1].id }, { "part", 0 } } }));
+    }
+
+    // The note goes away with the piece.
+    const std::string without = make_it("q.3mf", false, Json{ { "schema", "onslicer.link/1" }, { "project_id", "p_1" }, { "links", { link(path) } } }.dump());
+    CHECK(inspect(without, {})["links"][0]["left"].empty());
+    options.replacements[0].part = {};
+    options.extras.link_data.clear();
+    REQUIRE(update(without, options)["status"] == "written");
+    CHECK_FALSE(link(without)["bind"].contains("left"));
+}
+
+TEST_CASE("The sample project with a piece that is left behind", "[onslicer][split][links]")
+{
+    const Folder      folder;
+    const std::string dir = std::string(ONSLICER_SAMPLE_DIR) + "/piece-noted/", path = folder.file("p.3mf");
+    write_file(path, read_file(dir + "piece-noted.3mf"));
+    UpdateOptions options;
+    options.replacements     = { { dir + "new/part.stl", "guid:" + Project(path).objects()[0].parts[0].uuid } };
+    options.extras.link_data = read_file(dir + "new/link.json");
+    REQUIRE(update(path, options)["status"] == "written");
+    CHECK(inspect(path, {})["links"][0]["left"] == Json::array({ Json{ { "object_id", Project(path).objects()[1].id }, { "part", 0 } } }));
+}
+
+TEST_CASE("The note about a piece that was left behind stays when the app updates the link", "[onslicer][split][links]")
+{
+    const auto   both = [](float height) { return all_of({ RT::box({ 0., 0., 0. }, { 20., 12., height }), RT::box({ 40., 0., 0. }, { 60., 12., height }) }); };
+    const Folder folder;
+    // Under its old name the app would ask for the file that it is from before it updates the link.
+    const Json   note                         = Json::array({ Json{ { "guid", "guid-renamed-0" }, { "name", "part.stl_7" } } });
+    Json         links                        = Json::parse(links_of({ File }, "e:2"));
+    links["links"][0]["applied"]["src_entry"] = "Auxiliaries/Onshape/src/l_0.stl";
+    links["links"][0]["bind"]                 = { { "guids", { "guid-whole-0" } }, { "pieces", Json::array() }, { "left", note } };
+    std::vector<FixtureObject> objects{ { "whole", { { File, both(8.f) } }, { place({ 60, 60, 4 }) } } };
+    objects.push_back({ "renamed", { { "renamed", RT::box({ 0., 0., 0. }, { 20., 12., 7. }), Transform3d::Identity(), "normal_part", "", -1, false } }, { place({ 60, 150, 4 }) } });
+    const std::string path  = make_project(folder, "p.3mf", objects, { { LinkDataEntry, links.dump() }, { "Auxiliaries/Onshape/src/l_0.stl", read_file(folder.stl("l_0.stl", both(8.f), "kept")) } });
+    REQUIRE(inspect(path, {})["links"][0]["left"].size() == 1);
+    Json entry = Json::parse(links_of({ File }, "e:3"))["links"][0]; // the page does not know of the note
+    if (GENERATE(true, false))
+        entry["bind"] = { { "guids", { "guid-whole-0" } }, { "pieces", Json::array() } };
+    const std::string saved = folder.file("app.3mf");
+    const auto        app   = update_in_app(path, folder.stl(File, both(10.f)), saved, GENERATE(true, false) ? entry.dump() : "");
+    INFO(app.message);
+    REQUIRE(app.status == Recut::LinkStatus::Updated);
+    CHECK(Json::parse(Project(saved).zip().read(LinkDataEntry))["links"][0]["bind"]["left"] == note);
+    CHECK(inspect(saved, {})["links"][0]["left"].size() == 1);
+}
+
+TEST_CASE("The halves of a piece that was left behind are named by the next update", "[onslicer][split][links]")
+{
+    // The app gives them new guids at the cut, so the note says nothing about them until then.
+    const auto       both = [](float height) { return all_of({ RT::box({ 0., 0., 0. }, { 20., 12., height }), RT::box({ 40., 0., 0. }, { 60., 12., height }) }); };
+    const Folder     folder;
+    const TempFolder scratch;
+    set_temporary_dir(scratch.path());
+    Json links                                = Json::parse(links_of({ File }, "e:1"));
+    links["links"][0]["applied"]["src_entry"] = "Auxiliaries/Onshape/src/l_0.stl";
+    std::vector<FixtureObject> objects{ { "whole", { { File, both(8.f) } }, { place({ 60, 60, 4 }) } } };
+    objects.push_back({ "part.stl_7", { { "part.stl_7", RT::box({ 0., 0., 0. }, { 20., 12., 8. }), Transform3d::Identity(), "normal_part", "", -1, false } }, { place({ 60, 150, 4 }) } });
+    const std::string path  = make_project(folder, "p.3mf", objects, { { LinkDataEntry, links.dump() }, { "Auxiliaries/Onshape/src/l_0.stl", read_file(folder.stl("l_0.stl", both(8.f), "kept")) } });
+    const std::string whole = "guid:" + Project(path).objects()[0].parts[0].uuid;
+    UpdateOptions options;
+    options.replacements = { { folder.stl(File, both(10.f)), whole } };
+    REQUIRE(finding(update(path, options), "split-part-left"));
+    REQUIRE(inspect(path, {})["links"][0]["left"].size() == 1);
+
+    const std::string saved = folder.file("cut.3mf");
+    {
+        LoadedProject  app(path);
+        ModelObject   *object = app.model.objects[1];
+        Recut::CutCall call;
+        call.C          = RT::plane_at(object->instance_bounding_box(0, true).center(), RT::rotation_to(Vec3d::UnitX()));
+        call.attributes = RT::Attrs(RT::Attr::KeepUpper) | RT::Attr::KeepLower;
+        const Recut::CutSources sources = Recut::sources_at_cut(*object);
+        Cut                     cut(object, call.instance, call.C, call.attributes);
+        cut.set_offset_for_two_part = true;
+        ModelObjectPtrs halves;
+        for (const ModelObject *half : cut.perform_with_plane())
+            halves.push_back(app.model.add_object(*half));
+        Recut::Recipe recipe;
+        CHECK_FALSE(Recut::record_cut(recipe, *object, call, halves, sources.files).can_refresh); // nothing says which file it is from
+        app.model.delete_object(size_t(1));
+        save(app.model, saved);
+    }
+    CHECK(inspect(saved, {})["links"][0]["left"].empty());
+
+    options.replacements = { { folder.stl(File, both(12.f)), GENERATE(true, false) ? whole : "" } };
+    const Json result    = update(saved, options);
+    INFO(result.dump(1));
+    CHECK(result["status"] == "written");
+    CHECK(std::count_if(result["findings"].begin(), result["findings"].end(), [](const Json &f) { return f["code"] == "split-part-left"; }) == 2);
+    CHECK(inspect(saved, {})["links"][0]["left"].size() == 2);
+}
+
+TEST_CASE("Old pieces of a cut are not taken for new ones when the project has the new mesh file already", "[onslicer][split][cuts][links]")
+{
+    // Version 5 could leave such a project behind.
+    const auto       hook = [](double z) { return RT::operator+(RT::box({ 0., 0., 0. }, { 40., 20., 10. }), RT::box({ 4., 4., 5. }, { 12., 12., z })); };
+    const Folder     folder;
+    const TempFolder scratch;
+    set_temporary_dir(scratch.path());
+    RT::Project  project;
+    ModelObject *object           = project.import(File, { hook(30.) });
+    object->volumes.front()->name = File;
+    object->instances.front()->set_offset(Vec3d(60., 60., 15.));
+    Recut::CutCall call;
+    call.C          = RT::plane_at(object->instance_bounding_box(0, true).center() + Vec3d(0., 0., 2.), Transform3d::Identity());
+    call.attributes = RT::Attrs(RT::Attr::KeepUpper) | RT::Attr::KeepLower;
+    int op          = -1;
+    project.cut(object, call, op);
+    const std::string path = save(project.model, folder.file("p.3mf"));
+    const std::string now  = folder.stl(File, hook(36.));
+    add_link(path, File, now);
+    const auto    before = contents(path);
+    UpdateOptions options;
+    options.replacements = { { now, GENERATE(true, false) ? "guid:" + Project(path).objects()[0].parts[0].uuid : "" } };
+    options.policy.apply("unsure", GENERATE("ask", "skip", "apply"));
+    const Json result    = update(path, options);
+    INFO(result.dump(1));
+    CHECK(result["status"] == "refused");
+    CHECK(finding_at(result, "cut-part", "refuse"));
+    CHECK(contents(path) == before);
+}
+
 // To make sample/split.3mf, sample/split-not-recorded.3mf, sample/split-no-source.3mf and their mesh files again: set
 // ONSLICER_KEEP to the folder and run "[.sample]". The last two are as after a split in the official app, without a record.
 // The first of them has the mesh file inside, the other one only the link.
@@ -1101,6 +1330,30 @@ TEST_CASE("An old mesh file is asked for only when the project has none, and a w
         CHECK(result["status"] == (inside || right ? "planned" : "refused"));
         CHECK((finding_at(result, "old-mesh-differs", "refuse") != nullptr) == (!inside && !right));
     }
+}
+
+TEST_CASE("What a wrong old mesh file says about a part is forgotten when the project knows it", "[onslicer][split]")
+{
+    const Folder      folder;
+    const std::string project = folder.file("p.3mf"), dir = std::string(ONSLICER_SAMPLE_DIR) + "/split/";
+    write_file(project, read_file(std::string(ONSLICER_SAMPLE_DIR) + "/split-not-recorded.3mf"));
+    // The last part is in it twice, and nothing there tells which one it is.
+    const std::string wrong  = folder.stl(File, all_of({ small(), RT::moved(small(), { 60., 0., 0. }) }), "wrong"), stl = dir + "added/" + File;
+    UpdateOptions     options = by_guid(project, stl);
+    if (GENERATE(true, false)) {
+        INFO("by the name of the file");
+        options.replacements = { { stl, {} } };
+    }
+    options.dry_run     = true;
+    const Json expected = update(project, options);
+    REQUIRE(expected["status"] == "planned");
+    options.old_meshes  = { { wrong, {} } };
+    const Json result   = update(project, options);
+    INFO(result.dump(1));
+    CHECK(result["status"] == "planned");
+    CHECK_FALSE(finding(result, "split-part"));
+    CHECK_FALSE(finding(result, "split-part-left"));
+    CHECK(result["parts"].size() == expected["parts"].size());
 }
 
 TEST_CASE("The sample projects with a split get the new body", "[onslicer][split]")
@@ -1233,7 +1486,7 @@ TEST_CASE("The link of a piece that stays as it is keeps its version when anothe
     const auto hook = [](double x, double z = 30.) {
         return RT::moved(RT::operator+(RT::operator+(RT::box({ 0., 0., 0. }, { 20., 12., 6. }), RT::box({ 0., 0., 3. }, { 5., 8., z })), RT::box({ 3., 0., 20. }, { 9., 4., 24. })), { x, 0., 0. });
     };
-    const bool       linked = GENERATE(true, false), new_data = linked && GENERATE(true, false);
+    const bool       linked = GENERATE(true, false), new_data = GENERATE(true, false); // new data without links: the first one of the project
     INFO("with links " << linked << ", with new link data " << new_data);
     const Folder     folder;
     const TempFolder scratch;
@@ -1276,12 +1529,22 @@ TEST_CASE("The link of a piece that stays as it is keeps its version when anothe
     options.replacements = { { folder.stl("a.stl", all_of({ hook(0., 36.), hook(40., 36.) })), {} }, { folder.stl("b.stl", RT::operator+(RT::bracket(), RT::box({ 55., 8., 8. }, { 63., 18., 20. }))), {} } };
     if (new_data)
         options.extras.link_data = data("e:2").dump();
+    if (const char *const keep = std::getenv("ONSLICER_KEEP"); keep && linked && new_data) { // sample/piece-left
+        const std::string dir = std::string(keep) + "/piece-left/";
+        boost::filesystem::create_directories(dir + "new");
+        write_file(dir + "piece-left.3mf", read_file(path));
+        for (const Replacement &r : options.replacements)
+            write_file(dir + "new/" + boost::filesystem::path(r.mesh_file).filename().string(), read_file(r.mesh_file));
+        write_file(dir + "new/link.json", options.extras.link_data);
+    }
     const Json result = update(path, options);
     INFO(result.dump(1));
     REQUIRE(result["status"] == "written");
     REQUIRE(finding_at(result, "split-part-left", "warn"));
     CHECK((*finding(result, "split-part-left"))["name"] == "a.stl");
     CHECK(result["objects"].size() == 1);
+    const Json left = Json{ { "link", linked || new_data ? Json("l_a") : Json() }, { "mesh_file", "a.stl" }, { "reason", "split-part-left" }, { "readings", Json::array() }, { "replaced", Json::array() } };
+    CHECK(result["skipped"] == Json::array({ left }));
     const Project is(path);
     REQUIRE(is.zip().has(kept));
     CHECK(is.zip().read(kept) == old_a);
@@ -1290,15 +1553,142 @@ TEST_CASE("The link of a piece that stays as it is keeps its version when anothe
     for (const BoundingBoxf3 &b : before)
         same += std::any_of(after.begin(), after.end(), [&b](const BoundingBoxf3 &a) { return same_box(a, b); });
     CHECK(same >= 1);
-    if (!linked)
+    if (!linked && !new_data)
         return;
     const Json links = Json::parse(is.zip().read(LinkDataEntry))["links"];
     INFO(links.dump(1));
-    CHECK(links[0]["applied"]["sig"] == "e:1");
+    CHECK(links[0]["applied"]["sig"] == (linked ? Json("e:1") : Json()));
     CHECK(links[0]["applied"]["src_entry"] == kept);
     CHECK_FALSE(links[0]["applied"].contains("fp"));
     CHECK(links[1]["applied"].contains("fp"));
     CHECK(links[1]["applied"]["src_entry"] == "Auxiliaries/Onshape/src/l_b.stl");
     if (new_data)
         CHECK(links[1]["applied"]["sig"] == "e:2");
+}
+
+TEST_CASE("A piece that stays does not hold back the link of parts that have the new shape already", "[onslicer][split][cuts][links]")
+{
+    // From a.stl the project has a recorded part, and both halves of a body that is in the file twice. Nobody recorded that cut.
+    const auto hook = [](double x) {
+        return RT::moved(RT::operator+(RT::operator+(RT::box({ 0., 0., 0. }, { 20., 12., 6. }), RT::box({ 0., 0., 3. }, { 5., 8., 30. })), RT::box({ 3., 0., 20. }, { 9., 4., 24. })), { x, 0., 0. });
+    };
+    const auto        file_of = [&](double height) { return all_of({ tall(height), hook(100.), hook(140.) }); };
+    const std::string key     = GENERATE(as<std::string>{}, "a.stl", "l_a"); // both can be in the record
+    const bool        newer   = GENERATE(false, true);                       // the recorded part changes as well
+    INFO("recorded as " << key << ", the recorded part changes " << newer);
+    const Folder     folder;
+    const TempFolder scratch;
+    set_temporary_dir(scratch.path());
+    RT::Project  project;
+    ModelObject *object           = project.import("a.stl", { file_of(20.) });
+    object->name                  = "a.stl";
+    object->volumes.front()->name = "a.stl";
+    object->instances.front()->set_offset(Vec3d(60., 60., 20.));
+    project.files = { { key, file_of(20.) } };
+    project.split(object);
+    REQUIRE(project.recorded.can_refresh);
+    while (object->volumes.size() > 1)
+        object->delete_volume(object->volumes.size() - 1);
+    REQUIRE(Recut::save_recipe(project.model, project.recipe).ok); // before the cut
+    project.files.clear();
+    for (const auto &[name, mesh, x] : { std::make_tuple("a.stl", hook(0.), 200.), std::make_tuple("b.stl", RT::bracket(), 130.) }) {
+        ModelObject *other           = project.import(name, { mesh });
+        other->name                  = name;
+        other->volumes.front()->name = name;
+        other->instances.front()->set_offset(Vec3d(x, 160., 20.));
+    }
+    Recut::CutCall call;
+    ModelObject   *whole = project.model.objects[1];
+    call.C               = RT::plane_at(whole->instance_bounding_box(0, true).center() - Vec3d(0., 0., 4.), Transform3d::Identity());
+    call.attributes      = RT::Attrs(RT::Attr::KeepUpper) | RT::Attr::KeepLower;
+    int op               = -1;
+    project.cut(whole, call, op);
+    REQUIRE(project.model.objects.size() == 4);
+
+    const auto data = [](const std::string &version) {
+        Json out{ { "schema", "onslicer.link/1" }, { "project_id", "p_1" }, { "links", Json::array() } };
+        for (const char *id : { "a", "b" })
+            out["links"].push_back(Json{ { "id", std::string("l_") + id }, { "mesh_file", std::string(id) + ".stl" }, { "applied", { { "sig", version } } } });
+        return out;
+    };
+    const std::string kept = "Auxiliaries/Onshape/src/l_a.stl", old = folder.stl("a.stl", file_of(20.), "old");
+    ZipChanges        changes;
+    Json              links                    = data("e:1");
+    links["links"][0]["applied"]["src_entry"] = kept;
+    changes.add[kept]                          = read_file(old);
+    changes.add[LinkDataEntry]                 = links.dump();
+    const std::string path                     = folder.file("p.3mf");
+    rewrite_zip(ZipReader(save(project.model, folder.file("app.3mf"))), path, changes);
+    REQUIRE(read_cut_record(Project(path)).files.count(key));
+
+    UpdateOptions     options;
+    const std::string stl    = folder.stl("a.stl", file_of(newer ? 26. : 20.), "new");
+    options.replacements     = { { stl, {} }, { folder.stl("b.stl", RT::operator+(RT::bracket(), RT::box({ 55., 8., 8. }, { 63., 18., 20. }))), {} } };
+    options.extras.link_data = data("e:2").dump();
+    const Json result        = update(path, options);
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    REQUIRE(finding_at(result, "split-part-left", "warn"));
+    CHECK(result["skipped"].empty()); // the link has the new version
+    const Project is(path);
+    const Json    after = Json::parse(is.zip().read(LinkDataEntry))["links"];
+    INFO(after.dump(1));
+    CHECK(after[0]["applied"]["sig"] == "e:2");
+    CHECK(after[0]["applied"].contains("fp"));
+    CHECK(after[1]["applied"]["sig"] == "e:2");
+    REQUIRE(is.zip().has(kept));
+    CHECK(is.zip().read(kept) == read_file(stl));
+}
+
+TEST_CASE("The first link data of a project does not cost it the old mesh of a cut part", "[onslicer][split][cuts][links]")
+{
+    // a.stl was cut outside of Onslicer, and only its old mesh shows how. b.stl is an ordinary part.
+    const auto       longer = RT::operator+(RT::bracket(), RT::box({ 55., 8., 8. }, { 63., 18., 20. }));
+    const Folder     folder;
+    const TempFolder scratch;
+    set_temporary_dir(scratch.path());
+    RT::Project project;
+    for (const auto &[name, mesh, x] : { std::make_tuple("a.stl", RT::bracket(), 60.), std::make_tuple("b.stl", tall(), 200.) }) {
+        ModelObject *object           = project.import(name, { mesh });
+        object->name                  = name;
+        object->volumes.front()->name = name;
+        object->instances.front()->set_offset(Vec3d(x, 60., 20.));
+    }
+    ModelObject   *object = project.model.objects.front();
+    Recut::CutCall call;
+    call.C          = RT::plane_at(object->instance_bounding_box(0, true).center() - Vec3d(0., 0., 4.), Transform3d::Identity());
+    call.attributes = RT::Attrs(RT::Attr::KeepUpper) | RT::Attr::KeepLower;
+    int op          = -1;
+    project.cut(object, call, op);
+    REQUIRE(project.model.objects.size() == 3);
+    const std::string kept = GENERATE(as<std::string>{}, "a.stl", "A.STL"), old = folder.stl("a.stl", RT::bracket(), "old"), path = folder.file("p.3mf");
+    ZipChanges        changes;
+    changes.add["Auxiliaries/Onshape/src/" + kept] = read_file(old);
+    rewrite_zip(ZipReader(save(project.model, folder.file("app.3mf"))), path, changes);
+
+    Json data{ { "schema", "onslicer.link/1" }, { "project_id", "p_1" }, { "links", Json::array() } };
+    for (const char *id : { "a", "b" })
+        data["links"].push_back(Json{ { "id", std::string("l_") + id }, { "mesh_file", std::string(id) + ".stl" } });
+    UpdateOptions options;
+    options.replacements     = { { folder.stl("b.stl", tall(26.)), {} } };
+    options.old_meshes       = { { folder.stl("b.stl", tall(), "old"), {} } };
+    options.extras.link_data = data.dump();
+    const Json first         = update(path, options);
+    INFO(first.dump(1));
+    REQUIRE(first["status"] == "written");
+    Json links = Json::parse(Project(path).zip().read(LinkDataEntry))["links"];
+    INFO(links.dump(1));
+    CHECK(links[0]["applied"]["src_entry"] == "Auxiliaries/Onshape/src/" + kept);
+    CHECK(Project(path).zip().has("Auxiliaries/Onshape/src/" + kept));
+
+    // Now the cut part, and nobody gives its old mesh.
+    options                  = UpdateOptions();
+    options.replacements     = { { folder.stl("a.stl", longer), {} } };
+    const Json second        = update(path, options);
+    INFO(second.dump(1));
+    REQUIRE(second["status"] == "written");
+    CHECK(second["cuts"].size() == 1);
+    const Project is(path);
+    CHECK_FALSE(is.zip().has("Auxiliaries/Onshape/src/" + kept));
+    CHECK(is.zip().read("Auxiliaries/Onshape/src/l_a.stl") == read_file(options.replacements.front().mesh_file));
 }
