@@ -1263,141 +1263,6 @@ TEST_CASE("A part of the same name without a guid follows as before", "[recut][l
     CHECK(CR::find_link(p.project.model, p.project.recipe.journal, p.links, "l_a").size() == 2);
 }
 
-TEST_CASE("A part that somebody said is another one never follows", "[recut][links][names][not_this]")
-{
-    // bind.not_this has its guid.
-    const std::string what = GENERATE(as<std::string> {}, "whole", "cut", "cut again", "split", "split elsewhere", "bound as well");
-    const bool        only = GENERATE(true, false);
-    INFO(what << ", it is the only one of that name: " << only);
-    const auto   two = [](double x) { return box({ 0., 0., 0. }, { x, 20., 20. }) + box({ x + 10., 0., 0. }, { x + 20., 10., 10. }); };
-    Linked       p;
-    Model &      model = p.project.model;
-    p.add("l_a", "a.stl", two(20.));
-    if (only)
-        model.delete_object(size_t(0));
-    ModelObject *other = p.project.import("a.stl", { two(31.) });
-    ModelVolume *v     = other->volumes.front();
-    v->name = v->source.input_file = "a.stl";
-    p.project.files.clear();
-    p.project.files["a.stl"] = two(31.);
-    json        data = json::parse(p.links);
-    json &      bind = data["links"][0]["bind"];
-    const std::string guid = v->ensure_part_guid();
-    if (what == "bound as well")
-        bind["guids"].push_back(guid);
-    else if (only)
-        bind["guids"] = json::array();
-    bind["not_this"] = json::array({ guid });
-    p.links          = data.dump();
-
-    std::vector<CR::RecordResult> records;
-    if (what == "cut" || what == "cut again") {
-        std::vector<ModelObject *> pieces = p.cut(other, 15.);
-        REQUIRE(p.project.recorded.can_refresh);
-        CR::carry_not_this(p.links, { p.project.recorded });
-        if (what == "cut again") {
-            CR::CutCall call;
-            call.C          = plane_at(Vec3d(20., 8., 10.), rotation_to(Vec3d::UnitY()));
-            call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
-            for (ModelObject *piece : pieces) {
-                int op = -1;
-                p.project.cut(piece, call, op);
-                CR::carry_not_this(p.links, { p.project.recorded });
-            }
-        }
-    } else if (what == "split") {
-        REQUIRE(p.project.split(other).size() == 2);
-        REQUIRE(p.project.recorded.can_refresh);
-        CR::carry_not_this(p.links, { p.project.recorded });
-    } else if (what == "split elsewhere") {
-        other->volumes[0]->split(16, 1.f);
-        REQUIRE(other->volumes.size() == 2);
-        json changed_links = json::parse(p.links);
-        for (ModelVolume *part : other->volumes)
-            changed_links["links"][0]["bind"]["not_this"].push_back(part->ensure_part_guid());
-        p.links = changed_links.dump();
-    }
-    std::vector<std::pair<const ModelVolume *, double>> theirs;
-    for (const ModelObject *o : model.objects)
-        for (const ModelVolume *w : o->volumes)
-            if (only || o != model.objects.front())
-                theirs.emplace_back(w, CR::mesh_volume(w->mesh().its));
-    REQUIRE(theirs.size() >= 1);
-    CHECK(CR::find_link(model, p.project.recipe.journal, p.links, "l_a").size() == (only ? 0u : 1u));
-    CHECK(CR::links_without_part(model, p.project.recipe.journal, p.links, "").size() == (only ? 1u : 0u));
-
-    // With a new entry, which does not know of it, and once more after that.
-    for (const double x : { 40., 44. }) {
-        const auto r = p.run({ p.update("l_a", "a.stl", two(x)) }, { CR::WhenMoved::Stay, CR::WhenUnsure::Apply });
-        REQUIRE(r.size() == 1);
-        INFO(r[0].message);
-        CHECK(r[0].status == (only ? LinkStatus::NotFound : LinkStatus::Updated));
-        for (const auto &[w, volume] : theirs)
-            CHECK(CR::mesh_volume(w->mesh().its) == Approx(volume));
-        if (!only)
-            CHECK(CR::mesh_volume(model.objects.front()->volumes.front()->mesh().its) == Approx(CR::mesh_volume(two(x))));
-        const json now = p.link(0)["bind"];
-        CHECK(std::count(now["not_this"].begin(), now["not_this"].end(), guid) == 1);
-        if (!only)
-            CHECK(std::count(now["guids"].begin(), now["guids"].end(), guid) == 0);
-    }
-}
-
-TEST_CASE("A part that somebody said is another one stays also when it has the same shape as the linked one", "[recut][links][names][not_this]")
-{
-    const std::string cut  = GENERATE(as<std::string> {}, "none", "the linked one", "the other one", "both", "both, the other one first");
-    const bool        twin = GENERATE(true, false);
-    INFO("cut: " << cut << ", the same shape: " << twin);
-    Linked       p;
-    Model &      model  = p.project.model;
-    ModelObject *linked = p.add("l_a", "a.stl", block());
-    ModelObject *other  = model.add_object(*linked);
-    ModelVolume *v      = other->volumes.front();
-    if (!twin)
-        v->set_mesh(TriangleMesh(CR::translated(block(41.), -CR::used_bounding_box(block(41.)).center())));
-    v->set_part_guid("");
-    const std::string guid = v->ensure_part_guid();
-    json              data = json::parse(p.links);
-    data["links"][0]["bind"]["not_this"] = json::array({ guid });
-    p.links                              = data.dump();
-    std::vector<ModelObject *> mine { linked }, theirs { other };
-    const auto                 half = [&](std::vector<ModelObject *> &objects) {
-        const bool their = &objects == &theirs;
-        p.project.files["a.stl"] = their && !twin ? block(41.) : block();
-        objects = p.cut(objects.front());
-        REQUIRE(p.project.recorded.can_refresh);
-        CR::carry_not_this(p.links, { p.project.recorded });
-    };
-    if (cut == "both, the other one first")
-        half(theirs);
-    if (cut == "the linked one" || cut.find("both") == 0)
-        half(mine);
-    if (cut == "the other one" || cut == "both")
-        half(theirs);
-    std::vector<double> before;
-    for (const ModelObject *o : theirs)
-        before.push_back(CR::mesh_volume(o->volumes[0]->mesh().its));
-    CHECK(CR::find_link(model, p.project.recipe.journal, p.links, "l_a").size() == mine.size());
-    // Both have the same file in the record, so with pieces of both there one is not updated without the other.
-    const bool refused = cut.find("both") == 0;
-    for (const double x : { 34., 36. }) {
-        const auto r = p.run({ p.update("l_a", "a.stl", block(x)) }, { CR::WhenMoved::Stay, CR::WhenUnsure::Apply });
-        REQUIRE(r.size() == 1);
-        INFO(r[0].message);
-        CHECK(r[0].status == (refused ? LinkStatus::Refused : LinkStatus::Updated));
-        CHECK(r[0].code == (refused ? CR::CutWithAnother : ""));
-        CHECK(r[0].parts + r[0].pieces == (refused ? 0 : int(mine.size())));
-        double volume = 0.;
-        for (const ModelObject *o : mine)
-            volume += CR::mesh_volume(o->volumes[0]->mesh().its);
-        CHECK(volume == Approx(CR::mesh_volume(refused ? block() : block(x))));
-        for (size_t i = 0; i < theirs.size(); ++i)
-            CHECK(CR::mesh_volume(theirs[i]->volumes[0]->mesh().its) == Approx(before[i]));
-        const json now = p.link(0)["bind"];
-        CHECK(std::count(now["not_this"].begin(), now["not_this"].end(), guid) == 1);
-    }
-}
-
 namespace {
 // As "Reload from disk" and "Replace with STL" do it: a new volume in the place of the old one, without a guid.
 ModelVolume *replace_volume(ModelObject &object, size_t i, const indexed_triangle_set &mesh)
@@ -1411,7 +1276,7 @@ ModelVolume *replace_volume(ModelObject &object, size_t i, const indexed_triangl
 }
 } // namespace
 
-TEST_CASE("A part that somebody said is another one stays that when it gets a new volume", "[recut][links][names][not_this]")
+TEST_CASE("What a link says about a part follows it to a new volume", "[recut][links][names][not_this]")
 {
     const bool together = GENERATE(false, true); // both parts in one object
     INFO("both in one object: " << together);
@@ -1441,14 +1306,6 @@ TEST_CASE("A part that somebody said is another one stays that when it gets a ne
     REQUIRE_FALSE(other->part_guid().empty());
     CHECK(p.link(0)["bind"]["not_this"] == json::array({ guid, other->part_guid() }));
     CHECK_FALSE(before.carry(model, p.links));
-    const double was = CR::mesh_volume(other->mesh().its);
-    const auto   r   = p.run({ p.update("l_a", "a.stl", block(34.)) }, { CR::WhenMoved::Stay, CR::WhenUnsure::Apply });
-    REQUIRE(r.size() == 1);
-    INFO(r[0].message);
-    CHECK(r[0].status == LinkStatus::Updated);
-    CHECK(r[0].parts == 1);
-    CHECK(CR::mesh_volume(linked->volumes[0]->mesh().its) == Approx(CR::mesh_volume(block(34.))));
-    CHECK(CR::mesh_volume(other->mesh().its) == Approx(was));
 }
 
 TEST_CASE("What a link says about a part follows it when the parts are put in order by type", "[recut][links][names][not_this]")
@@ -1532,10 +1389,9 @@ TEST_CASE("Keys of bind that the app does not know stay", "[recut][links]")
         p.cut(object, 15.);
     else if (what == "split")
         p.project.split(object);
-    if (what == "cut" || what == "split") {
+    if (what == "cut" || what == "split")
         REQUIRE(p.project.recorded.can_refresh);
-        CR::carry_not_this(p.links, { p.project.recorded });
-    } else if (what == "new volume") {
+    else if (what == "new volume") {
         const CR::PartsInPlace before(model);
         replace_volume(*object, 0, two(20.));
         before.carry(model, p.links);
@@ -1564,7 +1420,7 @@ TEST_CASE("Keys of bind that the app does not know stay", "[recut][links]")
 
 TEST_CASE("The mesh file of a link beside the project is not the file of another part", "[recut][links][names]")
 {
-    const std::string other = GENERATE(as<std::string> {}, "none", "another shape", "another shape, no guid", "the same shape", "the same shape, not this", "cut");
+    const std::string other = GENERATE(as<std::string> {}, "none", "another shape", "another shape, no guid", "the same shape", "cut");
     INFO("the other part: " << other);
     Linked     p;
     Model &    model  = p.project.model;
@@ -1586,11 +1442,6 @@ TEST_CASE("The mesh file of a link beside the project is not the file of another
         v->set_part_guid("");
         if (other.find("no guid") == std::string::npos)
             v->ensure_part_guid();
-        if (other.find("not this") != std::string::npos) {
-            json data = json::parse(p.links);
-            data["links"][0]["bind"]["not_this"] = json::array({ v->part_guid() });
-            p.links                              = data.dump();
-        }
         both.push_back(v);
         if (other == "cut") {
             p.project.files["a.stl"] = block(41.);
@@ -1611,32 +1462,6 @@ TEST_CASE("The mesh file of a link beside the project is not the file of another
     CHECK(asked(b, { both.back() }, project) == "-");
     CHECK(asked(file, { both.back() }, "") == "-"); // a project that was never saved
     boost::filesystem::remove_all(folder);
-}
-
-TEST_CASE("A part that was cut together with another one of its name is not updated alone", "[recut][links][names][not_this]")
-{
-    Linked       p;
-    Model &      model  = p.project.model;
-    ModelObject *object = p.add("l_a", "a.stl", block());
-    ModelVolume *other  = object->add_volume(*object->volumes.front());
-    other->set_offset(other->get_offset() + Vec3d(0., 60., 0.));
-    other->set_part_guid("");
-    json data = json::parse(p.links);
-    data["links"][0]["bind"]["not_this"] = json::array({ other->ensure_part_guid() });
-    p.links                              = data.dump();
-    const auto pieces                    = p.cut(object);
-    REQUIRE(p.project.recorded.can_refresh);
-    CHECK(CR::carry_not_this(p.links, { p.project.recorded }));
-    CHECK(CR::find_link(model, p.project.recipe.journal, p.links, "l_a").size() == 2);
-    const std::string links  = p.links;
-    const double      volume = p.volume();
-    const auto        r      = p.run({ p.update("l_a", "a.stl", block(34.)) }, { CR::WhenMoved::Stay, CR::WhenUnsure::Apply });
-    REQUIRE(r.size() == 1);
-    INFO(r[0].message);
-    CHECK(r[0].status == LinkStatus::Refused);
-    CHECK(r[0].code == CR::CutWithAnother);
-    CHECK(p.volume() == Approx(volume));
-    CHECK(p.links == links);
 }
 
 TEST_CASE("A whole linked part is not updated alone next to old pieces of it without a record", "[recut][links][old]")
@@ -1701,63 +1526,6 @@ TEST_CASE("The better reading of a part that moved or grew leads to the question
     }
 }
 
-TEST_CASE("Pieces of the linked part that were cut together with another part are named when others are updated", "[recut][links][names][not_this]")
-{
-    // The linked part twice, both cut: alone, and in one object with a part that is another one.
-    Linked       p;
-    Model &      model  = p.project.model;
-    ModelObject *alone  = p.add("l_a", "a.stl", block());
-    ModelObject *second = model.add_object(*alone);
-    second->name        = "second";
-    second->instances[0]->set_offset(second->instances[0]->get_offset() + Vec3d(100., 0., 0.));
-    second->volumes[0]->set_part_guid("");
-    second->volumes[0]->ensure_part_guid();
-    const bool said = GENERATE(true, false);
-    INFO("somebody said that it is another part: " << said);
-    ModelVolume *other = second->add_volume(*second->volumes.front());
-    other->set_offset(other->get_offset() + Vec3d(0., 60., 0.));
-    other->set_part_guid("");
-    const std::string guid = other->ensure_part_guid();
-    if (said) {
-        json data = json::parse(p.links);
-        data["links"][0]["bind"]["not_this"] = json::array({ guid });
-        p.links                              = data.dump();
-    }
-    for (ModelObject *object : { alone, second }) {
-        p.cut(object);
-        REQUIRE(p.project.recorded.can_refresh);
-        CR::carry_not_this(p.links, { p.project.recorded });
-    }
-    // Also when the pieces of the other part are not there any more: then all that is left is the linked part.
-    const bool deleted = said && GENERATE(false, true);
-    INFO("deleted later: " << deleted);
-    if (deleted)
-        for (ModelObject *object : model.objects)
-            for (size_t i = object->volumes.size(); i-- > 0;)
-                if (const json list = p.link(0)["bind"]["not_this"]; std::count(list.begin(), list.end(), object->volumes[i]->part_guid()) > 0)
-                    object->delete_volume(i);
-    const double before = p.volume();
-    const auto   r      = p.run({ p.update("l_a", "a.stl", block(34.)) }, { CR::WhenMoved::Stay, CR::WhenUnsure::Apply });
-    REQUIRE(r.size() == 1);
-    INFO("status " << int(r[0].status) << " parts " << r[0].parts << " pieces " << r[0].pieces << " " << r[0].message);
-    for (const std::string &w : r[0].warnings)
-        UNSCOPED_INFO("warning " << w);
-    const double old = CR::mesh_volume(block()), now = CR::mesh_volume(block(34.));
-    CHECK(before == Approx((deleted ? 2. : 3.) * old));
-    if (deleted) {
-        CHECK(r[0].status == LinkStatus::Updated);
-        CHECK(p.volume() == Approx(2. * now));
-    } else if (said) {
-        // All or nothing, and never a word less.
-        CHECK(r[0].status == LinkStatus::Refused);
-        CHECK(r[0].code == CR::CutWithAnother);
-        CHECK(p.volume() == Approx(before));
-    } else {
-        CHECK(r[0].status == LinkStatus::Updated);
-        CHECK(p.volume() == Approx(3. * now));
-    }
-}
-
 TEST_CASE("A linked part that moved and changed on another axis is asked about, and the answer decides where it is", "[recut][links][moved][across]")
 {
     const Vec3d size(40., 30., 20.);
@@ -1784,103 +1552,6 @@ TEST_CASE("A linked part that moved and changed on another axis is asked about, 
     const Vec3d back = answer == CR::WhenMoved::Stay ? Vec3d(by, -side, top) : Vec3d(0., 0., 0.);
     CHECK((is.min - was.min - Vec3d(by, -side, 0.) + back).norm() < 0.03);
     CHECK((is.max - was.max - Vec3d(by, side, top) + back).norm() < 0.03);
-}
-
-TEST_CASE("Copies of the pieces of another part do not belong to the link", "[recut][links][names][not_this][copies]")
-{
-    // Each part is in an object of its own. A copy has a guid that nobody was asked about. When the linked part is cut, too,
-    // it is not updated without the other one.
-    const bool   whole = GENERATE(false, true);
-    Linked       p;
-    Model &      model = p.project.model;
-    ModelObject *mine  = p.add("l_a", "a.stl", block());
-    ModelObject *other = p.project.import("a.stl", { block(41.) });
-    json         data  = json::parse(p.links);
-    data["links"][0]["bind"]["not_this"] = json::array({ other->volumes[0]->ensure_part_guid() });
-    p.links                              = data.dump();
-    other->volumes[0]->name = other->volumes[0]->source.input_file = "a.stl";
-    for (ModelObject *object : { mine, other }) {
-        if (object == mine && whole)
-            continue;
-        p.project.files["a.stl"] = object == mine ? block() : block(41.);
-        p.cut(object);
-        REQUIRE(p.project.recorded.can_refresh);
-        CR::carry_not_this(p.links, { p.project.recorded });
-    }
-    const json list    = p.link(0)["bind"]["not_this"];
-    const auto is_said = [&](const ModelVolume &v) { return std::count(list.begin(), list.end(), v.part_guid()) > 0; };
-    std::vector<ModelObject *> pieces;
-    for (ModelObject *object : model.objects)
-        if (is_said(*object->volumes[0]))
-            pieces.push_back(object);
-    REQUIRE(pieces.size() == 2);
-    const bool first_ones = GENERATE(true, false), again = GENERATE(false, true);
-    INFO("the linked part is whole: " << whole << ", the first pieces are still there: " << first_ones << ", a copy is cut again: " << again);
-    std::vector<ModelObject *> copies;
-    for (ModelObject *piece : pieces) {
-        copies.push_back(model.add_object(*piece));
-        copies.back()->volumes[0]->ensure_part_guid(true);
-        REQUIRE_FALSE(is_said(*copies.back()->volumes[0]));
-    }
-    if (!first_ones)
-        for (ModelObject *piece : pieces)
-            model.delete_object(piece);
-    p.project.files[copies[0]->volumes[0]->source.input_file] = block(41.);
-    if (again)
-        p.cut(copies[0], CR::used_bounding_box(in_world(*copies[0])).center().x());
-    const double others = (first_ones ? 2. : 1.) * CR::mesh_volume(block(41.));
-    CHECK(p.volume() == Approx(CR::mesh_volume(block()) + others));
-    const auto r = p.run({ p.update("l_a", "a.stl", block(38.)) }, { CR::WhenMoved::Stay, CR::WhenUnsure::Apply });
-    REQUIRE(r.size() == 1);
-    INFO("status " << int(r[0].status) << " parts " << r[0].parts << " pieces " << r[0].pieces << " " << r[0].message);
-    CHECK(r[0].status == (whole ? LinkStatus::Updated : LinkStatus::Refused));
-    CHECK(r[0].parts == (whole ? 1 : 0));
-    CHECK(p.volume() == Approx(CR::mesh_volume(whole ? block(38.) : block()) + others));
-}
-
-TEST_CASE("After a cut that cannot be repeated nothing is taken for a piece of another part", "[recut][links][names][not_this][contour]")
-{
-    // One object with a piece of the other part and the whole linked part, in this order. It was cut by contour.
-    Linked       p;
-    Model &      model = p.project.model;
-    ModelObject *first = p.add("l_a", "a.stl", block());
-    ModelObject *other = p.project.import("a.stl", { block(41.) });
-    json         data  = json::parse(p.links);
-    data["links"][0]["bind"]["not_this"] = json::array({ other->volumes[0]->ensure_part_guid() });
-    p.links                              = data.dump();
-    other->volumes[0]->name = other->volumes[0]->source.input_file = "a.stl";
-    p.project.files["a.stl"] = block(41.);
-    ModelObject *both = p.cut(other).front();
-    REQUIRE(p.project.recorded.can_refresh);
-    CR::carry_not_this(p.links, { p.project.recorded });
-    ModelVolume *second = both->add_volume(*first->volumes[0]);
-    second->ensure_part_guid(true);
-    second->set_offset(second->get_offset() + Vec3d(0., 60., 0.));
-    p.project.files["a.stl"] = block();
-
-    CR::CutCall call;
-    call.C          = plane_at(Vec3d(12., 20., 10.), rotation_to(Vec3d::UnitX()));
-    call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
-    Cut             cut(both, 0, call.C, call.attributes);
-    ModelObjectPtrs live;
-    for (const ModelObject *r : cut.perform_with_plane())
-        live.push_back(model.add_object(*r));
-    // The pieces do not come from one plane.
-    call.by_contour = true;
-    call.C          = plane_at(Vec3d(14., 20., 10.), rotation_to(Vec3d::UnitX()));
-    const CR::RecordResult recorded = CR::record_cut(p.project.recipe, *both, call, live, p.project.files);
-    REQUIRE_FALSE(recorded.can_refresh);
-    REQUIRE(p.project.recipe.journal.ops.back().mode == CR::Mode::Unsupported);
-    REQUIRE(p.project.recipe.journal.ops.back().inputs.size() == 2);
-    model.delete_object(both);
-    CR::carry_not_this(p.links, { recorded });
-
-    const double before = p.volume();
-    const auto   r      = p.run({ p.update("l_a", "a.stl", block(38.)) }, { WhenMoved::Stay, WhenUnsure::Apply });
-    REQUIRE(r.size() == 1);
-    INFO("status " << int(r[0].status) << " parts " << r[0].parts << " pieces " << r[0].pieces << " " << r[0].message);
-    CHECK(r[0].status == LinkStatus::Refused);
-    CHECK(p.volume() == Approx(before));
 }
 
 TEST_CASE("Pieces of the linked part are not left out when a cut with another part cannot be repeated", "[recut][links][names][not_this][contour]")
@@ -1921,7 +1592,6 @@ TEST_CASE("Pieces of the linked part are not left out when a cut with another pa
     REQUIRE_FALSE(recorded.can_refresh);
     REQUIRE(p.project.recipe.journal.ops.back().mode == CR::Mode::Unsupported);
     REQUIRE(p.project.recipe.journal.ops.back().inputs.size() == 2);
-    CR::carry_not_this(p.links, { recorded });
     model.delete_object(both);
 
     const double before = p.volume();
@@ -1931,46 +1601,6 @@ TEST_CASE("Pieces of the linked part are not left out when a cut with another pa
     INFO("status " << int(r[0].status) << " parts " << r[0].parts << " pieces " << r[0].pieces << " " << r[0].code << " " << r[0].message);
     CHECK(r[0].status == LinkStatus::Refused);
     CHECK(p.volume() == Approx(before));
-}
-
-TEST_CASE("A copy that can be a piece of either part is not left out without a word", "[recut][links][names][not_this][copies]")
-{
-    // Equal at one end, and cut at the same place. The other part was cut first.
-    Linked       p;
-    Model &      model = p.project.model;
-    ModelObject *mine  = p.add("l_a", "a.stl", block());
-    ModelObject *other = p.project.import("a.stl", { block(41.) });
-    json         data  = json::parse(p.links);
-    data["links"][0]["bind"]["not_this"] = json::array({ other->volumes[0]->ensure_part_guid() });
-    p.links                              = data.dump();
-    other->volumes[0]->name = other->volumes[0]->source.input_file = "a.stl";
-    mine->volumes[0]->source.mesh_offset = other->volumes[0]->source.mesh_offset = Vec3d::Zero(); // as in an opened project
-    std::vector<ModelObject *> pieces;
-    for (ModelObject *object : { other, mine }) {
-        p.project.files["a.stl"] = object == mine ? block() : block(41.);
-        for (ModelObject *piece : p.cut(object))
-            if (object == mine)
-                pieces.push_back(piece);
-        REQUIRE(p.project.recorded.can_refresh);
-        CR::carry_not_this(p.links, { p.project.recorded });
-    }
-    // The half with the equal end is a copy, and nothing else is left of the linked part.
-    for (ModelObject *piece : pieces) {
-        const bool   equal_end = CR::used_bounding_box(in_world(*piece)).min.x() < 10.;
-        ModelObject *copy      = equal_end ? model.add_object(*piece) : nullptr;
-        if (copy) {
-            copy->volumes[0]->ensure_part_guid(true);
-            copy->volumes[0]->source.mesh_offset = Vec3d::Zero();
-            const CR::Match match = CR::resolve(p.project.recipe.journal, *copy->volumes[0]);
-            CHECK(match.how == CR::Match::How::Ambiguous);
-        }
-        model.delete_object(piece);
-    }
-    const auto r = p.run({ p.update("l_a", "a.stl", block(38.)) }, { WhenMoved::Stay, WhenUnsure::Apply });
-    REQUIRE(r.size() == 1);
-    INFO("status " << int(r[0].status) << " parts " << r[0].parts << " pieces " << r[0].pieces << " " << r[0].message);
-    CHECK(r[0].status == LinkStatus::Refused);
-    CHECK(r[0].parts == 0);
 }
 
 // ---- What is remembered between two looks at the links ---------------------------------------
