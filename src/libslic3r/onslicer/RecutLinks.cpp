@@ -329,24 +329,38 @@ static bool is_piece_of_another(const json &entry, const Journal &journal, int o
     return false;
 }
 
+// The record of a cut that cannot be repeated does not say which of its parts a piece comes from.
+static bool is_of_unclear_origin(const Journal &journal, int op, int output)
+{
+    while (op >= 0) {
+        if (journal.ops[op].mode == Mode::Unsupported && journal.ops[op].inputs.size() > 1)
+            return true;
+        const Input &in = journal.ops[op].inputs[journal.ops[op].outputs[output].input];
+        op              = in.op;
+        output          = in.output;
+    }
+    return false;
+}
+
 // `sure`: beside a bound part, one that has no guid, or was cut, needs more than the name, too.
 static Found find_entry(const Model &model, const Journal &journal, const json &data, const json &entry, const std::string &auxiliaries, Shapes &shapes, bool sure = false)
 {
     const std::string mesh_file = text_at(entry, "mesh_file"), id = text_at(entry, "id");
     Found             out;
-    struct Candidate { LinkedVolume at; std::string guid, source; bool bound, named; };
+    struct Candidate { LinkedVolume at; std::string guid, source; bool bound, named, unclear; };
     std::vector<Candidate> all;
     for (size_t o = 0; o < model.objects.size(); ++o)
         for (size_t i = 0; i < model.objects[o]->volumes.size(); ++i) {
             const ModelVolume &v = *model.objects[o]->volumes[i];
             if (!is_solid(v) || is_not_this(entry, v.part_guid()))
                 continue;
-            Candidate c { { o, i, false }, v.part_guid(), "", false, false };
+            Candidate c { { o, i, false }, v.part_guid(), "", false, false, false };
             // Also a piece that was edited since: it is no part in one piece.
             if (const Match match = resolve(journal, v, {}, &shapes); match.op >= 0) {
                 if (match.how != Match::How::Ambiguous && is_piece_of_another(entry, journal, match.op, match.output))
                     continue;
                 c.at.piece = true;
+                c.unclear  = is_of_unclear_origin(journal, match.op, match.output);
                 c.source   = journal.solids[root_solid(journal, match.op, match.output)].file;
             }
             c.bound = !c.guid.empty() && is_bound(entry, c.guid);
@@ -397,7 +411,8 @@ static Found find_entry(const Model &model, const Journal &journal, const json &
     if (by_id)
         out.sources.insert(id);
     // name_apart() gave the file of a cut another name because of one part in it. The rest of that cut is still the part of
-    // the link, also when the one it was about is deleted.
+    // the link, also when the one it was about is deleted, or when the record cannot tell the two apart.
+    const bool has_not_this = !child(child(entry, "bind"), "not_this").empty();
     auto apart = [&](const std::string &source) {
         for (size_t op = 0; op < journal.ops.size(); ++op)
             for (size_t i = 0; i < journal.ops[op].outputs.size(); ++i)
@@ -406,7 +421,7 @@ static Found find_entry(const Model &model, const Journal &journal, const json &
         return false;
     };
     for (const Candidate &c : all)
-        if (c.at.piece && c.named && out.sources.count(c.source) == 0 && apart(c.source))
+        if (c.at.piece && c.named && out.sources.count(c.source) == 0 && ((c.unclear && has_not_this) || apart(c.source)))
             out.sources.insert(c.source);
     for (const Candidate &c : all)
         if (!c.at.piece || out.sources.count(c.source) > 0)
