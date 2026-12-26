@@ -2,10 +2,13 @@
 
 #include "onslicer/theme/Recolor.hpp"
 
+#include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <regex>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 
 using namespace Onslicer::Theme;
@@ -215,6 +218,47 @@ TEST_CASE("One place can have another shade than the table says", "[theme]")
     CHECK(unknown_greens("text(0, 174, 66);", table, only).empty());
     CHECK_THROWS_WITH(places("a.cpp: text(0, 174, 66) => drak\n", "a.cpp", table), Catch::Contains("drak"));
     CHECK_THROWS_WITH(places("a.cpp: text => dark\n", "a.cpp", table), Catch::Contains("text"));
+}
+
+static std::vector<std::string> sources(const std::string &folder)
+{
+    std::vector<std::string> out;
+    const auto               root = std::filesystem::path(ONSLICER_SOURCE_DIR);
+    for (const auto &entry : std::filesystem::recursive_directory_iterator(root / folder))
+        if (entry.path().extension() == ".cpp")
+            out.push_back(entry.path().lexically_relative(root).generic_string());
+    REQUIRE(out.size() > 100);
+    return out;
+}
+
+// The shades for "under the mouse" and "pressed" are darker than the main color, because white text stands on them.
+TEST_CASE("No text and no link has a shade that is made for a filled button", "[theme]")
+{
+    const Table table = theme();
+    const std::string keep = read("onslicer/theme/keep.txt");
+    const std::regex  text(R"(SetForegroundColour|SetTextForeground|ImGuiCol_Text\b|HyperColor|link_col|texture_import_brand)");
+    int               looked_at = 0;
+    for (const std::string &path : sources("src/slic3r/GUI")) {
+        const std::string  shown = recolor(read(path), table, places(keep, path, table));
+        std::istringstream in(shown);
+        std::string        line, before;
+        for (int number = 1; std::getline(in, line); ++number) {
+            // The color can be on the line after next: "static wxColour name()", "{", "return ...".
+            const std::string whole = before.substr(before.rfind('\n', before.rfind('\n') - 1) + 1) + line;
+            before += "\n" + line;
+            before = before.substr(before.size() > 400 ? before.size() - 400 : 0);
+            if (!std::regex_search(line.find("return") != std::string::npos ? whole : line, text))
+                continue;
+            ++looked_at;
+            for (Rgb shade : { table.names.at("hover"), table.names.at("press") }) {
+                const std::string bytes = std::to_string(shade >> 16) + ", " + std::to_string(shade >> 8 & 0xFF) + ", " + std::to_string(shade & 0xFF);
+                INFO(path << " line " << number);
+                CHECK(line.find(bytes) == std::string::npos);
+                CHECK(line.find(to_text(shade)) == std::string::npos);
+            }
+        }
+    }
+    CHECK(looked_at > 500);
 }
 
 TEST_CASE("The dark theme still has an answer of its own for each tint", "[theme]")

@@ -58,7 +58,8 @@ press = main 80% in #000000
 #3A8F44 = main
 #00C850 = hover
 #4C8F66 = main
-#00F05B = hover
+# A link in the 3D view under the mouse: text, so not the dark shade of a button
+#00F05B = dark
 # The page for filaments, and the main color of the device page in the dark theme (#34C400, also under the mouse)
 #2CAD00 = main
 #34C400 = main 90% in #FFFFFF

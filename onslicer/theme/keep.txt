@@ -56,6 +56,8 @@ resources/images/hms_notify_lv3.svg: *
 # "Completed" and "created"
 resources/images/completed.svg: *
 resources/images/create_success.svg: *
+# The test of a connection went well. The other answer is red
+src/slic3r/GUI/ReleaseNote.cpp: m_test_right_msg->SetForegroundColour(wxColour(61, 203, 115))
 # The dryer has power
 resources/images/dev_ams_dry_ctr_plugedin.svg: *
 # How much better a result is, on the page of another company
@@ -104,3 +106,10 @@ resources/web/include/ckeditor5/ckeditor5.umd.js: *
 
 # A setting whose default looks like a color
 src/slic3r/GUI/Preferences.cpp: texture_import_color_tolerance
+
+# Text in the shade that colors.txt has for a button that is pressed or under the mouse. Those are dark, for white text on
+# them, and as text they cannot be read in the dark theme.
+src/slic3r/GUI/StatusPanel.cpp: m_title_filament_loading->SetForegroundColour(wxColour(27, 136, 68)) => main
+src/slic3r/GUI/TextureImportDialog.cpp: wxColour(61, 203, 115)); => dark
+# A link under the mouse
+src/slic3r/GUI/AMSMaterialsSetting.cpp: m_wiki_ctrl->SetForegroundColour(wxColour(0, 150, 57)) => dark
