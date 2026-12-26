@@ -1757,6 +1757,81 @@ TEST_CASE("Pieces of the linked part that were cut together with another part ar
     }
 }
 
+TEST_CASE("A linked part that moved and changed on another axis is asked about, and the answer decides where it is", "[recut][links][moved][across]")
+{
+    const Vec3d size(40., 30., 20.);
+    const auto  block_at = [&](double x, double side, double top) { return box({ x, -side, 0. }, { x + size.x(), size.y() + side, size.z() + top }); };
+    const double by = GENERATE(4., 13., 50.);
+    const auto [side, top] = GENERATE(std::pair(1., 0.), std::pair(0., 1.), std::pair(0., 0.));
+    const auto answer = GENERATE(CR::WhenMoved::Ask, CR::WhenMoved::Stay, CR::WhenMoved::Follow);
+    INFO("by " << by << ", wider " << side << ", higher " << top << ", answer " << int(answer));
+    Linked       p;
+    ModelObject *object = p.add("l_a", "part.stl", block_at(0., 0., 0.));
+    const auto   place  = [&] { return CR::used_bounding_box(in_world(*object)); };
+    const auto   was    = place();
+    const auto   r      = p.run({ p.update("l_a", "part.stl", block_at(by, side, top)) }, { answer, CR::WhenUnsure::Ask });
+    REQUIRE(r.size() == 1);
+    const auto   is     = place();
+    if (answer == CR::WhenMoved::Ask) {
+        CHECK(r[0].status == LinkStatus::NeedsDecision);
+        CHECK(r[0].decision == "moved");
+        CHECK((is.min - was.min).norm() < 1e-3);
+        return;
+    }
+    REQUIRE(r[0].status == LinkStatus::Updated);
+    const double went = answer == CR::WhenMoved::Stay ? 0. : by;
+    CHECK((is.min - was.min - Vec3d(went, -side, 0.)).norm() < 0.03);
+    CHECK((is.max - was.max - Vec3d(went, side, top)).norm() < 0.03);
+}
+
+TEST_CASE("Copies of the pieces of another part do not belong to the link", "[recut][links][names][not_this][copies]")
+{
+    // Both parts are cut, each in an object of its own. A copy has a guid that nobody was asked about.
+    Linked       p;
+    Model &      model = p.project.model;
+    ModelObject *mine  = p.add("l_a", "a.stl", block());
+    ModelObject *other = p.project.import("a.stl", { block(41.) });
+    json         data  = json::parse(p.links);
+    data["links"][0]["bind"]["not_this"] = json::array({ other->volumes[0]->ensure_part_guid() });
+    p.links                              = data.dump();
+    other->volumes[0]->name = other->volumes[0]->source.input_file = "a.stl";
+    for (ModelObject *object : { mine, other }) {
+        p.project.files["a.stl"] = object == mine ? block() : block(41.);
+        p.cut(object);
+        REQUIRE(p.project.recorded.can_refresh);
+        CR::carry_not_this(p.links, { p.project.recorded });
+    }
+    const json list    = p.link(0)["bind"]["not_this"];
+    const auto is_said = [&](const ModelVolume &v) { return std::count(list.begin(), list.end(), v.part_guid()) > 0; };
+    std::vector<ModelObject *> pieces;
+    for (ModelObject *object : model.objects)
+        if (is_said(*object->volumes[0]))
+            pieces.push_back(object);
+    REQUIRE(pieces.size() == 2);
+    const bool first_ones = GENERATE(true, false), again = GENERATE(false, true);
+    INFO("the first pieces are still there: " << first_ones << ", a copy is cut again: " << again);
+    std::vector<ModelObject *> copies;
+    for (ModelObject *piece : pieces) {
+        copies.push_back(model.add_object(*piece));
+        copies.back()->volumes[0]->ensure_part_guid(true);
+        REQUIRE_FALSE(is_said(*copies.back()->volumes[0]));
+    }
+    if (!first_ones)
+        for (ModelObject *piece : pieces)
+            model.delete_object(piece);
+    p.project.files[copies[0]->volumes[0]->source.input_file] = block(41.);
+    if (again)
+        p.cut(copies[0], CR::used_bounding_box(in_world(*copies[0])).center().x());
+    const double others = (first_ones ? 2. : 1.) * CR::mesh_volume(block(41.));
+    CHECK(p.volume() == Approx(CR::mesh_volume(block()) + others));
+    const auto r = p.run({ p.update("l_a", "a.stl", block(38.)) }, { CR::WhenMoved::Stay, CR::WhenUnsure::Apply });
+    REQUIRE(r.size() == 1);
+    INFO("status " << int(r[0].status) << " parts " << r[0].parts << " pieces " << r[0].pieces << " " << r[0].message);
+    CHECK(r[0].status == LinkStatus::Updated);
+    CHECK(r[0].pieces == 2);
+    CHECK(p.volume() == Approx(CR::mesh_volume(block(38.)) + others));
+}
+
 // ---- What is remembered between two looks at the links ---------------------------------------
 
 namespace {
