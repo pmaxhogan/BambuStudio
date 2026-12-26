@@ -184,18 +184,29 @@ void name_apart(CutSources &sources, const ModelObject &before, const std::strin
     }
 }
 
+// As ModelObject::sort_volumes(true) puts them. The program can do that after it replaced a part, and a new volume has the
+// type of the old one.
+static std::vector<const ModelVolume *> by_type(const ModelObject &object)
+{
+    std::vector<const ModelVolume *> out(object.volumes.begin(), object.volumes.end());
+    std::stable_sort(out.begin(), out.end(), [](const ModelVolume *a, const ModelVolume *b) { return a->type() < b->type(); });
+    return out;
+}
+
 PartsInPlace::PartsInPlace(const Model &model)
 {
-    for (const ModelObject *object : model.objects)
-        for (size_t i = 0; i < object->volumes.size(); ++i)
-            m_places.push_back({ object->id(), i, object->volumes[i]->id(), object->volumes[i]->part_guid() });
+    for (const ModelObject *object : model.objects) {
+        const std::vector<const ModelVolume *> volumes = by_type(*object);
+        for (size_t i = 0; i < volumes.size(); ++i)
+            m_places.push_back({ object->id(), i, volumes[i]->id(), volumes[i]->part_guid() });
+    }
 }
 
 bool PartsInPlace::replaced(const Model &model) const
 {
     return std::any_of(m_places.begin(), m_places.end(), [&model](const Place &p) {
         const auto object = std::find_if(model.objects.begin(), model.objects.end(), [&p](const ModelObject *o) { return o->id() == p.object; });
-        return object == model.objects.end() || p.index >= (*object)->volumes.size() || (*object)->volumes[p.index]->id() != p.volume;
+        return object == model.objects.end() || p.index >= (*object)->volumes.size() || by_type(**object)[p.index]->id() != p.volume;
     });
 }
 
@@ -209,7 +220,7 @@ bool PartsInPlace::carry(const Model &model, std::string &link_data) const
         for (const ModelObject *object : model.objects) {
             if (object->id() != place.object || place.index >= object->volumes.size())
                 continue;
-            const ModelVolume &now   = *object->volumes[place.index];
+            const ModelVolume &now   = *by_type(*object)[place.index];
             auto               known = [&now](const Place &p) { return p.volume == now.id(); };
             if (std::any_of(m_places.begin(), m_places.end(), known) || iequals(now.part_guid(), place.guid))
                 continue;
@@ -366,6 +377,18 @@ static Found find_entry(const Model &model, const Journal &journal, const json &
     out.sources = !bound.empty() ? bound : named.size() > 1 && named.count(mesh_file) > 0 ? std::set<std::string> { mesh_file } : named;
     if (by_id)
         out.sources.insert(id);
+    // name_apart() gave the file of a cut another name because of one part in it. The rest of that cut is still the part of
+    // the link, also when the one it was about is deleted.
+    auto apart = [&](const std::string &source) {
+        for (size_t op = 0; op < journal.ops.size(); ++op)
+            for (size_t i = 0; i < journal.ops[op].outputs.size(); ++i)
+                if (is_not_this(entry, journal.ops[op].outputs[i].guid) && journal.solids[root_solid(journal, int(op), int(i))].file == source)
+                    return true;
+        return false;
+    };
+    for (const Candidate &c : all)
+        if (c.at.piece && c.named && out.sources.count(c.source) == 0 && apart(c.source))
+            out.sources.insert(c.source);
     for (const Candidate &c : all)
         if (!c.at.piece || out.sources.count(c.source) > 0)
             out.volumes.push_back(c.at);

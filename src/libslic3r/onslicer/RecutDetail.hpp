@@ -246,7 +246,8 @@ struct MoveEvidence
 {
     double stayed { 1. };          // share of them that is still where it was, facing the same way
     double landed { 0. };          // share of them that is there after the shift; of the two directions the lower one
-    bool   ends_moved { false };   // both ends of the part went the way of the shift
+    bool   ends_moved { false };   // both ends of the part went the way of the shift, on some axis
+    bool   all_moved { false };    // and on each axis that the shift has a part of
 };
 MoveEvidence         move_evidence(const indexed_triangle_set &old_solid, const indexed_triangle_set &new_file, const Vec3d &shift, const Options &options = {}, const std::optional<BoundingBoxf3> &new_box = {});
 // Both meshes in the OUT frame of `op`. `faces` are the cut planes that bound the piece, in that frame.
