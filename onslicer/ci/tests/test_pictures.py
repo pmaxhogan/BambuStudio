@@ -167,7 +167,9 @@ class Pictures(unittest.TestCase):
         self.assertEqual(pictures.problem_of("x.icns", icns((b"ic12", plain), (b"ic05", argb(32, [BLUE] * 32 * 32)))), "")
 
     def test_what_cannot_be_read_is_a_find(self):
-        plain, bad = png(64, [BLUE] * 64 * 64), "a picture in it cannot be read"
+        plain, bad = png(64, [BLUE] * 64 * 64), (
+            "a picture in it cannot be read: look at it. If it is not the official app's mark, put its SHA-256 into LOOKED_AT in "
+            "onslicer/ci/pictures.py, or teach that file to read it")
         jpeg_2000 = b"\0\0\0\x0cjP  \r\n\x87\n" + bytes(40)
         for name, data in (("x.icns", icns((b"ic10", jpeg_2000))), ("x.icns", icns((b"ic12", plain), (b"ic10", jpeg_2000))),
                            ("x.icns", b"not an icon at all"), ("x.ico", b"not an icon at all"), ("x.ico", ico()),

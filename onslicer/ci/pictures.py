@@ -383,7 +383,8 @@ def problem_of(name, data):
     if shown and not STAYS.fullmatch(re.sub(r"^.*?/?resources/", "", name, flags=re.I)):
         return "shows the official app's mark, and is not listed in onslicer/ci/pictures.py"
     if None in found and hashlib.sha256(data).hexdigest() not in LOOKED_AT:
-        return "a picture in it cannot be read"
+        return ("a picture in it cannot be read: look at it. If it is not the official app's mark, put its SHA-256 into LOOKED_AT in "
+                "onslicer/ci/pictures.py, or teach that file to read it")
     return ""
 
 
