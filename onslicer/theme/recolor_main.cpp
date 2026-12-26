@@ -56,7 +56,7 @@ static bool is_code(const fs::path &path) { return std::set<std::string>{ ".cpp"
 static bool is_page(const fs::path &path) { return std::set<std::string>{ ".svg", ".css", ".html", ".htm", ".js" }.count(ending(path)) > 0; }
 
 // Outside of comments.
-static bool has_green(const std::string &text, const Table &table, const std::vector<std::string> &keep)
+static bool has_green(const std::string &text, const Table &table, const std::vector<Place> &keep)
 {
     const std::string code = std::regex_replace(text, std::regex("//[^\n]*"), "");
     return recolor(code, table, keep) != code;
@@ -82,7 +82,7 @@ try {
 
     if (what == "source" && args.size() == 6) {
         const fs::path path = root / fs::u8path(args[4]);
-        write(fs::u8path(args[5]), source_copy(read(path), path.generic_u8string(), table, kept_texts(keep, name(path))));
+        write(fs::u8path(args[5]), source_copy(read(path), path.generic_u8string(), table, places(keep, name(path), table)));
         return 0;
     }
     if (what == "names" && args.size() == 5) {
@@ -96,7 +96,7 @@ try {
             if (!entry.is_regular_file() || !is_page(entry.path()) || is_tool(entry.path()))
                 continue;
             const fs::path    copy = to / entry.path().lexically_relative(from);
-            const std::string text = read(entry.path()), other = recolor(text, table, kept_texts(keep, name(entry.path())));
+            const std::string text = read(entry.path()), other = recolor(text, table, places(keep, name(entry.path()), table));
             if (other == text)
                 continue;
             known.insert(copy);
@@ -118,7 +118,7 @@ try {
                 if (!entry.is_regular_file() || !(is_code(entry.path()) || is_page(entry.path())) || is_tool(entry.path()))
                     continue;
                 const std::string              path = name(entry.path()), text = read(entry.path());
-                const std::vector<std::string> kept = kept_texts(keep, path);
+                const std::vector<Place>       kept = places(keep, path, table);
                 for (const Found &green : unknown_greens(text, table, kept)) {
                     std::cout << path << ":" << green.line << ": " << to_text(green.color) << " is a green that is not in colors.txt\n";
                     ++found;
@@ -128,9 +128,9 @@ try {
                     std::cout << path << ": has a green of the theme. A header has to take it from onslicer/ThemeColors.hpp\n";
                     ++found;
                 }
-                for (const std::string &k : kept)
-                    if (k != "*" && text.find(k) == std::string::npos) {
-                        std::cout << path << ": keep.txt names a text that is no longer there: " << k << "\n";
+                for (const Place &k : kept)
+                    if (k.text != "*" && text.find(k.text) == std::string::npos) {
+                        std::cout << path << ": keep.txt names a text that is no longer there: " << k.text << "\n";
                         ++found;
                     }
             }

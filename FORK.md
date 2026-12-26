@@ -199,8 +199,9 @@ package gets copies of the pictures (SVG) and web pages in the same way. PNG and
 - `colors.txt` says what becomes of each upstream green; `keep.txt` names the places where a green stays, because it
   means a filament, a printer, somebody's logo, or that something went well.
 - Only the look of the app changes. The rule does not touch libslic3r, profiles, or anything that is saved.
-- A new upstream file is covered without any work. A shade that `colors.txt` does not know fails the test
-  `onslicer_theme_check` with file and line: add one line to `colors.txt`, or an exception to `keep.txt`.
+- A new upstream file is covered without any work. Every green from yellow-green to teal needs a decision: a shade that
+  `colors.txt` does not know fails the test `onslicer_theme_check` with file and line. Add one line to `colors.txt`, or
+  an exception to `keep.txt`. An exception can be one text instead of a whole line, and it can ask for another shade.
 - A green in a header fails the test too. Include `onslicer/ThemeColors.hpp` there, use the name of the color, and
   add a row to HOOKS.md.
 - An app that runs from the build folder uses `resources/` itself, so its pictures and web pages are still green.

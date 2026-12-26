@@ -4,6 +4,7 @@
 
 #include <fstream>
 #include <iterator>
+#include <regex>
 #include <set>
 #include <stdexcept>
 
@@ -48,8 +49,7 @@ TEST_CASE("The colors of the fork can be read, and none is a green", "[theme]")
     CHECK(read("onslicer/shell/branding/images/BambuStudio.svg").find(to_text(table.main)) != std::string::npos);
     for (const auto &[green, color] : table.colors) {
         INFO(to_text(green) << " -> " << to_text(color));
-        const bool yellowish = green == 0xA5F960 || green == 0xEBFFD7; // the light end of a gradient
-        CHECK((is_green(green) || yellowish));
+        CHECK(is_green(green));
         if (green == color)
             continue; // "keep"
         CHECK_FALSE(is_green(color));
@@ -66,7 +66,13 @@ TEST_CASE("The colors of the fork can be read, and none is a green", "[theme]")
     CHECK(at(0x1C8A46) == at(0x1B8844));
     // The lighter blue is for lines and text on a dark ground. See src/slic3r/GUI/onslicer/ThemeFill.hpp.
     CHECK(contrast(dark_ground, at(0x21A452)) > 4.1);
-    for (Rgb tint : { 0xEDFAF2, 0xEBF9F0, 0xDBFDE7, 0xDBFCE8 })
+    // The colors of the page for filaments. #34C400 is also the main color of the device page in the dark theme.
+    CHECK(at(0x2CAD00) == table.main);
+    CHECK(contrast(white, at(0x34C400)) > 3.5);
+    CHECK(contrast(dark_ground, at(0x34C400)) > 3.);
+    CHECK(contrast(dark_ground, at(0x50E81D)) > 4.1);
+    CHECK(contrast(0x1F1F1F, at(0xB6F34F)) > 6.); // dark text on it
+    for (Rgb tint : { 0xEDFAF2, 0xEBF9F0, 0xDBFDE7, 0xDBFCE8, 0xDBFDD5, 0xD8EAD2 })
         CHECK(contrast(text, at(tint)) > 9.);
     for (Rgb tint : { 0x2B4036, 0x1F3529 })
         CHECK(contrast(light_text, at(tint)) > 9.);
@@ -98,6 +104,8 @@ TEST_CASE("Every way to write a color is replaced, and keeps its form", "[theme]
         { "a #00AE42 b #3DCB73 c", "a #2F6FED b #97B7F6 c" },
         { "wxColour(0x00, 0xAE, 0x42)", "wxColour(0x2F, 0x6F, 0xED)" },
         { "{0x0, 0xae, 0x42, 0xff}", "{0x2f, 0x6f, 0xed, 0xff}" },
+        { R"(.bg-\[rgba\(0\,174\,66\,0\.08\)\]{)", R"(.bg-\[rgba\(47\,111\,237\,0\.08\)\]{)" }, // the name of a class in a style sheet
+        { R"(rgba\\(0\\,174\\,66)", R"(rgba\\(47\\,111\\,237)" }, // the same in a script
     }));
     CHECK(recolor(before, table) == after);
 }
@@ -129,6 +137,19 @@ TEST_CASE("A green of the theme in a form that the rule does not know is found",
     CHECK(lines("wxColour(0, 174, 66)\n0x00AE42 #00AE42\n#2F6FED 100, 0, 174\nid_100AE425").empty());
 }
 
+TEST_CASE("Every green from yellow-green to teal needs a decision", "[theme]")
+{
+    for (Rgb green : { 0x00AE42, 0x2CAD00, 0x34C400, 0x50E81D, 0x50A90B, 0xB6F34F, 0x88E218, 0xDBFDD5, 0x009688, 0x00675B, 0xF5FFE6 }) {
+        INFO(to_text(green));
+        CHECK(is_green(green));
+        CHECK(unknown_greens("a\ncolor: " + to_text(green), simple()).size() == (green == 0x00AE42 ? 0 : 1));
+    }
+    for (Rgb other : { 0x2F6FED, 0xFFD700, 0xCCFF00, 0x00BCD4, 0x808080, 0xF0F1F0, 0x101810 }) {
+        INFO(to_text(other));
+        CHECK_FALSE(is_green(other));
+    }
+}
+
 TEST_CASE("What is not a color of the theme stays byte for byte", "[theme]")
 {
     const Table table = simple();
@@ -157,12 +178,54 @@ TEST_CASE("Headers get the colors by name", "[theme]")
 TEST_CASE("Lines about filaments can be kept", "[theme]")
 {
     const std::string text = "a #00AE42\nfilament_colors = { \"#00AE42\" }\r\nb #00AE42";
+    const auto kept_texts = [](const std::string &keep, const std::string &path) {
+        std::vector<std::string> out;
+        for (const Place &place : places(keep, path, simple()))
+            out.push_back(place.text);
+        return out;
+    };
     CHECK(recolor(text, simple(), { "filament_colors" }) == "a #2F6FED\nfilament_colors = { \"#00AE42\" }\r\nb #2F6FED");
 
     const std::string keep = "# comment\n\nsrc/a.cpp: filament_colors\nsrc/a.cpp: two: words\nsrc/b.cpp: other\n";
     CHECK(kept_texts(keep, "src/a.cpp") == std::vector<std::string>{ "filament_colors", "two: words" });
     CHECK(kept_texts(keep, "src/c.cpp").empty());
     CHECK(recolor(text, simple(), { "*" }) == text);
+}
+
+// The pages come as a few very long lines, in which one green is both the main color and the sign for "it worked".
+TEST_CASE("A text with a color in it stands for itself only, not for its line", "[theme]")
+{
+    const std::string text = "--brand:#00ae42;--success:#00ae42;--tint:#3dcb73";
+    CHECK(recolor(text, simple(), { "--success:#00ae42" }) == "--brand:#2f6fed;--success:#00ae42;--tint:#97b7f6");
+    CHECK(recolor("f(1, 2); a(0, 174, 66); b(0, 174, 66)", simple(), { "b(0, 174, 66)" }) == "f(1, 2); a(47, 111, 237); b(0, 174, 66)");
+
+    const Table table = simple();
+    CHECK(unknown_greens("--a:#11aa33;--b:#22bb44", table, { "--a:#11aa33" }).size() == 1);
+    CHECK(unknown_greens("--a:#11aa33;--b:#00ae42", table, { "--a:#11aa33", "--b:#00ae42" }).empty());
+    CHECK(unknown_greens("--a:#11aa33;--b:#22bb44", table, { "--a" }).empty()); // no color in it: the whole line
+}
+
+TEST_CASE("One place can have another shade than the table says", "[theme]")
+{
+    const Table table = read_table("main = #2F6FED\ndark = main 50% in #FFFFFF\n#00AE42 = main\n");
+    const auto  only  = places("a.cpp: text(0, 174, 66) => dark\n", "a.cpp", table);
+    REQUIRE(only.size() == 1);
+    CHECK(only[0].text == "text(0, 174, 66)");
+    CHECK(recolor("fill(0, 174, 66); text(0, 174, 66);", table, only) == "fill(47, 111, 237); text(151, 183, 246);");
+    CHECK(unknown_greens("text(0, 174, 66);", table, only).empty());
+    CHECK_THROWS_WITH(places("a.cpp: text(0, 174, 66) => drak\n", "a.cpp", table), Catch::Contains("drak"));
+    CHECK_THROWS_WITH(places("a.cpp: text => dark\n", "a.cpp", table), Catch::Contains("text"));
+}
+
+TEST_CASE("The dark theme still has an answer of its own for each tint", "[theme]")
+{
+    // StateColor.cpp: light color -> dark color. Two greens that became one blue would lose a line of it.
+    const std::string text = recolor(read("src/slic3r/GUI/Widgets/StateColor.cpp"), theme());
+    const std::regex  line(R"~(\n    \{"(#[0-9A-F]{6})", *"#[0-9A-F]{6}"\})~");
+    std::set<std::string> seen;
+    for (std::sregex_iterator it(text.begin(), text.end(), line), none; it != none; ++it)
+        CHECK(seen.insert((*it)[1]).second);
+    CHECK(seen.size() > 20);
 }
 
 TEST_CASE("Numbers that are no colors do not count", "[theme]")

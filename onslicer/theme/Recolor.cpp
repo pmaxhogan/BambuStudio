@@ -114,6 +114,8 @@ std::optional<Match> bytes_at(const std::string &s, size_t at, const std::functi
     for (int i = 0; i < 3; ++i) {
         if (i > 0) {
             next = skip_space(s, next);
+            while (next < s.size() && s[next] == '\\') // "rgba\(0\,174\,66": the name of a class
+                ++next;
             if (next >= s.size() || s[next] != ',')
                 return {};
             next = skip_space(s, next + 1);
@@ -215,29 +217,51 @@ std::optional<Match> color_at(const std::string &s, size_t at, const std::functi
     return bytes_at(s, at, nearest);
 }
 
-bool is_kept(const std::string &line, const std::vector<std::string> &keep)
+bool is_kept(const std::string &line, const std::vector<Place> &keep)
 {
-    return std::any_of(keep.begin(), keep.end(), [&line](const std::string &k) { return k == "*" || line.find(k) != std::string::npos; });
+    return std::any_of(keep.begin(), keep.end(), [&line](const Place &k) { return k.text == "*" || (k.whole_line && line.find(k.text) != std::string::npos); });
+}
+
+// The places in `line` that are decided on their own: where each begins, and which one it is.
+std::map<size_t, const Place *> own_places(const std::string &line, const std::vector<Place> &keep)
+{
+    std::map<size_t, const Place *> out;
+    for (const Place &k : keep)
+        if (!k.whole_line)
+            for (size_t at = line.find(k.text); at != std::string::npos; at = line.find(k.text, at + k.text.size()))
+                out.emplace(at, &k);
+    return out;
 }
 
 // Calls `visit` for each color. It returns the color to write instead, or nothing.
-std::string walk(const std::string &s, const std::vector<std::string> &keep, const std::function<Rgb(const double (&)[3])> &nearest,
+std::string walk(const std::string &s, const std::vector<Place> &keep, const std::function<Rgb(const double (&)[3])> &nearest,
                  const std::function<bool(Rgb)> &is_theme, const std::function<std::optional<Rgb>(Rgb, size_t line)> &visit)
 {
     std::string out;
     out.reserve(s.size() + s.size() / 64);
-    size_t line = 0, line_end = 0;
+    size_t line = 0, line_begin = 0, line_end = 0;
     bool   kept = false;
+    std::map<size_t, const Place *> own;
     for (size_t at = 0; at < s.size();) {
         if (at >= line_end) {
             ++line;
             const size_t end = s.find('\n', at);
             line_end         = end == std::string::npos ? s.size() : end + 1;
-            kept             = is_kept(s.substr(at, line_end - at), keep);
+            line_begin       = at;
+            const std::string whole = s.substr(at, line_end - at);
+            kept             = is_kept(whole, keep);
+            own              = own_places(whole, keep);
         }
         if (kept) {
             out.append(s, at, line_end - at);
             at = line_end;
+            continue;
+        }
+        if (const auto place = own.find(at - line_begin); place != own.end()) {
+            const std::string &text = place->second->text;
+            const auto         color = place->second->color;
+            out += color ? walk(text, {}, nearest, is_theme, [&color](Rgb, size_t) { return color; }) : text;
+            at += text.size();
             continue;
         }
         const char c = s[at];
@@ -290,7 +314,7 @@ bool is_green(Rgb color)
     if (g <= r || g <= b || delta < 12. || g < 40.) // nobody sees that these are green
         return false;
     const double hue = 120. + 60. * (b - r) / delta;
-    return hue > 118. && hue < 166.;
+    return hue > 74. && hue < 180.;
 }
 
 double contrast(Rgb a, Rgb b)
@@ -353,11 +377,12 @@ Table read_table(const std::string &text)
     }
     if (names.count("main") == 0)
         throw std::runtime_error("no line with the main color");
-    out.main = names["main"];
+    out.main  = names["main"];
+    out.names = names;
     return out;
 }
 
-std::string recolor(const std::string &text, const Table &table, const std::vector<std::string> &keep)
+std::string recolor(const std::string &text, const Table &table, const std::vector<Place> &keep)
 {
     const auto nearest = [&table](const double (&v)[3]) {
         double best = 0.0036; // 0.68 for 174 / 255
@@ -379,7 +404,7 @@ std::string recolor(const std::string &text, const Table &table, const std::vect
     });
 }
 
-std::string source_copy(const std::string &text, const std::string &path, const Table &table, const std::vector<std::string> &keep)
+std::string source_copy(const std::string &text, const std::string &path, const Table &table, const std::vector<Place> &keep)
 {
     const std::string mark  = "\xEF\xBB\xBF";
     const size_t      start = text.compare(0, mark.size(), mark) == 0 ? mark.size() : 0;
@@ -399,7 +424,7 @@ std::string names_header(const Table &table)
     return out;
 }
 
-std::vector<Found> unknown_greens(const std::string &text, const Table &table, const std::vector<std::string> &keep)
+std::vector<Found> unknown_greens(const std::string &text, const Table &table, const std::vector<Place> &keep)
 {
     const auto is_theme = [&table](Rgb color) {
         const auto found = table.colors.find(color);
@@ -429,6 +454,8 @@ std::vector<Found> unknown_greens(const std::string &text, const Table &table, c
     std::istringstream      in(after);
     std::string             line;
     for (size_t number = 1; std::getline(in, line); ++number) {
+        for (const auto &[at, place] : own_places(line, keep))
+            line.replace(at, place->text.size(), place->text.size(), ' ');
         if (is_kept(line, keep) || std::any_of(out.begin(), out.end(), [number](const Found &f) { return f.line == number; }))
             continue;
         std::optional<Rgb> color;
@@ -461,15 +488,35 @@ std::vector<Found> unknown_greens(const std::string &text, const Table &table, c
     return out;
 }
 
-std::vector<std::string> kept_texts(const std::string &keep_file, const std::string &path)
+Place::Place(std::string text_, std::optional<Rgb> color_) : text(std::move(text_)), whole_line(true), color(color_)
 {
-    std::vector<std::string> out;
-    std::istringstream       in(keep_file);
-    std::string              line;
+    walk(text, {}, rounded, [](Rgb) { return false; }, [this](Rgb, size_t) -> std::optional<Rgb> {
+        whole_line = false;
+        return {};
+    });
+}
+
+std::vector<Place> places(const std::string &keep_file, const std::string &path, const Table &table)
+{
+    std::vector<Place> out;
+    std::istringstream in(keep_file);
+    std::string        line;
     while (std::getline(in, line)) {
         line = trimmed(line);
-        if (line.rfind(path + ":", 0) == 0)
-            out.push_back(trimmed(line.substr(path.size() + 1)));
+        if (line.rfind(path + ":", 0) != 0)
+            continue;
+        const std::string text  = trimmed(line.substr(path.size() + 1));
+        const size_t      arrow = text.rfind(" => ");
+        if (arrow == std::string::npos) {
+            out.emplace_back(text);
+            continue;
+        }
+        const auto shade = table.names.find(trimmed(text.substr(arrow + 4)));
+        if (shade == table.names.end())
+            throw std::runtime_error("keep.txt: no shade has this name: " + line);
+        out.emplace_back(trimmed(text.substr(0, arrow)), shade->second);
+        if (out.back().whole_line)
+            throw std::runtime_error("keep.txt: there is no color before the =>: " + line);
     }
     return out;
 }

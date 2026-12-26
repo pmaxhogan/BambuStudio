@@ -1,6 +1,7 @@
 # Lines of upstream files that keep their green, because it is the color of a filament or of a printer, or a sign that
-# all is well, and not the color of the app: "<path>: <a part of the line>". A part that is no longer there fails the check.
-# "*" keeps the whole file.
+# all is well, and not the color of the app: "<path>: <text>". If the text has a color in it, only this text is kept,
+# otherwise every line that contains it. "*" keeps the whole file. A text that is no longer there fails the check.
+# "<path>: <text with a color> => <name>": this place gets another shade than colors.txt says: main, dark, hover or press.
 
 # The vendor's logo
 resources/web/filament_create/img/logo.svg: *
@@ -11,6 +12,35 @@ resources/images/splash_logo.svg: *
 # Pictures of printers
 resources/images/printer_thumbnail_n2s.svg: *
 resources/images/printer_thumbnail_n2s_dark.svg: *
+resources/images/printer_thumbnail_o1e.svg: *
+resources/images/printer_thumbnail_o1e_dark.svg: *
+resources/images/printer_thumbnail_p1s.svg: *
+# Pictures of nozzles and of the filament that runs to them
+resources/images/prepare_nozzle_pen.svg: *
+resources/images/prepare_nozzle_pen_dark.svg: *
+resources/images/prepare_nozzle_pen_short.svg: *
+resources/images/prepare_nozzle_pen_short_dark.svg: *
+resources/images/dev_filament_hotend_line_active.svg: *
+resources/images/dev_filament_hotend_line_transporting.svg: *
+resources/web/device_page_html/assets/hotend_nozzle.svg: *
+resources/web/device_page_html/assets/hotend_nozzle_active.svg: *
+resources/web/device_page_html/assets/line_transporting.svg: *
+resources/web/device_page_html/assets/manual_pull_hotend_pending.svg: *
+src/slic3r/GUI/DeviceWeb/DeviceWebHtml/web/assets/hotend_nozzle.svg: *
+src/slic3r/GUI/DeviceWeb/DeviceWebHtml/web/assets/hotend_nozzle_active.svg: *
+src/slic3r/GUI/DeviceWeb/DeviceWebHtml/web/assets/line_transporting.svg: *
+src/slic3r/GUI/DeviceWeb/DeviceWebHtml/web/assets/manual_pull_hotend_pending.svg: *
+src/slic3r/GUI/DeviceWeb/device_page/src/features/device-page/ams-filament-hotend/assets/hotend_nozzle.svg: *
+src/slic3r/GUI/DeviceWeb/device_page/src/features/device-page/ams-filament-hotend/assets/hotend_nozzle_active.svg: *
+src/slic3r/GUI/DeviceWeb/device_page/src/features/device-page/ams-filament-hotend/assets/line_transporting.svg: *
+src/slic3r/GUI/DeviceWeb/device_page/src/features/device-page/ams-filament-hotend/assets/manual_pull_hotend_pending.svg: *
+src/slic3r/GUI/DeviceWeb/DeviceWebHtml/web/js/components/nozzle.js: '#B6F34F'
+resources/web/device_page_html/js/components/nozzle.js: '#B6F34F'
+src/slic3r/GUI/DeviceWeb/device_page/dist/assets/index.js: "#00FF33":"#B6F34F"
+resources/web/device_page/dist/assets/index.js: "#00FF33":"#B6F34F"
+# Two parts that hold on to each other, one of them green
+resources/images/tree_clip.svg: *
+resources/images/tree_clip_dark.svg: *
 
 # The symbol of a spreadsheet, in the color that people know it by
 resources/images/placeholder_excel.svg: *
@@ -26,12 +56,44 @@ resources/images/hms_notify_lv3.svg: *
 # "Completed" and "created"
 resources/images/completed.svg: *
 resources/images/create_success.svg: *
+# The dryer has power
+resources/images/dev_ams_dry_ctr_plugedin.svg: *
+# How much better a result is, on the page of another company
+src/slic3r/GUI/HelioReleaseNote.cpp: value_color = wxColour(106, 174, 89)
+# "It worked" on the page of the Device tab. In the dark theme it is the same green as the main color
+src/slic3r/GUI/DeviceWeb/device_page/src/features/device-page/auto-refill-refill-info/assets/toast_success.svg: *
+src/slic3r/GUI/DeviceWeb/DeviceWebHtml/web/css/tokens.css: --ams-success:#50a90b
+src/slic3r/GUI/DeviceWeb/DeviceWebHtml/web/css/tokens.css: --ams-success:#34c400
+resources/web/device_page_html/css/tokens.css: --ams-success:#50a90b
+resources/web/device_page_html/css/tokens.css: --ams-success:#34c400
+src/slic3r/GUI/DeviceWeb/DeviceWebHtml/web/css/tokens.css: --ams-success-bg:#34c40029
+resources/web/device_page_html/css/tokens.css: --ams-success-bg:#34c40029
+src/slic3r/GUI/DeviceWeb/device_page/src/styles.css: --ams-success: #50a90b
+src/slic3r/GUI/DeviceWeb/device_page/src/styles.css: --ams-success: #34c400
+src/slic3r/GUI/DeviceWeb/device_page/src/styles.css: --ams-success-bg: rgba(52, 196, 0, 0.16)
+src/slic3r/GUI/DeviceWeb/device_page/dist/assets/index.js: --ams-success:#50a90b
+src/slic3r/GUI/DeviceWeb/device_page/dist/assets/index.js: --ams-success:#34c400
+src/slic3r/GUI/DeviceWeb/device_page/dist/assets/index.js: --ams-success-bg:#34c40029
+src/slic3r/GUI/DeviceWeb/device_page/dist/assets/index.js: fill='%2350A90B'
+src/slic3r/GUI/DeviceWeb/device_page/dist/assets/index.js: stroke='%2350A90B'
+resources/web/device_page/dist/assets/index.js: --ams-success:#50a90b
+resources/web/device_page/dist/assets/index.js: --ams-success:#34c400
+resources/web/device_page/dist/assets/index.js: --ams-success-bg:#34c40029
+resources/web/device_page/dist/assets/index.js: fill='%2350A90B'
+resources/web/device_page/dist/assets/index.js: stroke='%2350A90B'
 
 # Colors to choose a filament from, samples of filaments, and a list of names of colors
 src/slic3r/GUI/AMSMaterialsSetting.cpp: m_def_colors.push_back
 src/slic3r/GUI/Plater.cpp: wxColour(127,255,212)
 resources/web/fila_manager/index.js: "#00CC00"
 resources/web/fila_manager/index.js: "#006633"
+src/slic3r/GUI/DeviceWeb/DeviceWebHtml/web/js/pages/extOperation.js: '#b6f34f'
+resources/web/device_page_html/js/pages/extOperation.js: '#b6f34f'
+src/slic3r/GUI/DeviceWeb/device_page/dist/assets/index.js: "#d7bafd","#b6f34f"
+resources/web/device_page/dist/assets/index.js: "#d7bafd","#b6f34f"
+resources/web/device_page/assets/index.js: "#d7bafd","#b6f34f"
+# The colors of a pie chart
+resources/web/fila_manager/index.js: PIE_COLORS
 
 # The text editor that the page of a model uses
 resources/web/include/ckeditor5/ckeditor5.css: *

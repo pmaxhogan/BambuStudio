@@ -34,7 +34,6 @@ press = main 80% in #000000
 # Buttons and links, other shades
 #01AE42 = main
 #30DD70 = hover
-#00F05B = hover
 #37EE7C = hover
 #17813F = press
 #1A8439 = press
@@ -59,7 +58,29 @@ press = main 80% in #000000
 #3A8F44 = main
 #00C850 = hover
 #4C8F66 = main
+#00F05B = hover
+# The page for filaments, and the main color of the device page in the dark theme (#34C400, also under the mouse)
+#2CAD00 = main
+#34C400 = main 90% in #FFFFFF
+#50E81D = dark
+# The page of a project and its editor
+#50A90B = main
+#88E218 = hover
+#8BF13C = main
+#69C142 = main
+#7BC043 = main
+# The frame around a part that is about to be moved
+#42AE00 = main
+# Yellow-green under dark text or a dark sign
+#B6F34F = main 60% in #FFFFFF
+# Blue-green lines in symbols and round a button, and radio buttons
+#009688 = main
+#00675B = main
+# A label that nobody uses today
+#73DC67 = dark
 # Light tints and light borders
+#DBFDD5 = main 18% in #FFFFFF
+#D8EAD2 = main 18% in #FFFFFF
 #EAFBF1 = main 6% in #FFFFFF
 #E6F7ED = main 8% in #FFFFFF
 #E5F7EC = main 8% in #FFFFFF
@@ -81,6 +102,7 @@ press = main 80% in #000000
 #CFE8D3 = main 19% in #FFFFFF
 #9ED3AE = main 37% in #FFFFFF
 # Dark tints
+#2A3F26 = main 25% in #2A2C33
 #1F2B27 = main 9% in #1D2129
 #293F34 = main 31% in #1D2129
 #244135 = main 32% in #1D2129
@@ -103,6 +125,7 @@ press = main 80% in #000000
 #1E3C28 = keep
 #4CD964 = keep
 #00C853 = keep
+#F5FFE6 = keep
 # Controls and hints in other greens: an entry of a menu under the mouse, a new version, a chosen mode, digits of a code
 #4CAA50 = main 73% in #FFFFFF
 #00A854 = main
@@ -142,6 +165,9 @@ press = main 80% in #000000
 #52F083 = keep
 #00B27C = keep
 #04D70F = keep
+#75B400 = keep
+#ADFF04 = keep
+#76FF01 = keep
 # Not colors of the theme: filaments in the samples that the page of the Device tab carries along
 #1F8B4C = keep
 #28F451 = keep
@@ -150,3 +176,9 @@ press = main 80% in #000000
 #00CC00 = keep
 #009933 = keep
 #006633 = keep
+#5DDC1E = keep
+# Not colors of the theme: names of colors to choose a filament from
+#66FF00 = keep
+#99CC66 = keep
+# Not a color at all: "45, 90, 4" are angles in a drawing on the page of the Device tab
+#2D5A04 = keep
