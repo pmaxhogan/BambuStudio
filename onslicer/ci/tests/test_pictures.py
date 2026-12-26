@@ -4,7 +4,6 @@
   python3 onslicer/ci/tests/test_pictures.py
 """
 import os
-import re
 import struct
 import sys
 import unittest
@@ -109,8 +108,6 @@ class Pictures(unittest.TestCase):
                 for name in names:
                     short = os.path.relpath(os.path.join(base, name), folder).replace(os.sep, "/")
                     if folder != own and os.path.exists(os.path.join(own, short)):
-                        continue
-                    if re.match(r"(hms|profiles|tooltip)/", short):  # photos and other makers' printers, not here: slow
                         continue
                     with open(os.path.join(base, name), "rb") as file:
                         data = file.read()
