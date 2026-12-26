@@ -1,6 +1,7 @@
 #include <catch2/catch.hpp>
 
 #include <fstream>
+#include <map>
 #include <sstream>
 
 #include <boost/filesystem.hpp>
@@ -96,6 +97,108 @@ TEST_CASE("The whole start, with the user's choice", "[settings]")
     prepare_settings_folder(stock);
     CHECK_FALSE(is_link(folders.own / "user"));
     CHECK(fs::is_directory(folders.stock / "user" / "default"));
+}
+
+namespace {
+
+// Every file, folder and link below a folder, with what is in it. Links are not followed.
+std::map<std::string, std::string> all_of(const fs::path &folder)
+{
+    std::map<std::string, std::string> all;
+    if (!fs::exists(folder))
+        return all;
+    for (auto entry = fs::recursive_directory_iterator(folder); entry != fs::recursive_directory_iterator(); ++entry) {
+        const fs::path &path = entry->path();
+        all[path.string()]   = is_link(path) ? "link" : fs::is_directory(path) ? "folder" : read(path);
+    }
+    return all;
+}
+
+} // namespace
+
+TEST_CASE("Sharing that does not work leaves a reason and touches nothing of the stock app", "[settings]")
+{
+    TempRoot              root;
+    const SettingsFolders folders = folders_in(root);
+    write(folders.stock / "BambuStudio.conf", "{\"app\": {\"units\": \"1\"}}");
+    write(folders.stock / "user" / "default" / "filament" / "PLA.json", "{\"name\": \"PLA\"}");
+    REQUIRE(Slic3r::Onslicer::ForkSettings(folders.own).set(share_setting_section(), share_setting_key(), true));
+    SharingProblem::Kind expected = SharingProblem::NotShared;
+
+    SECTION("it works") { expected = SharingProblem::None; }
+    SECTION("the stock app has no presets") { fs::remove_all(folders.stock / "user"); }
+    SECTION("the stock app has no settings file") { fs::remove(folders.stock / "BambuStudio.conf"); }
+    SECTION("the stock app's settings file is broken") { write(folders.stock / "BambuStudio.conf", "{\"app\": "); }
+    SECTION("the presets that the settings name are not there") { write(folders.stock / "BambuStudio.conf", "{\"app\": {\"preset_folder\": \"123\"}}"); }
+    SECTION("there are two sets of own presets")
+    {
+        write(folders.own / "user" / "default" / "a.json", "{}");
+        write(folders.own / "user.own" / "default" / "b.json", "{}");
+    }
+    SECTION("the own settings file is broken")
+    {
+        write(folders.own / "BambuStudio.conf", "{\"app\": ");
+        expected = SharingProblem::OnlyPresets;
+    }
+#ifndef _WIN32
+    SECTION("nothing can be written into the own folder")
+    {
+        fs::permissions(folders.own, fs::owner_read | fs::owner_exe);
+    }
+    SECTION("own presets cannot be moved away")
+    {
+        write(folders.own / "user" / "default" / "a.json", "{}");
+        fs::permissions(folders.own, fs::owner_read | fs::owner_exe);
+    }
+    SECTION("a link to somewhere else cannot be taken away")
+    {
+        fs::create_directories(root.path / "elsewhere");
+        fs::create_directory_symlink(root.path / "elsewhere", folders.own / "user");
+        fs::permissions(folders.own, fs::owner_read | fs::owner_exe);
+        expected = SharingProblem::OldLink;
+    }
+    SECTION("the link cannot be taken away again")
+    {
+        prepare_settings_folder(folders.stock.string());
+        write(folders.stock / "BambuStudio.conf", "{\"app\": ");
+        fs::permissions(folders.own, fs::owner_read | fs::owner_exe);
+        expected = SharingProblem::OldLink;
+    }
+    SECTION("no copy of the settings can be written")
+    {
+        prepare_settings_folder(folders.stock.string());
+        write(folders.stock / "BambuStudio.conf", "{\"app\": {\"units\": \"0\"}}");
+        fs::permissions(folders.own, fs::owner_read | fs::owner_exe);
+        expected = SharingProblem::OnlyPresets;
+    }
+#endif
+
+    const auto before = all_of(folders.stock);
+    CHECK(prepare_settings_folder(folders.stock.string()) == folders.own.string());
+    fs::permissions(folders.own, fs::owner_all);
+    CHECK(all_of(folders.stock) == before);
+    CHECK(sharing_problem().kind == expected);
+    CHECK(sharing_problem().reason.empty() == (expected == SharingProblem::None));
+    CHECK(shared_preset_folder().empty() == (expected == SharingProblem::NotShared || expected == SharingProblem::OldLink));
+    CHECK(is_link(folders.own / "user") == (expected != SharingProblem::NotShared)); // "uses its own ones"
+
+    // Not asked for: no problem either.
+    REQUIRE(Slic3r::Onslicer::ForkSettings(folders.own).set(share_setting_section(), share_setting_key(), false));
+    prepare_settings_folder(folders.stock.string());
+    CHECK(sharing_problem().kind == SharingProblem::None);
+    CHECK(all_of(folders.stock) == before);
+}
+
+TEST_CASE("Sharing with an own folder that cannot be made", "[settings]")
+{
+    TempRoot              root;
+    const SettingsFolders folders = folders_in(root);
+    write(folders.stock / "BambuStudio.conf", "{\"app\": {\"units\": \"1\"}}");
+    write(folders.own, "a file"); // so the user's choice cannot be there either
+    const auto before = all_of(folders.stock);
+    CHECK(prepare_settings_folder(folders.stock.string()) == folders.own.string());
+    CHECK(all_of(folders.stock) == before);
+    CHECK(sharing_problem().kind == SharingProblem::None);
 }
 
 TEST_CASE("The fork's folder sits next to the stock app's", "[settings]")

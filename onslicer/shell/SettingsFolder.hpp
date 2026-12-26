@@ -68,6 +68,19 @@ std::string prepare_settings_folder(const std::string &upstream_default);
 // After prepare_settings_folder(): the folder below user/ with the shared presets, or empty when not shared.
 const std::string &shared_preset_folder();
 
+// Why the user's wish to share did not come true at this start. The reason is for the log.
+struct SharingProblem
+{
+    enum Kind {
+        None,        // it works, or nobody asked for it
+        NotShared,   // the fork uses presets and settings of its own
+        OnlyPresets, // the presets are shared, the settings were not taken over
+        OldLink      // not shared, and an old link to other presets could not be taken away
+    } kind = None;
+    std::string reason;
+};
+const SharingProblem &sharing_problem();
+
 } // namespace Onslicer
 
 #endif

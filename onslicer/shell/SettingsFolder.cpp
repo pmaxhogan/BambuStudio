@@ -339,6 +339,24 @@ SettingsMode chosen_settings_mode(const fs::path &own, SettingsMode default_mode
     return !value.is_boolean() ? default_mode : value.get<bool>() ? SettingsMode::Shared : SettingsMode::Own;
 }
 
+static SharingProblem s_problem;
+
+const SharingProblem &sharing_problem() { return s_problem; }
+
+// Returns what did not work.
+static std::string share(const SettingsFolders &folders)
+{
+    switch (link_presets(folders)) {
+    case LinkResult::NoStockPresets: return "the stock app has no presets here";
+    case LinkResult::Failed: return "the link to the presets could not be made";
+    case LinkResult::Linked: break;
+    }
+    s_shared_preset_folder = stock_preset_folder(folders.stock);
+    if (s_shared_preset_folder.empty())
+        return "it is not known which presets the stock app uses";
+    return import_settings_file(folders) ? std::string() : "the settings could not be read or written";
+}
+
 std::string prepare_settings_folder(const std::string &upstream_default)
 {
     const char           *root    = boost::nowide::getenv("ONSLICER_SETTINGS_ROOT");
@@ -347,20 +365,21 @@ std::string prepare_settings_folder(const std::string &upstream_default)
     const SettingsMode    mode    = root == nullptr ? chosen : parse_settings_mode(boost::nowide::getenv("ONSLICER_SETTINGS"), chosen);
 
     s_shared_preset_folder.clear();
+    s_problem = {};
+    // The log is not open yet, so the reason is kept for later. The fork starts with what is in its own folder.
+    std::string reason;
     try {
         fs::create_directories(folders.own);
-        if (mode == SettingsMode::Own)
-            unlink_presets(folders);
-        else if (link_presets(folders) == LinkResult::Linked) {
-            s_shared_preset_folder = stock_preset_folder(folders.stock);
-            if (s_shared_preset_folder.empty())
-                unlink_presets(folders); // not known which presets are his: use the fork's own ones
-            else
-                import_settings_file(folders);
-        }
-    } catch (const std::exception &) {
-        // The log is not open yet. The fork starts with what is in its own folder.
+        if (mode == SettingsMode::Shared)
+            reason = share(folders);
+    } catch (const std::exception &problem) {
+        reason = problem.what();
     }
+    if (s_shared_preset_folder.empty()) // also when it is not known which presets are his: use the fork's own ones
+        unlink_presets(folders);
+    if (mode == SettingsMode::Shared && !reason.empty())
+        s_problem = { !s_shared_preset_folder.empty() ? SharingProblem::OnlyPresets :
+                      is_link(folders.own / PRESETS_NAME) ? SharingProblem::OldLink : SharingProblem::NotShared, reason };
     return folders.own.string();
 }
 
