@@ -137,6 +137,11 @@ bool start_helper(SwapPlan plan, const std::vector<std::string> &app_arguments, 
 // The update is not done after all. report_started() of the next start returns the reason.
 void give_up(const SwapPlan &plan, const std::string &reason);
 
+// When the app quits for an update. start() starts the helper and returns nothing, or a reason why it did not. That reason,
+// or UPDATE_NOT_STARTED when something unexpected happens, is told at the next start. True when the helper runs.
+extern const char *const UPDATE_NOT_STARTED;
+bool leave_to_helper(const SwapPlan &plan, const std::function<std::string()> &start);
+
 // At start: tells a waiting helper that this build is up. Returns the reason when the last update failed, once. Leaves the
 // folder, because the helper may still run and the old version may still be needed.
 std::string report_started(const std::filesystem::path &installed, int own_build);

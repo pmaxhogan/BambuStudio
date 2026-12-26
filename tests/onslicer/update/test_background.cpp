@@ -124,3 +124,54 @@ TEST_CASE("What goes wrong in the check for an update is its error", "[update][b
     CHECK_FALSE(other.release);
     CHECK(other.error == "an unexpected error");
 }
+
+TEST_CASE("An update that is not started when the app quits is told at the next start", "[update][background]")
+{
+    TempFolder     folder;
+    const SwapPlan plan = plan_in(folder.path);
+    const fs::path app  = folder.path / "App.app";
+    fs::create_directories(app);
+    std::string error;
+    SECTION("the real helper is not there")
+    {
+        CHECK_FALSE(leave_to_helper(plan, [&]() -> std::string { return start_helper(plan, {}, error) ? "" : UPDATE_NOT_STARTED; }));
+        CHECK_FALSE(error.empty());
+        CHECK(report_started(app, 5) == UPDATE_NOT_STARTED);
+    }
+    SECTION("a std::exception")
+    {
+        CHECK_FALSE(leave_to_helper(plan, []() -> std::string { throw std::runtime_error("bad path"); }));
+        CHECK(report_started(app, 5) == UPDATE_NOT_STARTED);
+    }
+    SECTION("something else")
+    {
+        CHECK_FALSE(leave_to_helper(plan, []() -> std::string { throw NoStdException(); }));
+        CHECK(report_started(app, 5) == UPDATE_NOT_STARTED);
+    }
+    SECTION("another reason is kept")
+    {
+        CHECK_FALSE(leave_to_helper(plan, [] { return std::string("another window of the app was open"); }));
+        CHECK(report_started(app, 5) == "another window of the app was open");
+    }
+    SECTION("it was started")
+    {
+        CHECK(leave_to_helper(plan, [] { return std::string(); }));
+        CHECK(report_started(app, 5).empty());
+    }
+    CHECK(report_started(app, 5).empty()); // once
+    CHECK(fs::is_empty(app));              // nothing of the app was touched
+}
+
+// The app says that it tries again after its next start.
+TEST_CASE("Files that could not be removed are due again in the next session", "[update][background]")
+{
+    TempFolder     folder;
+    const SwapPlan plan = plan_in(folder.path);
+    const fs::path app  = folder.path / "App.app";
+    remember_previous(app, 4);
+    CHECK_FALSE(session_lasted(app, 5));
+    CHECK(session_lasted(app, 5));
+    CHECK(session_lasted(app, 5)); // the folder is still there
+    remove_state_folder(plan.state);
+    CHECK_FALSE(fs::exists(plan.state));
+}

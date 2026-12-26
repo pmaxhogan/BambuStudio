@@ -1,4 +1,5 @@
 #include "Update.hpp"
+#include "../process/Guard.hpp"
 
 #include "../process/Process.hpp"
 #include "FileList.hpp"
@@ -440,6 +441,17 @@ bool start_helper(SwapPlan plan, const std::vector<std::string> &app_arguments, 
 }
 
 void give_up(const SwapPlan &plan, const std::string &reason) { std::ofstream(plan.state / RESULT_FILE, std::ios::binary) << "failed: " << reason << "\n"; }
+
+const char *const UPDATE_NOT_STARTED = "The update could not be started when the app quit.";
+
+bool leave_to_helper(const SwapPlan &plan, const std::function<std::string()> &start)
+{
+    std::string reason = UPDATE_NOT_STARTED;
+    guarded("starting the update helper", [&] { reason = start(); });
+    if (reason.empty()) return true;
+    guarded("the note for the next start", [&] { give_up(plan, reason); });
+    return false;
+}
 
 std::string report_started(const fs::path &installed, int own_build)
 {
