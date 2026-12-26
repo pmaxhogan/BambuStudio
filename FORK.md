@@ -205,6 +205,16 @@ package gets copies of the pictures (SVG) and web pages in the same way. PNG and
   add a row to HOOKS.md.
 - An app that runs from the build folder uses `resources/` itself, so its pictures and web pages are still green.
 
+## The app's mark
+
+The fork has a mark of its own. `onslicer/shell/make_branding.py` draws every file that shows it into
+`onslicer/shell/branding/`, which the packages lay over `resources/`. Its first lines say how to run it. Never edit a
+file in that folder by hand.
+
+`onslicer/ci/pictures.py` searches every packaged picture for the official app's mark, by its shape, and a find stops the
+release. For a new picture from upstream there are two answers: draw a file of our own with `make_branding.py`, or, if
+the picture means the vendor or its products, add it to `STAYS` there.
+
 ## Building locally
 
 macOS arm64 (Xcode, CMake 3.31, `brew install ninja automake texinfo nasm yasm`):
