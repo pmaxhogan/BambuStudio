@@ -133,7 +133,7 @@ TEST_CASE("Parts that were only split stay where they are in the object, unless 
     };
     struct Case { std::string name; double from, to, follow; };
     const Case c = GENERATE(Case { "thicker on both sides", -1., 21., 0. }, Case { "much thicker on both sides", -5., 25., 0. }, Case { "more on one side", -1., 23., 0. },
-                            Case { "thicker at the top", 0., 22., 0. }, Case { "thicker at the bottom", -2., 20., 0. }, Case { "moved", 5., 25., 5. }, Case { "moved and thicker", 5., 27., 5. });
+                            Case { "thicker at the top", 0., 22., 0. }, Case { "thicker at the bottom", -2., 20., 0. }, Case { "moved", 5., 25., 5. });
     INFO(c.name);
     Split                 s(all_of(two(0., 20.)));
     REQUIRE(s.parts.size() == 2);
@@ -144,6 +144,27 @@ TEST_CASE("Parts that were only split stay where they are in the object, unless 
     CHECK(plan.level < Level::Ask);
     REQUIRE(s.apply(plan).ok);
     check_places(*s.object, two(c.from - c.follow, c.to - c.follow));
+}
+
+TEST_CASE("Parts that were only split and moved stay in the object when they also changed on another axis", "[recut][split][moved][across]")
+{
+    // Moved by `x`, thicker at the top and wider at both sides.
+    const auto two = [](double x, double top, double side) {
+        const auto one = [&](double at) { return box({ x + at, -side, 0. }, { x + at + 40., 30. + side, 20. + top }) + box({ x + at + 5., 5., 19. + top }, { x + at + 15., 15., 45. + top }); };
+        return std::vector<indexed_triangle_set> { one(0.), one(50.) };
+    };
+    for (const double x : { 4., 13. })
+        for (const auto &[top, side] : { std::pair(1., 0.), std::pair(0., 1.) }) {
+            INFO("by " << x << ", top " << top << ", side " << side);
+            Split                 s(all_of(two(0., 0., 0.)));
+            const CR::RefreshPlan plan = s.plan(all_of(two(x, top, side)));
+            REQUIRE_FALSE(plan.solids.empty());
+            for (const auto &solid : plan.solids)
+                CHECK((solid.follow - Vec3d(x, 0., 0.)).norm() < 0.03);
+            CHECK(plan.level < Level::Ask);
+            REQUIRE(s.apply(plan).ok);
+            check_places(*s.object, two(0., top, side));
+        }
 }
 
 TEST_CASE("Split, cut one part, refresh twice, with an undo in between", "[recut][split][chain]")
