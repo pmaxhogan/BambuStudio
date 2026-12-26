@@ -150,81 +150,58 @@ MoveEvidence move_evidence(const indexed_triangle_set &old_source, const indexed
     bool one_stayed = false;
     for (int axis = 0; axis < 3; ++axis) {
         const double low = is.min[axis] - was.min[axis], high = is.max[axis] - was.max[axis], by = shift[axis];
-        if (std::abs(by) <= options.moved_distance) {
-            out.moved[axis] = by;
+        if (std::abs(by) <= options.moved_distance)
             continue;
-        }
         // The same way as the shift, at both ends.
         const bool went = low * by > 0. && high * by > 0. && std::min(std::abs(low), std::abs(high)) > 0.5 * std::abs(by);
         out.ends_moved |= went;
-        if (went)
-            out.moved[axis] = by;
         one_stayed |= !went;
     }
     out.all_moved = out.ends_moved && !one_stayed;
-    auto at_end = [&](const stl_triangle_vertex_indices &f, int axis, double side) {
-        const double end = side > 0. ? was.max[axis] : was.min[axis];
-        auto         there = [&](int v) { return std::abs(old_source.vertices[v][axis] - end) <= options.moved_distance; };
-        return there(f[0]) || there(f[1]) || there(f[2]);
-    };
+    const Vec3d      along = shift.normalized();
     const Tree       tree  = build_tree(new_source);
     constexpr size_t N     = 2000;
     // Less than the distance by which the shift moves the least inclined of these faces.
     const double     stay_range = std::min(options.stayed_distance, 0.25 * shift.norm());
-    // Of the faces that look along `along`, and against it: the share that stayed, and the lower one of those that landed.
-    // `axis`: only the faces at both ends of the part on this axis.
-    auto look = [&](const Vec3d &along, int axis = -1) {
-        double stayed_area = 0., all_area = 0., all_landed = 1.;
-        for (double side : { 1., -1. }) {
-            std::vector<int>    across;
-            std::vector<double> prefix;
-            double              total = 0.;
-            for (size_t f = 0; f < old_source.indices.size(); ++f)
-                if (side * normal(old_source, old_source.indices[f]).dot(along) > 0.5 && (axis < 0 || at_end(old_source.indices[f], axis, side))) {
-                    across.push_back(int(f));
-                    prefix.push_back(total += face_area(old_source, old_source.indices[f]));
-                }
-            if (total <= 0.) {
-                if (axis >= 0) // an end without such a face tells nothing
-                    all_landed = 0.;
-                continue;
+    double           stayed_area = 0., all_area = 0.;
+    out.landed = 1.;
+    for (double side : { 1., -1. }) { // faces that look along the shift, and against it
+        std::vector<int>    across;
+        std::vector<double> prefix;
+        double              total = 0.;
+        for (size_t f = 0; f < old_source.indices.size(); ++f)
+            if (side * normal(old_source, old_source.indices[f]).dot(along) > 0.5) {
+                across.push_back(int(f));
+                prefix.push_back(total += face_area(old_source, old_source.indices[f]));
             }
-            Random rng(1);
-            size_t stayed = 0, landed = 0;
-            for (size_t i = 0; i < N; ++i) {
-                const double at   = (double(i) + rng.unit()) / double(N) * total;
-                const size_t face = std::min(size_t(std::upper_bound(prefix.begin(), prefix.end(), at) - prefix.begin()), prefix.size() - 1);
-                const stl_triangle_vertex_indices &f = old_source.indices[across[face]];
-                double u = rng.unit();
-                double v = rng.unit();
-                if (u + v > 1.) { u = 1. - u; v = 1. - v; }
-                const Vec3d p0 = old_source.vertices[f[0]].cast<double>(), p1 = old_source.vertices[f[1]].cast<double>(), p2 = old_source.vertices[f[2]].cast<double>();
-                const Vec3d p = p0 + u * (p1 - p0) + v * (p2 - p0), n = normal(old_source, f);
-                // A plate of 2 mm that moved by 2 mm has its new bottom where its old top was. That face did not stay.
-                auto on_new = [&](const Vec3d &q, double limit) {
-                    size_t       hit = 0;
-                    Vec3d        point;
-                    const double d2 = AABBTreeIndirect::squared_distance_to_indexed_triangle_set(new_source.vertices, new_source.indices, tree, q, hit, point);
-                    return d2 >= 0. && d2 <= limit * limit && normal(new_source, new_source.indices[hit]).dot(n) > 0.9;
-                };
-                stayed += on_new(p, stay_range);
-                landed += on_new(p + shift, options.moved_distance);
-            }
-            stayed_area += total * double(stayed) / double(N);
-            all_area += total;
-            all_landed = std::min(all_landed, double(landed) / double(N));
+        if (total <= 0.)
+            continue;
+        Random rng(1);
+        size_t stayed = 0, landed = 0;
+        for (size_t i = 0; i < N; ++i) {
+            const double at   = (double(i) + rng.unit()) / double(N) * total;
+            const size_t face = std::min(size_t(std::upper_bound(prefix.begin(), prefix.end(), at) - prefix.begin()), prefix.size() - 1);
+            const stl_triangle_vertex_indices &f = old_source.indices[across[face]];
+            double u = rng.unit();
+            double v = rng.unit();
+            if (u + v > 1.) { u = 1. - u; v = 1. - v; }
+            const Vec3d p0 = old_source.vertices[f[0]].cast<double>(), p1 = old_source.vertices[f[1]].cast<double>(), p2 = old_source.vertices[f[2]].cast<double>();
+            const Vec3d p = p0 + u * (p1 - p0) + v * (p2 - p0), n = normal(old_source, f);
+            // A plate of 2 mm that moved by 2 mm has its new bottom where its old top was. That face did not stay.
+            auto on_new = [&](const Vec3d &q, double limit) {
+                size_t       hit = 0;
+                Vec3d        point;
+                const double d2 = AABBTreeIndirect::squared_distance_to_indexed_triangle_set(new_source.vertices, new_source.indices, tree, q, hit, point);
+                return d2 >= 0. && d2 <= limit * limit && normal(new_source, new_source.indices[hit]).dot(n) > 0.9;
+            };
+            stayed += on_new(p, stay_range);
+            landed += on_new(p + shift, options.moved_distance);
         }
-        return std::make_pair(all_area > 0. ? stayed_area / all_area : 1., all_landed);
-    };
-    std::tie(out.stayed, out.landed) = look(shift.normalized());
-    // With a lug at the end where it came from, both ends did not go. But then the faces across this axis are where the
-    // shift brings them, also those at the old ends, and none is where it was. The ends of a part that got longer on both
-    // sides are not there. When it has moved on another axis anyway, the faces are enough.
-    if (!out.all_moved)
-        for (int axis = 0; axis < 3; ++axis)
-            if (shift[axis] != 0. && out.moved[axis] == 0.)
-                if (const auto [stayed, landed] = look(Vec3d::Unit(axis)); stayed <= options.moved_max_stayed && landed >= options.moved_sure_landed && (out.ends_moved || look(Vec3d::Unit(axis), axis).second >= options.moved_end_landed))
-                    out.moved[axis] = shift[axis];
+        stayed_area += total * double(stayed) / double(N);
+        all_area += total;
+        out.landed = std::min(out.landed, double(landed) / double(N));
+    }
+    out.stayed = all_area > 0. ? stayed_area / all_area : 1.;
     return out;
 }
 
@@ -342,22 +319,18 @@ std::optional<Vec3d> frame_shift(const indexed_triangle_set &old_source, const i
     // the move. Other bodies alone say nothing: a small one can be off its old place when a large one still lies on it.
     if (evidence.stayed > options.moved_max_stayed && !std::includes(there.begin(), there.end(), here.begin(), here.end()))
         return {};
-    // Small parts of a shift alone are no move.
-    if (certain && evidence.moved.cwiseAbs().maxCoeff() > options.moved_distance)
-        certain->by = exact(shift).cwiseProduct(evidence.moved.unaryExpr([](double v) { return v == 0. ? 0. : 1.; }));
-    if (certain)
-        certain->sure = evidence.all_moved && best > options.moved_min_agreement && (clear || evidence.landed >= options.moved_sure_landed || best >= 1.);
     // On a thin plate that got thicker on both sides, only one of the two large faces is where a move brings it.
     const bool off = evidence.stayed <= options.moved_max_stayed;
+    if (certain && best > options.moved_min_agreement) {
+        const bool most = evidence.landed >= options.moved_sure_landed;
+        certain->sure   = evidence.all_moved && (clear || most || best >= 1.);
+        certain->enough = clear ? (evidence.ends_moved ? evidence.landed >= options.moved_min_landed : off && most) : evidence.ends_moved && (most || best >= 1.);
+    }
     if (best <= options.moved_min_agreement && !off)
         return {};
     if ((off && evidence.landed >= options.moved_clear_landed) ||
-        (evidence.ends_moved && (clear ? evidence.landed >= options.moved_min_landed : evidence.landed >= options.moved_clear_landed || best >= 1.))) {
-        if (certain)
-            certain->enough = best > options.moved_min_agreement && ((evidence.ends_moved && evidence.landed >= (clear ? options.moved_min_landed : options.moved_sure_landed)) ||
-                                                                     (evidence.ends_moved && best >= 1.) || (off && clear && evidence.landed >= options.moved_sure_landed));
+        (evidence.ends_moved && (clear ? evidence.landed >= options.moved_min_landed : evidence.landed >= options.moved_clear_landed || best >= 1.)))
         return exact(shift);
-    }
     // A flat part that got longer at one end lies on the new one best where it was, so this is not said of it.
     if (grew && (clear || evidence.ends_moved))
         *grew = shift;
