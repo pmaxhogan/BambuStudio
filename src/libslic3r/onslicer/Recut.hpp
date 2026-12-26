@@ -122,9 +122,9 @@ struct Options
     // When they did not. A part that got thicker on both sides looks like one that moved and got longer at one end, so
     // with 0 the user is asked about both. 0.8: such a part is taken as grown, without a question.
     double moved_clear_landed { 0. };
-    // A part that was not cut is not asked about. It is only taken as moved when both ends went the same way, and with a
-    // small gain this share has to arrive.
+    // For a move that is sure, see MoveCertainty: with a small gain this share has to arrive.
     double moved_sure_landed { 0.8 };
+    double moved_end_landed { 0.5 };         // of the faces at each end of the part, when no axis has both ends moved
     double body_min_agreement { 0.5 };       // share of the surface of a body that is on the old solid, to be part of it
     // Tolerances of the geometry
     double plane_snap { 0.0015 };            // vertices this close to a plane are moved onto it, see clip()
@@ -511,14 +511,22 @@ struct RefreshPlan
     bool can_apply() const { return level < Level::Ask && !pieces.empty(); }
 };
 
+// What frame_shift() found can also be growth to both sides, and then only the user knows.
+struct MoveCertainty
+{
+    bool                 sure { false };     // both ends of the part went the way of the shift, on each axis, and most of it arrived
+    bool                 enough { false };   // so much of it arrived that a part that was only split goes along without a question
+    // The shift without the axes on which the part only grew. Nothing when that is so on each axis. A thicker base takes all
+    // that stands on it up, but the part is where it was.
+    std::optional<Vec3d> by;
+};
+
 // The whole part moved in its file, edited or not: the displacement that puts clearly more of the old surface on the
 // new one than no displacement does. Nothing for a part that only grew. Also works for parts that were never cut.
 // `grew` is set to a displacement that was found and rejected because of that.
 // `bodies` of the new file: give them when the old solid is only some bodies of its file.
-// `sure`: both ends of the part went the way of the shift, on each axis. Else it can also have grown on both sides, and
-// only the user knows.
 std::optional<Vec3d> frame_shift(const indexed_triangle_set &old_solid, const indexed_triangle_set &new_file, const Options &options = {}, std::optional<Vec3d> *grew = nullptr,
-                                 const std::vector<indexed_triangle_set> *bodies = nullptr, bool *sure = nullptr);
+                                 const std::vector<indexed_triangle_set> *bodies = nullptr, MoveCertainty *certain = nullptr);
 
 // For a part that was not cut: how much a file changed. With Options::same_part it can always be put in; a large
 // change is a warning then.
@@ -530,7 +538,7 @@ struct SourceChange
     double                fit { 0. };                           // share of the surface that is near the other solid
     double                changed { 0. };                       // share of the old surface that is gone
     Vec3d                 size_old { Vec3d::Zero() }, size_new { Vec3d::Zero() };
-    std::optional<Vec3d>  moved, grew;                          // see Reason::PartMoved and PartGrew; moved: only when it is sure
+    std::optional<Vec3d>  moved, grew;                          // see Reason::PartMoved and PartGrew; moved: as MoveCertainty::by
 };
 SourceChange compare_source(const indexed_triangle_set &old_file, const indexed_triangle_set &new_file, const Options &options = {});
 

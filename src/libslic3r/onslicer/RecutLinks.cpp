@@ -312,6 +312,20 @@ void name_links(Journal &journal, const std::string &link_data)
                 journal.link_files[id] = file;
 }
 
+// A copy of a piece has a guid that nobody was asked about. It is a piece of what the first one was cut from.
+static bool is_piece_of_another(const json &entry, const Journal &journal, int op, int output)
+{
+    while (op >= 0) {
+        const Output &out = journal.ops[size_t(op)].outputs[size_t(output)];
+        if (is_not_this(entry, out.guid))
+            return true;
+        const Input &in = journal.ops[size_t(op)].inputs[size_t(out.input)];
+        op     = in.op;
+        output = in.output;
+    }
+    return false;
+}
+
 // `sure`: beside a bound part, one that has no guid, or was cut, needs more than the name, too.
 static Found find_entry(const Model &model, const Journal &journal, const json &data, const json &entry, const std::string &auxiliaries, Shapes &shapes, bool sure = false)
 {
@@ -327,6 +341,8 @@ static Found find_entry(const Model &model, const Journal &journal, const json &
             Candidate c { { o, i, false }, v.part_guid(), "", false, false };
             // Also a piece that was edited since: it is no part in one piece.
             if (const Match match = resolve(journal, v, {}, &shapes); match.op >= 0) {
+                if (is_piece_of_another(entry, journal, match.op, match.output))
+                    continue;
                 c.at.piece = true;
                 c.source   = journal.solids[root_solid(journal, match.op, match.output)].file;
             }
@@ -919,7 +935,7 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
         for (const PiecePlan &piece : plan.refresh.pieces)
             for (const ModelObject *object : model.objects)
                 for (const ModelVolume *v : object->volumes)
-                    if (v->id() == piece.volume_id && is_not_this(*entry, v->part_guid())) {
+                    if (v->id() == piece.volume_id && (is_not_this(*entry, v->part_guid()) || is_piece_of_another(*entry, recipe.journal, piece.op, piece.output))) {
                         plan.swaps.clear();
                         r.parts = 0;
                         r.warnings.clear();

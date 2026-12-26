@@ -119,10 +119,17 @@ void notify(Plater &plater, const std::string &text, bool warning = false)
 // Who shares one half of a part should know what else is in the file.
 wxString shape_is_kept() { return _L("The project file keeps the original shape of the whole part, so that it can be cut or split again."); }
 
+// wxNO_DEFAULT alone takes the focus from "Yes" and gives it to no button. Return takes the one that has it.
+bool is_yes(MessageDialog &dialog)
+{
+    dialog.SetButtonLabel(wxID_NO, _L("No"), true);
+    return dialog.ShowModal() == wxID_YES;
+}
+
 bool ask(Plater &plater, const wxString &intro, const std::string &text, const wxString &question)
 {
     MessageDialog dialog(&plater, intro + "\n\n" + from_u8(text) + "\n" + shape_is_kept() + "\n\n" + question, _L("Reload parts"), wxYES_NO | wxNO_DEFAULT | wxICON_WARNING);
-    return dialog.ShowModal() == wxID_YES;
+    return is_yes(dialog);
 }
 
 // Where the part is after the reload: true to stay where the cut was in CAD, false to follow the part, nothing when
@@ -167,7 +174,7 @@ bool may_take(Plater &plater, const Recut::Journal &journal, const std::string &
     const wxString text = format_wxstr(_L("The file %1% beside the project is the shape of the linked part \"%2%\". It has the same name as the file of \"%3%\", which is not linked to it."),
                                        boost::filesystem::path(path).filename().string(), *other, names);
     MessageDialog dialog(&plater, text + "\n\n" + format_wxstr(_L("Give \"%1%\" the shape of this file?"), names), _L("Reload parts"), wxYES_NO | wxNO_DEFAULT | wxICON_WARNING);
-    return dialog.ShowModal() == wxID_YES;
+    return is_yes(dialog);
 }
 
 // The file behind some solids. Its path is empty when the user gives up.
@@ -490,7 +497,7 @@ static std::optional<Origin> find_origin(Plater &plater, Recut::Recipe &recipe, 
     if (!old.doubt.empty()) {
         wait.reset();
         MessageDialog doubt(&plater, from_u8(old.doubt) + "\n\n" + from_u8(old.question), _L("Reload parts"), wxYES_NO | wxNO_DEFAULT | wxICON_WARNING);
-        if (doubt.ShowModal() != wxID_YES) {
+        if (!is_yes(doubt)) {
             Recut::take_back(old);
             return {};
         }
