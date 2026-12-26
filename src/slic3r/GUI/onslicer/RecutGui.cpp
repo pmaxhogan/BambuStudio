@@ -705,7 +705,9 @@ static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::
     }
 }
 
-PartsReplaced::PartsReplaced(Plater &plater) : m_plater(plater), m_parts(plater.model()) {}
+PartsReplaced::PartsReplaced(Plater &plater) : m_plater(plater), m_parts(plater.model()), m_linked(m_parts) {}
+
+void PartsReplaced::parts_changed() { m_linked = Recut::PartsInPlace(m_plater.model()); }
 
 PartsReplaced::~PartsReplaced()
 {
@@ -713,7 +715,7 @@ PartsReplaced::~PartsReplaced()
         Model &model = m_plater.model();
         if (!m_parts.replaced(model))
             return;
-        if (std::string links = Recut::read_link_file(model).value_or(""); m_parts.carry(model, links))
+        if (std::string links = Recut::read_link_file(model).value_or(""); m_linked.carry(model, links))
             store_links(m_plater, links);
         check_sliced_plates(model);
     } catch (const std::exception &e) {
@@ -737,6 +739,7 @@ Reload::Reload(Plater &plater, const Selection &selection) : m_model(plater.mode
 {
     std::vector<const ModelVolume *> pieces;
     m_done = reload_pieces(plater, selection, pieces, m_step);
+    m_replaced.parts_changed(); // connectors can be gone
     if (m_done)
         return;
     // The parts in one piece. The user is asked before anything is hidden.
