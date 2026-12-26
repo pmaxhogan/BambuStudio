@@ -1,6 +1,6 @@
 #include "TestScript.hpp"
 
-#include <nlohmann/json.hpp>
+#include "libslic3r/onslicer/Json.hpp"
 
 namespace Onslicer {
 
@@ -41,7 +41,7 @@ std::string wrap_test_script(const std::string &script) { return HEAD + script +
 
 static bool read_text(const std::string &message, const char *type, const char *name, std::string &id, std::string &text)
 {
-    const json root = json::parse(message, nullptr, false);
+    const json root = Slic3r::Recut::parse_json(message);
     if (!root.is_object() || !root.contains("type") || root["type"] != type || !root.contains("payload") || !root["payload"].is_object())
         return false;
     const json &payload = root["payload"];

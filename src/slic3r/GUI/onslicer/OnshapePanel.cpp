@@ -13,6 +13,7 @@
 
 #include "libslic3r/Model.hpp"
 #include "libslic3r/Utils.hpp"
+#include "libslic3r/onslicer/Json.hpp"
 #include "slic3r/GUI/GLToolbar.hpp"
 #include "slic3r/GUI/GLCanvas3D.hpp"
 #include "slic3r/GUI/Gizmos/GLGizmosManager.hpp"
@@ -459,7 +460,7 @@ void OnshapePanel::test_action(const std::string &id, const std::string &action)
     message["value"] = describe(*plater);
     if (action == "links") {
         boost::nowide::ifstream file(::Onslicer::link_file(plater->model().get_auxiliary_file_temp_path()).string(), std::ios::binary);
-        message["value"] = nlohmann::json::parse(file, nullptr, false);
+        message["value"] = Slic3r::Recut::parse_json(std::string(std::istreambuf_iterator<char>(file), {}));
         if (message["value"].is_discarded())
             message["value"] = nullptr;
     }
