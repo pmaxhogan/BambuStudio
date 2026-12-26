@@ -1,6 +1,7 @@
 #ifndef slic3r_GUI_SIDETOOLS_hpp_
 #define slic3r_GUI_SIDETOOLS_hpp_
 
+#include "onslicer/ThemeColors.hpp"
 #include <wx/dcgraph.h>
 #include <wx/gdicmn.h>
 #include <wx/dcclient.h>
@@ -14,8 +15,8 @@
 #define SIDE_TOOLS_GREY900 wxColour(38, 46, 48)
 #define SIDE_TOOLS_GREY600 wxColour(144, 144, 144)
 #define SIDE_TOOLS_GREY400 wxColour(206, 206, 206)
-#define SIDE_TOOLS_BRAND wxColour(0, 174, 66)
-#define SIDE_TOOLS_LIGHT_GREEN wxColour(219, 253, 231)
+#define SIDE_TOOLS_BRAND wxColour(ONSLICER_00AE42)
+#define SIDE_TOOLS_LIGHT_GREEN wxColour(ONSLICER_DBFDE7)
 
 enum WifiSignal {
     NONE,

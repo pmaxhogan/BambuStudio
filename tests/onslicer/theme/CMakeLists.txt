@@ -4,3 +4,8 @@ target_link_libraries(onslicer_theme_tests PRIVATE test_common onslicer_theme)
 target_compile_definitions(onslicer_theme_tests PRIVATE "ONSLICER_SOURCE_DIR=\"${CMAKE_SOURCE_DIR}\"")
 set_property(TARGET onslicer_theme_tests PROPERTY FOLDER "tests")
 add_test(NAME onslicer_theme_tests COMMAND onslicer_theme_tests ${CATCH_EXTRA_ARGS})
+
+# Every green of the real tree must have a decision. A failure names file and line.
+add_test(NAME onslicer_theme_check
+    COMMAND onslicer_recolor check "${CMAKE_SOURCE_DIR}/onslicer/theme/colors.txt" "${CMAKE_SOURCE_DIR}/onslicer/theme/keep.txt"
+        "${CMAKE_SOURCE_DIR}" src/slic3r/GUI resources/images resources/web)

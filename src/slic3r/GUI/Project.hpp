@@ -1,6 +1,7 @@
 #ifndef slic3r_Project_hpp_
 #define slic3r_Project_hpp_
 
+#include "onslicer/ThemeColors.hpp"
 #include "Tabbook.hpp"
 #include "wx/artprov.h"
 #include "wx/cmdline.h"
@@ -38,8 +39,8 @@
 #define AUFILE_GREY500 wxColour(158, 158, 158)
 #define AUFILE_GREY300 wxColour(238, 238, 238)
 #define AUFILE_GREY200 wxColour(248, 248, 248)
-#define AUFILE_BRAND wxColour(0, 174, 66)
-#define AUFILE_BRAND_TRANSPARENT wxColour(215, 232, 222)
+#define AUFILE_BRAND wxColour(ONSLICER_00AE42)
+#define AUFILE_BRAND_TRANSPARENT wxColour(ONSLICER_D7E8DE)
 //#define AUFILE_PICTURES_SIZE wxSize(FromDIP(300), FromDIP(300))
 //#define AUFILE_PICTURES_PANEL_SIZE wxSize(FromDIP(300), FromDIP(340))
 #define AUFILE_PICTURES_SIZE wxSize(FromDIP(168), FromDIP(168))
