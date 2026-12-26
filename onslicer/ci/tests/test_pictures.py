@@ -4,9 +4,13 @@
   python3 onslicer/ci/tests/test_pictures.py
 """
 import os
+import plistlib
 import struct
+import subprocess
 import sys
+import tempfile
 import unittest
+import zipfile
 import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -96,6 +100,33 @@ class Pictures(unittest.TestCase):
             filled = [WHITE if keep(i % 96, i // 96) and 27 <= i % 96 < 69 and 20 <= i // 96 < 76 else p for i, p in enumerate(full)]
             with self.subTest(name):
                 self.assertEqual(pictures.problem_of("x.png", png(96, filled)), "")
+
+    def check_package(self, name, files):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, name)
+            with zipfile.ZipFile(path, "w") as package:
+                for inside, data in files.items():
+                    package.writestr(inside, data)
+            run = subprocess.run([sys.executable, os.path.join(ROOT, "onslicer/ci/check-package.py"), "identity", path], capture_output=True, text=True)
+        self.assertEqual(run.stderr, "")
+        return run.returncode, run.stdout.splitlines()
+
+    def test_the_check_of_a_package_looks_at_its_pictures(self):
+        """One package for each system that is right but for one picture."""
+        def resource(key, value):
+            return (key + "\0").encode("utf-16-le") + b"\0\0" + (value + "\0").encode("utf-16-le")
+        info = {key: "Onslicer" for key in ("CFBundleName", "CFBundleDisplayName", "CFBundleExecutable")}
+        info["CFBundleIdentifier"] = "dev.maxhogan.onslicer"
+        plain, shape = png(64, [BLUE] * 64 * 64), png(64, drawn(64, WHITE, BLUE))
+        program = b"MZ" + bytes(98) + resource("ProductName", "Onslicer") + resource("FileDescription", "Onslicer") + plain
+        for name, folder, files in (
+                ("x-macos-arm64.zip", "Onslicer.app/Contents/Resources", {"Onslicer.app/Contents/Info.plist": plistlib.dumps(info)}),
+                ("x-windows-x64.zip", "Onslicer/resources", {"Onslicer/onslicer.exe": program})):
+            with self.subTest(name):
+                self.assertEqual(self.check_package(name, {**files, f"{folder}/images/a.png": plain}), (0, []))
+                code, lines = self.check_package(name, {**files, f"{folder}/images/a.png": shape})
+                self.assertEqual((code, len(lines)), (1, 1), lines)
+                self.assertIn(f"{folder}/images/a.png: {WRONG}", lines[0])
 
     def test_every_picture_of_this_source(self):
         """What the packages will hold: resources/, and the fork's own files over it."""
