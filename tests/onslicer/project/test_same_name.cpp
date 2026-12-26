@@ -337,6 +337,47 @@ TEST_CASE("The link keeps fields of its binding that are not known here", "[onsl
     CHECK(bind.value("more", Json()) == more);
 }
 
+TEST_CASE("The parts of a link that the caller passes are not mixed with those in the project", "[onslicer][links][same-name]")
+{
+    const Json bind{ { "guids", { "guid-of-before" } }, { "pieces", { { { "guid", "piece-of-before" } } } }, { "object_names", { "before.stl" } }, { "more", 1 } };
+    const auto data = [](const Json &bind) { return LinkData(Json{ { "schema", "onslicer.link/1" }, { "links", { { { "id", "l_a" }, { "mesh_file", File }, { "bind", bind } } } } }.dump()); };
+    LinkData   passed = data(Json::object());
+    CHECK(passed.inherit_binding(data(bind)));
+    CHECK(Json::parse(passed.dump())["links"][0]["bind"] == Json{ { "more", 1 } });
+}
+
+TEST_CASE("Pieces of a cut are updated also when an older version kept a list with them", "[onslicer][links][same-name][cuts]")
+{
+    const Folder     folder;
+    const TempFolder scratch;
+    set_temporary_dir(scratch.path());
+    std::string       piece;
+    const std::string made = make_cut_beside(folder, RT::box({ 0., 0., 0. }, { 15., 12., 40. }), true, piece);
+    Json              list = Json::array(), data = Json::parse(Project(made).zip().read(LinkDataEntry));
+    const Project     was(made);
+    for (const Object &o : was.objects())
+        if (o.name != "other")
+            list.push_back(o.parts[0].uuid);
+    REQUIRE(list.size() == 2);
+    data["links"][0]["bind"] = { { "guids", Json::array() }, { "pieces", Json::array() }, { "not_this", list } };
+    ZipChanges changes;
+    changes.replace[LinkDataEntry] = data.dump();
+    const std::string path         = folder.file("listed.3mf");
+    rewrite_zip(ZipReader(made), path, changes);
+    CHECK(inspect(path, {})["links"][0]["pieces"].size() == 2);
+
+    UpdateOptions options; // by the name of the file, or by the guid of a piece
+    options.replacements = { { folder.stl(File, RT::box({ 0., 0., 0. }, { 60., 20., 13. })), GENERATE(true, false) ? std::string() : "guid:" + piece } };
+    const Json result    = update(path, options);
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    const Project now(path);
+    for (const Object &o : now.objects())
+        CHECK(box_of(to_its(now.mesh(o.parts[0].mesh))).size().z() == Approx(o.name == "other" ? 40. : 13.));
+    CHECK(link_of(path)["bind"]["pieces"].size() == 2);
+    CHECK(link_of(path)["bind"]["not_this"] == list);
+}
+
 TEST_CASE("A part that has the new shape already is bound without a question", "[onslicer][links][same-name]")
 {
     const bool        known = GENERATE(false, true), guid = known ? false : GENERATE(false, true), kept = GENERATE(false, true);
