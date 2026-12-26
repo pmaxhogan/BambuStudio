@@ -75,3 +75,26 @@ foreach (_target onslicer_side_button_tests)
         onslicer_use_theme_names(${_target})
     endif ()
 endforeach ()
+
+# The pictures and web pages with a green, recolored. Only those files, to be laid over resources/ in the package. An app
+# that runs from the build folder uses resources/ itself, so its pictures and pages stay green.
+# This runs at every build (it takes about a second), because the build itself makes some of the pages: see below.
+set(ONSLICER_THEMED_RESOURCES "${CMAKE_BINARY_DIR}/onslicer/themed-resources")
+if (APPLE AND CMAKE_MACOSX_BUNDLE AND TARGET BambuStudio)
+    # Travels in the app to onslicer/package-macos.sh.
+    set(ONSLICER_THEMED_RESOURCES "$<TARGET_BUNDLE_CONTENT_DIR:BambuStudio>/onslicer-theme")
+endif ()
+add_custom_target(onslicer_themed_resources ALL
+    COMMAND onslicer_recolor folder "${_theme}/colors.txt" "${_theme}/keep.txt" "${CMAKE_SOURCE_DIR}" resources/images "${ONSLICER_THEMED_RESOURCES}/images"
+    COMMAND onslicer_recolor folder "${_theme}/colors.txt" "${_theme}/keep.txt" "${CMAKE_SOURCE_DIR}" resources/web "${ONSLICER_THEMED_RESOURCES}/web"
+    COMMENT "Color of the theme: pictures and web pages" VERBATIM)
+# These put pages into resources/web.
+foreach (_target device_page_build device_page_html_build)
+    if (TARGET ${_target})
+        add_dependencies(onslicer_themed_resources ${_target})
+    endif ()
+endforeach ()
+if (WIN32)
+    # After the upstream rule for resources/ and before the fork's icons.
+    install(DIRECTORY "${ONSLICER_THEMED_RESOURCES}/" DESTINATION "${CMAKE_INSTALL_PREFIX}/resources")
+endif ()
