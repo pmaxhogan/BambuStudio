@@ -54,6 +54,12 @@ def check_paths(zips):
     return problems
 
 
+def print_not_read(system, package):
+    line = pictures.not_read(package)
+    if line:
+        print(f"{system}: pictures {line}")
+
+
 def check_identity_mac(path):
     problems = []
     with zipfile.ZipFile(path) as package:
@@ -75,6 +81,7 @@ def check_identity_mac(path):
         if "bambustudioopen" in repr(info.get("CFBundleURLTypes")):
             problems.append("macOS: it takes over the links of the stock app")
         problems += [f"macOS: {problem}" for problem in pictures.problems_of(package)]
+        print_not_read("macOS", package)
     return problems
 
 
@@ -93,6 +100,7 @@ def check_identity_windows(path):
                 if not re.search(re.escape(wide(key)) + rb"(?:\0\0){1,3}" + re.escape(wide(NAME + "\0")), data):
                     problems.append(f"Windows: {key} of {WINDOWS_EXE} is not {NAME!r}")
         problems += [f"Windows: {problem}" for problem in pictures.problems_of(package)]
+        print_not_read("Windows", package)
     return problems
 
 

@@ -5,16 +5,19 @@ vendor and its products: STAYS. A find that is not listed there fails the check,
 decision: a file of the fork's own in onslicer/shell/branding, or a line in STAYS.
 
 The mark is searched by its shape, in any color and also mirrored: four pieces around a cross of gaps. Not found:
-a mark lower than 14 pixels or so, a faint one, one inside a photo, one whose pieces are drawn with curves, and
-pictures inside of web pages. PNG files with a side of more than LARGEST pixels and JPG files are not read: they
-are photos. An icon file that cannot be read fails the check. Only the standard library is used.
+a mark lower than 14 pixels or so, a faint one, one inside a photo, one whose pieces are drawn with curves, one that is
+turned on its side, and pictures inside of web pages. PNG files with a side of more than LARGEST pixels and the kinds
+in NOT_READ are not looked at: they are photos and drawings of printers. not_read() counts them, and the check prints
+that. Any other picture that cannot be read fails the check, also one size of an icon. Only the standard library is used.
 """
+import base64
 import hashlib
 import re
 import struct
 import zlib
 
 LARGEST = 520
+NOT_READ = (".jpg", ".jpeg", ".gif", ".webp", ".bmp")
 # Below resources/. The build plates, the vendor's filaments, and files from its printers or from its camera.
 STAYS = re.compile(r"""images/(
     bbl_bed_(3de|pei|pte|st)_bottom | bbl_bed_(3de|ep|pc|pei|pte|st)_left_bottom | bbl_bed_ep_left_bottom_h3c |
@@ -114,18 +117,20 @@ def quads_of(text):
     """Four corners, two sides upright and one level: only such parts can be a piece."""
     text = re.sub(r"<(mask|clipPath)\b.*?</\1>", "", text, flags=re.S)
     out = []
-    for path in re.findall(r"\sd=[\"']([^\"']*)[\"']", text):
-        for points in corners(path):
-            points = [p for i, p in enumerate(points or []) if i == 0 or max(abs(p[0] - points[i - 1][0]), abs(p[1] - points[i - 1][1])) > 1e-6]
-            if len(points) > 1 and max(abs(points[0][0] - points[-1][0]), abs(points[0][1] - points[-1][1])) < 1e-6:
-                points.pop()
-            if len(points) != 4:
-                continue
-            (left, right), (top, bottom) = ((min(p[k] for p in points), max(p[k] for p in points)) for k in (0, 1))
-            w, h = right - left, bottom - top
-            if w > 0 and 0.6 < h / w < 3 and all(min(p[0] - left, right - p[0]) < w * 0.06 for p in points) and \
-                    sum(min(p[1] - top, bottom - p[1]) < h * 0.03 for p in points) == 3:
-                out.append(((left, top, right, bottom), sorted(points)))
+    parts = [part for path in re.findall(r"\sd=[\"']([^\"']*)[\"']", text) for part in corners(path)]
+    for polygon in re.findall(r"<polygon\b[^>]*?\spoints=[\"']([^\"']*)[\"']", text):
+        parts += corners("M" + polygon + "Z")
+    for points in parts:
+        points = [p for i, p in enumerate(points or []) if i == 0 or max(abs(p[0] - points[i - 1][0]), abs(p[1] - points[i - 1][1])) > 1e-6]
+        if len(points) > 1 and max(abs(points[0][0] - points[-1][0]), abs(points[0][1] - points[-1][1])) < 1e-6:
+            points.pop()
+        if len(points) != 4:
+            continue
+        (left, right), (top, bottom) = ((min(p[k] for p in points), max(p[k] for p in points)) for k in (0, 1))
+        w, h = right - left, bottom - top
+        if w > 0 and 0.6 < h / w < 3 and all(min(p[0] - left, right - p[0]) < w * 0.06 for p in points) and \
+                sum(min(p[1] - top, bottom - p[1]) < h * 0.03 for p in points) == 3:
+            out.append(((left, top, right, bottom), sorted(points)))
     return out
 
 
@@ -146,11 +151,18 @@ def svg_shows_mark(text):
     return shows_mark([box for box, _ in quads], cover)
 
 
-# Pictures made of pixels: (width, height, a list of (red, green, blue, alpha))
+# Pictures made of pixels: (width, height, a list of (red, green, blue, alpha)). None: cannot be read.
+
+def bytes_of(row, depth):
+    """One byte for each value of 1, 2 or 4 bits. Of 16 bits only the upper byte counts."""
+    if depth == 16:
+        return row[::2]
+    return bytes(b >> shift & (1 << depth) - 1 for b in row for shift in range(8 - depth, -1, -depth)) if depth < 8 else row
+
 
 def read_png(data):
     width, height, depth, kind, _, _, laced = struct.unpack(">IIBBBBB", data[16:29])
-    if depth != 8 or laced:
+    if laced:
         return None
     at, packed, palette, clear = 8, b"", b"", b""
     while at < len(data):
@@ -161,7 +173,8 @@ def read_png(data):
         clear = part if name == b"tRNS" else clear
         at += size + 12
     raw, n = zlib.decompress(packed), {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[kind]
-    line, above, rows = width * n, bytearray(width * n), []
+    line = (width * n * depth + 7) // 8
+    above, rows, n = bytearray(line), [], max(1, n * depth // 8)
     for y in range(height):
         how, row = raw[y * (line + 1)], bytearray(raw[y * (line + 1) + 1:(y + 1) * (line + 1)])
         if how == 1:
@@ -177,25 +190,54 @@ def read_png(data):
                 a, b, c = row[i - n] if i >= n else 0, above[i], above[i - n] if i >= n else 0
                 p, q, r = abs(b - c), abs(a - c), abs(a + b - c - c)
                 row[i] = (row[i] + (a if p <= q and p <= r else b if q <= r else c)) & 255
-        rows.append(row)
+        rows.append(bytes_of(row, depth))
         above = row
     if kind == 3:
         table = [tuple(palette[3 * i:3 * i + 3]) + (clear[i] if i < len(clear) else 255,) for i in range(len(palette) // 3)]
-        return width, height, [table[i] for row in rows for i in row]
+        return width, height, [table[i] for row in rows for i in row[:width]]
+    if depth < 8:  # gray
+        rows = [bytes(v * 255 // ((1 << depth) - 1) for v in row) for row in rows]
+    n = {0: 1, 2: 3, 4: 2, 6: 4}[kind]
     get = {0: lambda r, i: (r[i], r[i], r[i], 255), 2: lambda r, i: (r[i], r[i + 1], r[i + 2], 255),
            4: lambda r, i: (r[i], r[i], r[i], r[i + 1]), 6: lambda r, i: tuple(r[i:i + 4])}[kind]
-    return width, height, [get(row, i) for row in rows for i in range(0, line, n)]
+    return width, height, [get(row, i) for row in rows for i in range(0, width * n, n)]
 
 
 def read_dib(data, at=0):
-    """The kind of bitmap that icons have: 32 bits for each pixel, from the bottom up."""
-    size, width, height, _, depth, packed = struct.unpack("<IiiHHI", data[at:at + 20])
-    height //= 2
-    raw = data[at + size:at + size + 4 * width * height]
-    if depth != 32 or packed or len(raw) != 4 * width * height:
+    """The kind of bitmap that icons have, from the bottom up. Below 32 bits a second picture says what is clear."""
+    size, width, height, _, depth, packed, _, _, _, used = struct.unpack("<IiiHHIIiiI", data[at:at + 36])
+    height, line = height // 2, (width * depth + 31) // 32 * 4
+    colors = (used or 1 << depth) if depth <= 8 else 0
+    start = at + size + 4 * colors
+    if depth not in (1, 4, 8, 24, 32) or packed or len(data) < start + line * height:
         return None
-    return width, height, [(raw[i + 2], raw[i + 1], raw[i], raw[i + 3]) for y in reversed(range(height))
-                           for i in range(4 * width * y, 4 * width * (y + 1), 4)]
+    table, step = data[at + size:start], depth // 8
+    clear, clear_line = start + line * height, (width + 31) // 32 * 4
+    out = []
+    for y in reversed(range(height)):
+        row = data[start + line * y:start + line * (y + 1)]
+        mask = bytes_of(data[clear + clear_line * y:clear + clear_line * (y + 1)], 1) or bytes(width)
+        if depth <= 8:
+            out += [(table[4 * i + 2], table[4 * i + 1], table[4 * i], 0 if m else 255) for i, m in zip(bytes_of(row, depth)[:width], mask)]
+        else:
+            out += [(row[i + 2], row[i + 1], row[i], row[i + 3] if depth == 32 else 0 if m else 255)
+                    for i, m in zip(range(0, step * width, step), mask if depth == 24 else bytes(width))]
+    return width, height, out
+
+
+def read_argb(data):
+    """The small sizes in the icon of a Mac app: "ARGB", then each channel for itself. A byte under 128: so many bytes
+    and one more follow. From 128: the next byte, 125 times less than that."""
+    out, at = bytearray(), 4
+    while at < len(data):
+        n = data[at]
+        out += data[at + 1:at + 2 + n] if n < 128 else data[at + 1:at + 2] * (n - 125)
+        at += 2 + n if n < 128 else 2
+    side = round((len(out) / 4) ** 0.5)
+    if not side or side * side * 4 != len(out):
+        return None
+    a, r, g, b = (out[i * side * side:(i + 1) * side * side] for i in range(4))
+    return side, side, list(zip(r, g, b, a))
 
 
 def small(picture):
@@ -277,18 +319,56 @@ def pngs_in(data):
         at = data.find(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR", end)
 
 
+def read(data):
+    """A picture of a kind that icons have, or None."""
+    try:
+        if data[:4] == b"\x89PNG":
+            return read_png(data)
+        if data[:4] == b"ARGB":
+            return read_argb(data)
+        return read_dib(data) if data[:4] == b"\x28\0\0\0" else None
+    except (struct.error, zlib.error, IndexError, KeyError):
+        return None
+
+
+def sizes_in_ico(data):
+    if data[:4] != b"\0\0\1\0" or len(data) < 6:
+        return []
+    heads = [data[i:i + 16] for i in range(6, 6 + 16 * struct.unpack("<H", data[4:6])[0], 16)]
+    return [data[at:at + size] for size, at in (struct.unpack("<II", head[8:]) if len(head) == 16 else (0, 0) for head in heads)]
+
+
+def sizes_in_icns(data):
+    out, at = [], 8
+    while data[:4] == b"icns" and at + 8 <= len(data):
+        kind, size = struct.unpack(">4sI", data[at:at + 8])
+        if kind not in (b"info", b"TOC ", b"icnV", b"name"):
+            out.append(data[at + 8:at + size])
+        at += max(size, 8)
+    return out
+
+
 def pictures_in(name, data):
+    """The pictures in a file. None stands for one that cannot be read."""
+    if not data:
+        return []
     if name.endswith(".png"):
-        if data[:4] == b"\x89PNG" and max(struct.unpack(">II", data[16:24])) <= LARGEST:
-            yield read_png(data)
-        return
-    for png in pngs_in(data):  # an icon, or a Windows program with its icons
-        if max(struct.unpack(">II", png[16:24])) <= 1024:
-            yield read_png(png)
-    for match in re.finditer(rb"\x28\0\0\0([\x10-\xff]\0\0\0|\0\x01\0\0).{4}\x01\0\x20\0\0\0\0\0", data, re.S):
+        return [] if is_large(data) else [read(data)]
+    if name.endswith((".ico", ".icns")):
+        return [read(size) for size in (sizes_in_ico if name.endswith(".ico") else sizes_in_icns)(data)] or [None]
+    if name.endswith(".svg"):
+        return [read(base64.b64decode(re.sub(rb"[^A-Za-z0-9+/]", b"", part) + b"==")) for part in re.findall(rb"data:image/[\w+.-]+;base64,([^\"')]*)", data)]
+    # A Windows program with its icons
+    out = [read(png) for png in pngs_in(data)]
+    for match in re.finditer(rb"\x28\0\0\0([\x10-\xff]\0\0\0|\0\x01\0\0).{4}\x01\0[\x01\x04\x08\x18\x20]\0.\0\0\0", data, re.S):
         width, height = struct.unpack("<ii", data[match.start() + 4:match.start() + 12])
         if height == 2 * width:
-            yield read_dib(data, match.start())
+            out.append(read(data[match.start():match.start() + 40 + 1024 + 5 * width * width + 4 * height]))
+    return out or ([None] if name.endswith("onslicer.exe") else [])
+
+
+def is_large(png):
+    return png[:4] == b"\x89PNG" and max(struct.unpack(">II", png[16:24])) > LARGEST
 
 
 def problem_of(name, data):
@@ -296,19 +376,29 @@ def problem_of(name, data):
     low = name.lower()
     if re.search(r"(^|/)\._[^/]*$", low):  # what macOS notes about a file, in some zips
         return None
-    shown = False
-    if low.endswith(".svg"):
-        shown = svg_shows_mark(data.decode("utf-8", "replace"))
-    elif low.endswith((".png", ".ico", ".icns", ".exe")):
-        pictures = [p for p in pictures_in(low, data) if p]
-        if not pictures and low.endswith((".ico", ".icns")):
-            return "" if hashlib.sha256(data).hexdigest() in LOOKED_AT else "no picture in this icon can be read"
-        shown = any(pixels_show_mark(p) for p in pictures)
-    else:
+    if not low.endswith((".svg", ".png", ".ico", ".icns", ".exe")):
         return None
+    found = pictures_in(low, data)
+    shown = any(pixels_show_mark(p) for p in found if p) or (low.endswith(".svg") and svg_shows_mark(data.decode("utf-8", "replace")))
     if shown and not STAYS.fullmatch(re.sub(r"^.*?/?resources/", "", name, flags=re.I)):
         return "shows the official app's mark, and is not listed in onslicer/ci/pictures.py"
+    if None in found and hashlib.sha256(data).hexdigest() not in LOOKED_AT:
+        return "a picture in it cannot be read"
     return ""
+
+
+def not_read(package):
+    """What nobody has looked at in an open zip file, as one line. "" if there is nothing."""
+    counts, large = {}, 0
+    for name in package.namelist():
+        end = re.search(r"(\.[a-z]+)?$", name.lower()).group()
+        if end in NOT_READ:
+            counts[end] = counts.get(end, 0) + 1
+        elif end == ".png" and not re.search(r"(^|/)\._[^/]*$", name):
+            with package.open(name) as file:
+                large += is_large(file.read(24))
+    parts = [f"{counts[end]} {end}" for end in sorted(counts)] + ([f"{large} .png with a side of more than {LARGEST} pixels"] if large else [])
+    return "not looked at: " + ", ".join(parts) if parts else ""
 
 
 def problems_of(package):
