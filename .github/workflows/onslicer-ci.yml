@@ -18,6 +18,7 @@ on:
       # These are part of the build. The last matching pattern wins.
       - "onslicer/ci/build-*.sh"
       - "onslicer/ci/install-cmake.sh"
+      - "onslicer/ci/check-engine.sh"
       - "onslicer/ci/check-helpers.sh"
       - "onslicer/ci/dlls.py"
       - "onslicer/ci/hide-build-path.py"

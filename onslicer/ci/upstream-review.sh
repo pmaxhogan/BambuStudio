@@ -35,7 +35,7 @@ find_issue() {
     jq -r --arg title "$title" --arg approved "$approved" '.[] |
       select(.user.login == "github-actions[bot]" and .title == $title and (has("pull_request") | not)) |
       "\(.number) \(.state) \([.labels[].name] | index($approved) != null) \(.body | capture("<!-- list: (?<id>\\w+) -->").id // "none")"' |
-    head -n 1
+    sed -n 1p
 }
 
 # Is the approval from a workflow? A label that a person set counts for nothing. Workflows all

@@ -119,8 +119,9 @@ class Case(unittest.TestCase):
             json.dump(self.state, file)
         for name in ("GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY"):
             open(self.env[name], "w").close()
+        # GitHub's runner ignores SIGPIPE too: a write into a closed pipe is an error message there.
         run = subprocess.run(["bash", "onslicer/ci/" + command[0], *command[1:]], cwd=self.work, env={**self.env, **env},
-                             text=True, capture_output=True)
+                             text=True, capture_output=True, restore_signals=False)
         with open(self.state_file) as file:
             self.state = json.load(file)
         self.output = run.stdout + run.stderr
@@ -155,6 +156,22 @@ class Release(Case):
         self.push()
         self.assertEqual(self.release(sha, OLD, 5), 0, self.output)
         self.assertEqual(self.latest(), [f"onslicer-v{OLD}-b5"])
+
+    def test_the_notes_end_after_4_kb(self):
+        for i in range(100, 300):  # more than a pipe holds
+            self.git("commit", "-q", "--allow-empty", "-m", f"feat: {i} " + "x" * 990)
+        self.git("commit", "-q", "--allow-empty", "-m", "Merge branch 'side'")
+        self.push()
+        self.assertEqual(self.release(self.git("rev-parse", "HEAD"), OLD, 5), 0, self.output)
+        notes = json.loads(re.search(r"^\{\n.*?^\}$", self.output, re.M | re.S).group())["notes"].split("\n")
+        self.assertEqual([line[:11] for line in notes], ["- feat: 299", "- feat: 298", "- feat: 297", "- ..."])
+        self.assertNotRegex(self.output, "(?i)broken pipe")
+
+    def test_no_release_when_the_notes_cannot_be_read(self):
+        self.push()
+        self.break_git("log")
+        self.assertNotEqual(self.release(self.git("rev-parse", "HEAD"), OLD, 5), 0, self.output)
+        self.assertEqual(self.state["releases"], [])
 
     def test_switch_off_makes_a_draft(self):
         self.push()
@@ -361,7 +378,7 @@ class NeedsBuild(unittest.TestCase):
     def test_the_paths_of_the_workflow(self):
         names = {"src/a/b.cpp": 1, "deps/CMakeLists.txt": 1, "version.inc": 1, "FORK.md": 0, "src/x/README.md": 0,
                  "onslicer/ci/release.sh": 0, "onslicer/ci/tests/a.py": 0, "onslicer/ci/build-number.sh": 1,
-                 "onslicer/ci/dlls.py": 1, "onslicer/app/a.ts": 1, ".github/workflows/onslicer-build.yml": 1,
+                 "onslicer/ci/dlls.py": 1, "onslicer/ci/check-engine.sh": 1, "onslicer/app/a.ts": 1, ".github/workflows/onslicer-build.yml": 1,
                  ".github/workflows/onslicer-branch-checks.yml": 0}
         run = subprocess.run(["python3", os.path.join(CI, "needs-build.py")], input="\n".join(names), text=True,
                              capture_output=True, check=True)
@@ -684,6 +701,33 @@ class Sync(Case):
         self.report("failure")
         self.assertEqual((self.state["issues"], self.state["statuses"]), ([], []))
 
+    def prepare(self, files):
+        """The merge of a new version into a fork with these files. The branch of the merge at GitHub, or ""."""
+        self.commit(files, "feat: files")
+        self.git("checkout", "-q", "-b", "upstream", "v" + OLD)
+        self.commit({"version.inc": f'set(SLIC3R_VERSION "{NEW}")\n'}, "upstream new")
+        self.git("tag", "v" + NEW)
+        self.git("checkout", "-q", "onslicer")
+        self.git("push", "-q", "--tags", "origin", "onslicer", "upstream:master")
+        self.git("remote", "add", "upstream", self.origin)
+        self.code = self.run_script("sync-upstream.sh", "prepare", TAG="v" + NEW)
+        return self.git("ls-remote", "origin", "refs/heads/onslicer-sync/*")
+
+    def test_a_merge_without_conflict_markers_is_pushed(self):
+        self.assertNotEqual(self.prepare({"onslicer/a.json": "<<<<<<<\n"}), "", self.output)
+        self.assertNotIn("onflict marker", self.output)
+
+    def test_a_conflict_marker_blocks_the_merge(self):
+        self.assertEqual(self.prepare({"onslicer/with space.json": "{\n<<<<<<< ours\n}\n"}), "", self.output)
+        self.assertEqual((self.code, self.result["state"], self.result["reason"]), (0, "blocked", "markers"), self.output)
+        self.assertIn("Conflict marker left in onslicer/with space.json", self.output)
+
+    def test_no_merge_when_the_search_for_conflict_markers_fails(self):
+        self.break_git(r"-C*\ grep")
+        self.assertEqual(self.prepare({"onslicer/a.json": "<<<<<<< ours\n"}), "", self.output)
+        self.assertNotEqual(self.code, 0, self.output)
+        self.assertNotIn("state", self.result)
+
     def land(self, workflow, token="", listed=None):
         """A merge that changes a workflow file, and a server that refuses it like GitHub does."""
         if listed is None:
@@ -819,6 +863,224 @@ class Retry(Case):
         self.state["runs"][0]["conclusion"] = "failure"
         self.run_script("lost-runner.sh", "retry")
         self.assertEqual(self.reruns(), [])
+
+
+class Text(Case):
+    """The step of onslicer-checks.yml that looks for characters which are not ASCII, and for CRLF."""
+
+    def check(self):
+        with open(os.path.join(CI, "../../.github/workflows/onslicer-checks.yml")) as file:
+            step = re.search(r"- name: Fork-owned files are ASCII.*?\n +run: \|\n(.*?)\n {6}- name:", file.read(), re.S).group(1)
+        run = subprocess.run(["bash", "-e", "-c", step], cwd=self.work, env=self.env, text=True, capture_output=True)
+        self.output = run.stdout + run.stderr
+        return run.returncode
+
+    def test_files_of_the_fork(self):
+        self.commit({"FORK.md": "plain\n", "src/upstream.cpp": "caf\u00e9\n"}, "docs: plain")
+        self.assertEqual(self.check(), 0, self.output)
+        for name, text in {"FORK.md": "caf\u00e9\n", "onslicer/with space.txt": "a\r\n", ".github/workflows/onslicer-x.yml": "\u2014"}.items():
+            with self.subTest(name=name):
+                path = os.path.join(self.work, name)
+                before = self.git("rev-parse", "HEAD")
+                with open(path, "w", encoding="utf-8", newline="") as file:
+                    file.write(text)
+                self.git("add", "-A")
+                self.git("commit", "-q", "-m", "docs: bad")
+                self.assertEqual(self.check(), 1, self.output)
+                self.assertIn("::error::Non-ASCII characters or CRLF in: " + name, self.output)
+                self.git("reset", "-q", "--hard", before)
+
+    def test_a_failed_search_is_red(self):
+        self.break_git("grep")
+        self.assertNotEqual(self.check(), 0, self.output)
+
+
+class Hooks(Case):
+    """check-hooks.sh after a merge of two branches that both changed the table."""
+    HEAD = "# Changes\n\n| File | Function | Change | Why |\n|---|---|---|---|\n"
+    A, B, C = "| src/a.cpp | f | one | Why. |\n", "| src/b.cpp | g | two | Why. |\n", "| src/c.cpp | h | three | Why. |\n"
+
+    def setUp(self):
+        super().setUp()
+        self.commit({"version.inc": f'set(SLIC3R_VERSION "{OLD}")\n', "onslicer/.gitattributes": "HOOKS.md merge=union\n"}, "base")
+
+    def merge(self, base, ours, theirs):
+        """The number of the merge's check. The merge itself never has a conflict."""
+        self.commit({"onslicer/HOOKS.md": self.HEAD + base}, "docs: base")
+        self.git("checkout", "-q", "-b", "side")
+        self.commit({"onslicer/HOOKS.md": self.HEAD + theirs}, "docs: theirs")
+        self.git("checkout", "-q", "onslicer")
+        self.commit({"onslicer/HOOKS.md": self.HEAD + ours}, "docs: ours")
+        self.git("merge", "-q", "--no-ff", "-m", "merge", "side")
+        return self.run_script("check-hooks.sh")
+
+    def test_an_old_row_that_came_back_is_red(self):
+        changed = self.A.replace("Why.", "Better.")
+        for ours, theirs in ((changed + self.B, self.A + self.C + self.B), (self.A + self.C + self.B, changed + self.B),
+                             (self.B, self.A + self.C + self.B)):
+            with self.subTest(ours=ours):
+                self.assertEqual(self.merge(self.A + self.B, ours, theirs), 1, self.output)
+                self.assertRegex(self.output, r"::error file=onslicer/HOOKS.md,line=\d+::Line \d+ \(src/a.cpp, f\) is an old row")
+                self.assertEqual(self.output.count("::error"), 1, self.output)
+                self.git("branch", "-q", "-D", "side")
+
+    def test_deleting_the_old_row_makes_it_green(self):
+        changed = self.A.replace("Why.", "Better.")
+        self.merge(self.A + self.B, changed + self.B, self.A + self.C + self.B)
+        self.commit({"onslicer/HOOKS.md": self.HEAD + changed + self.C + self.B}, "docs: delete the old row")
+        self.assertEqual(self.run_script("check-hooks.sh"), 0, self.output)
+        self.assertNotIn("old row", self.output)
+
+    def test_merges_that_are_on_onslicer_are_not_checked_again(self):
+        self.merge(self.A + self.B, self.B, self.A + self.C + self.B)
+        self.push()
+        self.git("fetch", "-q", "origin")
+        self.assertEqual(self.run_script("check-hooks.sh"), 0, self.output)
+
+    def test_a_push_to_onslicer_is_checked_from_the_commit_before_it(self):
+        before = self.git("rev-parse", "HEAD")
+        self.merge(self.A + self.B, self.B, self.A + self.C + self.B)
+        self.push()
+        self.git("fetch", "-q", "origin")
+        self.assertEqual(self.run_script("check-hooks.sh", BEFORE_PUSH=before), 1, self.output)
+        self.assertIn("is an old row", self.output)
+        # The next push does not look at the same merge again.
+        merged = self.git("rev-parse", "HEAD")
+        self.commit({"src/fork.cpp": "2\n"}, "feat: more")
+        self.assertEqual(self.run_script("check-hooks.sh", BEFORE_PUSH=merged), 0, self.output)
+        with open(os.path.join(CI, "../../.github/workflows/onslicer-checks.yml")) as file:
+            self.assertRegex(file.read(), r"BEFORE_PUSH: \$\{\{ github.ref == 'refs/heads/onslicer' && github.event.before \|\| '' }}\n"
+                                          r" *run: onslicer/ci/check-hooks.sh HEAD\n")
+
+    def test_a_push_with_an_old_row_that_a_later_commit_deleted_is_fine(self):
+        """Also when GitHub names a commit before the push that is not an ancestor, or none (a new branch)."""
+        self.git("checkout", "-q", "-b", "elsewhere")
+        elsewhere = self.commit({"src/fork.cpp": "3\n"}, "feat: elsewhere")
+        self.git("checkout", "-q", "onslicer")
+        before = self.git("rev-parse", "HEAD")
+        self.merge(self.A + self.B, self.B, self.A + self.C + self.B)
+        for commit in before, elsewhere, "0" * 40, "1" * 40:
+            with self.subTest("the row is there", commit=commit):
+                self.assertEqual(self.run_script("check-hooks.sh", BEFORE_PUSH=commit), 1, self.output)
+        self.commit({"onslicer/HOOKS.md": self.HEAD + self.C + self.B}, "docs: delete the old row")
+        self.commit({"src/fork.cpp": "2\n"}, "feat: more")
+        for commit in before, elsewhere, "0" * 40, "1" * 40:
+            with self.subTest("the row is deleted", commit=commit):
+                self.assertEqual(self.run_script("check-hooks.sh", BEFORE_PUSH=commit), 0, self.output)
+                self.assertNotIn("old row", self.output)
+
+    def test_an_old_row_is_found_when_two_branches_were_merged_both_ways(self):
+        """Two common commits: one has the row of src/a.cpp, the other one had removed it."""
+        both, less = self.A + self.B, self.B
+        for first, second in ((both + self.C, less), (less, both + self.C)):
+            with self.subTest(first=first):
+                self.commit({"onslicer/HOOKS.md": self.HEAD + both}, "docs: base")
+                for branch in "one", "two":
+                    self.git("branch", "-f", branch)
+                for branch, table in ("one", first), ("two", second):
+                    self.git("checkout", "-q", branch)
+                    self.commit({"onslicer/HOOKS.md": self.HEAD + table}, "docs: " + branch)
+                    self.git("tag", "-f", "common-" + branch)
+                for branch, other, table in ("one", "two", less + self.C), ("two", "one", both + self.C):
+                    self.git("checkout", "-q", branch)
+                    self.git("merge", "-q", "--no-commit", "--no-ff", "common-" + other)
+                    self.commit({"onslicer/HOOKS.md": self.HEAD + table}, "merge: into " + branch)
+                self.assertEqual(len(self.git("merge-base", "--all", "one", "two").split()), 2)
+                self.git("checkout", "-q", "onslicer")
+                self.git("merge", "-q", "--ff-only", "one")
+                self.git("merge", "-q", "--no-commit", "--no-ff", "two")
+                self.commit({"onslicer/HOOKS.md": self.HEAD + both + self.C}, "merge: both")
+                # Only this last merge: the one into "two" would give the row away by itself.
+                run = subprocess.run(["python3", os.path.join(CI, "hooks-merges.py"), "HEAD", "one", "two"], cwd=self.work,
+                                     env=self.env, text=True, capture_output=True)
+                self.assertEqual((run.returncode, run.stderr), (1, ""), run.stdout)
+                self.assertRegex(run.stdout, r"Line \d+ \(src/a.cpp, f\) is an old row")
+
+    def test_the_merge_of_a_new_upstream_version_is_fine(self):
+        """Upstream has no such table. A session that solves a conflict changes rows in the merge itself."""
+        changed = self.A.replace("Why.", "Better.")
+        self.commit({"onslicer/HOOKS.md": self.HEAD + self.A + self.B}, "docs: table")
+        self.git("checkout", "-q", "-b", "upstream", "v" + OLD)
+        self.commit({"version.inc": f'set(SLIC3R_VERSION "{NEW}")\n', "src/new.cpp": "1\n"}, "upstream new")
+        self.git("tag", "v" + NEW)
+        self.git("checkout", "-q", "onslicer")
+        self.git("merge", "-q", "--no-commit", "--no-ff", "-X", "theirs", "v" + NEW)
+        self.commit({"onslicer/HOOKS.md": self.HEAD + changed}, "chore: merge upstream")
+        self.assertEqual(len(self.git("show", "-s", "--format=%P").split()), 2)
+        self.assertEqual(self.run_script("check-hooks.sh"), 0, self.output)
+        self.assertNotRegex(self.output, "old row|both about|Not searched")
+
+    def test_a_shallow_clone_is_not_red(self):
+        self.merge(self.A + self.B, self.A + self.B + self.C, self.A.replace("one", "more") + self.B)
+        self.push()
+        for depth in "1", "2", "3":
+            with self.subTest(depth=depth):
+                clone = os.path.join(self.root, "clone" + depth)
+                self.git("clone", "-q", "--depth", depth, "file://" + self.origin, clone)
+                run = subprocess.run(["python3", os.path.join(CI, "hooks-merges.py"), "HEAD"], cwd=clone, env=self.env,
+                                     text=True, capture_output=True)
+                self.assertEqual((run.returncode, run.stderr), (0, ""), run.stdout)
+
+    def test_a_failed_download_is_only_a_warning(self):
+        self.merge(self.A + self.B, self.B, self.A + self.C + self.B)
+        for command in "rev-list", "ls-tree":
+            with self.subTest(command=command):
+                self.break_git(command)
+                self.assertEqual(self.run_script("check-hooks.sh"), 0, self.output)
+                self.assertRegex(self.output, "::warning .*Not searched .*could not fetch")
+
+    def test_two_changes_of_one_function_are_only_named(self):
+        more = self.A.replace("one", "another")
+        self.assertEqual(self.merge(self.B, self.A + self.B, more + self.B), 0, self.output)
+        self.assertRegex(self.output, r"::warning file=onslicer/HOOKS.md,line=\d+::Lines \d and \d are both about src/a.cpp, f")
+
+    def test_a_changed_row_alone_is_fine(self):
+        changed = self.A.replace("Why.", "Better.")
+        filler = "".join(f"| src/x{i}.cpp | - | x | Why. |\n" for i in range(9))
+        self.assertEqual(self.merge(self.A + filler + self.B, changed + filler + self.B, self.A + filler + self.B + self.C), 0, self.output)
+        self.assertNotRegex(self.output, "old row|both about")
+
+
+class Engine(Case):
+    """check-engine.sh with a cargo that only prints a result."""
+
+    def check(self, passed=11, there=11, ignored=0, code=0, folder="package"):
+        sample = "tests/onslicer/project/sample/sample.3mf"
+        tests = "".join(f"    async fn the_real_tool_does_{i}() {{\n" for i in range(there - 1))
+        tests += "    fn agrees_with_the_project_tool() {\n"
+        self.commit({sample: "x", "package/onslicer-cli": "x", "onslicer/app/src-tauri/src/project.rs": tests}, "feat: engine")
+        cargo = os.path.join(self.root, "bin/cargo")
+        with open(cargo, "w") as file:
+            file.write(f'#!/bin/sh\necho "$PWD|$*|$ONSLICER_CLI|$ONSLICER_SAMPLE|$ONSLICER_TEMPLATE|$ONSLICER_TRI_SET" > "{self.root}/cargo-call"\n'
+                       f'echo "test result: ok. {passed} passed; 0 failed; {ignored} ignored; 0 measured; 200 filtered out; '
+                       f'finished in 1.00s"\nexit {code}\n')
+        os.chmod(cargo, 0o755)
+        return self.run_script("check-engine.sh", folder)
+
+    def test_all_tests_ran_with_the_tool_of_the_package(self):
+        self.assertEqual(self.check(), 0, self.output)
+        with open(os.path.join(self.root, "cargo-call")) as file:
+            where, call, *paths = file.read().strip().split("|")
+        work = os.path.realpath(self.work)
+        self.assertEqual(os.path.realpath(where), work + "/onslicer/app/src-tauri")
+        self.assertEqual(call, "test --locked --lib -- --include-ignored the_real_tool_ agrees_with_the_project_tool")
+        files = work + "/tests/onslicer/project"
+        self.assertEqual([os.path.realpath(path) for path in paths],
+                         [work + "/package/onslicer-cli", files + "/sample", files + "/sample/sample.3mf", files + "/tri_set"])
+        self.assertEqual(self.check(passed=12, there=12), 0, self.output)
+
+    def test_a_failed_test_is_red(self):
+        self.assertNotEqual(self.check(code=101), 0)
+        self.assertIn("::error::", self.output)
+
+    def test_too_few_tests_are_red(self):
+        for numbers in ({"passed": 0}, {"passed": 10}, {"passed": 10, "there": 10}, {"passed": 11, "there": 12},
+                        {"ignored": 1}):
+            self.assertNotEqual(self.check(**numbers), 0, numbers)
+            self.assertIn("::error::", self.output, numbers)
+
+    def test_a_package_without_the_tool_is_red(self):
+        self.assertNotEqual(self.check(folder="onslicer"), 0)
 
 
 if __name__ == "__main__":
