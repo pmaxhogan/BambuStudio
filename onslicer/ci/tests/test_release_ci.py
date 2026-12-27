@@ -350,6 +350,17 @@ class Release(Case):
 
 
 class Workflows(unittest.TestCase):
+    def test_every_run_of_the_tests_has_a_time_limit(self):
+        files = [os.path.join(CI, name) for name in os.listdir(CI) if name.endswith(".sh")]
+        folder = os.path.join(CI, "../../.github/workflows")
+        files += [os.path.join(folder, name) for name in os.listdir(folder) if name.startswith("onslicer-")]
+        calls = []
+        for path in files:
+            with open(path) as file:
+                calls += re.findall(r"(?m)^ *ctest .*", file.read())
+        self.assertGreaterEqual(len(calls), 3)
+        self.assertEqual([call for call in calls if not re.search(r" --timeout \d+\b", call)], [])
+
     """Settings in the workflow files that no script can test."""
 
     def text(self, name):

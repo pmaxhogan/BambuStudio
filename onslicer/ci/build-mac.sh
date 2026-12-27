@@ -36,7 +36,8 @@ case "${1:-}" in
     "$(find "$build/tests" -type f -perm -u+x -name libslic3r_cut_mesh_tests | head -n 1)"
     if [ -d tests/onslicer ]; then
       cmake --build "$build" --target tests/onslicer/all
-      ctest --test-dir "$build/tests/onslicer" --output-on-failure --no-tests=error
+      # In seconds, for a test without a limit of its own. The slowest one takes about 350.
+      ctest --test-dir "$build/tests/onslicer" --output-on-failure --no-tests=error --timeout 1200
     fi
     ;;
 
