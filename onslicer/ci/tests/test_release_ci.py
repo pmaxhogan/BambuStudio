@@ -1239,8 +1239,10 @@ class CheckZip(Case):
 
 class Engine(Case):
     """check-engine.sh with a cargo that only prints a result."""
+    with open(os.path.join(CI, "check-engine.sh")) as script:
+        LEAST = int(re.search(r"(?m)^AT_LEAST=(\d+)", script.read())[1])
 
-    def check(self, passed=11, there=11, ignored=0, code=0, folder="package"):
+    def check(self, passed=LEAST, there=LEAST, ignored=0, code=0, folder="package"):
         sample = "tests/onslicer/project/sample/sample.3mf"
         tests = "".join(f"    async fn the_real_tool_does_{i}() {{\n" for i in range(there - 1))
         tests += "    fn agrees_with_the_project_tool() {\n"
@@ -1263,14 +1265,15 @@ class Engine(Case):
         files = work + "/tests/onslicer/project"
         self.assertEqual([os.path.realpath(path) for path in paths],
                          [work + "/package/onslicer-cli", files + "/sample", files + "/sample/sample.3mf", files + "/tri_set"])
-        self.assertEqual(self.check(passed=12, there=12), 0, self.output)
+        self.assertEqual(self.check(passed=self.LEAST + 1, there=self.LEAST + 1), 0, self.output)
 
     def test_a_failed_test_is_red(self):
         self.assertNotEqual(self.check(code=101), 0)
         self.assertIn("::error::", self.output)
 
     def test_too_few_tests_are_red(self):
-        for numbers in ({"passed": 0}, {"passed": 10}, {"passed": 10, "there": 10}, {"passed": 11, "there": 12},
+        fewer = self.LEAST - 1
+        for numbers in ({"passed": 0}, {"passed": fewer}, {"passed": fewer, "there": fewer}, {"there": self.LEAST + 1},
                         {"ignored": 1}):
             self.assertNotEqual(self.check(**numbers), 0, numbers)
             self.assertIn("::error::", self.output, numbers)
