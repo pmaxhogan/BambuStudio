@@ -70,10 +70,10 @@ private:
     void test_log(const char *who, const std::string &text);
 
     // Runs action on the main thread, or dropped when the window began to close before that. failed: action threw. It is
-    // logged already; without failed, the user is told that something in the tab went wrong and the project is as before.
+    // logged already; without failed, the user is told that something in the tab went wrong.
     void later(std::function<void()> action, std::function<void()> dropped = {}, std::function<void(const std::string &why)> failed = {});
     // For what wxWidgets calls directly.
-    void now(const char *what, const std::function<void()> &action, const std::function<void()> &failed = {});
+    void now(const char *what, const std::function<void()> &action, const std::function<void()> &failed = {}, const std::string &text = ::Onslicer::trouble_text());
     void tell_trouble(const std::string &text);
     void tell_sharing_problem();
 

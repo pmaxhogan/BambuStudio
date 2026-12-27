@@ -4,37 +4,42 @@
 
 namespace Onslicer {
 
-bool can_change_project(HostMessage::Type action)
+Project project_after(HostMessage::Type action, Step step)
 {
     switch (action) {
     case HostMessage::Invalid: // nothing is done
     case HostMessage::Ready:
     case HostMessage::SaveTemplate: // writes a file of its own, from the presets
     case HostMessage::Notify:
+    case HostMessage::UpdatesAvailable: return Project::Unchanged;
     case HostMessage::Focus:
-    case HostMessage::UpdatesAvailable:
-    case HostMessage::WebCheck: return false;
+    case HostMessage::WebCheck: return Project::NotSaid;
     case HostMessage::OpenProject:
     case HostMessage::ReloadLinked:
-    case HostMessage::AddParts: return true;
+    case HostMessage::AddParts: return step == Step::Checks ? Project::Unchanged : Project::MaybeChanged;
     }
-    return true;
+    return Project::MaybeChanged;
 }
 
-std::string trouble_text(HostMessage::Type action)
+std::string trouble_text(HostMessage::Type action, Step step)
 {
-    if (!can_change_project(action))
-        return trouble_text();
-    const std::string end = " Your project may be changed in part. Check it before you save it.";
+    std::string out = trouble_text();
     switch (action) {
-    case HostMessage::OpenProject: return "Opening the project did not finish because something went wrong in the Onshape tab." + end;
-    case HostMessage::ReloadLinked: return "Updating parts did not finish because something went wrong in the Onshape tab." + end;
-    case HostMessage::AddParts: return "Adding parts did not finish because something went wrong in the Onshape tab." + end;
-    default: return "Something went wrong in the Onshape tab, and the last action did not finish." + end;
+    case HostMessage::OpenProject: out = "Opening the project did not finish because something went wrong in the Onshape tab."; break;
+    case HostMessage::ReloadLinked: out = "Updating parts did not finish because something went wrong in the Onshape tab."; break;
+    case HostMessage::AddParts: out = "Adding parts did not finish because something went wrong in the Onshape tab."; break;
+    default: break;
     }
+    switch (project_after(action, step)) {
+    case Project::Unchanged: return out + " Your project was not changed.";
+    case Project::MaybeChanged: return out + " Your project may be changed in part. Check it before you save it.";
+    case Project::NotSaid: break;
+    }
+    return out;
 }
 
-std::string trouble_text() { return "Something went wrong in the Onshape tab, and the last action did not finish. Your project was not changed."; }
+std::string trouble_text() { return "Something went wrong in the Onshape tab, and the last action did not finish."; }
+std::string look_trouble_text() { return "Something went wrong in the Onshape tab, and what it shows may be out of date."; }
 
 bool ToldOnce::is_new(const std::string &problem)
 {

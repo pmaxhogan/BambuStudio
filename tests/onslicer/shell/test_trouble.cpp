@@ -11,19 +11,22 @@ using namespace Onslicer;
 
 static bool has(const std::string &text, const char *part) { return text.find(part) != std::string::npos; }
 
-TEST_CASE("For every action of the page it is known whether it can change the project", "[trouble]")
+TEST_CASE("For every action of the page it is known what it can do to the project", "[trouble]")
 {
-    struct Action { HostMessage::Type type; const char *name; }; // the name in the text; none: it cannot change the project
-    const std::map<std::string, Action> actions = {
-        { "host.ready", { HostMessage::Ready, nullptr } },
-        { "host.openProject", { HostMessage::OpenProject, "Opening the project" } },
-        { "host.saveTemplate", { HostMessage::SaveTemplate, nullptr } },
-        { "host.reloadLinked", { HostMessage::ReloadLinked, "Updating parts" } },
-        { "host.addParts", { HostMessage::AddParts, "Adding parts" } },
-        { "host.notify", { HostMessage::Notify, nullptr } },
-        { "host.focus", { HostMessage::Focus, nullptr } },
-        { "host.updatesAvailable", { HostMessage::UpdatesAvailable, nullptr } },
-        { "host.webCheck", { HostMessage::WebCheck, nullptr } },
+    const std::string SAME = " Your project was not changed.", MAYBE = " Your project may be changed in part. Check it before you save it.";
+    const std::string PLAIN = "Something went wrong in the Onshape tab, and the last action did not finish.", WHY = " did not finish because something went wrong in the Onshape tab.";
+    struct Texts { HostMessage::Type type; std::string checks, change; }; // before the step that can change the project, and in it
+    const std::map<std::string, Texts> actions = {
+        { "host.ready", { HostMessage::Ready, PLAIN + SAME, PLAIN + SAME } },
+        { "host.openProject", { HostMessage::OpenProject, "Opening the project" + WHY + SAME, "Opening the project" + WHY + MAYBE } },
+        { "host.saveTemplate", { HostMessage::SaveTemplate, PLAIN + SAME, PLAIN + SAME } },
+        { "host.reloadLinked", { HostMessage::ReloadLinked, "Updating parts" + WHY + SAME, "Updating parts" + WHY + MAYBE } },
+        { "host.addParts", { HostMessage::AddParts, "Adding parts" + WHY + SAME, "Adding parts" + WHY + MAYBE } },
+        { "host.notify", { HostMessage::Notify, PLAIN + SAME, PLAIN + SAME } },
+        // These two show another tab, and the app may ask about unsaved changes in the one that the user leaves.
+        { "host.focus", { HostMessage::Focus, PLAIN, PLAIN } },
+        { "host.webCheck", { HostMessage::WebCheck, PLAIN, PLAIN } },
+        { "host.updatesAvailable", { HostMessage::UpdatesAvailable, PLAIN + SAME, PLAIN + SAME } },
     };
     std::ifstream file(ONSLICER_PROTOCOL_FILE);
     const auto    protocol = nlohmann::json::parse(file, nullptr, false);
@@ -35,18 +38,17 @@ TEST_CASE("For every action of the page it is known whether it can change the pr
         ++in_contract;
         INFO(message.key());
         REQUIRE(actions.count(message.key()) == 1);
-        const Action     &action = actions.at(message.key());
-        const std::string text   = trouble_text(action.type);
-        CHECK(can_change_project(action.type) == (action.name != nullptr));
-        CHECK(has(text, "Your project was not changed.") == (action.name == nullptr));
-        CHECK(has(text, "Your project may be changed in part. Check it before you save it.") == (action.name != nullptr));
-        CHECK((action.name == nullptr || text.rfind(action.name, 0) == 0));
+        const Texts &texts = actions.at(message.key());
+        CHECK(trouble_text(texts.type, Step::Checks) == texts.checks);
+        CHECK(trouble_text(texts.type, Step::Change) == texts.change);
     }
     CHECK(in_contract == actions.size());
 
     const auto unknown = HostMessage::Type(99); // a later one that nobody put into the table
-    CHECK(can_change_project(unknown));
-    CHECK(trouble_text(unknown) == "Something went wrong in the Onshape tab, and the last action did not finish. Your project may be changed in part. Check it before you save it.");
+    CHECK(trouble_text(unknown, Step::Checks) == PLAIN + MAYBE);
+    CHECK(trouble_text(unknown, Step::Change) == PLAIN + MAYBE);
+    CHECK_FALSE(has(trouble_text(), "project"));
+    CHECK_FALSE(has(look_trouble_text(), "project"));
 }
 
 TEST_CASE("A problem that comes back each second is told once", "[trouble]")

@@ -10,13 +10,22 @@
 
 namespace Onslicer {
 
-// Can this action change the open project? The one table for this. What is not in it counts as yes.
-bool can_change_project(HostMessage::Type action);
+// How far an action from the page has come. Checks: everything before the one step that can change the project. That step is
+// Plater::load_project for "open", reload_linked() for "update" and add_parts() for "add".
+enum class Step { Checks, Change };
+
+// What is known about the open project when an action failed. NotSaid: the action also leaves the tab where the user is,
+// and the app may ask about unsaved changes there.
+enum class Project { Unchanged, MaybeChanged, NotSaid };
+// The one table for this. An action that is not in it may have changed the project.
+Project project_after(HostMessage::Type action, Step step);
 
 // The action from the page did not come to its end.
-std::string trouble_text(HostMessage::Type action);
-// The same for what does not come from the page and only shows something in the tab.
+std::string trouble_text(HostMessage::Type action, Step step);
+// The same for what does not come from the page. Says nothing about the project.
 std::string trouble_text();
+// The look at the project, each second, failed.
+std::string look_trouble_text();
 
 // A problem that comes back again and again, such as each second, is told once. Again after it worked in between.
 class ToldOnce
