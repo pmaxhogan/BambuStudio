@@ -92,6 +92,9 @@ No conflict, build or test shows most of what the last command lists, for exampl
 line. A new hook needs a row in `HOOKS.md`. The search knows only the patterns in `new-code-patterns.txt`. If you find
 another way to print, add a pattern.
 
+If a sync brings back a way to import only the settings of another project, check that the open project keeps its own
+Onslicer record in the model's metadata.
+
 The release of such a version waits as a draft ("New upstream code" in `FORK.md`). Do not publish it yourself, and do not
 touch that issue or its labels. Report what you found for each line, and leave the decision to the owner.
 
@@ -112,6 +115,10 @@ gh run view <run id> --repo pmaxhogan/BambuStudio --log-failed
   only a commit or a version tag. If `src/` needs something that this wxWidgets does not have, or that line is the
   conflict, look at the commits since ours (<https://github.com/bambulab/wxWidgets/commits/master>) and set the newest
   one that you have looked at.
+- `This package is refused by: identity` with the name of a picture: it shows the official app's mark. Draw a file of our
+  own with `onslicer/shell/make_branding.py`, or add it to `STAYS` in `onslicer/ci/pictures.py` if it means the vendor or
+  its products. A picture that the check cannot read: look at it, then add its SHA-256 to `LOOKED_AT` there.
+- `Timeout` behind a test: it ran for more than 20 minutes, or longer than the limit in its `CMakeLists.txt`.
 - A download or runner error is not a code problem: run the sync again with `-f force=true`.
 
 Commit the fix on top with a conventional subject, for example `fix(sync): follow the renamed cut API`.
