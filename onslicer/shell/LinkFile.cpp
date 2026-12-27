@@ -48,11 +48,23 @@ std::string current_links(const std::string &link_data, const std::vector<std::s
     json links = json::array();
     if (!link_data.empty()) {
         const json data = parse_json(link_data);
-        if (text_at(data, "schema") != "onslicer.link/1" || !data.contains("links") || !data["links"].is_array())
+        if (text_at(data, "schema") != "onslicer.link/1" || (data.contains("links") && !data["links"].is_array()))
             return {};
-        links = data["links"];
+        if (data.contains("links")) // libslic3r/onslicer/RecutLinks.cpp takes a file without them too
+            links = data["links"];
     }
     return json{ { "links", links }, { "withoutPart", without_part } }.dump(-1, ' ', false, json::error_handler_t::replace);
+}
+
+LinkTrouble link_trouble(bool readable, const std::string &link_data, const std::string &links)
+{
+    if (readable && !links.empty())
+        return LinkTrouble::None;
+    static const std::string NAME = "onslicer.link/";
+    const std::string        schema  = readable ? text_at(parse_json(link_data), "schema") : std::string();
+    const std::string        version = boost::algorithm::starts_with(schema, NAME) ? schema.substr(NAME.size()) : std::string();
+    const bool               number  = !version.empty() && version[0] != '0' && version.find_first_not_of("0123456789") == std::string::npos;
+    return number && version != "1" ? LinkTrouble::NewerVersion : LinkTrouble::NotReadable;
 }
 
 // Which parts belong to a link: the program writes these three anew for the parts that it adds.

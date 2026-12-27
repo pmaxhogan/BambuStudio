@@ -31,6 +31,10 @@ Dropped drop_replaced_links(const boost::filesystem::path &link_file, std::vecto
 // not know the text, or when it is nested too deep. Never throws.
 std::string current_links(const std::string &link_data, const std::vector<std::string> &without_part);
 
+// What the user has to know about the link data. readable: the app could read it at all. links: from current_links().
+enum class LinkTrouble { None, NotReadable, NewerVersion };
+LinkTrouble link_trouble(bool readable, const std::string &link_data, const std::string &links);
+
 } // namespace Onslicer
 
 #endif

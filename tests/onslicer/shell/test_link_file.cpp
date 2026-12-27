@@ -165,8 +165,28 @@ TEST_CASE("The links that the open project has now", "[linkfile]")
     CHECK(json::parse(current_links(text, {})) == json{ { "links", links }, { "withoutPart", json::array() } });
     CHECK(json::parse(current_links(text, { "l_1", "l_2" })) == json{ { "links", links }, { "withoutPart", { "l_1", "l_2" } } });
 
-    for (const char *unknown : { R"({"schema":"onslicer.link/2","links":[]})", R"({"schema":"onslicer.link/1"})", R"({"schema":"onslicer.link/1","links":{}})", "[]", "{ broken" })
+    for (const char *unknown : { R"({"schema":"onslicer.link/2","links":[]})", R"({"schema":"onslicer.link/1","links":{}})", "[]", "{ broken" })
         CHECK(current_links(unknown, {}).empty());
+    CHECK(json::parse(current_links(R"({"schema":"onslicer.link/1"})", {})) == json{ { "links", json::array() }, { "withoutPart", json::array() } });
+}
+
+TEST_CASE("The user hears of link data that cannot be read, and of a newer version only when it is one", "[linkfile]")
+{
+    const auto trouble = [](const std::string &text) { return link_trouble(true, text, current_links(text, {})); };
+    CHECK(trouble("") == LinkTrouble::None);
+    CHECK(trouble(R"({"schema":"onslicer.link/1","links":[{"id":"l_1"}]})") == LinkTrouble::None);
+    CHECK(trouble(R"({"schema":"onslicer.link/1"})") == LinkTrouble::None);
+
+    CHECK(trouble(R"({"schema":"onslicer.link/2","links":[]})") == LinkTrouble::NewerVersion);
+    CHECK(trouble(R"({"schema":"onslicer.link/10"})") == LinkTrouble::NewerVersion);
+
+    for (const std::string &text : { std::string(R"({"schema":"onslicer.link/1","links":[{"id")"), std::string("{ broken"), std::string("[]"), std::string("{}"), std::string(R"({"schema":2})"),
+                                     std::string(R"({"schema":"onslicer.link/1","links":{}})"), std::string(R"({"schema":"onslicer.link/"})"), std::string(R"({"schema":"onslicer.link/0"})"),
+                                     std::string(R"({"schema":"onslicer.link/2b"})"), std::string(R"({"schema":"other/2"})"), R"({"schema":"onslicer.link/2","links":[)" + deep_list() + "]}" }) {
+        INFO(text.substr(0, 60));
+        CHECK((trouble(text) == LinkTrouble::NotReadable));
+    }
+    CHECK(link_trouble(false, "", "") == LinkTrouble::NotReadable); // too long, or it cannot be opened
 }
 
 TEST_CASE("Link data that is nested too deep is refused", "[linkfile][deep]")

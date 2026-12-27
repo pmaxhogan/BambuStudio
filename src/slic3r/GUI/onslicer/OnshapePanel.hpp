@@ -95,7 +95,7 @@ private:
     bool                                     m_engine_counts = false; // the engine tells how many parts have a newer version
     int                                      m_to_front = 0; // what the engine said last
     bool                                     m_page_ready    = false;
-    std::string                              m_unread_links; // the link data that cannot be read, of which the user was told
+    ::Onslicer::ToldOnce                     m_link_trouble;
     ::Onslicer::ToldOnce                     m_tick_trouble;
     bool                                     m_window_up     = false; // the first tick of the timer has come
     // What the page was told last.
