@@ -5,6 +5,8 @@
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
+#include <system_error>
+#include <thread>
 
 #include <boost/filesystem.hpp>
 
@@ -426,6 +428,26 @@ TEST_CASE("The engine goes on when the app has no free file number", "[engine]")
     CHECK(get(status, "/api/health", status.token) == 200);
 }
 #endif
+
+TEST_CASE("A thread that cannot be started is reported, and the next try works", "[engine]")
+{
+    Fixture      fixture;
+    EngineConfig config = fixture.config("ok");
+    int          tries  = 0;
+    config.make_thread  = [&tries](const std::function<void()> &work) {
+        if (++tries == 1)
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        return std::thread(work);
+    };
+    EngineHost host(config, fixture.callback());
+    host.start();
+    CHECK(host.status().state == EngineStatus::Failed);
+    CHECK(fixture.wait(EngineStatus::Failed).message == "It could not be started because of a problem in the app.");
+    host.start(); // "Try again"
+    CHECK(tries == 2);
+    fixture.wait(EngineStatus::Running);
+    host.stop();
+}
 
 TEST_CASE("A problem in the thread of the engine is reported and does not end the program", "[engine]")
 {

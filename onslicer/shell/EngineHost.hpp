@@ -29,6 +29,7 @@ struct EngineConfig
     std::chrono::milliseconds stable_after{ 5 * 60 * 1000 };
     std::chrono::milliseconds count_every{ 1000 };
     std::function<void(const std::string &)> log; // one line for each stage of stopping; called from both threads
+    std::function<std::thread(const std::function<void()> &work)> make_thread; // for tests; empty: a normal one
 };
 
 struct EngineStatus
@@ -48,7 +49,8 @@ public:
     using Callback      = std::function<void(const EngineStatus &)>;
     using CountCallback = std::function<void(const UpdateCount &)>;
 
-    // The callbacks come from another thread, and not any more once stop() has returned. on_count: the engine told how many
+    // The callbacks come from another thread, and not any more once stop() has returned. Only Failed can come from within
+    // start(), when there can be no other thread. on_count: the engine told how many
     // linked parts have a newer version; it is asked every count_every, and this comes when the answer is another one than
     // before. Never called with an engine that cannot tell.
     EngineHost(EngineConfig config, Callback on_change, CountCallback on_count = {});

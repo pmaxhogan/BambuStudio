@@ -76,18 +76,21 @@ void EngineHost::start()
     lock.unlock();
     if (old.joinable())
         old.join(); // it has reported Failed or Stopped as its last action
-    m_thread = std::thread([this] {
+    const auto tell = [this](const std::string &line, const std::string &message) {
+        if (m_config.log)
+            m_config.log(line);
+        EngineStatus failed;
+        failed.state   = EngineStatus::Failed;
+        failed.message = message;
+        set(failed); // the engine itself is gone by now, or was never there
+    };
+    const auto work = [this, tell] {
         // What is not caught here would end the app.
-        const auto tell = [this](const std::string &why) {
-            if (m_config.log)
-                m_config.log("engine: its thread failed: " + why);
-            EngineStatus failed;
-            failed.state   = EngineStatus::Failed;
-            failed.message = "It stopped because of a problem in the app.";
-            set(failed); // the engine itself is gone by now
-        };
-        Slic3r::Onslicer::guarded("the thread of the engine", [this] { run(); }, tell);
-    });
+        Slic3r::Onslicer::guarded("the thread of the engine", [this] { run(); },
+                                  [&tell](const std::string &why) { tell("engine: its thread failed: " + why, "It stopped because of a problem in the app."); });
+    };
+    Slic3r::Onslicer::guarded("starting the thread of the engine", [&] { m_thread = m_config.make_thread ? m_config.make_thread(work) : std::thread(work); },
+                              [&tell](const std::string &why) { tell("engine: its thread cannot be started: " + why, "It could not be started because of a problem in the app."); });
 }
 
 void EngineHost::stop()
