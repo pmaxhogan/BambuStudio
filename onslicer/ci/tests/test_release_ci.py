@@ -378,9 +378,9 @@ class Workflows(unittest.TestCase):
 class NeedsBuild(unittest.TestCase):
     def test_the_paths_of_the_workflow(self):
         names = {"src/a/b.cpp": 1, "deps/CMakeLists.txt": 1, "version.inc": 1, "FORK.md": 0, "src/x/README.md": 0,
+                 "onslicer/ci/check-zip.sh": 1, "onslicer/ci/check-package.py": 1, "onslicer/ci/pictures.py": 1,
                  "onslicer/ci/release.sh": 0, "onslicer/ci/tests/a.py": 0, "onslicer/ci/build-number.sh": 1,
-                 "onslicer/ci/dlls.py": 1, "onslicer/ci/check-engine.sh": 1,
-                 "onslicer/ci/check-zip.sh": 1, "onslicer/ci/check-package.py": 1, "onslicer/ci/pictures.py": 1, "onslicer/app/a.ts": 1, ".github/workflows/onslicer-build.yml": 1,
+                 "onslicer/ci/dlls.py": 1, "onslicer/ci/check-engine.sh": 1, "onslicer/app/a.ts": 1, ".github/workflows/onslicer-build.yml": 1,
                  ".github/workflows/onslicer-branch-checks.yml": 0}
         run = subprocess.run(["python3", os.path.join(CI, "needs-build.py")], input="\n".join(names), text=True,
                              capture_output=True, check=True)
