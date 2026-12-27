@@ -56,7 +56,8 @@ bool       is_link(const boost::filesystem::path &path);
 // until the stock app changes the same one. seen holds one fingerprint per setting and is updated.
 void import_settings(nlohmann::json &own, const nlohmann::json &stock, std::map<std::string, std::string> &seen);
 
-// The above for the files on disk. Returns false and changes nothing when a file cannot be read or written.
+// The above for the files on disk. Returns false and changes no setting when a file cannot be read or written. Limit: when
+// the file with the fingerprints cannot be read, it is made anew, and what was changed in stock before that is never taken over.
 bool import_settings_file(const SettingsFolders &folders);
 
 // Name of the folder below <stock>/user that the stock app uses, or empty.

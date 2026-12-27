@@ -372,6 +372,34 @@ TEST_CASE("Settings are imported once per change", "[settings]")
     }
 }
 
+TEST_CASE("The fork's own values stay when it is not known which settings are new", "[settings]")
+{
+    TempRoot              root;
+    const SettingsFolders folders = folders_in(root);
+    const auto            own     = [&folders] { return read(folders.own / "BambuStudio.conf"); };
+    write(folders.stock / "BambuStudio.conf", R"({"app": {"units": "1", "language": "de"}})");
+    fs::create_directories(folders.own); // as prepare_settings_folder() does
+    REQUIRE(import_settings_file(folders));
+    write(folders.own / "BambuStudio.conf", R"({"app": {"units": "0", "language": "de", "sync_user_preset": false}})"); // units: changed in the fork
+    const std::string before = own();
+    const fs::path    seen   = folders.own / "onslicer" / "stock-settings-seen.json";
+    REQUIRE(fs::exists(seen));
+
+    SECTION("cut off") { write(seen, "{\"app/un"); }
+    SECTION("empty") { write(seen, ""); }
+    SECTION("nested too deep") { write(seen, "{\"x\": " + deep_list() + "}"); }
+    write(folders.stock / "BambuStudio.conf", R"({"app": {"units": "1", "language": "fr"}})");
+    CHECK_FALSE(import_settings_file(folders));
+    CHECK(own() == before);
+
+    CHECK(import_settings_file(folders)); // the next start
+    CHECK(own() == before);
+    write(folders.stock / "BambuStudio.conf", R"({"app": {"units": "1", "language": "it"}})");
+    CHECK(import_settings_file(folders));
+    CHECK(json::parse(own())["app"]["language"] == "it");
+    CHECK(json::parse(own())["app"]["units"] == "0");
+}
+
 TEST_CASE("Settings that belong to one app are never imported", "[settings]")
 {
     std::map<std::string, std::string> seen;
