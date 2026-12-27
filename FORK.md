@@ -203,6 +203,9 @@ package gets copies of the pictures (SVG) and web pages in the same way. PNG and
   `colors.txt` does not know fails the test `onslicer_theme_check` with file and line, also in the source of the device
   page (`.ts`, `.tsx`), which is recolored after the build has made the page. Add one line to `colors.txt`, or
   an exception to `keep.txt`. An exception can be one text instead of a whole line, and it can ask for another shade.
+- The rule and the test read `#RRGGBB`, `#RRGGBBAA`, `rgb(1, 2, 3)`, `0xRRGGBB`, and three numbers in `wxColour`, `ImVec4`
+  and the like. They do not see `#RGB`, `rgb()` with blanks or percent, `hsl()` and newer forms of CSS, names of colors
+  (`green`, `*wxGREEN`), and Tailwind names (`bg-green-500`). Look for those by hand in what a sync brings.
 - A green in a header fails the test too. Include `onslicer/ThemeColors.hpp` there, use the name of the color, and
   add a row to HOOKS.md.
 - An app that runs from the build folder uses `resources/` itself, so its pictures and web pages are still green.

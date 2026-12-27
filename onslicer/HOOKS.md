@@ -25,6 +25,7 @@ in the settings folder.
 | resources/web/helio/js/index.js | IsInSlicer | `Onslicer` in place of `BBL-Slicer` | The bundled pages only talk to an app that they know by its user agent. |
 | resources/web/include/globalapi.js | IsInSlicer | `Onslicer` in place of `BBL-Slicer` | The bundled pages only talk to an app that they know by its user agent. |
 | resources/web/login/js/globalapi.js | IsInSlicer | `Onslicer` in place of `BBL-Slicer` | The bundled pages only talk to an app that they know by its user agent. |
+| resources/web/model_new/css/editor.css | - | `--ck-color-button-on-hover-background` has `#cafcd5` in place of `hsl()` | A light tint of the main color. The rule of onslicer/theme does not see `hsl()`. |
 | src/BambuStudio.cpp | CLI::print_help | `Usage: onslicer` in place of `Usage: bambu-studio` | Own name. |
 | src/CMakeLists.txt | - | `add_subdirectory(onslicer)` | Builds onslicer-cli, the tool for projects that are not open. After add_subdirectory(libslic3r). |
 | src/CMakeLists.txt | - | last line: `include(${CMAKE_SOURCE_DIR}/onslicer/update/app.cmake)` | Builds onslicer-updater and puts it next to the app's program. |
@@ -47,6 +48,7 @@ in the settings folder.
 | src/slic3r/GUI/Auxiliary.hpp | - | `AUFILE_BRAND` and `AUFILE_BRAND_TRANSPARENT` use `ONSLICER_...` | The fork's main color. A header is not compiled as a copy, so it takes the color by its upstream name from `onslicer/ThemeColors.hpp` (made by onslicer/theme). When the color changes on a sync, write the new name. |
 | src/slic3r/GUI/CreatePresetsDialog.cpp | ExportConfigsDialog::~ExportConfigsDialog, earse_preset_fields_for_safe, data_init | `... = Slic3r::Onslicer::preset_temp_folder(...);` below each path with "Temp"; in data_init the second one is `temp_folder = folder;` | The same, for an export. |
 | src/slic3r/GUI/DeviceManager.cpp | MachineObject::command_start_extrusion_cali, command_start_pa_calibration, command_start_flow_ratio_calibration | `if (Slic3r::Onslicer::refuse_print("<function>")) return -1;` first | Second lock: these three commands print a calibration. The filament sync does not pass here. |
+| src/slic3r/GUI/DeviceTab/wgtDeviceNozzleRack.cpp | wgtDeviceNozzleRackArea::CreateRefreshBook | `wxColour(0, 174, 66)` in place of `*wxGREEN` | Shows progress, so it has the main color. The rule of onslicer/theme does not see names of colors. |
 | src/slic3r/GUI/DeviceWeb/device_page/src/styles.css | - | `--text-color-fm-brand` and `--text-color-fm-brand-hover`, in both themes | Text in the main color gets a lighter shade on the dark ground. Buttons keep `--color-fm-brand`. |
 | src/slic3r/GUI/ExtrusionCalibration.cpp | ExtrusionCalibration::on_click_cali | `return Onslicer::explain_no_print(this);` right before `command_start_extrusion_cali`, after the checks of the input | Upstream prints a flow test. The filament sync does not pass here. |
 | src/slic3r/GUI/GLCanvas3D.cpp | GLCanvas3D::LayersEditing::render_variable_layer_height_dialog | `::Onslicer::link_color(...)` for the color of the link, and its `#include` | The main color is too dark for text on a dark ground, and upstream has one color for both themes. |
