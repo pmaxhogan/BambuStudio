@@ -68,15 +68,16 @@ std::string prepare_settings_folder(const std::string &upstream_default);
 // After prepare_settings_folder(): the folder below user/ with the shared presets, or empty when not shared.
 const std::string &shared_preset_folder();
 
-// Why the user's wish to share did not come true at this start. The reason is for the log.
+// Why the user's wish to share, or not to share, did not come true at this start. The reason is for the log.
 struct SharingProblem
 {
     enum Kind {
-        None,        // it works, or nobody asked for it
+        None,        // it is as the user wants it
         NotShared,   // the fork uses presets and settings of its own
         OnlyPresets, // the presets are shared, the settings were not taken over
         StillLinked, // set up at an earlier start, and that link is still there: the presets are the stock app's
-        OldLink      // not shared, and an old link to somewhere else could not be taken away
+        OldLink,     // not shared, and an old link to somewhere else could not be taken away
+        StillShared  // the user has turned it off, but the link is still there: the presets are the stock app's
     } kind = None;
     std::string reason;
 };

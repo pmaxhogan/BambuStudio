@@ -199,6 +199,44 @@ TEST_CASE("Sharing that does not work leaves a reason and touches nothing of the
     CHECK(all_of(folders.stock) == before);
 }
 
+#ifndef _WIN32
+TEST_CASE("Sharing that cannot be turned off leaves a reason and touches nothing of the stock app", "[settings]")
+{
+    TempRoot              root;
+    const SettingsFolders folders = folders_in(root);
+    write(folders.stock / "BambuStudio.conf", "{\"app\": {\"units\": \"1\"}}");
+    write(folders.stock / "user" / "default" / "filament" / "PLA.json", "{\"name\": \"PLA\"}");
+    const Slic3r::Onslicer::ForkSettings settings(folders.own);
+    REQUIRE(settings.set(share_setting_section(), share_setting_key(), true));
+    prepare_settings_folder(folders.stock.string());
+    REQUIRE(sharing_problem().kind == SharingProblem::None);
+    REQUIRE(settings.set(share_setting_section(), share_setting_key(), false));
+
+    SharingProblem::Kind expected = SharingProblem::StillShared;
+    SECTION("the link cannot be taken away") {}
+    SECTION("a link to somewhere else cannot be taken away") // these are not the stock app's presets
+    {
+        fs::remove(folders.own / "user");
+        fs::create_directories(root.path / "elsewhere");
+        fs::create_directory_symlink(root.path / "elsewhere", folders.own / "user");
+        expected = SharingProblem::None;
+    }
+    const auto before = all_of(folders.stock);
+    fs::permissions(folders.own, fs::owner_read | fs::owner_exe);
+    prepare_settings_folder(folders.stock.string());
+    fs::permissions(folders.own, fs::owner_all);
+    CHECK(sharing_problem().kind == expected);
+    CHECK(sharing_problem().reason.empty() == (expected == SharingProblem::None));
+    CHECK(fs::equivalent(folders.own / "user", folders.stock / "user") == (expected == SharingProblem::StillShared));
+    CHECK(all_of(folders.stock) == before);
+
+    prepare_settings_folder(folders.stock.string()); // now it can be taken away
+    CHECK(sharing_problem().kind == SharingProblem::None);
+    CHECK_FALSE(is_link(folders.own / "user"));
+    CHECK(all_of(folders.stock) == before);
+}
+#endif
+
 TEST_CASE("Sharing with an own folder that cannot be made", "[settings]")
 {
     TempRoot              root;
