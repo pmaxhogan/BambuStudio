@@ -214,7 +214,9 @@ file in that folder by hand.
 
 `onslicer/ci/pictures.py` searches every packaged picture for the official app's mark, by its shape, and a find stops the
 release. For a new picture from upstream there are two answers: draw a file of our own with `make_branding.py`, or, if
-the picture means the vendor or its products, add it to `STAYS` there.
+the picture means the vendor or its products, add it to `STAYS` there. It also wants the fork's own icon in
+`onslicer.exe`, byte for byte. For a picture that it cannot read, the log has the SHA-256, the length, the place in the
+file and the first 40 bytes. Look at the picture, then add that SHA-256 to `LOOKED_AT`.
 
 ## Building locally
 

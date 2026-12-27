@@ -30,9 +30,10 @@ FAKE_DATE = '#!/bin/sh\nif [ "$1" = -d ]; then echo "Dec 25, 1:00 AM CT"; else e
 CALIBRATION = "int NetworkAgent::start_{}(PrintParams params)\n"
 
 
-# One gray pixel as a PNG file, in place of the icon of the program.
+# One gray pixel as a PNG file, in place of the icon of the program. OWN_ICON: the file that the program got it from.
 ICON = b"\x89PNG\r\n\x1a\n" + b"".join(struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d)) for k, d in (
     (b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 0, 0, 0, 0)), (b"IDAT", zlib.compress(b"\0\x80")), (b"IEND", b"")))
+OWN_ICON = struct.pack("<HHHBBBBHHII", 0, 1, 1, 1, 1, 0, 0, 1, 8, len(ICON), 22) + ICON
 
 
 class Case(unittest.TestCase):
@@ -63,6 +64,9 @@ class Case(unittest.TestCase):
         self.git("config", "user.email", "t@example.invalid")
         self.git("remote", "add", "origin", self.origin)
         shutil.copytree(CI, os.path.join(self.work, "onslicer/ci"), ignore=shutil.ignore_patterns("tests", "__pycache__"))
+        os.makedirs(os.path.join(self.work, "onslicer/shell/branding/images"))
+        with open(os.path.join(self.work, "onslicer/shell/branding/images/BambuStudio.ico"), "wb") as file:
+            file.write(OWN_ICON)
         os.makedirs(os.path.join(self.work, ".github/workflows"))
         shutil.copy(os.path.join(CI, "../../.github/workflows/onslicer-ci.yml"), os.path.join(self.work, ".github/workflows"))
         self.commit({"src/slic3r/Utils/NetworkAgent.cpp": CALIBRATION.format("print")}, "upstream old")

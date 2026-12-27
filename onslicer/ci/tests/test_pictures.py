@@ -4,8 +4,10 @@
   python3 onslicer/ci/tests/test_pictures.py
 """
 import base64
+import hashlib
 import os
 import plistlib
+import re
 import struct
 import subprocess
 import sys
@@ -110,6 +112,9 @@ def only_two(pixels):
     return [ink if sum(p) * 2 > sum(ink) + sum(ground) else ground for p in pixels]
 
 
+# What each onslicer.exe has to hold: the pictures of the fork's icon, each somewhere.
+OWN = b"\1" * 7 + b"\2\3".join(raw for _, raw in pictures.sizes_in_ico(read("onslicer/shell/branding/images/BambuStudio.ico")))
+
 WHITE, BLUE, GRAY, NOTHING = (255, 255, 255, 255), (47, 111, 237, 255), (67, 67, 67, 255), (0, 0, 0, 0)
 
 
@@ -129,11 +134,11 @@ class Pictures(unittest.TestCase):
         shape, plain = drawn(64, WHITE, BLUE), [BLUE] * 64 * 64
         for name, data in (("x.ico", ico(png(64, plain), png(64, shape))), ("x.ico", ico(png(64, plain), dib(64, shape))),
                            ("x.icns", icns((b"ic12", png(64, shape)), (b"info", b"bplist00"))),
-                           ("Onslicer/onslicer.exe", b"MZ" + b"\0" * 99 + png(64, shape)),
-                           ("onslicer.exe", b"MZ" + b"\1" * 99 + dib(64, plain) + dib(64, shape))):
+                           ("Onslicer/onslicer.exe", b"MZ" + OWN + png(64, shape)),
+                           ("onslicer.exe", b"MZ" + OWN + dib(64, plain) + dib(64, shape))):
             with self.subTest(name):
                 self.assertEqual(pictures.problem_of(name, data), WRONG)
-        self.assertEqual(pictures.problem_of("onslicer.exe", b"MZ" + b"\1" * 99 + dib(64, plain)), "")
+        self.assertEqual(pictures.problem_of("onslicer.exe", b"MZ" + OWN + dib(64, plain)), "")
         self.assertEqual(pictures.problem_of("x.ico", ico(png(64, plain), dib(64, plain, 24))), "")
 
     def test_pictures_with_more_or_fewer_bits(self):
@@ -145,7 +150,7 @@ class Pictures(unittest.TestCase):
             with self.subTest(icon=depth):
                 data = dib(64, only_two(shape) if depth <= 8 else shape, depth)
                 self.assertEqual(pictures.problem_of("x.ico", ico(png(64, [BLUE] * 64 * 64), data)), WRONG)
-                self.assertEqual(pictures.problem_of("onslicer.exe", b"MZ" + b"\1" * 99 + data), WRONG)
+                self.assertEqual(pictures.problem_of("onslicer.exe", b"MZ" + OWN + data), WRONG)
 
     def test_small_sizes_in_the_icon_of_a_mac_app(self):
         def argb(size, pixels):  # each channel on its own: 1 to 128 bytes as they are, or one byte 3 to 130 times
@@ -168,21 +173,84 @@ class Pictures(unittest.TestCase):
 
     def test_what_cannot_be_read_is_a_find(self):
         plain, bad = png(64, [BLUE] * 64 * 64), (
-            "a picture in it cannot be read: look at it. If it is not the official app's mark, put its SHA-256 into LOOKED_AT in "
-            "onslicer/ci/pictures.py, or teach that file to read it")
+            " in it cannot be read. Look at each one. If it is not the official app's mark, put its SHA-256 into LOOKED_AT in "
+            "onslicer/ci/pictures.py, or teach that file to read it:\n")
         jpeg_2000 = b"\0\0\0\x0cjP  \r\n\x87\n" + bytes(40)
         for name, data in (("x.icns", icns((b"ic10", jpeg_2000))), ("x.icns", icns((b"ic12", plain), (b"ic10", jpeg_2000))),
                            ("x.icns", b"not an icon at all"), ("x.ico", b"not an icon at all"), ("x.ico", ico()),
                            ("x.ico", ico(plain, dib(64, [BLUE] * 64 * 64, 32, packed=1))), ("x.ico", ico(plain, plain[:200])),
-                           ("x.png", png(64, [BLUE] * 64 * 64, laced=1)), ("x.png", plain[:200]), ("x.png", b"RIFF....WEBPVP8 "),
-                           ("onslicer.exe", b"MZ" + bytes(99) + png(64, [BLUE] * 64 * 64, laced=1)), ("onslicer.exe", b"MZ" + bytes(99)),
+                           ("x.png", png(64, [BLUE] * 64 * 64, laced=1)), ("x.png", plain[:200]), ("x.png", b"RIFF....WEBPVP8 "), ("x.png", plain[:20]),
+                           ("onslicer.exe", b"MZ" + OWN + png(64, [BLUE] * 64 * 64, laced=1)),
                            ("x.svg", b'<svg><image href="data:image/png;base64,AAAA"/></svg>')):
             with self.subTest(name=name, start=data[:12]):
-                self.assertEqual(pictures.problem_of(name, data), bad)
+                self.assertIn(bad, pictures.problem_of(name, data))
         # Not an icon of the app: a second program may have none. An empty file shows nothing.
         self.assertEqual(pictures.problem_of("onslicer-updater.exe", b"MZ" + bytes(99)), "")
         self.assertEqual(pictures.problem_of("x.png", b""), "")
         self.assertIsNone(pictures.problem_of("Onslicer.app/Contents/Resources/._Icon.icns", b"\0\5\x16\7"))
+
+    def test_the_log_is_enough_to_name_a_picture_that_cannot_be_read(self):
+        packed, laced = dib(16, [BLUE] * 256, 32, packed=1), png(64, [BLUE] * 64 * 64, laced=1)
+        packed = packed[:20] + struct.pack("<I", len(packed) - 40) + packed[24:]  # a packed one says how long it is
+        for bad in (packed, laced):
+            program = b"MZ" + bytes(99) + OWN + b"\7" * 5 + bad + b"version 1" * 99
+            count = len(pictures.sizes_in_ico(read("onslicer/shell/branding/images/BambuStudio.ico"))) + 1
+            with self.subTest(length=len(bad)):
+                first, *lines = pictures.problem_of("onslicer.exe", program).splitlines()
+                self.assertTrue(first.startswith(f"1 of {count} pictures in it cannot be read. Look at each one."), first)
+                self.assertEqual(len(lines), 1)
+                found = re.fullmatch(r"    SHA-256 ([0-9a-f]{64}), (\d+) bytes at (\d+), begins with ([0-9a-f]{80})", lines[0])
+                self.assertIsNotNone(found, lines[0])
+                size, at = int(found[2]), int(found[3])
+                self.assertEqual(program[at:at + size], bad)
+                self.assertEqual((found[1], found[4]), (hashlib.sha256(bad).hexdigest(), bad[:40].hex()))
+                # Somebody looked at it. The next build of the program has other bytes around it.
+                before = pictures.LOOKED_AT
+                pictures.LOOKED_AT = before | {found[1]}
+                try:
+                    self.assertEqual(pictures.problem_of("onslicer.exe", b"MZ" + OWN + bad + b"version 2" * 7), "")
+                    self.assertNotEqual(pictures.problem_of("onslicer.exe", b"MZ" + OWN + bad[:50] + bytes((bad[50] ^ 1,)) + bad[51:]), "")
+                finally:
+                    pictures.LOOKED_AT = before
+
+    def test_whatever_is_wrong_with_a_file_its_name_is_in_the_find(self):
+        """A picture that is cut off anywhere is a find, never a traceback."""
+        whole, files = png(32, drawn(32, WHITE, BLUE)), {}
+        for size in (5, 8, 17, 23, 30, 40, len(whole) // 2, len(whole) - 20):
+            files[f"a/{size}.png"] = whole[:size]
+        rows = b"".join(b"\0" + bytes(32 * 4) for _ in range(9)) + b"\0\1\2"  # 9 rows and a bit, not 32
+        files["a/few.png"] = whole[:33] + struct.pack(">I", len(zlib.compress(rows))) + b"IDAT" + zlib.compress(rows) + bytes(4) + whole[-12:]
+        files["a/kind.png"] = whole[:25] + b"\7" + whole[26:]
+        files["a/none.png"] = whole[:16] + bytes(8) + whole[24:]
+        files["a/a.ico"] = ico(dib(32, [BLUE] * 1024))[:90]
+        files["a/b.svg"] = b'<svg><image href="data:image/png;base64,AAAAA"/></svg>'
+        files["a/c.icns"] = icns((b"ic12", whole))[:60]
+        with tempfile.TemporaryFile() as file:
+            with zipfile.ZipFile(file, "w") as package:
+                for name, data in files.items():
+                    package.writestr(name, data)
+            with zipfile.ZipFile(file) as package:
+                found = pictures.problems_of(package)
+        self.assertEqual([line.split(":")[0] for line in found], list(files))
+        for line in found:
+            self.assertIn("1 of 1 pictures in it cannot be read.", line)
+
+    def test_the_windows_program_has_the_icon_of_the_fork(self):
+        """The search for the wrong icon does not see each form of a bitmap, so the right one has to be there."""
+        shape, plain = drawn(32, WHITE, BLUE), png(64, [BLUE] * 64 * 64)
+        bitmap = dib(32, shape)
+        sixteen = dib(32, [(0, 0, 0, 0)] * 1024, 24)[:14] + struct.pack("<H", 16) + dib(32, shape)[16:]
+        long_header = struct.pack("<I", 124) + bitmap[4:40] + bytes(84) + bitmap[40:]
+        no_planes = bitmap[:12] + b"\0\0" + bitmap[14:]
+        for name, data in (("16 bits", sixteen), ("long header", long_header), ("no planes", no_planes), ("no other", b"")):
+            with self.subTest(name):
+                problem = pictures.problem_of("Onslicer/onslicer.exe", b"MZ" + bytes(99) + plain + data)
+                self.assertIn("8 of 8 pictures of the fork's icon (onslicer/shell/branding/images/BambuStudio.ico) are not in it", problem)
+        self.assertEqual(pictures.problem_of("Onslicer/onslicer.exe", b"MZ" + OWN), "")
+        broken = bytearray(b"MZ" + OWN)
+        broken[-9] ^= 1  # in the last one
+        self.assertIn("1 of 8 pictures of the fork's icon", pictures.problem_of("Onslicer/onslicer.exe", bytes(broken)))
+        self.assertEqual(pictures.problem_of("Onslicer/onslicer-updater.exe", b"MZ" + bytes(99)), "")
 
     def test_vector_files(self):
         self.assertEqual(pictures.problem_of("x.svg", SHAPE.encode()), WRONG)
@@ -218,7 +286,7 @@ class Pictures(unittest.TestCase):
         info = {key: "Onslicer" for key in ("CFBundleName", "CFBundleDisplayName", "CFBundleExecutable")}
         info["CFBundleIdentifier"] = "dev.maxhogan.onslicer"
         plain, shape = png(64, [BLUE] * 64 * 64), png(64, drawn(64, WHITE, BLUE))
-        program = b"MZ" + bytes(98) + resource("ProductName", "Onslicer") + resource("FileDescription", "Onslicer") + plain
+        program = b"MZ" + bytes(98) + resource("ProductName", "Onslicer") + resource("FileDescription", "Onslicer") + OWN
         for name, folder, files in (
                 ("x-macos-arm64.zip", "Onslicer.app/Contents/Resources", {"Onslicer.app/Contents/Info.plist": plistlib.dumps(info)}),
                 ("x-windows-x64.zip", "Onslicer/resources", {"Onslicer/onslicer.exe": program})):
@@ -246,9 +314,9 @@ class Pictures(unittest.TestCase):
         for name in ("BambuStudio_128px.png", "BambuStudio.ico", "BambuStudioTitle.ico", "BambuStudio-mac_256px.ico", "BambuStudio.icns", "../Icon.icns"):
             for picture in pictures.pictures_in(name.lower(), read("onslicer/shell/branding/images/" + name)):
                 counts = {}
-                for p in picture[2]:
+                for p in picture[2][2]:
                     counts[p] = counts.get(p, 0) + (p[3] == 255)
-                with self.subTest(name, size=picture[0]):
+                with self.subTest(name, size=picture[2][0]):
                     self.assertEqual(max(counts, key=counts.get)[:3], wanted)
 
     def test_every_picture_of_this_source(self):

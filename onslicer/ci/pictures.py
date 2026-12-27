@@ -8,10 +8,13 @@ The mark is searched by its shape, in any color and also mirrored: four pieces a
 a mark lower than 14 pixels or so, a faint one, one inside a photo, one whose pieces are drawn with curves, one that is
 turned on its side, and pictures inside of web pages. PNG files with a side of more than LARGEST pixels and the kinds
 in NOT_READ are not looked at: they are photos and drawings of printers. not_read() counts them, and the check prints
-that. Any other picture that cannot be read fails the check, also one size of an icon. Only the standard library is used.
+that. Any other picture that cannot be read fails the check, also one size of an icon, and the find says which bytes it
+is, so that somebody can take it out of the file and look at it. In the Windows program the search does not see each form
+of a bitmap. So the fork's own icon has to be in there. Only the standard library is used.
 """
 import base64
 import hashlib
+import os
 import re
 import struct
 import zlib
@@ -22,10 +25,21 @@ NOT_READ = (".jpg", ".jpeg", ".gif", ".webp", ".bmp")
 STAYS = re.compile(r"""images/(
     bbl_bed_(3de|pei|pte|st)_bottom | bbl_bed_(3de|ep|pc|pei|pte|st)_left_bottom | bbl_bed_ep_left_bottom_h3c |
     BambuStudioBlack | bambu_mark | printer_file | liveview_logo)\.svg | images/bed_engineering_330\.png""", re.X)
-# Icons that this script cannot read. Somebody looked at exactly this content (SHA-256).
+# Pictures that this script cannot read. Somebody looked at exactly these (SHA-256 of the picture, not of the file it is in).
 LOOKED_AT = {
-    "0e8d118fc326a795f991ef3422a3fab8829c0bcd0d69af7a217b1f974f779ac5",  # images/stl.icns: a yellow solid on a page, "STL"
+    # resources/images/stl.icns, each size of it: a yellow solid on a page, "STL"
+    "434e5255195099ce747ca28fc119a1a194cddd73d85a5ca7e33f2eca187900be",
+    "2dd553dda4600bd4c26e2afe2b4c72c553f0209e5319b7cf2b79ac9fb38f9991",
+    "36db9da41b909db84ad836b2992baa917e731a09876df40829fc407a3a14bf04",
+    "939589aa64673841907469f614277f3d4d9941a4f8e82bdf2a6aab1af7de2f59",
+    "cc8df7ad67ab8230dba63d0f47bd397ee2001890f6fbcd54187190f1b6953c94",
+    "e9e36a9cfc07516ec7069650ba844c9b77686f1f9daff0756c66c2daf2dfcad0",
+    "6ecde74ce1ab5ed05768b7e37b45448a2315cbb01bf679ac8028eac9a07e7cf3",
+    "31cc2daa979b81184a62aa640968655c065a86c30bfbe66ea1b50c1d22abb370",
+    "4cab11a81657f970245f59eee816b03bc5b881d7e2d3a76988e71e6aabb3b35e",
 }
+# The pictures of this icon have to be in the Windows program, byte for byte.
+OWN_ICON = "onslicer/shell/branding/images/BambuStudio.ico"
 
 # The mark in a box of 1 x 1. Each piece: its own box, and points inside of it. Each gap: a line.
 PIECES = [(0.0, 0.0, 0.464, 0.62), (0.0, 0.55, 0.464, 1.0), (0.536, 0.0, 1.0, 0.485), (0.536, 0.373, 1.0, 1.0)]
@@ -309,33 +323,45 @@ def areas(share, width, height):
 
 
 def pngs_in(data):
-    """All PNG pictures inside a file."""
+    """All PNG pictures inside a file, each with its place."""
     at = data.find(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
     while at >= 0:
         end = data.find(b"IEND", at)
         if end < 0:
             return
-        yield data[at:end + 8]
+        yield at, data[at:end + 8]
         at = data.find(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR", end)
 
 
 def read(data):
-    """A picture of a kind that icons have, or None."""
+    """A picture of a kind that icons have, or None: another kind, or a part of it is missing."""
+    how = {b"\x89PNG": read_png, b"ARGB": read_argb, b"\x28\0\0\0": read_dib}.get(data[:4])
     try:
-        if data[:4] == b"\x89PNG":
-            return read_png(data)
-        if data[:4] == b"ARGB":
-            return read_argb(data)
-        return read_dib(data) if data[:4] == b"\x28\0\0\0" else None
-    except (struct.error, zlib.error, IndexError, KeyError):
+        width, height, pixels = how and how(data) or (0, 0, [])
+    except (struct.error, zlib.error, LookupError, ValueError):
         return None
+    return (width, height, pixels) if 0 < width * height == len(pixels) else None
+
+
+def dibs_in(data):
+    """The bitmaps of icons inside a program, each with its place. Only the usual form."""
+    for match in re.finditer(rb"\x28\0\0\0([\x10-\xff]\0\0\0|\0\x01\0\0).{4}\x01\0[\x01\x04\x08\x18\x20]\0.\0\0\0", data, re.S):
+        at = match.start()
+        head = data[at:at + 40]
+        if len(head) < 40:
+            continue
+        width, height, _, depth, packed, size = struct.unpack("<iiHHII", head[4:24])
+        colors = (struct.unpack("<I", head[32:36])[0] or 1 << depth) if depth <= 8 else 0
+        if height == 2 * width and colors <= 256:
+            lines = size if packed else ((width * depth + 31) // 32 + (width + 31) // 32) * 4 * width
+            yield at, data[at:at + 40 + 4 * colors + lines]
 
 
 def sizes_in_ico(data):
     if data[:4] != b"\0\0\1\0" or len(data) < 6:
         return []
     heads = [data[i:i + 16] for i in range(6, 6 + 16 * struct.unpack("<H", data[4:6])[0], 16)]
-    return [data[at:at + size] for size, at in (struct.unpack("<II", head[8:]) if len(head) == 16 else (0, 0) for head in heads)]
+    return [(at, data[at:at + size]) for size, at in (struct.unpack("<II", head[8:]) if len(head) == 16 else (0, 0) for head in heads)]
 
 
 def sizes_in_icns(data):
@@ -343,32 +369,40 @@ def sizes_in_icns(data):
     while data[:4] == b"icns" and at + 8 <= len(data):
         kind, size = struct.unpack(">4sI", data[at:at + 8])
         if kind not in (b"info", b"TOC ", b"icnV", b"name"):
-            out.append(data[at + 8:at + size])
+            out.append((at + 8, data[at + 8:at + size]))
         at += max(size, 8)
     return out
 
 
 def pictures_in(name, data):
-    """The pictures in a file. None stands for one that cannot be read."""
-    if not data:
+    """The pictures in a file: where, its bytes, and what read() makes of them."""
+    if not data or name.endswith(".png") and is_large(data):
         return []
     if name.endswith(".png"):
-        return [] if is_large(data) else [read(data)]
-    if name.endswith((".ico", ".icns")):
-        return [read(size) for size in (sizes_in_ico if name.endswith(".ico") else sizes_in_icns)(data)] or [None]
-    if name.endswith(".svg"):
-        return [read(base64.b64decode(re.sub(rb"[^A-Za-z0-9+/]", b"", part) + b"==")) for part in re.findall(rb"data:image/[\w+.-]+;base64,([^\"')]*)", data)]
-    # A Windows program with its icons
-    out = [read(png) for png in pngs_in(data)]
-    for match in re.finditer(rb"\x28\0\0\0([\x10-\xff]\0\0\0|\0\x01\0\0).{4}\x01\0[\x01\x04\x08\x18\x20]\0.\0\0\0", data, re.S):
-        width, height = struct.unpack("<ii", data[match.start() + 4:match.start() + 12])
-        if height == 2 * width:
-            out.append(read(data[match.start():match.start() + 40 + 1024 + 5 * width * width + 4 * height]))
-    return out or ([None] if name.endswith("onslicer.exe") else [])
+        parts = [(0, data)]
+    elif name.endswith((".ico", ".icns")):
+        parts = (sizes_in_ico if name.endswith(".ico") else sizes_in_icns)(data) or [(0, data)]
+    elif name.endswith(".svg"):
+        parts = [(part.start(1), from_base64(part[1])) for part in re.finditer(rb"data:image/[\w+.-]+;base64,([^\"')]*)", data)]
+    else:  # a Windows program with its icons
+        parts = [*pngs_in(data), *dibs_in(data)]
+    return [(at, raw, read(raw)) for at, raw in parts]
+
+
+def from_base64(text):
+    text = re.sub(rb"[^A-Za-z0-9+/]", b"", text)
+    return base64.b64decode(text[:len(text) - (len(text) % 4 == 1)] + b"==")  # one letter too many: it was cut off
+
+
+def missing_in(program):
+    """How many pictures of the fork's icon are not in the Windows program, and how many there are."""
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../..", OWN_ICON), "rb") as file:
+        own = [raw for _, raw in sizes_in_ico(file.read())]
+    return sum(raw not in program for raw in own), len(own)
 
 
 def is_large(png):
-    return png[:4] == b"\x89PNG" and max(struct.unpack(">II", png[16:24])) > LARGEST
+    return png[:4] == b"\x89PNG" and len(png) >= 24 and max(struct.unpack(">II", png[16:24])) > LARGEST
 
 
 def problem_of(name, data):
@@ -379,13 +413,22 @@ def problem_of(name, data):
     if not low.endswith((".svg", ".png", ".ico", ".icns", ".exe")):
         return None
     found = pictures_in(low, data)
-    shown = any(pixels_show_mark(p) for p in found if p) or (low.endswith(".svg") and svg_shows_mark(data.decode("utf-8", "replace")))
+    shown = any(pixels_show_mark(p) for _, _, p in found if p) or (low.endswith(".svg") and svg_shows_mark(data.decode("utf-8", "replace")))
     if shown and not STAYS.fullmatch(re.sub(r"^.*?/?resources/", "", name, flags=re.I)):
         return "shows the official app's mark, and is not listed in onslicer/ci/pictures.py"
-    if None in found and hashlib.sha256(data).hexdigest() not in LOOKED_AT:
-        return ("a picture in it cannot be read: look at it. If it is not the official app's mark, put its SHA-256 into LOOKED_AT in "
-                "onslicer/ci/pictures.py, or teach that file to read it")
-    return ""
+    problems = []
+    if re.search(r"(^|/)onslicer\.exe$", low):
+        missing, count = missing_in(data)
+        if missing:
+            problems.append(f"{missing} of {count} pictures of the fork's icon ({OWN_ICON}) are not in it")
+    unread = [(hashlib.sha256(raw).hexdigest(), at, raw) for at, raw, picture in found if not picture]
+    unread = [part for part in unread if part[0] not in LOOKED_AT]
+    if unread:
+        problems.append("\n    ".join([
+            f"{len(unread)} of {len(found)} pictures in it cannot be read. Look at each one. If it is not the official app's mark, put its "
+            "SHA-256 into LOOKED_AT in onslicer/ci/pictures.py, or teach that file to read it:"] + [
+            f"SHA-256 {key}, {len(raw)} bytes at {at}, begins with {raw[:40].hex()}" for key, at, raw in unread]))
+    return "\n".join(problems)
 
 
 def not_read(package):
