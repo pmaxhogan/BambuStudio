@@ -307,6 +307,28 @@ class Pictures(unittest.TestCase):
                 self.assertEqual(pictures.problems_of(package), [])
                 self.assertEqual(pictures.not_read(package), "not looked at: 1 .gif, 2 .jpg, 1 .png with a side of more than 520 pixels")
 
+    def test_a_file_that_cannot_be_read_does_not_hide_the_others(self):
+        mark = read("resources/images/BambuStudio.svg")
+        with tempfile.TemporaryFile() as file:
+            with zipfile.ZipFile(file, "w") as package:  # not packed, so that the bytes can be found below
+                package.writestr("a/note.txt", b"the words of the note")
+                package.writestr("a/small.png", b"the bytes of the png")
+                package.writestr("a/new.svg", mark)
+            file.seek(0)
+            data = file.read()
+            for text in (b"the words of the note", b"the bytes of the png"):
+                self.assertEqual(data.count(text), 1)
+                data = data.replace(text, text.upper())  # now the checksum is wrong
+            file.seek(0)
+            file.write(data)
+            with zipfile.ZipFile(file) as package:
+                found = pictures.problems_of(package)
+                self.assertEqual(pictures.not_read(package), "")
+        self.assertEqual(len(found), 3, found)
+        self.assertRegex(found[0], r"^a/note\.txt: cannot be read \(BadZipFile")
+        self.assertRegex(found[1], r"^a/small\.png: cannot be read \(BadZipFile")
+        self.assertEqual(found[2], f"a/new.svg: {WRONG}")
+
     def test_every_other_kind_of_picture_is_counted(self):
         kinds = ("apng", "avif", "bmp", "car", "cur", "dds", "emf", "eps", "gif", "heic", "jp2", "jpeg", "jpg", "jxl", "pdf", "psd", "svgz",
                  "tga", "tif", "tiff", "webp", "wmf", "xpm")

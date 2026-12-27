@@ -440,15 +440,27 @@ def not_read(package):
         if end in NOT_READ:
             counts[end] = counts.get(end, 0) + 1
         elif end == ".png" and not re.search(r"(^|/)\._[^/]*$", name):
-            with package.open(name) as file:
-                large += is_large(file.read(24))
+            try:
+                with package.open(name) as file:
+                    large += is_large(file.read(24))
+            except Exception:
+                pass  # problems_of() names it
     parts = [f"{counts[end]} {end}" for end in sorted(counts)] + ([f"{large} .png with a side of more than {LARGEST} pixels"] if large else [])
     return "not looked at: " + ", ".join(parts) if parts else ""
 
 
 def problems_of(package):
     """Of an open zip file."""
-    found = {name: problem_of(name, package.read(name)) for name in package.namelist() if not name.endswith("/")}
-    if all(problem is None for problem in found.values()):
+    found = []
+    for entry in package.infolist():
+        if entry.is_dir():
+            continue
+        try:
+            data = package.read(entry)
+        except Exception as error:  # zipfile and zlib have many of them. The finds in the other files still count.
+            found.append((entry.filename, f"cannot be read ({type(error).__name__}: {error})"))
+        else:
+            found.append((entry.filename, problem_of(entry.filename, data)))
+    if all(problem is None for _, problem in found):
         return ["the package has no pictures"]
-    return [f"{name}: {problem}" for name, problem in found.items() if problem]
+    return [f"{name}: {problem}" for name, problem in found if problem]
