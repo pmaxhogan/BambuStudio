@@ -18,7 +18,7 @@ run-name: ${{ inputs.tests_of && format('Quick look at {0}', inputs.tests_of) ||
 
 on:
   push:
-    branches: [recut-core, recut-gui, recut-spike, onslicer-tool, fork-shell, fork-handoff, merge-staging, tmp-engine-import]
+    branches: [onslicer-tool, fork-shell, fork-handoff, merge-staging]
     paths: ["**", "!**.md", "onslicer/HOOKS.md"]
   workflow_dispatch:
     inputs:
