@@ -185,6 +185,15 @@ static std::vector<size_t> add_objects(Plater &plater, const std::vector<const M
     return added;
 }
 
+// What add_parts() changes: which objects there are, and the link data.
+static std::string objects_and_links(Plater &plater)
+{
+    std::string out;
+    for (const ModelObject *object : plater.model().objects)
+        out += std::to_string(object->id().id) + " ";
+    return out + Recut::read_link_file(plater.model()).value_or("no file");
+}
+
 json add_parts(Plater &plater, const HostMessage &message)
 {
     // All parts or none: read everything before the project changes, and take it all back when a later step fails.
@@ -210,13 +219,14 @@ json add_parts(Plater &plater, const HostMessage &message)
             return failed(i, "The file does not contain exactly one part.");
     }
 
-    std::string error;
+    std::string error, before;
     size_t      at     = 0;
     const auto  result = ::Onslicer::all_or_nothing([&](bool &begun) {
         if (!close_tool(plater)) {
             error = CLOSE_TOOL;
             return false;
         }
+        before = objects_and_links(plater);
         Plater::TakeSnapshot snapshot(&plater, "Add parts from Onshape");
         begun = true;
         // Before the new parts are there: a link without a part would be found again by the name of its file. In the undo step.
@@ -242,7 +252,10 @@ json add_parts(Plater &plater, const HostMessage &message)
                     return false;
         }
         return true;
-    }, [&plater] { plater.undo(); });
+    }, [&] {
+        plater.undo(); // does nothing when the stack has no step before this one
+        return objects_and_links(plater) == before;
+    });
     if (result.state != ::Onslicer::AllOrNothing::Done) {
         if (!result.problem.empty())
             error = result.problem;

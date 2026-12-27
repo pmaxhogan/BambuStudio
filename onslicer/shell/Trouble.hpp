@@ -36,8 +36,9 @@ struct AllOrNothing
     std::string problem; // from an exception
 };
 // change: sets `begun` once there is a step to take back, and returns whether everything went through. take_back runs when
-// it did not, after change has ended, and never without `begun`: it would take back a step of the user.
-AllOrNothing all_or_nothing(const std::function<bool(bool &begun)> &change, const std::function<void()> &take_back);
+// it did not, after change has ended, and never without `begun`: it would take back a step of the user. It returns whether
+// the project is as it was before: undo can do nothing without a word.
+AllOrNothing all_or_nothing(const std::function<bool(bool &begun)> &change, const std::function<bool()> &take_back);
 
 } // namespace Onslicer
 

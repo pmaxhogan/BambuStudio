@@ -44,15 +44,18 @@ bool ToldOnce::is_new(const std::string &problem)
     return true;
 }
 
-AllOrNothing all_or_nothing(const std::function<bool(bool &begun)> &change, const std::function<void()> &take_back)
+AllOrNothing all_or_nothing(const std::function<bool(bool &begun)> &change, const std::function<bool()> &take_back)
 {
     AllOrNothing out;
-    bool         begun = false, all = false;
+    bool         begun = false, all = false, as_before = false;
     Slic3r::Onslicer::guarded("a change of the project", [&] { all = change(begun); }, [&](const std::string &why) { out.problem = why; });
     if (all)
         out.state = AllOrNothing::Done;
-    else if (begun && !Slic3r::Onslicer::guarded("taking back a change of the project", take_back))
-        out.state = AllOrNothing::LeftInPart;
+    else if (begun) {
+        Slic3r::Onslicer::guarded("taking back a change of the project", [&] { as_before = take_back(); });
+        if (!as_before)
+            out.state = AllOrNothing::LeftInPart;
+    }
     return out;
 }
 

@@ -66,6 +66,7 @@ TEST_CASE("A change of the project stays as a whole or is taken back", "[trouble
     const auto take_back  = [&] {
         CHECK(ended);
         ++taken_back;
+        return true;
     };
     struct End { bool &ended; ~End() { ended = true; } };
 
@@ -91,7 +92,12 @@ TEST_CASE("A change of the project stays as a whole or is taken back", "[trouble
     }
     SECTION("it cannot be taken back")
     {
-        const auto result = all_or_nothing([&](bool &begun) -> bool { begun = true; throw std::runtime_error("made up"); }, [] { throw std::runtime_error("undo"); });
+        const auto result = all_or_nothing([&](bool &begun) -> bool { begun = true; throw std::runtime_error("made up"); }, []() -> bool { throw std::runtime_error("undo"); });
         CHECK((result.state == AllOrNothing::LeftInPart && result.problem == "made up"));
+    }
+    SECTION("taking it back does nothing, and says no word about it")
+    {
+        CHECK(all_or_nothing([&](bool &begun) { begun = true; return false; }, [] { return false; }).state == AllOrNothing::LeftInPart);
+        CHECK(all_or_nothing([&](bool &begun) -> bool { begun = true; throw std::runtime_error("made up"); }, [] { return false; }).state == AllOrNothing::LeftInPart);
     }
 }
