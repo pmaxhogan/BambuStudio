@@ -257,6 +257,25 @@ TEST_CASE("The engine tells how many parts have a newer version", "[bridge]")
     CHECK_FALSE(parse_update_count(R"({"updatesAvailable":-1})", count));
 }
 
+TEST_CASE("A message that cannot be read still says whom to answer", "[bridge][deep]")
+{
+    const auto id = [](const std::string &text) {
+        const HostMessage message = parse_host_message(text);
+        CHECK(message.type == HostMessage::Invalid);
+        CHECK(message.error == "not a JSON object");
+        return message.id;
+    };
+    const std::string deep = deep_list();
+    CHECK(id(R"({"v":1,"id":"a","type":"host.addParts","payload":{"x":)" + deep + "}}") == "a");
+    CHECK(id(R"({"payload":{"id":"other","x":)" + deep + R"(},"id":"a"})") == "a"); // only the one at the top
+    CHECK(id(R"({"v":1,"payload":")" + std::string(17 * 1024 * 1024, 'x') + R"(","id":"a"})") == "a");
+    CHECK(id(R"({"id":"a","payload":{"cut)") == "a");
+    CHECK(id(R"({"id":5,"payload":")" + deep + "x") == "");
+    CHECK(id(R"({"id":["a"],"payload":)" + deep) == "");
+    CHECK(id(R"(["id","a",)" + deep + "]") == "");
+    CHECK(id("") == "");
+}
+
 TEST_CASE("A message that is nested too deep is refused", "[bridge][deep]")
 {
     const auto message = parse_host_message(R"({"v":1,"id":"a","type":"host.focus","payload":{"x":)" + deep_list() + "}}");

@@ -219,11 +219,56 @@ bool parse_update_count(const std::string &text, UpdateCount &count)
     return true;
 }
 
+namespace {
+
+// Finds "id" at the top level of a text and builds no value, so the text may be as deep and as long as it likes. The parser of
+// nlohmann goes through a text without calling itself.
+class FindId : public nlohmann::json_sax<json>
+{
+public:
+    std::string id;
+
+    bool null() override { return true; }
+    bool boolean(bool) override { return true; }
+    bool number_integer(number_integer_t) override { return true; }
+    bool number_unsigned(number_unsigned_t) override { return true; }
+    bool number_float(number_float_t, const string_t &) override { return true; }
+    bool binary(binary_t &) override { return true; }
+    bool string(string_t &value) override
+    {
+        if (m_depth != 1 || !m_is_id)
+            return true;
+        id = value;
+        return false; // enough
+    }
+    bool key(string_t &name) override { m_is_id = m_depth == 1 && name == "id"; return true; }
+    bool start_object(std::size_t) override { return start(true); }
+    bool start_array(std::size_t) override { return start(false); }
+    bool end_object() override { --m_depth; return true; }
+    bool end_array() override { --m_depth; return true; }
+    bool parse_error(std::size_t, const std::string &, const nlohmann::detail::exception &) override { return false; }
+
+private:
+    bool start(bool object)
+    {
+        m_is_id = false; // the value of this key is no text
+        return ++m_depth > 1 || object;
+    }
+
+    size_t m_depth = 0;
+    bool   m_is_id = false;
+};
+
+} // namespace
+
 HostMessage parse_host_message(const std::string &text)
 {
     HostMessage message;
     const json  root = parse_json(text);
     if (!root.is_object()) {
+        FindId find; // the page waits for an answer to a message that is too deep or too long, too
+        json::sax_parse(text, &find);
+        message.id    = find.id;
         message.error = "not a JSON object";
         return message;
     }
