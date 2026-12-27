@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <exception>
 #include <fstream>
 #include <memory>
 
@@ -49,6 +50,7 @@ fs::path path_from_utf8(const std::string &text)
 namespace {
 
 const char FROM_BEFORE[] = "Your version from before", NEWER[] = "The newer version";
+const char NO_APP[]      = "Changing to the other version did not work, and there is no app in its place now.";
 
 // Also true for something that cannot be looked at.
 bool is_there(const fs::path &path)
@@ -76,6 +78,17 @@ template<class Action> bool within(double seconds, double pause, Action &&action
         sleep_seconds(pause);
     }
     return true;
+}
+
+// For what must not stop the rest. Not the guard of the app: that one needs the app's log.
+template<class Action> bool quietly(Action &&action) noexcept
+{
+    try {
+        action();
+        return true;
+    } catch (...) {
+        return false;
+    }
 }
 
 bool to_disk(FILE *file)
@@ -117,7 +130,7 @@ bool swap_folders(const fs::path &installed, const fs::path &fresh, std::string 
     const Rename    rename = given ? given : Rename([](const fs::path &from, const fs::path &to, std::error_code &ec) { fs::rename(from, to, ec); });
     const fs::path  aside  = aside_of(fresh);
     std::error_code ec;
-    struct DropNote { const fs::path &installed; ~DropNote() { drop_note(installed); } } at_the_end{ installed };
+    struct DropNote { const fs::path &installed; ~DropNote() { quietly([this] { drop_note(installed); }); } } at_the_end{ installed };
     // An earlier call stopped after the first rename: go on there.
     const bool half_done = !is_there(installed) && is_there(aside) && is_there(fresh);
     if (!half_done) {
@@ -162,119 +175,180 @@ bool swap_folders(const fs::path &installed, const fs::path &fresh, std::string 
         error += "; neither version could be moved back";
     if (!done)
         return false;
-    // Only the name. swap_folders() and its callers also know the other one.
-    within(std::min(patience, 2.), 0.1, [&] { rename(aside, fresh, ec); return !ec; });
+    // Only the name. swap_folders() and its callers also know the other one. The exchange is done, whatever happens here.
+    quietly([&] { within(std::min(patience, 2.), 0.1, [&] { rename(aside, fresh, ec); return !ec; }); });
     return true;
 }
 
 bool run_swap(const SwapPlan &plan)
 {
-    auto log = [&](const std::string &line) {
+    auto step      = [&] { if (plan.step) plan.step(); };
+    auto write_log = [&](const std::string &line) {
         char              text[32] = "";
         const std::time_t now      = std::time(nullptr);
         std::strftime(text, sizeof(text), "%Y-%m-%d %H:%M:%S ", std::localtime(&now));
         std::ofstream(plan.state / LOG_FILE, std::ios::app | std::ios::binary) << text << line << "\n";
     };
-    auto finish = [&](const std::string &result) {
+    bool written = false; // the result
+    auto log     = [&](const std::string &line) { step(); write_log(line); };
+    auto finish  = [&](const std::string &result) {
         log(result);
         std::ofstream(plan.state / RESULT_FILE, std::ios::binary) << result << "\n";
+        written = true;
         return result == "updated";
     };
     const bool with_open = !plan.launch.empty() && plan.launch.front() == "/usr/bin/open"; // macOS: `open -W ...`, not the app itself
     // Not the helper's own folder, which is removed later.
     const std::string folder    = path_to_utf8(plan.installed);
     auto              start_old = [&] {
+        step();
         std::string              error;
         ChildProcess             app;
         std::vector<std::string> launch = plan.launch;
         if (with_open) launch.erase(std::remove(launch.begin(), launch.end(), "-W"), launch.end()); // nobody waits for it
         else if (!launch.empty()) launch.front() = plan.program; // the new version may have another name
         if (!app.start(launch, error, folder)) log("the old app did not start: " + error);
+        step();
     };
     std::string error;
-    auto        swap = [&](Exchange kind) {
-        bool       noted = true;
-        const bool done  = within(plan.lock_timeout, 0.5, [&] { return swap_folders(plan.installed, plan.fresh, error, std::min(plan.lock_timeout, 10.), plan.rename, kind, &noted); });
+    Exchange    last      = plan.way_back ? Exchange::Back : Exchange::Update; // the last exchange that was tried
+    bool        done_last = false;                                             // and is it done?
+    auto        swap      = [&](Exchange kind) {
+        step();
+        last      = kind;
+        done_last = false;
+        bool noted = true;
+        done_last  = within(plan.lock_timeout, 0.5, [&] { return swap_folders(plan.installed, plan.fresh, error, std::min(plan.lock_timeout, 10.), plan.rename, kind, &noted); });
+        step();
         if (!noted) log("the text beside the app could not be written");
-        return done;
+        return done_last;
     };
     // The version that the user should have is not where it belongs, and only the user can change that now.
+    bool told = false;
     auto tell = [&](const std::string &what, const std::string &which, const fs::path &wanted) {
         const std::string text = what + " " + which + " is in this folder:\n\n" + path_to_utf8(wanted) + "\n\nIts place is:\n\n" + path_to_utf8(plan.installed) +
                                  "\n\nClose other programs that use these folders and move it there, or restart the computer first. (" + error + ")";
-        log(text);
+        quietly([&] { write_log(text); });
+        told = true;
         if (plan.tell) plan.tell(text);
+        step();
     };
-    std::error_code ec;
-    const fs::path  started = plan.state / STARTED_FILE;
-    fs::remove(plan.state / RESULT_FILE, ec);
-
-    log("waiting for process " + std::to_string(plan.pid));
-    if (!within(plan.quit_timeout, 0.1, [&] { return !process_is_running(plan.pid); })) // Still in use: nothing may be touched, and nothing started.
-        return finish("failed: the app did not quit");
-    // Another window, or the same app opened again while it quit. It would lose the files it runs from.
-    if (!within(plan.lock_timeout, 0.5, [&] { return processes_in(folder).empty(); })) {
-        if (!other_processes_of(plan.program).empty())
-            return finish("failed: another window of the app was open");
-        finish("failed: a program from the app's folder was still running");
-        start_old();
-        return false;
-    }
-    if (const std::string reason = why_not_replaceable(plan.installed); !reason.empty()) {
-        finish("failed: " + reason);
-        start_old();
-        return false;
-    }
-
-    if (!swap(plan.way_back ? Exchange::Back : Exchange::Update)) {
-        // The old app may stand aside. It comes first now.
-        const fs::path aside  = aside_of(plan.fresh);
-        const Rename   rename = plan.rename ? plan.rename : Rename([](const fs::path &from, const fs::path &to, std::error_code &failed) { fs::rename(from, to, failed); });
-        auto           back   = [&] {
-            if (!is_there(plan.installed)) rename(aside, plan.installed, ec);
-            return is_there(plan.installed);
-        };
-        finish("failed: " + error);
-        if (!within(plan.lock_timeout, 0.5, back)) {
-            tell("Changing to the other version did not work, and there is no app in its place now.", FROM_BEFORE, plan.way_back ? plan.fresh : aside);
-            back(); // the message may have been open for a while
-        }
-        drop_note(plan.installed);
-        if (is_there(plan.installed)) start_old();
-        return false;
-    }
-    log("swapped");
-
-    auto is_up = [&] {
-        int build = 0;
-        return bool(std::ifstream(started) >> build) && build == plan.build;
-    };
-    fs::remove(started, ec);
-    // After a step back the version from before is the one that was started, and the newer one returns.
-    const std::string started_now = plan.way_back ? "the version from before" : "the new version", other = plan.way_back ? "the newer version" : "the old version";
-    ChildProcess      app;
-    bool              up = false;
-    if (app.start(plan.launch, error, folder)) {
-        while (!(up = is_up()) && !app.poll())
-            sleep_seconds(0.2);
-        // It may have come up and quit between the two looks.
-        up = up || is_up();
-        if (!up) error = started_now + " ended with code " + std::to_string(*app.poll()) + " before it was up";
-    }
-    if (up) {
-        if (with_open) app.kill();
-        return finish("updated");
-    }
-
-    log(error);
-    const std::string why = error;
-    const bool        restored = swap(plan.way_back ? Exchange::Undo : Exchange::Back);
-    finish("failed: " + why + (restored ? "" : "; " + other + " could not be put back: " + error));
-    if (restored)
-        start_old();
-    else
+    auto tell_not_restored = [&] {
         tell(plan.way_back ? "The version from before does not start, and the newer one could not be put back." : "The new version does not start, and the old one could not be put back.",
              plan.way_back ? NEWER : FROM_BEFORE, is_there(plan.fresh) ? plan.fresh : aside_of(plan.fresh));
+    };
+    bool       not_up         = false; // the version that was started
+    const bool note_was_there = is_there(note_of(plan.installed));
+
+    try {
+        std::error_code ec;
+        const fs::path  started = plan.state / STARTED_FILE;
+        fs::remove(plan.state / RESULT_FILE, ec);
+
+        log("waiting for process " + std::to_string(plan.pid));
+        if (!within(plan.quit_timeout, 0.1, [&] { return !process_is_running(plan.pid); })) // Still in use: nothing may be touched, and nothing started.
+            return finish("failed: the app did not quit");
+        // Another window, or the same app opened again while it quit. It would lose the files it runs from.
+        if (!within(plan.lock_timeout, 0.5, [&] { return processes_in(folder).empty(); })) {
+            if (!other_processes_of(plan.program).empty())
+                return finish("failed: another window of the app was open");
+            finish("failed: a program from the app's folder was still running");
+            start_old();
+            return false;
+        }
+        if (const std::string reason = why_not_replaceable(plan.installed); !reason.empty()) {
+            finish("failed: " + reason);
+            start_old();
+            return false;
+        }
+
+        if (!swap(plan.way_back ? Exchange::Back : Exchange::Update)) {
+            // The old app may stand aside. It comes first now.
+            const fs::path aside  = aside_of(plan.fresh);
+            const Rename   rename = plan.rename ? plan.rename : Rename([](const fs::path &from, const fs::path &to, std::error_code &failed) { fs::rename(from, to, failed); });
+            auto           back   = [&] {
+                if (!is_there(plan.installed)) rename(aside, plan.installed, ec);
+                return is_there(plan.installed);
+            };
+            finish("failed: " + error);
+            if (!within(plan.lock_timeout, 0.5, back)) {
+                tell(NO_APP, FROM_BEFORE, plan.way_back ? plan.fresh : aside);
+                back(); // the message may have been open for a while
+            }
+            drop_note(plan.installed);
+            if (is_there(plan.installed)) start_old();
+            return false;
+        }
+        log("swapped");
+
+        auto is_up = [&] {
+            step();
+            int build = 0;
+            return bool(std::ifstream(started) >> build) && build == plan.build;
+        };
+        fs::remove(started, ec);
+        // After a step back the version from before is the one that was started, and the newer one returns.
+        const std::string started_now = plan.way_back ? "the version from before" : "the new version", other = plan.way_back ? "the newer version" : "the old version";
+        ChildProcess      app;
+        bool              up = false;
+        if (app.start(plan.launch, error, folder)) {
+            while (!(up = is_up()) && !app.poll())
+                sleep_seconds(0.2);
+            // It may have come up and quit between the two looks.
+            up = up || is_up();
+            if (!up) error = started_now + " ended with code " + std::to_string(*app.poll()) + " before it was up";
+        }
+        if (up) {
+            if (with_open) app.kill();
+            return finish("updated");
+        }
+
+        not_up    = true;
+        done_last = false;
+        log(error);
+        const std::string why      = error;
+        const bool        restored = swap(plan.way_back ? Exchange::Undo : Exchange::Back);
+        finish("failed: " + why + (restored ? "" : "; " + other + " could not be put back: " + error));
+        if (restored)
+            start_old();
+        else
+            tell_not_restored();
+        return false;
+    } catch (const std::exception &e) {
+        quietly([&] { error = std::string("an unexpected error: ") + e.what(); });
+    } catch (...) {
+        quietly([&] { error = "an unexpected error"; });
+    }
+
+    // Something unexpected. Each version is a complete folder at any time, so what is left to do is to have one of them in
+    // its place. No other exchange, and nothing is started.
+    quietly([&] { write_log(error); });
+    quietly([&] { if (!written) std::ofstream(plan.state / RESULT_FILE, std::ios::binary) << "failed: " << error << "\n"; });
+    quietly([&] {
+        const fs::path aside = aside_of(plan.fresh);
+        // The one that the text beside the app names, else the other one.
+        const bool     first_aside = last == Exchange::Update;
+        const fs::path first = first_aside ? aside : plan.fresh, second = first_aside ? plan.fresh : aside;
+        auto           put_back = [&](const fs::path &folder) {
+            quietly([&] {
+                std::error_code failed;
+                if (is_there(plan.installed) || !is_there(folder)) return;
+                if (plan.rename) plan.rename(folder, plan.installed, failed);
+                else fs::rename(folder, plan.installed, failed);
+            });
+            return is_there(plan.installed);
+        };
+        if (!within(plan.lock_timeout, 0.5, [&] { return put_back(first); }) && !put_back(second)) {
+            const bool  use_first = is_there(first);
+            const char *which     = (last == Exchange::Undo) == use_first ? NEWER : FROM_BEFORE;
+            write_note(plan.installed, use_first ? first : second, which);
+            if (!told) tell(NO_APP, which, use_first ? first : second);
+            put_back(first); // the message may have been open for a while
+        }
+    });
+    // It does not start, so it cannot tell this itself.
+    quietly([&] { if (not_up && !done_last && !told && is_there(plan.fresh)) tell_not_restored(); });
+    quietly([&] { if (!note_was_there) drop_note(plan.installed); });
     return false;
 }
 

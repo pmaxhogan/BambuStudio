@@ -355,10 +355,12 @@ TEST_CASE("A text that says where the app is goes when the app is there", "[upda
     write_file(others, "of another copy");
     int       last  = 0;
     const int after = GENERATE(1, 3); // no rename yet, or only the last one is missing
-    CHECK_THROWS_AS(swap_folders(app, fresh, error, 0., [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
+    const auto exchange = [&] { return swap_folders(app, fresh, error, 0., [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
         if (++last == after) throw Killed();
         fs::rename(from, to, ec);
-    }), Killed);
+    }); };
+    if (after == 1) CHECK_THROWS_AS(exchange(), Killed);
+    else CHECK(exchange()); // both are in their places by then, only a name is missing
     REQUIRE(fs::exists(app));
     write_file(note, "An update of App was interrupted"); // a real stop leaves it; the exception above took it along
     SECTION("the folder for updates is there") {}
