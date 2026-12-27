@@ -78,7 +78,9 @@ struct SharingProblem
         OnlyPresets, // the presets are shared, the settings were not taken over
         StillLinked, // set up at an earlier start, and that link is still there: the presets are the stock app's
         OldLink,     // not shared, and an old link to somewhere else could not be taken away
-        StillShared  // the user has turned it off, but the link is still there: the presets are the stock app's
+        StillShared, // the user has turned it off, but the link is still there: the presets are the stock app's
+        ChoiceUnknown,      // the user's choice cannot be read, and nothing is shared
+        ChoiceUnknownLinked // the same, but a link is still there: the presets are the stock app's
     } kind = None;
     std::string reason;
 };

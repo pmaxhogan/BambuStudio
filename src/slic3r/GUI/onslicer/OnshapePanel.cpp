@@ -163,6 +163,8 @@ void OnshapePanel::tell_sharing_problem()
     notify("warning", {}, into_u8(
         problem.kind == Problem::OnlyPresets ? _L("Your presets are shared with Bambu Studio, but its settings could not be taken over this time.") :
         problem.kind == Problem::NotShared ? _L("Your presets and settings could not be shared with Bambu Studio this time. This app uses its own for now. Nothing in Bambu Studio was changed.") :
+        problem.kind == Problem::ChoiceUnknown ? _L("This app could not read whether you share your presets and settings with Bambu Studio, so they are not shared this time.") :
+        problem.kind == Problem::ChoiceUnknownLinked ? _L("This app could not read whether you share your presets and settings with Bambu Studio. It still uses Bambu Studio's presets.") :
         problem.kind == Problem::StillShared ? _L("The sharing of presets and settings with Bambu Studio could not be turned off this time. This app still uses Bambu Studio's presets.") :
         problem.kind == Problem::StillLinked ? _L("The sharing of your presets and settings with Bambu Studio could not be set up again this time. This app still uses Bambu Studio's presets.") :
         _L("Your presets and settings could not be shared with Bambu Studio this time. Nothing in Bambu Studio was changed.")));

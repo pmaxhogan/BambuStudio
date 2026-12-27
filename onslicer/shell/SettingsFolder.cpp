@@ -329,6 +329,15 @@ SettingsMode chosen_settings_mode(const fs::path &own, SettingsMode default_mode
     return !value.is_boolean() ? default_mode : value.get<bool>() ? SettingsMode::Shared : SettingsMode::Own;
 }
 
+// The file is there but makes no sense, or cannot be opened.
+static bool choice_is_unknown(const fs::path &own)
+{
+    const fs::path            file = own / "onslicer" / "settings.json";
+    boost::system::error_code ec;
+    json                      all;
+    return fs::exists(file, ec) && !read_json(file, all);
+}
+
 static SharingProblem s_problem;
 
 const SharingProblem &sharing_problem() { return s_problem; }
@@ -351,7 +360,8 @@ std::string prepare_settings_folder(const std::string &upstream_default)
 {
     const char           *root    = boost::nowide::getenv("ONSLICER_SETTINGS_ROOT");
     const SettingsFolders folders = settings_folders(upstream_default, root == nullptr ? std::string() : std::string(root));
-    const SettingsMode    chosen  = chosen_settings_mode(folders.own, SettingsMode::ONSLICER_SETTINGS_DEFAULT);
+    const bool            unknown = choice_is_unknown(folders.own);
+    const SettingsMode    chosen  = unknown ? SettingsMode::Own : chosen_settings_mode(folders.own, SettingsMode::ONSLICER_SETTINGS_DEFAULT);
     const SettingsMode    mode    = root == nullptr ? chosen : parse_settings_mode(boost::nowide::getenv("ONSLICER_SETTINGS"), chosen);
 
     s_shared_preset_folder.clear();
@@ -374,6 +384,8 @@ std::string prepare_settings_folder(const std::string &upstream_default)
         s_problem = { !s_shared_preset_folder.empty() ? SharingProblem::OnlyPresets :
                       !is_link(link) ? SharingProblem::NotShared :
                       is_stock ? SharingProblem::StillLinked : SharingProblem::OldLink, reason };
+    else if (mode != SettingsMode::Shared && unknown)
+        s_problem = { is_stock ? SharingProblem::ChoiceUnknownLinked : SharingProblem::ChoiceUnknown, "settings.json cannot be read" };
     else if (mode != SettingsMode::Shared && is_stock)
         s_problem = { SharingProblem::StillShared, "the link to the presets could not be taken away" };
     return folders.own.string();

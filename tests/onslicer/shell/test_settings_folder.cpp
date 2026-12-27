@@ -237,6 +237,38 @@ TEST_CASE("Sharing that cannot be turned off leaves a reason and touches nothing
 }
 #endif
 
+TEST_CASE("A choice about sharing that cannot be read has a reason of its own", "[settings]")
+{
+    TempRoot              root;
+    const SettingsFolders folders = folders_in(root);
+    write(folders.stock / "BambuStudio.conf", "{\"app\": {\"units\": \"1\"}}");
+    write(folders.stock / "user" / "default" / "filament" / "PLA.json", "{\"name\": \"PLA\"}");
+    REQUIRE(Slic3r::Onslicer::ForkSettings(folders.own).set(share_setting_section(), share_setting_key(), true));
+    prepare_settings_folder(folders.stock.string());
+    REQUIRE(sharing_problem().kind == SharingProblem::None);
+    REQUIRE(is_link(folders.own / "user"));
+
+    write(folders.own / "onslicer" / "settings.json", "{\"settings\": {\"share_wi");
+    const auto before = all_of(folders.stock);
+#ifndef _WIN32
+    fs::permissions(folders.own, fs::owner_read | fs::owner_exe);
+    prepare_settings_folder(folders.stock.string());
+    fs::permissions(folders.own, fs::owner_all);
+    CHECK(sharing_problem().kind == SharingProblem::ChoiceUnknownLinked);
+    CHECK(fs::equivalent(folders.own / "user", folders.stock / "user"));
+#endif
+    prepare_settings_folder(folders.stock.string());
+    CHECK(sharing_problem().kind == SharingProblem::ChoiceUnknown);
+    CHECK_FALSE(sharing_problem().reason.empty());
+    CHECK_FALSE(is_link(folders.own / "user"));
+    CHECK(shared_preset_folder().empty());
+    CHECK(all_of(folders.stock) == before);
+
+    fs::remove(folders.own / "onslicer" / "settings.json"); // nobody chose anything
+    prepare_settings_folder(folders.stock.string());
+    CHECK(sharing_problem().kind == SharingProblem::None);
+}
+
 TEST_CASE("Sharing with an own folder that cannot be made", "[settings]")
 {
     TempRoot              root;
