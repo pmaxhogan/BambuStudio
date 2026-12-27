@@ -3,6 +3,7 @@
 
 #include "StepCtrl.hpp"
 #include "Label.hpp"
+#include "slic3r/GUI/onslicer/ThemeFill.hpp"
 
 wxDEFINE_EVENT( EVT_STEP_CHANGING, wxCommandEvent );
 wxDEFINE_EVENT( EVT_STEP_CHANGED, wxCommandEvent );
@@ -315,8 +316,8 @@ void StepIndicator::doRender(wxDC &dc)
 
     int circleX = radius * 2;
     int circleY = radius * 3 + firstPadding;
-    dc.SetPen(wxPen(clr_step.colorForStates(states)));
-    dc.SetBrush(wxBrush(clr_step.colorForStates(states)));
+    dc.SetPen(wxPen(::Onslicer::fill_color(clr_step.colorForStates(states)))); // fork code
+    dc.SetBrush(wxBrush(::Onslicer::fill_color(clr_step.colorForStates(states)))); // fork code
     for (int i = 0; i < steps.size(); ++i) {
         bool disabled = step > i;
         bool checked = step == i;
@@ -437,8 +438,8 @@ void FilamentStepIndicator::doRender(wxDC& dc)
 
     circleX += radius;
     circleY += radius * 3 + firstPadding;
-    dc.SetPen(wxPen(clr_step.colorForStates(states)));
-    dc.SetBrush(wxBrush(clr_step.colorForStates(states)));
+    dc.SetPen(wxPen(::Onslicer::fill_color(clr_step.colorForStates(states)))); // fork code
+    dc.SetBrush(wxBrush(::Onslicer::fill_color(clr_step.colorForStates(states)))); // fork code
     for (int i = 0; i < steps.size(); ++i) {
         bool disabled = step > i;
         bool checked = step == i;
