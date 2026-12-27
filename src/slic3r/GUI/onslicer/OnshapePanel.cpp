@@ -67,6 +67,7 @@ static fs::path engine_program()
 
 static const char *const WINDOW_CLOSES = "The window closes.";
 static const char *const NOT_SENT      = "The answer to the check could not be sent. Try again.";
+static const char *const NO_ANSWER     = "It is not known whether the answer to the check arrived. If Onshape still asks for the check, start it again.";
 
 OnshapePanel::OnshapePanel(wxWindow *parent) : wxPanel(parent), m_timer(this)
 {
@@ -670,12 +671,12 @@ void OnshapePanel::send_cookie(const std::string &id, const std::string &cookie,
             const int   code = ::Onslicer::local_http(engine.port, "POST", "/api/host/web-check", engine.token, text, std::chrono::seconds(10), reply);
             m_sending_cookie = false; // before the page hears of it and tries again
             later([this, id, code] {
-                answer(id, code >= 200 && code < 300, code == 0 ? NOT_SENT : code == 409 ? "Onshape did not accept the check." : "The engine did not accept the answer.");
+                answer(id, code >= 200 && code < 300, code == ::Onslicer::HTTP_NOT_SENT ? NOT_SENT : code == ::Onslicer::HTTP_NO_ANSWER ? NO_ANSWER : code == 409 ? "Onshape did not accept the check." : "The engine did not accept the answer.");
             });
         };
-        if (!Slic3r::Onslicer::guarded("sending the answer to the check", send_it)) {
+        if (!Slic3r::Onslicer::guarded("sending the answer to the check", send_it)) { // local_http() never throws, so it may be sent
             m_sending_cookie = false;
-            Slic3r::Onslicer::guarded("telling that the answer was not sent", [&] { later([this, id] { answer(id, false, NOT_SENT); }); });
+            Slic3r::Onslicer::guarded("telling that something went wrong", [&] { later([this, id] { answer(id, false, NO_ANSWER); }); });
         }
     });
 }

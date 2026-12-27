@@ -12,7 +12,7 @@
 namespace Onslicer {
 
 static int request_to(unsigned short port, const std::string &method, const std::string &target, const std::string &token,
-                      const std::string &json_body, std::chrono::milliseconds timeout, std::string &reply, const std::string &challenge)
+                      const std::string &json_body, std::chrono::milliseconds timeout, std::string &reply, const std::string &challenge, bool &sending)
 {
     namespace beast = boost::beast;
     namespace http  = beast::http;
@@ -44,6 +44,7 @@ static int request_to(unsigned short port, const std::string &method, const std:
     stream.async_connect(tcp::endpoint(boost::asio::ip::address_v4::loopback(), port), [&](beast::error_code error) {
         if (error)
             return;
+        sending = true;
         http::async_write(stream, request, [&](beast::error_code error, size_t) {
             if (error)
                 return;
@@ -52,7 +53,7 @@ static int request_to(unsigned short port, const std::string &method, const std:
     });
     context.run();
     if (!done)
-        return 0;
+        return sending ? HTTP_NO_ANSWER : HTTP_NOT_SENT;
     reply = response.body();
     return int(response.result_int());
 }
@@ -63,8 +64,9 @@ int local_http(unsigned short port, const std::string &method, const std::string
     // The engine is asked two times a second.
     static std::mutex mutex;
     static ToldOnce   told;
+    bool              sending = false;
     try {
-        const int                   code = request_to(port, method, target, token, json_body, timeout, reply, challenge);
+        const int                   code = request_to(port, method, target, token, json_body, timeout, reply, challenge, sending);
         std::lock_guard<std::mutex> lock(mutex);
         told.works();
         return code;
@@ -72,7 +74,7 @@ int local_http(unsigned short port, const std::string &method, const std::string
         std::lock_guard<std::mutex> lock(mutex);
         if (told.is_new(problem.what()))
             plain_log("no request to the engine: " + std::string(problem.what()));
-        return 0;
+        return sending ? HTTP_NO_ANSWER : HTTP_NOT_SENT;
     }
 }
 

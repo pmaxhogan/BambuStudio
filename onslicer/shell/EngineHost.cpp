@@ -143,7 +143,7 @@ void EngineHost::send_project(const EngineStatus &status)
         m_project_sent = true;
     }
     std::string reply;
-    if (local_http(status.port, "POST", "/api/host/open-project", status.token, project, milliseconds(1000), reply) == 0) {
+    if (local_http(status.port, "POST", "/api/host/open-project", status.token, project, milliseconds(1000), reply) <= 0) {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_project_sent = false; // no answer: again next time
     }

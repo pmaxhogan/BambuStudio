@@ -8,6 +8,8 @@
 #include <system_error>
 #include <thread>
 
+#include <boost/asio/io_context.hpp>
+#include <boost/asio/ip/tcp.hpp>
 #include <boost/filesystem.hpp>
 
 #include "onslicer/shell/ChildProcess.hpp"
@@ -84,6 +86,17 @@ int get(const EngineStatus &status, const std::string &target, const std::string
 }
 
 } // namespace
+
+TEST_CASE("A request that nobody got is not one without an answer", "[engine]")
+{
+    boost::asio::io_context        context;
+    boost::asio::ip::tcp::acceptor silent(context, { boost::asio::ip::address_v4::loopback(), 0 });
+    const unsigned short           port = silent.local_endpoint().port();
+    std::string                    reply;
+    CHECK(local_http(port, "POST", "/", {}, "{}", milliseconds(200), reply) == HTTP_NO_ANSWER); // the system takes the connection
+    silent.close();
+    CHECK(local_http(port, "POST", "/", {}, "{}", milliseconds(200), reply) == HTTP_NOT_SENT);
+}
 
 TEST_CASE("Tokens are long and differ", "[engine]")
 {
