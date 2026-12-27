@@ -21,6 +21,11 @@ Project project_after(HostMessage::Type action, Step step)
     return Project::MaybeChanged;
 }
 
+const char *status_after(HostMessage::Type action, Step step)
+{
+    return action == HostMessage::AddParts && project_after(action, step) == Project::MaybeChanged ? "left-in-part" : "failed";
+}
+
 std::string trouble_text(HostMessage::Type action, Step step)
 {
     std::string out = trouble_text();

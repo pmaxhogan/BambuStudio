@@ -20,6 +20,10 @@ enum class Project { Unchanged, MaybeChanged, NotSaid };
 // The one table for this. An action that is not in it may have changed the project.
 Project project_after(HostMessage::Type action, Step step);
 
+// The status of each link in host.applyResult after such a failure. With "failed" the page takes the mesh files back that it
+// put beside the project for "add", so that is said only when no part can need them.
+const char *status_after(HostMessage::Type action, Step step);
+
 // The action from the page did not come to its end.
 std::string trouble_text(HostMessage::Type action, Step step);
 // The same for what does not come from the page. Says nothing about the project.

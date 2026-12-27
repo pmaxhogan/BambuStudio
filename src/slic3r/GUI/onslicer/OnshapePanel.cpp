@@ -430,22 +430,24 @@ void OnshapePanel::handle(const HostMessage &message)
     case HostMessage::AddParts:
         problem = why_not(*wxGetApp().plater(), message, m_status.data_folder);
         if (problem.empty()) {
-            const auto refuse = [this, message](const std::string &why) {
+            const auto refuse = [this, message](const std::string &why, const char *status = "failed") {
                 std::vector<::Onslicer::LinkOutcome> outcomes;
                 for (const auto &update : message.updates)
-                    outcomes.push_back({ update.link_id, "failed", why });
+                    outcomes.push_back({ update.link_id, status, why });
                 for (const auto &part : message.parts)
-                    outcomes.push_back({ part.link["id"].get<std::string>(), "failed", why });
+                    outcomes.push_back({ part.link["id"].get<std::string>(), status, why });
                 send(::Onslicer::apply_result_message(message.path, outcomes));
             };
             answer(message.id, true); // first: when this fails, nothing is on its way that could change the project
-            later([this, message, refuse] {
+            const auto step = std::make_shared<Step>(Step::Checks);
+            later([this, message, refuse, step] {
                 Plater           &plater = *wxGetApp().plater();
                 const std::string late   = why_not(plater, message, m_status.data_folder); // it may have changed since
                 if (!late.empty()) {
                     refuse(late);
                     return;
                 }
+                *step = Step::Change;
                 const std::weak_ptr<bool> alive = m_alive;
                 const nlohmann::json      result = message.type == HostMessage::AddParts ? add_parts(plater, message) : reload_linked(plater, message, m_status.data_folder);
                 if (alive.expired()) // the user may have been asked something
@@ -455,8 +457,9 @@ void OnshapePanel::handle(const HostMessage &message)
                 now("telling the engine of the project", [this] { tell_engine(); }, {}, text); // before the page hears of it and asks the engine
                 now("telling the page of the parts", [this, &result] { send(result); }, {}, text);
                 now("telling the page of the project", [this] { report_project(false); }, {}, text);
-            }, [refuse] { refuse(WINDOW_CLOSES); }, [this, refuse, text = trouble_text(message.type, Step::Change)](const std::string &) {
-                Slic3r::Onslicer::guarded("answering the page", [&] { refuse(text); });
+            }, [refuse] { refuse(WINDOW_CLOSES); }, [this, refuse, step, type = message.type](const std::string &) {
+                const std::string text = trouble_text(type, *step);
+                Slic3r::Onslicer::guarded("answering the page", [&] { refuse(text, ::Onslicer::status_after(type, *step)); });
                 tell_trouble(text);
             });
             return;

@@ -261,8 +261,10 @@ json add_parts(Plater &plater, const HostMessage &message)
             error = result.problem;
         BOOST_LOG_TRIVIAL(error) << "onslicer: cannot add part " << at << ": " << error;
         if (result.state == ::Onslicer::AllOrNothing::LeftInPart) {
-            for (LinkOutcome &outcome : outcomes)
-                outcome.error = "The parts were not added completely, and the app could not put your project back. Check it before you save it.";
+            for (LinkOutcome &outcome : outcomes) {
+                outcome.status = "left-in-part"; // the page keeps the mesh files
+                outcome.error  = "The parts were not added completely, and the app could not put your project back. Check it before you save it.";
+            }
             return ::Onslicer::apply_result_message(message.path, outcomes);
         }
         return failed(std::min(at, models.size() - 1), error);

@@ -219,6 +219,9 @@ TEST_CASE("Messages to the page", "[bridge]")
     CHECK(applied["payload"]["results"][2]["error"] == "bad");
     CHECK(applied["payload"]["results"][2]["code"] == "cut-not-recorded");
 
+    const json left = apply_result_message("/p.3mf", { { "l_1", "left-in-part", "bad" } })["payload"]["results"][0];
+    CHECK((left["ok"] == false && left["status"] == "left-in-part" && left["error"] == "bad"));
+
     CHECK_FALSE(applied["payload"].contains("question"));
 
     const json moved = question_message("/p.3mf", std::vector<MovedPart>{ { "l_1", "a.stl", true, "s", "f" } });

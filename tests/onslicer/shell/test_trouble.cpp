@@ -44,6 +44,11 @@ TEST_CASE("For every action of the page it is known what it can do to the projec
     }
     CHECK(in_contract == actions.size());
 
+    CHECK(std::string(status_after(HostMessage::AddParts, Step::Checks)) == "failed");
+    CHECK(std::string(status_after(HostMessage::AddParts, Step::Change)) == "left-in-part");
+    CHECK(std::string(status_after(HostMessage::ReloadLinked, Step::Change)) == "failed");
+    CHECK(has(protocol["host_to_page"]["host.applyResult"]["results"][0]["status"].get<std::string>(), "left-in-part"));
+
     const auto unknown = HostMessage::Type(99); // a later one that nobody put into the table
     CHECK(trouble_text(unknown, Step::Checks) == PLAIN + MAYBE);
     CHECK(trouble_text(unknown, Step::Change) == PLAIN + MAYBE);
