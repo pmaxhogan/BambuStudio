@@ -15,6 +15,9 @@ public:
     // `dropped` runs in the place of `action` after close(). Nothing runs when this object is gone. The result never throws:
     // `failed` gets the reason when `action` did, to tell the user.
     std::function<void()> wrap(std::function<void()> action, std::function<void()> dropped = {}, std::function<void(const std::string &)> failed = {}) const;
+    // The same for an action that ends in a function of the app that opens windows. `check` is the part before it, with the
+    // promises of wrap(), and says whether to go on. `action` runs after it, and nothing here catches what it throws.
+    std::function<void()> wrap_before(std::function<bool()> check, std::function<void()> action, std::function<void()> dropped = {}, std::function<void(const std::string &)> failed = {}) const;
     void                  close() { *m_open = false; }
 
 private:

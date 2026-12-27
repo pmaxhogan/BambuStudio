@@ -115,18 +115,28 @@ OnshapePanel::~OnshapePanel()
     ::Onslicer::plain_log("the tab is closed");
 }
 
+static std::function<void()> logged(std::function<void()> dropped)
+{
+    return [dropped = std::move(dropped)] {
+        ::Onslicer::plain_log("dropped, the window closes");
+        if (dropped)
+            dropped();
+    };
+}
+
+static std::function<void(const std::string &)> logged(std::function<void(const std::string &)> failed)
+{
+    return [failed = std::move(failed)](const std::string &why) {
+        ::Onslicer::plain_log("an action in the tab failed: " + why);
+        failed(why);
+    };
+}
+
 void OnshapePanel::later(std::function<void()> action, std::function<void()> dropped, std::function<void(const std::string &why)> failed)
 {
     if (!failed)
         failed = [this](const std::string &) { tell_trouble(trouble_text()); };
-    wxGetApp().CallAfter(m_while_open.wrap(std::move(action), [dropped = std::move(dropped)] {
-        ::Onslicer::plain_log("dropped, the window closes");
-        if (dropped)
-            dropped();
-    }, [failed = std::move(failed)](const std::string &why) {
-        ::Onslicer::plain_log("an action in the tab failed: " + why);
-        failed(why);
-    }));
+    wxGetApp().CallAfter(m_while_open.wrap(std::move(action), logged(std::move(dropped)), logged(std::move(failed))));
 }
 
 void OnshapePanel::now(const char *what, const std::function<void()> &action, const std::function<void()> &failed)
@@ -343,7 +353,8 @@ void OnshapePanel::on_message(wxWebViewEvent &event)
     test_log("page", raw);
     std::string id;
     if (!m_test_script.empty() && ::Onslicer::read_test_action(raw, id, note)) {
-        later([this, id, note] { test_action(id, note); });
+        // As if the user did it: outside of what later() catches.
+        wxGetApp().CallAfter(m_while_open.wrap_before([] { return true; }, [this, id, note] { test_action(id, note); }));
         return;
     }
     const HostMessage message = ::Onslicer::parse_host_message(raw);
@@ -351,11 +362,21 @@ void OnshapePanel::on_message(wxWebViewEvent &event)
     std::function<void()> dropped;
     if (message.type == HostMessage::AddParts || message.type == HostMessage::ReloadLinked)
         dropped = [this, id = message.id] { answer(id, false, WINDOW_CLOSES); };
-    // Not from inside the web view's own event: an action may show a dialog or replace the page.
-    later([this, message] { handle(message); }, dropped, [this, id = message.id, text = trouble_text(message.type)](const std::string &) {
+    const std::function<void(const std::string &)> failed = [this, id = message.id, text = trouble_text(message.type)](const std::string &) {
         tell_trouble(text);
         answer(id, false, text);
-    });
+    };
+    // Not from inside the web view's own event: an action may show a dialog or replace the page.
+    if (message.type != HostMessage::OpenProject) {
+        later([this, message] { handle(message); }, dropped, failed);
+        return;
+    }
+    // Now and not in a later step, which could come after the window began to close. The app asks about unsaved changes first.
+    wxGetApp().CallAfter(m_while_open.wrap_before([this, message] {
+        const std::string problem = why_not_open(message.path);
+        answer(message.id, problem.empty(), problem);
+        return problem.empty();
+    }, [path = message.path] { wxGetApp().plater()->load_project(from_u8(path)); }, logged(std::move(dropped)), logged(failed)));
 }
 
 void OnshapePanel::send(const nlohmann::json &message)
@@ -386,13 +407,7 @@ void OnshapePanel::handle(const HostMessage &message)
         report_project(true);
         run_test_script();
         return;
-    case HostMessage::OpenProject:
-        problem = why_not_open(message.path);
-        answer(message.id, problem.empty(), problem);
-        // Now and not in a later step, which could come after the window began to close. Asks about unsaved changes first.
-        if (problem.empty())
-            wxGetApp().plater()->load_project(from_u8(message.path));
-        return;
+    case HostMessage::OpenProject: return; // see on_message()
     case HostMessage::SaveTemplate: problem = save_template(message.path); break;
     case HostMessage::ReloadLinked:
     case HostMessage::AddParts:

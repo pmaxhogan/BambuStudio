@@ -18,4 +18,17 @@ std::function<void()> WhileOpen::wrap(std::function<void()> action, std::functio
     };
 }
 
+std::function<void()> WhileOpen::wrap_before(std::function<bool()> check, std::function<void()> action, std::function<void()> dropped, std::function<void(const std::string &)> failed) const
+{
+    const auto go_on = std::make_shared<bool>(false);
+    return [open = std::weak_ptr<bool>(m_open), go_on, action = std::move(action),
+            guarded_part = wrap([go_on, check = std::move(check)] { *go_on = check(); }, std::move(dropped), std::move(failed))] {
+        *go_on = false;
+        guarded_part();
+        const std::shared_ptr<bool> is_open = open.lock();
+        if (*go_on && is_open && *is_open)
+            action();
+    };
+}
+
 } // namespace Onslicer
