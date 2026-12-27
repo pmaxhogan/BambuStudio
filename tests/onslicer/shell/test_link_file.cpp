@@ -13,6 +13,11 @@
 #include "deep_text.hpp"
 #include "onslicer/shell/LinkFile.hpp"
 
+#ifndef _WIN32
+#include <csignal>
+#include <sys/resource.h>
+#endif
+
 using namespace Onslicer;
 namespace fs = boost::filesystem;
 
@@ -32,7 +37,7 @@ TEST_CASE("A part that is added again replaces the link of the deleted one", "[l
     const std::string again = R"({"id":"l_new","request_key":"k1"})";
     write(text);
 
-    const auto drop = [&file](std::vector<std::string> entries, const std::function<bool(const std::string &)> &parts) { return drop_replaced_links(file, entries, parts); };
+    const auto drop = [&file](std::vector<std::string> entries, const std::function<bool(const std::string &)> &parts) { return drop_replaced_links(file, entries, parts) == Dropped::Done; };
     CHECK_FALSE(drop({ R"({"id":"l_new"})", R"({"id":"l_new","request_key":""})", "broken" }, has_part)); // no key, no match
     CHECK_FALSE(drop({ R"({"id":"l_new","request_key":"k3"})" }, has_part));
     CHECK_FALSE(drop({ R"({"id":"l_gone","request_key":"k1"})" }, has_part)); // the same link comes back
@@ -50,9 +55,42 @@ TEST_CASE("A part that is added again replaces the link of the deleted one", "[l
     CHECK_FALSE(drop({ again }, has_part));
     CHECK(read() == newer);
     std::vector<std::string> entries{ again };
-    CHECK_FALSE(drop_replaced_links(folder / "missing.json", entries, has_part));
+    CHECK(drop_replaced_links(folder / "missing.json", entries, has_part) == Dropped::Nothing);
     fs::remove_all(folder);
 }
+
+#ifndef _WIN32
+TEST_CASE("Link data that cannot be written stays as it was", "[linkfile]")
+{
+    const fs::path folder = fs::temp_directory_path() / fs::unique_path("onslicer-link-%%%%%%%%");
+    const fs::path file   = link_file(folder);
+    fs::create_directories(file.parent_path());
+    const std::string text = R"({"schema":"onslicer.link/1","links":[{"id":"l_gone","request_key":"k1"},{"id":"l_else","request_key":"k2","more":")" + std::string(100000, 'x') + "\"}]}";
+    boost::nowide::ofstream(file.string(), std::ios::binary) << text;
+    const std::vector<std::string> before{ R"({"id":"l_new","request_key":"k1"})" };
+    std::vector<std::string>       entries = before;
+
+    // As on a full disk: each file may only get this long.
+    rlimit limit;
+    REQUIRE(::getrlimit(RLIMIT_FSIZE, &limit) == 0);
+    const auto on_limit = std::signal(SIGXFSZ, SIG_IGN);
+    rlimit     small    = limit;
+    small.rlim_cur      = 1000;
+    REQUIRE(::setrlimit(RLIMIT_FSIZE, &small) == 0);
+    const Dropped result   = drop_replaced_links(file, entries, [](const std::string &) { return false; });
+    const bool    restored = ::setrlimit(RLIMIT_FSIZE, &limit) == 0;
+    std::signal(SIGXFSZ, on_limit);
+    REQUIRE(restored);
+
+    CHECK(result == Dropped::Failed);
+    CHECK(entries == before);
+    boost::nowide::ifstream stream(file.string(), std::ios::binary);
+    CHECK((std::string(std::istreambuf_iterator<char>(stream), {}) == text)); // too long to be printed
+    stream.close();
+    CHECK(std::distance(fs::directory_iterator(file.parent_path()), fs::directory_iterator()) == 1); // nothing is left beside it
+    fs::remove_all(folder);
+}
+#endif
 
 TEST_CASE("A new link takes over what is known about parts that are not its own", "[linkfile]")
 {
@@ -69,7 +107,7 @@ TEST_CASE("A new link takes over what is known about parts that are not its own"
     const std::string        other = R"({"id":"n_5","request_key":"k5"})", plain = R"({"id":"n_3","request_key":"k3"})", odd = R"({"id":"n_4","request_key":"k4"})";
     std::vector<std::string> entries{ R"({"id":"n_1","request_key":"k1"})",
                                       R"({"id":"n_2","request_key":"k1","bind":{"guids":["n0"],"not_this":["g2","g6"],"left":[{"guid":"g8"}],"newer":false}})", other, plain, odd, "broken" };
-    CHECK(drop_replaced_links(file, entries, [](const std::string &id) { return id == "l_used"; }));
+    CHECK(drop_replaced_links(file, entries, [](const std::string &id) { return id == "l_used"; }) == Dropped::Done);
     REQUIRE(entries.size() == 6);
     // Not the parts of the old link: those are gone, and the new parts must not count as its parts.
     CHECK(json::parse(entries[0]) == json::parse(R"({"id":"n_1","request_key":"k1","bind":{"not_this":["g1","G2"],"left":[{"guid":"g7","name":"half"}],"newer":true}})"));
@@ -161,12 +199,12 @@ TEST_CASE("Link data that is nested too deep is refused", "[linkfile][deep]")
         const std::string deep_file = data(gone + "," + deep_list());
         write(deep_file);
         std::vector<std::string> entries{ again };
-        CHECK_FALSE(drop_replaced_links(file, entries, no_part));
+        CHECK(drop_replaced_links(file, entries, no_part) == Dropped::Nothing);
         CHECK(read() == deep_file);
 
         write(data(gone));
         entries = { R"({"id":"l_new","request_key":"k1","more":)" + deep_list() + "}" };
-        CHECK_FALSE(drop_replaced_links(file, entries, no_part));
+        CHECK(drop_replaced_links(file, entries, no_part) == Dropped::Nothing);
         CHECK(read() == data(gone));
         fs::remove_all(folder);
     }

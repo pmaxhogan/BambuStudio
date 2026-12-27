@@ -29,6 +29,7 @@ add_library(onslicer_shell STATIC
     UserAgent.hpp
     WhileOpen.cpp
     WhileOpen.hpp
+    WholeFile.hpp
 )
 target_include_directories(onslicer_shell PUBLIC ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(onslicer_shell PUBLIC boost_libs PRIVATE OpenSSL::Crypto)

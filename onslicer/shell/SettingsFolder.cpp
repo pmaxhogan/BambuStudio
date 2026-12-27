@@ -13,6 +13,7 @@
 #include <boost/nowide/cstdlib.hpp>
 #include <boost/nowide/fstream.hpp>
 
+#include "WholeFile.hpp"
 #include "libslic3r/onslicer/Json.hpp"
 
 #ifdef _WIN32
@@ -261,26 +262,7 @@ static bool read_json(const fs::path &file, json &out)
     return out.is_object();
 }
 
-static bool write_json(const fs::path &file, const json &value)
-{
-    const fs::path            temporary = file.string() + ".new";
-    boost::system::error_code ec;
-    {
-        boost::nowide::ofstream out(temporary.string(), std::ios::binary | std::ios::trunc);
-        out << value.dump(4, ' ', false, json::error_handler_t::replace) << "\n";
-        out.flush();
-        if (!out.good())
-            ec = boost::system::errc::make_error_code(boost::system::errc::io_error);
-    }
-    if (!ec)
-        fs::rename(temporary, file, ec);
-    if (ec) {
-        boost::system::error_code ignored;
-        fs::remove(temporary, ignored);
-        return false;
-    }
-    return true;
-}
+static bool write_json(const fs::path &file, const json &value) { return write_whole_file(file, value.dump(4, ' ', false, json::error_handler_t::replace) + "\n"); }
 
 bool import_settings_file(const SettingsFolders &folders)
 {

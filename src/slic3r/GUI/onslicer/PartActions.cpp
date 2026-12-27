@@ -223,8 +223,11 @@ json add_parts(Plater &plater, const HostMessage &message)
         std::vector<std::string> entries;
         for (const auto &part : message.parts)
             entries.push_back(part.link.dump());
-        ::Onslicer::drop_replaced_links(::Onslicer::link_file(plater.model().get_auxiliary_file_temp_path()), entries,
-                                        [&plater](const std::string &id) { return !find_link(plater, id).empty(); });
+        if (::Onslicer::drop_replaced_links(::Onslicer::link_file(plater.model().get_auxiliary_file_temp_path()), entries,
+                                            [&plater](const std::string &id) { return !find_link(plater, id).empty(); }) == ::Onslicer::Dropped::Failed) {
+            error = "The links could not be stored in the project."; // the words of set_link()
+            return false;
+        }
         if (message.one_object.empty()) {
             for (; at < models.size(); ++at)
                 if (!set_link(plater, entries[at], add_objects(plater, { models[at].objects.front() }, {}, message.parts[at].copies), error))

@@ -8,6 +8,7 @@
 #include <boost/filesystem/operations.hpp>
 #include <boost/nowide/fstream.hpp>
 
+#include "WholeFile.hpp"
 #include "libslic3r/onslicer/Json.hpp"
 
 namespace Onslicer {
@@ -84,7 +85,7 @@ static void take_over_bind(json &entry, const json &link)
     }
 }
 
-bool drop_replaced_links(const boost::filesystem::path &link_file, std::vector<std::string> &new_entries, const std::function<bool(const std::string &)> &has_part)
+Dropped drop_replaced_links(const boost::filesystem::path &link_file, std::vector<std::string> &new_entries, const std::function<bool(const std::string &)> &has_part)
 {
     std::set<std::string> keys, ids;
     for (const std::string &text : new_entries) {
@@ -94,7 +95,7 @@ bool drop_replaced_links(const boost::filesystem::path &link_file, std::vector<s
     }
     keys.erase(std::string());
     if (keys.empty())
-        return false;
+        return Dropped::Nothing;
 
     json data;
     {
@@ -102,7 +103,7 @@ bool drop_replaced_links(const boost::filesystem::path &link_file, std::vector<s
         data = parse(file);
     }
     if (text_at(data, "schema") != "onslicer.link/1" || !data.contains("links") || !data["links"].is_array())
-        return false;
+        return Dropped::Nothing;
     json &links = data["links"];
     const auto replaced = [&](const json &link) {
         const std::string id = text_at(link, "id");
@@ -114,7 +115,7 @@ bool drop_replaced_links(const boost::filesystem::path &link_file, std::vector<s
         if (!replaced(link))
             kept.push_back(link);
     if (kept.size() == links.size())
-        return false;
+        return Dropped::Nothing;
     std::vector<std::string> entries = new_entries;
     for (std::string &text : entries) {
         json              entry = parse_json(text);
@@ -126,12 +127,10 @@ bool drop_replaced_links(const boost::filesystem::path &link_file, std::vector<s
             text = entry.dump(-1, ' ', false, json::error_handler_t::replace);
     }
     links = std::move(kept);
-    boost::nowide::ofstream file(link_file.string(), std::ios::binary | std::ios::trunc);
-    file << data.dump(2, ' ', false, json::error_handler_t::replace) << '\n';
-    if (!file.flush())
-        return false;
+    if (!write_whole_file(link_file, data.dump(2, ' ', false, json::error_handler_t::replace) + "\n"))
+        return Dropped::Failed;
     new_entries = std::move(entries);
-    return true;
+    return Dropped::Done;
 }
 
 } // namespace Onslicer
