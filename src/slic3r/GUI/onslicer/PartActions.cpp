@@ -197,13 +197,8 @@ static std::string objects_and_links(Plater &plater)
 json add_parts(Plater &plater, const HostMessage &message)
 {
     // All parts or none: read everything before the project changes, and take it all back when a later step fails.
-    std::vector<LinkOutcome> outcomes;
-    for (const auto &part : message.parts)
-        outcomes.push_back({ link_id(part.link), "failed", "Not added because of a problem with another part." });
-    const auto failed = [&](size_t i, const std::string &error) {
-        outcomes[i].error = error.empty() ? "The part could not be added." : error;
-        return ::Onslicer::apply_result_message(message.path, outcomes);
-    };
+    using ::Onslicer::AllOrNothing;
+    const auto failed = [&message](size_t i, const std::string &error) { return ::Onslicer::apply_result_message(message.path, ::Onslicer::not_added(message, AllOrNothing::Unchanged, i, error)); };
 
     std::vector<Model> models(message.parts.size());
     for (size_t i = 0; i < models.size(); ++i) {
@@ -220,10 +215,18 @@ json add_parts(Plater &plater, const HostMessage &message)
     }
 
     std::string error, before;
+    bool        links_unreadable = false;
     size_t      at     = 0;
     const auto  result = ::Onslicer::all_or_nothing([&](bool &begun) {
         if (!close_tool(plater)) {
             error = CLOSE_TOOL;
+            return false;
+        }
+        // Taken for "no links yet", such a file would be written over.
+        bool              readable = false;
+        const std::string links    = Recut::read_link_file(plater.model(), &readable).value_or("");
+        if (::Onslicer::link_trouble(readable, links, ::Onslicer::current_links(links, {})) == ::Onslicer::LinkTrouble::NotReadable) {
+            links_unreadable = true;
             return false;
         }
         before = objects_and_links(plater);
@@ -256,22 +259,17 @@ json add_parts(Plater &plater, const HostMessage &message)
         plater.undo(); // does nothing when the stack has no step before this one
         return objects_and_links(plater) == before;
     });
-    if (result.state != ::Onslicer::AllOrNothing::Done) {
+    if (links_unreadable) {
+        BOOST_LOG_TRIVIAL(error) << "onslicer: no part is added, the link data cannot be read";
+        return ::Onslicer::apply_result_message(message.path, ::Onslicer::not_added_links_unreadable(message));
+    }
+    if (result.state != AllOrNothing::Done) {
         if (!result.problem.empty())
             error = result.problem;
         BOOST_LOG_TRIVIAL(error) << "onslicer: cannot add part " << at << ": " << error;
-        if (result.state == ::Onslicer::AllOrNothing::LeftInPart) {
-            for (LinkOutcome &outcome : outcomes) {
-                outcome.status = "left-in-part"; // the page keeps the mesh files
-                outcome.error  = "The parts were not added completely, and the app could not put your project back. Check it before you save it.";
-            }
-            return ::Onslicer::apply_result_message(message.path, outcomes);
-        }
-        return failed(std::min(at, models.size() - 1), error);
+        return ::Onslicer::apply_result_message(message.path, ::Onslicer::not_added(message, result.state, at, error));
     }
-    for (LinkOutcome &outcome : outcomes)
-        outcome = { outcome.link_id, "updated", {} };
-    return ::Onslicer::apply_result_message(message.path, outcomes);
+    return ::Onslicer::apply_result_message(message.path, ::Onslicer::outcome_for_all(message, "updated", {}));
 }
 
 #else

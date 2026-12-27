@@ -431,12 +431,7 @@ void OnshapePanel::handle(const HostMessage &message)
         problem = why_not(*wxGetApp().plater(), message, m_status.data_folder);
         if (problem.empty()) {
             const auto refuse = [this, message](const std::string &why, const char *status = "failed") {
-                std::vector<::Onslicer::LinkOutcome> outcomes;
-                for (const auto &update : message.updates)
-                    outcomes.push_back({ update.link_id, status, why });
-                for (const auto &part : message.parts)
-                    outcomes.push_back({ part.link["id"].get<std::string>(), status, why });
-                send(::Onslicer::apply_result_message(message.path, outcomes));
+                send(::Onslicer::apply_result_message(message.path, ::Onslicer::outcome_for_all(message, status, why)));
             };
             answer(message.id, true); // first: when this fails, nothing is on its way that could change the project
             const auto step = std::make_shared<Step>(Step::Checks);

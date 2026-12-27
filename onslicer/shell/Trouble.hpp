@@ -53,6 +53,11 @@ struct AllOrNothing
 // the project is as it was before: undo can do nothing without a word.
 AllOrNothing all_or_nothing(const std::function<bool(bool &begun)> &change, const std::function<bool()> &take_back);
 
+// What the page hears of each link when all_or_nothing() did not add the parts of the message. at: the part with the problem.
+std::vector<LinkOutcome> not_added(const HostMessage &message, AllOrNothing::State state, size_t at, const std::string &error);
+// The same before anything was tried, because link.json is there and makes no sense, or cannot be opened.
+std::vector<LinkOutcome> not_added_links_unreadable(const HostMessage &message);
+
 } // namespace Onslicer
 
 #endif

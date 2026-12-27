@@ -321,6 +321,16 @@ json project_changed_message(const std::string &path, const std::string &project
     return message;
 }
 
+std::vector<LinkOutcome> outcome_for_all(const HostMessage &message, const std::string &status, const std::string &error, const std::string &code)
+{
+    std::vector<LinkOutcome> out;
+    for (const auto &update : message.updates)
+        out.push_back({ update.link_id, status, error, {}, code });
+    for (const auto &part : message.parts)
+        out.push_back({ part.link.value("id", std::string()), status, error, {}, code });
+    return out;
+}
+
 json apply_result_message(const std::string &project, const std::vector<LinkOutcome> &results)
 {
     json list = json::array();

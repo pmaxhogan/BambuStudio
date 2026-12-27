@@ -108,3 +108,42 @@ TEST_CASE("A change of the project stays as a whole or is taken back", "[trouble
         CHECK(all_or_nothing([&](bool &begun) -> bool { begun = true; throw std::runtime_error("made up"); }, [] { return false; }).state == AllOrNothing::LeftInPart);
     }
 }
+
+TEST_CASE("What the page hears when parts were not added", "[trouble]")
+{
+    HostMessage message;
+    message.type = HostMessage::AddParts;
+    message.parts.resize(2);
+    message.parts[0].link = { { "id", "l_1" } };
+    message.parts[1].link = { { "id", "l_2" } };
+    const auto heard = [&message](const std::vector<LinkOutcome> &links, size_t i) {
+        REQUIRE(links.size() == 2);
+        CHECK(links[i].link_id == "l_" + std::to_string(i + 1));
+        return links[i].status + "|" + links[i].code + "|" + links[i].error;
+    };
+
+    SECTION("the project is as before: the files go back")
+    {
+        const auto links = not_added(message, AllOrNothing::Unchanged, 1, "bad file");
+        CHECK(heard(links, 0) == "failed||Not added because of a problem with another part.");
+        CHECK(heard(links, 1) == "failed||bad file");
+        CHECK(heard(not_added(message, AllOrNothing::Unchanged, 2, ""), 1) == "failed||The part could not be added.");
+    }
+    SECTION("the project could not be put back: the files stay")
+    {
+        const auto links = not_added(message, AllOrNothing::LeftInPart, 1, "bad file");
+        for (size_t i = 0; i < 2; ++i)
+            CHECK(heard(links, i) == "left-in-part||The parts were not added completely, and the app could not put your project back. Check it before you save it.");
+    }
+    SECTION("nothing is known about the project: the files stay")
+    {
+        const auto links = outcome_for_all(message, status_after(message.type, Step::Change), trouble_text(message.type, Step::Change));
+        for (size_t i = 0; i < 2; ++i)
+            CHECK(heard(links, i) == "left-in-part||Adding parts did not finish because something went wrong in the Onshape tab. Your project may be changed in part. Check it before you save it.");
+    }
+    SECTION("the link data cannot be read: nothing was tried")
+    {
+        for (size_t i = 0; i < 2; ++i)
+            CHECK(heard(not_added_links_unreadable(message), i) == "failed|links-unreadable|The link data of this project cannot be read, so no part can be linked to it.");
+    }
+}

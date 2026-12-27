@@ -70,7 +70,7 @@
     },
     "host.applyResult": {
       "projectPath": "absolute path",
-      "results": [{ "linkId": "l_...", "ok": true, "status": "updated | unchanged | declined | refused | notFound | failed | left-in-part", "error": "text", "warnings": ["text"], "code": "of a refusal, or empty; cut-not-recorded: cut in another program, can only be updated while the project is closed; split-not-recorded: split elsewhere, and no old mesh fits; split-equal-bodies: the same, but the part fits several bodies. Also of declined: cut-reading-undecided: the old cut fits in several ways, and the user chose none; cut-body-replaced: a body of the part is gone and another one is new, and the user did not say that it is the same. error is a text for the user in all these cases" }],
+      "results": [{ "linkId": "l_...", "ok": true, "status": "updated | unchanged | declined | refused | notFound | failed | left-in-part", "error": "text", "warnings": ["text"], "code": "of a refusal, or empty; cut-not-recorded: cut in another program, can only be updated while the project is closed; split-not-recorded: split elsewhere, and no old mesh fits; split-equal-bodies: the same, but the part fits several bodies. Of failed: links-unreadable: host.addParts added nothing, because link.json of the project cannot be read. Also of declined: cut-reading-undecided: the old cut fits in several ways, and the user chose none; cut-body-replaced: a body of the part is gone and another one is new, and the user did not say that it is the same. error is a text for the user in all these cases" }],
       "question": {
         "kind": "moved | unsure",
         "parts of moved": { "linkId": "l_...", "meshFile": "bracket.stl", "cut": false, "stay": "a sentence", "follow": "a sentence" },

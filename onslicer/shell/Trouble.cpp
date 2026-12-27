@@ -1,5 +1,7 @@
 #include "Trouble.hpp"
 
+#include <algorithm>
+
 #include "onslicer/process/Guard.hpp"
 
 namespace Onslicer {
@@ -67,6 +69,21 @@ AllOrNothing all_or_nothing(const std::function<bool(bool &begun)> &change, cons
             out.state = AllOrNothing::LeftInPart;
     }
     return out;
+}
+
+std::vector<LinkOutcome> not_added(const HostMessage &message, AllOrNothing::State state, size_t at, const std::string &error)
+{
+    if (state == AllOrNothing::LeftInPart)
+        return outcome_for_all(message, "left-in-part", "The parts were not added completely, and the app could not put your project back. Check it before you save it.");
+    std::vector<LinkOutcome> out = outcome_for_all(message, "failed", "Not added because of a problem with another part.");
+    if (!out.empty())
+        out[std::min(at, out.size() - 1)].error = error.empty() ? "The part could not be added." : error;
+    return out;
+}
+
+std::vector<LinkOutcome> not_added_links_unreadable(const HostMessage &message)
+{
+    return outcome_for_all(message, "failed", "The link data of this project cannot be read, so no part can be linked to it.", "links-unreadable");
 }
 
 } // namespace Onslicer
