@@ -1,5 +1,7 @@
 #include <catch2/catch.hpp>
 
+#include "log_text.hpp"
+
 #include "onslicer/handoff/ForkSettings.hpp"
 #include "onslicer/handoff/Handoff.hpp"
 #include "onslicer/handoff/NoPrint.hpp"
@@ -7,7 +9,9 @@
 #include <boost/filesystem.hpp>
 #include <boost/filesystem/fstream.hpp>
 
+#include <algorithm>
 #include <atomic>
+#include <iterator>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
@@ -318,6 +322,57 @@ TEST_CASE("Fork settings keep what others wrote", "[handoff][settings]")
     CHECK(settings.set("handoff", "target", "studio"));
     CHECK(settings.get("handoff", "target", "ask") == "studio");
     CHECK(fs::exists(settings.file().string() + ".broken"));
+}
+
+TEST_CASE("A settings file that is too deep or too long or damaged is left alone when it is read", "[handoff][settings]")
+{
+    const auto        nested = [](size_t levels) { return "{\"handoff\": {\"target\": \"studio\", \"new\": " + std::string(levels, '[') + std::string(levels, ']') + "}}"; };
+    const std::string text   = GENERATE_COPY(nested(200000), nested(100), "{\"handoff\": {\"target\": \"studio\"}}" + std::string(17 * 1024 * 1024, ' '),
+                                             std::string("{\"handoff\": {\"target\": \"stu"), std::string("not JSON at all"), std::string("[1, 2]"), std::string());
+    INFO(text.substr(0, 60) << " (" << text.size() << " bytes)");
+    TempFolder         temp;
+    const ForkSettings settings(temp.path);
+    fs::create_directories(settings.file().parent_path());
+    { fs::ofstream(settings.file(), std::ios::binary) << text; }
+    const auto on_disk = [](const fs::path &file) { fs::ifstream in(file, std::ios::binary); return std::string(std::istreambuf_iterator<char>(in), {}); };
+
+    // The defaults, and one line in the log however often it is read.
+    LogText log;
+    for (int i = 0; i < 3; ++i) {
+        CHECK(settings.get("handoff").empty());
+        CHECK(ForkSettings(temp.path).get("handoff", "target", "ask") == "ask");
+        CHECK(settings.flag("update", "check", true));
+    }
+    const std::string logged = log.text();
+    CHECK(std::count(logged.begin(), logged.end(), '\n') == 1);
+    CHECK(logged.find("settings.json") != std::string::npos);
+    CHECK((on_disk(settings.file()) == text));
+
+    // Changing a setting starts a new file and keeps this one beside it.
+    const fs::path aside = settings.file().string() + ".broken";
+    SECTION("a setting is changed")
+    {
+        CHECK(settings.set("handoff", "target", "connect"));
+        CHECK(settings.get("handoff", "target", "ask") == "connect");
+        CHECK((on_disk(aside) == text));
+    }
+    SECTION("it cannot be put aside: it stays, and nothing is saved")
+    {
+        fs::create_directories(aside / "in the way");
+        CHECK_FALSE(settings.set("handoff", "target", "connect"));
+        CHECK((on_disk(settings.file()) == text));
+    }
+}
+
+TEST_CASE("Settings of a normal depth are read", "[handoff][settings]")
+{
+    TempFolder         temp;
+    const ForkSettings settings(temp.path);
+    LogText            log;
+    CHECK(settings.set("handoff", "new", nlohmann::json::parse(std::string(50, '[') + std::string(50, ']'))));
+    CHECK(settings.set("handoff", "target", "studio"));
+    CHECK(settings.get("handoff").size() == 2);
+    CHECK(log.text().empty());
 }
 
 TEST_CASE("Nothing is printed or uploaded, a LAN access code can still be checked", "[handoff][noprint]")
