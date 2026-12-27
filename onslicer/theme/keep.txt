@@ -102,6 +102,15 @@ resources/web/device_page/dist/assets/index.js: "#d7bafd","#b6f34f"
 resources/web/device_page/assets/index.js: "#d7bafd","#b6f34f"
 # The colors of a pie chart
 resources/web/fila_manager/index.js: PIE_COLORS
+src/slic3r/GUI/DeviceWeb/device_page/src/features/filament-manager/StatsView.tsx: PIE_COLORS
+# An example in a comment
+src/slic3r/GUI/DeviceWeb/device_page/src/features/filament-manager/colors/render.ts: #F7D959 / #00918B
+# Parts of the device page's source that the page does not use, as of 02.09.02: a dialog with a drawing, and demos
+src/slic3r/GUI/DeviceWeb/device_page/src/features/printer/extruder/ExtuderDialog.tsx: "#8BC34A"
+src/slic3r/GUI/DeviceWeb/device_page/src/features/printer/extruder/ExtuderDialog.tsx: '#9ED36A'
+src/slic3r/GUI/DeviceWeb/device_page/src/features/utils/Bus.tsx: "#b4ffbe"
+src/slic3r/GUI/DeviceWeb/device_page/src/utils/SVGCanvasDemo.tsx: "#52c41a"
+src/slic3r/GUI/DeviceWeb/device_page/src/utils/HomePage.tsx: "#1abc9c"
 
 # The text editor that the page of a model uses
 resources/web/include/ckeditor5/ckeditor5.css: *
