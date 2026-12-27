@@ -162,6 +162,12 @@ TEST_CASE("Sharing that does not work leaves a reason and touches nothing of the
         prepare_settings_folder(folders.stock.string());
         write(folders.stock / "BambuStudio.conf", "{\"app\": ");
         fs::permissions(folders.own, fs::owner_read | fs::owner_exe);
+        expected = SharingProblem::StillLinked;
+    }
+    SECTION("a link to a place that is gone cannot be taken away")
+    {
+        fs::create_directory_symlink(root.path / "gone", folders.own / "user");
+        fs::permissions(folders.own, fs::owner_read | fs::owner_exe);
         expected = SharingProblem::OldLink;
     }
     SECTION("no copy of the settings can be written")
@@ -179,7 +185,11 @@ TEST_CASE("Sharing that does not work leaves a reason and touches nothing of the
     CHECK(all_of(folders.stock) == before);
     CHECK(sharing_problem().kind == expected);
     CHECK(sharing_problem().reason.empty() == (expected == SharingProblem::None));
-    CHECK(shared_preset_folder().empty() == (expected == SharingProblem::NotShared || expected == SharingProblem::OldLink));
+    CHECK(shared_preset_folder().empty() == (expected != SharingProblem::None && expected != SharingProblem::OnlyPresets));
+    // Whose presets the app reads.
+    boost::system::error_code gone;
+    CHECK(fs::equivalent(folders.own / "user", folders.stock / "user", gone) ==
+          (expected == SharingProblem::None || expected == SharingProblem::OnlyPresets || expected == SharingProblem::StillLinked));
     CHECK(is_link(folders.own / "user") == (expected != SharingProblem::NotShared)); // "uses its own ones"
 
     // Not asked for: no problem either.

@@ -377,9 +377,13 @@ std::string prepare_settings_folder(const std::string &upstream_default)
     }
     if (s_shared_preset_folder.empty()) // also when it is not known which presets are his: use the fork's own ones
         unlink_presets(folders);
-    if (mode == SettingsMode::Shared && !reason.empty())
+    if (mode == SettingsMode::Shared && !reason.empty()) {
+        const fs::path            link = folders.own / PRESETS_NAME;
+        boost::system::error_code ec;
         s_problem = { !s_shared_preset_folder.empty() ? SharingProblem::OnlyPresets :
-                      is_link(folders.own / PRESETS_NAME) ? SharingProblem::OldLink : SharingProblem::NotShared, reason };
+                      !is_link(link) ? SharingProblem::NotShared :
+                      fs::equivalent(link, folders.stock / PRESETS_NAME, ec) ? SharingProblem::StillLinked : SharingProblem::OldLink, reason };
+    }
     return folders.own.string();
 }
 

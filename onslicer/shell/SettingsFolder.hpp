@@ -75,7 +75,8 @@ struct SharingProblem
         None,        // it works, or nobody asked for it
         NotShared,   // the fork uses presets and settings of its own
         OnlyPresets, // the presets are shared, the settings were not taken over
-        OldLink      // not shared, and an old link to other presets could not be taken away
+        StillLinked, // set up at an earlier start, and that link is still there: the presets are the stock app's
+        OldLink      // not shared, and an old link to somewhere else could not be taken away
     } kind = None;
     std::string reason;
 };
