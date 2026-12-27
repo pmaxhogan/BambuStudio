@@ -1161,6 +1161,7 @@ class CheckZip(Case):
                                  (("Other.app/Contents/Info.plist",), "not one folder|not Onslicer.app"),
                                  ((f"{top}/../../a.txt",), "leaves the folder"), (("../a.txt",), "leaves the folder"), (("/a.txt",), "leaves the folder"),
                                  (("C:/a.txt",), "leaves the folder"), ((f"{top}\\..\\a.txt",), "leaves the folder"), ((f"{top}/C:x",), "leaves the folder"),
+                                 ((f"{top}/{program}.",), "ends in"), ((f"{top}/{program} ",), "ends in"), ((f"{top}/b./a.txt",), "ends in"),
                                  ((f"{top}/{program}",), "is there twice"), ((f"{top}/B.txt", f"{top}/b.txt"), "is there twice")):
                 with self.subTest(system=system, names=names):
                     with warnings.catch_warnings():
@@ -1169,6 +1170,9 @@ class CheckZip(Case):
                     self.assertEqual(self.check(dist, system), int(words is not None), self.output)
                     if words:
                         self.assertRegex(self.output, f"(?m)^(macOS|Windows): .*({words})")
+        self.assertEqual(self.check(self.changed("macos", add("__MACOSX/a.txt")), "macos"), 0, self.output)  # from Apple's own zip
+        self.assertEqual(self.check(self.changed("macos", add("__MACOSX-other/a.txt")), "macos"), 1, self.output)
+        self.assertIn("not Onslicer.app", self.output)
         self.assertEqual(self.check(self.changed("windows", add("Onslicer/old/Onslicer.exe")), "windows"), 1, self.output)
         self.assertIn("Windows: 2 times onslicer.exe, not once", self.output)
 
@@ -1270,6 +1274,9 @@ class Engine(Case):
     def test_a_failed_test_is_red(self):
         self.assertNotEqual(self.check(code=101), 0)
         self.assertIn("::error::", self.output)
+
+    def test_the_number_only_goes_up(self):
+        self.assertGreaterEqual(self.LEAST, 22, "fewer tests on purpose? Then change it here too")
 
     def test_too_few_tests_are_red(self):
         fewer = self.LEAST - 1

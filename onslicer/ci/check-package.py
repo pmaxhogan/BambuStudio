@@ -59,6 +59,8 @@ def check_names(system, package):
         name = entry.orig_filename  # Python on Windows changes the other one
         if name.startswith("/") or ".." in name.split("/") or re.search(r"[\\:\0]", name):
             problems.append(f"{system}: {name!r} leaves the folder of the app, or may do so on Windows")
+        if any(part.endswith((".", " ")) and part not in (".", "..") for part in name.split("/")):
+            problems.append(f"{system}: a part of {name!r} ends in a dot or a space. Windows leaves that out, so it means another file")
         if name.lower() in seen:
             problems.append(f"{system}: {name!r} is there twice")
         seen.add(name.lower())
@@ -85,7 +87,7 @@ def check_identity_mac(path):
     with zipfile.ZipFile(path) as package:
         problems += check_names("macOS", package)
         names = package.namelist()
-        apps = {name.split("/")[0] for name in names if not name.startswith("__MACOSX")}
+        apps = {name.split("/")[0] for name in names if not name.startswith("__MACOSX/")}
         if apps != {f"{NAME}.app"}:
             problems.append(f"macOS: the zip holds {sorted(apps)}, not {NAME}.app")
         plists = [name for name in names if re.fullmatch(r"[^/]+\.app/Contents/Info\.plist", name)]
