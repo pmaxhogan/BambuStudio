@@ -1,10 +1,13 @@
 #include "LocalHttp.hpp"
 
+#include <mutex>
+
 #include <boost/asio/io_context.hpp>
 #include <boost/beast/core.hpp>
 #include <boost/beast/http.hpp>
 
 #include "PlainLog.hpp"
+#include "Trouble.hpp"
 
 namespace Onslicer {
 
@@ -57,10 +60,18 @@ static int request_to(unsigned short port, const std::string &method, const std:
 int local_http(unsigned short port, const std::string &method, const std::string &target, const std::string &token,
                const std::string &json_body, std::chrono::milliseconds timeout, std::string &reply, const std::string &challenge)
 {
+    // The engine is asked two times a second.
+    static std::mutex mutex;
+    static ToldOnce   told;
     try {
-        return request_to(port, method, target, token, json_body, timeout, reply, challenge);
+        const int                   code = request_to(port, method, target, token, json_body, timeout, reply, challenge);
+        std::lock_guard<std::mutex> lock(mutex);
+        told.works();
+        return code;
     } catch (const std::exception &problem) {
-        plain_log("no request to the engine: " + std::string(problem.what()));
+        std::lock_guard<std::mutex> lock(mutex);
+        if (told.is_new(problem.what()))
+            plain_log("no request to the engine: " + std::string(problem.what()));
         return 0;
     }
 }

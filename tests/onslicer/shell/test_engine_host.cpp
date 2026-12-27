@@ -13,6 +13,7 @@
 #include "onslicer/shell/ChildProcess.hpp"
 #include "onslicer/shell/EngineHost.hpp"
 #include "onslicer/shell/LocalHttp.hpp"
+#include "onslicer/shell/PlainLog.hpp"
 
 #ifndef _WIN32
 #include <csignal>
@@ -426,6 +427,41 @@ TEST_CASE("The engine goes on when the app has no free file number", "[engine]")
     CHECK(code == 0);
     CHECK(host.status().state == EngineStatus::Running);
     CHECK(get(status, "/api/health", status.token) == 200);
+}
+
+TEST_CASE("Requests that cannot be made fill no log", "[engine]")
+{
+    const fs::path folder = fs::temp_directory_path() / fs::unique_path("onslicer-log-%%%%%%%%");
+    open_plain_log(folder);
+    EngineStatus nobody;
+    nobody.port     = 1;
+    const auto lines = [&folder] {
+        std::ifstream file((folder / "onslicer-app.log").string());
+        int           count = 0;
+        for (std::string line; std::getline(file, line);)
+            count += line.find("no request to the engine") != std::string::npos;
+        return count;
+    };
+    const auto without_numbers = [&nobody](int requests) {
+        rlimit before;
+        REQUIRE(::getrlimit(RLIMIT_NOFILE, &before) == 0);
+        rlimit none   = before;
+        none.rlim_cur = 0;
+        REQUIRE(::setrlimit(RLIMIT_NOFILE, &none) == 0);
+        for (int i = 0; i < requests; ++i)
+            get(nobody, "/", {});
+        const bool restored = ::setrlimit(RLIMIT_NOFILE, &before) == 0;
+        REQUIRE(restored);
+    };
+    get(nobody, "/", {}); // whatever an earlier test was told
+    without_numbers(3);
+    CHECK(lines() == 1);
+    get(nobody, "/", {}); // could be made, although nobody answers
+    without_numbers(2);
+    CHECK(lines() == 2);
+    open_plain_log(fs::temp_directory_path() / "onslicer-log-end"); // see test_plain_log.cpp
+    boost::system::error_code ec;
+    fs::remove_all(folder, ec);
 }
 #endif
 
