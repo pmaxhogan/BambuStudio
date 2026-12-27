@@ -1,6 +1,6 @@
 # Lines of upstream files that keep their green, because it is the color of a filament or of a printer, or a sign that
 # all is well, and not the color of the app: "<path>: <text>". If the text has a color in it, only this text is kept,
-# otherwise every line that contains it. "*" keeps the whole file. A text that is no longer there fails the check.
+# otherwise every line that contains it. "*" keeps the whole file. A text or a file that is no longer there fails the check.
 # "<path>: <text with a color> => <name>": this place gets another shade than colors.txt says: main, dark, hover or press.
 
 # The vendor's logo

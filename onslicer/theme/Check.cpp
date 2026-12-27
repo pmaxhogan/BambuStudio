@@ -65,6 +65,17 @@ std::vector<std::string> check_folders(const fs::path &root, const std::vector<s
                 if (k.text != "*" && text.find(k.text) == std::string::npos)
                     out.push_back(path + ": keep.txt names a text that is no longer there: " + k.text);
         }
+    // The lines of a file that upstream has removed. Not of one that the build makes: it is not there before that.
+    std::set<std::string> known;
+    std::istringstream    in(keep_file);
+    for (std::string line; std::getline(in, line);) {
+        const size_t end = line.find(':');
+        if (end == std::string::npos || line[0] == '#')
+            continue;
+        const std::string path = line.substr(0, end);
+        if (known.insert(path).second && !has_part(fs::u8path(path), "dist") && !fs::exists(root / fs::u8path(path)))
+            out.push_back(path + ": this file is no longer there. Remove its lines from keep.txt");
+    }
     return out;
 }
 

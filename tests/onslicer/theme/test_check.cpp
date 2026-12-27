@@ -52,4 +52,8 @@ TEST_CASE("A line of keep.txt that is no longer needed is found", "[theme]")
     const std::string needed = "# gui/comment.cpp: *\n\ngui/a.cpp: \"#22BB33\"\n";
     CHECK(tree.check(needed).empty());
     CHECK(tree.check(needed + "gui/a.cpp: m_gone\n") == Lines{ "gui/a.cpp: keep.txt names a text that is no longer there: m_gone" });
+    // The whole file went away upstream. Told once, in whatever folder it was.
+    CHECK(tree.check(needed + "other/gone.svg: *\ngui/b.cpp: one\ngui/b.cpp: two\n") ==
+          Lines{ "other/gone.svg: this file is no longer there. Remove its lines from keep.txt", "gui/b.cpp: this file is no longer there. Remove its lines from keep.txt" });
+    CHECK(tree.check(needed + "gui/page/dist/index.js: *\n").empty()); // the build makes it
 }
