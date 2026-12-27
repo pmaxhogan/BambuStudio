@@ -307,6 +307,17 @@ class Pictures(unittest.TestCase):
                 self.assertEqual(pictures.problems_of(package), [])
                 self.assertEqual(pictures.not_read(package), "not looked at: 1 .gif, 2 .jpg, 1 .png with a side of more than 520 pixels")
 
+    def test_every_other_kind_of_picture_is_counted(self):
+        kinds = ("apng", "avif", "bmp", "car", "cur", "dds", "emf", "eps", "gif", "heic", "jp2", "jpeg", "jpg", "jxl", "pdf", "psd", "svgz",
+                 "tga", "tif", "tiff", "webp", "wmf", "xpm")
+        with tempfile.TemporaryFile() as file:
+            with zipfile.ZipFile(file, "w") as package:
+                package.writestr("a/ok.svg", "<svg/>")
+                for kind in kinds:
+                    package.writestr(f"a/x.{kind}", b"x")
+            with zipfile.ZipFile(file) as package:
+                self.assertEqual(pictures.not_read(package), "not looked at: " + ", ".join(f"1 .{kind}" for kind in kinds))
+
     def test_the_icons_have_the_main_color(self):
         """After a change of the first line in colors.txt, make_branding.py has to run again."""
         main = next(line.split("=")[1].strip() for line in read("onslicer/theme/colors.txt").decode().splitlines() if line.startswith("main"))

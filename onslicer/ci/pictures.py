@@ -7,10 +7,10 @@ decision: a file of the fork's own in onslicer/shell/branding, or a line in STAY
 The mark is searched by its shape, in any color and also mirrored: four pieces around a cross of gaps. Not found:
 a mark lower than 14 pixels or so, a faint one, one inside a photo, one whose pieces are drawn with curves, one that is
 turned on its side, and pictures inside of web pages. PNG files with a side of more than LARGEST pixels and the kinds
-in NOT_READ are not looked at: they are photos and drawings of printers. not_read() counts them, and the check prints
-that. Any other picture that cannot be read fails the check, also one size of an icon, and the find says which bytes it
-is, so that somebody can take it out of the file and look at it. In the Windows program the search does not see each form
-of a bitmap. So the fork's own icon has to be in there. Only the standard library is used.
+in NOT_READ are not looked at: today they are photos and drawings of printers. not_read() counts them, and the check
+prints that. An .svg, .png, .ico or .icns that cannot be read fails the check, also one size of an icon, and the find says
+which bytes it is, so that somebody can take it out of the file and look at it. In the Windows program the search does not
+see each form of a bitmap. So the fork's own icon has to be in there. Only the standard library is used.
 """
 import base64
 import hashlib
@@ -20,7 +20,8 @@ import struct
 import zlib
 
 LARGEST = 520
-NOT_READ = (".jpg", ".jpeg", ".gif", ".webp", ".bmp")
+NOT_READ = (".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".jp2", ".jxl", ".heic", ".avif", ".apng", ".psd", ".tga", ".dds", ".xpm",
+            ".cur", ".svgz", ".pdf", ".eps", ".emf", ".wmf", ".car")
 # Below resources/. The build plates, the vendor's filaments, and files from its printers or from its camera.
 STAYS = re.compile(r"""images/(
     bbl_bed_(3de|pei|pte|st)_bottom | bbl_bed_(3de|ep|pc|pei|pte|st)_left_bottom | bbl_bed_ep_left_bottom_h3c |
@@ -435,7 +436,7 @@ def not_read(package):
     """What nobody has looked at in an open zip file, as one line. "" if there is nothing."""
     counts, large = {}, 0
     for name in package.namelist():
-        end = re.search(r"(\.[a-z]+)?$", name.lower()).group()
+        end = re.search(r"(\.[a-z0-9]+)?$", name.lower()).group()
         if end in NOT_READ:
             counts[end] = counts.get(end, 0) + 1
         elif end == ".png" and not re.search(r"(^|/)\._[^/]*$", name):
