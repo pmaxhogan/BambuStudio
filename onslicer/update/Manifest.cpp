@@ -1,6 +1,6 @@
 #include "Update.hpp"
 
-#include <nlohmann/json.hpp>
+#include "libslic3r/onslicer/Json.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -39,7 +39,8 @@ bool older(const std::string &a, const std::string &b)
 
 CheckResult read_manifest(const std::string &manifest, const Feed &feed, int current_build, const std::string &platform, const std::string &os)
 {
-    const json all = json::parse(manifest, nullptr, false);
+    // It comes from the network: limited in size and depth before anything looks at it.
+    const json all = manifest.size() > MAX_MANIFEST ? json(json::value_t::discarded) : Recut::parse_json(manifest);
     if (!all.is_object() || !all.contains("schema") || !all["schema"].is_number_integer() || !all.contains("build") || !all["build"].is_number_integer())
         return { {}, "the release information cannot be read" };
     if (all["schema"].get<int>() != 1)
