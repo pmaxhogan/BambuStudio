@@ -17,6 +17,9 @@
   --color-fm-text-gray: rgba(255,255,255,0.2);
   --color-fm-brand: #2cad00;
   --color-fm-brand-hover: #34c400;
+  /* Fork code: brand text, for text-fm-brand. The ground is dark here. */
+  --text-color-fm-brand: #3cd000;
+  --text-color-fm-brand-hover: #5ce620;
   --color-fm-danger: #e04040;
   --color-fm-warning: #ed7417;
   /* Inset ring for light spool colours. */
@@ -44,6 +47,8 @@
   --color-fm-text-gray: rgba(0,0,0,0.18);
   --color-fm-brand: #2cad00;
   --color-fm-brand-hover: #34c400;
+  --text-color-fm-brand: #2cad00; /* fork code */
+  --text-color-fm-brand-hover: #34c400; /* fork code */
   --color-fm-danger: #d32f2f;
   --color-fm-warning: #e65100;
   --color-fm-chip-ring: rgba(0,0,0,0.18);

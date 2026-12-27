@@ -69,6 +69,14 @@ TEST_CASE("The colors of the fork can be read, and none is a green", "[theme]")
     CHECK(at(0x1C8A46) == at(0x1B8844));
     // The lighter blue is for lines and text on a dark ground. See src/slic3r/GUI/onslicer/ThemeFill.hpp.
     CHECK(contrast(dark_ground, at(0x21A452)) > 4.1);
+    // Text in the main color on a dark ground: the warning box and the windows in the 3D view, and the page for filaments
+    // with its two grounds. Not harder to read than the green was.
+    for (Rgb ground : { 0x4A312A, 0x2D2D31 })
+        CHECK(contrast(ground, at(0x3CD000)) >= contrast(ground, 0x00AE42));
+    for (Rgb ground : { 0x1A1A1A, 0x222222 })
+        CHECK(contrast(ground, at(0x3CD000)) >= contrast(ground, 0x2CAD00));
+    for (Rgb ground : { 0x4A312A, 0x2D2D31, 0x1A1A1A, 0x222222 })
+        CHECK(contrast(ground, at(0x5CE620)) > contrast(ground, at(0x3CD000)));
     // The colors of the page for filaments. #34C400 is also the main color of the device page in the dark theme.
     CHECK(at(0x2CAD00) == table.main);
     CHECK(contrast(white, at(0x34C400)) > 3.5);
@@ -259,6 +267,18 @@ TEST_CASE("No text and no link has a shade that is made for a filled button", "[
         }
     }
     CHECK(looked_at > 500);
+}
+
+TEST_CASE("Brand text on the page for filaments has a shade of its own in the dark theme", "[theme]")
+{
+    const std::string css   = read("src/slic3r/GUI/DeviceWeb/device_page/src/styles.css");
+    const size_t      light = css.find("[data-theme=\"light\"] {");
+    REQUIRE(light != std::string::npos);
+    const std::string dark = css.substr(0, light), rest = css.substr(light);
+    CHECK(dark.find("--text-color-fm-brand: #3cd000;") != std::string::npos);
+    CHECK(dark.find("--text-color-fm-brand-hover: #5ce620;") != std::string::npos);
+    CHECK(rest.find("--text-color-fm-brand: #2cad00;") != std::string::npos);
+    CHECK(rest.find("--text-color-fm-brand-hover: #34c400;") != std::string::npos);
 }
 
 TEST_CASE("The dark theme still has an answer of its own for each tint", "[theme]")

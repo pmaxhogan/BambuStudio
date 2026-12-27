@@ -66,6 +66,10 @@ press = main 80% in #000000
 #2CAD00 = main
 #34C400 = main 90% in #FFFFFF
 #50E81D = dark
+# Not from upstream: brand text and links on a dark ground, and the same under the mouse. They read as well as the green
+# text did. Used in src/slic3r/GUI/onslicer/ThemeLink.hpp and in the styles.css of the device page.
+#3CD000 = main 70% in #FFFFFF
+#5CE620 = main 50% in #FFFFFF
 # The page of a project and its editor
 #50A90B = main
 #88E218 = hover
