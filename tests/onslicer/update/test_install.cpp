@@ -92,10 +92,11 @@ TEST_CASE("A folder for updates that somebody holds is emptied, used again, and 
     write_file(state / "new" / "App" / "old.txt", "old version");
     write_file(state / "previous.txt", "1 0 2");
 #ifdef _WIN32
-    // Somebody has it as working folder.
-    ChildProcess holder;
-    REQUIRE(holder.start({ ONSLICER_TEST_APP, "--sleep", "20" }, error, path_to_utf8(state)));
-    sleep_seconds(1.);
+    // Somebody has it as working folder. It holds the folder before its own first line, which writes the file.
+    ChildProcess   holder;
+    const fs::path runs = temp.path / "runs";
+    REQUIRE(holder.start({ ONSLICER_TEST_APP, "--runs", path_to_utf8(runs) }, error, path_to_utf8(state)));
+    REQUIRE(comes_true([&] { return fs::exists(runs); }));
 #else
     fs::permissions(temp.path, fs::perms::owner_read | fs::perms::owner_exec);
 #endif

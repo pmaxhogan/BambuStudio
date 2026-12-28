@@ -5,8 +5,9 @@
 //   wait|<file>           until the test has written this file. After 60 seconds it gives up and ends with code 9.
 //   exit|<code>
 // Before that, also with --sleep: a first line ran|<folder> makes it write its mark (stand_ins.hpp).
-// Two uses without what.txt: --sleep <seconds> [<file>], which ends earlier when the file is there, and --orphan <seconds>
-// <file> [<file for --sleep>], which leaves a process behind that is not a child of the test and writes its id to the file.
+// Three uses without what.txt: --sleep <seconds> [<file>], which ends earlier when the file is there; --runs <file>, which
+// writes the file and then runs for a minute; and --orphan <seconds> <file> [<file for --sleep>], which leaves a process
+// behind that is not a child of the test and writes its id to the file.
 #include "onslicer/process/Process.hpp"
 #include "onslicer/update/Swap.hpp"
 
@@ -46,6 +47,11 @@ int main()
         return 0;
     }
     if (argv.size() == 3 && argv[0] == "--sleep") return wait_for(argv[2], std::atof(argv[1].c_str())) ? 0 : 9;
+    if (argv.size() == 2 && argv[0] == "--runs") {
+        std::ofstream(path_from_utf8(argv[1])) << "runs\n";
+        sleep_seconds(60.);
+        return 0;
+    }
     if ((argv.size() == 3 || argv.size() == 4) && argv[0] == "--orphan") {
         ChildProcess             orphan;
         std::string              error;
