@@ -2893,7 +2893,7 @@ std::map<std::string, std::string> GUI_App::get_extra_header()
 {
     std::map<std::string, std::string> extra_headers;
     extra_headers.insert(std::make_pair("X-BBL-Client-Type", "slicer"));
-    extra_headers.insert(std::make_pair("X-BBL-Client-Name", ONSLICER_CLIENT_NAME)); // fork code
+    extra_headers.insert(std::make_pair("X-BBL-Client-Name", Onslicer::client_name().name)); // fork code
     extra_headers.insert(std::make_pair("X-BBL-Client-Version", VersionInfo::convert_full_version(SLIC3R_VERSION)));
 #if defined(__WINDOWS__)
 #ifdef _M_X64
@@ -2928,7 +2928,7 @@ void GUI_App::init_http_extra_header()
 void GUI_App::update_http_extra_header()
 {
     std::map<std::string, std::string> extra_headers = get_extra_header();
-    Slic3r::Http::set_extra_headers(Onslicer::own_request_headers(extra_headers)); // fork code
+    Slic3r::Http::set_extra_headers(extra_headers);
     if (m_agent)
         m_agent->set_extra_http_header(extra_headers);
 }
@@ -3778,7 +3778,7 @@ bool GUI_App::on_init_inner()
 
 
     std::map<std::string, std::string> extra_headers = get_extra_header();
-    Slic3r::Http::set_extra_headers(Onslicer::own_request_headers(extra_headers)); // fork code
+    Slic3r::Http::set_extra_headers(extra_headers);
 
     {
         PERF_TRACE("startup.init_network");

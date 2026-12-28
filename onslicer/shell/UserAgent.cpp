@@ -39,10 +39,4 @@ std::string client_text(const std::string &chosen, const std::string &fallback)
     return good ? text : fallback;
 }
 
-std::map<std::string, std::string> with_client_name(std::map<std::string, std::string> headers, const std::string &name)
-{
-    headers["X-BBL-Client-Name"] = name;
-    return headers;
-}
-
 }} // namespace Slic3r::Onslicer

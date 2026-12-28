@@ -13,14 +13,13 @@
 #include <wx/sizer.h>
 #include <wx/valtext.h>
 
-#include <utility>
-
 namespace Slic3r { namespace GUI { namespace Onslicer {
 
 using Slic3r::Onslicer::ForkSettings;
 using Slic3r::Onslicer::client_text;
 
 static const char *const SECTION    = "client";
+// WARNING: a change of either one is not tested and not recommended, see ClientName.hpp.
 static const char *const NAME       = "name";
 static const char *const USER_AGENT = "user_agent";
 
@@ -39,11 +38,6 @@ const ClientName &client_name()
         return defaults;
     static const ClientName names{ client_text(chosen(NAME), defaults.name), client_text(chosen(USER_AGENT), defaults.user_agent) };
     return names;
-}
-
-std::map<std::string, std::string> own_request_headers(std::map<std::string, std::string> headers)
-{
-    return Slic3r::Onslicer::with_client_name(std::move(headers), client_name().name);
 }
 
 static wxSizer *create_row(wxWindow *parent, const wxString &text, const char *key, const char *fallback)
@@ -80,7 +74,7 @@ static wxSizer *create_row(wxWindow *parent, const wxString &text, const char *k
     return row;
 }
 
-// WARNING: other names than the defaults are not tested and not recommended, see ClientName.hpp. The page says so, too.
+// With the warning of ClientName.hpp on the page.
 wxSizer *create_client_name_rows(wxWindow *parent)
 {
     auto *rows = new wxBoxSizer(wxVERTICAL);
@@ -93,7 +87,7 @@ wxSizer *create_client_name_rows(wxWindow *parent)
         rows->Add(note, wxSizerFlags().Border(wxLEFT, parent->FromDIP(64)));
     };
     add_note(::Label::Head_12, ThemeColor::Warning,
-             _L("Not recommended: this app is only tested with its default names. With other names, signing in, online features or web pages may stop working."));
+             _L("Not recommended: a change here is not tested. The defaults name this app honestly. With other names, signing in, online features or web pages may stop working."));
     add_note(::Label::Body_12, ThemeColor::TextSecondary,
              _L("Leave a field empty to use the default. A change counts from the next start on. Plain letters, digits and signs only, up to 200."));
     return rows;

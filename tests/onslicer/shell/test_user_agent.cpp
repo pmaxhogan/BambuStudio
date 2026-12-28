@@ -6,13 +6,11 @@
 #include <boost/filesystem/fstream.hpp>
 
 #include <iterator>
-#include <map>
 #include <set>
 #include <string>
 
 using Slic3r::Onslicer::client_text;
 using Slic3r::Onslicer::own_user_agent;
-using Slic3r::Onslicer::with_client_name;
 
 namespace {
 const std::string own = "Onslicer/1.2 (fork of Bambu Studio 1.2)";
@@ -77,15 +75,14 @@ TEST_CASE("The default names are the fork's honest ones, and the warning about o
     CHECK(header.find("#define ONSLICER_CLIENT_NAME \"Onslicer\"\n") != std::string::npos);
     CHECK(header.find("#define ONSLICER_USER_AGENT ONSLICER_CLIENT_NAME \"/\" SLIC3R_VERSION \" (fork of Bambu Studio \" SLIC3R_VERSION \")\"\n") != std::string::npos);
     CHECK(header.find("NOT TESTED and NOT RECOMMENDED") != std::string::npos);
-    CHECK(rows.find("_L(\"Not recommended: ") != std::string::npos);
+    CHECK(rows.find("_L(\"Not recommended: a change here is not tested. ") != std::string::npos);
+    // Without a choice of the user the names are these two.
+    CHECK(rows.find("defaults{ ONSLICER_CLIENT_NAME, ONSLICER_USER_AGENT };") != std::string::npos);
+    CHECK(rows.find("client_text(chosen(NAME), defaults.name), client_text(chosen(USER_AGENT), defaults.user_agent)") != std::string::npos);
 }
 
-TEST_CASE("The network plugin gets the default name, whatever the user chose", "[user_agent][hooks]")
+TEST_CASE("The app's name in web requests is one value", "[user_agent][hooks]")
 {
-    const std::map<std::string, std::string> list{ { "X-BBL-Client-Name", "Onslicer" }, { "X-Other", "1" } };
-    CHECK(with_client_name(list, "MyFork") == std::map<std::string, std::string>{ { "X-BBL-Client-Name", "MyFork" }, { "X-Other", "1" } });
-    CHECK(list.at("X-BBL-Client-Name") == "Onslicer");
-
     boost::filesystem::ifstream in(boost::filesystem::path(ONSLICER_SOURCE_DIR) / "src/slic3r/GUI/GUI_App.cpp", std::ios::binary);
     const std::string           text((std::istreambuf_iterator<char>(in)), {});
     const auto                  count = [&text](const std::string &what) {
@@ -94,12 +91,10 @@ TEST_CASE("The network plugin gets the default name, whatever the user chose", "
             ++n;
         return n;
     };
-    // The list is made with the default. Only the copy for the app's own requests gets the user's name.
-    CHECK(count("\"X-BBL-Client-Name\", ONSLICER_CLIENT_NAME)") == 1);
-    CHECK(count("client_name()") == 0);
-    CHECK(count("own_request_headers(") == 2);
-    CHECK(count("Http::set_extra_headers(Onslicer::own_request_headers(extra_headers))") == 2);
-    CHECK(count("set_extra_http_header(") == 2);
+    // One list has it, and everything that gets the list gets it unchanged.
+    CHECK(count("\"X-BBL-Client-Name\"") == 1);
+    CHECK(count("std::make_pair(\"X-BBL-Client-Name\", Onslicer::client_name().name)") == 1);
+    CHECK(count("Http::set_extra_headers(extra_headers);") == 2);
     CHECK(count("m_agent->set_extra_http_header(extra_headers);") == 2);
 }
 
