@@ -296,6 +296,13 @@ TEST_CASE("A start counts as ended early only when the end of the wait was not w
     CHECK(places(body(update, "    void finish()"), "report_started(").empty()); // it takes the reason away, and nobody would read it
 }
 
+TEST_CASE("The progress says that it downloads only when something has arrived", "[handoff][handlers]")
+{
+    const std::string update = body(read(UPDATE), "    void update(const Release &release)");
+    CHECK(places(update, "_L(\"Downloading ...\")").size() == 1);
+    CHECK(update.find(": work.bytes() > 0 ? _L(\"Downloading ...\") : _L(\"Preparing ...\");") != std::string::npos);
+}
+
 // The system may still look at the file of a program that has just ended.
 TEST_CASE("The files of an update that was tried are not removed right after it", "[handoff][handlers]")
 {

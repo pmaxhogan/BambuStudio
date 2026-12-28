@@ -474,12 +474,13 @@ private:
             {
                 const wxString title    = wxString::Format(_L("Update %s"), SLIC3R_APP_FULL_NAME);
                 // Making it runs waiting events, so it stands in there, too.
-                const auto     progress = window_loop([&] { return std::make_unique<ProgressDialog>(title, _L("Downloading ..."), 100, parent(), wxPD_APP_MODAL | wxPD_CAN_ABORT); });
+                const auto     progress = window_loop([&] { return std::make_unique<ProgressDialog>(title, _L("Preparing ..."), 100, parent(), wxPD_APP_MODAL | wxPD_CAN_ABORT); });
                 while (!work.done()) {
                     if (wxGetApp().is_closing() || m_exiting) work.stop();
                     const int      percent   = int(work.bytes() * 95 / release.size);
                     const bool     loaded    = work.bytes() >= release.size;
-                    const wxString step      = work.stopped() ? _L("Stopping ...") : loaded ? _L("Checking the new version ...") : _L("Downloading ...");
+                    // Before the first byte it may wait a minute, see was_just_tried().
+                    const wxString step      = work.stopped() ? _L("Stopping ...") : loaded ? _L("Checking the new version ...") : work.bytes() > 0 ? _L("Downloading ...") : _L("Preparing ...");
                     const bool     continues = window_loop([&] { return progress->Update(percent, step); });
                     if (!continues) work.stop();
                     wxMilliSleep(50);
