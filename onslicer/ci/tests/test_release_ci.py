@@ -14,6 +14,7 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 import warnings
@@ -114,17 +115,20 @@ class Case(unittest.TestCase):
         """Two small zips that the real check-package.py accepts."""
         dist = tempfile.mkdtemp(dir=self.root)
         base = os.path.join(dist, f"onslicer-{version}-b{build}-")
-        updater = f'{version} build {number or build}\0OPENSSLDIR: "/System/onslicer"'
+        updater = f'onslicer-updater {version} build {number or build}\n\0OPENSSLDIR: "/System/onslicer"'
         info = {"CFBundleIdentifier": "dev.maxhogan.onslicer", "CFBundleName": name, "CFBundleDisplayName": name,
                 "CFBundleExecutable": name}
         with zipfile.ZipFile(base + "macos-arm64.zip", "w") as package:
             package.writestr("Onslicer.app/Contents/Info.plist", plistlib.dumps(info))
-            package.writestr("Onslicer.app/Contents/Helpers/onslicer-updater", updater)
+            package.writestr("Onslicer.app/Contents/MacOS/Onslicer", "")
+            package.writestr("Onslicer.app/Contents/MacOS/onslicer-updater", updater)
+            package.writestr("Onslicer.app/Contents/Resources/onslicer-files.txt", "Contents/Info.plist\n")
             package.writestr("Onslicer.app/Contents/Resources/images/a.svg", "<svg/>")
         with zipfile.ZipFile(base + "windows-x64.zip", "w") as package:
             package.writestr("Onslicer/onslicer.exe", b"".join(
                 f"{key}\0\0{name}\0".encode("utf-16-le") for key in ("ProductName", "FileDescription")) + ICON)
             package.writestr("Onslicer/onslicer-updater.exe", updater)
+            package.writestr("Onslicer/onslicer-files.txt", "onslicer.exe\n")
             package.writestr("Onslicer/resources/images/a.svg", "<svg/>")
         return dist
 
@@ -162,6 +166,187 @@ class Case(unittest.TestCase):
 
     def list_id(self):
         return self.state["issues"][-1]["body"].split("<!-- list: ")[1].split(" ")[0]
+
+
+class UpdaterLine(unittest.TestCase):
+    """check-package.py build: a package passes only when the updater of an installed app reads the same build in it."""
+
+    LIMIT = 64 << 20
+
+    def check(self, data, version=OLD, number="5"):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "onslicer-macos-arm64.zip")
+            with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as package:
+                package.writestr("Onslicer.app/Contents/MacOS/Onslicer", "")
+                package.writestr("Onslicer.app/Contents/MacOS/onslicer-updater", data)
+                package.writestr("Onslicer.app/Contents/Resources/onslicer-files.txt", "Contents/Info.plist\n")
+            run = subprocess.run([sys.executable, os.path.join(CI, "check-package.py"), "build", version, number, path],
+                                 capture_output=True, text=True)
+        self.output = run.stdout + run.stderr
+        self.assertNotIn("Traceback", self.output)
+        return run.returncode
+
+    def line(self, number="5", version=OLD, end="\n"):
+        return f"onslicer-updater {version} build {number}{end}".encode()
+
+    def test_the_whole_line_with_its_end(self):
+        self.assertEqual(self.check(b"\1\0" + self.line() + b"\0\2"), 0, self.output)
+        self.assertEqual(self.check(self.line() + b"\0" + self.line()), 0, self.output)
+
+    def test_anything_but_the_whole_line(self):
+        for name, data in {
+            "no name": f"\0{OLD} build 5\n\0".encode(),
+            "another program": f"\0onslicer {OLD} build 5\n\0".encode(),
+            "no end": self.line(end="\0"),
+            "the end of the file": self.line(end=""),
+            "a space before the end": self.line(end=" \n"),
+            "the end of a line of Windows": self.line(end="\r\n"),
+            "words before the end": self.line(end=" (test)\n"),
+            "another number": self.line("6"),
+            "a longer number": self.line("51"),
+            "no number": self.line(""),
+            "a sign": self.line("+5"),
+            "another version": self.line(version=NEW),
+            "nothing": b"",
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(self.check(data), 1, self.output)
+                self.assertIn(f"is not {OLD} build 5", self.output)
+
+    def test_the_same_text_of_the_number(self):
+        self.assertEqual(self.check(self.line("005")), 1, self.output)
+        self.assertEqual(self.check(self.line() + b"\0" + self.line("005")), 1, self.output)
+
+    def test_two_numbers_in_one_line(self):
+        self.assertEqual(self.check(self.line("2 build 5")), 1, self.output)
+        self.assertEqual(self.check(self.line("2 build 5"), version=f"{OLD} build 2"), 1, self.output)
+
+    def test_a_second_line(self):
+        self.assertEqual(self.check(self.line() + b"\0" + self.line("6")), 1, self.output)
+        self.assertEqual(self.check(self.line("6") + b"\0" + self.line()), 1, self.output)
+        self.assertEqual(self.check(self.line() + b"\0" + self.line(version=NEW)), 1, self.output)
+        # Not read as a line with a number.
+        self.assertEqual(self.check(self.line() + b"\0" + self.line("6", end="\0") + b"onslicer-updater \0usage\n"), 0, self.output)
+
+    def test_nine_digits(self):
+        self.assertEqual(self.check(self.line("123456789"), number="123456789"), 0, self.output)
+        self.assertEqual(self.check(self.line("1234567890"), number="1234567890"), 1, self.output)
+
+    def test_the_length_of_the_line(self):
+        for length, code in (99, 0), (100, 1):  # after the name of the program
+            version = "1" * (length - len(" build 5"))
+            with self.subTest(length):
+                self.assertEqual(self.check(self.line(version=version) + b"\0" * 100, version), code, self.output)
+
+    def test_the_size_of_the_program(self):
+        line = self.line()
+        self.assertEqual(self.check(line + bytes(self.LIMIT - len(line))), 0, self.output)
+        self.assertEqual(self.check(line + bytes(self.LIMIT - len(line) + 1)), 1, self.output)
+        self.assertIn("64 MB", self.output)
+
+
+class PlacesInThePackage(unittest.TestCase):
+    """check-package.py build: a package passes only when an installed app finds everything in it. See unpack(),
+    program_in() and leads_out() in onslicer/update/Install.cpp."""
+
+    LINE = f"onslicer-updater {OLD} build 5\n"
+    MAC = {"Onslicer.app/Contents/MacOS/Onslicer": "", "Onslicer.app/Contents/MacOS/onslicer-updater": LINE,
+           "Onslicer.app/Contents/Resources/onslicer-files.txt": "Contents/MacOS/Onslicer\n"}
+    WINDOWS = {"BambuStudio/onslicer.exe": "", "BambuStudio/onslicer-updater.exe": LINE, "BambuStudio/onslicer-files.txt": "onslicer.exe\n"}
+
+    def check(self, files, system, links=(), damage=None):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, f"onslicer-{system}.zip")
+            with zipfile.ZipFile(path, "w") as package:
+                for name, data in files.items():
+                    package.writestr(name, data)
+                for name, target in links:
+                    link = zipfile.ZipInfo(name)
+                    link.create_system = 3
+                    link.external_attr = 0o120755 << 16
+                    package.writestr(link, target)
+            if damage:
+                with open(path, "rb") as file:
+                    data = file.read()
+                with open(path, "wb") as file:
+                    file.write(data.replace(*damage))
+            run = subprocess.run([sys.executable, os.path.join(CI, "check-package.py"), "build", OLD, "5", path], capture_output=True, text=True)
+        self.output = run.stdout + run.stderr
+        self.assertNotIn("Traceback", self.output)
+        return run.returncode
+
+    @staticmethod
+    def renamed(files, old, new):
+        return {name.replace(old, new): data for name, data in files.items()}
+
+    def test_the_real_places(self):
+        self.assertEqual(self.check(self.MAC, "macos-arm64"), 0, self.output)
+        self.assertEqual(self.check(self.WINDOWS, "windows-x64"), 0, self.output)
+        self.assertEqual(self.check(self.renamed(self.WINDOWS, "BambuStudio/", "Onslicer/"), "windows-x64"), 0, self.output)
+        # By hand, a package has any name.
+        self.assertEqual(self.check(self.MAC, "mine"), 0, self.output)
+        self.assertEqual(self.check(self.WINDOWS, "mine"), 0, self.output)
+
+    def test_the_updater_in_another_place(self):
+        updater = "Onslicer.app/Contents/MacOS/onslicer-updater"
+        for name in ("Onslicer.app/Contents/Helpers/onslicer-updater", "Onslicer.app/onslicer-updater", "Onslicer/onslicer-updater",
+                     "more/" + updater, updater + ".exe", "onslicer-updater", "Onslicer.app/onslicer-updater.exe"):
+            with self.subTest(name):
+                self.assertEqual(self.check(self.renamed(self.MAC, updater, name), "macos-arm64"), 1, self.output)
+        updater = "BambuStudio/onslicer-updater.exe"
+        for name in ("BambuStudio/bin/onslicer-updater.exe", "more/" + updater, "BambuStudio/onslicer-updater", "onslicer-updater.exe",
+                     "Something.app/Contents/MacOS/onslicer-updater"):
+            with self.subTest(name):
+                self.assertEqual(self.check(self.renamed(self.WINDOWS, updater, name), "windows-x64"), 1, self.output)
+        self.assertEqual(self.check({**self.MAC, "Onslicer.app/Contents/Helpers/onslicer-updater": self.LINE}, "macos-arm64"), 1, self.output)
+
+    def test_the_package_of_the_other_system(self):
+        self.assertEqual(self.check(self.WINDOWS, "macos-arm64"), 1, self.output)
+        self.assertEqual(self.check(self.MAC, "windows-x64"), 1, self.output)
+
+    def test_a_folder_that_starts_with_a_dot(self):
+        """Unpacked, "./BambuStudio/x" and "./x" are not in a folder named "."."""
+        self.assertEqual(self.check(self.renamed(self.WINDOWS, "BambuStudio/", "./"), "windows-x64"), 1, self.output)
+        self.assertEqual(self.check(self.renamed(self.MAC, "Onslicer.app/", "./Onslicer.app/"), "macos-arm64"), 1, self.output)
+
+    def test_the_program_next_to_it(self):
+        mac, windows = "Onslicer.app/Contents/MacOS/", "BambuStudio/"
+        for files, system, old, new, code in (
+                (self.MAC, "macos-arm64", mac + "Onslicer", "Onslicer.app/Contents/Onslicer", 1),
+                (self.MAC, "macos-arm64", mac + "Onslicer", mac + "onslicer-cli", 1),
+                (self.MAC, "macos-arm64", mac + "Onslicer", mac + "BambuStudio", 0),  # the only one there
+                (self.WINDOWS, "windows-x64", windows + "onslicer.exe", windows + "bin/onslicer.exe", 1),
+                (self.WINDOWS, "windows-x64", windows + "onslicer.exe", windows + "onslicer-cli.exe", 1),
+                (self.WINDOWS, "windows-x64", windows + "onslicer.exe", windows + "other.exe", 1),
+                (self.WINDOWS, "windows-x64", windows + "onslicer.exe", windows + "bambu-studio.exe", 0)):
+            with self.subTest(new):
+                self.assertEqual(self.check({name if name != old else new: data for name, data in files.items()}, system), code, self.output)
+        one, two = {mac + "one": "", mac + "two": ""}, {name: data for name, data in self.MAC.items() if name != mac + "Onslicer"}
+        self.assertEqual(self.check({**two, **one}, "macos-arm64"), 1, self.output)
+        self.assertEqual(self.check({**self.MAC, **one}, "macos-arm64"), 0, self.output)
+
+    def test_the_list_of_its_files(self):
+        for files, system in (self.MAC, "macos-arm64"), (self.WINDOWS, "windows-x64"):
+            with self.subTest(system):
+                self.assertEqual(self.check(self.renamed(files, "onslicer-files.txt", "files.txt"), system), 1, self.output)
+                self.assertIn("onslicer-files.txt", self.output)
+                self.assertEqual(self.check(self.renamed(files, "onslicer-files.txt", "more/onslicer-files.txt"), system), 1, self.output)
+                for text in "", "\n", "\r\n\r\n":
+                    empty = {name: text if name.endswith("/onslicer-files.txt") else data for name, data in files.items()}
+                    self.assertEqual(self.check(empty, system), 1, repr(text))
+                    self.assertIn("onslicer-files.txt is empty", self.output)
+
+    def test_links(self):
+        for target, code in {
+            "Onslicer": 0, "../Resources": 0, "../../Contents/./MacOS/Onslicer": 0, "../../../Onslicer.app/Contents": 0, "..": 0, "missing": 0,
+            "../../..": 1, "../../../other": 1, "../../../../Onslicer.app": 1, "/Applications": 1, "/": 1, "../../../Onslicer.app2/x": 1,
+        }.items():
+            with self.subTest(target):
+                self.assertEqual(self.check(self.MAC, "macos-arm64", [("Onslicer.app/Contents/MacOS/onslicer-link", target)]), code, self.output)
+        self.assertIn("leads out", self.output)
+        link = [("Onslicer.app/Contents/MacOS/onslicer-link", "some-target")]
+        self.assertEqual(self.check(self.MAC, "macos-arm64", link, damage=(b"some-target", b"same-target")), 1, self.output)
+        self.assertIn("onslicer-link: cannot be read", self.output)
 
 
 class Release(Case):
@@ -1436,6 +1621,14 @@ class CheckZip(Case):
         self.git("rm", "-q", "onslicer/shell/identity.cmake")
         self.commit({}, "refactor: no identity")
         self.assertEqual(self.check(self.packages(OLD, 5, name="BambuStudio"), "macos"), 0, self.output)
+
+    def test_the_signature_is_checked_as_an_installed_app_does_it(self):
+        with open(os.path.join(CI, "../update/Install.cpp"), encoding="utf-8") as file:
+            (call,) = re.findall(r'verify\.start\(\{ (.*), path_to_utf8\(app\) \}', file.read())
+        self.assertEqual(call, '"/usr/bin/codesign", "--verify", "--deep"')
+        with open(os.path.join(CI, "build-mac.sh"), encoding="utf-8") as file:
+            steps = [line.strip() for line in file]
+        self.assertEqual(steps.count(" ".join(re.findall('"(.*?)"', call)) + ' "$own/$(basename "$app")"'), 1, call)
 
     def test_both_build_jobs_run_it_before_the_upload(self):
         with open(os.path.join(CI, "../../.github/workflows/onslicer-build.yml")) as file:
