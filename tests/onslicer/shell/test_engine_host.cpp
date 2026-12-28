@@ -190,6 +190,10 @@ TEST_CASE("The engine is told the open project and asked for newer parts", "[eng
         return counts.back();
     };
 
+    const auto counted = [&] {
+        std::lock_guard<std::mutex> lock(fixture.mutex);
+        return counts.size();
+    };
     const auto forget = [&] {
         std::lock_guard<std::mutex> lock(fixture.mutex);
         counts.clear();
@@ -204,7 +208,7 @@ TEST_CASE("The engine is told the open project and asked for newer parts", "[eng
         host.set_project(path, false, true, {});
         CHECK(wait_total(1).projects == std::map<std::string, int>{ { path, 1 } });
         std::this_thread::sleep_for(milliseconds(200));
-        CHECK(counts.size() == 2); // the same answer comes once
+        CHECK(counted() == 2); // the same answer comes once
         const EngineStatus first = host.status();
         forget();
         get(first, "/crash", first.token);
@@ -240,7 +244,7 @@ TEST_CASE("The engine is told the open project and asked for newer parts", "[eng
         const EngineStatus running = fixture.wait(EngineStatus::Running);
         host.set_project("", false, false, {});
         std::this_thread::sleep_for(milliseconds(300));
-        CHECK(counts.empty());
+        CHECK(counted() == 0);
         CHECK(get(running, "/api/health", running.token) == 200);
     }
 }
