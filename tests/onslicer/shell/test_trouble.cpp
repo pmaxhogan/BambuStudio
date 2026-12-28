@@ -14,20 +14,19 @@ static bool has(const std::string &text, const char *part) { return text.find(pa
 
 TEST_CASE("For every action of the page it is known what it can do to the project", "[trouble]")
 {
-    const std::string SAME = " Your project was not changed.", MAYBE = " Your project may be changed in part. Check it before you save it.";
+    const std::string MAYBE = " Your project may be changed in part. Check it before you save it.";
     const std::string PLAIN = "Something went wrong in the Onshape tab, and the last action did not finish.", WHY = " did not finish because something went wrong in the Onshape tab.";
     struct Texts { HostMessage::Type type; std::string checks, change; }; // before the step that can change the project, and in it
     const std::map<std::string, Texts> actions = {
-        { "host.ready", { HostMessage::Ready, PLAIN + SAME, PLAIN + SAME } },
+        { "host.ready", { HostMessage::Ready, PLAIN, PLAIN } },
         { "host.openProject", { HostMessage::OpenProject, "Opening the project" + WHY + MAYBE, "Opening the project" + WHY + MAYBE } },
-        { "host.saveTemplate", { HostMessage::SaveTemplate, PLAIN + SAME, PLAIN + SAME } },
+        { "host.saveTemplate", { HostMessage::SaveTemplate, PLAIN, PLAIN } },
         { "host.reloadLinked", { HostMessage::ReloadLinked, "Updating parts" + WHY + MAYBE, "Updating parts" + WHY + MAYBE } },
         { "host.addParts", { HostMessage::AddParts, "Adding parts" + WHY + MAYBE, "Adding parts" + WHY + MAYBE } },
-        { "host.notify", { HostMessage::Notify, PLAIN + SAME, PLAIN + SAME } },
-        // These two show another tab, and the app may ask about unsaved changes in the one that the user leaves.
+        { "host.notify", { HostMessage::Notify, PLAIN, PLAIN } },
         { "host.focus", { HostMessage::Focus, PLAIN, PLAIN } },
         { "host.webCheck", { HostMessage::WebCheck, PLAIN, PLAIN } },
-        { "host.updatesAvailable", { HostMessage::UpdatesAvailable, PLAIN + SAME, PLAIN + SAME } },
+        { "host.updatesAvailable", { HostMessage::UpdatesAvailable, PLAIN, PLAIN } },
     };
     std::ifstream file(ONSLICER_PROTOCOL_FILE);
     const auto    protocol = nlohmann::json::parse(file, nullptr, false);

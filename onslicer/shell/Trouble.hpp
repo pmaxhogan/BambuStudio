@@ -15,9 +15,8 @@ namespace Onslicer {
 // Plater::load_project for "open", reload_linked() for "update" and add_parts() for "add".
 enum class Step { Checks, Change };
 
-// What is known about the open project when an action failed. NotSaid: the action also leaves the tab where the user is,
-// and the app may ask about unsaved changes there.
-enum class Project { Unchanged, MaybeChanged, NotSaid };
+// What is said about the open project when an action failed. NotSaid: the action does not work on the project.
+enum class Project { MaybeChanged, NotSaid };
 // The one table for this. An action that is not in it may have changed the project.
 Project project_after(HostMessage::Type action, Step step);
 

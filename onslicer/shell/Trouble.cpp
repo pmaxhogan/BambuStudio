@@ -13,8 +13,8 @@ Project project_after(HostMessage::Type action, Step)
     case HostMessage::Ready:
     case HostMessage::SaveTemplate: // writes a file of its own, from the presets
     case HostMessage::Notify:
-    case HostMessage::UpdatesAvailable: return Project::Unchanged;
-    case HostMessage::Focus:
+    case HostMessage::UpdatesAvailable:
+    case HostMessage::Focus: // shows another tab, and the app may ask about unsaved changes in the one that the user leaves
     case HostMessage::WebCheck: return Project::NotSaid;
     case HostMessage::OpenProject:
     case HostMessage::ReloadLinked:
@@ -38,7 +38,6 @@ std::string trouble_text(HostMessage::Type action, Step step)
     default: break;
     }
     switch (project_after(action, step)) {
-    case Project::Unchanged: return out + " Your project was not changed.";
     case Project::MaybeChanged: return out + " Your project may be changed in part. Check it before you save it.";
     case Project::NotSaid: break;
     }

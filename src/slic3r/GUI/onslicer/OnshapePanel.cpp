@@ -320,8 +320,7 @@ void OnshapePanel::tell_engine()
     else if (m_link_trouble.is_new(::Onslicer::link_trouble_key(trouble, project, state.links)))
         notify("warning", {}, into_u8(trouble == LinkTrouble::NewerVersion ?
             _L("This version of the app cannot read the links to Onshape in this project. You can use its parts as always, but they get no updates from Onshape.") :
-            // Looking at the links changes nothing: "A look at the links leaves the project as it is", tests/onslicer/recut/test_links.cpp
-            _L("The Onshape tab cannot read this project's links to Onshape, so what it shows may be out of date. Your project was not changed.")));
+            _L("The Onshape tab cannot read this project's links to Onshape, so what it shows may be out of date.")));
 }
 
 void OnshapePanel::report_project(bool always)
