@@ -15,10 +15,10 @@ struct ProjectLook
 {
     std::string                objects;
     std::optional<std::string> links;
-    bool                       links_readable = true;
+    bool                       links_readable = false;
 };
 
-inline ProjectLook look_at_project(const Model &model, const std::optional<std::string> &links, bool links_readable = true)
+inline ProjectLook look_at_project(const Model &model, const std::optional<std::string> &links, bool links_readable)
 {
     std::string out;
     for (const ModelObject *object : model.objects) {
