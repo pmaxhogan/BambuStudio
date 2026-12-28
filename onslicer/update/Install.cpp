@@ -378,9 +378,10 @@ bool starts(const fs::path &app, std::string &error)
         error = "the new version could not be checked (" + error + ")";
         return false;
     }
-    if (verify.wait(300.).value_or(-1) != 0) {
-        verify.kill();
-        error = "the new version is damaged";
+    const std::optional<int> checked = verify.wait(300.);
+    if (!checked) verify.kill();
+    if (checked.value_or(-1) != 0) { // 1 is its answer, see "man codesign"
+        error = !checked ? "the new version could not be checked within five minutes" : *checked == 1 ? "the new version is damaged" : "the new version could not be checked (code " + std::to_string(*checked) + ")";
         return false;
     }
 #endif
