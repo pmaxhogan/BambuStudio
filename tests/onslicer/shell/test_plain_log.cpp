@@ -111,6 +111,22 @@ TEST_CASE("A home folder that is spelled in another way is taken out of the log"
     CHECK(without_names("/x/allusers/a /x/homes/a", "") == "/x/allusers/a /x/homes/a");
 }
 
+TEST_CASE("What looks like a mail address is taken out of the log", "[log]")
+{
+    CHECK(without_names("/data/bob/Library/CloudStorage/GoogleDrive-b.o+b@example.com/My Drive/a.3mf", "/data/bob") == "~/Library/CloudStorage/*/My Drive/a.3mf");
+    CHECK(without_names("signed in as bob@mail.example.com. The app ends.", "") == "signed in as *. The app ends.");
+    CHECK(without_names("\"b\xC3\xB6" "b@example.com\", <a@example.com>", "") == "\"*\", <*>");
+    CHECK(without_names("/Users/bob@example.com/a", "") == "/Users/*/a");
+    CHECK(without_names("a @ b.c, a@b, @example.com, a@.com, a@", "") == "a @ b.c, a@b, @example.com, a@.com, a@");
+}
+
+TEST_CASE("The user's name in the place of a drive on Linux is taken out of the log", "[log]")
+{
+    CHECK(without_names("/media/bob/disk/a", "") == "/media/*/disk/a");
+    CHECK(without_names("/run/media/bob/disk/a", "") == "/run/media/*/disk/a");
+    CHECK(without_names("/x/multimedia/bob", "") == "/x/multimedia/bob");
+}
+
 TEST_CASE("The number of an account is taken out of the log", "[log]")
 {
     CHECK(without_names("/x/user/12/filament and /x/user/default", "") == "/x/user/*/filament and /x/user/default");
@@ -130,5 +146,7 @@ TEST_CASE("A long line of the log takes no longer for each name in it", "[log]")
     }
     const auto start = std::chrono::steady_clock::now();
     CHECK((without_names(text, "/data/bob") == wanted)); // in brackets: a failure does not print it
+    CHECK((without_names(std::string(4000000, '@'), "") == std::string(4000000, '@')));
+    CHECK((without_names(std::string(4000000, 'a') + "@example.com", "") == "*"));
     CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(20)); // it takes far less than a second
 }

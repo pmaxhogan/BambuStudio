@@ -39,8 +39,8 @@ static PlainLog &the_log()
 
 static bool is_separator(char c) { return c == '/' || c == '\\'; }
 static bool is_digit(char c) { return c >= '0' && c <= '9'; }
-static char small(char c) { return c >= 'A' && c <= 'Z' ? char(c - 'A' + 'a') : c; }
-static bool in_name(char c) { return is_digit(c) || (small(c) >= 'a' && small(c) <= 'z') || c == '_' || c == '-' || (unsigned char) c > 127; }
+static char lower(char c) { return c >= 'A' && c <= 'Z' ? char(c - 'A' + 'a') : c; }
+static bool in_name(char c) { return is_digit(c) || (lower(c) >= 'a' && lower(c) <= 'z') || c == '_' || c == '-' || (unsigned char) c > 127; }
 
 // Whether text has word at this place, in any capitals and with any separators. On Linux that can mean another folder, and
 // then a name too many is taken out.
@@ -49,7 +49,7 @@ static bool has_at(const std::string &text, size_t at, const std::string &word)
     if (word.size() > text.size() - at)
         return false;
     for (size_t i = 0; i < word.size(); ++i)
-        if (small(text[at + i]) != small(word[i]) && !(is_separator(text[at + i]) && is_separator(word[i])))
+        if (lower(text[at + i]) != lower(word[i]) && !(is_separator(text[at + i]) && is_separator(word[i])))
             return false;
     return true;
 }
@@ -61,6 +61,18 @@ static bool is_in(const std::string &text, size_t entry, const std::string &word
     while (end > 0 && is_separator(text[end - 1]))
         --end;
     return end < entry && end > word.size() && is_separator(text[end - word.size() - 1]) && has_at(text, end - word.size(), word);
+}
+
+// Where the mail address ends whose "@" is here. The place of the "@" when there is no name of a server behind it.
+static size_t end_of_address(const std::string &text, size_t at)
+{
+    size_t end = at + 1, dot = 0;
+    for (; end < text.size() && ((in_name(text[end]) && text[end] != '_') || text[end] == '.'); ++end)
+        if (text[end] == '.' && end > at + 1 && end + 1 < text.size() && in_name(text[end + 1]))
+            dot = end;
+    while (end > at + 1 && text[end - 1] == '.') // of the sentence
+        --end;
+    return dot == 0 ? at : end;
 }
 
 std::string without_names(const std::string &text, std::string home)
@@ -83,13 +95,25 @@ std::string without_names(const std::string &text, std::string home)
         }
         if (at > 0 && is_separator(text[at - 1]) && !is_separator(text[at])) {
             size_t end = at;
-            if (is_in(text, at, "users") || is_in(text, at, "home")) // whoever it is, and however it is spelled
+            if (is_in(text, at, "users") || is_in(text, at, "home") || is_in(text, at, "media")) // whoever it is, and however it is spelled
                 while (end < text.size() && !is_separator(text[end]) && std::strchr("\"<>|?*:\r\n", text[end]) == nullptr)
                     ++end;
             else if (is_in(text, at, "user"))
                 while (end < text.size() && is_digit(text[end]))
                     ++end;
             if (end > at) {
+                out += '*';
+                at = end;
+                continue;
+            }
+        }
+        if (text[at] == '@') {
+            // The folder of a cloud drive has the address of its account in its name.
+            const auto   in_address = [](char c) { return in_name(c) || c == '.' || c == '+' || c == '%'; };
+            const size_t end        = end_of_address(text, at);
+            if (end > at && !out.empty() && in_address(out.back())) {
+                while (!out.empty() && in_address(out.back()))
+                    out.pop_back();
                 out += '*';
                 at = end;
                 continue;
