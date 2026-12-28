@@ -249,6 +249,34 @@ TEST_CASE("Cut, then split a half", "[recut][split][chain]")
     CHECK(volumes == std::multiset<int> { 15 * 20 * 18, 20 * 20 * 29 });
 }
 
+TEST_CASE("A reload changes nothing when the folder of the project cannot be made", "[recut][split][store]")
+{
+    const boost::filesystem::path folder = test_folder(), file = folder / "file";
+    boost::filesystem::create_directories(folder);
+    REQUIRE(CR::write_solid(file.string(), block(24.)));
+    Split  s;
+    Model &model = s.project.model;
+    model.set_backup_path((file / "project").string()); // a file is no folder
+    const auto look = [&] {
+        std::string out = CR::to_json(s.project.recipe.journal);
+        for (const ModelObject *o : model.objects)
+            for (const ModelVolume *v : o->volumes)
+                out += "\n" + v->name + " " + v->part_guid() + " " + CR::content_id(v->mesh().its) + " " + std::to_string(v->id().id);
+        return out;
+    };
+    const std::string     before = look();
+    const CR::RefreshPlan plan   = s.plan(all_of({ block(24.), ell(), post() }));
+    REQUIRE(plan.can_apply());
+    bool                  ready  = false;
+    const CR::ApplyResult failed = CR::apply_refresh(model, s.project.recipe, plan, {}, [&](const CR::Recipe &next) { return CR::save_recipe(model, next, [&] { ready = true; }).ok; });
+    CHECK_FALSE(failed.ok);
+    CHECK((failed.error && *failed.error == Reason::RecordNotStored));
+    CHECK_FALSE(ready); // no undo step
+    const bool untouched = look() == before;
+    CHECK(untouched);
+    CHECK((!model.model_info || model.model_info->metadata_items.count(CR::MetadataKey) == 0));
+}
+
 TEST_CASE("The record of a reload is stored before a part changes, or nothing is changed", "[recut][split][store]")
 {
     struct Folder {
@@ -332,11 +360,6 @@ TEST_CASE("What happens when the bodies change", "[recut][split][bodies]")
         CHECK(text.find("- body 2: The body of this piece is no longer in the part.") != std::string::npos);
     }
     SECTION("one is gone and back, saved and opened after each step") {
-        struct Folder {
-            boost::filesystem::path path { test_folder() };
-            Folder() { boost::filesystem::create_directories(path); set_temporary_dir(path.string()); }
-            ~Folder() { boost::system::error_code ec; boost::filesystem::remove_all(path, ec); }
-        } folder;
         Split      s;
         const bool cut_too = GENERATE(false, true); // then the pieces of the cut wait for the body
         INFO("cut too " << cut_too);
