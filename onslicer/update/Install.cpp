@@ -424,6 +424,8 @@ std::optional<SwapPlan> prepare_way_back(const fs::path &installed, int own_buil
     // The helper that is there belongs to the version before and may want other arguments.
     else if (error = why_not_replaceable(installed); !error.empty() || !copy_helper(helper_in(installed), plan->state / HELPER, error))
         plan.reset();
+    else
+        claim_state_folder(installed); // it may be the folder of a copy that was renamed. What is kept from now on is not.
     return plan;
 }
 

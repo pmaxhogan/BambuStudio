@@ -466,6 +466,39 @@ TEST_CASE("Two copies of the app in one folder leave each other's versions alone
     CHECK(session_started(app, 12) == 10);
 }
 
+TEST_CASE("After another copy took the version that a renamed copy kept, the renamed one is offered nothing", "[update][install][sessions]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", renamed = temp.path / "App3", other = temp.path / "App2", state = state_folder(app), kept = state / "new" / "App";
+    make_app(app);
+    make_app(other);
+    write_file(other / "who", "the other copy");
+    REQUIRE(prepare_state_folder(state, error));
+    claim_state_folder(app);
+    make_app(kept);
+    REQUIRE(write_file_list(other, error));
+    remember_previous(app, 10);
+    fs::rename(app, renamed);
+
+    CHECK(session_started(other, 11) == 0);
+    CHECK(session_started(other, 11) == 0);
+    CHECK(session_started(other, 11) == 10);
+    SECTION("the user of the other copy declines: the renamed one can still go back") { CHECK(plan_to_go_back(renamed, 12)); }
+    SECTION("the user of the other copy accepts")
+    {
+        const std::optional<SwapPlan> back = prepare_way_back(other, 11, error);
+        INFO(error);
+        REQUIRE(back);
+        REQUIRE(swap_folders(other, back->fresh, error, 1.));
+        REQUIRE(read_file(kept / "who") == "the other copy"); // no longer build 10
+        for (int i = 0; i < 4; ++i) CHECK(session_started(renamed, 12) == 0);
+        CHECK_FALSE(plan_to_go_back(renamed, 12));
+        CHECK_FALSE(session_lasted(renamed, 12)); // what is kept is not the renamed one's to remove
+        CHECK(session_started(other, 10) == 0);
+        CHECK(session_lasted(other, 10));
+    }
+}
+
 TEST_CASE("Who may use the folder for updates", "[update][install]")
 {
     TempFolder     temp;
