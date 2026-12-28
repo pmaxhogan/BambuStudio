@@ -713,6 +713,8 @@ TEST_CASE("Old pieces that the record has no room for are told and stay as they 
     CHECK(app.recorded.op == -1);
     // What the notice says after the cut is true: the reload asks for the file, and then changes nothing.
     CR::keep_origin(before, pieces);
+    for (const ModelVolume *v : pieces)
+        CHECK(v->source.input_file == "part.stl.3mf");
     CHECK(CR::lacks_file(*pieces[0]));
     CHECK(CR::find_pieces(app.recipe.journal, { pieces[0], pieces[1] }).volumes.empty());
     std::vector<std::string> ids;
