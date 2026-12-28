@@ -340,6 +340,22 @@ class Pictures(unittest.TestCase):
             with zipfile.ZipFile(file) as package:
                 self.assertEqual(pictures.not_read(package), "not looked at: " + ", ".join(f"1 .{kind}" for kind in kinds))
 
+    def test_an_ending_that_nobody_has_decided_about_is_named(self):
+        with tempfile.TemporaryFile() as file:
+            with zipfile.ZipFile(file, "w") as package:
+                for name in ("a/x.dll", "a/x.Unknown", "a/y.unknown", "a/x.jfif", "a/x.gif", "a/program", "a/b.c/", "a/.hidden", "a/x.json", "a/x.svg"):
+                    package.writestr(name, b"" if name.endswith("/") else b"x")
+            with zipfile.ZipFile(file) as package:
+                self.assertEqual(pictures.not_read(package), "not looked at: 1 .gif, with an ending that onslicer/ci/pictures.py does not know: 1 .jfif, 2 .unknown")
+
+    def test_every_ending_in_this_source_is_known(self):
+        known = pictures.NOT_READ + pictures.OTHERS + pictures.LOOKED_INTO
+        for folder in ("resources", "onslicer/shell/branding"):
+            for base, folders, names in os.walk(os.path.join(ROOT, folder)):
+                folders[:] = [name for name in folders if name != "node_modules"]
+                for name in names:
+                    self.assertIn(os.path.splitext(name.lower())[1], known, os.path.join(base, name))
+
     def test_the_icons_have_the_main_color(self):
         """After a change of the first line in colors.txt, make_branding.py has to run again."""
         main = next(line.split("=")[1].strip() for line in read("onslicer/theme/colors.txt").decode().splitlines() if line.startswith("main"))

@@ -6,9 +6,11 @@ decision: a file of the fork's own in onslicer/shell/branding, or a line in STAY
 
 The mark is searched by its shape, in any color and also mirrored: four pieces around a cross of gaps. Not found:
 a mark lower than 14 pixels or so, a faint one, one inside a photo, one whose pieces are drawn with curves, one that is
-turned on its side, and pictures inside of web pages. PNG files with a side of more than LARGEST pixels and the kinds
-in NOT_READ are not looked at: today they are photos and drawings of printers. not_read() counts them, and the check
-prints that. An .svg, .png, .ico or .icns that cannot be read fails the check, also one size of an icon, and the find says
+turned on its side, one in an SVG whose pieces are placed by "transform", an SVG inside a picture that is escaped or in
+UTF-16, a PNG in a "data:" address with a charset, and pictures inside of web pages. A program, a library or a zip file in
+the package is not opened, except onslicer.exe. PNG files with a side of more than LARGEST pixels and the kinds
+in NOT_READ are not looked at: today they are photos and drawings of printers. not_read() counts them, and each
+file with an ending that is on no list here, and the check prints that. An .svg, .png, .ico or .icns that cannot be read fails the check, also one size of an icon, and the find says
 which bytes it is, so that somebody can take it out of the file and look at it. In the Windows program the search does not
 see each form of a bitmap. So the fork's own icon has to be in there. Only the standard library is used.
 """
@@ -22,6 +24,11 @@ import zlib
 LARGEST = 520
 NOT_READ = (".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".jp2", ".jxl", ".heic", ".avif", ".apng", ".psd", ".tga", ".dds", ".xpm",
             ".cur", ".svgz", ".pdf", ".eps", ".emf", ".wmf", ".car")
+# No pictures. Files without an ending are texts and the programs in the Mac app.
+OTHERS = ("", ".json", ".js", ".mjs", ".ts", ".css", ".scss", ".less", ".html", ".htm", ".svelte", ".map", ".md", ".txt", ".ini", ".cfg", ".xml", ".plist",
+          ".strings", ".vs", ".fs", ".py", ".mo", ".po", ".ttf", ".otf", ".woff", ".woff2", ".stl", ".3mf", ".step", ".stp", ".obj", ".gcode", ".cer",
+          ".pem", ".exe", ".dll", ".dylib", ".so", ".node")
+LOOKED_INTO = (".svg", ".png", ".ico", ".icns", ".exe")
 # Below resources/. The build plates, the vendor's filaments, and files from its printers or from its camera.
 STAYS = re.compile(r"""images/(
     bbl_bed_(3de|pei|pte|st)_bottom | bbl_bed_(3de|ep|pc|pei|pte|st)_left_bottom | bbl_bed_ep_left_bottom_h3c |
@@ -411,7 +418,7 @@ def problem_of(name, data):
     low = name.lower()
     if re.search(r"(^|/)\._[^/]*$", low):  # what macOS notes about a file, in some zips
         return None
-    if not low.endswith((".svg", ".png", ".ico", ".icns", ".exe")):
+    if not low.endswith(LOOKED_INTO):
         return None
     found = pictures_in(low, data)
     shown = any(pixels_show_mark(p) for _, _, p in found if p) or (low.endswith(".svg") and svg_shows_mark(data.decode("utf-8", "replace")))
@@ -434,10 +441,14 @@ def problem_of(name, data):
 
 def not_read(package):
     """What nobody has looked at in an open zip file, as one line. "" if there is nothing."""
-    counts, large = {}, 0
+    counts, unknown, large = {}, {}, 0
     for name in package.namelist():
-        end = re.search(r"(\.[a-z0-9]+)?$", name.lower()).group()
-        if end in NOT_READ:
+        if name.endswith("/"):
+            continue
+        end = os.path.splitext(name.lower())[1]
+        if end not in NOT_READ + OTHERS + LOOKED_INTO:
+            unknown[end] = unknown.get(end, 0) + 1
+        elif end in NOT_READ:
             counts[end] = counts.get(end, 0) + 1
         elif end == ".png" and not re.search(r"(^|/)\._[^/]*$", name):
             try:
@@ -446,6 +457,8 @@ def not_read(package):
             except Exception:
                 pass  # problems_of() names it
     parts = [f"{counts[end]} {end}" for end in sorted(counts)] + ([f"{large} .png with a side of more than {LARGEST} pixels"] if large else [])
+    if unknown:
+        parts.append("with an ending that onslicer/ci/pictures.py does not know: " + ", ".join(f"{unknown[end]} {end}" for end in sorted(unknown)))
     return "not looked at: " + ", ".join(parts) if parts else ""
 
 
