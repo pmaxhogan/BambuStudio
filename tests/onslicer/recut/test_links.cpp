@@ -3640,3 +3640,104 @@ TEST_CASE("The links are right after an update, undo and redo", "[recut][links][
         CHECK(gone() == Names { "l_a", "l_b" });
     }
 }
+
+// A part is a piece because of where it comes from. One that only has the shape of a piece stays what it is.
+TEST_CASE("Neither an update nor a reload takes a part for a piece that only has its shape", "[recut][links][reload][origins]")
+{
+    struct Row { std::string how, shape; bool linked; };
+    const Row row = GENERATE(Row { "parts", "same", true }, Row { "objects", "same", true }, Row { "cut", "same", true }, Row { "parts", "same", false }, Row { "objects", "same", false }, Row { "cut", "same", false },
+                             Row { "parts", "elsewhere", true }, Row { "parts", "turned", true }, Row { "parts", "mirrored", true });
+    INFO("c.stl: " << row.how << ", its body: " << row.shape << (row.linked ? ", with a link" : ", without a link"));
+    Stored       s;
+    Model &      model  = s.p.project.model;
+    CR::Recipe & recipe = s.p.project.recipe;
+    const auto   first  = [&](double x) {
+        indexed_triangle_set out = block(x);
+        for (stl_vertex &v : out.vertices)
+            if (row.shape == "elsewhere")
+                v += stl_vertex(100.f, 30.f, 0.f);
+            else if (row.shape == "turned")
+                v = stl_vertex(-v.y() + 60.f, v.x(), v.z());
+            else if (row.shape == "mirrored")
+                v.x() = 60.f - v.x();
+        if (row.shape == "mirrored")
+            for (auto &f : out.indices)
+                std::swap(f[0], f[1]);
+        return out;
+    };
+    const auto   mesh_c = [&](double x) { return row.how == "cut" ? block(x + 11.) : first(x) + CR::translated(block(x + 7.), Vec3d(0., 90., 0.)); };
+    ModelObject *c      = nullptr;
+    if (row.linked)
+        c = s.p.add("l_c", "c.stl", mesh_c(40.));
+    else {
+        c                          = s.p.project.import("c.stl", { mesh_c(40.) });
+        c->volumes.front()->name   = c->volumes.front()->source.input_file = "c.stl";
+        s.p.project.files["c.stl"] = mesh_c(40.);
+    }
+    std::string          link = "l_a", name = "a.stl", file = "a";
+    indexed_triangle_set next = block(44.);
+    if (row.how == "parts")
+        s.p.project.split(c);
+    else if (row.how == "objects") {
+        Model           copy = model; // as the program does it: of a copy, one record for the part before
+        ModelObjectPtrs made;
+        copy.objects[std::find(model.objects.begin(), model.objects.end(), c) - model.objects.begin()]->split(&made);
+        std::vector<ModelVolume *> volumes;
+        for (const ModelObject *one : made)
+            volumes.push_back(model.add_object(*one)->volumes.front());
+        CR::record_split(recipe, *c->volumes.front(), volumes, s.p.project.files);
+        model.delete_object(c);
+    } else {
+        // The linked part has the shape of one half.
+        indexed_triangle_set half = s.p.cut(c, 20.).front()->volumes.front()->mesh().its;
+        s.p.add("l_d", "d.stl", half);
+        link = "l_d", name = "d.stl", file = "d";
+        for (stl_vertex &v : half.vertices)
+            v.x() *= 1.1f;
+        next = half;
+    }
+    REQUIRE_FALSE(recipe.journal.ops.empty());
+    s.store();
+    REQUIRE(CR::load_recipe(model, recipe) == CR::LoadStatus::Loaded);
+    s.p.links = CR::read_link_file(model).value();
+    ModelVolume *part = nullptr;
+    for (const ModelObject *o : model.objects)
+        for (ModelVolume *v : o->volumes)
+            if (v->name == name)
+                part = v;
+    REQUIRE(part != nullptr);
+
+    SECTION("a reload of the linked part, and of a part that no link knows")
+    {
+        CHECK(CR::find_pieces(recipe.journal, { part }).volumes.empty());
+        ModelObject *free           = model.add_object("e.stl", "", TriangleMesh(part->mesh()));
+        free->volumes.front()->name = free->volumes.front()->source.input_file = "e.stl";
+        CHECK(CR::find_pieces(recipe.journal, { free->volumes.front() }).volumes.empty());
+        // The control: the pieces themselves are found, two of b.stl and two of c.stl.
+        size_t pieces = 0;
+        for (const ModelObject *o : model.objects)
+            for (const ModelVolume *v : o->volumes)
+                pieces += CR::find_pieces(recipe.journal, { v }).volumes.size();
+        CHECK(pieces == 4);
+    }
+    SECTION("an update of the linked part")
+    {
+        std::map<const ModelVolume *, std::string> before;
+        for (const ModelObject *o : model.objects)
+            for (const ModelVolume *v : o->volumes)
+                before[v] = CR::content_id(v->mesh().its);
+        std::set<ObjectID>                changed;
+        const std::vector<CR::LinkUpdate> updates { { link, s.write(file, next), entry(link, name, "m44").dump() } };
+        const std::vector<CR::LinkResult> results = CR::apply_links(model, recipe, s.p.links, CR::plan_links(model, recipe, s.p.links, updates, {}, [](const std::string &path) { return CR::read_source(path); }, s.aux), changed, s.aux);
+        REQUIRE(results.size() == 1);
+        INFO(results.front().message);
+        CHECK(results.front().status == LinkStatus::Updated);
+        CHECK(results.front().parts == 1);
+        CHECK(results.front().pieces == 0);
+        for (const ModelObject *o : model.objects)
+            for (const ModelVolume *v : o->volumes) {
+                INFO(v->name);
+                CHECK((CR::content_id(v->mesh().its) != before[v]) == (v == part));
+            }
+    }
+}
