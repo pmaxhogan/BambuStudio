@@ -27,6 +27,7 @@ Json strip(const std::string &path, const StripOptions &options)
     Findings      findings(policy);
     SaveTarget    target{ path, options.output, sha256(read_file(path)), options.backup_folder, policy.keep_backups, options.temp_folders, options.before_replace };
     const Project project(path);
+    check_limits(project.zip());
     Json          out{ { "status", "" }, { "level", "" }, { "schema", "onslicer.strip/1" }, { "path", path }, { "sha256_before", target.sha256 } };
 
     const std::vector<long> pids = open_in(path, options.temp_folders);

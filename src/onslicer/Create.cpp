@@ -35,6 +35,7 @@ Json create(const std::string &output, const CreateOptions &options)
     if (fs::exists(output))
         throw Error("the output file exists already");
     const Project          base(options.template_project);
+    check_limits(base.zip());
     Findings               findings(options.policy);
     std::vector<NewObject> objects = load_new_objects(options.parts, options.one_object, findings);
 

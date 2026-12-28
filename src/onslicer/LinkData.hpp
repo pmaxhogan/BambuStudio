@@ -18,6 +18,11 @@ extern const char *const ProjectIdName; // of the model metadata
 using Slic3r::Recut::triangle_set_hash;
 Json triangle_set(const std::string &mesh_file); // mesh_fingerprint(), or an error
 
+struct TooManyLinks : Error
+{
+    using Error::Error;
+};
+
 // Auxiliaries/Onshape/link.json with the schema onslicer.link/1. The caller owns what it says about the source of a
 // part. What only the writer of a project knows is filled in here: which mesh the project has now, where its center
 // was, and which parts it is. Everything else stays as it is, known or not.
@@ -25,7 +30,8 @@ class LinkData
 {
 public:
     LinkData() = default;
-    // Throws when the text is not JSON or has a newer major version. JSON with another schema, or none, is carried along.
+    // Throws when the text is not JSON, has a newer major version, or has more than Recut::MaxLinks links.
+    // JSON with another schema, or none, is carried along.
     explicit LinkData(const std::string &text);
 
     bool        managed() const { return m_managed; }
@@ -73,6 +79,7 @@ public:
     const Json &left(int link) const;
 
 private:
+    std::map<std::string, int> by_id() const;
     Json &link(int i) { return m_data["links"][size_t(i)]; }
 
     Json m_data;

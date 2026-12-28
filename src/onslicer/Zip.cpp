@@ -56,10 +56,17 @@ int ZipReader::find(const std::string &name) const
 
 size_t ZipReader::size(const std::string &name) const
 {
-    mz_zip_archive_file_stat stat;
-    const int                index = find(name);
-    if (index < 0 || !mz_zip_reader_file_stat(zip(m_zip), mz_uint(index), &stat))
+    const int index = find(name);
+    if (index < 0)
         throw Error("the archive has no entry " + name);
+    return size(size_t(index));
+}
+
+size_t ZipReader::size(size_t index) const
+{
+    mz_zip_archive_file_stat stat;
+    if (!mz_zip_reader_file_stat(zip(m_zip), mz_uint(index), &stat))
+        throw Error("cannot read the entry " + m_names.at(index));
     return size_t(stat.m_uncomp_size);
 }
 
@@ -68,6 +75,12 @@ std::string ZipReader::read(const std::string &name) const
     const int index = find(name);
     if (index < 0)
         throw Error("the archive has no entry " + name);
+    return read(size_t(index));
+}
+
+std::string ZipReader::read(size_t index) const
+{
+    const std::string       &name = m_names.at(index);
     mz_zip_archive_file_stat stat;
     if (!mz_zip_reader_file_stat(zip(m_zip), mz_uint(index), &stat))
         throw Error("cannot read the entry " + name);

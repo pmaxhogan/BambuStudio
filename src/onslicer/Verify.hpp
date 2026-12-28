@@ -19,6 +19,27 @@ struct Expected
 };
 Expected describe(const Project &project);
 
+// Real projects have up to 41 entries, 13 of them with data, and up to 122 KB of data.
+constexpr size_t MaxEntries     = 10000;
+constexpr size_t MaxDataEntries = 1000;
+constexpr size_t MaxDataBytes   = 64 * 1024 * 1024;
+// The largest real model has 83 MB.
+constexpr unsigned long long MaxModelBytes = 2ull << 30, MaxAllModelBytes = 4ull << 30;
+
+// Throws when data of the project in XML or JSON has more than 64 levels or is not in valid UTF-8, when an entry with data
+// is longer than 16 MB, or when there is more than the numbers above. Entries with data are those below Metadata/ and each
+// .rels, but no pictures and no G-code. Models have the same limits, but others for their length. What is below Auxiliaries/
+// belongs to the user.
+void check_limits(const ZipReader &project);
+// What the directory of the archive says, before anything is unpacked: the number of entries and the length of the models.
+void check_directory(const ZipReader &project);
+// Reads an entry of the project and throws when it is not within the limits.
+std::string read_checked(const ZipReader &project, const std::string &entry, bool model = false);
+// The same for an entry whose text gets its other checks where it is used. Empty when there is none.
+std::string read_data(const ZipReader &project, const std::string &entry);
+// What is wrong with the length of this entry, for a message, or empty.
+std::string length_problem(const ZipReader &project, const std::string &entry);
+
 // A project as the loader of the app sees it, unpacked into a folder of its own and not into the one where a running
 // app keeps its open projects. Several at a time are fine if the last one goes first.
 class LoadedProject

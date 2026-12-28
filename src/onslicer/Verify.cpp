@@ -8,6 +8,9 @@
 #include "libslic3r/Preset.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/Utils.hpp"
+#include "libslic3r/onslicer/Json.hpp"
+
+#include <boost/algorithm/string.hpp>
 
 using namespace Slic3r;
 
@@ -43,8 +46,168 @@ static void check_code_page(const std::string &path)
                     "; set TMP to a folder with plain letters in its path");
 }
 
+// The limits of parse_json() without the parsing: a text that is within them, but is no JSON, is not refused here.
+struct WithinJsonLimits
+{
+    enum class value_t { discarded };
+    bool yes = false;
+
+    explicit WithinJsonLimits(value_t) {}
+    static WithinJsonLimits parse(const std::string &, std::nullptr_t, bool)
+    {
+        WithinJsonLimits out(value_t::discarded);
+        out.yes = true;
+        return out;
+    }
+};
+
+// The place of the first byte that is not a part of valid UTF-8 or that is zero. The limits can only be seen in a text whose
+// letters are the bytes.
+static size_t first_bad_byte(const std::string &text)
+{
+    const auto byte = [&text](size_t i) { return static_cast<unsigned char>(text[i]); };
+    for (size_t i = 0; i < text.size();) {
+        const unsigned c = byte(i);
+        if (c > 0 && c < 0x80) {
+            ++i;
+            continue;
+        }
+        const size_t more = c >= 0xC2 && c < 0xE0 ? 1 : c >= 0xE0 && c < 0xF0 ? 2 : c >= 0xF0 && c < 0xF5 ? 3 : 0;
+        if (more == 0 || text.size() - i <= more)
+            return i;
+        // The second byte has a narrower range after some first ones: no longer forms than needed, no halves of a pair,
+        // nothing above 10FFFF.
+        const unsigned low = c == 0xE0 ? 0xA0 : c == 0xF0 ? 0x90 : 0x80, high = c == 0xED ? 0x9F : c == 0xF4 ? 0x8F : 0xBF;
+        if (byte(i + 1) < low || byte(i + 1) > high)
+            return i;
+        for (size_t k = 2; k <= more; ++k)
+            if ((byte(i + k) & 0xC0) != 0x80)
+                return i;
+        i += more + 1;
+    }
+    return std::string::npos;
+}
+
+namespace {
+enum class Kind { Skipped, Other, Data, Xml, Model };
+}
+
+static Kind kind_of(const std::string &entry)
+{
+    using namespace boost::algorithm;
+    // Names count in any case, with both slashes, and with or without one in front.
+    const std::string name = trim_left_copy_if(replace_all_copy(to_lower_copy(entry), "\\", "/"), is_any_of("/"));
+    if (starts_with(name, "auxiliaries/"))
+        return Kind::Skipped;
+    if (ends_with(name, ".model"))
+        return Kind::Model;
+    if (ends_with(name, ".rels"))
+        return Kind::Xml;
+    if (!starts_with(name, "metadata/"))
+        return Kind::Skipped;
+    for (const char *preset : { "print_setting_", "process_settings_", "filament_settings_", "machine_settings_" }) // with any ending
+        if (starts_with(name, std::string("metadata/") + preset))
+            return Kind::Data;
+    if (ends_with(name, ".gcode") || ends_with(name, ".png"))
+        return Kind::Skipped;
+    return ends_with(name, ".xml") || name == "metadata/model_settings.config" ? Kind::Xml : ends_with(name, ".config") || ends_with(name, ".json") ? Kind::Data : Kind::Other;
+}
+
+static void refuse(const ZipReader &project, size_t index, const std::string &what) { throw Error("the project data " + what + ": " + project.names()[index]); }
+
+static std::string over(unsigned long long found, unsigned long long limit, const std::string &unit = {}) { return " (" + std::to_string(found) + unit + ", the limit is " + std::to_string(limit) + ")"; }
+
+// From the directory of the archive, so before anything is unpacked.
+static size_t checked_size(const ZipReader &project, size_t index, unsigned long long limit = MaxXmlBytes)
+{
+    const size_t size = project.size(index);
+    if (size > limit)
+        refuse(project, index, "is too long" + over(size, limit, " bytes"));
+    return size;
+}
+
+static void check_text(const ZipReader &project, size_t index, Kind kind, const std::string &text)
+{
+    if (kind == Kind::Skipped || kind == Kind::Other)
+        return;
+    const size_t begin = text.find_first_not_of(" \t\r\n", text.compare(0, 3, "\xef\xbb\xbf") == 0 ? 3 : 0);
+    if (begin == std::string::npos)
+        return;
+    const char first = text[begin];
+    if (kind == Kind::Data && first > ' ' && first <= '~' && first != '<' && first != '{' && first != '[')
+        return; // neither XML nor JSON, for example the settings of another program
+    if (const size_t bad = first_bad_byte(text); bad != std::string::npos)
+        refuse(project, index, "is not valid UTF-8 at byte " + std::to_string(bad));
+    if (const bool xml = kind == Kind::Xml || kind == Kind::Model; xml || first == '<') {
+        if (const char *problem = xml_problem(text))
+            refuse(project, index, problem);
+        if (first != '<') // the parser of this tool would go past it
+            refuse(project, index, "is not well-formed XML");
+    } else if ((first == '{' || first == '[') && !Recut::parse_json<WithinJsonLimits>(text).yes)
+        refuse(project, index, "is nested too deeply, or its brackets do not match");
+}
+
+static std::string read_checked(const ZipReader &project, size_t index, Kind kind)
+{
+    checked_size(project, index, kind == Kind::Model ? MaxModelBytes : MaxXmlBytes);
+    std::string text = project.read(index);
+    check_text(project, index, kind, text);
+    return text;
+}
+
+void check_directory(const ZipReader &project)
+{
+    if (project.names().size() > MaxEntries)
+        throw Error("the archive has too many entries" + over(project.names().size(), MaxEntries));
+    unsigned long long bytes = 0;
+    for (size_t i = 0; i < project.names().size(); ++i)
+        if (kind_of(project.names()[i]) == Kind::Model)
+            bytes += checked_size(project, i, MaxModelBytes);
+    if (bytes > MaxAllModelBytes)
+        throw Error("all models together are too long" + over(bytes, MaxAllModelBytes, " bytes"));
+}
+
+void check_limits(const ZipReader &project)
+{
+    check_directory(project);
+    size_t count = 0, bytes = 0;
+    for (size_t i = 0; i < project.names().size(); ++i)
+        if (const Kind kind = kind_of(project.names()[i]); kind != Kind::Skipped && kind != Kind::Model) {
+            bytes += checked_size(project, i);
+            ++count;
+        }
+    if (count > MaxDataEntries)
+        throw Error("the project has too many entries with data" + over(count, MaxDataEntries));
+    if (bytes > MaxDataBytes)
+        throw Error("all project data together is too long" + over(bytes, MaxDataBytes, " bytes"));
+    for (size_t i = 0; i < project.names().size(); ++i) // by their number, as an entry can be there twice
+        if (const Kind kind = kind_of(project.names()[i]); kind == Kind::Data || kind == Kind::Xml || kind == Kind::Model)
+            read_checked(project, i, kind);
+}
+
+std::string read_checked(const ZipReader &project, const std::string &entry, bool model)
+{
+    const int index = project.find(entry);
+    return index < 0 ? project.read(entry) : read_checked(project, size_t(index), model ? Kind::Model : kind_of(entry)); // the first one throws
+}
+
+std::string length_problem(const ZipReader &project, const std::string &entry)
+{
+    const int index = project.find(entry);
+    const size_t size = index < 0 ? 0 : project.size(size_t(index));
+    return size > MaxXmlBytes ? "the project data is too long" + over(size, MaxXmlBytes, " bytes") + ": " + entry : std::string();
+}
+
+std::string read_data(const ZipReader &project, const std::string &entry)
+{
+    if (const std::string problem = length_problem(project, entry); !problem.empty())
+        throw Error(problem);
+    return project.has(entry) ? project.read(entry) : std::string();
+}
+
 LoadedProject::LoadedProject(const std::string &path) : m_leave{ model, temporary_dir() }
 {
+    check_limits(ZipReader(path));
     check_code_page(m_folder.path());
     set_temporary_dir(m_folder.path());
     ConfigSubstitutionContext substitutions(ForwardCompatibilitySubstitutionRule::EnableSilent);

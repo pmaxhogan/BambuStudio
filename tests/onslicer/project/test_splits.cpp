@@ -9,6 +9,8 @@
 
 #include <algorithm>
 #include <boost/algorithm/string/replace.hpp>
+#include <chrono>
+#include <functional>
 
 using namespace Fixtures;
 
@@ -106,6 +108,34 @@ TEST_CASE("Names that only look like a split", "[onslicer][splits]")
     CHECK(parents() == std::vector<std::string>(6)); // they have a source file
     remove_sources(project);
     CHECK(parents() == std::vector<std::string>{ "", "leg", "leg", "y.stl", "", "" });
+}
+
+TEST_CASE("The time for a name with many numbers grows with its length only", "[onslicer][splits]")
+{
+    const Folder  folder;
+    const Project project(split_project(folder));
+    Part          part;
+    part.type = "normal_part";
+    part.name = "x.stl";
+    for (int i = 0; i < 100000; ++i)
+        part.name += "_1";
+    const auto seconds = [](const std::function<void()> &work) {
+        const auto began = std::chrono::steady_clock::now();
+        work();
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+    };
+    // One copy of what is left for each number, in the same run, so that a slow computer slows both.
+    size_t       copied = 0;
+    const double copies = seconds([&] {
+        for (std::string rest = part.name; rest.size() > 5; rest = rest.substr(0, rest.size() - 2))
+            copied += rest.size();
+    });
+    CHECK(copied > 0);
+    double best = copies;
+    for (int run = 0; run < 3; ++run)
+        best = std::min(best, seconds([&] { CHECK(split_parent(project, part) == "x.stl"); }));
+    INFO("copies " << copies << " s, name " << best << " s");
+    CHECK(best < copies / 5);
 }
 
 TEST_CASE("A body that was split off never becomes the whole mesh", "[onslicer][splits]")

@@ -4,6 +4,8 @@
 #include "Files.hpp"
 #include "Project.hpp"
 
+#include "libslic3r/onslicer/RecutLinks.hpp" // MaxLinks
+
 #include <algorithm>
 #include <boost/algorithm/string/case_conv.hpp>
 #include <boost/algorithm/string/predicate.hpp>
@@ -51,7 +53,7 @@ LinkData::LinkData(const std::string &text)
         return;
     m_data = parse_json(text);
     if (m_data.is_discarded())
-        throw Error("the link data is not JSON, or is nested too deeply");
+        throw Error("the link data is not JSON, too long or nested too deeply");
     const std::string schema = text_at(m_data, "schema");
     if (schema.compare(0, Schema.size(), Schema) != 0)
         return;
@@ -62,6 +64,8 @@ LinkData::LinkData(const std::string &text)
         return;
     if (!m_data["links"].is_array())
         throw Error("the links in the link data are not a list");
+    if (const size_t count = m_data["links"].size(); count > Recut::MaxLinks)
+        throw TooManyLinks("the link data has " + std::to_string(count) + " links, and a project can have " + std::to_string(Recut::MaxLinks) + " of them");
     std::set<std::string> ids, files;
     for (const Json &l : m_data["links"]) {
         const std::string id = text_at(l, "id");
@@ -165,57 +169,66 @@ Json LinkData::applied_fingerprint(int link) const { return link < 0 ? Json() : 
 
 std::string LinkData::new_source_entry(int link) const { return "Auxiliaries/Onshape/src/" + id(link) + ".stl"; }
 
+std::map<std::string, int> LinkData::by_id() const
+{
+    std::map<std::string, int> out;
+    for (int i = 0; i < count(); ++i)
+        out.emplace(id(i), i);
+    return out;
+}
+
 bool LinkData::inherit_source_entries(const LinkData &before)
 {
-    bool any = false;
-    for (int i = 0; i < count(); ++i) {
-        const std::string id = this->id(i);
-        for (int old = 0; old < before.count(); ++old)
-            if (source_entry(i).empty() && before.id(old) == id && !before.source_entry(old).empty()) {
-                object_at(link(i), "applied")["src_entry"] = before.source_entry(old);
-                any = true;
-            }
-    }
+    bool       any  = false;
+    const auto olds = before.by_id();
+    for (int i = 0; i < count(); ++i)
+        if (const auto old = olds.find(id(i)); old != olds.end() && source_entry(i).empty() && !before.source_entry(old->second).empty()) {
+            object_at(link(i), "applied")["src_entry"] = before.source_entry(old->second);
+            any                                        = true;
+        }
     return any;
 }
 
 bool LinkData::inherit_binding(const LinkData &before)
 {
-    bool any = false;
-    for (int i = 0; i < count(); ++i)
-        for (int old = 0; old < before.count(); ++old) {
-            const Json &bind = child(before.m_data.at("links").at(size_t(old)), "bind");
-            if (before.id(old) != id(i) || !bind.is_object())
-                continue;
-            if (!link(i).contains("bind")) {
-                link(i)["bind"] = bind;
-                any             = true;
-                continue;
-            }
-            if (!link(i)["bind"].is_object())
-                continue;
-            for (const auto &[key, value] : bind.items())
-                if (key != "guids" && key != "pieces" && key != "object_names" && !link(i)["bind"].contains(key)) {
-                    link(i)["bind"][key] = value;
-                    any                  = true;
-                }
+    bool       any  = false;
+    const auto olds = before.by_id();
+    for (int i = 0; i < count(); ++i) {
+        const auto old = olds.find(id(i));
+        if (old == olds.end())
+            continue;
+        const Json &bind = child(before.m_data.at("links").at(size_t(old->second)), "bind");
+        if (!bind.is_object())
+            continue;
+        if (!link(i).contains("bind")) {
+            link(i)["bind"] = bind;
+            any             = true;
+            continue;
         }
+        if (!link(i)["bind"].is_object())
+            continue;
+        for (const auto &[key, value] : bind.items())
+            if (key != "guids" && key != "pieces" && key != "object_names" && !link(i)["bind"].contains(key)) {
+                link(i)["bind"][key] = value;
+                any                  = true;
+            }
+    }
     return any;
 }
 
 bool LinkData::adopt_source_entries(const LinkData &before, const std::vector<std::string> &entries)
 {
-    bool any = false;
+    bool                               any  = false;
+    const auto                         olds = before.by_id();
+    std::map<std::string, std::string> stored; // by the name in lower case, the first one counts
+    for (const std::string &entry : entries)
+        stored.emplace(boost::algorithm::to_lower_copy(entry), entry);
     for (int i = 0; i < count(); ++i) {
-        const std::string id = this->id(i), file = mesh_file(i);
-        bool              known = false;
-        for (int old = 0; old < before.count(); ++old)
-            known |= before.id(old) == id;
-        if (known || !source_entry(i).empty() || file.empty() || find_file(file) != i)
+        const std::string file = mesh_file(i); // no other link has it
+        if (olds.count(id(i)) || !source_entry(i).empty() || file.empty())
             continue;
-        const auto entry = std::find_if(entries.begin(), entries.end(), [&file](const std::string &e) { return boost::algorithm::iequals(e, SourcesFolder + file); });
-        if (entry != entries.end()) {
-            object_at(link(i), "applied")["src_entry"] = *entry;
+        if (const auto entry = stored.find(boost::algorithm::to_lower_copy(SourcesFolder + file)); entry != stored.end()) {
+            object_at(link(i), "applied")["src_entry"] = entry->second;
             any                                        = true;
         }
     }

@@ -9,6 +9,7 @@
 
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -147,9 +148,13 @@ private:
     std::vector<Object>         m_objects;
     std::vector<Plate>          m_plates;
     std::vector<Setting>        m_metadata;
+    mutable std::set<std::string> m_checked; // entries with meshes that are within the limits
 };
 
 Mesh parse_mesh(std::string_view mesh_content);
+
+// parse_xml(), with the name of the entry in the error.
+std::unique_ptr<XmlElement> parse_entry(const std::string &entry, std::string_view text, const std::vector<std::string_view> &opaque = {});
 
 } // namespace Onslicer
 

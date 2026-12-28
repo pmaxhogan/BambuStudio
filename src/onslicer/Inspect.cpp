@@ -7,6 +7,7 @@
 #include "LinkData.hpp"
 #include "SameName.hpp"
 #include "OpenProjects.hpp"
+#include "Verify.hpp"
 #include "Splits.hpp"
 
 #include <boost/algorithm/string/predicate.hpp>
@@ -127,18 +128,22 @@ Json inspect(const std::string &path, const InspectOptions &options)
         if (!m.value.empty())
             out["metadata"][m.key] = m.value;
 
-    const Json settings = parse_json(project.zip().read(ProjectSettingsEntry));
+    // Such a project can still be shown, without the text that is too long.
+    const Json settings = length_problem(project.zip(), ProjectSettingsEntry).empty() ? parse_json(project.zip().read(ProjectSettingsEntry)) : Json();
     out["presets"]      = Json::object();
     if (settings.is_object())
         for (const char *key : { "printer_settings_id", "print_settings_id", "filament_settings_id", "printer_model", "version" })
             if (const auto value = settings.find(key); value != settings.end())
                 out["presets"][key] = *value;
 
-    out["link_data"] = project.zip().has(LinkDataEntry) ? parse_or_text(project.zip().read(LinkDataEntry)) : Json();
+    const std::string link_problem = length_problem(project.zip(), LinkDataEntry), link_text = link_problem.empty() ? read_data(project.zip(), LinkDataEntry) : std::string();
+    out["link_data"]               = !link_problem.empty() ? Json(link_problem) : project.zip().has(LinkDataEntry) ? parse_or_text(link_text) : Json();
     // A project from a newer version can still be shown.
     LinkData links;
     try {
-        links = LinkData(project.zip().has(LinkDataEntry) ? project.zip().read(LinkDataEntry) : std::string());
+        links = LinkData(link_text);
+    } catch (const TooManyLinks &e) {
+        out["link_data"] = e.what();
     } catch (const Error &) {
     }
     const std::vector<SameName> same_names = leave_out_others(project, links, options.mesh_tolerance);

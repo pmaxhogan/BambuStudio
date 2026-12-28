@@ -1311,7 +1311,8 @@ TEST_CASE("An old mesh file is asked for only when the project has none, and a w
     const std::string project = folder.file("p.3mf"), dir = std::string(ONSLICER_SAMPLE_DIR) + "/split/";
     write_file(project, read_file(std::string(ONSLICER_SAMPLE_DIR) + (inside ? "/split-not-recorded.3mf" : "/split-no-source.3mf")));
     // This is how a caller knows.
-    for (const Json &part : inspect(project, {})["objects"][0]["parts"])
+    const Json shown = inspect(project, {});
+    for (const Json &part : shown["objects"][0]["parts"])
         CHECK(part["source"]["split_from"]["by"] == (inside ? "mesh" : "name"));
     UpdateOptions options = by_guid(project, dir + "added/" + File);
     options.dry_run       = true;

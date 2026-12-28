@@ -1,6 +1,7 @@
 #include "Paint.hpp"
 
 #include "libslic3r/Model.hpp"
+#include "libslic3r/onslicer/PaintLimits.hpp"
 
 using namespace Slic3r;
 
@@ -8,7 +9,11 @@ namespace Onslicer {
 
 const char *const PaintLayers[4] = { "paint_supports", "paint_seam", "paint_color", "paint_fuzzy_skin" };
 
-std::string mesh_to_xml_with_paint(const indexed_triangle_set &its, const Mesh &old, const std::vector<std::vector<std::string>> &old_paint, const Vec3d &shift)
+bool is_paint_too_deep(const ModelVolume &volume) { return !Recut::is_paint_within_limits(volume); }
+
+void refuse_deep_paint(const std::string &part) { throw Error("the paint of " + part + " is split too deeply; remove it in the project, or update with --set paint=drop"); }
+
+std::string mesh_to_xml_with_paint(const indexed_triangle_set &its, const Mesh &old, const std::vector<std::vector<std::string>> &old_paint, const Vec3d &shift, const std::string &part)
 {
     // Both meshes have to be in the same frame for this.
     indexed_triangle_set moved = to_its(old);
@@ -24,6 +29,8 @@ std::string mesh_to_xml_with_paint(const indexed_triangle_set &its, const Mesh &
                 layers()[layer]->set_triangle_from_string(int(i), old_paint[i][layer]);
         layers()[layer]->shrink_to_fit();
     }
+    if (is_paint_too_deep(*volume))
+        refuse_deep_paint(part);
     if (!volume->set_mesh_keep_paint(TriangleMesh(its)))
         throw Error("cannot move the paint to the new mesh");
 

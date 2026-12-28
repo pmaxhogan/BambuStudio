@@ -7,8 +7,11 @@
 #include "onslicer/Inspect.hpp"
 #include "onslicer/LinkData.hpp"
 #include "onslicer/Update.hpp"
+#include "onslicer/Zip.hpp"
 
 #include "libslic3r/onslicer/RecutLinks.hpp"
+
+#include <chrono>
 
 using namespace Fixtures;
 
@@ -27,6 +30,7 @@ struct Cut2
     bool groove    = false; // tongue and groove, without a dowel
     bool as_in_app = false; // the dialog gives a cut with connectors a number
     bool whole = false; // with a copy that is not cut
+    std::string deep_paint; // of one triangle of the first piece
     double lost = 0; // mm between the cut and its connectors, as after somebody moved them by hand
 };
 
@@ -77,6 +81,8 @@ std::string make_cut_project(const Folder &folder, const std::string &name, cons
         for (ModelObject *o : project.model.objects)
             for (int i = 0; i < int(o->volumes.front()->mesh().its.indices.size()); ++i)
                 o->volumes.front()->supported_facets.set_triangle_from_string(i, "4");
+    if (!how.deep_paint.empty())
+        project.model.objects.front()->volumes.front()->seam_facets.set_triangle_from_string(0, how.deep_paint);
 
     for (ModelObject *o : project.model.objects)
         for (ModelVolume *v : o->volumes)
@@ -1347,6 +1353,26 @@ TEST_CASE("Connectors that no longer fit are removed", "[onslicer][cuts]")
             cut.model.objects[o]->brim_points.emplace_back(Vec3f(1.f, 2.f, 10.f * float(v)), 5.f, v);
     const std::string project = save(cut.model, folder.file("p.3mf"));
     const size_t      objects = cut.model.objects.size();
+    // Ears that name a part far behind the last one. They cost no time, and their number follows the parts that go.
+    const size_t odd = type == CutConnectorType::Plug ? 10 : 0;
+    if (odd > 0) {
+        const std::string entry = "Metadata/brim_ear_points.txt", plain = folder.file("plain.3mf");
+        boost::filesystem::rename(project, plain);
+        const ZipReader zip(plain);
+        std::string     ears = zip.read(entry);
+        const size_t    line = ears.find("object_id=1|");
+        REQUIRE(line != std::string::npos);
+        std::string more;
+        for (size_t i = 0; i < odd; ++i)
+            more += " 1.000000 2.000000 3.000000 5.000000 2000000000";
+        size_t end = std::min(ears.find('\n', line), ears.size());
+        while (ears[end - 1] == ' ')
+            --end;
+        ears.insert(end, more);
+        ZipChanges changes;
+        changes.replace[entry] = ears;
+        rewrite_zip(zip, project, changes);
+    }
 
     const auto   narrow = RT::box({ 0., 0., 0. }, { 60., 30., 20. }), narrower = RT::box({ 0., 14., 0. }, { 60., 30., 20. });
     int          left   = 3; // parts of a piece: the solid and two connectors
@@ -1372,7 +1398,9 @@ TEST_CASE("Connectors that no longer fit are removed", "[onslicer][cuts]")
                     wanted.push_back(RT::mapped_vertices(v->mesh().its, o->instances.front()->get_matrix() * v->get_matrix()));
         }
 
+        const auto began  = std::chrono::steady_clock::now();
         const Json result = update(project, options);
+        REQUIRE(std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count() < 5.);
         INFO(result.dump(1));
         REQUIRE(result["status"] == "written");
         CHECK(result["level"] == "warn");
@@ -1390,9 +1418,9 @@ TEST_CASE("Connectors that no longer fit are removed", "[onslicer][cuts]")
                 CHECK(text.objects()[o].connectors.size() == size_t(left - 1));
                 const ConfigOption *own = solid_of(is, o).config.option("extruder"), *all = now.config.option("extruder");
                 CHECK((own ? own : all)->getInt() == 2);
-                CHECK(now.brim_points.size() == size_t(left));
-                for (const BrimPoint &ear : now.brim_points)
-                    CHECK(ear.volume_idx < left);
+                CHECK(now.brim_points.size() == size_t(left) + (o == 0 ? odd : 0));
+                for (size_t ear = 0; ear < now.brim_points.size(); ++ear)
+                    CHECK((ear < size_t(left) ? now.brim_points[ear].volume_idx < left : now.brim_points[ear].volume_idx == 2000000000 - (3 - left)));
                 if (const XmlElement *assemble = text.config().child("assemble"))
                     for (const XmlElement *item : assemble->all("assemble_item"))
                         if (item->attribute("volume_id") && item->value("object_id") == std::to_string(text.objects()[o].id))
@@ -1428,6 +1456,23 @@ TEST_CASE("Paint on a piece follows the policy", "[onslicer][cuts]")
     const Loaded is(project);
     for (size_t o = 0; o < 2; ++o)
         CHECK(solid_of(is, o).supported_facets.empty() == !keep);
+}
+
+TEST_CASE("Paint on a piece that is split deeper than 64 levels is refused", "[onslicer][cuts][cli]")
+{
+    const Folder folder;
+    Cut2         how;
+    how.deep_paint            = std::string(66, '4') + std::string(65, '1');
+    const std::string project = make_cut_project(folder, "p.3mf", RT::bracket(), how), hash = sha256(read_file(project)), after = folder.stl(File, changed_part());
+    const Run         keep    = run({ "update", project, "--mesh", after, "--set", "paint=keep" }, folder);
+    INFO(keep.json.dump(1));
+    CHECK(keep.code == 1);
+    CHECK(keep.json.value("error", "").find("the paint of ") != std::string::npos);
+    CHECK(keep.json.value("error", "").find("is split too deeply") != std::string::npos);
+    CHECK(sha256(read_file(project)) == hash);
+    CHECK_FALSE(boost::filesystem::exists(folder.file(".onslicer")));
+    CHECK(run({ "update", project, "--mesh", after, "--set", "paint=drop" }, folder).json["status"] == "written");
+    CHECK(solid_of(Loaded(project), 0).seam_facets.empty());
 }
 
 // To look at the result in the app: ONSLICER_KEEP=<folder> onslicer_project_tests "[.keep]"

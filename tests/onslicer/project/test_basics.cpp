@@ -3,9 +3,11 @@
 #include "cli.hpp"
 
 #include "onslicer/Policy.hpp"
+#include "onslicer/Project.hpp"
 #include "onslicer/Verify.hpp"
 #include "onslicer/Xml.hpp"
 
+#include <chrono>
 
 using namespace Fixtures;
 
@@ -24,6 +26,31 @@ TEST_CASE("XML keeps byte positions", "[onslicer][xml]")
     CHECK(Onslicer::xml_unescape(Onslicer::xml_escape("<a & \"b\" 'c'>\n")) == "<a & \"b\" 'c'>\n");
     for (const char *broken : { "", "<a>", "<a></b>", "<a b=\"></a>", "<a b=1/>" })
         CHECK_THROWS_AS(parse_xml(broken), Error);
+}
+
+TEST_CASE("A mesh with broken rows is refused at the first one", "[onslicer][xml]")
+{
+    std::string rows;
+    for (int i = 0; i < 10000; ++i)
+        rows += "<vertex ";
+    const std::string good = "<vertices><vertex x=\"1\" y='2' z = \"3\" /><vertex /><vertex\n></vertex></vertices><triangles><triangle v1=\"0\" v2=\"1\" v3=\"2\"/></triangles>";
+    CHECK(parse_mesh(good).vertices.size() == 3);
+    CHECK(parse_mesh(good).vertices[0] == Slic3r::Vec3f(1.f, 2.f, 3.f));
+    CHECK(parse_mesh(good).triangles.size() == 1);
+    for (const std::string &end : { "", "/>", ">", "=" })
+        CHECK_THROWS_WITH(parse_mesh("<vertices>" + rows + end), Catch::Equals("a mesh row is broken"));
+    CHECK_THROWS_WITH(parse_mesh(good + "<triangle v1=\"0\" <triangle/>"), Catch::Equals("a mesh row is broken"));
+}
+
+TEST_CASE("The time for text with many & grows with its length only", "[onslicer][xml]")
+{
+    const std::string end     = GENERATE(as<std::string>(), "", ";"), value = std::string(1000000, '&') + end;
+    const auto        began   = std::chrono::steady_clock::now();
+    const auto        root    = parse_xml("<a b=\"" + value + "\"/>");
+    const double      seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+    CHECK(root->value("b") == value);
+    CHECK(seconds < 1.);
+    CHECK(Onslicer::xml_unescape("&#65;&#x42;&#0000000067;&none;&" + std::string(100, ' ') + ";") == "ABC&none;&" + std::string(100, ' ') + ";");
 }
 
 TEST_CASE("Copying an archive keeps every entry", "[onslicer][zip]")

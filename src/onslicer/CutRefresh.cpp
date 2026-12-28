@@ -501,6 +501,16 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
         const Recut::Finding &f = plan.findings.at(d.finding);
         out.dropped.push_back({ d.object, d.volume, f.connector + 1, -f.value });
     }
+    // The paint of a piece is put on its new mesh in any case, also when it is dropped later.
+    for (const Recut::PiecePlan &piece : plan.pieces)
+        for (ModelObject *object : model.objects)
+            for (ModelVolume *volume : object->volumes)
+                if (object->id() == piece.object_id && volume->id() == piece.volume_id && is_paint_too_deep(*volume)) {
+                    if (policy.paint == "keep")
+                        refuse_deep_paint(volume->name);
+                    for (FacetsAnnotation *layer : { &volume->supported_facets, &volume->seam_facets, &volume->mmu_segmentation_facets, &volume->fuzzy_skin_facets })
+                        layer->reset();
+                }
     // Connectors go away, so what is at a position now can be somewhere else afterwards.
     std::vector<std::vector<std::pair<const ModelVolume *, Transform3d>>> before;
     for (const ModelObject *object : model.objects) {

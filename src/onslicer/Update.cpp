@@ -14,6 +14,7 @@
 #include "Save.hpp"
 #include "Verify.hpp"
 
+#include "libslic3r/onslicer/RecutLinks.hpp"  // MaxLinks
 #include "libslic3r/onslicer/RecutReload.hpp" // file_name_of()
 
 #include <algorithm>
@@ -45,6 +46,8 @@ void Extras::check() const
 
 void Extras::add_to(ZipChanges &changes) const
 {
+    if (link_data.size() > Recut::MaxJsonBytes) // nothing could read it again
+        throw Error("the link data would have " + std::to_string(link_data.size()) + " bytes in the project, and it can have " + std::to_string(Recut::MaxJsonBytes));
     if (!link_data.empty())
         changes.add[LinkDataEntry] = link_data;
     for (const auto &[name, content] : auxiliaries)
@@ -152,16 +155,40 @@ struct MeshChange
     bool        changed() const { return write_mesh || write_center || shift != Vec3d::Zero(); }
 };
 
+static LinkData links_of(const ZipReader &project)
+{
+    const std::string text = read_data(project, LinkDataEntry); // its errors name the entry
+    try {
+        return LinkData(text);
+    } catch (const Error &e) {
+        throw Error(std::string("in the project, ") + e.what()); // and not in the file of the call
+    }
+}
+
+// The link data of the call, or else that of the project.
+static LinkData links_to_use(const ZipReader &project, const std::string &given)
+{
+    if (given.empty())
+        return links_of(project);
+    try {
+        return LinkData(given);
+    } catch (const TooManyLinks &) {
+        if (links_of(project).count() == int(Recut::MaxLinks))
+            throw Error("This project already has " + std::to_string(Recut::MaxLinks) + " links, and it cannot have more.");
+        throw;
+    }
+}
+
 class Updater
 {
 public:
     Updater(const std::string &path, const UpdateOptions &options)
         : m_path(path), m_options(options), m_policy(options.policy), m_hash(sha256(read_file(path))), m_project(path), m_findings(m_policy), m_record(read_cut_record(m_project)),
-          m_links(!options.extras.link_data.empty() ? options.extras.link_data : m_project.zip().has(LinkDataEntry) ? m_project.zip().read(LinkDataEntry) : std::string())
+          m_links(links_to_use(m_project.zip(), options.extras.link_data))
     {
         // The caller does not have to know where the project keeps its mesh files.
         if (!options.extras.link_data.empty()) {
-            const LinkData before(m_project.zip().has(LinkDataEntry) ? m_project.zip().read(LinkDataEntry) : std::string());
+            const LinkData before = links_of(m_project.zip());
             m_inherited = m_links.inherit_source_entries(before);
             m_inherited |= m_links.adopt_source_entries(before, m_project.zip().names());
             m_inherited |= m_links.inherit_binding(before);
@@ -173,6 +200,7 @@ public:
     Json run()
     {
         m_options.extras.check();
+        check_limits(m_project.zip());
         const std::vector<long> pids = open_in(m_path, m_options.temp_folders);
         if (!pids.empty())
             m_findings.add("project-open", "Bambu Studio has this project open", Json{ { "pids", pids } });
@@ -1497,7 +1525,7 @@ private:
         if (m_project.zip().has(Rels)) {
             const std::string rels = m_project.zip().read(Rels);
             TextEdits         edits;
-            append_to(edits, rels, *parse_xml(rels), m_relationships);
+            append_to(edits, rels, *parse_entry(Rels, rels), m_relationships);
             m_zip.replace[real_name(Rels)] = edits.apply(rels);
         } else
             m_zip.add[Rels] = RelsHead + m_relationships + "</Relationships>\n";
@@ -1603,7 +1631,7 @@ private:
         if (!m_project.zip().has(CutInformationEntry))
             return;
         const std::string text = text_of(CutInformationEntry);
-        const auto        root = parse_xml(text);
+        const auto        root = parse_entry(CutInformationEntry, text);
         TextEdits         edits;
         for (const XmlElement *item : root->all("object"))
             if (const XmlElement *list = item->child("connectors"); list && std::atoi(item->value("id").c_str()) == int(o + 1))
@@ -1722,10 +1750,11 @@ private:
 
     bool has_layer_ranges(size_t position) const
     {
-        const std::string text = text_of("Metadata/layer_config_ranges.xml");
+        static const std::string Ranges = "Metadata/layer_config_ranges.xml";
+        const std::string        text   = text_of(Ranges);
         if (text.empty())
             return false;
-        const auto root = parse_xml(text);
+        const auto root = parse_entry(Ranges, text);
         for (const XmlElement *o : root->all("object"))
             if (std::atoi(o->value("id").c_str()) == int(position + 1))
                 return true;
@@ -1743,6 +1772,10 @@ private:
         boost::split(lines, text, boost::is_any_of("\n"));
         const size_t      columns = text.find("brim_points_format_version=1") == 0 ? 5 : 4;
         const std::string start   = "object_id=" + std::to_string(position + 1) + "|";
+        std::set<int>     dropped; // the number of a part in the file can be any
+        for (const DroppedConnector &d : m_cuts.dropped)
+            if (d.object == position)
+                dropped.insert(int(d.part));
         for (std::string &line : lines) {
             if (line.rfind(start, 0) != 0)
                 continue;
@@ -1753,10 +1786,8 @@ private:
             for (size_t i = 0; i + columns <= values.size(); i += columns) {
                 const int volume = columns == 5 ? std::atoi(values[i + 4].c_str()) : -1;
                 Vec3d     by     = Vec3d::Zero();
-                int       gone   = 0;
-                for (int p = 0; p < volume; ++p)
-                    gone += is_dropped(position, size_t(p));
-                if (volume >= 0 && is_dropped(position, size_t(volume)))
+                const int gone   = int(std::distance(dropped.begin(), dropped.lower_bound(volume)));
+                if (dropped.count(volume) > 0)
                     continue;
                 if (gone > 0)
                     values[i + 4] = std::to_string(volume - gone);
@@ -1833,7 +1864,7 @@ private:
             Span              whole, content;
             const std::string text    = m_project.mesh_entry_text(c.key, whole, content);
             std::string       new_xml = c.cut ? c.cut->xml : c.old_mesh.paint.any() && m_policy.paint == "keep" ?
-                                            mesh_to_xml_with_paint(c.source->its, c.old_mesh, read_paint(std::string_view(text).substr(content.begin, content.size())), c.old_center - c.new_center) :
+                                            mesh_to_xml_with_paint(c.source->its, c.old_mesh, read_paint(std::string_view(text).substr(content.begin, content.size())), c.old_center - c.new_center, part_of(c).name) :
                                             mesh_to_xml(c.source->its);
             if (c.key.entry == m_project.root_entry())
                 m_root_edits.replace(content, std::move(new_xml));
@@ -1983,7 +2014,7 @@ private:
             if (n.is.undecided && m_called_links.count(n.is.link) && !is_updated(n.is.link))
                 not_updated.insert(m_links.id(n.is.link));
         if (from_caller && !not_updated.empty()) {
-            const LinkData before(m_project.zip().has(LinkDataEntry) ? m_project.zip().read(LinkDataEntry) : std::string());
+            const LinkData before = links_of(m_project.zip());
             for (const std::string &file : not_updated)
                 if (const int link = links.find_key(file); link >= 0 && (!m_left_files.count(file) || !is_updated(link))) {
                     links.restore(link, before);
@@ -2110,7 +2141,7 @@ private:
         static const std::string Rels = "Metadata/_rels/model_settings.config.rels";
         if (!removed.empty() && m_project.zip().has(Rels)) {
             const std::string text = m_project.zip().read(Rels);
-            const auto        root = parse_xml(text);
+            const auto        root = parse_entry(Rels, text);
             TextEdits         edits;
             for (const XmlElement *r : root->all("Relationship"))
                 for (const std::string &entry : removed)
