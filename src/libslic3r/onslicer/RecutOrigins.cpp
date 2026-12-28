@@ -17,13 +17,18 @@ using boost::algorithm::iequals;
 using boost::algorithm::to_lower_copy;
 
 static Fingerprint shape_of(const ModelVolume &v, Shapes *shapes) { return shapes ? shapes->fingerprint(v) : fingerprint(v.mesh().its); }
-// Newest first: after undo the older generation is the one that fits.
-static int generation_of(const Output &out, const Fingerprint &fp)
+// Newest first: after undo the older generation is the one that fits. A piece that only moved in the file has the same shape in
+// several, and a part from before that is at the older place. Zero: the place is not known, as in a project from before it was saved.
+static int generation_of(const Output &out, const Fingerprint &fp, const Vec3d &place)
 {
+    int newest = -1;
     for (int g = int(out.gens.size()) - 1; g >= 0; --g)
-        if (same_shape(out.gens[g].fp, fp))
-            return g;
-    return -1;
+        if (same_shape(out.gens[g].fp, fp)) {
+            if (place == Vec3d::Zero() || close_abs(out.gens[g].c, place, 1e-3))
+                return g;
+            newest = std::max(newest, g);
+        }
+    return newest;
 }
 struct Known { OutputId id; bool copy; };
 // The ids that a record knows, listed once for a look at many parts.
@@ -83,7 +88,7 @@ static Match piece_of(const Journal &journal, const RecordIds &ids, const ModelV
     if (!known)
         return {};
     const auto &[op, output] = known->id;
-    const int generation     = generation_of(journal.ops[op].outputs[output], shape_of(volume, shapes));
+    const int generation     = generation_of(journal.ops[op].outputs[output], shape_of(volume, shapes), volume.source.mesh_offset);
     return { generation < 0 ? Match::How::Stale : known->copy ? Match::How::Copy : Match::How::Guid, op, output, generation };
 }
 Match piece_of(const Journal &journal, const ModelVolume &volume, Shapes *shapes) { return piece_of(journal, RecordIds(journal), volume, shapes); }
@@ -111,7 +116,7 @@ std::vector<Match> spoken_for(const Journal &journal, const ModelVolume &v, cons
     auto object = v.get_object() ? v.get_object()->name : std::string();
     auto half   = [](const std::string &name) { return boost::algorithm::ends_with(name, "_A") ? 1 : boost::algorithm::ends_with(name, "_B") ? 0 : -1; };
     const std::function<bool(const Match &)> signs[] = {
-        // A volume read from a 3mf has no shift, and a zero shift must not be mistaken for a real one.
+        // A volume from an older project file has no shift, and a zero shift must not be mistaken for a real one.
         [&](const Match &m) { return v.source.mesh_offset != Vec3d::Zero() && close_abs(of(m).gens[m.generation].c, v.source.mesh_offset, 1e-3); },
         [&](const Match &m) { return !object.empty() && of(m).object_name == object; },
         [&](const Match &m) { return half(v.name) >= 0 && half(v.name) == int(of(m).upper) && journal.ops[m.op].mode != Mode::Split; },
@@ -144,7 +149,7 @@ static Origins origins_of(const Model &model, const Journal &journal, const Reco
             Alike             alike { o, i, &v, {} };
             for (int op = 0; op < int(journal.ops.size()); ++op)
                 for (int output = 0; output < int(journal.ops[op].outputs.size()); ++output)
-                    if (const int g = generation_of(journal.ops[op].outputs[output], fp); g >= 0 && !(out.lost && ids.is_used({ op, output })) && !names_another(journal, v, op, output, out.lost))
+                    if (const int g = generation_of(journal.ops[op].outputs[output], fp, v.source.mesh_offset); g >= 0 && !(out.lost && ids.is_used({ op, output })) && !names_another(journal, v, op, output, out.lost))
                         alike.of.push_back({ Match::How::Lost, op, output, g });
             if (!alike.of.empty())
                 out.alike.push_back(std::move(alike));

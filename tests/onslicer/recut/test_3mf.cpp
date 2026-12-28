@@ -134,7 +134,7 @@ TEST_CASE("A sidecar below Auxiliaries survives two saves", "[recut_3mf][sidecar
         }
 }
 
-TEST_CASE("The centering shift is saved only for volumes with an input file", "[recut_3mf][frames]")
+TEST_CASE("The centering shift is saved, with an input file and without one", "[recut_3mf][frames]")
 {
     const bool   from_file = GENERATE(true, false);
     TempDir      dir;
@@ -145,10 +145,7 @@ TEST_CASE("The centering shift is saved only for volumes with an input file", "[
     REQUIRE(v.source.mesh_offset.norm() > 1.);
     REQUIRE(round_trip(dir, project.model, out));
     const ModelVolume &loaded = *out.objects.front()->volumes.front();
-    if (from_file)
-        CHECK((loaded.source.mesh_offset - v.source.mesh_offset).norm() < 1e-6);
-    else
-        CHECK(loaded.source.mesh_offset == Vec3d::Zero());
+    CHECK((loaded.source.mesh_offset - v.source.mesh_offset).norm() < 1e-6);
 }
 
 TEST_CASE("Parts of a split without a record lack their file, at the latest when the project is opened again", "[recut_3mf][old][split]")
@@ -237,10 +234,9 @@ TEST_CASE("Pieces loaded from a project file are found and refreshed in place", 
         CHECK(guids == volumes);
         CHECK(world < 1e-3);
         CHECK(mesh < 1e-3);
-        // Cut gives its pieces no input file, and the writer stores the shift only next to one. So the shift of a
-        // piece is lost on save and has to be read from the journal.
+        // Cut gives its pieces no input file. Their shift is saved all the same.
         CHECK(project.model.objects.front()->volumes.front()->source.input_file.empty());
-        CHECK(shift > 1.);
+        CHECK(shift < 1e-6);
     }
 
     enum Tier { WithGuid, NoGuid, NoGuidRenamed };
@@ -315,6 +311,59 @@ if (seen.size() == 1) // the first of two; both are put in at once
                 CHECK(dev < 2e-3);
             }
     }
+}
+
+// Import keeps the ids of the parts, so only the place tells that they are the older ones.
+TEST_CASE("Parts from an older project file follow when one of them only moved", "[recut_3mf][recipe][copies]")
+{
+    const bool same_id = GENERATE(true, false);
+    const bool cut     = GENERATE(false, true);
+    INFO("same id " << same_id << ", cut " << cut);
+    const indexed_triangle_set plate = box({ 0., 0., 0. }, { 40., 30., 10. });
+    const auto                 post  = [&](double x) { return plate + box({ x, 0., 0. }, { x + 12., 12., 25. }); };
+    TempDir                    dir;
+    Project                    project;
+    ModelObject *              object = project.import("part", { post(60.) });
+    if (cut) {
+        CR::CutCall call;
+        call.C          = plane_at(Vec3d(50., 10., 5.), rotation_to(Vec3d::UnitX()));
+        call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+        int op = -1;
+        project.cut(object, call, op);
+        REQUIRE(op == 0);
+    } else
+        project.split(object);
+    const auto stored = [&] { set_metadata(project.model, Key, CR::to_json(project.recipe.journal)); };
+    const auto plan   = [&](double x) { return CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", post(x) } }); };
+    stored();
+    Model older;
+    REQUIRE(round_trip(dir, project.model, older));
+
+    REQUIRE(CR::apply_refresh(project.model, project.recipe, plan(66.)).ok);
+    CHECK(plan(66.).has(CR::Reason::Unchanged));
+    const auto places = [](const Model &model) {
+        std::vector<Vec3d> out;
+        for (const ModelObject *o : model.objects)
+            for (const ModelVolume *v : o->volumes)
+                out.push_back(v->mesh().bounding_box().center() + v->get_offset());
+        return out;
+    };
+    const std::vector<Vec3d> want = places(project.model);
+    project.model.clear_objects();
+    for (const ModelObject *o : older.objects)
+        for (ModelVolume *v : project.model.add_object(*o)->volumes)
+            if (!same_id)
+                v->ensure_part_guid(true);
+
+    const CR::RefreshPlan late = plan(66.);
+    CHECK_FALSE(late.has(CR::Reason::Unchanged));
+    CHECK(late.can_apply());
+    CHECK(CR::apply_refresh(project.model, project.recipe, late).ok);
+    CHECK(plan(66.).has(CR::Reason::Unchanged));
+    const std::vector<Vec3d> is = places(project.model);
+    REQUIRE(is.size() == want.size());
+    for (size_t i = 0; i < is.size() && !cut; ++i) // each half of a cut is an object of its own, which stays where it is
+        CHECK((is[i] - want[i]).norm() < 1e-3);
 }
 
 TEST_CASE("Cut, save, load, refresh, save, load, refresh", "[recut_3mf][recipe]")

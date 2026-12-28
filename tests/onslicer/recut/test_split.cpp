@@ -336,6 +336,83 @@ TEST_CASE("The record of a reload is stored before a part changes, or nothing is
     CHECK(now.find(s.object->volumes.back()->part_guid()) != std::string::npos);
 }
 
+// Copied, then the file is reloaded, then the original is deleted and the copy pasted. It has the parts as they were, under
+// new ids, and is all that the project has of them.
+TEST_CASE("A copy from before a reload follows with the next one, also when a part only moved", "[recut][split][copies]")
+{
+    const bool grows = GENERATE(false, true); // one of the others gets a new shape, too
+    INFO("grows " << grows);
+    Split                                   s;
+    const double                            height = grows ? 24. : 20.;
+    const std::vector<indexed_triangle_set> want { block(height), ell(), moved(post(), Vec3d(0., 5., 0.)) };
+    Model                                   clipboard;
+    ModelObject *                           copied = clipboard.add_object(*s.object);
+    REQUIRE(s.apply(s.plan(all_of(want))).ok);
+    check_places(*s.object, want);
+    CHECK(s.plan(all_of(want)).has(Reason::Unchanged));
+
+    s.project.model.delete_object(s.object);
+    s.object = s.project.model.add_object(*copied);
+    for (ModelVolume *v : s.object->volumes)
+        v->ensure_part_guid(true);
+    const CR::RefreshPlan plan = s.plan(all_of(want));
+    CHECK_FALSE(plan.has(Reason::Unchanged));
+    CHECK(plan.can_apply());
+    CHECK(s.apply(plan).ok);
+    check_places(*s.object, want);
+    CHECK(s.plan(all_of(want)).has(Reason::Unchanged));
+}
+
+// The control: with this one the advice "copy again after the update" is true.
+TEST_CASE("A copy from after a reload is up to date and follows with the next one", "[recut][split][copies]")
+{
+    Split                                   s;
+    const std::vector<indexed_triangle_set> want { block(), ell(), moved(post(), Vec3d(0., 5., 0.)) }, later { block(), ell(), moved(post(), Vec3d(0., 8., 0.)) };
+    REQUIRE(s.apply(s.plan(all_of(want))).ok);
+    Model        clipboard;
+    ModelObject *copied = clipboard.add_object(*s.object);
+    s.project.model.delete_object(s.object);
+    s.object = s.project.model.add_object(*copied);
+    for (ModelVolume *v : s.object->volumes)
+        v->ensure_part_guid(true);
+    CHECK(s.plan(all_of(want)).has(Reason::Unchanged));
+    check_places(*s.object, want);
+    CHECK(s.apply(s.plan(all_of(later))).ok);
+    check_places(*s.object, later);
+}
+
+// "Replace with STL" moves the new part by the difference of the two places.
+TEST_CASE("The parts of a recorded split know their place in the file", "[recut][split]")
+{
+    Split                                   s;
+    const std::vector<indexed_triangle_set> want { block(), ell(), post() };
+    REQUIRE(s.parts.size() == want.size());
+    for (size_t i = 0; i < want.size(); ++i)
+        CHECK(same(CR::translated(s.parts[i]->mesh().its, s.parts[i]->source.mesh_offset), want[i]));
+}
+
+TEST_CASE("A part that was cut out during a reload and pasted after it follows with the next one", "[recut][split][copies]")
+{
+    // Known limit: when an older version of the program pasted it, nothing tells that it is that part. It is left where it is.
+    const bool noted = GENERATE(true, false);
+    INFO("noted " << noted);
+    Split                                   s;
+    const std::vector<indexed_triangle_set> old { block(), ell(), post() }, want { block(24.), ell(), moved(post(), Vec3d(0., 5., 0.)) };
+    Model                                   clipboard;
+    ModelObject *                           before = clipboard.add_object(*s.object);
+    s.object->delete_volume(2);
+    REQUIRE(s.apply(s.plan(all_of(want))).ok);
+    ModelVolume *pasted = s.object->add_volume(*before->volumes[2]);
+    copied(*before->volumes[2], *pasted, noted);
+    const CR::RefreshPlan plan = s.plan(all_of(want));
+    CHECK(plan.has(Reason::Unchanged) != noted);
+    if (noted) {
+        CHECK(plan.can_apply());
+        CHECK(s.apply(plan).ok);
+    }
+    check_places(*s.object, { want[0], want[1], noted ? want[2] : old[2] });
+}
+
 TEST_CASE("What happens when the bodies change", "[recut][split][bodies]")
 {
     SECTION("one is gone: a warning, and the part stays; when it is back it follows again") {

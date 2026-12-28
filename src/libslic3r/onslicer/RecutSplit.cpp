@@ -679,6 +679,9 @@ RecordResult record_split(Recipe &recipe, const ModelVolume &before, const std::
     journal.ops.back() = op;
     if (!has_room(journal))
         return { -1, false, { Reason::RecordFull } };
+    // Upstream leaves this empty for the parts of a split. A cut and a refresh write it.
+    for (size_t i = 0; i < pieces.size() && op.mode == Mode::Split; ++i)
+        pieces[i]->source.mesh_offset = op.outputs[i].gens.front().c;
     recipe             = std::move(next);
     return { index, op.mode != Mode::Unsupported, op.notes };
 }
