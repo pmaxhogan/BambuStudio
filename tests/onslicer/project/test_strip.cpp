@@ -642,6 +642,48 @@ TEST_CASE("A broken mesh is named", "[onslicer][strip][cli]")
     CHECK(result.json.value("error", "") == message);
 }
 
+TEST_CASE("Brim ears without all of their values are refused", "[onslicer][strip][cli]")
+{
+    const Folder      folder;
+    const std::string version = "brim_points_format_version=1\n", ear = "1.0 2.0 -5.0 5.0 0", old_ear = "1.0 2.0 -5.0 5.0";
+    const auto        project = [&](const std::string &ears) { return changed_project(folder, "p.3mf", { { "Metadata/brim_ear_points.txt", ears } }); };
+    const std::string mesh    = std::string(ONSLICER_SAMPLE_DIR) + "/bracket.stl", part = folder.stl("part.stl", block({ 0, 0, 0 }, { 40, 30, 20 }));
+    const std::vector<std::pair<std::string, int>> broken{
+        { version + "object_id=1|" + ear + "\nx object_id=4|\nobject_id=02|" + ear + "\nobject_id=12|" + ear + "\n", 3 },
+        { version + "object_id=1|", 2 },
+        { version + "object_id=1|" + ear + " \n", 2 },
+        { version + "object_id=1|" + ear + " 1.0 2.0 -5.0 5.0", 2 },
+        { version + "object_id=1|" + ear + "  " + ear, 2 },
+        { version + "object_id=1|" + old_ear, 2 },
+        { "object_id=1|" + ear, 1 },
+        { "object_id=1|" + old_ear + "\nobject_id=2|\n", 2 },
+        { "brim_points_format_version=0\nobject_id=1|" + ear, 2 },
+    };
+    for (const auto &[ears, line] : broken) {
+        const std::string path = project(ears), hash = sha256(read_file(path)), what = "has a brim ear without all of its values in line " + std::to_string(line) + ": Metadata/brim_ear_points.txt";
+        INFO(ears);
+        CHECK_THROWS_WITH(check_limits(ZipReader(path)), Catch::Contains(what));
+        const auto refused = [&](const std::vector<std::string> &args) {
+            const Run result = run(args, folder);
+            CHECK(result.code == 1);
+            CHECK(result.json.value("error", "").find(what) != std::string::npos);
+            return result.code == 1;
+        };
+        // The other calls only when this one is refused.
+        REQUIRE(refused({ "update", path, "--add", mesh, "--dry-run" }));
+        refused({ "update", path, "--mesh", part, "--dry-run" }); // with a cut
+        refused({ "update", path, "--mesh", part });
+        refused({ "strip", path });
+        refused({ "create", folder.file("new.3mf"), "--template", path, "--mesh", mesh });
+        CHECK_FALSE(boost::filesystem::exists(folder.file("new.3mf")));
+        CHECK(sha256(read_file(path)) == hash);
+    }
+    for (const std::string &ears : { std::string(), version, version + "object_id=1|" + ear + " " + ear + "\n", version + "object_id=1|" + ear + "\n\nno ears", "object_id=1|" + old_ear + " " + old_ear, "brim_points_format_version=0\nobject_id=1|" + old_ear }) {
+        INFO(ears);
+        CHECK_NOTHROW(check_limits(ZipReader(project(ears))));
+    }
+}
+
 TEST_CASE("Entries that are easily overlooked have the limits, too", "[onslicer][strip][cli]")
 {
     const Folder      folder;

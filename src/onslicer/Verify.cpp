@@ -12,6 +12,9 @@
 
 #include <boost/algorithm/string.hpp>
 
+#include <algorithm>
+#include <cstdlib>
+
 using namespace Slic3r;
 
 namespace Onslicer {
@@ -89,7 +92,7 @@ static size_t first_bad_byte(const std::string &text)
 }
 
 namespace {
-enum class Kind { Skipped, Other, Data, Xml, Model };
+enum class Kind { Skipped, Other, Data, Xml, Model, Ears };
 }
 
 static Kind kind_of(const std::string &entry)
@@ -110,6 +113,8 @@ static Kind kind_of(const std::string &entry)
             return Kind::Data;
     if (ends_with(name, ".gcode") || ends_with(name, ".png"))
         return Kind::Skipped;
+    if (name == "metadata/brim_ear_points.txt")
+        return Kind::Ears;
     return ends_with(name, ".xml") || name == "metadata/model_settings.config" ? Kind::Xml : ends_with(name, ".config") || ends_with(name, ".json") ? Kind::Data : Kind::Other;
 }
 
@@ -126,8 +131,34 @@ static size_t checked_size(const ZipReader &project, size_t index, unsigned long
     return size;
 }
 
+// The first line, from 1, with a brim ear that lacks some of its values. An ear has 5 of them, or 4 without a version in the
+// first line, and there is one space between two values.
+static size_t broken_ear(const std::string &text)
+{
+    static const std::string Version = "brim_points_format_version=";
+    size_t                   columns = 4, number = 0;
+    for (size_t begin = 0; begin < text.size(); ++number) {
+        const size_t      end  = std::min(text.find('\n', begin), text.size());
+        const std::string line = text.substr(begin, end - begin);
+        begin                  = end + 1;
+        if (number == 0 && line.find(Version) != std::string::npos) {
+            const long version = std::strtol(line.c_str() + Version.size(), nullptr, 10);
+            if (version != 0 && version != 1)
+                return 0; // another form
+            columns = version == 1 ? 5 : 4;
+        } else if (const size_t bar = line.rfind('|'); bar != std::string::npos && size_t(std::count(line.begin() + long(bar), line.end(), ' ') + 1) % columns != 0)
+            return number + 1;
+    }
+    return 0;
+}
+
 static void check_text(const ZipReader &project, size_t index, Kind kind, const std::string &text)
 {
+    if (kind == Kind::Ears) {
+        if (const size_t line = broken_ear(text); line > 0)
+            refuse(project, index, "has a brim ear without all of its values in line " + std::to_string(line));
+        return;
+    }
     if (kind == Kind::Skipped || kind == Kind::Other)
         return;
     const size_t begin = text.find_first_not_of(" \t\r\n", text.compare(0, 3, "\xef\xbb\xbf") == 0 ? 3 : 0);
@@ -181,7 +212,7 @@ void check_limits(const ZipReader &project)
     if (bytes > MaxDataBytes)
         throw Error("all project data together is too long" + over(bytes, MaxDataBytes, " bytes"));
     for (size_t i = 0; i < project.names().size(); ++i) // by their number, as an entry can be there twice
-        if (const Kind kind = kind_of(project.names()[i]); kind == Kind::Data || kind == Kind::Xml || kind == Kind::Model)
+        if (const Kind kind = kind_of(project.names()[i]); kind != Kind::Skipped && kind != Kind::Other)
             read_checked(project, i, kind);
 }
 
