@@ -477,6 +477,22 @@ struct Stored
                 out.insert(f.path().filename().string());
         return out;
     }
+    // All of the project that an update can change, with the ids, as a text to compare.
+    std::string look()
+    {
+        Model &     model = p.project.model;
+        std::string text  = CR::read_link_file(model).value_or("none");
+        for (const auto &[key, value] : model.model_info->metadata_items)
+            text += "\n" + key + " " + value;
+        for (const ModelObject *o : model.objects) {
+            text += "\n" + o->name + " " + std::to_string(o->id().id);
+            for (const ModelVolume *v : o->volumes)
+                text += "\n  " + v->name + " " + std::to_string(v->id().id) + " " + std::to_string(size_t(v->mesh_ptr())) + " " + v->part_guid();
+        }
+        for (const char *file : { "l_a.stl", "l_b.stl" })
+            text += "\n" + CR::mesh_fingerprint(aux + "/" + CR::LinkSources + "/" + file).dump();
+        return text;
+    }
     indexed_triangle_set kept(const std::string &link) const { return CR::read_source((boost::filesystem::path(aux) / CR::LinkSources / (link + ".stl")).string()).value(); }
     void                 check(double x) const
     {
@@ -556,19 +572,7 @@ TEST_CASE("An update that stops after the first part is taken back as a whole", 
     Model &    model = s.p.project.model;
     s.p.cut(model.objects[0], 30.); // both are cut
     s.store();
-    const auto look  = [&] {
-        std::string text = CR::read_link_file(model).value_or("none");
-        for (const auto &[key, value] : model.model_info->metadata_items)
-            text += "\n" + key + " " + value;
-        for (const ModelObject *o : model.objects) {
-            text += "\n" + o->name + " " + std::to_string(o->id().id);
-            for (const ModelVolume *v : o->volumes)
-                text += "\n  " + v->name + " " + std::to_string(v->id().id) + " " + std::to_string(size_t(v->mesh_ptr())) + " " + v->part_guid();
-        }
-        for (const char *file : { "l_a.stl", "l_b.stl" })
-            text += "\n" + CR::mesh_fingerprint(s.aux + "/" + CR::LinkSources + "/" + file).dump();
-        return text;
-    };
+    const auto look  = [&s] { return s.look(); };
     const Model       kept(model);
     const auto        state  = CR::project_state(model);
     const std::string before = look();
@@ -639,6 +643,65 @@ TEST_CASE("A new link is not written over link data that cannot be read", "[recu
     REQUIRE(json::parse(links)["links"].size() == 3);
     CHECK(json::parse(links)["links"][0] == json::parse(right)["links"][0]);
     CHECK(json::parse(links)["links"][1] == json::parse(right)["links"][1]);
+}
+
+TEST_CASE("An update with link data that cannot be read changes no part", "[recut][links][store]")
+{
+    Stored            s;
+    Model &           model = s.p.project.model;
+    const std::string right = CR::read_link_file(model).value();
+    std::string       bad;
+    bool              opened = true; // else the program stops before the first step below
+    SECTION("damaged") { bad = right.substr(0, right.size() / 2); }
+    SECTION("nested too deep")
+    {
+        const size_t many = size_t(CR::MaxJsonDepth) + 1;
+        bad               = "{\"x\":" + std::string(many, '[') + std::string(many, ']') + "," + right.substr(right.find('{') + 1);
+        REQUIRE(json::parse(bad)["links"].size() == 2); // apart from the depth it is right
+    }
+    SECTION("too long")
+    {
+        bad    = right + std::string(CR::MaxJsonBytes, ' ');
+        opened = false;
+    }
+    REQUIRE(CR::write_link_file(model, bad));
+    const std::string before = s.look();
+    const auto        stored = s.files(CR::LinkSources), solids = s.files(".recut");
+
+    // The steps of the program. Where it stops after the first one, the others must not change anything either.
+    std::string links, error;
+    CHECK(CR::read_links(model, links, error) == opened);
+    CHECK(error == (opened ? "" : "The link data of this project cannot be read."));
+    REQUIRE(CR::load_recipe(model, s.p.project.recipe) == CR::LoadStatus::Loaded);
+    CR::Recipe &                      recipe = s.p.project.recipe;
+    const CR::Journal                 known  = recipe.journal;
+    const std::string                 had    = links;
+    const std::vector<CR::LinkUpdate> updates { { "l_a", s.write("a", block(44.)), entry("l_a", "a.stl", "m9").dump() }, { "l_b", s.write("b", block(44.)), "" } };
+    CHECK(CR::record_link_splits(model, recipe, links, updates, s.aux).empty());
+    std::vector<CR::LinkPlan> plans = CR::plan_links(model, recipe, links, updates, {}, [](const std::string &path) { return CR::read_source(path); }, s.aux);
+    CHECK_FALSE(CR::changes_model(plans));
+    CHECK_FALSE(CR::stores_recipe(plans, known, recipe.journal));
+    std::set<ObjectID> changed;
+    const auto         results = CR::apply_links(model, recipe, links, std::move(plans), changed, s.aux);
+    REQUIRE(results.size() == 2);
+    for (const CR::LinkResult &r : results) {
+        CHECK(r.status == LinkStatus::NotFound);
+        CHECK(r.parts + r.pieces == 0);
+    }
+    CHECK(changed.empty());
+    CHECK(links == had); // so the program does not write the file
+
+    CHECK(s.look() == before);
+    CHECK(s.files(CR::LinkSources) == stored);
+    CHECK(s.files(".recut") == solids);
+    boost::nowide::ifstream file((boost::filesystem::path(s.aux) / "Onshape" / "link.json").string(), std::ios::binary);
+    const bool              same_file = std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>()) == bad;
+    CHECK(same_file);
+    // Once it can be read again, the update is a normal one.
+    file.close();
+    REQUIRE(CR::write_link_file(model, right));
+    s.update(44.);
+    s.check(44.);
 }
 
 TEST_CASE("The first link of a project gives it an id", "[recut][links][store]")
