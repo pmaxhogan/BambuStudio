@@ -374,8 +374,10 @@ bool starts(const fs::path &app, std::string &error)
 {
 #ifdef __APPLE__
     ChildProcess verify;
-    if (!verify.start({ "/usr/bin/codesign", "--verify", "--deep", path_to_utf8(app) }, error))
+    if (!verify.start({ "/usr/bin/codesign", "--verify", "--deep", path_to_utf8(app) }, error)) {
+        error = "the new version could not be checked (" + error + ")";
         return false;
+    }
     if (verify.wait(300.).value_or(-1) != 0) {
         verify.kill();
         error = "the new version is damaged";
