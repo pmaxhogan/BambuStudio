@@ -101,3 +101,51 @@ TEST_CASE("Only what an exchange leaves shows that there was an update", "[updat
     CHECK(was_updated(app, 7));
     CHECK_FALSE(was_updated(temp.path / "App2", 7)); // it is the folder of the other copy
 }
+
+TEST_CASE("An update that does not get ready keeps the version from before", "[update][prepare]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", state = state_folder(app), kept = state / "new" / "App";
+    std::string    error;
+    fs::create_directories(file_list_in(app).parent_path());
+    write_file(app / HELPER_PLACE, "program");
+    REQUIRE(write_file_list(app, error));
+    REQUIRE(prepare_state_folder(state, error));
+    claim_state_folder(app);
+    write_file(kept / "who", "the version before");
+    remember_previous(app, build_number() + 1);
+    REQUIRE(plan_to_go_back(app, build_number()));
+
+    boost::asio::io_context        io;
+    boost::asio::ip::tcp::acceptor silent(io, { boost::asio::ip::address_v4::loopback(), 0 });
+    const std::string              address = "http://127.0.0.1:" + std::to_string(silent.local_endpoint().port()) + "/", nobody = "http://127.0.0.1:1/";
+    const auto                     prepare = [&](const std::string &from, const Progress &progress) {
+        return prepare_update({ from + "m.json", from, true }, { build_number() + 2, "1", "t", "", "", "", from + "p.zip", 1, "" }, app, progress, error);
+    };
+    SECTION("the download fails") { CHECK_FALSE(prepare(nobody, {})); }
+    SECTION("the user stops it") { CHECK_FALSE(prepare(address, [](uint64_t, uint64_t) { return false; })); }
+    SECTION("something unexpected") { CHECK_THROWS_AS(prepare(address, [](uint64_t, uint64_t) -> bool { throw NoStdException(); }), NoStdException); }
+    CHECK(read_file(kept / "who") == "the version before");
+    const std::optional<SwapPlan> back = plan_to_go_back(app, build_number());
+    REQUIRE(back);
+    CHECK(back->build == build_number() + 1);
+    CHECK(back->fresh == kept);
+    CHECK_FALSE(fs::exists(state / "next"));
+    CHECK_FALSE(fs::exists(state / "package.zip"));
+}
+
+TEST_CASE("A count of the sessions that cannot be read does not remove the version from before", "[update][prepare][sessions]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", state = state_folder(app);
+    std::string    error;
+    REQUIRE(prepare_state_folder(state, error));
+    write_file(state / "new" / "App" / "who", "the version before");
+    CHECK(session_lasted(app, 2)); // no count: nothing is kept for it
+    write_file(state / "previous.txt", "");
+    CHECK_FALSE(session_lasted(app, 2));
+    write_file(state / "previous.txt", "1 0");
+    CHECK_FALSE(session_lasted(app, 2));
+    write_file(state / "previous.txt", "1 0 1\n");
+    CHECK(session_lasted(app, 2));
+}
