@@ -30,10 +30,8 @@ template<class Json = nlohmann::json> Json parse_json(const std::string &text)
                 quoted = false;
         } else if (c == '"')
             quoted = true;
-        else if (c == ']' || c == '}')
-            --depth;
-        else if ((c == '[' || c == '{') && ++depth > MaxJsonDepth)
-            return Json(Json::value_t::discarded);
+        else if (((c == ']' || c == '}') && --depth < 0) || ((c == '[' || c == '{') && ++depth > MaxJsonDepth))
+            return Json(Json::value_t::discarded); // also one that closes more than it opened
     }
     return Json::parse(text, nullptr, false);
 }

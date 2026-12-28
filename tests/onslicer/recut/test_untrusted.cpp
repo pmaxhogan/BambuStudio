@@ -173,6 +173,36 @@ TEST_CASE("link.json names mesh files in one folder only", "[untrusted][files][l
     }
 }
 
+namespace {
+// Stands for a reader that goes by the limits alone: it takes each text that gets to it.
+struct GetsThrough
+{
+    enum class value_t { discarded };
+    bool yes { false };
+    explicit GetsThrough(value_t) {}
+    static GetsThrough parse(const std::string &, std::nullptr_t, bool)
+    {
+        GetsThrough out(value_t::discarded);
+        out.yes = true;
+        return out;
+    }
+};
+}
+
+TEST_CASE("The limits of JSON hold for a text that closes more than it opened", "[untrusted][json]")
+{
+    const auto        passes = [](const std::string &text) { return CR::parse_json<GetsThrough>(text).yes; };
+    const std::string deep   = nested("[", "", "]", CR::MaxJsonDepth + 1);
+    CHECK(passes("{}"));
+    CHECK(passes(nested("[", "", "]", CR::MaxJsonDepth)));
+    CHECK(passes("[\"]]]]\"]")); // in a text they close nothing
+    CHECK_FALSE(passes(deep));
+    CHECK_FALSE(passes("{}]"));
+    CHECK_FALSE(passes("}"));
+    CHECK_FALSE(passes("{}" + std::string(1000, ']') + deep));
+    CHECK_FALSE(passes("[]" + std::string(1000, '}') + "{}"));
+}
+
 TEST_CASE("JSON that is nested without end is refused", "[untrusted][json]")
 {
     CHECK(CR::parse_json(nested("[", "", "]", CR::MaxJsonDepth)).is_array());
