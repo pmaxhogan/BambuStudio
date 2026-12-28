@@ -526,6 +526,41 @@ TEST_CASE("Settings are taken over with the list of seen ones or not at all", "[
     }
 }
 
+#ifndef _WIN32
+TEST_CASE("Nothing is taken over when the system cannot say whether a file is there", "[settings]")
+{
+    TempRoot              root;
+    const SettingsFolders folders = folders_in(root);
+    const fs::path        own = folders.own / "BambuStudio.conf", list = folders.own / "onslicer" / "stock-settings-seen.json";
+    write(folders.stock / "BambuStudio.conf", R"({"app": {"units": "1"}})");
+    // A link to itself: nobody can say what is there, but a new file could take its place.
+    const auto unclear = [](const fs::path &file) {
+        fs::remove(file);
+        fs::create_symlink(file, file);
+        boost::system::error_code ec;
+        REQUIRE(fs::status(file, ec).type() == fs::status_error);
+    };
+    write(own, R"({"app": {"units": "0"}})");
+    write(list, "{}");
+    const std::string mine = read(own);
+
+    SECTION("the list")
+    {
+        unclear(list);
+        CHECK_FALSE(import_settings_file(folders));
+        CHECK(read(own) == mine);
+        CHECK(fs::is_symlink(fs::symlink_status(list)));
+    }
+    SECTION("the fork's own settings")
+    {
+        unclear(own);
+        CHECK_FALSE(import_settings_file(folders));
+        CHECK(fs::is_symlink(fs::symlink_status(own)));
+        CHECK(read(list) == "{}");
+    }
+}
+#endif
+
 TEST_CASE("Settings that belong to one app are never imported", "[settings]")
 {
     std::map<std::string, std::string> seen;

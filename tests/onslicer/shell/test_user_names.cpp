@@ -73,8 +73,10 @@ static fs::path engine_in(const std::string &folder)
         const fs::path unfinished = copy.parent_path() / fs::unique_path("%%%%-%%%%.new");
         fs::create_directories(copy.parent_path());
         fs::copy_file(engine, unfinished);
+        boost::system::error_code ec;
         if (!fs::exists(copy)) // another run may have made it, and started it
-            fs::rename(unfinished, copy);
+            fs::rename(unfinished, copy, ec);
+        REQUIRE(fs::exists(copy)); // whoever made it
     }
     // What this run or one that was stopped did not finish. Nothing ever starts these files.
     std::vector<fs::path> unfinished;

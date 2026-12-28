@@ -277,11 +277,15 @@ bool import_settings_file(const SettingsFolders &folders)
     json stock, own = json::object(), seen_json;
     if (!read_json(folders.stock / CONF_NAME, stock, AfterJson::Checksum))
         return false;
-    if (fs::exists(own_file, ec) && !read_json(own_file, own, AfterJson::Checksum))
+    // status() and not exists(), which also says no when the system cannot tell. Then nothing is taken over this time.
+    if (fs::status(own_file, ec).type() != fs::file_not_found && !read_json(own_file, own, AfterJson::Checksum))
         return false;
 
     std::map<std::string, std::string> seen;
-    if (!read_json(seen_file, seen_json, AfterJson::Nothing) && fs::exists(seen_file, ec)) {
+    const fs::file_type                list = fs::status(seen_file, ec).type();
+    if (list == fs::status_error)
+        return false;
+    if (list != fs::file_not_found && !read_json(seen_file, seen_json, AfterJson::Nothing)) {
         // It is not known which settings are new, and the fork's own values must not be lost. So nothing is taken over, and
         // the next start compares with the settings of today. What was changed in the stock app before is never taken over.
         json not_used = own;
