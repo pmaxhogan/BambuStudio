@@ -240,7 +240,14 @@ bool restore_project_state(Model &model, const ProjectState *state)
         model.model_info->metadata_items[MetadataKey] = *to.record;
     } else if (model.model_info)
         model.model_info->metadata_items.erase(MetadataKey);
-    if (to.links_known && read_link_file(model) != to.links)
+    if (!to.links_known)
+        return false;
+    // As for every writer: what cannot be read is not replaced.
+    bool                             readable = false;
+    const std::optional<std::string> links    = read_link_file(model, &readable);
+    if (!readable)
+        return false;
+    if (links != to.links)
         ok = write_link_file(model, to.links) && ok;
     return ok;
 }

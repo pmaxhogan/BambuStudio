@@ -36,7 +36,7 @@ struct ProjectState
 // Null when there is nothing of all this. States share everything that did not change in between.
 std::shared_ptr<const ProjectState> project_state(Model &model);
 // Null for a project without any. False when a file could not be written, or when the state is not known as a whole. What
-// is not known of it stays as it is now.
+// is not known of it stays as it is now, and so does a link.json that cannot be read now: false, too.
 bool   restore_project_state(Model &model, const ProjectState *state);
 
 // After undo or redo: is what is on a plate still what it was sliced from? `sliced` is the copy of the model

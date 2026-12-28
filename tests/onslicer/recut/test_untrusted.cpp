@@ -286,6 +286,17 @@ TEST_CASE("Link data that is far too long is not read, and not lost", "[untruste
     REQUIRE(state);
     CHECK_FALSE(CR::restore_project_state(p.model, state.get()));
     CHECK(fs::file_size(fs::path(p.aux) / "Onshape" / "link.json") == links.size());
+    // Undo to a step whose links are known, and to one without any: what cannot be read is not replaced.
+    CR::ProjectState good = *state;
+    good.links_known      = true;
+    good.links            = "{\"schema\":\"" + std::string(CR::LinkSchema) + "\",\"links\":[]}";
+    CHECK_FALSE(CR::restore_project_state(p.model, &good));
+    CHECK(fs::file_size(fs::path(p.aux) / "Onshape" / "link.json") == links.size());
+    good.links.reset();
+    CHECK_FALSE(CR::restore_project_state(p.model, &good));
+    CHECK_FALSE(CR::restore_project_state(p.model, nullptr));
+    REQUIRE(fs::exists(fs::path(p.aux) / "Onshape" / "link.json"));
+    CHECK(fs::file_size(fs::path(p.aux) / "Onshape" / "link.json") == links.size());
 }
 
 TEST_CASE("Everything that the fork wrote can be taken out of a project", "[untrusted][own]")
