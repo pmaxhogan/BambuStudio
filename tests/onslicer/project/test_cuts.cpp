@@ -7,8 +7,11 @@
 #include "onslicer/Inspect.hpp"
 #include "onslicer/LinkData.hpp"
 #include "onslicer/Update.hpp"
+#include "onslicer/Zip.hpp"
 
 #include "libslic3r/onslicer/RecutLinks.hpp"
+
+#include <chrono>
 
 using namespace Fixtures;
 
@@ -1347,6 +1350,23 @@ TEST_CASE("Connectors that no longer fit are removed", "[onslicer][cuts]")
             cut.model.objects[o]->brim_points.emplace_back(Vec3f(1.f, 2.f, 10.f * float(v)), 5.f, v);
     const std::string project = save(cut.model, folder.file("p.3mf"));
     const size_t      objects = cut.model.objects.size();
+    // Ears that name a part far behind the last one. They cost no time, and their number follows the parts that go.
+    const size_t odd = type == CutConnectorType::Plug ? 5 : 0;
+    if (odd > 0) {
+        const std::string entry = "Metadata/brim_ear_points.txt", plain = folder.file("plain.3mf");
+        boost::filesystem::rename(project, plain);
+        const ZipReader zip(plain);
+        std::string     ears = zip.read(entry);
+        const size_t    line = ears.find("object_id=1|");
+        REQUIRE(line != std::string::npos);
+        std::string more;
+        for (size_t i = 0; i < odd; ++i)
+            more += " 1.000000 2.000000 3.000000 5.000000 2000000000";
+        ears.insert(std::min(ears.find('\n', line), ears.size()), more);
+        ZipChanges changes;
+        changes.replace[entry] = ears;
+        rewrite_zip(zip, project, changes);
+    }
 
     const auto   narrow = RT::box({ 0., 0., 0. }, { 60., 30., 20. }), narrower = RT::box({ 0., 14., 0. }, { 60., 30., 20. });
     int          left   = 3; // parts of a piece: the solid and two connectors
@@ -1372,7 +1392,9 @@ TEST_CASE("Connectors that no longer fit are removed", "[onslicer][cuts]")
                     wanted.push_back(RT::mapped_vertices(v->mesh().its, o->instances.front()->get_matrix() * v->get_matrix()));
         }
 
+        const auto began  = std::chrono::steady_clock::now();
         const Json result = update(project, options);
+        CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count() < 8.);
         INFO(result.dump(1));
         REQUIRE(result["status"] == "written");
         CHECK(result["level"] == "warn");
@@ -1390,9 +1412,9 @@ TEST_CASE("Connectors that no longer fit are removed", "[onslicer][cuts]")
                 CHECK(text.objects()[o].connectors.size() == size_t(left - 1));
                 const ConfigOption *own = solid_of(is, o).config.option("extruder"), *all = now.config.option("extruder");
                 CHECK((own ? own : all)->getInt() == 2);
-                CHECK(now.brim_points.size() == size_t(left));
-                for (const BrimPoint &ear : now.brim_points)
-                    CHECK(ear.volume_idx < left);
+                CHECK(now.brim_points.size() == size_t(left) + (o == 0 ? odd : 0));
+                for (size_t ear = 0; ear < now.brim_points.size(); ++ear)
+                    CHECK((ear < size_t(left) ? now.brim_points[ear].volume_idx < left : now.brim_points[ear].volume_idx == 2000000000 - (3 - left)));
                 if (const XmlElement *assemble = text.config().child("assemble"))
                     for (const XmlElement *item : assemble->all("assemble_item"))
                         if (item->attribute("volume_id") && item->value("object_id") == std::to_string(text.objects()[o].id))

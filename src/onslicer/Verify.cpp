@@ -61,6 +61,26 @@ struct WithinJsonLimits
     }
 };
 
+// The limits can only be seen in a text whose letters are the bytes. So this one is UTF-8, and does not say that it is not.
+static bool is_utf8_data(const std::string &text)
+{
+    constexpr const char *Space = " \t\r\n";
+    const size_t          begin = text.find_first_not_of(Space, text.compare(0, 3, "\xef\xbb\xbf") == 0 ? 3 : 0);
+    if (begin == std::string::npos)
+        return true;
+    // Every text of XML or JSON starts with a plain letter, and no letter in it is a zero.
+    if (const auto letter = static_cast<unsigned char>(text[begin]); letter < ' ' || letter > '~' || text.substr(0, 4).find('\0') != std::string::npos)
+        return false;
+    if (text.compare(begin, 5, "<?xml") != 0)
+        return true;
+    const std::string head = text.substr(begin, text.find("?>", begin) - begin);
+    const size_t      name = head.find("encoding");
+    if (name == std::string::npos)
+        return true;
+    const size_t quote = head.find_first_not_of(" \t\r\n=", name + 8);
+    return quote != std::string::npos && boost::algorithm::iequals(head.substr(quote + 1, head.find(head[quote], quote + 1) - quote - 1), "utf-8");
+}
+
 void check_limits(const ZipReader &project)
 {
     using namespace boost::algorithm;
@@ -71,6 +91,9 @@ void check_limits(const ZipReader &project)
         if (!starts_with(name, "metadata/") || (!settings && (ends_with(name, ".gcode") || ends_with(name, ".png"))))
             continue;
         const std::string text  = project.read(i);
+        const bool        data  = settings || ends_with(name, ".config") || ends_with(name, ".xml") || ends_with(name, ".json") || ends_with(name, ".rels");
+        if (data && !is_utf8_data(text))
+            throw Error("the project data is in an encoding that this tool does not read: " + project.names()[i]);
         const size_t      begin = text.find_first_not_of(" \t\r\n\xef\xbb\xbf");
         if (begin != std::string::npos && !(text[begin] == '<' ? is_within_xml_limits(text) : (text[begin] != '{' && text[begin] != '[') || Recut::parse_json<WithinJsonLimits>(text).yes))
             throw Error("the project data is too long or nested too deeply: " + project.names()[i]);

@@ -45,15 +45,16 @@ static void append_utf8(std::string &out, unsigned long c)
 
 std::string xml_unescape(std::string_view text)
 {
-    std::string out;
+    constexpr size_t MaxEntity = 40; // a look at all of the rest for each & would take very long
+    std::string      out;
     out.reserve(text.size());
     for (size_t i = 0; i < text.size();) {
-        const size_t semicolon = text[i] == '&' ? text.find(';', i) : std::string_view::npos;
-        if (semicolon == std::string_view::npos) {
+        const size_t length = text[i] == '&' ? text.substr(i, MaxEntity).find(';') : std::string_view::npos;
+        if (length == std::string_view::npos) {
             out += text[i++];
             continue;
         }
-        const std::string_view entity = text.substr(i + 1, semicolon - i - 1);
+        const std::string_view entity = text.substr(i + 1, length - 1);
         if (entity == "amp")
             out += '&';
         else if (entity == "lt")
@@ -72,7 +73,7 @@ std::string xml_unescape(std::string_view text)
             out += text[i++]; // not an entity, keep it as it is
             continue;
         }
-        i = semicolon + 1;
+        i += length + 1;
     }
     return out;
 }
@@ -260,7 +261,7 @@ bool is_within_xml_limits(std::string_view text)
         else if (rest == "<![CDATA[")
             at = past("]]>", at);
         else if (rest.substr(0, 2) == "<?")
-            at = past("?>", at);
+            at = past("?>", at + 2);
         else if (rest.substr(0, 2) == "<!")
             return false; // a DOCTYPE, which no project has. What is in it follows other rules
         else if (rest.substr(0, 2) == "</") {

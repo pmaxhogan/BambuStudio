@@ -1,6 +1,7 @@
 #include "Paint.hpp"
 
 #include "libslic3r/Model.hpp"
+#include "libslic3r/onslicer/PaintLimits.hpp"
 
 using namespace Slic3r;
 
@@ -24,6 +25,8 @@ std::string mesh_to_xml_with_paint(const indexed_triangle_set &its, const Mesh &
                 layers()[layer]->set_triangle_from_string(int(i), old_paint[i][layer]);
         layers()[layer]->shrink_to_fit();
     }
+    if (!Recut::is_paint_within_limits(*volume))
+        throw Error("the paint of a part is split too deeply; remove it in the project, or update with --set paint=drop");
     if (!volume->set_mesh_keep_paint(TriangleMesh(its)))
         throw Error("cannot move the paint to the new mesh");
 

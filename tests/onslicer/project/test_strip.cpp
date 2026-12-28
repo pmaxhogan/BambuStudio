@@ -318,6 +318,62 @@ TEST_CASE("Project data that is too long is refused", "[onslicer][strip][cli]")
         CHECK(run({ "create", folder.file("created.3mf"), "--template", project, "--mesh", stl }, folder).code == 1);
 }
 
+// Each letter in so many bytes, the letter itself first or last.
+static std::string wide(const std::string &text, size_t bytes, bool first)
+{
+    std::string out;
+    for (const char c : text) {
+        std::string letter(bytes, '\0');
+        letter[first ? 0 : bytes - 1] = c;
+        out += letter;
+    }
+    return out;
+}
+
+TEST_CASE("Project data in an encoding that the tool does not read is refused", "[onslicer][strip][cli]")
+{
+    const std::string xml = "<a></a>", mark32(2, '\0');
+    const auto        named = [&xml](const std::string &encoding) { return "<?xml version=\"1.0\" encoding=" + encoding + "?>\n" + xml; };
+    const auto [form, text] = GENERATE_REF(table<std::string, std::string>({
+        { "UTF-16, low byte first", "\xff\xfe" + wide(xml, 2, true) },
+        { "UTF-16, high byte first", "\xfe\xff" + wide(xml, 2, false) },
+        { "UTF-16, low byte first, no mark", wide(xml, 2, true) },
+        { "UTF-16, high byte first, no mark", wide(xml, 2, false) },
+        { "UTF-16 after a space", wide(" " + xml, 2, true) },
+        { "UTF-32, low byte first", "\xff\xfe" + mark32 + wide(xml, 4, true) },
+        { "UTF-32, high byte first", mark32 + "\xfe\xff" + wide(xml, 4, false) },
+        { "UTF-32, low byte first, no mark", wide(xml, 4, true) },
+        { "UTF-32, high byte first, no mark", wide(xml, 4, false) },
+        { "a mark that is not known", "\x84\x31\x95\x33" + xml },
+        { "UTF-16 by name", named("\"UTF-16\"") },
+        { "Latin by name", named("\"ISO-8859-1\"") },
+        { "a code page by name", named("'windows-1252'") },
+        { "by name, after the mark of UTF-8", "\xef\xbb\xbf" + named(" = \"UTF-16\"") },
+        { "no name", named("") },
+    }));
+    const std::string entry = GENERATE("Metadata/layer_config_ranges.xml", "Metadata/slice_info.config", "Metadata/PROCESS_settings_1");
+    const Folder      folder;
+    const std::string project = changed_project(folder, "p.3mf", { { entry, text } }), hash = sha256(read_file(project));
+    INFO(form << "\n" << entry);
+    CHECK_THROWS_WITH(check_limits(ZipReader(project)), Catch::Contains("encoding") && Catch::Contains(entry));
+    const Run result = run({ "update", project, "--add", std::string(ONSLICER_SAMPLE_DIR) + "/bracket.stl" }, folder);
+    CHECK(result.code == 1);
+    CHECK(result.json.value("error", "").find("encoding") != std::string::npos);
+    CHECK(sha256(read_file(project)) == hash);
+}
+
+TEST_CASE("Project data in UTF-8 is read with and without a mark", "[onslicer][strip][cli]")
+{
+    const Folder      folder;
+    const std::string mark = GENERATE(as<std::string>(), "", "\xef\xbb\xbf"), xml = "<objects></objects>";
+    const std::string text = GENERATE_COPY(as<std::string>(), xml, "\n" + xml, "<?xml version=\"1.0\"?>\n" + xml, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + xml, "<?xml version='1.0' encoding = 'utf-8' ?>" + xml);
+    INFO(mark.size() << "\n" << text);
+    // A picture and a text have an encoding of their own.
+    const std::string project = changed_project(folder, "p.3mf", { { "Metadata/layer_config_ranges.xml", mark + text }, { "Metadata/empty.xml", mark }, { "Metadata/picture.jpg", std::string("\xff\xd8\xff\0\0", 5) }, { "Metadata/notes.txt", "\xe4" } });
+    CHECK_NOTHROW(check_limits(ZipReader(project)));
+    CHECK(run({ "strip", project }, folder).code == 0);
+}
+
 TEST_CASE("The parts of a project that the tool reads itself have a limit, too", "[onslicer][strip][cli]")
 {
     const Folder      folder;
@@ -339,8 +395,9 @@ TEST_CASE("The levels of XML are counted without parsing it", "[onslicer][strip]
     CHECK(levels("<a>", "</a>"));
     CHECK_FALSE(levels("<a>", "</a>", 65));
     // What looks like an end, or like an element without content, and is none.
-    for (const char *open : { "<a b=\"/>\">", "<a b='</a>'>", "<a b = '\"/>' >", "<a\">", "<a'/ >", "<a b\"='/'>", "<a><!--</a>-->", "<a><![CDATA[</a>]]>", "<a><?x </a>?>", "\n<a\n>" }) {
+    for (const char *open : { "<a b=\"/>\">", "<a b='</a>'>", "<a b = '\"/>' >", "<a\">", "<a'/ >", "<a b\"='/'>", "<a><!--</a>-->", "<a><![CDATA[</a>]]>", "<a><?x </a>?>", "<a><?></a>?>", "\n<a\n>" }) {
         INFO(open);
+        CHECK(levels(open, "</a>"));
         CHECK_FALSE(levels(open, "</a>", 65));
     }
     // These have no levels.

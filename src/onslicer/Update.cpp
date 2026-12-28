@@ -1744,6 +1744,10 @@ private:
         boost::split(lines, text, boost::is_any_of("\n"));
         const size_t      columns = text.find("brim_points_format_version=1") == 0 ? 5 : 4;
         const std::string start   = "object_id=" + std::to_string(position + 1) + "|";
+        std::set<int>     dropped; // the number of a part in the file can be any
+        for (const DroppedConnector &d : m_cuts.dropped)
+            if (d.object == position)
+                dropped.insert(int(d.part));
         for (std::string &line : lines) {
             if (line.rfind(start, 0) != 0)
                 continue;
@@ -1754,10 +1758,8 @@ private:
             for (size_t i = 0; i + columns <= values.size(); i += columns) {
                 const int volume = columns == 5 ? std::atoi(values[i + 4].c_str()) : -1;
                 Vec3d     by     = Vec3d::Zero();
-                int       gone   = 0;
-                for (int p = 0; p < volume; ++p)
-                    gone += is_dropped(position, size_t(p));
-                if (volume >= 0 && is_dropped(position, size_t(volume)))
+                const int gone   = int(std::distance(dropped.begin(), dropped.lower_bound(volume)));
+                if (dropped.count(volume) > 0)
                     continue;
                 if (gone > 0)
                     values[i + 4] = std::to_string(volume - gone);

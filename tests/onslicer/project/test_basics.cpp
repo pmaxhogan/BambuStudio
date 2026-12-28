@@ -6,6 +6,7 @@
 #include "onslicer/Verify.hpp"
 #include "onslicer/Xml.hpp"
 
+#include <chrono>
 
 using namespace Fixtures;
 
@@ -24,6 +25,17 @@ TEST_CASE("XML keeps byte positions", "[onslicer][xml]")
     CHECK(Onslicer::xml_unescape(Onslicer::xml_escape("<a & \"b\" 'c'>\n")) == "<a & \"b\" 'c'>\n");
     for (const char *broken : { "", "<a>", "<a></b>", "<a b=\"></a>", "<a b=1/>" })
         CHECK_THROWS_AS(parse_xml(broken), Error);
+}
+
+TEST_CASE("The time for text with many & grows with its length only", "[onslicer][xml]")
+{
+    const std::string end     = GENERATE(as<std::string>(), "", ";"), value = std::string(1000000, '&') + end;
+    const auto        began   = std::chrono::steady_clock::now();
+    const auto        root    = parse_xml("<a b=\"" + value + "\"/>");
+    const double      seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+    CHECK(root->value("b") == value);
+    CHECK(seconds < 3.);
+    CHECK(Onslicer::xml_unescape("&#65;&#x42;&#0000000067;&none;&" + std::string(100, ' ') + ";") == "ABC&none;&" + std::string(100, ' ') + ";");
 }
 
 TEST_CASE("Copying an archive keeps every entry", "[onslicer][zip]")
