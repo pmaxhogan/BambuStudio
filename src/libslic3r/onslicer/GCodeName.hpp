@@ -35,7 +35,9 @@ inline std::string on_one_line(const std::string &name)
 // most 200 bytes long, because it is written several times for each layer. A character of UTF-8 is never cut in two.
 inline std::string gcode_name(const std::string &name)
 {
-    std::string out = on_one_line(name);
+    // Only the first 201 bytes of the clean name matter below, and on_one_line() makes one byte of at most three. So more than
+    // 3 * 201 bytes of a long name are never read.
+    std::string out = on_one_line(name.substr(0, 603));
     if (size_t end = 200; out.size() > end) {
         for (int i = 0; i < 3 && (static_cast<unsigned char>(out[end]) & 0xC0) == 0x80; ++i) --end;
         out.resize(end);

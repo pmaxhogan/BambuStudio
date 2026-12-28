@@ -1,6 +1,8 @@
 #include <catch2/catch.hpp>
 
+#include <random>
 #include <string>
+#include <vector>
 
 #include "libslic3r/onslicer/GCodeName.hpp"
 
@@ -56,6 +58,53 @@ TEST_CASE("A long object name is cut at the start of a character", "[gcode_name]
     CHECK(gcode_name(std::string(300, '\x80')).size() == 197);
     // The names for custom G-code are not cut.
     CHECK(on_one_line(std::string(1000, 'a')).size() == 1000);
+}
+
+TEST_CASE("A long object name gives the same whether all of it is read or only its beginning", "[gcode_name]")
+{
+    // The whole name is made clean, then it is cut.
+    const auto all_of_it = [](const std::string &name) {
+        std::string out = on_one_line(name);
+        if (out.size() > 200) {
+            size_t end = 200;
+            for (int i = 0; i < 3 && (static_cast<unsigned char>(out[end]) & 0xC0) == 0x80; ++i) --end;
+            out.resize(end);
+        }
+        for (char &c : out)
+            if (c == ';' || c == '#' || c == '"' || c == '\'' || c == '\\') c = '_';
+        return out;
+    };
+    size_t     different = 0;
+    const auto compare   = [&](const std::string &name) { different += gcode_name(name) != all_of_it(name); };
+    // Line ends, whole characters of one to four bytes, and parts of them.
+    const std::vector<std::string> pieces = { "\xE2\x80\xA8", "\xE2\x80\xA9", "\xC2\x85", "\n", "\r\n", "a", ";", "\xC3\xB6", "\xE6\x97\xA5", "\xF0\x9F\x98\x80",
+                                              "\xE2", "\xE2\x80", "\x80", "\xA8", "\xC2", "\x85", "\xFF", std::string(1, '\0') };
+    // Each piece as often as it takes to reach the places where something is cut, with every pair of pieces behind it.
+    for (const std::string &many : pieces)
+        for (size_t count = 194; count <= 206; ++count) {
+            std::string start;
+            for (size_t i = 0; i < count; ++i) start += many;
+            for (const std::string &one : pieces)
+                for (const std::string &two : pieces) {
+                    compare(start + one + two);
+                    compare(one + start + two + "bcd");
+                }
+        }
+    CHECK(different == 0);
+
+    std::mt19937 random(1);
+    for (int i = 0; i < 40000; ++i) {
+        // Any bytes, or pieces, or mostly the longest line end. Some are short, most are longer than what is read.
+        const size_t size = random() % 900, kind = random() % 3;
+        std::string  name;
+        while (name.size() < size) {
+            if (kind == 0) name += char(random());
+            else if (kind == 1 || random() % 40 == 0) name += pieces[random() % pieces.size()];
+            else name += pieces[0];
+        }
+        compare(name);
+    }
+    CHECK(different == 0);
 }
 
 TEST_CASE("A name on one line keeps everything but the line ends and control characters", "[gcode_name]")
