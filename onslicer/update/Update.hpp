@@ -85,7 +85,7 @@ void claim_state_folder(const std::filesystem::path &installed);
 // The name of the other copy that uses the folder. Empty when this copy may use it.
 std::string other_owner(const std::filesystem::path &installed);
 
-// Unpacks the package into state/new and returns the app folder in it.
+// Unpacks the package into "new" in this folder and returns the app folder in it.
 std::optional<std::filesystem::path> unpack(const std::filesystem::path &package, const std::filesystem::path &state, std::string &error);
 
 // Runs the unpacked app with --help: it is complete and this system lets it start.
@@ -99,8 +99,15 @@ bool has_build(const std::filesystem::path &app, int build, std::string &error);
 // and macOS could refuse to run it on its own.
 bool copy_helper(const std::filesystem::path &from, const std::filesystem::path &to, std::string &error);
 
-// Everything between the click and the restart. The plan is ready for start_helper().
+// Everything between the click and the end of the app. The version from before is still there after it: use_update()
+// comes before start_helper().
 std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release, const std::filesystem::path &installed, const Progress &progress, std::string &error);
+
+// For an update that is not used after all. The version from before stays, when there is one.
+void drop_update(const std::filesystem::path &installed, const std::filesystem::path &state);
+// The prepared version takes the place of the one from before, which cannot be offered any more. When that does not work,
+// everything is as it was. Does nothing for a way back.
+bool use_update(SwapPlan &plan, std::string &error);
 
 // prepare_update() on a thread of its own, for a window that shows the progress. Always waits for the end of the thread.
 class BackgroundUpdate

@@ -355,6 +355,47 @@ bool copy_helper(const fs::path &from, const fs::path &to, std::string &error)
     return false;
 }
 
+// Where the next version is made ready, so that the version from before stays in "new" until it is replaced.
+static fs::path next_in(const fs::path &state) { return state / "next"; }
+
+static bool clear_next(const fs::path &state)
+{
+    std::error_code ec, old;
+    fs::remove_all(next_in(state), ec);
+    fs::remove_all(state / "old", old);
+    return !ec && !old;
+}
+
+void drop_update(const fs::path &installed, const fs::path &state)
+{
+    if (plan_to_go_back(installed, build_number()))
+        clear_next(state);
+    else
+        remove_state_folder(state);
+}
+
+bool use_update(SwapPlan &plan, std::string &error)
+{
+    if (plan.way_back) return true;
+    const fs::path  next = next_in(plan.state) / "new", place = plan.state / "new", old = plan.state / "old";
+    std::error_code ec, none;
+    error = "the prepared version could not be put in its place";
+    fs::remove_all(old, ec);
+    if (ec || !fs::is_directory(next, none)) return false;
+    const bool kept = fs::exists(fs::symlink_status(place, none));
+    if (kept) fs::rename(place, old, ec);
+    if (ec) return false;
+    fs::rename(next, place, ec);
+    if (!ec && remember_previous(plan.installed, build_number())) {
+        plan.fresh = place / plan.fresh.filename();
+        error.clear();
+        return true; // "old" goes with the folder. Removing it here would make the end of the app longer.
+    }
+    if (!ec) fs::rename(place, next, none);
+    if (kept) fs::rename(old, place, none);
+    return false;
+}
+
 std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release, const fs::path &installed, const Progress &progress, std::string &error)
 {
     std::error_code ec;
@@ -373,15 +414,20 @@ std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release,
             error = "another copy of the app in the same folder, \"" + other + "\", still keeps its version from before the last update. Use that copy two times for two minutes, or move this copy to another folder.";
         return std::nullopt;
     }
-    if (!prepare_state_folder(state, error))
+    if (plan_to_go_back(installed, build_number())) {
+        if (!clear_next(state)) {
+            error = path_to_utf8(state) + " cannot be emptied";
+            return std::nullopt;
+        }
+    } else if (!prepare_state_folder(state, error))
         return std::nullopt;
     // On every way out without a plan, also by an exception.
     struct Folder
     {
-        const fs::path &state;
+        const fs::path &installed, &state;
         bool            used{false};
-        ~Folder() { if (!used) guarded("removing an update that did not get ready", [this] { remove_state_folder(state); }); }
-    } folder{ state };
+        ~Folder() { if (!used) guarded("removing an update that did not get ready", [this] { drop_update(installed, state); }); }
+    } folder{ installed, state };
     claim_state_folder(installed);
     std::optional<SwapPlan> result = [&]() -> std::optional<SwapPlan> {
         const fs::space_info space = fs::space(state, ec);
@@ -389,10 +435,14 @@ std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release,
             error = "there is not enough space on the disk";
             return std::nullopt;
         }
-        const fs::path package = state / "package.zip";
+        const fs::path next = next_in(state), package = next / "package.zip";
+        if (!fs::create_directory(next, ec)) {
+            error = "the disk cannot be written";
+            return std::nullopt;
+        }
         if (!download(feed, release, package, progress, error))
             return std::nullopt;
-        const std::optional<fs::path> fresh = unpack(package, state, error);
+        const std::optional<fs::path> fresh = unpack(package, next, error);
         fs::remove(package, ec);
         if (!fresh || !starts(*fresh, error) || !has_build(*fresh, release.build, error))
             return std::nullopt;
@@ -404,10 +454,6 @@ std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release,
         // Its own copy, outside both apps. From the running version, which is known to work.
         if (!copy_helper(helper_in(installed), state / HELPER, error))
             return std::nullopt;
-        if (!remember_previous(installed, build_number())) {
-            error = "the folder of the app cannot be written";
-            return std::nullopt;
-        }
         SwapPlan plan;
         plan.build     = release.build;
         plan.installed = installed;

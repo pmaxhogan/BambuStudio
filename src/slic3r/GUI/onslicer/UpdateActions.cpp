@@ -213,7 +213,8 @@ private:
                 arguments = { given[i] };
         }
         std::string error;
-        if (start_helper(*m_plan, arguments, error)) return {};
+        // Not before: until now the version from before could still be put back.
+        if (use_update(*m_plan, error) && start_helper(*m_plan, arguments, error)) return {};
         BOOST_LOG_TRIVIAL(error) << "onslicer: the update helper did not start: " << error;
         return UPDATE_NOT_STARTED;
     }
@@ -459,7 +460,7 @@ private:
         if (alone)
             m_plan = std::move(plan);
         else
-            guarded("removing an update that is not used", [&] { remove_state_folder(plan->state); });
+            guarded("removing an update that is not used", [&] { drop_update(m_installed, plan->state); });
     }
 
     wxTimer                 m_timer;

@@ -171,3 +171,78 @@ TEST_CASE("A session that cannot be counted is counted later, and the last count
     CHECK(session_lasted(app, 2, &counted));
     CHECK(counted);
 }
+
+TEST_CASE("The version from before is replaced in the last step only", "[update][prepare][sessions]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", state = state_folder(app), place = state / "new" / "App", next = state / "next" / "new" / "App";
+    std::string    error;
+    REQUIRE(prepare_state_folder(state, error));
+    write_file(place / "who", "the version before");
+    REQUIRE(remember_previous(app, build_number() + 1));
+    write_file(next / "who", "the next version");
+    SwapPlan plan;
+    plan.installed = app;
+    plan.state     = state;
+    plan.fresh     = next;
+    const auto as_it_was = [&] {
+        CHECK(read_file(place / "who") == "the version before");
+        CHECK(plan_to_go_back(app, build_number()));
+        CHECK(plan.fresh == next);
+        CHECK_FALSE(fs::exists(state / "old"));
+    };
+    as_it_was();
+    SECTION("it works")
+    {
+        REQUIRE(use_update(plan, error));
+        CHECK(error.empty());
+        CHECK(plan.fresh == place);
+        CHECK(read_file(place / "who") == "the next version");
+        CHECK(files_in(state / "new") == 1); // the helper looks in there
+        CHECK_FALSE(plan_to_go_back(app, build_number())); // it is not the version from before
+        CHECK(plan_to_go_back(app, build_number() + 2));
+        remove_state_folder(state);
+        CHECK_FALSE(fs::exists(state));
+    }
+    SECTION("the build that runs cannot be written down")
+    {
+        fs::create_directory(state / "previous.new");
+        CHECK_FALSE(use_update(plan, error));
+        CHECK_FALSE(error.empty());
+        as_it_was();
+        CHECK(read_file(next / "who") == "the next version");
+    }
+    SECTION("the prepared version is gone")
+    {
+        fs::remove_all(state / "next");
+        CHECK_FALSE(use_update(plan, error));
+        as_it_was();
+    }
+    SECTION("it is not used after all")
+    {
+        drop_update(app, state);
+        CHECK_FALSE(fs::exists(state / "next"));
+        as_it_was();
+    }
+    SECTION("the way back replaces nothing")
+    {
+        plan.way_back = true;
+        CHECK(use_update(plan, error));
+        as_it_was();
+    }
+}
+
+TEST_CASE("Without a version from before, an update that is not used leaves nothing", "[update][prepare]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", state = state_folder(app);
+    std::string    error;
+    REQUIRE(prepare_state_folder(state, error));
+    write_file(state / "next" / "new" / "App" / "who", "the next version");
+    SwapPlan plan;
+    plan.installed = app;
+    plan.state     = state;
+    plan.fresh     = state / "next" / "new" / "App";
+    SECTION("used") { CHECK(use_update(plan, error)); CHECK(plan.fresh == state / "new" / "App"); }
+    SECTION("not used") { drop_update(app, state); CHECK_FALSE(fs::exists(state)); }
+}

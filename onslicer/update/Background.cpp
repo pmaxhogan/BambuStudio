@@ -32,7 +32,7 @@ BackgroundUpdate::~BackgroundUpdate()
 {
     stop();
     if (m_thread.joinable()) m_thread.join();
-    guarded("removing an update that was not used", [this] { if (m_plan) remove_state_folder(m_plan->state); });
+    guarded("removing an update that was not used", [this] { if (m_plan) drop_update(m_plan->installed, m_plan->state); });
 }
 
 std::optional<SwapPlan> BackgroundUpdate::take(std::string &error)

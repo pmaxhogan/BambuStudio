@@ -9,7 +9,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
-// "<build that is kept> <starts that ended early> <sessions that lasted>". Written by prepare_update().
+// "<build that is kept> <starts that ended early> <sessions that lasted>". Written by use_update().
 const char PREVIOUS_FILE[] = "previous.txt";
 
 struct Previous
