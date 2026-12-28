@@ -888,3 +888,87 @@ TEST_CASE("A part that took the shape of the linked one in a reload follows late
     }
     boost::filesystem::remove_all(folder);
 }
+
+// ---- The place that a record tells ------------------------------------------------------------
+
+namespace {
+// The project keeps the mesh of the link of '2', and an update takes its place there, as in the program.
+struct KeptMesh
+{
+    Parts &     p;
+    InFolder    folder;
+    std::string name { "Onshape/src/b.stl" };
+    KeptMesh(Parts &p, const indexed_triangle_set &its) : p(p), folder(p.project.model)
+    {
+        json data = json::parse(p.links);
+        for (json &entry : data["links"])
+            if (entry["id"] == "l_b")
+                entry["applied"]["src_entry"] = "Auxiliaries/" + name;
+        p.links = data.dump();
+        keep(its);
+    }
+    void keep(const indexed_triangle_set &its)
+    {
+        const auto path = boost::filesystem::path(folder.aux) / name;
+        boost::filesystem::create_directories(path.parent_path());
+        REQUIRE(CR::write_solid(path.string(), its));
+    }
+    CR::LinkResult update(const indexed_triangle_set &its, CR::WhenMoved moved)
+    {
+        CR::UpdateAnswers  answers;
+        std::set<ObjectID> changed;
+        answers.moved  = moved;
+        const auto read = [&its](const std::string &) { return std::make_optional(its); };
+        const auto out  = CR::apply_links(p.project.model, p.project.recipe, p.links, CR::plan_links(p.project.model, p.project.recipe, p.links, { { "l_b", "/new/b.stl", "" } }, answers, read, folder.aux), changed);
+        REQUIRE(out.size() == 1);
+        if (out[0].status == LinkStatus::Updated)
+            keep(its);
+        return out[0];
+    }
+};
+int said(const CR::LinkResult &r)
+{
+    return int(std::count_if(r.warnings.begin(), r.warnings.end(), [](const std::string &w) { return w.find("b.stl: ") == 0 && w.find("may be about another part") != std::string::npos; }));
+}
+}
+
+TEST_CASE("A split part whose record has another place than its own file is named once", "[recut][links][equal][place]")
+{
+    const bool away = GENERATE(false, true), twice = GENERATE(false, true); // twice: the file has a second body like it
+    const auto answer = GENERATE(CR::WhenMoved::Stay, CR::WhenMoved::Follow);
+    auto       file   = [&](double z) {
+        const indexed_triangle_set its = away ? moved(block(40., z), Away) : block(40., z);
+        return twice ? together(its, moved(its, Vec3d(0., 90., 0.))) : its;
+    };
+    Parts p({ "2", "1" }, false);
+    record_under(p, '2', "a.stl");
+    KeptMesh             kept(p, file(20.));
+    const CR::LinkResult first = kept.update(file(22.), answer);
+    INFO("away " << away << ", twice " << twice << ", status " << int(first.status) << " " << first.message);
+    CHECK(said(first) == (away && !twice ? 1 : 0));
+    if (!twice)
+        CHECK(first.status == LinkStatus::Updated);
+    // From now on the record is about the right file.
+    if (first.status == LinkStatus::Updated)
+        CHECK(said(kept.update(file(24.), answer)) == 0);
+}
+
+TEST_CASE("The place of a recorded piece is no news after an answer about a move", "[recut][links][equal][place]")
+{
+    const auto answer = GENERATE(CR::WhenMoved::Stay, CR::WhenMoved::Follow);
+    const int  what   = GENERATE(0, 1, 2); // split with its own file, split with the name of the other file, cut
+    Parts      p({ "2", "1" }, false);
+    if (what == 0)
+        REQUIRE(CR::record_split(p.project.recipe, *p.find('2'), { const_cast<ModelVolume *>(p.find('2')) }, CR::CutSources({ { "b.stl", block() } })).can_refresh);
+    else if (what == 1)
+        record_under(p, '2', "a.stl");
+    else
+        cut(p, p.object_of('2'));
+    KeptMesh kept(p, block());
+    for (int i = 1; i < 5; ++i) {
+        const CR::LinkResult r = kept.update(moved(block(40., 20. + 2. * (i / 2)), Vec3d(9. * i, 0., 0.)), answer);
+        INFO("record " << what << ", update " << i << ": " << int(r.status) << " " << r.message);
+        CHECK(r.status == LinkStatus::Updated);
+        CHECK(said(r) == 0);
+    }
+}

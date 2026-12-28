@@ -1338,6 +1338,55 @@ struct LookedAt
     const PartsBy parts;
 };
 
+static std::vector<LinkedVolume> elsewhere_in(const Journal &journal, const std::set<int> &solids, const std::string &link, const std::string &mesh_file, const indexed_triangle_set &old_mesh, const std::vector<Live> &live)
+{
+    std::vector<LinkedVolume> out;
+    std::set<int>             others; // recorded with another file
+    std::copy_if(solids.begin(), solids.end(), std::inserter(others, others.end()), [&](int s) { return journal.solids[s].file != link && !iequals(file_name_of(journal, journal.solids[s].file), mesh_file); });
+    if (others.empty())
+        return out;
+    const indexed_triangle_set              file = normalized(old_mesh);
+    std::vector<std::pair<Fingerprint, Vec3d>> bodies; // and where they are
+    auto add = [&bodies](const indexed_triangle_set &its) {
+        const Vec3d center = used_bounding_box(its).center();
+        bodies.emplace_back(fingerprint(translated(its, -center)), center);
+    };
+    add(file);
+    if (const std::vector<indexed_triangle_set> parts = split_solid(file); parts.size() > 1)
+        for (const indexed_triangle_set &its : parts)
+            add(its);
+    for (const Live &l : live) {
+        if (!l.match.found() || journal.ops[l.match.op].mode != Mode::Split)
+            continue;
+        const Output &of = journal.ops[l.match.op].outputs[l.match.output];
+        const Input & in = journal.ops[l.match.op].inputs[of.input];
+        if (in.op >= 0 || others.count(in.solid) == 0)
+            continue;
+        const Generation &gen = of.gens[l.match.generation];
+        const Vec3d       at  = gen.c + journal.solids[in.solid].versions[gen.version].follow;
+        std::vector<Vec3d> found;
+        for (const auto &[shape, center] : bodies)
+            if (same_shape(shape, gen.fp))
+                found.push_back(center);
+        if (found.size() == 1 && !close_abs(found.front(), at, 0.05))
+            out.push_back({ l.object, l.volume, true });
+    }
+    return out;
+}
+
+std::vector<LinkedVolume> recorded_elsewhere(const Model &model, const Journal &given, const std::string &link_data, const std::string &link, const indexed_triangle_set &old_mesh)
+{
+    const std::optional<json> data  = parse_links(link_data);
+    const json *              entry = data ? entry_of(*data, link) : nullptr;
+    if (!entry)
+        return {};
+    const Journal journal = with_links(given, data ? &*data : nullptr, {});
+    const LinksBy links(*data);
+    Shapes        shapes;
+    const PartsBy parts(model, journal, links, shapes);
+    return elsewhere_in(journal, find_entry(model, journal, parts, links, *entry, {}, shapes).solids, link, text_at(*entry, "mesh_file"), old_mesh, parts.live());
+}
+
 static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, const json &data, std::optional<LookedAt> &looked_at, const UpdateAnswers &answers, const std::string &auxiliaries, Doubt &doubt)
 {
     LinkResult &r     = plan.result;
@@ -1540,6 +1589,9 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
                 }
                 plan.adopted.insert(solid);
             }
+        if (kept && plan.has_refresh)
+            for (const LinkedVolume &at : elsewhere_in(recipe.journal, found.solids, plan.update.link, mesh_file, *kept, parts.live()))
+                r.warnings.push_back(name_of(*model.objects[at.object]->volumes[at.volume]) + ": The record of its split may be about another part. Please check where it is on the plate.");
         for (const std::string &line : left_lines(plan.refresh, recipe))
             r.warnings.push_back(line);
         for (const std::string &line : lines_of(plan.refresh, recipe, Level::Warn))

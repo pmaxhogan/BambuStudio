@@ -76,6 +76,11 @@ struct LinkedVolume
     size_t object { 0 }, volume { 0 };       // indices in the model
     bool   piece { false };                  // of a recorded cut
 };
+// Parts that were split off, and were recorded with a file of another name, though they belong to `link`: is their body at
+// another place in `kept`, the mesh that the project keeps for the link? Then the next update can put them at a wrong
+// place. To be asked before that update. A body that the file has several times is not listed.
+std::vector<LinkedVolume> recorded_elsewhere(const Model &model, const Journal &journal, const std::string &link_data, const std::string &link, const indexed_triangle_set &kept);
+
 // First by guid, then by the name of the mesh file: a cut in the program gives new guids. While a bound part is left, one
 // with a guid of its own needs more than the name: the mesh of a bound part, or of the file that the project keeps for the
 // link. `auxiliaries`: folder of the project's auxiliary files, for that file; may be empty.
