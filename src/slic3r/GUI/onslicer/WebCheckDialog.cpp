@@ -124,8 +124,16 @@ void WebCheckDialog::finish(const std::string &value)
     if (!m_done)
         return;
     m_timer.Stop();
-    const std::string user_agent = m_browser == nullptr || value.empty() ? std::string() : into_u8(m_browser->GetUserAgent());
-    const Done        done       = std::move(m_done);
+    std::string user_agent;
+    if (m_browser != nullptr && !value.empty()) {
+        const std::weak_ptr<bool> alive = m_alive;
+        const wxString            text  = Slic3r::Onslicer::window_loop([this] { return m_browser->GetUserAgent(); });
+        // Other work ran meanwhile. When the user closed the window, the check has its answer already.
+        if (alive.expired() || !m_done)
+            return;
+        user_agent = into_u8(text);
+    }
+    const Done done = std::move(m_done);
     m_done          = nullptr;
     Hide();
     Destroy();
