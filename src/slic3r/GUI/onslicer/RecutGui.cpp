@@ -852,7 +852,9 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
         Recut::Recipe               recipe;
         if (Recut::load_recipe(model, recipe) == Recut::LoadStatus::Unreadable)
             return all_failed("The cuts in this project were recorded by another version of the app.");
-        const std::string            before = Recut::read_link_file(model).value_or("");
+        std::string                  before, unreadable;
+        if (!Recut::read_links(model, before, unreadable))
+            return all_failed(unreadable + " No part was updated.");
         std::string                  links  = before;
         // Splits of another program. They are only kept when their part is updated.
         const Recut::Recipe              known  = recipe;
@@ -971,30 +973,10 @@ LinkState link_state(Plater &plater)
 bool set_link(Plater &plater, const std::string &entry, const std::vector<size_t> &objects, std::string &error)
 {
     try {
-        Model &model = plater.model();
-        if (!model.model_info)
-            model.model_info = std::make_shared<ModelInfo>();
-        // The name of the field is that of onslicer-cli.
-        std::string id;
-        if (const auto it = model.model_info->metadata_items.find("OnslicerProjectId"); it != model.model_info->metadata_items.end())
-            id = it->second;
-        if (id.empty()) {
-            id = "p_";
-            for (char c : boost::uuids::to_string(boost::uuids::random_generator()()))
-                if (c != '-' && id.size() < 18)
-                    id += c;
-        }
-        const std::string     before  = Recut::read_link_file(model).value_or("");
-        std::string           links   = before;
+        Model &               model   = plater.model();
         const Recut::Journal *journal = journal_of(model);
-        if (!Recut::set_link(model, journal ? *journal : Recut::Journal(), links, entry, objects, id, error, model.get_auxiliary_file_temp_path()))
+        if (!Recut::store_link(model, journal ? *journal : Recut::Journal(), entry, objects, error))
             return false;
-        if (!Recut::write_link_file(model, links)) {
-            error = "The links could not be stored in the project.";
-            return false;
-        }
-        if (before.empty())
-            model.model_info->metadata_items["OnslicerProjectId"] = id;
         plater.set_plater_dirty(true);
         return true;
     } catch (const std::exception &e) {

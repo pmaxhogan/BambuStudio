@@ -13,6 +13,8 @@
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/filesystem.hpp>
 #include <boost/nowide/fstream.hpp>
+#include <boost/uuid/uuid_generators.hpp>
+#include <boost/uuid/uuid_io.hpp>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -54,6 +56,15 @@ std::optional<std::string> read_link_file(Model &model, bool *readable)
         return std::string();
     said(true);
     return std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+}
+
+bool read_links(Model &model, std::string &link_data, std::string &error)
+{
+    bool readable = false;
+    link_data     = read_link_file(model, &readable).value_or("");
+    if (!readable)
+        error = "The link data of this project cannot be read.";
+    return readable;
 }
 
 bool write_link_file(Model &model, const std::optional<std::string> &text)
@@ -549,6 +560,38 @@ bool set_link(Model &model, const Journal &journal, std::string &link_data, cons
         *old = *entry;
     }
     link_data = dump(*data);
+    return true;
+}
+
+bool store_link(Model &model, const Journal &journal, const std::string &entry, const std::vector<size_t> &objects, std::string &error)
+{
+    std::string before;
+    if (!read_links(model, before, error))
+        return false;
+    // The name of the field is that of onslicer-cli.
+    static const std::string IdKey = "OnslicerProjectId";
+    std::string              id;
+    if (model.model_info)
+        if (const auto it = model.model_info->metadata_items.find(IdKey); it != model.model_info->metadata_items.end())
+            id = it->second;
+    if (id.empty()) {
+        id = "p_";
+        for (char c : boost::uuids::to_string(boost::uuids::random_generator()()))
+            if (c != '-' && id.size() < 18)
+                id += c;
+    }
+    std::string links = before;
+    if (!set_link(model, journal, links, entry, objects, id, error, model.get_auxiliary_file_temp_path()))
+        return false;
+    if (!write_link_file(model, links)) {
+        error = "The links could not be stored in the project.";
+        return false;
+    }
+    if (before.empty()) {
+        if (!model.model_info)
+            model.model_info = std::make_shared<ModelInfo>();
+        model.model_info->metadata_items[IdKey] = id;
+    }
     return true;
 }
 

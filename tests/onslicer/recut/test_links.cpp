@@ -1,6 +1,7 @@
 // New meshes for parts that are known by their link: found without a selection, whole or cut, and link.json kept in step.
 #include "recut_utils.hpp"
 
+#include "libslic3r/onslicer/Json.hpp"
 #include "libslic3r/onslicer/MeshFingerprint.hpp"
 #include "libslic3r/onslicer/OpenedFiles.hpp"
 #include "libslic3r/onslicer/RecutLinks.hpp"
@@ -595,6 +596,71 @@ TEST_CASE("An update that stops after the first part is taken back as a whole", 
     s.check(40.);
     s.update(47.); // and the next update is a normal one
     s.check(47.);
+}
+
+TEST_CASE("A new link is not written over link data that cannot be read", "[recut][links][store]")
+{
+    Stored                        s;
+    Model &                       model   = s.p.project.model;
+    const CR::Journal &           journal = s.p.project.recipe.journal;
+    const boost::filesystem::path file    = boost::filesystem::path(s.aux) / "Onshape" / "link.json";
+    const std::string             right   = CR::read_link_file(model).value();
+    ModelObject *                 part    = s.p.project.import("c.stl", { block(30.) });
+    part->volumes[0]->name                = "c.stl";
+    const std::vector<size_t> objects { model.objects.size() - 1 };
+    const std::string         text = entry("l_c", "c.stl").dump();
+    const auto                ids  = [&model] { return model.model_info ? model.model_info->metadata_items : std::map<std::string, std::string>(); };
+    const auto                had  = ids();
+    std::string               error, links;
+    SECTION("it is too long")
+    {
+        const std::string longer = right + std::string(CR::MaxJsonBytes, ' ');
+        REQUIRE(CR::write_link_file(model, longer));
+        CHECK_FALSE(CR::store_link(model, journal, text, objects, error));
+        CHECK(error == "The link data of this project cannot be read.");
+        CHECK(boost::filesystem::file_size(file) == longer.size());
+        CHECK_FALSE(CR::read_links(model, links, error));
+    }
+    SECTION("it cannot be opened")
+    {
+        boost::filesystem::remove(file);
+        boost::filesystem::create_directory(file);
+        CHECK_FALSE(CR::store_link(model, journal, text, objects, error));
+        CHECK(error == "The link data of this project cannot be read.");
+        CHECK(boost::filesystem::is_directory(file));
+        CHECK_FALSE(CR::read_links(model, links, error));
+    }
+    CHECK(ids() == had);
+    // Later it can be read again, and then the others stay.
+    boost::filesystem::remove(file);
+    REQUIRE(CR::write_link_file(model, right));
+    REQUIRE(CR::store_link(model, journal, text, objects, error));
+    REQUIRE(CR::read_links(model, links, error));
+    REQUIRE(json::parse(links)["links"].size() == 3);
+    CHECK(json::parse(links)["links"][0] == json::parse(right)["links"][0]);
+    CHECK(json::parse(links)["links"][1] == json::parse(right)["links"][1]);
+}
+
+TEST_CASE("The first link of a project gives it an id", "[recut][links][store]")
+{
+    const boost::filesystem::path folder = test_folder();
+    {
+        Project project;
+        Model & model = project.model;
+        model.set_backup_path(folder.string());
+        project.import("a.stl", { block() })->volumes[0]->name = "a.stl";
+        std::string error, links;
+        CHECK_FALSE(CR::store_link(model, {}, entry("l_a", "other.stl").dump(), { 7 }, error));
+        CHECK_FALSE(CR::read_link_file(model));
+        REQUIRE(CR::store_link(model, {}, entry("l_a", "a.stl").dump(), { 0 }, error));
+        REQUIRE(CR::read_links(model, links, error));
+        const std::string id = json::parse(links)["project_id"];
+        CHECK(id.size() == 18);
+        CHECK(id.substr(0, 2) == "p_");
+        CHECK(model.model_info->metadata_items.at("OnslicerProjectId") == id);
+    }
+    boost::system::error_code ec;
+    boost::filesystem::remove_all(folder, ec);
 }
 
 TEST_CASE("Undo keeps a mesh that could not be read at that time", "[recut][links][store]")

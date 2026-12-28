@@ -29,6 +29,9 @@ extern const char *const LinkSources;        // the folder of src_entry, below A
 
 // Nothing when there is no file. An empty text when it cannot be opened or is too long; `readable` is false then.
 std::optional<std::string> read_link_file(Model &model, bool *readable = nullptr);
+// For whoever changes them: `link_data` is empty when the project has none. False with an error when they cannot be read,
+// and then nobody may write new ones over them.
+bool read_links(Model &model, std::string &link_data, std::string &error);
 // Without a text the file is removed. False when it cannot be written.
 bool                       write_link_file(Model &model, const std::optional<std::string> &text);
 
@@ -87,6 +90,10 @@ LinkState link_state(Model &model, const Journal &journal, const Options &option
 // kept; may be empty.
 bool set_link(Model &model, const Journal &journal, std::string &link_data, const std::string &entry, const std::vector<size_t> &objects, const std::string &project_id, std::string &error,
               const std::string &auxiliaries = {});
+
+// The same with the files of the project. A project that has no id gets one with its first link. False with an error: the
+// links of the project are as before.
+bool store_link(Model &model, const Journal &journal, const std::string &entry, const std::vector<size_t> &objects, std::string &error);
 
 // ---- Updates -------------------------------------------------------------------------------
 
