@@ -334,7 +334,7 @@ TEST_CASE("The files of an update that was tried are not removed right after it"
     size_t            at      = 0;
     for (const char *step : { "if (is_in_use(state, error)) return std::nullopt;", "for (; was_just_tried(state); ", "settle_update(", "clear_next(state)", "prepare_state_folder(state, error)",
                               // The build is known before anything is started, and the mark is there before.
-                              "!has_build(*fresh, release.build, error))", "if (!try_version(state, [&] { return starts(*fresh, error); }, " }) {
+                              "!has_build(*fresh, release.build, error))", "progress(release.size, release.size); };", "if (!try_version(state, goes_on, [&] { return starts(*fresh, error); }, " }) {
         INFO(step);
         const size_t found = prepare.find(step, at);
         REQUIRE(found != std::string::npos);
@@ -350,6 +350,7 @@ TEST_CASE("The files of an update that was tried are not removed right after it"
     CHECK(tried.find("{\n    if (runs_in(state)) return true;\n") == 0);
     // It ends also on a disk that takes no mark.
     CHECK(tried.find("    if (time_now - *seen <= std::chrono::seconds(60)) return true;\n    seen.reset();\n    return false;") != std::string::npos);
+    CHECK(body(install, "bool try_version(").find("app() && goes_on() && helper();") != std::string::npos);
     CHECK(body(install, "bool try_version(").find("    if (!runs_in(state)) write_mark(state, \"ended\");\n    return good;") != std::string::npos);
 }
 

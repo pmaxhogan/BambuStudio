@@ -507,7 +507,7 @@ bool was_just_tried(const fs::path &state)
     return false;
 }
 
-bool try_version(const fs::path &state, const std::function<bool()> &app, const std::function<bool()> &helper, std::string &error)
+bool try_version(const fs::path &state, const std::function<bool()> &goes_on, const std::function<bool()> &app, const std::function<bool()> &helper, std::string &error)
 {
     if (!write_mark(state, "begun")) { // it would not hold the clean-up
         std::error_code ec;
@@ -515,7 +515,7 @@ bool try_version(const fs::path &state, const std::function<bool()> &app, const 
         error = "the disk cannot be written";
         return false;
     }
-    const bool good = app() && helper();
+    const bool good = app() && goes_on() && helper();
     // Else, and after an exception, the minute begins when somebody sees that nothing runs any more.
     if (!runs_in(state)) write_mark(state, "ended");
     return good;
@@ -685,7 +685,8 @@ std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release,
         fs::remove(package, ec);
         if (!fresh || !has_build(*fresh, release.build, error))
             return std::nullopt;
-        if (!try_version(state, [&] { return starts(*fresh, error); }, [&] { return helper_starts(*fresh, release.build, error); }, error))
+        const auto goes_on = [&] { return !progress || progress(release.size, release.size); };
+        if (!try_version(state, goes_on, [&] { return starts(*fresh, error); }, [&] { return helper_starts(*fresh, release.build, error); }, error))
             return std::nullopt;
         // With a wrong list it could never be updated again.
         if (error = why_not_replaceable(*fresh); !error.empty()) {

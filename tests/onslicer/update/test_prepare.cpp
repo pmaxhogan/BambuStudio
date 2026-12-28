@@ -726,10 +726,19 @@ TEST_CASE("The minute after a trial begins at its end", "[update][prepare]")
         sleep_seconds(2.1);
         return true;
     };
+    const auto yes = [] { return true; };
+    SECTION("the user stops it during the first one")
+    {
+        bool helper = false;
+        CHECK_FALSE(try_version(state, [] { return false; }, app, [&] { return helper = true; }, error));
+        CHECK_FALSE(helper);
+        CHECK(error.empty());
+        CHECK(stamp() >= begun + 2);
+    }
     SECTION("both start, or one does not")
     {
         const bool starts = GENERATE(true, false);
-        CHECK(try_version(state, app, [&] { return starts; }, error) == starts);
+        CHECK(try_version(state, yes, app, [&] { return starts; }, error) == starts);
         CHECK(during.rfind("begun ", 0) == 0);
         CHECK(read_file(tried).rfind("ended ", 0) == 0);
         CHECK(stamp() >= begun + 2);
@@ -737,7 +746,7 @@ TEST_CASE("The minute after a trial begins at its end", "[update][prepare]")
     }
     SECTION("it ends with an exception")
     {
-        CHECK_THROWS(try_version(state, app, []() -> bool { throw std::runtime_error("no memory"); }, error));
+        CHECK_THROWS(try_version(state, yes, app, []() -> bool { throw std::runtime_error("no memory"); }, error));
         CHECK(read_file(tried) == during);
         CHECK(was_just_tried(state));
         CHECK(stamp() >= begun + 2);
@@ -745,7 +754,7 @@ TEST_CASE("The minute after a trial begins at its end", "[update][prepare]")
     SECTION("the mark cannot be written")
     {
         write_file(tried / "file", "");
-        CHECK_FALSE(try_version(state, app, app, error));
+        CHECK_FALSE(try_version(state, yes, app, app, error));
         CHECK(during.empty()); // nothing was started
         CHECK(error == "the disk cannot be written");
         CHECK(was_just_tried(state));
