@@ -2796,6 +2796,7 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
     m_placeholder_parser.update_timestamp();
     m_placeholder_parser_context.rng = std::mt19937(std::chrono::high_resolution_clock::now().time_since_epoch().count());
     print.update_object_placeholders(m_placeholder_parser.config_writable(), ".gcode");
+    ::Onslicer::put_on_one_line(m_placeholder_parser.config_writable(), { "input_filename", "input_filename_base" }); // fork code
     // A multi-diameter plate printing with a single diameter lays its first layer at that nozzle's height, the same on
     // every object. Custom G-code tells the first layer apart by comparing layer_z against initial_layer_print_height.
     if (print.single_diameter_layering_nozzle() > EPSILON)
@@ -3107,7 +3108,7 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
         m_placeholder_parser.set("first_layer_temperature", new ConfigOptionIntsNullable(m_config.nozzle_temperature_initial_layer));
         m_placeholder_parser.set("max_print_height", new ConfigOptionInt(m_config.printable_height));
         m_placeholder_parser.set("z_offset", new ConfigOptionFloat(0.0f));
-        m_placeholder_parser.set("plate_name", new ConfigOptionString(print.get_plate_name()));
+        m_placeholder_parser.set("plate_name", new ConfigOptionString(::Onslicer::on_one_line(print.get_plate_name()))); // fork code
 
         auto used_filaments = print.get_slice_used_filaments(false);
         m_placeholder_parser.set("is_all_bbl_filament", std::all_of(used_filaments.begin(), used_filaments.end(), [&](auto idx) {

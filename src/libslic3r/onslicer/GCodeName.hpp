@@ -1,13 +1,14 @@
 #ifndef slic3r_onslicer_GCodeName_hpp_
 #define slic3r_onslicer_GCodeName_hpp_
 
+#include <initializer_list>
 #include <string>
 
 namespace Onslicer {
 
-// An object name as it is written to G-code: one token on one line. Each control character, and each line or paragraph
-// separator of Unicode (U+2028, U+2029), becomes an underscore. All other bytes stay as they are.
-inline std::string gcode_name(const std::string &name)
+// A name as it is written to G-code: on one line. Each control character, and each line or paragraph separator of Unicode
+// (U+0085, U+2028, U+2029), becomes an underscore. All other bytes stay as they are.
+inline std::string on_one_line(const std::string &name)
 {
     std::string out;
     out.reserve(name.size());
@@ -15,13 +16,34 @@ inline std::string gcode_name(const std::string &name)
         const unsigned char c = static_cast<unsigned char>(name[i]);
         if (c < 0x20 || c == 0x7f)
             out += '_';
-        else if (name.compare(i, 3, "\xE2\x80\xA8") == 0 || name.compare(i, 3, "\xE2\x80\xA9") == 0) {
+        else if (name.compare(i, 2, "\xC2\x85") == 0) {
+            out += '_';
+            i += 1;
+        } else if (name.compare(i, 3, "\xE2\x80\xA8") == 0 || name.compare(i, 3, "\xE2\x80\xA9") == 0) {
             out += '_';
             i += 2;
         } else
             out += name[i];
     }
     return out;
+}
+
+// An object name where G-code has it as a value: also without the characters that start a comment, quote or escape.
+inline std::string gcode_name(const std::string &name)
+{
+    std::string out = on_one_line(name);
+    for (char &c : out)
+        if (c == ';' || c == '#' || c == '"' || c == '\'' || c == '\\')
+            c = '_';
+    return out;
+}
+
+// on_one_line() for the names that custom G-code can use as placeholders.
+template<class Config> void put_on_one_line(Config &config, std::initializer_list<const char *> keys)
+{
+    for (const char *key : keys)
+        if (config.has(key))
+            config.opt_string(key) = on_one_line(config.opt_string(key));
 }
 
 } // namespace Onslicer
