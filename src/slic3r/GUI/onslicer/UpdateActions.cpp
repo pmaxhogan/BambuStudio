@@ -298,15 +298,13 @@ private:
         }
         if (!only_window()) return;
         std::string error, reason;
-        // Before anything is changed: it may be another build when somebody exchanged the versions by hand. The window waits for
-        // the answer, so not long.
+        // Before anything is changed: it may be another build when somebody exchanged the versions by hand.
         const std::optional<SwapPlan> kept = plan_to_go_back(m_installed, build_number());
-        const auto is_another = [&] { const wxBusyCursor wait; return is_another_build(*kept, reason); };
-        if (kept && is_another()) {
+        if (kept && is_another_build(*kept, reason)) {
             BOOST_LOG_TRIVIAL(error) << "onslicer: the kept version is not build " << kept->build << ": " << reason;
             error = "the version that is kept is another build";
         } else {
-            if (!reason.empty()) BOOST_LOG_TRIVIAL(warning) << "onslicer: the kept version could not be asked for its build: " << reason;
+            if (!reason.empty()) BOOST_LOG_TRIVIAL(warning) << "onslicer: the build of the kept version is not known: " << reason;
             m_plan = prepare_way_back(m_installed, build_number(), error);
         }
         if (!m_plan) {

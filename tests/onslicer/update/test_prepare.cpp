@@ -556,53 +556,59 @@ TEST_CASE("The next update first gives the version from before its place back", 
     }
 }
 
-TEST_CASE("The kept version is refused only when it says that it is another build", "[update][prepare]")
+TEST_CASE("The kept version is refused only when its file names another build", "[update][prepare]")
 {
     TempFolder     temp;
-    const fs::path app = temp.path / "App", state = state_folder(app), kept = state / "new" / "App";
-    std::string    error, reason;
+    const fs::path app = temp.path / "App", state = state_folder(app), helper = state / "new" / "App" / HELPER_PLACE;
+    std::string    error, reason = "from before";
     REQUIRE(prepare_state_folder(state, error));
-    write_file(kept / HELPER_PLACE, "the program of the kept version");
+    write_file(helper, "to have the folder");
     REQUIRE(remember_previous(app, 10));
     const std::optional<SwapPlan> plan = plan_to_go_back(app, 11);
     REQUIRE(plan);
-    std::optional<int> answer;
-    fs::path           asked;
-    const auto         ask = [&](const fs::path &program, int build, std::string &) {
-        CHECK(build == 10);
-        CHECK(read_file(program) == "the program of the kept version");
-        asked = program;
-        return answer;
-    };
-    SECTION("yes") { answer = 0; CHECK_FALSE(is_another_build(*plan, reason, ask)); CHECK(reason.empty()); }
-    SECTION("a clear no") { answer = 1; CHECK(is_another_build(*plan, reason, ask)); CHECK_FALSE(reason.empty()); }
-    SECTION("an old program that does not know the question") { answer = 2; CHECK_FALSE(is_another_build(*plan, reason, ask)); CHECK_FALSE(reason.empty()); }
-    SECTION("no answer") { CHECK_FALSE(is_another_build(*plan, reason, ask)); CHECK_FALSE(reason.empty()); }
-    SECTION("something unexpected")
+    const auto line = [](const std::string &build) { return "onslicer-updater 1.2.3 build " + build + "\n"; };
+    const auto file = [&](const std::string &text) { write_file(helper, std::string("\0\1 onslicer-updater\0", 20) + text + std::string("\0 the rest", 10)); };
+    SECTION("the build of the plan") { file(line("10")); CHECK_FALSE(is_another_build(*plan, reason)); CHECK(reason.empty()); }
+    SECTION("the same in both halves of a program for two processors") { file(line("10") + "code" + line("10")); CHECK_FALSE(is_another_build(*plan, reason)); CHECK(reason.empty()); }
+    SECTION("another build")
     {
-        CHECK_FALSE(is_another_build(*plan, reason, [&](const fs::path &program, int, std::string &) -> std::optional<int> { asked = program; throw std::runtime_error("x"); }));
-        CHECK_FALSE(reason.empty());
+        const std::string other = GENERATE("9", "100", "1", "12");
+        file(line(other));
+        CHECK(is_another_build(*plan, reason));
+        CHECK(reason == "it is build " + other);
     }
-    // Not the program inside the app: it can carry the mark of a browser download. And not under the name of the real helper.
-    CHECK(asked.parent_path() == state);
-    CHECK(asked.filename() != fs::path(HELPER_PLACE).filename());
-    CHECK_FALSE(fs::exists(asked));
-    CHECK(files_in(state / "new") == 1);
+    SECTION("not known")
+    {
+        SECTION("two different builds") { file(line("10") + line("12")); }
+        SECTION("no text") { file(""); }
+        SECTION("the text of an older helper") { file("onslicer-updater 1.2.3\n"); }
+        SECTION("no number") { file(line("")); }
+        SECTION("more than a number") { file(line("12x")); }
+        SECTION("a number that is too long") { file(line("12345678901234567890")); }
+        SECTION("cut short in the number") { write_file(helper, "onslicer-updater 1.2.3 build 1"); }
+        SECTION("an empty file") { write_file(helper, ""); }
+        SECTION("no file") { fs::remove(helper); }
+        CHECK_FALSE(is_another_build(*plan, reason));
+        CHECK(reason == "its file does not say it");
+    }
 }
 
-TEST_CASE("Without its program the kept version cannot be asked, and is not refused", "[update][prepare]")
+TEST_CASE("The build is found in the file of the real helper", "[update][prepare]")
 {
     TempFolder     temp;
-    const fs::path app = temp.path / "App", state = state_folder(app);
+    const fs::path app = temp.path / "App", state = state_folder(app), helper = state / "new" / "App" / HELPER_PLACE;
     std::string    error, reason;
     REQUIRE(prepare_state_folder(state, error));
-    write_file(state / "new" / "App" / "who", "the version before");
-    REQUIRE(remember_previous(app, 10));
-    const std::optional<SwapPlan> plan = plan_to_go_back(app, 11);
-    REQUIRE(plan);
-    CHECK_FALSE(is_another_build(*plan, reason, [](const fs::path &, int, std::string &) -> std::optional<int> { FAIL("nobody to ask"); return 1; }));
-    CHECK_FALSE(reason.empty());
-    CHECK(fs::exists(state / "new" / "App" / "who"));
+    write_file(helper, read_file(path_from_utf8(ONSLICER_HELPER))); // read only, not started
+    SwapPlan plan;
+    plan.state = state;
+    plan.fresh = state / "new" / "App";
+    plan.build = ONSLICER_TEST_HELPER_BUILD;
+    CHECK_FALSE(is_another_build(plan, reason));
+    CHECK(reason.empty());
+    ++plan.build;
+    CHECK(is_another_build(plan, reason));
+    CHECK(reason == "it is build " + std::to_string(ONSLICER_TEST_HELPER_BUILD));
 }
 
 TEST_CASE("A removal of the whole folder begins with the texts that name the versions", "[update][prepare]")

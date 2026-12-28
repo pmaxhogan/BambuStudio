@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <sstream>
 #include <stdexcept>
 
 #ifdef _WIN32
@@ -369,26 +370,16 @@ bool starts(const fs::path &app, std::string &error)
     return false;
 }
 
-// The exit code of its answer, or nothing. `error` only when it did not start.
-static std::optional<int> ask_build(const fs::path &program, const fs::path &folder, int build, double seconds, std::string &error)
+bool has_build(const fs::path &app, int build, std::string &error)
 {
     const NoErrorWindows quiet;
     ChildProcess         helper;
-    if (!helper.start({ path_to_utf8(program), "--is-build", std::to_string(build) }, error, path_to_utf8(folder), true))
-        return std::nullopt;
-    const std::optional<int> answer = helper.wait(seconds);
-    if (!answer) {
-        helper.kill();
-        helper.wait(2.); // Windows removes the file of a program only when it has ended
-    }
-    return answer;
-}
-
-bool has_build(const fs::path &app, int build, std::string &error)
-{
-    std::string reason;
-    if (ask_build(helper_in(app), app.parent_path(), build, 60., reason).value_or(-1) == 0) return true;
-    error = reason.empty() ? "the package does not contain build " + std::to_string(build) : reason;
+    if (!helper.start({ path_to_utf8(helper_in(app)), "--is-build", std::to_string(build) }, error, path_to_utf8(app.parent_path()), true))
+        return false;
+    if (helper.wait(60.).value_or(-1) == 0)
+        return true;
+    helper.kill();
+    error = "the package does not contain build " + std::to_string(build);
     return false;
 }
 
@@ -405,21 +396,35 @@ bool copy_helper(const fs::path &from, const fs::path &to, std::string &error)
     return false;
 }
 
-bool is_another_build(const SwapPlan &kept, std::string &reason, const AskBuild &ask)
+// The build in the file of a helper: "onslicer-updater <version> build <number>" and the end of the line, see helper.cpp.
+// Nothing when the file does not say it, or says two different ones.
+static std::optional<int> build_in_file(const fs::path &helper)
 {
-    const fs::path     copy = kept.state / (std::string("asked-") + HELPER);
-    std::optional<int> answer;
-    reason.clear();
-    guarded("asking the kept version for its build", [&] {
-        if (!copy_helper(helper_in(kept.fresh), copy, reason)) return;
-        answer = ask ? ask(copy, kept.build, reason) : ask_build(copy, kept.state, kept.build, 10., reason);
-    });
-    std::error_code ec;
-    fs::remove(copy, ec);
-    if (answer && *answer == 0) return false;
-    if (answer) reason = "the answer was " + std::to_string(*answer);
-    else if (reason.empty()) reason = "no answer";
-    return answer && *answer == 1;
+    const std::string name = "onslicer-updater ", word = " build ";
+    std::ifstream     in(helper, std::ios::binary);
+    std::stringstream all;
+    all << in.rdbuf();
+    const std::string  bytes = all.str();
+    std::optional<int> found;
+    for (size_t at = bytes.find(name); at != std::string::npos; at = bytes.find(name, at + 1)) {
+        const std::string text = bytes.substr(at + name.size(), 100), line = text.substr(0, text.find('\n'));
+        const size_t      from = line.find(word);
+        if (line.size() == text.size() || from == std::string::npos) continue; // no end of the line
+        const std::string number = line.substr(from + word.size());
+        if (number.empty() || number.size() > 9 || number.find_first_not_of("0123456789") != std::string::npos) continue;
+        const int build = std::atoi(number.c_str());
+        if (found && *found != build) return std::nullopt;
+        found = build;
+    }
+    return found;
+}
+
+bool is_another_build(const SwapPlan &kept, std::string &reason)
+{
+    std::optional<int> build;
+    guarded("reading the build of the kept version", [&] { build = build_in_file(helper_in(kept.fresh)); });
+    reason = !build ? "its file does not say it" : *build != kept.build ? "it is build " + std::to_string(*build) : std::string();
+    return build && *build != kept.build;
 }
 
 // Where the next version is made ready, so that the version from before stays in "new" until it is replaced.
