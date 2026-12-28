@@ -401,20 +401,21 @@ TEST_CASE("The version from before is offered again when the update was not inst
     plan.state     = state;
     plan.fresh     = next;
     int        moves = 0;
-    const auto is_back = [&] {
-        CHECK_FALSE(plan_to_go_back(app, running)); // not while something else is in its place
-        REQUIRE(settle_update(app, running));
-        const std::optional<SwapPlan> back = plan_to_go_back(app, running);
+    const auto is_back = [&](int own_build) {
+        CHECK_FALSE(plan_to_go_back(app, own_build)); // not while something else is in its place
+        REQUIRE(settle_update(app, own_build));
+        const std::optional<SwapPlan> back = plan_to_go_back(app, own_build);
         REQUIRE(back);
         CHECK(back->build == before);
         CHECK(read_file(back->fresh / "who") == "the version before");
         CHECK(read_file(state / "previous.txt") == count);
-        CHECK(settle_update(app, running)); // nothing more to do
+        CHECK(settle_update(app, own_build)); // nothing more to do
         CHECK(read_file(place / "who") == "the version before");
-        drop_update(app, state);
+        if (own_build == running) drop_update(app, state);
+        else clear_next(state);
         CHECK_FALSE(fs::exists(state / "next"));
         CHECK_FALSE(fs::exists(state / "old.txt"));
-        CHECK(plan_to_go_back(app, running));
+        CHECK(plan_to_go_back(app, own_build));
     };
     SECTION("stopped before the first move")
     {
@@ -428,7 +429,7 @@ TEST_CASE("The version from before is offered again when the update was not inst
     {
         plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) { fs::rename(from, to, ec); throw Killed(); };
         CHECK_THROWS_AS(use_update(plan, error), Killed);
-        is_back();
+        is_back(running);
     }
     SECTION("stopped after the second move")
     {
@@ -436,7 +437,7 @@ TEST_CASE("The version from before is offered again when the update was not inst
         CHECK_THROWS_AS(use_update(plan, error), Killed);
         CHECK(session_started(app, running) == 0); // it would offer the next version under the number of the one before
         count = std::to_string(before) + " 3 1\n";
-        is_back();
+        is_back(running);
         CHECK(session_started(app, running) == before);
     }
     SECTION("the second move does not work, and neither does the way back")
@@ -446,12 +447,12 @@ TEST_CASE("The version from before is offered again when the update was not inst
             else fs::rename(from, to, ec);
         };
         CHECK_FALSE(use_update(plan, error));
-        is_back();
+        is_back(running);
     }
     SECTION("the helper did not install it")
     {
         REQUIRE(use_update(plan, error));
-        is_back();
+        is_back(running);
     }
     SECTION("the count cannot be put back yet")
     {
@@ -460,7 +461,40 @@ TEST_CASE("The version from before is offered again when the update was not inst
         CHECK_FALSE(settle_update(app, running));
         CHECK(read_file(state / "old" / "App" / "who") == "the version before");
         fs::remove(state / "previous.new");
-        is_back();
+        is_back(running);
+    }
+    SECTION("the way back of the kept version was stopped before its last move")
+    {
+        REQUIRE(use_update(plan, error));
+        fs::remove_all(state / "next");
+        fs::rename(state / "new", state / "next");
+        write_file(state / "previous.txt", count);
+        is_back(running);
+    }
+    SECTION("the helper did not install it, and the user put another build in place")
+    {
+        REQUIRE(use_update(plan, error));
+        is_back(newer + 1);
+    }
+    SECTION("the update is dropped before the next session finds out")
+    {
+        REQUIRE(use_update(plan, error));
+        drop_update(app, state);
+        CHECK(read_file(state / "old" / "App" / "who") == "the version before");
+        is_back(running);
+    }
+    SECTION("the removal stops at its first step")
+    {
+        // Then the version from before has to stay whole, because old.txt still says that it is there.
+        REQUIRE(use_update(plan, error));
+        fs::remove(state / "old.txt");
+        write_file(state / "old.txt" / "file", "like a file that cannot be removed");
+        CHECK_FALSE(clear_next(state));
+        CHECK(read_file(state / "old" / "App" / "who") == "the version before");
+        std::string reason;
+        CHECK_FALSE(prepare_state_folder(state, reason));
+        CHECK(read_file(state / "old" / "App" / "who") == "the version before");
+        CHECK(read_file(place / "who") == "the next version");
     }
     SECTION("it was installed")
     {
@@ -471,5 +505,49 @@ TEST_CASE("The version from before is offered again when the update was not inst
         REQUIRE(back);
         CHECK(back->build == running);
         CHECK(read_file(back->fresh / "who") == "the version that ran");
+    }
+}
+
+TEST_CASE("The next update first gives the version from before its place back", "[update][prepare]")
+{
+    TempFolder     temp;
+    const int      running = build_number(), before = running + 1, newer = running + 2;
+    const fs::path app = temp.path / "App", state = state_folder(app);
+    std::string    error;
+    fs::create_directories(file_list_in(app).parent_path());
+    write_file(app / HELPER_PLACE, "program");
+    REQUIRE(write_file_list(app, error));
+    REQUIRE(prepare_state_folder(state, error));
+    write_file(state / "new" / "App" / "who", "the version before");
+    write_file(state / "next" / "new" / "App" / "who", "the next version");
+    REQUIRE(remember_previous(app, before));
+    SwapPlan plan;
+    plan.build     = newer;
+    plan.installed = app;
+    plan.state     = state;
+    plan.fresh     = state / "next" / "new" / "App";
+    REQUIRE(use_update(plan, error)); // and the helper did not install it
+    const std::string nobody = "http://127.0.0.1:1/";
+    const auto        prepare = [&] { return prepare_update({ nobody + "m.json", nobody, true }, { newer, "1", "t", "", "", "", nobody + "p.zip", 1, "" }, app, {}, error); };
+    SECTION("nothing runs from the folder")
+    {
+        CHECK_FALSE(prepare()); // nobody answers
+        const std::optional<SwapPlan> back = plan_to_go_back(app, running);
+        REQUIRE(back);
+        CHECK(back->build == before);
+        CHECK(read_file(back->fresh / "who") == "the version before");
+    }
+    SECTION("a program from the folder still runs")
+    {
+        const fs::path program = state / fs::path(ONSLICER_TEST_APP).filename();
+        fs::copy_file(path_from_utf8(ONSLICER_TEST_APP), program);
+        ChildProcess sleeper;
+        REQUIRE(sleeper.start({ path_to_utf8(program), "--sleep", "20" }, error));
+        CHECK_FALSE(prepare());
+        CHECK(error == "another update of the app is not finished yet");
+        CHECK(read_file(state / "old" / "App" / "who") == "the version before");
+        CHECK(read_file(state / "new" / "App" / "who") == "the next version");
+        sleeper.kill();
+        CHECK(sleeper.wait(5.));
     }
 }

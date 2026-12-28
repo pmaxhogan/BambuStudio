@@ -263,6 +263,13 @@ TEST_CASE("A build to skip that was not saved is logged, and told to the user wh
     CHECK(body(update, "void offer_way_back(int before)").find("        skip_build(build_number());\n        quit_for_update();\n") != std::string::npos);
 }
 
+TEST_CASE("The kept version is asked for its build before the app goes back to it", "[handoff][handlers]")
+{
+    const std::string offer = body(read(UPDATE), "void offer_way_back(int before)");
+    CHECK(offer.find("!has_build(kept->fresh, kept->build, reason)") < offer.find("m_plan = prepare_way_back("));
+    CHECK(offer.find("m_plan = prepare_way_back(") != std::string::npos);
+}
+
 TEST_CASE("A start counts as ended early only when the end of the wait was not written", "[handoff][handlers]")
 {
     const std::string update = read(UPDATE), clean_up = body(update, "void clean_up(std::time_t now)");
