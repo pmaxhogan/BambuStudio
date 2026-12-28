@@ -257,7 +257,8 @@ def main(root):
         found.append("no files of the fork found here")
     found += [f"onslicer/ci/check-windows.py: no call needs the line {key} any more. Remove it." for key in [*PLACES, *DECIDED] if key not in used]
     for problem in found:
-        print(f"::error::{problem}")
+        place = re.match(r"([^:\s]+):(\d+): ", problem)  # GitHub shows it at the line
+        print(f"::error file={place[1]},line={place[2]}::{problem[place.end():]}" if place else f"::error::{problem}")
     print(f"{seen} files, {len(found)} finds")
     return 1 if found else 0
 

@@ -260,7 +260,7 @@ class Windows(unittest.TestCase):
                 file.write("\na.ShowModal();\n")
             code, lines = run()
             self.assertEqual((code, lines[-1]), (1, "2 files, 1 finds"))
-            self.assertTrue(lines[0].startswith("::error::src/slic3r/GUI/onslicer/B.mm:2: ShowModal()"), lines[0])
+            self.assertTrue(lines[0].startswith("::error file=src/slic3r/GUI/onslicer/B.mm,line=2::ShowModal()"), lines[0])
             done = subprocess.run([sys.executable, SCRIPT, root], capture_output=True, text=True)
             self.assertEqual((done.returncode, done.stderr), (1, ""))
             self.assertIn(lines[0], done.stdout)
