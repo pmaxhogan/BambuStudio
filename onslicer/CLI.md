@@ -464,7 +464,8 @@ The size, the turn and the mirroring that a copy got on the plate do not count. 
     `create` in the template. The 16 MB also count for link.json as the tool
     writes it, with a line for each value.
   - A model can have 2 GB, and all models together 4 GB. In each model that is used, 16 MB and 1000000 elements can be
-    outside of the meshes. The path of a component has to end in `.model`.
+    outside of the meshes. The `<metadata>` of the main model can have 16 MB together, and there a `<mesh>` counts, too. The path
+    of a component has to end in `.model`.
   - XML has to start with `<`, after spaces or one UTF-8 mark. In front of the first element and behind it there can only be
     comments, spaces and `<?...?>`, and in an entry that the tool reads itself this element has to be the right one, such as
     `<config>` in `model_settings.config`.

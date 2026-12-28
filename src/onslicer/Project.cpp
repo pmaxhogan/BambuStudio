@@ -169,6 +169,10 @@ Project::Project(const std::string &path) : m_zip(path)
     m_config_text = read_checked(m_zip, ModelSettingsEntry);
     m_root        = parse_root(m_root_entry, "model", m_root_text, Opaque);
     m_config      = parse_root(ModelSettingsEntry, "config", m_config_text);
+    size_t metadata_bytes = 0; // a <mesh> in it is not a mesh, so it has the limit of other text
+    for (const XmlElement *m : m_root->all("metadata"))
+        metadata_bytes += m->content.size();
+    limit(metadata_bytes, MaxXmlBytes, "the metadata is too long", m_root_entry);
     for (const XmlElement *m : m_root->all("metadata"))
         m_metadata.push_back({ m->value("name"), xml_unescape(std::string_view(m_root_text).substr(m->content.begin, m->content.size())), m->content });
     if (const std::string unit = m_root->value("unit"); !unit.empty() && unit != "millimeter")

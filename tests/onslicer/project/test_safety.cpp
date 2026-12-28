@@ -283,6 +283,20 @@ TEST_CASE("Files that would use up the memory are refused", "[onslicer][safety]"
             say_size(more, name, 0x7ffffff0u);
         CHECK_THROWS_WITH(Project(more), Catch::Contains("all models together are too long"));
     }
+    SECTION("text in a mesh that is no mesh of an object")
+    {
+        const auto with = [&](size_t length) {
+            edit(project, "3D/3dmodel.model", [&](std::string &text) {
+                const size_t at = text.find(" <resources>");
+                REQUIRE(at != std::string::npos);
+                const std::string half = " <metadata name=\"x\"><mesh>" + std::string(length / 2, ' ') + "</mesh></metadata>\n";
+                text.insert(at, half + half);
+            });
+            return project;
+        };
+        SECTION("within the limit") { CHECK(inspect(with(MaxXmlBytes - 1000), {})["metadata"].contains("x")); }
+        SECTION("too long") { CHECK_THROWS_WITH(inspect(with(MaxXmlBytes), {}), Catch::Contains("the metadata is too long") && Catch::Contains("the limit is 16777216") && Catch::Contains("3D/3dmodel.model")); }
+    }
     SECTION("an entry that says that it is much larger than it can be")
     {
         say_size(project, "3D/3dmodel.model", 0x7ffffff0u); // within the limit for a model
