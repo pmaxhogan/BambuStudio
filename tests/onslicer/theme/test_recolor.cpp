@@ -313,6 +313,17 @@ TEST_CASE("Text in the main color asks for the dark theme", "[theme]")
     CHECK(imgui.substr(start, imgui.find("\n}", start) - start).find("COL_BAMBU = ::Onslicer::link_color(false, is_dark);") != std::string::npos);
 }
 
+// White signs stand on the circles, so they keep the main color in the dark theme.
+TEST_CASE("The circles of the numbered steps keep the main color in both themes", "[theme]")
+{
+    const std::string source = read("src/slic3r/GUI/Widgets/StepCtrl.cpp");
+    const std::regex  fill(R"(dc\.Set(Pen|Brush)\(wx(Pen|Brush)\((::Onslicer::fill_color\()?clr_step\.)");
+    int               count = 0;
+    for (std::sregex_iterator it(source.begin(), source.end(), fill), none; it != none; ++it, ++count)
+        CHECK((*it)[3].matched);
+    CHECK(count == 4);
+}
+
 TEST_CASE("The lists of machines and tasks draw their texts in a color of their own", "[theme]")
 {
     for (const char *path : { "src/slic3r/GUI/MultiMachineManagerPage.cpp", "src/slic3r/GUI/MultiTaskManagerPage.cpp", "src/slic3r/GUI/SendMultiMachinePage.cpp" }) {
