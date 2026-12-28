@@ -25,7 +25,6 @@ target_compile_definitions(onslicer_shell_tests PRIVATE
     "ONSLICER_SOURCE_DIR=\"${CMAKE_SOURCE_DIR}\""
     "ONSLICER_PROTOCOL_FILE=\"${CMAKE_SOURCE_DIR}/onslicer/bridge/protocol.json\"")
 set_property(TARGET onslicer_shell_tests PROPERTY FOLDER "tests")
-add_test(NAME onslicer_one_icon COMMAND ${CMAKE_COMMAND} "-DSOURCE=${CMAKE_SOURCE_DIR}" -P "${CMAKE_CURRENT_SOURCE_DIR}/one_icon.cmake")
 add_test(NAME onslicer_shell_tests COMMAND onslicer_shell_tests ${CATCH_EXTRA_ARGS})
 if (WIN32)
     # By itself, because ctest does not show the warnings of a test that passed: "Skipped" says that no picker was checked.
@@ -33,3 +32,4 @@ if (WIN32)
     # The test closes the picker after about 10 s, but only while the picker handles messages. ctest itself sets no limit.
     set_tests_properties(onslicer_file_picker PROPERTIES SKIP_REGULAR_EXPRESSION "Left out:;Not checked:" TIMEOUT 60)
 endif ()
+add_test(NAME onslicer_one_icon COMMAND ${CMAKE_COMMAND} "-DSOURCE=${CMAKE_SOURCE_DIR}" -P "${CMAKE_CURRENT_SOURCE_DIR}/one_icon.cmake")
