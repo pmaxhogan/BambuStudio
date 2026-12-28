@@ -97,13 +97,14 @@ int get(const EngineStatus &status, const std::string &target, const std::string
     return local_http(status.port, "GET", target, token, {}, milliseconds(3000), reply);
 }
 
-// Some limits begin before what they are for, such as already at the start of the program. When only that took the whole limit,
-// the answer is `too_early`. Then once more with twice the time, but never with more than 8 seconds.
+// Some limits begin before what they are for, such as already at the start of the program. When they are over before it began, the
+// answer is `too_early`. Then again with twice the time, as often as that is not more than 8 seconds. Only for a test of the limit
+// itself: any other test can have a long one, because it goes on as soon as something happens.
 template<class Answer, class Ask> Answer ask_in_time(milliseconds limit, const Answer &too_early, const Ask &ask)
 {
     Answer answer = ask(limit);
     while (answer == too_early && limit * 2 <= milliseconds(8000)) {
-        WARN("This computer needed more than " << limit.count() << " ms to begin. Once more with twice the time.");
+        WARN("The limit of " << limit.count() << " ms was over too early. Once more with twice the time.");
         limit *= 2;
         answer = ask(limit);
     }
@@ -316,7 +317,7 @@ TEST_CASE("Engines that do not start are reported", "[engine]")
     SECTION("speaks another protocol") { config.command[1] = "other-protocol"; expected = "The engine does not fit this version of the app."; }
     SECTION("is not there") { config.command[0] += "-missing"; }
     int               reported = 0;
-    const std::string message  = ask_in_time(config.start_timeout, too_early, [&](milliseconds limit) {
+    const auto        attempt  = [&](milliseconds limit) {
         config.start_timeout = limit;
         EngineHost host(config, fixture.callback());
         host.start();
@@ -327,7 +328,8 @@ TEST_CASE("Engines that do not start are reported", "[engine]")
         text << log.rdbuf();
         CHECK(text.str().find("got the token") == std::string::npos);
         return failed.message;
-    });
+    };
+    const std::string message = too_early.empty() ? attempt(config.start_timeout) : ask_in_time(config.start_timeout, too_early, attempt);
     if (!expected.empty())
         CHECK(message == expected);
 }
@@ -428,7 +430,7 @@ TEST_CASE("Stopping while the engine starts", "[engine]")
     host.start();
     const auto before = std::chrono::steady_clock::now();
     host.stop();
-    CHECK(std::chrono::steady_clock::now() - before < std::chrono::seconds(30)); // it did not wait for the whole time to start
+    CHECK(std::chrono::steady_clock::now() - before < std::chrono::seconds(10)); // it did not wait for the whole time to start
     std::lock_guard<std::mutex> lock(fixture.mutex);
     for (const EngineStatus &status : fixture.seen)
         CHECK(status.state == EngineStatus::Starting);
