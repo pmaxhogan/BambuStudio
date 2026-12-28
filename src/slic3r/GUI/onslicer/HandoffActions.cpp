@@ -26,8 +26,10 @@
 #include <wx/utils.h>
 #include <wx/weakref.h>
 
+#include <algorithm>
 #include <ctime>
 #include <functional>
+#include <iterator>
 
 namespace Slic3r { namespace GUI { namespace Onslicer {
 
@@ -55,7 +57,8 @@ void show_message(wxWindow *parent, const wxString &text, long style)
     window_loop([&] { return dialog.ShowModal(); });
 }
 
-// After the handler that has a problem has returned: a menu or a list is closed by then. `parent` may be gone too.
+// After the step that has a problem: a menu or a list is closed by then. A window that the same handler opens later can
+// still show it first. `parent` may be gone too.
 void tell_later(wxWindow *parent, const wxString &text)
 {
     if (wxGetApp().is_closing()) return;
@@ -167,10 +170,12 @@ std::string sliced_file(Plater *plater, bool all_plates, const std::string &name
     return {};
 }
 
+const Target targets[] = { Target::Ask, Target::Studio, Target::Connect };
+
+int row_of(Target target) { return int(std::find(std::begin(targets), std::end(targets), target) - std::begin(targets)); }
+
 void fill_target_row(wxBoxSizer *row, wxWindow *parent, const std::function<void()> &changed)
 {
-    static const Target targets[] = { Target::Ask, Target::Studio, Target::Connect };
-
     // The measures of the other rows, see the top of Preferences.cpp.
     const wxString tooltip = wxString::Format(_L("%s does not print by itself. It opens the sliced file in this app, and you start the print there."), SLIC3R_APP_FULL_NAME);
     row->AddSpacer(parent->FromDIP(64));
@@ -184,16 +189,14 @@ void fill_target_row(wxBoxSizer *row, wxWindow *parent, const std::function<void
     box->SetFont(::Label::Body_13);
     box->GetDropDown().SetFont(::Label::Body_13);
     box->SetToolTip(tooltip);
-    const Target now = target_setting();
-    for (const Target target : targets) {
-        box->Append(target == Target::Ask ? _L("Ask each time") : name_of(target));
-        if (target == now)
-            box->SetSelection(int(box->GetCount()) - 1);
-    }
-    // It comes before the list closes and shows the new choice. Without Skip() the list stays at the saved one.
-    box->GetDropDown().Bind(wxEVT_COMBOBOX, [parent, changed](wxCommandEvent &event) {
-        const int i = event.GetSelection();
-        if (i >= 0 && i < 3 && save_target(parent, targets[i], changed)) event.Skip();
+    for (const Target target : targets) box->Append(target == Target::Ask ? _L("Ask each time") : name_of(target));
+    box->SetSelection(row_of(target_setting()));
+    // The list sends its event through the box, and the arrow keys send it from the box. It shows the new choice by then.
+    box->Bind(wxEVT_COMBOBOX, [box, parent, changed](wxCommandEvent &) {
+        guarded("the choice of the app that gets sliced plates", [&] {
+            const int i = box->GetSelection();
+            if (i >= 0 && i < 3 && !save_target(parent, targets[i], changed)) box->SetSelection(row_of(target_setting()));
+        });
     });
     row->Add(box, wxSizerFlags().CenterVertical().Border(wxRIGHT, parent->FromDIP(24)));
 }
@@ -212,7 +215,9 @@ void send_to(Plater *plater, bool all_plates)
     if (!wxGetApp().check_send_print_version_policy())
         return;
     Target target = Target::Ask;
+    bool   opened = false; // a sliced file or G-code opened for viewing: there is no project
     guarded_handoff([&](bool &started) {
+        opened = plater->only_gcode_mode() || plater->using_exported_file();
         target = target_setting();
         if (target == Target::Ask && (target = ask_target(plater)) == Target::Ask)
             return;
@@ -227,7 +232,8 @@ void send_to(Plater *plater, bool all_plates)
         const std::string file = sliced_file(plater, all_plates, name);
         if (!file.empty())
             open_file(plater, target, *app, file, name, started);
-    }, [&](bool started) { tell_later(plater, started ? sent_but(target) : _L("The sliced file was not sent. No print was started. Your project is still open.")); });
+    }, [&](bool started) { tell_later(plater, started ? sent_but(target) : opened ? _L("The file was not sent. No print was started. It is still open here.") :
+                                                                                         _L("The sliced file was not sent. No print was started. Your project is still open.")); });
 }
 
 void open_project_in_studio(Plater *plater)
