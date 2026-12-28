@@ -1316,6 +1316,16 @@ TEST_CASE("A record that the program cannot have written is refused", "[recut][j
         bad["ops"][0]["outputs"] = nlohmann::json::array();
         CHECK_FALSE(CR::from_json(bad.dump()));
     }
+    // Numbers that point to something inside of the record. The second cut is made from an output of the first one.
+    REQUIRE(good["ops"][1]["inputs"][0]["op"] == 0);
+    const int made = int(good["ops"][0]["outputs"].size()), used = int(good["ops"][1]["inputs"].size());
+    for (const auto &[list, key, number] : { std::make_tuple("inputs", "op", 1), std::make_tuple("inputs", "op", 2), std::make_tuple("inputs", "op", 1000000), std::make_tuple("inputs", "output", made),
+                                             std::make_tuple("inputs", "output", -1), std::make_tuple("outputs", "input", used), std::make_tuple("outputs", "input", -1) }) {
+        nlohmann::json bad          = good;
+        bad["ops"][1][list][0][key] = number;
+        INFO(list << " " << key << " " << number);
+        CHECK_FALSE(CR::from_json(bad.dump()));
+    }
     for (const char *matrix : { "I0", "X" }) {
         nlohmann::json bad = good;
         nlohmann::json &at = std::string(matrix) == "X" ? bad["ops"][1]["inputs"][0] : bad["ops"][1];

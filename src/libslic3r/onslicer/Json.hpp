@@ -3,6 +3,7 @@
 
 // Reads JSON that comes from a project. The project may be somebody else's, so nothing in it may crash the program:
 // nlohmann copies, compares and writes a value by calling itself for each level, and enough levels use up the stack.
+// The information about a new release and the settings file of the fork are read this way, too.
 
 #include <nlohmann/json.hpp>
 
