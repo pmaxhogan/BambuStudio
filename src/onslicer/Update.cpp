@@ -1708,22 +1708,28 @@ private:
                     m_config_edits.replace(count->value_span, std::to_string(std::atol(count->value.c_str()) + delta));
 
         // The assembly view has its own places for copies and, in new versions, for parts.
-        const XmlElement *assemble = m_project.config().child("assemble");
-        if (!assemble)
+        if (!m_assembled) {
+            m_assembled.emplace();
+            if (const XmlElement *assemble = m_project.config().child("assemble"))
+                for (const XmlElement *item : assemble->all("assemble_item"))
+                    (*m_assembled)[std::atoi(item->value("object_id").c_str())].push_back(item);
+        }
+        const auto assembled = m_assembled->find(obj.id);
+        if (assembled == m_assembled->end())
             return;
+        std::map<int, const MeshChange *> change_of;
+        for (const auto &[p, c] : changes)
+            change_of[int(p)] = c;
         std::set<int> placed_parts;
-        for (const XmlElement *item : assemble->all("assemble_item"))
-            if (std::atoi(item->value("object_id").c_str()) == obj.id && item->attribute("volume_id"))
+        for (const XmlElement *item : assembled->second)
+            if (item->attribute("volume_id"))
                 placed_parts.insert(std::atoi(item->value("volume_id").c_str()));
-        for (const XmlElement *item : assemble->all("assemble_item")) {
-            if (std::atoi(item->value("object_id").c_str()) != obj.id)
-                continue;
+        for (const XmlElement *item : assembled->second) {
             Transform3d m  = matrix_from_3mf(item->value("transform"));
             Vec3d       by = Vec3d::Zero();
             if (item->attribute("volume_id")) {
-                for (const auto &[p, c] : changes)
-                    if (std::atoi(item->value("volume_id").c_str()) == int(p))
-                        by = m.linear() * c->shift;
+                if (const auto change = change_of.find(std::atoi(item->value("volume_id").c_str())); change != change_of.end())
+                    by = m.linear() * change->second->shift;
                 if (left.size() < obj.parts.size())
                     renumber(m_config_edits, text, *item, left);
                 if (is_dropped(position, size_t(std::atoi(item->value("volume_id").c_str()))))
@@ -2245,6 +2251,7 @@ private:
     Expected                     m_before, m_after;
     TextEdits                    m_root_edits, m_config_edits;
     std::set<const XmlElement *> m_edited_blocks, m_edited_guids;
+    std::optional<std::map<int, std::vector<const XmlElement *>>> m_assembled; // the places in the assembly view, by the id of the object
     ZipChanges                   m_zip;
     std::vector<Named>           m_same_names;
     std::map<int, std::string>   m_called_links;   // links that this call has a new mesh for -> its file

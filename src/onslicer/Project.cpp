@@ -280,25 +280,28 @@ void Project::read_config()
     limit(counts["part"], MaxParts, "the project has too many parts", ModelSettingsEntry);
     limit(counts["model_instance"], MaxCopies, "the project has too many copies", ModelSettingsEntry);
     limit(counts["metadata"], MaxRows, "the project has too many rows of settings", ModelSettingsEntry);
+    std::map<int, const XmlElement *> by_id; // the last one of an id counts
+    for (const XmlElement *c : m_config->all("object"))
+        by_id[to_int(c->value("id"))] = c;
     size_t copied = 0; // parts with a shared mesh can share their settings, too
     for (Object &object : m_objects) {
-        for (const XmlElement *c : m_config->all("object"))
-            if (to_int(c->value("id")) == object.id)
-                object.config = c;
+        if (const auto config = by_id.find(object.id); config != by_id.end())
+            object.config = config->second;
         if (!object.config)
             continue;
         object.settings = read_settings(*object.config);
         object.name     = find_setting(object.settings, "name");
-        const auto parts = object.config->all("part");
+        const auto                        parts = object.config->all("part");
+        std::map<int, const XmlElement *> part_by_id; // the first one of an id counts
+        for (const XmlElement *p : parts)
+            part_by_id.emplace(to_int(p->value("id")), p);
         for (size_t i = 0; i < object.parts.size(); ++i) {
             // The loader first looks at the same position, because parts with a shared mesh have the same id.
             Part &part = object.parts[i];
             if (i < parts.size() && to_int(parts[i]->value("id")) == part.id)
                 part.config = parts[i];
-            else
-                for (const XmlElement *p : parts)
-                    if (!part.config && to_int(p->value("id")) == part.id)
-                        part.config = p;
+            else if (const auto config = part_by_id.find(part.id); config != part_by_id.end())
+                part.config = config->second;
             if (!part.config)
                 continue;
             copied += part.config->whole.size();
@@ -312,6 +315,9 @@ void Project::read_config()
             if (part.type.empty())
                 part.type = "normal_part";
     }
+    std::map<int, std::vector<Object *>> object_by_id;
+    for (Object &object : m_objects)
+        object_by_id[object.id].push_back(&object);
     for (const XmlElement *p : m_config->all("plate")) {
         Plate plate;
         plate.settings = read_settings(*p);
@@ -322,11 +328,12 @@ void Project::read_config()
             const int                  id       = to_int(find_setting(row, "object_id"));
             const int                  position = to_int(find_setting(row, "instance_id"));
             plate.instances.emplace_back(id, position);
-            for (Object &object : m_objects)
-                if (object.id == id && position >= 0 && size_t(position) < object.instances.size()) {
-                    object.instances[size_t(position)].plate    = plate.index;
-                    object.instances[size_t(position)].identify = to_int(find_setting(row, "identify_id"));
-                }
+            if (const auto known = object_by_id.find(id); known != object_by_id.end())
+                for (Object *object : known->second)
+                    if (position >= 0 && size_t(position) < object->instances.size()) {
+                        object->instances[size_t(position)].plate    = plate.index;
+                        object->instances[size_t(position)].identify = to_int(find_setting(row, "identify_id"));
+                    }
         }
         m_plates.push_back(std::move(plate));
     }

@@ -377,6 +377,109 @@ TEST_CASE("What a project multiplies has limits", "[onslicer][safety]")
     }
 }
 
+TEST_CASE("The settings of an object are found by its id", "[onslicer][safety]")
+{
+    const Folder      folder;
+    const auto        cube    = block({ 0, 0, 0 }, { 20, 30, 10 });
+    const std::string project = make_project(folder, "p.3mf", { { "o", { { "a.stl", cube }, { "b.stl", cube } }, { place({ 50, 50, 5 }) } }, { "other", { { "c.stl", cube } }, { place({ 90, 90, 5 }) } } });
+    const auto        named   = [](int id, const std::string &name, const std::string &parts) {
+        return "<object id=\"" + std::to_string(id) + "\"><metadata key=\"name\" value=\"" + name + "\"/>" + parts + "</object>";
+    };
+    const auto part = [](int id, const std::string &name) { return "<part id=\"" + std::to_string(id) + "\"><metadata key=\"name\" value=\"" + name + "\"/></part>"; };
+    // The object has the id 3 and the parts 1 and 2, the other one 5 and 4.
+    edit(project, "Metadata/model_settings.config", [&](std::string &text) {
+        text = "<config>" + named(3, "first", part(1, "x") + part(2, "x")) + named(7, "nobody", {}) +
+               named(3, "last", part(9, "x") + part(9, "y") + part(2, "second") + part(1, "one") + part(1, "two") + part(2, "third")) + named(5, "other", {}) +
+               "<plate><metadata key=\"plater_id\" value=\"4\"/><model_instance><metadata key=\"object_id\" value=\"5\"/><metadata key=\"instance_id\" value=\"0\"/><metadata key=\"identify_id\" value=\"77\"/></model_instance></plate></config>";
+    });
+    const Project is(project);
+    REQUIRE(is.objects().size() == 2);
+    CHECK(is.objects()[0].name == "last"); // of an id that is there twice, the last object
+    REQUIRE(is.objects()[0].parts.size() == 2);
+    CHECK(is.objects()[0].parts[0].name == "one"); // and the first part, when none has the same position
+    CHECK(is.objects()[0].parts[1].name == "second");
+    CHECK(is.objects()[0].instances[0].plate != 4);
+    CHECK(is.objects()[1].name == "other");
+    CHECK(is.objects()[1].parts[0].config == nullptr);
+    CHECK(is.objects()[1].instances[0].plate == 4);
+    CHECK(is.objects()[1].instances[0].identify == 77);
+}
+
+TEST_CASE("Objects are not compared with each object of the settings", "[onslicer][safety]")
+{
+    const Folder folder;
+    const auto   seconds = [](const std::function<void()> &work) { // the best of three, as another program can come between
+        double best = 1e9;
+        for (int run = 0; run < 3; ++run) {
+            const auto began = std::chrono::steady_clock::now();
+            work();
+            best = std::min(best, std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count());
+        }
+        return best;
+    };
+    const auto many = [](int count, const std::function<std::string(const std::string &)> &row) {
+        std::string out;
+        for (int i = 0; i < count; ++i)
+            out += row(std::to_string(9001 + i));
+        return out;
+    };
+    // Many of one with few of the other, against many of both, in the same run.
+    double many_objects = 0, many_rows = 0, both = 0;
+    SECTION("when a project is read")
+    {
+        const auto time_of = [&](int objects, int rows) {
+            const std::string project = make(folder, "p.3mf");
+            edit(project, "3D/3dmodel.model", [&](std::string &text) {
+                text.insert(text.find("</build>"), many(objects, [](const std::string &id) { return "<item objectid=\"" + id + "\"/>"; }));
+                text.insert(text.find("</resources>"), many(objects, [](const std::string &id) {
+                                return "<object id=\"" + id + "\"><components><component p:path=\"/3D/Objects/a.model\" objectid=\"1\"/></components></object>";
+                            }));
+            });
+            edit(project, "Metadata/model_settings.config", [&](std::string &text) {
+                text.insert(text.rfind("</config>"), many(rows, [](const std::string &id) { return "<object id=\"1" + id + "\"/>"; }));
+            });
+            return seconds([&] { CHECK(Project(project).objects().size() == size_t(objects + 2)); });
+        };
+        many_objects = time_of(4000, 1);
+        many_rows    = time_of(1, 9000);
+        both         = time_of(4000, 9000);
+    }
+    SECTION("when the assembly view is changed")
+    {
+        const auto time_of = [&](int objects, int rows) {
+            std::string assemble;
+            for (int i = 0; i < rows; ++i)
+                assemble += "<assemble_item object_id=\"8001\"/>\n";
+            const std::string project = make_project(folder, "p.3mf", { { "bracket", { { "bracket.stl", bracket() } }, { place({ 40, 40, 5 }) } } }, {}, assemble);
+            // The other objects have the same mesh, so that nearly all of the time is for their places.
+            const auto repeat = [&](std::string &text, const std::string &begin, const std::string &end) {
+                const size_t      at    = text.find(begin);
+                const std::string first = text.substr(at, text.find(end, at) + end.size() - at);
+                REQUIRE(first.find('2') != std::string::npos);
+                text.insert(at, many(objects - 1, [&](const std::string &id) { return boost::replace_first_copy(first, "\"2\"", "\"" + id + "\""); }));
+            };
+            edit(project, "3D/3dmodel.model", [&](std::string &text) {
+                repeat(text, "<object id=\"2\"", "</object>");
+                repeat(text, "<item objectid=\"2\"", "/>");
+            });
+            edit(project, "Metadata/model_settings.config", [&](std::string &text) { repeat(text, "<object id=\"2\"", "</object>"); });
+            UpdateOptions options = longer(folder, 41);
+            options.dry_run       = true;
+            return seconds([&] {
+                const Json result = update(project, options);
+                CHECK(result["status"] == "planned");
+                const Json *shared = finding(result, "shared-mesh");
+                CHECK((shared ? (*shared)["count"].get<int>() : 1) == objects);
+            });
+        };
+        many_objects = time_of(200, 1);
+        many_rows    = time_of(1, 400000);
+        both         = time_of(200, 400000);
+    }
+    INFO("many objects " << many_objects << " s, many rows " << many_rows << " s, both " << both << " s");
+    CHECK(both < 3 * (many_objects + many_rows));
+}
+
 TEST_CASE("The project keeps one mesh file when its name changes in upper and lower case", "[onslicer][safety]")
 {
     const Folder      folder;
