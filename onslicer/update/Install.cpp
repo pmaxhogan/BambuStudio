@@ -520,6 +520,7 @@ bool was_just_tried(const fs::path &state)
 
 bool try_version(const fs::path &state, const std::function<bool()> &goes_on, const std::function<bool()> &app, const std::function<bool()> &helper, std::string &error)
 {
+    if (!goes_on()) return false; // before the mark: nothing was started
     if (!write_mark(state, "begun")) { // it would not hold the clean-up
         std::error_code ec;
         fs::remove(next_in(state) / TRIED, ec);

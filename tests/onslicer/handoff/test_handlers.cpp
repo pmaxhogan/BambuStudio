@@ -399,6 +399,7 @@ TEST_CASE("The files of an update that was tried are not removed right after it"
     CHECK(tried.find("    if (write_mark(state, \"ended\")) {\n        own_minute.reset();") != std::string::npos);
     CHECK(body(install, "bool try_version(").find("    own_minute.reset();\n    const bool good = ") != std::string::npos);
     CHECK(runs.find("    own_minute.reset();\n    \n    if (first_line(") != std::string::npos);
+    CHECK(body(install, "bool try_version(").find("{\n    if (!goes_on()) return false;") == 0);
     CHECK(body(install, "bool try_version(").find("app() && goes_on() && helper();") != std::string::npos);
     CHECK(body(install, "bool try_version(").find("    if (!runs_in(state)) write_mark(state, \"ended\");\n    return good;") != std::string::npos);
 }

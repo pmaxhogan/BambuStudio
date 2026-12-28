@@ -761,10 +761,18 @@ TEST_CASE("The minute after a trial begins at its end", "[update][prepare]")
     SECTION("the user stops it during the first one")
     {
         bool helper = false;
-        CHECK_FALSE(try_version(state, [] { return false; }, app, [&] { return helper = true; }, error));
+        int  asked  = 0;
+        CHECK_FALSE(try_version(state, [&] { return ++asked < 2; }, app, [&] { return helper = true; }, error));
         CHECK_FALSE(helper);
         CHECK(error.empty());
         CHECK(stamp() >= begun + 2);
+    }
+    SECTION("the user stopped it before, while it was unpacked")
+    {
+        CHECK_FALSE(try_version(state, [] { return false; }, app, app, error));
+        CHECK(during.empty());
+        CHECK(error.empty());
+        CHECK_FALSE(fs::exists(tried)); // so its files need not stay
     }
     SECTION("both start, or one does not")
     {
