@@ -14,12 +14,14 @@
 #include <boost/algorithm/string/case_conv.hpp>
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/filesystem.hpp>
+#include <boost/log/trivial.hpp>
 #include <boost/nowide/fstream.hpp>
 #include <boost/uuid/uuid_generators.hpp>
 #include <boost/uuid/uuid_io.hpp>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <ctime>
 #include <iterator>
@@ -100,12 +102,27 @@ static json &object_at(json &object, const char *key)
     return out;
 }
 
-// Nothing for a text that is not of this schema.
-static std::optional<json> parse_links(const std::string &text)
+static bool has_too_many_links(const json &data)
+{
+    const size_t count = child(data, "links").size();
+    if (count <= MaxLinks)
+        return false;
+    static std::atomic<size_t> told { 0 }; // the app looks each second
+    if (told.exchange(count) != count)
+        BOOST_LOG_TRIVIAL(warning) << "onslicer: link.json has " << count << " links. The limit is " << MaxLinks << ", so it counts as a file that cannot be read.";
+    return true;
+}
+// Nothing for a text that is not of this schema, or that has too many links. `readable`: only the second of them.
+static std::optional<json> parse_links(const std::string &text, bool *readable = nullptr)
 {
     json data = parse_json(text);
     if (!data.is_object() || text_at(data, "schema") != LinkSchema || (data.contains("links") && !data["links"].is_array()))
         return {};
+    if (has_too_many_links(data)) {
+        if (readable)
+            *readable = false;
+        return {};
+    }
     return data;
 }
 // Why parse_links() gave nothing. Only a whole number after the name of the schema is a newer version, the same rule as
@@ -631,6 +648,10 @@ bool set_link(Model &model, const Journal &journal, std::string &link_data, cons
         return false;
     }
     const std::string id = text_at(*entry, "id"), mesh_file = text_at(*entry, "mesh_file");
+    if (child(*data, "links").size() >= MaxLinks && !entry_of(*data, id)) {
+        error = "This project already has " + std::to_string(MaxLinks) + " links, and it cannot have more.";
+        return false;
+    }
     for (const json &other : child(*data, "links"))
         if (text_at(other, "id") != id && iequals(text_at(other, "mesh_file"), mesh_file)) {
             error = "Another link of this project has the mesh file " + mesh_file + ".";
@@ -823,9 +844,8 @@ static std::vector<ModelVolume *> split_off(const PartsBy &parts, const LinksBy 
     return out;
 }
 
-std::vector<std::string> links_without_part(const Model &model, const Journal &journal, const std::string &link_data, const std::string &auxiliaries, const Options &options)
+static std::vector<std::string> without_part(const Model &model, const Journal &journal, const std::optional<json> &data, const std::string &auxiliaries, const Options &options)
 {
-    const std::optional<json> data = parse_links(link_data);
     Shapes                    shapes;
     std::vector<std::string>  out;
     const LinksBy             links(data ? *data : json());
@@ -843,12 +863,19 @@ std::vector<std::string> links_without_part(const Model &model, const Journal &j
     return out;
 }
 
+std::vector<std::string> links_without_part(const Model &model, const Journal &journal, const std::string &link_data, const std::string &auxiliaries, const Options &options)
+{
+    return without_part(model, journal, parse_links(link_data), auxiliaries, options);
+}
+
 LinkState link_state(Model &model, const Journal &journal, const Options &options)
 {
     LinkState out;
     out.links = read_link_file(model, &out.readable).value_or("");
     if (!out.links.empty())
-        out.without_part = links_without_part(model, journal, out.links, model.get_auxiliary_file_temp_path(), options);
+        out.without_part = without_part(model, journal, parse_links(out.links, &out.readable), model.get_auxiliary_file_temp_path(), options);
+    if (!out.readable)
+        out.links.clear();
     return out;
 }
 

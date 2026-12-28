@@ -1,4 +1,5 @@
 // New meshes for parts that are known by their link: found without a selection, whole or cut, and link.json kept in step.
+#include "onslicer/handoff/log_text.hpp" // before libslic3r/Log.hpp, which stands in for a header of Boost
 #include "recut_utils.hpp"
 
 #include "libslic3r/onslicer/Json.hpp"
@@ -703,6 +704,80 @@ TEST_CASE("An update with link data that cannot be read changes no part", "[recu
     REQUIRE(CR::write_link_file(model, right));
     s.update(44.);
     s.check(44.);
+}
+
+TEST_CASE("A project can have 10000 links, and with more its link data cannot be read", "[recut][links][store]")
+{
+    // Warnings are logged, as in the app. Tests start with errors only.
+    struct Level
+    {
+        const unsigned was = get_logging_level();
+        Level() { set_logging_level(2); }
+        ~Level() { set_logging_level(was); }
+    } const level;
+    Stored            s;
+    Model &           model   = s.p.project.model;
+    const CR::Journal journal = s.p.project.recipe.journal;
+    json              data    = json::parse(CR::read_link_file(model).value());
+    while (data["links"].size() < CR::MaxLinks) {
+        const std::string number = std::to_string(data["links"].size());
+        data["links"].push_back({ { "id", "x" + number }, { "mesh_file", "x" + number + ".stl" } });
+    }
+    ModelObject *part = s.p.project.import("c.stl", { block(30.) });
+    part->volumes[0]->name = "c.stl";
+    const std::vector<size_t>         objects { model.objects.size() - 1 };
+    const std::vector<CR::LinkUpdate> updates { { "l_a", s.write("a", block(44.)), "" } };
+    const CR::MeshReader              read = [](const std::string &path) { return CR::read_source(path); };
+    std::string                       error;
+    SECTION("as many as it can have")
+    {
+        const std::string text = data.dump();
+        REQUIRE(CR::write_link_file(model, text));
+        const LogText       log;
+        const CR::LinkState state = CR::link_state(model, journal);
+        CHECK(state.readable);
+        const bool same = state.links == text; // too long to print
+        CHECK(same);
+        CHECK(state.without_part.size() == CR::MaxLinks - 2);
+        CHECK(CR::plan_links(model, s.p.project.recipe, text, updates, {}, read, s.aux).front().result.status == LinkStatus::Updated);
+        // One more would make all of them unreadable.
+        CHECK_FALSE(CR::store_link(model, journal, entry("l_c", "c.stl").dump(), objects, error));
+        CHECK(error == "This project already has 10000 links, and it cannot have more.");
+        const bool same_after = CR::read_link_file(model) == text;
+        CHECK(same_after);
+        // A new entry for one of them is none more.
+        CHECK(CR::store_link(model, journal, entry("x9999", "c.stl").dump(), objects, error));
+        CHECK(CR::link_state(model, journal).without_part.size() == CR::MaxLinks - 3);
+        CHECK_FALSE(log.has("The limit is"));
+    }
+    SECTION("one more")
+    {
+        data["links"].push_back({ { "id", "more" }, { "mesh_file", "more.stl" } });
+        const std::string text = data.dump();
+        REQUIRE(CR::write_link_file(model, text));
+        const std::string before = s.look();
+        const auto        stored = s.files(CR::LinkSources);
+        const LogText log;
+        for (int look = 0; look < 3; ++look) {
+            const CR::LinkState state = CR::link_state(model, journal);
+            CHECK_FALSE(state.readable);
+            CHECK(state.links.empty());
+            CHECK(state.without_part.empty());
+        }
+        const std::string said = log.text();
+        CHECK(said.find("link.json has 10001 links. The limit is 10000") != std::string::npos);
+        CHECK(said.find("The limit is") == said.rfind("The limit is")); // once, not at each look
+        const CR::LinkResult result = CR::plan_links(model, s.p.project.recipe, text, updates, {}, read, s.aux).front().result;
+        CHECK(result.status == LinkStatus::NotFound);
+        CHECK(result.message == "The link data of this project cannot be read. No part was updated.");
+        CHECK_FALSE(CR::store_link(model, journal, entry("l_c", "c.stl").dump(), objects, error));
+        CHECK(error == "The link data of this project cannot be read.");
+        CHECK(CR::remove_unneeded_files(model) == 0);
+        CHECK(s.files(CR::LinkSources) == stored);
+        const bool same_links = CR::read_link_file(model) == text, same = s.look() == before; // too long to print
+        CHECK(same_links);
+        CHECK(same);
+    }
 }
 
 TEST_CASE("Link data that cannot be read is told from that of a newer version", "[recut][links][store]")

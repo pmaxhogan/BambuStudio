@@ -113,7 +113,7 @@ static std::optional<std::set<std::string>> named_by(const std::optional<std::st
     if (!links)
         return std::set<std::string>();
     const json data = parse_json(*links);
-    if (!data.is_object() || !data.contains("schema") || data["schema"] != LinkSchema || (data.contains("links") && !data["links"].is_array()))
+    if (!data.is_object() || !data.contains("schema") || data["schema"] != LinkSchema || (data.contains("links") && (!data["links"].is_array() || data["links"].size() > MaxLinks)))
         return {};
     std::set<std::string> out;
     if (data.contains("links"))

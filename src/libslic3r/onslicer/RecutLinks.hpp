@@ -26,6 +26,7 @@ namespace Slic3r { namespace Recut {
 
 extern const char *const LinkSchema;         // "schema" in link.json
 extern const char *const LinkSources;        // the folder of src_entry, below Auxiliaries
+constexpr size_t         MaxLinks = 10000;   // with more, link.json counts as a file that cannot be read
 
 // Nothing when there is no file. An empty text when it cannot be opened or is too long; `readable` is false then.
 std::optional<std::string> read_link_file(Model &model, bool *readable = nullptr);
@@ -78,7 +79,7 @@ std::vector<std::string> links_without_part(const Model &model, const Journal &j
 // remembered, see RecutRemember.hpp. Everything else is looked up each time.
 struct LinkState
 {
-    bool                     readable { true }; // false: link.json is there and cannot be read now, or is too long. The rest is empty then.
+    bool                     readable { true }; // false: link.json is there and cannot be read now, is too long, or has too many links. The rest is empty then.
     std::string              links;             // the text of link.json; empty: none
     std::vector<std::string> without_part;      // ids, see links_without_part()
 };
