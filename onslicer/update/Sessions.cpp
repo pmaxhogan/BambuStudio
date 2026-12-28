@@ -1,16 +1,17 @@
 // Has the version of the last update proven itself? The one before it stays until two sessions have lasted 90 seconds.
 #include "Update.hpp"
 
+#include <algorithm>
 #include <fstream>
 
 namespace Slic3r { namespace Onslicer {
 
 namespace fs = std::filesystem;
 
-namespace {
-
 // "<build that is kept> <starts that ended early> <sessions that lasted>". Written by use_update().
 const char PREVIOUS_FILE[] = "previous.txt";
+
+namespace {
 
 struct Previous
 {
@@ -22,8 +23,10 @@ std::optional<Previous> read_previous(const fs::path &installed, int own_build)
 {
     Previous      previous;
     std::ifstream in(state_folder(installed) / PREVIOUS_FILE);
-    if (!installed.empty() && other_owner(installed).empty() && in >> previous.build >> previous.ended_early >> previous.lasted && previous.build != own_build)
+    if (!installed.empty() && other_owner(installed).empty() && in >> previous.build >> previous.ended_early >> previous.lasted && previous.build != own_build) {
+        previous.ended_early = std::min(previous.ended_early, 3); // see session_started(). A version before that rule counted on.
         return previous;
+    }
     return std::nullopt;
 }
 
@@ -99,6 +102,7 @@ std::optional<SwapPlan> plan_to_go_back(const fs::path &installed, int own_build
     plan.way_back  = true;
     plan.installed = installed;
     plan.state     = state_folder(installed);
+    if (is_half_used(plan.state, own_build)) return std::nullopt;
     std::error_code ec;
     for (fs::directory_iterator it(plan.state / "new", ec), end; !ec && it != end; it.increment(ec))
         if (fs::is_directory(it->symlink_status(ec))) {

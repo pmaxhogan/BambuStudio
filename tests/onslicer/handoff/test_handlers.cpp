@@ -2,6 +2,8 @@
 // the guard, and are the sentences about the state of the app true where they are said?
 #include <catch2/catch.hpp>
 
+#include "onslicer/update/CleanUp.hpp"
+
 #include <boost/filesystem.hpp>
 #include <boost/filesystem/fstream.hpp>
 
@@ -16,6 +18,7 @@ namespace {
 
 const char UPDATE[]  = "src/slic3r/GUI/onslicer/UpdateActions.cpp";
 const char HANDOFF[] = "src/slic3r/GUI/onslicer/HandoffActions.cpp";
+const char INSTALL[] = "onslicer/update/Install.cpp";
 
 // Without comments, so that only code counts.
 std::string read(const std::string &file)
@@ -189,7 +192,7 @@ TEST_CASE("The files of the last update are gone before the next one is loaded",
 {
     const std::string update = read(UPDATE), loading = body(update, "    void update(const Release &release)");
     CHECK(places(update, ".detach()").empty());
-    CHECK(body(update, "void remove_left_files(const std::filesystem::path &state)").find("m_removal = std::thread(") != std::string::npos);
+    CHECK(body(update, "void remove_left_files(const std::filesystem::path &state, bool all)").find("m_removal = std::thread(") != std::string::npos);
     CHECK(loading.find("if (m_removal.joinable()) m_removal.join();") < loading.find("return prepare_update("));
 }
 
@@ -242,7 +245,7 @@ TEST_CASE("Why an update was not installed is told at the next start, or in the 
     CHECK(body(update, "std::string say_started()").find("const std::string failed = report_started(m_installed, build_number(), &said);") != std::string::npos);
     CHECK(on_start.find("failed = say_started();") < on_start.find("tell_failure(failed);"));
     CHECK(on_start.find("tell_failure(failed);") != std::string::npos);
-    CHECK(clean_up.find("if (!m_not_counted) failed = report_started(m_installed, build_number());") < clean_up.find("tell_failure(failed);"));
+    CHECK(clean_up.find("report = [&] { return report_started(m_installed, build_number()); };") < clean_up.find("tell_failure(failed);"));
     CHECK(clean_up.find("tell_failure(failed);") != std::string::npos);
     CHECK(body(update, "void tell_failure(const std::string &failed)").find("show_message(with_release_page(from_u8(failure_message(build_number(), failed))), wxICON_WARNING);") != std::string::npos);
     const std::string exchange = body(update, "std::string start_exchange()");
@@ -263,18 +266,145 @@ TEST_CASE("A build to skip that was not saved is logged, and told to the user wh
     CHECK(body(update, "void offer_way_back(int before)").find("        skip_build(build_number());\n        quit_for_update();\n") != std::string::npos);
 }
 
+TEST_CASE("The build of the kept version is looked at before the app goes back to it", "[handoff][handlers]")
+{
+    const std::string offer = body(read(UPDATE), "void offer_way_back(int before)");
+    const size_t      asked = offer.find("        if (kept && is_another_build(*kept, reason)) {");
+    REQUIRE(asked != std::string::npos);
+    CHECK(offer.find("if (answer != wxID_YES) {") < asked);
+    CHECK(offer.find("if (!only_window()) return;") < asked);
+    // Only a clear No ends it, with the message. When its file does not say it, it goes on, and the log says so.
+    const size_t      refused = offer.find("            error = \"the version that is kept is another build\";\n        } else {", asked);
+    REQUIRE(refused != std::string::npos);
+    CHECK(refused < offer.find("            m_plan = prepare_way_back(m_installed, build_number(), error);\n        }\n        if (!m_plan) {"));
+    CHECK(offer.find("            m_plan = prepare_way_back(m_installed, build_number(), error);\n        }\n        if (!m_plan) {") != std::string::npos);
+    CHECK(places(offer, "m_plan = ").size() == 1);
+}
+
 TEST_CASE("A start counts as ended early only when the end of the wait was not written", "[handoff][handlers]")
 {
     const std::string update = read(UPDATE), clean_up = body(update, "void clean_up(std::time_t now)");
-    REQUIRE(places(update, "m_lasted           = ").size() == 1);
-    CHECK(clean_up.find("session_lasted(m_installed, build_number(), &counted);") < clean_up.find("m_lasted           = counted;"));
-    CHECK(clean_up.find("m_lasted           = counted;") != std::string::npos);
-    CHECK(clean_up.find("report_started(") < clean_up.find("m_lasted           = counted;"));
+    const size_t      round  = clean_up.find("if (!clean_up_round(m_lasted, m_not_counted, failed, report, taken, finish)) return;");
+    REQUIRE(round != std::string::npos);
+    CHECK(places(update, "m_lasted").size() == 5); // nothing else sets it: here three times, finish(), and where it is made
+    CHECK(clean_up.find("session_lasted(m_installed, build_number(), &counted);") < clean_up.find("return counted;"));
+    CHECK(clean_up.find("return counted;") < round);
+    CHECK(clean_up.find("remove_left_files(") > round);
+    CHECK(body(update, "void remove_left_files(const std::filesystem::path &state, bool all)").find("if (all) remove_state_folder(state); else clear_next(state);") != std::string::npos);
+    // First the version from before gets its place back when the update was not installed. Nothing is counted or removed without that.
+    CHECK(clean_up.find("                done         = settle_update(m_installed, build_number()) && session_lasted(") != std::string::npos);
+    CHECK(clean_up.find("return !std::filesystem::exists(state / RESULT_FILE, ec) && !ec;") < round);
     CHECK(body(update, "    void finish()").find("if (m_started && !m_lasted) session_ended(") != std::string::npos);
     // The sign of life for the helper, until it is written.
     CHECK(body(update, "void on_timer()").find("if (!m_said && !m_plan && !m_busy) tell_failure(say_started());") != std::string::npos);
     CHECK(body(update, "    void finish()").find("if (!m_said && !m_plan) tell_helper(") != std::string::npos);
     CHECK(places(body(update, "    void finish()"), "report_started(").empty()); // it takes the reason away, and nobody would read it
+}
+
+TEST_CASE("The reason of a failed update is not told in each round of the clean-up", "[handoff][handlers]")
+{
+    bool        lasted = false, not_counted = false;
+    int         told = 0, finished = 0;
+    std::string reason = "a reason"; // in the file
+    const auto  rounds = [&](int count, bool can_be_taken, bool can_be_counted) {
+        for (int i = 0; i < count && !lasted; ++i) {
+            std::string failed;
+            const auto  report = [&] { const std::string now = reason; if (can_be_taken) reason.clear(); return now; };
+            Slic3r::Onslicer::clean_up_round(lasted, not_counted, failed, report, [&] { return reason.empty(); }, [&] { ++finished; return can_be_counted; });
+            told += failed.empty() ? 0 : 1;
+        }
+    };
+    SECTION("the file can be removed: the next round goes on")
+    {
+        rounds(1, true, true);
+        CHECK(told == 1);
+        CHECK(finished == 0);
+        rounds(9, true, true);
+        CHECK(told == 1);
+        CHECK(finished == 1);
+        CHECK(lasted);
+    }
+    SECTION("it cannot be removed")
+    {
+        rounds(10, false, true);
+        CHECK(told == 1);
+        CHECK(finished == 1);
+        CHECK(lasted);
+    }
+    SECTION("nothing can be written on this disk")
+    {
+        rounds(10, false, false);
+        CHECK(told == 1);
+        CHECK(finished == 10);
+        CHECK_FALSE(lasted);
+    }
+}
+
+TEST_CASE("The progress says that it downloads only when something has arrived", "[handoff][handlers]")
+{
+    const std::string update = body(read(UPDATE), "    void update(const Release &release)");
+    CHECK(places(update, "_L(\"Downloading ...\")").size() == 1);
+    CHECK(update.find(": work.bytes() > 0 ? _L(\"Downloading ...\") : _L(\"Preparing ...\");") != std::string::npos);
+}
+
+TEST_CASE("Another build is told from a build that cannot be read", "[handoff][handlers]")
+{
+    const std::string has_build = body(read(INSTALL), "bool has_build(");
+    CHECK(has_build.find("error = found ? \"the package does not contain build \" + std::to_string(build) : std::string(\"the build of the new version cannot be read from its file\");") != std::string::npos);
+}
+
+TEST_CASE("The user can tell why a program of a new version was refused", "[handoff][handlers]")
+{
+    const std::string install = read(INSTALL), app = body(install, "bool starts("), helper = body(install, "bool helper_starts("), why = body(install, "static std::string why_not(");
+    CHECK(why.find("if (code) return program + \" does not work on this computer (code \" + std::to_string(*code) + \")\";") != std::string::npos);
+    CHECK(why.find("if (!reason.empty()) return program + \" does not start on this computer (\" + reason + \")\";") != std::string::npos);
+    CHECK(why.find("return program + \" did not answer within \" + time;") != std::string::npos);
+    CHECK(app.find("path_to_utf8(app) }, error)) {\n        error = \"the new version could not be checked (\" + error + \")\";\n        return false;") != std::string::npos);
+    CHECK(app.find("error = !checked ? \"the new version could not be checked within five minutes\" : *checked == 1 ? \"the new version did not pass the signature check of macOS\" : \"the new version could not be checked (code \" + std::to_string(*checked) + \")\";") != std::string::npos);
+    CHECK(app.find("app.parent_path(), 180., error);\n    if (code.value_or(-1) == 0) return true;\n    error = why_not(\"the new version\", code, error, \"three minutes\");") != std::string::npos);
+    CHECK(helper.find("\"--is-build\", std::to_string(build) }, app.parent_path(), 60., error);\n    if (code.value_or(-1) == 0) return true;\n") != std::string::npos);
+    CHECK(helper.find("error = why_not(\"the update helper of the new version\", code, error, \"a minute\");") != std::string::npos);
+}
+
+// The system may still look at the file of a program that has just ended.
+TEST_CASE("The files of an update that was tried are not removed right after it", "[handoff][handlers]")
+{
+    const std::string clean_up = body(read(UPDATE), "void clean_up(std::time_t now)");
+    const size_t      waits    = clean_up.find(" || was_just_tried(state)) return;");
+    REQUIRE(waits != std::string::npos);
+    for (const char *later : { "report_started(", "settle_update(", "session_lasted(", "remove_left_files(" }) CHECK(waits < clean_up.find(later));
+
+    const std::string prepare = body(read(INSTALL), "std::optional<SwapPlan> prepare_update(");
+    size_t            at      = 0;
+    for (const char *step : { "if (is_in_use(state, error)) return std::nullopt;", "for (; was_just_tried(state); ", "settle_update(", "clear_next(state)", "prepare_state_folder(state, error)",
+                              // The build is known before anything is started, and the mark is there before.
+                              "!has_build(*fresh, release.build, error))", "progress(release.size, release.size); };", "if (!try_version(state, goes_on, [&] { return starts(*fresh, error); }, [&] { return helper_starts(*fresh, release.build, error); }, error))" }) {
+        INFO(step);
+        const size_t found = prepare.find(step, at);
+        REQUIRE(found != std::string::npos);
+        CHECK(places(prepare, step).size() == 1);
+        at = found;
+    }
+    // Whoever sees a program there, or does not know its end, does not count the minute from the time before.
+    const std::string install = read(INSTALL), runs = body(install, "static bool runs_in("), tried = body(install, "bool was_just_tried(");
+    CHECK(body(install, "static std::optional<int> try_program(").find("        trial.kill();\n        if (!trial.wait(2.)) not_ended().push_back(std::move(trial));") != std::string::npos);
+    CHECK(runs.find("    tried.erase(std::remove_if(tried.begin(), tried.end(), [](ChildProcess &program) { return program.poll().has_value(); }), tried.end());") != std::string::npos);
+    CHECK(tried.find("return now - time <= 60;") != std::string::npos);
+    CHECK(runs.find("    if (tried.empty() && processes_in(path_to_utf8(state)).empty()) return false;") != std::string::npos);
+    CHECK(runs.find(".rfind(\"ended \", 0) == 0) write_mark(state, \"begun\");\n    return true;") != std::string::npos);
+    CHECK(body(install, "static bool is_in_use(").find("    if (!runs_in(state)) return false;") != std::string::npos);
+    CHECK(tried.find("{\n    if (runs_in(state)) return true;\n") == 0);
+    // The version that the helper took back ran as the installed app, after the trial.
+    CHECK(body(install, "std::string report_started(").find("    if (result != \"updated\") write_mark(state, runs_in(state) ? \"begun\" : \"ended\");\n    \n    fs::remove(state / RESULT_FILE, ec);") != std::string::npos);
+    // It ends also on a disk that takes no mark.
+    CHECK(tried.find("    if (time_now - *own_minute <= std::chrono::seconds(60)) return true;\n    own_minute.reset();\n    return false;") != std::string::npos);
+    // Each trial, and each program that is seen there, begins that minute anew.
+    CHECK(tried.find("    if (write_mark(state, \"ended\")) {\n        own_minute.reset();") != std::string::npos);
+    CHECK(body(install, "bool try_version(").find("    own_minute.reset();\n    const bool good = ") != std::string::npos);
+    CHECK(runs.find("    own_minute.reset();\n    \n    if (first_line(") != std::string::npos);
+    CHECK(body(install, "bool try_version(").find("{\n    if (!goes_on()) return false;") == 0);
+    CHECK(body(install, "bool try_version(").find("app() && goes_on() && helper();") != std::string::npos);
+    CHECK(body(install, "bool try_version(").find("    if (!runs_in(state)) write_mark(state, \"ended\");\n    return good;") != std::string::npos);
 }
 
 // "The app is unchanged", "Nothing was changed", "You still have build ..."

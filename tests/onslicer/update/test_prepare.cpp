@@ -184,6 +184,7 @@ TEST_CASE("The version from before is replaced in the last step only", "[update]
     REQUIRE(remember_previous(app, build_number() + 1));
     write_file(next / "who", "the next version");
     SwapPlan plan;
+    plan.build     = build_number() + 2;
     plan.installed = app;
     plan.state     = state;
     plan.fresh     = next;
@@ -231,7 +232,7 @@ TEST_CASE("The version from before is replaced in the last step only", "[update]
     {
         fs::create_directory(state / "previous.new");
         CHECK_FALSE(use_update(plan, error));
-        CHECK_FALSE(error.empty());
+        CHECK(error.find("the build that runs could not be written down") != std::string::npos);
         as_it_was();
         CHECK(read_file(next / "who") == "the next version");
     }
@@ -365,6 +366,7 @@ TEST_CASE("After a No the question about the way back comes only after two more 
     REQUIRE(prepare_state_folder(state, error));
     write_file(state / "new" / "App" / "who", "the version before");
     REQUIRE(remember_previous(app, 10));
+    if (GENERATE(false, true)) write_file(state / "previous.txt", "10 7 0\n"); // a version before this rule has counted on
     for (int i = 0; i < 4; ++i) session_started(app, 11); // the question did not come, for example because of another window
     CHECK(session_started(app, 11) == 10);
     session_ended(app, 11); // No
@@ -381,4 +383,463 @@ TEST_CASE("After a No the question about the way back comes only after two more 
         CHECK(session_started(app, 11) == 0);
         CHECK(session_started(app, 11) == 10);
     }
+}
+
+// The app is stopped, or the helper does not do its part. The next session finds out.
+TEST_CASE("The version from before is offered again when the update was not installed", "[update][prepare][sessions]")
+{
+    struct Killed {};
+    TempFolder     temp;
+    const int      running = build_number(), before = running + 1, newer = running + 2;
+    const fs::path app = temp.path / "App", state = state_folder(app), place = state / "new" / "App", next = state / "next" / "new" / "App";
+    std::string    error, count = std::to_string(before) + " 2 1\n";
+    REQUIRE(prepare_state_folder(state, error));
+    write_file(place / "who", "the version before");
+    write_file(next / "who", "the next version");
+    write_file(state / "previous.txt", count);
+    SwapPlan plan;
+    plan.build     = newer;
+    plan.installed = app;
+    plan.state     = state;
+    plan.fresh     = next;
+    int        moves = 0;
+    const auto is_back = [&](int own_build) {
+        CHECK_FALSE(plan_to_go_back(app, own_build)); // not while something else is in its place
+        REQUIRE(settle_update(app, own_build));
+        const std::optional<SwapPlan> back = plan_to_go_back(app, own_build);
+        REQUIRE(back);
+        CHECK(back->build == before);
+        CHECK(read_file(back->fresh / "who") == "the version before");
+        CHECK(read_file(state / "previous.txt") == count);
+        CHECK(settle_update(app, own_build)); // nothing more to do
+        CHECK(read_file(place / "who") == "the version before");
+        if (own_build == running) drop_update(app, state);
+        else clear_next(state);
+        CHECK_FALSE(fs::exists(state / "next"));
+        CHECK_FALSE(fs::exists(state / "old.txt"));
+        CHECK(plan_to_go_back(app, own_build));
+    };
+    SECTION("stopped before the first move")
+    {
+        plan.rename = [&](const fs::path &, const fs::path &, std::error_code &) { throw Killed(); };
+        CHECK_THROWS_AS(use_update(plan, error), Killed);
+        CHECK(settle_update(app, running));
+        CHECK(plan_to_go_back(app, running));
+        CHECK(read_file(place / "who") == "the version before");
+    }
+    SECTION("stopped after the first move")
+    {
+        plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) { fs::rename(from, to, ec); throw Killed(); };
+        CHECK_THROWS_AS(use_update(plan, error), Killed);
+        is_back(running);
+    }
+    SECTION("stopped after the second move")
+    {
+        plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) { fs::rename(from, to, ec); if (++moves == 2) throw Killed(); };
+        CHECK_THROWS_AS(use_update(plan, error), Killed);
+        CHECK(session_started(app, running) == 0); // it would offer the next version under the number of the one before
+        count = std::to_string(before) + " 3 1\n";
+        is_back(running);
+        CHECK(session_started(app, running) == before);
+    }
+    SECTION("the second move does not work, and neither does the way back")
+    {
+        plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
+            if (++moves > 1) ec = std::make_error_code(std::errc::permission_denied);
+            else fs::rename(from, to, ec);
+        };
+        CHECK_FALSE(use_update(plan, error));
+        is_back(running);
+    }
+    SECTION("the helper did not install it")
+    {
+        REQUIRE(use_update(plan, error));
+        is_back(running);
+    }
+    SECTION("the count cannot be put back yet")
+    {
+        REQUIRE(use_update(plan, error));
+        fs::create_directory(state / "previous.new");
+        CHECK_FALSE(settle_update(app, running));
+        CHECK(read_file(state / "old" / "App" / "who") == "the version before");
+        fs::remove(state / "previous.new");
+        is_back(running);
+    }
+    SECTION("the way back of the kept version was stopped before its last move")
+    {
+        REQUIRE(use_update(plan, error));
+        fs::remove_all(state / "next");
+        fs::rename(state / "new", state / "next");
+        write_file(state / "previous.txt", count);
+        is_back(running);
+    }
+    SECTION("the helper did not install it, and the user put another build in place")
+    {
+        REQUIRE(use_update(plan, error));
+        is_back(newer + 1);
+    }
+    SECTION("the update is dropped before the next session finds out")
+    {
+        REQUIRE(use_update(plan, error));
+        drop_update(app, state);
+        CHECK(read_file(state / "old" / "App" / "who") == "the version before");
+        is_back(running);
+    }
+    SECTION("the removal stops at its first step")
+    {
+        // Then the version from before has to stay whole, because old.txt still says that it is there.
+        REQUIRE(use_update(plan, error));
+        fs::remove(state / "old.txt");
+        write_file(state / "old.txt" / "file", "like a file that cannot be removed");
+        CHECK_FALSE(clear_next(state));
+        CHECK(read_file(state / "old" / "App" / "who") == "the version before");
+        std::string reason;
+        CHECK_FALSE(prepare_state_folder(state, reason));
+        CHECK(read_file(state / "old" / "App" / "who") == "the version before");
+        write_file(next / "who", "another version");
+        CHECK_FALSE(use_update(plan, reason));
+        CHECK(read_file(state / "old" / "App" / "who") == "the version before");
+        CHECK(read_file(place / "who") == "the next version");
+    }
+    SECTION("it was installed")
+    {
+        REQUIRE(use_update(plan, error));
+        write_file(place / "who", "the version that ran"); // the helper has exchanged the two
+        CHECK(settle_update(app, newer));
+        const std::optional<SwapPlan> back = plan_to_go_back(app, newer);
+        REQUIRE(back);
+        CHECK(back->build == running);
+        CHECK(read_file(back->fresh / "who") == "the version that ran");
+    }
+}
+
+TEST_CASE("The next update first gives the version from before its place back", "[update][prepare]")
+{
+    TempFolder     temp;
+    const int      running = build_number(), before = running + 1, newer = running + 2;
+    const fs::path app = temp.path / "App", state = state_folder(app);
+    std::string    error;
+    fs::create_directories(file_list_in(app).parent_path());
+    write_file(app / HELPER_PLACE, "program");
+    REQUIRE(write_file_list(app, error));
+    REQUIRE(prepare_state_folder(state, error));
+    write_file(state / "new" / "App" / "who", "the version before");
+    write_file(state / "next" / "new" / "App" / "who", "the next version");
+    REQUIRE(remember_previous(app, before));
+    SwapPlan plan;
+    plan.build     = newer;
+    plan.installed = app;
+    plan.state     = state;
+    plan.fresh     = state / "next" / "new" / "App";
+    REQUIRE(use_update(plan, error)); // and the helper did not install it
+    const std::string nobody = "http://127.0.0.1:1/";
+    const auto        prepare = [&] { return prepare_update({ nobody + "m.json", nobody, true }, { newer, "1", "t", "", "", "", nobody + "p.zip", 1, "" }, app, {}, error); };
+    SECTION("nothing runs from the folder")
+    {
+        CHECK_FALSE(prepare()); // nobody answers
+        const std::optional<SwapPlan> back = plan_to_go_back(app, running);
+        REQUIRE(back);
+        CHECK(back->build == before);
+        CHECK(read_file(back->fresh / "who") == "the version before");
+    }
+    SECTION("a program from the folder still runs")
+    {
+        // The rule for each test that starts a program: it has run its first line and has ended before its file goes. Every
+        // wait has a limit.
+        const fs::path program = state / fs::path(ONSLICER_TEST_APP).filename(), up = temp.path / "up";
+        fs::copy_file(path_from_utf8(ONSLICER_TEST_APP), program);
+        write_file(state / "what.txt", "write|" + path_to_utf8(up) + "|up\nsleep|20\n");
+        struct Sleeper
+        {
+            ChildProcess process;
+            ~Sleeper() { process.kill(); process.wait(5.); }
+        } sleeper;
+        REQUIRE(sleeper.process.start({ path_to_utf8(program), "argument" }, error));
+        for (int i = 0; i < 300 && read_file(up).empty(); ++i) sleep_seconds(0.1);
+        REQUIRE_FALSE(read_file(up).empty());
+        CHECK_FALSE(prepare());
+        CHECK(error == "a program still runs from the folder for updates. If it does not end by itself, restart the computer.");
+        CHECK(read_file(state / "old" / "App" / "who") == "the version before");
+        CHECK(read_file(state / "new" / "App" / "who") == "the next version");
+        // The same for the way back.
+        REQUIRE(settle_update(app, running));
+        REQUIRE(plan_to_go_back(app, running));
+        error.clear();
+        CHECK_FALSE(prepare_way_back(app, running, error));
+        CHECK(error == "a program still runs from the folder for updates. If it does not end by itself, restart the computer.");
+        CHECK_FALSE(fs::exists(state / fs::path(HELPER_PLACE).filename()));
+        sleeper.process.kill();
+        CHECK(sleeper.process.wait(5.));
+    }
+}
+
+TEST_CASE("The kept version is refused only when its file names another build", "[update][prepare]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", state = state_folder(app), helper = state / "new" / "App" / HELPER_PLACE;
+    std::string    error, reason = "from before";
+    REQUIRE(prepare_state_folder(state, error));
+    write_file(helper, "to have the folder");
+    REQUIRE(remember_previous(app, 10));
+    const std::optional<SwapPlan> plan = plan_to_go_back(app, 11);
+    REQUIRE(plan);
+    const auto line = [](const std::string &build) { return "onslicer-updater 1.2.3 build " + build + "\n"; };
+    const auto file = [&](const std::string &text) { write_file(helper, std::string("\0\1 onslicer-updater\0", 20) + text + std::string("\0 the rest", 10)); };
+    SECTION("the build of the plan") { file(line("10")); CHECK_FALSE(is_another_build(*plan, reason)); CHECK(reason.empty()); }
+    SECTION("the same in both halves of a program for two processors") { file(line("10") + "code" + line("10")); CHECK_FALSE(is_another_build(*plan, reason)); CHECK(reason.empty()); }
+    SECTION("another build")
+    {
+        const std::string other = GENERATE("9", "100", "1", "12");
+        file(line(other));
+        CHECK(is_another_build(*plan, reason));
+        CHECK(reason == "it is build " + other);
+    }
+    SECTION("not known")
+    {
+        SECTION("two different builds") { file(line("10") + line("12")); }
+        SECTION("no text") { file(""); }
+        SECTION("the text of an older helper") { file("onslicer-updater 1.2.3\n"); }
+        SECTION("no number") { file(line("")); }
+        SECTION("more than a number") { file(line("12x")); }
+        SECTION("a number that is too long") { file(line("12345678901234567890")); }
+        SECTION("cut short in the number") { write_file(helper, "onslicer-updater 1.2.3 build 1"); }
+        SECTION("an empty file") { write_file(helper, ""); }
+        SECTION("no file") { fs::remove(helper); }
+        SECTION("a folder") { fs::remove(helper); fs::create_directory(helper); }
+        SECTION("too large for a helper") { file(line("12")); fs::resize_file(helper, (64 << 20) + 1); }
+        CHECK_FALSE(is_another_build(*plan, reason));
+        CHECK(reason == "it cannot be read from its file");
+        // The same for an unpacked package.
+        CHECK_FALSE(has_build(plan->fresh, 12, error));
+        CHECK(error == "the build of the new version cannot be read from its file");
+    }
+}
+
+TEST_CASE("The build is found in the file of the real helper", "[update][prepare]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", state = state_folder(app), helper = state / "new" / "App" / HELPER_PLACE;
+    std::string    error, reason;
+    REQUIRE(prepare_state_folder(state, error));
+    write_file(helper, read_file(path_from_utf8(ONSLICER_HELPER))); // read only, not started
+    SwapPlan plan;
+    plan.state = state;
+    plan.fresh = state / "new" / "App";
+    plan.build = ONSLICER_TEST_HELPER_BUILD;
+    CHECK_FALSE(is_another_build(plan, reason));
+    CHECK(reason.empty());
+    ++plan.build;
+    CHECK(is_another_build(plan, reason));
+    CHECK(reason == "it is build " + std::to_string(ONSLICER_TEST_HELPER_BUILD));
+    // The same for an unpacked package.
+    CHECK(has_build(plan.fresh, ONSLICER_TEST_HELPER_BUILD, error));
+    CHECK_FALSE(has_build(plan.fresh, ONSLICER_TEST_HELPER_BUILD + 1, error));
+    CHECK(error == "the package does not contain build " + std::to_string(ONSLICER_TEST_HELPER_BUILD + 1));
+}
+
+TEST_CASE("A removal of the whole folder begins with the texts that name the versions", "[update][prepare]")
+{
+    TempFolder        temp;
+    const fs::path    app = temp.path / "App", state = state_folder(app);
+    const std::string text = GENERATE(as<std::string>{}, "old.txt", "previous.txt");
+    CAPTURE(text);
+    std::string error;
+    REQUIRE(prepare_state_folder(state, error));
+    write_file(state / "new" / "App" / "who", "one version");
+    write_file(state / "old" / "App" / "who", "another version");
+    write_file(state / text / "file", "like a file that cannot be removed");
+    CHECK_FALSE(prepare_state_folder(state, error));
+    remove_state_folder(state);
+    CHECK(read_file(state / "new" / "App" / "who") == "one version");
+    CHECK(read_file(state / "old" / "App" / "who") == "another version");
+}
+
+TEST_CASE("The copy of the helper is a new file", "[update][prepare]")
+{
+    TempFolder     temp;
+    const fs::path from = temp.path / "from", to = temp.path / "to", linked = temp.path / "linked";
+    std::string    error;
+    write_file(from, "the new helper");
+    write_file(to, "the old helper");
+    fs::create_hard_link(to, linked);
+    REQUIRE(copy_helper(from, to, error));
+    CHECK(read_file(to) == "the new helper");
+    CHECK(read_file(linked) == "the old helper");
+}
+
+TEST_CASE("An update that was started for a trial stays until the clean-up", "[update][prepare]")
+{
+    TempFolder     temp;
+    const int      running = build_number(), before = running + 1;
+    const fs::path app = temp.path / "App", state = state_folder(app), who = state / "next" / "new" / "App" / "who";
+    std::string    error;
+    fs::create_directories(app);
+    REQUIRE(prepare_state_folder(state, error));
+    REQUIRE(claim_state_folder(app));
+    write_file(who, "the next version");
+    write_file(state / "next" / "tried.txt", "a program in this folder was started\n");
+    SECTION("without a version from before")
+    {
+        drop_update(app, state);
+        CHECK(fs::exists(who));
+        CHECK_FALSE(plan_to_go_back(app, running));
+        // Another copy in the same folder is not held up by it.
+        fs::create_directories(temp.path / "Other");
+        CHECK(other_owner(temp.path / "Other").empty());
+        // The clean-up: nothing is kept, so all goes.
+        CHECK(session_started(app, running) == 0);
+        CHECK(session_lasted(app, running));
+        remove_state_folder(state);
+        CHECK_FALSE(fs::exists(state));
+    }
+    SECTION("beside a version from before")
+    {
+        write_file(state / "new" / "App" / "who", "the version before");
+        REQUIRE(remember_previous(app, before));
+        drop_update(app, state);
+        CHECK(fs::exists(who));
+        CHECK(fs::exists(state / "app.txt"));
+        REQUIRE(plan_to_go_back(app, running));
+        CHECK(plan_to_go_back(app, running)->build == before);
+        CHECK(clear_next(state));
+        CHECK_FALSE(fs::exists(state / "next"));
+        CHECK(read_file(state / "new" / "App" / "who") == "the version before");
+    }
+    SECTION("the next update removes it first")
+    {
+        drop_update(app, state);
+        REQUIRE(prepare_state_folder(state, error));
+        CHECK_FALSE(fs::exists(state / "next"));
+    }
+}
+
+TEST_CASE("A version that the helper took back stays for a minute, too", "[update][prepare]")
+{
+    TempFolder        temp;
+    const fs::path    app = temp.path / "App", state = state_folder(app), who = state / "new" / "App" / "who", tried = state / "next" / "tried.txt";
+    const std::string nobody = "http://127.0.0.1:1/", old = "ended 1000000000\n"; // the end of its trial
+    std::string       error;
+    int               asked = 0;
+    fs::create_directories(file_list_in(app).parent_path());
+    write_file(app / HELPER_PLACE, "program");
+    REQUIRE(write_file_list(app, error));
+    REQUIRE(prepare_state_folder(state, error));
+    REQUIRE(claim_state_folder(app));
+    write_file(who, "the new version");
+    write_file(tried, old);
+    // After an exchange that went well nothing changes.
+    write_file(state / "result.txt", "updated\n");
+    CHECK(report_started(app, build_number()).empty());
+    CHECK(read_file(tried) == old);
+    // The new version has ended before the helper writes this. The second one was cut off.
+    const bool whole = GENERATE(true, false);
+    write_file(state / "result.txt", whole ? "failed: a reason\n" : "fail");
+    CHECK(report_started(app, build_number()) == (whole ? "a reason" : ""));
+    CHECK(read_file(tried).rfind("ended ", 0) == 0);
+    CHECK(read_file(tried) != old);
+    // The user tries again at once, and stops while it waits.
+    CHECK_FALSE(prepare_update({ nobody + "m.json", nobody, true }, { build_number() + 1, "1", "t", "", "", "", nobody + "p.zip", 1, "" }, app, [&](uint64_t, uint64_t) { return ++asked < 3; }, error));
+    CHECK(asked == 3);
+    CHECK(read_file(who) == "the new version");
+    CHECK(was_just_tried(state));
+}
+
+TEST_CASE("The minute after a trial begins at its end", "[update][prepare]")
+{
+    TempFolder     temp;
+    const fs::path state = temp.path / "state", tried = state / "next" / "tried.txt";
+    std::string    error, during;
+    fs::create_directories(state / "next");
+    const auto stamp = [&] { return std::stoll(read_file(tried).substr(6)); };
+    long long  begun = 0;
+    const auto app   = [&] {
+        during = read_file(tried);
+        begun  = stamp();
+        sleep_seconds(2.1);
+        return true;
+    };
+    const auto yes = [] { return true; };
+    SECTION("the user stops it during the first one")
+    {
+        bool helper = false;
+        int  asked  = 0;
+        CHECK_FALSE(try_version(state, [&] { return ++asked < 2; }, app, [&] { return helper = true; }, error));
+        CHECK_FALSE(helper);
+        CHECK(error.empty());
+        CHECK(stamp() >= begun + 2);
+    }
+    SECTION("the user stopped it before, while it was unpacked")
+    {
+        CHECK_FALSE(try_version(state, [] { return false; }, app, app, error));
+        CHECK(during.empty());
+        CHECK(error.empty());
+        CHECK_FALSE(fs::exists(tried)); // so its files need not stay
+    }
+    SECTION("both start, or one does not")
+    {
+        const bool starts = GENERATE(true, false);
+        CHECK(try_version(state, yes, app, [&] { return starts; }, error) == starts);
+        CHECK(during.rfind("begun ", 0) == 0);
+        CHECK(read_file(tried).rfind("ended ", 0) == 0);
+        CHECK(stamp() >= begun + 2);
+        CHECK(was_just_tried(state));
+    }
+    SECTION("it ends with an exception")
+    {
+        CHECK_THROWS(try_version(state, yes, app, []() -> bool { throw std::runtime_error("no memory"); }, error));
+        CHECK(read_file(tried) == during);
+        CHECK(was_just_tried(state));
+        CHECK(stamp() >= begun + 2);
+    }
+    SECTION("the mark cannot be written")
+    {
+        write_file(tried / "file", "");
+        CHECK_FALSE(try_version(state, yes, app, app, error));
+        CHECK(during.empty()); // nothing was started
+        CHECK(error == "the disk cannot be written");
+        CHECK(was_just_tried(state));
+    }
+}
+
+TEST_CASE("The next update waits a minute after the end of one that was tried", "[update][prepare]")
+{
+    TempFolder        temp;
+    const fs::path    app = temp.path / "App", state = state_folder(app), who = state / "next" / "new" / "App" / "who", tried = state / "next" / "tried.txt";
+    const std::string nobody = "http://127.0.0.1:1/";
+    std::string       error;
+    int               asked = 0;
+    fs::create_directories(file_list_in(app).parent_path());
+    write_file(app / HELPER_PLACE, "program");
+    REQUIRE(write_file_list(app, error));
+    REQUIRE(prepare_state_folder(state, error));
+    REQUIRE(claim_state_folder(app));
+    CHECK_FALSE(was_just_tried(state)); // nothing is there
+    write_file(who, "the next version");
+    CHECK_FALSE(was_just_tried(state)); // no program was started
+    const auto time = [](int seconds) { return std::to_string(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count() + seconds) + "\n"; };
+    // Nobody has seen the end, or the clock was set back: the minute begins now. The time of the file does not count.
+    const std::string mark = GENERATE(as<std::string>{}, "", "a program in this folder was started\n", "begun -600", "ended 86400", "ended -5\n", "ended -9223372036854775808\n", "ended 17");
+    CAPTURE(mark);
+    write_file(tried, mark == "begun -600" || mark == "ended 86400" ? mark.substr(0, 6) + time(std::stoi(mark.substr(6))) : mark);
+    fs::last_write_time(tried, fs::file_time_type::clock::now() - std::chrono::hours(1));
+    CHECK(was_just_tried(state));
+    CHECK(read_file(tried).rfind("ended ", 0) == 0);
+    CHECK(std::abs(std::stoll(read_file(tried).substr(6)) - std::stoll(time(0))) < 30);
+    const auto prepare = [&] {
+        return prepare_update({ nobody + "m.json", nobody, true }, { build_number() + 1, "1", "t", "", "", "", nobody + "p.zip", 1, "" }, app, [&](uint64_t, uint64_t) { return ++asked < 3; }, error);
+    };
+    // The user can stop it while it waits.
+    CHECK_FALSE(prepare());
+    CHECK(asked == 3);
+    CHECK(read_file(who) == "the next version");
+    const std::string recent = "ended " + time(-50);
+    write_file(tried, recent);
+    CHECK(was_just_tried(state));
+    CHECK(read_file(tried) == recent); // it does not begin again
+    // After that it is removed at once, whatever clock the disk has.
+    write_file(tried, "ended " + time(-120));
+    fs::last_write_time(tried, fs::file_time_type::clock::now() + std::chrono::hours(1));
+    CHECK_FALSE(was_just_tried(state));
+    CHECK_FALSE(prepare()); // nobody answers
+    CHECK_FALSE(fs::exists(who));
 }

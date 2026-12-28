@@ -4,6 +4,7 @@
 #include "onslicer/handoff/ForkSettings.hpp"
 #include "onslicer/process/Guard.hpp"
 #include "onslicer/process/Process.hpp"
+#include "onslicer/update/CleanUp.hpp"
 #include "onslicer/update/Update.hpp"
 
 #include "libslic3r/Utils.hpp"
@@ -297,8 +298,16 @@ private:
             return;
         }
         if (!only_window()) return;
-        std::string error;
-        m_plan = prepare_way_back(m_installed, build_number(), error);
+        std::string error, reason;
+        // Before anything is changed: it may be another build when somebody exchanged the versions by hand.
+        const std::optional<SwapPlan> kept = plan_to_go_back(m_installed, build_number());
+        if (kept && is_another_build(*kept, reason)) {
+            BOOST_LOG_TRIVIAL(error) << "onslicer: the kept version is not build " << kept->build << ": " << reason;
+            error = "the version that is kept is another build";
+        } else {
+            if (!reason.empty()) BOOST_LOG_TRIVIAL(warning) << "onslicer: the build of the kept version is not known: " << reason;
+            m_plan = prepare_way_back(m_installed, build_number(), error);
+        }
         if (!m_plan) {
             show_message(with_release_page(wxString::Format(_L("The version from before could not be put back. You still have build %d."), build_number()) + "\n" + from_u8(error)), wxICON_WARNING);
             return;
@@ -363,26 +372,32 @@ private:
     {
         if (m_lasted || m_plan || m_busy || now - m_start < 90) return;
         const std::filesystem::path state = state_folder(m_installed);
-        if (!other_processes_of(this_program()).empty() || !processes_in(path_to_utf8(state)).empty()) return;
+        if (!other_processes_of(this_program()).empty() || was_just_tried(state)) return;
         std::string failed;
         guarded("the end of the wait after an update", [&] {
+            bool done = false;
             // From an update that another window gave up on after this one was opened. Told now, because it is removed.
-            if (!m_not_counted) failed = report_started(m_installed, build_number());
-            bool       counted = false;
-            const bool done    = session_lasted(m_installed, build_number(), &counted);
-            m_lasted           = counted; // finish() has to know when it did not work, and the next timer event tries again
-            if (!counted && !m_not_counted) BOOST_LOG_TRIVIAL(warning) << "onslicer: the count of the sessions after an update cannot be written";
-            m_not_counted = !counted;
-            if (done) remove_left_files(state);
+            const auto report = [&] { return report_started(m_installed, build_number()); };
+            const auto taken  = [&] { std::error_code ec; return !std::filesystem::exists(state / RESULT_FILE, ec) && !ec; };
+            const auto finish = [&] {
+                bool counted = false;
+                done         = settle_update(m_installed, build_number()) && session_lasted(m_installed, build_number(), &counted);
+                if (!counted && !m_not_counted) BOOST_LOG_TRIVIAL(warning) << "onslicer: the count of the sessions after an update cannot be written";
+                return counted;
+            };
+            // finish() of the app has to know when the count was not written, and the next timer event tries again.
+            if (!clean_up_round(m_lasted, m_not_counted, failed, report, taken, finish)) return;
+            if (done || (m_lasted && plan_to_go_back(m_installed, build_number()))) remove_left_files(state, done);
         });
         tell_failure(failed);
     }
 
     // On a thread of its own: it can take long. What stays is removed in the next session. The next update waits for it.
-    void remove_left_files(const std::filesystem::path &state)
+    // While a version from before is kept, only the rest goes.
+    void remove_left_files(const std::filesystem::path &state, bool all)
     {
         if (m_removal.joinable()) m_removal.join();
-        m_removal = std::thread([state] { guarded("removing what an update left", [&] { remove_state_folder(state); }); });
+        m_removal = std::thread([state, all] { guarded("removing what an update left", [&] { if (all) remove_state_folder(state); else clear_next(state); }); });
     }
 
     // Guarded by itself.
@@ -465,12 +480,13 @@ private:
             {
                 const wxString title    = wxString::Format(_L("Update %s"), SLIC3R_APP_FULL_NAME);
                 // Making it runs waiting events, so it stands in there, too.
-                const auto     progress = window_loop([&] { return std::make_unique<ProgressDialog>(title, _L("Downloading ..."), 100, parent(), wxPD_APP_MODAL | wxPD_CAN_ABORT); });
+                const auto     progress = window_loop([&] { return std::make_unique<ProgressDialog>(title, _L("Preparing ..."), 100, parent(), wxPD_APP_MODAL | wxPD_CAN_ABORT); });
                 while (!work.done()) {
                     if (wxGetApp().is_closing() || m_exiting) work.stop();
                     const int      percent   = int(work.bytes() * 95 / release.size);
                     const bool     loaded    = work.bytes() >= release.size;
-                    const wxString step      = work.stopped() ? _L("Stopping ...") : loaded ? _L("Checking the new version ...") : _L("Downloading ...");
+                    // Before the first byte it may wait a minute, see was_just_tried().
+                    const wxString step      = work.stopped() ? _L("Stopping ...") : loaded ? _L("Checking the new version ...") : work.bytes() > 0 ? _L("Downloading ...") : _L("Preparing ...");
                     const bool     continues = window_loop([&] { return progress->Update(percent, step); });
                     if (!continues) work.stop();
                     wxMilliSleep(50);
