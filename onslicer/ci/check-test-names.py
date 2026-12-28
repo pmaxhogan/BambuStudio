@@ -14,7 +14,7 @@ import sys
 LIMIT = 70  # some room before 76
 START = re.compile(r"\b(TEST_CASE_METHOD|TEST_CASE|SCENARIO|DYNAMIC_SECTION|SECTION|GIVEN|WHEN|THEN)\s*\(\s*(?:[\w:<>]+\s*,\s*)?")  # with the class of a TEST_CASE_METHOD
 TEXT = re.compile(r'\s*"((?:\\.|[^"\\\n])*)"')
-COMMENT = re.compile(r"(?m)^\s*//.*$")
+COMMENT = re.compile(r"(?m)^[ \t]*//.*$")
 
 
 def names_in(text):

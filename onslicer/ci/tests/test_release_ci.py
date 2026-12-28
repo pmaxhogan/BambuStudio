@@ -893,6 +893,10 @@ class TestNames(Case):
             with self.subTest(text):
                 self.assertEqual(self.check(text % ("x" * 40, "y" * 36)), 1, self.output)
 
+    def test_the_line_in_the_message(self):
+        self.assertEqual(self.check("int a;", "", "", "  // why", 'TEST_CASE("%s: b")' % ("x" * 76)), 1, self.output)
+        self.assertIn("test_a.cpp,line=5::", self.output)
+
     def test_what_it_does_not_read(self):
         far = "x" * 76 + ": b"
         self.assertEqual(self.check('TEST_CASE("a")', f'// TEST_CASE("{far}")', f'CHECK(f("{far}"));', "SECTION(name + x)"), 0, self.output)
