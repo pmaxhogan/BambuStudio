@@ -603,6 +603,113 @@ TEST_CASE("A mesh that many parts with the name of a link share is read once", "
         CHECK(other.undecided == (link != Link::KnowsTheFirst && link != Link::HasTheFile));
 }
 
+TEST_CASE("A mesh file is not for a part of another link that has its name", "[onslicer][links][same-name]")
+{
+    const std::string Src = "Auxiliaries/Onshape/src/";
+    const Folder      folder;
+    const auto        link = [](const std::string &id, const std::string &file, const std::string &guid) {
+        return Json{ { "id", id }, { "mesh_file", file }, { "applied", { { "sig", "e:1" } } }, { "bind", { { "guids", { guid } }, { "pieces", Json::array() } } } };
+    };
+    // The part "one" belongs to a.stl and was renamed to b.stl, or it only has b.stl as its source file.
+    const auto make_it = [&](const std::vector<Json> &links, bool with_other, bool has_name, std::map<std::string, std::string> files = {}) {
+        std::vector<FixtureObject> objects{ { "one", { { "b.stl", bracket(40) } }, { place({ 40, 40, 5 }) } } };
+        if (with_other)
+            objects.push_back({ "two", { { "b.stl", bracket(36) } }, { place({ 40, 120, 5 }) } });
+        files[LinkDataEntry]   = Json{ { "schema", "onslicer.link/1" }, { "links", links } }.dump();
+        const std::string path = make_project(folder, "p.3mf", objects, files);
+        if (has_name)
+            return path;
+        const std::string was    = "<metadata key=\"name\" value=\"b.stl\"/>";
+        std::string       config = Project(path).config_text();
+        REQUIRE(config.find(was) != std::string::npos);
+        config.replace(config.find(was), was.size(), "<metadata key=\"name\" value=\"renamed\"/>");
+        ZipChanges changes;
+        changes.replace[ModelSettingsEntry] = config;
+        rewrite_zip(ZipReader(path), path + ".new", changes);
+        boost::filesystem::rename(path + ".new", path);
+        return path;
+    };
+    const auto        links_in = [](const std::string &project) { return Json::parse(Project(project).zip().read(LinkDataEntry))["links"]; };
+    const std::string mesh     = folder.stl("b.stl", bracket(44));
+    UpdateOptions     options;
+    options.backup_folder = folder.file("backups");
+    options.replacements  = { { mesh, {} } };
+    const auto check_named = [](const Json &result, bool has_name) {
+        const Json *left = entry_about(result, "findings", "same-name-not-linked");
+        REQUIRE(left);
+        CHECK((*left)["level"] == "warn");
+        CHECK((*left)["guid"] == "guid-one-0");
+        CHECK((*left)["link"] == "l_b");
+        CHECK((*left)["linked_to"] == "l_a");
+        CHECK((*left)["text"] == (has_name ? "another part has the same name as the linked one, but it belongs to another link, so it was not updated" :
+                                             "a part that was loaded from a file with this name belongs to another link, so it was not updated"));
+    };
+
+    SECTION("only the part of its own link gets it")
+    {
+        const bool        has_name = GENERATE(true, false);
+        const std::string project  = make_it({ link("l_a", "a.stl", "guid-one-0"), link("l_b", "b.stl", "guid-two-0") }, true, has_name);
+        const Json        before   = links_in(project);
+        const Json        result   = update(project, options);
+        INFO(result.dump(1));
+        REQUIRE(result["status"] == "written");
+        CHECK(result["parts"].size() == 1);
+        CHECK(length_of(project, 0) == 40);
+        CHECK(length_of(project, 1) == 44);
+        CHECK(links_in(project)[0] == before[0]);
+        CHECK(links_in(project)[1]["bind"]["guids"] == Json::array({ "guid-two-0" }));
+        check_named(result, has_name);
+
+        // Somebody who names the part gets it.
+        options.replacements = { { folder.stl("b.stl", bracket(48), "named"), "guid:guid-one-0" } };
+        const Json named     = update(project, options);
+        INFO(named.dump(1));
+        REQUIRE(named["status"] == "written");
+        CHECK(length_of(project, 0) == 48);
+        CHECK(length_of(project, 1) == 44);
+    }
+    SECTION("no other part is there")
+    {
+        const bool        has_name = GENERATE(true, false);
+        const std::string project  = make_it({ link("l_a", "a.stl", "guid-one-0"), link("l_b", "b.stl", "guid-two-0") }, false, has_name);
+        const std::string hash     = sha256(read_file(project));
+        const Run         result   = run({ "update", project, "--mesh", mesh }, folder);
+        INFO(result.json.dump(1));
+        REQUIRE(result.code == 1);
+        REQUIRE(result.json["status"] == "error");
+        CHECK(result.json["code"] == "error");
+        CHECK(result.json["error"] == "the project has no part for b.stl");
+        check_named(result.json, has_name);
+        CHECK(sha256(read_file(project)) == hash);
+    }
+    SECTION("a mesh file without a link still goes by the name")
+    {
+        // The data of the link fits the part afterwards, but its `mesh_file` stays.
+        Json of_a                          = link("l_a", "a.stl", "guid-one-0");
+        of_a["applied"]["src_entry"]       = Src + "l_a.stl";
+        const std::string project          = make_it({ of_a }, false, true, { { Src + "l_a.stl", read_file(folder.stl("a.stl", bracket(40), "old")) } });
+        options.policy.embed_sources       = GENERATE(true, false);
+        const Json result                  = update(project, options);
+        INFO("embedded " << options.policy.embed_sources << "\n" << result.dump(1));
+        REQUIRE(result["status"] == "written");
+        CHECK_FALSE(entry_about(result, "findings", "same-name-not-linked"));
+        CHECK(length_of(project, 0) == 44);
+        const Json now = links_in(project)[0];
+        INFO(now.dump(1));
+        CHECK(now["mesh_file"] == "a.stl");
+        CHECK(now["bind"]["guids"] == Json::array({ "guid-one-0" }));
+        CHECK(now["applied"]["sig"].is_null()); // the revision that the part had
+        CHECK(now["applied"]["fp"].is_object());
+        const Project is(project);
+        CHECK(is.zip().has(Src + "l_a.stl") == options.policy.embed_sources);
+        if (options.policy.embed_sources) {
+            CHECK(now["applied"]["src_entry"] == Src + "l_a.stl");
+            CHECK(is.zip().read(Src + "l_a.stl") == read_file(mesh));
+        }
+        CHECK(inspect(project, {})["links"][0]["state"] == "applied");
+    }
+}
+
 TEST_CASE("A yes for one of two parts that share a mesh is not enough", "[onslicer][links][same-name]")
 {
     const Folder folder;

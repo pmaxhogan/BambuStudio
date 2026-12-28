@@ -57,7 +57,7 @@ fields, finding codes and actions must be ignored by the caller. Mesh files are 
 |---|---|---|
 | 0 | done, planned, or nothing to do; no warnings | `status` written, planned or unchanged (`inspect` has no `status`) |
 | 6 | the same as 0, with warnings | the same, see `findings` |
-| 1 | error | `{"contract", "status": "error", "code", "error"}` |
+| 1 | error | `{"contract", "status": "error", "code", "error"}`, and `findings` when a part with the name of the mesh file belongs to another link |
 | 2 | wrong usage | the same with `code` "usage" |
 | 3 | refused | `status` refused, see `findings` |
 | 4 | needs a decision (`update`) | `status` needs-decision, see `decision` |
@@ -404,6 +404,12 @@ An update with this tool leaves other parts alone, also with `--mesh`, and names
 the new shape already. It asks about undecided ones, see `--same-name`; one that has the new shape already is bound without a question.
 The size, the turn and the mirroring that a copy got on the plate do not count. Pieces of a cut without a record go by the name alone.
 
+A mesh file that has a link is only for the parts of that link: `--mesh` leaves a part alone that belongs to another link and has the name of
+the mesh file, or that source file. A finding `same-name-not-linked` names it, with the id of its link in `linked_to`. When there is no other part
+for the mesh file, the call ends with an error, and the error has these `findings`. A part that the call names with `--part` gets the mesh,
+whatever its link is. A mesh file without a link goes to each part with its name, also to one that belongs to a link: the data of that link then
+speaks of this mesh, with the `mesh_file` that it had.
+
 | `links[].state` | Meaning |
 |---|---|
 | applied | the project has the mesh that the link speaks of |
@@ -526,7 +532,7 @@ The size, the turn and the mirroring that a copy got on the plate do not count. 
 | split-part | the part is one body that the app split off from its file, and nobody knows which one; the field `reason` says why, see "Without a record" |
 | cut-inferred-split | (4) the split was not recorded, and the old mesh file has shown which body the part is; once |
 | cut-body-added | a new body is a new part now, see `new_parts`; the text names it and its object |
-| same-name-not-linked | (5) a part has the name of a link of this call, but another shape, or nothing is left to compare it with, and it stays as it is: `object_id`, `part`, `name`, `guid`, `link` |
+| same-name-not-linked | (5) a part has the name of a link of this call, but another shape, or nothing is left to compare it with, and it stays as it is: `object_id`, `part`, `name`, `guid`, `link`; for a part that belongs to another link, and only then, also `linked_to`: the id of that link |
 | same-name-other-shape | (6) nobody has said whether a part with the name of a link of this call is its part: the question (level ask), or it was left as it is (warn); the fields of `same_name[]` without `id`, and `link` |
 | split-part-left | such a part is in the project, its body is not known, and it stays as it is; `reason` as in split-part, or (6) `not-named`: the call named other parts of the same link only. When the link gets the new mesh file, it keeps a note of the part: `bind.left` |
 | cut-part | a piece of a cut that is not known; give the file that was cut with `--old-part` |

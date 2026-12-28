@@ -339,6 +339,19 @@ private:
             return r.part.substr(5) == std::to_string(o.id) + "/" + std::to_string(part);
         return o.parts[part].name == r.part;
     }
+    // A mesh file with a link is for the parts of that link, unless the call names the part. A part that is bound to another
+    // link can have its name, too.
+    bool is_of_another_link(const Replacement &r, const SourceMesh &source, const Part &part) const
+    {
+        const int file = r.part.empty() ? m_links.find_file(source.name) : -1;
+        const int link = file < 0 ? -1 : link_of_part(part);
+        return link >= 0 && link != file;
+    }
+    int link_of_part(const Part &part) const
+    {
+        const auto recorded = m_record.file_of_guid.find(part.uuid);
+        return recorded != m_record.file_of_guid.end() ? m_links.find_key(Recut::file_name_of(recorded->second)) : m_links.find(part);
+    }
 
     using PartAt = std::pair<size_t, size_t>; // object, part
 
@@ -351,9 +364,10 @@ private:
             m_sources.push_back(load_source(r.mesh_file));
         decide_same_names();
         for (size_t at = 0; at < m_options.replacements.size(); ++at) {
-            const Replacement &r      = m_options.replacements[at];
-            const SourceMesh  &source = m_sources[at];
-            size_t             found  = 0;
+            const Replacement &r         = m_options.replacements[at];
+            const SourceMesh  &source    = m_sources[at];
+            size_t             found     = 0;
+            const size_t       passed_by = m_of_other_links.size();
             if (r.part.rfind("cut:", 0) == 0) {
                 if (!m_record.files.count(r.part.substr(4)))
                     throw Error("the project has no recorded cut of " + r.part.substr(4));
@@ -375,6 +389,10 @@ private:
                     }
                     if (!selects(r, source, object(o), p))
                         continue;
+                    if (is_of_another_link(r, source, object(o).parts[p])) {
+                        m_of_other_links.push_back({ o, p, m_links.find_file(source.name) });
+                        continue;
+                    }
                     ++found;
                     if (select_piece(r, source, o, p))
                         continue;
@@ -408,8 +426,14 @@ private:
                     m_findings.add("split-part", split_text(split_ref(o, p)) + ask_for_file(split_ref(o, p)), split_ref(o, p));
                 else
                     leave_split(o, p);
-            if (found == 0 && !any_split)
-                throw Error("the project has no part for " + (r.part.empty() ? source.name : r.part));
+            if (found == 0 && !any_split) {
+                const std::string text = "the project has no part for " + (r.part.empty() ? source.name : r.part);
+                if (m_of_other_links.size() == passed_by)
+                    throw Error(text);
+                for (size_t i = passed_by; i < m_of_other_links.size(); ++i)
+                    name_part_of(m_of_other_links[i]);
+                throw NoPartError(text, m_findings.json());
+            }
         }
         take_same_names();
         m_loaded.reset();
@@ -421,6 +445,11 @@ private:
     {
         SameName is;
         bool     taken = false; // it belongs to the link from now on: somebody has said so, or it has the new shape
+    };
+    struct OfAnotherLink
+    {
+        size_t object, part;
+        int    link; // of the mesh file, not of the part
     };
     const Named *named_at(size_t o, size_t p) const
     {
@@ -455,10 +484,9 @@ private:
                 add(m_links.find_key(Recut::file_name_of(r.part.substr(4))));
             for (size_t o = 0; o < m_project.objects().size(); ++o)
                 for (size_t p = 0; p < object(o).parts.size(); ++p)
-                    if (names(r, m_sources[i], object(o), p)) {
-                        const Named *left     = named_at(o, p);
-                        const auto   recorded = m_record.file_of_guid.find(object(o).parts[p].uuid);
-                        add(left && left->is.undecided ? left->is.link : recorded != m_record.file_of_guid.end() ? m_links.find_key(Recut::file_name_of(recorded->second)) : m_links.find(object(o).parts[p]));
+                    if (names(r, m_sources[i], object(o), p) && !is_of_another_link(r, m_sources[i], object(o).parts[p])) {
+                        const Named *left = named_at(o, p);
+                        add(left && left->is.undecided ? left->is.link : link_of_part(object(o).parts[p]));
                     }
         }
 
@@ -592,13 +620,15 @@ private:
                 links.emplace(link_of(c), c.source_path);
         for (const CutFile &file : m_cut_files)
             links.emplace(m_links.find_key(Recut::file_name_of(file.name)), file.path);
+        const auto is_updated_part = [this](const PartAt &at) {
+            return std::any_of(m_changes.begin(), m_changes.end(), [&at](const MeshChange &c) { return std::find(c.parts.begin(), c.parts.end(), at) != c.parts.end(); });
+        };
         for (const Named &named : m_same_names) {
             const SameName &other = named.is;
             if (other.undecided || named.taken)
                 continue;
-            const bool is_named = std::any_of(m_changes.begin(), m_changes.end(), [&](const MeshChange &c) { return std::find(c.parts.begin(), c.parts.end(), PartAt(other.object, other.part)) != c.parts.end(); });
-            const auto link     = links.find(other.link);
-            if (link == links.end() || is_named)
+            const auto link = links.find(other.link);
+            if (link == links.end() || is_updated_part({ other.object, other.part }))
                 continue;
             // Somebody has given it the new shape already, by a reload in the app.
             if (center_in_file(to_its(m_project.mesh(object(other.object).parts[other.part].mesh)), load_source(link->second), {}, m_policy.mesh_tolerance))
@@ -609,6 +639,20 @@ private:
             m_findings.add("same-name-not-linked", std::string("another part has the same name as the linked one") +
                            (other.compared ? ", but another shape, so it was not updated" : " and was not updated, because nothing tells whether it is the same part"), ref);
         }
+        for (const OfAnotherLink &other : m_of_other_links)
+            if (!is_updated_part({ other.object, other.part })) // else it has the same mesh as one that is, or the call names it, too
+                name_part_of(other);
+    }
+    void name_part_of(const OfAnotherLink &other)
+    {
+        const Part &part = object(other.object).parts[other.part];
+        Json        ref  = part_ref(object(other.object), other.part);
+        ref["guid"]      = part.uuid;
+        ref["link"]      = m_links.id(other.link);
+        ref["linked_to"] = m_links.id(link_of_part(part));
+        const bool by_name = boost::algorithm::iequals(part.name, m_links.mesh_file(other.link)); // else by its source file
+        m_findings.add("same-name-not-linked", by_name ? "another part has the same name as the linked one, but it belongs to another link, so it was not updated" :
+                                                         "a part that was loaded from a file with this name belongs to another link, so it was not updated", ref);
     }
 
     // Somebody who names a part by its guid knows which part it is. A name can be a coincidence.
@@ -2359,6 +2403,7 @@ private:
     std::optional<std::map<int, std::vector<const XmlElement *>>> m_assembled; // the places in the assembly view, by the id of the object
     ZipChanges                   m_zip;
     std::vector<Named>           m_same_names;
+    std::vector<OfAnotherLink> m_of_other_links; // parts with the name of a mesh file of this call
     std::map<int, std::string>   m_called_links;   // links that this call has a new mesh for -> its file
     std::set<int>                m_outdated_names; // links with an answer to another question than the one there is now
     std::map<const XmlElement *, std::string> m_new_guids; // of parts without one

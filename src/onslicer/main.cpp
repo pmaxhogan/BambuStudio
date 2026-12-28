@@ -344,6 +344,9 @@ int main(int argc, char **argv)
         boost::nowide::cerr << e.what() << "\nonslicer-cli --help prints the options\n";
         print({ { "status", "error" }, { "code", e.code() }, { "error", e.what() } });
         return 2;
+    } catch (const NoPartError &e) {
+        print({ { "status", "error" }, { "code", e.code() }, { "error", e.what() }, { "findings", e.findings } });
+        return 1;
     } catch (const Error &e) {
         print({ { "status", "error" }, { "code", e.code() }, { "error", e.what() } });
         return std::string(e.code()) == "project-open" ? 5 : 1;
