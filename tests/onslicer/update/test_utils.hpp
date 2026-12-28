@@ -70,7 +70,10 @@ inline bool  is_held(const std::error_code &) { return false; }
 #endif
 
 // Counts the tries that were refused, and at the end writes one line about them to the log. A script looks for its beginning
-// and for the number of programs. That is the largest number at any of these tries: programs that ran from this folder.
+// and for the number of programs that were still running in the folder, the largest one at any of these tries.
+// That is 0 when the exchange is right: run_swap() begins the way back only after app.poll() has the exit code, so nothing
+// runs there at the first rename. A program that has ended and is still in the list of processes does not count, because
+// the process itself is asked.
 struct RefusedRenames
 {
     std::chrono::steady_clock::time_point begin{ std::chrono::steady_clock::now() };
@@ -83,15 +86,17 @@ struct RefusedRenames
     void add(const std::filesystem::path &from, const std::string &reason)
     {
         ++times;
-        folder   = Slic3r::Onslicer::path_to_utf8(from);
-        why      = reason;
-        programs = std::max(programs, Slic3r::Onslicer::processes_in(folder).size());
+        folder = Slic3r::Onslicer::path_to_utf8(from);
+        why    = reason;
+        size_t running = 0;
+        for (const long pid : Slic3r::Onslicer::processes_in(folder)) running += Slic3r::Onslicer::process_is_running(pid);
+        programs = std::max(programs, running);
     }
     ~RefusedRenames()
     {
         if (times == 0) return;
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - begin).count();
-        std::cerr << "A rename was refused " << times << " times in " << double(ms) / 1000 << " s, programs running from the folder: " << programs
+        std::cerr << "A rename was refused " << times << " times in " << double(ms) / 1000 << " s, programs still running in the folder: " << programs
                   << ", folder: " << folder << ", reason: " << why << std::endl;
     }
 };
