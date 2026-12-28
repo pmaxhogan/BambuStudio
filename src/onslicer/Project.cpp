@@ -411,8 +411,10 @@ template<class Begin, class Attribute> void scan_rows(std::string_view text, std
         while (at < text.size() && text[at] != '>' && text[at] != '/') {
             while (at < text.size() && std::isspace(static_cast<unsigned char>(text[at])))
                 ++at;
-            const size_t equal = text.find_first_of("=/>", at);
-            if (equal == std::string_view::npos || text[equal] != '=')
+            const size_t equal = text.find_first_of("=/><", at);
+            if (equal == std::string_view::npos || text[equal] == '<')
+                throw Error("a mesh row is broken"); // and does not end before the next one
+            if (text[equal] != '=')
                 break;
             std::string_view name = text.substr(at, equal - at);
             while (!name.empty() && std::isspace(static_cast<unsigned char>(name.back())))
