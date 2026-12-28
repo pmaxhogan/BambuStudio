@@ -603,6 +603,66 @@ TEST_CASE("A package is unpacked, and refused when a link leads out of it", "[up
 #endif
 }
 
+TEST_CASE("The helper of a new version has to answer before the version is used", "[update][install]")
+{
+    const std::string helper_of = "the update helper of the new version ";
+    // The program of test_app.cpp in the place of the helper. The rule of stand_ins.hpp: its file goes only when it has run its
+    // first line and has ended.
+    const auto ask = [](const std::string &steps) {
+        TempFolder     temp;
+        const fs::path app = temp.path / "App", programs = app / PROGRAMS, marks = marks_in(temp.path), asked = temp.path / "asked";
+        fs::create_directories(programs);
+        fs::create_directories(marks);
+        fs::copy_file(path_from_utf8(ONSLICER_TEST_APP), programs / HELPER);
+        write_file(programs / "what.txt", "ran|" + path_to_utf8(marks) + "\nadd|" + path_to_utf8(asked) + "|asked with\n" + steps);
+        error      = "from before";
+        temp.stays = true; // until it is known that the program ran and has ended
+        const bool      answered = helper_starts(app, 12, error);
+        std::error_code ec;
+        const bool      ran = !fs::is_empty(marks, ec) && !ec, ended = processes_in(path_to_utf8(temp.path)).empty();
+        if (ran && ended) {
+            temp.stays = false;
+            temp.begin = std::chrono::steady_clock::now(); // the time that it took does not count then
+        }
+        CHECK(ran);
+        CHECK(ended);
+        CHECK(read_file(asked) == "asked with --is-build\n");
+        return answered;
+    };
+    SECTION("yes")
+    {
+        CHECK(ask("exit|0\n"));
+        CHECK(error.empty());
+    }
+    SECTION("another code")
+    {
+        for (const std::string code : { "1", "3" }) {
+            CHECK_FALSE(ask("exit|" + code + "\n"));
+            CHECK(error == helper_of + "does not work on this computer (code " + code + ")");
+        }
+    }
+    SECTION("no answer") // takes a minute
+    {
+        CHECK_FALSE(ask("sleep|90\n"));
+        CHECK(error == helper_of + "did not answer within a minute");
+    }
+    SECTION("a file that the system does not start")
+    {
+        TempFolder temp;
+        temp.stays = true; // nothing runs in it
+        const fs::path    app = temp.path / "App", helper = app / PROGRAMS / HELPER;
+        const std::string begin = helper_of + "does not start on this computer (";
+        write_file(helper, "no program");
+        fs::permissions(helper, fs::perms::owner_read | fs::perms::owner_write);
+        error.clear();
+        CHECK_FALSE(helper_starts(app, 12, error));
+        INFO(error);
+        CHECK(error.rfind(begin, 0) == 0);
+        CHECK(error.size() > begin.size() + 1);
+        CHECK(error.back() == ')');
+    }
+}
+
 TEST_CASE("The copy of the helper has only the bytes", "[update][install]")
 {
     TempFolder temp;
