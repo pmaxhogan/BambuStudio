@@ -151,15 +151,16 @@ bool was_updated(const std::filesystem::path &installed, int own_build);
 // For the user, with that reason. It names the build that runs: which one that is does not follow from the failure.
 std::string failure_message(int own_build, const std::string &reason);
 
-// After an update the version before it is kept until the new one has lasted (90 seconds) in two sessions.
-void remember_previous(const std::filesystem::path &installed, int build);
+// After an update the version before it is kept until the new one has lasted (90 seconds) in two sessions. False when that
+// was not written. Then the last count is still there.
+bool remember_previous(const std::filesystem::path &installed, int build);
 // At start. The number of the build before, when it is time to offer the way back: two starts ended before they had
 // lasted. Else 0.
 int  session_started(const std::filesystem::path &installed, int own_build);
 // The user quit before the session had lasted, or wants to keep this version: that start does not count.
 void session_ended(const std::filesystem::path &installed, int own_build);
-// True when the folder with the old version can go.
-bool session_lasted(const std::filesystem::path &installed, int own_build);
+// True when the folder with the old version can go. `counted` becomes false when the session could not be counted: try again.
+bool session_lasted(const std::filesystem::path &installed, int own_build, bool *counted = nullptr);
 // Nothing when there is no version to go back to. The helper has to be copied, see prepare_way_back().
 std::optional<SwapPlan> plan_to_go_back(const std::filesystem::path &installed, int own_build);
 std::optional<SwapPlan> prepare_way_back(const std::filesystem::path &installed, int own_build, std::string &error);

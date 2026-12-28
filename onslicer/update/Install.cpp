@@ -404,7 +404,10 @@ std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release,
         // Its own copy, outside both apps. From the running version, which is known to work.
         if (!copy_helper(helper_in(installed), state / HELPER, error))
             return std::nullopt;
-        remember_previous(installed, build_number());
+        if (!remember_previous(installed, build_number())) {
+            error = "the folder of the app cannot be written";
+            return std::nullopt;
+        }
         SwapPlan plan;
         plan.build     = release.build;
         plan.installed = installed;

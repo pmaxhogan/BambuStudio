@@ -149,3 +149,25 @@ TEST_CASE("A count of the sessions that cannot be read does not remove the versi
     write_file(state / "previous.txt", "1 0 1\n");
     CHECK(session_lasted(app, 2));
 }
+
+TEST_CASE("A session that cannot be counted is counted later, and the last count stays", "[update][prepare][sessions]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", state = state_folder(app), count = state / "previous.txt", in_the_way = state / "previous.new";
+    std::string    error;
+    bool           counted = false;
+    REQUIRE(prepare_state_folder(state, error));
+    REQUIRE(remember_previous(app, 1));
+    CHECK_FALSE(session_lasted(app, 2, &counted));
+    CHECK(counted);
+    CHECK(read_file(count) == "1 0 1\n");
+    fs::create_directory(in_the_way); // like a full disk: the count cannot be written
+    CHECK_FALSE(remember_previous(app, 3));
+    CHECK_FALSE(session_lasted(app, 2, &counted));
+    CHECK_FALSE(counted);
+    CHECK(session_started(app, 2) == 0);
+    CHECK(read_file(count) == "1 0 1\n");
+    fs::remove(in_the_way);
+    CHECK(session_lasted(app, 2, &counted));
+    CHECK(counted);
+}

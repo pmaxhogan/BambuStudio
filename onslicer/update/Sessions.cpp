@@ -27,14 +27,31 @@ std::optional<Previous> read_previous(const fs::path &installed, int own_build)
     return std::nullopt;
 }
 
-void write_previous(const fs::path &installed, const Previous &previous)
+// In one step: a full disk leaves the last count.
+bool write_previous(const fs::path &installed, const Previous &previous)
 {
-    std::ofstream(state_folder(installed) / PREVIOUS_FILE, std::ios::binary) << previous.build << ' ' << previous.ended_early << ' ' << previous.lasted << '\n';
+    const fs::path  file = state_folder(installed) / PREVIOUS_FILE, next = state_folder(installed) / "previous.new";
+    std::error_code ec;
+    std::ofstream   out(next, std::ios::binary);
+    out << previous.build << ' ' << previous.ended_early << ' ' << previous.lasted << '\n';
+    out.close();
+    if (out) fs::rename(next, file, ec);
+    return out && !ec;
+}
+
+// It is there, but says nothing. So nobody knows whether the version from before is still needed.
+bool cannot_be_read(const fs::path &installed)
+{
+    const fs::path  file = state_folder(installed) / PREVIOUS_FILE;
+    std::error_code ec;
+    Previous        previous;
+    std::ifstream   in(file);
+    return fs::exists(fs::symlink_status(file, ec)) && !(in >> previous.build >> previous.ended_early >> previous.lasted);
 }
 
 } // namespace
 
-void remember_previous(const fs::path &installed, int build) { write_previous(installed, { build, 0, 0 }); }
+bool remember_previous(const fs::path &installed, int build) { return write_previous(installed, { build, 0, 0 }); }
 
 bool was_updated(const fs::path &installed, int own_build)
 {
@@ -61,14 +78,16 @@ void session_ended(const fs::path &installed, int own_build)
     }
 }
 
-bool session_lasted(const fs::path &installed, int own_build)
+bool session_lasted(const fs::path &installed, int own_build, bool *counted)
 {
+    if (counted) *counted = true;
     std::optional<Previous> previous = read_previous(installed, own_build);
-    if (!previous) return other_owner(installed).empty();
+    if (!previous) return other_owner(installed).empty() && !cannot_be_read(installed);
     previous->ended_early = 0;
     ++previous->lasted;
-    write_previous(installed, *previous);
-    return previous->lasted >= 2;
+    const bool written = write_previous(installed, *previous);
+    if (counted) *counted = written;
+    return written && previous->lasted >= 2;
 }
 
 std::optional<SwapPlan> plan_to_go_back(const fs::path &installed, int own_build)

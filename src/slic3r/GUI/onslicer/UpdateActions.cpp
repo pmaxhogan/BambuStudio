@@ -342,9 +342,12 @@ private:
         std::string failed;
         guarded("the end of the wait after an update", [&] {
             // From an update that another window gave up on after this one was opened. Told now, because it is removed.
-            failed          = report_started(m_installed, build_number());
-            const bool done = session_lasted(m_installed, build_number());
-            m_lasted        = true; // not before: finish() has to know when it did not work
+            if (!m_not_counted) failed = report_started(m_installed, build_number());
+            bool       counted = false;
+            const bool done    = session_lasted(m_installed, build_number(), &counted);
+            m_lasted           = counted; // finish() has to know when it did not work, and the next timer event tries again
+            if (!counted && !m_not_counted) BOOST_LOG_TRIVIAL(warning) << "onslicer: the count of the sessions after an update cannot be written";
+            m_not_counted = !counted;
             if (done) remove_left_files(state);
         });
         tell_failure(failed);
@@ -463,7 +466,7 @@ private:
     std::thread             m_thread;
     std::atomic<bool>       m_exiting{ false };
     std::atomic<bool>       m_lost_result{ false };
-    bool                    m_started{ false }, m_said{ false }, m_checking{ false }, m_by_user{ false }, m_busy{ false }, m_lasted{ false };
+    bool                    m_started{ false }, m_said{ false }, m_checking{ false }, m_by_user{ false }, m_busy{ false }, m_lasted{ false }, m_not_counted{ false };
     std::time_t             m_start{ 0 }, m_last_check{ 0 };
     std::filesystem::path   m_installed;
     std::optional<Release>  m_offer;

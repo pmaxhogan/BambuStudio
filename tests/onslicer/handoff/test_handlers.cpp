@@ -177,7 +177,7 @@ TEST_CASE("Why an update was not installed is told at the next start, or in the 
     CHECK(body(update, "std::string say_started()").find("const std::string failed = report_started(m_installed, build_number(), &said);") != std::string::npos);
     CHECK(on_start.find("failed = say_started();") < on_start.find("tell_failure(failed);"));
     CHECK(on_start.find("tell_failure(failed);") != std::string::npos);
-    CHECK(clean_up.find("failed          = report_started(m_installed, build_number());") < clean_up.find("tell_failure(failed);"));
+    CHECK(clean_up.find("if (!m_not_counted) failed = report_started(m_installed, build_number());") < clean_up.find("tell_failure(failed);"));
     CHECK(clean_up.find("tell_failure(failed);") != std::string::npos);
     CHECK(body(update, "void tell_failure(const std::string &failed)").find("show_message(with_release_page(from_u8(failure_message(build_number(), failed))), wxICON_WARNING);") != std::string::npos);
     const std::string exchange = body(update, "std::string start_exchange()");
@@ -201,9 +201,10 @@ TEST_CASE("A build to skip that was not saved is logged, and told to the user wh
 TEST_CASE("A start counts as ended early only when the end of the wait was not written", "[handoff][handlers]")
 {
     const std::string update = read(UPDATE), clean_up = body(update, "void clean_up(std::time_t now)");
-    REQUIRE(places(update, "m_lasted        = true;").size() == 1);
-    CHECK(clean_up.find("session_lasted(") < clean_up.find("m_lasted        = true;"));
-    CHECK(clean_up.find("report_started(") < clean_up.find("m_lasted        = true;"));
+    REQUIRE(places(update, "m_lasted           = ").size() == 1);
+    CHECK(clean_up.find("session_lasted(m_installed, build_number(), &counted);") < clean_up.find("m_lasted           = counted;"));
+    CHECK(clean_up.find("m_lasted           = counted;") != std::string::npos);
+    CHECK(clean_up.find("report_started(") < clean_up.find("m_lasted           = counted;"));
     CHECK(body(update, "    void finish()").find("if (m_started && !m_lasted) session_ended(") != std::string::npos);
     // The sign of life for the helper, until it is written.
     CHECK(body(update, "void on_timer()").find("if (!m_said && !m_plan && !m_busy) tell_failure(say_started());") != std::string::npos);
