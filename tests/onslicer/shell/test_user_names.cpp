@@ -2,7 +2,9 @@
 #include <catch2/catch.hpp>
 
 #include <condition_variable>
+#include <cstdlib>
 #include <mutex>
+#include <string>
 
 #include <boost/filesystem.hpp>
 #include <boost/nowide/filesystem.hpp>
@@ -44,22 +46,42 @@ TEST_CASE("Folders with letters outside ASCII", "[names]")
     fs::remove_all(root, ec);
 }
 
-// The copy of the engine stays: the system may still look at the file of a new program while it starts, so it must not go
-// right after a run. It is only made again when the engine was built again.
-static fs::path engine_in(const char *folder)
+// Cases with the tag [new-program] start a program that they make themselves. On a Mac they do that only on GitHub, or when
+// somebody asks for it with this variable.
+static bool may_start_new_programs()
+{
+#ifdef __APPLE__
+    const auto is = [](const char *name, const std::string &wanted) {
+        const char *value = std::getenv(name);
+        return value != nullptr && value == wanted;
+    };
+    return is("GITHUB_ACTIONS", "true") || is("ONSLICER_TEST_OWN_PROGRAMS", "1");
+#else
+    return true;
+#endif
+}
+
+// A copy of the engine in a folder with this name, one for each time that the engine was built. No copy is removed: the
+// system may still look at the file of a new program while it starts.
+static fs::path engine_in(const std::string &folder)
 {
     const fs::path engine = ONSLICER_STUB_ENGINE;
-    const fs::path copy   = engine.parent_path() / folder / engine.filename();
-    if (!fs::exists(copy) || fs::last_write_time(copy) < fs::last_write_time(engine)) {
+    const fs::path copy   = engine.parent_path() / (folder + " " + std::to_string(fs::last_write_time(engine))) / engine.filename();
+    if (!fs::exists(copy)) {
+        const fs::path unfinished = copy.string() + ".new";
         fs::create_directories(copy.parent_path());
-        fs::remove(copy); // a new file, because macOS remembers the signature of the old one
-        fs::copy_file(engine, copy);
+        fs::copy_file(engine, unfinished, fs::copy_options::overwrite_existing);
+        fs::rename(unfinished, copy); // so a copy that was cut off is never started
     }
     return copy;
 }
 
 TEST_CASE("The engine in a folder with letters outside ASCII", "[names][new-program]")
 {
+    if (!may_start_new_programs()) {
+        WARN("Left out: this case starts a program that it makes itself. Set ONSLICER_TEST_OWN_PROGRAMS=1 to run it.");
+        return;
+    }
     boost::nowide::nowide_filesystem();
     // Its program, an argument and its log.
     const fs::path program = engine_in("onslicer J\xC3\xBCrgen \xE5\xB1\xB1");
