@@ -45,6 +45,16 @@ TEST_CASE("A green in the source of a page that the build makes needs a decision
     CHECK(tree.check("gui/page/src/New.tsx: *\ngui/page/src/new.ts: '#22BB33'\n").empty());
 }
 
+TEST_CASE("A line of keep.txt cannot give another shade to the source of a page", "[theme]")
+{
+    const Tree tree;
+    tree.write("gui/page/src/a.tsx", "const c = '#00AE42';\n");
+    tree.write("gui/a.css", "a { color: #00AE42; }\n");
+    CHECK(tree.check("gui/a.css: #00AE42 => main\ngui/page/src/a.tsx: '#00AE42'\n").empty());
+    CHECK(tree.check("gui/page/src/a.tsx: #00AE42 => main\n") ==
+          Lines{ "gui/page/src/a.tsx: keep.txt gives a shade to the source of a page. Only a line for the page that the build makes can do that" });
+}
+
 TEST_CASE("A line of keep.txt that is no longer needed is found", "[theme]")
 {
     const Tree tree;

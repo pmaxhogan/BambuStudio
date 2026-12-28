@@ -69,6 +69,8 @@ std::vector<std::string> check_folders(const fs::path &root, const std::vector<s
             // Headers are not copied. What is in a header has to use onslicer/ThemeColors.hpp.
             if (is_header(relative) && has_green(text, table, kept))
                 out.push_back(path + ": has a green of the theme. A header has to take it from onslicer/ThemeColors.hpp");
+            if (is_page_source(relative) && std::any_of(kept.begin(), kept.end(), [](const Place &k) { return k.color.has_value(); }))
+                out.push_back(path + ": keep.txt gives a shade to the source of a page. Only a line for the page that the build makes can do that");
             for (const Place &k : kept)
                 if (k.text != "*" && text.find(k.text) == std::string::npos)
                     out.push_back(path + ": keep.txt names a text that is no longer there: " + k.text);
