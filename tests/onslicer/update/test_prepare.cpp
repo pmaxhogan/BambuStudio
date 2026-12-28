@@ -494,6 +494,9 @@ TEST_CASE("The version from before is offered again when the update was not inst
         std::string reason;
         CHECK_FALSE(prepare_state_folder(state, reason));
         CHECK(read_file(state / "old" / "App" / "who") == "the version before");
+        write_file(next / "who", "another version");
+        CHECK_FALSE(use_update(plan, reason));
+        CHECK(read_file(state / "old" / "App" / "who") == "the version before");
         CHECK(read_file(place / "who") == "the next version");
     }
     SECTION("it was installed")
