@@ -402,6 +402,16 @@ class Workflows(unittest.TestCase):
         self.assertGreaterEqual(len(calls), 3)
         self.assertEqual([call for call in calls if not has_limit(call[1])], [])
 
+    def test_the_log_names_the_updater_tests_that_ran(self):
+        """Not every computer may run the tests that start the real updater, so a person or a script looks for their names in the log of
+        GitHub: "<seconds> s: <name>"."""
+        for path in "onslicer/ci/build-mac.sh", ".github/workflows/onslicer-build.yml":
+            with self.subTest(path), open(os.path.join(CI, "../..", path), encoding="utf-8") as file:
+                (call,) = ctest_calls(file.read())
+                self.assertRegex(call, r"\s-V\s", "shows what a test prints that passes")
+        with open(os.path.join(CI, "../../tests/onslicer/update/CMakeLists.txt"), encoding="utf-8") as file:
+            self.assertRegex(file.read(), r"(?ms)^list\(APPEND CATCH_EXTRA_ARGS --durations yes\).*^add_test\(.* \$\{CATCH_EXTRA_ARGS\}\)")
+
     def test_a_run_of_the_tests_is_found_however_it_is_written(self):
         for text in ("        run: ctest --test-dir x", "if ! ctest --test-dir x; then", "cd x && ctest -C Release", "& ctest --test-dir x", "ctest",
                      "\"$tools/ctest\" --test-dir x", "'ctest' -C Release", "ctest.exe --test-dir x | cat --timeout 5", "x=$(ctest)", "ctest > log.txt", "ctest 2>&1", "ctest %ARGS%", "ctest < x",

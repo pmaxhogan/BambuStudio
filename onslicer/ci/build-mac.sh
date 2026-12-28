@@ -37,7 +37,7 @@ case "${1:-}" in
     if [ -d tests/onslicer ]; then
       cmake --build "$build" --target tests/onslicer/all
       # In seconds, for a test without a limit of its own. The slowest one takes about 350.
-      ctest --test-dir "$build/tests/onslicer" --output-on-failure --no-tests=error --timeout 1200
+      ctest --test-dir "$build/tests/onslicer" -V --no-tests=error --timeout 1200
     fi
     ;;
 

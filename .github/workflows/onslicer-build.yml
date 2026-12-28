@@ -143,7 +143,7 @@ jobs:
               if ($LASTEXITCODE -ne 0) { $failed += $project.BaseName }
             }
             # In seconds, for a test without a limit of its own. The slowest one takes about 500.
-            ctest --test-dir build/tests/onslicer -C Release --output-on-failure --no-tests=error --timeout 1200
+            ctest --test-dir build/tests/onslicer -C Release -V --no-tests=error --timeout 1200
             if ($LASTEXITCODE -ne 0) { $failed += "ctest" }
             if ($failed) { throw "Failed: $($failed -join ', ')" }
           }
