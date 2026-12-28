@@ -119,8 +119,11 @@ void drop_update(const std::filesystem::path &installed, const std::filesystem::
 // everything is as it was. Does nothing for a way back.
 bool use_update(SwapPlan &plan, std::string &error);
 
-// Less than a minute since a program of an update that is not used has ended: the system may still look at its file. So the
-// clean-up of each session and the next update ask this before they remove it.
+// Marks the update as tried, then calls these two: the programs of the new version start. When both say yes, so does this.
+bool try_version(const std::filesystem::path &state, const std::function<bool()> &app, const std::function<bool()> &helper, std::string &error);
+// A program from the folder runs, or it is less than a minute since the last one of an update that was tried has ended: the
+// system may still look at its file. The clean-up of each session and the next update ask this before they remove it. When
+// nobody has seen the end, the minute begins with the first question.
 bool was_just_tried(const std::filesystem::path &state);
 // Only what an update that was not used, or that is installed, left beside the version from before. False when something stays.
 bool clear_next(const std::filesystem::path &state);

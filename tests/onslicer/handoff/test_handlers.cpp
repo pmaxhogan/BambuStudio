@@ -334,19 +334,23 @@ TEST_CASE("The files of an update that was tried are not removed right after it"
     size_t            at      = 0;
     for (const char *step : { "if (is_in_use(state, error)) return std::nullopt;", "for (; was_just_tried(state); ", "settle_update(", "clear_next(state)", "prepare_state_folder(state, error)",
                               // The build is known before anything is started, and the mark is there before.
-                              "!has_build(*fresh, release.build, error))", "if (!mark_tried(state)) {", "starts(*fresh, error) && helper_starts(*fresh, release.build, error);", "fs::last_write_time(next / TRIED, " }) {
+                              "!has_build(*fresh, release.build, error))", "if (!try_version(state, [&] { return starts(*fresh, error); }, " }) {
         INFO(step);
         const size_t found = prepare.find(step, at);
         REQUIRE(found != std::string::npos);
         CHECK(places(prepare, step).size() == 1);
         at = found;
     }
-    // After a kill, too, the program has ended before anything else happens.
-    CHECK(body(read(INSTALL), "static std::optional<int> try_program(").find("        trial.kill();\n        trial.wait(2.);\n") != std::string::npos);
-    // Written, and its time can be read. Else it is removed and nothing is started.
-    const std::string mark = body(read(INSTALL), "static bool mark_tried(");
-    CHECK(mark.find("    done = done && !ec && was_just_tried(state);\n    if (!done) fs::remove(tried, ec);\n    return done;") != std::string::npos);
-    CHECK(prepare.find("        if (!mark_tried(state)) {\n            error = \"the disk cannot be written\";\n            return std::nullopt;") != std::string::npos);
+    // Whoever sees a program there, or does not know its end, does not count the minute from the time before.
+    const std::string install = read(INSTALL), runs = body(install, "static bool runs_in("), tried = body(install, "bool was_just_tried(");
+    CHECK(body(install, "static std::optional<int> try_program(").find("if (!trial.wait(2.)) not_ended().push_back(std::move(trial));") != std::string::npos);
+    CHECK(runs.find("    if (tried.empty() && processes_in(path_to_utf8(state)).empty()) return false;") != std::string::npos);
+    CHECK(runs.find(".rfind(\"ended \", 0) == 0) write_mark(state, \"begun\");\n    return true;") != std::string::npos);
+    CHECK(body(install, "static bool is_in_use(").find("    if (!runs_in(state)) return false;") != std::string::npos);
+    CHECK(tried.find("{\n    if (runs_in(state)) return true;\n") == 0);
+    // It ends also on a disk that takes no mark.
+    CHECK(tried.find("    if (time_now - *seen <= std::chrono::seconds(60)) return true;\n    seen.reset();\n    return false;") != std::string::npos);
+    CHECK(body(install, "bool try_version(").find("    if (!runs_in(state)) write_mark(state, \"ended\");\n    return good;") != std::string::npos);
 }
 
 // "The app is unchanged", "Nothing was changed", "You still have build ..."
