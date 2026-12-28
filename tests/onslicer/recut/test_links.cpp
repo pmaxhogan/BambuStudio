@@ -705,6 +705,50 @@ TEST_CASE("An update with link data that cannot be read changes no part", "[recu
     s.check(44.);
 }
 
+TEST_CASE("Link data that cannot be read is told from that of a newer version", "[recut][links][store]")
+{
+    Stored                    s;
+    Model &                   model = s.p.project.model;
+    const std::string         right = CR::read_link_file(model).value();
+    const std::string         deep  = std::string(size_t(CR::MaxJsonDepth) + 1, '[') + std::string(size_t(CR::MaxJsonDepth) + 1, ']');
+    ModelObject *             part  = s.p.project.import("c.stl", { block(30.) });
+    part->volumes[0]->name          = "c.stl";
+    const std::vector<size_t> objects { model.objects.size() - 1 };
+    const std::string         file = s.write("a", block(44.));
+    // The same rows as for the page, in tests/onslicer/shell/test_link_file.cpp.
+    const std::vector<std::pair<std::string, bool>> rows {
+        { R"({"schema":"onslicer.link/2","links":[]})", true },
+        { R"({"schema":"onslicer.link/10"})", true },
+        { right.substr(0, right.size() / 2), false },
+        { "{ broken", false },
+        { "[]", false },
+        { "{}", false },
+        { R"({"links":[]})", false },
+        { R"({"schema":2})", false },
+        { R"({"schema":"onslicer.link/1","links":{}})", false },
+        { R"({"schema":"onslicer.link/"})", false },
+        { R"({"schema":"onslicer.link/0"})", false },
+        { R"({"schema":"onslicer.link/2b"})", false },
+        { R"({"schema":"other/2"})", false },
+        { R"({"schema":"onslicer.link/2","links":)" + deep + "}", false },
+    };
+    for (const auto &[text, newer] : rows) {
+        INFO(text.substr(0, 60));
+        REQUIRE(CR::write_link_file(model, text));
+        const auto  stored = s.files(CR::LinkSources);
+        std::string links, error;
+        REQUIRE(CR::read_links(model, links, error));
+        const std::vector<CR::LinkPlan> plans = CR::plan_links(model, s.p.project.recipe, links, { { "l_a", file, "" } }, {}, [](const std::string &path) { return CR::read_source(path); }, s.aux);
+        REQUIRE(plans.size() == 1);
+        CHECK(plans[0].result.status == LinkStatus::NotFound);
+        CHECK(plans[0].result.message == (newer ? "This project has no links that this version can read." : "The link data of this project cannot be read. No part was updated."));
+        CHECK_FALSE(CR::store_link(model, s.p.project.recipe.journal, entry("l_c", "c.stl").dump(), objects, error));
+        CHECK(error == (newer ? "The links of this project were made by another version." : "The link data of this project cannot be read."));
+        CHECK(CR::read_link_file(model).value_or("") == text);
+        CHECK(s.files(CR::LinkSources) == stored);
+    }
+}
+
 TEST_CASE("The first link of a project gives it an id", "[recut][links][store]")
 {
     const boost::filesystem::path folder = test_folder();

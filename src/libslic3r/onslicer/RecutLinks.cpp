@@ -59,12 +59,14 @@ std::optional<std::string> read_link_file(Model &model, bool *readable)
     return text ? std::move(*text) : std::string();
 }
 
+static const char *const CannotBeRead = "The link data of this project cannot be read.";
+
 bool read_links(Model &model, std::string &link_data, std::string &error)
 {
     bool readable = false;
     link_data     = read_link_file(model, &readable).value_or("");
     if (!readable)
-        error = "The link data of this project cannot be read.";
+        error = CannotBeRead;
     return readable;
 }
 
@@ -103,6 +105,15 @@ static std::optional<json> parse_links(const std::string &text)
     if (!data.is_object() || text_at(data, "schema") != LinkSchema || (data.contains("links") && !data["links"].is_array()))
         return {};
     return data;
+}
+// Why parse_links() gave nothing. Only a whole number after the name of the schema is a newer version, the same rule as
+// link_trouble() in onslicer/shell/LinkFile.cpp: the two must not tell the user different things.
+static bool is_newer_version(const std::string &text)
+{
+    static const std::string Name    = "onslicer.link/";
+    const std::string        schema  = text_at(parse_json(text), "schema");
+    const std::string        version = boost::algorithm::starts_with(schema, Name) ? schema.substr(Name.size()) : std::string();
+    return !version.empty() && version != "1" && version[0] != '0' && version.find_first_not_of("0123456789") == std::string::npos;
 }
 static std::string dump(const json &data) { return data.dump(2, ' ', false, json::error_handler_t::replace) + "\n"; }
 
@@ -517,7 +528,7 @@ bool set_link(Model &model, const Journal &journal, std::string &link_data, cons
         return false;
     std::optional<json> data = link_data.empty() ? json { { "schema", LinkSchema }, { "project_id", project_id }, { "links", json::array() } } : parse_links(link_data);
     if (!data) {
-        error = "The links of this project were made by another version.";
+        error = is_newer_version(link_data) ? "The links of this project were made by another version." : CannotBeRead;
         return false;
     }
     const std::string id = text_at(*entry, "id"), mesh_file = text_at(*entry, "mesh_file");
@@ -1060,7 +1071,7 @@ std::vector<LinkPlan> plan_links(const Model &model, const Recipe &given, const 
         Doubt doubt;
         if (!data) {
             plan.result.status  = LinkStatus::NotFound;
-            plan.result.message = "This project has no links that this version can read.";
+            plan.result.message = link_data.empty() || is_newer_version(link_data) ? "This project has no links that this version can read." : CannotBeRead + std::string(" No part was updated.");
         } else if (!seen.insert(update.link).second)
             plan.result.message = "The link is in the list twice.";
         else if (std::optional<indexed_triangle_set> mesh = read(update.file); !mesh || mesh->indices.empty())
