@@ -2,6 +2,8 @@
 // the guard, and are the sentences about the state of the app true where they are said?
 #include <catch2/catch.hpp>
 
+#include "onslicer/update/CleanUp.hpp"
+
 #include <boost/filesystem.hpp>
 #include <boost/filesystem/fstream.hpp>
 
@@ -243,7 +245,7 @@ TEST_CASE("Why an update was not installed is told at the next start, or in the 
     CHECK(body(update, "std::string say_started()").find("const std::string failed = report_started(m_installed, build_number(), &said);") != std::string::npos);
     CHECK(on_start.find("failed = say_started();") < on_start.find("tell_failure(failed);"));
     CHECK(on_start.find("tell_failure(failed);") != std::string::npos);
-    CHECK(clean_up.find("if (!m_not_counted) failed = report_started(m_installed, build_number());") < clean_up.find("tell_failure(failed);"));
+    CHECK(clean_up.find("report = [&] { return report_started(m_installed, build_number()); };") < clean_up.find("tell_failure(failed);"));
     CHECK(clean_up.find("tell_failure(failed);") != std::string::npos);
     CHECK(body(update, "void tell_failure(const std::string &failed)").find("show_message(with_release_page(from_u8(failure_message(build_number(), failed))), wxICON_WARNING);") != std::string::npos);
     const std::string exchange = body(update, "std::string start_exchange()");
@@ -282,18 +284,60 @@ TEST_CASE("The build of the kept version is looked at before the app goes back t
 TEST_CASE("A start counts as ended early only when the end of the wait was not written", "[handoff][handlers]")
 {
     const std::string update = read(UPDATE), clean_up = body(update, "void clean_up(std::time_t now)");
-    REQUIRE(places(update, "m_lasted           = ").size() == 1);
-    CHECK(clean_up.find("session_lasted(m_installed, build_number(), &counted);") < clean_up.find("m_lasted           = counted;"));
-    CHECK(clean_up.find("m_lasted           = counted;") != std::string::npos);
+    const size_t      round  = clean_up.find("if (!clean_up_round(m_lasted, m_not_counted, failed, report, taken, finish)) return;");
+    REQUIRE(round != std::string::npos);
+    CHECK(places(update, "m_lasted").size() == 5); // nothing else sets it: here three times, finish(), and where it is made
+    CHECK(clean_up.find("session_lasted(m_installed, build_number(), &counted);") < clean_up.find("return counted;"));
+    CHECK(clean_up.find("return counted;") < round);
+    CHECK(clean_up.find("remove_left_files(") > round);
     CHECK(body(update, "void remove_left_files(const std::filesystem::path &state, bool all)").find("if (all) remove_state_folder(state); else clear_next(state);") != std::string::npos);
     // First the version from before gets its place back when the update was not installed. Nothing is counted or removed without that.
-    CHECK(clean_up.find("const bool done    = settle_update(m_installed, build_number()) && session_lasted(") != std::string::npos);
-    CHECK(clean_up.find("report_started(") < clean_up.find("m_lasted           = counted;"));
+    CHECK(clean_up.find("                done         = settle_update(m_installed, build_number()) && session_lasted(") != std::string::npos);
+    CHECK(clean_up.find("return !std::filesystem::exists(state / RESULT_FILE, ec) && !ec;") < round);
     CHECK(body(update, "    void finish()").find("if (m_started && !m_lasted) session_ended(") != std::string::npos);
     // The sign of life for the helper, until it is written.
     CHECK(body(update, "void on_timer()").find("if (!m_said && !m_plan && !m_busy) tell_failure(say_started());") != std::string::npos);
     CHECK(body(update, "    void finish()").find("if (!m_said && !m_plan) tell_helper(") != std::string::npos);
     CHECK(places(body(update, "    void finish()"), "report_started(").empty()); // it takes the reason away, and nobody would read it
+}
+
+TEST_CASE("The reason of a failed update is not told in each round of the clean-up", "[handoff][handlers]")
+{
+    bool        lasted = false, not_counted = false;
+    int         told = 0, finished = 0;
+    std::string reason = "a reason"; // in the file
+    const auto  rounds = [&](int count, bool can_be_taken, bool can_be_counted) {
+        for (int i = 0; i < count && !lasted; ++i) {
+            std::string failed;
+            const auto  report = [&] { const std::string now = reason; if (can_be_taken) reason.clear(); return now; };
+            Slic3r::Onslicer::clean_up_round(lasted, not_counted, failed, report, [&] { return reason.empty(); }, [&] { ++finished; return can_be_counted; });
+            told += failed.empty() ? 0 : 1;
+        }
+    };
+    SECTION("the file can be removed: the next round goes on")
+    {
+        rounds(1, true, true);
+        CHECK(told == 1);
+        CHECK(finished == 0);
+        rounds(9, true, true);
+        CHECK(told == 1);
+        CHECK(finished == 1);
+        CHECK(lasted);
+    }
+    SECTION("it cannot be removed")
+    {
+        rounds(10, false, true);
+        CHECK(told == 1);
+        CHECK(finished == 1);
+        CHECK(lasted);
+    }
+    SECTION("nothing can be written on this disk")
+    {
+        rounds(10, false, false);
+        CHECK(told == 1);
+        CHECK(finished == 10);
+        CHECK_FALSE(lasted);
+    }
 }
 
 TEST_CASE("The progress says that it downloads only when something has arrived", "[handoff][handlers]")
@@ -349,9 +393,6 @@ TEST_CASE("The files of an update that was tried are not removed right after it"
     CHECK(tried.find("{\n    if (runs_in(state)) return true;\n") == 0);
     // The version that the helper took back ran as the installed app, after the trial.
     CHECK(body(install, "std::string report_started(").find("    if (failed) write_mark(state, \"begun\");\n    \n    fs::remove(state / RESULT_FILE, ec);") != std::string::npos);
-    const size_t told = clean_up.find("report_started(m_installed, build_number());\n            if (!failed.empty()) return;");
-    REQUIRE(told != std::string::npos);
-    CHECK(told < clean_up.find("settle_update("));
     // It ends also on a disk that takes no mark.
     CHECK(tried.find("    if (time_now - *seen <= std::chrono::seconds(60)) return true;\n    seen.reset();\n    return false;") != std::string::npos);
     CHECK(body(install, "bool try_version(").find("app() && goes_on() && helper();") != std::string::npos);

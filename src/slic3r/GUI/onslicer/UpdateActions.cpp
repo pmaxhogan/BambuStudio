@@ -4,6 +4,7 @@
 #include "onslicer/handoff/ForkSettings.hpp"
 #include "onslicer/process/Guard.hpp"
 #include "onslicer/process/Process.hpp"
+#include "onslicer/update/CleanUp.hpp"
 #include "onslicer/update/Update.hpp"
 
 #include "libslic3r/Utils.hpp"
@@ -374,15 +375,19 @@ private:
         if (!other_processes_of(this_program()).empty() || was_just_tried(state)) return;
         std::string failed;
         guarded("the end of the wait after an update", [&] {
+            bool done = false;
             // From an update that another window gave up on after this one was opened. Told now, because it is removed.
-            if (!m_not_counted) failed = report_started(m_installed, build_number());
-            if (!failed.empty()) return; // its programs have just ended, see was_just_tried(). A later timer event goes on.
-            bool       counted = false;
-            const bool done    = settle_update(m_installed, build_number()) && session_lasted(m_installed, build_number(), &counted);
-            m_lasted           = counted; // finish() has to know when it did not work, and the next timer event tries again
-            if (!counted && !m_not_counted) BOOST_LOG_TRIVIAL(warning) << "onslicer: the count of the sessions after an update cannot be written";
-            m_not_counted = !counted;
-            if (done || (counted && plan_to_go_back(m_installed, build_number()))) remove_left_files(state, done);
+            const auto report = [&] { return report_started(m_installed, build_number()); };
+            const auto taken  = [&] { std::error_code ec; return !std::filesystem::exists(state / RESULT_FILE, ec) && !ec; };
+            const auto finish = [&] {
+                bool counted = false;
+                done         = settle_update(m_installed, build_number()) && session_lasted(m_installed, build_number(), &counted);
+                if (!counted && !m_not_counted) BOOST_LOG_TRIVIAL(warning) << "onslicer: the count of the sessions after an update cannot be written";
+                return counted;
+            };
+            // finish() of the app has to know when the count was not written, and the next timer event tries again.
+            if (!clean_up_round(m_lasted, m_not_counted, failed, report, taken, finish)) return;
+            if (done || (m_lasted && plan_to_go_back(m_installed, build_number()))) remove_left_files(state, done);
         });
         tell_failure(failed);
     }

@@ -13,6 +13,7 @@ set(ONSLICER_SWAP_SOURCES
 set(ONSLICER_UPDATE_SOURCES
     ${CMAKE_SOURCE_DIR}/onslicer/update/Background.cpp
     ${CMAKE_SOURCE_DIR}/onslicer/update/BuildNumber.cpp
+    ${CMAKE_SOURCE_DIR}/onslicer/update/CleanUp.hpp
     ${CMAKE_SOURCE_DIR}/onslicer/update/Download.cpp
     ${CMAKE_SOURCE_DIR}/onslicer/update/Install.cpp
     ${CMAKE_SOURCE_DIR}/onslicer/update/Manifest.cpp
