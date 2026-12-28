@@ -378,9 +378,10 @@ bool starts(const fs::path &app, std::string &error)
         error = "the new version could not be checked (" + error + ")";
         return false;
     }
-    if (verify.wait(300.).value_or(-1) != 0) {
-        verify.kill();
-        error = "the new version is damaged";
+    const std::optional<int> checked = verify.wait(300.);
+    if (!checked) verify.kill();
+    if (checked.value_or(-1) != 0) { // 1: the check failed, see "man codesign". Also without a signature.
+        error = !checked ? "the new version could not be checked within five minutes" : *checked == 1 ? "the new version did not pass the signature check of macOS" : "the new version could not be checked (code " + std::to_string(*checked) + ")";
         return false;
     }
 #endif
@@ -459,7 +460,7 @@ bool is_another_build(const SwapPlan &kept, std::string &reason)
     return build && *build != kept.build;
 }
 
-// In "next" from the moment when a program in it is started. Its time is the end of the last one.
+// In "next" from the moment when a program in it is started.
 static const char TRIED[] = "tried.txt";
 
 // Where the next version is made ready, so that the version from before stays in "new" until it is replaced.
@@ -477,11 +478,15 @@ static std::vector<ChildProcess> &not_ended()
     return programs;
 }
 
+// Where the disk takes no mark: when this app first saw that nothing runs any more.
+static std::optional<std::chrono::steady_clock::time_point> own_minute;
+
 static bool runs_in(const fs::path &state)
 {
     std::vector<ChildProcess> &tried = not_ended();
     tried.erase(std::remove_if(tried.begin(), tried.end(), [](ChildProcess &program) { return program.poll().has_value(); }), tried.end());
     if (tried.empty() && processes_in(path_to_utf8(state)).empty()) return false;
+    own_minute.reset();
     // It was started again after the trial, so nobody knows its end yet.
     if (first_line(next_in(state) / TRIED).rfind("ended ", 0) == 0) write_mark(state, "begun");
     return true;
@@ -493,33 +498,37 @@ bool was_just_tried(const fs::path &state)
     std::error_code ec;
     const fs::path  tried = next_in(state) / TRIED;
     if (!fs::exists(tried, ec) && !ec) return false; // no program was started
-    std::istringstream in(first_line(tried));
-    std::string        word;
-    long long          time = 0;
-    const long long    now  = now_in_seconds();
-    if (in >> word >> time && word == "ended" && time <= now) return now - time <= 60; // too early when the clock is set forward
+    std::ifstream   file(tried, std::ios::binary);
+    std::string     line, word;
+    const bool      whole = std::getline(file, line) && !file.eof(); // else its number may be cut off
+    long long       time  = 0;
+    const long long now   = now_in_seconds();
+    file.close();
+    std::istringstream in(line);
+    if (whole && in >> word >> time && word == "ended" && time >= 0 && time <= now) return now - time <= 60; // too early when the clock is set forward
     // Nobody has seen the end: the app was ended during the trial, or the clock was set back. A minute from now.
-    static std::optional<std::chrono::steady_clock::time_point> seen;
     if (write_mark(state, "ended")) {
-        seen.reset();
+        own_minute.reset();
         return true;
     }
     // The disk may be full, and only a removal helps. So it does not wait for the mark.
     const auto time_now = std::chrono::steady_clock::now();
-    if (!seen) seen = time_now;
-    if (time_now - *seen <= std::chrono::seconds(60)) return true;
-    seen.reset();
+    if (!own_minute) own_minute = time_now;
+    if (time_now - *own_minute <= std::chrono::seconds(60)) return true;
+    own_minute.reset();
     return false;
 }
 
 bool try_version(const fs::path &state, const std::function<bool()> &goes_on, const std::function<bool()> &app, const std::function<bool()> &helper, std::string &error)
 {
+    if (!goes_on()) return false; // before the mark: nothing was started
     if (!write_mark(state, "begun")) { // it would not hold the clean-up
         std::error_code ec;
         fs::remove(next_in(state) / TRIED, ec);
         error = "the disk cannot be written";
         return false;
     }
+    own_minute.reset();
     const bool good = app() && goes_on() && helper();
     // Else, and after an exception, the minute begins when somebody sees that nothing runs any more.
     if (!runs_in(state)) write_mark(state, "ended");
@@ -790,7 +799,7 @@ std::string report_started(const fs::path &installed, int own_build, bool *said)
     const std::string word   = "failed: ";
     const bool        failed = result.rfind(word, 0) == 0;
     // The helper ran a moment ago, and perhaps the new version, which it took back. So their files stay for the minute, too.
-    if (failed) write_mark(state, "begun");
+    if (result != "updated") write_mark(state, runs_in(state) ? "begun" : "ended");
     // Taken, so that it is told once.
     fs::remove(state / RESULT_FILE, ec);
     return failed ? result.substr(word.size()) : std::string();

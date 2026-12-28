@@ -737,9 +737,12 @@ TEST_CASE("A version that the helper took back stays for a minute, too", "[updat
     write_file(state / "result.txt", "updated\n");
     CHECK(report_started(app, build_number()).empty());
     CHECK(read_file(tried) == old);
-    write_file(state / "result.txt", "failed: a reason\n");
-    CHECK(report_started(app, build_number()) == "a reason");
-    CHECK(read_file(tried).rfind("begun ", 0) == 0);
+    // The new version has ended before the helper writes this. The second one was cut off.
+    const bool whole = GENERATE(true, false);
+    write_file(state / "result.txt", whole ? "failed: a reason\n" : "fail");
+    CHECK(report_started(app, build_number()) == (whole ? "a reason" : ""));
+    CHECK(read_file(tried).rfind("ended ", 0) == 0);
+    CHECK(read_file(tried) != old);
     // The user tries again at once, and stops while it waits.
     CHECK_FALSE(prepare_update({ nobody + "m.json", nobody, true }, { build_number() + 1, "1", "t", "", "", "", nobody + "p.zip", 1, "" }, app, [&](uint64_t, uint64_t) { return ++asked < 3; }, error));
     CHECK(asked == 3);
@@ -765,10 +768,18 @@ TEST_CASE("The minute after a trial begins at its end", "[update][prepare]")
     SECTION("the user stops it during the first one")
     {
         bool helper = false;
-        CHECK_FALSE(try_version(state, [] { return false; }, app, [&] { return helper = true; }, error));
+        int  asked  = 0;
+        CHECK_FALSE(try_version(state, [&] { return ++asked < 2; }, app, [&] { return helper = true; }, error));
         CHECK_FALSE(helper);
         CHECK(error.empty());
         CHECK(stamp() >= begun + 2);
+    }
+    SECTION("the user stopped it before, while it was unpacked")
+    {
+        CHECK_FALSE(try_version(state, [] { return false; }, app, app, error));
+        CHECK(during.empty());
+        CHECK(error.empty());
+        CHECK_FALSE(fs::exists(tried)); // so its files need not stay
     }
     SECTION("both start, or one does not")
     {
@@ -813,9 +824,9 @@ TEST_CASE("The next update waits a minute after the end of one that was tried", 
     CHECK_FALSE(was_just_tried(state)); // no program was started
     const auto time = [](int seconds) { return std::to_string(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count() + seconds) + "\n"; };
     // Nobody has seen the end, or the clock was set back: the minute begins now. The time of the file does not count.
-    const std::string mark = GENERATE(as<std::string>{}, "", "a program in this folder was started\n", "begun -600", "ended 86400");
+    const std::string mark = GENERATE(as<std::string>{}, "", "a program in this folder was started\n", "begun -600", "ended 86400", "ended -5\n", "ended -9223372036854775808\n", "ended 17");
     CAPTURE(mark);
-    write_file(tried, mark.find(' ') == 5 ? mark.substr(0, 6) + time(std::stoi(mark.substr(6))) : mark);
+    write_file(tried, mark == "begun -600" || mark == "ended 86400" ? mark.substr(0, 6) + time(std::stoi(mark.substr(6))) : mark);
     fs::last_write_time(tried, fs::file_time_type::clock::now() - std::chrono::hours(1));
     CHECK(was_just_tried(state));
     CHECK(read_file(tried).rfind("ended ", 0) == 0);
@@ -827,6 +838,10 @@ TEST_CASE("The next update waits a minute after the end of one that was tried", 
     CHECK_FALSE(prepare());
     CHECK(asked == 3);
     CHECK(read_file(who) == "the next version");
+    const std::string recent = "ended " + time(-50);
+    write_file(tried, recent);
+    CHECK(was_just_tried(state));
+    CHECK(read_file(tried) == recent); // it does not begin again
     // After that it is removed at once, whatever clock the disk has.
     write_file(tried, "ended " + time(-120));
     fs::last_write_time(tried, fs::file_time_type::clock::now() + std::chrono::hours(1));

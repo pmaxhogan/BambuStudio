@@ -120,7 +120,7 @@ void drop_update(const std::filesystem::path &installed, const std::filesystem::
 bool use_update(SwapPlan &plan, std::string &error);
 
 // Marks the update as tried, then calls `app` and `helper`: the programs of the new version start. When both say yes, so does this.
-// Between them it asks whether the user wants to go on; a No leaves `error` empty.
+// Before each of them it asks whether the user wants to go on; a No leaves `error` empty.
 bool try_version(const std::filesystem::path &state, const std::function<bool()> &goes_on, const std::function<bool()> &app, const std::function<bool()> &helper, std::string &error);
 // A program from the folder runs, or it is less than a minute since the last one of an update that was tried has ended: the
 // system may still look at its file. The clean-up of each session and the next update ask this before they remove it. When
