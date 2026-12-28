@@ -350,14 +350,15 @@ class Release(Case):
 
 
 def ctest_calls(text):
-    """The command line of every call of ctest in a script or workflow. A line that goes on in the next one is one line."""
+    """The command line of every call of ctest in a script or workflow. A line that goes on in the next one is one line.
+    Not looked for: a name in a variable ($CTEST), "--target test" or "ninja test", Python, and scripts without an ending."""
     calls = []
     for line in re.sub(r"[\\`]\n\s*", " ", text).splitlines():
         if re.match(r"\s*(#|::|rem\b|(- )?name:)", line, re.I):
             continue
         line = re.sub(r"\s#.*", "", line)
         line = re.sub(r"""(["'])ctest\1(?!\s+-)""", "", line)  # only its name
-        calls += re.findall(r"""\bctest(?:\.exe)?(?=\s*(?:$|[-|;&)$"'@]))[^|;&]*""", line)
+        calls += re.findall(r"""\bctest(?:\.exe)?(?=\s*(?:$|[-|;&)$"'@<>%]|\d>))(?:>&|[^|;&])*""", line)
     return calls
 
 
@@ -403,7 +404,7 @@ class Workflows(unittest.TestCase):
 
     def test_a_run_of_the_tests_is_found_however_it_is_written(self):
         for text in ("        run: ctest --test-dir x", "if ! ctest --test-dir x; then", "cd x && ctest -C Release", "& ctest --test-dir x", "ctest",
-                     "\"$tools/ctest\" --test-dir x", "'ctest' -C Release", "ctest.exe --test-dir x | cat --timeout 5", "x=$(ctest)",
+                     "\"$tools/ctest\" --test-dir x", "'ctest' -C Release", "ctest.exe --test-dir x | cat --timeout 5", "x=$(ctest)", "ctest > log.txt", "ctest 2>&1", "ctest %ARGS%", "ctest < x",
                      "ctest --test-dir x # --timeout 5", "ctest --timeout 0", "bash -c \"ctest --test-dir x\"", "ctest --test-dir x \\\n  -C Release"):
             with self.subTest(text):
                 calls = ctest_calls(text)
@@ -413,7 +414,7 @@ class Workflows(unittest.TestCase):
                      "myctest -C x"):
             with self.subTest(text):
                 self.assertEqual(ctest_calls(text), [])
-        for text in "ctest --test-dir x --timeout 1200", "ctest --test-dir x \\\n  --timeout 1200", "ctest --test-dir x `\n  --timeout=60 | cat":
+        for text in "ctest --test-dir x --timeout 1200", "ctest --test-dir x \\\n  --timeout 1200", "ctest --test-dir x `\n  --timeout=60 | cat", "ctest 2>&1 --timeout 5 > x":
             with self.subTest(text):
                 self.assertEqual([has_limit(call) for call in ctest_calls(text)], [True])
 
