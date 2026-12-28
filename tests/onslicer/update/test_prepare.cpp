@@ -548,7 +548,7 @@ TEST_CASE("The next update first gives the version from before its place back", 
         ChildProcess sleeper;
         REQUIRE(sleeper.start({ path_to_utf8(program), "--sleep", "20" }, error));
         CHECK_FALSE(prepare());
-        CHECK(error == "another update of the app is not finished yet");
+        CHECK(error == "a program still runs from the folder for updates");
         CHECK(read_file(state / "old" / "App" / "who") == "the version before");
         CHECK(read_file(state / "new" / "App" / "who") == "the next version");
         sleeper.kill();
@@ -603,4 +603,21 @@ TEST_CASE("Without its program the kept version cannot be asked, and is not refu
     CHECK_FALSE(is_another_build(*plan, reason, [](const fs::path &, int, std::string &) -> std::optional<int> { FAIL("nobody to ask"); return 1; }));
     CHECK_FALSE(reason.empty());
     CHECK(fs::exists(state / "new" / "App" / "who"));
+}
+
+TEST_CASE("A removal of the whole folder begins with the texts that name the versions", "[update][prepare]")
+{
+    TempFolder        temp;
+    const fs::path    app = temp.path / "App", state = state_folder(app);
+    const std::string text = GENERATE(as<std::string>{}, "old.txt", "previous.txt");
+    CAPTURE(text);
+    std::string error;
+    REQUIRE(prepare_state_folder(state, error));
+    write_file(state / "new" / "App" / "who", "one version");
+    write_file(state / "old" / "App" / "who", "another version");
+    write_file(state / text / "file", "like a file that cannot be removed");
+    CHECK_FALSE(prepare_state_folder(state, error));
+    remove_state_folder(state);
+    CHECK(read_file(state / "new" / "App" / "who") == "one version");
+    CHECK(read_file(state / "old" / "App" / "who") == "another version");
 }

@@ -179,7 +179,7 @@ static bool is_ours(const fs::path &state)
 }
 
 // use_update() moves the version from before to "old". This is a copy of its count, and in the second line the build that is
-// to be installed: when another one runs, the update was not installed.
+// to be installed: when another one runs, what is in "new" may not be the version that the count names.
 static const char OLD_COUNT[] = "old.txt";
 
 // All but the owner file, so that what an interrupted removal leaves can still be recognized.
@@ -533,7 +533,7 @@ std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release,
     }
     // A helper that is still there works with these folders.
     if (!processes_in(path_to_utf8(state)).empty()) {
-        error = "another update of the app is not finished yet";
+        error = "a program still runs from the folder for updates";
         return std::nullopt;
     }
     if (!settle_update(installed, build_number())) {
