@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include <boost/filesystem.hpp>
 #include <boost/nowide/filesystem.hpp>
@@ -75,6 +76,14 @@ static fs::path engine_in(const std::string &folder)
         if (!fs::exists(copy)) // another run may have made it, and started it
             fs::rename(unfinished, copy);
     }
+    // What this run or one that was stopped did not finish. Nothing ever starts these files.
+    std::vector<fs::path> unfinished;
+    for (const auto &entry : fs::directory_iterator(copy.parent_path()))
+        if (entry.path().extension() == ".new")
+            unfinished.push_back(entry.path());
+    boost::system::error_code ec;
+    for (const fs::path &file : unfinished)
+        fs::remove(file, ec);
     return copy;
 }
 
