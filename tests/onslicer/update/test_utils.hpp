@@ -129,16 +129,33 @@ inline void rename_when_free(const std::filesystem::path &from, const std::files
 
 // swap_folders() with its own renames. Its first one has one try, and run_swap() makes the call again. So does this, but only
 // after a rename that was refused: `error` begins with "moving " then.
+// Its last one only gives the other version its usual name, and it gives that up after a second. The exchange is done then.
+// On Windows this gives the name in its place, as soon as the folder is free, and a line in the log begins with "An exchange
+// left a folder under its other name". A script counts these lines. This does not hide a file that swap_folders() itself
+// keeps open: in "An exchange says why the other version did not get its usual name back" the wait is inside of the call, so
+// the file is still open then, and that case fails.
 inline bool swap_when_free(const std::filesystem::path &installed, const std::filesystem::path &fresh, std::string &error)
 {
-    RefusedRenames refused;
-    bool           done = false;
+    RefusedRenames                  refused;
+    Slic3r::Onslicer::ExchangeFacts facts;
+    bool                            done = false;
     comes_true([&] {
-        done = Slic3r::Onslicer::swap_folders(installed, fresh, error, 1.);
+        facts = {};
+        done  = Slic3r::Onslicer::swap_folders(installed, fresh, error, 1., {}, Slic3r::Onslicer::Exchange::Update, &facts);
         if (done || error.rfind("moving ", 0) != 0) return true;
         refused.add(error.rfind("moving the other app", 0) == 0 ? fresh : installed, error);
         return false;
     }, HELD_SECONDS);
+    if (done && !facts.still_aside.empty()) {
+        std::filesystem::path aside = fresh;
+        aside += ".old";
+        std::cerr << "An exchange left a folder under its other name: " << Slic3r::Onslicer::path_to_utf8(aside) << ", reason: " << facts.still_aside << std::endl;
+#ifdef _WIN32
+        rename_when_free(aside, fresh);
+#else
+        FAIL_CHECK("the other version did not get its usual name back: " << facts.still_aside);
+#endif
+    }
     return done;
 }
 

@@ -1229,6 +1229,9 @@ TEST_CASE("Something unexpected before anybody looked whether the new version is
     Apps apps(WAITS + std::string("exit|3\n"));
     if (comes_up) apps.make(apps.fresh, "new", WAITS + apps.up(2));
     apps.plan.pid = apps.quitting("0.1");
+#ifdef _WIN32
+    apps.plan.rename = PLAIN; // three renames as without it, but the last one waits longer until the folder is free
+#endif
     bool thrown   = false;
     apps.step     = [&] {
         if (thrown || read_file(apps.log) != "new argument\n") return; // it runs
