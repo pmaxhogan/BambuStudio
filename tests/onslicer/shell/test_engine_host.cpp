@@ -39,11 +39,14 @@ struct Fixture
     std::condition_variable   changed;
     std::vector<EngineStatus> seen;
     std::vector<std::string>  stages; // what the host says for the log
+    std::vector<fs::path>     moved_logs;
 
     ~Fixture()
     {
         boost::system::error_code ec;
         fs::remove(log, ec);
+        for (const fs::path &moved : moved_logs)
+            fs::remove(moved, ec);
     }
 
     EngineConfig config(const std::string &mode)
@@ -343,24 +346,29 @@ TEST_CASE("Engines that do not start are reported", "[engine]")
     SECTION("speaks another protocol") { config.command[1] = "other-protocol"; at_least = 2; expected = "The engine does not fit this version of the app."; }
     SECTION("is not there") { config.command[0] += "-missing"; }
     // The host starts the engine twice, and each start makes the log anew. So it is read at each report: then the engine before is gone,
-    // and the next one is not there yet. After that it is removed. So a log that is there is the one of the start before the report, and
-    // a start that could not write one, because something held the file, is not mistaken for one that said nothing.
+    // and the next one is not there yet. It gets another name first. So a log that is there is the one of the start before the report, and
+    // a start that could not write one is not mistaken for one that said nothing. Not removed: on Windows a removed file can keep its
+    // name for as long as another program, such as a virus scanner, has it open, and then the next start could not write its log.
     std::string logs, unread;
     bool        was_started = false; // a start follows each report "Starting"
     const auto  on_status   = [&, seen = fixture.callback()](const EngineStatus &status) {
         if (status.state != EngineStatus::Running) {
             std::lock_guard<std::mutex> lock(fixture.mutex);
-            if (was_started && !done_in_time([&] {
-                    std::ifstream     log(fixture.log.string());
-                    std::stringstream text;
-                    text << log.rdbuf();
-                    logs += text.str();
-                    return log.is_open();
-                }))
-                unread += "A start left no log that can be read. ";
-            boost::system::error_code error;
-            if (!done_in_time([&] { fs::remove(fixture.log, error); return !error; }))
-                unread += "The log of a start cannot be removed: " + error.message() + ". ";
+            if (was_started) {
+                const fs::path moved = fixture.log.string() + "." + std::to_string(fixture.moved_logs.size() + 1);
+                fixture.moved_logs.push_back(moved);
+                boost::system::error_code error;
+                if (!done_in_time([&] { fs::rename(fixture.log, moved, error); return !error; }))
+                    unread += "The log of a start is not there, or cannot be moved away: " + error.message() + ". ";
+                else if (!done_in_time([&] {
+                             std::ifstream     log(moved.string());
+                             std::stringstream text;
+                             text << log.rdbuf();
+                             logs += text.str();
+                             return log.is_open();
+                         }))
+                    unread += "The log of a start cannot be read. ";
+            }
             was_started = status.state == EngineStatus::Starting;
         }
         seen(status);
