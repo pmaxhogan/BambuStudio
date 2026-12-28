@@ -21,6 +21,7 @@
 #else
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #endif
 
@@ -118,6 +119,21 @@ struct Apps
         for (int i = 0; i < 1000 && !fs::exists(mark); ++i) sleep_seconds(0.02);
         if (!fs::exists(mark)) temp.stays = true;
         return fs::exists(mark);
+    }
+    // Has each program that left a mark ended, so that whoever started it can ask for its code? This does not take the code
+    // away. On macOS a program is not in the list of processes any more a moment before that.
+    bool all_have_ended() const
+    {
+        for (const fs::directory_entry &mark : fs::directory_iterator(marks_in(temp.path))) {
+            const long pid = std::stol(mark.path().filename().string());
+#ifdef _WIN32
+            if (process_is_running(pid)) return false;
+#else
+            siginfo_t info{};
+            if (waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0 && info.si_pid != pid_t(pid)) return false;
+#endif
+        }
+        return true;
     }
     // Leaves run_swap() by an exception. A version that it has started is in its place, so it is not moved any more.
     // TempFolder does the rest.
@@ -1145,19 +1161,18 @@ TEST_CASE("Something unexpected before anybody looked whether the new version is
 {
     const bool comes_up = GENERATE(true, false);
     CAPTURE(comes_up);
-    Apps apps("exit|3\n");
-    if (comes_up) apps.make(apps.fresh, "new", apps.up(2));
+    Apps apps(WAITS + std::string("exit|3\n"));
+    if (comes_up) apps.make(apps.fresh, "new", WAITS + apps.up(2));
     apps.plan.pid = apps.quitting("0.1");
     bool thrown   = false;
     apps.step     = [&] {
         if (thrown || read_file(apps.log) != "new argument\n") return; // it runs
-        for (int i = 0; i < 100 && !processes_in(path_to_utf8(apps.app)).empty(); ++i) sleep_seconds(0.05);
-        sleep_seconds(0.3);
-        // It has ended. If it came up, and somebody saw that already, this is too late.
-        if (read_file(apps.state / RESULT_FILE).empty()) {
-            thrown = true;
-            throw std::runtime_error("trouble");
-        }
+        // It comes up only now, so nobody can have seen that. And it has ended before anybody looks.
+        CHECK_FALSE(fs::exists(apps.state / STARTED_FILE));
+        write_file(apps.go, "now\n");
+        if (!comes_true([&] { return apps.all_have_ended(); })) apps.leave("the new version did not end");
+        thrown = true;
+        throw std::runtime_error("trouble");
     };
     CHECK(apps.exchange() == comes_up);
     CHECK(thrown);
