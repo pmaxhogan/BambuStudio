@@ -212,11 +212,10 @@ Json inspect(const std::string &path, const InspectOptions &options)
                         source["computed_from"]   = s.name;
                     }
             if (source["computed_offset"].is_null())
-                if (const std::optional<EmbeddedSource> s = embedded_source(project, links, part))
-                    if (const std::optional<Vec3d> center = center_in_file(its, s->mesh, stored, options.mesh_tolerance)) {
-                        source["computed_offset"] = to_json(*center);
-                        source["computed_from"]   = s->entry;
-                    }
+                if (const std::optional<KeptCenter> kept = center_in_project(project, links, part, its, stored, options.mesh_tolerance)) {
+                    source["computed_offset"] = to_json(kept->center);
+                    source["computed_from"]   = kept->entry;
+                }
             const auto cut_from = cuts.file_of_guid.find(part.uuid);
             source["cut_from"]  = cut_from == cuts.file_of_guid.end() ? Json() : Json(cut_from->second);
             const int link      = links.find(part);

@@ -431,7 +431,9 @@ The size, the turn and the mirroring that a copy got on the plate do not count. 
   `bind` does not have the new guids, and the link goes by the name of the part again. Pieces of a cut and parts without a link do not get one this way.
 - A project has one mesh file for each link, the one that the present shape was made from: `Auxiliaries/Onshape/src/<link id>.stl`,
   named by `applied.src_entry`. An update replaces it and removes the files in that folder that no link names. Files of parts
-  without a link stay, under the name of the mesh file. `Auxiliaries/.recut/` has the solids that recorded cuts were made
+  without a link stay, under the name of the mesh file. So does a file with the name or the source file of a linked part, until
+  the link of that part is updated: it can be the one with the present shape, and the tool looks there, too, when the file of the
+  link has another mesh. `Auxiliaries/.recut/` has the solids that recorded cuts were made
   from, also one for each part, and an update removes the older ones. Another mesh that `--auxiliary` puts in the place of one
   counts as missing. An entry that is passed without `src_entry` keeps the one that the
   project has.

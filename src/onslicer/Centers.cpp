@@ -2,6 +2,7 @@
 
 #include <boost/algorithm/string/predicate.hpp>
 #include <cstdlib>
+#include <set>
 
 using namespace Slic3r;
 
@@ -38,16 +39,24 @@ std::optional<EmbeddedSource> embedded_source_file(const Project &project, const
     return entry < 0 ? std::nullopt : std::optional<EmbeddedSource>(read_embedded(project, project.zip().names()[size_t(entry)]));
 }
 
-std::optional<EmbeddedSource> embedded_source(const Project &project, const LinkData &links, const Part &part)
+std::vector<std::string> kept_entries(const Project &project, const LinkData &links, const Part &part)
 {
+    std::vector<std::string> out;
     if (const std::string linked = links.source_entry(links.find(part)); !linked.empty() && project.zip().has(linked))
-        return read_embedded(project, linked);
+        out.push_back(linked);
     const auto     find   = [&project](const std::string &name) { return name.empty() ? -1 : project.zip().find_any_case(SourcesFolder + name); };
     const Setting *source = part.setting("source_file"); // see is_source_of()
-    int            entry  = find(part.name);
-    if (const int other = source ? find(source->value) : -1; entry < 0 || (other >= 0 && other < entry))
-        entry = other; // the first one in the archive
-    return entry < 0 ? std::nullopt : std::optional<EmbeddedSource>(read_embedded(project, project.zip().names()[size_t(entry)]));
+    std::set<int>  named{ find(part.name), source ? find(source->value) : -1 }; // in the order of the archive
+    for (const int entry : named)
+        if (entry >= 0 && (out.empty() || project.zip().find(out.front()) != entry))
+            out.push_back(project.zip().names()[size_t(entry)]);
+    return out;
+}
+
+std::optional<EmbeddedSource> embedded_source(const Project &project, const LinkData &links, const Part &part)
+{
+    const std::vector<std::string> entries = kept_entries(project, links, part);
+    return entries.empty() ? std::nullopt : std::optional<EmbeddedSource>(read_embedded(project, entries.front()));
 }
 
 std::optional<Vec3d> center_in_file(const indexed_triangle_set &stored, const SourceMesh &file, const std::optional<Vec3d> &hint, double tolerance)
@@ -59,6 +68,14 @@ std::optional<Vec3d> center_in_file(const indexed_triangle_set &stored, const So
     for (const Vec3d &by : guesses)
         if (same_mesh(stored, file.its, by, tolerance))
             return by + file.center;
+    return {};
+}
+
+std::optional<KeptCenter> center_in_project(const Project &project, const LinkData &links, const Part &part, const indexed_triangle_set &stored, const std::optional<Vec3d> &hint, double tolerance)
+{
+    for (const std::string &entry : kept_entries(project, links, part)) // a file is only loaded when those before it do not have the mesh
+        if (const std::optional<Vec3d> center = center_in_file(stored, project.kept_mesh(entry), hint, tolerance))
+            return KeptCenter{ entry, *center };
     return {};
 }
 

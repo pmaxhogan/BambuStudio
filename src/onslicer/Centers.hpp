@@ -27,9 +27,20 @@ struct EmbeddedSource
 };
 std::optional<EmbeddedSource> embedded_source_file(const Project &project, const LinkData &links, const std::string &file_name);
 std::optional<EmbeddedSource> embedded_source(const Project &project, const LinkData &links, const Part &part);
+// Every mesh file in the project that the part can be from, the one of its link first. That one is not always the present
+// shape: a part that was updated before it had a link has its file under its own name.
+std::vector<std::string> kept_entries(const Project &project, const LinkData &links, const Part &part);
 
 // Computed from the mesh file. Nothing when the file has another mesh than the project.
 std::optional<Slic3r::Vec3d> center_in_file(const indexed_triangle_set &stored, const SourceMesh &file, const std::optional<Slic3r::Vec3d> &hint, double tolerance);
+
+// The same with the first one of kept_entries() that has the mesh.
+struct KeptCenter
+{
+    std::string   entry;
+    Slic3r::Vec3d center;
+};
+std::optional<KeptCenter> center_in_project(const Project &project, const LinkData &links, const Part &part, const indexed_triangle_set &stored, const std::optional<Slic3r::Vec3d> &hint, double tolerance);
 
 } // namespace Onslicer
 

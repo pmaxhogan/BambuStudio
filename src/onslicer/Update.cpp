@@ -1078,16 +1078,19 @@ private:
         for (size_t i = 0; i < m_old_sources.size(); ++i)
             if (selects(m_options.old_meshes[i], m_old_sources[i], object(c.parts.front().first), c.parts.front().second))
                 olds.push_back(m_old_sources[i]);
-        if (const std::optional<EmbeddedSource> old = embedded_source(m_project, m_links, part))
-            olds.push_back(old->mesh);
         // Not a body of the new file: a part can get a second body next to an unchanged first one.
         if (center_in_file(c.old_its, *c.source, stored, m_policy.mesh_tolerance))
             return false;
         for (const SourceMesh &file : olds)
             if (center_in_file(c.old_its, file, stored, m_policy.mesh_tolerance))
                 return false;
+        if (center_in_project(m_project, m_links, part, c.old_its, stored, m_policy.mesh_tolerance))
+            return false;
         for (const SourceMesh &file : olds)
             if (!find_bodies(c.old_its, file, m_policy.mesh_tolerance).bodies.empty())
+                return true;
+        for (const std::string &entry : kept_entries(m_project, m_links, part))
+            if (!find_bodies(c.old_its, m_project.kept_mesh(entry), m_policy.mesh_tolerance).bodies.empty())
                 return true;
         return !m_split_parents.of(part).empty();
     }
@@ -1123,9 +1126,10 @@ private:
                 c.old_center_from = "old mesh file";
             }
         if (!center && c.old_center_from.empty())
-            if (const std::optional<EmbeddedSource> old = embedded_source(m_project, m_links, part))
-                if ((center = center_in_file(c.old_its, old->mesh, stored, m_policy.mesh_tolerance)))
-                    c.old_center_from = "mesh file in the project";
+            if (const std::optional<KeptCenter> kept = center_in_project(m_project, m_links, part, c.old_its, stored, m_policy.mesh_tolerance)) {
+                center            = kept->center;
+                c.old_center_from = "mesh file in the project";
+            }
 
         // Where do the vertices of the old mesh appear in the new one?
         std::vector<Vec3d> guesses{ Vec3d::Zero(), box_of(source.its).center() - box_of(c.old_its).center() };
@@ -2106,6 +2110,7 @@ private:
                     restored = true;
                 }
         }
+        std::set<int>    replaced; // links whose old mesh file nothing needs any more
         const auto       journal = m_cuts.metadata.empty() ? m_record : parse_cut_record(m_cuts.metadata.begin()->second);
         for (const auto &[link, path] : files) {
             const SourceMesh  source = load_source(path);
@@ -2114,6 +2119,8 @@ private:
                 m_zip.add[entry = m_links.new_source_entry(link)] = read_file(path);
             else if (changed.count(link))
                 entry.clear(); // it would be the old mesh
+            if (m_policy.embed_sources || changed.count(link))
+                replaced.insert(link);
             links.set_applied(link, triangle_set(path), source.center, entry, "patch", !from_caller && changed.count(link) > 0);
 
             std::vector<LinkData::PartRef> parts;
@@ -2146,14 +2153,14 @@ private:
                 links.add_guid(n.is.link, guid_of(part_of(n))); // it was left alone with the others
         if (!files.empty() || added || restored || m_inherited || learned())
             extras.link_data = links.dump();
-        remove_old_sources(links);
+        remove_old_sources(links, replaced);
         if (from_caller && !links.project_id().empty())
             extras.metadata.emplace(ProjectIdName, links.project_id()); // unless it was given
     }
 
     // A project has one mesh file for each link, the one that the present shape was made from. Parts without a link have
-    // theirs under its own name, which no link knows.
-    void remove_old_sources(const LinkData &links)
+    // theirs under its own name, which no link knows. So can a part that got its link later, until this one is updated.
+    void remove_old_sources(const LinkData &links, const std::set<int> &replaced)
     {
         std::set<std::string> needed; // in lower case
         const auto            need = [&needed](const std::string &entry) { needed.insert(boost::algorithm::to_lower_copy(entry)); };
@@ -2168,7 +2175,7 @@ private:
                 need(SourcesFolder + piece.file);
         for (const Object &o : m_project.objects())
             for (const Part &part : o.parts)
-                if (links.find(part) < 0) { // see is_source_of()
+                if (const int link = links.find(part); link < 0 || !replaced.count(link)) { // see is_source_of()
                     need(SourcesFolder + part.name);
                     if (const Setting *source = part.setting("source_file"))
                         need(SourcesFolder + source->value);

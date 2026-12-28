@@ -1185,6 +1185,70 @@ TEST_CASE("A project has one mesh file for each link", "[onslicer][links]")
     CHECK(files(project) == Names{ "free.stl", "l_a.stl", "l_b.stl" });
 }
 
+TEST_CASE("The mesh file of a renamed part of a link stays until that link is updated", "[onslicer][links]")
+{
+    // The part is only known by its source file. An update without link data has put its mesh file under that name.
+    const std::string Src     = "Auxiliaries/Onshape/src/";
+    const Folder      folder;
+    const auto        renamed = [&](const Json &link, std::map<std::string, std::string> files, const Vec3d &offset_error) {
+        files[LinkDataEntry]      = link_data({ link, make_link("l_b", "other.stl") });
+        const std::string project = make_project(folder, "p.3mf", { { "one", { { "part.stl", bracket() } }, { place({ 40, 40, 5 }) } }, { "two", { { "other.stl", bracket(36) } }, { place({ 100, 40, 5 }) } } }, files, {}, offset_error);
+        const std::string was     = "<metadata key=\"name\" value=\"part.stl\"/>";
+        std::string       text    = Project(project).config_text();
+        REQUIRE(text.find(was) != std::string::npos);
+        text.replace(text.find(was), was.size(), "<metadata key=\"name\" value=\"renamed\"/>");
+        ZipChanges changes;
+        changes.replace[ModelSettingsEntry] = text;
+        rewrite_zip(ZipReader(project), project + ".new", changes);
+        boost::filesystem::rename(project + ".new", project);
+        return project;
+    };
+    const std::string present = read_file(folder.stl("part.stl", bracket(), "present"));
+    UpdateOptions     options;
+    options.policy.embed_sources = GENERATE(true, false);
+    INFO("embedded " << options.policy.embed_sources);
+
+    SECTION("an update of another link does not remove it")
+    {
+        const std::string project = renamed(make_link("l_a", "part.stl"), { { Src + "part.stl", present } }, Vec3d::Zero());
+        options.replacements      = { { folder.stl("other.stl", bracket(44)), {} } };
+        const Json first          = update(project, options);
+        INFO(first.dump(1));
+        REQUIRE(first["status"] == "written");
+        REQUIRE(Project(project).zip().has(Src + "part.stl"));
+        CHECK(Project(project).zip().read(Src + "part.stl") == present);
+
+        // The update of its own link goes by it, and then nothing needs it any more.
+        options.replacements = { { folder.stl("part.stl", bracket(48)), {} } };
+        const Json second    = update(project, options);
+        INFO(second.dump(1));
+        REQUIRE(second["status"] == "written");
+        CHECK(second["parts"][0]["old_center_from"] == "mesh file in the project");
+        const Project now(project);
+        CHECK_FALSE(now.zip().has(Src + "part.stl"));
+        CHECK(now.zip().has(Src + "l_a.stl") == options.policy.embed_sources);
+    }
+
+    SECTION("it is used when the file of the link has another mesh")
+    {
+        Json link                    = make_link("l_a", "part.stl");
+        link["applied"]["src_entry"] = Src + "l_a.stl";
+        // The position in the project is wrong, so only the right file can say where the mesh was.
+        const std::string project = renamed(link, { { Src + "part.stl", present }, { Src + "l_a.stl", read_file(folder.stl("l_a.stl", bracket(33), "older")) } }, Vec3d(0, 0, 3));
+        const Json        shown   = inspect(project, {});
+        const Json       &source  = shown["objects"][0]["parts"][0]["source"];
+        INFO(source.dump(1));
+        CHECK(source["link"] == "l_a");
+        CHECK(source.value("computed_from", std::string()) == Src + "part.stl");
+        options.replacements = { { folder.stl("part.stl", bracket(48)), {} } };
+        const Json result    = update(project, options);
+        INFO(result.dump(1));
+        REQUIRE(result["status"] == "written");
+        CHECK(result["parts"][0]["old_center_from"] == "mesh file in the project");
+        CHECK_FALSE(Project(project).zip().has(Src + "part.stl"));
+    }
+}
+
 TEST_CASE("What a project still has of its links", "[onslicer][links]")
 {
     const Folder  folder;
