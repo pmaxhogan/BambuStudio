@@ -5,6 +5,7 @@ add_executable(onslicer_model_tests
     test_gcode_name.cpp
     test_project_look.cpp
     test_shared_presets.cpp
+    test_user_id.cpp
 )
 target_include_directories(onslicer_model_tests PRIVATE ${CMAKE_SOURCE_DIR}/tests)
 target_link_libraries(onslicer_model_tests PRIVATE test_common libslic3r onslicer_shell)
