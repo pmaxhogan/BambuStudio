@@ -51,7 +51,7 @@ LinkData::LinkData(const std::string &text)
         return;
     m_data = parse_json(text);
     if (m_data.is_discarded())
-        throw Error("the link data is not JSON, or is nested too deeply");
+        throw Error("the link data is not JSON, too long or nested too deeply");
     const std::string schema = text_at(m_data, "schema");
     if (schema.compare(0, Schema.size(), Schema) != 0)
         return;

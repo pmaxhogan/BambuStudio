@@ -19,6 +19,10 @@ struct Expected
 };
 Expected describe(const Project &project);
 
+// Throws when an entry with settings or other data is longer than 16 MB or has more than 64 levels. Real ones have
+// about 100 KB and 4 levels. Meshes, pictures and G-code are not looked at.
+void check_limits(const ZipReader &project);
+
 // A project as the loader of the app sees it, unpacked into a folder of its own and not into the one where a running
 // app keeps its open projects. Several at a time are fine if the last one goes first.
 class LoadedProject

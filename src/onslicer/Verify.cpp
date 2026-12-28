@@ -8,6 +8,9 @@
 #include "libslic3r/Preset.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/Utils.hpp"
+#include "libslic3r/onslicer/Json.hpp"
+
+#include <boost/algorithm/string.hpp>
 
 using namespace Slic3r;
 
@@ -43,8 +46,40 @@ static void check_code_page(const std::string &path)
                     "; set TMP to a folder with plain letters in its path");
 }
 
+// The limits of parse_json() without the parsing: a text that is within them, but is no JSON, is not refused here.
+struct WithinJsonLimits
+{
+    enum class value_t { discarded };
+    bool yes = false;
+
+    explicit WithinJsonLimits(value_t) {}
+    static WithinJsonLimits parse(const std::string &, std::nullptr_t, bool)
+    {
+        WithinJsonLimits out(value_t::discarded);
+        out.yes = true;
+        return out;
+    }
+};
+
+void check_limits(const ZipReader &project)
+{
+    using namespace boost::algorithm;
+    // All of them, by their number: an entry can be there twice. Names count in any case and with both slashes.
+    for (size_t i = 0; i < project.names().size(); ++i) {
+        const std::string name = replace_all_copy(to_lower_copy(project.names()[i]), "\\", "/");
+        const bool        settings = name.find("_settings_") != std::string::npos || name.find("print_setting_") != std::string::npos; // with any ending
+        if (!starts_with(name, "metadata/") || (!settings && (ends_with(name, ".gcode") || ends_with(name, ".png"))))
+            continue;
+        const std::string text  = project.read(i);
+        const size_t      begin = text.find_first_not_of(" \t\r\n\xef\xbb\xbf");
+        if (begin != std::string::npos && !(text[begin] == '<' ? is_within_xml_limits(text) : (text[begin] != '{' && text[begin] != '[') || Recut::parse_json<WithinJsonLimits>(text).yes))
+            throw Error("the project data is too long or nested too deeply: " + project.names()[i]);
+    }
+}
+
 LoadedProject::LoadedProject(const std::string &path) : m_leave{ model, temporary_dir() }
 {
+    check_limits(ZipReader(path));
     check_code_page(m_folder.path());
     set_temporary_dir(m_folder.path());
     ConfigSubstitutionContext substitutions(ForwardCompatibilitySubstitutionRule::EnableSilent);

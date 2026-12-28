@@ -37,6 +37,7 @@ public:
     const std::vector<std::string> &names() const { return m_names; }
     bool                            has(const std::string &name) const { return find(name) >= 0; }
     std::string                     read(const std::string &name) const;
+    std::string                     read(size_t index) const; // in names(), which can have a name twice
     size_t                          size(const std::string &name) const; // unpacked
     const std::string              &path() const { return m_path; }
 

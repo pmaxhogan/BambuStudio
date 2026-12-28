@@ -41,6 +41,10 @@ struct XmlElement
     std::vector<const XmlElement *> all(std::string_view name) const;
 };
 
+constexpr int    MaxXmlDepth = 64;
+constexpr size_t MaxXmlBytes = 16 * 1024 * 1024;
+// Without parsing it. Says nothing about whether the text is XML.
+bool is_within_xml_limits(std::string_view text);
 // Parses well-formed XML and keeps the byte position of everything, so that a value can be changed without
 // touching the rest of the text. Elements named in opaque are not looked into (meshes with millions of rows).
 std::unique_ptr<XmlElement> parse_xml(std::string_view text, const std::vector<std::string_view> &opaque = {});

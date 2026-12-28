@@ -7,6 +7,8 @@
 #include "onslicer/Inspect.hpp"
 #include "onslicer/OpenProjects.hpp"
 #include "onslicer/Strip.hpp"
+#include "onslicer/Verify.hpp"
+#include "onslicer/Xml.hpp"
 
 #include <boost/algorithm/string.hpp>
 
@@ -245,4 +247,108 @@ TEST_CASE("A record of a cut that is nested without end is refused", "[onslicer]
     CHECK(update.code == 3);
     CHECK(finding(update.json, "cut-record-unreadable"));
     CHECK(run({ "strip", deep }, folder).code == 0);
+}
+
+static std::string nested(const std::string &open, const std::string &inside, const std::string &close, int levels)
+{
+    std::string out;
+    for (int i = 0; i < levels; ++i)
+        out += open;
+    out += inside;
+    for (int i = 0; i < levels; ++i)
+        out += close;
+    return out;
+}
+
+// The sample with one entry that this many lists or elements are nested in.
+static std::string nested_entry(const Folder &folder, const std::string &entry, int levels)
+{
+    std::string text = nested("<a>", "", "</a>", levels);
+    if (!boost::algorithm::iends_with(entry, ".xml")) {
+        text = nested("[", "\"1\"", "]", levels);
+        if (entry.find("_settings") == std::string::npos)
+            text = "{\"x\":" + text + "}";
+        else {
+            std::string settings = settings_json();
+            text                 = settings.insert(settings.rfind('}'), ",\"x\":" + text);
+        }
+    }
+    return changed_project(folder, "nested.3mf", { { entry, text } });
+}
+
+TEST_CASE("Project data that is nested too deeply is refused", "[onslicer][strip][cli]")
+{
+    const Folder      folder;
+    const std::string entry   = GENERATE("Metadata/layer_config_ranges.xml", "Metadata/custom_gcode_per_layer.xml", "Metadata/project_settings.config", "Metadata/process_settings_1.config", "Metadata/filament_sequence.json",
+                                         "Metadata/assembly_step.json", "Metadata/LAYER_config_ranges.XML");
+    const int         levels  = GENERATE(100, 100000);
+    const std::string project = nested_entry(folder, entry, levels), hash = sha256(read_file(project));
+    const std::string stl     = std::string(ONSLICER_SAMPLE_DIR) + "/bracket.stl", created = folder.file("created.3mf");
+    std::vector<std::vector<std::string>> calls{ { "update", project, "--add", stl }, { "strip", project } };
+    calls.push_back({ "create", created, "--template", project, "--mesh", stl });
+    CHECK_THROWS_AS(LoadedProject(project), Error); // so also not in a finished file
+    for (const std::vector<std::string> &args : calls) {
+        const Run result = run(args, folder);
+        INFO(entry << "\n" << levels << "\n" << args.front() << "\n" << result.json.dump(1));
+        CHECK(result.code == 1);
+        CHECK(result.json.value("error", "").find("nested too deeply") != std::string::npos);
+        CHECK(result.json.value("error", "").find(entry) != std::string::npos);
+    }
+    CHECK(sha256(read_file(project)) == hash);
+    CHECK_FALSE(boost::filesystem::exists(created));
+    CHECK(run({ "inspect", project }, folder).code == 0);
+}
+
+TEST_CASE("Project data that is too long is refused", "[onslicer][strip][cli]")
+{
+    const Folder      folder;
+    const std::string filler(50 * 1024 * 1024, 'x'), stl = std::string(ONSLICER_SAMPLE_DIR) + "/bracket.stl";
+    std::string       settings = settings_json();
+    settings.insert(settings.rfind('}'), ",\"x\":\"" + filler + "\"");
+    const std::string link = "{\"schema\":\"onslicer.link/1\",\"links\":[],\"x\":\"" + filler + "\"}";
+    const auto [entry, text] = GENERATE_REF(table<std::string, std::string>({ { "Metadata/layer_config_ranges.xml", "<objects><!--" + filler + "--></objects>" }, { "Metadata/project_settings.config", settings }, { "Auxiliaries/Onshape/link.json", link } }));
+    const std::string project = changed_project(folder, "long.3mf", { { entry, text } }), hash = sha256(read_file(project));
+    const Run         update  = run({ "update", project, "--add", stl }, folder);
+    INFO(entry);
+    CHECK(update.code == 1);
+    CHECK(update.json.value("error", "").find("too long or nested too deeply") != std::string::npos);
+    CHECK(sha256(read_file(project)) == hash);
+    CHECK(run({ "inspect", project }, folder).code == 0);
+    if (entry != "Auxiliaries/Onshape/link.json") // nothing of ours is taken from a template
+        CHECK(run({ "create", folder.file("created.3mf"), "--template", project, "--mesh", stl }, folder).code == 1);
+}
+
+TEST_CASE("The parts of a project that the tool reads itself have a limit, too", "[onslicer][strip][cli]")
+{
+    const Folder      folder;
+    const std::string deep = nested("<a>", "", "</a>", 100000), stl = std::string(ONSLICER_SAMPLE_DIR) + "/bracket.stl";
+    const std::string entry   = GENERATE("Metadata/model_settings.config", "Metadata/cut_information.xml", "3D/3dmodel.model", "_rels/.rels");
+    const std::string project = changed_project(folder, "own.3mf", { { entry, deep } });
+    for (const std::vector<std::string> &args : std::vector<std::vector<std::string>>{ { "update", project, "--add", stl }, { "strip", project }, { "create", folder.file("created.3mf"), "--template", project, "--mesh", stl } }) {
+        const Run result = run(args, folder);
+        INFO(entry << "\n" << args.front() << "\n" << result.json.dump(1));
+        CHECK(result.code == 1);
+        CHECK(result.json.value("error", "").find("nested too deeply") != std::string::npos);
+    }
+    CHECK(run({ "inspect", project }, folder).code == 1);
+}
+
+TEST_CASE("The levels of XML are counted without parsing it", "[onslicer][strip]")
+{
+    const auto levels = [](const std::string &open, const std::string &close, int count = 64) { return is_within_xml_limits(nested(open, "", close, count)); };
+    CHECK(levels("<a>", "</a>"));
+    CHECK_FALSE(levels("<a>", "</a>", 65));
+    // What looks like an end, or like an element without content, and is none.
+    for (const char *open : { "<a b=\"/>\">", "<a b='</a>'>", "<a b = '\"/>' >", "<a\">", "<a'/ >", "<a b\"='/'>", "<a><!--</a>-->", "<a><![CDATA[</a>]]>", "<a><?x </a>?>", "\n<a\n>" }) {
+        INFO(open);
+        CHECK_FALSE(levels(open, "</a>", 65));
+    }
+    // These have no levels.
+    for (const char *flat : { "<a/>", "<a b=\">\"/>", "<a></a>", "<!--<a>-->", "<a b='<a>'/>", "<a><![CDATA[<a>]]></a>" }) {
+        INFO(flat);
+        CHECK(levels(flat, "", 1000));
+    }
+    CHECK_FALSE(is_within_xml_limits("<!DOCTYPE a [<!ENTITY b '<a>'>]><a/>"));
+    for (const char *broken : { "", "<", "</", "<a", "<a b=", "<a b='", "<!--", "<?", "text" })
+        CHECK(is_within_xml_limits(broken));
 }

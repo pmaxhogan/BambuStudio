@@ -173,6 +173,7 @@ public:
     Json run()
     {
         m_options.extras.check();
+        check_limits(m_project.zip());
         const std::vector<long> pids = open_in(m_path, m_options.temp_folders);
         if (!pids.empty())
             m_findings.add("project-open", "Bambu Studio has this project open", Json{ { "pids", pids } });

@@ -165,7 +165,7 @@ struct Parser
 
     std::unique_ptr<XmlElement> element(int depth)
     {
-        if (depth > 64)
+        if (depth > MaxXmlDepth)
             fail("nested too deeply");
         auto out         = std::make_unique<XmlElement>();
         out->whole.begin = out->start_tag.begin = pos++;
@@ -240,6 +240,46 @@ std::unique_ptr<XmlElement> parse_xml(std::string_view text, const std::vector<s
     Parser parser{ text, opaque };
     parser.next_tag();
     return parser.element(0);
+}
+
+bool is_within_xml_limits(std::string_view text)
+{
+    if (text.size() > MaxXmlBytes)
+        return false;
+    // No position, too, is a place behind the end.
+    const auto past = [text](std::string_view token, size_t from) {
+        const size_t at = text.find(token, from);
+        return at == std::string_view::npos ? at : at + token.size();
+    };
+    const std::string_view space = " \n\r\t";
+    int                    depth = 0;
+    for (size_t at = text.find('<'); at < text.size(); at = text.find('<', at)) {
+        const std::string_view rest = text.substr(at, 9);
+        if (rest.substr(0, 4) == "<!--")
+            at = past("-->", at + 4);
+        else if (rest == "<![CDATA[")
+            at = past("]]>", at);
+        else if (rest.substr(0, 2) == "<?")
+            at = past("?>", at);
+        else if (rest.substr(0, 2) == "<!")
+            return false; // a DOCTYPE, which no project has. What is in it follows other rules
+        else if (rest.substr(0, 2) == "</") {
+            --depth;
+            at += 2;
+        } else {
+            if (++depth > MaxXmlDepth)
+                return false;
+            // Only a value of an attribute can have a > in it. A quote can also be a part of a name.
+            at = text.find_first_of(" \n\r\t/>", at);
+            while (at < text.size() && text[at] != '>') {
+                const size_t quote = text[at] == '=' ? text.find_first_not_of(space, at + 1) : std::string_view::npos;
+                at                 = quote == std::string_view::npos ? at + 1 : past(text.substr(quote, 1), quote + 1);
+            }
+            if (at < text.size() && text[at - 1] == '/')
+                --depth;
+        }
+    }
+    return true;
 }
 
 std::string TextEdits::apply(std::string_view source) const
