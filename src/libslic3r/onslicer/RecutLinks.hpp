@@ -130,6 +130,8 @@ constexpr const char *CutNotRecorded = "cut-not-recorded";
 constexpr const char *SplitNotRecorded = "split-not-recorded";
 // The same, but the part is equal to several bodies of that mesh, and nothing tells which one it is.
 constexpr const char *SplitEqualBodies = "split-equal-bodies";
+// Its paint is split into more levels than MaxPaintDepth.
+constexpr const char *PaintTooDeep     = "paint-too-deep";
 // LinkResult::code, Declined: the old cut of the part can be read in several ways, none is likely, and nobody chose one
 // with use_reading(). WhenUnsure::Apply does not choose one.
 constexpr const char *CutReadingUndecided = "cut-reading-undecided";
@@ -143,7 +145,7 @@ struct LinkResult
     LinkStatus               status { LinkStatus::Failed };
     std::string              decision;       // NeedsDecision: "moved" or "unsure"
     std::string              message;        // plain English
-    std::string              code;           // Refused: CutNotRecorded, SplitNotRecorded, SplitEqualBodies, "converted-unit", or to_string() of a Reason; Declined: CutReadingUndecided, BodyUndecided; NeedsDecision "unsure": BodyUndecided when it is among the reasons
+    std::string              code;           // Refused: CutNotRecorded, SplitNotRecorded, SplitEqualBodies, PaintTooDeep, "converted-unit", or to_string() of a Reason; Declined: CutReadingUndecided, BodyUndecided; NeedsDecision "unsure": BodyUndecided when it is among the reasons
     std::vector<std::string> warnings;
     int                      parts { 0 }, pieces { 0 }; // volumes in one piece, and pieces of cuts
     // NeedsDecision

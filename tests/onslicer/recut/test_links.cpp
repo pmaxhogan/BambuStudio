@@ -1902,6 +1902,40 @@ TEST_CASE("A linked part that moved and changed on another axis is asked about, 
     CHECK((is.max - was.max - Vec3d(by, side, top) + back).norm() < 0.03);
 }
 
+TEST_CASE("A linked part with paint of too many levels is not updated", "[recut][links][paint]")
+{
+    // The first half of the first triangle is split again and again.
+    const auto   paint = [](int depth) { return std::string(size_t(depth) + 1, '4') + std::string(size_t(depth), '1'); };
+    const int    layer = GENERATE(0, 1, 2, 3), depth = GENERATE(64, 65);
+    INFO("layer " << layer << ", depth " << depth);
+    Linked       p;
+    ModelObject *object = p.add("l_a", "a.stl", block()), *other = p.add("l_b", "b.stl", block());
+    ModelVolume *v      = object->volumes[0];
+    FacetsAnnotation *const layers[] = { &v->supported_facets, &v->seam_facets, &v->mmu_segmentation_facets, &v->fuzzy_skin_facets };
+    layers[layer]->set_triangle_from_string(0, paint(depth));
+    const TriangleMesh *mesh = v->mesh_ptr();
+    const auto          was  = layers[layer]->get_data();
+    const json          link = p.link(0);
+    const auto          r    = p.run({ p.update("l_a", "a.stl", block(44.)), p.update("l_b", "b.stl", block(44.)) });
+    REQUIRE(r.size() == 2);
+    INFO(r[0].message);
+    // The other link is updated in any case.
+    CHECK(r[1].status == LinkStatus::Updated);
+    CHECK(same(other->volumes[0]->mesh().its, moved(block(44.), -CR::used_bounding_box(block(44.)).center())));
+    if (depth == 65) {
+        CHECK(r[0].status == LinkStatus::Refused);
+        CHECK(r[0].code == "paint-too-deep");
+        CHECK(v->mesh_ptr() == mesh);
+        CHECK(layers[layer]->get_data() == was);
+        CHECK(p.link(0) == link);
+        // Without the paint it can be updated.
+        layers[layer]->reset();
+        CHECK(p.run({ p.update("l_a", "a.stl", block(44.)) })[0].status == LinkStatus::Updated);
+    } else
+        CHECK(r[0].status == LinkStatus::Updated);
+    CHECK(same(v->mesh().its, moved(block(44.), -CR::used_bounding_box(block(44.)).center())));
+}
+
 TEST_CASE("Pieces of the linked part are not left out when a cut with another part cannot be repeated", "[recut][links][names][not_this][contour]")
 {
     // The linked part is there twice. One is cut by a plane. The other one is in an object with a part that is another one,

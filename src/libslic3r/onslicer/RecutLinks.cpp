@@ -2,6 +2,7 @@
 #include "Json.hpp"
 #include "MeshFingerprint.hpp"
 #include "OpenedFiles.hpp"
+#include "PaintLimits.hpp"
 #include "RecutLinks.hpp"
 #include "RecutDetail.hpp"
 #include "RecutReload.hpp"
@@ -924,6 +925,8 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
         if (const std::optional<Located> same = locate_in_file(v.mesh().its, plan.mesh, swap.c_old, options.same_vertex);
             same && same->whole_file && (same->shift - swap.c_old).cwiseAbs().maxCoeff() < 1e-3)
             continue;
+        if (!is_paint_within_limits(v))
+            return end(LinkStatus::Refused, object.name + ": The paint is too detailed to be kept on a new mesh. Remove it, then update again.", PaintTooDeep);
         const SourceChange change = compare_source(translated(v.mesh().its, swap.c_old), plan.mesh, options);
         if (change.moved) {
             moved = change.moved->norm();
@@ -1130,7 +1133,7 @@ static bool swap_mesh(ModelVolume &v, const indexed_triangle_set &file, const Ve
 {
     const Vec3d       c_new = used_bounding_box(file).center();
     PaintKeepPrepared prepared;
-    if (!v.reproject_paint_keep(TriangleMesh(translated(file, -c_old)), prepared, nullptr, {}))
+    if (!is_paint_within_limits(v) || !v.reproject_paint_keep(TriangleMesh(translated(file, -c_old)), prepared, nullptr, {}))
         return false;
     prepared.mesh = TriangleMesh(translated(file, -c_new));
     v.commit_mesh_keep_paint(std::move(prepared));
