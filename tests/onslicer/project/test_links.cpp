@@ -227,7 +227,7 @@ TEST_CASE("The number of links has a limit", "[onslicer][links]")
     CHECK_NOTHROW(update(project, options));
 
     // One more.
-    CHECK(refused(project, more) == "This project already has " + number + " links, and it cannot have more.");
+    CHECK(refused(project, more) == "A project cannot have more than " + number + " links.");
     CHECK(refused(sample, more) == too_many);
     CreateOptions made;
     made.template_project = sample;

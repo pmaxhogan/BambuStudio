@@ -173,7 +173,7 @@ static LinkData links_to_use(const ZipReader &project, const std::string &given)
         return LinkData(given);
     } catch (const TooManyLinks &) {
         if (links_of(project).count() == int(Recut::MaxLinks))
-            throw Error("This project already has " + std::to_string(Recut::MaxLinks) + " links, and it cannot have more.");
+            throw Error("A project cannot have more than " + std::to_string(Recut::MaxLinks) + " links.");
         throw;
     }
 }
