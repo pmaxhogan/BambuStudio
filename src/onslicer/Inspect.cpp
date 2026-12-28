@@ -53,7 +53,7 @@ public:
     {
         State &state = m_states[size_t(link)];
         state.parts.push_back(ref);
-        const Json fp = m_links.applied_fingerprint(link);
+        const Json &fp = m_links.applied_fingerprint(link);
         if (fp.is_object() && fp.value("local", Json()) == Json(hash))
             return;
         // The app can move vertices by a rounding error when it saves, so the hash alone does not say much.
@@ -264,12 +264,19 @@ Json inspect(const std::string &path, const InspectOptions &options)
     for (Json &l : out["links"])
         l["same_name"] = l["undecided"] = l["left"] = Json::array();
     // Without those that are gone or that a later cut or split has a record of.
-    for (int i = 0; i < links.count(); ++i)
+    std::map<std::string, Json> parts_of_guid;
+    for (const Object &object : project.objects())
+        for (size_t p = 0; p < object.parts.size(); ++p)
+            if (!cuts.file_of_guid.count(object.parts[p].uuid))
+                parts_of_guid[object.parts[p].uuid].push_back(Json{ { "object_id", object.id }, { "part", p } });
+    for (int i = 0; i < links.count(); ++i) {
+        std::set<std::string> named; // each part once
         for (const Json &piece : links.left(i))
-            for (const Object &object : project.objects())
-                for (size_t p = 0; p < object.parts.size(); ++p)
-                    if (piece.is_object() && piece.value("guid", Json()) == Json(object.parts[p].uuid) && !cuts.file_of_guid.count(object.parts[p].uuid))
-                        out["links"][size_t(i)]["left"].push_back(Json{ { "object_id", object.id }, { "part", p } });
+            if (const Json guid = piece.is_object() ? piece.value("guid", Json()) : Json(); guid.is_string())
+                if (const auto parts = parts_of_guid.find(guid.get<std::string>()); parts != parts_of_guid.end() && named.insert(parts->first).second)
+                    for (const Json &part : parts->second)
+                        out["links"][size_t(i)]["left"].push_back(part);
+    }
     for (const SameName &other : same_names) {
         Json &l = out["links"][size_t(other.link)];
         l[other.undecided ? "undecided" : "same_name"].push_back(Json{ { "object_id", project.objects()[other.object].id }, { "part", other.part } });

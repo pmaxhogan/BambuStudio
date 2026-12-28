@@ -7,6 +7,7 @@
 #include "libslic3r/onslicer/MeshFingerprint.hpp"
 
 #include <map>
+#include <optional>
 #include <set>
 
 namespace Onslicer {
@@ -58,7 +59,7 @@ public:
     int         count() const { return m_managed && m_data.contains("links") ? int(m_data.at("links").size()) : 0; }
     std::string id(int link) const;
     std::string mesh_file(int link) const;
-    Json        applied_fingerprint(int link) const; // null when there is none
+    const Json &applied_fingerprint(int link) const; // null when there is none
     std::string source_entry(int link) const;     // where the project has a copy of the mesh file, or empty
     std::string new_source_entry(int link) const; // where a new copy goes
     // For links that do not say where the copy is: what `before`, the link data in the project, says. True if any did.
@@ -79,8 +80,17 @@ public:
     const Json &left(int link) const;
 
 private:
-    std::map<std::string, int> by_id() const;
-    Json &link(int i) { return m_data["links"][size_t(i)]; }
+    // For every change of a link. It can be one of the guids.
+    Json &link(int i)
+    {
+        m_guids.reset();
+        return m_data["links"][size_t(i)];
+    }
+    using Names = std::set<std::pair<std::string, int>>; // of links. Only restore() can bring one twice, and then the first link counts.
+    static int first_of(const Names &names, const std::string &name); // -1 = none
+
+    Names                                             m_ids, m_files; // files and guids in lower case
+    mutable std::optional<std::map<std::string, int>> m_guids;        // made when somebody asks
 
     Json m_data;
     bool m_managed = false;

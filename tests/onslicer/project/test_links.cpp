@@ -283,7 +283,7 @@ TEST_CASE("Link data that would be too long to be read again is not written", "[
     CHECK((read_file(project) == before));
 }
 
-// The code that LinkData had for this before it looked links up by their id: each link was compared with each one of the project.
+// The code that LinkData had before it looked links up by their id, their mesh file and their guids: one link after the other.
 struct OneByOne
 {
     Json       m_data;
@@ -320,6 +320,29 @@ struct OneByOne
                 if (boost::algorithm::iequals(text_at(links[i], "mesh_file"), mesh_file))
                     return int(i);
         return -1;
+    }
+    int find_bound(const std::string &guid) const
+    {
+        if (!m_managed || guid.empty())
+            return -1;
+        const Json &links = child(m_data, "links");
+        for (size_t i = 0; i < links.size(); ++i) {
+            const Json &bind = child(links[i], "bind");
+            for (const Json &bound : child(bind, "guids"))
+                if (bound.is_string() && boost::algorithm::iequals(bound.get<std::string>(), guid))
+                    return int(i);
+            for (const Json &piece : child(bind, "pieces"))
+                if (boost::algorithm::iequals(text_at(piece, "guid"), guid))
+                    return int(i);
+        }
+        return -1;
+    }
+    int find_key(const std::string &id_or_mesh_file) const
+    {
+        for (int i = 0; i < count(); ++i)
+            if (id(i) == id_or_mesh_file)
+                return i;
+        return find_file(id_or_mesh_file);
     }
 
     bool inherit_source_entries(const OneByOne &before)
@@ -494,6 +517,105 @@ TEST_CASE("Link data is not compared link by link", "[onslicer][links]")
     }
     INFO("one by one " << one_by_one << " s, link data " << best << " s");
     CHECK(best < one_by_one / 5);
+}
+
+TEST_CASE("Links are found as by looking at one after the other, also after changes", "[onslicer][links]")
+{
+    std::mt19937                   random(11);
+    const auto                     one_of = [&random](size_t count) { return size_t(random() % count); };
+    const std::vector<std::string> Ids{ "l_a", "l_b", "l_c", "l_d" }, Files{ "a.stl", "A.STL", "b.stl", "\xc3\xa4.stl", "\xc3\x84.stl", "l_a", "l_b", "" }, Guids{ "g1", "G1", "g2", "g3", "" };
+    int                            found = 0;
+    for (int round = 0; round < 1000; ++round) {
+        const auto some_guids = [&] {
+            Json out = Json::array();
+            for (size_t i = one_of(4); i > 0; --i)
+                out.push_back(one_of(6) == 0 ? Json(7) : Json(Guids[one_of(Guids.size())]));
+            return out;
+        };
+        const auto some_pieces = [&] {
+            Json out = Json::array();
+            for (size_t i = one_of(3); i > 0; --i)
+                out.push_back(one_of(6) == 0 ? Json("text") : Json{ { "guid", Guids[one_of(Guids.size())] } });
+            return out;
+        };
+        const auto some_links = [&] {
+            std::vector<Json>     out;
+            std::set<std::string> files;
+            for (const std::string &id : Ids)
+                if (const std::string file = Files[one_of(Files.size())]; one_of(3) > 0 && (file.empty() || files.insert(boost::algorithm::to_lower_copy(file)).second)) {
+                    out.push_back(Json{ { "id", id }, { "mesh_file", file } });
+                    if (one_of(3) > 0)
+                        out.back()["bind"] = Json{ { "guids", some_guids() }, { "pieces", some_pieces() } };
+                }
+            return out;
+        };
+        const LinkData before(link_data(some_links()));
+        LinkData       links(link_data(some_links()));
+        const auto     same = [&] {
+            const OneByOne expected{ Json::parse(links.dump()) };
+            INFO(links.dump());
+            for (const std::string &guid : Guids) {
+                CHECK(links.find_bound(guid) == expected.find_bound(guid));
+                found += links.find_bound(guid) >= 0;
+            }
+            for (const std::string &file : Files) {
+                CHECK(links.find_file(file) == expected.find_file(file));
+                CHECK(links.find_key(file) == expected.find_key(file));
+            }
+            for (const std::string &id : Ids)
+                CHECK(links.find_key(id) == expected.find_key(id));
+        };
+        same();
+        links.inherit_binding(before);
+        same();
+        for (int step = 0; step < 4 && links.count() > 0; ++step) {
+            const int link = int(one_of(size_t(links.count())));
+            switch (one_of(4)) {
+            case 0: links.add_guid(link, "g3"); break;
+            case 1: links.bind(link, { { "g2", "x" }, { "g2", "y" }, { "", "x" } }); break;
+            case 2: links.bind_pieces(link, some_pieces()); break;
+            case 3: links.restore(link, before); break; // two links can have the same mesh file then
+            }
+            same();
+        }
+    }
+    CHECK(found > 1000);
+}
+
+TEST_CASE("A part does not look at each link and each guid", "[onslicer][links]")
+{
+    // Names that differ at their end only, and one link with many guids. As above, the way from before in the same run.
+    const std::string long_name(300, 'n');
+    std::vector<Json> many;
+    Json              guids = Json::array();
+    for (int i = 0; i < 2000; ++i) {
+        many.push_back(Json{ { "id", "l_" + std::to_string(i) }, { "mesh_file", long_name + std::to_string(i) + ".stl" } });
+        guids.push_back("guid-" + std::to_string(i));
+    }
+    many.back()["bind"] = Json{ { "guids", guids } };
+    const LinkData links(link_data(many));
+    const OneByOne expected{ Json::parse(link_data(many)) };
+    const auto     seconds = [](const std::function<void()> &work) {
+        const auto began = std::chrono::steady_clock::now();
+        work();
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+    };
+    const auto look = [&](const auto &data, bool by_name) {
+        long sum = 0;
+        for (int i = 0; i < 2000; i += 4)
+            sum += by_name ? data.find_key(long_name + std::to_string(i) + ".STL") : data.find_bound("GUID-" + std::to_string(i));
+        return sum;
+    };
+    for (const bool by_name : { true, false }) {
+        long         sum = 0, expected_sum = 0;
+        const double one_by_one = seconds([&] { expected_sum = look(expected, by_name); });
+        double       best       = one_by_one;
+        for (int run = 0; run < 3; ++run)
+            best = std::min(best, seconds([&] { sum = look(LinkData(links), by_name); })); // a copy has to make its table, too
+        INFO((by_name ? "names" : "guids") << ": one by one " << one_by_one << " s, link data " << best << " s");
+        CHECK(sum == expected_sum);
+        CHECK(best < one_by_one / 5);
+    }
 }
 
 TEST_CASE("The name of a source file is not a link", "[onslicer][links]")
