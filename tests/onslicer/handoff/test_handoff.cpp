@@ -5,6 +5,7 @@
 #include "onslicer/handoff/ForkSettings.hpp"
 #include "onslicer/handoff/Handoff.hpp"
 #include "onslicer/handoff/NoPrint.hpp"
+#include "onslicer/process/DiskFile.hpp"
 
 #include <boost/filesystem.hpp>
 #include <boost/filesystem/fstream.hpp>
@@ -14,9 +15,11 @@
 #include <iterator>
 #include <chrono>
 #include <condition_variable>
+#include <functional>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
+#include <vector>
 
 using namespace Slic3r::Onslicer;
 namespace fs = boost::filesystem;
@@ -408,9 +411,99 @@ TEST_CASE("A settings file that is too deep or too long or damaged is left alone
     SECTION("it cannot be put aside: it stays, and nothing is saved")
     {
         fs::create_directories(aside / "in the way");
+        LogText why;
         CHECK_FALSE(settings.set("handoff", "target", "connect"));
+        CHECK(why.has("the setting handoff.target was not saved: the damaged settings.json cannot be renamed"));
         CHECK((on_disk(settings.file()) == text));
     }
+}
+
+TEST_CASE("A settings file that cannot be opened is not taken for a damaged one", "[handoff][settings]")
+{
+    TempFolder         temp;
+    const ForkSettings settings(temp.path);
+    REQUIRE(settings.set("handoff", "target", "studio"));
+#ifdef _WIN32
+    const HANDLE held = CreateFileW(settings.file().c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr); // shared with nobody
+    REQUIRE(held != INVALID_HANDLE_VALUE);
+#else
+    fs::permissions(settings.file(), fs::no_perms);
+    if (fs::ifstream(settings.file()).is_open()) {
+        WARN("not checked: this user can open every file");
+        return;
+    }
+#endif
+    {
+        LogText log;
+        for (int i = 0; i < 3; ++i) CHECK(settings.get("handoff", "target", "ask") == "ask");
+        const std::string logged = log.text();
+        CHECK(std::count(logged.begin(), logged.end(), '\n') == 1);
+        CHECK(logged.find("settings.json cannot be opened or read") != std::string::npos);
+        CHECK(logged.find("no JSON") == std::string::npos);
+        CHECK_FALSE(settings.set("handoff", "target", "connect"));
+        CHECK(log.has("the setting handoff.target was not saved: settings.json cannot be read"));
+    }
+    CHECK_FALSE(fs::exists(settings.file().string() + ".broken"));
+#ifdef _WIN32
+    CloseHandle(held);
+#else
+    fs::permissions(settings.file(), fs::owner_read | fs::owner_write);
+#endif
+    CHECK(settings.get("handoff", "target", "ask") == "studio");
+    CHECK(std::distance(fs::directory_iterator(settings.file().parent_path()), fs::directory_iterator()) == 1);
+}
+
+TEST_CASE("Settings are on the disk before they take the place of the old ones", "[handoff][settings]")
+{
+    TempFolder         temp;
+    const ForkSettings settings(temp.path);
+    REQUIRE(settings.set("handoff", "target", "studio"));
+    const auto        on_disk = [&] { fs::ifstream in(settings.file(), std::ios::binary); return std::string(std::istreambuf_iterator<char>(in), {}); };
+    const std::string before  = on_disk();
+    struct Restore
+    {
+        std::function<bool(int)> flush = disk_flush();
+        ~Restore() { disk_flush() = flush; }
+    } restore;
+    std::vector<std::string> seen; // what the settings file has in it at each flush
+    bool                     works = true;
+    disk_flush() = [&](int) { seen.push_back(on_disk()); return works; };
+
+    SECTION("the disk takes them")
+    {
+        CHECK(settings.set("handoff", "target", "connect"));
+        REQUIRE_FALSE(seen.empty());
+        CHECK(seen[0] == before);
+        CHECK(settings.get("handoff", "target", "ask") == "connect");
+    }
+    SECTION("the disk does not take them: nothing is saved, and the old ones stay")
+    {
+        works = false;
+        LogText log;
+        CHECK_FALSE(settings.set("handoff", "target", "connect"));
+        CHECK(log.has("the setting handoff.target was not saved: the new file cannot be flushed to the disk"));
+        CHECK(seen.size() == 1);
+        CHECK(on_disk() == before);
+    }
+    CHECK(std::distance(fs::directory_iterator(settings.file().parent_path()), fs::directory_iterator()) == 1);
+}
+
+TEST_CASE("Every damaged settings file is kept", "[handoff][settings]")
+{
+    TempFolder         temp;
+    const ForkSettings settings(temp.path);
+    fs::create_directories(settings.file().parent_path());
+    LogText log;
+    for (const char *text : { "damaged 1", "damaged 2", "damaged 3" }) {
+        { fs::ofstream(settings.file(), std::ios::binary) << text; }
+        CHECK(settings.set("handoff", "target", "connect"));
+        CHECK(settings.get("handoff", "target", "ask") == "connect");
+    }
+    const auto on_disk = [&](const std::string &end) { fs::ifstream in(settings.file().string() + end, std::ios::binary); return std::string(std::istreambuf_iterator<char>(in), {}); };
+    CHECK(on_disk(".broken") == "damaged 1");
+    CHECK(on_disk(".broken-2") == "damaged 2");
+    CHECK(on_disk(".broken-3") == "damaged 3");
+    for (const char *name : { "settings.json.broken\n", "settings.json.broken-2\n", "settings.json.broken-3\n" }) CHECK(log.has(name));
 }
 
 TEST_CASE("Settings of a normal depth are read", "[handoff][settings]")

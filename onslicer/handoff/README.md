@@ -30,3 +30,9 @@ filtered. tests/onslicer/handoff/test_hooks.cpp checks both after each merge.
 `onslicer/settings.json` in the settings folder, section `handoff`: `target` is `ask`, `studio` or `connect`.
 `studio_path` and `connect_path` name an app that is not in its normal place. A path that is set there is the only
 choice: if it is wrong, nothing is opened. Tests put a stub there.
+
+ForkSettings reads this section and the section `update`. For these two, the file may have up to 16 MB and 64 levels.
+When it is longer, deeper or no JSON object, the defaults apply, and the log says so. The file stays as it is until a
+setting is changed through ForkSettings. Then it becomes `settings.json.broken`, or `settings.json.broken-2` and so on,
+the log has that name, and a new file begins with this one setting. When the file cannot be opened or read, the defaults
+apply too, it stays where it is, and nothing is saved until it can be read again.
