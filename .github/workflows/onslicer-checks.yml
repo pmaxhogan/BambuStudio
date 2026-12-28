@@ -78,6 +78,9 @@ jobs:
       - name: The search for windows inside of a guard finds them
         if: success() || failure()
         run: python3 onslicer/ci/tests/test_windows.py
+      - name: No window waits for the user inside of a guard
+        if: success() || failure()
+        run: onslicer/ci/check-windows.py
       - name: Every library in deps/ comes from one fixed version
         if: success() || failure()
         run: onslicer/ci/check-deps.py
