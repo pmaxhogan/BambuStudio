@@ -72,7 +72,7 @@ Match resolve(const Journal &journal, const ModelVolume &volume, const std::set<
             }
         return found;
     };
-    // A volume read from a 3mf has no shift, and a zero shift must not be mistaken for a real one.
+    // A volume without a file name comes back from a 3mf without its shift. Zero must not be mistaken for a real one.
     if (volume.source.mesh_offset != Vec3d::Zero())
         if (Match m = unique(Match::How::MeshOffset, [&](const Match &m) { return close_abs(journal.ops[m.op].outputs[m.output].gens[m.generation].c, volume.source.mesh_offset, 1e-3); }); m.found())
             return m;

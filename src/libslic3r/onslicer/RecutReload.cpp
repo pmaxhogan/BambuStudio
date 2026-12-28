@@ -203,23 +203,22 @@ std::string file_of_part(const std::string &input_file, const std::string &proje
 
 std::string cannot_reload(const std::string &why) { return "\"Reload from disk\" will not work for these pieces: " + why; }
 
-std::string not_recorded(const ModelObject &before, const std::vector<RecordResult> &results)
+static bool is_converted(const ModelVolume &volume) { return volume.source.is_converted_from_inches || volume.source.is_converted_from_meters; }
+
+static std::vector<const ModelVolume *> parts_of(const ModelObject &object) { return { object.volumes.begin(), object.volumes.end() }; }
+
+std::string not_recorded(const ModelObject &before, const std::vector<RecordResult> &results) { return not_recorded(parts_of(before), results); }
+
+std::string not_recorded(const std::vector<const ModelVolume *> &from, const std::vector<RecordResult> &results)
 {
+    const auto any = [&from](auto is) { return std::any_of(from.begin(), from.end(), [&is](const ModelVolume *v) { return is_solid(*v) && is(*v); }); };
     for (const RecordResult &r : results) {
         if (r.can_refresh)
             continue;
-        const std::vector<const ModelVolume *> parts = [&before] {
-            std::vector<const ModelVolume *> out;
-            for (const ModelVolume *v : before.volumes)
-                if (is_solid(*v))
-                    out.push_back(v);
-            return out;
-        }();
-        const auto any = [&parts](auto is) { return std::any_of(parts.begin(), parts.end(), is); };
         if (r.op < 0 && std::count(r.reasons.begin(), r.reasons.end(), Reason::SourceNotFound) != 0) {
-            if (!any([](const ModelVolume *v) { return !v->source.input_file.empty(); }))
+            if (!any([](const ModelVolume &v) { return !v.source.input_file.empty(); }))
                 continue;
-            if (any([](const ModelVolume *v) { return v->source.is_converted_from_inches || v->source.is_converted_from_meters; }))
+            if (any(is_converted))
                 return cannot_reload("the part was converted from another unit.");
             return "These pieces are not recorded, as the project does not know which file the part comes from. \"Reload from disk\" will ask for that file.";
         }
@@ -283,18 +282,28 @@ static bool is_from_file(const ModelVolume &volume)
 
 bool lacks_file(const ModelVolume &volume) { return is_from_file(volume) && source_name(volume.source.input_file).empty(); }
 
-void keep_origin(const ModelObject &before, const std::vector<ModelVolume *> &pieces)
+void keep_origin(const ModelObject &before, const std::vector<ModelVolume *> &pieces) { keep_origin(parts_of(before), pieces); }
+
+void keep_origin(const std::vector<const ModelVolume *> &from, const std::vector<ModelVolume *> &pieces)
 {
-    auto from = std::find_if(before.volumes.begin(), before.volumes.end(), [](const ModelVolume *v) { return lacks_file(*v); });
-    if (from == before.volumes.end())
-        from = std::find_if(before.volumes.begin(), before.volumes.end(), [](const ModelVolume *v) { return is_from_file(*v); });
-    if (from == before.volumes.end())
-        return;
-    // Not the name of its own file: a reload would put the whole file in the place of the piece.
-    const std::string own = source_name((*from)->source.input_file), name = own.empty() ? (*from)->source.input_file : own + ".3mf";
-    for (ModelVolume *piece : pieces)
-        if (is_solid(*piece) && piece->source.input_file.empty())
-            piece->source.input_file = name;
+    std::vector<const ModelVolume *> parts;
+    std::copy_if(from.begin(), from.end(), std::back_inserter(parts), [](const ModelVolume *v) { return is_solid(*v); });
+    for (ModelVolume *piece : pieces) {
+        if (!is_solid(*piece) || !piece->source.input_file.empty())
+            continue;
+        // The part that it was made from. When its name does not tell, all of them count.
+        std::vector<const ModelVolume *> own;
+        for (const ModelVolume *part : parts)
+            if (piece->name == part->name || piece->name == part->name + "_A" || piece->name == part->name + "_B")
+                own.push_back(part);
+        if (own.empty() || parts.size() == 1)
+            own = parts;
+        if (own.empty() || !std::all_of(own.begin(), own.end(), [](const ModelVolume *v) { return is_from_file(*v) && !is_converted(*v); }))
+            continue;
+        // Not the name of its own file: a reload would put the whole file in the place of the piece.
+        const std::string &file = own.front()->source.input_file, name = source_name(file);
+        piece->source.input_file = name.empty() ? file : name + ".3mf";
+    }
 }
 
 using InferredPieces = std::vector<std::pair<ModelVolume *, const Inferred *>>;

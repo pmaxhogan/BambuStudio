@@ -78,9 +78,10 @@ CutSources sources_at_cut(const ModelObject &before, const std::function<std::st
                           const std::map<std::string, std::string> &known = {}, const MeshSettings &settings = {});
 
 // For a message right after a cut or split that was not recorded: what "Reload from disk" will do with the pieces, and
-// why. Empty when it was recorded, and for a part that was made in the program, as nobody expects it there. `before` as
-// it was given to record_cut().
+// why. Empty when it was recorded, and for a part that was made in the program, as nobody expects it there. `from`: the
+// parts that were cut or split, or the object as it was given to record_cut().
 std::string cannot_reload(const std::string &why);
+std::string not_recorded(const std::vector<const ModelVolume *> &from, const std::vector<RecordResult> &results);
 std::string not_recorded(const ModelObject &before, const std::vector<RecordResult> &results);
 
 // ---- Pieces --------------------------------------------------------------------------------
@@ -106,7 +107,9 @@ PiecesFound find_pieces(const Journal &journal, const std::vector<const ModelVol
 bool lacks_file(const ModelVolume &volume);
 // After a cut or split that was not recorded, the pieces have no file at all. This gives the solid ones a name with which
 // lacks_file() is true: the project that the part came from, as saving and opening would do, or a name made from that of
-// its own file. Nothing for a part that was made in the program.
+// its own file. `from`: the parts that were cut or split. A cut names its pieces after them. Nothing for the pieces of a
+// part that was made in the program, and of one converted from another unit, as they do not fit into its file.
+void keep_origin(const std::vector<const ModelVolume *> &from, const std::vector<ModelVolume *> &pieces);
 void keep_origin(const ModelObject &before, const std::vector<ModelVolume *> &pieces);
 
 struct OldPieces

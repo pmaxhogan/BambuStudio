@@ -78,6 +78,7 @@ struct Note
 };
 std::optional<Note> s_note;
 ObjectID            s_not_noted; // the object of a note that failed
+ObjectID            s_told;      // the object with the last split part whose record failed: the user knows
 
 // ---- Where the files are. Full paths stay on this computer. They are only used when the folder of the project does
 // not hold the file, see find_source_file().
@@ -450,20 +451,30 @@ static void store_links(Plater &plater, const std::string &links)
     plater.set_plater_dirty(true);
 }
 
-// Finds the files behind `before` and stores what `record` adds to the recipe.
-template<class Record> static void record_step(Plater &plater, const char *what, const ModelObject &before, const std::vector<ModelVolume *> &pieces, Record record)
+struct Made
+{
+    std::vector<const ModelVolume *> from;
+    std::vector<ModelVolume *>       pieces;
+};
+
+// Finds the files behind `before` and stores what `record` adds to the recipe for each of `made`. That is nothing when it
+// needs no record. Returns whether all is recorded.
+template<class Record> static bool record_step(Plater &plater, const char *what, const ModelObject &before, const std::vector<Made> &made, Record record)
 {
     wxBusyCursor  wait;
     Model &       model = plater.model();
     // So that "Reload from disk" asks for the file, or says it again, however this ends without a record.
-    TakeBack      names("the names of pieces without a record", [&] { Recut::keep_origin(before, pieces); });
+    TakeBack      names("the names of pieces without a record", [&] {
+        for (const Made &m : made)
+            Recut::keep_origin(m.from, m.pieces);
+    });
     Recut::Recipe recipe;
     if (Recut::load_recipe(model, recipe) == Recut::LoadStatus::Unreadable) {
         BOOST_LOG_TRIVIAL(warning) << "recut: the record of the project cannot be read, this " << what << " is not recorded";
         tell_not_recorded(plater, Recut::cannot_reload(Recut::has_newer_record(model) ?
                                                            _u8L("the cuts and splits in this project were recorded by a newer version of the app. Update the app before you cut or split parts here.") :
                                                            _u8L("the record of cuts and splits in this project cannot be read.")));
-        return;
+        return false;
     }
     ensure_id(recipe.journal);
     const std::string                        project = project_file(plater);
@@ -472,17 +483,28 @@ template<class Record> static void record_step(Plater &plater, const char *what,
 
     Recut::CutSources sources = Recut::sources_at_cut(before, find_file, known, mesh_settings());
     const size_t      first   = recipe.journal.ops.size();
-    const std::vector<Recut::RecordResult> results = record(recipe, sources.files);
-    for (const Recut::RecordResult &result : results)
-        for (Recut::Reason reason : result.reasons)
+    std::string       why; // the first one is told
+    bool              all   = true;
+    for (const Made &m : made) {
+        const std::optional<Recut::RecordResult> result = record(recipe, sources.files, m);
+        if (!result)
+            continue;
+        for (Recut::Reason reason : result->reasons)
             BOOST_LOG_TRIVIAL(info) << "recut: recording the " << what << ": " << Recut::to_string(reason);
-    const std::string why = Recut::not_recorded(before, results);
+        const std::string text = Recut::not_recorded(m.from, { *result });
+        if (text.empty())
+            continue;
+        all = false;
+        // "Split to Objects" splits a part first. When that was not recorded, the user has just read why.
+        if (why.empty() && !(before.id() == s_told && std::all_of(m.from.begin(), m.from.end(), [](const ModelVolume *v) { return Recut::lacks_file(*v); })))
+            why = text;
+    }
     if (!why.empty())
         tell_not_recorded(plater, why);
     if (recipe.journal.ops.size() == first) {
-        if (why.empty())
+        if (all)
             names.keep();
-        return;
+        return all;
     }
     for (size_t op = first; op < recipe.journal.ops.size(); ++op)
         for (const Recut::Input &input : recipe.journal.ops[op].inputs)
@@ -491,10 +513,11 @@ template<class Record> static void record_step(Plater &plater, const char *what,
                     Recut::remember_path(path_memory(), recipe.journal, { input.solid }, it->second);
     const bool saved = Recut::save_recipe(model, recipe).ok;
     BOOST_LOG_TRIVIAL(info) << "recut: " << what << " recorded as " << first << ", saved: " << saved;
-    if (saved && why.empty())
+    if (saved && all)
         names.keep();
     if (!saved)
         tell_not_recorded(plater, _u8L("The cut or split is done, but its record could not be stored in the project. Undo the cut or split, then try again."));
+    return saved && all;
 }
 
 void record_cut(Plater &plater, size_t object, const ModelObjectPtrs &pieces)
@@ -515,8 +538,9 @@ void record_cut(Plater &plater, size_t object, const ModelObjectPtrs &pieces)
         }
         if (!s_note || id != s_note->object)
             return;
-        record_step(plater, "cut", before, volumes, [&](Recut::Recipe &recipe, const Recut::SourceFiles &files) {
-            return std::vector<Recut::RecordResult> { Recut::record_cut(recipe, before, s_note->call, pieces, files, refresh_options()) };
+        const std::vector<Made> made { { { before.volumes.begin(), before.volumes.end() }, volumes } };
+        record_step(plater, "cut", before, made, [&](Recut::Recipe &recipe, const Recut::SourceFiles &files, const Made &) {
+            return std::make_optional(Recut::record_cut(recipe, before, s_note->call, pieces, files, refresh_options()));
         });
         s_note.reset();
     });
@@ -534,18 +558,23 @@ SplitRecorder::SplitRecorder(Plater &plater, const ModelVolume &volume) : m_plat
 
 SplitRecorder::~SplitRecorder()
 {
+    s_told        = ObjectID();
+    bool recorded = true;
     recording(m_plater, "the record of a split", [&] {
         if (m_index >= m_count || m_object->volumes.size() <= m_count)
             return; // it was not split
+        recorded = false;
         if (!m_before)
             return tell_failed(m_plater); // there is no copy
         const ModelObject &before = *m_before->objects.front();
         const auto                       first = m_object->volumes.begin() + long(m_index);
         const std::vector<ModelVolume *> pieces(first, first + long(m_object->volumes.size() - m_count + 1));
-        record_step(m_plater, "split", before, pieces, [&](Recut::Recipe &recipe, const Recut::SourceFiles &files) {
-            return std::vector<Recut::RecordResult> { Recut::record_split(recipe, *before.volumes[m_index], pieces, files, refresh_options()) };
+        recorded = record_step(m_plater, "split", before, { { { before.volumes[m_index] }, pieces } }, [&](Recut::Recipe &recipe, const Recut::SourceFiles &files, const Made &m) {
+            return std::make_optional(Recut::record_split(recipe, *m.from.front(), m.pieces, files, refresh_options()));
         });
     });
+    if (!recorded)
+        s_told = m_object->id();
 }
 
 // Known to the record, also when it was changed or cannot be told from another one.
@@ -567,15 +596,16 @@ void record_split_objects(Plater &plater, const ModelObject &before, const Model
         const Recut::Journal *journal = journal_of(plater.model());
         if (journal && std::all_of(volumes.begin(), volumes.end(), [&](const ModelVolume *v) { return is_piece(*journal, *v); }))
             return;
-        record_step(plater, "split", before, volumes, [&](Recut::Recipe &recipe, const Recut::SourceFiles &files) {
-            std::vector<Recut::RecordResult> out;
-            if (parts.size() == 1)
-                out.push_back(Recut::record_split(recipe, *parts.front(), volumes, files, refresh_options()));
-            else
-                for (size_t i = 0; i < parts.size(); ++i)
-                    if (!is_piece(recipe.journal, *volumes[i]))
-                        out.push_back(Recut::record_split(recipe, *parts[i], { volumes[i] }, files, refresh_options()));
-            return out;
+        std::vector<Made> made;
+        if (parts.size() == 1)
+            made.push_back({ parts, volumes });
+        else
+            for (size_t i = 0; i < parts.size(); ++i)
+                made.push_back({ { parts[i] }, { volumes[i] } });
+        record_step(plater, "split", before, made, [&](Recut::Recipe &recipe, const Recut::SourceFiles &files, const Made &m) -> std::optional<Recut::RecordResult> {
+            if (parts.size() > 1 && is_piece(recipe.journal, *m.pieces.front()))
+                return {};
+            return Recut::record_split(recipe, *m.from.front(), m.pieces, files, refresh_options());
         });
     });
 }

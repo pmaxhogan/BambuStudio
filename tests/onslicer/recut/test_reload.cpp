@@ -644,6 +644,49 @@ TEST_CASE("A recorded piece that is cut again without a record can be found once
     CHECK(volume == Approx(CR::mesh_volume(shape(3.))).epsilon(1e-4));
 }
 
+TEST_CASE("Only the pieces of a part from a file take over its name", "[reload][old]")
+{
+    Folder            dir;
+    App               app;
+    const std::string path   = dir.write("part.stl", stand(40.));
+    ModelObject *     object = app.import(path);
+    ModelVolume *     cube   = object->add_volume(TriangleMesh(box({ 0., 0., 0. }, { 9., 9., 9. })));
+    cube->name                              = "Cube";
+    cube->source.is_from_builtin_objects    = true;
+    const bool converted                    = GENERATE(false, true);
+    INFO("converted " << converted);
+    object->volumes[0]->source.is_converted_from_inches = converted;
+    Model                      copy;
+    const ModelObject &        before = *copy.add_object(*object);
+    const CR::RecordResult     no_file { -1, false, { CR::Reason::SourceNotFound } };
+    std::vector<ModelVolume *> pieces;
+    SECTION("split to objects")
+    {
+        ModelObjectPtrs made;
+        object->split(&made);
+        REQUIRE(made.size() == 2);
+        for (size_t i = 0; i < 2; ++i) {
+            pieces.push_back(made[i]->volumes.front());
+            CR::keep_origin({ before.volumes[i] }, { pieces.back() });
+        }
+        CHECK(CR::not_recorded({ before.volumes[1] }, { no_file }).empty()); // nobody expects it of a cube
+        CHECK((CR::not_recorded({ before.volumes[0] }, { no_file }).find("another unit") != std::string::npos) == converted);
+    }
+    SECTION("cut")
+    {
+        app.cut(object, 2.); // the names of the pieces do not depend on whether this was recorded
+        for (ModelObject *o : app.model.objects)
+            pieces.insert(pieces.end(), o->volumes.begin(), o->volumes.end());
+        REQUIRE(pieces.size() == 4);
+        CR::keep_origin(before, pieces);
+    }
+    for (const ModelVolume *v : pieces) {
+        INFO(v->name);
+        // One that gets no file name does not stop the reload of the parts selected with it.
+        CHECK(v->source.input_file == (converted || v->name.compare(0, 4, "Cube") == 0 ? "" : "part.stl.3mf"));
+    }
+}
+
 TEST_CASE("Old pieces that the record has no room for are told and stay as they are", "[reload][old][full]")
 {
     const bool        room = GENERATE(false, true);
@@ -694,12 +737,12 @@ TEST_CASE("Only solid parts take over the file name of the project", "[reload][o
     const std::string path   = dir.write("part.stl", block(40.));
     ModelObject *     object = app.import(path);
     object->volumes[0]->source.input_file = "/somewhere/plate.3mf";
+    Model              copy;
+    const ModelObject &before = *copy.add_object(*object); // one part, and all below are made from it
     for (const ModelVolumeType type : { ModelVolumeType::MODEL_PART, ModelVolumeType::PARAMETER_MODIFIER, ModelVolumeType::NEGATIVE_VOLUME, ModelVolumeType::SUPPORT_BLOCKER, ModelVolumeType::SUPPORT_ENFORCER }) {
         ModelVolume *v = object->add_volume(TriangleMesh(box({ 0., 0., 0. }, { 5., 5., 5. })), type);
         v->source      = {};
     }
-    Model              copy;
-    const ModelObject &before = *copy.add_object(*object);
     CR::keep_origin(before, object->volumes);
     for (const ModelVolume *v : object->volumes) {
         INFO("type " << int(v->type()));
