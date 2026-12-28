@@ -213,6 +213,7 @@ TEST_CASE("A reload that runs out of memory changes nothing, and the next one do
             continue;
         }
         ++stops;
+        SUCCEED(); // a sign of life for time_limit.cpp
         if (c->look(true) != old) {
             if (++wrong <= 3)
                 UNSCOPED_INFO("changed by a stop at request " << n << " of " << prepared);

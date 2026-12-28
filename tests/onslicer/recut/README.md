@@ -12,8 +12,8 @@ A few checks also run on files of your own. They print one line, `skipped: <vari
 | RECUT_PROJECT, RECUT_SOURCES | a project with cut objects, and the STL files they come from, separated by `\|` |
 | RECUT_SAMPLES | an empty folder that gets sample projects for tests of the app by hand |
 
-A test that shows no sign of life for 60 seconds ends the program with exit code 124. `ONSLICER_TEST_SECONDS` sets another
-limit, 0 is none; large folders of your own may need it.
+A test that shows no sign of life for 60 seconds ends the program with exit code 124. Time in which the whole machine stands
+still does not count. `ONSLICER_TEST_SECONDS` sets another limit, 0 is none; large folders of your own may need it.
 
 Windows headers define `near` and `far` as empty macros and `small` and `interface` as types. No variable, member or
 function may have one of these names, here and in src/libslic3r/onslicer.

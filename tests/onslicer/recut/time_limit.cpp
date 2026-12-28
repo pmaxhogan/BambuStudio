@@ -3,6 +3,7 @@
 #define CATCH_CONFIG_EXTERNAL_INTERFACES
 #include <catch2/catch.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -27,9 +28,21 @@ struct TimeLimit : Catch::TestEventListenerBase
         alive();
         if (limit > 0)
             std::thread([limit] {
+                using Seconds = std::chrono::duration<double>;
+                Clock::rep        seen  = last.load();
+                Clock::time_point from  = Clock::now();
+                Seconds           quiet = Seconds::zero();
                 for (;;) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(200));
-                    if (Clock::now().time_since_epoch().count() - last.load() < Clock::duration(std::chrono::seconds(limit)).count())
+                    // When the whole machine stands still, this thread does so as well. That time does not count.
+                    const Clock::time_point now = Clock::now();
+                    quiet += std::min<Seconds>(now - from, Seconds(1.));
+                    from = now;
+                    if (const Clock::rep sign = last.load(); sign != seen) {
+                        seen  = sign;
+                        quiet = Seconds::zero();
+                    }
+                    if (quiet < Seconds(limit))
                         continue;
                     // Not the output of Catch: the thread that hangs can hold it.
                     const std::lock_guard<std::mutex> lock(guard);
