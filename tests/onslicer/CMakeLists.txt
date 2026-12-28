@@ -9,6 +9,8 @@ elseif (APPLE)
     target_link_options(test_common INTERFACE "LINKER:-dead_strip")
 endif ()
 include(${PROJECT_SOURCE_DIR}/onslicer/cmake/test-symbols.cmake)
+# Plain programs on the Mac. An app bundle would register itself with the system when a test starts it.
+set(CMAKE_MACOSX_BUNDLE OFF)
 
 add_subdirectory(project)
 add_subdirectory(recut)
