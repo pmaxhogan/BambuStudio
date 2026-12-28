@@ -56,17 +56,17 @@ bool ToldOnce::is_new(const std::string &problem)
     return true;
 }
 
-AllOrNothing all_or_nothing(const std::function<bool(bool &begun)> &change, const std::function<bool()> &take_back)
+AllOrNothing all_or_nothing(const std::function<bool(bool &begun)> &change, const std::function<std::optional<bool>()> &take_back)
 {
-    AllOrNothing out;
-    bool         all = false, as_before = false;
+    AllOrNothing        out;
+    bool                all = false;
+    std::optional<bool> as_before; // stays empty when taking back or the look at the project fails
     Slic3r::Onslicer::guarded("a change of the project", [&] { all = change(out.begun); }, [&](const std::string &why) { out.problem = why; });
     if (all)
         out.state = AllOrNothing::Done;
     else if (out.begun) {
         Slic3r::Onslicer::guarded("taking back a change of the project", [&] { as_before = take_back(); });
-        if (!as_before)
-            out.state = AllOrNothing::LeftInPart;
+        out.state = !as_before ? AllOrNothing::NotKnown : *as_before ? AllOrNothing::Unchanged : AllOrNothing::LeftInPart;
     }
     return out;
 }
@@ -75,6 +75,8 @@ std::vector<LinkOutcome> not_added(const HostMessage &message, const AllOrNothin
 {
     if (result.state == AllOrNothing::LeftInPart)
         return outcome_for_all(message, "left-in-part", "The parts were not added completely, and the app could not put your project back. Check it before you save it.");
+    if (result.state == AllOrNothing::NotKnown)
+        return outcome_for_all(message, "left-in-part", "The parts were not added completely, and it is not known whether your project is as before. Check it before you save it.");
     if (result.begun) // the look says that all is as before
         return outcome_for_all(message, "left-in-part", trouble_text(message.type, Step::Change));
     std::vector<LinkOutcome> out = outcome_for_all(message, "failed", "Not added because of a problem with another part.");

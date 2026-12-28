@@ -2,6 +2,7 @@
 
 #include <fstream>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -97,10 +98,14 @@ TEST_CASE("A change of the project stays as a whole or is taken back", "[trouble
         const auto result = all_or_nothing([&](bool &) -> bool { throw std::runtime_error("made up"); }, take_back);
         CHECK((result.state == AllOrNothing::Unchanged && result.problem == "made up" && taken_back == 0 && !result.begun));
     }
-    SECTION("it cannot be taken back")
+    SECTION("taking it back fails: nobody looked at the project after it")
     {
         const auto result = all_or_nothing([&](bool &begun) -> bool { begun = true; throw std::runtime_error("made up"); }, []() -> bool { throw std::runtime_error("undo"); });
-        CHECK((result.state == AllOrNothing::LeftInPart && result.problem == "made up"));
+        CHECK((result.state == AllOrNothing::NotKnown && result.problem == "made up"));
+    }
+    SECTION("the project cannot be looked at after it was taken back")
+    {
+        CHECK(all_or_nothing([&](bool &begun) { begun = true; return false; }, [] { return std::optional<bool>(); }).state == AllOrNothing::NotKnown);
     }
     SECTION("taking it back does nothing, and says no word about it")
     {
@@ -145,7 +150,15 @@ TEST_CASE("What the page hears when parts were not added", "[trouble]")
         for (size_t i = 0; i < 2; ++i)
             CHECK(heard(links, i) == "left-in-part||The parts were not added completely, and the app could not put your project back. Check it before you save it.");
     }
-    SECTION("nothing is known about the project: the files stay")
+    SECTION("it is not known whether the project was put back: the files stay")
+    {
+        result.begun     = true;
+        result.state     = AllOrNothing::NotKnown;
+        const auto links = not_added(message, result, 1, "bad file");
+        for (size_t i = 0; i < 2; ++i)
+            CHECK(heard(links, i) == "left-in-part||The parts were not added completely, and it is not known whether your project is as before. Check it before you save it.");
+    }
+    SECTION("a failure that nobody expected, in the step that changes the project: the files stay")
     {
         const auto links = outcome_for_all(message, status_after(message.type, Step::Change), trouble_text(message.type, Step::Change));
         for (size_t i = 0; i < 2; ++i)

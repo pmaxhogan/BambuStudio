@@ -4,6 +4,7 @@
 // What the user is told when something in the Onshape tab went wrong that nobody expected.
 
 #include <functional>
+#include <optional>
 #include <string>
 
 #include "Bridge.hpp"
@@ -45,14 +46,14 @@ private:
 // A change to the project of which either all or nothing stays.
 struct AllOrNothing
 {
-    enum State { Done, Unchanged, LeftInPart } state = Unchanged;
+    enum State { Done, Unchanged, LeftInPart, NotKnown } state = Unchanged;
     bool        begun = false;
     std::string problem; // from an exception
 };
 // change: sets `begun` once there is a step to take back, and returns whether everything went through. take_back runs when
 // it did not, after change has ended, and never without `begun`: it would take back a step of the user. It returns whether
-// the project is as it was before: undo can do nothing without a word.
-AllOrNothing all_or_nothing(const std::function<bool(bool &begun)> &change, const std::function<bool()> &take_back);
+// the project is as it was before, because undo can do nothing without a word, or nothing when that is not known.
+AllOrNothing all_or_nothing(const std::function<bool(bool &begun)> &change, const std::function<std::optional<bool>()> &take_back);
 
 // What the page hears of each link when all_or_nothing() did not add the parts of the message. at: the part with the problem.
 std::vector<LinkOutcome> not_added(const HostMessage &message, const AllOrNothing &result, size_t at, const std::string &error);

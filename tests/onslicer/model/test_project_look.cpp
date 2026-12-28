@@ -4,8 +4,15 @@
 #include "libslic3r/TriangleMesh.hpp"
 #include "libslic3r/onslicer/ProjectLook.hpp"
 
+#include <optional>
+#include <string>
+
 using namespace Slic3r;
 using Onslicer::look_at_project;
+using Onslicer::ProjectLook;
+
+static const std::optional<bool> SAME = true, OTHER = false, NOT_KNOWN;
+static std::optional<bool> same(const ProjectLook &a, const ProjectLook &b) { return Onslicer::is_same_project(a, b); }
 
 TEST_CASE("A look at the project sees what was added to it", "[look]")
 {
@@ -16,8 +23,8 @@ TEST_CASE("A look at the project sees what was added to it", "[look]")
         object->add_volume(TriangleMesh(its_make_cube(10., 10., 10.)));
         object->add_instance();
     }
-    const std::string before = look_at_project(model, links);
-    CHECK(look_at_project(model, links) == before);
+    const ProjectLook before = look_at_project(model, links);
+    CHECK((same(look_at_project(model, links), before) == SAME));
 
     SECTION("a new object") { model.add_object(*model.objects.front()); }
     SECTION("a part in an object that was there") { model.objects.front()->add_volume(TriangleMesh(its_make_cube(5., 5., 5.))); }
@@ -28,14 +35,25 @@ TEST_CASE("A look at the project sees what was added to it", "[look]")
         model.objects.front()->delete_volume(0);
     }
     SECTION("an object less") { model.delete_object(size_t(1)); }
-    CHECK(look_at_project(model, links) != before);
+    CHECK((same(look_at_project(model, links), before) == OTHER));
 }
 
 TEST_CASE("A look at the project sees other link data", "[look]")
 {
     Model model;
-    CHECK(look_at_project(model, std::string("a")) != look_at_project(model, std::string("b")));
-    CHECK(look_at_project(model, std::string()) != look_at_project(model, {}));
+    CHECK((same(look_at_project(model, std::string("a")), look_at_project(model, std::string("b"))) == OTHER));
+    CHECK((same(look_at_project(model, std::string()), look_at_project(model, {})) == OTHER));
+}
+
+TEST_CASE("Nobody knows whether the link data is as before when it cannot be read", "[look]")
+{
+    Model model;
+    model.add_object();
+    const ProjectLook before = look_at_project(model, std::string("a"));
+    CHECK((same(look_at_project(model, std::string(), false), before) == NOT_KNOWN));
+    CHECK((same(before, look_at_project(model, std::string(), false)) == NOT_KNOWN));
+    model.add_object();
+    CHECK((same(look_at_project(model, std::string(), false), before) == OTHER)); // the rest says it
 }
 
 TEST_CASE("A project that was put back looks as before", "[look]")
@@ -43,11 +61,11 @@ TEST_CASE("A project that was put back looks as before", "[look]")
     Model model;
     model.add_object()->add_volume(TriangleMesh(its_make_cube(10., 10., 10.)));
     model.objects.front()->add_instance();
-    const std::string before = look_at_project(model, {});
+    const ProjectLook before = look_at_project(model, {});
     const Model       kept(model); // keeps the ids, as the steps of undo do
     model.objects.front()->add_volume(TriangleMesh(its_make_cube(5., 5., 5.)));
     model.add_object(*model.objects.front());
-    REQUIRE(look_at_project(model, {}) != before);
+    REQUIRE((same(look_at_project(model, {}), before) == OTHER));
     model = kept;
-    CHECK(look_at_project(model, {}) == before);
+    CHECK((same(look_at_project(model, {}), before) == SAME));
 }

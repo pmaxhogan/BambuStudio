@@ -206,11 +206,16 @@ json add_parts(Plater &plater, const HostMessage &message)
             return failed(i, "The file does not contain exactly one part.");
     }
 
-    const auto  look = [&plater] { return Slic3r::Onslicer::look_at_project(plater.model(), Recut::read_link_file(plater.model())); };
-    std::string error, before;
-    bool        links_unreadable = false;
-    size_t      at     = 0;
-    const auto  result = ::Onslicer::all_or_nothing([&](bool &begun) {
+    const auto look = [&plater] {
+        bool       readable = false;
+        const auto links    = Recut::read_link_file(plater.model(), &readable);
+        return Slic3r::Onslicer::look_at_project(plater.model(), links, readable);
+    };
+    std::string                   error;
+    Slic3r::Onslicer::ProjectLook before;
+    bool                          links_unreadable = false;
+    size_t                        at               = 0;
+    const auto                    result           = ::Onslicer::all_or_nothing([&](bool &begun) {
         if (!close_tool(plater)) {
             error = CLOSE_TOOL;
             return false;
@@ -250,7 +255,7 @@ json add_parts(Plater &plater, const HostMessage &message)
         return true;
     }, [&] {
         plater.undo(); // does nothing when the stack has no step before this one
-        return look() == before;
+        return Slic3r::Onslicer::is_same_project(look(), before);
     });
     if (links_unreadable) {
         BOOST_LOG_TRIVIAL(error) << "onslicer: no part is added, the link data cannot be read";
