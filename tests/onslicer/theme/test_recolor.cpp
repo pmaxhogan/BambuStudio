@@ -2,6 +2,7 @@
 
 #include "onslicer/theme/Recolor.hpp"
 
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -277,23 +278,68 @@ TEST_CASE("No text and no link has a shade that is made for a filled button", "[
     CHECK(looked_at > 500);
 }
 
+// left.txt: how many texts of a file stay in the plain main color. After a sync it can get more lines, so each line proves its own numbers.
+static std::map<std::string, int> left_places(const std::string &list, const Table &table)
+{
+    std::map<std::string, int> out;
+    std::istringstream         in(list);
+    const std::regex           form(R"(([^:\s]+): ([1-9]\d*) (?:on (#[0-9A-Fa-f]{6}) (\d+\.\d\d)|fine), \S.*)");
+    for (std::string line; std::getline(in, line);) {
+        if (line.empty() || line.front() == '#')
+            continue;
+        std::smatch part;
+        if (!std::regex_match(line, part, form))
+            throw std::runtime_error("left.txt cannot be read: " + line);
+        if (!out.emplace(part[1].str(), std::stoi(part[2].str())).second)
+            throw std::runtime_error("left.txt names a file two times: " + line);
+        if (part[3].matched) {
+            char is[16];
+            std::snprintf(is, sizeof is, "%.2f", contrast(table.main, Rgb(std::stoul(part[3].str().substr(1), nullptr, 16))));
+            if (part[4].str() != is)
+                throw std::runtime_error("left.txt: the contrast is " + std::string(is) + ": " + line);
+        }
+    }
+    return out;
+}
+static std::map<std::string, int> left_places() { return left_places(read("onslicer/theme/left.txt"), theme()); }
+
+TEST_CASE("The list of the texts that stay in the plain main color", "[theme]")
+{
+    const Table table = simple();
+    CHECK(left_places("# a line of text\n\na/b.cpp: 2 on #2D2D31 3.02, the name\nc.css: 1 fine, never seen\n", table) == std::map<std::string, int>{ { "a/b.cpp", 2 }, { "c.css", 1 } });
+    CHECK_THROWS_WITH(left_places("a/b.cpp: 2 on #2D2D31 0.00, the name\n", table), Catch::Contains("the contrast is 3.02"));
+    CHECK_THROWS_WITH(left_places("a.cpp: 1 fine, x\na.cpp: 1 fine, x\n", table), Catch::Contains("two times"));
+    for (const char *bad : { "a.cpp: 1 on #2D2D31, the name", "a.cpp: 1 fine", "a.cpp: fine, x", "a.cpp: 0 fine, x", "a.cpp 1 fine, x" })
+        CHECK_THROWS_WITH(left_places(bad, table), Catch::Contains("cannot be read"));
+    for (const auto &[path, count] : left_places()) {
+        INFO(path);
+        CHECK(std::filesystem::exists(std::filesystem::path(ONSLICER_SOURCE_DIR) / path));
+        // The two tests below look here only.
+        CHECK(std::regex_match(path, std::regex(R"(src/slic3r/GUI/.*\.cpp|src/slic3r/GUI/DeviceWeb/(device_page/src|DeviceWebHtml/web)/.*\.css)")));
+    }
+}
+
 // The plain main color reads well on a white ground only. Text that is drawn by hand has to ask for the dark theme itself.
 TEST_CASE("Text in the main color asks for the dark theme", "[theme]")
 {
     const std::regex text(R"(SetTextForeground|TextColored|text_colored|ImGuiCol_Text\b|HyperColor|link_col)"), asks(R"(darkModeColorFor|Onslicer::link_color|dark_mode|is_dark)"),
         main(R"(\b0, *174, *66\b|(0x|#)00AE42|\b0(\.0+f?)?, *0\.68\d*f?, *0\.2[56]\d*f?|\b(AUFILE_BRAND|BrandGreen|ONSLICER_00AE42)\b)", std::regex::icase);
-    // Decisions: how many such lines a file has, and why they stay.
-    std::map<std::string, int> known = {
-        // Never seen: DrawTextWithEllipsis() sets a color of its own. The next test holds it to that.
-        { "src/slic3r/GUI/MultiMachineManagerPage.cpp", 2 }, { "src/slic3r/GUI/MultiTaskManagerPage.cpp", 2 }, { "src/slic3r/GUI/SendMultiMachinePage.cpp", 1 },
-        // on_paint() asks for the dark theme.
-        { "src/slic3r/GUI/Widgets/RichTextLabel.cpp", 1 },
-    };
+    std::map<std::string, int> left = left_places();
     int looked_at = 0;
     for (const std::string &path : sources("src/slic3r/GUI")) {
-        std::istringstream in(read(path));
+        const std::string  source = read(path);
+        std::istringstream in(source);
         std::string        line, found;
         int                here = 0;
+        if (path == "src/slic3r/GUI/ImGuiWrapper.cpp") {
+            // One color for all windows in the 3D view. It follows the theme here.
+            const size_t start = source.find("void ImGuiWrapper::on_change_color_mode(bool is_dark)\n{");
+            if (start == std::string::npos ||
+                source.substr(start, source.find("\n}", start) - start).find("COL_BAMBU = ::Onslicer::link_color(false, is_dark);") == std::string::npos) {
+                ++here;
+                found += " COL_BAMBU";
+            }
+        }
         for (int number = 1; std::getline(in, line); ++number)
             if (std::regex_search(line, text)) {
                 ++looked_at;
@@ -302,15 +348,10 @@ TEST_CASE("Text in the main color asks for the dark theme", "[theme]")
                     found += " " + std::to_string(number);
                 }
             }
-        INFO(path << " lines" << found);
-        CHECK(here == known[path]);
+        INFO(path << " lines" << found << ". See onslicer/theme/left.txt");
+        CHECK(here == left[path]);
     }
     CHECK(looked_at > 400);
-    // One color for all windows in the 3D view. It follows the theme here.
-    const std::string imgui = read("src/slic3r/GUI/ImGuiWrapper.cpp");
-    const size_t      start = imgui.find("void ImGuiWrapper::on_change_color_mode(bool is_dark)\n{");
-    REQUIRE(start != std::string::npos);
-    CHECK(imgui.substr(start, imgui.find("\n}", start) - start).find("COL_BAMBU = ::Onslicer::link_color(false, is_dark);") != std::string::npos);
 }
 
 // White signs stand on the circles, so they keep the main color in the dark theme.
@@ -340,42 +381,44 @@ TEST_CASE("The lists of machines and tasks draw their texts in a color of their 
     }
 }
 
-TEST_CASE("Text in the main color on the page of the Device tab has a shade of its own", "[theme]")
+// The shades for text that a style sheet of the Device tab has to define for both themes, and does not.
+static int missing_shades(const std::string &path, const std::string &css)
 {
-    const std::string web = "src/slic3r/GUI/DeviceWeb/";
-    for (const auto &[path, light, dark] : { std::tuple{ "device_page/src/styles.css", "--ams-brand-text: #00ae42;", "--ams-brand-text: #3cd000;" },
-                                             std::tuple{ "DeviceWebHtml/web/css/tokens.css", "--ams-brand-text:#00ae42;", "--ams-brand-text:#3cd000;" } }) {
-        INFO(path);
-        const std::string css = read(web + path);
+    const auto has = [&css](const std::string &text, size_t from, size_t to = std::string::npos) { return css.find(text, from) < to; };
+    int        out = 0;
+    const bool page = path == "src/slic3r/GUI/DeviceWeb/device_page/src/styles.css";
+    if (page || path == "src/slic3r/GUI/DeviceWeb/DeviceWebHtml/web/css/tokens.css") {
         // The light theme comes first in both, and --ams-brand stands next to it.
-        const size_t first = css.find("--ams-brand:"), second = css.find("--ams-brand:", first + 1);
-        REQUIRE(second != std::string::npos);
-        CHECK(css.find(light, first) < second);
-        CHECK(css.find(dark, second) != std::string::npos);
+        const size_t      first = css.find("--ams-brand:"), second = first == std::string::npos ? first : css.find("--ams-brand:", first + 1);
+        const std::string name  = page ? "--ams-brand-text: " : "--ams-brand-text:";
+        out += !has(name + "#00ae42;", first, second) || !has(name + "#3cd000;", second);
     }
-    const std::regex color(R"((^|[;{\s])color:\s*(var\(--ams-brand[,)]|#00ae42|#34c400))", std::regex::icase);
-    int              looked_at = 0;
-    for (const char *folder : { "device_page/src", "DeviceWebHtml/web" })
-        for (const auto &entry : std::filesystem::recursive_directory_iterator(std::filesystem::path(ONSLICER_SOURCE_DIR) / web / folder))
+    if (page) {
+        // The page for filaments has the dark theme first.
+        const size_t light = css.find("[data-theme=\"light\"] {");
+        out += !has("--text-color-fm-brand: #3cd000;", 0, light) || !has("--text-color-fm-brand: #2cad00;", light);
+        out += !has("--text-color-fm-brand-hover: #5ce620;", 0, light) || !has("--text-color-fm-brand-hover: #34c400;", light);
+    }
+    return out;
+}
+
+TEST_CASE("Text in the main color on the pages of the Device tab has a shade of its own", "[theme]")
+{
+    const std::string styles = "src/slic3r/GUI/DeviceWeb/device_page/src/styles.css";
+    CHECK(missing_shades(styles, "") == 3); // the search does find them
+    CHECK(missing_shades("src/slic3r/GUI/DeviceWeb/DeviceWebHtml/web/css/tokens.css", "--ams-brand:#00ae42;--ams-brand-text:#00ae42;--ams-brand:#00ae42;") == 1);
+    const std::regex           color(R"((^|[;{\s])color:\s*(var\(--ams-brand[,)]|#00ae42|#34c400))", std::regex::icase);
+    std::map<std::string, int> left = left_places();
+    int                        looked_at = 0;
+    for (const char *folder : { "src/slic3r/GUI/DeviceWeb/device_page/src", "src/slic3r/GUI/DeviceWeb/DeviceWebHtml/web" })
+        for (const auto &entry : std::filesystem::recursive_directory_iterator(std::filesystem::path(ONSLICER_SOURCE_DIR) / folder))
             if (entry.path().extension() == ".css") {
-                const std::string path = entry.path().lexically_relative(ONSLICER_SOURCE_DIR).generic_string();
-                INFO(path);
-                CHECK_FALSE(std::regex_search(read(path), color));
+                const std::string path = entry.path().lexically_relative(ONSLICER_SOURCE_DIR).generic_string(), css = read(path);
+                INFO(path << ". See onslicer/theme/left.txt");
+                CHECK(missing_shades(path, css) + std::distance(std::sregex_iterator(css.begin(), css.end(), color), std::sregex_iterator()) == left[path]);
                 ++looked_at;
             }
     CHECK(looked_at > 8);
-}
-
-TEST_CASE("Brand text on the page for filaments has a shade of its own in the dark theme", "[theme]")
-{
-    const std::string css   = read("src/slic3r/GUI/DeviceWeb/device_page/src/styles.css");
-    const size_t      light = css.find("[data-theme=\"light\"] {");
-    REQUIRE(light != std::string::npos);
-    const std::string dark = css.substr(0, light), rest = css.substr(light);
-    CHECK(dark.find("--text-color-fm-brand: #3cd000;") != std::string::npos);
-    CHECK(dark.find("--text-color-fm-brand-hover: #5ce620;") != std::string::npos);
-    CHECK(rest.find("--text-color-fm-brand: #2cad00;") != std::string::npos);
-    CHECK(rest.find("--text-color-fm-brand-hover: #34c400;") != std::string::npos);
 }
 
 TEST_CASE("The dark theme still has an answer of its own for each tint", "[theme]")

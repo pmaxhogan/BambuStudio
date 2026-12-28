@@ -1,0 +1,15 @@
+# Texts in the plain main color that do not ask for the dark theme, where the main color is hard to read. The test
+# "Text in the main color asks for the dark theme" finds them and accepts only what is listed here. One line for each file:
+#
+#   <path>: <how many> on #RRGGBB <contrast>, <which text>     Left as upstream has it. #RRGGBB is the ground in the dark theme,
+#                                                              the lowest contrast counts. 4.5 and more reads well.
+#   <path>: <how many> fine, <why>                             Not hard to read.
+#
+# To add a place after a sync: take the ground from the code (or #2D2D31, the ground of most windows), write 0.00 as the
+# contrast, and run onslicer_theme_tests. The failure says the number that belongs there, and how many places the file has.
+
+# DrawTextWithEllipsis() sets a color of its own. A test holds it to that.
+src/slic3r/GUI/MultiMachineManagerPage.cpp: 2 fine, never seen in this color
+src/slic3r/GUI/MultiTaskManagerPage.cpp: 2 fine, never seen in this color
+src/slic3r/GUI/SendMultiMachinePage.cpp: 1 fine, never seen in this color
+src/slic3r/GUI/Widgets/RichTextLabel.cpp: 1 fine, on_paint() asks for the dark theme

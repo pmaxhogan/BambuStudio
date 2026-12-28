@@ -77,6 +77,9 @@ For each open place:
 3. If upstream moved the code, follow it. If the function is gone, find what replaced it:
    `git log -S'<name>' <base_tag>..<tag> -- <file>`.
 4. If upstream now does the same thing itself, drop the change and its row.
+5. If "Why" in the row begins with `Look only:`, do not repair the place. The change gives a text another shade, and no more.
+   Take upstream's lines, drop the row and the rows that it says go with it, and add the place to `onslicer/theme/left.txt`,
+   with its contrast. That file says how. The theme test accepts what is on that list. The other rows of the file stay.
 
 A file without rows in `HOOKS.md` is the fork's own, or the row was forgotten. Look at
 `git log <base_tag>..origin/onslicer -- <file>` to see what the change was for, and add the row.

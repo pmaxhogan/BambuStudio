@@ -205,7 +205,8 @@ package gets copies of the pictures (SVG) and web pages in the same way. PNG and
   an exception to `keep.txt`. An exception can be one text instead of a whole line, and it can ask for another shade.
   A line for a `.ts` or `.tsx` file is only for the check: the finished page needs a line of its own.
 - Text in the main color that is drawn by hand has to ask for the dark theme (`StateColor::darkModeColorFor`, or
-  `::Onslicer::link_color` in the 3D view). The test finds the lines that do not.
+  `::Onslicer::link_color` in the 3D view). The test finds the lines that do not. `onslicer/theme/left.txt` lists those that
+  stay as they are, with their contrast. Such a shade is never worth a stuck sync: see `Look only:` in onslicer/ci/FIX-SYNC.md.
 - The rule and the test read `#RRGGBB`, `#RRGGBBAA`, `rgb(1, 2, 3)`, `0xRRGGBB`, and three numbers in `wxColour`, `ImVec4`
   and the like. They do not see `#RGB`, `rgb()` with blanks or percent, `hsl()` and newer forms of CSS, names of colors
   (`green`, `*wxGREEN`), and Tailwind names (`bg-green-500`). Look for those by hand in what a sync brings.
