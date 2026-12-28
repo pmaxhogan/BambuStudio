@@ -3,6 +3,7 @@
 
 // Reads the link data that a linked project carries as Auxiliaries/Onshape/link.json.
 
+#include <cstddef>
 #include <functional>
 #include <string>
 #include <vector>
@@ -10,6 +11,10 @@
 #include <boost/filesystem/path.hpp>
 
 namespace Onslicer {
+
+// With more, link.json counts as a file that this version does not know. The same number as Recut::MaxLinks: the app finds
+// no part of a link in such a file, so nobody may take a link out of it because its part is gone.
+constexpr size_t MaxLinks = 10000;
 
 // Where it is in the folder with the auxiliary files of an open project.
 boost::filesystem::path link_file(const boost::filesystem::path &auxiliaries);
@@ -28,7 +33,7 @@ Dropped drop_replaced_links(const boost::filesystem::path &link_file, std::vecto
 
 // What the engine is told about the link data of the open project, see open_project in onslicer/bridge/protocol.json: a JSON
 // object with links and withoutPart. link_data: the text of link.json, empty without link data. Empty when this version does
-// not know the text, or when it is nested too deep. Never throws.
+// not know the text, or when it is nested too deep or has too many links. Never throws.
 std::string current_links(const std::string &link_data, const std::vector<std::string> &without_part);
 
 // What the user has to know about the link data. readable: the app could read it at all. links: from current_links().
