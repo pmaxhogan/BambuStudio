@@ -170,6 +170,23 @@ TEST_CASE("A prepared update stays prepared until the app quits", "[handoff][han
     CHECK(update.find("wxString ready() { return _L(\"The update is ready. It is installed when you quit.\"); }") != std::string::npos);
 }
 
+// What report_started() returns is tested in tests/onslicer/update. Here: the user gets to read it.
+TEST_CASE("Why an update was not installed is told at the next start, or in the window that is still open", "[handoff][handlers]")
+{
+    const std::string update = read(UPDATE), on_start = body(update, "    void on_start()"), clean_up = body(update, "void clean_up(std::time_t now)");
+    CHECK(body(update, "std::string say_started()").find("const std::string failed = report_started(m_installed, build_number(), &said);") != std::string::npos);
+    CHECK(on_start.find("failed = say_started();") < on_start.find("tell_failure(failed);"));
+    CHECK(on_start.find("tell_failure(failed);") != std::string::npos);
+    CHECK(clean_up.find("failed          = report_started(m_installed, build_number());") < clean_up.find("tell_failure(failed);"));
+    CHECK(clean_up.find("tell_failure(failed);") != std::string::npos);
+    CHECK(body(update, "void tell_failure(const std::string &failed)").find("show_message(with_release_page(from_u8(failure_message(build_number(), failed))), wxICON_WARNING);") != std::string::npos);
+    const std::string exchange = body(update, "std::string start_exchange()");
+    const size_t      window   = exchange.find("if (!other_processes_of(this_program()).empty()) {");
+    REQUIRE(window != std::string::npos);
+    CHECK(window < exchange.find("return \"another window of the app was open\";"));
+    CHECK(exchange.find("return \"another window of the app was open\";") < exchange.find("start_helper("));
+}
+
 TEST_CASE("A start counts as ended early only when the end of the wait was not written", "[handoff][handlers]")
 {
     const std::string update = read(UPDATE), clean_up = body(update, "void clean_up(std::time_t now)");
