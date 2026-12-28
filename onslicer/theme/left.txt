@@ -5,14 +5,15 @@
 #                                                              the lowest contrast counts. 4.5 and more reads well.
 #   <path>: <how many> fine, <why>                             Not hard to read.
 #   <path>: <how many> not measured, <which text>              Left as upstream has it, and nobody has looked at it yet. The test
-#                                                              passes and names these lines. Can stand beside another line of the file.
+#                                                              passes. Can stand beside another line of the file.
 #
-# To add a place after a sync, write "not measured", and as <how many> the texts that lost their shade. That needs no build.
-# Somebody looks at the text on the screen later.
+# To add a place after a sync, write "not measured", and as <how many> the texts that lost their shade, for styles.css
+# and tokens.css the definitions that are missing. That needs no build. Somebody looks at the text on the screen later.
 # To measure it: take the ground from the code (or #2D2D31, the ground of most windows), write 0.00 as the contrast, and run
-# onslicer_theme_tests. The failure says the number that belongs there. It also says when the number of texts is wrong.
+# onslicer_theme_tests. The failure says the number that belongs there. It also says when a file has more texts than
+# its number here. With fewer texts the test passes, and "ctest -V" shows the line to correct.
 
-# DrawTextWithEllipsis() sets a color of its own. A test holds it to that.
+# DrawTextWithEllipsis() sets a color of its own. A test looks whether that is still so.
 src/slic3r/GUI/MultiMachineManagerPage.cpp: 2 fine, never seen in this color
 src/slic3r/GUI/MultiTaskManagerPage.cpp: 2 fine, never seen in this color
 src/slic3r/GUI/SendMultiMachinePage.cpp: 1 fine, never seen in this color
