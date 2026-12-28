@@ -1227,9 +1227,10 @@ TEST_CASE("A part that only has the name of a linked one is left alone and named
         left += f["code"] == "same-name-not-linked";
     CHECK(left == 1);
 
-    // When the link never knew a part, only the name is left. See test_same_name.cpp for one that is gone.
+    // When the link never knew a part, the name does not say which of them it is. See test_same_name.cpp.
     bind(Json::array());
-    CHECK(inspect(project, {})["links"][0]["parts"].size() == 4);
+    CHECK(inspect(project, {})["links"][0]["undecided"].size() == 4);
+    CHECK(inspect(project, {})["links"][0]["parts"].empty());
     CHECK(inspect(project, {})["links"][0]["same_name"].empty());
 }
 

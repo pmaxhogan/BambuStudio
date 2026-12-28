@@ -303,6 +303,90 @@ TEST_CASE("Which parts with the name of a linked part belong to the link", "[ons
     }
 }
 
+TEST_CASE("Different parts with the name of a link that knows none of them are a question", "[onslicer][links][same-name]")
+{
+    // The link never had a part, or had one when parts had no uuid yet. If the project keeps its mesh file, no part has that mesh.
+    const bool guid = GENERATE(false, true), kept = GENERATE(false, true);
+    INFO("guid " << guid << ", kept " << kept);
+    const Folder folder;
+    const auto   make_with = [&](const std::vector<Shape> &shapes, const std::vector<std::string> &names) {
+        std::vector<std::pair<Shape, bool>> parts;
+        for (const Shape shape : shapes)
+            parts.emplace_back(shape, guid);
+        const std::string path = make(folder, false, parts, kept, {});
+        Json              data = Json::parse(Project(path).zip().read(LinkDataEntry));
+        data["links"][0]["bind"]["object_names"] = names;
+        ZipChanges changes;
+        changes.replace[LinkDataEntry] = data.dump();
+        rewrite_zip(ZipReader(path), path + ".new", changes);
+        boost::filesystem::rename(path + ".new", path);
+        return path;
+    };
+    const auto uuid = [](const std::string &project, size_t object) { return Project(project).objects().at(object).parts[0].uuid; };
+
+    SECTION("asked once")
+    {
+        const std::string project = make_with({ Shape::New, Shape::Other }, GENERATE(true, false) ? std::vector<std::string>{ File } : std::vector<std::string>{});
+        const std::string hash    = sha256(read_file(project));
+        const Json        link    = inspect(project, {})["links"][0];
+        INFO(link.dump(1));
+        CHECK(link["state"] == "undecided");
+        CHECK(link["parts"].empty());
+        CHECK(link["undecided"].size() == 2);
+
+        UpdateOptions options = longer(folder, 52);
+        const Json    asked   = update(project, options);
+        INFO(asked.dump(1));
+        CHECK(sha256(read_file(project)) == hash);
+        REQUIRE(asked["status"] == "needs-decision");
+        const Json question = asked["decision"]["unsure"][0];
+        CHECK(question["bound"] == false);
+        REQUIRE(question["same_name"].size() == 2);
+
+        const bool both    = GENERATE(false, true);
+        options.same_names = { { "l_a", question["same_name"][0]["id"] } };
+        if (both)
+            options.same_names.push_back({ "l_a", question["same_name"][1]["id"] });
+        else
+            options.policy.apply("unsure", "apply");
+        const Json done = update(project, options);
+        INFO("both " << both << "\n" << done.dump(1));
+        REQUIRE(done["status"] == "written");
+        CHECK(length_of(project, 0) == 52);
+        CHECK(length_of(project, 1) == (both ? 52 : 36));
+        const std::string first = uuid(project, 0), second = uuid(project, 1);
+        CHECK_FALSE(first.empty());
+        const Json guids = link_of(project)["bind"]["guids"];
+        CHECK(guids == (both ? Json::array({ first, second }) : Json::array({ first })));
+        CHECK(second.empty() == (!both && !guid));
+
+        // The answer is kept.
+        options            = longer(folder, 56);
+        const Json next    = update(project, options);
+        INFO(next.dump(1));
+        CHECK(next["status"] == (both || guid ? "written" : "needs-decision")); // without a uuid the other one can still be it
+        CHECK(length_of(project, 1) == (both ? 56 : 36));
+    }
+    SECTION("not asked")
+    {
+        // Copies of one part, and only one part.
+        const bool        copies  = GENERATE(true, false);
+        const std::string project = make_with(std::vector<Shape>(copies ? 2 : 1, Shape::Other), { File });
+        const Json        result  = update(project, longer(folder, 52));
+        INFO("copies " << copies << "\n" << result.dump(1));
+        REQUIRE(result["status"] == "written");
+        std::set<std::string> guids;
+        const Project         is(project);
+        for (size_t o = 0; o < is.objects().size(); ++o) {
+            CHECK(length_of(project, o) == 52);
+            guids.insert(uuid(project, o));
+        }
+        CHECK(guids.count("") == 0);
+        CHECK(guids.size() == is.objects().size());
+        CHECK(link_of(project)["bind"]["guids"].size() == guids.size());
+    }
+}
+
 TEST_CASE("The link keeps fields of its binding that are not known here", "[onslicer][links][same-name]")
 {
     // `not_this` was read once. The part on that list is updated like any other.

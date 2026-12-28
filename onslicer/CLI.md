@@ -391,7 +391,8 @@ repeat. The first line that fits counts (6):
 | has the mesh that the project keeps for the link, or that of a part with a bound guid | belongs to the link |
 | has another mesh, and a part that belongs to the link by one of the other rules is in the project | is another part when it has a guid of its own, else undecided |
 | has another mesh, or there is none to compare with, and `bind` has a guid or a piece: the link has known a part before | undecided |
-| the link never knew a part | belongs to the link |
+| the link never knew a part, and it is the only part left for this line, or all of these have the same mesh | belongs to the link |
+| the same, but they have different meshes | undecided, each of them |
 
 The app has nearly the same rule, but it does not ask, and it gives every part a guid when it opens a project. While the project has a bound
 part or a recorded piece of the link, a part with the name belongs to the link there only when it has the mesh of a bound part or the one

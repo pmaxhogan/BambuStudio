@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <map>
 #include <optional>
+#include <set>
 
 namespace Onslicer {
 
@@ -65,12 +66,33 @@ std::vector<SameName> leave_out_others(const Project &project, LinkData &links, 
         if (has_kept_mesh.back())
             bound[n.link];
     }
+    // Links that only have a name to go by, and parts with different meshes for it.
+    struct First
+    {
+        const Part                         &part;
+        std::optional<indexed_triangle_set> its; // when there is another one
+    };
+    std::map<int, First> first;
+    std::set<int>        differ;
+    for (const SameName &n : named) {
+        if (bound.count(n.link) || links.has_known_a_part(n.link) || differ.count(n.link))
+            continue;
+        const Part &part = part_of(n);
+        First      &one  = first.emplace(n.link, First{ part, {} }).first->second;
+        if (one.part.mesh == part.mesh)
+            continue;
+        if (!one.its)
+            one.its = to_its(project.mesh(one.part.mesh));
+        const indexed_triangle_set its = to_its(project.mesh(part.mesh));
+        if (!same_mesh(its, *one.its, box_of(*one.its).center() - box_of(its).center(), tolerance))
+            differ.insert(n.link);
+    }
     for (size_t i = 0; i < named.size(); ++i) {
         SameName  &n     = named[i];
         const Part &part = part_of(n);
         const auto known = bound.find(n.link);
         n.bound          = known != bound.end();
-        if (has_kept_mesh[i] || (!n.bound && !links.has_known_a_part(n.link)))
+        if (has_kept_mesh[i] || (!n.bound && !links.has_known_a_part(n.link) && !differ.count(n.link)))
             continue;
         if (n.bound) {
             const indexed_triangle_set its     = to_its(project.mesh(part.mesh));
