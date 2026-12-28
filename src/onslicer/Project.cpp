@@ -1,5 +1,6 @@
 #include "Project.hpp"
 
+#include "Centers.hpp"
 #include "Verify.hpp"
 
 #include <algorithm>
@@ -399,6 +400,33 @@ std::string Project::mesh_entry_text(const MeshKey &key, Span &object, Span &mes
                     return text;
                 }
     throw Error("a part has no mesh in the archive");
+}
+
+std::string Project::read_kept(const std::string &entry) const
+{
+    const int index = m_zip.find(entry);
+    if (index < 0)
+        return m_zip.read(entry); // throws
+    const auto count = [this](int i) {
+        if (m_kept.insert(i).second)
+            m_kept_bytes += m_zip.size(size_t(i));
+    };
+    if (m_kept.empty())
+        for (size_t i = 0; i < m_zip.names().size(); ++i)
+            if (boost::algorithm::istarts_with(m_zip.names()[i], SourcesFolder))
+                count(int(i));
+    count(index); // a link can name one in another folder
+    limit(m_zip.size(size_t(index)), MaxModelBytes, "a mesh file that the project keeps is too long", entry);
+    limit(m_kept_bytes, MaxAllModelBytes, "the mesh files that the project keeps are too long together", SourcesFolder);
+    return m_zip.read(size_t(index));
+}
+
+const SourceMesh &Project::kept_mesh(const std::string &entry) const
+{
+    std::shared_ptr<const SourceMesh> &mesh = m_kept_meshes[m_zip.find(entry)];
+    if (!mesh)
+        mesh = std::make_shared<const SourceMesh>(load_source(entry.substr(entry.rfind('/') + 1), read_kept(entry)));
+    return *mesh;
 }
 
 Mesh Project::mesh(const MeshKey &key) const

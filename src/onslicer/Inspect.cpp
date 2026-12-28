@@ -87,26 +87,25 @@ private:
     // The copy of the mesh file, if it is the one that the link speaks of.
     const SourceMesh *source_of(int link, const Json &fp)
     {
-        auto it = m_sources.find(link);
-        if (it == m_sources.end()) {
-            it                      = m_sources.emplace(link, std::nullopt).first;
-            const std::string entry = m_links.source_entry(link);
-            if (!entry.empty() && m_project.zip().has(entry) && fp.is_object()) {
-                const TempFolder  folder;
-                const std::string file = folder.path() + "/source.stl";
-                write_file(file, m_project.zip().read(entry));
-                if (triangle_set(file)["cad"] == fp.value("cad", Json()))
-                    it->second = load_source(file);
-            }
+        const std::string entry = m_links.source_entry(link);
+        const int         index = entry.empty() || !fp.is_object() ? -1 : m_project.zip().find(entry);
+        if (index < 0)
+            return nullptr;
+        auto it = m_cad.find(index);
+        if (it == m_cad.end()) {
+            const TempFolder  folder;
+            const std::string file = folder.path() + "/source.stl";
+            write_file(file, m_project.read_kept(entry));
+            it = m_cad.emplace(index, triangle_set(file)["cad"]).first;
         }
-        return it->second ? &*it->second : nullptr;
+        return it->second == fp.value("cad", Json()) ? &m_project.kept_mesh(entry) : nullptr;
     }
 
     const Project                           &m_project;
     const LinkData                          &m_links;
     const double                             m_tolerance;
     std::vector<State>                       m_states;
-    std::map<int, std::optional<SourceMesh>> m_sources;
+    std::map<int, Json>                      m_cad; // hashes of the mesh files that the project keeps, by their number in the archive
 };
 
 Json inspect(const std::string &path, const InspectOptions &options)

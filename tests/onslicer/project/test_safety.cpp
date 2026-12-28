@@ -3,6 +3,7 @@
 
 #include "onslicer/Inspect.hpp"
 #include "onslicer/OpenProjects.hpp"
+#include "onslicer/Strip.hpp"
 #include "onslicer/Update.hpp"
 #include "onslicer/Verify.hpp"
 
@@ -282,6 +283,30 @@ TEST_CASE("Files that would use up the memory are refused", "[onslicer][safety]"
         for (const char *name : { "3D/Objects/x1.model", "3D/Objects/x2.model", "3D/Objects/x3.model" })
             say_size(more, name, 0x7ffffff0u);
         CHECK_THROWS_WITH(Project(more), Catch::Contains("all models together are too long"));
+    }
+    SECTION("mesh files that the project keeps")
+    {
+        const std::string Src = "Auxiliaries/Onshape/src/", cube = read_file(folder.stl("cube.stl", block({ 0, 0, 0 }, { 30, 20, 10 })));
+        const std::string kept = make(folder, "kept.3mf", { { Src + "block.stl", cube }, { Src + "x2.stl", cube }, { "Auxiliaries/ONSHAPE/src/x3.stl", cube } });
+        const auto        both = [&](const std::string &what, const std::string &entry) { // for a part, and for a question about it
+            CHECK_THROWS_WITH(inspect(kept, {}), Catch::Contains(what) && Catch::Contains(entry));
+            CHECK_THROWS_WITH(update(kept, longer(folder, 60, "block.stl")), Catch::Contains(what) && Catch::Contains(entry));
+            CHECK_NOTHROW(strip(kept, {})); // does not read them
+        };
+        CHECK_NOTHROW(inspect(kept, {}));
+        SECTION("one that is too long")
+        {
+            say_size(kept, Src + "block.stl", 0x80000001u);
+            both("a mesh file that the project keeps is too long (2147483649, the limit is 2147483648)", Src + "block.stl");
+        }
+        SECTION("all together")
+        {
+            for (const char *name : { "block.stl", "x2.stl" })
+                say_size(kept, Src + name, 0x7ffff000u);
+            CHECK_THROWS_WITH(inspect(kept, {}), Catch::Contains("damaged")); // each one and both are within the limits
+            say_size(kept, "Auxiliaries/ONSHAPE/src/x3.stl", 0x7ffffff0u);
+            both("the mesh files that the project keeps are too long together", Src);
+        }
     }
     SECTION("text in a mesh that is no mesh of an object")
     {

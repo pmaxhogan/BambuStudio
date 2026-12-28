@@ -27,7 +27,7 @@ bool is_source_of(const std::string &file_name, const Part &part)
 
 static EmbeddedSource read_embedded(const Project &project, const std::string &entry)
 {
-    return EmbeddedSource{ entry, load_source(entry.substr(entry.rfind('/') + 1), project.zip().read(entry)) };
+    return EmbeddedSource{ entry, project.kept_mesh(entry) };
 }
 
 std::optional<EmbeddedSource> embedded_source_file(const Project &project, const LinkData &links, const std::string &file_name)

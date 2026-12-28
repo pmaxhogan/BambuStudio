@@ -463,6 +463,8 @@ The size, the turn and the mirroring that a copy got on the plate do not count. 
     either, but link.json can have 16 MB, too, and 10000 links; `strip` does not read it, and neither does
     `create` in the template. The 16 MB also count for link.json as the tool
     writes it, with a line for each value.
+  - A mesh file that the project keeps below `Auxiliaries/Onshape/src/` can have 2 GB, and all of them together 4 GB. This counts
+    for `inspect` and `update` when they have to read one of them.
   - A model can have 2 GB, and all models together 4 GB. In each model that is used, 16 MB and 1000000 elements can be
     outside of the meshes. The `<metadata>` of the main model can have 16 MB together, and there a `<mesh>` counts, too. The path
     of a component has to end in `.model`.

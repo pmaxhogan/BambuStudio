@@ -542,7 +542,7 @@ private:
                      { "part", n.is.part },
                      { "object_name", object(n.is.object).name },
                      { "size_here", size(to_its(m_project.mesh(part.mesh))) },
-                     { "size_stored", stored ? size(load_source(m_links.mesh_file(n.is.link), m_project.zip().read(entry)).its) : Json() } };
+                     { "size_stored", stored ? size(m_project.kept_mesh(entry).its) : Json() } };
     }
 
     // Adds them to the parts in doubt, for each link of the call.
@@ -746,7 +746,7 @@ private:
         if (!known && !parent.empty())
             if (const std::optional<EmbeddedSource> embedded = embedded_source_file(m_project, m_links, parent)) {
                 const TempFolder folder;
-                write_file(folder.path() + "/old.stl", m_project.zip().read(embedded->entry));
+                write_file(folder.path() + "/old.stl", m_project.read_kept(embedded->entry));
                 known = is_from(folder.path() + "/old.stl");
             }
         if (!known)
@@ -799,7 +799,7 @@ private:
             if (!old)
                 if (const std::optional<EmbeddedSource> embedded = embedded_source(m_project, m_links, part)) {
                     const TempFolder folder;
-                    write_file(folder.path() + "/old.stl", m_project.zip().read(embedded->entry));
+                    write_file(folder.path() + "/old.stl", m_project.read_kept(embedded->entry));
                     old = load_mesh_file(folder.path() + "/old.stl").its;
                 }
             if (old)

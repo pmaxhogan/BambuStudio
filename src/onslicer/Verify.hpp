@@ -29,7 +29,8 @@ constexpr unsigned long long MaxModelBytes = 2ull << 30, MaxAllModelBytes = 4ull
 // Throws when data of the project in XML or JSON has more than 64 levels or is not in valid UTF-8, when an entry with data
 // is longer than 16 MB, or when there is more than the numbers above. Entries with data are those below Metadata/ and each
 // .rels, but no pictures and no G-code. Models have the same limits, but others for their length. What is below Auxiliaries/
-// belongs to the user.
+// belongs to the user, but for Auxiliaries/Onshape/: LinkDataEntry has its limits where it is read, and so have the mesh files
+// that the project keeps, see Project::read_kept().
 void check_limits(const ZipReader &project);
 // What the directory of the archive says, before anything is unpacked: the number of entries and the length of the models.
 void check_directory(const ZipReader &project);

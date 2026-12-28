@@ -678,6 +678,40 @@ TEST_CASE("Mesh files that are kept are not compared with each link", "[onslicer
     CHECK(best < each / 5);
 }
 
+TEST_CASE("A mesh file that many links name is read once", "[onslicer][links]")
+{
+    const Folder         folder;
+    const std::string    entry = "Auxiliaries/Onshape/src/shared.stl";
+    indexed_triangle_set large = block({ 0, 0, 0 }, { 20, 30, 10 });
+    for (int i = 0; i < 2000; ++i) // away from each other
+        its_merge(large, block({ float(i % 100) * 2, 40 + float(i / 100) * 2, 0 }, { float(i % 100) * 2 + 1, 41 + float(i / 100) * 2, 1 }));
+    const std::string file    = read_file(folder.stl("shared.stl", large));
+    const auto        seconds = [&](int count) {
+        FixtureObject     object{ "o", {}, { place({ 50, 50, 5 }) } };
+        std::vector<Json> links;
+        for (int i = 0; i < count; ++i) {
+            const std::string name = "part " + std::to_string(i) + ".stl";
+            object.parts.push_back({ name, block({ 0, 0, 0 }, { 20, 30, 10 }) });
+            links.push_back(make_link("l_" + std::to_string(i), name));
+            links.back()["applied"]["src_entry"] = entry;
+            links.back()["applied"]["fp"]        = Json{ { "cad", "another" }, { "local", "another" } }; // so nothing is compared
+        }
+        const std::string project = make_project(folder, "p.3mf", { object }, { { LinkDataEntry, link_data(links) }, { entry, file } });
+        double            best    = 1e9;
+        for (int run = 0; run < 3; ++run) {
+            const auto began = std::chrono::steady_clock::now();
+            const Json out   = inspect(project, {});
+            best             = std::min(best, std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count());
+            for (const Json &link : out["links"])
+                CHECK(link["state"] == "unverified");
+        }
+        return best;
+    };
+    const double one = seconds(1), many = seconds(80);
+    INFO("one link " << one << " s, 80 links " << many << " s");
+    CHECK(many < one * 25);
+}
+
 TEST_CASE("The name of a source file is not a link", "[onslicer][links]")
 {
     const Folder      folder;
