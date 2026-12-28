@@ -343,6 +343,14 @@ TEST_CASE("Different parts with the name of a link that knows none of them are a
         const Json question = asked["decision"]["unsure"][0];
         CHECK(question["bound"] == false);
         REQUIRE(question["same_name"].size() == 2);
+        // To put it off is no answer: the parts get no uuid from it.
+        UpdateOptions later = options;
+        later.policy.apply("unsure", "skip");
+        const Json put_off = update(project, later);
+        INFO(put_off.dump(1));
+        CHECK(put_off["status"] == "unchanged");
+        CHECK(sha256(read_file(project)) == hash);
+        CHECK(backups_in(folder) == 0);
 
         const bool both    = GENERATE(false, true);
         options.same_names = { { "l_a", question["same_name"][0]["id"] } };
@@ -391,9 +399,14 @@ TEST_CASE("Different parts with the name of a link that knows none of them are a
 TEST_CASE("A linked part that was converted from another unit is refused, and nothing is written", "[onslicer][links][same-name]")
 {
     const auto unit = GENERATE(std::pair<const char *, float>{ "source_in_inches", 25.4f }, std::pair<const char *, float>{ "source_in_meters", 1000.f });
-    // The link knows the part by its uuid, or the part has a new one. The offset is that of the mesh file, or zero.
-    const bool same_uuid = GENERATE(true, false), kept = GENERATE(true, false), has_offset = GENERATE(true, false);
-    INFO(unit.first << ", same uuid " << same_uuid << ", kept " << kept << ", has offset " << has_offset);
+    // The link knows the part by its uuid, or the part has a new one or none, or the link never knew one. The offset is that
+    // of the mesh file, or zero.
+    enum class Uuid { Same, New, None, NoneAndNeverKnown };
+    const Uuid is        = GENERATE(Uuid::Same, Uuid::New, Uuid::None, Uuid::NoneAndNeverKnown);
+    const bool has_uuid  = is == Uuid::Same || is == Uuid::New, asks = is == Uuid::New || is == Uuid::None;
+    const bool by_uuid   = has_uuid && GENERATE(true, false); // else by the name of the mesh file
+    const bool kept      = GENERATE(true, false), has_offset = GENERATE(true, false);
+    INFO(unit.first << ", uuid " << int(is) << ", by uuid " << by_uuid << ", kept " << kept << ", has offset " << has_offset);
     const Folder         folder;
     const Vec3d          center    = center_of(bracket());
     indexed_triangle_set converted = bracket();
@@ -401,7 +414,7 @@ TEST_CASE("A linked part that was converted from another unit is refused, and no
         v = (v - center.cast<float>()) * unit.second;
 
     const std::string                  uuid = "guid-linked-0";
-    std::map<std::string, std::string> extra{ { LinkDataEntry, link_json({ same_uuid ? uuid : Gone }, kept) } };
+    std::map<std::string, std::string> extra{ { LinkDataEntry, link_json(is == Uuid::NoneAndNeverKnown ? std::vector<std::string>{} : std::vector<std::string>{ is == Uuid::Same ? uuid : Gone }, kept) } };
     if (kept)
         extra[Kept] = read_file(folder.stl("l_a.stl", bracket(), "kept"));
     const std::string path = make_project(folder, "p.3mf", { { "linked", { { File, converted } }, { place({ 100, 100, 5 }) } } }, extra, {}, has_offset ? center : Vec3d(Vec3d::Zero()));
@@ -409,19 +422,22 @@ TEST_CASE("A linked part that was converted from another unit is refused, and no
     const std::string before = "      <metadata key=\"wall_loops\"";
     REQUIRE(config.find(before) != std::string::npos);
     config.insert(config.find(before), std::string("      <metadata key=\"") + unit.first + "\" value=\"1\"/>\n");
+    if (!has_uuid)
+        config.erase(config.find(" uuid=\"" + uuid + "\""), uuid.size() + 8);
     ZipChanges changes;
     changes.replace[ModelSettingsEntry] = config;
     const std::string project           = folder.file("converted.3mf");
     rewrite_zip(ZipReader(path), project, changes);
     const Project was(project);
-    REQUIRE(was.objects().at(0).parts.at(0).uuid == uuid);
+    REQUIRE(was.objects().at(0).parts.at(0).uuid == (has_uuid ? uuid : ""));
     REQUIRE(was.objects()[0].parts[0].setting(unit.first));
     REQUIRE(length_of(project, 0) == std::lround(40 * unit.second));
     const std::string hash = sha256(read_file(project));
 
     UpdateOptions options             = longer(folder);
-    options.replacements.front().part = "guid:" + uuid;
-    if (!same_uuid) {
+    if (by_uuid)
+        options.replacements.front().part = "guid:" + uuid;
+    if (asks) {
         const Json asked = update(project, options);
         INFO(asked.dump(1));
         REQUIRE(asked["status"] == "needs-decision");

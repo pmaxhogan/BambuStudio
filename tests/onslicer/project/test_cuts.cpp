@@ -614,12 +614,15 @@ TEST_CASE("A simplified or converted half of a cut without a record is refused, 
     ModelObject *object           = project.import(File, { mesh });
     object->volumes.front()->name = File;
     object->instances.front()->set_offset(Vec3d(100., 90., 30.));
-    const std::string what = GENERATE(as<std::string>(), "nothing", "half", "part", "converted"); // the last two before the cut
+    const std::string what = GENERATE(as<std::string>(), "nothing", "half", "part", "inches", "meters"); // the last three before the cut
     INFO("changed: " << what);
     if (what == "part")
         simplify(*object->volumes.front());
-    if (what == "converted") {
-        object->volumes.front()->convert_from_imperial_units();
+    if (what == "inches" || what == "meters") {
+        if (what == "inches")
+            object->volumes.front()->convert_from_imperial_units();
+        else
+            object->volumes.front()->convert_from_meters();
         object->invalidate_bounding_box();
     }
     Recut::CutCall call;
@@ -647,6 +650,7 @@ TEST_CASE("A simplified or converted half of a cut without a record is refused, 
     if (named > 1)
         options.replacements.push_back({ now, other });
     options.policy.apply("unsure", GENERATE("ask", "skip", "apply"));
+    options.backup_folder = folder.file("backups");
     const auto before = contents(path);
     const Json result = update(path, options);
     INFO(result.dump(1));
@@ -660,6 +664,7 @@ TEST_CASE("A simplified or converted half of a cut without a record is refused, 
     REQUIRE(reason);
     CHECK((*reason)["level"] == "refuse");
     CHECK(contents(path) == before);
+    CHECK_FALSE(boost::filesystem::exists(options.backup_folder));
 }
 
 TEST_CASE("Links know the pieces that were cut from their mesh", "[onslicer][cuts]")
