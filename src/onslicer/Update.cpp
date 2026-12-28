@@ -1252,7 +1252,7 @@ private:
             // The loader moves the offset of a single part to the copies of the object, so put it there right away.
             // Otherwise the assembly view, which has places of its own, would lose it.
             const bool               single    = obj.parts.size() == 1;
-            Vec3d                    frame     = single ? part_shift.begin()->second : Vec3d(Vec3d::Zero());
+            Vec3d                    frame     = single && !part_shift.empty() ? part_shift.begin()->second : Vec3d(Vec3d::Zero());
             std::vector<Transform3d> parts;
             std::vector<size_t>      left;
             for (size_t p = 0; p < obj.parts.size(); ++p) {
