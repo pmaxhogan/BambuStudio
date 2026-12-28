@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <sstream>
 #include <stdexcept>
 
 #ifdef _WIN32
@@ -178,10 +179,17 @@ static bool is_ours(const fs::path &state)
     return fs::is_directory(fs::symlink_status(state, ec)) && (fs::is_regular_file(state / OWNER_FILE, ec) || fs::is_empty(state, ec));
 }
 
+// use_update() moves the version from before to "old". This is a copy of its count, and in the second line the build that is
+// to be installed: when another one runs, what is in "new" may not be the version that the count names.
+static const char OLD_COUNT[] = "old.txt";
+
 // All but the owner file, so that what an interrupted removal leaves can still be recognized.
 static bool empty_state_folder(const fs::path &state)
 {
-    std::error_code       ec;
+    std::error_code ec;
+    // First: they say that the versions are whole. A removal can be stopped.
+    for (const char *file : { OLD_COUNT, PREVIOUS_FILE })
+        if (fs::remove(state / file, ec); ec) return false;
     std::vector<fs::path> entries;
     for (fs::directory_iterator it(state, ec), end; !ec && it != end; it.increment(ec))
         if (it->path().filename() != OWNER_FILE) entries.push_back(it->path());
@@ -358,51 +366,124 @@ bool starts(const fs::path &app, std::string &error)
     if (code.value_or(-1) == 0)
         return true;
     trial.kill();
+    trial.wait(2.);
     error = "the new version does not start on this computer" + (code ? " (code " + std::to_string(*code) + ")" : std::string());
     return false;
 }
 
+// The build in the file of a helper: "onslicer-updater <version> build <number>" and the end of the line, see helper.cpp.
+// Nothing when the file does not say it, or says two different ones.
+static std::optional<int> build_in_file(const fs::path &helper)
+{
+    const std::string name = "onslicer-updater ", word = " build ";
+    std::error_code   ec;
+    if (!fs::is_regular_file(helper, ec) || fs::file_size(helper, ec) > (64 << 20) || ec) return std::nullopt; // not the helper
+    std::ifstream     in(helper, std::ios::binary);
+    std::stringstream all;
+    all << in.rdbuf();
+    const std::string  bytes = all.str();
+    std::optional<int> found;
+    for (size_t at = bytes.find(name); at != std::string::npos; at = bytes.find(name, at + 1)) {
+        const std::string text = bytes.substr(at + name.size(), 100), line = text.substr(0, text.find('\n'));
+        const size_t      from = line.find(word);
+        if (line.size() == text.size() || from == std::string::npos) continue; // no end of the line
+        const std::string number = line.substr(from + word.size());
+        if (number.empty() || number.size() > 9 || number.find_first_not_of("0123456789") != std::string::npos) continue;
+        const int build = std::atoi(number.c_str());
+        if (found && *found != build) return std::nullopt;
+        found = build;
+    }
+    return found;
+}
+
 bool has_build(const fs::path &app, int build, std::string &error)
 {
-    const NoErrorWindows quiet;
-    ChildProcess         helper;
-    if (!helper.start({ path_to_utf8(helper_in(app)), "--is-build", std::to_string(build) }, error, path_to_utf8(app.parent_path()), true))
-        return false;
-    if (helper.wait(60.).value_or(-1) == 0)
-        return true;
-    helper.kill();
+    if (build_in_file(helper_in(app)) == build) return true;
     error = "the package does not contain build " + std::to_string(build);
     return false;
 }
 
 bool copy_helper(const fs::path &from, const fs::path &to, std::string &error)
 {
+    std::error_code ec;
+    fs::remove(to, ec); // a new file, not another program in the old one
     std::ifstream in(from, std::ios::binary);
     std::ofstream out(to, std::ios::binary | std::ios::trunc);
     out << in.rdbuf();
     out.close();
-    std::error_code ec;
     if (in && out) fs::permissions(to, fs::perms::owner_all, ec);
     if (in && out && !ec) return true;
     error = "the update helper could not be copied";
     return false;
 }
 
+bool is_another_build(const SwapPlan &kept, std::string &reason)
+{
+    std::optional<int> build;
+    guarded("reading the build of the kept version", [&] { build = build_in_file(helper_in(kept.fresh)); });
+    reason = !build ? "it cannot be read from its file" : *build != kept.build ? "it is build " + std::to_string(*build) : std::string();
+    return build && *build != kept.build;
+}
+
+// In "next" from the moment when a program in it is started. The system may still look at the file of a program that has just
+// ended, so the folder is not removed then: the clean-up of a later session does that, or the next update.
+static const char TRIED[] = "tried.txt";
+
 // Where the next version is made ready, so that the version from before stays in "new" until it is replaced.
 static fs::path next_in(const fs::path &state) { return state / "next"; }
 
-static bool clear_next(const fs::path &state)
+bool clear_next(const fs::path &state)
 {
     if (!is_ours(state)) return false;
     std::error_code ec, old;
+    fs::remove(state / OLD_COUNT, ec); // first: it says that what is in "old" is whole
+    if (ec) return false;
     fs::remove_all(next_in(state), ec);
     fs::remove_all(state / "old", old);
     return !ec && !old;
 }
 
+// The build in a count, or 0. The two numbers after it change with every start.
+static int counted_build(const fs::path &file) { return std::atoi(first_line(file).c_str()); }
+
+bool is_half_used(const fs::path &state, int own_build)
+{
+    std::error_code ec;
+    std::string     kept, next;
+    std::ifstream   in(state / OLD_COUNT, std::ios::binary);
+    std::getline(in, kept);
+    std::getline(in, next);
+    return std::atoi(kept.c_str()) > 0 && std::atoi(next.c_str()) != own_build && fs::is_directory(state / "old", ec);
+}
+
+bool settle_update(const fs::path &installed, int own_build)
+{
+    const fs::path  state = state_folder(installed), place = state / "new", next = next_in(state), written = state / "previous.new";
+    std::error_code ec, none;
+    if (installed.empty() || !is_ours(state) || !other_owner(installed).empty() || !is_half_used(state, own_build)) return true;
+    // In this order, so that it can be done again after a stop at any place.
+    if (fs::exists(fs::symlink_status(place, none))) {
+        fs::remove_all(next, ec);
+        if (!ec) fs::rename(place, next, ec);
+        if (ec) return false;
+    }
+    if (counted_build(state / PREVIOUS_FILE) != counted_build(state / OLD_COUNT)) {
+        if (!write_line(written, first_line(state / OLD_COUNT))) return false;
+        fs::rename(written, state / PREVIOUS_FILE, ec);
+        if (ec) return false;
+    }
+    fs::rename(state / "old", place, ec);
+    return !ec;
+}
+
 void drop_update(const fs::path &installed, const fs::path &state)
 {
-    if (plan_to_go_back(installed, build_number()))
+    if (is_half_used(state, build_number())) return; // the version from before is in there. settle_update() comes later.
+    const bool      kept = bool(plan_to_go_back(installed, build_number()));
+    std::error_code ec;
+    if (is_ours(state) && fs::exists(next_in(state) / TRIED, ec)) {
+        if (!kept) fs::remove(state / APP_FILE, ec); // nothing is kept, so another copy of the app may use the folder
+    } else if (kept)
         clear_next(state);
     else
         remove_state_folder(state);
@@ -429,20 +510,29 @@ bool use_update(SwapPlan &plan, std::string &error)
     const fs::path  next = next_in(plan.state) / "new", place = plan.state / "new", old = plan.state / "old";
     std::error_code ec, none;
     error = "the prepared version could not be put in its place";
-    fs::remove_all(old, ec);
+    fs::remove(plan.state / OLD_COUNT, ec); // first: it says that what is in "old" is whole
+    if (!ec) fs::remove_all(old, ec);
     if (ec || !fs::is_directory(next, none)) return false;
     const bool kept = fs::exists(fs::symlink_status(place, none));
-    if (kept && !move_folder(plan, place, old, error)) return false;
+    if (kept && !(write_line(plan.state / OLD_COUNT, first_line(plan.state / PREVIOUS_FILE) + "\n" + std::to_string(plan.build)) && move_folder(plan, place, old, error))) return false;
     if (move_folder(plan, next, place, error)) {
         if (remember_previous(plan.installed, build_number())) {
             plan.fresh = place / plan.fresh.filename();
             error.clear();
-            return true; // "old" goes with the folder. Removing it here would make the end of the app longer.
+            return true; // "old" stays until settle_update() knows whether the update was installed
         }
         move_folder(plan, place, next, error);
     }
     if (kept) move_folder(plan, old, place, error);
     return false;
+}
+
+// A helper that is still there works with these folders, and copy_helper() would remove its file.
+static bool is_in_use(const fs::path &state, std::string &error)
+{
+    if (processes_in(path_to_utf8(state)).empty()) return false;
+    error = "a program still runs from the folder for updates. If it does not end by itself, restart the computer.";
+    return true;
 }
 
 std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release, const fs::path &installed, const Progress &progress, std::string &error)
@@ -461,6 +551,11 @@ std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release,
             error = "an update of \"" + other + "\" in the same folder was interrupted. Both of its versions are in " + path_to_utf8(state / "new") + ". Move one of them back first, or move this copy to another folder.";
         else
             error = "another copy of the app in the same folder, \"" + other + "\", still keeps its version from before the last update. Use that copy two times for two minutes, or move this copy to another folder.";
+        return std::nullopt;
+    }
+    if (is_in_use(state, error)) return std::nullopt;
+    if (!settle_update(installed, build_number())) {
+        error = "the folder of the app cannot be written";
         return std::nullopt;
     }
     if (is_ours(state) && plan_to_go_back(installed, build_number())) {
@@ -497,7 +592,13 @@ std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release,
             return std::nullopt;
         const std::optional<fs::path> fresh = unpack(package, next, error);
         fs::remove(package, ec);
-        if (!fresh || !starts(*fresh, error) || !has_build(*fresh, release.build, error))
+        if (!fresh || !has_build(*fresh, release.build, error))
+            return std::nullopt;
+        if (!write_line(next / TRIED, "a program in this folder was started")) {
+            error = "the disk cannot be written";
+            return std::nullopt;
+        }
+        if (!starts(*fresh, error))
             return std::nullopt;
         // With a wrong list it could never be updated again.
         if (error = why_not_replaceable(*fresh); !error.empty()) {
@@ -523,6 +624,8 @@ std::optional<SwapPlan> prepare_way_back(const fs::path &installed, int own_buil
     std::optional<SwapPlan> plan = plan_to_go_back(installed, own_build);
     if (!plan)
         error = "the version from before is not there any more";
+    else if (is_in_use(plan->state, error))
+        plan.reset();
     // The helper that is there belongs to the version before and may want other arguments.
     else if (error = why_not_replaceable(installed); !error.empty() || !copy_helper(helper_in(installed), plan->state / HELPER, error))
         plan.reset();

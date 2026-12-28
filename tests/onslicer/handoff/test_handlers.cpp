@@ -189,7 +189,7 @@ TEST_CASE("The files of the last update are gone before the next one is loaded",
 {
     const std::string update = read(UPDATE), loading = body(update, "    void update(const Release &release)");
     CHECK(places(update, ".detach()").empty());
-    CHECK(body(update, "void remove_left_files(const std::filesystem::path &state)").find("m_removal = std::thread(") != std::string::npos);
+    CHECK(body(update, "void remove_left_files(const std::filesystem::path &state, bool all)").find("m_removal = std::thread(") != std::string::npos);
     CHECK(loading.find("if (m_removal.joinable()) m_removal.join();") < loading.find("return prepare_update("));
 }
 
@@ -263,12 +263,30 @@ TEST_CASE("A build to skip that was not saved is logged, and told to the user wh
     CHECK(body(update, "void offer_way_back(int before)").find("        skip_build(build_number());\n        quit_for_update();\n") != std::string::npos);
 }
 
+TEST_CASE("The build of the kept version is looked at before the app goes back to it", "[handoff][handlers]")
+{
+    const std::string offer = body(read(UPDATE), "void offer_way_back(int before)");
+    const size_t      asked = offer.find("        if (kept && is_another_build(*kept, reason)) {");
+    REQUIRE(asked != std::string::npos);
+    CHECK(offer.find("if (answer != wxID_YES) {") < asked);
+    CHECK(offer.find("if (!only_window()) return;") < asked);
+    // Only a clear No ends it, with the message. When its file does not say it, it goes on, and the log says so.
+    const size_t      refused = offer.find("            error = \"the version that is kept is another build\";\n        } else {", asked);
+    REQUIRE(refused != std::string::npos);
+    CHECK(refused < offer.find("            m_plan = prepare_way_back(m_installed, build_number(), error);\n        }\n        if (!m_plan) {"));
+    CHECK(offer.find("            m_plan = prepare_way_back(m_installed, build_number(), error);\n        }\n        if (!m_plan) {") != std::string::npos);
+    CHECK(places(offer, "m_plan = ").size() == 1);
+}
+
 TEST_CASE("A start counts as ended early only when the end of the wait was not written", "[handoff][handlers]")
 {
     const std::string update = read(UPDATE), clean_up = body(update, "void clean_up(std::time_t now)");
     REQUIRE(places(update, "m_lasted           = ").size() == 1);
     CHECK(clean_up.find("session_lasted(m_installed, build_number(), &counted);") < clean_up.find("m_lasted           = counted;"));
     CHECK(clean_up.find("m_lasted           = counted;") != std::string::npos);
+    CHECK(body(update, "void remove_left_files(const std::filesystem::path &state, bool all)").find("if (all) remove_state_folder(state); else clear_next(state);") != std::string::npos);
+    // First the version from before gets its place back when the update was not installed. Nothing is counted or removed without that.
+    CHECK(clean_up.find("const bool done    = settle_update(m_installed, build_number()) && session_lasted(") != std::string::npos);
     CHECK(clean_up.find("report_started(") < clean_up.find("m_lasted           = counted;"));
     CHECK(body(update, "    void finish()").find("if (m_started && !m_lasted) session_ended(") != std::string::npos);
     // The sign of life for the helper, until it is written.
