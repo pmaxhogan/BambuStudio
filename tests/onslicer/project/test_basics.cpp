@@ -28,6 +28,16 @@ TEST_CASE("XML keeps byte positions", "[onslicer][xml]")
         CHECK_THROWS_AS(parse_xml(broken), Error);
 }
 
+TEST_CASE("Names in XML count for its length", "[onslicer][xml]")
+{
+    // Each text ends inside the name, so whatever looks at the name first has another message.
+    const std::string start = GENERATE("<", "<model><", "<model ", "<model a=\"\" ", "<model></");
+    const auto        text  = [&start](size_t bytes) { return start + std::string(bytes - start.size(), 'x'); };
+    INFO(start);
+    CHECK_THROWS_WITH(parse_xml(text(MaxXmlBytes), { "mesh" }), Catch::Contains("invalid XML at byte") && !Catch::Contains("too long"));
+    CHECK_THROWS_WITH(parse_xml(text(MaxXmlBytes + 1), { "mesh" }), Catch::Equals("the XML is too long"));
+}
+
 TEST_CASE("A mesh with broken rows is refused at the first one", "[onslicer][xml]")
 {
     std::string rows;

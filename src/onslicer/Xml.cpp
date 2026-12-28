@@ -144,6 +144,7 @@ struct Parser
             ++pos;
         if (pos == begin)
             fail("a name is missing");
+        check_length(pos); // before anybody makes a copy of it
         return text.substr(begin, pos - begin);
     }
 
