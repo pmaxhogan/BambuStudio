@@ -68,11 +68,12 @@ These parts switch on when their files exist: `onslicer/app/ci/build-helper.sh` 
 
 GitHub often has no macOS arm64 runner free and then drops the job after about 15 minutes.
 The run then starts `onslicer-retry-lost-runner.yml`, which waits about an hour and starts such jobs again, up to 48
-times on `onslicer` and for Dependabot's pull requests (6 on other branches, and only for the newest commit there). It repeats nothing when another job
-really failed. To try at once, start that workflow by hand. A build that runs into its time limit makes the run red;
-GitHub alone would only call it cancelled. It also has an hourly schedule, but GitHub can run schedules of a fork many
-hours late. Finished jobs keep their results. The summary of the run says since when it is waiting. A green Intel job
-says nothing about arm64; the sync and the releases need the arm64 one.
+times on `onslicer`, on `merge-staging` and for Dependabot's pull requests (6 on other branches). Outside of
+`onslicer` it does so only for the newest commit of the branch. It repeats nothing when another job really failed. To
+try at once, start that workflow by hand. A build that runs into its time limit makes the run red; GitHub alone would
+only call it cancelled. It also has an hourly schedule, but GitHub can run schedules of a fork many hours late.
+Finished jobs keep their results. The summary of the run says since when it is waiting. A green Intel job says nothing
+about arm64; the sync and the releases need the arm64 one.
 
 CMake is pinned in `.github/actions/onslicer-toolchain`; the reasons are in that file.
 
@@ -135,11 +136,12 @@ Every full build ends with a dry run of the release (`release.sh --dry-run`, job
 manifest, but nothing on GitHub changes. A check that no package can pass turns that build red, not the first real release.
 Only the packages count there: a question that GitHub does not answer is a warning.
 
-What the package step checks: `check-zip.sh` (no account names, no build folder, OpenSSL's folders are the ones
-that the fork sets, the updater has the build number of the manifest, the app has the fork's own identity), the app and
-its helpers start, the updater's list of files is complete, and on Windows a real HTTPS request. If only the identity
-is wrong, the run keeps the package for three days as `refused-...`. No release takes that name. Like the package of
-every build, it is an artifact of a public repository, so others can download it in that time.
+What the package step checks: `check-zip.sh` (no account names, no build folder, OpenSSL's folders are the ones that the
+fork sets, the updater has the build number of the manifest, the app has the fork's own identity, every icon and
+recolored file of the fork is in it byte for byte), the app and its helpers start, the updater's list of files is
+complete, and on Windows a real HTTPS request. If only the look is wrong (`identity` or `laid-over`), the run keeps the
+package for three days as `refused-...`. No release takes that name. Like the package of every build, it is an artifact
+of a public repository, so others can download it in that time.
 
 The build number is the number of fork commits (`onslicer/ci/build-number.sh`). It goes up with every push and every
 upstream merge, as long as nobody force-pushes `onslicer`. CMake gets it as `ONSLICER_BUILD_NUMBER`; other builds

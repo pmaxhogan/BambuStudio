@@ -4,12 +4,15 @@
 #
 # A package that only does not look like the fork's own app is renamed to refused-<zip>, and the job uploads it for a look.
 #
-#   onslicer/ci/check-zip.sh <zip>
+#   onslicer/ci/check-zip.sh <zip> <folder>
+#
+# <folder>: the recolored files that the build made for this package (onslicer/theme/theme.cmake), seen from the top
+# of the repository.
 #
 # Environment: BUILD_NUMBER (default 0 = not a release)
 set -euo pipefail
 
-[ $# -eq 1 ] || { echo "usage: $0 <zip>" >&2; exit 2; }
+[ $# -eq 1 ] || [ $# -eq 2 ] || { echo "usage: $0 <zip> <folder>" >&2; exit 2; }
 zip="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 cd "$(dirname "$0")/../.."
 python=python3
@@ -33,8 +36,9 @@ if [ -f onslicer/update/app.cmake ]; then
   check build "$version" "${BUILD_NUMBER:-0}"
 fi
 if [ -f onslicer/shell/identity.cmake ]; then check identity; fi
+if [ -f onslicer/theme/theme.cmake ]; then check laid-over "${2:-}" onslicer/shell/branding; fi
 
-if [ "$refused" = " identity" ]; then
+if [ "$refused" = " identity" ] || [ "$refused" = " laid-over" ] || [ "$refused" = " identity laid-over" ]; then
   mv "$zip" "$(dirname "$zip")/refused-$(basename "$zip")"
   echo "The package is now refused-$(basename "$zip"), so that somebody can look at it. No release takes this name."
 fi

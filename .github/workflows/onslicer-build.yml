@@ -299,7 +299,7 @@ jobs:
             BambuStudio/onslicer-updater.exe --check-file-list "$(cygpath -w "$PWD/../unpacked/BambuStudio")" | cat
           fi
           cd ..
-          onslicer/ci/check-zip.sh "$ZIP"
+          onslicer/ci/check-zip.sh "$ZIP" build/onslicer/themed-resources
 
       # What the app does all day: the engine lets onslicer-cli write the projects. Both from
       # this commit, onslicer-cli as it is in the package.
