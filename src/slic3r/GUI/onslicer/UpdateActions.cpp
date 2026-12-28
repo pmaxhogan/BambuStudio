@@ -32,6 +32,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <thread>
 
 namespace Slic3r { namespace GUI { namespace Onslicer {
@@ -261,6 +262,14 @@ private:
         show_message(with_release_page(from_u8(failure_message(build_number(), failed))), wxICON_WARNING);
     }
 
+    // This build is not offered again. False when that was not saved.
+    static bool skip_build(int build)
+    {
+        return guarded("saving which build to skip", [&] {
+            if (!settings().set(SECTION, "skip_build", build)) throw std::runtime_error("the file cannot be written");
+        });
+    }
+
     void offer_way_back(int before)
     {
         if (m_busy || m_plan) return;
@@ -288,7 +297,7 @@ private:
             show_message(with_release_page(_L("The version from before could not be put back. Nothing was changed.") + "\n" + from_u8(error)), wxICON_WARNING);
             return;
         }
-        settings().set(SECTION, "skip_build", build_number());
+        skip_build(build_number());
         quit_for_update();
     }
 
@@ -388,7 +397,7 @@ private:
                 UpdateDialog dialog(release);
                 answer = window_loop([&] { return dialog.ShowModal(); });
             }
-            if (answer == wxID_IGNORE) settings().set(SECTION, "skip_build", release.build);
+            if (answer == wxID_IGNORE && !skip_build(release.build)) tell_later(_L("The setting was not saved."));
             if (answer == wxID_OK) update(release);
         }
         if (m_plan) quit_for_update();
