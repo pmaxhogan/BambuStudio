@@ -300,6 +300,8 @@ TEST_CASE("Both readers of settings.json take the same files", "[settings]")
     check(whole + " }", false);
     check(whole + whole, false);
     check("[" + whole + "]", false);
+    check("{\"settings\": {\"share_with_stock\": false}, \"new\": " + deep_list(100) + "}", false);
+    check(whole + std::string(16 * 1024 * 1024, ' '), false);
 }
 
 TEST_CASE("Sharing with an own folder that cannot be made", "[settings]")
