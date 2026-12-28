@@ -27,9 +27,9 @@ std::string read_project_id(const boost::filesystem::path &link_file, const std:
 // these new entries for links[] (the same request_key) and has no part any more. Two links for the same thing are fine as
 // long as both have parts. The new entry takes over "bind" of the link that goes, except for the parts it had: not_this has parts
 // of which somebody said that they are another one, and a newer version may have more. Nothing: there is no such link, or this
-// version does not know the file. Failed: the file could not be written or would get too long to be read, and it is as it
-// was, like the entries.
-enum class Dropped { Nothing, Done, Failed };
+// version does not know the file. Failed: the file could not be written. TooLong: it would get too long to be read, which is
+// in the log. After both the file is as it was, like the entries.
+enum class Dropped { Nothing, Done, Failed, TooLong };
 Dropped drop_replaced_links(const boost::filesystem::path &link_file, std::vector<std::string> &new_entries, const std::function<bool(const std::string &link_id)> &has_part);
 
 // What the engine is told about the link data of the open project, see open_project in onslicer/bridge/protocol.json: a JSON
