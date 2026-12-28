@@ -56,7 +56,7 @@ struct Lock
 
 double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
-// Renames for real. Before rename number `from_call` the folders get locked, for some seconds.
+// Renames for real. Before rename number `from_call` the folders get locked, for some seconds or until `over` says so.
 struct LockedRename
 {
     int                                from_call;
@@ -65,6 +65,7 @@ struct LockedRename
     int                                calls{0}, refused{0};
     double                             until{0};
     std::vector<std::unique_ptr<Lock>> locks{};
+    std::function<bool()>              over{}; // asked before each rename
 
     void operator()(const fs::path &from, const fs::path &to, std::error_code &ec)
     {
@@ -73,7 +74,7 @@ struct LockedRename
                 if (fs::exists(folder)) locks.push_back(std::make_unique<Lock>(folder));
             until = now() + seconds;
         }
-        if (now() > until) locks.clear();
+        if (now() > until || (over && over())) locks.clear();
         fs::rename(from, to, ec);
         if (!locks.empty() && ec) ++refused;
     }
@@ -183,12 +184,12 @@ struct Apps
         REQUIRE(code);
         return *code;
     }
-    // The old app is started last and nobody waits for it.
+    // The old app is started last and nobody waits for it. Until the log holds this text, not only as many letters.
     std::string starts(const std::string &expected)
     {
-        for (int i = 0; i < 200 && read_file(log).size() < expected.size(); ++i) sleep_seconds(0.1);
+        for (int i = 0; i < 200 && read_file(log).find(expected) == std::string::npos; ++i) sleep_seconds(0.1);
         const std::string started = read_file(log);
-        if (started.size() < expected.size()) temp.stays = true;
+        if (started.find(expected) == std::string::npos) temp.stays = true;
         return started;
     }
     std::string installed() { return read_file(app / "who"); }
@@ -505,19 +506,24 @@ TEST_CASE("Both versions are locked in the middle of the exchange", "[update][sw
     apps.plan.pid = apps.quitting("0.1");
     SECTION("until after the last try to exchange them")
     {
-        LockedRename rename{ 2, 1.5, { apps.aside, apps.fresh } };
+        // The result is written after the last try. Then the old version is put back: the lock refuses the first try of that,
+        // and is gone at the second one.
+        int          tries_after = 0;
+        LockedRename rename{ 2, 1000., { apps.aside, apps.fresh } };
+        rename.over            = [&] { return !apps.result().empty() && ++tries_after == 2; };
         apps.plan.rename       = std::ref(rename);
         apps.plan.lock_timeout = 1.;
+        apps.step              = [&] { if (rename.refused > 0) apps.plan.lock_timeout = 30.; }; // no step before the last try
         CHECK_FALSE(apps.exchange());
         CHECK(rename.refused > 0);
+        CHECK(tries_after == 2);
         CHECK(apps.installed() == "old");
         CHECK_FALSE(fs::exists(apps.note));
-        CHECK(apps.starts("old argument\n").find("old argument\n") != std::string::npos);
+        CHECK(apps.starts("old argument\n") == "old argument\n");
         CHECK(apps.told.empty());
-        // The second one when the computer was so slow that the lock was gone before the last try.
         const std::string result = apps.result();
         INFO(result);
-        CHECK((result.rfind("failed: moving the other app: ", 0) == 0 || result.rfind("failed: the new version ended with code ", 0) == 0));
+        CHECK(result.rfind("failed: moving the other app: ", 0) == 0);
     }
     SECTION("for good: the user hears where the old version is")
     {
