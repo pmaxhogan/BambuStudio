@@ -877,7 +877,8 @@ class TestNames(Case):
         return self.run_script("check-test-names.py", folder, python=True)
 
     def test_a_colon_far_to_the_right(self):
-        for macro, limit in ('TEST_CASE("%s", "[a]") {', 70), ('TEST_CASE_METHOD(Fix::A<int>, "%s")', 70), ('    SECTION("%s") {', 68), ('GIVEN( "%s" )', 68):
+        for macro, limit in ('TEST_CASE("%s", "[a]") {', 70), ('TEST_CASE_METHOD(Fix::A<int>, "%s")', 70), ('    SECTION("%s") {', 68), \
+                ('TEMPLATE_TEST_CASE("%s", "[a]", int)', 70), ('TEMPLATE_TEST_CASE_METHOD(Fix, "%s", "[a]", int)', 70):
             for at, code in (limit - 1, 0), (limit, 1), (76, 1), (90, 1):
                 with self.subTest(macro=macro, at=at):
                     self.assertEqual(self.check("int a;", macro % ("x" * at + ": and more text behind it")), code, self.output)
@@ -896,6 +897,19 @@ class TestNames(Case):
     def test_the_line_in_the_message(self):
         self.assertEqual(self.check("int a;", "", "", "  // why", 'TEST_CASE("%s: b")' % ("x" * 76)), 1, self.output)
         self.assertIn("test_a.cpp,line=5::", self.output)
+
+    def test_names_with_a_word_of_catch_in_front(self):
+        """Catch2 prints "Given: " before the name, so the first ": " is always near the left."""
+        for macro in "GIVEN", "WHEN", "THEN", "SCENARIO":
+            for at in 40, 68, 76, 90:
+                self.assertEqual(self.check('TEST_CASE("a")', f'{macro}("{"x" * at}: b")'), 0, self.output)
+
+    def test_a_name_of_which_a_part_is_known(self):
+        for rest in ('SECTION("a" + rest)', 'DYNAMIC_SECTION("a" << rest)', 'SECTION("a" "b"\n + rest)', 'TEST_CASE("a" NAME)'):
+            with self.subTest(rest):
+                self.assertEqual(self.check('TEST_CASE("a" , "[b]")', 'SECTION("b" )', rest), 0, self.output)
+                self.assertIn("2 names of tests read, 0 wrong. 1 are only known when the test runs.", self.output)
+        self.assertEqual(self.check('SECTION("%s: b" + rest)' % ("x" * 76)), 1, self.output)
 
     def test_what_it_does_not_read(self):
         far = "x" * 76 + ": b"
