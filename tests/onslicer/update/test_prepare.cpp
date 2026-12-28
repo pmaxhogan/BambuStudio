@@ -554,11 +554,22 @@ TEST_CASE("The next update first gives the version from before its place back", 
             ChildProcess process;
             ~Sleeper() { process.kill(); process.wait(5.); }
         } sleeper;
-        REQUIRE(sleeper.process.start({ path_to_utf8(program), "argument" }, error));
+        const bool started = sleeper.process.start({ path_to_utf8(program), "argument" }, error);
+        if (!started) temp.stays = true;
+        REQUIRE(started);
         for (int i = 0; i < 300 && read_file(up).empty(); ++i) sleep_seconds(0.1);
+        if (read_file(up).empty()) temp.stays = true;
         REQUIRE_FALSE(read_file(up).empty());
+        write_file(state / "next" / "tried.txt", "ended 1000000000\n"); // long ago
         CHECK_FALSE(prepare());
+        CHECK(read_file(state / "next" / "tried.txt").rfind("begun ", 0) == 0); // its end is not known yet
         CHECK(error == "a program still runs from the folder for updates. If it does not end by itself, restart the computer.");
+        // Nor when the app reads that the last update failed.
+        REQUIRE(claim_state_folder(app));
+        write_file(state / "next" / "tried.txt", "ended 1000000000\n");
+        write_file(state / "result.txt", "failed: a reason\n");
+        CHECK(report_started(app, running) == "a reason");
+        CHECK(read_file(state / "next" / "tried.txt").rfind("begun ", 0) == 0);
         CHECK(read_file(state / "old" / "App" / "who") == "the version before");
         CHECK(read_file(state / "new" / "App" / "who") == "the next version");
         // The same for the way back.
@@ -569,7 +580,9 @@ TEST_CASE("The next update first gives the version from before its place back", 
         CHECK(error == "a program still runs from the folder for updates. If it does not end by itself, restart the computer.");
         CHECK_FALSE(fs::exists(state / fs::path(HELPER_PLACE).filename()));
         sleeper.process.kill();
-        CHECK(sleeper.process.wait(5.));
+        const bool ended = sleeper.process.wait(5.).has_value();
+        if (!ended) temp.stays = true;
+        CHECK(ended);
     }
 }
 

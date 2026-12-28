@@ -267,9 +267,7 @@ TEST_CASE("The commands of the helper", "[update][install][helper]")
 #if ONSLICER_TEST_HELPER_BUILD < 3
     CHECK(own == ONSLICER_TEST_HELPER_BUILD);
 #endif
-    const bool ran = has_build(app, ONSLICER_TEST_HELPER_BUILD, error);
-    if (!ran) temp.stays = true;
-    CHECK(ran);
+    CHECK(has_build(app, ONSLICER_TEST_HELPER_BUILD, error));
     CHECK_FALSE(has_build(app, ONSLICER_TEST_HELPER_BUILD + 1, error));
     CHECK(error.find(std::to_string(ONSLICER_TEST_HELPER_BUILD + 1)) != std::string::npos);
 }
@@ -362,9 +360,13 @@ TEST_CASE("A text that says where the app is goes when the app is there", "[upda
         fs::rename(from, to, ec);
     }); };
     if (after == 1) CHECK_THROWS_AS(exchange(), Killed);
-    else CHECK(exchange()); // both are in their places by then, only a name is missing
+    else {
+        CHECK(exchange()); // both are in their places by then, only a name is missing
+        CHECK(fs::exists(fresh.parent_path() / "App.old"));
+        CHECK_FALSE(fs::exists(fresh));
+    }
     REQUIRE(fs::exists(app));
-    write_file(note, "An update of App was interrupted"); // a real stop leaves it; the exception above took it along
+    write_file(note, "An update of App was interrupted"); // a real stop leaves it; here the end of swap_folders() removed it
     SECTION("the folder for updates is there") {}
     SECTION("the user removed it") { fs::remove_all(state); }
     report_started(app, 7);
@@ -579,7 +581,10 @@ TEST_CASE("A package is unpacked, and refused when a link leads out of it", "[up
     const std::optional<fs::path> fresh = unpack(package, state, error);
     REQUIRE(fresh);
     CHECK(why_not_replaceable(*fresh).empty());
-    const bool ran = has_build(*fresh, ONSLICER_TEST_HELPER_BUILD, error);
+    CHECK(has_build(*fresh, ONSLICER_TEST_HELPER_BUILD, error)); // starts nothing
+    // It starts the helper of the package and asks it, as the installed versions from before the one that reads the file do,
+    // too. It has run and has ended when it answers. Else the folder stays (stand_ins.hpp), and the test ends here.
+    const bool ran = helper_starts(*fresh, ONSLICER_TEST_HELPER_BUILD, error);
     if (!ran) temp.stays = true;
     REQUIRE(ran); // so the next package can take its place
 #ifndef _WIN32
@@ -596,6 +601,66 @@ TEST_CASE("A package is unpacked, and refused when a link leads out of it", "[up
         fs::remove(app / "resources" / "link");
     }
 #endif
+}
+
+TEST_CASE("The helper of a new version has to answer before the version is used", "[update][install]")
+{
+    const std::string helper_of = "the update helper of the new version ";
+    // The program of test_app.cpp in the place of the helper. The rule of stand_ins.hpp: its file goes only when it has run its
+    // first line and has ended.
+    const auto ask = [](const std::string &steps) {
+        TempFolder     temp;
+        const fs::path app = temp.path / "App", programs = app / PROGRAMS, marks = marks_in(temp.path), asked = temp.path / "asked";
+        fs::create_directories(programs);
+        fs::create_directories(marks);
+        fs::copy_file(path_from_utf8(ONSLICER_TEST_APP), programs / HELPER);
+        write_file(programs / "what.txt", "ran|" + path_to_utf8(marks) + "\nadd|" + path_to_utf8(asked) + "|asked with\n" + steps);
+        error      = "from before";
+        temp.stays = true; // until it is known that the program ran and has ended
+        const bool      answered = helper_starts(app, 12, error);
+        std::error_code ec;
+        const bool      ran = !fs::is_empty(marks, ec) && !ec, ended = processes_in(path_to_utf8(temp.path)).empty();
+        if (ran && ended) {
+            temp.stays = false;
+            temp.begin = std::chrono::steady_clock::now(); // the time that it took does not count then
+        }
+        CHECK(ran);
+        CHECK(ended);
+        CHECK(read_file(asked) == "asked with --is-build\n");
+        return answered;
+    };
+    SECTION("yes")
+    {
+        CHECK(ask("exit|0\n"));
+        CHECK(error.empty());
+    }
+    SECTION("another code")
+    {
+        for (const std::string code : { "1", "3" }) {
+            CHECK_FALSE(ask("exit|" + code + "\n"));
+            CHECK(error == helper_of + "does not work on this computer (code " + code + ")");
+        }
+    }
+    SECTION("no answer") // takes a minute
+    {
+        CHECK_FALSE(ask("sleep|90\n"));
+        CHECK(error == helper_of + "did not answer within a minute");
+    }
+    SECTION("a file that the system does not start")
+    {
+        TempFolder temp;
+        temp.stays = true; // nothing runs in it
+        const fs::path    app = temp.path / "App", helper = app / PROGRAMS / HELPER;
+        const std::string begin = helper_of + "does not start on this computer (";
+        write_file(helper, "no program");
+        fs::permissions(helper, fs::perms::owner_read | fs::perms::owner_write);
+        error.clear();
+        CHECK_FALSE(helper_starts(app, 12, error));
+        INFO(error);
+        CHECK(error.rfind(begin, 0) == 0);
+        CHECK(error.size() > begin.size() + 1);
+        CHECK(error.back() == ')');
+    }
 }
 
 TEST_CASE("The copy of the helper has only the bytes", "[update][install]")

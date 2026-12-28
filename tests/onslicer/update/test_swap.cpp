@@ -666,7 +666,6 @@ TEST_CASE("The old version cannot be put back: the user hears where it is", "[up
     // The new one is still in the place. The user opens it again, and now it comes up.
     const std::string failed = report_started(apps.app, 2);
     CHECK(failed.find("the old version could not be put back") != std::string::npos);
-    CHECK(failure_message(2, failed) == "Changing to the other version did not work as planned. This is build 2.\n" + failed);
     CHECK_FALSE(fs::exists(apps.note));
 }
 
@@ -1052,6 +1051,27 @@ TEST_CASE("Something unexpected after the new version came up is no failed updat
     CHECK_FALSE(fs::exists(apps.note));
 }
 
+TEST_CASE("An exchange says why the other version did not get its usual name back", "[update][swap]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", fresh = temp.path / "new" / "App", aside = temp.path / "new" / "App.old";
+    write_file(app / "who", "old");
+    write_file(fresh / "who", "new");
+    const int     kind  = GENERATE(0, 1, 2); // it works, is refused, or ends in an exception
+    int           calls = 0;
+    std::string   problem;
+    ExchangeFacts facts;
+    CAPTURE(kind);
+    CHECK(swap_folders(app, fresh, problem, 0., [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
+        if (++calls == 3 && kind == 2) throw std::runtime_error("trouble");
+        if (calls == 3 && kind == 1) ec = std::make_error_code(std::errc::permission_denied);
+        else fs::rename(from, to, ec);
+    }, Exchange::Update, &facts));
+    CHECK(read_file(app / "who") == "new");
+    CHECK(read_file((kind == 0 ? fresh : aside) / "who") == "old");
+    CHECK(facts.still_aside == (kind == 0 ? "" : kind == 1 ? std::make_error_code(std::errc::permission_denied).message() : "it ended in an exception"));
+}
+
 TEST_CASE("The new version does not come up, and the old one is still in the folder where it was put aside", "[update][swap][trouble]")
 {
     Apps apps("exit|3\n");
@@ -1075,6 +1095,7 @@ TEST_CASE("The new version does not come up, and the old one is still in the fol
         CHECK_FALSE(apps.exchange());
         CHECK(thrown);
         CHECK(calls == 3);
+        CHECK(read_file(apps.state / LOG_FILE).find("the version that made way may still have the name App.old: ") != std::string::npos);
         CHECK(apps.installed() == "new");
         CHECK(read_file(apps.aside / "who") == "old");
         CHECK_FALSE(fs::exists(apps.fresh));

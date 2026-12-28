@@ -1,6 +1,7 @@
 // onslicer-updater: replaces the app after it has quit. See Swap.hpp. The packaging and the updater of an installed
 // version use the other commands, so these and their exit codes have to stay:
-//   --version                 prints "onslicer-updater <version> build <number>"; the same text is in the file, in one piece
+//   --version                 prints "onslicer-updater <version> build <number>"; the same text is in the file, in one piece.
+//                             Installed versions read the whole line there, up to the end of the line (README.md)
 //   --is-build <number>       0 when that is its build number, else 1
 //   --write-file-list <app>   see FileList.hpp
 //   --check-file-list <app>   0 when the list and the folder name the same files, else 1 and the differences
@@ -39,9 +40,10 @@ using namespace Slic3r::Onslicer;
 
 namespace {
 
-// The one place with the build number. onslicer/ci/check-package.py looks for "<version> build <number>" in the file of this
-// program, because the release is made on a system that cannot start it. Read through a volatile pointer, so that the
-// compiler keeps the text in one piece.
+// The one place with the build number. Installed versions look for this whole line, with the end of the line, in the file of
+// this program, so its form has to stay: README.md, "What installed versions rely on". onslicer/ci/check-package.py looks for
+// the same line there, because the release is made on a system that cannot start this program. Read through a volatile
+// pointer, so that the compiler keeps the text in one piece.
 const char                 VERSION_LINE[] = "onslicer-updater " ONSLICER_UPDATER_VERSION " build " ONSLICER_TEXT(ONSLICER_UPDATER_BUILD) "\n";
 const char *const volatile version_line = VERSION_LINE;
 

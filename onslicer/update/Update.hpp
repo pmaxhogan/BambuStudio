@@ -183,8 +183,6 @@ bool tell_helper(const std::filesystem::path &installed, int own_build);
 std::string report_started(const std::filesystem::path &installed, int own_build, bool *said = nullptr);
 // Does the folder show that there was an update? Not when one was only prepared.
 bool was_updated(const std::filesystem::path &installed, int own_build);
-// For the user, with that reason. It names the build that runs: which one that is does not follow from the failure.
-std::string failure_message(int own_build, const std::string &reason);
 
 extern const char PREVIOUS_FILE[]; // "previous.txt"
 // After an update the version before it is kept until the new one has lasted (90 seconds) in two sessions. False when that

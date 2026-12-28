@@ -247,7 +247,7 @@ TEST_CASE("Why an update was not installed is told at the next start, or in the 
     CHECK(on_start.find("tell_failure(failed);") != std::string::npos);
     CHECK(clean_up.find("report = [&] { return report_started(m_installed, build_number()); };") < clean_up.find("tell_failure(failed);"));
     CHECK(clean_up.find("tell_failure(failed);") != std::string::npos);
-    CHECK(body(update, "void tell_failure(const std::string &failed)").find("show_message(with_release_page(from_u8(failure_message(build_number(), failed))), wxICON_WARNING);") != std::string::npos);
+    CHECK(body(update, "void tell_failure(const std::string &failed)").find("show_message(with_release_page(wxString::Format(_L(\"Changing to the other version did not work as planned. This is build %d.\"), build_number()) + \"\\n\" + from_u8(failed)), wxICON_WARNING);") != std::string::npos);
     const std::string exchange = body(update, "std::string start_exchange()");
     const size_t      window   = exchange.find("if (!other_processes_of(this_program()).empty()) {");
     REQUIRE(window != std::string::npos);
@@ -272,7 +272,7 @@ TEST_CASE("The build of the kept version is looked at before the app goes back t
     const size_t      asked = offer.find("        if (kept && is_another_build(*kept, reason)) {");
     REQUIRE(asked != std::string::npos);
     CHECK(offer.find("if (answer != wxID_YES) {") < asked);
-    CHECK(offer.find("if (!only_window()) return;") < asked);
+    CHECK(offer.find("if (!alone_or_asked(m_busy, ") < asked);
     // Only a clear No ends it, with the message. When its file does not say it, it goes on, and the log says so.
     const size_t      refused = offer.find("            error = \"the version that is kept is another build\";\n        } else {", asked);
     REQUIRE(refused != std::string::npos);

@@ -5,6 +5,7 @@
 #include "onslicer/handoff/ForkSettings.hpp"
 #include "onslicer/handoff/Handoff.hpp"
 #include "onslicer/handoff/NoPrint.hpp"
+#include "onslicer/update/AskAgain.hpp"
 #include "onslicer/process/DiskFile.hpp"
 
 #include <boost/filesystem.hpp>
@@ -525,4 +526,118 @@ TEST_CASE("Nothing is printed or uploaded, a LAN access code can still be checke
     CHECK(refuse_upload("test", "", false));
     CHECK(refuse_upload("test", "verify_job", true)); // a project that happens to have this name
     CHECK_FALSE(refuse_upload("test", "verify_job", false));
+}
+
+// Read in the source, because it needs the GUI. The button does what m_print_select says.
+TEST_CASE("Another app for sending changes the text of the button, not what it does", "[handoff][send_label]")
+{
+    const auto read = [](const std::string &file) {
+        fs::ifstream in(fs::path(ONSLICER_SOURCE_DIR) / "src/slic3r/GUI" / file, std::ios::binary);
+        std::string  text{ std::istreambuf_iterator<char>(in), {} };
+        text.erase(std::remove(text.begin(), text.end(), '\r'), text.end());
+        INFO(file);
+        REQUIRE_FALSE(text.empty());
+        return text;
+    };
+    // The two places where the user chooses the app: "Always use this app" in the question, and the row in the preferences.
+    const std::string actions = read("onslicer/HandoffActions.cpp");
+    CHECK(actions.find("save_target(parent, target, update_send_label);") != std::string::npos);
+    CHECK(read("Preferences.cpp").find("Onslicer::create_target_row(scrolled, Onslicer::update_send_label)") != std::string::npos);
+
+    const size_t begin = actions.find("\nvoid update_send_label()");
+    REQUIRE(begin != std::string::npos);
+    const std::string body = actions.substr(begin, actions.find("\n}\n", begin) - begin);
+    CHECK(body.find("if (window->m_print_select != MainFrame::ePrintPlate && window->m_print_select != MainFrame::ePrintAll) return;") != std::string::npos);
+    CHECK(body.find("window->m_print_btn->SetLabel(send_label(window->m_print_select == MainFrame::ePrintAll));") != std::string::npos);
+    CHECK(body.find("guarded(") == std::string::npos); // save_target() tells the user what does not work here
+    CHECK(body.find("m_print_select = ") == std::string::npos);
+    CHECK(body.find("m_print_enable") == std::string::npos);
+}
+
+TEST_CASE("The windows of the fork name the menu as it is, and keep their borders", "[handoff][update_texts]")
+{
+    // Without line breaks and what follows them, so that one statement is one line.
+    const auto read = [](const fs::path &file) {
+        fs::ifstream in(file, std::ios::binary);
+        std::string  text, line;
+        while (std::getline(in, line)) {
+            const size_t begin = line.find_first_not_of(" \t"), end = line.find_last_not_of("\r ");
+            if (begin != std::string::npos && line.compare(begin, 2, "//") != 0) text += line.substr(begin, end + 1 - begin);
+        }
+        INFO(file.string());
+        REQUIRE_FALSE(text.empty());
+        return text;
+    };
+    // The menu has its name from the translation, in English, too: "Check for Updates".
+    const fs::path    gui = fs::path(ONSLICER_SOURCE_DIR) / "src/slic3r/GUI";
+    const std::string item = "_L(\"Check for Update\")", update = read(gui / "onslicer/UpdateActions.cpp");
+    CHECK(read(gui / "MainFrame.cpp").find("append_menu_item(helpMenu, wxID_ANY, " + item) != std::string::npos);
+    CHECK(update.find("_L(\"%s is running more than once. Close its other windows first, then choose %s > %s. If you see no other window, restart the computer.\"), SLIC3R_APP_FULL_NAME, _L(\"Help\"), " + item + ")") != std::string::npos);
+    // The entry of the menu begins an update again, but not the way back. So there the question comes again, with OK and Cancel.
+    const std::string back = update.substr(update.find("void offer_way_back(int before)"), update.find("wxString ready() const") - update.find("void offer_way_back(int before)"));
+    const size_t      question = back.find("_L(\"%s is running more than once. Close its other windows, then choose OK to go on. If you see no other window, restart the computer.\"), SLIC3R_APP_FULL_NAME)");
+    REQUIRE(question != std::string::npos);
+    CHECK(question > back.find("if (answer != wxID_YES) {"));
+    CHECK(back.find("wxOK | wxCANCEL", question) != std::string::npos);
+    CHECK(back.find("return window_loop([&] { return dialog.ShowModal(); }) == wxID_OK;", question) != std::string::npos);
+    CHECK(back.find("if (!alone_or_asked(m_busy, ", question) != std::string::npos);
+    CHECK(back.find("only_window()") == std::string::npos);
+    size_t in_update = 0;
+    for (size_t at = update.find("only_window();"); at != std::string::npos; at = update.find("only_window();", at + 1)) ++in_update;
+    CHECK(update.find("if (!only_window()) return;") > update.find("void update(const Release &release)"));
+    CHECK(in_update == 1); // before the exchange; the one above has no semicolon
+    CHECK(update.find("more than one window") == std::string::npos);
+    CHECK(update.find("Check for Update.") == std::string::npos);
+
+    // A second Border() of a wxSizerFlags takes the place of the first one, with all its sides.
+    for (const fs::directory_entry &entry : fs::directory_iterator(gui / "onslicer")) {
+        if (entry.path().extension() != ".cpp") continue;
+        const std::string text = read(entry.path());
+        for (size_t at = text.find(".Border("); at != std::string::npos; at = text.find(".Border(", at + 1)) {
+            const std::string rest = text.substr(at + 1, text.find(';', at) - at - 1);
+            INFO(entry.path().filename().string() + ": " + rest);
+            CHECK(rest.substr(0, rest.find("wxSizerFlags")).find(".Border(") == std::string::npos);
+        }
+    }
+}
+
+TEST_CASE("The way back asks again while another process of the app runs", "[handoff][ask_again]")
+{
+    int  others = 0, looks = 0, questions = 0; // how often it finds another process, how often it looked and asked
+    bool busy   = false;
+    const auto alone = [&] {
+        CHECK(busy); // also between the question and the next look
+        ++looks;
+        return others-- <= 0;
+    };
+    SECTION("alone: it goes on and asks nothing")
+    {
+        CHECK(alone_or_asked(busy, alone, [&] { ++questions; return true; }));
+        CHECK(looks == 1);
+        CHECK(questions == 0);
+    }
+    SECTION("each OK looks once more")
+    {
+        others = 2;
+        CHECK(alone_or_asked(busy, alone, [&] {
+            CHECK(looks == ++questions);
+            CHECK(busy); // nothing else of the updater asks or counts the session
+            return true;
+        }));
+        CHECK(questions == 2);
+        CHECK(looks == 3);
+    }
+    SECTION("Cancel ends it, and nothing looks again")
+    {
+        others = 5;
+        CHECK_FALSE(alone_or_asked(busy, alone, [&] { return ++questions < 2; }));
+        CHECK(questions == 2);
+        CHECK(looks == 2);
+    }
+    SECTION("a problem goes on to the handler")
+    {
+        others = 1;
+        CHECK_THROWS_AS(alone_or_asked(busy, alone, [&]() -> bool { throw std::runtime_error("no window"); }), std::runtime_error);
+    }
+    CHECK_FALSE(busy);
 }

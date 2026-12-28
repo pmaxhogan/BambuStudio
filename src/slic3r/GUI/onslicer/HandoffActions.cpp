@@ -115,7 +115,7 @@ Target ask_target(wxWindow *parent)
     const int    answer = window_loop([&] { return dialog.ShowModal(); });
     const Target target = answer == wxID_YES ? Target::Studio : answer == wxID_NO ? Target::Connect : Target::Ask;
     if (target != Target::Ask && dialog.get_checkbox_state())
-        save_target(parent, target, [] { wxGetApp().mainframe->set_print_button_to_default(MainFrame::ePrintPlate); });
+        save_target(parent, target, update_send_label);
     return target;
 }
 
@@ -283,6 +283,14 @@ wxString send_label(bool all_plates)
     if (target == Target::Ask)
         return all_plates ? _L("Send all to ...") : _L("Send to ...");
     return wxString::Format(all_plates ? _L("Send all to %s") : _L("Send to %s"), name_of(target));
+}
+
+void update_send_label()
+{
+    MainFrame *window = wxGetApp().mainframe;
+    if (window->m_print_select != MainFrame::ePrintPlate && window->m_print_select != MainFrame::ePrintAll) return;
+    window->m_print_btn->SetLabel(send_label(window->m_print_select == MainFrame::ePrintAll));
+    window->Layout();
 }
 
 void show_send_menu(wxWindow *parent, wxWindow *button, bool bambu_printer, std::function<void(int, const wxString &)> select)

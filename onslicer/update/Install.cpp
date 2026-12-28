@@ -406,7 +406,7 @@ bool helper_starts(const fs::path &app, int build, std::string &error)
 }
 
 // The build in the file of a helper: "onslicer-updater <version> build <number>" and the end of the line, see helper.cpp.
-// Nothing when the file does not say it, or says two different ones.
+// Nothing when the file does not say it, or says two different ones. onslicer/ci/check-package.py holds the same rule.
 static std::optional<int> build_in_file(const fs::path &helper)
 {
     const std::string name = "onslicer-updater ", word = " build ";
@@ -804,11 +804,6 @@ std::string report_started(const fs::path &installed, int own_build, bool *said)
     // Taken, so that it is told once.
     fs::remove(state / RESULT_FILE, ec);
     return failed ? result.substr(word.size()) : std::string();
-}
-
-std::string failure_message(int own_build, const std::string &reason)
-{
-    return "Changing to the other version did not work as planned. This is build " + std::to_string(own_build) + ".\n" + reason;
 }
 
 }} // namespace Slic3r::Onslicer
