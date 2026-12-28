@@ -451,6 +451,21 @@ The size, the turn and the mirroring that a copy got on the plate do not count. 
   `connectors-unchecked` says so.
 - A move of a part inside its file by less than about half a millimeter can be taken for a change of its shape. Nobody is asked
   then: a whole part moves on the plate as it did in the file, and the plane of a cut stays where it is in the file.
+- Data that no real project has is refused, as a project can come from anybody. The call ends with exit code 1, a message that
+  names the entry, and nothing is written. This holds for `update`, `strip` and `create` (the template); `inspect` does it for
+  the entries that it needs, and shows the project otherwise.
+  - XML and JSON can have 64 levels. This counts for the entries below `Metadata/`, the models with their meshes, and the `.rels`.
+  - An entry below `Metadata/` and a `.rels` can have 16 MB, all of them together 64 MB, and there can be 1000 of them. Pictures
+    and G-code do not count, and a model has no limit for its length. The archive can have 10000 entries of any kind.
+  - XML and JSON have to be valid UTF-8 without a zero byte. One wrong byte is enough to refuse a project, also with `strip`. An
+    XML declaration has to be at the start and cannot name another encoding, and XML cannot have a DOCTYPE. The other text files
+    below `Metadata/`, such as `brim_ear_points.txt`, only have the limit for their length.
+  - Text in a `.config` or `.json` that starts with another ASCII character than `<`, `{` or `[` is not looked into. Only its
+    length is limited. `model_settings.config` is always XML.
+  - The objects of a project can have 100000 components together, each one counted where it is used.
+  - Paint can split a triangle into 64 levels. This is looked at when paint is kept on a part or on a piece of a cut that
+    changes; with `--set paint=drop` it gets its new mesh without it. Paint on parts that an update does not change is not looked
+    at, and neither is the new paint.
 - `--add` looks at the boxes of the parts only. It does not leave room for a prime tower, or the larger distance that
   printing by object needs. There can be 36 plates at most.
 

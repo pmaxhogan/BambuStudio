@@ -19,9 +19,18 @@ struct Expected
 };
 Expected describe(const Project &project);
 
-// Throws when an entry with settings or other data in XML or JSON is longer than 16 MB, has more than 64 levels or is in
-// another encoding than UTF-8. Real ones have about 100 KB and 4 levels. Meshes, pictures and G-code are not looked at.
+// Real projects have up to 41 entries, 13 of them with data, and up to 122 KB of data.
+constexpr size_t MaxEntries     = 10000;
+constexpr size_t MaxDataEntries = 1000;
+constexpr size_t MaxDataBytes   = 64 * 1024 * 1024;
+
+// Throws when data of the project in XML or JSON has more than 64 levels or is not in valid UTF-8, when an entry with data
+// is longer than 16 MB, or when there is more than the numbers above. Entries with data are those below Metadata/ and each
+// .rels, but no pictures and no G-code. Models have the limits of XML, but none for their length.
 void check_limits(const ZipReader &project);
+// Only this entry, if there is one. Project does it before it reads an entry.
+void check_limits(const ZipReader &project, const std::string &entry, bool model = false);
+void check_entry_count(const ZipReader &project);
 
 // A project as the loader of the app sees it, unpacked into a folder of its own and not into the one where a running
 // app keeps its open projects. Several at a time are fine if the last one goes first.

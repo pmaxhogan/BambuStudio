@@ -34,7 +34,7 @@ TEST_CASE("The time for text with many & grows with its length only", "[onslicer
     const auto        root    = parse_xml("<a b=\"" + value + "\"/>");
     const double      seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
     CHECK(root->value("b") == value);
-    CHECK(seconds < 3.);
+    CHECK(seconds < 1.);
     CHECK(Onslicer::xml_unescape("&#65;&#x42;&#0000000067;&none;&" + std::string(100, ' ') + ";") == "ABC&none;&" + std::string(100, ' ') + ";");
 }
 

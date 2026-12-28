@@ -302,7 +302,7 @@ TEST_CASE("Project data that is nested too deeply is refused", "[onslicer][strip
 TEST_CASE("Project data that is too long is refused", "[onslicer][strip][cli]")
 {
     const Folder      folder;
-    const std::string filler(50 * 1024 * 1024, 'x'), stl = std::string(ONSLICER_SAMPLE_DIR) + "/bracket.stl";
+    const std::string filler(17 * 1024 * 1024, 'x'), stl = std::string(ONSLICER_SAMPLE_DIR) + "/bracket.stl";
     std::string       settings = settings_json();
     settings.insert(settings.rfind('}'), ",\"x\":\"" + filler + "\"");
     const std::string link = "{\"schema\":\"onslicer.link/1\",\"links\":[],\"x\":\"" + filler + "\"}";
@@ -311,7 +311,7 @@ TEST_CASE("Project data that is too long is refused", "[onslicer][strip][cli]")
     const Run         update  = run({ "update", project, "--add", stl }, folder);
     INFO(entry);
     CHECK(update.code == 1);
-    CHECK(update.json.value("error", "").find("too long or nested too deeply") != std::string::npos);
+    CHECK(update.json.value("error", "").find("too long") != std::string::npos);
     CHECK(sha256(read_file(project)) == hash);
     CHECK(run({ "inspect", project }, folder).code == 0);
     if (entry != "Auxiliaries/Onshape/link.json") // nothing of ours is taken from a template
@@ -332,33 +332,58 @@ static std::string wide(const std::string &text, size_t bytes, bool first)
 
 TEST_CASE("Project data in an encoding that the tool does not read is refused", "[onslicer][strip][cli]")
 {
-    const std::string xml = "<a></a>", mark32(2, '\0');
+    const std::string xml = "<a></a>", mark32(2, '\0'), named_other = "names an encoding", place = "is not at its start";
     const auto        named = [&xml](const std::string &encoding) { return "<?xml version=\"1.0\" encoding=" + encoding + "?>\n" + xml; };
-    const auto [form, text] = GENERATE_REF(table<std::string, std::string>({
-        { "UTF-16, low byte first", "\xff\xfe" + wide(xml, 2, true) },
-        { "UTF-16, high byte first", "\xfe\xff" + wide(xml, 2, false) },
-        { "UTF-16, low byte first, no mark", wide(xml, 2, true) },
-        { "UTF-16, high byte first, no mark", wide(xml, 2, false) },
-        { "UTF-16 after a space", wide(" " + xml, 2, true) },
-        { "UTF-32, low byte first", "\xff\xfe" + mark32 + wide(xml, 4, true) },
-        { "UTF-32, high byte first", mark32 + "\xfe\xff" + wide(xml, 4, false) },
-        { "UTF-32, low byte first, no mark", wide(xml, 4, true) },
-        { "UTF-32, high byte first, no mark", wide(xml, 4, false) },
-        { "a mark that is not known", "\x84\x31\x95\x33" + xml },
-        { "UTF-16 by name", named("\"UTF-16\"") },
-        { "Latin by name", named("\"ISO-8859-1\"") },
-        { "a code page by name", named("'windows-1252'") },
-        { "by name, after the mark of UTF-8", "\xef\xbb\xbf" + named(" = \"UTF-16\"") },
-        { "no name", named("") },
+    const auto        byte  = [](int at) { return "is not valid UTF-8 at byte " + std::to_string(at) + ":"; };
+    const auto [text, what] = GENERATE_REF(table<std::string, std::string>({
+        { "\xff\xfe" + wide(xml, 2, true), byte(0) }, // UTF-16
+        { "\xfe\xff" + wide(xml, 2, false), byte(0) },
+        { wide(xml, 2, true), byte(1) },
+        { wide(xml, 2, false), byte(0) },
+        { wide(" " + xml, 2, true), byte(1) },
+        { wide(named("\"UTF-8\""), 2, true), byte(1) },
+        { wide("{\"x\":[]}", 2, true), byte(1) },
+        { "\xff\xfe" + wide("{\"x\":[]}", 2, true), byte(0) },
+        { "\xff\xfe" + mark32 + wide(xml, 4, true), byte(0) }, // UTF-32
+        { mark32 + "\xfe\xff" + wide(xml, 4, false), byte(0) },
+        { wide(xml, 4, true), byte(1) },
+        { wide(xml, 4, false), byte(0) },
+        { "\x84\x31\x95\x33" + xml, byte(0) }, // a mark that is not known
+        { "\xbb" + xml, byte(0) }, // a part of the mark of UTF-8
+        { "<a b=\"\xe4\"/>", byte(6) },
+        { "<?xml version=\"1.0\" encoding=\"UTF-8\"?><a b=\"\xe4\"/>", byte(44) },
+        { "{\"x\":\"\xe4\"}", byte(6) },
+        { "\xc0\xbc" + ("a>" + xml), byte(0) }, // forms that are longer than needed
+        { "<a b=\"\xe0\x80\xbc\"/>", byte(6) },
+        { "<a b=\"\xf0\x80\x80\xbc\"/>", byte(6) },
+        { "<a b=\"\xed\xa0\x80\"/>", byte(6) }, // half of a pair
+        { "<a b=\"\xf4\x90\x80\x80\"/>", byte(6) }, // above 10FFFF
+        { "<a b=\"\xe2\x82\"/>", byte(6) },
+        { "<a/>\xe2\x82", byte(4) },
+        { xml + std::string(1, '\0') + xml, byte(7) },
+        { named("\"UTF-16\""), named_other },
+        { named("\"ISO-8859-1\""), named_other },
+        { named("'windows-1252'"), named_other },
+        { "\xef\xbb\xbf" + named(" = \"UTF-16\""), named_other },
+        { named(""), named_other },
+        { named("\"US-ASCII\""), named_other }, // it could be read, but only one name is accepted, on purpose
+        { named("\"UTF8\""), named_other },
+        { "<?xml version=\"encoding='UTF-8'\" encoding=\"UTF-16\"?>\n" + xml, named_other },
+        { "\n" + named("\"UTF-16\""), place },
+        { "\n" + named("\"UTF-8\""), place },
+        { "<!-- a -->" + named("\"UTF-16\""), place },
+        { "<a>" + named("\"UTF-16\"") + "</a>", place },
     }));
     const std::string entry = GENERATE("Metadata/layer_config_ranges.xml", "Metadata/slice_info.config", "Metadata/PROCESS_settings_1");
     const Folder      folder;
     const std::string project = changed_project(folder, "p.3mf", { { entry, text } }), hash = sha256(read_file(project));
-    INFO(form << "\n" << entry);
-    CHECK_THROWS_WITH(check_limits(ZipReader(project)), Catch::Contains("encoding") && Catch::Contains(entry));
+    INFO(what << "\n" << entry);
+    CHECK_THROWS_WITH(check_limits(ZipReader(project)), Catch::Contains(what) && Catch::Contains(entry));
+    if (entry != "Metadata/layer_config_ranges.xml")
+        return; // once is enough for the program
     const Run result = run({ "update", project, "--add", std::string(ONSLICER_SAMPLE_DIR) + "/bracket.stl" }, folder);
     CHECK(result.code == 1);
-    CHECK(result.json.value("error", "").find("encoding") != std::string::npos);
+    CHECK(result.json.value("error", "").find(what) != std::string::npos);
     CHECK(sha256(read_file(project)) == hash);
 }
 
@@ -366,27 +391,190 @@ TEST_CASE("Project data in UTF-8 is read with and without a mark", "[onslicer][s
 {
     const Folder      folder;
     const std::string mark = GENERATE(as<std::string>(), "", "\xef\xbb\xbf"), xml = "<objects></objects>";
-    const std::string text = GENERATE_COPY(as<std::string>(), xml, "\n" + xml, "<?xml version=\"1.0\"?>\n" + xml, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + xml, "<?xml version='1.0' encoding = 'utf-8' ?>" + xml);
+    const std::string text = GENERATE_COPY(as<std::string>(), xml, "\n" + xml, "<?xml version=\"1.0\"?>\n" + xml, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + xml, "<?xml version='1.0' encoding = 'utf-8' ?>" + xml,
+                                                  "<?xml version=\"1.0\"?><?xml-stylesheet encoding=\"UTF-16\"?>" + xml, "<objects a=\"\xc3\xa4 \xe2\x82\xac \xed\x9f\xbf \xf4\x8f\xbf\xbf\"></objects>");
     INFO(mark.size() << "\n" << text);
     // A picture and a text have an encoding of their own.
-    const std::string project = changed_project(folder, "p.3mf", { { "Metadata/layer_config_ranges.xml", mark + text }, { "Metadata/empty.xml", mark }, { "Metadata/picture.jpg", std::string("\xff\xd8\xff\0\0", 5) }, { "Metadata/notes.txt", "\xe4" } });
+    const std::string project = changed_project(folder, "p.3mf", { { "Metadata/layer_config_ranges.xml", mark + text }, { "Metadata/empty.xml", mark }, { "Metadata/picture.jpg", std::string("\xff\xd8\xff\0\0", 5) }, { "Metadata/notes.txt", "\xe4" },
+                                                                             { "Metadata/plate_settings_1.png", "\x89PNG\r\n" }, { "Metadata/plate_settings_1.gcode", "; a \xe4\n" } });
     CHECK_NOTHROW(check_limits(ZipReader(project)));
     CHECK(run({ "strip", project }, folder).code == 0);
 }
 
-TEST_CASE("The parts of a project that the tool reads itself have a limit, too", "[onslicer][strip][cli]")
+TEST_CASE("Project data that is neither XML nor JSON stays as it is", "[onslicer][strip][cli]")
+{
+    const Folder folder;
+    const auto [entry, text] = GENERATE(table<std::string, std::string>({
+        { "Metadata/print_profile.config", "; settings of another program\nlayer_height = 0.2\nstart_gcode = {if a<b}G1{endif}\n" },
+        { "Metadata/print_profile.config", "; the encoding is its own\nauthor = J\xe4ger\n" },
+        { "Metadata/notes.json", "x{\"x\":[1]}" },
+    }));
+    const std::string project = changed_project(folder, "p.3mf", { { entry, text } });
+    INFO(entry);
+    CHECK(run({ "strip", project }, folder).code == 0);
+    CHECK(ZipReader(project).read(entry) == text);
+    const std::string before = sha256(read_file(project));
+    const Run         result = run({ "update", project, "--add", std::string(ONSLICER_SAMPLE_DIR) + "/bracket.stl" }, folder);
+    INFO(result.json.dump(1));
+    CHECK((result.code == 0 || result.code == 6));
+    CHECK(sha256(read_file(project)) != before); // so it was really written
+    CHECK(ZipReader(project).read(entry) == text);
+}
+
+TEST_CASE("The XML that the tool reads itself has nothing in front of it", "[onslicer][strip][cli]")
 {
     const Folder      folder;
-    const std::string deep = nested("<a>", "", "</a>", 100000), stl = std::string(ONSLICER_SAMPLE_DIR) + "/bracket.stl";
-    const std::string entry   = GENERATE("Metadata/model_settings.config", "Metadata/cut_information.xml", "3D/3dmodel.model", "_rels/.rels");
-    const std::string project = changed_project(folder, "own.3mf", { { entry, deep } });
-    for (const std::vector<std::string> &args : std::vector<std::vector<std::string>>{ { "update", project, "--add", stl }, { "strip", project }, { "create", folder.file("created.3mf"), "--template", project, "--mesh", stl } }) {
+    const std::string entry = GENERATE("Metadata/model_settings.config", "Metadata/cut_information.xml", "3D/3dmodel.model", "_rels/.rels"), front = GENERATE("x", "J\xe4ger", "x<?xml version=\"1.0\" encoding=\"UTF-16\"?>");
+    const ZipReader   zip(sample(folder));
+    const std::string project = changed_project(folder, "p.3mf", { { entry, front + (zip.has(entry) ? zip.read(entry) : "<objects></objects>") } }), hash = sha256(read_file(project));
+    INFO(entry << "\n" << front.size());
+    for (const std::vector<std::string> &args : std::vector<std::vector<std::string>>{ { "inspect", project }, { "update", project, "--add", std::string(ONSLICER_SAMPLE_DIR) + "/bracket.stl" }, { "strip", project } }) {
+        const Run         result = run(args, folder);
+        const std::string error  = result.json.value("error", "");
+        INFO(args.front() << "\n" << result.json.dump(1));
+        CHECK(result.code == 1);
+        CHECK(error.find("the project data ") == 0);
+        CHECK(error.find(entry) != std::string::npos);
+    }
+    CHECK(sha256(read_file(project)) == hash);
+}
+
+TEST_CASE("The parts of a project that the tool reads itself have the same limits", "[onslicer][strip][cli]")
+{
+    const Folder      folder;
+    const std::string stl    = std::string(ONSLICER_SAMPLE_DIR) + "/bracket.stl", created = folder.file("created.3mf");
+    const auto [what, text]  = GENERATE_REF(table<std::string, std::string>({
+        { "nested too deeply", nested("<a>", "", "</a>", 100000) },
+        { "nested too deeply", nested("<a>", "", "</a>", 65) },
+        { "too long", "<a><!--" + std::string(17 * 1024 * 1024, 'x') + "--></a>" },
+        { "DOCTYPE", "<!DOCTYPE a><a/>" },
+        { "encoding", "<?xml version=\"1.0\" encoding=\"UTF-16\"?><a/>" },
+        { "not valid UTF-8 at byte 0", "\xff\xfe" + wide("<a/>", 2, true) },
+    }));
+    const std::string entry = GENERATE("Metadata/model_settings.config", "Metadata/cut_information.xml", "3D/3dmodel.model", "_rels/.rels");
+    if (what == "too long" && entry == "3D/3dmodel.model")
+        return; // a mesh can be very long
+    const std::string project = changed_project(folder, "own.3mf", { { entry, text } }), hash = sha256(read_file(project));
+    CHECK_THROWS_WITH(Project(project), Catch::Contains(what) && Catch::Contains(entry));
+    for (const std::vector<std::string> &args : std::vector<std::vector<std::string>>{ { "inspect", project }, { "update", project, "--add", stl }, { "strip", project }, { "create", created, "--template", project, "--mesh", stl } }) {
         const Run result = run(args, folder);
         INFO(entry << "\n" << args.front() << "\n" << result.json.dump(1));
         CHECK(result.code == 1);
-        CHECK(result.json.value("error", "").find("nested too deeply") != std::string::npos);
+        CHECK(result.json.value("error", "").find(what) != std::string::npos);
+        CHECK(result.json.value("error", "").find(entry) != std::string::npos);
     }
-    CHECK(run({ "inspect", project }, folder).code == 1);
+    CHECK(sha256(read_file(project)) == hash);
+    CHECK_FALSE(boost::filesystem::exists(created));
+}
+
+TEST_CASE("Entries that are easily overlooked have the limits, too", "[onslicer][strip][cli]")
+{
+    const Folder      folder;
+    const std::string deep = nested("<a>", "", "</a>", 100), longer(17 * 1024 * 1024, ' ');
+    const auto [entry, text, what] = GENERATE_REF(table<std::string, std::string, std::string>({
+        { "3D/_rels/3dmodel.model.rels", deep, "nested too deeply" },
+        { "3D/_rels/3dmodel.model.rels", "<?xml version=\"1.0\" encoding=\"UTF-16\"?><a/>", "encoding" },
+        { "3D/_rels/3dmodel.model.rels", "<a b=\"\xe4\"/>", "not valid UTF-8 at byte 6" },
+        { "3D/Objects/nobody names this.model", "<a b=\"\xe4\"/>", "not valid UTF-8 at byte 6" },
+        { "Metadata/filament_sequence.json", "{\"x\":\"\xe4\"}", "not valid UTF-8 at byte 6" },
+        { "Metadata/filament_sequence.json", wide("{\"x\":[]}", 2, true), "not valid UTF-8 at byte 1" },
+        { "3D/Objects/nobody names this.model", deep, "nested too deeply" },
+        { "3D/Objects/in a mesh.model", "<model><resources><object id=\"1\"><mesh>" + deep + "</mesh></object></resources></model>", "nested too deeply" },
+        { "3D\\Objects\\OTHER.MODEL", deep, "nested too deeply" },
+        { "/Metadata/layer_config_ranges.xml", deep, "nested too deeply" },
+        { "Metadata/x.xml", "x" + deep, "nested too deeply" },
+        { "Metadata/x.xml", "<!DOCTYPE a><a/>", "DOCTYPE" },
+        { "Metadata/brim_ear_points.txt", longer, "too long (17825792 bytes, the limit is 16777216)" },
+        { "Metadata/notes", longer, "too long" },
+        { "Metadata/x.xml", "<a b=1><a></a></a>", "not well-formed" },
+        { "Metadata/x.xml", "</a><a></a>", "not well-formed" },
+        { "Metadata/x.xml", "\x01<a></a>", "not well-formed" },
+        { "Metadata/PROCESS_settings_1.png", nested("[", "1", "]", 100), "nested too deeply" }, // a preset has any ending
+        { "Metadata/print_setting_1.gcode", nested("[", "1", "]", 100), "nested too deeply" },
+    }));
+    // The writer of archives takes no name with a slash in front or a backslash. So those are put in afterwards.
+    std::string plain = boost::algorithm::replace_all_copy(entry, "\\", "/");
+    if (plain.front() == '/')
+        plain.front() = 'x';
+    const std::string project = changed_project(folder, "p.3mf", { { plain, text } });
+    if (plain != entry) {
+        std::string bytes = read_file(project);
+        int         found = 0;
+        for (size_t at = bytes.find(plain); at != std::string::npos; at = bytes.find(plain, at + 1), ++found)
+            bytes.replace(at, entry.size(), entry);
+        REQUIRE(found == 2); // before the content, and in the directory of the archive
+        write_file(project, bytes);
+    }
+    INFO(entry << "\n" << what);
+    CHECK_THROWS_WITH(check_limits(ZipReader(project)), Catch::Contains(what) && Catch::Contains(entry));
+    const std::string hash   = sha256(read_file(project));
+    const Run         result = run({ "strip", project }, folder);
+    CHECK(result.code == 1);
+    CHECK(result.json.value("error", "").find(what) != std::string::npos);
+    CHECK((what.find("too long") == 0 || result.json.value("error", "").find("too long") == std::string::npos));
+    CHECK(sha256(read_file(project)) == hash);
+    const std::string created = folder.file("created.3mf");
+    CHECK(run({ "create", created, "--template", project, "--mesh", std::string(ONSLICER_SAMPLE_DIR) + "/bracket.stl" }, folder).code == 1);
+    CHECK_FALSE(boost::filesystem::exists(created));
+}
+
+TEST_CASE("The length of an entry is known before it is unpacked", "[onslicer][strip]")
+{
+    const Folder      folder;
+    const std::string entry   = "Metadata/layer_config_ranges.xml", project = changed_project(folder, "p.3mf", { { entry, "<a>" + std::string(17 * 1024 * 1024, ' ') + "</a>" } });
+    std::string       bytes   = read_file(project);
+    const size_t      content = bytes.find(entry) + entry.size();
+    REQUIRE(content < bytes.size());
+    for (size_t i = content + 100; i < content + 200; ++i)
+        bytes[i] = '\xff';
+    write_file(project, bytes);
+    CHECK_THROWS_WITH(ZipReader(project).read(entry), Catch::Contains("cannot unpack"));
+    CHECK_THROWS_WITH(check_limits(ZipReader(project)), Catch::Contains("too long"));
+}
+
+TEST_CASE("A project has a limit for the number of its entries and for all data together", "[onslicer][strip][cli]")
+{
+    const Folder folder;
+    const auto   with_entries = [&folder](const std::string &name, int count, const std::string &text) {
+        std::map<std::string, std::string> entries;
+        for (int i = 0; i < count; ++i)
+            entries[name + std::to_string(i)] = text;
+        return changed_project(folder, "p.3mf", entries);
+    };
+    // The sample has some entries, too.
+    const std::string sample_path = sample(folder);
+    const int         all         = int(ZipReader(sample_path).names().size());
+    const auto        problem     = [](const std::string &project) -> std::string {
+        try {
+            check_limits(ZipReader(project));
+        } catch (const Error &e) {
+            return e.what();
+        }
+        return {};
+    };
+    CHECK(problem(with_entries("Metadata/x", 900, "a")).empty());
+    CHECK(problem(with_entries("Metadata/x", 1001, "a")).find("too many entries with data (10") != std::string::npos);
+    CHECK(problem(with_entries("Auxiliaries/x", 10000 - all, "a")).empty());
+    const std::string many = with_entries("Auxiliaries/x", 10001 - all, "a");
+    CHECK(problem(many) == "the archive has too many entries (10001, the limit is 10000)");
+    CHECK_THROWS_WITH(Project(many), Catch::Contains("too many entries"));
+    CHECK(run({ "inspect", many }, folder).code == 1);
+    const std::string text(15 * 1024 * 1024, ' ');
+    CHECK(problem(with_entries("Metadata/x", 4, text)).empty());
+    const std::string longer = with_entries("Metadata/x", 5, text), hash = sha256(read_file(longer));
+    CHECK(problem(longer).find("all project data together is too long (786") == 0);
+    CHECK(run({ "strip", longer }, folder).code == 1);
+    CHECK(sha256(read_file(longer)) == hash);
+}
+
+TEST_CASE("Parsed XML has the same limits", "[onslicer][strip]")
+{
+    CHECK_NOTHROW(parse_xml(nested("<a>", "", "</a>", 64)));
+    CHECK_THROWS_WITH(parse_xml(nested("<a>", "", "</a>", 65)), Catch::Contains("nested too deeply") && !Catch::Contains("invalid"));
+    const std::string longer = "<a><!--" + std::string(17 * 1024 * 1024, 'x') + "--></a>";
+    CHECK_THROWS_WITH(parse_xml(longer), Catch::Contains("too long"));
+    CHECK_NOTHROW(parse_xml(longer, { "mesh" })); // with meshes in it
+    CHECK_THROWS_AS(parse_xml("<a><?></a>"), Error);
 }
 
 TEST_CASE("The levels of XML are counted without parsing it", "[onslicer][strip]")
@@ -406,6 +594,8 @@ TEST_CASE("The levels of XML are counted without parsing it", "[onslicer][strip]
         CHECK(levels(flat, "", 1000));
     }
     CHECK_FALSE(is_within_xml_limits("<!DOCTYPE a [<!ENTITY b '<a>'>]><a/>"));
-    for (const char *broken : { "", "<", "</", "<a", "<a b=", "<a b='", "<!--", "<?", "text" })
+    CHECK_FALSE(is_within_xml_limits("<a b=1>" + nested("<a>", "", "</a>", 64) + "<c d=\"1\"/></a>")); // no quote, so the end of the value is not known
+    CHECK_FALSE(is_within_xml_limits("</a>" + nested("<a>", "", "</a>", 65)));
+    for (const char *broken : { "", "<", "<a", "<a b=", "<a b='", "<!--", "<?", "text" })
         CHECK(is_within_xml_limits(broken));
 }

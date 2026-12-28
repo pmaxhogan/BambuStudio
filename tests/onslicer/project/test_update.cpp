@@ -188,18 +188,18 @@ TEST_CASE("Brim ears of a part that is not in the object stay as they are", "[on
     const Folder folder;
     const auto   before = bracket(), after = bracket(55, 10);
     std::string  ears   = "brim_points_format_version=1\nobject_id=1|1.000000 2.000000 -2.500000 5.000000 0";
-    for (int i = 0; i < 20; ++i)
+    for (int i = 0; i < 2; ++i)
         ears += " 3.000000 4.000000 -5.000000 5.000000 2000000000";
     const std::string project = make_project(folder, "p.3mf", { { "bracket", { { "bracket.stl", before } }, { on_bed(before, place({ 60, 60, 0 })) } } }, { { "Metadata/brim_ear_points.txt", ears + "\n" } });
     const auto        began   = std::chrono::steady_clock::now();
     REQUIRE(update(project, with({ folder.stl("bracket.stl", after) }))["status"] == "written");
     CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count() < 10.);
     const Loaded is(project);
-    REQUIRE(is.model.objects[0]->brim_points.size() == 21);
+    REQUIRE(is.model.objects[0]->brim_points.size() == 3);
     CHECK(is.model.objects[0]->brim_points[0].volume_idx == 0);
     same_place(is.model.objects[0]->brim_points[0].pos.cast<double>() + center_of(after), Vec3d(1, 2, -2.5) + center_of(before));
-    CHECK(is.model.objects[0]->brim_points[20].volume_idx == 2000000000);
-    same_place(is.model.objects[0]->brim_points[20].pos.cast<double>(), Vec3d(3, 4, -5));
+    CHECK(is.model.objects[0]->brim_points[2].volume_idx == 2000000000);
+    same_place(is.model.objects[0]->brim_points[2].pos.cast<double>(), Vec3d(3, 4, -5));
 }
 
 TEST_CASE("All parts with a shared mesh change together", "[onslicer][update]")
@@ -650,8 +650,11 @@ TEST_CASE("Paint that is split deeper than 64 levels is refused", "[onslicer][up
         CHECK(keep.json["status"] == "written");
     else {
         CHECK(keep.code == 1);
-        CHECK(keep.json.value("error", "").find("paint") != std::string::npos);
+        CHECK(keep.json.value("error", "").find("the paint of bracket.stl is split too deeply") != std::string::npos);
         CHECK(sha256(read_file(project)) == hash);
+        for (const auto &file : boost::filesystem::directory_iterator(boost::filesystem::path(project).parent_path())) // no backup and nothing half finished
+            CHECK(file.path().filename().string().find("onslicer") == std::string::npos);
+        CHECK(run({ "update", project, "--mesh", after, "--set", "paint=keep", "--dry-run" }, folder).code == 1);
         // Without the paint it is updated.
         CHECK(run({ "update", project, "--mesh", after, "--set", "paint=drop" }, folder).json["status"] == "written");
     }

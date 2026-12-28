@@ -39,12 +39,13 @@ public:
     std::string                     read(const std::string &name) const;
     std::string                     read(size_t index) const; // in names(), which can have a name twice
     size_t                          size(const std::string &name) const; // unpacked
+    size_t                          size(size_t index) const;
     const std::string              &path() const { return m_path; }
+    // The loader compares entry names without case, so this does too when there is no exact match. -1 for none.
+    int find(const std::string &name) const;
 
 private:
     friend void rewrite_zip(const ZipReader &, const std::string &, const struct ZipChanges &);
-    // The loader compares entry names without case, so this does too when there is no exact match.
-    int find(const std::string &name) const;
 
     std::string              m_path, m_data;
     std::vector<std::string> m_names;

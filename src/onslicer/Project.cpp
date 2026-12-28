@@ -1,5 +1,7 @@
 #include "Project.hpp"
 
+#include "Verify.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
@@ -101,11 +103,22 @@ static std::string find_setting(const std::vector<Setting> &settings, const std:
 
 static std::string without_slash(const std::string &path) { return !path.empty() && path.front() == '/' ? path.substr(1) : path; }
 
+static std::unique_ptr<XmlElement> parse_entry(const std::string &entry, std::string_view text, const std::vector<std::string_view> &opaque = {})
+{
+    try {
+        return parse_xml(text, opaque);
+    } catch (const Error &e) {
+        throw Error(entry + ": " + e.what());
+    }
+}
+
 Project::Project(const std::string &path) : m_zip(path)
 {
+    check_entry_count(m_zip);
     m_root_entry = "3D/3dmodel.model";
     if (m_zip.has("_rels/.rels")) {
-        const auto rels = parse_xml(m_zip.read("_rels/.rels"));
+        check_limits(m_zip, "_rels/.rels");
+        const auto rels = parse_entry("_rels/.rels", m_zip.read("_rels/.rels"));
         for (const XmlElement *r : rels->all("Relationship")) {
             const std::string type = r->value("Type"), suffix = "3dmodel";
             if (type.size() > suffix.size() && type.compare(type.size() - suffix.size(), suffix.size(), suffix) == 0) {
@@ -118,10 +131,12 @@ Project::Project(const std::string &path) : m_zip(path)
         throw Error("not a 3mf file: it has no model");
     if (!m_zip.has(ModelSettingsEntry) || !m_zip.has(ProjectSettingsEntry))
         throw Error("not a Bambu Studio project: it has no model or project settings");
+    check_limits(m_zip, m_root_entry, true);
+    check_limits(m_zip, ModelSettingsEntry);
     m_root_text   = m_zip.read(m_root_entry);
     m_config_text = m_zip.read(ModelSettingsEntry);
-    m_root        = parse_xml(m_root_text, Opaque);
-    m_config      = parse_xml(m_config_text);
+    m_root        = parse_entry(m_root_entry, m_root_text, Opaque);
+    m_config      = parse_entry(ModelSettingsEntry, m_config_text);
     for (const XmlElement *m : m_root->all("metadata"))
         m_metadata.push_back({ m->value("name"), xml_unescape(std::string_view(m_root_text).substr(m->content.begin, m->content.size())), m->content });
     if (const std::string unit = m_root->value("unit"); !unit.empty() && unit != "millimeter")
@@ -163,6 +178,8 @@ void Project::read_objects()
         }
 
     // Breadth first, like the loader.
+    constexpr size_t MaxPlaces = 100000, MaxPath = 1024;
+    size_t           places    = 0; // of the objects before
     for (Object &object : m_objects) {
         struct Todo
         {
@@ -176,14 +193,16 @@ void Project::read_objects()
             const Todo todo = queue[i];
             if (todo.depth > 16)
                 throw Error("the components are nested too deeply");
-            if (queue.size() > 100000)
-                throw Error("an object has too many components"); // or it is a component of itself
+            if (places + queue.size() > MaxPlaces)
+                throw Error("the objects have too many components"); // or one is a component of itself
             const XmlElement *components = todo.element ? todo.element->child("components") : nullptr;
             if (components && !components->children.empty()) {
                 object.nested |= todo.depth > 0;
                 for (const XmlElement *c : components->all("component")) {
                     const int         id    = to_int(c->value("objectid"));
                     const std::string entry = c->attribute("p:path") ? without_slash(c->value("p:path")) : m_root_entry;
+                    if (entry.size() > MaxPath)
+                        throw Error("the path of a component is too long");
                     const Transform3d local = todo.transform * matrix_from_3mf(c->value("transform"));
                     if (entry == m_root_entry) {
                         const auto found = by_id.find(id);
@@ -202,6 +221,7 @@ void Project::read_objects()
             part.component = todo.component;
             object.parts.push_back(std::move(part));
         }
+        places += queue.size();
     }
 }
 
@@ -260,10 +280,11 @@ void Project::read_cuts()
 {
     if (!m_zip.has(CutInformationEntry))
         return;
+    check_limits(m_zip, CutInformationEntry);
     const std::string text = m_zip.read(CutInformationEntry);
     if (text.empty())
         return;
-    const auto root = parse_xml(text);
+    const auto root = parse_entry(CutInformationEntry, text);
     for (const XmlElement *o : root->all("object")) {
         const int position = to_int(o->value("id")); // counts from 1
         if (position < 1 || size_t(position) > m_objects.size())
@@ -297,7 +318,7 @@ size_t Project::users(const MeshKey &mesh) const
 std::string Project::mesh_entry_text(const MeshKey &key, Span &object, Span &mesh) const
 {
     std::string text = key.entry == m_root_entry ? m_root_text : m_zip.read(key.entry);
-    const auto  root = parse_xml(text, Opaque);
+    const auto  root = parse_entry(key.entry, text, Opaque);
     if (const std::string unit = root->value("unit"); !unit.empty() && unit != "millimeter")
         throw Error("a mesh is not in millimeters");
     if (const XmlElement *resources = root->child("resources"))

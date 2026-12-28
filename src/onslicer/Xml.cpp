@@ -124,9 +124,9 @@ struct Parser
         while (pos < text.size() && space(text[pos]))
             ++pos;
     }
-    void skip_past(std::string_view token)
+    void skip_past(std::string_view token, size_t begin = 0)
     {
-        const size_t at = text.find(token, pos);
+        const size_t at = text.find(token, pos + begin);
         if (at == std::string_view::npos)
             fail("the text ends too early");
         pos = at + token.size();
@@ -152,11 +152,11 @@ struct Parser
             }
             const std::string_view rest = text.substr(pos, 9);
             if (rest.substr(0, 4) == "<!--")
-                skip_past("-->");
+                skip_past("-->", 4);
             else if (rest == "<![CDATA[")
                 skip_past("]]>");
             else if (rest.substr(0, 2) == "<?")
-                skip_past("?>");
+                skip_past("?>", 2);
             else if (rest.substr(0, 2) == "<!")
                 skip_past(">");
             else
@@ -166,8 +166,8 @@ struct Parser
 
     std::unique_ptr<XmlElement> element(int depth)
     {
-        if (depth > MaxXmlDepth)
-            fail("nested too deeply");
+        if (depth >= MaxXmlDepth)
+            throw Error("the XML is nested too deeply");
         auto out         = std::make_unique<XmlElement>();
         out->whole.begin = out->start_tag.begin = pos++;
         out->name                               = std::string(name());
@@ -238,15 +238,32 @@ struct Parser
 
 std::unique_ptr<XmlElement> parse_xml(std::string_view text, const std::vector<std::string_view> &opaque)
 {
+    if (opaque.empty() && text.size() > MaxXmlBytes)
+        throw Error("the XML is too long");
     Parser parser{ text, opaque };
     parser.next_tag();
     return parser.element(0);
 }
 
-bool is_within_xml_limits(std::string_view text)
+// Each time that the declaration has the word, or somebody could put another one in front of the real one.
+static bool names_only_utf8(std::string_view declaration)
 {
-    if (text.size() > MaxXmlBytes)
-        return false;
+    constexpr std::string_view Key = "encoding";
+    for (size_t at = declaration.find(Key); at != std::string_view::npos; at = declaration.find(Key, at + 1)) {
+        const size_t quote = declaration.find_first_not_of(" \t\r\n=", at + Key.size());
+        if (quote == std::string_view::npos)
+            return false;
+        const std::string_view name = declaration.substr(quote + 1, declaration.find(declaration[quote], quote + 1) - quote - 1);
+        if (name != "UTF-8" && name != "utf-8")
+            return false;
+    }
+    return true;
+}
+
+const char *xml_problem(std::string_view text)
+{
+    static const char *const Broken = "is not well-formed XML";
+    const size_t             start  = text.substr(0, 3) == "\xef\xbb\xbf" ? 3 : 0;
     // No position, too, is a place behind the end.
     const auto past = [text](std::string_view token, size_t from) {
         const size_t at = text.find(token, from);
@@ -260,27 +277,37 @@ bool is_within_xml_limits(std::string_view text)
             at = past("-->", at + 4);
         else if (rest == "<![CDATA[")
             at = past("]]>", at);
-        else if (rest.substr(0, 2) == "<?")
-            at = past("?>", at + 2);
-        else if (rest.substr(0, 2) == "<!")
-            return false; // a DOCTYPE, which no project has. What is in it follows other rules
+        else if (rest.substr(0, 2) == "<?") {
+            const size_t end = past("?>", at + 2);
+            if (rest.size() > 5 && (rest.substr(2, 3) == "xml" || rest.substr(2, 3) == "XML") && std::string_view(" \t\r\n?").find(rest[5]) != std::string_view::npos) {
+                if (at != start)
+                    return "has an XML declaration that is not at its start";
+                if (!names_only_utf8(text.substr(at, end == std::string_view::npos ? end : end - at)))
+                    return "names an encoding that this tool does not read";
+            }
+            at = end;
+        } else if (rest.substr(0, 2) == "<!")
+            return "has a DOCTYPE, which this tool does not read"; // what is in it follows other rules, and no project has one
         else if (rest.substr(0, 2) == "</") {
-            --depth;
+            if (--depth < 0)
+                return Broken;
             at += 2;
         } else {
             if (++depth > MaxXmlDepth)
-                return false;
+                return "is nested too deeply";
             // Only a value of an attribute can have a > in it. A quote can also be a part of a name.
             at = text.find_first_of(" \n\r\t/>", at);
             while (at < text.size() && text[at] != '>') {
                 const size_t quote = text[at] == '=' ? text.find_first_not_of(space, at + 1) : std::string_view::npos;
-                at                 = quote == std::string_view::npos ? at + 1 : past(text.substr(quote, 1), quote + 1);
+                if (quote != std::string_view::npos && text[quote] != '"' && text[quote] != '\'')
+                    return Broken; // nobody knows where the value ends
+                at = quote == std::string_view::npos ? at + 1 : past(text.substr(quote, 1), quote + 1);
             }
             if (at < text.size() && text[at - 1] == '/')
                 --depth;
         }
     }
-    return true;
+    return nullptr;
 }
 
 std::string TextEdits::apply(std::string_view source) const

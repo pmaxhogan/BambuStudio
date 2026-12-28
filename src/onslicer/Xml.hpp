@@ -43,10 +43,14 @@ struct XmlElement
 
 constexpr int    MaxXmlDepth = 64;
 constexpr size_t MaxXmlBytes = 16 * 1024 * 1024;
-// Without parsing it. Says nothing about whether the text is XML.
-bool is_within_xml_limits(std::string_view text);
+// What is wrong with the text, for a message, or null. It is not parsed, so it can be no XML and still be fine here. A
+// declaration is at the start and names UTF-8, if it names an encoding.
+// The length is not looked at.
+const char *xml_problem(std::string_view text);
+inline bool is_within_xml_limits(std::string_view text) { return xml_problem(text) == nullptr; }
 // Parses well-formed XML and keeps the byte position of everything, so that a value can be changed without
-// touching the rest of the text. Elements named in opaque are not looked into (meshes with millions of rows).
+// touching the rest of the text. Elements named in opaque are not looked into (meshes with millions of rows), and only
+// a text that can have such elements may be longer than the limit.
 std::unique_ptr<XmlElement> parse_xml(std::string_view text, const std::vector<std::string_view> &opaque = {});
 
 // Collects replacements of byte ranges and applies them in one go. Ranges must not overlap.

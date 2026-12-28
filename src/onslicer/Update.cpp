@@ -1836,7 +1836,7 @@ private:
             Span              whole, content;
             const std::string text    = m_project.mesh_entry_text(c.key, whole, content);
             std::string       new_xml = c.cut ? c.cut->xml : c.old_mesh.paint.any() && m_policy.paint == "keep" ?
-                                            mesh_to_xml_with_paint(c.source->its, c.old_mesh, read_paint(std::string_view(text).substr(content.begin, content.size())), c.old_center - c.new_center) :
+                                            mesh_to_xml_with_paint(c.source->its, c.old_mesh, read_paint(std::string_view(text).substr(content.begin, content.size())), c.old_center - c.new_center, part_of(c).name) :
                                             mesh_to_xml(c.source->its);
             if (c.key.entry == m_project.root_entry())
                 m_root_edits.replace(content, std::move(new_xml));

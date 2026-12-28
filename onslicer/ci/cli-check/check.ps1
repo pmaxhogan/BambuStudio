@@ -257,7 +257,7 @@ function RealProjects {
     $codes = @{}; $errors = @{}; $trouble = @{}; $changedFiles = 0; $wrongHash = 0; $open = 0; $slowest = 0.0; $left = 0
     $tempDirs = @("--temp-dir", $realTemp)   # where running apps keep their open projects, see OpenProjects.cpp
     if ($env:APPDATA) { $tempDirs += @("--temp-dir", (Join-Path $env:APPDATA "BambuStudio\tmp")) }
-    $known = "cannot open the archive", "the archive has no entry", "cannot read the entry", "cannot unpack the entry", "not a 3mf file", "not a Bambu Studio project", "not in millimeters", "invalid XML", "cannot read", "a part has no mesh", "names an object that does not exist", "nested too deeply"
+    $known = "cannot open the archive", "the archive has no entry", "cannot read the entry", "cannot unpack the entry", "not a 3mf file", "not a Bambu Studio project", "not in millimeters", "invalid XML", "cannot read", "a part has no mesh", "names an object that does not exist", "nested too deeply", "the project data", "project data together", "too many"
     foreach ($f in $chosen) {
         # An error message of .NET has the name of the file in it, so only its type is counted.
         try {

@@ -239,6 +239,37 @@ TEST_CASE("Files that would use up the memory are refused", "[onslicer][safety]"
         });
         CHECK_THROWS_WITH(Project(project), Catch::Contains("too many components"));
     }
+    SECTION("many objects that share the same components")
+    {
+        // Each object has 90300 places, which is within the limit. All of them together are not.
+        edit(project, "3D/3dmodel.model", [](std::string &text) {
+            const size_t end = text.find("</resources>"), items = text.find("</build>");
+            REQUIRE((end != std::string::npos && items != std::string::npos));
+            const auto uses = [](const std::string &of, int count) {
+                std::string out;
+                for (int i = 0; i < count; ++i)
+                    out += "<component " + of + "/>";
+                return "<components>" + out + "</components></object>";
+            };
+            std::string objects = "<object id=\"9001\">" + uses("p:path=\"/3D/Objects/a.model\" objectid=\"1\"", 300) + "<object id=\"9002\">" + uses("objectid=\"9001\"", 300), build;
+            for (int i = 0; i < 10; ++i) {
+                objects += "<object id=\"" + std::to_string(9100 + i) + "\">" + uses("objectid=\"9002\"", 1);
+                build += "<item objectid=\"" + std::to_string(9100 + i) + "\"/>";
+            }
+            text.insert(items, build);
+            text.insert(end, objects);
+        });
+        CHECK_THROWS_WITH(Project(project), Catch::Contains("too many components"));
+    }
+    SECTION("a component with a very long path")
+    {
+        edit(project, "3D/3dmodel.model", [](std::string &text) {
+            const size_t at = text.find("<components>");
+            REQUIRE(at != std::string::npos);
+            text.insert(at + 12, "<component p:path=\"/3D/" + std::string(100000, 'x') + ".model\" objectid=\"1\"/>");
+        });
+        CHECK_THROWS_WITH(Project(project), Catch::Contains("path") && Catch::Contains("too long"));
+    }
     SECTION("an entry that says that it is much larger than it can be")
     {
         std::string  bytes = read_file(project);
