@@ -2,10 +2,13 @@
 #include "recut_utils.hpp"
 
 #include "libslic3r/onslicer/RecutReload.hpp"
+#include "libslic3r/onslicer/RecutRemember.hpp"
 #include "libslic3r/onslicer/RecutStore.hpp"
 #include "libslic3r/Utils.hpp"
 
 #include <boost/filesystem.hpp>
+
+#include <cstdio>
 
 using namespace RecutTest;
 namespace CR = Slic3r::Recut;
@@ -422,6 +425,41 @@ TEST_CASE("What happens when the bodies change", "[recut][split][bodies]")
         REQUIRE(s.apply(plan).ok);
         CHECK(s.object->volumes.size() == 3);
     }
+}
+
+TEST_CASE("Each body of a split is measured once for each version", "[recut][split][count]")
+{
+    constexpr int Bodies = 24;
+    // `gone`: that many of the first ones are left out.
+    const auto file = [](double z, int gone) {
+        indexed_triangle_set out;
+        for (int i = gone; i < Bodies; ++i)
+            its_merge(out, box({ 20. * i, 0., 0. }, { 20. * i + 5. + 0.3 * i, 10. + 0.2 * i, z + 0.4 * i }));
+        return out;
+    };
+    Split s(file(10., 0));
+    REQUIRE(s.parts.size() == Bodies);
+    size_t     marks = CR::marks_made(), apart = CR::taken_apart();
+    const auto count = [&](const char *what) {
+        const std::pair<size_t, size_t> out { CR::marks_made() - marks, CR::taken_apart() - apart };
+        std::printf("%d bodies, %s: %zu measured, %zu times taken apart\n", Bodies, what, out.first, out.second);
+        marks = CR::marks_made();
+        apart = CR::taken_apart();
+        return out;
+    };
+    const CR::RefreshPlan less = s.plan(file(11., 8));
+    CHECK(count("8 of them leave") == std::make_pair(size_t(Bodies + Bodies - 8), size_t(2)));
+    REQUIRE(s.apply(less).ok);
+    count("applied");
+    // All eight were there in the same version, which is taken apart once.
+    const CR::RefreshPlan back = s.plan(file(12., 0));
+    CHECK(count("they are back") == std::make_pair(size_t(Bodies - 8 + Bodies + Bodies), size_t(3)));
+    CHECK(!back.has(Reason::BodyAdded));
+    REQUIRE(s.apply(back).ok);
+    std::vector<indexed_triangle_set> want;
+    for (int i = 0; i < Bodies; ++i)
+        want.push_back(box({ 20. * i, 0., 0. }, { 20. * i + 5. + 0.3 * i, 10. + 0.2 * i, 12. + 0.4 * i }));
+    check_places(*s.object, want);
 }
 
 TEST_CASE("One body is gone and another one is new: is it the same part?", "[recut][split][replaced]")

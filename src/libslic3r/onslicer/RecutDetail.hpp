@@ -144,6 +144,8 @@ public:
     const indexed_triangle_set *             mesh(OutputId id);
     // The bodies and voids that went into a split.
     const std::vector<indexed_triangle_set> &shells(int split);
+    // Of each of them.
+    const std::vector<BodyMark> &            marks(int split);
     // Indices of shells().
     const std::vector<int> &                 chosen(OutputId id);
     void                                     choose(OutputId id, std::vector<int> shells) { m_chosen[id] = std::move(shells); }
@@ -154,6 +156,7 @@ private:
     double                                             m_snap;
     std::map<OutputId, std::optional<indexed_triangle_set>> m_meshes;
     std::map<int, std::vector<indexed_triangle_set>>   m_shells;
+    std::map<int, std::vector<BodyMark>>               m_marks;
     std::map<OutputId, std::vector<int>>               m_chosen;
 };
 // A name that the program made for a piece of `whole`, see RecutLinks.cpp.

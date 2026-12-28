@@ -1,6 +1,7 @@
 // Parts that were split into their bodies: which body is which, and recording a split.
 #include "Random.hpp"
 #include "RecutDetail.hpp"
+#include "RecutRemember.hpp"
 
 #include "../Geometry.hpp"
 
@@ -60,6 +61,7 @@ const std::vector<indexed_triangle_set> &Pieces::shells(int split)
     const indexed_triangle_set *      parent = in.op < 0 ? &m_placed : mesh({ in.op, in.output });
     std::vector<indexed_triangle_set> out;
     if (parent) {
+        count_taken_apart();
         indexed_triangle_set in_out = *parent;
         if (const Transform3d t = m_journal.ops[split].I0 * in.X; t.matrix() != Transform3d::Identity().matrix()) {
             its_transform(in_out, t);
@@ -69,6 +71,17 @@ const std::vector<indexed_triangle_set> &Pieces::shells(int split)
         out = split_shells(normalized(std::move(in_out)));
     }
     return m_shells[split] = std::move(out);
+}
+
+const std::vector<BodyMark> &Pieces::marks(int split)
+{
+    if (const auto it = m_marks.find(split); it != m_marks.end())
+        return it->second;
+    std::vector<BodyMark> out;
+    for (const indexed_triangle_set &shell : shells(split))
+        out.push_back(mark_of(shell));
+    count_marks(out.size());
+    return m_marks[split] = std::move(out);
 }
 
 const std::vector<int> &Pieces::chosen(OutputId id)
@@ -89,7 +102,7 @@ const std::vector<int> &Pieces::chosen(OutputId id)
             struct Fit { int shell; double center, form; };
             std::vector<Fit> fits;
             for (size_t i = 0; i < all.size(); ++i) {
-                const BodyMark n = mark_of(all[i]);
+                const BodyMark &n = marks(id.first)[i];
                 // The same mesh gives the same bodies, apart from rounding.
                 if (const double d = (n.center - m.center).norm(); d < 0.02 && (n.area < 0.) == (m.area < 0.) && close_rel(n.area, m.area, 1e-3) && std::find(out.begin(), out.end(), int(i)) == out.end())
                     fits.push_back({ int(i), d, m.form ? std::abs(*n.form - *m.form) : 0. });

@@ -26,6 +26,12 @@ static std::atomic<size_t> s_used_up { 0 };
 void   count_used_up() { ++s_used_up; }
 size_t used_up_made() { return s_used_up; }
 
+static std::atomic<size_t> s_taken_apart { 0 }, s_marks { 0 };
+void   count_taken_apart() { ++s_taken_apart; }
+size_t taken_apart() { return s_taken_apart; }
+void   count_marks(size_t bodies) { s_marks += bodies; }
+size_t marks_made() { return s_marks; }
+
 static std::atomic<size_t> s_links_read { 0 };
 void   count_links_read() { ++s_links_read; }
 size_t links_read() { return s_links_read; }

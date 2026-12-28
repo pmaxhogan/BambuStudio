@@ -677,18 +677,27 @@ void Planner::plan_splits(const SolidPlan &solid, int version, Pieces &old, Piec
         // Bodies that were gone for a while and are back. All at once, as one of them can suit several parts.
         std::vector<indexed_triangle_set> lost, fresh;
         std::vector<int>                  lost_of, index;
+        std::map<int, std::vector<int>>   gone_since; // by the last version that had them
         for (int o = 0; o < n; ++o)
             if (gen_at(o).gone && first[size_t(o)] == o) {
                 const std::vector<Generation> &gens = op.outputs[size_t(o)].gens;
                 const auto                     last = std::find_if(gens.rbegin(), gens.rend(), [](const Generation &g) { return !g.gone; });
                 if (last == gens.rend() || !mesh_of(journal.solids[solid.solid].versions[last->version]))
                     continue;
-                const SolidVersion &v = journal.solids[solid.solid].versions[last->version];
-                Pieces              past(journal, translated(*mesh_of(v), -v.follow), last->version, options.plane_snap);
-                for (int i : past.chosen({ s, o })) {
-                    lost.push_back(past.shells(s)[size_t(i)]);
-                    lost_of.push_back(o);
-                }
+                gone_since[last->version].push_back(o);
+            }
+        std::map<int, std::vector<indexed_triangle_set>> lost_by; // by output
+        for (const auto &[since, outputs] : gone_since) {
+            const SolidVersion &v = journal.solids[solid.solid].versions[since];
+            Pieces              past(journal, translated(*mesh_of(v), -v.follow), since, options.plane_snap);
+            for (int o : outputs)
+                for (int i : past.chosen({ s, o }))
+                    lost_by[o].push_back(past.shells(s)[size_t(i)]);
+        }
+        for (auto &[o, bodies] : lost_by)
+            for (indexed_triangle_set &body : bodies) {
+                lost.push_back(std::move(body));
+                lost_of.push_back(o);
             }
         for (size_t j = 0; j < is.size() && !lost.empty(); ++j)
             if (!taken[j]) {
@@ -834,7 +843,7 @@ void Planner::plan_splits(const SolidPlan &solid, int version, Pieces &old, Piec
             p.gen.all  = gen.all;
             p.gen.gone = m.empty();
             for (int j : m)
-                p.gen.bodies.push_back(mark_of(is[size_t(j)]));
+                p.gen.bodies.push_back(now.marks(s)[size_t(j)]);
             if (const indexed_triangle_set *mesh = now.mesh({ s, o })) {
                 p.gen.c  = used_bounding_box(*mesh).center();
                 p.gen.fp = fingerprint(translated(*mesh, -p.gen.c));
@@ -881,9 +890,9 @@ void Planner::plan_splits(const SolidPlan &solid, int version, Pieces &old, Piec
             NewBody b;
             b.op     = s;
             b.mesh   = is[size_t(j)];
-            b.bodies = { mark_of(b.mesh) };
+            b.bodies = { now.marks(s)[size_t(j)] };
             for (int k : voids_of[j]) {
-                b.bodies.push_back(mark_of(is[size_t(k)]));
+                b.bodies.push_back(now.marks(s)[size_t(k)]);
                 its_merge(b.mesh, is[size_t(k)]);
             }
             if (most != next_to.end()) {

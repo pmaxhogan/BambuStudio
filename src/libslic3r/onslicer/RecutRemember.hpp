@@ -29,6 +29,11 @@ size_t looked_at();
 // How often used_up() went through a record. For tests.
 void   count_used_up();
 size_t used_up_made();
+// How often the pieces of a version were taken apart for a split, and how many of these bodies were measured. For tests.
+void   count_taken_apart();
+size_t taken_apart();
+void   count_marks(size_t bodies);
+size_t marks_made();
 // How often link data was read from its text. For tests.
 void   count_links_read();
 size_t links_read();
