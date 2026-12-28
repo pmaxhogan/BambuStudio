@@ -1,6 +1,7 @@
 # The updater without a GUI: manifest, download from a server in the test, unpacking, and the exchange of the app folder.
 include(${CMAKE_SOURCE_DIR}/onslicer/update/sources.cmake)
 add_executable(onslicer_update_tests main.cpp test_background.cpp test_manifest.cpp test_download.cpp test_install.cpp test_swap.cpp ${ONSLICER_UPDATE_SOURCES} ${ONSLICER_SWAP_SOURCES})
+target_sources(onslicer_update_tests PRIVATE test_prepare.cpp)
 target_link_libraries(onslicer_update_tests test_common boost_libs libcurl OpenSSL::SSL OpenSSL::Crypto)
 target_include_directories(onslicer_update_tests PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
 # Swaps are tried with the real helper program and a small program in the place of the app.
