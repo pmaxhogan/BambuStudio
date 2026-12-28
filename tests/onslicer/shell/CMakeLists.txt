@@ -34,9 +34,9 @@ set_tests_properties(onslicer_new_program PROPERTIES SKIP_REGULAR_EXPRESSION "Le
 if (WIN32)
     # By itself, because ctest does not show the warnings of a test that passed: "Skipped" says that no picker was checked.
     add_test(NAME onslicer_file_picker COMMAND onslicer_shell_tests "[github]" -w NoTests)
-    # The test closes the picker after about 10 s, but only while the picker handles messages. Without TIMEOUT it could
-    # wait for 20 minutes.
-    set_tests_properties(onslicer_file_picker PROPERTIES SKIP_REGULAR_EXPRESSION "Left out:;Not checked:" TIMEOUT 60)
+    # The test closes the picker after 60 s, but only while the picker handles messages. Without TIMEOUT only the general
+    # limit of the ctest call would end it.
+    set_tests_properties(onslicer_file_picker PROPERTIES SKIP_REGULAR_EXPRESSION "Left out:;Not checked:" TIMEOUT 120)
 endif ()
 add_test(NAME onslicer_one_icon COMMAND ${CMAKE_COMMAND} "-DSOURCE=${CMAKE_SOURCE_DIR}" -P "${CMAKE_CURRENT_SOURCE_DIR}/one_icon.cmake")
 # Visual Studio finds its own program.
