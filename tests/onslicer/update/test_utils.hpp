@@ -1,6 +1,8 @@
 #ifndef onslicer_update_test_utils_hpp_
 #define onslicer_update_test_utils_hpp_
 
+#include <catch2/catch.hpp>
+
 #include "stand_ins.hpp"
 
 #include "onslicer/process/Process.hpp"
@@ -13,6 +15,7 @@
 #include <iterator>
 #include <random>
 #include <string>
+#include <system_error>
 
 struct TempFolder
 {
@@ -53,6 +56,32 @@ template<class What> bool comes_true(What &&what, double seconds = 20.)
         Slic3r::Onslicer::sleep_seconds(0.02);
     }
     return true;
+}
+
+// Another program can have a file of a new folder open for a moment, for example a virus scanner. Windows does not move the
+// folder then. A test tries again for so long, and elsewhere not at all.
+#ifdef _WIN32
+const double HELD_SECONDS = 20.;
+inline bool  is_held(const std::error_code &ec) { return ec.value() == ERROR_SHARING_VIOLATION || ec.value() == ERROR_ACCESS_DENIED; }
+#else
+const double HELD_SECONDS = 0.;
+inline bool  is_held(const std::error_code &) { return false; }
+#endif
+
+// One rename for the test, however many tries it takes. Any other error is handed on at once. Not for folders that the test
+// itself holds.
+inline void rename_when_free(const std::filesystem::path &from, const std::filesystem::path &to, std::error_code &ec)
+{
+    if (!comes_true([&] { std::filesystem::rename(from, to, ec); return !is_held(ec); }, HELD_SECONDS))
+        FAIL_CHECK("for " << HELD_SECONDS << " seconds this could not be moved, " << Slic3r::Onslicer::path_to_utf8(from) << ", " << ec.message());
+}
+
+inline void rename_when_free(const std::filesystem::path &from, const std::filesystem::path &to)
+{
+    std::error_code ec;
+    rename_when_free(from, to, ec);
+    INFO(Slic3r::Onslicer::path_to_utf8(from) << ", " << ec.message());
+    REQUIRE_FALSE(ec);
 }
 
 inline std::string random_text(size_t size)

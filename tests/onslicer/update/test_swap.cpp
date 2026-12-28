@@ -76,7 +76,8 @@ struct LockedRename
             until = now() + seconds;
         }
         if (now() > until || (over && over())) locks.clear();
-        fs::rename(from, to, ec);
+        if (locks.empty()) rename_when_free(from, to, ec);
+        else fs::rename(from, to, ec);
         if (!locks.empty() && ec) ++refused;
     }
 };
@@ -260,15 +261,15 @@ void follow(const std::string &text, const fs::path &away)
         if (starts(step, "Move the folder from above into the folder ")) {
             const fs::path to = quoted(step, 0) / folder.filename();
             REQUIRE_FALSE(fs::exists(to));
-            fs::rename(folder, to);
+            rename_when_free(folder, to);
             folder = to;
         } else if (starts(step, "Rename it to ")) {
             const fs::path to = folder.parent_path() / quoted(step, 0);
             REQUIRE_FALSE(fs::exists(to));
-            fs::rename(folder, to);
+            rename_when_free(folder, to);
         } else if (starts(step, "Move \"")) {
             fs::create_directories(away);
-            fs::rename(quoted(step, 1) / quoted(step, 0), away / quoted(step, 0));
+            rename_when_free(quoted(step, 1) / quoted(step, 0), away / quoted(step, 0));
         } else {
             FAIL("a step that this test does not know: " << line);
         }
@@ -276,7 +277,7 @@ void follow(const std::string &text, const fs::path &away)
     CHECK(steps > 0);
 }
 
-const Rename PLAIN = [](const fs::path &from, const fs::path &to, std::error_code &ec) { fs::rename(from, to, ec); };
+const Rename PLAIN = [](const fs::path &from, const fs::path &to, std::error_code &ec) { rename_when_free(from, to, ec); };
 
 } // namespace
 
@@ -288,7 +289,8 @@ TEST_CASE("Two folders change places, or nothing changes", "[update][swap]")
         write_file(temp.path / "App" / "who", "old");
         write_file(temp.path / "state" / "new" / "Other name" / "who", "new");
         const fs::path fresh = temp.path / "state" / "new" / "Other name";
-        REQUIRE(swap_folders(temp.path / "App", fresh, error, 1., rename));
+        // Its own first rename has one try, and run_swap() makes the call again.
+        REQUIRE(comes_true([&] { return swap_folders(temp.path / "App", fresh, error, 1., rename); }, rename ? 0. : HELD_SECONDS));
         CHECK(read_file(temp.path / "App" / "who") == "new");
         CHECK(read_file(fresh / "who") == "old");
         CHECK(files_in(fresh.parent_path()) == 1);
@@ -305,7 +307,7 @@ TEST_CASE("An exchange that stopped half done is finished", "[update][swap]")
     SECTION("before the second rename: there is no app")
     {
         Apps apps("");
-        fs::rename(apps.app, apps.aside);
+        rename_when_free(apps.app, apps.aside);
         REQUIRE(swap_folders(apps.app, apps.fresh, error, 1., PLAIN));
         CHECK(apps.installed() == "new");
         CHECK(read_file(apps.fresh / "who") == "old");
@@ -313,7 +315,7 @@ TEST_CASE("An exchange that stopped half done is finished", "[update][swap]")
     SECTION("the same, and the new version is gone: the old one returns")
     {
         Apps apps("");
-        fs::rename(apps.app, apps.aside);
+        rename_when_free(apps.app, apps.aside);
         fs::remove_all(apps.fresh);
         CHECK_FALSE(swap_folders(apps.app, apps.fresh, error, 1., PLAIN));
         CHECK(apps.installed() == "old");
@@ -321,8 +323,8 @@ TEST_CASE("An exchange that stopped half done is finished", "[update][swap]")
     SECTION("before the third rename: the way back works")
     {
         Apps apps("");
-        fs::rename(apps.app, apps.aside);
-        fs::rename(apps.fresh, apps.app);
+        rename_when_free(apps.app, apps.aside);
+        rename_when_free(apps.fresh, apps.app);
         REQUIRE(swap_folders(apps.app, apps.fresh, error, 1., PLAIN));
         CHECK(apps.installed() == "old");
         CHECK(read_file(apps.fresh / "who") == "new");
@@ -341,7 +343,7 @@ TEST_CASE("While there is no app in its place, a text beside it says where the o
     int          calls = 0;
     const Rename dies  = [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
         if (++calls == 2) throw Killed();
-        fs::rename(from, to, ec);
+        rename_when_free(from, to, ec);
     };
     std::string error;
     CHECK_THROWS_AS(swap_folders(place, fresh, error, 0., dies), Killed);
@@ -500,7 +502,7 @@ TEST_CASE("While the version from before is put back, the text names that one", 
     int          calls = 0;
     const Rename dies  = [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
         if (++calls == 2) throw Killed();
-        fs::rename(from, to, ec);
+        rename_when_free(from, to, ec);
     };
     CHECK_THROWS_AS(swap_folders(apps.app, apps.fresh, error, 0., dies, Exchange::Back), Killed);
     REQUIRE_FALSE(fs::exists(apps.app));
@@ -616,7 +618,7 @@ TEST_CASE("The text beside the app cannot be written: the update goes on, and th
     int          calls  = 0;
     const Rename rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) { // the first two tries do not work
         if (++calls <= 2) ec = std::make_error_code(std::errc::permission_denied);
-        else fs::rename(from, to, ec);
+        else rename_when_free(from, to, ec);
     };
     apps.plan.rename = rename;
     apps.plan.pid    = apps.quitting("0.1");
@@ -640,7 +642,7 @@ TEST_CASE("The text beside the app is written at the second try: nothing about i
             ec = std::make_error_code(std::errc::permission_denied);
         } else {
             if (calls == 2) CHECK(fs::is_regular_file(apps.note));
-            fs::rename(from, to, ec);
+            rename_when_free(from, to, ec);
         }
     };
     apps.plan.pid = apps.quitting("0.1");
@@ -716,7 +718,7 @@ TEST_CASE("The message names the text beside the app only when the steps are in 
     }
     apps.plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
         if (++calls > 3) ec = std::make_error_code(std::errc::permission_denied); // from the way back on
-        else fs::rename(from, to, ec);
+        else rename_when_free(from, to, ec);
     };
     std::string text; // while the message is open
     apps.plan.tell         = [&](const std::string &told) { if (beside != Folder) text = read_file(apps.note); apps.told.push_back(told); return true; };
@@ -1026,14 +1028,14 @@ TEST_CASE("Something unexpected at any step of the exchange leaves an app in its
         Trouble trouble{ at, on };
         apps.plan.pid          = ended;
         apps.plan.way_back     = way_back;
-        apps.plan.lock_timeout = 0.;
+        apps.plan.lock_timeout = plain ? 0. : HELD_SECONDS; // without a rename of the test only run_swap() can try again
         apps.step              = [&] { trouble.step(apps); };
         if (plain)
             apps.plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
                 if (trouble.happened()) ++trouble.renames_after;
                 trouble.step(apps);
                 if (locked && !fs::exists(apps.app)) ec = std::make_error_code(std::errc::permission_denied);
-                else fs::rename(from, to, ec);
+                else rename_when_free(from, to, ec);
                 trouble.step(apps);
             };
         bool done = false;
@@ -1105,7 +1107,7 @@ TEST_CASE("An exchange says why the other version did not get its usual name bac
     CHECK(swap_folders(app, fresh, problem, 0., [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
         if (++calls == 3 && kind == 2) throw std::runtime_error("trouble");
         if (calls == 3 && kind == 1) ec = std::make_error_code(std::errc::permission_denied);
-        else fs::rename(from, to, ec);
+        else rename_when_free(from, to, ec);
     }, Exchange::Update, &facts));
     CHECK(read_file(app / "who") == "new");
     CHECK(read_file((kind == 0 ? fresh : aside) / "who") == "old");
@@ -1120,7 +1122,7 @@ TEST_CASE("The new version does not come up, and the old one is still in the fol
     apps.plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
         // The third one gives the old version its usual name. Then come the three of the way back.
         if (++calls == 3) ec = std::make_error_code(std::errc::permission_denied);
-        else fs::rename(from, to, ec);
+        else rename_when_free(from, to, ec);
         if (calls == throws_in) throw std::runtime_error("trouble");
     };
     apps.plan.lock_timeout = 0.;
@@ -1199,7 +1201,7 @@ TEST_CASE("A message that was not shown is not taken for one that was", "[update
     apps.plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
         // Nothing can be moved, from the way back on or from the middle of the first exchange on.
         if (++calls > (there ? 3 : 1)) ec = std::make_error_code(std::errc::permission_denied);
-        else fs::rename(from, to, ec);
+        else rename_when_free(from, to, ec);
     };
     apps.plan.lock_timeout = 0.;
     apps.plan.pid          = apps.quitting("0.1");
@@ -1253,7 +1255,7 @@ TEST_CASE("When the message cannot be shown at all, a text stays beside the app 
     apps.plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
         // The third one gives the old version its usual name. After it, nothing can be moved.
         if (++calls > (stands_aside ? 2 : 3)) ec = std::make_error_code(std::errc::permission_denied);
-        else fs::rename(from, to, ec);
+        else rename_when_free(from, to, ec);
     };
     apps.plan.tell         = [](const std::string &) { return false; };
     apps.plan.lock_timeout = 0.;
@@ -1283,7 +1285,7 @@ TEST_CASE("The message was not shown, and then a version is back in its place: n
     bool trouble = false;
     apps.plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
         if (++calls > 1 && !trouble) ec = std::make_error_code(std::errc::permission_denied);
-        else fs::rename(from, to, ec);
+        else rename_when_free(from, to, ec);
     };
     apps.plan.tell = [&](const std::string &) { trouble = true; return false; };
     bool thrown = false;
