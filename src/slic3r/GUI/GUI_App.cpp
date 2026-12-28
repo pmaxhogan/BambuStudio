@@ -2928,7 +2928,7 @@ void GUI_App::init_http_extra_header()
 void GUI_App::update_http_extra_header()
 {
     std::map<std::string, std::string> extra_headers = get_extra_header();
-    Slic3r::Http::set_extra_headers(extra_headers);
+    Slic3r::Http::set_extra_headers(Onslicer::own_request_headers(extra_headers)); // fork code
     if (m_agent)
         m_agent->set_extra_http_header(extra_headers);
 }
@@ -3778,7 +3778,7 @@ bool GUI_App::on_init_inner()
 
 
     std::map<std::string, std::string> extra_headers = get_extra_header();
-    Slic3r::Http::set_extra_headers(extra_headers);
+    Slic3r::Http::set_extra_headers(Onslicer::own_request_headers(extra_headers)); // fork code
 
     {
         PERF_TRACE("startup.init_network");

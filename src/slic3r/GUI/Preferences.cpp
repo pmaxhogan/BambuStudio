@@ -1,5 +1,6 @@
 #include "Preferences.hpp"
 #include "OptionsGroup.hpp"
+#include "onslicer/ClientName.hpp" // fork code
 #include "onslicer/HandoffActions.hpp" // fork code
 #include "onslicer/Shell.hpp" // fork code
 #include "GUI_App.hpp"
@@ -1549,6 +1550,7 @@ wxWindow *PreferencesDialog::create_general_tab()
     sizer->Add(create_item_title("Onslicer", scrolled, ""), wxSizerFlags().Expand().Border(wxTOP, FromDIP(24))); // fork code
     sizer->Add(wrap_option_row(scrolled, Onslicer::create_target_row(scrolled, Onslicer::update_send_label)), flags); // fork code
     sizer->Add(wrap_option_row(scrolled, Onslicer::create_sharing_row(scrolled)), flags); // fork code
+    sizer->Add(wrap_option_row(scrolled, Onslicer::create_client_name_rows(scrolled)), flags); // fork code
     scrolled->FitInside();
     return scrolled;
 }

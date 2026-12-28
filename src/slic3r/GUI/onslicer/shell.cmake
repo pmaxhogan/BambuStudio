@@ -1,6 +1,7 @@
 # Fork shell: identity, settings folder, Onshape tab. The GUI-free part is the library onslicer/shell, which
 # onslicer/shell/identity.cmake links to libslic3r_gui.
 list(APPEND SLIC3R_GUI_SOURCES
+    GUI/onslicer/ClientName.cpp
     GUI/onslicer/ClientName.hpp
     GUI/onslicer/OnshapePanel.cpp
     GUI/onslicer/OnshapePanel.hpp
