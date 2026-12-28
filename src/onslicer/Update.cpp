@@ -2070,29 +2070,26 @@ private:
     // theirs under its own name, which no link knows.
     void remove_old_sources(const LinkData &links)
     {
-        const auto is_needed = [&](const std::string &entry) {
-            const auto same = [&entry](const std::string &other) { return boost::algorithm::iequals(entry, other); };
-            for (int i = 0; i < links.count(); ++i)
-                if (same(links.source_entry(i)))
-                    return true;
-            for (const auto &added : m_zip.add)
-                if (same(added.first))
-                    return true;
-            for (const auto &given : m_options.extras.auxiliaries)
-                if (same("Auxiliaries/" + given.first))
-                    return true;
-            const std::string file = entry.substr(SourcesFolder.size());
-            for (const RecordedPiece &piece : m_record.pieces)
-                if (boost::algorithm::iequals(piece.file, file) && links.find_key(piece.file) < 0)
-                    return true;
-            for (const Object &o : m_project.objects())
-                for (const Part &part : o.parts)
-                    if (is_source_of(file, part) && links.find(part) < 0)
-                        return true;
-            return false;
-        };
+        std::set<std::string> needed; // in lower case
+        const auto            need = [&needed](const std::string &entry) { needed.insert(boost::algorithm::to_lower_copy(entry)); };
+        for (int i = 0; i < links.count(); ++i)
+            need(links.source_entry(i));
+        for (const auto &added : m_zip.add)
+            need(added.first);
+        for (const auto &given : m_options.extras.auxiliaries)
+            need("Auxiliaries/" + given.first);
+        for (const RecordedPiece &piece : m_record.pieces)
+            if (links.find_key(piece.file) < 0)
+                need(SourcesFolder + piece.file);
+        for (const Object &o : m_project.objects())
+            for (const Part &part : o.parts)
+                if (links.find(part) < 0) { // see is_source_of()
+                    need(SourcesFolder + part.name);
+                    if (const Setting *source = part.setting("source_file"))
+                        need(SourcesFolder + source->value);
+                }
         for (const std::string &entry : m_project.zip().names())
-            if (entry.size() > SourcesFolder.size() && boost::algorithm::istarts_with(entry, SourcesFolder) && entry.back() != '/' && !is_needed(entry))
+            if (entry.size() > SourcesFolder.size() && boost::algorithm::istarts_with(entry, SourcesFolder) && entry.back() != '/' && !needed.count(boost::algorithm::to_lower_copy(entry)))
                 m_zip.remove.push_back(entry);
     }
 
@@ -2110,13 +2107,8 @@ private:
     // As it is spelled in the archive.
     std::string real_name(const std::string &name) const
     {
-        const auto &names = m_project.zip().names();
-        if (std::find(names.begin(), names.end(), name) != names.end())
-            return name;
-        for (const std::string &n : names)
-            if (boost::algorithm::iequals(n, name))
-                return n;
-        return name;
+        const int entry = m_project.zip().find(name);
+        return entry < 0 ? name : m_project.zip().names()[size_t(entry)];
     }
 
     void remove_gcode(const std::set<int> &plates)

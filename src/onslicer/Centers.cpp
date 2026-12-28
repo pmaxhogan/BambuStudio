@@ -34,20 +34,20 @@ std::optional<EmbeddedSource> embedded_source_file(const Project &project, const
 {
     if (const std::string linked = links.source_entry(links.find_file(file_name)); !linked.empty() && project.zip().has(linked))
         return read_embedded(project, linked);
-    for (const std::string &entry : project.zip().names())
-        if (boost::algorithm::iequals(entry, SourcesFolder + file_name))
-            return read_embedded(project, entry);
-    return {};
+    const int entry = project.zip().find_any_case(SourcesFolder + file_name);
+    return entry < 0 ? std::nullopt : std::optional<EmbeddedSource>(read_embedded(project, project.zip().names()[size_t(entry)]));
 }
 
 std::optional<EmbeddedSource> embedded_source(const Project &project, const LinkData &links, const Part &part)
 {
     if (const std::string linked = links.source_entry(links.find(part)); !linked.empty() && project.zip().has(linked))
         return read_embedded(project, linked);
-    for (const std::string &entry : project.zip().names())
-        if (entry.size() > SourcesFolder.size() && entry.compare(0, SourcesFolder.size(), SourcesFolder) == 0 && is_source_of(entry.substr(SourcesFolder.size()), part))
-            return read_embedded(project, entry);
-    return {};
+    const auto     find   = [&project](const std::string &name) { return name.empty() ? -1 : project.zip().find_any_case(SourcesFolder + name); };
+    const Setting *source = part.setting("source_file"); // see is_source_of()
+    int            entry  = find(part.name);
+    if (const int other = source ? find(source->value) : -1; entry < 0 || (other >= 0 && other < entry))
+        entry = other; // the first one in the archive
+    return entry < 0 ? std::nullopt : std::optional<EmbeddedSource>(read_embedded(project, project.zip().names()[size_t(entry)]));
 }
 
 std::optional<Vec3d> center_in_file(const indexed_triangle_set &stored, const SourceMesh &file, const std::optional<Vec3d> &hint, double tolerance)

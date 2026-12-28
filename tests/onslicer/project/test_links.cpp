@@ -618,6 +618,66 @@ TEST_CASE("A part does not look at each link and each guid", "[onslicer][links]"
     }
 }
 
+TEST_CASE("Mesh files that nothing needs any more are found by their names", "[onslicer][links]")
+{
+    // Those that stay: of a link, in another case too, and of parts without a link, by their name or by their source file.
+    const Folder      folder;
+    const std::string Src = "Auxiliaries/Onshape/src/";
+    const auto        cube = block({ 0, 0, 0 }, { 20, 30, 10 });
+    Json              link = make_link("l_a", "a.stl");
+    link["applied"]["src_entry"] = Src + "L_A.stl";
+    std::map<std::string, std::string> files{ { LinkDataEntry, link_data({ link }) } };
+    for (const char *name : { "l_a.stl", "B.stl", "c.stl", "a.stl", "gone.stl", "sub/b.stl" })
+        files[Src + name] = "no mesh";
+    const std::string project = make_project(folder, "p.3mf", { { "o", { { "b.stl", cube }, { "C.STL", cube } }, { place({ 50, 50, 5 }) } } }, files);
+    UpdateOptions     options;
+    options.extras.link_data = link_data({ link, make_link("l_new", "new.stl") });
+    options.dry_run          = true;
+    CHECK(update(project, options)["entries"]["removed"] == Json({ Src + "a.stl", Src + "gone.stl", Src + "sub/b.stl" }));
+}
+
+TEST_CASE("Mesh files that are kept are not compared with each link", "[onslicer][links]")
+{
+    const Folder                       folder;
+    const std::string                  Src = "Auxiliaries/Onshape/src/" + std::string(100, 'n');
+    std::vector<Json>                  links;
+    std::vector<std::string>           names;
+    std::map<std::string, std::string> files;
+    for (int i = 0; i < 2000; ++i) {
+        links.push_back(make_link("l_" + std::to_string(i), "part " + std::to_string(i) + ".stl"));
+        names.push_back(Src + std::to_string(i) + ".stl");
+        links.back()["applied"]["src_entry"] = names.back();
+        files[names.back()]                  = "x";
+    }
+    files[LinkDataEntry]      = link_data(links);
+    const std::string project = make_project(folder, "p.3mf", { { "o", { { "other.stl", block({ 0, 0, 0 }, { 20, 30, 10 }) } }, { place({ 50, 50, 5 }) } } }, files);
+    links.push_back(make_link("l_new", "new.stl"));
+    UpdateOptions options;
+    options.extras.link_data = link_data(links);
+    options.dry_run          = true;
+    const auto seconds = [](const std::function<void()> &work) {
+        const auto began = std::chrono::steady_clock::now();
+        work();
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+    };
+    // Only this comparison, as it was done before, against the whole call.
+    size_t       same = 0;
+    const double each = seconds([&] {
+        for (const std::string &a : names)
+            for (const std::string &b : names)
+                if (boost::algorithm::iequals(a, b)) {
+                    ++same;
+                    break;
+                }
+    });
+    CHECK(same == names.size());
+    double best = each;
+    for (int run = 0; run < 3; ++run)
+        best = std::min(best, seconds([&] { CHECK(update(project, options)["entries"]["removed"].empty()); }));
+    INFO("each with each " << each << " s, the call " << best << " s");
+    CHECK(best < each / 5);
+}
+
 TEST_CASE("The name of a source file is not a link", "[onslicer][links]")
 {
     const Folder      folder;
