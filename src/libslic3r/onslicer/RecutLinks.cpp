@@ -616,8 +616,8 @@ static void set_applied(json &entry, const std::optional<Vec3d> &center, bool ke
 // In two steps: note_source() writes the entry, and store_source() the file, once it is known that the entry can be stored.
 struct Source
 {
-    std::string                path;         // empty: the project has no folder for it
-    std::optional<std::string> bytes;        // nothing: no file belongs there
+    std::string                        path;  // empty: the project has no folder for it
+    std::shared_ptr<const std::string> bytes; // null: no file belongs there
 };
 static Source note_source(json &entry, const std::string &auxiliaries, const std::string &file)
 {
@@ -627,13 +627,11 @@ static Source note_source(json &entry, const std::string &auxiliaries, const std
     Source out;
     if (auxiliaries.empty())
         return out;
-    const std::string       name = std::string(LinkSources) + "/" + text_at(entry, "id") + ".stl";
-    boost::nowide::ifstream in(file, std::ios::binary);
-    out.path = (fs::path(auxiliaries) / name).string();
-    if (in && iends_with(file, ".stl")) {
-        out.bytes            = std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const std::string name = std::string(LinkSources) + "/" + text_at(entry, "id") + ".stl";
+    out.path               = (fs::path(auxiliaries) / name).string();
+    out.bytes              = iends_with(file, ".stl") ? read_bytes(file) : nullptr;
+    if (out.bytes)
         applied["src_entry"] = "Auxiliaries/" + name;
-    }
     return out;
 }
 // False: the file could not be written, and "src_entry" must become null.

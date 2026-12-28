@@ -38,11 +38,11 @@ std::optional<std::string> read_whole(std::istream &from, uintmax_t size)
     return out;
 }
 
-static std::shared_ptr<const std::string> read_bytes(const fs::path &path)
+std::shared_ptr<const std::string> read_bytes(const std::string &path)
 {
     boost::system::error_code  ec;
     const uintmax_t            size = fs::file_size(path, ec);
-    boost::nowide::ifstream    file(path.string(), std::ios::binary);
+    boost::nowide::ifstream    file(path, std::ios::binary);
     std::optional<std::string> bytes = ec || !file ? std::nullopt : read_whole(file, size);
     return bytes ? std::make_shared<const std::string>(std::move(*bytes)) : nullptr;
 }
@@ -198,7 +198,7 @@ std::shared_ptr<const ProjectState> project_state(Model &model)
         if (const auto old = last_stamps.find(name); before && before->files.count(name) != 0 && old != last_stamps.end() && old->second == stamp)
             bytes = before->files.at(name);
         else
-            bytes = read_bytes(in_project(model, name));
+            bytes = read_bytes(in_project(model, name).string());
         if (bytes)
             out->files[name] = std::move(bytes);
         else
@@ -222,7 +222,7 @@ bool restore_project_state(Model &model, const ProjectState *state)
     // First the meshes, so that nothing names one that is not there.
     for (const auto &[name, bytes] : to.files) {
         const fs::path                           path = in_project(model, name);
-        const std::shared_ptr<const std::string> now  = read_bytes(path);
+        const std::shared_ptr<const std::string> now  = read_bytes(path.string());
         if (!now || *now != *bytes)
             ok = write_bytes(path.string(), *bytes) && ok;
     }

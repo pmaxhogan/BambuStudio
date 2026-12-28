@@ -844,6 +844,27 @@ TEST_CASE("A link is stored only when the link data can be read again with it", 
     CHECK(state.without_part.empty());
 }
 
+TEST_CASE("A new mesh file that cannot be read to its end is not kept", "[recut][links][store]")
+{
+    Stored            s;
+    Model &           model  = s.p.project.model;
+    CR::Recipe &      recipe = s.p.project.recipe;
+    const std::string file   = s.write("a", block(44.));
+    const auto        read   = [](const std::string &path) { return CR::read_source(path); };
+    REQUIRE(CR::load_recipe(model, recipe) == CR::LoadStatus::Loaded);
+    s.p.links  = CR::read_link_file(model).value();
+    auto plans = CR::plan_links(model, recipe, s.p.links, { { "l_a", file, "" } }, {}, read, s.aux);
+    REQUIRE(plans.front().result.status == LinkStatus::Updated);
+    // On a Mac and on Linux a folder can be opened like a file, and then there is nothing to read.
+    boost::filesystem::remove(file);
+    boost::filesystem::create_directory(file);
+    std::set<ObjectID> changed;
+    CHECK(CR::apply_links(model, recipe, s.p.links, std::move(plans), changed, s.aux).front().status == LinkStatus::Updated);
+    CHECK(s.p.link(0)["applied"]["src_entry"].is_null());
+    CHECK(s.p.link(0)["applied"]["fp"].is_null());
+    CHECK(s.files(CR::LinkSources) == std::set<std::string> { "l_b.stl" });
+}
+
 TEST_CASE("An update that the link data has no room for says so, and leaves the link as it was", "[recut][links][store]")
 {
     Stored      s;
