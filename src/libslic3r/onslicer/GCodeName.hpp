@@ -31,10 +31,15 @@ inline std::string on_one_line(const std::string &name)
     return out;
 }
 
-// An object name where G-code has it as a value: also without the characters that start a comment, quote or escape.
+// An object name where G-code has it as a value: also without the characters that start a comment, quote or escape, and at
+// most 200 bytes long, because it is written several times for each layer. A character of UTF-8 is never cut in two.
 inline std::string gcode_name(const std::string &name)
 {
     std::string out = on_one_line(name);
+    if (size_t end = 200; out.size() > end) {
+        for (int i = 0; i < 3 && (static_cast<unsigned char>(out[end]) & 0xC0) == 0x80; ++i) --end;
+        out.resize(end);
+    }
     for (char &c : out)
         if (c == ';' || c == '#' || c == '"' || c == '\'' || c == '\\')
             c = '_';

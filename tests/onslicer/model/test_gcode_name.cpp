@@ -40,6 +40,24 @@ TEST_CASE("Characters that start a comment, quote or escape in an object name be
     CHECK(gcode_name("a;b#c\"d'e\\f") == "a_b_c_d_e_f");
 }
 
+TEST_CASE("A long object name is cut at the start of a character", "[gcode_name]")
+{
+    const std::string most(200, 'a');
+    CHECK(gcode_name(most) == most);
+    CHECK(gcode_name(most + "b") == most);
+    CHECK(gcode_name(std::string(1000000, 'a')) == most);
+    // 199 bytes and then a character of two, three and four bytes: no part of it stays.
+    const std::string less(199, 'a');
+    for (const std::string &character : { std::string("\xC3\xB6"), std::string("\xE6\x97\xA5"), std::string("\xF0\x9F\x98\x80") }) {
+        CHECK(gcode_name(less + character) == less);
+        CHECK(gcode_name(less.substr(0, 200 - character.size()) + character + "b") == less.substr(0, 200 - character.size()) + character);
+    }
+    // Bytes that are no text are cut too, and the rest is not empty.
+    CHECK(gcode_name(std::string(300, '\x80')).size() == 197);
+    // The names for custom G-code are not cut.
+    CHECK(on_one_line(std::string(1000, 'a')).size() == 1000);
+}
+
 TEST_CASE("A name on one line keeps everything but the line ends and control characters", "[gcode_name]")
 {
     CHECK(on_one_line("a;b#c\"d'e\\f g") == "a;b#c\"d'e\\f g");
