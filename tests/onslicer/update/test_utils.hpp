@@ -69,10 +69,24 @@ inline bool  is_held(const std::error_code &) { return false; }
 #endif
 
 // One rename for the test, however many tries it takes. Any other error is handed on at once. Not for folders that the test
-// itself holds.
+// itself holds. When one try was not enough, the log has a line that begins with "A rename was refused ".
 inline void rename_when_free(const std::filesystem::path &from, const std::filesystem::path &to, std::error_code &ec)
 {
-    if (!comes_true([&] { std::filesystem::rename(from, to, ec); return !is_held(ec); }, HELD_SECONDS))
+    const auto  begin   = std::chrono::steady_clock::now();
+    int         refused = 0;
+    std::string why;
+    const bool  over    = comes_true([&] {
+        std::filesystem::rename(from, to, ec);
+        if (!is_held(ec)) return true;
+        ++refused;
+        why = ec.message();
+        return false;
+    }, HELD_SECONDS);
+    if (refused > 0) {
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - begin).count();
+        std::cerr << "A rename was refused " << refused << " times in " << double(ms) / 1000 << " s: " << why << std::endl;
+    }
+    if (!over)
         FAIL_CHECK("for " << HELD_SECONDS << " seconds this could not be moved, " << Slic3r::Onslicer::path_to_utf8(from) << ", " << ec.message());
 }
 
