@@ -17,8 +17,9 @@ Afterwards delete %TEMP%\onslicer-cli-check. The script deletes only its own tes
 
 WHAT IT TOUCHES
 It writes only into a new folder %TEMP%\onslicer-check-<8 characters> and deletes it at the end. The temporary files of the program go there too.
-Real projects: only "inspect", which has no way to write a project. The script compares sha256 and the time of the last change of each file before and
-after. Files that are only in the cloud (OneDrive) are left out, because to read them would download them. Linked folders are left out.
+Real projects: only "inspect", which has no way to write a project, and "strip" with --dry-run, which writes nothing. The script compares sha256 and
+the time of the last change of each file before and after. Files that are only in the cloud (OneDrive) are left out, because to read them would
+download them. Linked folders are left out.
 The folder of running apps in %TEMP% is read, to see whether a project is open there. No settings are changed, nothing is installed.
 
 PRIVACY
@@ -52,8 +53,9 @@ INFO at the top Windows build, six runtime DLLs with versions   a runtime DLL "m
 21              exit 6 after the file was closed                anything else
 22              exit 5, project unchanged (made-up open app)    anything else: then an open project would be overwritten
 23              exit 6: the app has crashed or ended            exit 5: then a crash of the app would block updates for good
-24              only exit codes 0 and 1; no file changed        any other code (a crash), a changed file, no project with 0.
-                                                                Exit 1 is fine for files that are not Bambu Studio projects; see the reasons
+24              inspect: exit 0 or 1, strip: 0, 1, 5 or 6;      any other code (a crash), a changed file, no project with 0, or a project
+                                                                that is refused for its data: any exit 1 but those for files that are not
+                                                                Bambu Studio projects or are damaged; see the reasons
 24, 0 read      -                                               "0 found" with "N linked folders left out": OneDrive folders look like links to
                                                                 this script. Then pass a folder that is not in OneDrive
 "not checked"   -                                               a real project could not be read by the script itself (in use, no rights). Not
