@@ -12,7 +12,10 @@
 #include <chrono>
 #include <ctime>
 #include <thread>
-#ifndef _WIN32
+#ifdef _WIN32
+#include <boost/winapi/process.hpp>
+#include <boost/winapi/wait.hpp>
+#else
 #include <csignal>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -778,7 +781,12 @@ TEST_CASE("A run that is ended at any moment leaves the old project or the new o
         boost::process::child child = start();
         std::this_thread::sleep_for(whole * (Tries / 2 + i) / Tries); // most is written in the second half
         std::error_code ec;
+#ifdef _WIN32
+        boost::winapi::TerminateProcess(child.native_handle(), 1); // terminate() closes the handle, and nothing could wait for the end then
+        REQUIRE(boost::winapi::WaitForSingleObject(child.native_handle(), 60000) == boost::winapi::wait_object_0);
+#else
         child.terminate(ec);
+#endif
         child.wait(ec);
         if (sha256(read_file(project)) == old)
             ++ended_before;

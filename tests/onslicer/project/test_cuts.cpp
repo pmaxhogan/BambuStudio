@@ -1351,11 +1351,17 @@ TEST_CASE("The names and the record that the findings of a cut use have the limi
     const Json before = update(project, options);
     INFO(before.dump(1));
     REQUIRE(before["findings"].size() > 0);
-    for (const std::string element : { "<object ", "<part " }) {
+    // The dowel is an object, too, but no finding names it. The objects are in no fixed order in that file.
+    const Project was(project);
+    const auto    piece = std::find_if(was.objects().begin(), was.objects().end(), [](const Object &o) { return o.name == "part.stl_A"; });
+    REQUIRE(piece != was.objects().end());
+    const std::string object = "<object id=\"" + std::to_string(piece->id) + "\"";
+    for (const std::string &element : { object, std::string("<part ") }) {
         INFO(element);
         const Json longest = update(named(element, 1024), options);
+        INFO(longest["findings"].dump(1).substr(0, 4000));
         CHECK(longest["status"] == before["status"]);
-        if (element == "<object ") // that of a part is only said when its object has more of them
+        if (element == object) // that of a part is only said when its object has more of them
             CHECK(longest["findings"].dump().find(std::string(1024, 'x')) != std::string::npos);
         const std::string path = named(element, 1025), what = std::string("the name of ") + (element == "<part " ? "a part" : "an object") + " is too long (1025, the limit is 1024)";
         CHECK_THROWS_WITH(update(path, options), Catch::Contains(what));
