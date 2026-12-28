@@ -555,6 +555,7 @@ TEST_CASE("The next update first gives the version from before its place back", 
         } sleeper;
         REQUIRE(sleeper.process.start({ path_to_utf8(program), "argument" }, error));
         for (int i = 0; i < 300 && read_file(up).empty(); ++i) sleep_seconds(0.1);
+        if (read_file(up).empty()) temp.stays = true;
         REQUIRE_FALSE(read_file(up).empty());
         CHECK_FALSE(prepare());
         CHECK(error == "a program still runs from the folder for updates. If it does not end by itself, restart the computer.");
@@ -568,7 +569,9 @@ TEST_CASE("The next update first gives the version from before its place back", 
         CHECK(error == "a program still runs from the folder for updates. If it does not end by itself, restart the computer.");
         CHECK_FALSE(fs::exists(state / fs::path(HELPER_PLACE).filename()));
         sleeper.process.kill();
-        CHECK(sleeper.process.wait(5.));
+        const bool ended = sleeper.process.wait(5.).has_value();
+        if (!ended) temp.stays = true;
+        CHECK(ended);
     }
 }
 
