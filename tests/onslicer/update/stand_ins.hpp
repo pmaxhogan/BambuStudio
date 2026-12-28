@@ -3,6 +3,7 @@
 
 // For each test that starts a program. The rule: no file of a program is moved or removed before the program has run its
 // first line and has ended, and every wait has a limit. The system may look at the file of a new program before it runs.
+// Not noticed: a program that ended before its first line. It counts as one that ran.
 //
 // TempFolder (test_utils.hpp) holds it at the end of a test. In between the test has to: wait_until_running() before it
 // ends a program or moves its folder. For that, the programs that stand in for the app (test_app.cpp) leave a mark when
@@ -70,11 +71,16 @@ inline bool end_programs_in(const std::filesystem::path &folder)
     return false;
 }
 
-// The helper of the updater. It starts other programs, so it does not outlive its test.
+// The helper of the updater. It starts other programs, so it does not outlive its test. When it has not ended by itself, it
+// may be about to start one that is not in the folder of the test yet, so that nobody sees it. Then the folder stays.
 struct Helper : Slic3r::Onslicer::ChildProcess
 {
+    bool &folder_stays;
+
+    explicit Helper(bool &stays) : folder_stays(stays) {}
     ~Helper()
     {
+        if (!poll()) folder_stays = true;
         kill();
         wait(5.);
     }
