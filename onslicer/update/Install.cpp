@@ -444,6 +444,7 @@ bool settle_update(const fs::path &installed, int own_build)
 
 void drop_update(const fs::path &installed, const fs::path &state)
 {
+    if (is_half_used(state, build_number())) return; // the version from before is in there. settle_update() comes later.
     if (plan_to_go_back(installed, build_number()))
         clear_next(state);
     else
