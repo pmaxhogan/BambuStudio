@@ -72,10 +72,12 @@ An installed version checks the next one, and a later release cannot repair it f
   has quit, that folder is the version that was not installed, until the kept one is put back or, without one, until the
   folder is removed. `old` has the version that was kept before. `old.txt` has the first line of `previous.txt` as it
   was, and in its second line the build that was to be installed: while any other build runs, the update counts as not
-  installed. `tried.txt` in `next` has the time when the check began, and later the time when its programs were seen to
-  have ended. When nobody saw that, the minute begins when the app next looks and nothing runs there. `app.txt` has the
-  name of the app's folder. Another copy of the app next to it does not touch any of this and does not update itself as
-  long as that app is there. Without `app.txt` the folder belongs to whoever asks.
+  installed. `tried.txt` in `next` is one line, `begun <time>` or `ended <time>`, in seconds since 1970. `begun` is
+  written when the check begins, and whenever the app sees that a program still runs there; `ended` when its programs
+  were seen to have ended, and when the app reads that an update was not installed and nothing runs there any more.
+  After `begun` the minute begins when the app next looks and nothing runs there. `app.txt` has the name of the app's
+  folder. Another copy of the app next to it does not touch any of this and does not update itself as long as that app
+  is there. Without `app.txt` the folder belongs to whoever asks.
 - `onslicer-files.txt`, on macOS in Contents/Resources, else next to the program: UTF-8, one path per line, relative to
   the app folder, with `/`. Written by `onslicer-updater --write-file-list <app folder>` as the last step before signing.
   `--check-file-list` compares it with a folder and exits with 1 when a name is missing on either side. Folders named
