@@ -1424,14 +1424,19 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
     for (LinkPlan &plan : plans) {
         LinkResult &r = plan.result;
         if (r.status == LinkStatus::Updated && !is_without_room(plan, size)) {
-            bool ok = true;
+            // An update before this one can have changed one of the parts, when two links have the same.
+            bool ok = std::all_of(plan.swaps.begin(), plan.swaps.end(), [&model](const PartSwap &swap) { return find_volume(model, swap) != nullptr; });
             if (plan.has_refresh && state_of(recipe.journal) != plan.refresh.journal) // another link of this call was updated
                 plan.refresh = plan_refresh(model, recipe, plan.files, plan.options);
-            if (starts)
-                starts(plan);
+            const auto start = [&starts, &plan] {
+                if (starts)
+                    starts(plan);
+            };
             // The pieces first: only they can still fail, and then the link stays as it is.
-            if (plan.has_refresh) {
-                const ApplyResult done = apply_refresh(model, recipe, plan.refresh, plan.options);
+            if (ok && !plan.has_refresh)
+                start();
+            else if (ok) {
+                const ApplyResult done = apply_refresh(model, recipe, plan.refresh, plan.options, start);
                 if ((ok = done.ok))
                     for (const auto &[object, volume] : done.changed)
                         changed.insert(model.objects[object]->id());

@@ -1353,6 +1353,115 @@ TEST_CASE("What is kept free for the updates of one call does not add up", "[rec
     CHECK(CR::is_within_json_limits(s.p.links));
 }
 
+// Where all parts from the object `first` on are, and all their corners, as they are stored.
+static std::vector<double> corners(const Model &model, size_t first = 0)
+{
+    std::vector<double> out;
+    const auto          add = [&out](const Transform3d &t) { out.insert(out.end(), t.data(), t.data() + 16); };
+    for (size_t i = first; i < model.objects.size(); ++i) {
+        for (const ModelInstance *instance : model.objects[i]->instances)
+            add(instance->get_matrix());
+        for (const ModelVolume *volume : model.objects[i]->volumes) {
+            add(volume->get_matrix());
+            for (const stl_vertex &v : volume->mesh().its.vertices)
+                out.insert(out.end(), { v.x(), v.y(), v.z() });
+        }
+    }
+    return out;
+}
+
+TEST_CASE("What the program does right before an update is not done for one that changes nothing", "[recut][links][store]")
+{
+    Stored s;
+    Model &model = s.p.project.model;
+    s.p.cut(model.objects[0], 30.); // both are cut
+    s.store();
+    REQUIRE(CR::load_recipe(model, s.p.project.recipe) == CR::LoadStatus::Loaded);
+    s.p.links  = CR::read_link_file(model).value();
+    auto plans = CR::plan_links(model, s.p.project.recipe, s.p.links, { { "l_b", s.write("b", block(44.)), "" }, { "l_a", s.write("a", block(44.)), "" } }, {}, [](const std::string &path) { return CR::read_source(path); }, s.aux);
+    REQUIRE(plans.size() == 2);
+    REQUIRE(plans[0].has_refresh);
+    REQUIRE(plans[1].has_refresh);
+    // The second one is planned again after the first one. With this file it is a question then.
+    const bool refused = GENERATE(false, true);
+    INFO("refused " << refused);
+    REQUIRE(plans[1].files.size() == 1);
+    if (refused)
+        plans[1].files.begin()->second = CR::translated(block(44.), Vec3d(60., 0., 0.));
+    // How the parts are before the first update, and after it: that one alone, on a copy.
+    const auto before = corners(model), first = [&] {
+        Model              copy(model);
+        CR::Recipe         recipe = s.p.project.recipe;
+        std::string        links  = s.p.links;
+        std::set<ObjectID> ignored;
+        const auto         state = CR::project_state(model);
+        REQUIRE(CR::apply_links(copy, recipe, links, { plans[0] }, ignored, s.aux).front().status == LinkStatus::Updated);
+        REQUIRE(CR::restore_kept_meshes(model, state.get()));
+        return corners(copy);
+    }();
+    const bool other = first != before; // all of these are too long to print
+    REQUIRE(other);
+    std::vector<std::string> started;
+    std::set<ObjectID>       changed;
+    const auto results = CR::apply_links(model, s.p.project.recipe, s.p.links, plans, changed, s.aux, [&](const CR::LinkPlan &plan) {
+        started.push_back(plan.update.link);
+        const bool untouched = corners(model) == (started.size() == 1 ? before : first);
+        CHECK(untouched); // nothing of this update is changed yet
+        CHECK_FALSE(plan.refresh.pieces.empty());
+        for (const CR::PiecePlan &piece : plan.refresh.pieces) // the plan is one for the parts as they are now
+            CHECK(std::any_of(model.objects.begin(), model.objects.end(), [&piece](const ModelObject *o) { return o->id() == piece.object_id; }));
+    });
+    REQUIRE(results.size() == 2);
+    CHECK(results[0].status == LinkStatus::Updated);
+    CHECK(results[1].status == (refused ? LinkStatus::Failed : LinkStatus::Updated));
+    CHECK(started == (refused ? std::vector<std::string> { "l_b" } : std::vector<std::string> { "l_b", "l_a" }));
+    CHECK(changed.size() == (refused ? 2u : 4u));
+    const bool only_first = corners(model) == first;
+    CHECK(only_first == refused);
+}
+
+TEST_CASE("An update whose part an update before it has changed leaves its pieces as they are", "[recut][links][store]")
+{
+    // Two links with the guid of one part. The program makes no such links, but a project can have them.
+    Stored      s;
+    Model &     model = s.p.project.model;
+    json        data  = json::parse(CR::read_link_file(model).value());
+    data["links"][1]["bind"]["guids"].push_back(model.objects[0]->volumes[0]->part_guid());
+    s.p.links = data.dump();
+    REQUIRE(CR::load_recipe(model, s.p.project.recipe) == CR::LoadStatus::Loaded);
+    auto plans = CR::plan_links(model, s.p.project.recipe, s.p.links, { { "l_a", s.write("a", block(44.)), "" }, { "l_b", s.write("b", block(44.)), "" } }, {}, [](const std::string &path) { return CR::read_source(path); }, s.aux);
+    REQUIRE(plans.size() == 2);
+    for (const CR::LinkPlan &plan : plans) {
+        INFO(plan.result.message);
+        REQUIRE(plan.result.status == LinkStatus::Updated);
+        REQUIRE(plan.swaps.size() == 1); // the same part
+    }
+    REQUIRE(plans[1].has_refresh);
+    const auto pieces = [&model] {
+        std::vector<ObjectID> out;
+        for (size_t i = 1; i < model.objects.size(); ++i)
+            out.push_back(model.objects[i]->volumes[0]->id());
+        return out;
+    };
+    const auto         before = pieces();
+    const auto         places = corners(model, 1); // the first object has the part of both links
+    const std::string  record = CR::to_json(s.p.project.recipe.journal);
+    std::set<ObjectID> changed;
+    size_t             started = 0;
+    const auto results = CR::apply_links(model, s.p.project.recipe, s.p.links, plans, changed, s.aux, [&started](const CR::LinkPlan &) { ++started; });
+    REQUIRE(results.size() == 2);
+    CHECK(results[0].status == LinkStatus::Updated);
+    CHECK(results[1].status == LinkStatus::Failed);
+    CHECK(results[1].message == "The part could not be updated.");
+    CHECK(pieces() == before);
+    const bool untouched = corners(model, 1) == places; // too long to print
+    CHECK(untouched);
+    CHECK(changed.size() == 1);
+    CHECK(started == 1);
+    const bool same_record = CR::to_json(s.p.project.recipe.journal) == record; // too long to print
+    CHECK(same_record);
+}
+
 TEST_CASE("A look at all links looks at each part a few times, and not once for each link", "[recut][links][store]")
 {
     // Counted, not timed: once for each link would be 160000 and more.

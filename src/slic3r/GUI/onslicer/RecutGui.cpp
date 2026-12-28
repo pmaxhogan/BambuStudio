@@ -378,9 +378,10 @@ bool apply(Plater &plater, Recut::Recipe &recipe, const Recut::RefreshPlan &plan
 {
     Model &     model = plater.model();
     SceneUpdate scene(plater);
-    begin(plater, step);
-    scene.drop_connectors(plan);
-    const Recut::ApplyResult result = Recut::apply_refresh(model, recipe, plan, options);
+    const Recut::ApplyResult result = Recut::apply_refresh(model, recipe, plan, options, [&] {
+        begin(plater, step);
+        scene.drop_connectors(plan);
+    });
     if (!result.ok) {
         BOOST_LOG_TRIVIAL(error) << "recut: refresh failed: " << (result.error ? Recut::to_string(*result.error) : "unknown");
         return false;
