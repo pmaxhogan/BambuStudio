@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <map>
 #include <regex>
 #include <sstream>
 #include <string>
@@ -48,6 +49,10 @@ TEST_CASE("An include of the fork that only some systems get is found", "[includ
 
 TEST_CASE("Every system gets the headers of the fork in the files of the app", "[includes]")
 {
+    // Right as they are: everything that uses the header is for the same system only.
+    const std::map<std::string, std::vector<std::string>> known = {
+        { "src/slic3r/GUI/wxMediaCtrl2.cpp", { "#include \"slic3r/GUI/onslicer/OwnTraces.hpp\" // fork code" } }, // the registry of Windows
+    };
     int with_fork = 0;
     for (const char *folder : { "src/slic3r", "src/libslic3r" })
         for (const fs::directory_entry &entry : fs::recursive_directory_iterator(fs::path(ONSLICER_SOURCE_DIR) / folder)) {
@@ -59,7 +64,8 @@ TEST_CASE("Every system gets the headers of the fork in the files of the app", "
                 continue;
             ++with_fork;
             INFO(path);
-            CHECK(includes_for_some(text).empty());
+            const auto right = known.find(path);
+            CHECK(includes_for_some(text) == (right == known.end() ? std::vector<std::string>() : right->second));
         }
     CHECK(with_fork > 5); // it looked in the right place
 }
