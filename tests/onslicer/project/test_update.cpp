@@ -168,8 +168,10 @@ TEST_CASE("Each object finds its own lines in the files with numbers of objects"
     const Folder      folder;
     const auto        cube = block({ 0, 0, 0 }, { 20, 20, 10 }), higher = block({ 0, 0, 0 }, { 20, 20, 11 });
     const auto        object = [&](const std::string &name, double x) { return FixtureObject{ name, { { name + ".stl", cube } }, { on_bed(cube, place({ x, 60, 0 })) } }; };
-    const std::string ears = "brim_points_format_version=1\nobject_id=4|3.500000 2.000000 -5.000000 5.000000 0\nobject_id=2|2.000000 2.000000 -5.000000 5.000000 0\n"
+    std::string       ears = "brim_points_format_version=1\nobject_id=4|3.500000 2.000000 -5.000000 5.000000 0\nobject_id=2|2.000000 2.000000 -5.000000 5.000000 0\n"
                              "object_id=1|3.000000 2.000000 -5.000000 5.000000 0 4.000000 2.000000 -5.000000 5.000000 0";
+    if (GENERATE(false, true)) // the line ends stay as they are
+        boost::replace_all(ears, "\n", "\r\n");
     const std::string project = make_project(folder, "p.3mf", { object("a", 30), object("b", 60), object("a", 90), object("a", 120) },
                                              { { "Metadata/brim_ear_points.txt", ears }, { "Metadata/layer_heights_profile.txt", "object_id=3|0;1\nobject_id=2|0;1\n" }, { "Metadata/layer_config_ranges.xml", "<objects><object id=\"4\"/><object id=\"2\"/></objects>" } });
     const Json result = update(project, with({ folder.stl("a.stl", higher) }));

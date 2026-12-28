@@ -136,22 +136,47 @@ static size_t checked_size(const ZipReader &project, size_t index, unsigned long
     return size;
 }
 
-// An ear has 4 values in version 0 and 5 in version 1. Without a version in the first line it is version 0. There is one space
-// between two values.
+BrimEarLine brim_ear_line(std::string_view line)
+{
+    if (!line.empty() && line.back() == '\r')
+        line.remove_suffix(1);
+    const size_t bar = line.find('|');
+    return bar == std::string_view::npos ? BrimEarLine{ line, {} } : BrimEarLine{ line.substr(0, bar + 1), line.substr(bar + 1) };
+}
+
+// "object_id=12|", as an update looks for it. With another spelling it would not find the line.
+static bool has_object_number(std::string_view start)
+{
+    static constexpr std::string_view Key = "object_id=";
+    if (start.substr(0, Key.size()) != Key)
+        return false;
+    const std::string_view number = start.substr(Key.size(), start.size() - Key.size() - 1);
+    return !number.empty() && number.size() < 10 && number.front() != '0' && number.find_first_not_of("0123456789") == std::string_view::npos;
+}
+
+// An ear has 4 values in version 0 and 5 in version 1. Without a version in the first line it is version 0.
 static std::string ears_problem(const std::string &text)
 {
     static const std::string Version = "brim_points_format_version=";
     size_t                   columns = 4, number = 0;
     for (size_t begin = 0; begin < text.size();) {
-        const size_t      end  = std::min(text.find('\n', begin), text.size());
-        const std::string line = text.substr(begin, end - begin);
-        begin                  = end + 1;
-        if (++number == 1 && line.find(Version) != std::string::npos) {
-            if (line != Version + "0" && line != Version + "1")
+        const size_t           end  = std::min(text.find('\n', begin), text.size());
+        const std::string_view line = std::string_view(text).substr(begin, end - begin);
+        const auto [start, values]  = brim_ear_line(line);
+        begin                       = end + 1;
+        if (++number == 1 && line.find(Version) != std::string_view::npos) {
+            if (start != Version + "0" && start != Version + "1")
                 return "has brim ears of a version other than 0 or 1";
-            columns = line.back() == '1' ? 5 : 4;
-        } else if (const size_t bar = line.rfind('|'); bar != std::string::npos && size_t(std::count(line.begin() + long(bar), line.end(), ' ') + 1) % columns != 0)
-            return "has a brim ear without all of its values in line " + std::to_string(number);
+            columns = start.back() == '1' ? 5 : 4;
+        } else if (boost::algorithm::ends_with(start, "|")) {
+            if (values.find('|') != std::string_view::npos)
+                return "has brim ears with a second bar in line " + std::to_string(number);
+            const bool any_empty = values.empty() || values.front() == ' ' || values.back() == ' ' || values.find("  ") != std::string_view::npos;
+            if (any_empty || size_t(std::count(values.begin(), values.end(), ' ') + 1) % columns != 0)
+                return "has a brim ear without all of its values in line " + std::to_string(number);
+            if (!has_object_number(start))
+                return "has brim ears without the right number of an object in line " + std::to_string(number);
+        }
     }
     return {};
 }

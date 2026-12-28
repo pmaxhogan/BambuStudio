@@ -1800,10 +1800,10 @@ private:
             m_brim_ears.emplace();
             const std::string text = text_of(Entry);
             boost::split(m_brim_ears->lines, text, boost::is_any_of("\n"));
-            m_brim_ears->columns = text.find("brim_points_format_version=1") == 0 ? 5 : 4;
+            m_brim_ears->columns = brim_ear_line(m_brim_ears->lines.front()).start == "brim_points_format_version=1" ? 5 : 4;
             for (size_t i = 0; i < m_brim_ears->lines.size(); ++i)
                 if (const std::string &line = m_brim_ears->lines[i]; line.rfind("object_id=", 0) == 0)
-                    m_brim_ears->of_object[line.substr(0, line.find('|') + 1)].push_back(i);
+                    m_brim_ears->of_object[std::string(brim_ear_line(line).start)].push_back(i);
         }
         const size_t      columns = m_brim_ears->columns;
         const std::string start   = "object_id=" + std::to_string(position + 1) + "|";
@@ -1819,7 +1819,7 @@ private:
         for (const size_t number : m_brim_ears->of_object[start]) {
             std::string             &line = m_brim_ears->lines[number];
             std::vector<std::string> values;
-            const std::string        row = boost::trim_copy(line.substr(start.size()));
+            const std::string        row(brim_ear_line(line).values), end = line.substr(start.size() + row.size());
             boost::split(values, row, boost::is_any_of(" "));
             std::vector<std::string> kept;
             for (size_t i = 0; i + columns <= values.size(); i += columns) {
@@ -1843,7 +1843,7 @@ private:
                     }
                 kept.insert(kept.end(), values.begin() + long(i), values.begin() + long(i + columns));
             }
-            line = start + boost::join(kept, " ");
+            line = start + boost::join(kept, " ") + end;
             if (kept.empty()) // they were all on connectors that are gone
                 m_brim_ears->without_ears.insert(number);
         }

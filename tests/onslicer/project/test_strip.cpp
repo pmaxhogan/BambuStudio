@@ -684,6 +684,46 @@ TEST_CASE("Brim ears without all of their values are refused", "[onslicer][strip
     }
 }
 
+TEST_CASE("Brim ears are taken apart in one way", "[onslicer][strip][cli]")
+{
+    const Folder      folder;
+    const std::string version = "brim_points_format_version=1", values = " has a brim ear without all of its values in line ", bar = " has brim ears with a second bar in line ", number = " has brim ears without the right number of an object in line ";
+    const std::string mesh    = std::string(ONSLICER_SAMPLE_DIR) + "/bracket.stl", part = folder.stl("part.stl", block({ 0, 0, 0 }, { 40, 30, 20 }));
+    const auto        project = [&](const std::string &ears) { return changed_project(folder, "p.3mf", { { "Metadata/brim_ear_points.txt", ears } }); };
+    // Their count alone would be right.
+    const auto [ears, what] = GENERATE_COPY(table<std::string, std::string>({
+        { version + "\nobject_id=1| 1.0 2.0 -5.0 5.0", values + "2" },
+        { version + "\nobject_id=1|1.0 2.0  -5.0 5.0", values + "2" },
+        { version + "\nobject_id=1|1.0 2.0 -5.0 5.0 \n", values + "2" },
+        { version + "\nobject_id=1|    ", values + "2" },
+        { version + "\nobject_id=1|1.0 2.0 -5.0 5.0 0|6.0 7.0 -5.0 5.0 0", bar + "2" },
+        { "object_id=1||1.0 2.0 -5.0 5.0", bar + "1" },
+        // An update looks for "object_id=1|".
+        { version + "\nobject_id=01|1.0 2.0 -5.0 5.0 0", number + "2" },
+        { version + "\nobject_id=1|1.0 2.0 -5.0 5.0 0\nobject_id= 2|1.0 2.0 -5.0 5.0 0", number + "3" },
+        { "object_id=1 |1.0 2.0 -5.0 5.0", number + "1" },
+        { "object_id=0|1.0 2.0 -5.0 5.0", number + "1" },
+        { "object_id=|1.0 2.0 -5.0 5.0", number + "1" },
+        { "object_id=1000000000|1.0 2.0 -5.0 5.0", number + "1" },
+        { "id=1|1.0 2.0 -5.0 5.0", number + "1" },
+        // The end of a line is no value.
+        { version + "\r\nobject_id=1|1.0 2.0 -5.0 5.0 0\r\nobject_id=2|1.0 2.0 -5.0 5.0\r\n", values + "3" },
+        { version + "\r\nobject_id=1|1.0 2.0 -5.0 5.0 \r\n", values + "2" },
+    }));
+    INFO(ears);
+    const std::string path = project(ears), hash = sha256(read_file(path)), error = "the project data" + what + ": Metadata/brim_ear_points.txt";
+    // The other calls only when this one is refused.
+    REQUIRE_THROWS_WITH(check_limits(ZipReader(path)), Catch::Contains(error));
+    for (const std::vector<std::string> &args : { std::vector<std::string>{ "update", path, "--add", mesh, "--dry-run" }, { "update", path, "--mesh", part }, { "strip", path }, { "create", folder.file("new.3mf"), "--template", path, "--mesh", mesh } }) {
+        const Run result = run(args, folder);
+        INFO(args.front());
+        CHECK(result.code == 1);
+        CHECK(result.json.value("error", "") == error);
+    }
+    CHECK_FALSE(boost::filesystem::exists(folder.file("new.3mf")));
+    CHECK(sha256(read_file(path)) == hash);
+}
+
 TEST_CASE("Brim ears of a version that the tool does not know are refused", "[onslicer][strip][cli]")
 {
     const Folder      folder;
@@ -707,7 +747,9 @@ TEST_CASE("Brim ears of a version that the tool does not know are refused", "[on
         refused({ "create", folder.file("new.3mf"), "--template", path, "--mesh", mesh });
         CHECK(sha256(read_file(path)) == hash);
     }
-    for (const std::string &ears : { key + "0\nobject_id=1|" + four, key + "1\nobject_id=1|" + ear, key + "1", "object_id=1|" + four }) {
+    for (const std::string &ears : { key + "0\nobject_id=1|" + four, key + "1\nobject_id=1|" + ear, key + "1", "object_id=1|" + four, key + "1\r\nobject_id=1|" + ear + "\r\n\r\n", key + "0\r\nobject_id=1|" + four + "\r\n",
+                                    // So it ends when an update takes out a last line without a line end.
+                                    key + "1\r\nobject_id=1|" + ear + "\r", key + "1\r" }) {
         INFO(ears);
         CHECK_NOTHROW(check_limits(ZipReader(project(ears))));
     }
