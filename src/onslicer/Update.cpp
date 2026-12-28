@@ -157,11 +157,11 @@ class Updater
 public:
     Updater(const std::string &path, const UpdateOptions &options)
         : m_path(path), m_options(options), m_policy(options.policy), m_hash(sha256(read_file(path))), m_project(path), m_findings(m_policy), m_record(read_cut_record(m_project)),
-          m_links(!options.extras.link_data.empty() ? options.extras.link_data : m_project.zip().has(LinkDataEntry) ? m_project.zip().read(LinkDataEntry) : std::string())
+          m_links(!options.extras.link_data.empty() ? options.extras.link_data : read_data(m_project.zip(), LinkDataEntry))
     {
         // The caller does not have to know where the project keeps its mesh files.
         if (!options.extras.link_data.empty()) {
-            const LinkData before(m_project.zip().has(LinkDataEntry) ? m_project.zip().read(LinkDataEntry) : std::string());
+            const LinkData before(read_data(m_project.zip(), LinkDataEntry));
             m_inherited = m_links.inherit_source_entries(before);
             m_inherited |= m_links.adopt_source_entries(before, m_project.zip().names());
             m_inherited |= m_links.inherit_binding(before);
@@ -1498,7 +1498,7 @@ private:
         if (m_project.zip().has(Rels)) {
             const std::string rels = m_project.zip().read(Rels);
             TextEdits         edits;
-            append_to(edits, rels, *parse_xml(rels), m_relationships);
+            append_to(edits, rels, *parse_entry(Rels, rels), m_relationships);
             m_zip.replace[real_name(Rels)] = edits.apply(rels);
         } else
             m_zip.add[Rels] = RelsHead + m_relationships + "</Relationships>\n";
@@ -1604,7 +1604,7 @@ private:
         if (!m_project.zip().has(CutInformationEntry))
             return;
         const std::string text = text_of(CutInformationEntry);
-        const auto        root = parse_xml(text);
+        const auto        root = parse_entry(CutInformationEntry, text);
         TextEdits         edits;
         for (const XmlElement *item : root->all("object"))
             if (const XmlElement *list = item->child("connectors"); list && std::atoi(item->value("id").c_str()) == int(o + 1))
@@ -1723,10 +1723,11 @@ private:
 
     bool has_layer_ranges(size_t position) const
     {
-        const std::string text = text_of("Metadata/layer_config_ranges.xml");
+        static const std::string Ranges = "Metadata/layer_config_ranges.xml";
+        const std::string        text   = text_of(Ranges);
         if (text.empty())
             return false;
-        const auto root = parse_xml(text);
+        const auto root = parse_entry(Ranges, text);
         for (const XmlElement *o : root->all("object"))
             if (std::atoi(o->value("id").c_str()) == int(position + 1))
                 return true;
@@ -1986,7 +1987,7 @@ private:
             if (n.is.undecided && m_called_links.count(n.is.link) && !is_updated(n.is.link))
                 not_updated.insert(m_links.id(n.is.link));
         if (from_caller && !not_updated.empty()) {
-            const LinkData before(m_project.zip().has(LinkDataEntry) ? m_project.zip().read(LinkDataEntry) : std::string());
+            const LinkData before(read_data(m_project.zip(), LinkDataEntry));
             for (const std::string &file : not_updated)
                 if (const int link = links.find_key(file); link >= 0 && (!m_left_files.count(file) || !is_updated(link))) {
                     links.restore(link, before);
@@ -2113,7 +2114,7 @@ private:
         static const std::string Rels = "Metadata/_rels/model_settings.config.rels";
         if (!removed.empty() && m_project.zip().has(Rels)) {
             const std::string text = m_project.zip().read(Rels);
-            const auto        root = parse_xml(text);
+            const auto        root = parse_entry(Rels, text);
             TextEdits         edits;
             for (const XmlElement *r : root->all("Relationship"))
                 for (const std::string &entry : removed)

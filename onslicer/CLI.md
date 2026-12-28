@@ -366,7 +366,8 @@ removed data is read, so `strip` also helps with a project whose link data is da
 - `schema`: "onslicer.inspect/1"; `path`; `sha256`; `open` with `open` and `pids[]`; `metadata`
 - `presets`: `printer_settings_id`, `printer_model`, `print_settings_id`, `filament_settings_id[]`, `version`; each only when
   the project has it
-- `link_data`: link.json parsed and printed again, or null; `auxiliaries[]` with `name` and `size`; `has_gcode`
+- `link_data`: link.json parsed and printed again, or null. A string when it is no JSON, or when it is too long to be read, and
+  then the string says so; `auxiliaries[]` with `name` and `size`; `has_gcode`
 - `plates[]`: `index`, `name`, `instances[]`; `cut_record`: null, or `readable` and `files[]`
 - `objects[]`: `id`, `position`, `name`, `cut`, `connectors[]`, `settings`, `instances[]`, `parts[]`
 - `objects[].parts[]`: `index`, `id`, `type`, `name`, `guid`, `mesh`, `paint`, `source`, `settings`, `transform`, `world[]`
@@ -453,16 +454,24 @@ The size, the turn and the mirroring that a copy got on the plate do not count. 
   then: a whole part moves on the plate as it did in the file, and the plane of a cut stays where it is in the file.
 - Data that no real project has is refused, as a project can come from anybody. The call ends with exit code 1, a message that
   names the entry, and nothing is written. This holds for `update`, `strip` and `create` (the template); `inspect` does it for
-  the entries that it needs, and shows the project otherwise.
+  the number of entries, the models and what else it cannot work without (`model_settings.config`, `cut_information.xml`, the
+  `.rels`). It shows the project otherwise: without `presets` when `project_settings.config` is too long, and with a message in
+  `link_data` when link.json is.
   - XML and JSON can have 64 levels. This counts for the entries below `Metadata/`, the models with their meshes, and the `.rels`.
   - An entry below `Metadata/` and a `.rels` can have 16 MB, all of them together 64 MB, and there can be 1000 of them. Pictures
-    and G-code do not count, and a model has no limit for its length. The archive can have 10000 entries of any kind.
+    and G-code do not count. The archive can have 10000 entries of any kind. What is below `Auxiliaries/` does not count
+    either, but link.json can have 16 MB, too.
+  - A model can have 2 GB, and all models together 4 GB. In each model that is used, 16 MB can be outside of the meshes. The path
+    of a component has to end in `.model`.
   - XML and JSON have to be valid UTF-8 without a zero byte. One wrong byte is enough to refuse a project, also with `strip`. An
     XML declaration has to be at the start and cannot name another encoding, and XML cannot have a DOCTYPE. The other text files
     below `Metadata/`, such as `brim_ear_points.txt`, only have the limit for their length.
   - Text in a `.config` or `.json` that starts with another ASCII character than `<`, `{` or `[` is not looked into. Only its
-    length is limited. `model_settings.config` is always XML.
-  - The objects of a project can have 100000 components together, each one counted where it is used.
+    length is limited. One that starts with `{` or `[` cannot close more of them than it opens. `model_settings.config` is
+    always XML.
+  - A project can have 10000 objects, 10000 copies of them on the plates, and 10000 components, each one counted where it is
+    used. All copies together can have 100000 parts. `model_settings.config` can have 10000 parts and 100000 rows. A project made
+    for it can still keep `inspect` and the other commands busy for minutes.
   - Paint can split a triangle into 64 levels. This is looked at when paint is kept on a part or on a piece of a cut that
     changes; with `--set paint=drop` it gets its new mesh without it. Paint on parts that an update does not change is not looked
     at, and neither is the new paint.

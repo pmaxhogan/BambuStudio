@@ -97,6 +97,8 @@ static Kind kind_of(const std::string &entry)
     using namespace boost::algorithm;
     // Names count in any case, with both slashes, and with or without one in front.
     const std::string name = trim_left_copy_if(replace_all_copy(to_lower_copy(entry), "\\", "/"), is_any_of("/"));
+    if (starts_with(name, "auxiliaries/"))
+        return Kind::Skipped;
     if (ends_with(name, ".model"))
         return Kind::Model;
     if (ends_with(name, ".rels"))
@@ -113,51 +115,61 @@ static Kind kind_of(const std::string &entry)
 
 static void refuse(const ZipReader &project, size_t index, const std::string &what) { throw Error("the project data " + what + ": " + project.names()[index]); }
 
-static std::string over(size_t found, size_t limit, const std::string &unit = {}) { return " (" + std::to_string(found) + unit + ", the limit is " + std::to_string(limit) + ")"; }
+static std::string over(unsigned long long found, unsigned long long limit, const std::string &unit = {}) { return " (" + std::to_string(found) + unit + ", the limit is " + std::to_string(limit) + ")"; }
 
 // From the directory of the archive, so before anything is unpacked.
-static size_t checked_size(const ZipReader &project, size_t index)
+static size_t checked_size(const ZipReader &project, size_t index, unsigned long long limit = MaxXmlBytes)
 {
     const size_t size = project.size(index);
-    if (size > MaxXmlBytes)
-        refuse(project, index, "is too long" + over(size, MaxXmlBytes, " bytes"));
+    if (size > limit)
+        refuse(project, index, "is too long" + over(size, limit, " bytes"));
     return size;
 }
 
-static void check_entry(const ZipReader &project, size_t index, Kind kind)
+static void check_text(const ZipReader &project, size_t index, Kind kind, const std::string &text)
 {
-    if (kind == Kind::Skipped)
+    if (kind == Kind::Skipped || kind == Kind::Other)
         return;
-    if (kind != Kind::Model)
-        checked_size(project, index);
-    const std::string text  = project.read(index);
-    const size_t      begin = text.find_first_not_of(" \t\r\n\xef\xbb\xbf");
+    const size_t begin = text.find_first_not_of(" \t\r\n\xef\xbb\xbf");
     if (begin == std::string::npos)
         return;
     const char first = text[begin];
     if (kind == Kind::Data && first > ' ' && first <= '~' && first != '<' && first != '{' && first != '[')
         return; // neither XML nor JSON, for example the settings of another program
-    if (kind != Kind::Other)
-        if (const size_t bad = first_bad_byte(text); bad != std::string::npos)
-            refuse(project, index, "is not valid UTF-8 at byte " + std::to_string(bad));
+    if (const size_t bad = first_bad_byte(text); bad != std::string::npos)
+        refuse(project, index, "is not valid UTF-8 at byte " + std::to_string(bad));
     if (const bool xml = kind == Kind::Xml || kind == Kind::Model; xml || first == '<') {
         if (const char *problem = xml_problem(text))
             refuse(project, index, problem);
         if (first != '<') // the parser of this tool would go past it
             refuse(project, index, "is not well-formed XML");
     } else if ((first == '{' || first == '[') && !Recut::parse_json<WithinJsonLimits>(text).yes)
-        refuse(project, index, "is nested too deeply");
+        refuse(project, index, "is nested too deeply, or its brackets do not match");
 }
 
-void check_entry_count(const ZipReader &project)
+static std::string read_checked(const ZipReader &project, size_t index, Kind kind)
+{
+    checked_size(project, index, kind == Kind::Model ? MaxModelBytes : MaxXmlBytes);
+    std::string text = project.read(index);
+    check_text(project, index, kind, text);
+    return text;
+}
+
+void check_directory(const ZipReader &project)
 {
     if (project.names().size() > MaxEntries)
         throw Error("the archive has too many entries" + over(project.names().size(), MaxEntries));
+    unsigned long long bytes = 0;
+    for (size_t i = 0; i < project.names().size(); ++i)
+        if (kind_of(project.names()[i]) == Kind::Model)
+            bytes += checked_size(project, i, MaxModelBytes);
+    if (bytes > MaxAllModelBytes)
+        throw Error("all models together are too long" + over(bytes, MaxAllModelBytes, " bytes"));
 }
 
 void check_limits(const ZipReader &project)
 {
-    check_entry_count(project);
+    check_directory(project);
     size_t count = 0, bytes = 0;
     for (size_t i = 0; i < project.names().size(); ++i)
         if (const Kind kind = kind_of(project.names()[i]); kind != Kind::Skipped && kind != Kind::Model) {
@@ -169,13 +181,28 @@ void check_limits(const ZipReader &project)
     if (bytes > MaxDataBytes)
         throw Error("all project data together is too long" + over(bytes, MaxDataBytes, " bytes"));
     for (size_t i = 0; i < project.names().size(); ++i) // by their number, as an entry can be there twice
-        check_entry(project, i, kind_of(project.names()[i]));
+        if (const Kind kind = kind_of(project.names()[i]); kind == Kind::Data || kind == Kind::Xml || kind == Kind::Model)
+            read_checked(project, i, kind);
 }
 
-void check_limits(const ZipReader &project, const std::string &entry, bool model)
+std::string read_checked(const ZipReader &project, const std::string &entry, bool model)
 {
-    if (const int index = project.find(entry); index >= 0)
-        check_entry(project, size_t(index), model ? Kind::Model : kind_of(entry));
+    const int index = project.find(entry);
+    return index < 0 ? project.read(entry) : read_checked(project, size_t(index), model ? Kind::Model : kind_of(entry)); // the first one throws
+}
+
+std::string length_problem(const ZipReader &project, const std::string &entry)
+{
+    const int index = project.find(entry);
+    const size_t size = index < 0 ? 0 : project.size(size_t(index));
+    return size > MaxXmlBytes ? "the project data is too long" + over(size, MaxXmlBytes, " bytes") + ": " + entry : std::string();
+}
+
+std::string read_data(const ZipReader &project, const std::string &entry)
+{
+    if (const std::string problem = length_problem(project, entry); !problem.empty())
+        throw Error(problem);
+    return project.has(entry) ? project.read(entry) : std::string();
 }
 
 LoadedProject::LoadedProject(const std::string &path) : m_leave{ model, temporary_dir() }

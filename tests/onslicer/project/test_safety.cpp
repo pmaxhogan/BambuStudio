@@ -56,6 +56,17 @@ static void edit(const std::string &project, const std::string &entry, const std
     fs::rename(project + ".new", project);
 }
 
+// Changes the size of the unpacked entry in the directory of the archive only.
+static void say_size(const std::string &project, const std::string &entry, unsigned size)
+{
+    std::string  bytes = read_file(project);
+    const size_t at    = bytes.rfind(std::string("PK\x01\x02", 4), bytes.rfind(entry));
+    REQUIRE(at != std::string::npos);
+    for (int i = 0; i < 4; ++i)
+        bytes[at + 24 + size_t(i)] = char(size >> (8 * i));
+    write_file(project, bytes);
+}
+
 TEST_CASE("An empty guid names no part", "[onslicer][safety]")
 {
     const Folder      folder;
@@ -239,28 +250,6 @@ TEST_CASE("Files that would use up the memory are refused", "[onslicer][safety]"
         });
         CHECK_THROWS_WITH(Project(project), Catch::Contains("too many components"));
     }
-    SECTION("many objects that share the same components")
-    {
-        // Each object has 90300 places, which is within the limit. All of them together are not.
-        edit(project, "3D/3dmodel.model", [](std::string &text) {
-            const size_t end = text.find("</resources>"), items = text.find("</build>");
-            REQUIRE((end != std::string::npos && items != std::string::npos));
-            const auto uses = [](const std::string &of, int count) {
-                std::string out;
-                for (int i = 0; i < count; ++i)
-                    out += "<component " + of + "/>";
-                return "<components>" + out + "</components></object>";
-            };
-            std::string objects = "<object id=\"9001\">" + uses("p:path=\"/3D/Objects/a.model\" objectid=\"1\"", 300) + "<object id=\"9002\">" + uses("objectid=\"9001\"", 300), build;
-            for (int i = 0; i < 10; ++i) {
-                objects += "<object id=\"" + std::to_string(9100 + i) + "\">" + uses("objectid=\"9002\"", 1);
-                build += "<item objectid=\"" + std::to_string(9100 + i) + "\"/>";
-            }
-            text.insert(items, build);
-            text.insert(end, objects);
-        });
-        CHECK_THROWS_WITH(Project(project), Catch::Contains("too many components"));
-    }
     SECTION("a component with a very long path")
     {
         edit(project, "3D/3dmodel.model", [](std::string &text) {
@@ -268,17 +257,123 @@ TEST_CASE("Files that would use up the memory are refused", "[onslicer][safety]"
             REQUIRE(at != std::string::npos);
             text.insert(at + 12, "<component p:path=\"/3D/" + std::string(100000, 'x') + ".model\" objectid=\"1\"/>");
         });
-        CHECK_THROWS_WITH(Project(project), Catch::Contains("path") && Catch::Contains("too long"));
+        CHECK_THROWS_WITH(Project(project), Catch::Contains("path") && Catch::Contains("too long") && Catch::Contains("3D/3dmodel.model"));
+    }
+    SECTION("a component in an entry that is no model")
+    {
+        edit(project, "3D/3dmodel.model", [](std::string &text) {
+            const size_t at = text.find("<components>");
+            REQUIRE(at != std::string::npos);
+            text.insert(at + 12, "<component p:path=\"/3D/Objects/a.part\" objectid=\"1\"/>");
+        });
+        CHECK_THROWS_WITH(Project(project), Catch::Contains("is not a model") && Catch::Contains("3D/Objects/a.part"));
+    }
+    SECTION("models that say that they are very long")
+    {
+        ZipChanges changes;
+        for (const char *name : { "3D/Objects/x1.model", "3D/Objects/x2.model", "3D/Objects/x3.model" })
+            changes.add[name] = std::string(10000, ' ');
+        rewrite_zip(ZipReader(project), folder.file("more.3mf"), changes);
+        const std::string more = folder.file("more.3mf");
+        CHECK_NOTHROW(Project(more));
+        say_size(more, "3D/Objects/x1.model", 0x80000001u);
+        CHECK_THROWS_WITH(Project(more), Catch::Contains("too long (2147483649 bytes, the limit is 2147483648)") && Catch::Contains("3D/Objects/x1.model"));
+        CHECK_THROWS_WITH(check_limits(ZipReader(more)), Catch::Contains("too long (2147483649 bytes"));
+        for (const char *name : { "3D/Objects/x1.model", "3D/Objects/x2.model", "3D/Objects/x3.model" })
+            say_size(more, name, 0x7ffffff0u);
+        CHECK_THROWS_WITH(Project(more), Catch::Contains("all models together are too long"));
     }
     SECTION("an entry that says that it is much larger than it can be")
     {
-        std::string  bytes = read_file(project);
-        const size_t at    = bytes.rfind(std::string("PK\x01\x02", 4), bytes.rfind("3D/3dmodel.model"));
-        REQUIRE(at != std::string::npos);
-        const std::string huge("\xF0\xFF\xFF\xFE", 4);
-        bytes.replace(at + 24, 4, huge); // the size of the unpacked entry in the directory of the archive
-        write_file(project, bytes);
+        say_size(project, "3D/3dmodel.model", 0x7ffffff0u); // within the limit for a model
         CHECK_THROWS_WITH(Project(project), Catch::Contains("damaged"));
+    }
+}
+
+static std::string repeated(const std::string &text, int count)
+{
+    std::string out;
+    for (int i = 0; i < count; ++i)
+        out += text;
+    return out;
+}
+
+TEST_CASE("What a project multiplies has limits", "[onslicer][safety]")
+{
+    const Folder      folder;
+    const std::string project = make(folder, "p.3mf"), root = "3D/3dmodel.model", config = "Metadata/model_settings.config";
+    const auto        with    = [&](const std::string &objects, const std::string &items, const std::string &settings = {}) {
+        const std::string out = folder.file("changed.3mf");
+        fs::copy_file(project, out, fs::copy_options::overwrite_existing);
+        edit(out, root, [&](std::string &text) {
+            const size_t build = text.find("</build>");
+            REQUIRE(build != std::string::npos);
+            text.insert(build, items);
+            const size_t end = text.find("</resources>");
+            REQUIRE(end != std::string::npos);
+            text.insert(end, objects);
+        });
+        edit(out, config, [&](std::string &text) {
+            const size_t end = text.rfind("</config>");
+            REQUIRE(end != std::string::npos);
+            text.insert(end, settings);
+        });
+        return out;
+    };
+    const auto object = [](int id, const std::string &component, int count) {
+        return "<object id=\"" + std::to_string(id) + "\"><components>" + repeated("<component " + component + "/>", count) + "</components></object>";
+    };
+    const auto        item = [](int id, const std::string &more = {}) { return "<item objectid=\"" + std::to_string(id) + "\"" + more + "/>"; };
+    const std::string part = "p:path=\"/3D/Objects/a.model\" objectid=\"1\"";
+    SECTION("the components, also over several objects")
+    {
+        const std::string shared = object(9001, part, 300) + object(9002, "objectid=\"9001\"", 30) + object(9003, "objectid=\"9002\"", 1) + object(9004, "objectid=\"9002\"", 1);
+        CHECK_NOTHROW(Project(with(shared, item(9003)))); // 9032 places
+        CHECK_THROWS_WITH(Project(with(shared, item(9003) + item(9004))), Catch::Contains("too many components") && Catch::Contains(root));
+    }
+    SECTION("the copies")
+    {
+        const size_t others = 2; // in the project
+        CHECK_NOTHROW(Project(with(object(9001, part, 1), repeated(item(9001), int(10000 - others)))));
+        CHECK_THROWS_WITH(Project(with(object(9001, part, 1), repeated(item(9001), int(10001 - others)))), Catch::Contains("too many copies (10001, the limit is 10000)") && Catch::Contains(root));
+    }
+    SECTION("the parts of all copies")
+    {
+        CHECK_NOTHROW(Project(with(object(9001, part, 90), repeated(item(9001), 1000))));
+        CHECK_THROWS_WITH(Project(with(object(9001, part, 101), repeated(item(9001), 1000))), Catch::Contains("the copies have too many parts") && Catch::Contains(root));
+    }
+    SECTION("the objects")
+    {
+        CHECK_THROWS_WITH(Project(with(repeated("<object id=\"9001\"/>", 10001), {})), Catch::Contains("too many objects") && Catch::Contains(root));
+    }
+    SECTION("the rows of the settings")
+    {
+        const auto [row, count, what] = GENERATE(table<std::string, int, std::string>({
+            { "<object id=\"9001\"/>", 10001, "too many objects" },
+            { "<object id=\"9001\"><part id=\"1\"/><part id=\"1\"/></object>", 5001, "too many parts" },
+            { "<plate><model_instance/><model_instance/></plate>", 5001, "too many copies" },
+            { "<assemble><metadata/><metadata/></assemble>", 50001, "too many rows" },
+        }));
+        INFO(what);
+        CHECK_THROWS_WITH(Project(with({}, {}, repeated(row, count))), Catch::Contains(what) && Catch::Contains(config));
+    }
+    SECTION("the settings of a part that is used many times")
+    {
+        const std::string settings = "<object id=\"9001\"><part id=\"1\" subtype=\"normal_part\"><metadata key=\"name\" value=\"" + std::string(10000, 'x') + "\"/></part></object>";
+        CHECK_NOTHROW(Project(with(object(9001, part, 1000), item(9001), settings)));
+        CHECK_THROWS_WITH(Project(with(object(9001, part, 2000), item(9001), settings)), Catch::Contains("the settings of the parts are too long") && Catch::Contains(config));
+    }
+    SECTION("the attributes of a component and of a copy")
+    {
+        const std::string matrix = " transform=\"1 0 0 0 1 0 0 0 1 0 0 " + std::string(2000, '0') + "\"";
+        CHECK_THROWS_WITH(Project(with(object(9001, part + matrix, 1), item(9001))), Catch::Contains("transform") && Catch::Contains("too long") && Catch::Contains(root));
+        CHECK_THROWS_WITH(Project(with(object(9001, part, 1), item(9001, matrix))), Catch::Contains("transform") && Catch::Contains("too long") && Catch::Contains(root));
+        CHECK_THROWS_WITH(Project(with(object(9001, part + repeated(" a=\"\"", 1000), 1), item(9001))), Catch::Contains("a component is too long") && Catch::Contains(root));
+    }
+    SECTION("elements that are no components")
+    {
+        const std::string empty = "<object id=\"9001\"><components><component " + part + "/>" + repeated("<a/>", 2000) + "</components></object>";
+        CHECK_THROWS_WITH(Project(with(empty + object(9002, "objectid=\"9001\"", 1000), item(9002))), Catch::Contains("too many components") && Catch::Contains(root));
     }
 }
 

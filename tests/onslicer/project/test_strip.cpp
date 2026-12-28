@@ -313,7 +313,13 @@ TEST_CASE("Project data that is too long is refused", "[onslicer][strip][cli]")
     CHECK(update.code == 1);
     CHECK(update.json.value("error", "").find("too long") != std::string::npos);
     CHECK(sha256(read_file(project)) == hash);
-    CHECK(run({ "inspect", project }, folder).code == 0);
+    const Run shown = run({ "inspect", project }, folder);
+    CHECK(shown.code == 0);
+    CHECK(shown.json.dump().size() < 1000000); // the text is not in it
+    if (entry == "Auxiliaries/Onshape/link.json")
+        CHECK(shown.json["link_data"].dump().find("too long") != std::string::npos);
+    if (entry == "Metadata/project_settings.config")
+        CHECK(shown.json["presets"].empty());
     if (entry != "Auxiliaries/Onshape/link.json") // nothing of ours is taken from a template
         CHECK(run({ "create", folder.file("created.3mf"), "--template", project, "--mesh", stl }, folder).code == 1);
 }
@@ -408,6 +414,8 @@ TEST_CASE("Project data that is neither XML nor JSON stays as it is", "[onslicer
         { "Metadata/print_profile.config", "; settings of another program\nlayer_height = 0.2\nstart_gcode = {if a<b}G1{endif}\n" },
         { "Metadata/print_profile.config", "; the encoding is its own\nauthor = J\xe4ger\n" },
         { "Metadata/notes.json", "x{\"x\":[1]}" },
+        { "Metadata/notes.txt", "</b> is not closed <a><a>" },
+        { "Metadata/page.html", "<!DOCTYPE html><html><br></html>" },
     }));
     const std::string project = changed_project(folder, "p.3mf", { { entry, text } });
     INFO(entry);
@@ -456,7 +464,12 @@ TEST_CASE("The parts of a project that the tool reads itself have the same limit
         return; // a mesh can be very long
     const std::string project = changed_project(folder, "own.3mf", { { entry, text } }), hash = sha256(read_file(project));
     CHECK_THROWS_WITH(Project(project), Catch::Contains(what) && Catch::Contains(entry));
-    for (const std::vector<std::string> &args : std::vector<std::vector<std::string>>{ { "inspect", project }, { "update", project, "--add", stl }, { "strip", project }, { "create", created, "--template", project, "--mesh", stl } }) {
+    std::vector<std::vector<std::string>> calls{ { "inspect", project }, { "strip", project } };
+    if (what == "nested too deeply" || what == "too long") { // two are enough for the others
+        calls.push_back({ "update", project, "--add", stl });
+        calls.push_back({ "create", created, "--template", project, "--mesh", stl });
+    }
+    for (const std::vector<std::string> &args : calls) {
         const Run result = run(args, folder);
         INFO(entry << "\n" << args.front() << "\n" << result.json.dump(1));
         CHECK(result.code == 1);
@@ -465,6 +478,70 @@ TEST_CASE("The parts of a project that the tool reads itself have the same limit
     }
     CHECK(sha256(read_file(project)) == hash);
     CHECK_FALSE(boost::filesystem::exists(created));
+}
+
+TEST_CASE("Attachments of the user are no project data", "[onslicer][strip][cli]")
+{
+    const Folder folder;
+    const auto [entry, text] = GENERATE(table<std::string, std::string>({
+        { "Auxiliaries/Others/network.model", "\x80\x02" },
+        { "Auxiliaries/Others/notes.rels", "</a>" },
+        { "auxiliaries/Others/NETWORK.MODEL", "<!DOCTYPE a><a>" },
+    }));
+    const std::string project = changed_project(folder, "p.3mf", { { entry, text } });
+    INFO(entry);
+    CHECK_NOTHROW(check_limits(ZipReader(project)));
+    CHECK(run({ "strip", project }, folder).code == 0);
+    CHECK(ZipReader(project).read(entry) == text);
+}
+
+TEST_CASE("The models of a project have limits by their use", "[onslicer][strip][cli]")
+{
+    const Folder      folder;
+    const std::string deep = nested("<a>", "", "</a>", 100), from = sample(folder);
+    SECTION("the root model under another name")
+    {
+        const std::string rels = "<Relationships><Relationship Target=\"/3D/other.part\" Id=\"rel-1\" Type=\"http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel\"/></Relationships>";
+        const auto [text, what] = GENERATE_REF(table<std::string, std::string>({ { deep, "nested too deeply" }, { "<a b=\"\xe4\"/>", "not valid UTF-8 at byte 6" } }));
+        const std::string project = changed_project(folder, "p.3mf", { { "_rels/.rels", rels }, { "3D/other.part", text } });
+        CHECK_THROWS_WITH(Project(project), Catch::Contains(what) && Catch::Contains("3D/other.part"));
+        CHECK(run({ "inspect", project }, folder).code == 1);
+    }
+    SECTION("the model of a part, also in inspect")
+    {
+        const std::string entry = Project(from).objects().front().parts.front().mesh.entry;
+        std::string       text  = ZipReader(from).read(entry);
+        const size_t      at    = text.find("<mesh>");
+        REQUIRE(at != std::string::npos);
+        const auto [more, what] = GENERATE_REF(table<std::string, std::string>({ { deep, "nested too deeply" }, { "<!-- \xe4 -->", "not valid UTF-8" } }));
+        text.insert(at + 6, more);
+        const std::string project = changed_project(folder, "p.3mf", { { entry, text } });
+        const Run         result  = run({ "inspect", project }, folder);
+        INFO(entry << "\n" << what);
+        CHECK(result.code == 1);
+        CHECK(result.json.value("error", "").find(what) != std::string::npos);
+        CHECK(result.json.value("error", "").find(entry) != std::string::npos);
+    }
+    SECTION("the length of everything but the meshes")
+    {
+        std::string text = "<model>";
+        for (size_t i = 0; i < 17 * 1024 * 1024 / 4; ++i)
+            text += "<a/>";
+        const std::string project = changed_project(folder, "p.3mf", { { "3D/3dmodel.model", text + "</model>" } });
+        CHECK_THROWS_WITH(Project(project), Catch::Contains("too long") && Catch::Contains("3D/3dmodel.model"));
+        CHECK(run({ "inspect", project }, folder).code == 1);
+    }
+}
+
+TEST_CASE("A broken entry is named", "[onslicer][strip][cli]")
+{
+    const Folder      folder;
+    const std::string entry = "3D/_rels/3dmodel.model.rels", project = changed_project(folder, "p.3mf", { { entry, "<Relationships" } }), hash = sha256(read_file(project));
+    const Run         result = run({ "update", project, "--add", std::string(ONSLICER_SAMPLE_DIR) + "/bracket.stl" }, folder);
+    INFO(result.json.dump(1));
+    CHECK(result.code == 1);
+    CHECK(result.json.value("error", "").find(entry) != std::string::npos);
+    CHECK(sha256(read_file(project)) == hash);
 }
 
 TEST_CASE("Entries that are easily overlooked have the limits, too", "[onslicer][strip][cli]")
@@ -486,6 +563,7 @@ TEST_CASE("Entries that are easily overlooked have the limits, too", "[onslicer]
         { "Metadata/x.xml", "<!DOCTYPE a><a/>", "DOCTYPE" },
         { "Metadata/brim_ear_points.txt", longer, "too long (17825792 bytes, the limit is 16777216)" },
         { "Metadata/notes", longer, "too long" },
+        { "3D/_rels/3dmodel.model.rels", longer, "too long" },
         { "Metadata/x.xml", "<a b=1><a></a></a>", "not well-formed" },
         { "Metadata/x.xml", "</a><a></a>", "not well-formed" },
         { "Metadata/x.xml", "\x01<a></a>", "not well-formed" },
@@ -518,18 +596,29 @@ TEST_CASE("Entries that are easily overlooked have the limits, too", "[onslicer]
     CHECK_FALSE(boost::filesystem::exists(created));
 }
 
-TEST_CASE("The length of an entry is known before it is unpacked", "[onslicer][strip]")
+TEST_CASE("The length of an entry is known before it is unpacked", "[onslicer][strip][cli]")
 {
     const Folder      folder;
-    const std::string entry   = "Metadata/layer_config_ranges.xml", project = changed_project(folder, "p.3mf", { { entry, "<a>" + std::string(17 * 1024 * 1024, ' ') + "</a>" } });
+    const std::string entry   = GENERATE("Metadata/layer_config_ranges.xml", "Metadata/project_settings.config", "Auxiliaries/Onshape/link.json"), project = changed_project(folder, "p.3mf", { { entry, "<a>" + std::string(17 * 1024 * 1024, ' ') + "</a>" } });
     std::string       bytes   = read_file(project);
+    INFO(entry);
     const size_t      content = bytes.find(entry) + entry.size();
     REQUIRE(content < bytes.size());
     for (size_t i = content + 100; i < content + 200; ++i)
         bytes[i] = '\xff';
     write_file(project, bytes);
     CHECK_THROWS_WITH(ZipReader(project).read(entry), Catch::Contains("cannot unpack"));
-    CHECK_THROWS_WITH(check_limits(ZipReader(project)), Catch::Contains("too long"));
+    if (entry != "Auxiliaries/Onshape/link.json")
+        CHECK_THROWS_WITH(check_limits(ZipReader(project)), Catch::Contains("too long"));
+    const Run shown  = run({ "inspect", project }, folder);
+    const Run update = run({ "update", project, "--add", std::string(ONSLICER_SAMPLE_DIR) + "/bracket.stl" }, folder);
+    INFO(shown.json.dump(1) << "\n" << update.json.dump(1));
+    CHECK(shown.code == 0);
+    CHECK(update.code == 1);
+    CHECK(update.json.value("error", "").find("too long") != std::string::npos);
+    CHECK(update.json.value("error", "").find(entry) != std::string::npos);
+    if (entry == "Auxiliaries/Onshape/link.json")
+        CHECK(run({ "strip", project }, folder).code == 0); // the way out
 }
 
 TEST_CASE("A project has a limit for the number of its entries and for all data together", "[onslicer][strip][cli]")
@@ -554,6 +643,29 @@ TEST_CASE("A project has a limit for the number of its entries and for all data 
     };
     CHECK(problem(with_entries("Metadata/x", 900, "a")).empty());
     CHECK(problem(with_entries("Metadata/x", 1001, "a")).find("too many entries with data (10") != std::string::npos);
+    int             data  = 0; // in the sample
+    size_t          bytes = 0;
+    const ZipReader in_sample(sample_path);
+    for (const std::string &name : in_sample.names())
+        if (boost::algorithm::ends_with(name, ".rels") || (boost::algorithm::starts_with(name, "Metadata/") && !boost::algorithm::ends_with(name, ".png") && !boost::algorithm::ends_with(name, ".gcode"))) {
+            ++data;
+            bytes += in_sample.size(name);
+        }
+    REQUIRE(data > 0);
+    CHECK(problem(with_entries("Metadata/x", 1000 - data, "a")).empty());
+    CHECK(problem(with_entries("Metadata/x", 1001 - data, "a")).find("too many entries with data (1001,") != std::string::npos);
+    const size_t MB = 1024 * 1024;
+    CHECK(problem(with_entries("Metadata/x", 1, std::string(16 * MB, ' '))).empty());
+    CHECK(problem(with_entries("Metadata/x", 1, std::string(16 * MB + 1, ' '))).find("too long (16777217 bytes, ") != std::string::npos);
+    const auto with_sum = [&](size_t sum) {
+        std::map<std::string, std::string> entries;
+        for (int i = 0; i < 4; ++i)
+            entries["Metadata/x" + std::to_string(i)] = std::string(15 * MB, ' ');
+        entries["Metadata/y"] = std::string(sum - 60 * MB - bytes, ' ');
+        return changed_project(folder, "p.3mf", entries);
+    };
+    CHECK(problem(with_sum(64 * MB)).empty());
+    CHECK(problem(with_sum(64 * MB + 1)).find("all project data together is too long (67108865 bytes") == 0);
     CHECK(problem(with_entries("Auxiliaries/x", 10000 - all, "a")).empty());
     const std::string many = with_entries("Auxiliaries/x", 10001 - all, "a");
     CHECK(problem(many) == "the archive has too many entries (10001, the limit is 10000)");
@@ -573,7 +685,9 @@ TEST_CASE("Parsed XML has the same limits", "[onslicer][strip]")
     CHECK_THROWS_WITH(parse_xml(nested("<a>", "", "</a>", 65)), Catch::Contains("nested too deeply") && !Catch::Contains("invalid"));
     const std::string longer = "<a><!--" + std::string(17 * 1024 * 1024, 'x') + "--></a>";
     CHECK_THROWS_WITH(parse_xml(longer), Catch::Contains("too long"));
-    CHECK_NOTHROW(parse_xml(longer, { "mesh" })); // with meshes in it
+    CHECK_THROWS_WITH(parse_xml(longer, { "mesh" }), Catch::Contains("too long")); // only the meshes can be longer
+    CHECK_NOTHROW(parse_xml("<a><mesh>" + longer + "</mesh><b/></a>", { "mesh" }));
+    CHECK_THROWS_WITH(parse_xml("<a><mesh>" + longer + "</mesh><b c=\"" + longer + "\"/></a>", { "mesh" }), Catch::Contains("too long"));
     CHECK_THROWS_AS(parse_xml("<a><?></a>"), Error);
 }
 

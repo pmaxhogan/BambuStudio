@@ -115,8 +115,14 @@ struct Parser
 {
     std::string_view                     text;
     const std::vector<std::string_view> &opaque;
-    size_t                               pos = 0;
+    size_t                               pos = 0, skipped = 0; // in opaque elements
 
+    // What is parsed takes much more memory than its text.
+    void check_length(size_t at) const
+    {
+        if (at - skipped > MaxXmlBytes)
+            throw Error("the XML is too long");
+    }
     [[noreturn]] void fail(const char *what) const { throw Error("invalid XML at byte " + std::to_string(pos) + ": " + what); }
     static bool       space(char c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t'; }
     void              skip_space()
@@ -160,7 +166,7 @@ struct Parser
             else if (rest.substr(0, 2) == "<!")
                 skip_past(">");
             else
-                return;
+                return check_length(pos);
         }
     }
 
@@ -200,6 +206,7 @@ struct Parser
             a.value_span     = { pos, text.find(quote, pos) };
             if (a.value_span.end == std::string_view::npos)
                 fail("an attribute value has no end");
+            check_length(a.value_span.end);
             a.value = xml_unescape(text.substr(a.value_span.begin, a.value_span.size()));
             pos     = a.value_span.end + 1;
             out->attributes.push_back(std::move(a));
@@ -214,6 +221,7 @@ struct Parser
             const size_t at = text.find("</" + out->name, pos);
             if (at == std::string_view::npos)
                 fail("an element has no end tag");
+            skipped += at - pos;
             pos = at;
         }
         for (;;) {

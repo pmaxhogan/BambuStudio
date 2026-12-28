@@ -3,6 +3,7 @@
 #include "Verify.hpp"
 
 #include <algorithm>
+#include <boost/algorithm/string/predicate.hpp>
 #include <cctype>
 #include <cstdlib>
 #include <fast_float/fast_float.h>
@@ -103,7 +104,7 @@ static std::string find_setting(const std::vector<Setting> &settings, const std:
 
 static std::string without_slash(const std::string &path) { return !path.empty() && path.front() == '/' ? path.substr(1) : path; }
 
-static std::unique_ptr<XmlElement> parse_entry(const std::string &entry, std::string_view text, const std::vector<std::string_view> &opaque = {})
+std::unique_ptr<XmlElement> parse_entry(const std::string &entry, std::string_view text, const std::vector<std::string_view> &opaque)
 {
     try {
         return parse_xml(text, opaque);
@@ -112,13 +113,37 @@ static std::unique_ptr<XmlElement> parse_entry(const std::string &entry, std::st
     }
 }
 
+// Real projects have up to 73 objects, 28 places, 73 copies, 20 parts in all copies, and 206 rows of settings. These numbers
+// multiply, so each of them has a limit before anything is made from it.
+constexpr size_t MaxObjects = 10000, MaxPlaces = 10000, MaxCopies = 10000, MaxParts = 10000, MaxPartsOfCopies = 100000, MaxRows = 100000;
+constexpr size_t MaxModelPath = 1024, MaxTransform = 1024, MaxComponent = 4096, MaxVisited = 1000000;
+
+static void limit(size_t found, size_t most, const char *what, const std::string &entry)
+{
+    if (found > most)
+        throw Error(std::string(what) + " (" + std::to_string(found) + ", the limit is " + std::to_string(most) + "): " + entry);
+}
+
+static void count_rows(const XmlElement &element, std::map<std::string, size_t> &counts)
+{
+    ++counts[element.name];
+    for (const auto &child : element.children)
+        count_rows(*child, counts);
+}
+
+static Transform3d transform_of(const XmlElement &element, const std::string &entry)
+{
+    const XmlAttribute *text = element.attribute("transform");
+    limit(text ? text->value.size() : 0, MaxTransform, "a transform is too long", entry);
+    return matrix_from_3mf(text ? text->value : std::string());
+}
+
 Project::Project(const std::string &path) : m_zip(path)
 {
-    check_entry_count(m_zip);
+    check_directory(m_zip);
     m_root_entry = "3D/3dmodel.model";
     if (m_zip.has("_rels/.rels")) {
-        check_limits(m_zip, "_rels/.rels");
-        const auto rels = parse_entry("_rels/.rels", m_zip.read("_rels/.rels"));
+        const auto rels = parse_entry("_rels/.rels", read_checked(m_zip, "_rels/.rels"));
         for (const XmlElement *r : rels->all("Relationship")) {
             const std::string type = r->value("Type"), suffix = "3dmodel";
             if (type.size() > suffix.size() && type.compare(type.size() - suffix.size(), suffix.size(), suffix) == 0) {
@@ -131,10 +156,8 @@ Project::Project(const std::string &path) : m_zip(path)
         throw Error("not a 3mf file: it has no model");
     if (!m_zip.has(ModelSettingsEntry) || !m_zip.has(ProjectSettingsEntry))
         throw Error("not a Bambu Studio project: it has no model or project settings");
-    check_limits(m_zip, m_root_entry, true);
-    check_limits(m_zip, ModelSettingsEntry);
-    m_root_text   = m_zip.read(m_root_entry);
-    m_config_text = m_zip.read(ModelSettingsEntry);
+    m_root_text   = read_checked(m_zip, m_root_entry, true);
+    m_config_text = read_checked(m_zip, ModelSettingsEntry);
     m_root        = parse_entry(m_root_entry, m_root_text, Opaque);
     m_config      = parse_entry(ModelSettingsEntry, m_config_text);
     for (const XmlElement *m : m_root->all("metadata"))
@@ -151,13 +174,18 @@ std::string Project::metadata(const std::string &name) const { return find_setti
 void Project::read_objects()
 {
     std::map<int, const XmlElement *> by_id;
-    if (const XmlElement *resources = m_root->child("resources"))
-        for (const XmlElement *o : resources->all("object"))
+    if (const XmlElement *resources = m_root->child("resources")) {
+        const auto objects = resources->all("object");
+        limit(objects.size(), MaxObjects, "the project has too many objects", m_root_entry);
+        for (const XmlElement *o : objects)
             by_id[to_int(o->value("id"))] = o;
+    }
 
     // Objects are created when the build section names them for the first time.
-    if (const XmlElement *build = m_root->child("build"))
-        for (const XmlElement *item : build->all("item")) {
+    if (const XmlElement *build = m_root->child("build")) {
+        const auto items = build->all("item");
+        limit(items.size(), MaxCopies, "the project has too many copies", m_root_entry);
+        for (const XmlElement *item : items) {
             const int id = to_int(item->value("objectid"));
             auto      it = std::find_if(m_objects.begin(), m_objects.end(), [id](const Object &o) { return o.id == id; });
             if (it == m_objects.end()) {
@@ -171,15 +199,15 @@ void Project::read_objects()
                 it = std::prev(m_objects.end());
             }
             Instance instance;
-            instance.transform = matrix_from_3mf(item->value("transform"));
+            instance.transform = transform_of(*item, m_root_entry);
             instance.printable = !item->attribute("printable") || to_int(item->value("printable")) != 0;
             instance.item      = item;
             it->instances.push_back(instance);
         }
+    }
 
     // Breadth first, like the loader.
-    constexpr size_t MaxPlaces = 100000, MaxPath = 1024;
-    size_t           places    = 0; // of the objects before
+    size_t places = 0, visited = 0, copied = 0; // of the objects before; elements; parts of all copies
     for (Object &object : m_objects) {
         struct Todo
         {
@@ -192,18 +220,26 @@ void Project::read_objects()
         for (size_t i = 0; i < queue.size(); ++i) {
             const Todo todo = queue[i];
             if (todo.depth > 16)
-                throw Error("the components are nested too deeply");
+                throw Error("the components are nested too deeply: " + m_root_entry);
             if (places + queue.size() > MaxPlaces)
-                throw Error("the objects have too many components"); // or one is a component of itself
+                throw Error("the objects have too many components: " + m_root_entry); // or one is a component of itself
             const XmlElement *components = todo.element ? todo.element->child("components") : nullptr;
+            visited += (todo.element ? todo.element->children.size() : 0) + (components ? components->children.size() : 0);
+            if (visited > MaxVisited)
+                throw Error("the objects have too many components: " + m_root_entry);
             if (components && !components->children.empty()) {
                 object.nested |= todo.depth > 0;
                 for (const XmlElement *c : components->all("component")) {
+                    if (places + queue.size() > MaxPlaces)
+                        break; // see above
                     const int         id    = to_int(c->value("objectid"));
                     const std::string entry = c->attribute("p:path") ? without_slash(c->value("p:path")) : m_root_entry;
-                    if (entry.size() > MaxPath)
-                        throw Error("the path of a component is too long");
-                    const Transform3d local = todo.transform * matrix_from_3mf(c->value("transform"));
+                    if (entry.size() > MaxModelPath)
+                        throw Error("the path of a component is too long: " + m_root_entry);
+                    if (entry != m_root_entry && !boost::algorithm::iends_with(entry, ".model"))
+                        throw Error("the entry of a part is not a model: " + entry);
+                    const Transform3d local = todo.transform * transform_of(*c, m_root_entry);
+                    limit(c->start_tag.size(), MaxComponent, "a component is too long", m_root_entry);
                     if (entry == m_root_entry) {
                         const auto found = by_id.find(id);
                         if (found == by_id.end())
@@ -222,11 +258,20 @@ void Project::read_objects()
             object.parts.push_back(std::move(part));
         }
         places += queue.size();
+        copied += object.parts.size() * object.instances.size();
+        limit(copied, MaxPartsOfCopies, "the copies have too many parts", m_root_entry);
     }
 }
 
 void Project::read_config()
 {
+    std::map<std::string, size_t> counts;
+    count_rows(*m_config, counts);
+    limit(counts["object"], MaxObjects, "the project has too many objects", ModelSettingsEntry);
+    limit(counts["part"], MaxParts, "the project has too many parts", ModelSettingsEntry);
+    limit(counts["model_instance"], MaxCopies, "the project has too many copies", ModelSettingsEntry);
+    limit(counts["metadata"], MaxRows, "the project has too many rows of settings", ModelSettingsEntry);
+    size_t copied = 0; // parts with a shared mesh can share their settings, too
     for (Object &object : m_objects) {
         for (const XmlElement *c : m_config->all("object"))
             if (to_int(c->value("id")) == object.id)
@@ -247,6 +292,8 @@ void Project::read_config()
                         part.config = p;
             if (!part.config)
                 continue;
+            copied += part.config->whole.size();
+            limit(copied, MaxXmlBytes, "the settings of the parts are too long", ModelSettingsEntry);
             part.settings = read_settings(*part.config);
             part.name     = find_setting(part.settings, "name");
             part.uuid     = part.config->value("uuid");
@@ -280,8 +327,7 @@ void Project::read_cuts()
 {
     if (!m_zip.has(CutInformationEntry))
         return;
-    check_limits(m_zip, CutInformationEntry);
-    const std::string text = m_zip.read(CutInformationEntry);
+    const std::string text = read_checked(m_zip, CutInformationEntry);
     if (text.empty())
         return;
     const auto root = parse_entry(CutInformationEntry, text);
@@ -317,7 +363,10 @@ size_t Project::users(const MeshKey &mesh) const
 
 std::string Project::mesh_entry_text(const MeshKey &key, Span &object, Span &mesh) const
 {
-    std::string text = key.entry == m_root_entry ? m_root_text : m_zip.read(key.entry);
+    // Many parts can be in the same entry, and one look at it is enough.
+    const bool  known = key.entry == m_root_entry || m_checked.count(key.entry) > 0;
+    std::string text  = !known ? read_checked(m_zip, key.entry, true) : key.entry == m_root_entry ? m_root_text : m_zip.read(key.entry);
+    m_checked.insert(key.entry);
     const auto  root = parse_entry(key.entry, text, Opaque);
     if (const std::string unit = root->value("unit"); !unit.empty() && unit != "millimeter")
         throw Error("a mesh is not in millimeters");
