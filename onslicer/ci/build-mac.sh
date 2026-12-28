@@ -133,13 +133,7 @@ case "${1:-}" in
       "$app/Contents/MacOS/onslicer-updater" --check-file-list "$own/$(basename "$app")"
       rm -rf "$own"
     fi
-    python3 onslicer/ci/check-package.py paths "$zip"
-    python3 onslicer/ci/check-package.py openssl "$zip"
-    if [ -f onslicer/update/app.cmake ]; then
-      # release.sh checks this again, on a system that cannot start the updater.
-      version="$(sed -n 's/^set(SLIC3R_VERSION "\(.*\)").*/\1/p' version.inc)"
-      python3 onslicer/ci/check-package.py build "$version" "$BUILD_NUMBER" "$zip"
-    fi
+    BUILD_NUMBER="$BUILD_NUMBER" onslicer/ci/check-zip.sh "$zip"
     ;;
 
   *)

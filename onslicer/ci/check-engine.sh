@@ -9,7 +9,7 @@
 # fewer tests ran than there are: a filter that matches nothing is a success for cargo.
 set -euo pipefail
 
-AT_LEAST=11 # raise it with new tests, so that none gets lost
+AT_LEAST=22 # raise it with new tests, so that none gets lost
 folder=$(cd "$1" && pwd)
 cd "$(dirname "$0")/../.."
 files=$PWD/tests/onslicer/project

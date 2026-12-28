@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import warnings
 import zipfile
 
 CI = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -377,6 +378,7 @@ class Workflows(unittest.TestCase):
 class NeedsBuild(unittest.TestCase):
     def test_the_paths_of_the_workflow(self):
         names = {"src/a/b.cpp": 1, "deps/CMakeLists.txt": 1, "version.inc": 1, "FORK.md": 0, "src/x/README.md": 0,
+                 "onslicer/ci/check-zip.sh": 1, "onslicer/ci/check-package.py": 1, "onslicer/ci/pictures.py": 1,
                  "onslicer/ci/release.sh": 0, "onslicer/ci/tests/a.py": 0, "onslicer/ci/build-number.sh": 1,
                  "onslicer/ci/dlls.py": 1, "onslicer/ci/check-engine.sh": 1, "onslicer/app/a.ts": 1, ".github/workflows/onslicer-build.yml": 1,
                  ".github/workflows/onslicer-branch-checks.yml": 0}
@@ -1041,10 +1043,210 @@ class Hooks(Case):
         self.assertNotRegex(self.output, "old row|both about")
 
 
+class CheckZip(Case):
+    """check-zip.sh, which both build jobs run on the package that they have just made."""
+
+    def setUp(self):
+        super().setUp()
+        self.commit({"version.inc": f'set(SLIC3R_VERSION "{OLD}")\n', "onslicer/shell/identity.cmake": "x\n", "onslicer/update/app.cmake": "x\n"}, "base")
+
+    def check(self, dist, system, **env):
+        (name,) = [name for name in os.listdir(dist) if system in name]
+        code = self.run_script("check-zip.sh", os.path.join(dist, name), **{"BUILD_NUMBER": "5", **env})
+        self.assertEqual(self.output.count("::error"), int(code != 0), self.output)
+        self.assertNotIn("Traceback", self.output)
+        return code
+
+    def changed(self, system, change):
+        """The folder with a good package, after change(its path)."""
+        dist = self.packages(OLD, 5)
+        (path,) = [os.path.join(dist, name) for name in os.listdir(dist) if system in name]
+        change(path)
+        return dist
+
+    def test_a_good_package_of_each_system(self):
+        for system in "macos", "windows":
+            with self.subTest(system):
+                self.assertEqual(self.check(self.packages(OLD, 5), system), 0, self.output)
+
+    def test_a_package_with_the_official_name(self):
+        for system, words in ("macos", "macOS: CFBundleName is 'BambuStudio'"), ("windows", "Windows: ProductName of onslicer.exe is not 'Onslicer'"):
+            with self.subTest(system):
+                self.assertEqual(self.check(self.packages(OLD, 5, name="BambuStudio"), system), 1, self.output)
+                self.assertIn(words, self.output)
+                self.assertIn("::error::This package is refused by: identity.", self.output)
+
+    def test_a_package_with_the_official_mark(self):
+        if not os.path.exists(os.path.join(CI, "pictures.py")):
+            self.skipTest("this source has no check of the pictures")
+        with open(os.path.join(CI, "../../resources/images/BambuStudio.ico"), "rb") as file:
+            mark = file.read()
+        for system, name in ("macos", "Onslicer.app/Contents/Resources/images/mark.ico"), ("windows", "Onslicer/resources/images/mark.ico"):
+            with self.subTest(system):
+                dist = self.packages(OLD, 5)
+                (path,) = [os.path.join(dist, name) for name in os.listdir(dist) if system in name]
+                with zipfile.ZipFile(path, "a") as package:
+                    package.writestr(name, mark)
+                self.assertEqual(self.check(dist, system), 1, self.output)
+                self.assertRegex(self.output, f"(?m)^(macOS|Windows): {re.escape(name)}: shows the official app's mark")
+
+    def test_the_other_checks_still_run(self):
+        self.assertEqual(self.check(self.packages(OLD, 5, number=4), "macos"), 1, self.output)
+        self.assertIn(f"is not {OLD} build 5", self.output)
+        self.assertEqual(self.check(self.packages(OLD, 5, name="D:/a/x/x/"), "windows"), 1, self.output)
+        self.assertIn("names the folder of the build machine", self.output)
+
+    def test_all_checks_run_and_say_what_they_find(self):
+        for system in "macos", "windows":
+            with self.subTest(system):
+                dist = self.packages(OLD, 5, name="BambuStudio", number=4)
+                (path,) = [os.path.join(dist, name) for name in os.listdir(dist) if system in name]
+                with zipfile.ZipFile(path, "a") as package:
+                    top = package.namelist()[0].split("/")[0]
+                    package.writestr(f"{top}/a.txt", 'C:/Users/somebody/x OPENSSLDIR: "D:/somewhere"')
+                self.assertEqual(self.check(dist, system), 1, self.output)
+                for words in "path of a home folder", "OPENSSLDIR is a path of the build machine", f"is not {OLD} build 5", "not 'Onslicer'":
+                    self.assertIn(words, self.output)
+                self.assertIn("::error::This package is refused by: paths openssl build identity.", self.output)
+
+    def test_only_identity_leaves_a_file_to_look_at(self):
+        for system in "macos", "windows":
+            for args, kept in ({}, False), ({"name": "BambuStudio"}, True), ({"name": "BambuStudio", "number": 4}, False), ({"number": 4}, False):
+                with self.subTest(system=system, args=args):
+                    dist = self.packages(OLD, 5, **args)
+                    (name,) = [name for name in os.listdir(dist) if system in name]
+                    self.assertEqual(self.check(dist, system), int(bool(args)), self.output)
+                    self.assertEqual([n for n in os.listdir(dist) if system in n], ["refused-" + name if kept else name])
+
+    def test_nobody_downloads_a_refused_package(self):
+        """The name of the file is the name of the artifact ("archive: false")."""
+        def workflow(name):
+            with open(os.path.join(CI, "../../.github/workflows", name)) as file:
+                return file.read()
+        for name in sorted(os.listdir(os.path.join(CI, "../../.github/workflows"))):
+            text = workflow(name)
+            if not name.startswith("onslicer-"):
+                continue
+            patterns = re.findall(r"(?m)^ +pattern: (.*)$", text)
+            self.assertEqual(len(patterns), text.count("actions/download-artifact@"), f"{name}: a download without a pattern takes everything")
+            self.assertNotIn("gh run download", text)
+            for pattern in patterns:
+                self.assertRegex(pattern, r"^onslicer-", name)
+        dist = self.packages(OLD, 5)
+        for name in os.listdir(dist):
+            os.rename(os.path.join(dist, name), os.path.join(dist, "refused-" + name))
+        self.push()
+        sha = self.git("rev-parse", "HEAD")
+        self.assertEqual(self.release(sha, OLD, 5, dist=dist), 1, self.output)
+        self.assertIn("is missing. A release needs both.", self.output)
+        self.assertEqual(self.run_script("release.sh", "--dry-run", dist, SHA=sha, VERSION=OLD, BUILD="5"), 1, self.output)
+        self.assertIn("No package of", self.output)
+        self.assertEqual(self.state["releases"], [])
+        (step,) = [step for step in re.split(r"(?m)^      - ", workflow("onslicer-build.yml")) if "refused-" in step]
+        self.assertRegex(step, r"actions/upload-artifact@")
+        self.assertIn("if: failure() && inputs.app && hashFiles('refused-*.zip') != ''\n", step)
+        self.assertIn("path: refused-*.zip\n          archive: false\n", step)
+
+    def test_what_else_is_in_the_zip(self):
+        def add(*names):
+            def change(path):
+                with zipfile.ZipFile(path, "a") as package:
+                    for name in names:
+                        info = zipfile.ZipInfo("x")
+                        info.filename = name  # as it is, also with a backslash
+                        package.writestr(info, "x")
+            return change
+        for system, top, program in ("macos", "Onslicer.app", "Contents/Info.plist"), ("windows", "Onslicer", "onslicer.exe"):
+            for names, words in (((f"{top}/a.txt", f"{top}/a..b/c...d"), None), (("Other/a.txt",), "not one folder|not Onslicer.app"), (("a.txt",), "not one folder|not Onslicer.app"),
+                                 (("Other.app/Contents/Info.plist",), "not one folder|not Onslicer.app"),
+                                 ((f"{top}/../../a.txt",), "leaves the folder"), (("../a.txt",), "leaves the folder"), (("/a.txt",), "leaves the folder"),
+                                 (("C:/a.txt",), "leaves the folder"), ((f"{top}\\..\\a.txt",), "leaves the folder"), ((f"{top}/C:x",), "leaves the folder"),
+                                 ((f"{top}/{program}.",), "ends in"), ((f"{top}/{program} ",), "ends in"), ((f"{top}/b./a.txt",), "ends in"),
+                                 ((f"{top}/{program}",), "is there twice"), ((f"{top}/B.txt", f"{top}/b.txt"), "is there twice")):
+                with self.subTest(system=system, names=names):
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore")  # zipfile's own about two files with one name
+                        dist = self.changed(system, add(*names))
+                    self.assertEqual(self.check(dist, system), int(words is not None), self.output)
+                    if words:
+                        self.assertRegex(self.output, f"(?m)^(macOS|Windows): .*({words})")
+        self.assertEqual(self.check(self.changed("macos", add("__MACOSX/a.txt")), "macos"), 0, self.output)  # from Apple's own zip
+        self.assertEqual(self.check(self.changed("macos", add("__MACOSX-other/a.txt")), "macos"), 1, self.output)
+        self.assertIn("not Onslicer.app", self.output)
+        self.assertEqual(self.check(self.changed("windows", add("Onslicer/old/Onslicer.exe")), "windows"), 1, self.output)
+        self.assertIn("Windows: 2 times onslicer.exe, not once", self.output)
+
+    def test_a_zip_that_cannot_be_read(self):
+        def half(path):
+            with open(path, "r+b") as file:
+                file.truncate(os.path.getsize(path) // 2)
+
+        def empty(path):
+            zipfile.ZipFile(path, "w").close()
+
+        def wrong_sum(path):
+            with zipfile.ZipFile(path, "a") as package:
+                top = package.namelist()[0].split("/")[0]
+                package.writestr(f"{top}/bad.txt", "somebody was here")
+                package.writestr(f"{top}/worse.txt", "C:/Users/somebody/x")
+            with open(path, "rb") as file:
+                data = file.read()
+            with open(path, "wb") as file:
+                file.write(data.replace(b"somebody was", b"somebody is "))
+
+        for system in "macos", "windows":
+            for change, words in (half, "cannot be read"), (os.remove, "cannot be read"), (empty, "no program with OpenSSL"), (wrong_sum, "bad.txt: cannot be read"):
+                with self.subTest(system=system, change=change.__name__):
+                    if change is os.remove:
+                        path = os.path.join(self.packages(OLD, 5), f"no-{system}-package.zip")
+                        self.assertEqual(self.run_script("check-zip.sh", path), 1, self.output)
+                        self.assertNotIn("Traceback", self.output)
+                    else:
+                        self.assertEqual(self.check(self.changed(system, change), system), 1, self.output)
+                    self.assertIn(words, self.output)
+                    if change is wrong_sum:
+                        self.assertIn("worse.txt: path of a home folder", self.output, "the finds behind it are there too")
+
+    def test_a_name_with_any_letters(self):
+        def add(path):
+            with zipfile.ZipFile(path, "a") as package:
+                package.writestr("Onslicer/\u4e2d.txt", "C:/Users/somebody/x")
+        self.assertEqual(self.check(self.changed("windows", add), "windows", PYTHONIOENCODING="", LC_ALL="C"), 1, self.output)
+        self.assertIn("\u4e2d.txt: path of a home folder", self.output)
+
+    def test_a_mac_package_with_any_name(self):
+        """By hand, build-mac.sh gets whatever name somebody types."""
+        dist = self.packages(OLD, 5)
+        path = os.path.join(dist, "mine.zip")
+        os.rename(os.path.join(dist, f"onslicer-{OLD}-b5-macos-arm64.zip"), path)
+        self.assertEqual(self.check(dist, "mine"), 0, self.output)
+
+    def test_a_source_without_the_identity(self):
+        self.git("rm", "-q", "onslicer/shell/identity.cmake")
+        self.commit({}, "refactor: no identity")
+        self.assertEqual(self.check(self.packages(OLD, 5, name="BambuStudio"), "macos"), 0, self.output)
+
+    def test_both_build_jobs_run_it_before_the_upload(self):
+        with open(os.path.join(CI, "../../.github/workflows/onslicer-build.yml")) as file:
+            steps = re.split(r"(?m)^      - ", file.read())
+        with open(os.path.join(CI, "build-mac.sh")) as file:
+            package = file.read().split("  package)")[1]
+        self.assertRegex(package, r"ditto -c -k [^\n]*\n(?s:.*)\n    BUILD_NUMBER=\"\$BUILD_NUMBER\" onslicer/ci/check-zip.sh \"\$zip\"\n")
+        (windows,) = [i for i, step in enumerate(steps) if step.startswith("name: Pack (Windows x64)")]
+        (mac,) = [i for i, step in enumerate(steps) if "build-mac.sh package" in step]
+        self.assertRegex(steps[windows], r"7z a (?s:.*)\n          onslicer/ci/check-zip.sh \"\$ZIP\"\n")
+        (upload,) = [i for i, step in enumerate(steps) if "steps.name.outputs.base }}-*.zip" in step]
+        self.assertLess(max(windows, mac), upload)
+        for i in windows, mac, upload:
+            self.assertNotRegex(steps[i], r"always\(\)|cancelled\(\)|failure\(\)|continue-on-error")
+
+
 class Engine(Case):
     """check-engine.sh with a cargo that only prints a result."""
+    with open(os.path.join(CI, "check-engine.sh")) as script:
+        LEAST = int(re.search(r"(?m)^AT_LEAST=(\d+)", script.read())[1])
 
-    def check(self, passed=11, there=11, ignored=0, code=0, folder="package"):
+    def check(self, passed=LEAST, there=LEAST, ignored=0, code=0, folder="package"):
         sample = "tests/onslicer/project/sample/sample.3mf"
         tests = "".join(f"    async fn the_real_tool_does_{i}() {{\n" for i in range(there - 1))
         tests += "    fn agrees_with_the_project_tool() {\n"
@@ -1067,14 +1269,18 @@ class Engine(Case):
         files = work + "/tests/onslicer/project"
         self.assertEqual([os.path.realpath(path) for path in paths],
                          [work + "/package/onslicer-cli", files + "/sample", files + "/sample/sample.3mf", files + "/tri_set"])
-        self.assertEqual(self.check(passed=12, there=12), 0, self.output)
+        self.assertEqual(self.check(passed=self.LEAST + 1, there=self.LEAST + 1), 0, self.output)
 
     def test_a_failed_test_is_red(self):
         self.assertNotEqual(self.check(code=101), 0)
         self.assertIn("::error::", self.output)
 
+    def test_the_number_only_goes_up(self):
+        self.assertGreaterEqual(self.LEAST, 22, "fewer tests on purpose? Then change it here too")
+
     def test_too_few_tests_are_red(self):
-        for numbers in ({"passed": 0}, {"passed": 10}, {"passed": 10, "there": 10}, {"passed": 11, "there": 12},
+        fewer = self.LEAST - 1
+        for numbers in ({"passed": 0}, {"passed": fewer}, {"passed": fewer, "there": fewer}, {"there": self.LEAST + 1},
                         {"ignored": 1}):
             self.assertNotEqual(self.check(**numbers), 0, numbers)
             self.assertIn("::error::", self.output, numbers)
