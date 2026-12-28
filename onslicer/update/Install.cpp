@@ -369,13 +369,13 @@ bool starts(const fs::path &app, std::string &error)
     return false;
 }
 
-bool has_build(const fs::path &app, int build, std::string &error)
+bool has_build(const fs::path &app, int build, std::string &error, double seconds)
 {
     const NoErrorWindows quiet;
     ChildProcess         helper;
     if (!helper.start({ path_to_utf8(helper_in(app)), "--is-build", std::to_string(build) }, error, path_to_utf8(app.parent_path()), true))
         return false;
-    if (helper.wait(60.).value_or(-1) == 0)
+    if (helper.wait(seconds).value_or(-1) == 0)
         return true;
     helper.kill();
     error = "the package does not contain build " + std::to_string(build);

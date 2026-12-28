@@ -92,8 +92,8 @@ std::optional<std::filesystem::path> unpack(const std::filesystem::path &package
 bool starts(const std::filesystem::path &app, std::string &error);
 
 // Its helper has this build number. An installed version cannot be repaired by a later release, so a package with another
-// build inside than the manifest says is refused.
-bool has_build(const std::filesystem::path &app, int build, std::string &error);
+// build inside than the manifest says is refused. Waits for the answer, at most so long.
+bool has_build(const std::filesystem::path &app, int build, std::string &error, double seconds = 60.);
 
 // Copies the helper out of the app. Only the bytes: a copy with all attributes would keep the mark of a browser download,
 // and macOS could refuse to run it on its own.

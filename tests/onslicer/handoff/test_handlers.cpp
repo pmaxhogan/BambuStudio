@@ -266,8 +266,14 @@ TEST_CASE("A build to skip that was not saved is logged, and told to the user wh
 TEST_CASE("The kept version is asked for its build before the app goes back to it", "[handoff][handlers]")
 {
     const std::string offer = body(read(UPDATE), "void offer_way_back(int before)");
-    CHECK(offer.find("!has_build(kept->fresh, kept->build, reason)") < offer.find("m_plan = prepare_way_back("));
-    CHECK(offer.find("m_plan = prepare_way_back(") != std::string::npos);
+    const size_t      asked = offer.find("!has_build(kept->fresh, kept->build, reason, 10.)"); // the window waits for it
+    REQUIRE(asked != std::string::npos);
+    CHECK(offer.find("if (answer != wxID_YES) {") < asked);
+    CHECK(offer.find("if (!only_window()) return;") < asked);
+    // With another answer, or none, there is no plan. That ends it with the message.
+    const size_t      refused = offer.find("            error = \"the kept version could not be checked\";\n        } else\n            m_plan = prepare_way_back(m_installed, build_number(), error);\n        if (!m_plan) {", asked);
+    CHECK(refused != std::string::npos);
+    CHECK(places(offer, "m_plan = ").size() == 1);
 }
 
 TEST_CASE("A start counts as ended early only when the end of the wait was not written", "[handoff][handlers]")

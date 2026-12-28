@@ -297,8 +297,14 @@ private:
             return;
         }
         if (!only_window()) return;
-        std::string error;
-        m_plan = prepare_way_back(m_installed, build_number(), error);
+        std::string error, reason;
+        // Before anything is changed: it may be another build when somebody exchanged the versions by hand. The window waits for
+        // the answer, so not long. It only compares a number.
+        if (const std::optional<SwapPlan> kept = plan_to_go_back(m_installed, build_number()); kept && !has_build(kept->fresh, kept->build, reason, 10.)) {
+            BOOST_LOG_TRIVIAL(error) << "onslicer: the kept version, which should be build " << kept->build << ": " << reason;
+            error = "the kept version could not be checked";
+        } else
+            m_plan = prepare_way_back(m_installed, build_number(), error);
         if (!m_plan) {
             show_message(with_release_page(wxString::Format(_L("The version from before could not be put back. You still have build %d."), build_number()) + "\n" + from_u8(error)), wxICON_WARNING);
             return;
