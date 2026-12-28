@@ -1037,6 +1037,51 @@ TEST_CASE("The pieces of a cut stay with their link when another link has the na
     CHECK(named == pieces);
 }
 
+TEST_CASE("The pieces of a cut are updated with the link that knows them, not with the name in the record", "[onslicer][links][same-name][cuts]")
+{
+    const Folder      folder;
+    const TempFolder  scratch;
+    set_temporary_dir(scratch.path());
+    std::string       piece;
+    const std::string project = make_cut_beside(folder, RT::box({ 0., 0., 0. }, { 15., 12., 40. }), true, piece);
+    const RenamedLink made(project);
+    const std::map<std::string, Vec3d> before = sizes_of(project);
+    const std::string longer  = folder.stl("a.stl", RT::box({ 0., 0., 0. }, { 70., 20., 12. }));
+    const bool        by_file = GENERATE(true, false);
+    INFO("by the mesh file " << by_file);
+    UpdateOptions options;
+    options.replacements  = { { longer, by_file ? std::string() : "guid:" + made.pieces[0] } };
+    options.backup_folder = folder.file("backups");
+    const Json result     = update(project, options);
+    INFO(result.dump(1));
+
+    // The other link has the name in the record, and its data stays as it is.
+    const Project is(project);
+    const Json    links = Json::parse(is.zip().read(LinkDataEntry))["links"];
+    REQUIRE(links.size() == 2);
+    CHECK(links[1] == made.links["links"][1]);
+    const std::map<std::string, Vec3d> after = sizes_of(project);
+    REQUIRE(after.size() == 3);
+    REQUIRE(after.count(made.others[0]));
+    CHECK((after.at(made.others[0]) - before.at(made.others[0])).norm() < 1e-3);
+
+    REQUIRE(result["status"] == "written");
+    double length = 0.;
+    for (const auto &[guid, size] : after)
+        if (guid != made.others[0])
+            length += size.x();
+    CHECK(length == Approx(70.));
+    const Json applied = links[0].value("applied", Json::object()), bind = links[0].value("bind", Json::object());
+    CHECK(applied.value("fp", Json()).is_object());
+    CHECK(bind.value("pieces", Json::array()).size() == 2);
+    const std::string kept = applied.value("src_entry", std::string());
+    REQUIRE(is.zip().has(kept));
+    CHECK(is.zip().read(kept) == read_file(longer));
+    const Json cuts = result.value("cuts", Json::array());
+    REQUIRE(cuts.size() == 1);
+    CHECK(cuts[0].value("link", Json()) == made.links["links"][0]["id"]);
+}
+
 TEST_CASE("A yes for one of two parts that share a mesh is not enough", "[onslicer][links][same-name]")
 {
     const Folder folder;

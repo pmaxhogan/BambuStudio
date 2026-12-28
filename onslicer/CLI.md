@@ -406,7 +406,7 @@ The size, the turn and the mirroring that a copy got on the plate do not count. 
 
 A mesh file that has a link is only for the parts of that link: `--mesh` leaves a part alone that belongs to another link, or may belong
 to it, although it has the name of the mesh file or of a body of it, was loaded from a file with this name, or was cut from one. All pieces that
-were cut from one file belong together. A finding `same-name-not-linked` names the part, with the id of its link in `linked_to`. When there is no other part
+were cut from one file belong together, and to the link that knows one of them, also when the mesh file of the link had another name then. A finding `same-name-not-linked` names the part, with the id of its link in `linked_to`. When there is no other part
 for the mesh file, the call ends with an error, and the error has these `findings`. A mesh file
 without a link leaves such a part alone, too, and the `link` of the finding is null then. A part that the call names with `--part` gets the mesh,
 whatever its link is: the data of that link then speaks of this mesh, with the `mesh_file` that it had. When parts of two links share one mesh, no call

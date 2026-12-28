@@ -261,7 +261,7 @@ public:
         }
         for (const std::string &file : m_left_files) {
             const Json left = link_and_file(file);
-            if (is_updated(left["link"].is_null() ? -1 : m_links.find_key(file)))
+            if (is_updated(left["link"].is_null() ? -1 : link_of_record(file)))
                 continue; // by other parts of it
             out["skipped"].push_back(left);
             out["skipped"].back()["reason"]   = "split-part-left";
@@ -368,6 +368,19 @@ private:
     // the file had at the time of the cut.
     int link_of_cut(const std::string &file) const
     {
+        const int link = link_of_pieces(file);
+        return link >= 0 ? link : m_links.find_key(Recut::file_name_of(file));
+    }
+    // The link whose data is about this cut. The second of two files with one name has a name of its own in the record, and
+    // the link with that name is not about it.
+    int link_of_record(const std::string &file) const { return link_of_record(file, m_links); }
+    int link_of_record(const std::string &file, const LinkData &links) const // these can have more links than there were
+    {
+        const int link = link_of_pieces(file);
+        return link >= 0 ? link : links.find_key(file);
+    }
+    int link_of_pieces(const std::string &file) const
+    {
         if (!m_link_of_cut) {
             m_link_of_cut.emplace();
             for (const Object &object : m_project.objects())
@@ -377,7 +390,7 @@ private:
                             m_link_of_cut->emplace(recorded->second, link);
         }
         const auto known = m_link_of_cut->find(file);
-        return known != m_link_of_cut->end() ? known->second : m_links.find_key(Recut::file_name_of(file));
+        return known != m_link_of_cut->end() ? known->second : -1;
     }
 
     using PartAt = std::pair<size_t, size_t>; // object, part
@@ -387,6 +400,12 @@ private:
     {
         if (m_passed_by.emplace(PartAt(o, p), source.name).second)
             m_of_other_links.push_back({ o, p, source.name, by });
+    }
+    // Also when the file had another name at the time of the cut.
+    bool is_cut_of(const SourceMesh &source, const std::string &recorded) const
+    {
+        const int link = m_links.find_file(source.name);
+        return link >= 0 && (recorded == m_links.id(link) || link_of_pieces(recorded) == link);
     }
     // True when the pieces belong to another link than the file.
     bool pass_by_cut(const SourceMesh &source, const std::string &recorded)
@@ -424,7 +443,7 @@ private:
             }
             if (r.part.empty())
                 for (const std::string &recorded : m_record.files)
-                    if ((boost::algorithm::iequals(recorded, source.name) || recorded == m_links.id(m_links.find_file(source.name))) && !pass_by_cut(source, recorded)) {
+                    if ((boost::algorithm::iequals(recorded, source.name) || is_cut_of(source, recorded)) && !pass_by_cut(source, recorded)) {
                         add_cut_file(recorded, r.mesh_file, false);
                         ++found;
                     }
@@ -539,7 +558,7 @@ private:
             if (r.part.empty())
                 add(m_links.find_file(m_sources[i].name));
             else if (r.part.rfind("cut:", 0) == 0)
-                add(m_links.find_key(Recut::file_name_of(r.part.substr(4))));
+                add(link_of_cut(r.part.substr(4)));
             for (size_t o = 0; o < m_project.objects().size(); ++o)
                 for (size_t p = 0; p < object(o).parts.size(); ++p)
                     if (names(r, m_sources[i], object(o), p) && !is_of_another_link(r, m_sources[i], o, p))
@@ -672,7 +691,7 @@ private:
             if (!c.cut)
                 links.emplace(link_of(c), c.source_path);
         for (const CutFile &file : m_cut_files)
-            links.emplace(m_links.find_key(Recut::file_name_of(file.name)), file.path);
+            links.emplace(link_of_cut(file.name), file.path);
         const auto is_updated_part = [this](const PartAt &at) {
             return std::any_of(m_changes.begin(), m_changes.end(), [&at](const MeshChange &c) { return std::find(c.parts.begin(), c.parts.end(), at) != c.parts.end(); });
         };
@@ -961,7 +980,7 @@ private:
         // The parts of a link stay together, or the project would have two versions of it. The app does the same.
         std::set<MeshKey> left;
         for (const auto &[file, why] : skipped)
-            if (const int link = m_links.find_key(file); link >= 0)
+            if (const int link = link_of_record(file); link >= 0)
                 for (const Object &o : m_project.objects())
                     for (const Part &part : o.parts)
                         if (m_links.find(part) == link)
@@ -1119,7 +1138,7 @@ private:
 
     Json link_and_file(const std::string &recorded) const
     {
-        int link = m_links.find_key(recorded);
+        int link = link_of_record(recorded);
         for (const Object &o : m_project.objects()) // or by the parts, when the file had another name then
             for (const Part &part : o.parts)
                 if (const auto piece = m_record.file_of_guid.find(part.uuid); link < 0 && piece != m_record.file_of_guid.end() && piece->second == recorded)
@@ -1154,7 +1173,7 @@ private:
         }
         Json moved = m_moved;
         for (const MovedCut &cut : m_cuts.moved) {
-            const int link = m_links.find_key(cut.file);
+            const int link = link_of_record(cut.file);
             moved.push_back(moved_json(link, link < 0 || m_links.mesh_file(link).empty() ? cut.file : m_links.mesh_file(link), cut.by, true, cut.pieces));
         }
         Json out{ { "about", "moved" }, { "option", "--when-moved" }, { "moved", moved }, { "choices", Json::object() } };
@@ -2145,7 +2164,7 @@ private:
                 if (!c.cut && link_of(c) == link)
                     return c.source_path;
             for (const CutFile &file : m_cut_files)
-                if (m_links.find_key(file.name) == link)
+                if (link_of_record(file.name) == link)
                     return file.path;
         }
         return {};
@@ -2174,7 +2193,7 @@ private:
                 meshes.insert(c.key);
             }
         for (const CutFile &file : m_cut_files)
-            if (const int link = m_links.find_key(file.name); link >= 0)
+            if (const int link = link_of_record(file.name); link >= 0)
                 updated.insert(link);
         if (updated.empty())
             return;
@@ -2204,7 +2223,7 @@ private:
                     changed.insert(link);
             }
         for (const CutFile &file : m_cut_files) {
-            if (const int link = m_links.find_key(file.name); link >= 0) {
+            if (const int link = link_of_record(file.name); link >= 0) {
                 files[link] = file.path;
                 if (!m_cuts.pieces.empty())
                     changed.insert(link);
@@ -2219,7 +2238,7 @@ private:
         if (from_caller && !not_updated.empty()) {
             const LinkData before = links_of(m_project.zip());
             for (const std::string &file : not_updated)
-                if (const int link = links.find_key(file); link >= 0 && (!m_left_files.count(file) || !is_updated(link))) {
+                if (const int link = link_of_record(file, links); link >= 0 && (!m_left_files.count(file) || !is_updated(link))) {
                     links.restore(link, before);
                     restored = true;
                 }
@@ -2253,7 +2272,7 @@ private:
             links.bind(link, parts);
             Json pieces = Json::array();
             for (const RecordedPiece &piece : journal.pieces)
-                if (guids.count(piece.guid) && (piece.file == m_links.id(link) || m_links.find_file(piece.file) == link))
+                if (guids.count(piece.guid) && link_of_record(piece.file) == link)
                     pieces.push_back(Json{ { "guid", piece.guid }, { "journal_op", piece.op }, { "output", piece.output } });
             links.bind_pieces(link, pieces);
             Json left = Json::array();
@@ -2285,7 +2304,7 @@ private:
         for (const auto &given : m_options.extras.auxiliaries)
             need("Auxiliaries/" + given.first);
         for (const RecordedPiece &piece : m_record.pieces)
-            if (links.find_key(piece.file) < 0)
+            if (link_of_record(piece.file, links) < 0)
                 need(SourcesFolder + piece.file);
         for (const Object &o : m_project.objects())
             for (const Part &part : o.parts)
