@@ -244,6 +244,15 @@ void Findings::add(const std::string &code, const std::string &text, Json detail
     m_list.push_back(std::move(entry));
 }
 
+void Findings::add_to_last(const std::string &code, const std::string &text)
+{
+    for (auto last = m_list.rbegin(); last != m_list.rend(); ++last)
+        if ((*last)["code"] == code) {
+            (*last)["text"] = (*last)["text"].get<std::string>() + text;
+            return;
+        }
+}
+
 Json to_json(const Slic3r::Vec3d &v) { return Json::array({ v.x(), v.y(), v.z() }); }
 
 Json to_json(const Slic3r::Transform3d &m)

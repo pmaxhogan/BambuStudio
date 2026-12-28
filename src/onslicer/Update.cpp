@@ -1861,16 +1861,20 @@ private:
             constexpr double Touch = 0.01; // mm
             return a.min.x() + Touch < b.max.x() && b.min.x() + Touch < a.max.x() && a.min.y() + Touch < b.max.y() && b.min.y() + Touch < a.max.y();
         };
+        constexpr size_t MaxOverlaps = 100; // findings, as 10000 copies are 50 million pairs
+        size_t           overlaps    = 0;
         for (size_t a = 0; a < copies.size(); ++a) {
             const Copy &copy = copies[a];
             const int   plate = object(copy.object).instances[copy.instance].plate;
             if (grid && plate > 0 && grid->contains(plate - 1, copy.before) && !grid->contains(plate - 1, copy.after))
                 m_findings.add("off-plate", "the object is not completely on its plate any more", with_instance(copy.object, copy.instance));
             for (size_t b = a + 1; b < copies.size(); ++b)
-                if (!overlap(copy.before, copies[b].before) && overlap(copy.after, copies[b].after))
+                if (!overlap(copy.before, copies[b].before) && overlap(copy.after, copies[b].after) && ++overlaps <= MaxOverlaps)
                     m_findings.add("overlap", "the boxes around two objects overlap now",
                                    Json{ { "first", with_instance(copy.object, copy.instance) }, { "second", with_instance(copies[b].object, copies[b].instance) } });
         }
+        if (const size_t more = overlaps > MaxOverlaps ? overlaps - MaxOverlaps : 0; more > 0)
+            m_findings.add_to_last("overlap", ". " + std::to_string(more) + (more == 1 ? " more pair overlaps" : " more pairs overlap") + " now, too");
     }
 
     Json with_instance(size_t o, size_t instance) const

@@ -929,6 +929,42 @@ TEST_CASE("Nobody holds the project open when the new one takes its place", "[on
     CHECK(calls == 1);
 }
 
+TEST_CASE("At most 100 pairs that overlap after the update are named", "[onslicer][update]")
+{
+    // Pairs of copies, 5 mm apart in each pair, and all pairs away from each other.
+    const Folder folder;
+    const auto   before = block({ 0, 0, 0 }, { 20, 20, 20 });
+    const auto   pairs  = GENERATE(as<size_t>(), 99, 100, 101, 102, 300);
+    INFO(pairs);
+    FixtureObject first{ "first", { { "first.stl", before } }, {} }, second{ "second", { { "second.stl", before } }, {} };
+    for (size_t i = 0; i < pairs; ++i) {
+        first.copies.push_back(on_bed(before, place({ 100. * double(i), 60, 0 })));
+        second.copies.push_back(on_bed(before, place({ 100. * double(i) + 25, 60, 0 })));
+    }
+    const std::string project = make_project(folder, "p.3mf", { first, second });
+    UpdateOptions     options = with({ folder.stl("first.stl", block({ 0, 0, 0 }, { 26, 20, 20 })) });
+    options.dry_run           = true;
+    const Json  result = update(project, options);
+    size_t      named  = 0;
+    std::string last;
+    for (const Json &f : result["findings"])
+        if (f["code"] == "overlap") {
+            if (named < 99) // the same text as always
+                CHECK(f["text"] == "the boxes around two objects overlap now");
+            CHECK(f["level"] == "warn");
+            CHECK(f["first"]["name"] == "first"); // the first ones, in the order of the copies
+            CHECK(f["first"]["instance"] == named);
+            CHECK(f["second"]["instance"] == named);
+            ++named;
+            last = f["text"];
+        }
+    CHECK(named == std::min<size_t>(pairs, 100));
+    const std::string text = "the boxes around two objects overlap now";
+    CHECK(last == (pairs <= 100 ? text : pairs == 101 ? text + ". 1 more pair overlaps now, too" : text + ". " + std::to_string(pairs - 100) + " more pairs overlap now, too"));
+    CHECK(result["level"] == "warn");
+    CHECK(result["status"] == "planned");
+}
+
 TEST_CASE("Boxes that overlap after the update are named, boxes that touch are not", "[onslicer][update]")
 {
     // Two blocks of 20 mm, 5 mm apart. The first gets longer towards the second.

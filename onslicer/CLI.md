@@ -257,7 +257,8 @@ new links, or their revision stays empty.
   part whose settings it got), `mesh_entry`, `triangles`, `center`, `size`. Objects with the same split share the guid and the mesh. With link
   data the new part is in `bind.pieces` of its link
 - `added[]` (2): the new objects, with the fields of `objects[]` of `create`
-- `findings[]`: `code`, `level` (info, warn, ask, refuse), `text`, and details that depend on the code
+- `findings[]`: `code`, `level` (info, warn, ask, refuse), `text`, and details that depend on the code. Of the pairs of copies that
+  overlap now (`overlap`) only the first 100 are in the list, and the text of the last one says how many more there are
 - `policy`: all values that were used
 - `entries`: `replaced`, `added`, `removed`; for written and planned
 - `backup` (not with `--output`), `output`, `sha256_after`; for written. The last `keep_backups` backups of a project are kept
