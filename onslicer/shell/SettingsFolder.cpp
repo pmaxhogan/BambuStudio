@@ -333,13 +333,13 @@ SettingsMode chosen_settings_mode(const fs::path &own, SettingsMode default_mode
     return !value.is_boolean() ? default_mode : value.get<bool>() ? SettingsMode::Shared : SettingsMode::Own;
 }
 
-// The file is there but makes no sense, or cannot be opened.
+// The file is there but makes no sense or cannot be opened, or nobody can say whether it is there.
 static bool choice_is_unknown(const fs::path &own)
 {
     const fs::path            file = own / "onslicer" / "settings.json";
     boost::system::error_code ec;
     json                      all;
-    return fs::exists(file, ec) && !read_json(file, all, AfterJson::Nothing);
+    return fs::status(file, ec).type() != fs::file_not_found && !read_json(file, all, AfterJson::Nothing);
 }
 
 static SharingProblem s_problem;

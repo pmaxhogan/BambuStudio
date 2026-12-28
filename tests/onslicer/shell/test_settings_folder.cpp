@@ -267,6 +267,18 @@ TEST_CASE("A choice about sharing that cannot be read has a reason of its own", 
     fs::remove(folders.own / "onslicer" / "settings.json"); // nobody chose anything
     prepare_settings_folder(folders.stock.string());
     CHECK(sharing_problem().kind == SharingProblem::None);
+
+#ifndef _WIN32
+    // Nobody can look into the folder with the choice, so it is not known whether there is one.
+    REQUIRE(Slic3r::Onslicer::ForkSettings(folders.own).set(share_setting_section(), share_setting_key(), true));
+    prepare_settings_folder(folders.stock.string());
+    REQUIRE(is_link(folders.own / "user"));
+    fs::permissions(folders.own / "onslicer", fs::no_perms);
+    prepare_settings_folder(folders.stock.string());
+    fs::permissions(folders.own / "onslicer", fs::owner_all);
+    CHECK(sharing_problem().kind == SharingProblem::ChoiceUnknown);
+    CHECK_FALSE(is_link(folders.own / "user"));
+#endif
 }
 
 TEST_CASE("Both readers of settings.json take the same files", "[settings]")
