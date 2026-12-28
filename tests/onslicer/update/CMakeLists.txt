@@ -27,3 +27,7 @@ target_compile_definitions(onslicer_update_tests PRIVATE
     ONSLICER_TEST_HELPER_BUILD=${ONSLICER_BUILD_NUMBER})
 set_property(TARGET onslicer_update_tests onslicer_update_test_app onslicer_update_test_helper PROPERTY FOLDER "tests")
 add_test(NAME onslicer_update_tests COMMAND onslicer_update_tests ${CATCH_EXTRA_ARGS})
+if (APPLE)
+    # There it runs only when it is asked for, see main.cpp. Elsewhere 77 is the number of failed checks.
+    set_tests_properties(onslicer_update_tests PROPERTIES SKIP_RETURN_CODE 77)
+endif ()
