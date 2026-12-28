@@ -298,6 +298,8 @@ RecordResult record_cut(Recipe &recipe, const ModelObject &before, const CutCall
         op.outputs[l.fp.facets].guid = l.volume->part_guid();
     }
     journal.ops.back() = op;
+    if (!has_room(journal))
+        return { -1, false, { Reason::RecordFull } };
     recipe             = std::move(next);
     return { index, op.mode != Mode::Unsupported, op.notes };
 }

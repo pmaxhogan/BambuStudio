@@ -21,6 +21,7 @@ add_executable(onslicer_recut_tests
     test_paint_limits.cpp
     failing_memory.hpp
     test_memory.cpp
+    test_record_full.cpp
     )
 target_include_directories(onslicer_recut_tests PRIVATE ${CMAKE_SOURCE_DIR}/tests)
 target_link_libraries(onslicer_recut_tests PRIVATE test_common libslic3r)

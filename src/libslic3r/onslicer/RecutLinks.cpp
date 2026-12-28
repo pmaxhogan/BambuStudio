@@ -1477,10 +1477,12 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
             if (ok && !plan.has_refresh)
                 start();
             else if (ok) {
-                const ApplyResult done = apply_refresh(model, recipe, plan.refresh, plan.options, [&](const Recipe &next) { return save_recipe(model, next, start).ok; });
+                SaveResult        saved;
+                const ApplyResult done = apply_refresh(model, recipe, plan.refresh, plan.options, [&](const Recipe &next) { return (saved = save_recipe(model, next, start)).ok; });
                 if (done.error == Reason::RecordNotStored) {
-                    code = to_string(Reason::RecordNotStored);
-                    why  = "The part was not updated. " + describe(Finding { Reason::RecordNotStored }, {});
+                    const Reason reason = saved.full ? Reason::RecordFull : Reason::RecordNotStored;
+                    code                = to_string(reason);
+                    why                 = "The part was not updated. " + describe(Finding { reason }, {});
                 }
                 ok = done.ok;
             }

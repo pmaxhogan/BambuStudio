@@ -23,6 +23,7 @@ const char *to_string(Reason reason)
     case Reason::PlanRefused: return "plan-refused";
     case Reason::Canceled: return "canceled";
     case Reason::RecordNotStored: return "record-not-stored";
+    case Reason::RecordFull: return "record-full";
     case Reason::ContourCut: return "contour-cut";
     case Reason::SelfCheckFailed: return "self-check-failed";
     case Reason::AnchorNotSupported: return "anchor-not-supported";
@@ -223,6 +224,27 @@ std::string state_of(Journal journal)
     return to_json(journal);
 }
 
+bool within_limits(const Journal &journal)
+{
+    constexpr size_t Most = 10000, MostBytes = 1024;
+    size_t           outputs = 0, inputs = 0, connectors = 0, readings = 0;
+    for (const Solid &solid : journal.solids)
+        if (solid.file.size() > MostBytes)
+            return false;
+    for (const Op &op : journal.ops) {
+        outputs += op.outputs.size();
+        inputs += op.inputs.size();
+        connectors += op.connectors.size();
+        readings += op.readings.size();
+        for (const Output &out : op.outputs)
+            if (out.guid.size() > MostBytes)
+                return false;
+    }
+    return std::max({ journal.solids.size(), outputs, inputs, connectors, readings }) <= Most;
+}
+
+bool has_room(const Journal &journal) { return within_limits(journal) && is_within_json_limits(to_json(journal)); }
+
 static bool can_be_inverted(const Transform3d &t)
 {
     // Relative to its size, as a part can be scaled to a thousandth.
@@ -261,7 +283,7 @@ std::optional<Journal> from_json(const std::string &text)
             op.anchor = anchor == "absolute" ? Anchor::Absolute : anchor == "ask" ? Anchor::Ask : Anchor::Proportional;
             for (const json &n : j.value("notes", json::array()))
                 for (int reason = 0; reason <= int(Reason::ConnectorNearEdge); ++reason)
-                    if (n.get<std::string>() == to_string(Reason(reason)))
+                    if (n.get<std::string>() == to_string(Reason(reason)) && std::find(op.notes.begin(), op.notes.end(), Reason(reason)) == op.notes.end())
                         op.notes.push_back(Reason(reason));
             for (const json &r : j.value("readings", json::array())) {
                 Reading reading { {}, r.at("ways").get<int>(), r.at("turn").get<double>(), r.at("matched").get<double>() };
@@ -354,6 +376,8 @@ std::optional<Journal> from_json(const std::string &text)
                 return std::nullopt;
             journal.ops.push_back(std::move(op));
         }
+        if (!within_limits(journal))
+            return std::nullopt;
         for (int o = 0; o < int(journal.ops.size()); ++o)
             for (int i = 0; i < int(journal.ops[o].outputs.size()); ++i) {
                 const int solid = root_solid(journal, o, i);

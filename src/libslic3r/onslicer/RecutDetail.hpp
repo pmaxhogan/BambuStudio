@@ -177,6 +177,10 @@ std::vector<BodyMatch> match_bodies(const std::vector<const ModelVolume *> &volu
 double box_overlap(const BoundingBoxf3 &a, const BoundingBoxf3 &b);
 // What a plan was made for. The id only names the project; it can come later, as onslicer-cli writes none.
 std::string state_of(Journal journal);
+// What from_json() reads: up to 10,000 of each kind of entry, and names of up to 1,024 bytes.
+bool within_limits(const Journal &journal);
+// The same, and its text is not too long either.
+bool has_room(const Journal &journal);
 // Which new bodies the old ones became.
 struct ShellLinks
 {

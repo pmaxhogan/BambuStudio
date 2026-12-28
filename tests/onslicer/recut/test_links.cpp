@@ -758,6 +758,41 @@ void check_not_stored(const CR::LinkResult &r)
     CHECK(said);
 }
 
+TEST_CASE("Cut parts are not updated when the record has no room for their new version", "[recut][links][store][full]")
+{
+    Stored      s;
+    Model &     model  = s.p.project.model;
+    CR::Recipe &recipe = s.p.project.recipe;
+    REQUIRE(CR::load_recipe(model, recipe) == CR::LoadStatus::Loaded);
+    const CR::Journal original = recipe.journal;
+    almost_full(recipe.journal, 300);
+    REQUIRE(CR::save_recipe(model, recipe).ok);
+    const std::vector<CR::LinkUpdate> updates { { "l_b", s.write("b", block(44.)), "" }, { "l_a", s.write("a", block(44.)), "" } };
+    const auto look = [&] {
+        std::string out = model.model_info->metadata_items.at(CR::MetadataKey);
+        for (const ModelObject *o : model.objects)
+            if (o->is_cut())
+                for (const ModelVolume *v : o->volumes)
+                    out += " " + v->part_guid() + " " + CR::content_id(v->mesh().its);
+        return out;
+    };
+    const std::string  before = look();
+    std::set<ObjectID> changed;
+    auto               results = CR::apply_links(model, recipe, s.p.links, plans_from_files(s, updates), changed, s.aux);
+    INFO(results.at(0).message);
+    CHECK(results.at(0).status == LinkStatus::Failed);
+    CHECK(results.at(0).code == "record-full");
+    CHECK(results.at(0).message == "The part was not updated. The record of cuts and splits in this project is full.");
+    CHECK(results.at(1).status == LinkStatus::Updated); // in one piece, so it needs no record
+    const bool as_before = look() == before;
+    CHECK(as_before);
+    // With room it is done.
+    recipe.journal = original;
+    REQUIRE(CR::save_recipe(model, recipe).ok);
+    results = CR::apply_links(model, recipe, s.p.links, plans_from_files(s, { updates.front() }), changed, s.aux);
+    CHECK(results.at(0).status == LinkStatus::Updated);
+}
+
 TEST_CASE("Cut and split parts whose new record cannot be stored are not updated", "[recut][links][store]")
 {
     const bool  whole = GENERATE(false, true); // a part in one piece is updated, too

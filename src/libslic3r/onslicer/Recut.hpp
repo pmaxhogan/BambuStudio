@@ -45,6 +45,7 @@ enum class Reason {
     PlanRefused,          // apply: the plan has level Refuse
     Canceled,             // apply: the cancel callback returned true; nothing was changed
     RecordNotStored,      // apply: `store` returned false; nothing was changed
+    RecordFull,           // record, or storing it: load_recipe() would not read it any more, see within_limits()
     // About the recorded cut
     ContourCut,           // cut by contour with parts moved to the other side
     SelfCheckFailed,      // the record did not reproduce the live pieces
@@ -293,6 +294,7 @@ struct SaveResult
     bool                     ok { false };
     std::string              metadata_key;        // in Model::model_info->metadata_items
     std::vector<std::string> files;               // written by this call, relative to the auxiliary folder
+    bool                     full { false };      // not stored, as load_recipe() would not read it: Reason::RecordFull
 };
 // Writes only files that are not there yet and removes none. See remove_unneeded_files() in RecutStore.hpp.
 // `ready` is called when all that can fail is done, right before the record in the model changes. Not when it fails.

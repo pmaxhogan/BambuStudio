@@ -669,6 +669,8 @@ RecordResult record_split(Recipe &recipe, const ModelVolume &before, const std::
         op.outputs[i].guid = pieces[i]->part_guid();
     }
     journal.ops.back() = op;
+    if (!has_room(journal))
+        return { -1, false, { Reason::RecordFull } };
     recipe             = std::move(next);
     return { index, op.mode != Mode::Unsupported, op.notes };
 }

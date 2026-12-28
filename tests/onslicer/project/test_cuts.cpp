@@ -1369,7 +1369,9 @@ TEST_CASE("The names and the record that the findings of a cut use have the limi
         CHECK_THROWS_WITH(load_checked(path, Project(path)), Catch::Contains(what));
     }
     CHECK(update(recorded(10000), options)["status"] == before["status"]);
-    CHECK_THROWS_WITH(update(recorded(10001), options), Catch::Contains("the record of the cuts has too many connectors (10001, the limit is 10000)"));
+    const Json many = update(recorded(10001), options);
+    CHECK(many["status"] == "refused");
+    CHECK(finding(many, "cut-record-unreadable"));
 }
 
 TEST_CASE("Connectors that no longer fit are removed", "[onslicer][cuts]")

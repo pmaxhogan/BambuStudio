@@ -570,6 +570,49 @@ TEST_CASE("Pieces without a record can be found in the file that the part had", 
     }
 }
 
+TEST_CASE("Old pieces that the record has no room for are told and stay as they are", "[reload][old][full]")
+{
+    const bool        room = GENERATE(false, true);
+    Folder            dir;
+    App               app;
+    const std::string path = dir.write("part.stl", stand(40.)), other = dir.write("other.stl", block(30.));
+    app.cut(app.import(other), 2.);
+    REQUIRE(app.recorded.op == 0);
+    almost_full(app.recipe.journal, room ? 100000 : 300);
+    ModelObject *object = app.import(path);
+    Model        copy;
+    ModelObject &before = *copy.add_object(*object);
+    const size_t first  = app.model.objects.size() - 1;
+    app.cut(object, 2.);
+    std::vector<ModelVolume *> pieces;
+    for (size_t o = first; o < app.model.objects.size(); ++o)
+        for (ModelVolume *v : app.model.objects[o]->volumes)
+            pieces.push_back(v);
+    REQUIRE(pieces.size() == 2);
+    if (room) {
+        CHECK(app.recorded.can_refresh);
+        return;
+    }
+    CHECK(app.recorded.op == -1);
+    // What the notice says after the cut is true: the reload asks for the file, and then changes nothing.
+    CR::keep_origin(before, pieces);
+    CHECK(CR::lacks_file(*pieces[0]));
+    CHECK(CR::find_pieces(app.recipe.journal, { pieces[0], pieces[1] }).volumes.empty());
+    std::vector<std::string> ids;
+    for (const ModelVolume *v : pieces)
+        ids.push_back(v->part_guid() + CR::content_id(v->mesh().its));
+    const std::string   record = CR::to_json(app.recipe.journal);
+    const CR::OldPieces old    = CR::adopt_old_pieces(app.model, app.recipe, { pieces[0] }, path, *CR::read_source(path));
+    CHECK(old.full);
+    CHECK(old.found.empty());
+    CHECK(old.marked.empty());
+    CHECK(CR::describe(old) == "The parts could not be reloaded.\n\nThe record of cuts and splits in this project is full.");
+    const bool as_before = CR::to_json(app.recipe.journal) == record;
+    CHECK(as_before);
+    for (size_t i = 0; i < pieces.size(); ++i)
+        CHECK(pieces[i]->part_guid() + CR::content_id(pieces[i]->mesh().its) == ids[i]);
+}
+
 TEST_CASE("Only solid parts take over the file name of the project", "[reload][old]")
 {
     Folder            dir;

@@ -341,6 +341,10 @@ SaveResult save_recipe(Model &model, const Recipe &recipe, const std::function<v
                 result.files.push_back(std::string(SidecarFolder) + "/" + name);
             }
         record[MetadataKey] = to_json(recipe.journal);
+        if (!within_limits(recipe.journal) || !is_within_json_limits(record.begin()->second)) {
+            result.full = true;
+            return result;
+        }
         if (!model.model_info)
             model.model_info = std::make_shared<ModelInfo>();
     } catch (const std::exception &) {

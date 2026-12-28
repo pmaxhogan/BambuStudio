@@ -380,15 +380,17 @@ std::optional<Recut::Reason> apply(Plater &plater, Recut::Recipe &recipe, const 
 {
     Model &     model = plater.model();
     SceneUpdate scene(plater);
+    Recut::SaveResult        saved;
     const Recut::ApplyResult result = Recut::apply_refresh(model, recipe, plan, options, [&](const Recut::Recipe &next) {
         // The undo step keeps the record as it was.
-        return Recut::save_recipe(model, next, [&] {
+        saved = Recut::save_recipe(model, next, [&] {
             begin(plater, step);
             scene.drop_connectors(plan);
-        }).ok;
+        });
+        return saved.ok;
     });
     if (!result.ok) {
-        const Recut::Reason why = result.error.value_or(Recut::Reason::PlanOutdated);
+        const Recut::Reason why = saved.full ? Recut::Reason::RecordFull : result.error.value_or(Recut::Reason::PlanOutdated);
         BOOST_LOG_TRIVIAL(error) << "recut: refresh failed: " << Recut::to_string(why);
         return why;
     }
@@ -841,7 +843,7 @@ static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::
     ensure_id(recipe.journal);
     if (const auto why = apply(plater, recipe, plan, options, step)) {
         const wxString text = _L("The parts could not be reloaded.");
-        show_error(&plater, *why == Recut::Reason::RecordNotStored ? text + "\n\n" + from_u8(Recut::describe(Recut::Finding { *why }, plan)) : text);
+        show_error(&plater, *why == Recut::Reason::RecordNotStored || *why == Recut::Reason::RecordFull ? text + "\n\n" + from_u8(Recut::describe(Recut::Finding { *why }, plan)) : text);
         return true;
     }
     remember();

@@ -412,7 +412,8 @@ OldPieces adopt_old_pieces(Model &model, Recipe &recipe, const std::vector<const
         if (!had && !volume->part_guid().empty())
             out.marked.push_back(volume);
     }
-    if (std::any_of(out.found.begin(), out.found.end(), is_selected)) {
+    out.full = std::any_of(out.found.begin(), out.found.end(), is_selected) && !has_room(next.journal);
+    if (std::any_of(out.found.begin(), out.found.end(), is_selected) && !out.full) {
         recipe = std::move(next);
         // The pieces of a part belong together, so the user has to know which ones will not follow.
         for (const ModelVolume *volume : unknown)
@@ -446,6 +447,8 @@ void take_back(const OldPieces &old)
 
 std::string describe(const OldPieces &old)
 {
+    if (old.full)
+        return "The parts could not be reloaded.\n\n" + describe(Finding { Reason::RecordFull }, {});
     const std::string equal = old.equal.empty() ? "" : names_of(old.equal) + (old.equal.size() == 1 ? " is" : " are") + " equal to several parts of " + old.file + ", and nothing tells which. So " + (old.equal.size() == 1 ? "it was" : "they were") +
                                                           " left as before. To use a new version of the file, import it and cut or split it again.";
     if (old.found.empty() && old.missing.empty())

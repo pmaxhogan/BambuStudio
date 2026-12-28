@@ -121,6 +121,7 @@ struct OldPieces
     std::string                      doubt;
     std::string                      question; // the last line of that: Yes is right, No changes nothing
     std::vector<ModelVolume *>       marked;  // that got a guid
+    bool                             full { false }; // the record has no room for them, so nothing was found
 };
 // Works out how the selected parts were made from this file, and the other parts of the project that lack a file, too:
 // the pieces of a part change together. Changes nothing when none of the selected ones is from the file.

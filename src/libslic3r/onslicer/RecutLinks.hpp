@@ -157,7 +157,7 @@ struct LinkResult
     LinkStatus               status { LinkStatus::Failed };
     std::string              decision;       // NeedsDecision: "moved" or "unsure"
     std::string              message;        // plain English
-    std::string              code;           // Refused: CutNotRecorded, SplitNotRecorded, SplitEqualBodies, PaintTooDeep, "converted-unit", or to_string() of a Reason; Failed: "record-not-stored" or empty; Declined: CutReadingUndecided, BodyUndecided; NeedsDecision "unsure": BodyUndecided when it is among the reasons
+    std::string              code;           // Refused: CutNotRecorded, SplitNotRecorded, SplitEqualBodies, PaintTooDeep, "converted-unit", or to_string() of a Reason; Failed: "record-not-stored", "record-full" or empty; Declined: CutReadingUndecided, BodyUndecided; NeedsDecision "unsure": BodyUndecided when it is among the reasons
     std::vector<std::string> warnings;
     int                      parts { 0 }, pieces { 0 }; // volumes in one piece, and pieces of cuts
     // NeedsDecision

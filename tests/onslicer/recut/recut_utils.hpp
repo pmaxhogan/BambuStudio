@@ -3,6 +3,7 @@
 
 #include <catch2/catch.hpp>
 
+#include "libslic3r/onslicer/Json.hpp"
 #include "libslic3r/onslicer/RecutDetail.hpp"
 #include "libslic3r/Geometry.hpp"
 #include "libslic3r/MeshBoolean.hpp"
@@ -281,6 +282,13 @@ inline std::vector<LivePiece> live_pieces(const Project &project)
                         if (project.recipe.journal.ops[k].outputs[i].guid == v->part_guid())
                             out.push_back({ o, v, k, i });
     return out;
+}
+
+// Makes the text of a record so long that `room` more bytes can still be read.
+inline void almost_full(Recut::Journal &journal, size_t room)
+{
+    journal.ops.at(0).outputs.at(0).object_name.clear();
+    journal.ops.at(0).outputs.at(0).object_name.assign(Recut::MaxJsonBytes - room - Recut::to_json(journal).size(), 'x');
 }
 
 } // namespace RecutTest

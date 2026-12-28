@@ -493,8 +493,10 @@ The size, the turn and the mirroring that a copy got on the plate do not count. 
     said again for each connector of its cut. An object or a part with a longer name can be renamed in the app. The same limit
     holds for the `uuid` of a part, which `new_parts[].next_to` has for each new part next to it, and for the `id`, the
     `mesh_file` and the `src_entry` of a link. In the record of the cuts it holds for the names of mesh files and objects and
-    for the uuids of parts, and all cuts together can have 10000 connectors there. For a link or the record the message names
-    the link data or the record, not the entry. `update` looks at the names again in the loaded project, and for one that is too
+    for the uuids of parts, and all cuts together can have 10000 connectors there. (7) A record above these limits is one
+    that cannot be read: `update` is refused with `cut-record-unreadable`, and `inspect` says `readable` false. Only for the name
+    of an object it is an error as for the others. For a link or the record the message names the link data or the record, not the
+    entry. `update` looks at the names again in the loaded project, and for one that is too
     long only there, the message names no entry. `strip` and `create` do not read these two. `inspect` shows a project with a
     longer name in a link, but with an empty `links[]` and the message in `link_data`. A call that would write a longer name,
     with `--one-object` or for a new part, is refused in the same way, and nothing is written.
