@@ -128,20 +128,15 @@ TEST_CASE("What the page hears when parts were not added", "[trouble]")
     };
 
     AllOrNothing result;
-    SECTION("nothing was tried yet: the files go back")
+    SECTION("the project is as before: the files go back, and the user reads the reason")
     {
+        result.begun     = GENERATE(false, true); // nothing was tried yet, or it was taken back
         const auto links = not_added(message, result, 1, "bad file");
         CHECK(heard(links, 0) == "failed||Not added because of a problem with another part.");
         CHECK(heard(links, 1) == "failed||bad file");
         CHECK(heard(not_added(message, result, 2, ""), 1) == "failed||The part could not be added.");
     }
     const std::string KEEP = "left-in-part||Adding parts did not finish because something went wrong in the Onshape tab. Your project may be changed in part. Check it before you save it.";
-    SECTION("the project looks as before")
-    {
-        result.begun = true;
-        for (size_t i = 0; i < 2; ++i)
-            CHECK(heard(not_added(message, result, 1, "bad file"), i) == KEEP);
-    }
     SECTION("the project could not be put back: the files stay")
     {
         result.begun     = true;

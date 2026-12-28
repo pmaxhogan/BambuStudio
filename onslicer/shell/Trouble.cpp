@@ -77,8 +77,7 @@ std::vector<LinkOutcome> not_added(const HostMessage &message, const AllOrNothin
         return outcome_for_all(message, "left-in-part", "The parts were not added completely, and the app could not put your project back. Check it before you save it.");
     if (result.state == AllOrNothing::NotKnown)
         return outcome_for_all(message, "left-in-part", "The parts were not added completely, and it is not known whether your project is as before. Check it before you save it.");
-    if (result.begun) // the look says that all is as before
-        return outcome_for_all(message, "left-in-part", trouble_text(message.type, Step::Change));
+    // The project is as before: only the reason, and no word about the project.
     std::vector<LinkOutcome> out = outcome_for_all(message, "failed", "Not added because of a problem with another part.");
     if (!out.empty())
         out[std::min(at, out.size() - 1)].error = error.empty() ? "The part could not be added." : error;
