@@ -362,11 +362,13 @@ private:
     bool               m_finished { false };
 };
 
-// `then`: what it means for the parts when the record could not be stored.
-void save(Plater &plater, const Recut::Recipe &recipe, const std::string &then)
+std::string not_stored() { return _u8L("The record of cuts and splits could not be stored in the project."); }
+
+// `failed`: the notice when it could not be stored.
+void save(Plater &plater, const Recut::Recipe &recipe, const std::string &failed)
 {
     if (!Recut::save_recipe(plater.model(), recipe).ok)
-        notify(plater, _u8L("The record of cuts and splits could not be stored in the project.") + then, true);
+        notify(plater, failed, true);
 }
 
 // All changes of one reload are one undo step. It ends with `step`.
@@ -808,7 +810,7 @@ static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::
         case Recut::Ask::Unchanged: {
             if (recipe.journal.id.empty()) { // recorded by a very old build
                 ensure_id(recipe.journal);
-                save(plater, recipe, ""); // other selected parts may still be reloaded
+                save(plater, recipe, not_stored()); // other selected parts may still be reloaded
             }
             remember();
             std::string text = _u8L("The parts are up to date, the file did not change.");
@@ -1136,7 +1138,7 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
         if (stores) {
             // For what belongs to no changed part. The record of those that changed is stored already.
             if (!Recut::is_stored(model, recipe.journal))
-                save(plater, recipe, begun ? "" : " " + _u8L("No part was changed."));
+                save(plater, recipe, begun ? _u8L("Not all of the record of cuts and splits could be stored in the project.") : not_stored() + " " + _u8L("No part was changed."));
             ids.keep();
             for (const Path &path : paths) {
                 const auto is_done = [&path](const LinkResult &r) { return r.link == path.link && r.status == LinkStatus::Updated; };
