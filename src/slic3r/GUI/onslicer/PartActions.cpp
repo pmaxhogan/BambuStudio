@@ -8,6 +8,7 @@
 #include <boost/log/trivial.hpp>
 
 #include "libslic3r/Model.hpp"
+#include "libslic3r/onslicer/ProjectLook.hpp"
 #include "onslicer/shell/FreePlace.hpp"
 #include "onslicer/shell/LinkFile.hpp"
 #include "onslicer/shell/Trouble.hpp"
@@ -185,20 +186,11 @@ static std::vector<size_t> add_objects(Plater &plater, const std::vector<const M
     return added;
 }
 
-// What add_parts() changes: which objects there are, and the link data.
-static std::string objects_and_links(Plater &plater)
-{
-    std::string out;
-    for (const ModelObject *object : plater.model().objects)
-        out += std::to_string(object->id().id) + " ";
-    return out + Recut::read_link_file(plater.model()).value_or("no file");
-}
-
 json add_parts(Plater &plater, const HostMessage &message)
 {
     // All parts or none: read everything before the project changes, and take it all back when a later step fails.
     using ::Onslicer::AllOrNothing;
-    const auto failed = [&message](size_t i, const std::string &error) { return ::Onslicer::apply_result_message(message.path, ::Onslicer::not_added(message, AllOrNothing::Unchanged, i, error)); };
+    const auto failed = [&message](size_t i, const std::string &error) { return ::Onslicer::apply_result_message(message.path, ::Onslicer::not_added(message, AllOrNothing(), i, error)); };
 
     std::vector<Model> models(message.parts.size());
     for (size_t i = 0; i < models.size(); ++i) {
@@ -214,6 +206,7 @@ json add_parts(Plater &plater, const HostMessage &message)
             return failed(i, "The file does not contain exactly one part.");
     }
 
+    const auto  look = [&plater] { return Slic3r::Onslicer::look_at_project(plater.model(), Recut::read_link_file(plater.model())); };
     std::string error, before;
     bool        links_unreadable = false;
     size_t      at     = 0;
@@ -229,7 +222,7 @@ json add_parts(Plater &plater, const HostMessage &message)
             links_unreadable = true;
             return false;
         }
-        before = objects_and_links(plater);
+        before = look();
         Plater::TakeSnapshot snapshot(&plater, "Add parts from Onshape");
         begun = true;
         // Before the new parts are there: a link without a part would be found again by the name of its file. In the undo step.
@@ -257,7 +250,7 @@ json add_parts(Plater &plater, const HostMessage &message)
         return true;
     }, [&] {
         plater.undo(); // does nothing when the stack has no step before this one
-        return objects_and_links(plater) == before;
+        return look() == before;
     });
     if (links_unreadable) {
         BOOST_LOG_TRIVIAL(error) << "onslicer: no part is added, the link data cannot be read";
@@ -267,7 +260,7 @@ json add_parts(Plater &plater, const HostMessage &message)
         if (!result.problem.empty())
             error = result.problem;
         BOOST_LOG_TRIVIAL(error) << "onslicer: cannot add part " << at << ": " << error;
-        return ::Onslicer::apply_result_message(message.path, ::Onslicer::not_added(message, result.state, at, error));
+        return ::Onslicer::apply_result_message(message.path, ::Onslicer::not_added(message, result, at, error));
     }
     return ::Onslicer::apply_result_message(message.path, ::Onslicer::outcome_for_all(message, "updated", {}));
 }

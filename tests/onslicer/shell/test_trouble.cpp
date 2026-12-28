@@ -18,10 +18,10 @@ TEST_CASE("For every action of the page it is known what it can do to the projec
     struct Texts { HostMessage::Type type; std::string checks, change; }; // before the step that can change the project, and in it
     const std::map<std::string, Texts> actions = {
         { "host.ready", { HostMessage::Ready, PLAIN + SAME, PLAIN + SAME } },
-        { "host.openProject", { HostMessage::OpenProject, "Opening the project" + WHY + SAME, "Opening the project" + WHY + MAYBE } },
+        { "host.openProject", { HostMessage::OpenProject, "Opening the project" + WHY + MAYBE, "Opening the project" + WHY + MAYBE } },
         { "host.saveTemplate", { HostMessage::SaveTemplate, PLAIN + SAME, PLAIN + SAME } },
-        { "host.reloadLinked", { HostMessage::ReloadLinked, "Updating parts" + WHY + SAME, "Updating parts" + WHY + MAYBE } },
-        { "host.addParts", { HostMessage::AddParts, "Adding parts" + WHY + SAME, "Adding parts" + WHY + MAYBE } },
+        { "host.reloadLinked", { HostMessage::ReloadLinked, "Updating parts" + WHY + MAYBE, "Updating parts" + WHY + MAYBE } },
+        { "host.addParts", { HostMessage::AddParts, "Adding parts" + WHY + MAYBE, "Adding parts" + WHY + MAYBE } },
         { "host.notify", { HostMessage::Notify, PLAIN + SAME, PLAIN + SAME } },
         // These two show another tab, and the app may ask about unsaved changes in the one that the user leaves.
         { "host.focus", { HostMessage::Focus, PLAIN, PLAIN } },
@@ -44,7 +44,7 @@ TEST_CASE("For every action of the page it is known what it can do to the projec
     }
     CHECK(in_contract == actions.size());
 
-    CHECK(std::string(status_after(HostMessage::AddParts, Step::Checks)) == "failed");
+    CHECK(std::string(status_after(HostMessage::AddParts, Step::Checks)) == "left-in-part");
     CHECK(std::string(status_after(HostMessage::AddParts, Step::Change)) == "left-in-part");
     CHECK(std::string(status_after(HostMessage::ReloadLinked, Step::Change)) == "failed");
     CHECK(has(protocol["host_to_page"]["host.applyResult"]["results"][0]["status"].get<std::string>(), "left-in-part"));
@@ -90,12 +90,12 @@ TEST_CASE("A change of the project stays as a whole or is taken back", "[trouble
     SECTION("a step fails")
     {
         const auto result = all_or_nothing([&](bool &begun) -> bool { End end{ ended }; begun = true; throw std::runtime_error("made up"); }, take_back);
-        CHECK((result.state == AllOrNothing::Unchanged && result.problem == "made up" && taken_back == 1));
+        CHECK((result.state == AllOrNothing::Unchanged && result.problem == "made up" && taken_back == 1 && result.begun));
     }
     SECTION("it fails before there is a step: the user's own last step stays")
     {
         const auto result = all_or_nothing([&](bool &) -> bool { throw std::runtime_error("made up"); }, take_back);
-        CHECK((result.state == AllOrNothing::Unchanged && result.problem == "made up" && taken_back == 0));
+        CHECK((result.state == AllOrNothing::Unchanged && result.problem == "made up" && taken_back == 0 && !result.begun));
     }
     SECTION("it cannot be taken back")
     {
@@ -122,16 +122,26 @@ TEST_CASE("What the page hears when parts were not added", "[trouble]")
         return links[i].status + "|" + links[i].code + "|" + links[i].error;
     };
 
-    SECTION("the project is as before: the files go back")
+    AllOrNothing result;
+    SECTION("nothing was tried yet: the files go back")
     {
-        const auto links = not_added(message, AllOrNothing::Unchanged, 1, "bad file");
+        const auto links = not_added(message, result, 1, "bad file");
         CHECK(heard(links, 0) == "failed||Not added because of a problem with another part.");
         CHECK(heard(links, 1) == "failed||bad file");
-        CHECK(heard(not_added(message, AllOrNothing::Unchanged, 2, ""), 1) == "failed||The part could not be added.");
+        CHECK(heard(not_added(message, result, 2, ""), 1) == "failed||The part could not be added.");
+    }
+    const std::string KEEP = "left-in-part||Adding parts did not finish because something went wrong in the Onshape tab. Your project may be changed in part. Check it before you save it.";
+    SECTION("the project looks as before")
+    {
+        result.begun = true;
+        for (size_t i = 0; i < 2; ++i)
+            CHECK(heard(not_added(message, result, 1, "bad file"), i) == KEEP);
     }
     SECTION("the project could not be put back: the files stay")
     {
-        const auto links = not_added(message, AllOrNothing::LeftInPart, 1, "bad file");
+        result.begun     = true;
+        result.state     = AllOrNothing::LeftInPart;
+        const auto links = not_added(message, result, 1, "bad file");
         for (size_t i = 0; i < 2; ++i)
             CHECK(heard(links, i) == "left-in-part||The parts were not added completely, and the app could not put your project back. Check it before you save it.");
     }
@@ -139,11 +149,51 @@ TEST_CASE("What the page hears when parts were not added", "[trouble]")
     {
         const auto links = outcome_for_all(message, status_after(message.type, Step::Change), trouble_text(message.type, Step::Change));
         for (size_t i = 0; i < 2; ++i)
-            CHECK(heard(links, i) == "left-in-part||Adding parts did not finish because something went wrong in the Onshape tab. Your project may be changed in part. Check it before you save it.");
+            CHECK(heard(links, i) == KEEP);
     }
     SECTION("the link data cannot be read: nothing was tried")
     {
         for (size_t i = 0; i < 2; ++i)
             CHECK(heard(not_added_links_unreadable(message), i) == "failed|links-unreadable|The link data of this project cannot be read, so no part can be linked to it.");
     }
+}
+
+TEST_CASE("Each run on the parts knows how far it came, whatever happened before", "[trouble]")
+{
+    HostMessage message;
+    message.type = GENERATE(HostMessage::AddParts, HostMessage::ReloadLinked);
+    message.path = "/p.3mf";
+    message.parts.resize(1);
+    message.parts[0].link = { { "id", "l_1" } };
+    const auto fine       = [] { return std::string(); };
+    const auto fails      = []() -> nlohmann::json { throw std::runtime_error("made up"); };
+    const auto check_run  = [&](Step step, const PartsRun &run) {
+        CHECK(run.step == step);
+        CHECK(run.why == "made up");
+        CHECK(run.trouble == trouble_text(message.type, step));
+        CHECK(run.message["payload"]["results"][0]["status"] == status_after(message.type, step));
+        CHECK(run.message["payload"]["results"][0]["error"] == run.trouble);
+        CHECK(run.message["payload"]["projectPath"] == "/p.3mf");
+    };
+    bool       changed      = false;
+    const auto in_checks    = [&] { return run_parts(message, []() -> std::string { throw std::runtime_error("made up"); }, [&] { changed = true; return nlohmann::json(); }); };
+    const auto in_change    = [&] { return run_parts(message, fine, fails); };
+
+    // Each of the two after each of the two.
+    check_run(Step::Checks, in_checks());
+    check_run(Step::Change, in_change());
+    check_run(Step::Checks, in_checks());
+    check_run(Step::Checks, in_checks());
+    check_run(Step::Change, in_change());
+    check_run(Step::Change, in_change());
+
+    const PartsRun refused = run_parts(message, [] { return std::string("busy"); }, [&] { changed = true; return nlohmann::json(); });
+    CHECK(refused.step == Step::Checks);
+    CHECK(refused.trouble.empty());
+    CHECK(refused.message["payload"]["results"][0]["status"] == "failed");
+    CHECK(refused.message["payload"]["results"][0]["error"] == "busy");
+    CHECK_FALSE(changed);
+
+    const PartsRun done = run_parts(message, fine, [] { return nlohmann::json("done"); });
+    CHECK((done.step == Step::Change && done.trouble.empty() && done.why.empty() && done.message == "done"));
 }

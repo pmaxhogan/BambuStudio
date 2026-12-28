@@ -46,6 +46,7 @@ private:
 struct AllOrNothing
 {
     enum State { Done, Unchanged, LeftInPart } state = Unchanged;
+    bool        begun = false;
     std::string problem; // from an exception
 };
 // change: sets `begun` once there is a step to take back, and returns whether everything went through. take_back runs when
@@ -54,9 +55,20 @@ struct AllOrNothing
 AllOrNothing all_or_nothing(const std::function<bool(bool &begun)> &change, const std::function<bool()> &take_back);
 
 // What the page hears of each link when all_or_nothing() did not add the parts of the message. at: the part with the problem.
-std::vector<LinkOutcome> not_added(const HostMessage &message, AllOrNothing::State state, size_t at, const std::string &error);
+std::vector<LinkOutcome> not_added(const HostMessage &message, const AllOrNothing &result, size_t at, const std::string &error);
 // The same before anything was tried, because link.json is there and makes no sense, or cannot be opened.
 std::vector<LinkOutcome> not_added_links_unreadable(const HostMessage &message);
+
+// One run of host.reloadLinked or host.addParts. It has its own step, which nothing else can see or leave behind.
+struct PartsRun
+{
+    nlohmann::json message; // host.applyResult for the page
+    Step           step = Step::Checks;
+    std::string    trouble; // for the user, when something failed that nobody expected
+    std::string    why;     // for the log
+};
+// why_not: the reason not to start, or empty. It only looks. change: the step that can change the project.
+PartsRun run_parts(const HostMessage &message, const std::function<std::string()> &why_not, const std::function<nlohmann::json()> &change);
 
 } // namespace Onslicer
 

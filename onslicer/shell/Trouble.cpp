@@ -6,7 +6,7 @@
 
 namespace Onslicer {
 
-Project project_after(HostMessage::Type action, Step step)
+Project project_after(HostMessage::Type action, Step)
 {
     switch (action) {
     case HostMessage::Invalid: // nothing is done
@@ -18,7 +18,7 @@ Project project_after(HostMessage::Type action, Step step)
     case HostMessage::WebCheck: return Project::NotSaid;
     case HostMessage::OpenProject:
     case HostMessage::ReloadLinked:
-    case HostMessage::AddParts: return step == Step::Checks ? Project::Unchanged : Project::MaybeChanged;
+    case HostMessage::AddParts: return Project::MaybeChanged;
     }
     return Project::MaybeChanged;
 }
@@ -59,11 +59,11 @@ bool ToldOnce::is_new(const std::string &problem)
 AllOrNothing all_or_nothing(const std::function<bool(bool &begun)> &change, const std::function<bool()> &take_back)
 {
     AllOrNothing out;
-    bool         begun = false, all = false, as_before = false;
-    Slic3r::Onslicer::guarded("a change of the project", [&] { all = change(begun); }, [&](const std::string &why) { out.problem = why; });
+    bool         all = false, as_before = false;
+    Slic3r::Onslicer::guarded("a change of the project", [&] { all = change(out.begun); }, [&](const std::string &why) { out.problem = why; });
     if (all)
         out.state = AllOrNothing::Done;
-    else if (begun) {
+    else if (out.begun) {
         Slic3r::Onslicer::guarded("taking back a change of the project", [&] { as_before = take_back(); });
         if (!as_before)
             out.state = AllOrNothing::LeftInPart;
@@ -71,10 +71,12 @@ AllOrNothing all_or_nothing(const std::function<bool(bool &begun)> &change, cons
     return out;
 }
 
-std::vector<LinkOutcome> not_added(const HostMessage &message, AllOrNothing::State state, size_t at, const std::string &error)
+std::vector<LinkOutcome> not_added(const HostMessage &message, const AllOrNothing &result, size_t at, const std::string &error)
 {
-    if (state == AllOrNothing::LeftInPart)
+    if (result.state == AllOrNothing::LeftInPart)
         return outcome_for_all(message, "left-in-part", "The parts were not added completely, and the app could not put your project back. Check it before you save it.");
+    if (result.begun) // the look says that all is as before
+        return outcome_for_all(message, "left-in-part", trouble_text(message.type, Step::Change));
     std::vector<LinkOutcome> out = outcome_for_all(message, "failed", "Not added because of a problem with another part.");
     if (!out.empty())
         out[std::min(at, out.size() - 1)].error = error.empty() ? "The part could not be added." : error;
@@ -84,6 +86,25 @@ std::vector<LinkOutcome> not_added(const HostMessage &message, AllOrNothing::Sta
 std::vector<LinkOutcome> not_added_links_unreadable(const HostMessage &message)
 {
     return outcome_for_all(message, "failed", "The link data of this project cannot be read, so no part can be linked to it.", "links-unreadable");
+}
+
+PartsRun run_parts(const HostMessage &message, const std::function<std::string()> &why_not, const std::function<nlohmann::json()> &change)
+{
+    PartsRun out;
+    Slic3r::Onslicer::guarded("work on the parts of the project", [&] {
+        const std::string refused = why_not();
+        if (!refused.empty()) {
+            out.message = apply_result_message(message.path, outcome_for_all(message, "failed", refused));
+            return;
+        }
+        out.step    = Step::Change;
+        out.message = change();
+    }, [&](const std::string &why) {
+        out.why     = why;
+        out.trouble = trouble_text(message.type, out.step);
+        out.message = apply_result_message(message.path, outcome_for_all(message, status_after(message.type, out.step), out.trouble));
+    });
+    return out;
 }
 
 } // namespace Onslicer

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <fstream>
+#include <set>
 
 #include "deep_text.hpp"
 #include "onslicer/shell/Bridge.hpp"
@@ -286,6 +287,28 @@ TEST_CASE("A message that is nested too deep is refused", "[bridge][deep]")
     CHECK_FALSE(message.error.empty());
     UpdateCount count;
     CHECK_FALSE(parse_update_count(R"({"updatesAvailable":1,"x":)" + deep_list() + "}", count));
+}
+
+TEST_CASE("Each status of the contract is one that an older page can show", "[bridge]")
+{
+    std::ifstream file(ONSLICER_PROTOCOL_FILE);
+    const json    protocol = json::parse(file, nullptr, false);
+    REQUIRE(protocol.is_object());
+    CHECK(protocol["host_to_page"]["host.applyResult"]["statuses"] == json(link_statuses()));
+
+    // Such a page goes by "ok" alone and shows the error as it is.
+    const std::set<std::string> good = { "updated", "unchanged" };
+    for (const std::string &status : link_statuses())
+        for (const std::string &error : { std::string(), std::string("A sentence.") }) {
+            INFO(status << ", error: " << error);
+            const json result = apply_result_message("/p.3mf", { { "l_1", status, error } })["payload"]["results"][0];
+            CHECK(result["status"] == status);
+            CHECK(result["ok"] == (good.count(status) == 1));
+            if (good.count(status) == 0 && status != "declined")
+                CHECK_FALSE(result["error"].get<std::string>().empty());
+            if (!error.empty())
+                CHECK(result["error"] == error);
+        }
 }
 
 TEST_CASE("The contract file is valid and names every message", "[bridge]")

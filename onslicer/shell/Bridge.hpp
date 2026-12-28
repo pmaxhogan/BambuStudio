@@ -83,6 +83,9 @@ struct LinkOutcome
 // The same outcome for each link of the message.
 std::vector<LinkOutcome> outcome_for_all(const HostMessage &message, const std::string &status, const std::string &error, const std::string &code = {});
 
+// Every status that host.applyResult can have, as in onslicer/bridge/protocol.json.
+const std::vector<std::string> &link_statuses();
+
 nlohmann::json result_message(const std::string &id, bool ok, const std::string &error = {});
 // The answer to host.ready: lists the messages that this version of the app acts on.
 // parts: whether it can change the parts of the open project.

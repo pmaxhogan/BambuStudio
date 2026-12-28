@@ -331,14 +331,25 @@ std::vector<LinkOutcome> outcome_for_all(const HostMessage &message, const std::
     return out;
 }
 
+const std::vector<std::string> &link_statuses()
+{
+    static const std::vector<std::string> all = { "updated", "unchanged", "declined", "refused", "notFound", "failed", "left-in-part" };
+    return all;
+}
+
 json apply_result_message(const std::string &project, const std::vector<LinkOutcome> &results)
 {
+    // A page that does not know a status shows the error, and without one the bare word. Only the user's own "no" needs none.
+    const auto error = [](const LinkOutcome &result) {
+        const bool needs_none = result.status == "updated" || result.status == "unchanged" || result.status == "declined";
+        return !result.error.empty() || needs_none ? result.error : "Something went wrong in the Onshape tab, and the last action did not finish.";
+    };
     json list = json::array();
     for (const LinkOutcome &result : results)
         list.push_back({ { "linkId", result.link_id },
                          { "ok", result.status == "updated" || result.status == "unchanged" },
                          { "status", result.status },
-                         { "error", result.error },
+                         { "error", error(result) },
                          { "warnings", result.warnings },
                          { "code", result.code } });
     json message       = host_message("host.applyResult");
