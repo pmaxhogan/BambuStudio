@@ -77,6 +77,7 @@ struct Note
     Groove         groove;
 };
 std::optional<Note> s_note;
+ObjectID            s_not_noted; // the object of a note that failed
 
 // ---- Where the files are. Full paths stay on this computer. They are only used when the folder of the project does
 // not hold the file, see find_source_file().
@@ -398,19 +399,36 @@ bool apply(Plater &plater, Recut::Recipe &recipe, const Recut::RefreshPlan &plan
 
 } // namespace
 
+// Right after a cut or split. Without this the user would find out when the part has changed, weeks later.
+static void tell_not_recorded(Plater &plater, const std::string &text) { notify(plater, text, true); }
+
+static void tell_failed(Plater &plater) { tell_not_recorded(plater, Recut::cannot_reload(_u8L("something went wrong when this was recorded."))); }
+
+// The cut or split itself is done. When `record` fails the user is told.
+template<class Record> static void recording(Plater &plater, const char *what, Record record)
+{
+    guarded(what, record, [&](const std::string &) { tell_failed(plater); });
+}
+
 void note_cut(const ModelObject &object, int instance, const Transform3d &cut_matrix, const Groove *groove, const Transform3d &groove_rotation, bool by_contour)
 {
-    s_note.emplace();
-    s_note->object          = object.id();
-    s_note->call.instance   = instance;
-    s_note->call.C          = cut_matrix;
-    s_note->call.by_contour = by_contour;
-    s_note->call.connectors = Recut::connector_defs(object);
-    if (groove) {
-        s_note->groove          = *groove;
-        s_note->call.rotation_m = groove_rotation;
-        s_note->call.groove     = &s_note->groove;
-    }
+    s_note.reset();
+    // The cut can still be canceled, so record_cut() tells it.
+    const bool noted = guarded("the note about a cut", [&] {
+        std::vector<Recut::ConnectorDef> connectors = Recut::connector_defs(object); // all that can fail
+        s_note.emplace();
+        s_note->object          = object.id();
+        s_note->call.instance   = instance;
+        s_note->call.C          = cut_matrix;
+        s_note->call.by_contour = by_contour;
+        s_note->call.connectors = std::move(connectors);
+        if (groove) {
+            s_note->groove          = *groove;
+            s_note->call.rotation_m = groove_rotation;
+            s_note->call.groove     = &s_note->groove;
+        }
+    });
+    s_not_noted = noted ? ObjectID() : object.id();
 }
 
 void explain_cut(ImGuiWrapper &imgui)
@@ -418,9 +436,6 @@ void explain_cut(ImGuiWrapper &imgui)
     if (ImGui::IsItemHovered())
         imgui.tooltip(shape_is_kept(), ImGui::GetFontSize() * 20.f);
 }
-
-// Right after a cut or split. Without this the user would find out when the part has changed, weeks later.
-static void tell_not_recorded(Plater &plater, const std::string &text) { notify(plater, text, true); }
 
 static void store_links(Plater &plater, const std::string &links)
 {
@@ -471,17 +486,18 @@ template<class Record> static void record_step(Plater &plater, const char *what,
         tell_not_recorded(plater, Recut::cannot_reload(_u8L("the record could not be written.")));
 }
 
-// The cut or split itself is done. When `record` fails the user is told that it is not recorded.
-template<class Record> static void recording(Plater &plater, const char *what, Record record)
-{
-    guarded(what, record, [&](const std::string &) { tell_not_recorded(plater, Recut::cannot_reload(_u8L("something went wrong when this was recorded."))); });
-}
-
 void record_cut(Plater &plater, size_t object, const ModelObjectPtrs &pieces)
 {
     recording(plater, "the record of a cut", [&] {
         const Model &model = plater.model();
-        if (!s_note || object >= model.objects.size() || model.objects[object]->id() != s_note->object)
+        if (object >= model.objects.size())
+            return;
+        const ObjectID id = model.objects[object]->id();
+        if (s_not_noted.valid() && s_not_noted == id) {
+            s_not_noted = ObjectID();
+            return tell_failed(plater);
+        }
+        if (!s_note || id != s_note->object)
             return;
         const ModelObject &before = *model.objects[object];
         std::vector<ModelVolume *> volumes;
@@ -494,20 +510,26 @@ void record_cut(Plater &plater, size_t object, const ModelObjectPtrs &pieces)
     });
 }
 
-SplitRecorder::SplitRecorder(Plater &plater, const ModelVolume &volume) : m_plater(plater), m_before(std::make_unique<Model>()), m_object(volume.get_object())
+SplitRecorder::SplitRecorder(Plater &plater, const ModelVolume &volume) : m_plater(plater), m_object(volume.get_object()), m_count(m_object->volumes.size())
 {
-    m_index = size_t(std::find(m_object->volumes.begin(), m_object->volumes.end(), &volume) - m_object->volumes.begin());
-    m_before->add_object(*m_object);
+    guarded("the copy of a part before its split", [&] {
+        m_index     = size_t(std::find(m_object->volumes.begin(), m_object->volumes.end(), &volume) - m_object->volumes.begin());
+        auto before = std::make_unique<Model>();
+        before->add_object(*m_object);
+        m_before = std::move(before);
+    });
 }
 
 SplitRecorder::~SplitRecorder()
 {
     recording(m_plater, "the record of a split", [&] {
-        const ModelObject &before = *m_before->objects.front();
-        if (m_index >= before.volumes.size() || m_object->volumes.size() <= before.volumes.size())
+        if (m_index >= m_count || m_object->volumes.size() <= m_count)
             return; // it was not split
+        if (!m_before)
+            return tell_failed(m_plater); // there is no copy
+        const ModelObject &before = *m_before->objects.front();
         const auto                       first = m_object->volumes.begin() + long(m_index);
-        const std::vector<ModelVolume *> pieces(first, first + long(m_object->volumes.size() - before.volumes.size() + 1));
+        const std::vector<ModelVolume *> pieces(first, first + long(m_object->volumes.size() - m_count + 1));
         record_step(m_plater, "split", before, pieces, [&](Recut::Recipe &recipe, const Recut::SourceFiles &files) {
             return std::vector<Recut::RecordResult> { Recut::record_split(recipe, *before.volumes[m_index], pieces, files, refresh_options()) };
         });
@@ -618,15 +640,15 @@ static std::optional<Origin> find_origin(Plater &plater, Recut::Recipe &recipe, 
     return out;
 }
 
-// False when the record could not be stored; the user knows.
-static bool store_origin(Plater &plater, Recut::Recipe &recipe, const Origin &origin, std::shared_ptr<void> &step)
+// Tells the user when the record could not be stored. The ids of the parts stay then: one that no record knows does no harm.
+static void store_origin(Plater &plater, Recut::Recipe &recipe, const Origin &origin, std::shared_ptr<void> &step)
 {
     const auto &[old, path] = origin;
     ensure_id(recipe.journal);
     begin(plater, step);
     if (!Recut::save_recipe(plater.model(), recipe).ok) {
         tell_not_recorded(plater, Recut::cannot_reload(_u8L("the record could not be written.")));
-        return false;
+        return;
     }
     std::vector<int> solids;
     for (int i = 0; i < int(recipe.journal.solids.size()); ++i)
@@ -635,7 +657,6 @@ static bool store_origin(Plater &plater, Recut::Recipe &recipe, const Origin &or
     Recut::remember_path(path_memory(), recipe.journal, solids, path);
     plater.set_plater_dirty(true);
     notify(plater, Recut::describe(old));
-    return true;
 }
 
 static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::PiecesFound &found, std::shared_ptr<void> &step);
@@ -693,8 +714,9 @@ static bool reload_pieces(Plater &plater, const Selection &selection, std::vecto
     });
     if (!found.volumes.empty() && reload_recorded(plater, recipe, found, step))
         return true;
-    if (!origin || store_origin(plater, recipe, *origin, step))
-        ids.keep();
+    if (origin)
+        store_origin(plater, recipe, *origin, step);
+    ids.keep();
     return false;
 }
 
@@ -945,11 +967,12 @@ void Reload::start(Plater &plater, const Selection &selection)
 Reload::~Reload()
 {
     // The normal reload replaces only volumes that it can see, so these are the same ones. Links find a part by this name.
-    for (const auto &[hidden, input_file] : m_hidden)
+    // A swap needs no memory, so it cannot fail here.
+    for (auto &[hidden, input_file] : m_hidden)
         for (const ModelObject *object : m_model.objects)
             for (ModelVolume *volume : object->volumes)
                 if (volume == hidden && volume->source.input_file.empty())
-                    volume->source.input_file = input_file;
+                    volume->source.input_file.swap(input_file);
 }
 
 // ---- Linked parts --------------------------------------------------------------------------
@@ -1031,7 +1054,6 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
         // Without a new mesh there is nothing to undo, at most a newer revision to note down.
         std::optional<Plater::TakeSnapshot> snapshot;
         std::optional<SceneUpdate>          scene; // after the snapshot: after an exception it ends first
-        const bool                          cuts = std::any_of(plans.begin(), plans.end(), [](const Recut::LinkPlan &p) { return p.has_refresh; });
         std::vector<std::pair<std::string, std::string>> paths; // source and file, of updated cuts
         if (Recut::changes_model(plans)) {
             scene.emplace(plater);
@@ -1205,11 +1227,7 @@ void restore_record(Model &model, const std::shared_ptr<const void> &state)
 
 void before_save(Model &model)
 {
-    try {
-        Recut::remove_unneeded_files(model);
-    } catch (const std::exception &e) {
-        BOOST_LOG_TRIVIAL(warning) << "onslicer: files that are not needed stay in the project: " << e.what();
-    }
+    guarded("leaving out files that the project does not need", [&] { Recut::remove_unneeded_files(model); });
 }
 
 }}} // namespace Slic3r::GUI::Onslicer
