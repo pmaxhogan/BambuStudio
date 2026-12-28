@@ -374,8 +374,15 @@ std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release,
     }
     if (!prepare_state_folder(state, error))
         return std::nullopt;
+    // On every way out without a plan, also by an exception.
+    struct Folder
+    {
+        const fs::path &state;
+        bool            used{false};
+        ~Folder() { if (!used) guarded("removing an update that did not get ready", [this] { remove_state_folder(state); }); }
+    } folder{ state };
     claim_state_folder(installed);
-    const auto result = [&]() -> std::optional<SwapPlan> {
+    std::optional<SwapPlan> result = [&]() -> std::optional<SwapPlan> {
         const fs::space_info space = fs::space(state, ec);
         if (!ec && space.available < release.size * 5) { // the package, and the app unpacked
             error = "there is not enough space on the disk";
@@ -404,8 +411,7 @@ std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release,
         plan.state     = state;
         return plan;
     }();
-    if (!result)
-        remove_state_folder(state);
+    folder.used = result.has_value();
     return result;
 }
 
