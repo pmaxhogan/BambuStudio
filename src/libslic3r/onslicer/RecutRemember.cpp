@@ -26,6 +26,10 @@ static std::atomic<size_t> s_links_read { 0 };
 void   count_links_read() { ++s_links_read; }
 size_t links_read() { return s_links_read; }
 
+static std::atomic<size_t> s_link_text { 0 };
+void   count_link_text(size_t bytes) { s_link_text += bytes; }
+size_t link_text_written() { return s_link_text; }
+
 // ---- Keys ----------------------------------------------------------------------------------
 
 static void mix(MeshKey &key, const void *data, size_t size)

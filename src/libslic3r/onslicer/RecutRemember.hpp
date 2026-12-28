@@ -29,6 +29,9 @@ size_t looked_at();
 // How often link data was read from its text. For tests.
 void   count_links_read();
 size_t links_read();
+// How many bytes of link data were written as text, also where only the length was wanted. For tests.
+void   count_link_text(size_t bytes);
+size_t link_text_written();
 
 // The meshes of one look at a project, which does not change meanwhile. Each is hashed once.
 class Shapes

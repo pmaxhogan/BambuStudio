@@ -135,14 +135,21 @@ static bool is_newer_version(const std::string &text)
     const std::string        version = boost::algorithm::starts_with(schema, Name) ? schema.substr(Name.size()) : std::string();
     return !version.empty() && version != "1" && version[0] != '0' && version.find_first_not_of("0123456789") == std::string::npos;
 }
-static std::string dump(const json &data) { return data.dump(2, ' ', false, json::error_handler_t::replace) + "\n"; }
-// Nothing for link data that nobody could read again. It can get longer here also without a new link: another program may
-// write it without spaces.
-static std::optional<std::string> readable_text(const json &data)
+// The shortest text that json_file_text() can write: this one must have room.
+static std::string shortest(const json &data)
 {
-    std::string text = dump(data);
-    return is_within_json_limits(text) ? std::optional<std::string>(std::move(text)) : std::nullopt;
+    std::string text = data.dump(-1, ' ', false, json::error_handler_t::replace) + "\n";
+    count_link_text(text.size());
+    return text;
 }
+static std::optional<std::string> file_text(const json &data)
+{
+    std::optional<std::string> text = json_file_text(data);
+    count_link_text(text ? text->size() : 0);
+    return text;
+}
+// The same with only one link in it. Whatever is around an entry, it adds as many bytes and levels as here.
+static std::string shortest_of(const json &entry) { return shortest(json { { "links", json::array({ entry }) } }); }
 
 static const json *entry_of(const json &data, const std::string &link)
 {
@@ -230,7 +237,7 @@ bool PartsInPlace::carry(const Model &model, std::string &link_data, bool *kept,
         }
     if (!changed)
         return false;
-    std::optional<std::string> text = readable_text(*data);
+    std::optional<std::string> text = file_text(*data);
     if (kept)
         *kept = text.has_value();
     if (text)
@@ -650,10 +657,10 @@ static bool store_source(const Source &source)
 // again.
 static std::optional<std::string> store_entry(const json &data, json &entry, const Source &source)
 {
-    std::optional<std::string> text = readable_text(data);
+    std::optional<std::string> text = file_text(data);
     if (text && !store_source(source)) {
         object_at(entry, "applied")["src_entry"] = nullptr;
-        text = readable_text(data); // shorter
+        text = file_text(data); // shorter
     }
     return text;
 }
@@ -1075,9 +1082,8 @@ struct Doubt { bool moved { false }, unsure { false }; };
 // what is written there. All texts here can have any length, and JSON makes up to six bytes of one.
 static std::optional<long long> growth(const Model &model, const json &entry, const LinkPlan &plan, const std::vector<LinkedVolume> &volumes)
 {
-    const auto text  = [](const json &one) { return dump(json { { "links", json::array({ one }) } }); };
     const json fresh = plan.update.entry.empty() ? entry : parse_json(plan.update.entry);
-    if (!is_within_json_limits(text(fresh)))
+    if (!is_within_json_limits(shortest_of(fresh)))
         return {};
     size_t out = 4096 + 6 * text_at(entry, "id").size(); // set_applied() and note_source()
     for (const LinkedVolume &at : volumes) {         // bind_entry()
@@ -1087,8 +1093,8 @@ static std::optional<long long> growth(const Model &model, const json &entry, co
     for (const NewBody &body : plan.refresh.new_bodies)
         out += 512 + 6 * body.name.size();
     if (!plan.update.entry.empty())
-        out += text(json { { "bind", child(entry, "bind") } }).size(); // keep_binding()
-    return (long long) (out + text(fresh).size()) - (long long) text(entry).size();
+        out += shortest_of(json { { "bind", child(entry, "bind") } }).size(); // keep_binding()
+    return (long long) (out + shortest_of(fresh).size()) - (long long) shortest_of(entry).size();
 }
 // Whether the link data, which has `size` bytes now, may have no room for an update. Then the plan is Failed.
 static bool is_without_room(LinkPlan &plan, size_t size)
@@ -1327,7 +1333,7 @@ std::vector<LinkPlan> plan_links(const Model &model, const Recipe &given, const 
     const std::optional<json> data = parse_links(link_data);
     std::vector<LinkPlan>     out;
     std::set<std::string>     seen;
-    std::optional<size_t>     size; // of the link data as it is written
+    std::optional<size_t>     size; // of the link data
     bool                      moved = false, unsure = false;
     for (const LinkUpdate &update : updates) {
         LinkPlan plan;
@@ -1350,7 +1356,7 @@ std::vector<LinkPlan> plan_links(const Model &model, const Recipe &given, const 
             const LinkResult &r = plan.result;
             if (r.status == LinkStatus::Updated || r.status == LinkStatus::NeedsDecision || (r.status == LinkStatus::Declined && (r.code == CutReadingUndecided || r.code == BodyUndecided))) {
                 if (!size)
-                    size = dump(*data).size();
+                    size = shortest(*data).size();
                 is_without_room(plan, *size);
             }
         }
@@ -1423,7 +1429,8 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
 {
     std::vector<LinkResult> out;
     std::optional<json>     data = parse_links(link_data);
-    size_t                  size = data ? dump(*data).size() : 0; // as it is written, with the updates so far
+    size_t                  size = data ? shortest(*data).size() : 0; // with the updates so far
+    bool                    noted = false;
     for (LinkPlan &plan : plans) {
         LinkResult &r = plan.result;
         if (r.status == LinkStatus::Updated && !is_without_room(plan, size)) {
@@ -1474,9 +1481,14 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
                     set_applied(entry, used_bounding_box(plan.mesh).center(), fresh);
                     const Source source = note_source(entry, auxiliaries, plan.update.file);
                     bind_entry(entry, model, recipe.journal, volumes);
-                    if (std::optional<std::string> stored = store_entry(*data, entry, source)) {
-                        link_data = std::move(*stored);
-                        size      = link_data.size();
+                    // Counted with this entry alone: the whole text can be long, and there can be thousands of updates.
+                    const size_t      others = size - shortest_of(before).size();
+                    const std::string text   = shortest_of(entry);
+                    if (is_within_json_limits(text) && others + text.size() <= MaxJsonBytes) {
+                        if (!store_source(source))
+                            object_at(entry, "applied")["src_entry"] = nullptr; // shorter
+                        size  = others + shortest_of(entry).size();
+                        noted = true;
                     } else {
                         // The link stays as it was, together with its mesh file, so the next look finds the same new mesh.
                         entry = before;
@@ -1487,6 +1499,12 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
                     break;
                 }
         out.push_back(r);
+    }
+    if (noted) {
+        std::optional<std::string> text = file_text(*data);
+        if (!text)
+            throw std::runtime_error("The link data is longer than it was counted.");
+        link_data = std::move(*text);
     }
     return out;
 }

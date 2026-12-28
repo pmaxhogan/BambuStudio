@@ -206,7 +206,8 @@ bool                  stores_recipe(const std::vector<LinkPlan> &plans, const Jo
 // Does what the plans say to the model, the recipe and the text of link.json, and returns the results. `changed` gets
 // the objects with a new mesh. The caller brings the objects down to the bed and stores the recipe and the text. The
 // updates before one can have taken its room: then it is Failed, too. `starts` is called for each other one that changes
-// parts, right before it does.
+// parts, right before it does. The text changes once, at the end: after an exception it is as before, but parts, the recipe
+// and kept mesh files may have changed.
 std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &link_data, std::vector<LinkPlan> plans, std::set<ObjectID> &changed, const std::string &auxiliaries = {},
                                     const std::function<void(const LinkPlan &)> &starts = {});
 
