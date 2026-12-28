@@ -238,6 +238,44 @@ TEST_CASE("The number of links has a limit", "[onslicer][links]")
     CHECK(refused(broken, full) == "in the project, " + too_many); // not in the file of the call
 }
 
+TEST_CASE("Link data that would be too long to be read again is not written", "[onslicer][links]")
+{
+    // Short in the file of the call. The tool writes it with a line for each number.
+    const Folder folder;
+    Json         link = make_link("l_a", "part.stl");
+    link["future"]    = std::vector<int>(2000000);
+    const std::string data = link_data({ link });
+    REQUIRE(data.size() < 5000000);
+    CreateOptions options;
+    options.template_project = make_project(folder, "template.3mf", { { "old", { { "old.stl", block({ 0, 0, 0 }, { 20, 30, 10 }) } }, { place({ 50, 50, 5 }) } } });
+    options.parts            = { { folder.stl("part.stl", bracket()), 1 } };
+    options.extras.link_data = data;
+    CHECK_THROWS_WITH(create(folder.file("long.3mf"), options), Catch::Contains("the link data would have") && Catch::Contains("bytes in the project, and it can have 16777216"));
+    CHECK_FALSE(boost::filesystem::exists(folder.file("long.3mf")));
+
+    // Its levels are counted in the whole file, and the tool adds none below those of the caller: 64 with the root, the list and the link.
+    const auto deep = [&link](int levels) {
+        link["future"] = Json::array();
+        for (int i = 4; i < levels; ++i)
+            link["future"] = Json::array({ link["future"] });
+        return link_data({ link });
+    };
+    options.extras.link_data = deep(65);
+    CHECK_THROWS_WITH(create(folder.file("deep.3mf"), options), Catch::Contains("nested too deeply"));
+    CHECK_FALSE(boost::filesystem::exists(folder.file("deep.3mf")));
+    options.extras.link_data  = deep(64);
+    const std::string project = folder.file("new.3mf");
+    REQUIRE(create(project, options)["status"] == "written");
+    CHECK(links_of(project)["links"][0]["future"] == link["future"]);
+    CHECK_NOTHROW(LinkData(Project(project).zip().read(LinkDataEntry)));
+    const std::string before = read_file(project);
+    UpdateOptions     change;
+    change.replacements     = { { folder.stl("part.stl", bracket(60.)), {} } };
+    change.extras.link_data = data;
+    CHECK_THROWS_WITH(update(project, change), Catch::Contains("the link data would have"));
+    CHECK((read_file(project) == before));
+}
+
 TEST_CASE("The name of a source file is not a link", "[onslicer][links]")
 {
     const Folder      folder;

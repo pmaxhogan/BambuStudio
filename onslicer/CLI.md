@@ -461,7 +461,8 @@ The size, the turn and the mirroring that a copy got on the plate do not count. 
   - An entry below `Metadata/` and a `.rels` can have 16 MB, all of them together 64 MB, and there can be 1000 of them. Pictures
     and G-code do not count. The archive can have 10000 entries of any kind. What is below `Auxiliaries/` does not count
     either, but link.json can have 16 MB, too, and 10000 links; `strip` does not read it, and neither does
-    `create` in the template.
+    `create` in the template. The 16 MB also count for link.json as the tool
+    writes it, with a line for each value.
   - A model can have 2 GB, and all models together 4 GB. In each model that is used, 16 MB and 1000000 elements can be
     outside of the meshes. The path of a component has to end in `.model`.
   - XML has to start with `<`, after spaces or one UTF-8 mark. In front of the first element and behind it there can only be
