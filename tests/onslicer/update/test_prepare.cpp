@@ -719,6 +719,34 @@ TEST_CASE("An update that was started for a trial stays until the clean-up", "[u
     }
 }
 
+TEST_CASE("A version that the helper took back stays for a minute, too", "[update][prepare]")
+{
+    TempFolder        temp;
+    const fs::path    app = temp.path / "App", state = state_folder(app), who = state / "new" / "App" / "who", tried = state / "next" / "tried.txt";
+    const std::string nobody = "http://127.0.0.1:1/", old = "ended 1000000000\n"; // the end of its trial
+    std::string       error;
+    int               asked = 0;
+    fs::create_directories(file_list_in(app).parent_path());
+    write_file(app / HELPER_PLACE, "program");
+    REQUIRE(write_file_list(app, error));
+    REQUIRE(prepare_state_folder(state, error));
+    REQUIRE(claim_state_folder(app));
+    write_file(who, "the new version");
+    write_file(tried, old);
+    // After an exchange that went well nothing changes.
+    write_file(state / "result.txt", "updated\n");
+    CHECK(report_started(app, build_number()).empty());
+    CHECK(read_file(tried) == old);
+    write_file(state / "result.txt", "failed: a reason\n");
+    CHECK(report_started(app, build_number()) == "a reason");
+    CHECK(read_file(tried).rfind("begun ", 0) == 0);
+    // The user tries again at once, and stops while it waits.
+    CHECK_FALSE(prepare_update({ nobody + "m.json", nobody, true }, { build_number() + 1, "1", "t", "", "", "", nobody + "p.zip", 1, "" }, app, [&](uint64_t, uint64_t) { return ++asked < 3; }, error));
+    CHECK(asked == 3);
+    CHECK(read_file(who) == "the new version");
+    CHECK(was_just_tried(state));
+}
+
 TEST_CASE("The minute after a trial begins at its end", "[update][prepare]")
 {
     TempFolder     temp;

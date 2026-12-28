@@ -315,6 +315,7 @@ TEST_CASE("The user can tell why a program of a new version was refused", "[hand
     CHECK(why.find("if (code) return program + \" does not work on this computer (code \" + std::to_string(*code) + \")\";") != std::string::npos);
     CHECK(why.find("if (!reason.empty()) return program + \" does not start on this computer (\" + reason + \")\";") != std::string::npos);
     CHECK(why.find("return program + \" did not answer within \" + time;") != std::string::npos);
+    CHECK(app.find("path_to_utf8(app) }, error)) {\n        error = \"the new version could not be checked (\" + error + \")\";\n        return false;") != std::string::npos);
     CHECK(app.find("app.parent_path(), 180., error);\n    if (code.value_or(-1) == 0) return true;\n    error = why_not(\"the new version\", code, error, \"three minutes\");") != std::string::npos);
     CHECK(helper.find("\"--is-build\", std::to_string(build) }, app.parent_path(), 60., error);\n    if (code.value_or(-1) == 0) return true;\n") != std::string::npos);
     CHECK(helper.find("error = why_not(\"the update helper of the new version\", code, error, \"a minute\");") != std::string::npos);
@@ -346,6 +347,11 @@ TEST_CASE("The files of an update that was tried are not removed right after it"
     CHECK(runs.find(".rfind(\"ended \", 0) == 0) write_mark(state, \"begun\");\n    return true;") != std::string::npos);
     CHECK(body(install, "static bool is_in_use(").find("    if (!runs_in(state)) return false;") != std::string::npos);
     CHECK(tried.find("{\n    if (runs_in(state)) return true;\n") == 0);
+    // The version that the helper took back ran as the installed app, after the trial.
+    CHECK(body(install, "std::string report_started(").find("    if (failed) write_mark(state, \"begun\");\n    \n    fs::remove(state / RESULT_FILE, ec);") != std::string::npos);
+    const size_t told = clean_up.find("report_started(m_installed, build_number());\n            if (!failed.empty()) return;");
+    REQUIRE(told != std::string::npos);
+    CHECK(told < clean_up.find("settle_update("));
     // It ends also on a disk that takes no mark.
     CHECK(tried.find("    if (time_now - *seen <= std::chrono::seconds(60)) return true;\n    seen.reset();\n    return false;") != std::string::npos);
     CHECK(body(install, "bool try_version(").find("app() && goes_on() && helper();") != std::string::npos);

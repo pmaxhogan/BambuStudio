@@ -374,8 +374,10 @@ bool starts(const fs::path &app, std::string &error)
 {
 #ifdef __APPLE__
     ChildProcess verify;
-    if (!verify.start({ "/usr/bin/codesign", "--verify", "--deep", path_to_utf8(app) }, error))
+    if (!verify.start({ "/usr/bin/codesign", "--verify", "--deep", path_to_utf8(app) }, error)) {
+        error = "the new version could not be checked (" + error + ")";
         return false;
+    }
     if (verify.wait(300.).value_or(-1) != 0) {
         verify.kill();
         error = "the new version is damaged";
@@ -785,10 +787,13 @@ std::string report_started(const fs::path &installed, int own_build, bool *said)
     const std::string result = first_line(state / RESULT_FILE);
     if (result.empty())
         return {};
-    const std::string failed = "failed: ";
+    const std::string word   = "failed: ";
+    const bool        failed = result.rfind(word, 0) == 0;
+    // The helper ran a moment ago, and perhaps the new version, which it took back. So their files stay for the minute, too.
+    if (failed) write_mark(state, "begun");
     // Taken, so that it is told once.
     fs::remove(state / RESULT_FILE, ec);
-    return result.rfind(failed, 0) == 0 ? result.substr(failed.size()) : std::string();
+    return failed ? result.substr(word.size()) : std::string();
 }
 
 }} // namespace Slic3r::Onslicer
