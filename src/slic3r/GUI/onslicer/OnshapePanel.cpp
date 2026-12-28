@@ -311,12 +311,13 @@ void OnshapePanel::tell_engine()
         return;
     const LinkState state = link_state(*plater);
     const std::string links = state.readable ? ::Onslicer::current_links(state.links, state.without_part) : std::string();
-    m_engine->set_project(into_u8(plater->get_project_filename(".3mf")), plater->is_project_dirty(), wxGetApp().IsActive(), links); // no links: the engine keeps what it knows
+    const std::string project = into_u8(plater->get_project_filename(".3mf"));
+    m_engine->set_project(project, plater->is_project_dirty(), wxGetApp().IsActive(), links); // no links: the engine keeps what it knows
     using ::Onslicer::LinkTrouble;
     const LinkTrouble trouble = ::Onslicer::link_trouble(state.readable, state.links, links);
     if (trouble == LinkTrouble::None)
         m_link_trouble.works();
-    else if (m_link_trouble.is_new(std::to_string(int(trouble)) + state.links))
+    else if (m_link_trouble.is_new(::Onslicer::link_trouble_key(trouble, project, state.links)))
         notify("warning", {}, into_u8(trouble == LinkTrouble::NewerVersion ?
             _L("This version of the app cannot read the links to Onshape in this project. You can use its parts as always, but they get no updates from Onshape.") :
             // Looking at the links changes nothing: "A look at the links leaves the project as it is", tests/onslicer/recut/test_links.cpp

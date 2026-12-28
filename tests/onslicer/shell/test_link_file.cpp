@@ -189,6 +189,15 @@ TEST_CASE("The user hears of link data that cannot be read, and of a newer versi
     CHECK(link_trouble(false, "", "") == LinkTrouble::NotReadable); // too long, or it cannot be opened
 }
 
+TEST_CASE("Trouble with the link data is told once for each project", "[linkfile]")
+{
+    const std::string told = link_trouble_key(LinkTrouble::NotReadable, "/a.3mf", "");
+    CHECK(link_trouble_key(LinkTrouble::NotReadable, "/a.3mf", "") == told);
+    CHECK(link_trouble_key(LinkTrouble::NotReadable, "/b.3mf", "") != told); // of a file that cannot be read there is no text
+    CHECK(link_trouble_key(LinkTrouble::NotReadable, "/a.3mf", "{") != told);
+    CHECK(link_trouble_key(LinkTrouble::NewerVersion, "/a.3mf", "") != told);
+}
+
 TEST_CASE("Link data that is nested too deep is refused", "[linkfile][deep]")
 {
     const auto        data = [](const std::string &link) { return R"({"schema":"onslicer.link/1","project_id":"p_1","links":[)" + link + "]}"; };

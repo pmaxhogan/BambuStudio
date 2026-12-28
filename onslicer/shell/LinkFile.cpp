@@ -67,6 +67,11 @@ LinkTrouble link_trouble(bool readable, const std::string &link_data, const std:
     return number && version != "1" ? LinkTrouble::NewerVersion : LinkTrouble::NotReadable;
 }
 
+std::string link_trouble_key(LinkTrouble trouble, const std::string &project, const std::string &link_data)
+{
+    return std::to_string(int(trouble)) + "\n" + project + "\n" + link_data;
+}
+
 // Which parts belong to a link: the program writes these three anew for the parts that it adds.
 static bool is_about_parts(const std::string &key) { return key == "guids" || key == "pieces" || key == "object_names"; }
 

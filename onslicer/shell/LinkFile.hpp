@@ -34,6 +34,8 @@ std::string current_links(const std::string &link_data, const std::vector<std::s
 // What the user has to know about the link data. readable: the app could read it at all. links: from current_links().
 enum class LinkTrouble { None, NotReadable, NewerVersion };
 LinkTrouble link_trouble(bool readable, const std::string &link_data, const std::string &links);
+// For ToldOnce: another project with the same trouble is told again.
+std::string link_trouble_key(LinkTrouble trouble, const std::string &project, const std::string &link_data);
 
 } // namespace Onslicer
 
