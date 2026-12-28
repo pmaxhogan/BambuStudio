@@ -409,7 +409,8 @@ to it, although it has the name of the mesh file or of a body of it, was loaded 
 were cut from one file belong together. A finding `same-name-not-linked` names the part, with the id of its link in `linked_to`. When there is no other part
 for the mesh file, the call ends with an error, and the error has these `findings`. A mesh file
 without a link leaves such a part alone, too, and the `link` of the finding is null then. A part that the call names with `--part` gets the mesh,
-whatever its link is: the data of that link then speaks of this mesh, with the `mesh_file` that it had.
+whatever its link is: the data of that link then speaks of this mesh, with the `mesh_file` that it had. When parts of two links share one mesh, no call
+can replace it, also not with `--part`: the finding `shared-mesh` has level refuse then, and the ids in `links`. Its level is info otherwise.
 
 | `links[].state` | Meaning |
 |---|---|

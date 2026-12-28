@@ -931,6 +931,44 @@ TEST_CASE("A mesh file is not for a part of another link that has its name", "[o
     }
 }
 
+TEST_CASE("A mesh that parts of two links share is not replaced for one of them", "[onslicer][links][same-name][cli]")
+{
+    const Folder folder;
+    const bool   two_links = GENERATE(true, false), swapped = GENERATE(false, true), by_guid = GENERATE(false, true);
+    INFO("two links " << two_links << ", swapped " << swapped << ", by guid " << by_guid);
+    FixtureObject object{ "o", { { swapped ? "b.stl" : "a.stl", bracket(40) }, { swapped ? "a.stl" : "b.stl", bracket(40), place({ 0, 60, 0 }) } }, { place({ 50, 50, 5 }) } };
+    object.parts[1].shares_mesh_of = 0;
+    const std::string of_a = swapped ? "guid-o-1" : "guid-o-0", of_b = swapped ? "guid-o-0" : "guid-o-1";
+    const auto        link = [](const std::string &id, const std::string &file, const std::vector<std::string> &guids) {
+        return Json{ { "id", id }, { "mesh_file", file }, { "applied", { { "sig", "e:1" } } }, { "bind", { { "guids", guids }, { "pieces", Json::array() } } } };
+    };
+    Json links = Json::array();
+    if (two_links)
+        links.push_back(link("l_a", "a.stl", { of_a }));
+    links.push_back(link("l_b", "b.stl", two_links ? std::vector<std::string>{ of_b } : std::vector<std::string>{ of_b, of_a }));
+    const std::string project = make_project(folder, "p.3mf", { object }, { { LinkDataEntry, Json{ { "schema", "onslicer.link/1" }, { "links", links } }.dump() } });
+    REQUIRE(Project(project).users(Project(project).objects().at(0).parts.at(0).mesh) == 2);
+    const std::string hash = sha256(read_file(project)), mesh = folder.stl("b.stl", bracket(44));
+    const Run         result = by_guid ? run({ "update", project, "--part", "guid:" + of_b + "=" + mesh }, folder) : run({ "update", project, "--mesh", mesh }, folder);
+    INFO(result.json.dump(1));
+    const Json *shared = entry_about(result.json, "findings", "shared-mesh");
+    REQUIRE(shared);
+    CHECK((*shared)["count"] == 2);
+    if (two_links) {
+        CHECK(result.code == 3);
+        CHECK(result.json["status"] == "refused");
+        CHECK((*shared)["level"] == "refuse");
+        CHECK((*shared)["text"] == "parts of two links share this mesh, so it cannot be replaced for one of them alone");
+        CHECK(shared->value("links", Json()) == Json::array({ "l_a", "l_b" }));
+        CHECK(sha256(read_file(project)) == hash);
+    } else {
+        CHECK(result.json["status"] == "written");
+        CHECK((*shared)["level"] == "info");
+        CHECK_FALSE(shared->contains("links"));
+        CHECK(length_of(project, 0) == 44);
+    }
+}
+
 // A part of l_a that was cut in the app and a whole part of l_b, which has the name now that the mesh file of l_a had then.
 struct RenamedLink
 {

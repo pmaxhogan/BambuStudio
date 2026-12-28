@@ -1012,9 +1012,19 @@ private:
                         if (change.cut ? !piece || piece->xml != change.cut->xml || !piece->shift.isApprox(change.cut->shift, 1e-9) : object(o).is_cut())
                             throw Error("a piece of a cut shares its mesh with another part: " + object(o).parts[p].name);
                     }
-            if (change.parts.size() > 1)
-                m_findings.add("shared-mesh", "several parts share this mesh and all get the new one",
-                               Json{ { "name", part_of(change).name }, { "count", change.parts.size() } });
+            if (change.parts.size() > 1) {
+                std::set<int> links;
+                for (const auto &[o, p] : change.parts)
+                    if (const int link = change.cut ? -1 : link_of_part(o, p); link >= 0)
+                        links.insert(link);
+                Json shared{ { "name", part_of(change).name }, { "count", change.parts.size() } };
+                if (links.size() > 1) {
+                    for (const int link : links)
+                        shared["links"].push_back(m_links.id(link));
+                    m_findings.add("shared-mesh", "parts of two links share this mesh, so it cannot be replaced for one of them alone", shared, "refuse");
+                } else
+                    m_findings.add("shared-mesh", "several parts share this mesh and all get the new one", shared);
+            }
             if (change.cut)
                 check_paint(change);
         }
