@@ -48,7 +48,7 @@ std::string current_links(const std::string &link_data, const std::vector<std::s
     json links = json::array();
     if (!link_data.empty()) {
         const json data = parse_json(link_data);
-        if (text_at(data, "schema") != "onslicer.link/1" || (data.contains("links") && !data["links"].is_array()))
+        if (text_at(data, "schema") != "onslicer.link/1" || (data.contains("links") && (!data["links"].is_array() || data["links"].size() > MaxLinks)))
             return {};
         if (data.contains("links")) // libslic3r/onslicer/RecutLinks.cpp takes a file without them too
             links = data["links"];
@@ -119,7 +119,7 @@ Dropped drop_replaced_links(const boost::filesystem::path &link_file, std::vecto
         boost::nowide::ifstream file(link_file.string(), std::ios::binary);
         data = parse(file);
     }
-    if (text_at(data, "schema") != "onslicer.link/1" || !data.contains("links") || !data["links"].is_array())
+    if (text_at(data, "schema") != "onslicer.link/1" || !data.contains("links") || !data["links"].is_array() || data["links"].size() > MaxLinks)
         return Dropped::Nothing;
     json &links = data["links"];
     const auto replaced = [&](const json &link) {
@@ -144,7 +144,9 @@ Dropped drop_replaced_links(const boost::filesystem::path &link_file, std::vecto
             text = entry.dump(-1, ' ', false, json::error_handler_t::replace);
     }
     links = std::move(kept);
-    if (!write_whole_file(link_file, data.dump(2, ' ', false, json::error_handler_t::replace) + "\n"))
+    const std::string text = data.dump(2, ' ', false, json::error_handler_t::replace) + "\n";
+    // Too long, nobody could read it again, and undo does not replace a file that it cannot read.
+    if (text.size() > Slic3r::Recut::MaxJsonBytes || !write_whole_file(link_file, text))
         return Dropped::Failed;
     new_entries = std::move(entries);
     return Dropped::Done;

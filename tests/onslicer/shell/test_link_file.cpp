@@ -11,6 +11,7 @@
 #include <nlohmann/json.hpp>
 
 #include "deep_text.hpp"
+#include "libslic3r/onslicer/Json.hpp"
 #include "onslicer/shell/LinkFile.hpp"
 
 #ifndef _WIN32
@@ -168,6 +169,76 @@ TEST_CASE("The links that the open project has now", "[linkfile]")
     for (const char *unknown : { R"({"schema":"onslicer.link/2","links":[]})", R"({"schema":"onslicer.link/1","links":{}})", "[]", "{ broken" })
         CHECK(current_links(unknown, {}).empty());
     CHECK(json::parse(current_links(R"({"schema":"onslicer.link/1"})", {})) == json{ { "links", json::array() }, { "withoutPart", json::array() } });
+}
+
+TEST_CASE("A project with too many links loses none of them", "[linkfile]")
+{
+    // The app finds the part of no link in such a file, so each link would look like one of a deleted part.
+    const auto no_part = [](const std::string &) { return false; };
+    const auto data    = [](size_t count) {
+        nlohmann::json links = nlohmann::json::array();
+        for (size_t i = 0; i < count; ++i)
+            links.push_back({ { "id", "l_" + std::to_string(i) }, { "request_key", i < 2 ? "k1" : "k" + std::to_string(i + 10) } });
+        return nlohmann::json{ { "schema", "onslicer.link/1" }, { "links", links } }.dump();
+    };
+    const fs::path folder = fs::temp_directory_path() / fs::unique_path("onslicer-link-%%%%%%%%");
+    const fs::path file   = link_file(folder);
+    fs::create_directories(file.parent_path());
+    const auto write = [&file](const std::string &text) { boost::nowide::ofstream(file.string(), std::ios::binary) << text; };
+    const auto read  = [&file] {
+        boost::nowide::ifstream stream(file.string(), std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(stream), {});
+    };
+    std::vector<std::string> entries{ R"({"id":"l_new","request_key":"k1"})" };
+
+    const std::string most = data(MaxLinks), more = data(MaxLinks + 1);
+    write(more);
+    CHECK((drop_replaced_links(file, entries, no_part) == Dropped::Nothing));
+    CHECK((read() == more)); // in brackets: a failure does not print the file
+    CHECK(current_links(more, {}).empty());
+    CHECK((link_trouble(true, more, current_links(more, {})) == LinkTrouble::NotReadable));
+
+    write(most);
+    CHECK((link_trouble(true, most, current_links(most, {})) == LinkTrouble::None));
+    CHECK((drop_replaced_links(file, entries, no_part) == Dropped::Done));
+    CHECK(nlohmann::json::parse(read())["links"].size() == MaxLinks - 2);
+    fs::remove_all(folder);
+}
+
+TEST_CASE("Link data that would get too long to be read is not written", "[linkfile]")
+{
+    const fs::path folder = fs::temp_directory_path() / fs::unique_path("onslicer-link-%%%%%%%%");
+    const fs::path file   = link_file(folder);
+    fs::create_directories(file.parent_path());
+    const auto write = [&file](const std::string &text) { boost::nowide::ofstream(file.string(), std::ios::binary) << text; };
+    const auto read  = [&file] {
+        boost::nowide::ifstream stream(file.string(), std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(stream), {});
+    };
+    // Another program may write it without spaces and line ends. Here each number gets its own line and is 5 times as long.
+    const auto data = [](size_t numbers) {
+        return R"({"schema":"onslicer.link/1","links":[{"id":"l_gone","request_key":"k1"},{"id":"l_other","new":[1)" + [&] {
+            std::string out;
+            for (size_t i = 1; i < numbers; ++i)
+                out += ",1";
+            return out;
+        }() + "]}]}";
+    };
+    const auto        no_part = [](const std::string &) { return false; };
+    const std::string again   = R"({"id":"l_new","request_key":"k1"})";
+    const std::string fits = data(1000), grows = data(1700000);
+    REQUIRE(grows.size() < Slic3r::Recut::MaxJsonBytes / 4);
+
+    std::vector<std::string> entries{ again };
+    write(grows);
+    CHECK((drop_replaced_links(file, entries, no_part) == Dropped::Failed));
+    CHECK((read() == grows)); // in brackets: a failure does not print the file
+    CHECK(entries == std::vector<std::string>{ again });
+
+    write(fits);
+    CHECK((drop_replaced_links(file, entries, no_part) == Dropped::Done));
+    CHECK(nlohmann::json::parse(read())["links"].size() == 1);
+    fs::remove_all(folder);
 }
 
 TEST_CASE("The user hears of link data that cannot be read, and of a newer version only when it is one", "[linkfile]")

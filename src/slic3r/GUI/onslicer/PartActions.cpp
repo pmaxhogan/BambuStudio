@@ -38,6 +38,9 @@ bool can_change_parts() { return ONSLICER_LINKED_PARTS != 0; }
 
 #if ONSLICER_LINKED_PARTS
 
+// Else one side takes out links of parts that the other side does not find.
+static_assert(::Onslicer::MaxLinks == Recut::MaxLinks, "LinkFile.hpp and RecutLinks.hpp must have the same limit");
+
 static bool same_file(const fs::path &a, const fs::path &b)
 {
     boost::system::error_code ec;
