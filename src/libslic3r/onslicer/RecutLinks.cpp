@@ -213,6 +213,15 @@ bool PartsInPlace::replaced(const Model &model) const
     });
 }
 
+void PartsInPlace::hand_on_ids(Model &model) const
+{
+    for (const Place &place : m_places)
+        for (const ModelObject *object : model.objects)
+            if (object->id() == place.object && place.index < object->volumes.size() && !place.guid.empty())
+                if (const ModelVolume *now = by_type(*object)[place.index]; std::none_of(m_places.begin(), m_places.end(), [now](const Place &p) { return p.volume == now->id(); }))
+                    object->volumes[size_t(std::find(object->volumes.begin(), object->volumes.end(), now) - object->volumes.begin())]->set_part_guid(place.guid);
+}
+
 bool PartsInPlace::carry(const Model &model, std::string &link_data, bool *kept, bool *known) const
 {
     if (kept)

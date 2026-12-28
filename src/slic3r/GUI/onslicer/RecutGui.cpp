@@ -893,7 +893,7 @@ static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::
     return false;
 }
 
-PartsReplaced::PartsReplaced(Plater &plater) : m_plater(plater)
+PartsReplaced::PartsReplaced(Plater &plater, bool same) : m_plater(plater), m_same(same)
 {
     guarded("the list of parts before a replacement", [&] {
         m_parts.emplace(plater.model());
@@ -914,6 +914,8 @@ PartsReplaced::~PartsReplaced()
     guarded("the look for replaced parts", [&] { replaced = !m_parts || m_parts->replaced(model); });
     if (!replaced)
         return;
+    if (m_same && m_linked)
+        guarded("the ids of parts that were read again", [&] { m_linked->hand_on_ids(model); });
     bool known = false, kept = true;
     guarded("the look at the links of replaced parts", [&] {
         std::string links, error;
@@ -947,7 +949,7 @@ static std::string file_of_reload(const ModelVolume &volume)
     return object.has_parent_path() && fs::exists(beside, ec) ? beside.string() : std::string();
 }
 
-Reload::Reload(Plater &plater, const Selection &selection) : m_model(plater.model()), m_replaced(plater)
+Reload::Reload(Plater &plater, const Selection &selection) : m_model(plater.model()), m_replaced(plater, true)
 {
     // The normal reload must not go on then: it would put a whole file in the place of a piece.
     if (guarded("reload from disk", [&] { start(plater, selection); }, [&](const std::string &why) { tell_stopped(plater, m_step, why); }))

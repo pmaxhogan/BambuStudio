@@ -3027,6 +3027,23 @@ TEST_CASE("Nobody can say what a link says about a new volume when the link data
     CHECK_FALSE(known("{ \"schema\": \"onslicer.link/2\", \"links\": [] }"));
 }
 
+TEST_CASE("A part that is read again from its file keeps its id", "[recut][links][names]")
+{
+    Linked            p;
+    Model &           model  = p.project.model;
+    ModelObject *     object = p.add("l_a", "a.stl", block());
+    ModelVolume *     beside = object->add_volume(*object->volumes.front());
+    const std::string guid   = object->volumes.front()->part_guid();
+    beside->ensure_part_guid(true);
+    const std::string      other = beside->part_guid();
+    const CR::PartsInPlace before(model);
+    ModelVolume *          now = replace_volume(*object, 0, block(41.));
+    now->ensure_part_guid(true); // somebody asked for one meanwhile
+    before.hand_on_ids(model);
+    CHECK(now->part_guid() == guid);
+    CHECK(beside->part_guid() == other);
+}
+
 TEST_CASE("What a link says about a part follows it when the parts are put in order by type", "[recut][links][names][not_this]")
 {
     // [linked, modifier, other, third], and one of the last two gets a new volume. Then the program sorts by type.

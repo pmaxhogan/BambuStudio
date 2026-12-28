@@ -57,11 +57,12 @@ void record_split_objects(Plater &plater, const ModelObject &before, const Model
 bool can_reload(const Model &model, const Selection &selection);
 
 // Plater::priv::replace_volume_with_stl(), and a member of Reload: around new volumes in the place of old ones. A plate
-// whose parts changed is sliced again, and links[].bind.not_this follows to the new volume.
+// whose parts changed is sliced again, and links[].bind.not_this follows to the new volume. `same`: the new volumes are the
+// same parts, read again. Then they get the ids of the old ones.
 class PartsReplaced
 {
 public:
-    explicit PartsReplaced(Plater &plater);
+    explicit PartsReplaced(Plater &plater, bool same = false);
     ~PartsReplaced();
     PartsReplaced(const PartsReplaced &) = delete;
     void parts_changed(); // volumes were added or deleted meanwhile: links follow from here
@@ -69,6 +70,7 @@ public:
 private:
     Plater &                           m_plater;
     std::optional<Recut::PartsInPlace> m_parts, m_linked; // for the plates, for the links; nothing when they could not be listed
+    bool                               m_same;
 };
 
 // Plater::priv::reload_from_disk(). Cuts the new file again for all pieces that come from the files of the selected
