@@ -303,6 +303,12 @@ TEST_CASE("The progress says that it downloads only when something has arrived",
     CHECK(update.find(": work.bytes() > 0 ? _L(\"Downloading ...\") : _L(\"Preparing ...\");") != std::string::npos);
 }
 
+TEST_CASE("Another build is told from a build that cannot be read", "[handoff][handlers]")
+{
+    const std::string has_build = body(read(INSTALL), "bool has_build(");
+    CHECK(has_build.find("error = found ? \"the package does not contain build \" + std::to_string(build) : std::string(\"the build of the new version cannot be read from its file\");") != std::string::npos);
+}
+
 // The system may still look at the file of a program that has just ended.
 TEST_CASE("The files of an update that was tried are not removed right after it", "[handoff][handlers]")
 {

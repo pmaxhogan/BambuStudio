@@ -398,8 +398,9 @@ static std::optional<int> build_in_file(const fs::path &helper)
 
 bool has_build(const fs::path &app, int build, std::string &error)
 {
-    if (build_in_file(helper_in(app)) == build) return true;
-    error = "the package does not contain build " + std::to_string(build);
+    const std::optional<int> found = build_in_file(helper_in(app));
+    if (found == build) return true;
+    error = found ? "the package does not contain build " + std::to_string(build) : std::string("the build of the new version cannot be read from its file");
     return false;
 }
 

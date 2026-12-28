@@ -608,6 +608,9 @@ TEST_CASE("The kept version is refused only when its file names another build", 
         SECTION("too large for a helper") { file(line("12")); fs::resize_file(helper, (64 << 20) + 1); }
         CHECK_FALSE(is_another_build(*plan, reason));
         CHECK(reason == "it cannot be read from its file");
+        // The same for an unpacked package.
+        CHECK_FALSE(has_build(plan->fresh, 12, error));
+        CHECK(error == "the build of the new version cannot be read from its file");
     }
 }
 
