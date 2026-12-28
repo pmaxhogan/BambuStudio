@@ -371,7 +371,7 @@ private:
     {
         if (m_lasted || m_plan || m_busy || now - m_start < 90) return;
         const std::filesystem::path state = state_folder(m_installed);
-        if (!other_processes_of(this_program()).empty() || !processes_in(path_to_utf8(state)).empty()) return;
+        if (!other_processes_of(this_program()).empty() || !processes_in(path_to_utf8(state)).empty() || was_just_tried(state)) return;
         std::string failed;
         guarded("the end of the wait after an update", [&] {
             // From an update that another window gave up on after this one was opened. Told now, because it is removed.

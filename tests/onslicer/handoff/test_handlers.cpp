@@ -16,6 +16,7 @@ namespace {
 
 const char UPDATE[]  = "src/slic3r/GUI/onslicer/UpdateActions.cpp";
 const char HANDOFF[] = "src/slic3r/GUI/onslicer/HandoffActions.cpp";
+const char INSTALL[] = "onslicer/update/Install.cpp";
 
 // Without comments, so that only code counts.
 std::string read(const std::string &file)
@@ -293,6 +294,27 @@ TEST_CASE("A start counts as ended early only when the end of the wait was not w
     CHECK(body(update, "void on_timer()").find("if (!m_said && !m_plan && !m_busy) tell_failure(say_started());") != std::string::npos);
     CHECK(body(update, "    void finish()").find("if (!m_said && !m_plan) tell_helper(") != std::string::npos);
     CHECK(places(body(update, "    void finish()"), "report_started(").empty()); // it takes the reason away, and nobody would read it
+}
+
+// The system may still look at the file of a program that has just ended.
+TEST_CASE("The files of an update that was tried are not removed right after it", "[handoff][handlers]")
+{
+    const std::string clean_up = body(read(UPDATE), "void clean_up(std::time_t now)");
+    const size_t      waits    = clean_up.find(" || was_just_tried(state)) return;");
+    REQUIRE(waits != std::string::npos);
+    for (const char *later : { "report_started(", "settle_update(", "session_lasted(", "remove_left_files(" }) CHECK(waits < clean_up.find(later));
+
+    const std::string prepare = body(read(INSTALL), "std::optional<SwapPlan> prepare_update(");
+    size_t            at      = 0;
+    for (const char *step : { "if (is_in_use(state, error)) return std::nullopt;", "for (; was_just_tried(state); ", "settle_update(", "clear_next(state)", "prepare_state_folder(state, error)",
+                              // The build is known before anything is started, and the mark is there before.
+                              "!has_build(*fresh, release.build, error))", "if (!write_line(next / TRIED, ", "fs::remove(next / TRIED, ec);", "starts(*fresh, error)", "fs::last_write_time(next / TRIED, " }) {
+        INFO(step);
+        const size_t found = prepare.find(step, at);
+        REQUIRE(found != std::string::npos);
+        CHECK(places(prepare, step).size() == 1);
+        at = found;
+    }
 }
 
 // "The app is unchanged", "Nothing was changed", "You still have build ..."

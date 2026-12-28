@@ -425,12 +425,24 @@ bool is_another_build(const SwapPlan &kept, std::string &reason)
     return build && *build != kept.build;
 }
 
-// In "next" from the moment when a program in it is started. The system may still look at the file of a program that has just
-// ended, so the folder is not removed then: the clean-up of a later session does that, or the next update.
+// In "next" from the moment when a program in it is started. Its time is the end of the last one.
 static const char TRIED[] = "tried.txt";
 
 // Where the next version is made ready, so that the version from before stays in "new" until it is replaced.
 static fs::path next_in(const fs::path &state) { return state / "next"; }
+
+bool was_just_tried(const fs::path &state)
+{
+    // Only the time of the file counts, not its text. Without the file no program was started, and when its time cannot be read
+    // or written, nothing can be removed there either.
+    std::error_code ec;
+    const fs::path  tried = next_in(state) / TRIED;
+    const auto      time = fs::last_write_time(tried, ec), now = fs::file_time_type::clock::now();
+    if (ec || now - time >= std::chrono::minutes(1)) return false;
+    // The clock was set back: a minute from now. When it is set forward, the wait ends early.
+    if (time > now) fs::last_write_time(tried, now, ec);
+    return !ec;
+}
 
 bool clear_next(const fs::path &state)
 {
@@ -554,6 +566,8 @@ std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release,
         return std::nullopt;
     }
     if (is_in_use(state, error)) return std::nullopt;
+    for (; was_just_tried(state); sleep_seconds(0.2)) // what follows removes it
+        if (progress && !progress(0, release.size)) return std::nullopt;
     if (!settle_update(installed, build_number())) {
         error = "the folder of the app cannot be written";
         return std::nullopt;
@@ -595,10 +609,13 @@ std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release,
         if (!fresh || !has_build(*fresh, release.build, error))
             return std::nullopt;
         if (!write_line(next / TRIED, "a program in this folder was started")) {
+            fs::remove(next / TRIED, ec); // nothing was started
             error = "the disk cannot be written";
             return std::nullopt;
         }
-        if (!starts(*fresh, error))
+        const bool runs = starts(*fresh, error);
+        fs::last_write_time(next / TRIED, fs::file_time_type::clock::now(), ec);
+        if (!runs)
             return std::nullopt;
         // With a wrong list it could never be updated again.
         if (error = why_not_replaceable(*fresh); !error.empty()) {

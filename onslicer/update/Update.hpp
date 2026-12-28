@@ -110,12 +110,15 @@ bool is_another_build(const SwapPlan &kept, std::string &reason);
 std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release, const std::filesystem::path &installed, const Progress &progress, std::string &error);
 
 // For an update that is not used after all. The version from before stays, when there is one. When a program of the update
-// was started, its files stay, too, until the clean-up of a later session or the next update.
+// was started, its files stay, too, until a clean-up or the next update, see was_just_tried().
 void drop_update(const std::filesystem::path &installed, const std::filesystem::path &state);
 // The prepared version takes the place of the one from before, which cannot be offered any more. When that does not work,
 // everything is as it was. Does nothing for a way back.
 bool use_update(SwapPlan &plan, std::string &error);
 
+// Less than a minute since a program of an update that is not used has ended: the system may still look at its file. So the
+// clean-up of each session and the next update ask this before they remove it.
+bool was_just_tried(const std::filesystem::path &state);
 // Only what an update that was not used, or that is installed, left beside the version from before. False when something stays.
 bool clear_next(const std::filesystem::path &state);
 // use_update() was stopped, or its update was not installed: what is in "new" may not be the version that the count names.
