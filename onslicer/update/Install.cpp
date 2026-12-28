@@ -406,7 +406,7 @@ bool helper_starts(const fs::path &app, int build, std::string &error)
 }
 
 // The build in the file of a helper: "onslicer-updater <version> build <number>" and the end of the line, see helper.cpp.
-// Nothing when the file does not say it, or says two different ones.
+// Nothing when the file does not say it, or says two different ones. onslicer/ci/check-package.py holds the same rule.
 static std::optional<int> build_in_file(const fs::path &helper)
 {
     const std::string name = "onslicer-updater ", word = " build ";

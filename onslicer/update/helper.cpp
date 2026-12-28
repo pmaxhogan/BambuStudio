@@ -42,7 +42,7 @@ namespace {
 
 // The one place with the build number. Installed versions look for this whole line, with the end of the line, in the file of
 // this program, so its form has to stay: README.md, "What installed versions rely on". onslicer/ci/check-package.py looks for
-// "<version> build <number>" there, because the release is made on a system that cannot start it. Read through a volatile
+// the same line there, because the release is made on a system that cannot start this program. Read through a volatile
 // pointer, so that the compiler keeps the text in one piece.
 const char                 VERSION_LINE[] = "onslicer-updater " ONSLICER_UPDATER_VERSION " build " ONSLICER_TEXT(ONSLICER_UPDATER_BUILD) "\n";
 const char *const volatile version_line = VERSION_LINE;

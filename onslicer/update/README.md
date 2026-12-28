@@ -59,8 +59,10 @@ An installed version checks the next one, and a later release cannot repair it f
   one text in helper.cpp. An installed version first looks for the whole line, with the end of the line right after the
   number, in the program's file of the next version. After `onslicer-updater ` the line has to be shorter than 100
   characters, and there must not be a second one with another number. Nothing stands between the number and the end of
-  the line, the number has at most 9 digits, and the program's file is not larger than 64 MB.
-  onslicer/ci/check-package.py looks for `<version> build <number>` in that file before a release.
+  the line, the number has at most 9 digits, and the program's file is not larger than 64 MB. Before a release
+  onslicer/ci/check-package.py looks for this line by the same rule. It refuses a package when the line has another
+  version or number, and when the program is not at `<folder>.app/Contents/MacOS/onslicer-updater` or
+  `<folder>/onslicer-updater.exe`.
 - `onslicer-updater --is-build <number>`: exit code 0 for its own number, else 1. An installed version starts the
   program of the next version once with this. It refuses the update, and says which of the three it was, when the
   program ends with another code, when the system does not start it, or when it has not answered within a minute.
@@ -73,11 +75,11 @@ An installed version checks the next one, and a later release cannot repair it f
   folder is removed. `old` has the version that was kept before. `old.txt` has the first line of `previous.txt` as it
   was, and in its second line the build that was to be installed: while any other build runs, the update counts as not
   installed. `tried.txt` in `next` is one line, `begun <time>` or `ended <time>`, in seconds since 1970. `begun` is
-  written when the check begins, and whenever the app sees that a program still runs there; `ended` when its programs
-  were seen to have ended, and when the app reads that an update was not installed and nothing runs there any more.
-  After `begun` the minute begins when the app next looks and nothing runs there. `app.txt` has the name of the app's
-  folder. Another copy of the app next to it does not touch any of this and does not update itself as long as that app
-  is there. Without `app.txt` the folder belongs to whoever asks.
+  written when the check begins, and in place of `ended` when the app sees that a program still runs there; `ended` when
+  its programs were seen to have ended, and when the app reads that an update was not installed and nothing runs there
+  any more. After `begun` the minute begins when the app next looks and nothing runs there. `app.txt` has the name of
+  the app's folder. Another copy of the app next to it does not touch any of this and does not update itself as long as
+  that app is there. Without `app.txt` the folder belongs to whoever asks.
 - `onslicer-files.txt`, on macOS in Contents/Resources, else next to the program: UTF-8, one path per line, relative to
   the app folder, with `/`. Written by `onslicer-updater --write-file-list <app folder>` as the last step before signing.
   `--check-file-list` compares it with a folder and exits with 1 when a name is missing on either side. Folders named
