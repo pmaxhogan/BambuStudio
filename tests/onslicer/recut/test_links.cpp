@@ -793,6 +793,37 @@ TEST_CASE("Cut parts are not updated when the record has no room for their new v
     CHECK(results.at(0).status == LinkStatus::Updated);
 }
 
+TEST_CASE("A cut part whose new record cannot be stored does not stop the next one", "[recut][links][store]")
+{
+    const int   stopped = GENERATE(0, 1);
+    INFO("stopped " << stopped);
+    Stored      s;
+    Model &     model  = s.p.project.model;
+    CR::Recipe &recipe = s.p.project.recipe;
+    const auto  pair   = [](double x) { return block(x + 3.) + CR::translated(block(x + 7.), Vec3d(0., 60., 0.)); };
+    REQUIRE(s.p.project.split(s.p.add("l_c", "c.stl", pair(40.))).size() == 2);
+    s.store();
+    const std::vector<CR::LinkUpdate> updates { { "l_b", s.write("b", block(44.)), "" }, { "l_c", s.write("c", pair(44.)), "" } };
+    std::set<ObjectID>                changed;
+    {
+        auto              plans = plans_from_files(s, updates);
+        CHECK(CR::is_stored(model, recipe.journal));
+        const NoNewRecord blocked(s.aux, { plans[size_t(stopped)] });
+        const auto        results = CR::apply_links(model, recipe, s.p.links, std::move(plans), changed, s.aux);
+        check_not_stored(results.at(size_t(stopped)));
+        CHECK(results.at(size_t(1 - stopped)).status == LinkStatus::Updated);
+    }
+    // The record of what was done is in the project, and the caller has the same.
+    CHECK(CR::is_stored(model, recipe.journal));
+    s.store();
+    const auto again = CR::apply_links(model, recipe, s.p.links, plans_from_files(s, updates), changed, s.aux);
+    CHECK(again.at(size_t(stopped)).status == LinkStatus::Updated);
+    CHECK(again.at(size_t(1 - stopped)).status == LinkStatus::Unchanged);
+    CR::Journal other = recipe.journal;
+    other.ops.pop_back();
+    CHECK_FALSE(CR::is_stored(model, other));
+}
+
 TEST_CASE("Cut and split parts whose new record cannot be stored are not updated", "[recut][links][store]")
 {
     const bool  whole = GENERATE(false, true); // a part in one piece is updated, too

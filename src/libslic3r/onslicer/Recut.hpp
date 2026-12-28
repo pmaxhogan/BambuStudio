@@ -299,6 +299,8 @@ struct SaveResult
 // Writes only files that are not there yet and removes none. See remove_unneeded_files() in RecutStore.hpp.
 // `ready` is called when all that can fail is done, right before the record in the model changes. Not when it fails.
 SaveResult save_recipe(Model &model, const Recipe &recipe, const std::function<void()> &ready = {});
+// Whether the project has this record already, so that there is nothing to store.
+bool       is_stored(const Model &model, const Journal &journal);
 enum class LoadStatus { NoRecipe, Loaded, SolidsMissing, Unreadable }; // after Unreadable, do not save over it
 LoadStatus load_recipe(Model &model, Recipe &out);
 // After Unreadable: a newer version of the app wrote the record. Else it is damaged. The second one is for its text alone.

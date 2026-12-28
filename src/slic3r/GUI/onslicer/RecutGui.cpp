@@ -687,8 +687,7 @@ static void store_origin(Plater &plater, Recut::Recipe &recipe, const Origin &or
 {
     const auto &[old, path] = origin;
     ensure_id(recipe.journal);
-    begin(plater, step);
-    if (!Recut::save_recipe(plater.model(), recipe).ok) {
+    if (!Recut::save_recipe(plater.model(), recipe, [&] { begin(plater, step); }).ok) {
         tell_not_recorded(plater, _u8L("How these parts were made could not be stored in the project. Choose \"Reload from disk\" again."));
         return;
     }
@@ -1099,7 +1098,15 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
         // first change, as each update can still be refused.
         std::optional<Plater::TakeSnapshot> snapshot;
         std::optional<SceneUpdate>          scene; // after the snapshot: after an exception it ends first
-        std::vector<std::pair<std::string, std::string>> paths; // source and file, of updated cuts
+        struct Path
+        {
+            std::string link, source, file;
+        };
+        std::vector<Path> paths; // of cuts. Made now, as nothing may fail once the undo step has begun.
+        for (const Recut::LinkPlan &plan : plans)
+            if (plan.has_refresh)
+                for (const auto &[source, mesh] : plan.files)
+                    paths.push_back({ plan.update.link, source, plan.update.file });
         if (Recut::changes_model(plans))
             scene.emplace(plater);
         const bool stores = chosen || Recut::stores_recipe(plans, known.journal, recipe.journal);
@@ -1123,20 +1130,22 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
                 ids.keep();    // from here on the parts can be others, and an id that no record knows does no harm
                 meshes.keep(); // the changed parts are made from the new ones, and Undo takes back both
             }
-            if (!plan.has_refresh)
-                return;
-            scene->drop_connectors(plan.refresh);
-            for (const auto &[source, mesh] : plan.files)
-                paths.emplace_back(source, plan.update.file);
+            if (plan.has_refresh)
+                scene->drop_connectors(plan.refresh);
         });
         if (stores) {
             // For what belongs to no changed part. The record of those that changed is stored already.
-            save(plater, recipe, begun ? "" : " " + _u8L("No part was changed."));
+            if (!Recut::is_stored(model, recipe.journal))
+                save(plater, recipe, begun ? "" : " " + _u8L("No part was changed."));
             ids.keep();
-            for (const auto &[source, path] : paths)
+            for (const Path &path : paths) {
+                const auto is_done = [&path](const LinkResult &r) { return r.link == path.link && r.status == LinkStatus::Updated; };
+                if (std::none_of(results.begin(), results.end(), is_done))
+                    continue;
                 for (int i = 0; i < int(recipe.journal.solids.size()); ++i)
-                    if (recipe.journal.solids[i].file == source)
-                        Recut::remember_path(path_memory(), recipe.journal, { i }, path);
+                    if (recipe.journal.solids[i].file == path.source)
+                        Recut::remember_path(path_memory(), recipe.journal, { i }, path.file);
+            }
         }
         if (links == before)
             meshes.keep();

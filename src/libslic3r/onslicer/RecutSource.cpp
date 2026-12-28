@@ -362,6 +362,14 @@ SaveResult save_recipe(Model &model, const Recipe &recipe, const std::function<v
     return result;
 }
 
+bool is_stored(const Model &model, const Journal &journal)
+{
+    if (!model.model_info)
+        return false;
+    const auto it = model.model_info->metadata_items.find(MetadataKey);
+    return it != model.model_info->metadata_items.end() && it->second == to_json(journal);
+}
+
 bool has_newer_record(const std::string &record)
 {
     const nlohmann::json root   = parse_json(record);
