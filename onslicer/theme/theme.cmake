@@ -107,5 +107,5 @@ foreach (_target device_page_build device_page_html_build)
 endforeach ()
 if (WIN32)
     # After the upstream rule for resources/ and before the fork's icons.
-    install(DIRECTORY "${ONSLICER_THEMED_RESOURCES}/" DESTINATION "${CMAKE_INSTALL_PREFIX}/resources")
+    onslicer_install_over_resources("${ONSLICER_THEMED_RESOURCES}")
 endif ()

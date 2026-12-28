@@ -10,6 +10,19 @@
 # depend on them) and the names of the build outputs on macOS (see onslicer/package-macos.sh).
 
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR})
+
+# Installs the files of a folder over those that upstream's rule has put into resources/. Every rule of the fork that does
+# this has to go through here: by default install() leaves a file alone when its time is less than a second from the time
+# of the new one, whatever is in it, and in a fresh checkout that is often so. With CMAKE_INSTALL_ALWAYS every file is
+# copied. CMake reads that variable (seen in the source of 3.31.0 and 4.2.5) but does not document it. If it ever stops
+# working, the identity check of onslicer/ci/check-zip.sh finds a left file only when it shows the official mark, and no
+# check finds a color.
+function(onslicer_install_over_resources folder)
+    install(CODE "set(ENV{CMAKE_INSTALL_ALWAYS} 1)")
+    install(DIRECTORY "${folder}/" DESTINATION "${CMAKE_INSTALL_PREFIX}/resources")
+    install(CODE "unset(ENV{CMAKE_INSTALL_ALWAYS})")
+endfunction()
+
 include(${CMAKE_CURRENT_LIST_DIR}/../theme/theme.cmake)
 if (TARGET libslic3r_gui)
     target_link_libraries(libslic3r_gui onslicer_shell)
@@ -61,5 +74,5 @@ if (WIN32 AND TARGET BambuStudio_app_gui)
     file(WRITE "${_app_dir}/BambuStudio.rc" "${_rc}")
     set_target_properties(BambuStudio_app_gui PROPERTIES OUTPUT_NAME "${ONSLICER_WIN_EXE}")
     # After the upstream rule that installs resources/, so that these files win.
-    install(DIRECTORY "${ONSLICER_BRANDING_DIR}/" DESTINATION "${CMAKE_INSTALL_PREFIX}/resources")
+    onslicer_install_over_resources("${ONSLICER_BRANDING_DIR}")
 endif ()
