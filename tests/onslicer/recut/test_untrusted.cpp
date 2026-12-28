@@ -210,6 +210,26 @@ TEST_CASE("JSON that is nested without end is refused", "[untrusted][json]")
     CHECK(CR::remove_unneeded_files(p.model) == 0); // what cannot be read may still need them
 }
 
+TEST_CASE("A file that cannot be read gives nothing, whatever the reader throws", "[untrusted]")
+{
+    struct Other {}; // no std::exception
+    CHECK_FALSE(CR::solids_of([]() -> Model { throw std::runtime_error("no"); }));
+    CHECK_FALSE(CR::solids_of([]() -> Model { throw Other(); }));
+    CHECK_FALSE(CR::solids_of([] { return Model(); }));
+    const auto cube = CR::solids_of([] {
+        Model model;
+        model.add_object()->add_volume(TriangleMesh(its_make_cube(10., 10., 10.)));
+        return model;
+    });
+    REQUIRE(cube);
+    CHECK(cube->indices.size() == 12);
+
+    const fs::path file = fs::temp_directory_path() / fs::unique_path("onslicer-%%%%%%%%.step");
+    boost::nowide::ofstream(file.string()) << "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n#1=NO_SUCH_THING(#2);\n";
+    CHECK_FALSE(CR::read_source(file.string()));
+    fs::remove(file);
+}
+
 TEST_CASE("Link data that is there and cannot be opened is told from none", "[untrusted][links]")
 {
     CutProject     p;
