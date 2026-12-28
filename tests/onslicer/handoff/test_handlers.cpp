@@ -292,7 +292,13 @@ TEST_CASE("A start counts as ended early only when the end of the wait was not w
     CHECK(clean_up.find("remove_left_files(") > round);
     CHECK(body(update, "void remove_left_files(const std::filesystem::path &state, bool all)").find("if (all) remove_state_folder(state); else clear_next(state);") != std::string::npos);
     // First the version from before gets its place back when the update was not installed. Nothing is counted or removed without that.
-    CHECK(clean_up.find("                done         = settle_update(m_installed, build_number()) && session_lasted(") != std::string::npos);
+    CHECK(clean_up.find("                const bool settled = settle_update(m_installed, build_number());\n                done               = settled && session_lasted(") != std::string::npos);
+    // The log says which of the two did not work. "This is tried again" is true because only the timer calls the clean-up.
+    CHECK(clean_up.find("<< (settled ? \"onslicer: the count of the sessions ") != std::string::npos);
+    CHECK(clean_up.find(" This is tried again.\");") != std::string::npos);
+    CHECK(places(update, "settle_update(").size() == 1);
+    CHECK(places(update, " clean_up(").size() == 2); // where it is made, and the call
+    CHECK(body(update, "void on_timer()").find(" clean_up(now); });") != std::string::npos);
     CHECK(clean_up.find("return !std::filesystem::exists(state / RESULT_FILE, ec) && !ec;") < round);
     CHECK(body(update, "    void finish()").find("if (m_started && !m_lasted) session_ended(") != std::string::npos);
     // The sign of life for the helper, until it is written.

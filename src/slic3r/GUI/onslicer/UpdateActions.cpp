@@ -391,9 +391,12 @@ private:
             const auto report = [&] { return report_started(m_installed, build_number()); };
             const auto taken  = [&] { std::error_code ec; return !std::filesystem::exists(state / RESULT_FILE, ec) && !ec; };
             const auto finish = [&] {
-                bool counted = false;
-                done         = settle_update(m_installed, build_number()) && session_lasted(m_installed, build_number(), &counted);
-                if (!counted && !m_not_counted) BOOST_LOG_TRIVIAL(warning) << "onslicer: the count of the sessions after an update cannot be written";
+                bool       counted = false;
+                const bool settled = settle_update(m_installed, build_number());
+                done               = settled && session_lasted(m_installed, build_number(), &counted);
+                if (!counted && !m_not_counted)
+                    BOOST_LOG_TRIVIAL(warning) << (settled ? "onslicer: the count of the sessions after an update cannot be written" :
+                                                             "onslicer: the version from before could not be put back in its place after an update that was not installed. This is tried again.");
                 return counted;
             };
             // finish() of the app has to know when the count was not written, and the next timer event tries again.
