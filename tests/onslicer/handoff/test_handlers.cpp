@@ -201,6 +201,9 @@ TEST_CASE("A message about a failure says only what is known", "[handoff][handle
     CHECK(places(update, "The update did not work. Nothing was changed.").empty());
     CHECK(places(update, "wxString::Format(_L(\"The update did not work. You still have build %d.\"), build_number())").size() == 1);
     CHECK(places(update, "did_not_work()").size() == 3); // itself, and the two places
+    // The kept version can be the one of a copy that was renamed since.
+    CHECK(places(update, "which you had before").empty());
+    CHECK(body(update, "void offer_way_back(int before)").find("Do you want to go back to build %d, which is still kept?\"), build_number(), before)") != std::string::npos);
     // A sliced file or G-code that is only viewed is no project.
     const std::string send = body(handoff, "void send_to(Plater *plater, bool all_plates)");
     CHECK(send.find("opened = plater->only_gcode_mode() || plater->using_exported_file();") < send.find("target = target_setting();"));

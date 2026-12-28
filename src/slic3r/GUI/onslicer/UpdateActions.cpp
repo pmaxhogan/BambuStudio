@@ -292,7 +292,7 @@ private:
             if (test_click())
                 answer = wxID_YES;
             else {
-                MessageDialog dialog(parent(), wxString::Format(_L("This version (build %d) ended soon after its start two times. Do you want to go back to build %d, which you had before?"), build_number(), before),
+                MessageDialog dialog(parent(), wxString::Format(_L("This version (build %d) ended soon after its start two times. Do you want to go back to build %d, which is still kept?"), build_number(), before),
                                      SLIC3R_APP_FULL_NAME, wxICON_QUESTION | wxYES_NO);
                 answer = window_loop([&] { return dialog.ShowModal(); });
             }
