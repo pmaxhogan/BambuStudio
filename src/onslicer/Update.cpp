@@ -1973,6 +1973,9 @@ private:
         const auto drop = [this](std::map<std::string, std::string> &entries) {
             for (auto it = entries.begin(); it != entries.end();) {
                 bool same = m_project.zip().has(it->first) && real_name(it->first) == it->first;
+                // Nobody may have looked at the length of the old one yet, only at that of the link data.
+                if (same && it->first != LinkDataEntry)
+                    same = m_project.zip().size(it->first) == it->second.size();
                 if (same) {
                     const std::string before = m_project.zip().read(it->first);
                     same                     = before == it->second;

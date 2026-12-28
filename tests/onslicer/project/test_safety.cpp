@@ -372,6 +372,26 @@ TEST_CASE("Files that would use up the memory are refused", "[onslicer][safety]"
     }
 }
 
+TEST_CASE("An old entry of another length is not unpacked to compare it with the new one", "[onslicer][safety]")
+{
+    // The link does not name the entry, so nobody else looks at it.
+    const Folder      folder;
+    const std::string entry = "Auxiliaries/Onshape/src/l_a.stl", links = Json{ { "schema", "onslicer.link/1" }, { "links", { { { "id", "l_a" }, { "mesh_file", "block.stl" }, { "applied", { { "src_entry", nullptr } } } } } } }.dump();
+    const std::string project = make(folder, "p.3mf", { { "Auxiliaries/Onshape/link.json", links }, { entry, "old" } });
+    say_size(project, entry, 2000000000u); // within the limit for a mesh file
+    REQUIRE_THROWS_WITH(ZipReader(project).read(entry), Catch::Contains("damaged"));
+    UpdateOptions options;
+    options.replacements = { { folder.stl("block.stl", block({ 0, 0, 0 }, { 30, 20, 11 })), {} } };
+    for (const char *status : { "planned", "written" }) {
+        options.dry_run = status == std::string("planned");
+        Json result;
+        CHECK_NOTHROW(result = update(project, options));
+        INFO(result.dump(1));
+        CHECK(result.value("status", "") == status);
+    }
+    CHECK(ZipReader(project).read(entry) == read_file(options.replacements.front().mesh_file));
+}
+
 static std::string repeated(const std::string &text, int count)
 {
     std::string out;
