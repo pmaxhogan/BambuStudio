@@ -35,6 +35,8 @@ struct Setting
     Span        value_span;
 };
 
+struct SourceMesh; // see Geometry.hpp
+
 // A mesh lives in one archive entry under an id. Several parts can use the same one.
 struct MeshKey
 {
@@ -136,6 +138,10 @@ public:
     Mesh        mesh(const MeshKey &key) const;
     // Text of the entry, and the place of the object with this mesh in it.
     std::string mesh_entry_text(const MeshKey &key, Span &object, Span &mesh) const;
+    // A mesh file that the project keeps. These have the limits of models for their length, see Verify.hpp.
+    std::string read_kept(const std::string &entry) const;
+    // The same as a mesh. It is loaded once, as many parts and links can have the same one, and stays as long as the project.
+    const SourceMesh &kept_mesh(const std::string &entry) const;
 
 private:
     void read_objects();
@@ -149,6 +155,9 @@ private:
     std::vector<Plate>          m_plates;
     std::vector<Setting>        m_metadata;
     mutable std::set<std::string> m_checked; // entries with meshes that are within the limits
+    mutable std::set<int>         m_kept;    // the mesh files that the project keeps and those that were read, by their number in the archive
+    mutable unsigned long long    m_kept_bytes = 0;
+    mutable std::map<int, std::shared_ptr<const SourceMesh>> m_kept_meshes; // by the same number
 };
 
 Mesh parse_mesh(std::string_view mesh_content);

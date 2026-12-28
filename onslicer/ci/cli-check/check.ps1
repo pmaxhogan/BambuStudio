@@ -231,6 +231,11 @@ function Checks {
     if ($Projects) { Section (, 24) { RealProjects } }
 }
 
+function HasOne($text, $words) { foreach ($w in $words) { if ($text.Contains($w)) { return $true } }; return $false }
+
+# The project is refused for its data. A mesh file that it keeps is a part of it, also when "cannot read" is in $noProject.
+function IsRefused($r, $noProject) { $r.code -eq 1 -and ($r.text.Contains("cannot read the mesh file") -or -not (HasOne $r.text $noProject)) }
+
 # Reads only. Prints no name of a file, folder or part, and no text from a project.
 function RealProjects {
     $script:private = $true
@@ -254,16 +259,19 @@ function RealProjects {
     }
     $chosen = @($files | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First $Max)
     Info ("24 real projects: {0} found, {1} only in the cloud (left out), {2} folders not readable, {3} linked folders left out, the newest {4} are read" -f $found, $online, $noAccess, $links, $chosen.Count)
-    $codes = @{}; $errors = @{}; $trouble = @{}; $changedFiles = 0; $wrongHash = 0; $refused = 0; $open = 0; $slowest = 0.0; $left = 0
+    $codes = @{}; $stripCodes = @{}; $errors = @{}; $trouble = @{}; $changedFiles = 0; $wrongHash = 0; $refused = 0; $open = 0; $slowest = 0.0; $left = 0
     $tempDirs = @("--temp-dir", $realTemp)   # where running apps keep their open projects, see OpenProjects.cpp
     if ($env:APPDATA) { $tempDirs += @("--temp-dir", (Join-Path $env:APPDATA "BambuStudio\tmp")) }
-    $known = "cannot open the archive", "the archive has no entry", "cannot read the entry", "cannot unpack the entry", "not a 3mf file", "not a Bambu Studio project", "not in millimeters", "invalid XML", "cannot read", "a part has no mesh", "names an object that does not exist", "nested too deeply", "the project data", "project data together", "models together", "is not a model", "too many"
+    # These say that a file is no usable project. Every other error is a limit or a check of the data, and no real project should meet one.
+    $noProject = "cannot open the archive", "the archive has no entry", "cannot read the entry", "cannot unpack the entry", "not a 3mf file", "not a Bambu Studio project", "not in millimeters", "invalid XML", "cannot read", "a part has no mesh", "names an object that does not exist"
+    $known = $noProject + @("nested too deeply", "not well-formed", "not valid UTF-8", "the project data", "project data together", "models together", "is not a model", "too many", "too long", "mesh row is broken", "names a vertex")
     foreach ($f in $chosen) {
         # An error message of .NET has the name of the file in it, so only its type is counted.
         try {
             $before = Hash $f.FullName
             $time = [IO.File]::GetLastWriteTimeUtc((Long $f.FullName))
             $r = Run (@("inspect", $f.FullName) + $tempDirs)
+            $isRefused = IsRefused $r $noProject
             $key = [string]$r.code
             $codes[$key] = 1 + $codes[$key]
             if ($r.sec -gt $slowest) { $slowest = $r.sec }
@@ -277,7 +285,9 @@ function RealProjects {
             }
             # Looks at all the data of a project and writes nothing. No real one should be refused for it.
             $r = Run (@("strip", $f.FullName, "--dry-run") + $tempDirs)
-            if ($r.code -eq 1 -and ($r.text.Contains("the project data") -or $r.text.Contains("together") -or $r.text.Contains("too many") -or $r.text.Contains("too long") -or $r.text.Contains("too deeply"))) { $refused++ }
+            if ($isRefused -or (IsRefused $r $noProject)) { $refused++ }
+            $key = [string]$r.code
+            if ("0", "1", "5", "6" -notcontains $key) { $stripCodes[$key] = 1 + $stripCodes[$key] }
             if (-not (NoLeftovers)) { $left++; EmptyTemp }
             if ((Hash $f.FullName) -ne $before -or [IO.File]::GetLastWriteTimeUtc((Long $f.FullName)) -ne $time) { $changedFiles++ }
         } catch {
@@ -288,11 +298,12 @@ function RealProjects {
     }
     foreach ($k in ($trouble.Keys | Sort-Object)) { Info ("   not checked, the script got {0}: {1} projects" -f $k, $trouble[$k]) }
     foreach ($k in ($codes.Keys | Sort-Object)) { Info ("   exit {0}: {1} projects" -f $k, $codes[$k]) }
+    foreach ($k in ($stripCodes.Keys | Sort-Object)) { Info ("   strip, exit {0}: {1} projects" -f $k, $stripCodes[$k]) }
     foreach ($k in ($errors.Keys | Sort-Object)) { Info ("   reason '{0}': {1} projects" -f $k, $errors[$k]) }
     $apps = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match '^(bambu-?studio|onslicer)$' }).Count
     Info ("   slowest {0:0.0} s; seen as open in the app: {1}; running apps: {2}" -f $slowest, $open, $apps)
-    $strange = @($codes.Keys | Where-Object { "0", "1" -notcontains $_ }).Count
-    Report "24 real projects are only read" $null $null @{ "only exit codes 0 and 1" = ($strange -eq 0); "at least one with 0" = ($codes["0"] -gt 0); "no project refused for its data" = ($refused -eq 0); "no project changed" = ($changedFiles -eq 0); "sha256 is right" = ($wrongHash -eq 0); "no temporary files" = ($left -eq 0) }
+    $strange = @($codes.Keys | Where-Object { "0", "1" -notcontains $_ }).Count + $stripCodes.Count
+    Report "24 real projects are only read" $null $null @{ "only the exit codes that can be" = ($strange -eq 0); "at least one with 0" = ($codes["0"] -gt 0); "no project refused for its data" = ($refused -eq 0); "no project changed" = ($changedFiles -eq 0); "sha256 is right" = ($wrongHash -eq 0); "no temporary files" = ($left -eq 0) }
 }
 
 $hadBefore = @([IO.Directory]::GetFileSystemEntries($realTemp, "onslicer-*")).Count

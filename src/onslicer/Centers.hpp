@@ -22,8 +22,8 @@ bool is_source_of(const std::string &file_name, const Part &part);
 
 struct EmbeddedSource
 {
-    std::string entry;
-    SourceMesh  mesh;
+    std::string       entry;
+    const SourceMesh &mesh; // stays as long as the project
 };
 std::optional<EmbeddedSource> embedded_source_file(const Project &project, const LinkData &links, const std::string &file_name);
 std::optional<EmbeddedSource> embedded_source(const Project &project, const LinkData &links, const Part &part);

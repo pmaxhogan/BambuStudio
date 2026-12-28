@@ -1,5 +1,7 @@
 #include "LinkData.hpp"
 
+#include "Verify.hpp"
+
 #include "Centers.hpp"
 #include "Files.hpp"
 #include "Project.hpp"
@@ -10,6 +12,7 @@
 #include <boost/algorithm/string/case_conv.hpp>
 #include <boost/algorithm/string/predicate.hpp>
 #include <ctime>
+#include <memory>
 #include <set>
 
 using namespace Slic3r;
@@ -47,6 +50,47 @@ static Json &object_at(Json &object, const char *key)
     return out;
 }
 
+int LinkData::first_of(const Names &names, const std::string &name)
+{
+    const auto first = names.lower_bound({ name, 0 });
+    return first == names.end() || first->first != name ? -1 : first->second;
+}
+
+void LinkData::check_length(size_t bytes)
+{
+    if (bytes > Recut::MaxJsonBytes)
+        throw Error("the link data would have " + std::to_string(bytes) + " bytes in the project, and it can have " + std::to_string(Recut::MaxJsonBytes));
+}
+
+std::string LinkData::dump() const
+{
+    // Spaces in front of each line can make the text a hundred times as long as what was read. Such a text is only counted.
+    struct Counted : nlohmann::detail::output_adapter_protocol<char>
+    {
+        std::string text;
+        size_t      bytes = 0;
+
+        void write_character(char c) override { write_characters(&c, 1); }
+        void write_characters(const char *s, size_t length) override
+        {
+            bytes += length;
+            if (bytes <= Recut::MaxJsonBytes)
+                text.append(s, length);
+        }
+    };
+    const auto out = std::make_shared<Counted>();
+    nlohmann::detail::serializer<Json>(out, ' ', Json::error_handler_t::replace).dump(m_data, true, false, 2);
+    out->write_character('\n');
+    check_length(out->bytes);
+    return std::move(out->text);
+}
+
+static void check_link_name(const std::string &key, const std::string &text)
+{
+    if (text.size() > MaxNameBytes)
+        throw LinkDataLimit("the " + key + " of a link in the link data is too long (" + std::to_string(text.size()) + ", the limit is " + std::to_string(MaxNameBytes) + ")");
+}
+
 LinkData::LinkData(const std::string &text)
 {
     if (text.empty())
@@ -66,16 +110,22 @@ LinkData::LinkData(const std::string &text)
         throw Error("the links in the link data are not a list");
     if (const size_t count = m_data["links"].size(); count > Recut::MaxLinks)
         throw TooManyLinks("the link data has " + std::to_string(count) + " links, and a project can have " + std::to_string(Recut::MaxLinks) + " of them");
-    std::set<std::string> ids, files;
     for (const Json &l : m_data["links"]) {
+        const int         i  = int(m_ids.size());
         const std::string id = text_at(l, "id");
+        // The output says them for each part of the link, or for each cut of its mesh file.
+        for (const auto &[key, text] : { std::pair("id", id), std::pair("mesh_file", text_at(l, "mesh_file")), std::pair("src_entry", text_at(child(l, "applied"), "src_entry")) })
+            check_link_name(key, text);
         // It becomes part of a file name.
         if (id.empty() || !std::all_of(id.begin(), id.end(), [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'; }))
             throw Error("a link has no usable id");
         // Parts and recorded cuts are found by these names.
         const std::string file = boost::algorithm::to_lower_copy(text_at(l, "mesh_file"));
-        if (!ids.insert(id).second || (!file.empty() && !files.insert(file).second))
+        if (first_of(m_ids, id) >= 0 || (!file.empty() && first_of(m_files, file) >= 0))
             throw Error("two links have the same id or the same mesh file: " + id);
+        m_ids.emplace(id, i);
+        if (!file.empty())
+            m_files.emplace(file, i);
     }
 }
 
@@ -85,17 +135,20 @@ int LinkData::find_bound(const std::string &guid) const
 {
     if (!m_managed || guid.empty())
         return -1;
-    const Json &links = child(m_data, "links");
-    for (size_t i = 0; i < links.size(); ++i) {
-        const Json &bind = child(links[i], "bind");
-        for (const Json &bound : child(bind, "guids"))
-            if (bound.is_string() && boost::algorithm::iequals(bound.get<std::string>(), guid))
-                return int(i);
-        for (const Json &piece : child(bind, "pieces"))
-            if (boost::algorithm::iequals(text_at(piece, "guid"), guid))
-                return int(i);
+    if (!m_guids) {
+        m_guids.emplace();
+        const Json &links = child(m_data, "links");
+        for (size_t i = 0; i < links.size(); ++i) { // the first link that names it
+            const Json &bind = child(links[i], "bind");
+            for (const Json &bound : child(bind, "guids"))
+                if (bound.is_string())
+                    m_guids->emplace(boost::algorithm::to_lower_copy(bound.get<std::string>()), int(i));
+            for (const Json &piece : child(bind, "pieces"))
+                m_guids->emplace(boost::algorithm::to_lower_copy(text_at(piece, "guid")), int(i));
+        }
     }
-    return -1;
+    const auto bound = m_guids->find(boost::algorithm::to_lower_copy(guid));
+    return bound == m_guids->end() ? -1 : bound->second;
 }
 
 int LinkData::find(const Part &part) const
@@ -143,20 +196,13 @@ const Json &LinkData::left(int link) const { return child(child(m_data.at("links
 
 int LinkData::find_file(const std::string &mesh_file) const
 {
-    const Json &links = child(m_data, "links");
-    if (m_managed && !mesh_file.empty())
-        for (size_t i = 0; i < links.size(); ++i)
-            if (boost::algorithm::iequals(text_at(links[i], "mesh_file"), mesh_file))
-                return int(i);
-    return -1;
+    return mesh_file.empty() ? -1 : first_of(m_files, boost::algorithm::to_lower_copy(mesh_file));
 }
 
 int LinkData::find_key(const std::string &id_or_mesh_file) const
 {
-    for (int i = 0; i < count(); ++i)
-        if (id(i) == id_or_mesh_file)
-            return i;
-    return find_file(id_or_mesh_file);
+    const int known = first_of(m_ids, id_or_mesh_file);
+    return known >= 0 ? known : find_file(id_or_mesh_file);
 }
 
 std::string LinkData::id(int link) const { return link < 0 ? std::string() : text_at(m_data.at("links").at(size_t(link)), "id"); }
@@ -165,25 +211,21 @@ std::string LinkData::source_entry(int link) const { return link < 0 ? std::stri
 
 std::string LinkData::mesh_file(int link) const { return link < 0 ? std::string() : text_at(m_data.at("links").at(size_t(link)), "mesh_file"); }
 
-Json LinkData::applied_fingerprint(int link) const { return link < 0 ? Json() : child(child(m_data.at("links").at(size_t(link)), "applied"), "fp"); }
+const Json &LinkData::applied_fingerprint(int link) const { return link < 0 ? child(Json(), "") : child(child(m_data.at("links").at(size_t(link)), "applied"), "fp"); }
 
-std::string LinkData::new_source_entry(int link) const { return "Auxiliaries/Onshape/src/" + id(link) + ".stl"; }
-
-std::map<std::string, int> LinkData::by_id() const
+std::string LinkData::new_source_entry(int link) const
 {
-    std::map<std::string, int> out;
-    for (int i = 0; i < count(); ++i)
-        out.emplace(id(i), i);
+    const std::string out = "Auxiliaries/Onshape/src/" + id(link) + ".stl";
+    check_link_name("src_entry", out); // or the next call would refuse the link data
     return out;
 }
 
 bool LinkData::inherit_source_entries(const LinkData &before)
 {
-    bool       any  = false;
-    const auto olds = before.by_id();
+    bool any = false;
     for (int i = 0; i < count(); ++i)
-        if (const auto old = olds.find(id(i)); old != olds.end() && source_entry(i).empty() && !before.source_entry(old->second).empty()) {
-            object_at(link(i), "applied")["src_entry"] = before.source_entry(old->second);
+        if (const int old = first_of(before.m_ids, id(i)); old >= 0 && source_entry(i).empty() && !before.source_entry(old).empty()) {
+            object_at(link(i), "applied")["src_entry"] = before.source_entry(old);
             any                                        = true;
         }
     return any;
@@ -191,13 +233,12 @@ bool LinkData::inherit_source_entries(const LinkData &before)
 
 bool LinkData::inherit_binding(const LinkData &before)
 {
-    bool       any  = false;
-    const auto olds = before.by_id();
+    bool any = false;
     for (int i = 0; i < count(); ++i) {
-        const auto old = olds.find(id(i));
-        if (old == olds.end())
+        const int old = first_of(before.m_ids, id(i));
+        if (old < 0)
             continue;
-        const Json &bind = child(before.m_data.at("links").at(size_t(old->second)), "bind");
+        const Json &bind = child(before.m_data.at("links").at(size_t(old)), "bind");
         if (!bind.is_object())
             continue;
         if (!link(i).contains("bind")) {
@@ -218,16 +259,16 @@ bool LinkData::inherit_binding(const LinkData &before)
 
 bool LinkData::adopt_source_entries(const LinkData &before, const std::vector<std::string> &entries)
 {
-    bool                               any  = false;
-    const auto                         olds = before.by_id();
+    bool                               any = false;
     std::map<std::string, std::string> stored; // by the name in lower case, the first one counts
     for (const std::string &entry : entries)
         stored.emplace(boost::algorithm::to_lower_copy(entry), entry);
     for (int i = 0; i < count(); ++i) {
         const std::string file = mesh_file(i); // no other link has it
-        if (olds.count(id(i)) || !source_entry(i).empty() || file.empty())
+        if (first_of(before.m_ids, id(i)) >= 0 || !source_entry(i).empty() || file.empty())
             continue;
         if (const auto entry = stored.find(boost::algorithm::to_lower_copy(SourcesFolder + file)); entry != stored.end()) {
+            check_link_name("src_entry", entry->second);
             object_at(link(i), "applied")["src_entry"] = entry->second;
             any                                        = true;
         }
@@ -265,20 +306,26 @@ void LinkData::set_applied(int link, const Json &fingerprint, const Vec3d &cente
 void LinkData::restore(int link, const LinkData &before)
 {
     const int old = before.find_key(id(link));
-    if (old >= 0)
+    if (old >= 0) {
+        m_ids.erase({ id(link), link });
+        m_files.erase({ boost::algorithm::to_lower_copy(mesh_file(link)), link });
         this->link(link) = before.m_data.at("links").at(size_t(old));
-    else
+        m_ids.emplace(id(link), link);
+        if (const std::string file = mesh_file(link); !file.empty())
+            m_files.emplace(boost::algorithm::to_lower_copy(file), link);
+    } else
         for (const char *key : { "sig", "sig16", "mid", "exported_at", "applied_at", "by" })
             object_at(this->link(link), "applied")[key] = nullptr;
 }
 
 void LinkData::bind(int link, const std::vector<PartRef> &parts)
 {
-    Json guids = Json::array(), names = Json::array();
+    Json                  guids = Json::array(), names = Json::array();
+    std::set<std::string> known_guids, known_names;
     for (const PartRef &p : parts) {
-        if (!p.guid.empty() && std::find(guids.begin(), guids.end(), Json(p.guid)) == guids.end())
+        if (!p.guid.empty() && known_guids.insert(p.guid).second)
             guids.push_back(p.guid);
-        if (std::find(names.begin(), names.end(), Json(p.name)) == names.end())
+        if (known_names.insert(p.name).second)
             names.push_back(p.name);
     }
     Json &bind           = object_at(this->link(link), "bind");

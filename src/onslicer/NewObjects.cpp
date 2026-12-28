@@ -2,6 +2,7 @@
 
 #include "Centers.hpp"
 #include "Files.hpp"
+#include "Verify.hpp"
 
 #include <boost/algorithm/string/case_conv.hpp>
 #include <boost/algorithm/string/predicate.hpp>
@@ -38,6 +39,7 @@ Transform3d NewObject::part_transform(size_t part) const { return Transform3d(Ei
 
 std::vector<NewObject> load_new_objects(const std::vector<NewPart> &files, const std::string &one_object, Findings &findings)
 {
+    check_name(one_object, "the name of an object"); // or the next call would refuse the project
     std::vector<NewObject> out;
     std::set<std::string>  names;
     for (const NewPart &file : files) {

@@ -4,6 +4,7 @@
 
 #include "../changed_part_cases.hpp"
 
+#include "onslicer/CutRefresh.hpp"
 #include "onslicer/Inspect.hpp"
 #include "onslicer/LinkData.hpp"
 #include "onslicer/Update.hpp"
@@ -1314,10 +1315,63 @@ TEST_CASE("A part that is not found in its new file is refused in words", "[onsl
     CHECK(contents(project) == old);
 }
 
+TEST_CASE("The names and the record that the findings of a cut use have the limits, too", "[onslicer][cuts]")
+{
+    // The same row twice, and only the second one is too long.
+    const Folder      folder;
+    const std::string project = make_cut_project(folder, "p.3mf", RT::bracket()), config = "Metadata/model_settings.config", root = "3D/3dmodel.model";
+    UpdateOptions     options = replace(folder.stl(File, RT::box({ 0., 0., 0. }, { 60., 20., 30. })));
+    options.dry_run           = true;
+    const auto with_second = [&](const std::string &entry, const std::string &before, const std::string &row, const std::string &end, const std::string &second) {
+        ZipChanges      changes;
+        const ZipReader zip(project);
+        std::string     text = zip.read(entry);
+        size_t          at   = 0;
+        for (const std::string &next : { before, row, end }) {
+            at = text.find(next, at);
+            REQUIRE(at != std::string::npos);
+            at += next.size();
+        }
+        text.insert(at, second);
+        changes.replace[entry] = text;
+        const std::string out = folder.file("twice.3mf");
+        rewrite_zip(zip, out, changes);
+        return out;
+    };
+    const auto named = [&](const std::string &element, size_t length) {
+        const std::string row = "<metadata key=\"name\" value=\"";
+        return with_second(config, element, row, "/>", row + std::string(length, 'x') + "\"/>");
+    };
+    const auto recorded = [&](size_t connectors) {
+        Recut::Journal journal = *Recut::from_json(Project(project).metadata("OnslicerRecut"));
+        journal.ops.front().connectors.resize(connectors, journal.ops.front().connectors.front());
+        const std::string row = "<metadata name=\"OnslicerRecut\">", end = "</metadata>";
+        return with_second(root, "", row, end, row + boost::replace_all_copy(Recut::to_json(journal), "\"", "&quot;") + end);
+    };
+    const Json before = update(project, options);
+    INFO(before.dump(1));
+    REQUIRE(before["findings"].size() > 0);
+    for (const std::string element : { "<object ", "<part " }) {
+        INFO(element);
+        const Json longest = update(named(element, 1024), options);
+        CHECK(longest["status"] == before["status"]);
+        if (element == "<object ") // that of a part is only said when its object has more of them
+            CHECK(longest["findings"].dump().find(std::string(1024, 'x')) != std::string::npos);
+        const std::string path = named(element, 1025), what = std::string("the name of ") + (element == "<part " ? "a part" : "an object") + " is too long (1025, the limit is 1024)";
+        CHECK_THROWS_WITH(update(path, options), Catch::Contains(what));
+        // An update can load the project before it looks at the cuts, to find the parts of a split.
+        CHECK_THROWS_WITH(load_checked(path, Project(path)), Catch::Contains(what));
+    }
+    CHECK(update(recorded(10000), options)["status"] == before["status"]);
+    CHECK_THROWS_WITH(update(recorded(10001), options), Catch::Contains("the record of the cuts has too many connectors (10001, the limit is 10000)"));
+}
+
 TEST_CASE("Connectors that no longer fit are removed", "[onslicer][cuts]")
 {
     // The second connector is near the side that goes away, and later the first one as well.
     const auto       type = GENERATE(CutConnectorType::Plug, CutConnectorType::Dowel, CutConnectorType::Snap);
+    // The objects from this one on have one ear, and that is on a connector.
+    const size_t     lonely = type == CutConnectorType::Dowel ? 0 : type == CutConnectorType::Snap ? 1 : 2;
     const Folder     folder;
     const TempFolder scratch;
     const auto       before = RT::box({ 0., 0., 0. }, { 60., 40., 20. });
@@ -1350,7 +1404,8 @@ TEST_CASE("Connectors that no longer fit are removed", "[onslicer][cuts]")
                 v->config.set("extruder", 2); // the filament of the piece, not of the object
     for (size_t o = 0; o < 2; ++o)
         for (int v = 0; v < 3; ++v)
-            cut.model.objects[o]->brim_points.emplace_back(Vec3f(1.f, 2.f, 10.f * float(v)), 5.f, v);
+            if (o < lonely || v == 1)
+                cut.model.objects[o]->brim_points.emplace_back(Vec3f(1.f, 2.f, 10.f * float(v)), 5.f, v);
     const std::string project = save(cut.model, folder.file("p.3mf"));
     const size_t      objects = cut.model.objects.size();
     // Ears that name a part far behind the last one. They cost no time, and their number follows the parts that go.
@@ -1418,7 +1473,10 @@ TEST_CASE("Connectors that no longer fit are removed", "[onslicer][cuts]")
                 CHECK(text.objects()[o].connectors.size() == size_t(left - 1));
                 const ConfigOption *own = solid_of(is, o).config.option("extruder"), *all = now.config.option("extruder");
                 CHECK((own ? own : all)->getInt() == 2);
-                CHECK(now.brim_points.size() == size_t(left) + (o == 0 ? odd : 0));
+                if (o >= lonely)
+                    CHECK(now.brim_points.size() <= size_t(left - 1));
+                else
+                    CHECK(now.brim_points.size() == size_t(left) + (o == 0 ? odd : 0));
                 for (size_t ear = 0; ear < now.brim_points.size(); ++ear)
                     CHECK((ear < size_t(left) ? now.brim_points[ear].volume_idx < left : now.brim_points[ear].volume_idx == 2000000000 - (3 - left)));
                 if (const XmlElement *assemble = text.config().child("assemble"))
@@ -1439,6 +1497,11 @@ TEST_CASE("Connectors that no longer fit are removed", "[onslicer][cuts]")
         CHECK(at == wanted.size());
         CHECK(update(project, options)["status"] == "unchanged");
     }
+    // An object without ears has no line.
+    const std::string ears = ZipReader(project).read("Metadata/brim_ear_points.txt");
+    CHECK((ears.find("object_id=1|") == std::string::npos) == (lonely < 1));
+    CHECK((ears.find("object_id=2|") == std::string::npos) == (lonely < 2));
+    CHECK((ears == "brim_points_format_version=1\n") == (lonely < 1));
 }
 
 TEST_CASE("Paint on a piece follows the policy", "[onslicer][cuts]")

@@ -79,6 +79,7 @@ class Findings
 public:
     explicit Findings(const Policy &policy) : m_policy(policy) {}
     void add(const std::string &code, const std::string &text, Json details = Json::object(), std::string level = {}); // empty = by the policy
+    void add_to_last(const std::string &code, const std::string &text); // to the text of the last finding with this code
     bool refused() const { return m_refused; }
     bool asks() const { return m_asks; }
     std::string level() const; // the highest: "silent", "warn", "ask" or "refuse"

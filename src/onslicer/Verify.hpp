@@ -7,6 +7,8 @@
 #include "libslic3r/Model.hpp"
 #include "libslic3r/PrintConfig.hpp"
 
+#include <string_view>
+
 namespace Onslicer {
 
 // Boxes in world coordinates: object, instance, part.
@@ -21,15 +23,28 @@ Expected describe(const Project &project);
 
 // Real projects have up to 41 entries, 13 of them with data, and up to 122 KB of data.
 constexpr size_t MaxEntries     = 10000;
+constexpr size_t MaxNameBytes   = 1024; // of a name that is said again for each part or copy
 constexpr size_t MaxDataEntries = 1000;
 constexpr size_t MaxDataBytes   = 64 * 1024 * 1024;
 // The largest real model has 83 MB.
 constexpr unsigned long long MaxModelBytes = 2ull << 30, MaxAllModelBytes = 4ull << 30;
 
+// Throws when it is longer than MaxNameBytes. `what` is for the message: "the name of a part".
+void check_name(const std::string &name, const std::string &what);
+
+// A line of the brim ears, for the check and for an update: the text up to the first bar, with the bar when there is one, and
+// the values behind it, with one space between two of them. A "\r" at the end of the line belongs to neither.
+struct BrimEarLine
+{
+    std::string_view start, values;
+};
+BrimEarLine brim_ear_line(std::string_view line);
+
 // Throws when data of the project in XML or JSON has more than 64 levels or is not in valid UTF-8, when an entry with data
 // is longer than 16 MB, or when there is more than the numbers above. Entries with data are those below Metadata/ and each
 // .rels, but no pictures and no G-code. Models have the same limits, but others for their length. What is below Auxiliaries/
-// belongs to the user.
+// belongs to the user, but for Auxiliaries/Onshape/: LinkDataEntry has its limits where it is read, and so have the mesh files
+// that the project keeps, see Project::read_kept().
 void check_limits(const ZipReader &project);
 // What the directory of the archive says, before anything is unpacked: the number of entries and the length of the models.
 void check_directory(const ZipReader &project);

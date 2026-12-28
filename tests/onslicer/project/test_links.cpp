@@ -1,9 +1,11 @@
 #include <catch2/catch.hpp>
 
 #include "app_project.hpp"
+#include "cli.hpp"
 
 #include "onslicer/Centers.hpp"
 #include "onslicer/Create.hpp"
+#include "onslicer/CutRefresh.hpp"
 #include "onslicer/Inspect.hpp"
 #include "onslicer/LinkData.hpp"
 #include "onslicer/Verify.hpp"
@@ -181,6 +183,123 @@ TEST_CASE("Link data that is refused", "[onslicer][links]")
     CHECK(LinkData(link_data({ make_link("l_a", "a.stl") })).find(part) == 0);
 }
 
+TEST_CASE("The names in a link and in a record of cuts have a limit", "[onslicer][links]")
+{
+    const std::string longest(1024, 'x'), longer(1025, 'x');
+    const auto        link = [](const std::string &id, const std::string &file, const std::string &entry) {
+        return link_data({ Json{ { "id", id }, { "mesh_file", file }, { "applied", { { "src_entry", entry } } } } });
+    };
+    CHECK(LinkData(link(longest, longest, longest)).id(0) == longest);
+    const std::string id = "the id of a link in the link data is too long (1025, the limit is 1024)";
+    CHECK_THROWS_WITH(LinkData(link(longer, "a.stl", "")), Catch::Contains(id));
+    CHECK_THROWS_WITH(LinkData(link("l_a", longer, "")), Catch::Contains("the mesh_file of a link in the link data is too long (1025, the limit is 1024)"));
+    CHECK_THROWS_WITH(LinkData(link("l_a", "a.stl", longer)), Catch::Contains("the src_entry of a link in the link data is too long (1025, the limit is 1024)"));
+
+    const auto record = [](const std::string &file, const std::string &object = "half") {
+        Slic3r::Recut::Journal journal;
+        journal.solids.emplace_back();
+        journal.solids.back().file = file;
+        journal.solids.back().versions.push_back({ "a" });
+        journal.ops.emplace_back();
+        journal.ops.back().inputs.push_back({ 0 });
+        journal.ops.back().outputs.push_back({ 0, true, "", object, { {} } });
+        return Slic3r::Recut::to_json(journal);
+    };
+    const CutRecord read = parse_cut_record(record(longest));
+    REQUIRE(read.readable);
+    CHECK(read.files.count(longest) == 1);
+    const std::string file = "the name of a mesh file in the record of the cuts is too long (1025, the limit is 1024)";
+    CHECK_THROWS_WITH(parse_cut_record(record(longer)), Catch::Contains(file));
+    CHECK(parse_cut_record(record("a.stl", longest)).readable);
+    const std::string object = "the name of an object in the record of the cuts is too long (1025, the limit is 1024)";
+    CHECK_THROWS_WITH(parse_cut_record(record("a.stl", longer)), Catch::Contains(object));
+    const auto with_uuid = [&record](const std::string &uuid) {
+        Slic3r::Recut::Journal journal        = *Slic3r::Recut::from_json(record("a.stl"));
+        journal.ops.back().outputs.back().guid = uuid;
+        return Slic3r::Recut::to_json(journal);
+    };
+    CHECK(parse_cut_record(with_uuid(longest)).file_of_guid.count(longest) == 1);
+    const std::string uuid = "the uuid of a part in the record of the cuts is too long (1025, the limit is 1024)";
+    CHECK_THROWS_WITH(parse_cut_record(with_uuid(longer)), Catch::Contains(uuid));
+    // Those of all cuts count.
+    const auto with_connectors = [&record](size_t count) {
+        Slic3r::Recut::Journal journal = *Slic3r::Recut::from_json(record("a.stl"));
+        journal.ops.push_back(journal.ops.back());
+        journal.ops.front().connectors.resize(6000);
+        journal.ops.back().connectors.resize(count - 6000);
+        return Slic3r::Recut::to_json(journal);
+    };
+    CHECK(parse_cut_record(with_connectors(10000)).readable);
+    const std::string connectors = "the record of the cuts has too many connectors (10001, the limit is 10000)";
+    CHECK_THROWS_WITH(parse_cut_record(with_connectors(10001)), Catch::Contains(connectors));
+
+    // Nothing is written then.
+    const Folder      folder;
+    const std::string mesh = folder.stl("new.stl", block({ 0, 0, 0 }, { 10, 10, 10 })), sample = make_project(folder, "sample.3mf", { { "old", { { "old.stl", block({ 0, 0, 0 }, { 20, 30, 10 }) } }, { place({ 50, 50, 5 }) } } });
+    ZipChanges        named;
+    named.add["Auxiliaries/Onshape/link.json"] = link(longer, "a.stl", "");
+    rewrite_zip(ZipReader(sample), folder.file("named.3mf"), named);
+    for (const auto &[name, text] : { std::pair("cut.3mf", record(longer)), std::pair("half.3mf", record("a.stl", longer)), std::pair("uuid.3mf", with_uuid(longer)), std::pair("many.3mf", with_connectors(10001)) }) {
+        ZipChanges  cut;
+        std::string root = ZipReader(sample).read("3D/3dmodel.model");
+        root.insert(root.find("<resources>"), "<metadata name=\"OnslicerRecut\">" + boost::algorithm::replace_all_copy(text, "\"", "&quot;") + "</metadata>");
+        cut.replace["3D/3dmodel.model"] = root;
+        rewrite_zip(ZipReader(sample), folder.file(name), cut);
+    }
+    // The others do not read it, or do without it.
+    const std::map<std::string, std::string> refused{ { "update named", id }, { "update cut", file }, { "inspect cut", file }, { "update half", object }, { "inspect half", object },
+                                                              { "update uuid", uuid }, { "inspect uuid", uuid }, { "update many", connectors }, { "inspect many", connectors } };
+    for (const std::string which : { "named", "cut", "half", "uuid", "many" }) {
+        const std::string project = folder.file(which + ".3mf"), hash = sha256(read_file(project)), made = folder.file("new of " + which + ".3mf");
+        for (const std::vector<std::string> &args : { std::vector<std::string>{ "inspect", project }, { "update", project, "--add", mesh }, { "create", made, "--template", project, "--mesh", mesh }, { "strip", project, "--dry-run" } }) {
+            const Run  result = run(args, folder);
+            const auto words  = refused.find(args.front() + " " + which);
+            INFO(args.front() << " " << which << " " << result.json.dump());
+            CHECK(result.code == (words == refused.end() ? 0 : 1));
+            CHECK((words == refused.end() || result.json.value("error", "").find(words->second) != std::string::npos));
+            if (args.front() == "inspect" && which == "named")
+                CHECK((result.json["links"].empty() && result.json["link_data"] == id && result.json["objects"].size() == 1)); // it says why
+            CHECK(sha256(read_file(project)) == hash);
+        }
+    }
+}
+
+TEST_CASE("The tool writes no name that it refuses", "[onslicer][links][cli]")
+{
+    const Folder      folder;
+    const std::string mesh = folder.stl("new.stl", block({ 0, 0, 0 }, { 10, 10, 10 })), sample = make_project(folder, "sample.3mf", { { "old", { { "old.stl", block({ 0, 0, 0 }, { 20, 30, 10 }) } }, { place({ 50, 50, 5 }) } } });
+    const std::string hash = sha256(read_file(sample)), out = folder.file("out.3mf");
+    SECTION("the one of an object from the caller")
+    {
+        const std::vector<std::vector<std::string>> calls{ { "update", sample, "--add", mesh, "--output", out, "--one-object" }, { "create", out, "--template", sample, "--mesh", mesh, "--one-object" } };
+        for (std::vector<std::string> args : calls) {
+            INFO(args.front());
+            args.emplace_back(1025, 'x');
+            const Run refused = run(args, folder);
+            CHECK(refused.code == 1);
+            CHECK(refused.json.value("error", "") == "the name of an object is too long (1025, the limit is 1024)");
+            CHECK_FALSE(boost::filesystem::exists(out));
+            args.back().pop_back();
+            CHECK(run(args, folder).code == 0);
+            REQUIRE(boost::filesystem::exists(out));
+            CHECK(Project(out).objects().back().name.size() == 1024);
+            boost::filesystem::remove(out);
+        }
+        CHECK(sha256(read_file(sample)) == hash);
+    }
+    SECTION("the one of a stored mesh file")
+    {
+        const std::string what = "the src_entry of a link in the link data is too long (1025, the limit is 1024)", src = "Auxiliaries/Onshape/src/";
+        CHECK(LinkData(link_data({ make_link(std::string(996, 'x'), "a.stl") })).new_source_entry(0).size() == 1024);
+        CHECK_THROWS_WITH(LinkData(link_data({ make_link(std::string(997, 'x'), "a.stl") })).new_source_entry(0), Catch::Contains(what));
+        const std::string longest = std::string(996, 'x') + ".stl", longer = "x" + longest;
+        LinkData          fits(link_data({ make_link("l_a", longest) })), not_fits(link_data({ make_link("l_a", longer) }));
+        CHECK(fits.adopt_source_entries(LinkData(""), { src + longest }));
+        CHECK(fits.source_entry(0).size() == 1024);
+        CHECK_THROWS_WITH(not_fits.adopt_source_entries(LinkData(""), { src + longer }), Catch::Contains(what));
+    }
+}
+
 TEST_CASE("The number of links has a limit", "[onslicer][links]")
 {
     const auto links = [](size_t count) {
@@ -227,7 +346,7 @@ TEST_CASE("The number of links has a limit", "[onslicer][links]")
     CHECK_NOTHROW(update(project, options));
 
     // One more.
-    CHECK(refused(project, more) == "This project already has " + number + " links, and it cannot have more.");
+    CHECK(refused(project, more) == "A project cannot have more than " + number + " links.");
     CHECK(refused(sample, more) == too_many);
     CreateOptions made;
     made.template_project = sample;
@@ -243,6 +362,38 @@ TEST_CASE("The number of links has a limit", "[onslicer][links]")
     CHECK((shown["link_data"] == Json(too_many)));
     CHECK(refused(broken, {}) == "in the project, " + too_many);
     CHECK(refused(broken, full) == "in the project, " + too_many); // not in the file of the call
+}
+
+TEST_CASE("The length of link data is counted without making its text", "[onslicer][links]")
+{
+    // The text is the same as that of the library, with all kinds of values, also text that is no UTF-8.
+    Json link      = make_link("l_a", "part.stl");
+    link["future"] = Json::parse(R"([{}, [], "", "a\"\u00e4\n", null, true, -1, 0.1, 1e300, {"x": [1, [2, {"y": {}}]]}])");
+    Json data      = Json::parse(link_data({ link }));
+    data["broken"] = "x\xffy";
+    CHECK((LinkData(data.dump(-1, ' ', false, Json::error_handler_t::replace)).dump() == data.dump(2, ' ', false, Json::error_handler_t::replace) + "\n"));
+
+    // At the limit, and one byte more.
+    data["broken"]    = "";
+    const size_t rest = Slic3r::Recut::MaxJsonBytes - LinkData(data.dump()).dump().size();
+    data["broken"]    = std::string(rest, 'x');
+    CHECK(LinkData(data.dump()).dump().size() == Slic3r::Recut::MaxJsonBytes);
+    data["broken"] = std::string(rest + 1, 'x');
+    CHECK_THROWS_WITH(LinkData(data.dump()).dump(), Catch::Equals("the link data would have 16777217 bytes in the project, and it can have 16777216"));
+
+    // 4 MB as it was read, and 60 levels deep. With its spaces it would have more than 200 MB, which only the number says.
+    link["future"] = std::vector<int>(2000000);
+    for (int i = 0; i < 56; ++i)
+        link["future"] = Json::array({ link["future"] });
+    std::string error;
+    try {
+        LinkData(link_data({ link })).dump();
+    } catch (const Error &e) {
+        error = e.what();
+    }
+    const std::string before = "the link data would have ";
+    REQUIRE(error.compare(0, before.size(), before) == 0);
+    CHECK(std::stoul(error.substr(before.size())) > 200000000);
 }
 
 TEST_CASE("Link data that would be too long to be read again is not written", "[onslicer][links]")
@@ -283,7 +434,7 @@ TEST_CASE("Link data that would be too long to be read again is not written", "[
     CHECK((read_file(project) == before));
 }
 
-// The code that LinkData had for this before it looked links up by their id: each link was compared with each one of the project.
+// The code that LinkData had before it looked links up by their id, their mesh file and their guids: one link after the other.
 struct OneByOne
 {
     Json       m_data;
@@ -320,6 +471,29 @@ struct OneByOne
                 if (boost::algorithm::iequals(text_at(links[i], "mesh_file"), mesh_file))
                     return int(i);
         return -1;
+    }
+    int find_bound(const std::string &guid) const
+    {
+        if (!m_managed || guid.empty())
+            return -1;
+        const Json &links = child(m_data, "links");
+        for (size_t i = 0; i < links.size(); ++i) {
+            const Json &bind = child(links[i], "bind");
+            for (const Json &bound : child(bind, "guids"))
+                if (bound.is_string() && boost::algorithm::iequals(bound.get<std::string>(), guid))
+                    return int(i);
+            for (const Json &piece : child(bind, "pieces"))
+                if (boost::algorithm::iequals(text_at(piece, "guid"), guid))
+                    return int(i);
+        }
+        return -1;
+    }
+    int find_key(const std::string &id_or_mesh_file) const
+    {
+        for (int i = 0; i < count(); ++i)
+            if (id(i) == id_or_mesh_file)
+                return i;
+        return find_file(id_or_mesh_file);
     }
 
     bool inherit_source_entries(const OneByOne &before)
@@ -494,6 +668,199 @@ TEST_CASE("Link data is not compared link by link", "[onslicer][links]")
     }
     INFO("one by one " << one_by_one << " s, link data " << best << " s");
     CHECK(best < one_by_one / 5);
+}
+
+TEST_CASE("Links are found as by looking at one after the other, also after changes", "[onslicer][links]")
+{
+    std::mt19937                   random(11);
+    const auto                     one_of = [&random](size_t count) { return size_t(random() % count); };
+    const std::vector<std::string> Ids{ "l_a", "l_b", "l_c", "l_d" }, Files{ "a.stl", "A.STL", "b.stl", "\xc3\xa4.stl", "\xc3\x84.stl", "l_a", "l_b", "" }, Guids{ "g1", "G1", "g2", "g3", "" };
+    int                            found = 0;
+    for (int round = 0; round < 1000; ++round) {
+        const auto some_guids = [&] {
+            Json out = Json::array();
+            for (size_t i = one_of(4); i > 0; --i)
+                out.push_back(one_of(6) == 0 ? Json(7) : Json(Guids[one_of(Guids.size())]));
+            return out;
+        };
+        const auto some_pieces = [&] {
+            Json out = Json::array();
+            for (size_t i = one_of(3); i > 0; --i)
+                out.push_back(one_of(6) == 0 ? Json("text") : Json{ { "guid", Guids[one_of(Guids.size())] } });
+            return out;
+        };
+        const auto some_links = [&] {
+            std::vector<Json>     out;
+            std::set<std::string> files;
+            for (const std::string &id : Ids)
+                if (const std::string file = Files[one_of(Files.size())]; one_of(3) > 0 && (file.empty() || files.insert(boost::algorithm::to_lower_copy(file)).second)) {
+                    out.push_back(Json{ { "id", id }, { "mesh_file", file } });
+                    if (one_of(3) > 0)
+                        out.back()["bind"] = Json{ { "guids", some_guids() }, { "pieces", some_pieces() } };
+                }
+            return out;
+        };
+        const LinkData before(link_data(some_links()));
+        LinkData       links(link_data(some_links()));
+        const auto     same = [&] {
+            const OneByOne expected{ Json::parse(links.dump()) };
+            INFO(links.dump());
+            for (const std::string &guid : Guids) {
+                CHECK(links.find_bound(guid) == expected.find_bound(guid));
+                found += links.find_bound(guid) >= 0;
+            }
+            for (const std::string &file : Files) {
+                CHECK(links.find_file(file) == expected.find_file(file));
+                CHECK(links.find_key(file) == expected.find_key(file));
+            }
+            for (const std::string &id : Ids)
+                CHECK(links.find_key(id) == expected.find_key(id));
+        };
+        same();
+        links.inherit_binding(before);
+        same();
+        for (int step = 0; step < 4 && links.count() > 0; ++step) {
+            const int link = int(one_of(size_t(links.count())));
+            switch (one_of(4)) {
+            case 0: links.add_guid(link, "g3"); break;
+            case 1: links.bind(link, { { "g2", "x" }, { "g2", "y" }, { "", "x" } }); break;
+            case 2: links.bind_pieces(link, some_pieces()); break;
+            case 3: links.restore(link, before); break; // two links can have the same mesh file then
+            }
+            same();
+        }
+    }
+    CHECK(found > 1000);
+}
+
+TEST_CASE("A part does not look at each link and each guid", "[onslicer][links]")
+{
+    // Names that differ at their end only, and one link with many guids. As above, the way from before in the same run.
+    const std::string long_name(300, 'n');
+    std::vector<Json> many;
+    Json              guids = Json::array();
+    for (int i = 0; i < 2000; ++i) {
+        many.push_back(Json{ { "id", "l_" + std::to_string(i) }, { "mesh_file", long_name + std::to_string(i) + ".stl" } });
+        guids.push_back("guid-" + std::to_string(i));
+    }
+    many.back()["bind"] = Json{ { "guids", guids } };
+    const LinkData links(link_data(many));
+    const OneByOne expected{ Json::parse(link_data(many)) };
+    const auto     seconds = [](const std::function<void()> &work) {
+        const auto began = std::chrono::steady_clock::now();
+        work();
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+    };
+    const auto look = [&](const auto &data, bool by_name) {
+        long sum = 0;
+        for (int i = 0; i < 2000; i += 4)
+            sum += by_name ? data.find_key(long_name + std::to_string(i) + ".STL") : data.find_bound("GUID-" + std::to_string(i));
+        return sum;
+    };
+    for (const bool by_name : { true, false }) {
+        long         sum = 0, expected_sum = 0;
+        const double one_by_one = seconds([&] { expected_sum = look(expected, by_name); });
+        double       best       = one_by_one;
+        for (int run = 0; run < 3; ++run)
+            best = std::min(best, seconds([&] { sum = look(LinkData(links), by_name); })); // a copy has to make its table, too
+        INFO((by_name ? "names" : "guids") << ": one by one " << one_by_one << " s, link data " << best << " s");
+        CHECK(sum == expected_sum);
+        CHECK(best < one_by_one / 5);
+    }
+}
+
+TEST_CASE("Mesh files that nothing needs any more are found by their names", "[onslicer][links]")
+{
+    // Those that stay: of a link, in another case too, and of parts without a link, by their name or by their source file.
+    const Folder      folder;
+    const std::string Src = "Auxiliaries/Onshape/src/";
+    const auto        cube = block({ 0, 0, 0 }, { 20, 30, 10 });
+    Json              link = make_link("l_a", "a.stl");
+    link["applied"]["src_entry"] = Src + "L_A.stl";
+    std::map<std::string, std::string> files{ { LinkDataEntry, link_data({ link }) } };
+    for (const char *name : { "l_a.stl", "B.stl", "c.stl", "a.stl", "gone.stl", "sub/b.stl" })
+        files[Src + name] = "no mesh";
+    const std::string project = make_project(folder, "p.3mf", { { "o", { { "b.stl", cube }, { "C.STL", cube } }, { place({ 50, 50, 5 }) } } }, files);
+    UpdateOptions     options;
+    options.extras.link_data = link_data({ link, make_link("l_new", "new.stl") });
+    options.dry_run          = true;
+    CHECK(update(project, options)["entries"]["removed"] == Json({ Src + "a.stl", Src + "gone.stl", Src + "sub/b.stl" }));
+}
+
+TEST_CASE("Mesh files that are kept are not compared with each link", "[onslicer][links]")
+{
+    const Folder                       folder;
+    const std::string                  Src = "Auxiliaries/Onshape/src/" + std::string(100, 'n');
+    std::vector<Json>                  links;
+    std::vector<std::string>           names;
+    std::map<std::string, std::string> files;
+    for (int i = 0; i < 2000; ++i) {
+        links.push_back(make_link("l_" + std::to_string(i), "part " + std::to_string(i) + ".stl"));
+        names.push_back(Src + std::to_string(i) + ".stl");
+        links.back()["applied"]["src_entry"] = names.back();
+        files[names.back()]                  = "x";
+    }
+    files[LinkDataEntry]      = link_data(links);
+    const std::string project = make_project(folder, "p.3mf", { { "o", { { "other.stl", block({ 0, 0, 0 }, { 20, 30, 10 }) } }, { place({ 50, 50, 5 }) } } }, files);
+    links.push_back(make_link("l_new", "new.stl"));
+    UpdateOptions options;
+    options.extras.link_data = link_data(links);
+    options.dry_run          = true;
+    const auto seconds = [](const std::function<void()> &work) {
+        const auto began = std::chrono::steady_clock::now();
+        work();
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+    };
+    // Only this comparison, as it was done before, against the whole call.
+    size_t       same = 0;
+    const double each = seconds([&] {
+        for (const std::string &a : names)
+            for (const std::string &b : names)
+                if (boost::algorithm::iequals(a, b)) {
+                    ++same;
+                    break;
+                }
+    });
+    CHECK(same == names.size());
+    double best = each;
+    for (int run = 0; run < 3; ++run)
+        best = std::min(best, seconds([&] { CHECK(update(project, options)["entries"]["removed"].empty()); }));
+    INFO("each with each " << each << " s, the call " << best << " s");
+    CHECK(best < each / 5);
+}
+
+TEST_CASE("A mesh file that many links name is read once", "[onslicer][links]")
+{
+    const Folder         folder;
+    const std::string    entry = "Auxiliaries/Onshape/src/shared.stl";
+    indexed_triangle_set large = block({ 0, 0, 0 }, { 20, 30, 10 });
+    for (int i = 0; i < 2000; ++i) // away from each other
+        its_merge(large, block({ float(i % 100) * 2, 40 + float(i / 100) * 2, 0 }, { float(i % 100) * 2 + 1, 41 + float(i / 100) * 2, 1 }));
+    const std::string file    = read_file(folder.stl("shared.stl", large));
+    const auto        seconds = [&](int count) {
+        FixtureObject     object{ "o", {}, { place({ 50, 50, 5 }) } };
+        std::vector<Json> links;
+        for (int i = 0; i < count; ++i) {
+            const std::string name = "part " + std::to_string(i) + ".stl";
+            object.parts.push_back({ name, block({ 0, 0, 0 }, { 20, 30, 10 }) });
+            links.push_back(make_link("l_" + std::to_string(i), name));
+            links.back()["applied"]["src_entry"] = entry;
+            links.back()["applied"]["fp"]        = Json{ { "cad", "another" }, { "local", "another" } }; // so nothing is compared
+        }
+        const std::string project = make_project(folder, "p.3mf", { object }, { { LinkDataEntry, link_data(links) }, { entry, file } });
+        double            best    = 1e9;
+        for (int run = 0; run < 3; ++run) {
+            const auto began = std::chrono::steady_clock::now();
+            const Json out   = inspect(project, {});
+            best             = std::min(best, std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count());
+            for (const Json &link : out["links"])
+                CHECK(link["state"] == "unverified");
+        }
+        return best;
+    };
+    const double one = seconds(1), many = seconds(80);
+    INFO("one link " << one << " s, 80 links " << many << " s");
+    CHECK(many < one * 25);
 }
 
 TEST_CASE("The name of a source file is not a link", "[onslicer][links]")

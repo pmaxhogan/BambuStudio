@@ -30,24 +30,36 @@ namespace Onslicer {
 
 // ---- Extras ----------------------------------------------------------------------------------
 
+// On a disk "a/./b", "a//b" and, on Windows, "a./b" and "a /b" can be the same file as "a/b".
+static bool is_plain_path(const std::string &name)
+{
+    std::vector<std::string> folders;
+    boost::split(folders, name, [](char c) { return c == '/'; });
+    return std::none_of(folders.begin(), folders.end(), [](const std::string &s) { return s.empty() || s.back() == '.' || s.back() == ' '; });
+}
+
 void Extras::check() const
 {
     LinkData{ link_data }; // throws
     for (const auto &[name, content] : auxiliaries) {
-        if (name.empty() || name.front() == '/' || name.back() == '/' || name.find("..") != std::string::npos || name.find('\\') != std::string::npos)
+        if (!is_plain_path(name) || name.find("..") != std::string::npos || name.find('\\') != std::string::npos)
             throw Error("this is no name for an auxiliary file: " + name);
         if (content.empty())
             throw Error("the app drops empty auxiliary files: " + name);
+        if (boost::algorithm::iequals("Auxiliaries/" + name, LinkDataEntry))
+            throw Error("the link data can only be given with --link-data: " + name);
     }
-    for (const auto &[name, value] : metadata)
+    for (const auto &[name, value] : metadata) {
         if (name.empty())
             throw Error("a metadata name is empty");
+        if (name == Recut::MetadataKey)
+            throw Error("the record of the cuts cannot be given: " + name);
+    }
 }
 
 void Extras::add_to(ZipChanges &changes) const
 {
-    if (link_data.size() > Recut::MaxJsonBytes) // nothing could read it again
-        throw Error("the link data would have " + std::to_string(link_data.size()) + " bytes in the project, and it can have " + std::to_string(Recut::MaxJsonBytes));
+    LinkData::check_length(link_data.size());
     if (!link_data.empty())
         changes.add[LinkDataEntry] = link_data;
     for (const auto &[name, content] : auxiliaries)
@@ -174,7 +186,7 @@ static LinkData links_to_use(const ZipReader &project, const std::string &given)
         return LinkData(given);
     } catch (const TooManyLinks &) {
         if (links_of(project).count() == int(Recut::MaxLinks))
-            throw Error("This project already has " + std::to_string(Recut::MaxLinks) + " links, and it cannot have more.");
+            throw Error("A project cannot have more than " + std::to_string(Recut::MaxLinks) + " links.");
         throw;
     }
 }
@@ -384,7 +396,7 @@ private:
             if (r.part.empty())
                 for (size_t o = 0; o < m_project.objects().size(); ++o)
                     for (size_t p = 0; p < object(o).parts.size(); ++p)
-                        if (boost::algorithm::iequals(split_parent(m_project, object(o).parts[p]), source.name) && !m_record.file_of_guid.count(object(o).parts[p].uuid)) {
+                        if (boost::algorithm::iequals(m_split_parents.of(object(o).parts[p]), source.name) && !m_record.file_of_guid.count(object(o).parts[p].uuid)) {
                             any_split = true;
                             if (select_split(r, o, p))
                                 ++found;
@@ -542,7 +554,7 @@ private:
                      { "part", n.is.part },
                      { "object_name", object(n.is.object).name },
                      { "size_here", size(to_its(m_project.mesh(part.mesh))) },
-                     { "size_stored", stored ? size(load_source(m_links.mesh_file(n.is.link), m_project.zip().read(entry)).its) : Json() } };
+                     { "size_stored", stored ? size(m_project.kept_mesh(entry).its) : Json() } };
     }
 
     // Adds them to the parts in doubt, for each link of the call.
@@ -642,14 +654,16 @@ private:
     // Their link goes on to the new mesh file, so no later update has to be about them. The link keeps a note of them.
     void note_left_pieces()
     {
+        std::set<PartAt> changed;
+        for (const MeshChange &c : m_changes)
+            changed.insert(c.parts.begin(), c.parts.end());
         for (size_t o = 0; o < m_project.objects().size(); ++o)
             for (size_t p = 0; p < object(o).parts.size(); ++p) {
                 const Part &part = object(o).parts[p];
-                if (part.type != "normal_part" || m_record.file_of_guid.count(part.uuid) || is_selected_split(o, p) || m_links.is_left_out(part) ||
-                    std::any_of(m_changes.begin(), m_changes.end(), [&](const MeshChange &c) { return std::find(c.parts.begin(), c.parts.end(), PartAt(o, p)) != c.parts.end(); }))
+                if (part.type != "normal_part" || m_record.file_of_guid.count(part.uuid) || is_selected_split(o, p) || m_links.is_left_out(part) || changed.count({ o, p }))
                     continue;
                 const bool        is_left = m_split_left.count({ o, p }) > 0;
-                const std::string parent  = split_parent(m_project, part);
+                const std::string parent  = m_split_parents.of(part);
                 if (!is_left && parent.empty())
                     continue;
                 int link = m_links.find(part);
@@ -674,10 +688,8 @@ private:
     // Which of these parts are bodies of the file, or cut from one, and which one is certain. For the others it keeps why not.
     std::set<PartAt> parts_from(const UnrecordedSplit &split)
     {
-        if (!m_loaded) {
-            m_loaded = std::make_unique<LoadedProject>(m_path);
-            check_same_order(m_loaded->model, m_project);
-        }
+        if (!m_loaded)
+            m_loaded = load_checked(m_path, m_project);
         // What another old file said before does not count any more.
         for (const PartAt &at : split.parts) {
             m_split_why.erase(at);
@@ -716,7 +728,7 @@ private:
             add_cut_file(m_split_pieces.at({ o, p }), r.mesh_file, is_certain(r));
             return true;
         }
-        const std::string parent = split_parent(m_project, part);
+        const std::string parent = m_split_parents.of(part);
         // Once it was looked at together with all others, a second look at what is left would know less.
         if (m_split_undecided.count({ o, p }) || part.type != "normal_part" || has_source_file(part) || (parent.empty() && is_piece(o, p)))
             return false;
@@ -724,14 +736,15 @@ private:
         if (link < 0 && !parent.empty())
             link = m_links.find_file(parent);
         UnrecordedSplit split{ link >= 0 ? m_links.id(link) : parent.empty() ? boost::filesystem::path(r.mesh_file).filename().string() : parent, {}, {} };
-        for (size_t i = 0; i < m_project.objects().size(); ++i)
-            for (size_t j = 0; j < object(i).parts.size(); ++j) {
-                const Part &other = object(i).parts[j];
-                if ((i == o && j == p) || (!parent.empty() && other.type == "normal_part" && split_parent(m_project, other) == parent && !m_record.file_of_guid.count(other.uuid) && !is_selected_split(i, j)))
-                    split.parts.push_back({ i, j });
-            }
         std::set<PartAt> found;
-        const auto      is_from = [&](const std::string &path) {
+        const auto       is_from = [&](const std::string &path) {
+            split.parts.clear(); // only a mesh file makes a look at all parts necessary
+            for (size_t i = 0; i < m_project.objects().size(); ++i)
+                for (size_t j = 0; j < object(i).parts.size(); ++j) {
+                    const Part &other = object(i).parts[j];
+                    if ((i == o && j == p) || (!parent.empty() && other.type == "normal_part" && m_split_parents.of(other) == parent && !m_record.file_of_guid.count(other.uuid) && !is_selected_split(i, j)))
+                        split.parts.push_back({ i, j });
+                }
             split.old_mesh = load_mesh_file(path).its;
             found          = parts_from(split);
             return found.count({ o, p }) > 0;
@@ -743,7 +756,7 @@ private:
         if (!known && !parent.empty())
             if (const std::optional<EmbeddedSource> embedded = embedded_source_file(m_project, m_links, parent)) {
                 const TempFolder folder;
-                write_file(folder.path() + "/old.stl", m_project.zip().read(embedded->entry));
+                write_file(folder.path() + "/old.stl", m_project.read_kept(embedded->entry));
                 known = is_from(folder.path() + "/old.stl");
             }
         if (!known)
@@ -796,7 +809,7 @@ private:
             if (!old)
                 if (const std::optional<EmbeddedSource> embedded = embedded_source(m_project, m_links, part)) {
                     const TempFolder folder;
-                    write_file(folder.path() + "/old.stl", m_project.zip().read(embedded->entry));
+                    write_file(folder.path() + "/old.stl", m_project.read_kept(embedded->entry));
                     old = load_mesh_file(folder.path() + "/old.stl").its;
                 }
             if (old)
@@ -1076,7 +1089,7 @@ private:
         for (const SourceMesh &file : olds)
             if (!find_bodies(c.old_its, file, m_policy.mesh_tolerance).bodies.empty())
                 return true;
-        return !split_parent(m_project, part).empty();
+        return !m_split_parents.of(part).empty();
     }
 
     // Finds out where the old mesh was in its file, and from that how far the new one has to move.
@@ -1250,7 +1263,7 @@ private:
             // The loader moves the offset of a single part to the copies of the object, so put it there right away.
             // Otherwise the assembly view, which has places of its own, would lose it.
             const bool               single    = obj.parts.size() == 1;
-            Vec3d                    frame     = single ? part_shift.begin()->second : Vec3d(Vec3d::Zero());
+            Vec3d                    frame     = single && !part_shift.empty() ? part_shift.begin()->second : Vec3d(Vec3d::Zero());
             std::vector<Transform3d> parts;
             std::vector<size_t>      left;
             for (size_t p = 0; p < obj.parts.size(); ++p) {
@@ -1328,6 +1341,15 @@ private:
 
             m_raised[o] = heights;
         }
+        if (m_brim_ears) {
+            std::vector<std::string> lines;
+            for (size_t i = 0; i < m_brim_ears->lines.size(); ++i)
+                if (m_brim_ears->without_ears.count(i) == 0)
+                    lines.push_back(m_brim_ears->lines[i]);
+            m_zip.replace[real_name("Metadata/brim_ear_points.txt")] = boost::join(lines, "\n");
+        }
+        if (m_cut_information && !m_cut_information->edits.empty())
+            m_zip.replace[real_name(CutInformationEntry)] = m_cut_information->edits.apply(m_cut_information->text);
     }
 
     // Once it is clear where everything is.
@@ -1361,7 +1383,7 @@ private:
                 bool               used = std::any_of(m_record.files.begin(), m_record.files.end(), [&](const std::string &file) { return boost::algorithm::iequals(file, name) || (link >= 0 && file == m_links.id(link)); });
                 for (const Object &o : m_project.objects())
                     for (const Part &part : o.parts)
-                        used |= is_source_of(name, part) || boost::algorithm::iequals(split_parent(m_project, part), name) || (link >= 0 && m_links.find(part) == link);
+                        used |= is_source_of(name, part) || boost::algorithm::iequals(m_split_parents.of(part), name) || (link >= 0 && m_links.find(part) == link);
                 if (used)
                     throw Error("the project has a part from " + name + " already; copies are made in the app, and a new mesh for it goes in with --part");
             }
@@ -1630,15 +1652,17 @@ private:
 
         if (!m_project.zip().has(CutInformationEntry))
             return;
-        const std::string text = text_of(CutInformationEntry);
-        const auto        root = parse_entry(CutInformationEntry, text);
-        TextEdits         edits;
-        for (const XmlElement *item : root->all("object"))
-            if (const XmlElement *list = item->child("connectors"); list && std::atoi(item->value("id").c_str()) == int(o + 1))
+        if (!m_cut_information) { // once, as many objects can lose parts
+            m_cut_information.emplace();
+            m_cut_information->text = text_of(CutInformationEntry);
+            m_cut_information->root = parse_entry(CutInformationEntry, m_cut_information->text);
+            for (const XmlElement *item : m_cut_information->root->all("object"))
+                m_cut_information->of_object[std::atoi(item->value("id").c_str())].push_back(item);
+        }
+        for (const XmlElement *item : m_cut_information->of_object[int(o + 1)])
+            if (const XmlElement *list = item->child("connectors"))
                 for (const XmlElement *connector : list->all("connector"))
-                    renumber(edits, text, *connector, left);
-        if (!edits.empty())
-            m_zip.replace[real_name(CutInformationEntry)] = edits.apply(text);
+                    renumber(m_cut_information->edits, m_cut_information->text, *connector, left);
     }
 
     // For an element that belongs to the part at the position in its attribute volume_id.
@@ -1708,22 +1732,28 @@ private:
                     m_config_edits.replace(count->value_span, std::to_string(std::atol(count->value.c_str()) + delta));
 
         // The assembly view has its own places for copies and, in new versions, for parts.
-        const XmlElement *assemble = m_project.config().child("assemble");
-        if (!assemble)
+        if (!m_assembled) {
+            m_assembled.emplace();
+            if (const XmlElement *assemble = m_project.config().child("assemble"))
+                for (const XmlElement *item : assemble->all("assemble_item"))
+                    (*m_assembled)[std::atoi(item->value("object_id").c_str())].push_back(item);
+        }
+        const auto assembled = m_assembled->find(obj.id);
+        if (assembled == m_assembled->end())
             return;
+        std::map<int, const MeshChange *> change_of;
+        for (const auto &[p, c] : changes)
+            change_of[int(p)] = c;
         std::set<int> placed_parts;
-        for (const XmlElement *item : assemble->all("assemble_item"))
-            if (std::atoi(item->value("object_id").c_str()) == obj.id && item->attribute("volume_id"))
+        for (const XmlElement *item : assembled->second)
+            if (item->attribute("volume_id"))
                 placed_parts.insert(std::atoi(item->value("volume_id").c_str()));
-        for (const XmlElement *item : assemble->all("assemble_item")) {
-            if (std::atoi(item->value("object_id").c_str()) != obj.id)
-                continue;
+        for (const XmlElement *item : assembled->second) {
             Transform3d m  = matrix_from_3mf(item->value("transform"));
             Vec3d       by = Vec3d::Zero();
             if (item->attribute("volume_id")) {
-                for (const auto &[p, c] : changes)
-                    if (std::atoi(item->value("volume_id").c_str()) == int(p))
-                        by = m.linear() * c->shift;
+                if (const auto change = change_of.find(std::atoi(item->value("volume_id").c_str())); change != change_of.end())
+                    by = m.linear() * change->second->shift;
                 if (left.size() < obj.parts.size())
                     renumber(m_config_edits, text, *item, left);
                 if (is_dropped(position, size_t(std::atoi(item->value("volume_id").c_str()))))
@@ -1737,28 +1767,38 @@ private:
         }
     }
 
-    std::string text_of(const std::string &entry) const
+    std::string text_of(const std::string &entry) const { return m_project.zip().has(entry) ? m_project.zip().read(entry) : std::string(); }
+
+    // These files say "object_id=<position from 1>|..." in each line. Each one is read once, as many objects can change.
+    bool has_position(const std::string &entry, size_t position)
     {
-        const auto changed = m_zip.replace.find(entry);
-        if (changed != m_zip.replace.end())
-            return changed->second;
-        return m_project.zip().has(entry) ? m_project.zip().read(entry) : std::string();
+        const auto [it, inserted] = m_positions.try_emplace(entry);
+        if (inserted) {
+            static const std::string Key  = "object_id=";
+            const std::string        text = text_of(entry);
+            for (size_t at = text.find(Key); at != std::string::npos; at = text.find(Key, at)) {
+                at += Key.size();
+                const size_t end = text.find_first_not_of("0123456789", at);
+                if (end != std::string::npos && end > at && end - at < 10 && text[end] == '|' && text[at] != '0')
+                    it->second.insert(size_t(std::atol(text.substr(at, end - at).c_str())));
+            }
+        }
+        return it->second.count(position + 1) > 0;
     }
 
-    // These files say "object_id=<position from 1>|..." in each line.
-    bool has_position(const std::string &entry, size_t position) const { return text_of(entry).find("object_id=" + std::to_string(position + 1) + "|") != std::string::npos; }
-
-    bool has_layer_ranges(size_t position) const
+    bool has_layer_ranges(size_t position)
     {
         static const std::string Ranges = "Metadata/layer_config_ranges.xml";
-        const std::string        text   = text_of(Ranges);
-        if (text.empty())
-            return false;
-        const auto root = parse_entry(Ranges, text);
-        for (const XmlElement *o : root->all("object"))
-            if (std::atoi(o->value("id").c_str()) == int(position + 1))
-                return true;
-        return false;
+        if (!m_layer_ranges) {
+            std::set<int> found;
+            if (const std::string text = text_of(Ranges); !text.empty()) {
+                const auto root = parse_entry(Ranges, text);
+                for (const XmlElement *o : root->all("object"))
+                    found.insert(std::atoi(o->value("id").c_str()));
+            }
+            m_layer_ranges = std::move(found);
+        }
+        return m_layer_ranges->count(int(position + 1)) > 0;
     }
 
     // Ears stay at the same CAD point. They are in the frame of a part or, in old files, of the object.
@@ -1767,35 +1807,45 @@ private:
         static const std::string Entry = "Metadata/brim_ear_points.txt";
         if (!has_position(Entry, position))
             return;
-        std::vector<std::string> lines;
-        const std::string        text = text_of(Entry);
-        boost::split(lines, text, boost::is_any_of("\n"));
-        const size_t      columns = text.find("brim_points_format_version=1") == 0 ? 5 : 4;
+        if (!m_brim_ears) {
+            m_brim_ears.emplace();
+            const std::string text = text_of(Entry);
+            boost::split(m_brim_ears->lines, text, boost::is_any_of("\n"));
+            m_brim_ears->columns = brim_ear_line(m_brim_ears->lines.front()).start == "brim_points_format_version=1" ? 5 : 4;
+            for (size_t i = 0; i < m_brim_ears->lines.size(); ++i)
+                if (const std::string &line = m_brim_ears->lines[i]; line.rfind("object_id=", 0) == 0)
+                    m_brim_ears->of_object[std::string(brim_ear_line(line).start)].push_back(i);
+        }
+        const size_t      columns = m_brim_ears->columns;
         const std::string start   = "object_id=" + std::to_string(position + 1) + "|";
-        std::set<int>     dropped; // the number of a part in the file can be any
+        std::vector<int>  dropped; // the number of a part in the file can be any
         for (const DroppedConnector &d : m_cuts.dropped)
             if (d.object == position)
-                dropped.insert(int(d.part));
-        for (std::string &line : lines) {
-            if (line.rfind(start, 0) != 0)
-                continue;
+                dropped.push_back(int(d.part));
+        std::sort(dropped.begin(), dropped.end());
+        dropped.erase(std::unique(dropped.begin(), dropped.end()), dropped.end());
+        std::map<int, const MeshChange *> change_of;
+        for (const auto &[p, c] : changes)
+            change_of[int(p)] = c;
+        for (const size_t number : m_brim_ears->of_object[start]) {
+            std::string             &line = m_brim_ears->lines[number];
             std::vector<std::string> values;
-            const std::string        row = boost::trim_copy(line.substr(start.size()));
+            const std::string        row(brim_ear_line(line).values), end = line.substr(start.size() + row.size());
             boost::split(values, row, boost::is_any_of(" "));
             std::vector<std::string> kept;
             for (size_t i = 0; i + columns <= values.size(); i += columns) {
                 const int volume = columns == 5 ? std::atoi(values[i + 4].c_str()) : -1;
                 Vec3d     by     = Vec3d::Zero();
-                const int gone   = int(std::distance(dropped.begin(), dropped.lower_bound(volume)));
-                if (dropped.count(volume) > 0)
+                const auto lower = std::lower_bound(dropped.begin(), dropped.end(), volume);
+                const int  gone  = int(lower - dropped.begin());
+                if (lower != dropped.end() && *lower == volume)
                     continue;
                 if (gone > 0)
                     values[i + 4] = std::to_string(volume - gone);
                 if (volume < 0)
                     by = frame;
-                for (const auto &[p, c] : changes)
-                    if (volume == int(p))
-                        by = c->shift;
+                if (const auto change = change_of.find(volume); change != change_of.end())
+                    by = change->second->shift;
                 for (size_t axis = 0; axis < 3; ++axis)
                     if (by[int(axis)] != 0.) {
                         char number[64];
@@ -1804,9 +1854,10 @@ private:
                     }
                 kept.insert(kept.end(), values.begin() + long(i), values.begin() + long(i + columns));
             }
-            line = start + boost::join(kept, " ");
+            line = start + boost::join(kept, " ") + end;
+            if (kept.empty()) // they were all on connectors that are gone
+                m_brim_ears->without_ears.insert(number);
         }
-        m_zip.replace[real_name(Entry)] = boost::join(lines, "\n");
         m_findings.add("brim-ears", "the brim ears stay at their place, which may not be at the edge of the part any more", object_ref(object(position)));
     }
 
@@ -1827,16 +1878,20 @@ private:
             constexpr double Touch = 0.01; // mm
             return a.min.x() + Touch < b.max.x() && b.min.x() + Touch < a.max.x() && a.min.y() + Touch < b.max.y() && b.min.y() + Touch < a.max.y();
         };
+        constexpr size_t MaxOverlaps = 100; // findings, as 10000 copies are 50 million pairs
+        size_t           overlaps    = 0;
         for (size_t a = 0; a < copies.size(); ++a) {
             const Copy &copy = copies[a];
             const int   plate = object(copy.object).instances[copy.instance].plate;
             if (grid && plate > 0 && grid->contains(plate - 1, copy.before) && !grid->contains(plate - 1, copy.after))
                 m_findings.add("off-plate", "the object is not completely on its plate any more", with_instance(copy.object, copy.instance));
             for (size_t b = a + 1; b < copies.size(); ++b)
-                if (!overlap(copy.before, copies[b].before) && overlap(copy.after, copies[b].after))
+                if (!overlap(copy.before, copies[b].before) && overlap(copy.after, copies[b].after) && ++overlaps <= MaxOverlaps)
                     m_findings.add("overlap", "the boxes around two objects overlap now",
                                    Json{ { "first", with_instance(copy.object, copy.instance) }, { "second", with_instance(copies[b].object, copies[b].instance) } });
         }
+        if (const size_t more = overlaps > MaxOverlaps ? overlaps - MaxOverlaps : 0; more > 0)
+            m_findings.add_to_last("overlap", ". " + std::to_string(more) + (more == 1 ? " more pair overlaps" : " more pairs overlap") + " now, too");
     }
 
     Json with_instance(size_t o, size_t instance) const
@@ -1929,6 +1984,9 @@ private:
         const auto drop = [this](std::map<std::string, std::string> &entries) {
             for (auto it = entries.begin(); it != entries.end();) {
                 bool same = m_project.zip().has(it->first) && real_name(it->first) == it->first;
+                // Nobody may have looked at the length of the old one yet, only at that of the link data.
+                if (same && it->first != LinkDataEntry)
+                    same = m_project.zip().size(it->first) == it->second.size();
                 if (same) {
                     const std::string before = m_project.zip().read(it->first);
                     same                     = before == it->second;
@@ -2070,29 +2128,26 @@ private:
     // theirs under its own name, which no link knows.
     void remove_old_sources(const LinkData &links)
     {
-        const auto is_needed = [&](const std::string &entry) {
-            const auto same = [&entry](const std::string &other) { return boost::algorithm::iequals(entry, other); };
-            for (int i = 0; i < links.count(); ++i)
-                if (same(links.source_entry(i)))
-                    return true;
-            for (const auto &added : m_zip.add)
-                if (same(added.first))
-                    return true;
-            for (const auto &given : m_options.extras.auxiliaries)
-                if (same("Auxiliaries/" + given.first))
-                    return true;
-            const std::string file = entry.substr(SourcesFolder.size());
-            for (const RecordedPiece &piece : m_record.pieces)
-                if (boost::algorithm::iequals(piece.file, file) && links.find_key(piece.file) < 0)
-                    return true;
-            for (const Object &o : m_project.objects())
-                for (const Part &part : o.parts)
-                    if (is_source_of(file, part) && links.find(part) < 0)
-                        return true;
-            return false;
-        };
+        std::set<std::string> needed; // in lower case
+        const auto            need = [&needed](const std::string &entry) { needed.insert(boost::algorithm::to_lower_copy(entry)); };
+        for (int i = 0; i < links.count(); ++i)
+            need(links.source_entry(i));
+        for (const auto &added : m_zip.add)
+            need(added.first);
+        for (const auto &given : m_options.extras.auxiliaries)
+            need("Auxiliaries/" + given.first);
+        for (const RecordedPiece &piece : m_record.pieces)
+            if (links.find_key(piece.file) < 0)
+                need(SourcesFolder + piece.file);
+        for (const Object &o : m_project.objects())
+            for (const Part &part : o.parts)
+                if (links.find(part) < 0) { // see is_source_of()
+                    need(SourcesFolder + part.name);
+                    if (const Setting *source = part.setting("source_file"))
+                        need(SourcesFolder + source->value);
+                }
         for (const std::string &entry : m_project.zip().names())
-            if (entry.size() > SourcesFolder.size() && boost::algorithm::istarts_with(entry, SourcesFolder) && entry.back() != '/' && !is_needed(entry))
+            if (entry.size() > SourcesFolder.size() && boost::algorithm::istarts_with(entry, SourcesFolder) && entry.back() != '/' && !needed.count(boost::algorithm::to_lower_copy(entry)))
                 m_zip.remove.push_back(entry);
     }
 
@@ -2110,13 +2165,8 @@ private:
     // As it is spelled in the archive.
     std::string real_name(const std::string &name) const
     {
-        const auto &names = m_project.zip().names();
-        if (std::find(names.begin(), names.end(), name) != names.end())
-            return name;
-        for (const std::string &n : names)
-            if (boost::algorithm::iequals(n, name))
-                return n;
-        return name;
+        const int entry = m_project.zip().find(name);
+        return entry < 0 ? name : m_project.zip().names()[size_t(entry)];
     }
 
     void remove_gcode(const std::set<int> &plates)
@@ -2222,6 +2272,7 @@ private:
     const Policy        &m_policy;
     const std::string    m_hash;
     const Project        m_project;
+    const SplitParents   m_split_parents{ m_project };
     Findings             m_findings;
     const CutRecord      m_record;
     LinkData             m_links; // of the caller, or else of the project
@@ -2252,7 +2303,26 @@ private:
     CutRefresh                   m_cuts;
     Expected                     m_before, m_after;
     TextEdits                    m_root_edits, m_config_edits;
+    struct BrimEars
+    {
+        std::vector<std::string>                   lines;
+        size_t                                     columns = 0;
+        std::map<std::string, std::vector<size_t>> of_object; // by the start of the line
+        std::set<size_t>                           without_ears; // lines that go
+    };
+    struct CutInformation
+    {
+        std::string                                    text;
+        std::unique_ptr<XmlElement>                    root;
+        TextEdits                                      edits;
+        std::map<int, std::vector<const XmlElement *>> of_object; // by its position from 1
+    };
+    std::optional<CutInformation>           m_cut_information;
+    std::map<std::string, std::set<size_t>> m_positions;    // by the entry, see has_position()
+    std::optional<std::set<int>>            m_layer_ranges; // positions, too
+    std::optional<BrimEars>                 m_brim_ears;
     std::set<const XmlElement *> m_edited_blocks, m_edited_guids;
+    std::optional<std::map<int, std::vector<const XmlElement *>>> m_assembled; // the places in the assembly view, by the id of the object
     ZipChanges                   m_zip;
     std::vector<Named>           m_same_names;
     std::map<int, std::string>   m_called_links;   // links that this call has a new mesh for -> its file

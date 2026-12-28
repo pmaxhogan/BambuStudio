@@ -1,5 +1,6 @@
 #include "Project.hpp"
 
+#include "Centers.hpp"
 #include "Verify.hpp"
 
 #include <algorithm>
@@ -169,6 +170,10 @@ Project::Project(const std::string &path) : m_zip(path)
     m_config_text = read_checked(m_zip, ModelSettingsEntry);
     m_root        = parse_root(m_root_entry, "model", m_root_text, Opaque);
     m_config      = parse_root(ModelSettingsEntry, "config", m_config_text);
+    size_t metadata_bytes = 0; // a <mesh> in it is not a mesh, so it has the limit of other text
+    for (const XmlElement *m : m_root->all("metadata"))
+        metadata_bytes += m->content.size();
+    limit(metadata_bytes, MaxXmlBytes, "the metadata is too long", m_root_entry);
     for (const XmlElement *m : m_root->all("metadata"))
         m_metadata.push_back({ m->value("name"), xml_unescape(std::string_view(m_root_text).substr(m->content.begin, m->content.size())), m->content });
     if (const std::string unit = m_root->value("unit"); !unit.empty() && unit != "millimeter")
@@ -280,38 +285,47 @@ void Project::read_config()
     limit(counts["part"], MaxParts, "the project has too many parts", ModelSettingsEntry);
     limit(counts["model_instance"], MaxCopies, "the project has too many copies", ModelSettingsEntry);
     limit(counts["metadata"], MaxRows, "the project has too many rows of settings", ModelSettingsEntry);
+    std::map<int, const XmlElement *> by_id; // the last one of an id counts
+    for (const XmlElement *c : m_config->all("object"))
+        by_id[to_int(c->value("id"))] = c;
     size_t copied = 0; // parts with a shared mesh can share their settings, too
     for (Object &object : m_objects) {
-        for (const XmlElement *c : m_config->all("object"))
-            if (to_int(c->value("id")) == object.id)
-                object.config = c;
+        if (const auto config = by_id.find(object.id); config != by_id.end())
+            object.config = config->second;
         if (!object.config)
             continue;
         object.settings = read_settings(*object.config);
         object.name     = find_setting(object.settings, "name");
-        const auto parts = object.config->all("part");
+        limit(object.name.size(), MaxNameBytes, "the name of an object is too long", ModelSettingsEntry); // each finding about a copy has it
+        const auto                        parts = object.config->all("part");
+        std::map<int, const XmlElement *> part_by_id; // the first one of an id counts
+        for (const XmlElement *p : parts)
+            part_by_id.emplace(to_int(p->value("id")), p);
         for (size_t i = 0; i < object.parts.size(); ++i) {
             // The loader first looks at the same position, because parts with a shared mesh have the same id.
             Part &part = object.parts[i];
             if (i < parts.size() && to_int(parts[i]->value("id")) == part.id)
                 part.config = parts[i];
-            else
-                for (const XmlElement *p : parts)
-                    if (!part.config && to_int(p->value("id")) == part.id)
-                        part.config = p;
+            else if (const auto config = part_by_id.find(part.id); config != part_by_id.end())
+                part.config = config->second;
             if (!part.config)
                 continue;
             copied += part.config->whole.size();
             limit(copied, MaxXmlBytes, "the settings of the parts are too long", ModelSettingsEntry);
             part.settings = read_settings(*part.config);
             part.name     = find_setting(part.settings, "name");
+            limit(part.name.size(), MaxNameBytes, "the name of a part is too long", ModelSettingsEntry); // each finding about a connector next to it has it
             part.uuid     = part.config->value("uuid");
+            limit(part.uuid.size(), MaxNameBytes, "the uuid of a part is too long", ModelSettingsEntry); // each new part next to it has it in the output
             part.type     = part.config->value("subtype");
         }
         for (Part &part : object.parts)
             if (part.type.empty())
                 part.type = "normal_part";
     }
+    std::map<int, std::vector<Object *>> object_by_id;
+    for (Object &object : m_objects)
+        object_by_id[object.id].push_back(&object);
     for (const XmlElement *p : m_config->all("plate")) {
         Plate plate;
         plate.settings = read_settings(*p);
@@ -322,11 +336,12 @@ void Project::read_config()
             const int                  id       = to_int(find_setting(row, "object_id"));
             const int                  position = to_int(find_setting(row, "instance_id"));
             plate.instances.emplace_back(id, position);
-            for (Object &object : m_objects)
-                if (object.id == id && position >= 0 && size_t(position) < object.instances.size()) {
-                    object.instances[size_t(position)].plate    = plate.index;
-                    object.instances[size_t(position)].identify = to_int(find_setting(row, "identify_id"));
-                }
+            if (const auto known = object_by_id.find(id); known != object_by_id.end())
+                for (Object *object : known->second)
+                    if (position >= 0 && size_t(position) < object->instances.size()) {
+                        object->instances[size_t(position)].plate    = plate.index;
+                        object->instances[size_t(position)].identify = to_int(find_setting(row, "identify_id"));
+                    }
         }
         m_plates.push_back(std::move(plate));
     }
@@ -378,7 +393,7 @@ std::string Project::mesh_entry_text(const MeshKey &key, Span &object, Span &mes
     m_checked.insert(key.entry);
     const auto  root = parse_root(key.entry, "model", text, Opaque);
     if (const std::string unit = root->value("unit"); !unit.empty() && unit != "millimeter")
-        throw Error("a mesh is not in millimeters");
+        throw Error("a mesh is not in millimeters: " + key.entry);
     if (const XmlElement *resources = root->child("resources"))
         for (const XmlElement *o : resources->all("object"))
             if (to_int(o->value("id")) == key.id)
@@ -387,14 +402,51 @@ std::string Project::mesh_entry_text(const MeshKey &key, Span &object, Span &mes
                     mesh   = m->content;
                     return text;
                 }
-    throw Error("a part has no mesh in the archive");
+    throw Error("a part has no mesh in the archive: object " + std::to_string(key.id) + " in " + key.entry);
+}
+
+std::string Project::read_kept(const std::string &entry) const
+{
+    const int index = m_zip.find(entry);
+    if (index < 0)
+        return m_zip.read(entry); // throws
+    limit(m_zip.size(size_t(index)), MaxModelBytes, "a mesh file that the project keeps is too long", entry);
+    static const char *const Together = "the mesh files that the project keeps are too long together";
+    if (m_kept.empty()) {
+        std::set<int>      kept;
+        unsigned long long bytes = 0;
+        for (size_t i = 0; i < m_zip.names().size(); ++i)
+            if (boost::algorithm::istarts_with(m_zip.names()[i], SourcesFolder)) {
+                limit(m_zip.size(i), MaxAllModelBytes, Together, SourcesFolder); // the sum of any sizes could start again at 0
+                bytes += m_zip.size(i);
+                kept.insert(int(i));
+            }
+        m_kept       = std::move(kept); // only when all of them were counted
+        m_kept_bytes = bytes;
+    }
+    if (m_kept.insert(index).second) // a link can name one in another folder
+        m_kept_bytes += m_zip.size(size_t(index));
+    limit(m_kept_bytes, MaxAllModelBytes, Together, SourcesFolder);
+    return m_zip.read(size_t(index));
+}
+
+const SourceMesh &Project::kept_mesh(const std::string &entry) const
+{
+    std::shared_ptr<const SourceMesh> &mesh = m_kept_meshes[m_zip.find(entry)];
+    if (!mesh)
+        mesh = std::make_shared<const SourceMesh>(load_source(entry.substr(entry.rfind('/') + 1), read_kept(entry)));
+    return *mesh;
 }
 
 Mesh Project::mesh(const MeshKey &key) const
 {
     Span              object, content;
     const std::string text = mesh_entry_text(key, object, content);
-    return parse_mesh(std::string_view(text).substr(content.begin, content.size()));
+    try {
+        return parse_mesh(std::string_view(text).substr(content.begin, content.size()));
+    } catch (const Error &e) {
+        throw Error(std::string(e.what()) + ": object " + std::to_string(key.id) + " in " + key.entry);
+    }
 }
 
 namespace {

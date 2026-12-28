@@ -202,8 +202,8 @@ is new to it gets the copy that the project has under the name of the mesh file 
 | `--backup-dir <folder>` | update | default: `.onslicer/backups` beside the project. Projects with the same name can share a folder: with this option, a backup also has a code for the folder of its project in its name (5) |
 | `--template <project>` | create | gives printer, filaments and print settings; its objects are not taken |
 | `--link-data <file.json>` | create, update | a complete link.json, see below |
-| `--metadata <name>=<value>` | create, update | model metadata |
-| `--auxiliary <path>=<file>` | create, update | a file for `Auxiliaries/<path>` |
+| `--metadata <name>=<value>` | create, update | model metadata, but not the record of the cuts, `OnslicerRecut` |
+| `--auxiliary <path>=<file>` | create, update | a file for `Auxiliaries/<path>`, but not link.json, see `--link-data`. No folder or file name in the path can be empty or end with a dot or a space, and it cannot have `..` or a backslash |
 | `--dry-run` | create, update | the full plan, nothing is written; same exit codes |
 | `--set <name>=<value>`, `--policy <file.json>` | create, update | policy; `--set` wins |
 | `--source <file>` | inspect | mesh files to compare the parts with |
@@ -257,7 +257,8 @@ new links, or their revision stays empty.
   part whose settings it got), `mesh_entry`, `triangles`, `center`, `size`. Objects with the same split share the guid and the mesh. With link
   data the new part is in `bind.pieces` of its link
 - `added[]` (2): the new objects, with the fields of `objects[]` of `create`
-- `findings[]`: `code`, `level` (info, warn, ask, refuse), `text`, and details that depend on the code
+- `findings[]`: `code`, `level` (info, warn, ask, refuse), `text`, and details that depend on the code. Of the pairs of copies that
+  overlap now (`overlap`) only the first 100 are in the list, and the text of the last one says how many more there are
 - `policy`: all values that were used
 - `entries`: `replaced`, `added`, `removed`; for written and planned
 - `backup` (not with `--output`), `output`, `sha256_after`; for written. The last `keep_backups` backups of a project are kept
@@ -367,7 +368,8 @@ removed data is read, so `strip` also helps with a project whose link data is da
 - `presets`: `printer_settings_id`, `printer_model`, `print_settings_id`, `filament_settings_id[]`, `version`; each only when
   the project has it
 - `link_data`: link.json parsed and printed again, or null. A string when it is no JSON, too long,
-  or has too many links, and then the string says so; `auxiliaries[]` with `name` and `size`; `has_gcode`
+  or has too many links or a name in a link that is too long, and then the string says so; `auxiliaries[]` with `name` and
+  `size`; `has_gcode`
 - `plates[]`: `index`, `name`, `instances[]`; `cut_record`: null, or `readable` and `files[]`
 - `objects[]`: `id`, `position`, `name`, `cut`, `connectors[]`, `settings`, `instances[]`, `parts[]`
 - `objects[].parts[]`: `index`, `id`, `type`, `name`, `guid`, `mesh`, `paint`, `source`, `settings`, `transform`, `world[]`
@@ -419,7 +421,8 @@ The size, the turn and the mirroring that a copy got on the plate do not count. 
 - A project has one mesh file for each link, the one that the present shape was made from: `Auxiliaries/Onshape/src/<link id>.stl`,
   named by `applied.src_entry`. An update replaces it and removes the files in that folder that no link names. Files of parts
   without a link stay, under the name of the mesh file. `Auxiliaries/.recut/` has the solids that recorded cuts were made
-  from, also one for each part, and an update removes the older ones. An entry that is passed without `src_entry` keeps the one that the
+  from, also one for each part, and an update removes the older ones. Another mesh that `--auxiliary` puts in the place of one
+  counts as missing. An entry that is passed without `src_entry` keeps the one that the
   project has.
 - (6) An entry that is passed without `bind` keeps all of it, and one whose `bind` lacks a field, other than `guids`, `pieces` and `object_names`,
   keeps that field as the project has it, also one that is unknown to the tool.
@@ -456,15 +459,18 @@ The size, the turn and the mirroring that a copy got on the plate do not count. 
   names the entry, and nothing is written. This holds for `update`, `strip` and `create` (the template); `inspect` does it for
   the number of entries, the models and what else it cannot work without (`model_settings.config`, `cut_information.xml`, the
   `.rels`). It shows the project otherwise: without `presets` when `project_settings.config` is too long or nested too deeply, but it
-  does not say why, and with a message in `link_data` when link.json is too long or has too many links.
+  does not say why, and with a message in `link_data` when link.json is too long, or has too many links or a name that is too long.
   - XML and JSON can have 64 levels. This counts for the entries below `Metadata/`, the models with their meshes, and the `.rels`.
   - An entry below `Metadata/` and a `.rels` can have 16 MB, all of them together 64 MB, and there can be 1000 of them. Pictures
     and G-code do not count. The archive can have 10000 entries of any kind. What is below `Auxiliaries/` does not count
     either, but link.json can have 16 MB, too, and 10000 links; `strip` does not read it, and neither does
     `create` in the template. The 16 MB also count for link.json as the tool
     writes it, with a line for each value.
+  - A mesh file that the project keeps below `Auxiliaries/Onshape/src/` can have 2 GB, and all of them together 4 GB. This counts
+    for `inspect` and `update` when they have to read one of them.
   - A model can have 2 GB, and all models together 4 GB. In each model that is used, 16 MB and 1000000 elements can be
-    outside of the meshes. The path of a component has to end in `.model`.
+    outside of the meshes. The `<metadata>` of the main model can have 16 MB together, and there a `<mesh>` counts, too. The path
+    of a component has to end in `.model`.
   - XML has to start with `<`, after spaces or one UTF-8 mark. In front of the first element and behind it there can only be
     comments, spaces and `<?...?>`, and in an entry that the tool reads itself this element has to be the right one, such as
     `<config>` in `model_settings.config`.
@@ -472,13 +478,26 @@ The size, the turn and the mirroring that a copy got on the plate do not count. 
     is, and `update` refuses it when the height of an object changes.
   - XML and JSON have to be valid UTF-8 without a zero byte. One wrong byte is enough to refuse a project, also with `strip`. An
     XML declaration has to be at the start and cannot name another encoding, and XML cannot have a DOCTYPE. The other text files
-    below `Metadata/`, such as `brim_ear_points.txt`, only have the limit for their length.
+    below `Metadata/`, such as `layer_heights_profile.txt`, only have the limit for their length. In `brim_ear_points.txt` each
+    ear needs all of its values, too: 5 in version 1, and 4 in version 0 or without a version, with one space between two of
+    them. Another version is refused, and so is a line with a second `|`, or one that does not begin with `object_id=`, the
+    number of an object from 1 without a 0 in front and with at most 9 digits, and `|`. Each line with a `|` is looked at, also
+    one that is about no object of the project. Lines can end with CR LF.
   - Text in a `.config` or `.json` that starts with another ASCII character than `<`, `{` or `[` is not looked into. Only its
     length is limited. One that starts with `{` or `[` cannot close more of them than it opens. `model_settings.config` is
     always XML.
   - A project can have 10000 objects, 10000 copies of them on the plates, and 10000 components, each one counted where it is
     used. All copies together can have 100000 parts. `model_settings.config` can have 10000 parts and 100000 rows. A project made
     for it can still keep `inspect` and the other commands busy for a long time.
+  - The name of an object can have 1024 bytes, because it is said again for each copy, and so can the name of a part, which is
+    said again for each connector of its cut. An object or a part with a longer name can be renamed in the app. The same limit
+    holds for the `uuid` of a part, which `new_parts[].next_to` has for each new part next to it, and for the `id`, the
+    `mesh_file` and the `src_entry` of a link. In the record of the cuts it holds for the names of mesh files and objects and
+    for the uuids of parts, and all cuts together can have 10000 connectors there. For a link or the record the message names
+    the link data or the record, not the entry. `update` looks at the names again in the loaded project, and for one that is too
+    long only there, the message names no entry. `strip` and `create` do not read these two. `inspect` shows a project with a
+    longer name in a link, but with an empty `links[]` and the message in `link_data`. A call that would write a longer name,
+    with `--one-object` or for a new part, is refused in the same way, and nothing is written.
   - Paint can split a triangle into 64 levels. This is looked at when paint is kept on a part or on a piece of a cut that
     changes; with `--set paint=drop` it gets its new mesh without it. Paint on parts that an update does not change is not looked
     at, and neither is the new paint.

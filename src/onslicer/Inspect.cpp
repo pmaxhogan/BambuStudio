@@ -53,7 +53,7 @@ public:
     {
         State &state = m_states[size_t(link)];
         state.parts.push_back(ref);
-        const Json fp = m_links.applied_fingerprint(link);
+        const Json &fp = m_links.applied_fingerprint(link);
         if (fp.is_object() && fp.value("local", Json()) == Json(hash))
             return;
         // The app can move vertices by a rounding error when it saves, so the hash alone does not say much.
@@ -87,26 +87,25 @@ private:
     // The copy of the mesh file, if it is the one that the link speaks of.
     const SourceMesh *source_of(int link, const Json &fp)
     {
-        auto it = m_sources.find(link);
-        if (it == m_sources.end()) {
-            it                      = m_sources.emplace(link, std::nullopt).first;
-            const std::string entry = m_links.source_entry(link);
-            if (!entry.empty() && m_project.zip().has(entry) && fp.is_object()) {
-                const TempFolder  folder;
-                const std::string file = folder.path() + "/source.stl";
-                write_file(file, m_project.zip().read(entry));
-                if (triangle_set(file)["cad"] == fp.value("cad", Json()))
-                    it->second = load_source(file);
-            }
+        const std::string entry = m_links.source_entry(link);
+        const int         index = entry.empty() || !fp.is_object() ? -1 : m_project.zip().find(entry);
+        if (index < 0)
+            return nullptr;
+        auto it = m_cad.find(index);
+        if (it == m_cad.end()) {
+            const TempFolder  folder;
+            const std::string file = folder.path() + "/source.stl";
+            write_file(file, m_project.read_kept(entry));
+            it = m_cad.emplace(index, triangle_set(file)["cad"]).first;
         }
-        return it->second ? &*it->second : nullptr;
+        return it->second == fp.value("cad", Json()) ? &m_project.kept_mesh(entry) : nullptr;
     }
 
     const Project                           &m_project;
     const LinkData                          &m_links;
     const double                             m_tolerance;
     std::vector<State>                       m_states;
-    std::map<int, std::optional<SourceMesh>> m_sources;
+    std::map<int, Json>                      m_cad; // hashes of the mesh files that the project keeps, by their number in the archive
 };
 
 Json inspect(const std::string &path, const InspectOptions &options)
@@ -142,7 +141,7 @@ Json inspect(const std::string &path, const InspectOptions &options)
     LinkData links;
     try {
         links = LinkData(link_text);
-    } catch (const TooManyLinks &e) {
+    } catch (const LinkDataLimit &e) {
         out["link_data"] = e.what();
     } catch (const Error &) {
     }
@@ -168,6 +167,7 @@ Json inspect(const std::string &path, const InspectOptions &options)
     out["cut_record"]    = cuts.present ? Json{ { "readable", cuts.readable }, { "files", cuts.files } } : Json();
 
     LinkCheck               link_check(project, links, options.mesh_tolerance);
+    const SplitParents      split_parents(project);
     std::map<MeshKey, Mesh> meshes;
     out["objects"] = Json::array();
     for (size_t position = 0; position < project.objects().size(); ++position) {
@@ -223,7 +223,7 @@ Json inspect(const std::string &path, const InspectOptions &options)
             source["link"]      = link < 0 ? Json() : Json(links.id(link));
             source["split_from"] = Json();
             if (source["computed_offset"].is_null() && part.type == "normal_part" && !has_source_file(part)) {
-                const std::string parent = split_parent(project, part);
+                const std::string parent = split_parents.of(part);
                 const auto        look   = [&](const SourceMesh &file, const std::string &from) {
                     const SplitBodies found = find_bodies(its, file, options.mesh_tolerance);
                     if (found.bodies.empty() || !source["split_from"].is_null())
@@ -264,12 +264,19 @@ Json inspect(const std::string &path, const InspectOptions &options)
     for (Json &l : out["links"])
         l["same_name"] = l["undecided"] = l["left"] = Json::array();
     // Without those that are gone or that a later cut or split has a record of.
-    for (int i = 0; i < links.count(); ++i)
+    std::map<std::string, Json> parts_of_guid;
+    for (const Object &object : project.objects())
+        for (size_t p = 0; p < object.parts.size(); ++p)
+            if (!cuts.file_of_guid.count(object.parts[p].uuid))
+                parts_of_guid[object.parts[p].uuid].push_back(Json{ { "object_id", object.id }, { "part", p } });
+    for (int i = 0; i < links.count(); ++i) {
+        std::set<std::string> named; // each part once
         for (const Json &piece : links.left(i))
-            for (const Object &object : project.objects())
-                for (size_t p = 0; p < object.parts.size(); ++p)
-                    if (piece.is_object() && piece.value("guid", Json()) == Json(object.parts[p].uuid) && !cuts.file_of_guid.count(object.parts[p].uuid))
-                        out["links"][size_t(i)]["left"].push_back(Json{ { "object_id", object.id }, { "part", p } });
+            if (const Json guid = piece.is_object() ? piece.value("guid", Json()) : Json(); guid.is_string())
+                if (const auto parts = parts_of_guid.find(guid.get<std::string>()); parts != parts_of_guid.end() && named.insert(parts->first).second)
+                    for (const Json &part : parts->second)
+                        out["links"][size_t(i)]["left"].push_back(part);
+    }
     for (const SameName &other : same_names) {
         Json &l = out["links"][size_t(other.link)];
         l[other.undecided ? "undecided" : "same_name"].push_back(Json{ { "object_id", project.objects()[other.object].id }, { "part", other.part } });

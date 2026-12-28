@@ -43,12 +43,14 @@ public:
     const std::string              &path() const { return m_path; }
     // Compares without case when there is no exact match. -1 for none.
     int find(const std::string &name) const;
+    int find_any_case(const std::string &name) const; // the first one, also when another one matches exactly
 
 private:
     friend void rewrite_zip(const ZipReader &, const std::string &, const struct ZipChanges &);
 
     std::string              m_path, m_data;
     std::vector<std::string> m_names;
+    std::map<std::string, int> m_index, m_index_any_case; // by name, and by name in lower case
     void                    *m_zip = nullptr;
 };
 

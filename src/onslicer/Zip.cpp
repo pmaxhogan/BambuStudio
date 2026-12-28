@@ -5,7 +5,7 @@
 #include "libslic3r/miniz_extension.hpp"
 
 #include <algorithm>
-#include <boost/algorithm/string/predicate.hpp>
+#include <boost/algorithm/string/case_conv.hpp>
 #include <boost/filesystem/operations.hpp>
 #include <set>
 
@@ -31,6 +31,8 @@ ZipReader::ZipReader(const std::string &path) : m_path(path), m_data(read_file(p
             mz_zip_reader_get_filename(archive, i, name.data(), mz_uint(name.size()));
             name.pop_back();
         }
+        m_index.emplace(name, int(i)); // the first one of a name counts
+        m_index_any_case.emplace(boost::algorithm::to_lower_copy(name), int(i));
         m_names.push_back(std::move(name));
     }
 }
@@ -45,13 +47,14 @@ ZipReader::~ZipReader()
 
 int ZipReader::find(const std::string &name) const
 {
-    for (size_t i = 0; i < m_names.size(); ++i)
-        if (m_names[i] == name)
-            return int(i);
-    for (size_t i = 0; i < m_names.size(); ++i)
-        if (boost::algorithm::iequals(m_names[i], name))
-            return int(i);
-    return -1;
+    const auto exact = m_index.find(name);
+    return exact == m_index.end() ? find_any_case(name) : exact->second;
+}
+
+int ZipReader::find_any_case(const std::string &name) const
+{
+    const auto first = m_index_any_case.find(boost::algorithm::to_lower_copy(name));
+    return first == m_index_any_case.end() ? -1 : first->second;
 }
 
 size_t ZipReader::size(const std::string &name) const
@@ -118,10 +121,11 @@ void rewrite_zip(const ZipReader &source, const std::string &destination, const 
             throw Error("cannot write the entry " + name);
     };
 
-    std::set<std::string> replaced;
+    const std::set<std::string> removed(changes.remove.begin(), changes.remove.end());
+    std::set<std::string>       replaced;
     for (size_t i = 0; i < source.m_names.size(); ++i) {
         const std::string &name = source.m_names[i];
-        if (std::find(changes.remove.begin(), changes.remove.end(), name) != changes.remove.end() || changes.add.count(name))
+        if (removed.count(name) || changes.add.count(name))
             continue;
         if (const auto it = changes.replace.find(name); it != changes.replace.end()) {
             put(name, it->second);

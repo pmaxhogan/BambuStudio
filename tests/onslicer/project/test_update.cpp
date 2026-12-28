@@ -163,6 +163,32 @@ TEST_CASE("A part of an object moves in the frame of the object", "[onslicer][up
     same_place(ears_is[1].pos.cast<double>() + center_of(after), ears_was[1].pos.cast<double>() + center_of(before));
 }
 
+TEST_CASE("Each object finds its own lines in the files with numbers of objects", "[onslicer][update]")
+{
+    const Folder      folder;
+    const auto        cube = block({ 0, 0, 0 }, { 20, 20, 10 }), higher = block({ 0, 0, 0 }, { 20, 20, 11 });
+    const auto        object = [&](const std::string &name, double x) { return FixtureObject{ name, { { name + ".stl", cube } }, { on_bed(cube, place({ x, 60, 0 })) } }; };
+    std::string       ears = "brim_points_format_version=1\nobject_id=4|3.500000 2.000000 -5.000000 5.000000 0\nobject_id=2|2.000000 2.000000 -5.000000 5.000000 0\n"
+                             "object_id=1|3.000000 2.000000 -5.000000 5.000000 0 4.000000 2.000000 -5.000000 5.000000 0";
+    if (GENERATE(false, true)) // the line ends stay as they are
+        boost::replace_all(ears, "\n", "\r\n");
+    const std::string project = make_project(folder, "p.3mf", { object("a", 30), object("b", 60), object("a", 90), object("a", 120) },
+                                             { { "Metadata/brim_ear_points.txt", ears }, { "Metadata/layer_heights_profile.txt", "object_id=3|0;1\nobject_id=2|0;1\n" }, { "Metadata/layer_config_ranges.xml", "<objects><object id=\"4\"/><object id=\"2\"/></objects>" } });
+    const Json result = update(project, with({ folder.stl("a.stl", higher) }));
+    INFO(result["findings"].dump(1));
+    REQUIRE(result["status"] == "written");
+    std::string codes;
+    for (const Json &f : result["findings"])
+        if (const std::string code = f["code"]; code == "brim-ears" || code == "layer-heights" || code == "layer-ranges")
+            codes += code + " " + std::to_string(f["object_id"].get<int>()) + ", ";
+    CHECK(codes == "brim-ears 2, layer-heights 6, brim-ears 8, layer-ranges 8, "); // the objects have the ids 2, 4, 6 and 8
+    // The center of the new mesh is 0.5 mm higher.
+    std::string expected = ears;
+    for (const char *x : { "3.500000", "3.000000", "4.000000" })
+        boost::replace_first(expected, std::string(x) + " 2.000000 -5.000000", std::string(x) + " 2.000000 -5.500000");
+    CHECK(Project(project).zip().read("Metadata/brim_ear_points.txt") == expected);
+}
+
 TEST_CASE("The only part of an object keeps its place in the assembly view", "[onslicer][update]")
 {
     const Folder      folder;
@@ -841,6 +867,19 @@ TEST_CASE("Selecting parts, extra data and sliced results", "[onslicer][update]"
     links.extras.link_data   = "{}";
     links.extras.auxiliaries = { { "../x", "y" } };
     CHECK_THROWS_AS(update(project, links), Error);
+    // These two would get past their limits.
+    for (const std::string name : { "Onshape/link.json", "onshape/LINK.json" }) {
+        links.extras.auxiliaries = { { name, "{}" } };
+        CHECK_THROWS_WITH(update(project, links), Catch::Contains("the link data can only be given with --link-data: " + name));
+    }
+    // On a disk these can be the same file.
+    for (const std::string name : { "./Onshape/link.json", "Onshape//link.json", "Onshape/./link.json", "Onshape./link.json", "Onshape/link.json.", "Onshape /link.json", "Onshape/link.json " }) {
+        links.extras.auxiliaries = { { name, "{}" } };
+        CHECK_THROWS_WITH(update(project, links), Catch::Contains("this is no name for an auxiliary file: " + name));
+    }
+    links.extras.auxiliaries.clear();
+    links.extras.metadata = { { "OnslicerRecut", "{}" } };
+    CHECK_THROWS_WITH(update(project, links), Catch::Contains("the record of the cuts cannot be given: OnslicerRecut"));
 }
 
 TEST_CASE("Backups are kept up to a number and links stay links", "[onslicer][update]")
@@ -903,6 +942,42 @@ TEST_CASE("Nobody holds the project open when the new one takes its place", "[on
     };
     CHECK(update(project, options)["status"] == "written");
     CHECK(calls == 1);
+}
+
+TEST_CASE("At most 100 pairs that overlap after the update are named", "[onslicer][update]")
+{
+    // Pairs of copies, 5 mm apart in each pair, and all pairs away from each other.
+    const Folder folder;
+    const auto   before = block({ 0, 0, 0 }, { 20, 20, 20 });
+    const auto   pairs  = GENERATE(as<size_t>(), 99, 100, 101, 102, 300);
+    INFO(pairs);
+    FixtureObject first{ "first", { { "first.stl", before } }, {} }, second{ "second", { { "second.stl", before } }, {} };
+    for (size_t i = 0; i < pairs; ++i) {
+        first.copies.push_back(on_bed(before, place({ 100. * double(i), 60, 0 })));
+        second.copies.push_back(on_bed(before, place({ 100. * double(i) + 25, 60, 0 })));
+    }
+    const std::string project = make_project(folder, "p.3mf", { first, second });
+    UpdateOptions     options = with({ folder.stl("first.stl", block({ 0, 0, 0 }, { 26, 20, 20 })) });
+    options.dry_run           = true;
+    const Json  result = update(project, options);
+    size_t      named  = 0;
+    std::string last;
+    for (const Json &f : result["findings"])
+        if (f["code"] == "overlap") {
+            if (named < 99) // the same text as always
+                CHECK(f["text"] == "the boxes around two objects overlap now");
+            CHECK(f["level"] == "warn");
+            CHECK(f["first"]["name"] == "first"); // the first ones, in the order of the copies
+            CHECK(f["first"]["instance"] == named);
+            CHECK(f["second"]["instance"] == named);
+            ++named;
+            last = f["text"];
+        }
+    CHECK(named == std::min<size_t>(pairs, 100));
+    const std::string text = "the boxes around two objects overlap now";
+    CHECK(last == (pairs <= 100 ? text : pairs == 101 ? text + ". 1 more pair overlaps now, too" : text + ". " + std::to_string(pairs - 100) + " more pairs overlap now, too"));
+    CHECK(result["level"] == "warn");
+    CHECK(result["status"] == "planned");
 }
 
 TEST_CASE("Boxes that overlap after the update are named, boxes that touch are not", "[onslicer][update]")

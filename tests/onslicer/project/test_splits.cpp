@@ -11,6 +11,7 @@
 #include <boost/algorithm/string/replace.hpp>
 #include <chrono>
 #include <functional>
+#include <random>
 
 using namespace Fixtures;
 
@@ -100,9 +101,10 @@ TEST_CASE("Names that only look like a split", "[onslicer][splits]")
     const std::string project = make_project(folder, "p.3mf", { { "a", { { "arm_2", cube }, { "leg_1", cube }, { "leg_2", cube }, { "y.stl_1_2", cube }, { "_1", cube }, { "7", cube } }, { place({ 50, 50, 5 }) } } });
     const auto        parents = [&project] {
         const Project            is(project);
+        const SplitParents       parents(is);
         std::vector<std::string> out;
         for (const Part &part : is.objects()[0].parts)
-            out.push_back(split_parent(is, part));
+            out.push_back(parents.of(part));
         return out;
     };
     CHECK(parents() == std::vector<std::string>(6)); // they have a source file
@@ -114,6 +116,7 @@ TEST_CASE("The time for a name with many numbers grows with its length only", "[
 {
     const Folder  folder;
     const Project project(split_project(folder));
+    const SplitParents parents(project);
     Part          part;
     part.type = "normal_part";
     part.name = "x.stl";
@@ -133,9 +136,97 @@ TEST_CASE("The time for a name with many numbers grows with its length only", "[
     CHECK(copied > 0);
     double best = copies;
     for (int run = 0; run < 3; ++run)
-        best = std::min(best, seconds([&] { CHECK(split_parent(project, part) == "x.stl"); }));
+        best = std::min(best, seconds([&] { CHECK(parents.of(part) == "x.stl"); }));
     INFO("copies " << copies << " s, name " << best << " s");
     CHECK(best < copies / 5);
+}
+
+// The search that the tool had before it looked at the names once: each part was compared with each one.
+static std::string parent_one_by_one(const Project &project, const Part &part)
+{
+    const auto without_number = [](const std::string &name) {
+        const size_t end = name.find_last_not_of("0123456789") + 1;
+        return end == name.size() || end < 2 || name[end - 1] != '_' ? std::string() : name.substr(0, end - 1);
+    };
+    const std::string parent = without_number(part.name);
+    if (parent.empty() || part.type != "normal_part" || has_source_file(part))
+        return {};
+    std::string file = parent;
+    for (std::string next = without_number(file); !next.empty(); next = without_number(file))
+        file = next;
+    if (boost::algorithm::iends_with(file, ".stl"))
+        return file;
+    for (const Object &object : project.objects())
+        for (const Part &other : object.parts)
+            if (&other != &part && other.name != part.name && !has_source_file(other) && without_number(other.name) == parent)
+                return parent;
+    return {};
+}
+
+TEST_CASE("Brothers of a split are found as by comparing each part with each one", "[onslicer][splits]")
+{
+    const std::vector<std::string> Names{ "arm_1", "arm_2", "leg_1", "leg_2", "leg_1_1", "leg_1_2", "x.stl_1", "x.STL_1_2", "_1", "arm", "arm_", "7", "" }, Types{ "normal_part", "normal_part", "negative_part" };
+    std::mt19937                   random(5);
+    const auto                     one_of = [&random](const auto &list) { return list[random() % list.size()]; };
+    const Folder                   folder;
+    const auto                     cube  = block({ 0, 0, 0 }, { 20, 30, 10 });
+    int                            found = 0;
+    for (int round = 0; round < 40; ++round) {
+        std::vector<FixtureObject> objects;
+        for (int o = 0; o < 2; ++o) {
+            objects.push_back({ "o", {}, { place({ 50, 50, 5 }) } });
+            for (size_t p = 1 + random() % 4; p > 0; --p) {
+                FixturePart part{ one_of(Names), cube };
+                part.type       = one_of(Types);
+                part.has_source = random() % 4 == 0;
+                objects.back().parts.push_back(part);
+            }
+        }
+        const Project      project(make_project(folder, "p.3mf", objects));
+        const SplitParents parents(project);
+        for (const Object &object : project.objects())
+            for (const Part &part : object.parts) {
+                INFO(part.name);
+                CHECK(parents.of(part) == parent_one_by_one(project, part));
+                found += !parents.of(part).empty();
+            }
+    }
+    CHECK(found > 20);
+}
+
+TEST_CASE("Parts with numbers in their names are not compared with each one", "[onslicer][splits]")
+{
+    // Names that differ in their last characters only, and no two of them are brothers.
+    const Folder  folder;
+    FixtureObject object{ "o", {}, { place({ 50, 50, 5 }) } };
+    for (int i = 0; i < 1500; ++i) {
+        FixturePart part{ std::string(200, 'n') + std::to_string(i) + "_1", block({ 0, 0, 0 }, { 20, 30, 10 }) };
+        part.has_source     = false;
+        part.shares_mesh_of = i > 0 ? 0 : -1;
+        object.parts.push_back(part);
+    }
+    const std::string path = make_project(folder, "p.3mf", { object });
+    const Project     project(path);
+    const auto        seconds = [](const std::function<void()> &work) {
+        const auto began = std::chrono::steady_clock::now();
+        work();
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+    };
+    size_t       found      = 0;
+    const double one_by_one = seconds([&] {
+        for (const Part &part : project.objects()[0].parts)
+            found += !parent_one_by_one(project, part).empty();
+    });
+    double best = one_by_one;
+    for (int run = 0; run < 3; ++run)
+        best = std::min(best, seconds([&] {
+            const SplitParents parents(project);
+            for (const Part &part : project.objects()[0].parts)
+                found += !parents.of(part).empty();
+        }));
+    INFO("one by one " << one_by_one << " s, names once " << best << " s");
+    CHECK(found == 0);
+    CHECK(best < one_by_one / 5);
 }
 
 TEST_CASE("A body that was split off never becomes the whole mesh", "[onslicer][splits]")
@@ -176,6 +267,33 @@ TEST_CASE("A body that was split off never becomes the whole mesh", "[onslicer][
         CHECK(result["parts"][0]["triangles_after"] == large_body().indices.size()); // only its body
     }
     CHECK(contents(project) == old);
+}
+
+TEST_CASE("A name that is too long is refused before the parts of a split are looked for", "[onslicer][splits]")
+{
+    // The old mesh does not fit, so nothing after that loads the project again.
+    const Folder      folder;
+    const std::string project = split_project(folder), text = Project(project).zip().read(Config);
+    UpdateOptions     options;
+    options.replacements = { { folder.stl("x.stl", both(large_body(), small_body(13))), {} } };
+    options.old_meshes   = { { folder.stl("x.stl", block({ 0, 0, 0 }, { 7, 8, 9 }), "old"), {} } };
+    const auto with_second_name = [&](size_t length) {
+        const std::string row = "<metadata key=\"name\" value=\"";
+        std::string       config = text;
+        size_t            at     = config.find(row, config.find("<object "));
+        REQUIRE(at != std::string::npos);
+        at = config.find("/>", at) + 2;
+        config.insert(at, row + std::string(length, 'x') + "\"/>");
+        ZipChanges changes;
+        changes.replace[Config] = config;
+        const std::string out = folder.file("twice.3mf");
+        rewrite_zip(ZipReader(project), out, changes);
+        return out;
+    };
+    const Json result = update(with_second_name(1024), options);
+    CHECK(result["status"] == "refused");
+    CHECK(codes(result) == std::vector<std::string>{ "split-part refuse", "split-part refuse" });
+    CHECK_THROWS_WITH(update(with_second_name(1025), options), Catch::Contains("the name of an object is too long (1025, the limit is 1024)"));
 }
 
 TEST_CASE("Whole parts beside bodies that were split off", "[onslicer][splits]")

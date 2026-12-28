@@ -53,13 +53,9 @@ std::vector<SameName> leave_out_others(const Project &project, LinkData &links, 
                 named.push_back({ o, p, link, false, true, false });
         }
     const auto part_of = [&project](const SameName &n) -> const Part & { return project.objects()[n.object].parts[n.part]; };
-    std::map<int, std::optional<SourceMesh>> kept; // the mesh files of these links that the project has
-    for (const SameName &n : named)
-        if (const std::string entry = links.source_entry(n.link); !kept.count(n.link) && !entry.empty() && project.zip().has(entry))
-            kept[n.link] = load_source(links.mesh_file(n.link), project.zip().read(entry));
-    const auto kept_of = [&kept](int link) {
-        const auto it = kept.find(link);
-        return it == kept.end() || !it->second ? nullptr : &*it->second;
+    const auto kept_of = [&](int link) { // the mesh file of the link, if the project has it
+        const std::string entry = links.source_entry(link);
+        return entry.empty() || !project.zip().has(entry) ? nullptr : &project.kept_mesh(entry);
     };
     // Those with the mesh of the mesh file come first, because they count for the others.
     std::vector<bool> has_kept_mesh;
