@@ -362,9 +362,13 @@ TEST_CASE("A text that says where the app is goes when the app is there", "[upda
         fs::rename(from, to, ec);
     }); };
     if (after == 1) CHECK_THROWS_AS(exchange(), Killed);
-    else CHECK(exchange()); // both are in their places by then, only a name is missing
+    else {
+        CHECK(exchange()); // both are in their places by then, only a name is missing
+        CHECK(fs::exists(fresh.parent_path() / "App.old"));
+        CHECK_FALSE(fs::exists(fresh));
+    }
     REQUIRE(fs::exists(app));
-    write_file(note, "An update of App was interrupted"); // a real stop leaves it; the exception above took it along
+    write_file(note, "An update of App was interrupted"); // a real stop leaves it; here the end of swap_folders() removed it
     SECTION("the folder for updates is there") {}
     SECTION("the user removed it") { fs::remove_all(state); }
     report_started(app, 7);
