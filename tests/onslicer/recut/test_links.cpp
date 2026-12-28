@@ -742,7 +742,7 @@ TEST_CASE("A project can have 10000 links, and with more its link data cannot be
         CHECK(CR::plan_links(model, s.p.project.recipe, text, updates, {}, read, s.aux).front().result.status == LinkStatus::Updated);
         // One more would make all of them unreadable.
         CHECK_FALSE(CR::store_link(model, journal, entry("l_c", "c.stl").dump(), objects, error));
-        CHECK(error == "This project already has 10000 links, and it cannot have more.");
+        CHECK(error == "A project cannot have more than 10000 links.");
         const bool same_after = CR::read_link_file(model) == text;
         CHECK(same_after);
         // A new entry for one of them is none more.

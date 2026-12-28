@@ -686,7 +686,7 @@ bool set_link(Model &model, const Journal &journal, std::string &link_data, cons
     }
     const std::string id = text_at(*entry, "id"), mesh_file = text_at(*entry, "mesh_file");
     if (child(*data, "links").size() >= MaxLinks && !entry_of(*data, id)) {
-        error = "This project already has " + std::to_string(MaxLinks) + " links, and it cannot have more.";
+        error = "A project cannot have more than " + std::to_string(MaxLinks) + " links.";
         return false;
     }
     for (const json &other : child(*data, "links"))
