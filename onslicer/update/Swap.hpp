@@ -49,6 +49,7 @@ struct SwapPlan
     double                                   quit_timeout{600.};
     double                                   lock_timeout{60.}; // other programs keep files open for a moment
     Rename                                   rename;            // for tests
+    std::function<void()>                    step;              // for tests: called before and after every step, and may throw
     std::function<void(const std::string &)> tell;              // shows a message when the user has to put something right
 };
 
@@ -60,7 +61,8 @@ extern const char RESULT_FILE[]; // "result.txt"
 extern const char LOG_FILE[];    // "log.txt"
 
 // Waits for the app to quit, swaps, starts the new app. When that ends without having come up, swaps back and starts
-// the old one. True when the update went through.
+// the old one. True when the update went through. When something unexpected happens it puts an app back into its place, or
+// the text beside it says where it is; then it returns false like after every other failure.
 bool run_swap(const SwapPlan &plan);
 
 // Only between an app and the helper that it copied out of itself, so this may change.

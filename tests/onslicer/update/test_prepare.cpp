@@ -1,0 +1,384 @@
+// What an update leaves behind when it does not get ready, and what the app and the helper tell each other by files. No
+// case here starts the helper.
+#include <catch2/catch.hpp>
+
+#include "test_utils.hpp"
+#include "../handoff/log_text.hpp"
+#include "onslicer/update/FileList.hpp"
+
+#include <boost/asio.hpp>
+
+#include <stdexcept>
+
+using namespace Slic3r::Onslicer;
+namespace fs = std::filesystem;
+
+namespace {
+
+struct NoStdException {};
+
+#ifdef _WIN32
+const char HELPER_PLACE[] = "onslicer-updater.exe";
+#elif defined(__APPLE__)
+const char HELPER_PLACE[] = "Contents/MacOS/onslicer-updater";
+#else
+const char HELPER_PLACE[] = "onslicer-updater";
+#endif
+
+} // namespace
+
+TEST_CASE("An update that ends by an exception leaves no folder", "[update][prepare]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", state = state_folder(app);
+    std::string    error;
+    fs::create_directories(file_list_in(app).parent_path());
+    write_file(app / HELPER_PLACE, "program");
+    REQUIRE(write_file_list(app, error));
+    // Takes the connection and never answers, so that the download asks whether it should go on.
+    boost::asio::io_context        io;
+    boost::asio::ip::tcp::acceptor silent(io, { boost::asio::ip::address_v4::loopback(), 0 });
+    const std::string              address = "http://127.0.0.1:" + std::to_string(silent.local_endpoint().port()) + "/";
+    const Feed                     feed{ address + "m.json", address, true };
+    const Release                  release{ 12, "1", "t", "", "", "", address + "p.zip", 1, "" };
+    bool                           was_there = false;
+    CHECK_THROWS_AS(prepare_update(feed, release, app, [&](uint64_t, uint64_t) -> bool { was_there = fs::exists(state); throw std::runtime_error("no memory"); }, error), std::runtime_error);
+    CHECK(was_there);
+    CHECK_FALSE(fs::exists(state));
+    CHECK_THROWS_AS(prepare_update(feed, release, app, [](uint64_t, uint64_t) -> bool { throw NoStdException(); }, error), NoStdException);
+    CHECK_FALSE(fs::exists(state));
+}
+
+TEST_CASE("A note for the next start that cannot be written is logged", "[update][prepare]")
+{
+    TempFolder temp;
+    LogText    log;
+    SwapPlan   plan;
+    plan.state = temp.path / "missing";
+    CHECK_FALSE(leave_to_helper(plan, [] { return std::string("another window of the app was open"); }));
+    CHECK(log.has("the note for the next start failed: "));
+}
+
+TEST_CASE("The sign of life for the helper is written again when it did not work", "[update][prepare]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", state = state_folder(app);
+    std::string    error;
+    bool           said = false;
+    CHECK(report_started(app, 7, &said).empty());
+    CHECK(said); // nobody waits
+    CHECK(report_started({}, 7, &said).empty());
+    CHECK_FALSE(said); // not known where
+    REQUIRE(prepare_state_folder(state, error));
+    fs::create_directory(state / STARTED_FILE); // in the way
+    CHECK(report_started(app, 7, &said).empty());
+    CHECK_FALSE(said);
+    fs::remove(state / STARTED_FILE);
+    CHECK(report_started(app, 7, &said).empty());
+    CHECK(said);
+    CHECK(read_file(state / STARTED_FILE) == "7\n");
+    SwapPlan plan;
+    plan.state = state;
+    REQUIRE(give_up(plan, "a reason"));
+    CHECK(report_started(app, 7, &said) == "a reason");
+    CHECK(said);
+}
+
+TEST_CASE("Only what an exchange leaves shows that there was an update", "[update][prepare]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", state = state_folder(app);
+    std::string    error;
+    fs::create_directories(app);
+    fs::create_directories(temp.path / "App2");
+    CHECK_FALSE(was_updated({}, 7));
+    CHECK_FALSE(was_updated(app, 7));
+    REQUIRE(prepare_state_folder(state, error));
+    claim_state_folder(app);
+    CHECK_FALSE(was_updated(app, 7));
+    remember_previous(app, 7); // the next version is ready, and build 7 still runs
+    CHECK_FALSE(was_updated(app, 7));
+    CHECK(was_updated(app, 8));
+    write_file(state / RESULT_FILE, "failed: a reason\n");
+    CHECK(was_updated(app, 7));
+    CHECK_FALSE(was_updated(temp.path / "App2", 7)); // it is the folder of the other copy
+}
+
+TEST_CASE("An update that does not get ready keeps the version from before", "[update][prepare]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", state = state_folder(app), kept = state / "new" / "App";
+    std::string    error;
+    fs::create_directories(file_list_in(app).parent_path());
+    write_file(app / HELPER_PLACE, "program");
+    REQUIRE(write_file_list(app, error));
+    REQUIRE(prepare_state_folder(state, error));
+    claim_state_folder(app);
+    write_file(kept / "who", "the version before");
+    remember_previous(app, build_number() + 1);
+    REQUIRE(plan_to_go_back(app, build_number()));
+
+    boost::asio::io_context        io;
+    boost::asio::ip::tcp::acceptor silent(io, { boost::asio::ip::address_v4::loopback(), 0 });
+    const std::string              address = "http://127.0.0.1:" + std::to_string(silent.local_endpoint().port()) + "/", nobody = "http://127.0.0.1:1/";
+    const auto                     prepare = [&](const std::string &from, const Progress &progress) {
+        return prepare_update({ from + "m.json", from, true }, { build_number() + 2, "1", "t", "", "", "", from + "p.zip", 1, "" }, app, progress, error);
+    };
+    SECTION("the download fails") { CHECK_FALSE(prepare(nobody, {})); }
+    SECTION("the user stops it") { CHECK_FALSE(prepare(address, [](uint64_t, uint64_t) { return false; })); }
+    SECTION("something unexpected") { CHECK_THROWS_AS(prepare(address, [](uint64_t, uint64_t) -> bool { throw NoStdException(); }), NoStdException); }
+    CHECK(read_file(kept / "who") == "the version before");
+    const std::optional<SwapPlan> back = plan_to_go_back(app, build_number());
+    REQUIRE(back);
+    CHECK(back->build == build_number() + 1);
+    CHECK(back->fresh == kept);
+    CHECK_FALSE(fs::exists(state / "next"));
+    CHECK_FALSE(fs::exists(state / "package.zip"));
+}
+
+TEST_CASE("A count of the sessions that cannot be read does not remove the version from before", "[update][prepare][sessions]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", state = state_folder(app);
+    std::string    error;
+    REQUIRE(prepare_state_folder(state, error));
+    write_file(state / "new" / "App" / "who", "the version before");
+    CHECK(session_lasted(app, 2)); // no count: nothing is kept for it
+    write_file(state / "previous.txt", "");
+    CHECK_FALSE(session_lasted(app, 2));
+    write_file(state / "previous.txt", "1 0");
+    CHECK_FALSE(session_lasted(app, 2));
+    write_file(state / "previous.txt", "1 0 1\n");
+    CHECK(session_lasted(app, 2));
+}
+
+TEST_CASE("A session that cannot be counted is counted later, and the last count stays", "[update][prepare][sessions]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", state = state_folder(app), count = state / "previous.txt", in_the_way = state / "previous.new";
+    std::string    error;
+    bool           counted = false;
+    REQUIRE(prepare_state_folder(state, error));
+    REQUIRE(remember_previous(app, 1));
+    CHECK_FALSE(session_lasted(app, 2, &counted));
+    CHECK(counted);
+    CHECK(read_file(count) == "1 0 1\n");
+    fs::create_directory(in_the_way); // like a full disk: the count cannot be written
+    CHECK_FALSE(remember_previous(app, 3));
+    CHECK_FALSE(session_lasted(app, 2, &counted));
+    CHECK_FALSE(counted);
+    CHECK(session_started(app, 2) == 0);
+    CHECK(read_file(count) == "1 0 1\n");
+    fs::remove(in_the_way);
+    CHECK(session_lasted(app, 2, &counted));
+    CHECK(counted);
+}
+
+TEST_CASE("The version from before is replaced in the last step only", "[update][prepare][sessions]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", state = state_folder(app), place = state / "new" / "App", next = state / "next" / "new" / "App";
+    std::string    error;
+    REQUIRE(prepare_state_folder(state, error));
+    write_file(place / "who", "the version before");
+    REQUIRE(remember_previous(app, build_number() + 1));
+    write_file(next / "who", "the next version");
+    SwapPlan plan;
+    plan.installed = app;
+    plan.state     = state;
+    plan.fresh     = next;
+    const auto as_it_was = [&] {
+        CHECK(read_file(place / "who") == "the version before");
+        CHECK(plan_to_go_back(app, build_number()));
+        CHECK(plan.fresh == next);
+        CHECK_FALSE(fs::exists(state / "old"));
+    };
+    as_it_was();
+    SECTION("it works")
+    {
+        REQUIRE(use_update(plan, error));
+        CHECK(error.empty());
+        CHECK(plan.fresh == place);
+        CHECK(read_file(place / "who") == "the next version");
+        CHECK(files_in(state / "new") == 1); // the helper looks in there
+        CHECK_FALSE(plan_to_go_back(app, build_number())); // it is not the version from before
+        CHECK(plan_to_go_back(app, build_number() + 2));
+        remove_state_folder(state);
+        CHECK_FALSE(fs::exists(state));
+    }
+    SECTION("another program holds a file for a moment")
+    {
+        int tries   = 0;
+        plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
+            if (++tries % 3) ec = std::make_error_code(std::errc::permission_denied);
+            else fs::rename(from, to, ec);
+        };
+        REQUIRE(use_update(plan, error));
+        CHECK(tries == 6); // two moves
+        CHECK(read_file(place / "who") == "the next version");
+    }
+    SECTION("another program holds a file for long")
+    {
+        plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
+            if (from == next.parent_path()) ec = std::make_error_code(std::errc::permission_denied);
+            else fs::rename(from, to, ec);
+        };
+        CHECK_FALSE(use_update(plan, error));
+        CHECK(error.find(std::make_error_code(std::errc::permission_denied).message()) != std::string::npos); // for the log
+        as_it_was();
+    }
+    SECTION("the build that runs cannot be written down")
+    {
+        fs::create_directory(state / "previous.new");
+        CHECK_FALSE(use_update(plan, error));
+        CHECK_FALSE(error.empty());
+        as_it_was();
+        CHECK(read_file(next / "who") == "the next version");
+    }
+    SECTION("the prepared version is gone")
+    {
+        fs::remove_all(state / "next");
+        CHECK_FALSE(use_update(plan, error));
+        as_it_was();
+    }
+    SECTION("it is not used after all")
+    {
+        drop_update(app, state);
+        CHECK_FALSE(fs::exists(state / "next"));
+        as_it_was();
+    }
+    SECTION("the way back replaces nothing")
+    {
+        plan.way_back = true;
+        CHECK(use_update(plan, error));
+        as_it_was();
+    }
+}
+
+TEST_CASE("The name of the copy that uses the folder is changed in one step", "[update][prepare]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", other = temp.path / "App2", state = state_folder(app);
+    std::string    error;
+    fs::create_directories(app);
+    fs::create_directories(file_list_in(other).parent_path());
+    write_file(other / HELPER_PLACE, "program");
+    REQUIRE(write_file_list(other, error));
+    REQUIRE(prepare_state_folder(state, error));
+    claim_state_folder(app);
+    write_file(state / "new" / "App" / "who", "the version before");
+    REQUIRE(remember_previous(app, 1));
+    fs::rename(app, temp.path / "App3"); // so the other copy may use the folder
+    fs::create_directory(state / "app.new"); // like a full disk: the name cannot be written
+    CHECK_FALSE(prepare_way_back(other, 2, error));
+    CHECK_FALSE(error.empty());
+    CHECK(read_file(state / "app.txt") == "App\n");
+    fs::remove(state / "app.new");
+    CHECK(prepare_way_back(other, 2, error));
+    CHECK(read_file(state / "app.txt") == "App2\n");
+    CHECK(claim_state_folder(other)); // it is there already
+}
+
+TEST_CASE("Without a version from before, an update that is not used leaves nothing", "[update][prepare]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", state = state_folder(app);
+    std::string    error;
+    REQUIRE(prepare_state_folder(state, error));
+    write_file(state / "next" / "new" / "App" / "who", "the next version");
+    SwapPlan plan;
+    plan.installed = app;
+    plan.state     = state;
+    plan.fresh     = state / "next" / "new" / "App";
+    SECTION("used") { CHECK(use_update(plan, error)); CHECK(plan.fresh == state / "new" / "App"); }
+    SECTION("not used") { drop_update(app, state); CHECK_FALSE(fs::exists(state)); }
+}
+
+TEST_CASE("The sign of life at the end of the app leaves the reason of a failed update for the next start", "[update][prepare]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", state = state_folder(app);
+    std::string    error;
+    CHECK_FALSE(tell_helper({}, 7));
+    CHECK(tell_helper(app, 7));
+    CHECK_FALSE(fs::exists(state));
+    REQUIRE(prepare_state_folder(state, error));
+    CHECK(tell_helper(app, 7));
+    CHECK(read_file(state / STARTED_FILE) == "7\n");
+    write_file(state / RESULT_FILE, "failed: a reason\n");
+    CHECK(tell_helper(app, 7));
+    CHECK(report_started(app, 7) == "a reason");
+    CHECK(report_started(app, 7).empty());
+}
+
+TEST_CASE("A folder with a version from before is only used when the updater made it", "[update][prepare]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", state = state_folder(app), kept = state / "new" / "App";
+    std::string    error;
+    fs::create_directories(file_list_in(app).parent_path());
+    write_file(app / HELPER_PLACE, "program");
+    REQUIRE(write_file_list(app, error));
+    REQUIRE(prepare_state_folder(state, error));
+    write_file(kept / "who", "the version before");
+    REQUIRE(remember_previous(app, build_number() + 1));
+    const std::string nobody = "http://127.0.0.1:1/";
+    const auto        prepare = [&] { return prepare_update({ nobody + "m.json", nobody, true }, { build_number() + 2, "1", "t", "", "", "", nobody + "p.zip", 1, "" }, app, {}, error); };
+    SECTION("made by something else")
+    {
+        fs::remove(state / "onslicer-update.txt");
+        write_file(state / "next" / "file", "not ours");
+        CHECK_FALSE(prepare());
+        CHECK(error.find("is in the way") != std::string::npos);
+        CHECK(fs::exists(state / "next" / "file"));
+        drop_update(app, state);
+        CHECK(fs::exists(state / "next" / "file"));
+    }
+#ifndef _WIN32
+    SECTION("others can write in it")
+    {
+        fs::permissions(state, fs::perms::all);
+        CHECK_FALSE(prepare());
+        CHECK((fs::status(state).permissions() == fs::perms::owner_all));
+    }
+#endif
+    CHECK(read_file(kept / "who") == "the version before");
+}
+
+TEST_CASE("The text beside the app goes when an app from that place says that it is up", "[update][prepare]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", note = temp.path / "App - where is it.txt";
+    write_file(note, "Your version from before is in this folder: ...");
+    CHECK(tell_helper(app, 7));
+    CHECK(fs::exists(note)); // there is no app
+    fs::create_directory(app);
+    CHECK(tell_helper(app, 7)); // also when the app quits before its first check
+    CHECK_FALSE(fs::exists(note));
+}
+
+TEST_CASE("After a No the question about the way back comes only after two more early ends", "[update][prepare][sessions]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", state = state_folder(app);
+    std::string    error;
+    REQUIRE(prepare_state_folder(state, error));
+    write_file(state / "new" / "App" / "who", "the version before");
+    REQUIRE(remember_previous(app, 10));
+    for (int i = 0; i < 4; ++i) session_started(app, 11); // the question did not come, for example because of another window
+    CHECK(session_started(app, 11) == 10);
+    session_ended(app, 11); // No
+    session_ended(app, 11);
+    SECTION("this session ends in good order")
+    {
+        session_ended(app, 11);
+        CHECK(session_started(app, 11) == 0);
+        CHECK(session_started(app, 11) == 0);
+        CHECK(session_started(app, 11) == 10);
+    }
+    SECTION("this session ends early, too")
+    {
+        CHECK(session_started(app, 11) == 0);
+        CHECK(session_started(app, 11) == 10);
+    }
+}

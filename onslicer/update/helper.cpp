@@ -105,22 +105,34 @@ int run(const std::vector<std::string> &argv)
     return run_swap(plan) ? 0 : 1;
 }
 
+// The outermost place. run_swap() has put things right by itself.
+template<class Arguments> int run_safely(Arguments &&arguments) noexcept
+{
+    try {
+        return run(arguments());
+    } catch (...) {
+        return 1;
+    }
+}
+
 } // namespace
 
 #ifdef _WIN32
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 {
-    int                      argc = 0;
-    wchar_t                **wide = CommandLineToArgvW(GetCommandLineW(), &argc);
-    std::vector<std::string> argv;
-    for (int i = 0; wide && i < argc; ++i) argv.push_back(narrow_utf8(wide[i]));
-    return run(argv);
+    return run_safely([] {
+        int                      argc = 0;
+        wchar_t                **wide = CommandLineToArgvW(GetCommandLineW(), &argc);
+        std::vector<std::string> argv;
+        for (int i = 0; wide && i < argc; ++i) argv.push_back(narrow_utf8(wide[i]));
+        return argv;
+    });
 }
 #else
 int main(int argc, char **args)
 {
     // It outlives the app that starts it.
     std::signal(SIGHUP, SIG_IGN);
-    return run({ args, args + argc });
+    return run_safely([&] { return std::vector<std::string>(args, args + argc); });
 }
 #endif

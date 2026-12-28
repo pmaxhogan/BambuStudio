@@ -1,5 +1,7 @@
 #include <catch2/catch.hpp>
 
+#include "log_text.hpp"
+
 #include "onslicer/handoff/ForkSettings.hpp"
 #include "onslicer/handoff/Handoff.hpp"
 #include "onslicer/handoff/NoPrint.hpp"
@@ -7,9 +9,14 @@
 #include <boost/filesystem.hpp>
 #include <boost/filesystem/fstream.hpp>
 
+#include <algorithm>
+#include <atomic>
+#include <iterator>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <stdexcept>
+#include <thread>
 
 using namespace Slic3r::Onslicer;
 namespace fs = boost::filesystem;
@@ -166,7 +173,114 @@ TEST_CASE("Nobody waits for the other app, and a failure is still told", "[hando
     CHECK_FALSE(mac.run({ "/no/such/program", {} }, tell, error));
     CHECK_FALSE(error.empty());
 }
+
+TEST_CASE("News about the other app that cannot be told is logged", "[handoff]")
+{
+    const System      mac = this_computer();
+    std::atomic<int>  asked{ 0 };
+    std::string       error;
+    const LateFailure standard = [&](const std::string &) { ++asked; throw std::runtime_error("no window"); };
+    const LateFailure other    = [&](const std::string &) { ++asked; throw 1; };
+    CHECK(mac.run({ "/bin/sh", { "-c", "exit 3" } }, standard, error));
+    CHECK(mac.run({ "/bin/sh", { "-c", "exit 3" } }, other, error));
+    CHECK(error.empty());
+    for (int i = 0; i < 300 && asked < 2; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(asked == 2);
+    std::this_thread::sleep_for(std::chrono::milliseconds(500)); // the threads end after that
+}
 #endif
+
+TEST_CASE("After a failure it is known whether the other app was started", "[handoff]")
+{
+    std::vector<Command> ran;
+    System               mac = fake_system(Platform::MacOS, {}, {}, &ran);
+    std::vector<bool>    told;
+    const auto           tell = [&](bool started) { told.push_back(started); };
+    std::string          error;
+    const auto           open = [&](bool &started, const char *file) { return open_in_target(mac, Target::Studio, "/Applications/BambuStudio.app", file, "", error, {}, &started); };
+
+    SECTION("before the start")
+    {
+        CHECK_FALSE(guarded_handoff([&](bool &) { throw std::runtime_error("bad path"); }, tell));
+        CHECK_FALSE(guarded_handoff([&](bool &) { throw 1; }, tell));
+        CHECK(ran.empty());
+        CHECK(told == std::vector<bool>{ false, false });
+    }
+    SECTION("the start itself")
+    {
+        mac.run = [](const Command &, const LateFailure &, std::string &) -> bool { throw std::runtime_error("no memory"); };
+        CHECK_FALSE(guarded_handoff([&](bool &started) { open(started, "/tmp/a.3mf"); }, tell));
+        CHECK(told == std::vector<bool>{ false });
+    }
+    SECTION("it was not started, and then something else fails")
+    {
+        mac.run = [](const Command &, const LateFailure &, std::string &why) { why = "no such program"; return false; };
+        CHECK_FALSE(guarded_handoff([&](bool &started) { if (!open(started, "/tmp/a.3mf")) throw std::runtime_error("no window"); }, tell));
+        CHECK_FALSE(guarded_handoff([&](bool &started) { if (!open(started, "/tmp/missing.3mf")) throw std::runtime_error("no window"); }, tell));
+        CHECK(told == std::vector<bool>{ false, false });
+    }
+    SECTION("after the start")
+    {
+        CHECK_FALSE(guarded_handoff([&](bool &started) { if (open(started, "/tmp/a.3mf")) throw std::runtime_error("no window"); }, tell));
+        CHECK_FALSE(guarded_handoff([&](bool &started) { if (open(started, "/tmp/a.3mf")) throw 1; }, tell));
+        CHECK(ran.size() == 2);
+        CHECK(told == std::vector<bool>{ true, true });
+    }
+    SECTION("nothing fails")
+    {
+        CHECK(guarded_handoff([&](bool &started) { CHECK(open(started, "/tmp/a.3mf")); CHECK(started); }, tell));
+        CHECK(told.empty());
+    }
+}
+
+TEST_CASE("Saving the project is the app's own step between two guarded ones", "[handoff]")
+{
+    struct FromTheApp {};
+    std::vector<std::string> steps;
+    std::vector<bool>        told;
+    const auto               tell = [&](bool started) { told.push_back(started); };
+    const auto               look = [&](bool &) { steps.push_back("look"); return true; };
+    const auto               open = [&](bool &started) { steps.push_back("open"); started = true; };
+    using Steps = std::vector<std::string>;
+
+    SECTION("saved, then opened")
+    {
+        guarded_handoff_around(look, [&] { steps.push_back("save"); return true; }, open, tell);
+        CHECK(steps == Steps{ "look", "save", "open" });
+        CHECK(told.empty());
+    }
+    SECTION("the user cancels: nothing is opened")
+    {
+        guarded_handoff_around(look, [&] { steps.push_back("save"); return false; }, open, tell);
+        CHECK(steps == Steps{ "look", "save" });
+        CHECK(told.empty());
+    }
+    SECTION("nothing to save, or no app to open it")
+    {
+        guarded_handoff_around([&](bool &) { return false; }, [&] { steps.push_back("save"); return true; }, open, tell);
+        CHECK(steps.empty());
+        CHECK(told.empty());
+    }
+    SECTION("what goes wrong while the app saves is for the app")
+    {
+        CHECK_THROWS_AS(guarded_handoff_around(look, [&]() -> bool { throw FromTheApp(); }, open, tell), FromTheApp);
+        CHECK(steps == Steps{ "look" });
+        CHECK(told.empty());
+    }
+    SECTION("our step before it fails: nothing is saved or opened")
+    {
+        guarded_handoff_around([&](bool &) -> bool { throw std::runtime_error("bad path"); }, [&] { steps.push_back("save"); return true; }, open, tell);
+        CHECK(steps.empty());
+        CHECK(told == std::vector<bool>{ false });
+    }
+    SECTION("our step after it fails")
+    {
+        const auto save = [] { return true; };
+        guarded_handoff_around(look, save, [&](bool &) { throw std::runtime_error("bad path"); }, tell);
+        guarded_handoff_around(look, save, [&](bool &started) { started = true; throw 1; }, tell);
+        CHECK(told == std::vector<bool>{ false, true });
+    }
+}
 
 TEST_CASE("Project names become file names", "[handoff]")
 {
@@ -257,6 +371,57 @@ TEST_CASE("Fork settings keep what others wrote", "[handoff][settings]")
     CHECK(settings.set("handoff", "target", "studio"));
     CHECK(settings.get("handoff", "target", "ask") == "studio");
     CHECK(fs::exists(settings.file().string() + ".broken"));
+}
+
+TEST_CASE("A settings file that is too deep or too long or damaged is left alone when it is read", "[handoff][settings]")
+{
+    const auto        nested = [](size_t levels) { return "{\"handoff\": {\"target\": \"studio\", \"new\": " + std::string(levels, '[') + std::string(levels, ']') + "}}"; };
+    const std::string text   = GENERATE_COPY(nested(200000), nested(100), "{\"handoff\": {\"target\": \"studio\"}}" + std::string(17 * 1024 * 1024, ' '),
+                                             std::string("{\"handoff\": {\"target\": \"stu"), std::string("not JSON at all"), std::string("[1, 2]"), std::string());
+    INFO(text.substr(0, 60) << " (" << text.size() << " bytes)");
+    TempFolder         temp;
+    const ForkSettings settings(temp.path);
+    fs::create_directories(settings.file().parent_path());
+    { fs::ofstream(settings.file(), std::ios::binary) << text; }
+    const auto on_disk = [](const fs::path &file) { fs::ifstream in(file, std::ios::binary); return std::string(std::istreambuf_iterator<char>(in), {}); };
+
+    // The defaults, and one line in the log however often it is read.
+    LogText log;
+    for (int i = 0; i < 3; ++i) {
+        CHECK(settings.get("handoff").empty());
+        CHECK(ForkSettings(temp.path).get("handoff", "target", "ask") == "ask");
+        CHECK(settings.flag("update", "check", true));
+    }
+    const std::string logged = log.text();
+    CHECK(std::count(logged.begin(), logged.end(), '\n') == 1);
+    CHECK(logged.find("settings.json") != std::string::npos);
+    CHECK((on_disk(settings.file()) == text));
+
+    // Changing a setting starts a new file and keeps this one beside it.
+    const fs::path aside = settings.file().string() + ".broken";
+    SECTION("a setting is changed")
+    {
+        CHECK(settings.set("handoff", "target", "connect"));
+        CHECK(settings.get("handoff", "target", "ask") == "connect");
+        CHECK((on_disk(aside) == text));
+    }
+    SECTION("it cannot be put aside: it stays, and nothing is saved")
+    {
+        fs::create_directories(aside / "in the way");
+        CHECK_FALSE(settings.set("handoff", "target", "connect"));
+        CHECK((on_disk(settings.file()) == text));
+    }
+}
+
+TEST_CASE("Settings of a normal depth are read", "[handoff][settings]")
+{
+    TempFolder         temp;
+    const ForkSettings settings(temp.path);
+    LogText            log;
+    CHECK(settings.set("handoff", "new", nlohmann::json::parse(std::string(50, '[') + std::string(50, ']'))));
+    CHECK(settings.set("handoff", "target", "studio"));
+    CHECK(settings.get("handoff").size() == 2);
+    CHECK(log.text().empty());
 }
 
 TEST_CASE("Nothing is printed or uploaded, a LAN access code can still be checked", "[handoff][noprint]")

@@ -1,5 +1,6 @@
 // What is installed on this Mac, and how to start it.
 #include "Handoff.hpp"
+#include "../process/Guard.hpp"
 #include "../process/Process.hpp"
 
 #include <boost/filesystem/operations.hpp>
@@ -66,11 +67,16 @@ bool run(const Command &command, const LateFailure &late, std::string &error)
     if (!open.start(argv, error))
         return false;
     // `open` ends when the other app has taken the file. That can take long, for example at the app's first start.
-    std::thread([open = std::move(open), late]() mutable {
-        std::optional<int> code;
-        while (!(code = open.wait(60.))) {}
-        if (*code != 0 && late) late("open failed with code " + std::to_string(*code));
-    }).detach();
+    // It runs already, so what goes wrong from here on is not a failure of the start.
+    guarded("waiting for open", [&] {
+        std::thread([open = std::move(open), late]() mutable {
+            guarded("waiting for open", [&] {
+                std::optional<int> code;
+                while (!(code = open.wait(60.))) {}
+                if (*code != 0 && late) late("open failed with code " + std::to_string(*code));
+            });
+        }).detach();
+    });
     return true;
 }
 

@@ -355,10 +355,12 @@ TEST_CASE("A text that says where the app is goes when the app is there", "[upda
     write_file(others, "of another copy");
     int       last  = 0;
     const int after = GENERATE(1, 3); // no rename yet, or only the last one is missing
-    CHECK_THROWS_AS(swap_folders(app, fresh, error, 0., [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
+    const auto exchange = [&] { return swap_folders(app, fresh, error, 0., [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
         if (++last == after) throw Killed();
         fs::rename(from, to, ec);
-    }), Killed);
+    }); };
+    if (after == 1) CHECK_THROWS_AS(exchange(), Killed);
+    else CHECK(exchange()); // both are in their places by then, only a name is missing
     REQUIRE(fs::exists(app));
     write_file(note, "An update of App was interrupted"); // a real stop leaves it; the exception above took it along
     SECTION("the folder for updates is there") {}
@@ -464,6 +466,39 @@ TEST_CASE("Two copies of the app in one folder leave each other's versions alone
     CHECK(session_started(app, 12) == 10);
 }
 
+TEST_CASE("After another copy took the version that a renamed copy kept, the renamed one is offered nothing", "[update][install][sessions]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", renamed = temp.path / "App3", other = temp.path / "App2", state = state_folder(app), kept = state / "new" / "App";
+    make_app(app);
+    make_app(other);
+    write_file(other / "who", "the other copy");
+    REQUIRE(prepare_state_folder(state, error));
+    claim_state_folder(app);
+    make_app(kept);
+    REQUIRE(write_file_list(other, error));
+    remember_previous(app, 10);
+    fs::rename(app, renamed);
+
+    CHECK(session_started(other, 11) == 0);
+    CHECK(session_started(other, 11) == 0);
+    CHECK(session_started(other, 11) == 10);
+    SECTION("the user of the other copy declines: the renamed one can still go back") { CHECK(plan_to_go_back(renamed, 12)); }
+    SECTION("the user of the other copy accepts")
+    {
+        const std::optional<SwapPlan> back = prepare_way_back(other, 11, error);
+        INFO(error);
+        REQUIRE(back);
+        REQUIRE(swap_folders(other, back->fresh, error, 1.));
+        REQUIRE(read_file(kept / "who") == "the other copy"); // no longer build 10
+        for (int i = 0; i < 4; ++i) CHECK(session_started(renamed, 12) == 0);
+        CHECK_FALSE(plan_to_go_back(renamed, 12));
+        CHECK_FALSE(session_lasted(renamed, 12)); // what is kept is not the renamed one's to remove
+        CHECK(session_started(other, 10) == 0);
+        CHECK(session_lasted(other, 10));
+    }
+}
+
 TEST_CASE("Who may use the folder for updates", "[update][install]")
 {
     TempFolder     temp;
@@ -542,7 +577,7 @@ TEST_CASE("A package is unpacked, and refused when a link leads out of it", "[up
     const std::optional<fs::path> fresh = unpack(package, state, error);
     REQUIRE(fresh);
     CHECK(why_not_replaceable(*fresh).empty());
-    CHECK(has_build(*fresh, ONSLICER_TEST_HELPER_BUILD, error));
+    REQUIRE(has_build(*fresh, ONSLICER_TEST_HELPER_BUILD, error)); // it ran, so the next package can take its place
 #ifndef _WIN32
     fs::create_symlink("resources/a.json", app / "inside");
     fs::remove(package);
@@ -580,8 +615,9 @@ TEST_CASE("The copy of the helper has only the bytes", "[update][install]")
 #ifdef __APPLE__
 TEST_CASE("A new version is only accepted when its start check ends with 0", "[update][install]")
 {
-    const auto try_app = [](const std::string &body) {
+    const auto try_app = [](const std::string &body, bool can_run = true) {
         TempFolder     temp;
+        temp.stays           = !can_run;
         const fs::path app = temp.path / "New.app", program = app / "Contents" / "MacOS" / "New";
         write_file(app / "Contents" / "Info.plist", "<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>New</string><key>CFBundleIdentifier</key><string>test.new</string></dict></plist>");
         write_file(program, body);
@@ -596,6 +632,6 @@ TEST_CASE("A new version is only accepted when its start check ends with 0", "[u
     };
     CHECK(try_app("#!/bin/sh\nexit 0\n"));
     CHECK_FALSE(try_app("#!/bin/sh\nexit 3\n"));
-    CHECK_FALSE(try_app("#!/no/such/interpreter\n")); // cannot be started at all
+    CHECK_FALSE(try_app("#!/no/such/interpreter\n", false)); // cannot be started at all
 }
 #endif

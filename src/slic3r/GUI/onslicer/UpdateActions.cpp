@@ -2,6 +2,7 @@
 
 #include "Shell.hpp"
 #include "onslicer/handoff/ForkSettings.hpp"
+#include "onslicer/process/Guard.hpp"
 #include "onslicer/process/Process.hpp"
 #include "onslicer/update/Update.hpp"
 
@@ -13,6 +14,8 @@
 #include "slic3r/GUI/I18N.hpp"
 #include "slic3r/GUI/MainFrame.hpp"
 #include "slic3r/GUI/MsgDialog.hpp"
+#include "slic3r/GUI/NotificationManager.hpp"
+#include "slic3r/GUI/Plater.hpp"
 #include "slic3r/GUI/Widgets/Button.hpp"
 #include "slic3r/GUI/Widgets/Label.hpp"
 #include "slic3r/GUI/Widgets/ProgressDialog.hpp"
@@ -31,6 +34,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <thread>
 
 namespace Slic3r { namespace GUI { namespace Onslicer {
@@ -46,9 +50,37 @@ ForkSettings settings() { return ForkSettings(boost::filesystem::path(data_dir()
 
 wxWindow *parent() { return wxGetApp().mainframe; }
 
-void show_message(const wxString &text, long style) { MessageDialog(parent(), text, SLIC3R_APP_FULL_NAME, style | wxOK).ShowModal(); }
+void show_message(const wxString &text, long style)
+{
+    MessageDialog dialog(parent(), text, SLIC3R_APP_FULL_NAME, style | wxOK);
+    window_loop([&] { return dialog.ShowModal(); });
+}
+
+// After the step that has a problem. A window that the same handler opens later can still show it first.
+void tell_later(const wxString &text)
+{
+    if (wxGetApp().is_closing()) return;
+    wxGetApp().CallAfter([text] { guarded("a message of the updater", [&] { if (!wxGetApp().is_closing()) show_message(text, wxICON_WARNING); }); });
+}
 
 wxString with_release_page(const wxString &text) { return text + "\n\n" + _L("You can also get the new version from the release page:") + "\n" + RELEASE_PAGE; }
+
+// For the outermost place of each handler. What goes wrong in `work` is logged, and the user reads text(), which is made at
+// once: it says what is known now.
+template<class Work, class Text> void handled(const char *what, Work &&work, Text &&text)
+{
+    guarded(what, std::forward<Work>(work), [&](const std::string &) { tell_later(text()); });
+}
+
+// True until the app quits: only then the helper is started, and it alone changes the installed app.
+wxString not_updated() { return with_release_page(_L("The update was not installed. The app is unchanged.")); }
+
+// The build that runs is in its place.
+wxString did_not_work() { return wxString::Format(_L("The update did not work. You still have build %d."), build_number()); }
+
+wxString not_checked() { return with_release_page(_L("The check for a new version did not work.")); }
+
+const char UNEXPECTED[] = "an unexpected error"; // the log has the reason
 
 // Test builds only (a local feed): takes the place of the click, so that a script can try a whole update.
 bool test_click() { return release_feed().allow_http && wxGetEnv("ONSLICER_TEST_CLICK_UPDATE", nullptr); }
@@ -79,7 +111,7 @@ public:
                 button->SetBorderColor(wxColour(0, 174, 66));
                 button->SetTextColor(wxColour(255, 255, 254));
             }
-            button->Bind(wxEVT_BUTTON, [this, id](wxCommandEvent &) { EndModal(id); });
+            button->Bind(wxEVT_BUTTON, [this, id](wxCommandEvent &) { handled("a button of the update window", [&] { EndModal(id); }, not_updated); });
             buttons->Add(button, wxSizerFlags().Border(wxLEFT, FromDIP(10)));
         };
         buttons->AddStretchSpacer();
@@ -94,6 +126,14 @@ public:
     void on_dpi_changed(const wxRect &) override { Refresh(); }
 };
 
+// The offer or the progress is on the screen while it lives.
+struct Busy
+{
+    bool &flag;
+    explicit Busy(bool &flag) : flag(flag) { flag = true; }
+    ~Busy() { flag = false; }
+};
+
 class Updater : public wxEvtHandler
 {
 public:
@@ -104,6 +144,28 @@ public:
     }
 
     void check(bool by_user)
+    {
+        guarded("the update check", [&] { try_check(by_user); }, [&](const std::string &) { if (by_user) tell_later(not_checked()); });
+    }
+
+    void finish()
+    {
+        m_exiting = true;
+        guarded("the end of the session", [this] {
+            m_timer.Stop();
+            // Quit before the first check, for example in the setup wizard: a version that quits in good order works.
+            if (!m_said && !m_plan) tell_helper(m_started ? m_installed : installed_app(this_program()), build_number());
+            if (m_started && !m_lasted) session_ended(m_installed, build_number());
+        });
+        guarded("the end of the update check", [this] { if (m_thread.joinable()) m_thread.join(); });
+        guarded("the exchange when the app quits", [this] {
+            if (m_plan && leave_to_helper(*m_plan, [this] { return start_exchange(); }))
+                BOOST_LOG_TRIVIAL(info) << "onslicer: the update helper is running";
+        });
+    }
+
+private:
+    void try_check(bool by_user)
     {
         if (!m_started) {
             m_started = true;
@@ -116,7 +178,7 @@ public:
         }
         if (m_busy) return; // the offer or the progress is on the screen
         if (m_plan) {
-            if (by_user) show_message(_L("The update is ready. It is installed when you quit."), wxICON_INFORMATION);
+            if (by_user) show_message(ready(), wxICON_INFORMATION);
             return;
         }
         // Off in the settings file: no request, except when the user chooses Help > Check for Update.
@@ -125,28 +187,24 @@ public:
         if (m_checking) return;
         m_checking   = true;
         m_last_check = std::time(nullptr);
-        if (m_thread.joinable()) m_thread.join(); // it has delivered its result
-        m_thread = std::thread([this] {
-            const CheckResult result = Slic3r::Onslicer::check(release_feed(), build_number(), [this](uint64_t, uint64_t) { return !m_exiting; });
-            if (!m_exiting)
-                wxGetApp().CallAfter([this, result] { on_result(result); });
+        const bool started = guarded("starting the update check", [this] {
+            if (m_thread.joinable()) m_thread.join(); // it has delivered its result
+            m_thread = std::thread([this] {
+                const CheckResult result = guarded_check([this] { return Slic3r::Onslicer::check(release_feed(), build_number(), [this](uint64_t, uint64_t) { return !m_exiting; }); });
+                // Without this event the next timer event tells that the check did not work.
+                guarded("the result of the update check", [&] { if (!m_exiting) wxGetApp().CallAfter([this, result] { on_result(result); }); }, [this](const std::string &) { m_lost_result = true; });
+            });
         });
+        if (!started) on_result({ {}, UNEXPECTED });
     }
 
-    void finish()
+    // Empty when the helper runs. Else the reason for the next start.
+    std::string start_exchange()
     {
-        m_exiting = true;
-        m_timer.Stop();
-        // Quit before the first check, for example in the setup wizard: a version that quits in good order works.
-        if (!m_started) report_started(installed_app(this_program()), build_number());
-        if (m_started && !m_lasted) session_ended(m_installed, build_number());
-        if (m_thread.joinable()) m_thread.join();
-        if (!m_plan) return;
         // Opened after the click. It would lose the files it runs from.
         if (!other_processes_of(this_program()).empty()) {
             BOOST_LOG_TRIVIAL(warning) << "onslicer: no update, another window is open";
-            give_up(*m_plan, "another window of the app was open");
-            return;
+            return "another window of the app was open";
         }
         // The new app gets the same settings folder when this one was started with one.
         std::vector<std::string>       arguments;
@@ -158,29 +216,50 @@ public:
                 arguments = { given[i] };
         }
         std::string error;
-        if (start_helper(*m_plan, arguments, error))
-            BOOST_LOG_TRIVIAL(info) << "onslicer: the update helper is running";
-        else
-            BOOST_LOG_TRIVIAL(error) << "onslicer: the update helper did not start: " << error;
+        // Not before: until now the version from before could still be put back.
+        if (use_update(*m_plan, error) && start_helper(*m_plan, arguments, error)) return {};
+        BOOST_LOG_TRIVIAL(error) << "onslicer: the update helper did not start: " << error;
+        return UPDATE_NOT_STARTED;
     }
 
-private:
     Updater()
     {
         m_timer.SetOwner(this);
-        Bind(wxEVT_TIMER, [this](wxTimerEvent &) { on_timer(); });
+        Bind(wxEVT_TIMER, [this](wxTimerEvent &) { on_timer(); }); // each of its steps is guarded
     }
 
     void on_start()
     {
-        m_installed              = installed_app(this_program());
-        const std::string failed = report_started(m_installed, build_number());
-        const int         before = session_started(m_installed, build_number());
-        m_start                  = std::time(nullptr);
-        m_timer.Start(30 * 1000);
+        std::string failed;
+        int         before = 0;
+        m_start            = std::time(nullptr);
+        guarded("the start of the updater", [&] {
+            m_installed = installed_app(this_program());
+            m_timer.Start(30 * 1000);
+        });
+        guarded("reading how the last update ended", [&] { failed = say_started(); }, [&](const std::string &) {
+            if (was_updated(m_installed, build_number())) tell_later(wxString::Format(_L("The app could not check whether its last update worked. You have build %d."), build_number()));
+        });
+        guarded("counting the starts after an update", [&] { before = session_started(m_installed, build_number()); });
         tell_failure(failed);
-        if (before > 0) wxGetApp().CallAfter([this, before] { offer_way_back(before); }); // it may close the main window
+        // It may close the main window.
+        if (before > 0) wxGetApp().CallAfter([this, before] { handled("going back to the version before", [&] { offer_way_back(before); }, [this] { return m_plan ? ready() : not_put_back(); }); });
     }
+
+    // Returns why the last update failed. The helper takes this version back when it does not hear of it: when that cannot be
+    // written, the next timer event tries again.
+    std::string say_started()
+    {
+        bool said = false;
+        if (m_installed.empty()) m_installed = installed_app(this_program());
+        const std::string failed = report_started(m_installed, build_number(), &said);
+        m_said                   = said || build_number() == 0; // a build for development has no helper
+        if (!m_said && !m_not_said) BOOST_LOG_TRIVIAL(warning) << "onslicer: the update helper could not be told that this version has started";
+        m_not_said = !m_said;
+        return failed;
+    }
+
+    static wxString not_put_back() { return wxString::Format(_L("The version from before was not put back. You still have build %d."), build_number()); }
 
     void tell_failure(const std::string &failed)
     {
@@ -189,13 +268,28 @@ private:
         show_message(with_release_page(from_u8(failure_message(build_number(), failed))), wxICON_WARNING);
     }
 
+    // This build is not offered again. False when that was not saved.
+    static bool skip_build(int build)
+    {
+        return guarded("saving which build to skip", [&] {
+            if (!settings().set(SECTION, "skip_build", build)) throw std::runtime_error("the file cannot be written");
+        });
+    }
+
     void offer_way_back(int before)
     {
-        if (m_busy || m_plan) return;
-        m_busy = true;
-        const int answer = test_click() ? int(wxID_YES) : MessageDialog(parent(), wxString::Format(_L("This version (build %d) ended soon after its start two times. Do you want to go back to build %d, which you had before?"), build_number(), before),
-                                         SLIC3R_APP_FULL_NAME, wxICON_QUESTION | wxYES_NO).ShowModal();
-        m_busy = false;
+        if (m_busy || m_plan || !other_processes_of(this_program()).empty()) return; // the other windows have started, and still run
+        int answer = wxID_NONE;
+        {
+            const Busy busy(m_busy);
+            if (test_click())
+                answer = wxID_YES;
+            else {
+                MessageDialog dialog(parent(), wxString::Format(_L("The app ended soon after its start two times since its last update. This is build %d. Do you want to go back to build %d, which is still kept?"), build_number(), before),
+                                     SLIC3R_APP_FULL_NAME, wxICON_QUESTION | wxYES_NO);
+                answer = window_loop([&] { return dialog.ShowModal(); });
+            }
+        }
         if (answer != wxID_YES) {
             // Ask again only after two more such starts.
             session_ended(m_installed, build_number());
@@ -206,57 +300,118 @@ private:
         std::string error;
         m_plan = prepare_way_back(m_installed, build_number(), error);
         if (!m_plan) {
-            show_message(with_release_page(_L("The version from before could not be put back. Nothing was changed.") + "\n" + from_u8(error)), wxICON_WARNING);
+            show_message(with_release_page(wxString::Format(_L("The version from before could not be put back. You still have build %d."), build_number()) + "\n" + from_u8(error)), wxICON_WARNING);
             return;
         }
-        settings().set(SECTION, "skip_build", build_number());
+        skip_build(build_number());
         quit_for_update();
     }
 
+    wxString ready() const
+    {
+        return m_plan && m_plan->way_back ? _L("The version from before is ready. The app tries to put it back when you quit.") :
+                                            _L("The update is ready. The app tries to install it when you quit.");
+    }
+
+    // Not a window: nothing waits for it. The 3D view and the preview show it for 20 seconds. The time also runs while neither
+    // is on the screen, so it waits for one of them. Later, Help > Check for Update says the same.
+    void show_notice()
+    {
+        if (!m_notice || wxGetApp().is_closing()) return;
+        Plater *plater = wxGetApp().plater();
+        if (!plater || !plater->IsShownOnScreen() || !(plater->is_view3D_shown() || plater->is_preview_shown())) return;
+        m_notice = false;
+        plater->get_notification_manager()->push_notification(NotificationType::CustomNotification, NotificationManager::NotificationLevel::ImportantNotificationLevel, into_u8(ready()));
+    }
+
+    // The usual way out, with the question about unsaved changes. That is the app's own window: it opens after the handler
+    // that asks for it, and not in a guard. When Close() returns false, the project page may still close the app a little
+    // later, and with it the main window. So no window is opened here.
     void quit_for_update()
     {
-        // The usual way out, with the question about unsaved changes.
-        if (!wxGetApp().mainframe->Close())
-            show_message(_L("The update is ready. It is installed when you quit, and the app then opens again."), wxICON_INFORMATION);
+        wxGetApp().CallAfter([this] {
+            bool closing = false, can_close = false;
+            guarded("quitting for the update", [&] {
+                closing   = wxGetApp().is_closing() || !wxGetApp().mainframe;
+                can_close = !closing && !a_dialog_is_open();
+            });
+            if (closing || (can_close && wxGetApp().mainframe->Close())) return;
+            guarded("the message that the update is ready", [this] { m_notice = true; show_notice(); });
+        });
     }
 
     void on_timer()
     {
         const std::time_t now = std::time(nullptr);
-        // What the last update left. Not while the helper or another window works with it, also one of the version before.
-        const std::filesystem::path state = state_folder(m_installed);
-        if (!m_lasted && !m_plan && !m_busy && now - m_start >= 90 && other_processes_of(this_program()).empty() && processes_in(path_to_utf8(state)).empty()) {
-            m_lasted = true;
-            // From an update that another window gave up on after this one was opened. Told now, because it is removed.
-            const std::string failed = report_started(m_installed, build_number());
-            if (session_lasted(m_installed, build_number()))
-                std::thread([state] { remove_state_folder(state); }).detach();
-            tell_failure(failed);
-        }
-        if (m_offer && !a_dialog_is_open())
-            offer();
-        else if (build_number() > 0 && !m_offer && now - m_last_check > 24 * 60 * 60)
-            check(false);
+        guarded("saying that the app has started", [&] { if (!m_said && !m_plan && !m_busy) tell_failure(say_started()); });
+        if (m_lost_result.exchange(false)) on_result({ {}, UNEXPECTED });
+        guarded("the clean-up after an update", [&] { clean_up(now); });
+        handled("the offer of an update", [&] {
+            if (m_offer && !a_dialog_is_open())
+                offer();
+            else if (build_number() > 0 && !m_offer && now - m_last_check > 24 * 60 * 60)
+                check(false);
+        }, [this] {
+            m_offer.reset(); // not again with every timer event
+            return m_plan ? ready() : not_updated();
+        });
+        guarded("the message that the update is ready", [this] { show_notice(); });
     }
 
-    void on_result(const CheckResult &result)
+    // What the last update left. Not while the helper or another window works with it, also one of the version before.
+    void clean_up(std::time_t now)
     {
-        m_checking         = false;
+        if (m_lasted || m_plan || m_busy || now - m_start < 90) return;
+        const std::filesystem::path state = state_folder(m_installed);
+        if (!other_processes_of(this_program()).empty() || !processes_in(path_to_utf8(state)).empty()) return;
+        std::string failed;
+        guarded("the end of the wait after an update", [&] {
+            // From an update that another window gave up on after this one was opened. Told now, because it is removed.
+            if (!m_not_counted) failed = report_started(m_installed, build_number());
+            bool       counted = false;
+            const bool done    = session_lasted(m_installed, build_number(), &counted);
+            m_lasted           = counted; // finish() has to know when it did not work, and the next timer event tries again
+            if (!counted && !m_not_counted) BOOST_LOG_TRIVIAL(warning) << "onslicer: the count of the sessions after an update cannot be written";
+            m_not_counted = !counted;
+            if (done) remove_left_files(state);
+        });
+        tell_failure(failed);
+    }
+
+    // On a thread of its own: it can take long. What stays is removed in the next session. The next update waits for it.
+    void remove_left_files(const std::filesystem::path &state)
+    {
+        if (m_removal.joinable()) m_removal.join();
+        m_removal = std::thread([state] { guarded("removing what an update left", [&] { remove_state_folder(state); }); });
+    }
+
+    // Guarded by itself.
+    void on_result(const CheckResult &result) noexcept
+    {
         const bool by_user = m_by_user;
         m_by_user          = false;
+        m_checking         = false;
+        bool now           = false;
+        guarded("the result of the update check", [&] { now = take_result(result, by_user); }, [&](const std::string &) { if (by_user) tell_later(not_checked()); });
+        if (now) handled("the offer of an update", [this] { offer(); }, [this] { return m_plan ? ready() : not_updated(); });
+    }
+
+    // True when there is something to offer now.
+    bool take_result(const CheckResult &result, bool by_user)
+    {
         if (!result.release) {
             BOOST_LOG_TRIVIAL(info) << "onslicer: update check: " << (result.error.empty() ? "nothing newer" : result.error);
             if (by_user && result.error.empty())
                 show_message(_L("There is no newer version for this computer."), wxICON_INFORMATION);
             else if (by_user)
                 show_message(with_release_page(_L("The check for a new version did not work.") + "\n" + from_u8(result.error)), wxICON_WARNING);
-            return;
+            return false;
         }
         const nlohmann::json saved = settings().get(SECTION);
         if (!by_user && saved.contains("skip_build") && saved["skip_build"].is_number_integer() && saved["skip_build"].get<int>() == result.release->build)
-            return;
+            return false;
         m_offer = result.release;
-        if (by_user || !a_dialog_is_open()) offer(); // else at a later timer event
+        return by_user || !a_dialog_is_open(); // else at a later timer event
     }
 
     void offer()
@@ -264,11 +419,16 @@ private:
         if (m_busy || m_plan) return;
         const Release release = *m_offer;
         m_offer.reset();
-        m_busy = true;
-        const int answer = test_click() ? int(wxID_OK) : UpdateDialog(release).ShowModal();
-        if (answer == wxID_IGNORE) settings().set(SECTION, "skip_build", release.build);
-        if (answer == wxID_OK) update(release);
-        m_busy = false;
+        {
+            const Busy busy(m_busy);
+            int        answer = wxID_OK;
+            if (!test_click()) {
+                UpdateDialog dialog(release);
+                answer = window_loop([&] { return dialog.ShowModal(); });
+            }
+            if (answer == wxID_IGNORE && !skip_build(release.build)) tell_later(_L("The setting was not saved."));
+            if (answer == wxID_OK) update(release);
+        }
         if (m_plan) quit_for_update();
     }
 
@@ -293,48 +453,51 @@ private:
         }
         if (!only_window()) return;
 
-        struct Work
-        {
-            std::atomic<uint64_t>   bytes{ 0 };
-            std::atomic<bool>       cancelled{ false }, done{ false };
-            std::optional<SwapPlan> plan;
-            std::string             error;
-        } work;
-        std::thread worker([&] {
-            work.plan = prepare_update(release_feed(), release, m_installed, [&](uint64_t bytes, uint64_t) { work.bytes = bytes; return !work.cancelled; }, work.error);
-            work.done = true;
-        });
-        {
-            ProgressDialog progress(wxString::Format(_L("Update %s"), SLIC3R_APP_FULL_NAME), _L("Downloading ..."), 100, parent(), wxPD_APP_MODAL | wxPD_CAN_ABORT);
-            while (!work.done) {
-                const int  percent  = int(work.bytes * 95 / release.size);
-                const bool loaded   = work.bytes >= release.size;
-                const bool continues = progress.Update(percent, work.cancelled ? _L("Stopping ...") : loaded ? _L("Checking the new version ...") : _L("Downloading ..."));
-                if (!continues) work.cancelled = true;
-                wxMilliSleep(50);
+        std::optional<SwapPlan> plan;
+        std::string             error;
+        bool                    stopped = false;
+        guarded("the update", [&] {
+            // Ends before this block is left, also when the window fails.
+            BackgroundUpdate work([&](const Progress &progress, std::string &why) {
+                if (m_removal.joinable()) m_removal.join(); // else it would remove the new files, too
+                return prepare_update(release_feed(), release, m_installed, progress, why);
+            });
+            {
+                const wxString title    = wxString::Format(_L("Update %s"), SLIC3R_APP_FULL_NAME);
+                // Making it runs waiting events, so it stands in there, too.
+                const auto     progress = window_loop([&] { return std::make_unique<ProgressDialog>(title, _L("Downloading ..."), 100, parent(), wxPD_APP_MODAL | wxPD_CAN_ABORT); });
+                while (!work.done()) {
+                    if (wxGetApp().is_closing() || m_exiting) work.stop();
+                    const int      percent   = int(work.bytes() * 95 / release.size);
+                    const bool     loaded    = work.bytes() >= release.size;
+                    const wxString step      = work.stopped() ? _L("Stopping ...") : loaded ? _L("Checking the new version ...") : _L("Downloading ...");
+                    const bool     continues = window_loop([&] { return progress->Update(percent, step); });
+                    if (!continues) work.stop();
+                    wxMilliSleep(50);
+                }
             }
-        }
-        worker.join();
-        if (work.cancelled) {
-            if (work.plan) remove_state_folder(work.plan->state);
+            stopped = work.stopped();
+            plan    = work.take(error);
+        }, [&](const std::string &) { error = UNEXPECTED; });
+        if (stopped) return;
+        if (!plan) {
+            BOOST_LOG_TRIVIAL(error) << "onslicer: the update failed: " << error;
+            show_message(with_release_page(did_not_work() + "\n" + from_u8(error)), wxICON_WARNING);
             return;
         }
-        if (!work.plan) {
-            BOOST_LOG_TRIVIAL(error) << "onslicer: the update failed: " << work.error;
-            show_message(with_release_page(_L("The update did not work. Nothing was changed.") + "\n" + from_u8(work.error)), wxICON_WARNING);
-            return;
-        }
-        if (!only_window()) {
-            remove_state_folder(work.plan->state);
-            return;
-        }
-        m_plan = work.plan;
+        bool alone = false;
+        guarded("looking for other windows of the app", [&] { alone = only_window(); }, [](const std::string &) { tell_later(with_release_page(did_not_work())); });
+        if (alone)
+            m_plan = std::move(plan);
+        else
+            guarded("removing an update that is not used", [&] { drop_update(m_installed, plan->state); });
     }
 
     wxTimer                 m_timer;
-    std::thread             m_thread;
+    std::thread             m_thread, m_removal;
     std::atomic<bool>       m_exiting{ false };
-    bool                    m_started{ false }, m_checking{ false }, m_by_user{ false }, m_busy{ false }, m_lasted{ false };
+    std::atomic<bool>       m_lost_result{ false };
+    bool                    m_started{ false }, m_said{ false }, m_not_said{ false }, m_checking{ false }, m_by_user{ false }, m_busy{ false }, m_lasted{ false }, m_not_counted{ false }, m_notice{ false };
     std::time_t             m_start{ 0 }, m_last_check{ 0 };
     std::filesystem::path   m_installed;
     std::optional<Release>  m_offer;
@@ -343,8 +506,8 @@ private:
 
 } // namespace
 
-void check_for_update(bool by_user) { Updater::get().check(by_user); }
-void finish_update() { Updater::get().finish(); }
+void check_for_update(bool by_user) { guarded("the updater", [&] { Updater::get().check(by_user); }); }
+void finish_update() { guarded("the updater", [] { Updater::get().finish(); }); }
 const char *release_page() { return RELEASE_PAGE; }
 
 wxString policy_note()

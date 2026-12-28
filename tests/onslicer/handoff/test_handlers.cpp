@@ -1,0 +1,297 @@
+// Reads the handlers of the hand-off and the updater, which need the GUI: does each of them, and each thread, run under
+// the guard, and are the sentences about the state of the app true where they are said?
+#include <catch2/catch.hpp>
+
+#include <boost/filesystem.hpp>
+#include <boost/filesystem/fstream.hpp>
+
+#include <algorithm>
+#include <iterator>
+#include <string>
+#include <vector>
+
+namespace fs = boost::filesystem;
+
+namespace {
+
+const char UPDATE[]  = "src/slic3r/GUI/onslicer/UpdateActions.cpp";
+const char HANDOFF[] = "src/slic3r/GUI/onslicer/HandoffActions.cpp";
+
+// Without comments, so that only code counts.
+std::string read(const std::string &file)
+{
+    fs::ifstream in(fs::path(ONSLICER_SOURCE_DIR) / file, std::ios::binary);
+    std::string  line, text;
+    while (std::getline(in, line)) {
+        line.erase(std::remove(line.begin(), line.end(), '\r'), line.end());
+        const size_t comment = line.find("// ");
+        text += line.substr(0, comment) + "\n";
+    }
+    INFO(file);
+    REQUIRE_FALSE(text.empty());
+    return text;
+}
+
+// From the bracket at `at` to the one that closes it.
+std::string in_brackets(const std::string &text, size_t at)
+{
+    int  depth  = 0;
+    bool quoted = false;
+    for (size_t i = at; i < text.size(); ++i) {
+        const char c = text[i];
+        if (quoted) {
+            if (c == '\\') ++i;
+            else if (c == '"') quoted = false;
+        } else if (c == '"')
+            quoted = true;
+        else if (c == '(' || c == '{' || c == '[')
+            ++depth;
+        else if ((c == ')' || c == '}' || c == ']') && --depth == 0)
+            return text.substr(at, i + 1 - at);
+    }
+    return {};
+}
+
+std::vector<size_t> places(const std::string &text, const std::string &what)
+{
+    std::vector<size_t> out;
+    for (size_t at = text.find(what); at != std::string::npos; at = text.find(what, at + 1)) out.push_back(at);
+    return out;
+}
+
+// The body of the one function whose definition has `head`.
+std::string body(const std::string &text, const std::string &head)
+{
+    INFO(head);
+    const auto found = places(text, head);
+    REQUIRE(found.size() == 1);
+    const size_t open = text.find("\n", found.front());
+    return in_brackets(text, text.find('{', open));
+}
+
+// The first call in a lambda or a function body. on_result() is guarded by itself, see below.
+bool starts_guarded(const std::string &code)
+{
+    const size_t open = code.find('{');
+    size_t       from = open == std::string::npos ? open : code.find_first_not_of(" \n", open + 1);
+    if (from == std::string::npos) return false;
+    const std::string kept = "const bool chosen = ";
+    if (code.compare(from, kept.size(), kept) == 0) from += kept.size();
+    for (const std::string guard : { "guarded(", "handled(", "on_result(" })
+        if (code.compare(from, guard.size(), guard) == 0) return true;
+    return false;
+}
+
+// What is left of a function without its guarded steps, and without spaces.
+std::string outside_of_guards(std::string code)
+{
+    for (const std::string guard : { "guarded(", "handled(", "guarded_handoff(" })
+        for (size_t at = code.find(guard); at != std::string::npos; at = code.find(guard)) {
+            const std::string call = in_brackets(code, at + guard.size() - 1);
+            REQUIRE_FALSE(call.empty());
+            code.erase(at, guard.size() - 1 + call.size());
+        }
+    code.erase(std::remove_if(code.begin(), code.end(), [](char c) { return c == ' ' || c == '\n'; }), code.end());
+    return code;
+}
+
+} // namespace
+
+TEST_CASE("Every handler and every thread runs under the guard", "[handoff][handlers]")
+{
+    struct Expected { const char *file, *call; size_t count; };
+    for (const Expected &e : { Expected{ UPDATE, "CallAfter(", 4 }, Expected{ UPDATE, "std::thread(", 2 }, Expected{ UPDATE, "->Bind(", 1 },
+                               Expected{ HANDOFF, "CallAfter(", 2 }, Expected{ HANDOFF, "std::thread(", 0 }, Expected{ HANDOFF, "->Bind(", 2 },
+                               Expected{ "onslicer/handoff/System_mac.mm", "std::thread(", 1 }, Expected{ "onslicer/update/Background.cpp", "std::thread(", 1 } }) {
+        INFO(e.file << ": " << e.call);
+        const std::string text  = read(e.file);
+        const auto        found = places(text, e.call);
+        CHECK(found.size() == e.count); // a new one: look whether it is guarded, then count it
+        for (const size_t at : found) {
+            const std::string call = in_brackets(text, text.find('(', at));
+            INFO(call);
+            CHECK((starts_guarded(call) || call.find("guarded_check(") != std::string::npos || call.find("mainframe->Close()") != std::string::npos));
+        }
+    }
+    // These need a few plain lines, too.
+    const std::string handoff = read(HANDOFF), update = read(UPDATE);
+    CHECK(outside_of_guards(body(handoff, "bool save_target(")) == "{boolsaved=false;constboolshown=;;returnsaved;}");
+    CHECK(update.find("Bind(wxEVT_TIMER, [this](wxTimerEvent &) { on_timer(); });") != std::string::npos);
+    CHECK(outside_of_guards(body(update, "void on_timer()")) == "{conststd::time_tnow=std::time(nullptr);;if(m_lost_result.exchange(false))on_result({{},UNEXPECTED});;;;}");
+    CHECK(outside_of_guards(body(update, "void on_result(const CheckResult &result) noexcept")) ==
+          "{constboolby_user=m_by_user;m_by_user=false;m_checking=false;boolnow=false;;if(now);}");
+}
+
+TEST_CASE("What the rest of the app calls runs under the guard", "[handoff][handlers]")
+{
+    const std::string update = read(UPDATE), handoff = read(HANDOFF);
+    CHECK(update.find("void check_for_update(bool by_user) { guarded(") != std::string::npos);
+    CHECK(update.find("void finish_update() { guarded(") != std::string::npos);
+    CHECK(starts_guarded(body(update, "    void check(bool by_user)")));
+    CHECK(outside_of_guards(body(update, "    void finish()")) == "{m_exiting=true;;;;}");
+    CHECK(starts_guarded(body(handoff, "void explain_no_print(wxWindow *parent)")));
+    CHECK(starts_guarded(body(handoff, "void show_send_menu(")));
+    CHECK(outside_of_guards(body(handoff, "wxSizer *create_target_row(")) == "{auto*row=newwxBoxSizer(wxHORIZONTAL);;returnrow;}");
+    CHECK(places(handoff, "fill_target_row(").size() == 2); // itself and the one call
+}
+
+// They wait for the user, and the app does other work meanwhile. What goes wrong there is for the app. The fork's own
+// windows stand in a guard: that each of them is in window_loop() is checked by onslicer/ci/check-windows.py, not here.
+TEST_CASE("Functions of the app that open windows stand outside of the guards", "[handoff][handlers]")
+{
+    const std::string update = read(UPDATE), handoff = read(HANDOFF);
+    CHECK(outside_of_guards(body(handoff, "void send_to(Plater *plater, bool all_plates)")) ==
+          "{if(!wxGetApp().check_send_print_version_policy())return;Targettarget=Target::Ask;boolopened=false;;}");
+    CHECK(places(handoff, "check_send_print_version_policy()").size() == 1);
+    CHECK(body(handoff, "void open_project_in_studio(Plater *plater)").find("    }, [&] { return plater->save_project() == wxID_YES; },\n") != std::string::npos);
+    CHECK(places(handoff, "save_project()").size() == 1);
+    CHECK(body(update, "void quit_for_update()").find("{\n        wxGetApp().CallAfter([this] {") == 0); // after the handler
+    CHECK(outside_of_guards(body(update, "void quit_for_update()")) ==
+          "{wxGetApp().CallAfter([this]{boolclosing=false,can_close=false;;if(closing||(can_close&&wxGetApp().mainframe->Close()))return;;});}");
+    // Close() may still be answered later, and the main window then goes away. So nothing here waits for the user.
+    CHECK(places(body(update, "void quit_for_update()"), "m_notice = true; show_notice();").size() == 1);
+    for (const std::string window : { "show_message(", "tell_later(", "window_loop(", "Dialog", "ShowModal(" }) CHECK(places(body(update, "void quit_for_update()"), window).empty());
+    const std::string notice = body(update, "void show_notice()");
+    CHECK(notice.find("push_notification(NotificationType::CustomNotification, NotificationManager::NotificationLevel::ImportantNotificationLevel, into_u8(ready()));") != std::string::npos);
+    // Its time also runs while another tab or the assembly view is open, where nobody sees it. So it waits for a view that shows it.
+    CHECK(notice.find("if (!plater || !plater->IsShownOnScreen() || !(plater->is_view3D_shown() || plater->is_preview_shown())) return;") < notice.find("m_notice = false;"));
+    CHECK(notice.find("m_notice = false;") < notice.find("push_notification("));
+    CHECK(body(update, "void on_timer()").find("[this] { show_notice(); }") != std::string::npos);
+    for (const std::string window : { "show_message(", "window_loop(", "Dialog", "ShowModal(" }) CHECK(places(notice, window).empty());
+    CHECK(places(update, "mainframe->Close()").size() == 1);
+    // This one shows its error message only without this flag. So it may stay in the guard.
+    CHECK(body(handoff, "std::string sliced_file(").find("const auto strategy = SaveStrategy::Silence |") != std::string::npos);
+    CHECK(places(handoff, "export_3mf(file, strategy, plate)").size() == 1);
+    CHECK(places(handoff, "export_3mf(").size() == 1);
+}
+
+// "The app tries to install it when you quit". Also after the user keeps the app open, or when another dialog was in the way.
+TEST_CASE("A prepared update stays prepared until the app quits", "[handoff][handlers]")
+{
+    const std::string update = read(UPDATE);
+    CHECK(places(update, "m_plan = ").size() == 2);
+    CHECK(places(body(update, "void offer_way_back(int before)"), "m_plan = ").size() == 1);
+    CHECK(body(update, "void offer_way_back(int before)").find("if (m_busy || m_plan || ") != std::string::npos);
+    CHECK(body(update, "    void offer()").find("if (m_busy || m_plan) return;") != std::string::npos); // before the only call of update()
+    CHECK(places(update, "update(release);").size() == 1);
+    for (const std::string gone : { "m_plan.reset(", "swap(m_plan", "exchange(m_plan", "move(m_plan", "move(*m_plan" }) CHECK(places(update, gone).empty());
+    CHECK(body(update, "void quit_for_update()").find("m_plan") == std::string::npos);
+    // The clean-up after the last update would take the prepared one along.
+    CHECK(body(update, "void clean_up(std::time_t now)").find("{\n        if (m_lasted || m_plan || m_busy || now - m_start < 90) return;\n") == 0);
+    CHECK(body(update, "    void finish()").find("if (m_plan && leave_to_helper(*m_plan, [this] { return start_exchange(); }))") != std::string::npos);
+    const std::string ready = body(update, "wxString ready() const");
+    CHECK(ready.find("m_plan && m_plan->way_back ? _L(\"The version from before is ready. The app tries to put it back when you quit.\") :") != std::string::npos);
+    CHECK(ready.find("_L(\"The update is ready. The app tries to install it when you quit.\")") != std::string::npos);
+    CHECK(places(update, "is ready.").size() == 2);
+}
+
+TEST_CASE("The files of the last update are gone before the next one is loaded", "[handoff][handlers]")
+{
+    const std::string update = read(UPDATE), loading = body(update, "    void update(const Release &release)");
+    CHECK(places(update, ".detach()").empty());
+    CHECK(body(update, "void remove_left_files(const std::filesystem::path &state)").find("m_removal = std::thread(") != std::string::npos);
+    CHECK(loading.find("if (m_removal.joinable()) m_removal.join();") < loading.find("return prepare_update("));
+}
+
+TEST_CASE("The download of an update stops when the app closes", "[handoff][handlers]")
+{
+    const std::string loading = body(read(UPDATE), "    void update(const Release &release)");
+    CHECK(loading.find("while (!work.done()) {\n                    if (wxGetApp().is_closing() || m_exiting) work.stop();\n") != std::string::npos);
+}
+
+TEST_CASE("A message about a failure says only what is known", "[handoff][handlers]")
+{
+    const std::string update = read(UPDATE), handoff = read(HANDOFF);
+    CHECK(places(update, "Nothing was changed.").empty());
+    CHECK(body(update, "void offer_way_back(int before)").find("wxString::Format(_L(\"The version from before could not be put back. You still have build %d.\"), build_number()) + ") != std::string::npos);
+    CHECK(places(update, "wxString::Format(_L(\"The update did not work. You still have build %d.\"), build_number())").size() == 1);
+    CHECK(places(update, "did_not_work()").size() == 3); // itself, and the two places
+    // The kept version can be the one of a copy that was renamed since.
+    CHECK(places(update, "which you had before").empty());
+    const std::string question = body(update, "void offer_way_back(int before)");
+    // The starts that are counted can be the ones of another build, which the user has replaced by hand since.
+    CHECK(places(update, "This version (build %d) ended").empty());
+    CHECK(question.find("_L(\"The app ended soon after its start two times since its last update. This is build %d. Do you want to go back to build %d, which is still kept?\"), build_number(), before)") != std::string::npos);
+    // The start of a window that is still open counts, too, until it has lasted.
+    CHECK(question.find("{\n        if (m_busy || m_plan || !other_processes_of(this_program()).empty()) return; ") == 0);
+    // A sliced file or G-code that is only viewed is no project.
+    const std::string send = body(handoff, "void send_to(Plater *plater, bool all_plates)");
+    CHECK(send.find("opened = plater->only_gcode_mode() || plater->using_exported_file();") < send.find("target = target_setting();"));
+    CHECK(send.find("started ? sent_but(target) : opened ? _L(\"The file was not sent. No print was started. It is still open here.\") :") != std::string::npos);
+    CHECK(send.find("_L(\"The sliced file was not sent. No print was started. Your project is still open.\")") != std::string::npos);
+}
+
+// The list sends its event through the box, and the arrow keys send it from the box.
+TEST_CASE("The row for the app shows what is saved", "[handoff][handlers]")
+{
+    // The row and "Always use this app" both save by save_target(), which tells the user when that did not work.
+    const std::string handoff = read(HANDOFF);
+    CHECK(places(handoff, "settings().set(").size() == 1);
+    CHECK(body(handoff, "bool save_target(").find("if (!saved)\n            tell_later(parent, _L(\"The setting was not saved.\"));") != std::string::npos);
+    CHECK(body(handoff, "Target ask_target(").find("if (target != Target::Ask && dialog.get_checkbox_state())\n        save_target(parent, target, ") != std::string::npos);
+    const std::string row = body(read(HANDOFF), "void fill_target_row(");
+    CHECK(places(row, "GetDropDown().Bind(").empty());
+    CHECK(places(row, "box->Bind(wxEVT_COMBOBOX, ").size() == 1);
+    CHECK(row.find("if (i >= 0 && i < 3 && !save_target(parent, targets[i], changed)) box->SetSelection(row_of(target_setting()));") != std::string::npos);
+}
+
+// What report_started() returns is tested in tests/onslicer/update. Here: the user gets to read it.
+TEST_CASE("Why an update was not installed is told at the next start, or in the window that is still open", "[handoff][handlers]")
+{
+    const std::string update = read(UPDATE), on_start = body(update, "    void on_start()"), clean_up = body(update, "void clean_up(std::time_t now)");
+    CHECK(body(update, "std::string say_started()").find("const std::string failed = report_started(m_installed, build_number(), &said);") != std::string::npos);
+    CHECK(on_start.find("failed = say_started();") < on_start.find("tell_failure(failed);"));
+    CHECK(on_start.find("tell_failure(failed);") != std::string::npos);
+    CHECK(clean_up.find("if (!m_not_counted) failed = report_started(m_installed, build_number());") < clean_up.find("tell_failure(failed);"));
+    CHECK(clean_up.find("tell_failure(failed);") != std::string::npos);
+    CHECK(body(update, "void tell_failure(const std::string &failed)").find("show_message(with_release_page(from_u8(failure_message(build_number(), failed))), wxICON_WARNING);") != std::string::npos);
+    const std::string exchange = body(update, "std::string start_exchange()");
+    const size_t      window   = exchange.find("if (!other_processes_of(this_program()).empty()) {");
+    REQUIRE(window != std::string::npos);
+    CHECK(window < exchange.find("return \"another window of the app was open\";"));
+    CHECK(exchange.find("return \"another window of the app was open\";") < exchange.find("start_helper("));
+}
+
+TEST_CASE("A build to skip that was not saved is logged, and told to the user who chose it", "[handoff][handlers]")
+{
+    const std::string update = read(UPDATE);
+    REQUIRE(places(update, "bool skip_build(int build)").size() == 1);
+    CHECK(body(update, "bool skip_build(int build)").find("return guarded(\"saving which build to skip\", [&] {") != std::string::npos);
+    CHECK(body(update, "bool skip_build(int build)").find("if (!settings().set(SECTION, \"skip_build\", build)) throw ") != std::string::npos);
+    CHECK(places(update, ".set(SECTION, ").size() == 1); // nowhere else, and never without a look at the result
+    CHECK(body(update, "    void offer()").find("if (answer == wxID_IGNORE && !skip_build(release.build)) tell_later(_L(\"The setting was not saved.\"));") != std::string::npos);
+    CHECK(body(update, "void offer_way_back(int before)").find("        skip_build(build_number());\n        quit_for_update();\n") != std::string::npos);
+}
+
+TEST_CASE("A start counts as ended early only when the end of the wait was not written", "[handoff][handlers]")
+{
+    const std::string update = read(UPDATE), clean_up = body(update, "void clean_up(std::time_t now)");
+    REQUIRE(places(update, "m_lasted           = ").size() == 1);
+    CHECK(clean_up.find("session_lasted(m_installed, build_number(), &counted);") < clean_up.find("m_lasted           = counted;"));
+    CHECK(clean_up.find("m_lasted           = counted;") != std::string::npos);
+    CHECK(clean_up.find("report_started(") < clean_up.find("m_lasted           = counted;"));
+    CHECK(body(update, "    void finish()").find("if (m_started && !m_lasted) session_ended(") != std::string::npos);
+    // The sign of life for the helper, until it is written.
+    CHECK(body(update, "void on_timer()").find("if (!m_said && !m_plan && !m_busy) tell_failure(say_started());") != std::string::npos);
+    CHECK(body(update, "    void finish()").find("if (!m_said && !m_plan) tell_helper(") != std::string::npos);
+    CHECK(places(body(update, "    void finish()"), "report_started(").empty()); // it takes the reason away, and nobody would read it
+}
+
+// "The app is unchanged", "Nothing was changed", "You still have build ..."
+TEST_CASE("Only the last step before the end of the app starts the exchange", "[handoff][handlers]")
+{
+    const std::string update = read(UPDATE);
+    CHECK(places(update, "start_helper(").size() == 1);
+    CHECK(body(update, "std::string start_exchange()").find("start_helper(") != std::string::npos);
+    CHECK(places(update, "start_exchange()").size() == 2); // itself and the one call
+    CHECK(body(update, "    void finish()").find("start_exchange()") != std::string::npos);
+    CHECK(places(update, "finish()").size() == 2); // itself and finish_update()
+    const std::string app = read("src/slic3r/GUI/GUI_App.cpp");
+    REQUIRE(places(app, "Onslicer::finish_update();").size() == 1);
+    CHECK(body(app, "int GUI_App::OnExit()").find("Onslicer::finish_update();") != std::string::npos);
+    // With a prepared update the sentence is another one.
+    CHECK(places(update, "m_plan ? ready() : not_updated()").size() == 2);
+    CHECK(places(update, "not_updated").size() == 4); // also its definition, and the buttons of the offer: before the download
+    CHECK(places(update, "m_plan ? ready() : not_put_back()").size() == 1);
+    CHECK(places(update, "not_put_back").size() == 2);
+}

@@ -2,6 +2,14 @@
 
 #include <boost/filesystem/fstream.hpp>
 #include <boost/filesystem/operations.hpp>
+#include <boost/log/trivial.hpp>
+
+#include "libslic3r/onslicer/Json.hpp"
+
+#include <iterator>
+#include <mutex>
+#include <set>
+#include <string>
 
 namespace Slic3r { namespace Onslicer {
 
@@ -10,15 +18,31 @@ using nlohmann::json;
 
 namespace {
 
-// Discarded when the file is there but is not a JSON object.
+// Once for each file: the settings are read again and again.
+void log_refused(const fs::path &file)
+{
+    static std::mutex            mutex;
+    static std::set<std::string> logged;
+    const std::lock_guard<std::mutex> lock(mutex);
+    if (logged.insert(file.string()).second)
+        BOOST_LOG_TRIVIAL(error) << "onslicer: settings.json is no JSON object, too deep or too long. The defaults are used.";
+}
+
+// Discarded when the file is there but is not a JSON object, too deep or too long.
 json read(const fs::path &file)
 {
     boost::system::error_code ec;
     if (!fs::exists(file, ec))
         return json::object();
-    fs::ifstream in(file, std::ios::binary);
-    json         all = json::parse(in, nullptr, false);
-    return all.is_object() ? all : json(json::value_t::discarded);
+    json all(json::value_t::discarded);
+    if (const auto size = fs::file_size(file, ec); !ec && size <= Recut::MaxJsonBytes) {
+        fs::ifstream in(file, std::ios::binary);
+        all = Recut::parse_json(std::string(std::istreambuf_iterator<char>(in), {}));
+    }
+    if (all.is_object())
+        return all;
+    log_refused(file);
+    return json(json::value_t::discarded);
 }
 
 } // namespace
@@ -54,6 +78,7 @@ bool ForkSettings::set(const std::string &section, const std::string &key, const
     if (all.is_discarded()) {
         fs::path broken = m_file;
         fs::rename(m_file, broken += ".broken", ec);
+        if (ec) return false; // else it would be overwritten
         all = json::object();
     }
     if (!all[section].is_object())

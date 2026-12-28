@@ -1,12 +1,15 @@
 #include "Update.hpp"
+#include "../process/Guard.hpp"
 
 #include "../process/Process.hpp"
 #include "FileList.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <stdexcept>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -196,6 +199,17 @@ void remove_state_folder(const fs::path &state)
     if (is_ours(state) && empty_state_folder(state)) fs::remove_all(state, ec);
 }
 
+// Nobody else may change the new version between the check and the exchange.
+static void only_for_owner(const fs::path &state)
+{
+#ifdef _WIN32
+    SetFileAttributesW(state.c_str(), FILE_ATTRIBUTE_HIDDEN);
+#else
+    std::error_code ec;
+    fs::permissions(state, fs::perms::owner_all, ec);
+#endif
+}
+
 bool prepare_state_folder(const fs::path &state, std::string &error)
 {
     std::error_code ec;
@@ -216,16 +230,37 @@ bool prepare_state_folder(const fs::path &state, std::string &error)
         error = "the folder of the app cannot be written";
         return false;
     }
-#ifdef _WIN32
-    SetFileAttributesW(state.c_str(), FILE_ATTRIBUTE_HIDDEN);
-#else
-    // Nobody else may change the new version between the check and the exchange.
-    fs::permissions(state, fs::perms::owner_all, ec);
-#endif
+    only_for_owner(state);
     return true;
 }
 
-void claim_state_folder(const fs::path &installed) { std::ofstream(state_folder(installed) / APP_FILE, std::ios::binary) << path_to_utf8(installed.filename()) << "\n"; }
+static bool write_line(const fs::path &file, const std::string &line)
+{
+    std::ofstream out(file, std::ios::binary);
+    out << line << "\n";
+    out.close();
+    return bool(out);
+}
+
+static std::string first_line(const fs::path &file)
+{
+    std::string   line;
+    std::ifstream in(file, std::ios::binary);
+    std::getline(in, line);
+    return line;
+}
+
+// In one step: without a name the folder would belong to everybody.
+bool claim_state_folder(const fs::path &installed)
+{
+    const fs::path    file = state_folder(installed) / APP_FILE, next = state_folder(installed) / "app.new";
+    const std::string name = path_to_utf8(installed.filename());
+    std::error_code   ec;
+    if (first_line(file) == name) return true;
+    if (!write_line(next, name)) return false;
+    fs::rename(next, file, ec);
+    return !ec;
+}
 
 // Stopped between the two renames of swap_folders(): the app is not in its place, and both of its versions are here.
 static bool half_swapped(const fs::path &state)
@@ -353,6 +388,63 @@ bool copy_helper(const fs::path &from, const fs::path &to, std::string &error)
     return false;
 }
 
+// Where the next version is made ready, so that the version from before stays in "new" until it is replaced.
+static fs::path next_in(const fs::path &state) { return state / "next"; }
+
+static bool clear_next(const fs::path &state)
+{
+    if (!is_ours(state)) return false;
+    std::error_code ec, old;
+    fs::remove_all(next_in(state), ec);
+    fs::remove_all(state / "old", old);
+    return !ec && !old;
+}
+
+void drop_update(const fs::path &installed, const fs::path &state)
+{
+    if (plan_to_go_back(installed, build_number()))
+        clear_next(state);
+    else
+        remove_state_folder(state);
+}
+
+// Another program can hold a file of a new folder for a moment, for example a virus scanner. The app is quitting, so not long.
+static bool move_folder(const SwapPlan &plan, const fs::path &from, const fs::path &to, std::string &error)
+{
+    for (const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);; sleep_seconds(0.1)) {
+        std::error_code ec;
+        if (plan.rename) plan.rename(from, to, ec);
+        else fs::rename(from, to, ec);
+        if (!ec) return true;
+        if (std::chrono::steady_clock::now() >= end) {
+            error += "; " + ec.message();
+            return false;
+        }
+    }
+}
+
+bool use_update(SwapPlan &plan, std::string &error)
+{
+    if (plan.way_back) return true;
+    const fs::path  next = next_in(plan.state) / "new", place = plan.state / "new", old = plan.state / "old";
+    std::error_code ec, none;
+    error = "the prepared version could not be put in its place";
+    fs::remove_all(old, ec);
+    if (ec || !fs::is_directory(next, none)) return false;
+    const bool kept = fs::exists(fs::symlink_status(place, none));
+    if (kept && !move_folder(plan, place, old, error)) return false;
+    if (move_folder(plan, next, place, error)) {
+        if (remember_previous(plan.installed, build_number())) {
+            plan.fresh = place / plan.fresh.filename();
+            error.clear();
+            return true; // "old" goes with the folder. Removing it here would make the end of the app longer.
+        }
+        move_folder(plan, place, next, error);
+    }
+    if (kept) move_folder(plan, old, place, error);
+    return false;
+}
+
 std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release, const fs::path &installed, const Progress &progress, std::string &error)
 {
     std::error_code ec;
@@ -371,19 +463,39 @@ std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release,
             error = "another copy of the app in the same folder, \"" + other + "\", still keeps its version from before the last update. Use that copy two times for two minutes, or move this copy to another folder.";
         return std::nullopt;
     }
-    if (!prepare_state_folder(state, error))
+    if (is_ours(state) && plan_to_go_back(installed, build_number())) {
+        if (!clear_next(state)) {
+            error = path_to_utf8(state) + " cannot be emptied";
+            return std::nullopt;
+        }
+        only_for_owner(state);
+    } else if (!prepare_state_folder(state, error))
         return std::nullopt;
-    claim_state_folder(installed);
-    const auto result = [&]() -> std::optional<SwapPlan> {
+    // On every way out without a plan, also by an exception.
+    struct Folder
+    {
+        const fs::path &installed, &state;
+        bool            used{false};
+        ~Folder() { if (!used) guarded("removing an update that did not get ready", [this] { drop_update(installed, state); }); }
+    } folder{ installed, state };
+    if (!claim_state_folder(installed)) {
+        error = "the folder of the app cannot be written";
+        return std::nullopt;
+    }
+    std::optional<SwapPlan> result = [&]() -> std::optional<SwapPlan> {
         const fs::space_info space = fs::space(state, ec);
         if (!ec && space.available < release.size * 5) { // the package, and the app unpacked
             error = "there is not enough space on the disk";
             return std::nullopt;
         }
-        const fs::path package = state / "package.zip";
+        const fs::path next = next_in(state), package = next / "package.zip";
+        if (!fs::create_directory(next, ec)) {
+            error = "the disk cannot be written";
+            return std::nullopt;
+        }
         if (!download(feed, release, package, progress, error))
             return std::nullopt;
-        const std::optional<fs::path> fresh = unpack(package, state, error);
+        const std::optional<fs::path> fresh = unpack(package, next, error);
         fs::remove(package, ec);
         if (!fresh || !starts(*fresh, error) || !has_build(*fresh, release.build, error))
             return std::nullopt;
@@ -395,7 +507,6 @@ std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release,
         // Its own copy, outside both apps. From the running version, which is known to work.
         if (!copy_helper(helper_in(installed), state / HELPER, error))
             return std::nullopt;
-        remember_previous(installed, build_number());
         SwapPlan plan;
         plan.build     = release.build;
         plan.installed = installed;
@@ -403,8 +514,7 @@ std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release,
         plan.state     = state;
         return plan;
     }();
-    if (!result)
-        remove_state_folder(state);
+    folder.used = result.has_value();
     return result;
 }
 
@@ -416,6 +526,10 @@ std::optional<SwapPlan> prepare_way_back(const fs::path &installed, int own_buil
     // The helper that is there belongs to the version before and may want other arguments.
     else if (error = why_not_replaceable(installed); !error.empty() || !copy_helper(helper_in(installed), plan->state / HELPER, error))
         plan.reset();
+    else if (!claim_state_folder(installed)) { // it may be the folder of a copy that was renamed. What is kept from now on is not.
+        error = "the folder of the app cannot be written";
+        plan.reset();
+    }
     return plan;
 }
 
@@ -439,23 +553,44 @@ bool start_helper(SwapPlan plan, const std::vector<std::string> &app_arguments, 
     return ChildProcess().start(to_arguments(path_to_utf8(plan.state / HELPER), plan), error, path_to_utf8(plan.state), true);
 }
 
-void give_up(const SwapPlan &plan, const std::string &reason) { std::ofstream(plan.state / RESULT_FILE, std::ios::binary) << "failed: " << reason << "\n"; }
+bool give_up(const SwapPlan &plan, const std::string &reason) { return write_line(plan.state / RESULT_FILE, "failed: " + reason); }
 
-std::string report_started(const fs::path &installed, int own_build)
+const char *const UPDATE_NOT_STARTED = "The update could not be started when the app quit.";
+
+bool leave_to_helper(const SwapPlan &plan, const std::function<std::string()> &start)
 {
+    std::string reason = UPDATE_NOT_STARTED;
+    guarded("starting the update helper", [&] { reason = start(); });
+    if (reason.empty()) return true;
+    guarded("the note for the next start", [&] {
+        if (!give_up(plan, reason)) throw std::runtime_error("the file cannot be written");
+    });
+    return false;
+}
+
+bool tell_helper(const fs::path &installed, int own_build)
+{
+    if (installed.empty()) return false; // where it is waiting is not known
+    drop_note(installed);
     const fs::path  state = state_folder(installed);
     std::error_code ec;
-    if (!installed.empty()) drop_note(installed);
+    if (!fs::is_regular_file(state / OWNER_FILE, ec) || !other_owner(installed).empty() || !first_line(state / RESULT_FILE).empty())
+        return true; // nobody waits
+    return write_line(state / STARTED_FILE, std::to_string(own_build));
+}
+
+std::string report_started(const fs::path &installed, int own_build, bool *said)
+{
+    if (said) *said = false;
+    const fs::path  state = state_folder(installed);
+    std::error_code ec;
+    const bool told = tell_helper(installed, own_build);
+    if (said) *said = told;
     if (installed.empty() || !fs::is_regular_file(state / OWNER_FILE, ec) || !other_owner(installed).empty())
         return {};
-    std::string   result;
-    std::ifstream in(state / RESULT_FILE);
-    std::getline(in, result);
-    in.close();
-    if (result.empty()) { // the helper is waiting
-        std::ofstream(state / STARTED_FILE, std::ios::binary) << own_build << "\n";
+    const std::string result = first_line(state / RESULT_FILE);
+    if (result.empty())
         return {};
-    }
     const std::string failed = "failed: ";
     // Taken, so that it is told once.
     fs::remove(state / RESULT_FILE, ec);

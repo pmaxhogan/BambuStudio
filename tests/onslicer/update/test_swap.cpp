@@ -1,6 +1,7 @@
 // The exchange of the app folder, also with folders that are locked on purpose and with the real helper program.
 #include <catch2/catch.hpp>
 
+#include "stand_ins.hpp"
 #include "test_utils.hpp"
 
 #include "onslicer/update/FileList.hpp"
@@ -80,6 +81,13 @@ struct Apps
     fs::path                 app = temp.path / "App", state = temp.path / ".onslicer-update", fresh = state / "new" / "App", aside = state / "new" / "App.old", log = temp.path / "starts", note = temp.path / "App - where is it.txt";
     SwapPlan                 plan;
     std::vector<std::string> told;
+    long                     quits{ 0 };
+
+    // The app that quits ends by itself. What was started from the folder: see TempFolder.
+    ~Apps()
+    {
+        for (int i = 0; i < 100 && quits && process_is_running(quits); ++i) sleep_seconds(0.05);
+    }
 
     void make(const fs::path &folder, const std::string &name, const std::string &steps, const char *program = RUN)
     {
@@ -87,7 +95,7 @@ struct Apps
         fs::create_directories(file_list_in(folder).parent_path());
         fs::copy_file(path_from_utf8(ONSLICER_TEST_APP), folder / program);
         write_file(folder / "who", name);
-        write_file(folder / "what.txt", "add|" + path_to_utf8(log) + "|" + name + "\n" + steps);
+        write_file(folder / "what.txt", "ran|" + path_to_utf8(marks_in(temp.path)) + "\nadd|" + path_to_utf8(log) + "|" + name + "\n" + steps);
         std::string error;
         REQUIRE(write_file_list(folder, error));
     }
@@ -97,6 +105,7 @@ struct Apps
     explicit Apps(const std::string &new_steps)
     {
         std::string error;
+        fs::create_directories(marks_in(temp.path));
         REQUIRE(prepare_state_folder(state, error));
         make(app, "old", "");
         make(fresh, "new", new_steps);
@@ -115,13 +124,13 @@ struct Apps
         std::string  error;
         REQUIRE(parent.start({ ONSLICER_TEST_APP, "--orphan", seconds, path_to_utf8(temp.path / "pid") }, error));
         REQUIRE(parent.wait(10.) == 0);
-        return std::stol(read_file(temp.path / "pid"));
+        return quits = std::stol(read_file(temp.path / "pid"));
     }
-    int run()
+    int run(const char *program = ONSLICER_HELPER)
     {
-        ChildProcess helper;
-        std::string  error;
-        REQUIRE(helper.start(to_arguments(ONSLICER_HELPER, plan), error, path_to_utf8(state)));
+        Helper      helper;
+        std::string error;
+        REQUIRE(helper.start(to_arguments(program, plan), error, path_to_utf8(state)));
         const auto code = helper.wait(30.);
         REQUIRE(code);
         return *code;
@@ -484,8 +493,8 @@ TEST_CASE("The old version was opened again and says that it is up: the new one 
     Apps apps("sleep|0.5\nexit|3\n");
     apps.plan.pid = apps.quitting("1");
     // What the old version does when somebody opens it now, and once more while the new one starts.
-    ChildProcess helper, again;
-    std::string  error;
+    Helper      helper;
+    std::string error;
     REQUIRE(helper.start(to_arguments(ONSLICER_HELPER, apps.plan), error, path_to_utf8(apps.state)));
     sleep_seconds(0.4);
     report_started(apps.app, 1);
@@ -510,6 +519,7 @@ TEST_CASE("Nothing is exchanged while another window is open", "[update][swap][h
     CHECK(apps.installed() == "old");
     CHECK(apps.starts("").empty());
     CHECK(report_started(apps.app, 1) == "another window of the app was open");
+    REQUIRE(wait_until_running(apps.temp.path));
     window.kill();
     CHECK(window.wait(5.));
 }
@@ -527,6 +537,7 @@ TEST_CASE("A program that the app left running does not get exchanged, and the a
     CHECK(apps.installed() == "old");
     CHECK(apps.starts("old argument\n") == "old argument\n");
     CHECK(report_started(apps.app, 1).find("still running") != std::string::npos);
+    REQUIRE(wait_until_running(apps.temp.path));
     left.kill();
     CHECK(left.wait(5.));
 }
@@ -561,8 +572,8 @@ TEST_CASE("A slow new version is left alone while it runs", "[update][swap][help
 {
     Apps apps("sleep|3\n");
     apps.plan.pid = apps.quitting("0.1");
-    ChildProcess helper;
-    std::string  error;
+    Helper      helper;
+    std::string error;
     REQUIRE(helper.start(to_arguments(ONSLICER_HELPER, apps.plan), error, path_to_utf8(apps.state)));
     CHECK(apps.starts("new argument\n") == "new argument\n");
     sleep_seconds(1.);
@@ -603,6 +614,156 @@ TEST_CASE("A new version that is gone leaves the old one", "[update][swap][helpe
     CHECK(apps.starts("old argument\n") == "old argument\n");
 }
 
+namespace {
+
+struct Unexpected {}; // no std::exception
+
+// Something unexpected happens at step number `at`, and with `on` at every step after it, also while the helper cleans up.
+struct Trouble
+{
+    int  at;
+    bool on;
+    int  steps{ 0 }, renames_after{ 0 };
+    bool app_was_there{ true }, stuck{ false };
+    double until{ now() + 60. };
+
+    bool happened() const { return steps >= at; }
+    void step(const Apps &apps)
+    {
+        ++steps;
+        // run_swap() waits for the new version as long as it runs. One that never got going would hold the test forever.
+        if (now() > until && !stuck) {
+            stuck = true;
+            end_programs_in(apps.temp.path);
+        }
+        if (steps < at || (steps > at && !on)) return;
+        // What comes next can move the folder of a program that was just started.
+        if (!wait_until_running(apps.temp.path)) stuck = true;
+        if (steps == at) app_was_there = fs::exists(apps.app);
+        if (at % 2 == 0) throw std::runtime_error("trouble");
+        throw Unexpected();
+    }
+};
+
+// Every file of its list, and no other one.
+std::string complete_app(const fs::path &folder)
+{
+    std::vector<std::string> extra, missing;
+    std::string              error;
+    if (!compare_with_list(folder, extra, missing, error) || !extra.empty() || !missing.empty()) return {};
+    return read_file(folder / "who");
+}
+
+// What has to be true after it, whatever the step was.
+void check_after_trouble(Apps &apps, const Trouble &trouble)
+{
+    const std::string note = read_file(apps.note), result = apps.result();
+    INFO("step " << trouble.at << (trouble.on ? " and all after it" : "") << "\nresult: " << result << "\nnote: " << note << "\nlog:\n" << read_file(apps.state / LOG_FILE));
+    // Nothing got lost: there are still two complete apps.
+    std::vector<std::string> found;
+    for (const fs::path &folder : { apps.app, apps.fresh, apps.aside })
+        if (fs::exists(folder)) found.push_back(complete_app(folder));
+    std::sort(found.begin(), found.end());
+    CHECK(found == std::vector<std::string>{ "new", "old" });
+    CHECK(result.rfind("failed: ", 0) == 0);
+    if (fs::exists(apps.app)) {
+        CHECK_FALSE(fs::exists(apps.note));
+        // A new version that does not start cannot tell anything itself. The message says where the other one is.
+        if (complete_app(apps.app) == "new" && read_file(apps.state / LOG_FILE).find("before it was up") != std::string::npos) {
+            REQUIRE(apps.told.size() == 1);
+            const fs::path other = fs::exists(apps.fresh) ? apps.fresh : apps.aside;
+            CHECK(complete_app(other) == "old");
+            CHECK(apps.told[0].find(path_to_utf8(other) + "\n") != std::string::npos);
+        }
+    } else {
+        // The user does what the text says.
+        const fs::path named = fs::exists(apps.aside) && note.find(path_to_utf8(apps.aside) + "\n") != std::string::npos ? apps.aside : apps.fresh;
+        CHECK(note.find(path_to_utf8(named) + "\n") != std::string::npos);
+        CHECK(note.find(complete_app(named) == (apps.plan.way_back ? "new" : "old") ? "Your version from before" : "The newer version") != std::string::npos);
+        CHECK(note.find("rename it to \"App\"") != std::string::npos);
+        REQUIRE(fs::exists(named));
+        fs::rename(named, apps.app);
+        CHECK_FALSE(complete_app(apps.app).empty());
+        CHECK(apps.told.size() == 1);
+    }
+}
+
+} // namespace
+
+TEST_CASE("Something unexpected at any step of the exchange leaves an app in its place, or the text beside it", "[update][swap][trouble]")
+{
+    const bool plain    = GENERATE(false, true); // three renames also on macOS
+    const bool on       = GENERATE(false, true);
+    const bool way_back = GENERATE(false, true);
+    const bool comes_up = GENERATE(true, false);
+    const bool locked   = GENERATE(false, true); // after the first of the three renames nothing can be moved
+    if (locked && !plain) return;
+    CAPTURE(plain, on, way_back, comes_up, locked);
+    // Of a process that has ended.
+    long ended = 0;
+    int  at    = 1;
+    for (;; ++at) {
+        Apps apps("");
+        // With `way_back` "new" is the version from before, and "old" the newer one.
+        if (comes_up) apps.make(apps.fresh, "new", apps.up(2));
+        if (!ended) {
+            ended = apps.quitting("0");
+            for (int i = 0; i < 200 && process_is_running(ended); ++i) sleep_seconds(0.05);
+            REQUIRE_FALSE(process_is_running(ended));
+        }
+        Trouble trouble{ at, on };
+        apps.plan.pid          = ended;
+        apps.plan.way_back     = way_back;
+        apps.plan.lock_timeout = 0.;
+        apps.plan.step         = [&] { trouble.step(apps); };
+        if (plain)
+            apps.plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
+                if (trouble.happened()) ++trouble.renames_after;
+                trouble.step(apps);
+                if (locked && !fs::exists(apps.app)) ec = std::make_error_code(std::errc::permission_denied);
+                else fs::rename(from, to, ec);
+                trouble.step(apps);
+            };
+        bool done = false;
+        try {
+            done = run_swap(apps.plan);
+        } catch (...) {
+            FAIL("it left the exchange at step " << at << ", app " << (fs::exists(apps.app) ? "there" : "not there") << ", result \"" << apps.result() << "\"");
+        }
+        CHECK_FALSE(trouble.stuck);
+        if (!trouble.happened()) {
+            CHECK(done == (comes_up && !locked));
+            break;
+        }
+        // Not in the last rename, which only gives the other version its usual name: the exchange is done by then and goes on.
+        if (read_file(apps.state / LOG_FILE).find("unexpected error") == std::string::npos) {
+            CHECK(plain);
+            CHECK(apps.installed() == (comes_up ? "new" : "old"));
+            CHECK(done == comes_up);
+            continue;
+        }
+        CHECK_FALSE(done);
+        CHECK((fs::exists(apps.app) || on || locked)); // else it can be put back
+        check_after_trouble(apps, trouble);
+        // Not another exchange: at most the one move that puts an app back.
+        if (plain && !on && !locked) CHECK(trouble.renames_after <= (trouble.app_was_there ? 0 : 1));
+    }
+    CHECK(at >= 8); // all steps were tried
+}
+
+// helper.cpp as it is, with trouble in run_swap(): see test_helper.cpp.
+TEST_CASE("The helper ends with its code when something unexpected happens", "[update][swap][helper][trouble]")
+{
+    const std::string where = GENERATE(as<std::string>{}, "1", "2", "9", "outside");
+    CAPTURE(where);
+    Apps apps("exit|3\n");
+    apps.plan.pid = apps.quitting("0");
+    write_file(apps.state / "trouble", where);
+    CHECK(apps.run(ONSLICER_TEST_HELPER) == 1);
+    CHECK_FALSE(complete_app(apps.app).empty());
+    if (where != "outside") CHECK(apps.result().rfind("failed: ", 0) == 0);
+}
+
 TEST_CASE("Other processes of a program are found", "[update][swap]")
 {
     Apps         apps("");
@@ -613,6 +774,7 @@ TEST_CASE("Other processes of a program are found", "[update][swap]")
     CHECK(other_processes_of(program) == std::vector<long>{ sleeper.pid() });
     CHECK(processes_in(path_to_utf8(apps.app)) == std::vector<long>{ sleeper.pid() });
     CHECK(processes_in(path_to_utf8(apps.temp.path / "Ap")).empty());
+    REQUIRE(wait_until_running(apps.temp.path));
     sleeper.kill();
     CHECK(sleeper.wait(5.));
     CHECK(other_processes_of(program).empty());

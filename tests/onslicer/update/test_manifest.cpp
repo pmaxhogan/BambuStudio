@@ -93,6 +93,57 @@ TEST_CASE("A manifest that is wrong gives an error and no offer", "[update][mani
     }
 }
 
+TEST_CASE("A manifest that is too deep, too long or no JSON is refused", "[update][manifest]")
+{
+    const auto  nested = [](size_t levels) { std::string text = good().dump(); text.pop_back(); return text + ",\"new\":" + std::string(levels, '[') + std::string(levels, ']') + "}"; };
+    const auto  refuse = [](const std::string &text) {
+        INFO(text.substr(0, 60) << " (" << text.size() << " bytes)");
+        const CheckResult r = read_manifest(text, FEED, 11, "macos-arm64", "27.2");
+        CHECK_FALSE(r.release);
+        CHECK(r.error == "the release information cannot be read");
+    };
+    const std::string text = good().dump();
+    refuse(nested(100000));
+    refuse(nested(100));
+    refuse(text + std::string(256 * 1024, ' '));
+    for (const size_t cut : { size_t(0), size_t(1), text.size() / 2, text.size() - 1 }) refuse(text.substr(0, cut));
+    refuse("<html>Not Found</html>");
+    refuse("[]");
+    refuse("12");
+    // Room for something new in a later release.
+    CHECK(read_manifest(nested(20), FEED, 11, "macos-arm64", "27.2").release);
+}
+
+TEST_CASE("A manifest with the wrong kind of value never gives an offer that cannot be used", "[update][manifest]")
+{
+    const json wrong[] = { 7, -1, 1.5, true, nullptr, "text", json::array({ 1 }), { { "a", 1 } } };
+    for (const char *key : { "schema", "version", "build", "tag", "published_at", "notes", "notes_url", "min_os", "assets" })
+        for (const json &value : wrong) {
+            json j = good();
+            j[key] = value;
+            INFO(key << ": " << value.dump());
+            const CheckResult r = read(j);
+            if (r.release) { // only what is no more than text for the user
+                CHECK(r.release->build == 12);
+                CHECK(r.release->version == (std::string(key) == "version" ? "text" : "02.09.02.65"));
+                CHECK(r.release->package_url == BASE + "t/a.zip");
+            }
+        }
+    for (const char *key : { "url", "size", "sha256" })
+        for (const json &value : wrong) {
+            json j = good();
+            j["assets"]["macos-arm64"][key] = value;
+            INFO(key << ": " << value.dump());
+            CHECK((!read(j).release || (std::string(key) == "size" && value == 7)));
+        }
+    for (const json &value : wrong) {
+        json j = good();
+        j["assets"]["macos-arm64"] = value;
+        INFO(value.dump());
+        CHECK_FALSE(read(j).release);
+    }
+}
+
 TEST_CASE("Only https in a release build, and a computer has a key and a version", "[update][manifest]")
 {
     CHECK(release_feed().manifest_url.rfind("https://github.com/pmaxhogan/BambuStudio/", 0) == 0);

@@ -7,11 +7,13 @@
 
 #include "Swap.hpp"
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <optional>
 #include <string>
+#include <thread>
 
 namespace Slic3r { namespace Onslicer {
 
@@ -55,6 +57,8 @@ using Progress = std::function<bool(uint64_t done, uint64_t total)>;
 CheckResult read_manifest(const std::string &json, const Feed &feed, int current_build, const std::string &platform, const std::string &os);
 
 CheckResult check(const Feed &feed, int current_build, const Progress &progress = {});
+// For a thread: what goes wrong in `work` becomes the error of the result.
+CheckResult guarded_check(const std::function<CheckResult()> &work);
 
 // Up to `limit` bytes.
 bool fetch_text(const Feed &feed, const std::string &url, size_t limit, std::string &out, std::string &error, const Progress &progress = {}, long *http_status = nullptr);
@@ -76,12 +80,12 @@ std::filesystem::path state_folder(const std::filesystem::path &installed);
 bool prepare_state_folder(const std::filesystem::path &state, std::string &error);
 void remove_state_folder(const std::filesystem::path &state);
 // Another copy of the app next to this one has the same folder for updates. Its name in the folder is written down, and all
-// others leave the folder alone.
-void claim_state_folder(const std::filesystem::path &installed);
+// others leave the folder alone. False when that did not work: then the name is what it was.
+bool claim_state_folder(const std::filesystem::path &installed);
 // The name of the other copy that uses the folder. Empty when this copy may use it.
 std::string other_owner(const std::filesystem::path &installed);
 
-// Unpacks the package into state/new and returns the app folder in it.
+// Unpacks the package into "new" in this folder and returns the app folder in it.
 std::optional<std::filesystem::path> unpack(const std::filesystem::path &package, const std::filesystem::path &state, std::string &error);
 
 // Runs the unpacked app with --help: it is complete and this system lets it start.
@@ -95,8 +99,41 @@ bool has_build(const std::filesystem::path &app, int build, std::string &error);
 // and macOS could refuse to run it on its own.
 bool copy_helper(const std::filesystem::path &from, const std::filesystem::path &to, std::string &error);
 
-// Everything between the click and the restart. The plan is ready for start_helper().
+// Everything between the click and the end of the app. The version from before is still there after it: use_update()
+// comes before start_helper().
 std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release, const std::filesystem::path &installed, const Progress &progress, std::string &error);
+
+// For an update that is not used after all. The version from before stays, when there is one.
+void drop_update(const std::filesystem::path &installed, const std::filesystem::path &state);
+// The prepared version takes the place of the one from before, which cannot be offered any more. When that does not work,
+// everything is as it was. Does nothing for a way back.
+bool use_update(SwapPlan &plan, std::string &error);
+
+// prepare_update() on a thread of its own, for a window that shows the progress. Always waits for the end of the thread.
+class BackgroundUpdate
+{
+public:
+    using Prepare = std::function<std::optional<SwapPlan>(const Progress &progress, std::string &error)>;
+    explicit BackgroundUpdate(Prepare prepare);
+    // Stops the work, and removes what it made when nobody took it.
+    ~BackgroundUpdate();
+    BackgroundUpdate(const BackgroundUpdate &) = delete;
+    BackgroundUpdate &operator=(const BackgroundUpdate &) = delete;
+
+    uint64_t bytes() const { return m_bytes; }
+    bool     done() const { return m_done; }
+    void     stop() { m_stopped = true; }
+    bool     stopped() const { return m_stopped; }
+    // Waits for the end. Nothing after stop(), or with a reason in `error`.
+    std::optional<SwapPlan> take(std::string &error);
+
+private:
+    std::atomic<uint64_t>   m_bytes{0};
+    std::atomic<bool>       m_stopped{false}, m_done{false};
+    std::optional<SwapPlan> m_plan;
+    std::string             m_error;
+    std::thread             m_thread;
+};
 
 // How the new and the old app are started. They may have different names.
 void set_launch(SwapPlan &plan, const std::vector<std::string> &app_arguments);
@@ -104,24 +141,36 @@ void set_launch(SwapPlan &plan, const std::vector<std::string> &app_arguments);
 // Last action before the app quits. `app_arguments` are for the new app.
 bool start_helper(SwapPlan plan, const std::vector<std::string> &app_arguments, std::string &error);
 
-// The update is not done after all. report_started() of the next start returns the reason.
-void give_up(const SwapPlan &plan, const std::string &reason);
+// The update is not done after all. report_started() of the next start returns the reason. False when it was not written.
+bool give_up(const SwapPlan &plan, const std::string &reason);
 
-// At start: tells a waiting helper that this build is up. Returns the reason when the last update failed, once. Leaves the
-// folder, because the helper may still run and the old version may still be needed.
-std::string report_started(const std::filesystem::path &installed, int own_build);
+// When the app quits for an update. start() starts the helper and returns nothing, or a reason why it did not. That reason,
+// or UPDATE_NOT_STARTED when something unexpected happens, is told at the next start. True when the helper runs.
+extern const char *const UPDATE_NOT_STARTED;
+bool leave_to_helper(const SwapPlan &plan, const std::function<std::string()> &start);
+
+// Tells a waiting helper that this build is up. False when it could not be told. Removes the text beside the app that says
+// where its versions are. Leaves the reason of a failed update for report_started().
+bool tell_helper(const std::filesystem::path &installed, int own_build);
+// At start: does the same, and returns the reason when the last update failed, once. Leaves the folder, because the helper
+// may still run and the old version may still be needed. `said` is what tell_helper() returns: when it is false, the helper
+// would take this version back, so try again.
+std::string report_started(const std::filesystem::path &installed, int own_build, bool *said = nullptr);
+// Does the folder show that there was an update? Not when one was only prepared.
+bool was_updated(const std::filesystem::path &installed, int own_build);
 // For the user, with that reason. It names the build that runs: which one that is does not follow from the failure.
 std::string failure_message(int own_build, const std::string &reason);
 
-// After an update the version before it is kept until the new one has lasted (90 seconds) in two sessions.
-void remember_previous(const std::filesystem::path &installed, int build);
+// After an update the version before it is kept until the new one has lasted (90 seconds) in two sessions. False when that
+// was not written. Then the last count is still there.
+bool remember_previous(const std::filesystem::path &installed, int build);
 // At start. The number of the build before, when it is time to offer the way back: two starts ended before they had
 // lasted. Else 0.
 int  session_started(const std::filesystem::path &installed, int own_build);
 // The user quit before the session had lasted, or wants to keep this version: that start does not count.
 void session_ended(const std::filesystem::path &installed, int own_build);
-// True when the folder with the old version can go.
-bool session_lasted(const std::filesystem::path &installed, int own_build);
+// True when the folder with the old version can go. `counted` becomes false when the session could not be counted: try again.
+bool session_lasted(const std::filesystem::path &installed, int own_build, bool *counted = nullptr);
 // Nothing when there is no version to go back to. The helper has to be copied, see prepare_way_back().
 std::optional<SwapPlan> plan_to_go_back(const std::filesystem::path &installed, int own_build);
 std::optional<SwapPlan> prepare_way_back(const std::filesystem::path &installed, int own_build, std::string &error);

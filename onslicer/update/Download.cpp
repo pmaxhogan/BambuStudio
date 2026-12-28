@@ -4,6 +4,7 @@
 #include <curl/curl.h>
 #include <openssl/evp.h>
 
+#include <exception>
 #include <fstream>
 #include <memory>
 #include <mutex>
@@ -21,13 +22,18 @@ struct Transfer
     uint64_t                                  total{0}; // for the progress
     bool                                      refused{false};
     long                                      status{0};
+    std::exception_ptr                        thrown; // by on_data() or on_progress(). It must not run through curl.
 };
 
 size_t on_data(char *data, size_t size, size_t count, void *user)
 {
     Transfer &t = *static_cast<Transfer *>(user);
-    if (t.sink(data, size * count))
-        return size * count;
+    try {
+        if (t.sink(data, size * count))
+            return size * count;
+    } catch (...) {
+        t.thrown = std::current_exception();
+    }
     t.refused = true;
     return 0;
 }
@@ -35,7 +41,12 @@ size_t on_data(char *data, size_t size, size_t count, void *user)
 int on_progress(void *user, curl_off_t, curl_off_t now, curl_off_t, curl_off_t)
 {
     Transfer &t = *static_cast<Transfer *>(user);
-    return t.progress && !t.progress(uint64_t(now), t.total) ? 1 : 0;
+    try {
+        return t.progress && !t.progress(uint64_t(now), t.total) ? 1 : 0;
+    } catch (...) {
+        t.thrown = std::current_exception();
+        return 1;
+    }
 }
 
 bool transfer(const Feed &feed, const std::string &url, uint64_t limit, Transfer &t, std::string &error)
@@ -77,6 +88,7 @@ bool transfer(const Feed &feed, const std::string &url, uint64_t limit, Transfer
 #endif
     const CURLcode code = curl_easy_perform(curl.get());
     curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &t.status);
+    if (t.thrown) std::rethrow_exception(t.thrown);
     if (code == CURLE_OK)
         return true;
     if (code == CURLE_ABORTED_BY_CALLBACK)
