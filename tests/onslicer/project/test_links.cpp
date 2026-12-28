@@ -213,6 +213,25 @@ TEST_CASE("The names in a link and in a record of cuts have a limit", "[onslicer
     CHECK(parse_cut_record(record("a.stl", longest)).readable);
     const std::string object = "the name of an object in the record of the cuts is too long (1025, the limit is 1024)";
     CHECK_THROWS_WITH(parse_cut_record(record("a.stl", longer)), Catch::Contains(object));
+    const auto with_uuid = [&record](const std::string &uuid) {
+        Slic3r::Recut::Journal journal        = *Slic3r::Recut::from_json(record("a.stl"));
+        journal.ops.back().outputs.back().guid = uuid;
+        return Slic3r::Recut::to_json(journal);
+    };
+    CHECK(parse_cut_record(with_uuid(longest)).file_of_guid.count(longest) == 1);
+    const std::string uuid = "the uuid of a part in the record of the cuts is too long (1025, the limit is 1024)";
+    CHECK_THROWS_WITH(parse_cut_record(with_uuid(longer)), Catch::Contains(uuid));
+    // Those of all cuts count.
+    const auto with_connectors = [&record](size_t count) {
+        Slic3r::Recut::Journal journal = *Slic3r::Recut::from_json(record("a.stl"));
+        journal.ops.push_back(journal.ops.back());
+        journal.ops.front().connectors.resize(6000);
+        journal.ops.back().connectors.resize(count - 6000);
+        return Slic3r::Recut::to_json(journal);
+    };
+    CHECK(parse_cut_record(with_connectors(10000)).readable);
+    const std::string connectors = "the record of the cuts has too many connectors (10001, the limit is 10000)";
+    CHECK_THROWS_WITH(parse_cut_record(with_connectors(10001)), Catch::Contains(connectors));
 
     // Nothing is written then.
     const Folder      folder;
@@ -220,7 +239,7 @@ TEST_CASE("The names in a link and in a record of cuts have a limit", "[onslicer
     ZipChanges        named;
     named.add["Auxiliaries/Onshape/link.json"] = link(longer, "a.stl", "");
     rewrite_zip(ZipReader(sample), folder.file("named.3mf"), named);
-    for (const auto &[name, text] : { std::pair("cut.3mf", record(longer)), std::pair("half.3mf", record("a.stl", longer)) }) {
+    for (const auto &[name, text] : { std::pair("cut.3mf", record(longer)), std::pair("half.3mf", record("a.stl", longer)), std::pair("uuid.3mf", with_uuid(longer)), std::pair("many.3mf", with_connectors(10001)) }) {
         ZipChanges  cut;
         std::string root = ZipReader(sample).read("3D/3dmodel.model");
         root.insert(root.find("<resources>"), "<metadata name=\"OnslicerRecut\">" + boost::algorithm::replace_all_copy(text, "\"", "&quot;") + "</metadata>");
@@ -228,8 +247,9 @@ TEST_CASE("The names in a link and in a record of cuts have a limit", "[onslicer
         rewrite_zip(ZipReader(sample), folder.file(name), cut);
     }
     // The others do not read it, or do without it.
-    const std::map<std::string, std::string> refused{ { "update named", id }, { "update cut", file }, { "inspect cut", file }, { "update half", object }, { "inspect half", object } };
-    for (const std::string which : { "named", "cut", "half" }) {
+    const std::map<std::string, std::string> refused{ { "update named", id }, { "update cut", file }, { "inspect cut", file }, { "update half", object }, { "inspect half", object },
+                                                              { "update uuid", uuid }, { "inspect uuid", uuid }, { "update many", connectors }, { "inspect many", connectors } };
+    for (const std::string which : { "named", "cut", "half", "uuid", "many" }) {
         const std::string project = folder.file(which + ".3mf"), hash = sha256(read_file(project)), made = folder.file("new of " + which + ".3mf");
         for (const std::vector<std::string> &args : { std::vector<std::string>{ "inspect", project }, { "update", project, "--add", mesh }, { "create", made, "--template", project, "--mesh", mesh }, { "strip", project, "--dry-run" } }) {
             const Run  result = run(args, folder);

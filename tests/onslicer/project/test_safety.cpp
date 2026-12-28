@@ -510,13 +510,15 @@ TEST_CASE("What a project multiplies has limits", "[onslicer][safety]")
         }
         CHECK(sha256(read_file(path)) == hash);
     }
-    SECTION("the name of a part")
+    SECTION("the name and the uuid of a part")
     {
+        const bool uuid  = GENERATE(false, true);
         const auto named = [&](const std::string &name) {
-            return with(object(9001, part, 1), item(9001), "<object id=\"9001\"><part id=\"1\" subtype=\"normal_part\"><metadata key=\"name\" value=\"" + name + "\"/></part></object>");
+            return with(object(9001, part, 1), item(9001), "<object id=\"9001\"><part id=\"1\" subtype=\"normal_part\"" + (uuid ? " uuid=\"" + name + "\"/>" : "><metadata key=\"name\" value=\"" + name + "\"/></part>") + "</object>");
         };
-        CHECK(Project(named(std::string(1024, 'x'))).objects().back().parts.front().name.size() == 1024);
-        const std::string message = "the name of a part is too long (1025, the limit is 1024): " + config;
+        const Part longest = Project(named(std::string(1024, 'x'))).objects().back().parts.front();
+        CHECK((uuid ? longest.uuid : longest.name).size() == 1024);
+        const std::string message = std::string("the ") + (uuid ? "uuid" : "name") + " of a part is too long (1025, the limit is 1024): " + config;
         const std::string path = named(std::string(1025, 'x')), hash = sha256(read_file(path)), mesh = folder.stl("new.stl", block({ 0, 0, 0 }, { 10, 10, 10 }));
         CHECK_THROWS_WITH(Project(path), Catch::Contains(message));
         for (const std::vector<std::string> &args : { std::vector<std::string>{ "inspect", path }, { "strip", path }, { "update", path, "--add", mesh }, { "create", folder.file("new.3mf"), "--template", path, "--mesh", mesh } }) {

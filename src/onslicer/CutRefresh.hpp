@@ -7,9 +7,12 @@
 #include "libslic3r/onslicer/Recut.hpp"
 
 #include <map>
+#include <memory>
 #include <set>
 
 namespace Onslicer {
+
+class LoadedProject;
 
 // What a project says about its cuts: which part, by guid, was cut from which mesh file. A file has the name that
 // was used when the cut was recorded, for example a file name or a link id.
@@ -62,7 +65,8 @@ struct SplitSearch
 };
 // The project as the loader of the app sees it. It is as before afterwards.
 SplitSearch find_split(Slic3r::Model &model, const UnrecordedSplit &split, const Policy &policy);
-void        check_same_order(const Slic3r::Model &model, const Project &project); // throws
+// For a call that changes parts. Throws when Project has other parts, or when a name is too long.
+std::unique_ptr<LoadedProject> load_checked(const std::string &path, const Project &project);
 
 // The answer to the question how an old cut is to be read.
 struct ChosenReading

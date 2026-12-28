@@ -867,6 +867,19 @@ TEST_CASE("Selecting parts, extra data and sliced results", "[onslicer][update]"
     links.extras.link_data   = "{}";
     links.extras.auxiliaries = { { "../x", "y" } };
     CHECK_THROWS_AS(update(project, links), Error);
+    // These two would get past their limits.
+    for (const std::string name : { "Onshape/link.json", "onshape/LINK.json" }) {
+        links.extras.auxiliaries = { { name, "{}" } };
+        CHECK_THROWS_WITH(update(project, links), Catch::Contains("the link data can only be given with --link-data: " + name));
+    }
+    // On a disk these can be the same file.
+    for (const std::string name : { "./Onshape/link.json", "Onshape//link.json", "Onshape/./link.json", "Onshape./link.json", "Onshape/link.json.", "Onshape /link.json", "Onshape/link.json " }) {
+        links.extras.auxiliaries = { { name, "{}" } };
+        CHECK_THROWS_WITH(update(project, links), Catch::Contains("this is no name for an auxiliary file: " + name));
+    }
+    links.extras.auxiliaries.clear();
+    links.extras.metadata = { { "OnslicerRecut", "{}" } };
+    CHECK_THROWS_WITH(update(project, links), Catch::Contains("the record of the cuts cannot be given: OnslicerRecut"));
 }
 
 TEST_CASE("Backups are kept up to a number and links stay links", "[onslicer][update]")

@@ -24,6 +24,37 @@ static std::string file_of(const Recut::Journal &journal, int op, int output)
 
 CutRecord read_cut_record(const Project &project) { return parse_cut_record(project.metadata(RecordName)); }
 
+// In real projects a cut has up to 6. Each one can give a finding, with the names of its part and its objects.
+constexpr size_t MaxConnectors = 10000;
+
+static void check_record(const Recut::Journal &journal)
+{
+    for (const Recut::Solid &solid : journal.solids)
+        check_name(solid.file, "the name of a mesh file in the record of the cuts"); // each piece gets a copy of it
+    size_t connectors = 0;
+    for (const Recut::Op &op : journal.ops) {
+        connectors += op.connectors.size();
+        for (const Recut::Output &output : op.outputs) {
+            check_name(output.object_name, "the name of an object in the record of the cuts"); // each finding about a connector has it
+            check_name(output.guid, "the uuid of a part in the record of the cuts");           // a piece gets it
+        }
+    }
+    if (connectors > MaxConnectors)
+        throw Error("the record of the cuts has too many connectors (" + std::to_string(connectors) + ", the limit is " + std::to_string(MaxConnectors) + ")");
+}
+
+// The findings of the re-cut code take the names from here. Project has looked at the first row with a name only.
+static void check_names(const Model &model)
+{
+    for (const ModelObject *object : model.objects) {
+        check_name(object->name, "the name of an object");
+        for (const ModelVolume *volume : object->volumes) {
+            check_name(volume->name, "the name of a part");
+            check_name(volume->part_guid(), "the uuid of a part");
+        }
+    }
+}
+
 CutRecord parse_cut_record(const std::string &text)
 {
     CutRecord out;
@@ -34,19 +65,16 @@ CutRecord parse_cut_record(const std::string &text)
     if (!journal)
         return out;
     out.readable = true;
-    for (const Recut::Solid &solid : journal->solids) {
-        check_name(solid.file, "the name of a mesh file in the record of the cuts"); // each piece gets a copy of it
+    check_record(*journal);
+    for (const Recut::Solid &solid : journal->solids)
         if (!solid.file.empty())
             out.files.insert(solid.file);
-    }
     for (size_t op = 0; op < journal->ops.size(); ++op)
-        for (size_t i = 0; i < journal->ops[op].outputs.size(); ++i) {
-            check_name(journal->ops[op].outputs[i].object_name, "the name of an object in the record of the cuts"); // each finding about a connector has it
+        for (size_t i = 0; i < journal->ops[op].outputs.size(); ++i)
             if (const std::string &guid = journal->ops[op].outputs[i].guid; !guid.empty()) {
                 out.pieces.push_back({ guid, file_of(*journal, int(op), int(i)), int(op), int(i) });
                 out.file_of_guid[guid] = out.pieces.back().file;
             }
-        }
     return out;
 }
 
@@ -261,14 +289,18 @@ static Json report_of(const Recut::PieceSignals &s)
                  { "bodies_after", s.shells_new },      { "open_edges", s.open_edges_new } };
 }
 
-// The rest relies on both readers having the same parts in the same order.
-void check_same_order(const Model &model, const Project &project)
+// The rest relies on both readers having the same parts in the same order, and on names that are not too long.
+std::unique_ptr<LoadedProject> load_checked(const std::string &path, const Project &project)
 {
+    auto         out   = std::make_unique<LoadedProject>(path);
+    const Model &model = out->model;
     bool same = model.objects.size() == project.objects().size();
     for (size_t o = 0; same && o < model.objects.size(); ++o)
         same = model.objects[o]->volumes.size() == project.objects()[o].parts.size();
     if (!same)
         throw Error("the loader of the app finds other parts in this project");
+    check_names(model);
+    return out;
 }
 
 static Recut::SplitParts adopt(Recut::Recipe &recipe, Model &model, const UnrecordedSplit &split, const Policy &policy)
@@ -302,10 +334,9 @@ SplitSearch find_split(Model &model, const UnrecordedSplit &split, const Policy 
 CutRefresh refresh_cuts(const std::string &path, const Project &project, const std::vector<CutFile> &files, const std::vector<UnrecordedSplit> &splits, const std::vector<UnrecordedPiece> &unrecorded,
                         const CutAnswers &answers, const Policy &policy, Findings &findings)
 {
-    CutRefresh    out;
-    LoadedProject loaded(path);
-    Model        &model = loaded.model;
-    check_same_order(model, project);
+    CutRefresh                           out;
+    const std::unique_ptr<LoadedProject> loaded = load_checked(path, project);
+    Model                               &model  = loaded->model;
 
     Recut::Recipe recipe;
     if (Recut::load_recipe(model, recipe) == Recut::LoadStatus::Unreadable) {
@@ -313,6 +344,7 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
         out.refused = true;
         return out;
     }
+    check_record(recipe.journal);
     Recut::Options options = options_of(policy);
     options.same_part      = std::all_of(files.begin(), files.end(), [](const CutFile &file) { return file.certain; });
     for (const UnrecordedSplit &split : splits) {

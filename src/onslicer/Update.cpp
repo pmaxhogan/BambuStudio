@@ -30,18 +30,31 @@ namespace Onslicer {
 
 // ---- Extras ----------------------------------------------------------------------------------
 
+// On a disk "a/./b", "a//b" and, on Windows, "a./b" and "a /b" can be the same file as "a/b".
+static bool is_plain_path(const std::string &name)
+{
+    std::vector<std::string> folders;
+    boost::split(folders, name, [](char c) { return c == '/'; });
+    return std::none_of(folders.begin(), folders.end(), [](const std::string &s) { return s.empty() || s.back() == '.' || s.back() == ' '; });
+}
+
 void Extras::check() const
 {
     LinkData{ link_data }; // throws
     for (const auto &[name, content] : auxiliaries) {
-        if (name.empty() || name.front() == '/' || name.back() == '/' || name.find("..") != std::string::npos || name.find('\\') != std::string::npos)
+        if (!is_plain_path(name) || name.find("..") != std::string::npos || name.find('\\') != std::string::npos)
             throw Error("this is no name for an auxiliary file: " + name);
         if (content.empty())
             throw Error("the app drops empty auxiliary files: " + name);
+        if (boost::algorithm::iequals("Auxiliaries/" + name, LinkDataEntry))
+            throw Error("the link data can only be given with --link-data: " + name);
     }
-    for (const auto &[name, value] : metadata)
+    for (const auto &[name, value] : metadata) {
         if (name.empty())
             throw Error("a metadata name is empty");
+        if (name == Recut::MetadataKey)
+            throw Error("the record of the cuts cannot be given: " + name);
+    }
 }
 
 void Extras::add_to(ZipChanges &changes) const
@@ -675,10 +688,8 @@ private:
     // Which of these parts are bodies of the file, or cut from one, and which one is certain. For the others it keeps why not.
     std::set<PartAt> parts_from(const UnrecordedSplit &split)
     {
-        if (!m_loaded) {
-            m_loaded = std::make_unique<LoadedProject>(m_path);
-            check_same_order(m_loaded->model, m_project);
-        }
+        if (!m_loaded)
+            m_loaded = load_checked(m_path, m_project);
         // What another old file said before does not count any more.
         for (const PartAt &at : split.parts) {
             m_split_why.erase(at);

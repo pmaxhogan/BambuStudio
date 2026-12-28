@@ -269,6 +269,33 @@ TEST_CASE("A body that was split off never becomes the whole mesh", "[onslicer][
     CHECK(contents(project) == old);
 }
 
+TEST_CASE("A name that is too long is refused before the parts of a split are looked for", "[onslicer][splits]")
+{
+    // The old mesh does not fit, so nothing after that loads the project again.
+    const Folder      folder;
+    const std::string project = split_project(folder), text = Project(project).zip().read(Config);
+    UpdateOptions     options;
+    options.replacements = { { folder.stl("x.stl", both(large_body(), small_body(13))), {} } };
+    options.old_meshes   = { { folder.stl("x.stl", block({ 0, 0, 0 }, { 7, 8, 9 }), "old"), {} } };
+    const auto with_second_name = [&](size_t length) {
+        const std::string row = "<metadata key=\"name\" value=\"";
+        std::string       config = text;
+        size_t            at     = config.find(row, config.find("<object "));
+        REQUIRE(at != std::string::npos);
+        at = config.find("/>", at) + 2;
+        config.insert(at, row + std::string(length, 'x') + "\"/>");
+        ZipChanges changes;
+        changes.replace[Config] = config;
+        const std::string out = folder.file("twice.3mf");
+        rewrite_zip(ZipReader(project), out, changes);
+        return out;
+    };
+    const Json result = update(with_second_name(1024), options);
+    CHECK(result["status"] == "refused");
+    CHECK(codes(result) == std::vector<std::string>{ "split-part refuse", "split-part refuse" });
+    CHECK_THROWS_WITH(update(with_second_name(1025), options), Catch::Contains("the name of an object is too long (1025, the limit is 1024)"));
+}
+
 TEST_CASE("Whole parts beside bodies that were split off", "[onslicer][splits]")
 {
     const Folder folder;

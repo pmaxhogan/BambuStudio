@@ -316,6 +316,7 @@ void Project::read_config()
             part.name     = find_setting(part.settings, "name");
             limit(part.name.size(), MaxNameBytes, "the name of a part is too long", ModelSettingsEntry); // each finding about a connector next to it has it
             part.uuid     = part.config->value("uuid");
+            limit(part.uuid.size(), MaxNameBytes, "the uuid of a part is too long", ModelSettingsEntry); // each new part next to it has it in the output
             part.type     = part.config->value("subtype");
         }
         for (Part &part : object.parts)
