@@ -3,6 +3,8 @@
 
 #include "Centers.hpp"
 
+#include <map>
+#include <string_view>
 #include <vector>
 
 namespace Onslicer {
@@ -15,7 +17,21 @@ namespace Onslicer {
 bool has_source_file(const Part &part);
 
 // The name of the mesh file, when the name of the part looks like that. A trailing number alone is not enough.
-std::string split_parent(const Project &project, const Part &part);
+class SplitParents
+{
+public:
+    // Looks at the names of all parts once. The project has to stay as long as this.
+    explicit SplitParents(const Project &project);
+    std::string of(const Part &part) const;
+
+private:
+    struct Names
+    {
+        std::string_view first;
+        bool             several = false;
+    };
+    std::map<std::string_view, Names> m_brothers; // by the name without its number
+};
 
 // Which bodies of the file the stored mesh is, counted from 1 in the order of the app. Several when bodies are alike,
 // none when the file has only one body.

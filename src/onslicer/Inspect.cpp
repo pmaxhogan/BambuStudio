@@ -168,6 +168,7 @@ Json inspect(const std::string &path, const InspectOptions &options)
     out["cut_record"]    = cuts.present ? Json{ { "readable", cuts.readable }, { "files", cuts.files } } : Json();
 
     LinkCheck               link_check(project, links, options.mesh_tolerance);
+    const SplitParents      split_parents(project);
     std::map<MeshKey, Mesh> meshes;
     out["objects"] = Json::array();
     for (size_t position = 0; position < project.objects().size(); ++position) {
@@ -223,7 +224,7 @@ Json inspect(const std::string &path, const InspectOptions &options)
             source["link"]      = link < 0 ? Json() : Json(links.id(link));
             source["split_from"] = Json();
             if (source["computed_offset"].is_null() && part.type == "normal_part" && !has_source_file(part)) {
-                const std::string parent = split_parent(project, part);
+                const std::string parent = split_parents.of(part);
                 const auto        look   = [&](const SourceMesh &file, const std::string &from) {
                     const SplitBodies found = find_bodies(its, file, options.mesh_tolerance);
                     if (found.bodies.empty() || !source["split_from"].is_null())

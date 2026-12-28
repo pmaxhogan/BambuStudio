@@ -384,7 +384,7 @@ private:
             if (r.part.empty())
                 for (size_t o = 0; o < m_project.objects().size(); ++o)
                     for (size_t p = 0; p < object(o).parts.size(); ++p)
-                        if (boost::algorithm::iequals(split_parent(m_project, object(o).parts[p]), source.name) && !m_record.file_of_guid.count(object(o).parts[p].uuid)) {
+                        if (boost::algorithm::iequals(m_split_parents.of(object(o).parts[p]), source.name) && !m_record.file_of_guid.count(object(o).parts[p].uuid)) {
                             any_split = true;
                             if (select_split(r, o, p))
                                 ++found;
@@ -642,14 +642,16 @@ private:
     // Their link goes on to the new mesh file, so no later update has to be about them. The link keeps a note of them.
     void note_left_pieces()
     {
+        std::set<PartAt> changed;
+        for (const MeshChange &c : m_changes)
+            changed.insert(c.parts.begin(), c.parts.end());
         for (size_t o = 0; o < m_project.objects().size(); ++o)
             for (size_t p = 0; p < object(o).parts.size(); ++p) {
                 const Part &part = object(o).parts[p];
-                if (part.type != "normal_part" || m_record.file_of_guid.count(part.uuid) || is_selected_split(o, p) || m_links.is_left_out(part) ||
-                    std::any_of(m_changes.begin(), m_changes.end(), [&](const MeshChange &c) { return std::find(c.parts.begin(), c.parts.end(), PartAt(o, p)) != c.parts.end(); }))
+                if (part.type != "normal_part" || m_record.file_of_guid.count(part.uuid) || is_selected_split(o, p) || m_links.is_left_out(part) || changed.count({ o, p }))
                     continue;
                 const bool        is_left = m_split_left.count({ o, p }) > 0;
-                const std::string parent  = split_parent(m_project, part);
+                const std::string parent  = m_split_parents.of(part);
                 if (!is_left && parent.empty())
                     continue;
                 int link = m_links.find(part);
@@ -716,7 +718,7 @@ private:
             add_cut_file(m_split_pieces.at({ o, p }), r.mesh_file, is_certain(r));
             return true;
         }
-        const std::string parent = split_parent(m_project, part);
+        const std::string parent = m_split_parents.of(part);
         // Once it was looked at together with all others, a second look at what is left would know less.
         if (m_split_undecided.count({ o, p }) || part.type != "normal_part" || has_source_file(part) || (parent.empty() && is_piece(o, p)))
             return false;
@@ -724,14 +726,15 @@ private:
         if (link < 0 && !parent.empty())
             link = m_links.find_file(parent);
         UnrecordedSplit split{ link >= 0 ? m_links.id(link) : parent.empty() ? boost::filesystem::path(r.mesh_file).filename().string() : parent, {}, {} };
-        for (size_t i = 0; i < m_project.objects().size(); ++i)
-            for (size_t j = 0; j < object(i).parts.size(); ++j) {
-                const Part &other = object(i).parts[j];
-                if ((i == o && j == p) || (!parent.empty() && other.type == "normal_part" && split_parent(m_project, other) == parent && !m_record.file_of_guid.count(other.uuid) && !is_selected_split(i, j)))
-                    split.parts.push_back({ i, j });
-            }
         std::set<PartAt> found;
-        const auto      is_from = [&](const std::string &path) {
+        const auto       is_from = [&](const std::string &path) {
+            split.parts.clear(); // only a mesh file makes a look at all parts necessary
+            for (size_t i = 0; i < m_project.objects().size(); ++i)
+                for (size_t j = 0; j < object(i).parts.size(); ++j) {
+                    const Part &other = object(i).parts[j];
+                    if ((i == o && j == p) || (!parent.empty() && other.type == "normal_part" && m_split_parents.of(other) == parent && !m_record.file_of_guid.count(other.uuid) && !is_selected_split(i, j)))
+                        split.parts.push_back({ i, j });
+                }
             split.old_mesh = load_mesh_file(path).its;
             found          = parts_from(split);
             return found.count({ o, p }) > 0;
@@ -1076,7 +1079,7 @@ private:
         for (const SourceMesh &file : olds)
             if (!find_bodies(c.old_its, file, m_policy.mesh_tolerance).bodies.empty())
                 return true;
-        return !split_parent(m_project, part).empty();
+        return !m_split_parents.of(part).empty();
     }
 
     // Finds out where the old mesh was in its file, and from that how far the new one has to move.
@@ -1361,7 +1364,7 @@ private:
                 bool               used = std::any_of(m_record.files.begin(), m_record.files.end(), [&](const std::string &file) { return boost::algorithm::iequals(file, name) || (link >= 0 && file == m_links.id(link)); });
                 for (const Object &o : m_project.objects())
                     for (const Part &part : o.parts)
-                        used |= is_source_of(name, part) || boost::algorithm::iequals(split_parent(m_project, part), name) || (link >= 0 && m_links.find(part) == link);
+                        used |= is_source_of(name, part) || boost::algorithm::iequals(m_split_parents.of(part), name) || (link >= 0 && m_links.find(part) == link);
                 if (used)
                     throw Error("the project has a part from " + name + " already; copies are made in the app, and a new mesh for it goes in with --part");
             }
@@ -2220,6 +2223,7 @@ private:
     const Policy        &m_policy;
     const std::string    m_hash;
     const Project        m_project;
+    const SplitParents   m_split_parents{ m_project };
     Findings             m_findings;
     const CutRecord      m_record;
     LinkData             m_links; // of the caller, or else of the project

@@ -4,7 +4,6 @@
 
 #include <algorithm>
 #include <boost/algorithm/string/predicate.hpp>
-#include <string_view>
 
 using namespace Slic3r;
 
@@ -25,7 +24,19 @@ bool has_source_file(const Part &part)
     return source && !source->value.empty() && !boost::algorithm::iends_with(source->value, ".3mf");
 }
 
-std::string split_parent(const Project &project, const Part &part)
+SplitParents::SplitParents(const Project &project)
+{
+    for (const Object &object : project.objects())
+        for (const Part &part : object.parts) {
+            const std::string_view parent = without_number(part.name);
+            if (parent.empty() || has_source_file(part))
+                continue;
+            Names &names = m_brothers.emplace(parent, Names{ part.name }).first->second;
+            names.several |= names.first != part.name;
+        }
+}
+
+std::string SplitParents::of(const Part &part) const
 {
     const std::string_view parent = without_number(part.name);
     if (parent.empty() || part.type != "normal_part" || has_source_file(part))
@@ -38,11 +49,8 @@ std::string split_parent(const Project &project, const Part &part)
         if (boost::algorithm::iends_with(file, mesh))
             return std::string(file);
     // Other names need a brother.
-    for (const Object &object : project.objects())
-        for (const Part &other : object.parts)
-            if (&other != &part && other.name != part.name && !has_source_file(other) && without_number(other.name) == parent)
-                return std::string(parent);
-    return {};
+    const auto brothers = m_brothers.find(parent);
+    return brothers != m_brothers.end() && (brothers->second.several || brothers->second.first != part.name) ? std::string(parent) : std::string();
 }
 
 SplitBodies find_bodies(const indexed_triangle_set &stored, const SourceMesh &file, double tolerance)
