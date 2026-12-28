@@ -92,12 +92,18 @@ std::optional<std::filesystem::path> unpack(const std::filesystem::path &package
 bool starts(const std::filesystem::path &app, std::string &error);
 
 // Its helper has this build number. An installed version cannot be repaired by a later release, so a package with another
-// build inside than the manifest says is refused. Waits for the answer, at most so long.
-bool has_build(const std::filesystem::path &app, int build, std::string &error, double seconds = 60.);
+// build inside than the manifest says is refused.
+bool has_build(const std::filesystem::path &app, int build, std::string &error);
 
 // Copies the helper out of the app. Only the bytes: a copy with all attributes would keep the mark of a browser download,
 // and macOS could refuse to run it on its own.
 bool copy_helper(const std::filesystem::path &from, const std::filesystem::path &to, std::string &error);
+
+// For the way back: true only when the kept version itself says that it is not the build that the plan names. A copy of its
+// helper is asked, see above, and waited for up to 10 seconds. `reason`, for the log, says why there was no clear yes: without
+// an answer the way back goes on, and the helper brings the running version back when the kept one does not start.
+using AskBuild = std::function<std::optional<int>(const std::filesystem::path &program, int build, std::string &error)>; // the exit code
+bool is_another_build(const SwapPlan &kept, std::string &reason, const AskBuild &ask = {});
 
 // Everything between the click and the end of the app. The version from before is still there after it: use_update()
 // comes before start_helper().

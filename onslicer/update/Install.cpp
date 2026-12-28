@@ -369,16 +369,23 @@ bool starts(const fs::path &app, std::string &error)
     return false;
 }
 
-bool has_build(const fs::path &app, int build, std::string &error, double seconds)
+// The exit code of its answer, or nothing. `error` only when it did not start.
+static std::optional<int> ask_build(const fs::path &program, const fs::path &folder, int build, double seconds, std::string &error)
 {
     const NoErrorWindows quiet;
     ChildProcess         helper;
-    if (!helper.start({ path_to_utf8(helper_in(app)), "--is-build", std::to_string(build) }, error, path_to_utf8(app.parent_path()), true))
-        return false;
-    if (helper.wait(seconds).value_or(-1) == 0)
-        return true;
-    helper.kill();
-    error = "the package does not contain build " + std::to_string(build);
+    if (!helper.start({ path_to_utf8(program), "--is-build", std::to_string(build) }, error, path_to_utf8(folder), true))
+        return std::nullopt;
+    const std::optional<int> answer = helper.wait(seconds);
+    if (!answer) helper.kill();
+    return answer;
+}
+
+bool has_build(const fs::path &app, int build, std::string &error)
+{
+    std::string reason;
+    if (ask_build(helper_in(app), app.parent_path(), build, 60., reason).value_or(-1) == 0) return true;
+    error = reason.empty() ? "the package does not contain build " + std::to_string(build) : reason;
     return false;
 }
 
@@ -393,6 +400,23 @@ bool copy_helper(const fs::path &from, const fs::path &to, std::string &error)
     if (in && out && !ec) return true;
     error = "the update helper could not be copied";
     return false;
+}
+
+bool is_another_build(const SwapPlan &kept, std::string &reason, const AskBuild &ask)
+{
+    const fs::path     copy = kept.state / (std::string("asked-") + HELPER);
+    std::optional<int> answer;
+    reason.clear();
+    guarded("asking the kept version for its build", [&] {
+        if (!copy_helper(helper_in(kept.fresh), copy, reason)) return;
+        answer = ask ? ask(copy, kept.build, reason) : ask_build(copy, kept.state, kept.build, 10., reason);
+    });
+    std::error_code ec;
+    fs::remove(copy, ec);
+    if (answer && *answer == 0) return false;
+    if (answer) reason = "the answer was " + std::to_string(*answer);
+    else if (reason.empty()) reason = "no answer";
+    return answer && *answer == 1;
 }
 
 // Where the next version is made ready, so that the version from before stays in "new" until it is replaced.

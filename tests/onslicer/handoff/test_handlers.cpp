@@ -266,13 +266,15 @@ TEST_CASE("A build to skip that was not saved is logged, and told to the user wh
 TEST_CASE("The kept version is asked for its build before the app goes back to it", "[handoff][handlers]")
 {
     const std::string offer = body(read(UPDATE), "void offer_way_back(int before)");
-    const size_t      asked = offer.find("{ const wxBusyCursor wait; return has_build(kept->fresh, kept->build, reason, 10.); };\n        if (kept && !is_right_build()) {"); // the window waits for it
+    const size_t      asked = offer.find("[&] { const wxBusyCursor wait; return is_another_build(*kept, reason); };\n        if (kept && is_another()) {"); // the window waits for it
     REQUIRE(asked != std::string::npos);
     CHECK(offer.find("if (answer != wxID_YES) {") < asked);
     CHECK(offer.find("if (!only_window()) return;") < asked);
-    // With another answer, or none, there is no plan. That ends it with the message.
-    const size_t      refused = offer.find("            error = \"the kept version could not be checked\";\n        } else\n            m_plan = prepare_way_back(m_installed, build_number(), error);\n        if (!m_plan) {", asked);
-    CHECK(refused != std::string::npos);
+    // Only a clear No ends it, with the message. Without an answer it goes on, and the log says so.
+    const size_t      refused = offer.find("            error = \"the version that is kept is another build\";\n        } else {", asked);
+    REQUIRE(refused != std::string::npos);
+    CHECK(refused < offer.find("            m_plan = prepare_way_back(m_installed, build_number(), error);\n        }\n        if (!m_plan) {"));
+    CHECK(offer.find("            m_plan = prepare_way_back(m_installed, build_number(), error);\n        }\n        if (!m_plan) {") != std::string::npos);
     CHECK(places(offer, "m_plan = ").size() == 1);
 }
 

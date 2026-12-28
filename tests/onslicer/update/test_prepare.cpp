@@ -555,3 +555,52 @@ TEST_CASE("The next update first gives the version from before its place back", 
         CHECK(sleeper.wait(5.));
     }
 }
+
+TEST_CASE("The kept version is refused only when it says that it is another build", "[update][prepare]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", state = state_folder(app), kept = state / "new" / "App";
+    std::string    error, reason;
+    REQUIRE(prepare_state_folder(state, error));
+    write_file(kept / HELPER_PLACE, "the program of the kept version");
+    REQUIRE(remember_previous(app, 10));
+    const std::optional<SwapPlan> plan = plan_to_go_back(app, 11);
+    REQUIRE(plan);
+    std::optional<int> answer;
+    fs::path           asked;
+    const auto         ask = [&](const fs::path &program, int build, std::string &) {
+        CHECK(build == 10);
+        CHECK(read_file(program) == "the program of the kept version");
+        asked = program;
+        return answer;
+    };
+    SECTION("yes") { answer = 0; CHECK_FALSE(is_another_build(*plan, reason, ask)); CHECK(reason.empty()); }
+    SECTION("a clear no") { answer = 1; CHECK(is_another_build(*plan, reason, ask)); CHECK_FALSE(reason.empty()); }
+    SECTION("an old program that does not know the question") { answer = 2; CHECK_FALSE(is_another_build(*plan, reason, ask)); CHECK_FALSE(reason.empty()); }
+    SECTION("no answer") { CHECK_FALSE(is_another_build(*plan, reason, ask)); CHECK_FALSE(reason.empty()); }
+    SECTION("something unexpected")
+    {
+        CHECK_FALSE(is_another_build(*plan, reason, [&](const fs::path &program, int, std::string &) -> std::optional<int> { asked = program; throw std::runtime_error("x"); }));
+        CHECK_FALSE(reason.empty());
+    }
+    // Not the program inside the app: it can carry the mark of a browser download. And not under the name of the real helper.
+    CHECK(asked.parent_path() == state);
+    CHECK(asked.filename() != fs::path(HELPER_PLACE).filename());
+    CHECK_FALSE(fs::exists(asked));
+    CHECK(files_in(state / "new") == 1);
+}
+
+TEST_CASE("Without its program the kept version cannot be asked, and is not refused", "[update][prepare]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", state = state_folder(app);
+    std::string    error, reason;
+    REQUIRE(prepare_state_folder(state, error));
+    write_file(state / "new" / "App" / "who", "the version before");
+    REQUIRE(remember_previous(app, 10));
+    const std::optional<SwapPlan> plan = plan_to_go_back(app, 11);
+    REQUIRE(plan);
+    CHECK_FALSE(is_another_build(*plan, reason, [](const fs::path &, int, std::string &) -> std::optional<int> { FAIL("nobody to ask"); return 1; }));
+    CHECK_FALSE(reason.empty());
+    CHECK(fs::exists(state / "new" / "App" / "who"));
+}
