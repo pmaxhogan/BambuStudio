@@ -70,6 +70,9 @@ jobs:
             exit 1
           fi
           [ "$rc" = 1 ] # no such file. Above that, git could not search.
+      - name: No name of a test makes Catch2 print without end
+        if: success() || failure()
+        run: onslicer/ci/check-test-names.py tests/onslicer
       - name: Changed upstream files are listed in onslicer/HOOKS.md
         if: success() || failure()
         env:

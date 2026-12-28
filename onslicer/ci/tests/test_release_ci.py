@@ -114,13 +114,13 @@ class Case(unittest.TestCase):
             package.writestr("Onslicer/onslicer-updater.exe", updater)
         return dist
 
-    def run_script(self, *command, **env):
+    def run_script(self, *command, python=False, **env):
         with open(self.state_file, "w") as file:
             json.dump(self.state, file)
         for name in ("GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY"):
             open(self.env[name], "w").close()
         # GitHub's runner ignores SIGPIPE too: a write into a closed pipe is an error message there.
-        run = subprocess.run(["bash", "onslicer/ci/" + command[0], *command[1:]], cwd=self.work, env={**self.env, **env},
+        run = subprocess.run(["python3" if python else "bash", "onslicer/ci/" + command[0], *command[1:]], cwd=self.work, env={**self.env, **env},
                              text=True, capture_output=True, restore_signals=False)
         with open(self.state_file) as file:
             self.state = json.load(file)
@@ -863,6 +863,44 @@ class Retry(Case):
         self.state["runs"][0]["conclusion"] = "failure"
         self.run_script("lost-runner.sh", "retry")
         self.assertEqual(self.reruns(), [])
+
+
+class TestNames(Case):
+    """check-test-names.py"""
+
+    def check(self, *lines, name="test_a.cpp"):
+        folder = os.path.join(self.root, "tests")
+        shutil.rmtree(folder, ignore_errors=True)
+        os.makedirs(folder + "/sub")
+        with open(f"{folder}/sub/{name}", "w") as file:
+            file.write("\n".join(lines) + "\n")
+        return self.run_script("check-test-names.py", folder, python=True)
+
+    def test_a_colon_far_to_the_right(self):
+        for macro, limit in ('TEST_CASE("%s", "[a]") {', 70), ('TEST_CASE_METHOD(Fix::A<int>, "%s")', 70), ('    SECTION("%s") {', 68), ('GIVEN( "%s" )', 68):
+            for at, code in (limit - 1, 0), (limit, 1), (76, 1), (90, 1):
+                with self.subTest(macro=macro, at=at):
+                    self.assertEqual(self.check("int a;", macro % ("x" * at + ": and more text behind it")), code, self.output)
+                    self.assertEqual(self.output.count("test_a.cpp,line=2::"), code, self.output)
+
+    def test_only_the_first_colon_with_a_space_counts(self):
+        self.assertEqual(self.check('TEST_CASE("a: %s: b")' % ("x" * 75)), 0, self.output)
+        self.assertEqual(self.check('TEST_CASE("%s::b:c")' % ("x" * 75)), 0, self.output)
+        self.assertEqual(self.check('TEST_CASE("%s")' % ("x" * 200)), 0, self.output)
+
+    def test_a_name_in_pieces(self):
+        for text in 'TEST_CASE("%s"\n    "%s: b")', 'TEST_CASE(\n  "%s" "%s: b")', 'TEST_CASE("%s\\"%s: b")':
+            with self.subTest(text):
+                self.assertEqual(self.check(text % ("x" * 40, "y" * 36)), 1, self.output)
+
+    def test_what_it_does_not_read(self):
+        far = "x" * 76 + ": b"
+        self.assertEqual(self.check('TEST_CASE("a")', f'// TEST_CASE("{far}")', f'CHECK(f("{far}"));', "SECTION(name + x)"), 0, self.output)
+        self.assertIn("1 names of tests read, 0 wrong. 1 are only known when the test runs.", self.output)
+
+    def test_no_test_at_all_is_red(self):
+        self.assertEqual(self.check("int a;"), 1, self.output)
+        self.assertEqual(self.check('TEST_CASE("a")', name="a.txt"), 1, self.output)
 
 
 class Text(Case):
