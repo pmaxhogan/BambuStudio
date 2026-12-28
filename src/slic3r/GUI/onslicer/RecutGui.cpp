@@ -137,7 +137,7 @@ const Recut::Journal *journal_of(const Model &model)
         text    = it->second;
         journal = Recut::from_json(text);
     }
-    return journal ? &*journal : nullptr;
+    return journal && !Recut::is_of_another_project(model, *journal) ? &*journal : nullptr;
 }
 
 void notify(Plater &plater, const std::string &text, bool warning = false)

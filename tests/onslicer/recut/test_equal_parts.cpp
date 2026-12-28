@@ -785,6 +785,65 @@ TEST_CASE("The stored mesh of a part stays when the part was renamed and looks l
     CHECK(boost::filesystem::exists(file));
 }
 
+namespace {
+// A model with a record in it, of which only some of the signs are left.
+CR::Recipe read_again(bool one_mesh, bool one_id, std::string &links, std::string *written = nullptr)
+{
+    Parts      p({ "1" }, false);
+    Model &    model = p.project.model;
+    InFolder   folder(model);
+    cut(p, p.object_of('1'));
+    p.project.recipe.solids[CR::content_id(bracket())] = bracket();
+    p.project.recipe.journal.solids.push_back({ "c.stl", true, { { CR::content_id(bracket()), Vec3d::Zero() } } });
+    REQUIRE(CR::save_recipe(model, p.project.recipe).ok);
+    bool first = true;
+    for (const ModelObject *o : model.objects)
+        for (const ModelVolume *v : o->volumes) {
+            if (!(one_id && first))
+                const_cast<ModelVolume *>(v)->ensure_part_guid(true);
+            first = false;
+        }
+    size_t left = 0;
+    const auto below = boost::filesystem::path(folder.aux) / ".recut";
+    std::vector<boost::filesystem::path> files;
+    for (const auto &f : boost::filesystem::directory_iterator(below))
+        files.push_back(f.path());
+    REQUIRE(files.size() == 2);
+    for (const auto &f : files)
+        if (!(one_mesh && left++ == 0))
+            boost::filesystem::remove(f);
+    if (!one_mesh)
+        boost::filesystem::remove(below); // as after opening the file of another program: nothing of the fork but the metadata
+    CR::Recipe out;
+    CR::load_recipe(model, out);
+    links = p.links;
+    if (written) {
+        CR::save_recipe(model, out);
+        *written = model.model_info->metadata_items[CR::MetadataKey];
+    }
+    return out;
+}
+}
+
+TEST_CASE("The record of another project is not applied, and the next write leaves it out", "[recut][equal][store]")
+{
+    std::string      links, written;
+    const CR::Recipe recipe = read_again(false, false, links, &written);
+    CHECK(recipe.journal.ops.empty());
+    const auto journal = CR::from_json(written);
+    CHECK((!journal || journal->ops.empty()));
+}
+
+TEST_CASE("A record with one of its meshes or with one of its parts is applied", "[recut][equal][store]")
+{
+    const bool one_mesh = GENERATE(false, true), one_id = GENERATE(false, true);
+    if (!one_mesh && !one_id)
+        return; // the case before
+    INFO("a mesh " << one_mesh << ", an id " << one_id);
+    std::string links;
+    CHECK(read_again(one_mesh, one_id, links).journal.ops.size() == 1);
+}
+
 TEST_CASE("A part that took the shape of the linked one in a reload follows later updates", "[recut][links][names][equal]")
 {
     // Another part whose file had the same name. The user is asked, says Yes, and the program puts the file in its place.

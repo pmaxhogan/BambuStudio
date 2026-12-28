@@ -384,6 +384,19 @@ bool has_newer_record(const Model &model)
     return it != model.model_info->metadata_items.end() && has_newer_record(it->second);
 }
 
+bool is_of_another_project(const Model &model, const Journal &journal)
+{
+    if (journal.solids.empty() || journal.ops.empty())
+        return false;
+    const boost::filesystem::path folder = sidecar(const_cast<Model &>(model)); // only asks for the path
+    boost::system::error_code     ec;
+    for (const Solid &solid : journal.solids)
+        for (const SolidVersion &version : solid.versions)
+            if (boost::filesystem::exists(folder / ("src-" + version.id + ".stl"), ec))
+                return false;
+    return !knows_a_part(model, journal);
+}
+
 LoadStatus load_recipe(Model &model, Recipe &out)
 {
     out = Recipe();
@@ -397,6 +410,10 @@ LoadStatus load_recipe(Model &model, Recipe &out)
         return LoadStatus::Unreadable;
     out.journal = std::move(*journal);
     name_links(out.journal, read_link_file(model).value_or(""), model.get_auxiliary_file_temp_path());
+    if (is_of_another_project(model, out.journal)) {
+        out = Recipe();
+        return LoadStatus::NoRecipe;
+    }
     bool missing = false;
     const boost::filesystem::path folder = sidecar(model);
     for (const Solid &solid : out.journal.solids)

@@ -318,6 +318,9 @@ LoadStatus load_recipe(Model &model, Recipe &out);
 // After Unreadable: a newer version of the app wrote the record. Else it is damaged. The second one is for its text alone.
 bool       has_newer_record(const Model &model);
 bool       has_newer_record(const std::string &record);
+// Parts of one project can be put into another file together with the record: then the meshes of its solids are not in the
+// project, and no part has an id that the record or a link knows. load_recipe() finds no record then.
+bool is_of_another_project(const Model &model, const Journal &journal);
 
 // ---- Recording -----------------------------------------------------------------------------
 
