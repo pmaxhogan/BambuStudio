@@ -43,6 +43,18 @@ struct TempFolder
     }
 };
 
+// Until it is true. False when that takes too long. For what another program or the system does: a test does not know how long
+// that takes, so it waits for it and says so when it does not come.
+template<class What> bool comes_true(What &&what, double seconds = 20.)
+{
+    const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
+    while (!what()) {
+        if (std::chrono::steady_clock::now() >= end) return false;
+        Slic3r::Onslicer::sleep_seconds(0.02);
+    }
+    return true;
+}
+
 inline std::string random_text(size_t size)
 {
     std::mt19937 random(1);

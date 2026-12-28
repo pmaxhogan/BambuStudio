@@ -80,22 +80,27 @@ struct LockedRename
     }
 };
 
+// The step of a version in the app's place that goes on when the test has written Apps::go. It runs in its own folder.
+const char WAITS[] = "wait|../go\n";
+
 // An "app" is a folder with the program of test_app.cpp.
 struct Apps
 {
     TempFolder               temp;
     fs::path                 app = temp.path / "App", state = temp.path / ".onslicer-update", fresh = state / "new" / "App", aside = state / "new" / "App.old", log = temp.path / "starts", note = temp.path / "App - where is it.txt";
+    fs::path                 quit = temp.path / "quit", go = temp.path / "go"; // files that a program waits for
     SwapPlan                 plan;
     std::function<void()>    step; // what a test wants to do at each step, in the place of plan.step
     double                   until{ now() + 60. };
     std::vector<std::string> told;
     long                     quits{ 0 };
 
-    // The app that quits ends by itself. What was started from the folder: see TempFolder. After "swapped" a version was
-    // started, so there has to be a mark. Without one it ended before its first line. (When it could not be started at all,
-    // the old version has left the mark.)
+    // The app that quits ends by itself, or because it is told to. What was started from the folder: see TempFolder. After
+    // "swapped" a version was started, so there has to be a mark. Without one it ended before its first line. (When it could
+    // not be started at all, the old version has left the mark.)
     ~Apps()
     {
+        std::ofstream(quit) << "now\n";
         for (int i = 0; i < 100 && quits && process_is_running(quits); ++i) sleep_seconds(0.05);
         wait_until_running(temp.path);
         if (log_has("swapped") && nothing_ran()) temp.stays = true;
@@ -166,15 +171,19 @@ struct Apps
             if (step) step();
         };
     }
-    // The app that quits is a process that nobody has to collect.
-    long quitting(const std::string &seconds)
+    // The app that quits is a process that nobody has to collect. With `or_told` it also ends when `quit` is there.
+    long quitting(const std::string &seconds, bool or_told = false)
     {
-        ChildProcess parent;
-        std::string  error;
-        REQUIRE(parent.start({ ONSLICER_TEST_APP, "--orphan", seconds, path_to_utf8(temp.path / "pid") }, error));
+        ChildProcess             parent;
+        std::string              error;
+        std::vector<std::string> command{ ONSLICER_TEST_APP, "--orphan", seconds, path_to_utf8(temp.path / "pid") };
+        if (or_told) command.push_back(path_to_utf8(quit));
+        REQUIRE(parent.start(command, error));
         REQUIRE(parent.wait(10.) == 0);
         return quits = std::stol(read_file(temp.path / "pid"));
     }
+    // It stays open until the test has written `quit`, at most for a minute.
+    long quitting_when_told() { return quitting("60", true); }
     int run(const char *program = ONSLICER_HELPER)
     {
         Helper      helper(temp.stays);
@@ -767,17 +776,23 @@ TEST_CASE("A new version that does not come up is taken back", "[update][swap][h
 
 TEST_CASE("The old version was opened again and says that it is up: the new one still has to", "[update][swap][helper]")
 {
-    Apps apps("sleep|0.5\nexit|3\n");
-    apps.plan.pid = apps.quitting("1");
-    // What the old version does when somebody opens it now, and once more while the new one starts.
+    Apps apps(WAITS + std::string("exit|3\n"));
+    apps.plan.pid = apps.quitting_when_told();
+    // What the old version does when somebody opens it while the helper waits, and once more while the new one runs.
     Helper      helper(apps.temp.stays);
     std::string error;
     REQUIRE(helper.start(to_arguments(ONSLICER_HELPER, apps.plan), error, path_to_utf8(apps.state)));
-    sleep_seconds(0.4);
+    REQUIRE(comes_true([&] { return apps.log_has("waiting for process"); }));
     report_started(apps.app, 1);
     CHECK(fs::exists(apps.state / STARTED_FILE));
-    for (int i = 0; i < 100 && apps.installed() != "new"; ++i) sleep_seconds(0.05);
+    CHECK(process_is_running(apps.plan.pid)); // so the exchange has not begun
+    write_file(apps.quit, "now\n");
+    REQUIRE(apps.starts("new argument\n") == "new argument\n");
+    CHECK_FALSE(fs::exists(apps.state / STARTED_FILE)); // the first one does not count for the new version
     report_started(apps.app, 1);
+    CHECK(fs::exists(apps.state / STARTED_FILE));
+    CHECK_FALSE(fs::exists(apps.state / RESULT_FILE));
+    write_file(apps.go, "now\n");
     CHECK(helper.wait(30.) == 1);
     CHECK(apps.installed() == "old");
     CHECK(apps.result().rfind("failed: ", 0) == 0);
@@ -790,7 +805,7 @@ TEST_CASE("Nothing is exchanged while another window is open", "[update][swap][h
     ChildProcess window;
     std::string  error;
     apps.make(apps.fresh, "new", apps.up(2));
-    REQUIRE(window.start({ path_to_utf8(apps.app / RUN), "--sleep", "20" }, error));
+    REQUIRE(window.start({ path_to_utf8(apps.app / RUN), "--sleep", "60" }, error));
     REQUIRE(apps.has_run(window));
     apps.plan.pid          = apps.quitting("0.1");
     apps.plan.lock_timeout = 1.;
@@ -808,7 +823,7 @@ TEST_CASE("A program that the app left running does not get exchanged, and the a
     ChildProcess left;
     std::string  error;
     fs::copy_file(apps.app / RUN, apps.app / OTHER_NAME);
-    REQUIRE(left.start({ path_to_utf8(apps.app / OTHER_NAME), "--sleep", "20" }, error));
+    REQUIRE(left.start({ path_to_utf8(apps.app / OTHER_NAME), "--sleep", "60" }, error));
     REQUIRE(apps.has_run(left));
     apps.plan.pid          = apps.quitting("0.1");
     apps.plan.lock_timeout = 1.;
@@ -849,15 +864,17 @@ TEST_CASE("The program has another name in the new version", "[update][swap][hel
 
 TEST_CASE("A slow new version is left alone while it runs", "[update][swap][helper]")
 {
-    Apps apps("sleep|3\n");
+    Apps apps(WAITS);
     apps.plan.pid = apps.quitting("0.1");
     Helper      helper(apps.temp.stays);
     std::string error;
     REQUIRE(helper.start(to_arguments(ONSLICER_HELPER, apps.plan), error, path_to_utf8(apps.state)));
     CHECK(apps.starts("new argument\n") == "new argument\n");
-    sleep_seconds(1.);
+    sleep_seconds(1.); // time for the helper to do something wrong. The new version runs until the test says so.
     CHECK(apps.installed() == "new"); // running, and has not said that it is up
     CHECK_FALSE(fs::exists(apps.state / RESULT_FILE));
+    CHECK(processes_in(path_to_utf8(apps.app)).size() == 1);
+    write_file(apps.go, "now\n");
     CHECK(helper.wait(30.) == 1); // it ended without a word
     CHECK(apps.installed() == "old");
     CHECK(apps.starts("new argument\nold argument\n") == "new argument\nold argument\n");
@@ -878,9 +895,10 @@ TEST_CASE("A new version that cannot be started at all is taken back", "[update]
 TEST_CASE("Nothing happens while the app is still open", "[update][swap][helper]")
 {
     Apps apps("");
-    apps.plan.pid          = apps.quitting("3");
+    apps.plan.pid          = apps.quitting_when_told();
     apps.plan.quit_timeout = 0.5;
     CHECK_FALSE(apps.exchange());
+    CHECK(process_is_running(apps.plan.pid)); // it was open all the time
     CHECK(apps.installed() == "old");
     CHECK(apps.starts("").empty());
     CHECK(report_started(apps.app, 1) == "the app did not quit");
@@ -1286,7 +1304,7 @@ TEST_CASE("Other processes of a program are found", "[update][swap]")
     ChildProcess sleeper;
     std::string  error;
     const std::string program = path_to_utf8(apps.app / RUN);
-    REQUIRE(sleeper.start({ program, "--sleep", "10" }, error));
+    REQUIRE(sleeper.start({ program, "--sleep", "60" }, error));
     REQUIRE(apps.has_run(sleeper));
     CHECK(other_processes_of(program) == std::vector<long>{ sleeper.pid() });
     CHECK(processes_in(path_to_utf8(apps.app)) == std::vector<long>{ sleeper.pid() });
