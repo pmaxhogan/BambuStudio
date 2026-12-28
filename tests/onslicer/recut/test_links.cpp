@@ -842,7 +842,7 @@ static double seconds(const std::function<void()> &work)
 
 TEST_CASE("A project with thousands of links takes no time for each pair of them", "[recut][links][store]")
 {
-    // About a minute when each link is compared with each other one, and less than a second when not.
+    // The time must not grow with each pair of links.
     constexpr int Count = 6000;
     Stored        s;
     Model &       model = s.p.project.model;
