@@ -540,16 +540,16 @@ TEST_CASE("Another app for sending changes the text of the button, not what it d
         return text;
     };
     // The two places where the user chooses the app: "Always use this app" in the question, and the row in the preferences.
-    const std::string call = "[] { wxGetApp().mainframe->update_send_label(); }";
-    CHECK(read("onslicer/HandoffActions.cpp").find("save_target(parent, target, " + call + ");") != std::string::npos);
-    CHECK(read("Preferences.cpp").find("Onslicer::create_target_row(scrolled, " + call + ")") != std::string::npos);
+    const std::string actions = read("onslicer/HandoffActions.cpp");
+    CHECK(actions.find("save_target(parent, target, update_send_label);") != std::string::npos);
+    CHECK(read("Preferences.cpp").find("Onslicer::create_target_row(scrolled, Onslicer::update_send_label)") != std::string::npos);
 
-    const std::string window = read("MainFrame.cpp"), head = "\nvoid MainFrame::update_send_label()";
-    const size_t      begin = window.find(head);
+    const size_t begin = actions.find("\nvoid update_send_label()");
     REQUIRE(begin != std::string::npos);
-    const std::string body = window.substr(begin, window.find("\n}\n", begin) - begin);
-    CHECK(body.find("if (m_print_select != ePrintPlate && m_print_select != ePrintAll) return;") != std::string::npos);
-    CHECK(body.find("m_print_btn->SetLabel(Onslicer::send_label(m_print_select == ePrintAll));") != std::string::npos);
+    const std::string body = actions.substr(begin, actions.find("\n}\n", begin) - begin);
+    CHECK(body.find("if (window->m_print_select != MainFrame::ePrintPlate && window->m_print_select != MainFrame::ePrintAll) return;") != std::string::npos);
+    CHECK(body.find("window->m_print_btn->SetLabel(send_label(window->m_print_select == MainFrame::ePrintAll));") != std::string::npos);
+    CHECK(body.find("guarded(") == std::string::npos); // save_target() tells the user what does not work here
     CHECK(body.find("m_print_select = ") == std::string::npos);
     CHECK(body.find("m_print_enable") == std::string::npos);
 }
