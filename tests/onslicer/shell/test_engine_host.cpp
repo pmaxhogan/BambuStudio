@@ -71,12 +71,12 @@ struct Fixture
             changed.notify_all();
         };
     }
-    // Waits for the n-th report of this state.
+    // Waits for the n-th report of this state. The host reports a failure after two starts, and each may take the 15 seconds of the app.
     EngineStatus wait(EngineStatus::State state, int n = 1)
     {
         std::unique_lock<std::mutex> lock(mutex);
         EngineStatus                 found;
-        const bool                   ok = changed.wait_for(lock, std::chrono::seconds(20), [&] {
+        const bool                   ok = changed.wait_for(lock, std::chrono::seconds(40), [&] {
             int count = 0;
             for (const EngineStatus &status : seen)
                 if (status.state == state && ++count == n) {
@@ -85,6 +85,7 @@ struct Fixture
                 }
             return false;
         });
+        INFO("Report " << n << " of state " << int(state) << " did not come within 40 seconds. Reports of any state: " << seen.size());
         REQUIRE(ok);
         return found;
     }
@@ -112,7 +113,22 @@ template<class Answer, class Ask> Answer ask_in_time(milliseconds limit, const A
 
 // On a quick computer no attempt is ever repeated. With ONSLICER_TEST_REPEATS=1 the first one of each test that can repeat goes
 // wrong on purpose: the tests have to pass with exactly three warnings, one for each of them.
-bool goes_wrong(int attempt) { return attempt == 1 && std::getenv("ONSLICER_TEST_REPEATS") != nullptr; }
+bool goes_wrong(int attempt)
+{
+    const char *repeats = std::getenv("ONSLICER_TEST_REPEATS");
+    return attempt == 1 && repeats != nullptr && std::string(repeats) == "1";
+}
+
+// For what another program may hold for a moment, such as a file that was just written. True as soon as it is done.
+template<class Do> bool done_in_time(const Do &try_it)
+{
+    for (int i = 0; i < 100; ++i) {
+        if (try_it())
+            return true;
+        std::this_thread::sleep_for(milliseconds(100));
+    }
+    return false;
+}
 
 } // namespace
 
@@ -309,6 +325,7 @@ TEST_CASE("Engines that do not start are reported", "[engine]")
 {
     Fixture      fixture;
     EngineConfig config = fixture.config("serve");
+    config.kill_wait    = std::chrono::seconds(20); // the log of an engine is read when it is gone
     std::string  expected, too_early;
     int          at_least = 0; // starts that the logs have to show
     SECTION("dies") { config.command[1] = "die"; config.end_wait = milliseconds(4000); expected = "The engine stopped while starting."; }
@@ -326,15 +343,25 @@ TEST_CASE("Engines that do not start are reported", "[engine]")
     SECTION("speaks another protocol") { config.command[1] = "other-protocol"; at_least = 2; expected = "The engine does not fit this version of the app."; }
     SECTION("is not there") { config.command[0] += "-missing"; }
     // The host starts the engine twice, and each start makes the log anew. So it is read at each report: then the engine before is gone,
-    // and the next one is not there yet.
-    std::string logs;
-    const auto  on_status = [&, seen = fixture.callback()](const EngineStatus &status) {
-        {
+    // and the next one is not there yet. After that it is removed. So a log that is there is the one of the start before the report, and
+    // a start that could not write one, because something held the file, is not mistaken for one that said nothing.
+    std::string logs, unread;
+    bool        was_started = false; // a start follows each report "Starting"
+    const auto  on_status   = [&, seen = fixture.callback()](const EngineStatus &status) {
+        if (status.state != EngineStatus::Running) {
             std::lock_guard<std::mutex> lock(fixture.mutex);
-            std::ifstream               log(fixture.log.string());
-            std::stringstream           text;
-            text << log.rdbuf();
-            logs += text.str();
+            if (was_started && !done_in_time([&] {
+                    std::ifstream     log(fixture.log.string());
+                    std::stringstream text;
+                    text << log.rdbuf();
+                    logs += text.str();
+                    return log.is_open();
+                }))
+                unread += "A start left no log that can be read. ";
+            boost::system::error_code error;
+            if (!done_in_time([&] { fs::remove(fixture.log, error); return !error; }))
+                unread += "The log of a start cannot be removed: " + error.message() + ". ";
+            was_started = status.state == EngineStatus::Starting;
         }
         seen(status);
     };
@@ -354,6 +381,7 @@ TEST_CASE("Engines that do not start are reported", "[engine]")
     if (!expected.empty())
         CHECK(message == expected);
     std::lock_guard<std::mutex> lock(fixture.mutex);
+    CHECK(unread == ""); // else the next check would not have seen everything
     CHECK(logs.find("got the token") == std::string::npos);
     int starts = 0;
     for (size_t at = logs.find("stub engine started"); at != std::string::npos; at = logs.find("stub engine started", at + 1))
@@ -385,6 +413,7 @@ TEST_CASE("A closed output does not keep the processor busy", "[engine]")
     Fixture     fixture;
     auto        child = ChildProcess::start({ ONSLICER_STUB_ENGINE, "closed" }, fixture.log, error);
     REQUIRE(child);
+    CHECK(child->kill_wait == milliseconds(2000)); // its own value, for what ends before the engine host has set one
     REQUIRE(child->write_line(random_token()));
     std::string line;
     const auto  end = std::chrono::steady_clock::now() + milliseconds(5000);
