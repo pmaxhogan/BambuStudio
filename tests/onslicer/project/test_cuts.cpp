@@ -13,6 +13,7 @@
 #include "libslic3r/onslicer/RecutLinks.hpp"
 
 #include <chrono>
+#include <regex>
 
 using namespace Fixtures;
 
@@ -551,6 +552,40 @@ TEST_CASE("Pieces without a record need the mesh that was cut", "[onslicer][cuts
     CHECK(result["status"] == "written");
     CHECK((*finding(result, "cut-inferred-cut"))["level"] == "info"); // said once
     CHECK((finding(result, "connectors-unchecked") != nullptr) == (how.lost > 0));
+}
+
+TEST_CASE("A piece of a cut gets no uuid with the whole part of its link", "[onslicer][cuts][links]")
+{
+    const Folder folder;
+    Cut2         how;
+    how.recorded = how.dowel  = false;
+    how.whole                 = true;
+    const std::string project = make_cut_project(folder, "p.3mf", RT::bracket(), how);
+    add_link(project, File, folder.stl(File, RT::bracket(), "old"));
+    ZipChanges changes; // as an app writes it that does not know the uuids of parts yet
+    changes.replace[ModelSettingsEntry] = std::regex_replace(Project(project).config_text(), std::regex(" uuid=\"[^\"]*\""), "");
+    const std::string ready             = folder.file("q.3mf");
+    rewrite_zip(ZipReader(project), ready, changes);
+    const Project was(ready);
+    std::string   whole;
+    for (const Object &o : was.objects())
+        if (o.name == File)
+            whole = "part:" + std::to_string(o.id) + "/0";
+    REQUIRE_FALSE(whole.empty());
+
+    const Json result = update(ready, replace(folder.stl(File, changed_part()), whole));
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    const Project now(ready);
+    Json          guids = Json::array();
+    for (const Object &o : now.objects()) {
+        INFO(o.name);
+        CHECK(o.parts.at(0).uuid.empty() == (o.name != File));
+        if (o.name == File)
+            guids.push_back(o.parts.at(0).uuid);
+    }
+    Json links = Json::parse(now.zip().read(LinkDataEntry));
+    CHECK(links["links"][0]["bind"]["guids"] == guids);
 }
 
 TEST_CASE("Links know the pieces that were cut from their mesh", "[onslicer][cuts]")

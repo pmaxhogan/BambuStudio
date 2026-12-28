@@ -1947,6 +1947,7 @@ private:
         for (const AddedBody &a : m_cuts.added)
             for (const Instance &i : object(a.object).instances)
                 plates.insert(i.plate);
+        give_guids();
         for (const auto &[config, guid] : m_new_guids)
             if (m_edited_guids.insert(config).second)
                 set_attribute(m_config_edits, m_project.config_text(), *config, "uuid", guid);
@@ -2039,6 +2040,32 @@ private:
             if (!c.cut && c.key == mesh && link_of(c) == link)
                 return true;
         return false;
+    }
+
+    // A project from an older app has parts without a guid. One that belongs to a link whose data is written gets one here,
+    // or the link would know it by its name only. The same parts as in update_links(), but no pieces of a cut.
+    void give_guids()
+    {
+        if (!m_links.managed())
+            return;
+        std::set<int>     updated;
+        std::set<MeshKey> meshes;
+        for (const MeshChange &c : m_changes)
+            if (const int link = c.cut ? -1 : link_of(c); link >= 0) {
+                updated.insert(link);
+                meshes.insert(c.key);
+            }
+        for (const CutFile &file : m_cut_files)
+            if (const int link = m_links.find_key(file.name); link >= 0)
+                updated.insert(link);
+        if (updated.empty())
+            return;
+        for (size_t o = 0; o < m_project.objects().size(); ++o)
+            for (size_t p = 0; p < object(o).parts.size(); ++p) {
+                const Part &part = object(o).parts[p];
+                if (part.config && part.uuid.empty() && part.type == "normal_part" && !piece_at(o, p) && !is_piece(o, p) && (meshes.count(part.mesh) || updated.count(m_links.find(part))))
+                    new_guid_for(part);
+            }
     }
 
     // Brings the link data in line with what is written, for each link whose mesh file was given.

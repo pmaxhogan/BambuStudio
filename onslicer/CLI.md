@@ -419,6 +419,9 @@ The size, the turn and the mirroring that a copy got on the plate do not count. 
   `applied.sig`, `applied.sig16`, `applied.mid`, `applied.exported_at`, `history`, and all fields unknown to the tool.
 - The tool fills in `applied.fp`, `applied.cad_center`, `applied.src_entry` and `bind`, for the links whose mesh is part of
   the call, and `applied.applied_at` and `applied.by` when they are missing.
+- A project from an older app has parts without a guid. When `update` writes the entry of a link, each whole part of that link
+  gets one, in the project and in `bind.guids`, so that the next update knows it by more than its name. The output has the
+  guids from before the update: `inspect` shows the new ones. Pieces of a cut and parts without a link do not get one this way.
 - A project has one mesh file for each link, the one that the present shape was made from: `Auxiliaries/Onshape/src/<link id>.stl`,
   named by `applied.src_entry`. An update replaces it and removes the files in that folder that no link names. Files of parts
   without a link stay, under the name of the mesh file. `Auxiliaries/.recut/` has the solids that recorded cuts were made
@@ -494,14 +497,13 @@ The size, the turn and the mirroring that a copy got on the plate do not count. 
     said again for each connector of its cut. An object or a part with a longer name can be renamed in the app. The same limit
     holds for the `uuid` of a part, which `new_parts[].next_to` has for each new part next to it, and for the `id`, the
     `mesh_file` and the `src_entry` of a link. In the record of the cuts it holds for the names of mesh files and objects and
-    for the uuids of parts, and all cuts together can have 10000 connectors there. (7) A record above these limits is one
-    that cannot be read: `update` is refused with `cut-record-unreadable`, and `inspect` says `readable` false. Only for the name
-    of an object it is an error as for the others. For a link or the record the message names the link data or the record, not the
-    entry. `update` looks at the names again in the loaded project, and for one that is too
-    long only there, the message names no entry. `strip` and `create` do not read these two. `inspect` shows a project with a
-    longer name in a link, but with an empty `links[]` and the message in `link_data`. A call that would write a longer name
-    with `--one-object` is refused in the same way, and nothing is written. (7) A new part from a split gets the beginning of a
-    long name.
+    for the uuids of parts, and all cuts together can have 10000 connectors there. (7) A record above these limits is one that cannot
+    be read: `update` is refused with `cut-record-unreadable`, and `inspect` says `readable` false. Only for the name of an object it is an
+    error as for the others. For a link or the record the message names the link data or the record, not the entry. `strip` and `create` do not read these two. When a call is about a part of a cut
+    or a split, `update` loads the project and looks at the names again. For one that is too long only there, the message names no
+    entry. `inspect` shows a project with a longer name in a link, but with an empty `links[]` and the message in `link_data`. A
+    call that would write a longer name with `--one-object` is refused in the same way, and nothing is written. (7) A new part from a
+    split gets the beginning of a long name.
   - Paint can split a triangle into 64 levels. This is looked at when paint is kept on a part or on a piece of a cut that
     changes; with `--set paint=drop` it gets its new mesh without it. Paint on parts that an update does not change is not looked
     at, and neither is the new paint.

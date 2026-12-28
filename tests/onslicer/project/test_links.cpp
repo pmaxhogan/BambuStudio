@@ -16,6 +16,7 @@
 #include <chrono>
 #include <functional>
 #include <random>
+#include <regex>
 #include <set>
 
 using namespace Fixtures;
@@ -167,6 +168,95 @@ TEST_CASE("The app and the tool write the same about an update", "[onslicer][lin
     for (size_t i = 0; i < 3; ++i)
         CHECK(is["cad_center"][i].get<double>() == Approx(tool["cad_center"][i].get<double>()).margin(1e-6));
     CHECK(Project(change.output).zip().read("Auxiliaries/Onshape/src/l_a.stl") == read_file(auxiliaries + "/Onshape/src/l_a.stl"));
+}
+
+TEST_CASE("A part without a uuid gets one when the data of its link is written", "[onslicer][links]")
+{
+    // As an app writes it that does not know the uuids of parts yet.
+    const auto without_uuids = [](const std::string &project) {
+        ZipChanges changes;
+        changes.replace[ModelSettingsEntry] = std::regex_replace(Project(project).config_text(), std::regex(" uuid=\"[^\"]*\""), "");
+        rewrite_zip(ZipReader(project), project + ".new", changes);
+        boost::filesystem::rename(project + ".new", project);
+    };
+    const auto uuids = [](const std::string &project) {
+        std::vector<std::string> out;
+        const Project            is(project);
+        for (const Object &object : is.objects())
+            for (const Part &part : object.parts)
+                out.push_back(part.uuid);
+        return out;
+    };
+    const auto length = [](const std::string &project, size_t object) {
+        const Project is(project);
+        return int(std::lround(box_of(to_its(is.mesh(is.objects().at(object).parts.at(0).mesh))).size().x()));
+    };
+    const Folder folder;
+
+    SECTION("and the next update knows the part by it")
+    {
+        const std::string project = make_project(folder, "p.3mf", { { "linked", { { "part.stl", bracket() } }, { place({ 40, 40, 5 }) } }, { "free", { { "free.stl", bracket() } }, { place({ 100, 40, 5 }) } } },
+                                                 { { LinkDataEntry, link_data({ make_link("l_a", "part.stl") }) } });
+        without_uuids(project);
+        REQUIRE(uuids(project) == std::vector<std::string>{ "", "" });
+        const std::string old = read_file(project);
+        UpdateOptions     options;
+        options.policy.embed_sources = false; // or the mesh file in the project would say which part it is
+
+        // Nothing to write is still nothing to write.
+        options.replacements = { { folder.stl("part.stl", bracket(), "same"), {} } };
+        CHECK(update(project, options)["status"] == "unchanged");
+        CHECK(read_file(project) == old);
+
+        options.replacements = { { folder.stl("part.stl", bracket(48), "longer"), {} } };
+        const Json first     = update(project, options);
+        INFO(first.dump(1));
+        REQUIRE(first["status"] == "written");
+        CHECK(length(project, 0) == 48);
+        const std::vector<std::string> now = uuids(project);
+        REQUIRE(now.size() == 2);
+        CHECK(now[0].size() == 36);
+        CHECK(now[1].empty()); // it has no link
+        Json links = links_of(project);
+        CHECK(links["links"][0]["bind"]["guids"] == Json::array({ now[0] }));
+
+        // The app has it as the uuid of the part, and writes the same one. Somebody adds another part with the same name there.
+        const std::string saved = folder.file("saved.3mf");
+        {
+            LoadedProject app(project);
+            REQUIRE(app.model.objects.size() == 2);
+            CHECK(app.model.objects[0]->volumes.front()->part_guid() == now[0]);
+            ModelObject *other = app.model.add_object();
+            other->name        = "other";
+            other->add_volume(TriangleMesh(bracket(36)))->name = "part.stl";
+            other->add_instance()->set_offset(Vec3d(120., 120., 5.));
+            save(app.model, saved);
+        }
+        const std::vector<std::string> then = uuids(saved);
+        REQUIRE(then.size() == 3);
+        CHECK(then[0] == now[0]);
+        CHECK_FALSE(then[2].empty());
+
+        options.replacements = { { folder.stl("part.stl", bracket(52), "longest"), {} } };
+        const Json second    = update(saved, options);
+        INFO(second.dump(1));
+        REQUIRE(second["status"] == "written");
+        CHECK(length(saved, 0) == 52);
+        CHECK(length(saved, 2) == 36);
+        const Json *left = finding(second, "same-name-not-linked");
+        CHECK((left && (*left)["guid"] == then[2]));
+        CHECK(uuids(saved) == then);
+    }
+
+    SECTION("but not without a link")
+    {
+        const std::string project = make_project(folder, "p.3mf", { { "o", { { "part.stl", bracket() } }, { place({ 40, 40, 5 }) } } });
+        without_uuids(project);
+        UpdateOptions options;
+        options.replacements = { { folder.stl("part.stl", bracket(48)), {} } };
+        REQUIRE(update(project, options)["status"] == "written");
+        CHECK(uuids(project) == std::vector<std::string>{ "" });
+    }
 }
 
 TEST_CASE("Link data that is refused", "[onslicer][links]")
