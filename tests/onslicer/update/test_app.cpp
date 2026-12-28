@@ -3,6 +3,7 @@
 //   write|<file>|<text>
 //   sleep|<seconds>
 //   exit|<code>
+// Before that, also with --sleep: a first line ran|<folder> makes it write its mark (stand_ins.hpp).
 // Two uses without what.txt: --sleep <seconds>, and --orphan <seconds> <file>, which leaves a process behind that is not a
 // child of the test and writes its id to the file.
 #include "onslicer/process/Process.hpp"
@@ -17,6 +18,13 @@ using namespace Slic3r::Onslicer;
 int main()
 {
     const std::vector<std::string> argv = this_arguments();
+    std::ifstream                  what(path_from_utf8(this_program()).parent_path() / "what.txt");
+    if (std::string line; std::getline(what, line) && line.rfind("ran|", 0) == 0)
+        std::ofstream(path_from_utf8(line.substr(4)) / std::to_string(this_process())) << "runs\n";
+    else {
+        what.clear();
+        what.seekg(0);
+    }
     if (argv.size() == 2 && argv[0] == "--sleep") {
         sleep_seconds(std::atof(argv[1].c_str()));
         return 0;
@@ -28,7 +36,6 @@ int main()
         std::ofstream(path_from_utf8(argv[2])) << orphan.pid();
         return 0;
     }
-    std::ifstream what(path_from_utf8(this_program()).parent_path() / "what.txt");
     for (std::string line; std::getline(what, line);) {
         std::istringstream in(line);
         std::string        step, first, text;

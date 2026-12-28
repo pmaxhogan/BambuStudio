@@ -577,7 +577,7 @@ TEST_CASE("A package is unpacked, and refused when a link leads out of it", "[up
     const std::optional<fs::path> fresh = unpack(package, state, error);
     REQUIRE(fresh);
     CHECK(why_not_replaceable(*fresh).empty());
-    CHECK(has_build(*fresh, ONSLICER_TEST_HELPER_BUILD, error));
+    REQUIRE(has_build(*fresh, ONSLICER_TEST_HELPER_BUILD, error)); // it ran, so the next package can take its place
 #ifndef _WIN32
     fs::create_symlink("resources/a.json", app / "inside");
     fs::remove(package);
@@ -615,8 +615,9 @@ TEST_CASE("The copy of the helper has only the bytes", "[update][install]")
 #ifdef __APPLE__
 TEST_CASE("A new version is only accepted when its start check ends with 0", "[update][install]")
 {
-    const auto try_app = [](const std::string &body) {
+    const auto try_app = [](const std::string &body, bool can_run = true) {
         TempFolder     temp;
+        temp.stays           = !can_run;
         const fs::path app = temp.path / "New.app", program = app / "Contents" / "MacOS" / "New";
         write_file(app / "Contents" / "Info.plist", "<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>New</string><key>CFBundleIdentifier</key><string>test.new</string></dict></plist>");
         write_file(program, body);
@@ -631,6 +632,6 @@ TEST_CASE("A new version is only accepted when its start check ends with 0", "[u
     };
     CHECK(try_app("#!/bin/sh\nexit 0\n"));
     CHECK_FALSE(try_app("#!/bin/sh\nexit 3\n"));
-    CHECK_FALSE(try_app("#!/no/such/interpreter\n")); // cannot be started at all
+    CHECK_FALSE(try_app("#!/no/such/interpreter\n", false)); // cannot be started at all
 }
 #endif
