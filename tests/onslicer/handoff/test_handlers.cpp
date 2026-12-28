@@ -214,6 +214,11 @@ TEST_CASE("A message about a failure says only what is known", "[handoff][handle
 // The list sends its event through the box, and the arrow keys send it from the box.
 TEST_CASE("The row for the app shows what is saved", "[handoff][handlers]")
 {
+    // The row and "Always use this app" both save by save_target(), which tells the user when that did not work.
+    const std::string handoff = read(HANDOFF);
+    CHECK(places(handoff, "settings().set(").size() == 1);
+    CHECK(body(handoff, "bool save_target(").find("if (!saved)\n            tell_later(parent, _L(\"The setting was not saved.\"));") != std::string::npos);
+    CHECK(body(handoff, "Target ask_target(").find("if (target != Target::Ask && dialog.get_checkbox_state())\n        save_target(parent, target, ") != std::string::npos);
     const std::string row = body(read(HANDOFF), "void fill_target_row(");
     CHECK(places(row, "GetDropDown().Bind(").empty());
     CHECK(places(row, "box->Bind(wxEVT_COMBOBOX, ").size() == 1);
