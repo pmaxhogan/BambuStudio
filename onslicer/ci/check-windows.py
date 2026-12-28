@@ -11,11 +11,12 @@ opened the window. onslicer/process/Guard.hpp has window_loop() for this. The ru
 2. A call in APP is a function of the app that opens windows itself. It never stands in a guard. This script follows it
    through the functions of the same file, but not into other files. So each function that has such a call needs a line in
    PLACES that says how it gets there. A new one is a find, and so is a line that no call needs any more.
-3. DECIDED has the calls that stand in a guard on purpose.
+3. DECIDED has the calls that break rule 1 or 2 on purpose.
 
 show_error() is in neither list: it opens its window later. Text in comments and strings does not count. Not seen: a call
-through a pointer (&wxDialog::ShowModal) or a macro, and the lines of the fork in upstream files (onslicer/HOOKS.md). Only
-the fork's own folders are read.
+through a pointer (&wxDialog::ShowModal, or a function that is kept somewhere for later) or a macro, a progress window that
+is kept in a header, and the lines of the fork in upstream files (onslicer/HOOKS.md). Only the fork's own folders are read.
+Can be found although it is right: Close() of a file, and Update() of another window in a file that has a progress window.
 """
 import os
 import re
@@ -23,9 +24,9 @@ import sys
 
 FOLDERS = ("src/slic3r/GUI/onslicer", "onslicer")
 WAITS = ("ShowModal", "ShowQuickModal", "wxMessageBox", "MessageBoxW", "wxGetTextFromUser", "wxGetPasswordFromUser", "wxGetNumberFromUser",
-         "wxGetSingleChoice", "wxGetColourFromUser", "wxFileSelector", "wxLoadFileSelector", "wxSaveFileSelector", "wxDirSelector", "PopupMenu",
+         "wxGetSingleChoice", "wxGetSingleChoiceIndex", "wxGetSelectedChoices", "wxGetColourFromUser", "wxGetFontFromUser", "wxAboutBox", "wxFileSelector", "wxLoadFileSelector", "wxSaveFileSelector", "wxDirSelector", "PopupMenu",
          "GetPopupMenuSelectionFromUser", "DoDragDrop", "show_info", "show_substitutions_info", "warning_catcher", "wxYield", "wxSafeYield", "Yield",
-         "YieldFor", "Dispatch", "GetUserAgent", "wxExecute")
+         "YieldFor", "Dispatch", "Run", "GetUserAgent", "wxExecute", "CFUserNotificationDisplayAlert")  # and runModal
 # A progress window runs waiting events when it is made and at each step.
 PROGRESS = r"\b(?:Progress|wxProgress)Dialog\b"
 APP = ("load_project", "save_project", "new_project", "load_files", "add_file", "check_send_print_version_policy", "export_3mf",
@@ -42,23 +43,29 @@ PLACES = {  # (file, function, call): how it gets there
     ("OnshapePanel.cpp", "OnshapePanel::test_action", "redo"): TEST_SCRIPT,
     ("UpdateActions.cpp", "quit_for_update", "Close"): "the handler of the update has no guard",
 }
-DECIDED = {  # (file, function, call): the guards it may stand in, and why
-    ("PartActions.cpp", "add_parts", "undo"): (("all_or_nothing", "run_parts"), "the way back after a change that went wrong: what fails here "
-                                               "has to be told as a project that is changed in part"),
+HELPER = ("the update helper is a program of its own, without an event loop, another window or a second thread: no code of the fork runs while "
+          "this window is open")
+DECIDED = {  # (file, function, call): the guards it may stand in, and why. For a call in WAITS: why it needs no window_loop()
+    ("PartActions.cpp", "add_parts", "undo"): (("all_or_nothing",), "the way back after a change that went wrong: what fails here has to be told as a "
+                                               "project that is changed in part. Around it are also run_parts() and later(), in OnshapePanel.cpp"),
+    ("helper.cpp", "show", "MessageBoxW"): ((), HELPER),
+    ("helper.cpp", "show", "CFUserNotificationDisplayAlert"): ((), HELPER),
 }
 # These run what they are given inside of a guard. The tests look for functions of the fork that are missing here.
 GUARDS = ("guarded", "later", "now", "safely", "wrap", "wrap_before", "all_or_nothing", "run_parts", "handled", "guarded_handoff",
-          "show_send_menu", "create_target_row")
+          "show_send_menu", "create_target_row", "guarded_check", "BackgroundUpdate", "leave_to_helper", "quietly", "run_safely", "run",
+          "open_in_target", "swap_folders", "recording")
 OUTSIDE = {"wrap_before": 1}  # but this argument runs after the guard, counted from 0
 LATER = ("CallAfter", "Bind")  # what is around these is over when their argument runs
 
 
 def without_text(source):
-    """Comments and strings become blanks. Lines and columns stay."""
+    """Comments, strings and the lines of the preprocessor become blanks. Lines and columns stay."""
     def blank(match):
         text = match.group()
         return text if text[0] not in "/\"'R" else re.sub(r"[^\n]", " ", text)
-    return re.sub(r'//[^\n]*|/\*.*?\*/|\bR"(\w*)\(.*?\)\1"|"(?:\\.|[^"\\\n])*"|(?<![0-9a-fA-F])\'(?:\\.|[^\'\\\n])*\'', blank, source, flags=re.S)
+    code = re.sub(r'//[^\n]*|/\*.*?\*/|\bR"(\w*)\(.*?\)\1"|"(?:\\.|[^"\\\n])*"|(?<![0-9a-fA-F])\'(?:\\.|[^\'\\\n])*\'', blank, source, flags=re.S)
+    return re.sub(r"^[ \t]*#(?:\\\r?\n|[^\n])*", lambda match: re.sub(r"[^\n]", " ", match.group()), code, flags=re.M)
 
 
 def opening(code, at):
@@ -163,8 +170,19 @@ def is_declared(code, at):
 
 def is_alone(code, start, at, end):
     """Is the call from `at` to `end` all that window_loop(), whose argument begins at `start`, has to do?"""
-    head = r"\s*\[[^\]]*\]\s*(?:\(\s*\)\s*)?(?:->\s*[\w:]+\s*)?\{\s*(?:return\s+)?(?:\w+\s*(?:\.|->|::)\s*)*"
+    head = r"\s*\[[^\]]*\]\s*(?:\(\s*\)\s*)?(?:->\s*[\w:]+\s*)?\{\s*(?:return\s+)?(?:(?:\w+|\(\s*\*\s*\w+\s*\))\s*(?:\.|->|::)\s*)*"
     return bool(re.fullmatch(head, code[start:at]) and re.match(r"\s*;?\s*\}\s*\)", code[end:]))
+
+
+def is_one_statement(code, start):
+    """Is there only one statement in window_loop(), whose argument begins at `start`?"""
+    begin = code.find("{", start)
+    body, depth = code[begin + 1:closing(code, begin)].strip(), 0
+    for i, c in enumerate(body):
+        depth += (c in "({[") - (c in ")}]")
+        if not depth and (c in "&|?," or (c == ";" and i < len(body) - 1)):
+            return False
+    return True
 
 
 def problems_in(name, source, used=None):
@@ -179,10 +197,16 @@ def problems_in(name, source, used=None):
 
     waits = [(m.start(), closing(code, m.end() - 1) + 1, m.group(1) + "()") for m in re.finditer(r"\b(%s)\s*\(" % "|".join(WAITS), code)
              if not is_declared(code, m.start())]
-    waits += [(m.start(), m.end(), "runModal") for m in re.finditer(r"\[\s*\w+\s+runModal\s*\]", code)]
+    for m in re.finditer(r"\s(runModal\w*)\b", code):
+        begin = next((i for i in range(m.start(), -1, -1) if code[i] == "[" and closing(code, i) > m.start()), None)
+        if begin is not None:
+            waits.append((begin, closing(code, begin) + 1, m.group(1)))
     for at, end, call in sorted(waits):
-        start = in_loop(at)
-        if start is None:
+        start, key = in_loop(at), (base, function_at(code, at), call.rstrip("()"))
+        if start is None and key in DECIDED:
+            if used is not None:
+                used.add(key)
+        elif start is None:
             add(at, f"{call} waits for the user or runs other work. Put it into window_loop().")
         elif not is_alone(code, start, at, end):
             add(at, f"window_loop() may hold only {call}. Do the rest before or after it.")
@@ -193,7 +217,10 @@ def problems_in(name, source, used=None):
         for kept in re.finditer(r"\boptional\s*<[^<>;]*" + PROGRESS + r"\s*>\s*&?\s*(\w+)", code):
             made += [m.start() for m in re.finditer(r"\b%s\s*\.\s*emplace\s*\(" % kept.group(1), code)]
         for at in sorted({*made, *(m.start() for m in re.finditer(r"(?:\.|->)(?:Update|Pulse)\s*\(", code))}):
-            if in_loop(at) is None:
+            start = in_loop(at)
+            if start is not None and not is_one_statement(code, start):
+                add(at, "window_loop() may hold only one step of the progress window. Do the rest before or after it.")
+            elif start is None:
                 add(at, "A progress window runs other work. Make it and move it on in window_loop().")
 
     for match in re.finditer(r"\b(%s)\s*\(" % "|".join(APP), code):

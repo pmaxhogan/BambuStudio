@@ -9,6 +9,8 @@ onslicer/update/README.md.
 The single-instance check needs no change of its own: its name is a hash of the program's path, and its lock file is
 in the settings folder.
 
+What you hand to a function of the fork may run in a guard (onslicer/process/Guard.hpp). Open no window in it.
+
 | File | Function | Change | Why |
 |---|---|---|---|
 | CMakeLists.txt | end of file | `include(onslicer/shell/identity.cmake)` | Bundle id, names, icons and the Windows exe name. Needs the targets, so it comes last. |

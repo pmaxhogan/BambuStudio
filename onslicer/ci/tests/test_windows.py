@@ -26,33 +26,63 @@ def finds(source, name="a/New.cpp"):
 
 # Written out here as well: a name that gets lost in the script turns a test red.
 WAITS = """ShowModal ShowQuickModal wxMessageBox MessageBoxW wxGetTextFromUser wxGetPasswordFromUser wxGetNumberFromUser wxGetSingleChoice
-    wxGetColourFromUser wxFileSelector wxLoadFileSelector wxSaveFileSelector wxDirSelector PopupMenu GetPopupMenuSelectionFromUser DoDragDrop show_info
-    show_substitutions_info warning_catcher wxYield wxSafeYield Yield YieldFor Dispatch GetUserAgent wxExecute""".split()
+    wxGetSingleChoiceIndex wxGetSelectedChoices wxGetColourFromUser wxGetFontFromUser wxAboutBox wxFileSelector wxLoadFileSelector wxSaveFileSelector wxDirSelector PopupMenu GetPopupMenuSelectionFromUser DoDragDrop show_info
+    show_substitutions_info warning_catcher wxYield wxSafeYield Yield YieldFor Dispatch Run GetUserAgent wxExecute
+    CFUserNotificationDisplayAlert""".split()
 APP = """load_project save_project new_project load_files add_file check_send_print_version_policy export_3mf reload_from_disk delete_from_model_and_list
     Close recreate_GUI undo redo""".split()
 # and wrap_before, which has a test of its own
-GUARDS = "guarded later now safely wrap all_or_nothing run_parts handled guarded_handoff show_send_menu create_target_row".split()
+GUARDS = """guarded later now safely wrap all_or_nothing run_parts handled guarded_handoff show_send_menu create_target_row guarded_check BackgroundUpdate
+    leave_to_helper quietly run_safely run open_in_target swap_folders recording""".split()
 
 PANEL = "x/OnshapePanel.cpp"
 LOADS = "void OnshapePanel::on_message(Message m)\n{\n    %s\n}\n"  # a place that PLACES knows
 
 
-def guards_of_the_fork(source):
+def function_types(source):
+    """using Late = std::function<...>;"""
+    return set(re.findall(r"\busing\s+(\w+)\s*=\s*std::function\s*<", check.without_text(source)))
+
+
+def parameters_of(text, types):
+    """[(name, is its type one for functions?)]"""
+    out, start, depth = [], 0, 0
+    for i, c in enumerate(text + ","):
+        depth += (c in "({[<") - (c in ")}]>")
+        if c == "," and not depth:
+            part, start = text[start:i].split("=")[0].strip(), i + 1
+            pointer = re.search(r"\(\s*[*&]\s*(\w+)\s*\)", part)
+            name = pointer or re.search(r"[\w>&*]\s*\b(\w+)$", part)
+            if name:
+                kind = part[:name.start(1)]
+                out.append((name.group(1), bool(pointer or re.search(r"&&|\b(?:%s)\b" % "|".join(["function", "auto", *types]), kind))))
+    return out
+
+
+def guards_of_the_fork(source, types=()):
     """The functions that run something they are given inside of a guard: guarded() has a try, now() has guarded()."""
-    code, out = check.without_text(source), set()
+    code, out, functions = check.without_text(source), set(), {*types, *function_types(source)}
     for block in re.finditer(r"\{", code):
         function = check.function_of(code[:block.start()])
         if not function:
             continue
         name, at = function
         first = code.index("(", at + len(name))
-        parameters = code[first + 1:check.closing(code, first)]
         body, end = block.start(), check.closing(code, block.start())
-        for given in re.findall(r"(?:\bfunction\s*<[^;{}]*>\s*(?:const\s*)?&{0,2}|&&|\bauto\s*&{0,2})\s*(\w+)\s*(?=[,=)]|$)", parameters):
-            for use in re.finditer(r"\b%s\b" % given, code[body:end]):
-                around = check.places_around(code, body + use.start())
-                if any(start > body and (kind == "try" or (kind == "call" and call in check.GUARDS and check.OUTSIDE.get(call) != number))
-                       for kind, call, start, number in around):
+        types = re.findall(r"\b(?:class|typename)\s+(\w+)", code[max(code.rfind(mark, 0, at) for mark in ";}") + 1:at])
+        given = parameters_of(code[first + 1:check.closing(code, first)], [*types, *functions])
+        for word, function in given:
+            for use in re.finditer(r"(?<![.\w])%s\b(?!\s*(?:\.|->|::))" % word, code[body:end]):
+                at = body + use.start()
+                after = code[body + use.end():].lstrip()[:1]
+                other = re.search(r"(\w+)\s*=\s*(?:std::\w+\s*(?:<[^<>()]*>)?\s*\(\s*|[^][;,(){}=]*)$", code[body:at])
+                if other and other.group(1) != word and (other.group(1), function) not in given:
+                    given.append((other.group(1), function))  # it has another name from here on
+                around = [place for place in check.places_around(code, at) if place[2] > body]
+                if after != "(":  # not called here. Is it handed to a guard?
+                    around = [place for place in around if place[1] not in ("move", "forward")][:1] if function and after in (",", ")") else []
+                    around = [place for place in around if place[0] == "call" and "[" not in re.sub(r"\[[^][]*\]", "", code[place[2]:at])]  # no capture
+                if any(kind == "try" or (kind == "call" and call in check.GUARDS and check.OUTSIDE.get(call) != number) for kind, call, _, number in around):
                     out.add(name.split("::")[-1])
     return out
 
@@ -75,6 +105,7 @@ class Windows(unittest.TestCase):
         for good in ("const int answer = window_loop([&] { return dialog.ShowModal(); });",
                      "window_loop([&]() { return dialog.ShowModal(); });", "window_loop([&]() -> int { return dialog.ShowModal(); });",
                      "int ShowModal() override;", "int Dialog::ShowModal()\n{\n}", "window_loop([&] { [alert runModal]; });",
+                     "window_loop([&] { return (*dialog).ShowModal(); });", "window_loop([&] { return [[NSAlert new] runModal]; });",
                      "return Slic3r::Onslicer::window_loop([&dialog] { return dialog->ShowModal(); }) == wxID_YES;",
                      "window_loop([&] { this->m_dialog.ShowModal(); });", "window_loop([] { wxYield(); });",
                      "window_loop([&] {\n    return m_browser->GetUserAgent();\n});",
@@ -89,6 +120,20 @@ class Windows(unittest.TestCase):
             with self.subTest(bad):
                 self.assertEqual(finds("\n\n" + bad), [["a/New.cpp:3", f"{call}() waits for the user or runs other work. Put it into window_loop()."]])
 
+    def test_a_call_below_a_line_of_the_preprocessor(self):
+        self.assertEqual([place for place, _ in finds("#ifdef __APPLE__\n    wxYield();\n#endif\n    wxMessageBox(text);")], ["a/New.cpp:2", "a/New.cpp:4"])
+        self.assertEqual([place for place, _ in finds("#if A || \\\n    B\n  load_files(paths);")], ["a/New.cpp:3"])
+        self.assertEqual(finds("#define SHOW wxMessageBox(text)"), [])  # a macro is not seen, the script says so
+
+    def test_a_window_that_waits_on_purpose(self):
+        show = "void %s()\n{\n#ifdef _WIN32\n    MessageBoxW(nullptr, text);\n#else\n    CFUserNotificationDisplayAlert(0);\n#endif\n}\n"
+        self.assertEqual(finds(show % "show", "onslicer/update/helper.cpp"), [])
+        used = set()
+        check.problems_in("onslicer/update/helper.cpp", show % "show", used)
+        self.assertEqual(used, {("helper.cpp", "show", "MessageBoxW"), ("helper.cpp", "show", "CFUserNotificationDisplayAlert")})
+        self.assertEqual(len(finds(show % "other", "onslicer/update/helper.cpp")), 2)
+        self.assertEqual(len(finds(show % "show", "onslicer/update/Swap.cpp")), 2)
+
     def test_only_the_call_itself_is_in_window_loop(self):
         for bad in ("window_loop([&] { dialog.ShowModal(); save(); });", "window_loop([&] { return dialog.ShowModal() == wxID_OK && apply(); });",
                     "window_loop([&] { return MessageDialog(parent, text).ShowModal(); });",
@@ -98,8 +143,11 @@ class Windows(unittest.TestCase):
                 self.assertEqual(finds(bad), [["a/New.cpp:1", "window_loop() may hold only ShowModal(). Do the rest before or after it."]])
 
     def test_a_window_of_macos(self):
-        self.assertEqual(finds("NSInteger answer = [alert runModal];", "a/New.mm"),
-                         [["a/New.mm:1", "runModal waits for the user or runs other work. Put it into window_loop()."]])
+        for bad, call in (("NSInteger answer = [alert runModal];", "runModal"), ("[[NSAlert new] runModal];", "runModal"), ("[self.panel runModal];", "runModal"),
+                          ("if ([NSApp runModalForWindow:w] == 1)", "runModalForWindow")):
+            with self.subTest(bad):
+                self.assertEqual(finds(bad, "a/New.mm"), [["a/New.mm:1", f"{call} waits for the user or runs other work. Put it into window_loop()."]])
+        self.assertEqual(finds("window_loop([&] { [alert runModal]; save(); });", "a/New.mm"), [["a/New.mm:1", "window_loop() may hold only runModal. Do the rest before or after it."]])
 
     def test_a_progress_window(self):
         self.assertEqual(finds("window_loop([&] { progress.emplace(new ProgressDialog(title, text)); });"), [])
@@ -110,6 +158,14 @@ class Windows(unittest.TestCase):
         for step in ("progress->Update(5);", "progress.Pulse(text);"):
             self.assertEqual([place for place, _ in finds(made + step)], ["a/New.cpp:2"], step)
         self.assertEqual(finds("m_list.Update();"), [])  # some other window
+        for good in ("window_loop([&] { progress = std::make_unique<ProgressDialog>(title, text); });", "std::optional<ProgressDialog> p; window_loop([&] { p.emplace(title, text); });",
+                     made + "window_loop([&] { return (*progress).Update(5); });"):
+            with self.subTest(good):
+                self.assertEqual(finds(good), [])
+        for bad in ("window_loop([&] { progress->Update(5); save(); });", "window_loop([&] { return progress->Update(5) && save(); });", "window_loop([&] { save(); progress->Pulse(); });",
+                    "window_loop([&] { progress.emplace(new ProgressDialog(title, text)); save(); });", "window_loop([&] { save(); progress = std::make_unique<ProgressDialog>(title); });"):
+            with self.subTest(bad):
+                self.assertEqual(finds(made + bad), [["a/New.cpp:2", "window_loop() may hold only one step of the progress window. Do the rest before or after it."]])
         for made in ("auto progress = std::make_unique<ProgressDialog>(title, text);", "std::optional<ProgressDialog> progress;\nprogress.emplace(title, text);"):
             with self.subTest(made):
                 self.assertEqual(len(finds(made)), 1)
@@ -160,11 +216,27 @@ class Windows(unittest.TestCase):
         self.assertEqual(guards_of_the_fork("template<class F> void hold(F &&run) { try { run(); } catch (...) {} }"), {"hold"})
         self.assertEqual(guards_of_the_fork("void hold(const std::function<void()> &run) { a(); guarded(what, [&] { run(); }); }"), {"hold"})
         self.assertEqual(guards_of_the_fork("void hold(std::function<void(int)> run) { guarded(what, [&] { a(); }); run(1); }"), set())
-        found, root = set(), os.path.join(os.path.dirname(SCRIPT), "../..")
+        for source in ("template<class F> void hold(F run) { try { run(); } catch (...) {} }", "template<class F> void hold(const F &run) { guarded(what, run); }",
+                       "void hold(const Late &late, const std::string &text) { guarded(what, [&] { std::thread([late] { late(text); }).detach(); }); }",
+                       "void hold(void (*run)()) { guarded(what, [&] { run(); }); }", "using Late = std::function<void()>; void hold(const Late &late) { guarded(what, late); }", "Class::hold(Prepare prepare) : m_a(1) { guarded(what, [&] { m_plan = prepare(1); }); }",
+                       "void hold(Work work) { if (const Work &next = open ? work : other) guarded(what, next); }",
+                       "void hold(Work work) { return [next = std::move(work)] { guarded(what, [&] { next(); }); }; }",
+                       "void hold(Work work) { guarded(what, std::move(work)); }"):
+            with self.subTest(source):
+                self.assertEqual(guards_of_the_fork(source, {"Work"}), {"hold"})
+        for source in ("void show(const std::string &text, wxWindow *parent) { guarded(text, [&] { parent->show(text); }); }", "void hold(Work work) { work(); guarded(what, [] {}); }",
+                       "void hold(Work work) { wrap_before(check, work); }", "void hold(Event &event) { guarded(what, [&event, this] { veto(event); }); }",
+                       "void hold(Target target) { guarded(target, [] {}); }", "void hold(Work work) { guarded(what, [work] {}); }"):
+            with self.subTest(source):
+                self.assertEqual(guards_of_the_fork(source, {"Work"}), set())
+        found, root, sources = set(), os.path.join(os.path.dirname(SCRIPT), "../.."), []
         for name in check.files_of(root):
             with open(os.path.join(root, name), encoding="utf-8") as file:
-                found |= guards_of_the_fork(file.read())
-        self.assertLessEqual({"guarded", "now", "later", "safely", "all_or_nothing", "run_parts"}, found)  # it does find them
+                sources.append(file.read())
+        types = set().union(*map(function_types, sources))
+        for source in sources:
+            found |= guards_of_the_fork(source, types)
+        self.assertLessEqual({"guarded", "now", "later", "safely", "wrap", "wrap_before", "all_or_nothing", "run_parts"}, found)  # it does find them
         self.assertEqual(found - set(check.GUARDS), set())
 
     def test_the_script(self):
