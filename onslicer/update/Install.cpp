@@ -568,6 +568,7 @@ bool leave_to_helper(const SwapPlan &plan, const std::function<std::string()> &s
 bool tell_helper(const fs::path &installed, int own_build)
 {
     if (installed.empty()) return false; // where it is waiting is not known
+    drop_note(installed);
     const fs::path  state = state_folder(installed);
     std::error_code ec;
     if (!fs::is_regular_file(state / OWNER_FILE, ec) || !other_owner(installed).empty() || !first_line(state / RESULT_FILE).empty())
@@ -580,7 +581,6 @@ std::string report_started(const fs::path &installed, int own_build, bool *said)
     if (said) *said = false;
     const fs::path  state = state_folder(installed);
     std::error_code ec;
-    if (!installed.empty()) drop_note(installed);
     const bool told = tell_helper(installed, own_build);
     if (said) *said = told;
     if (installed.empty() || !fs::is_regular_file(state / OWNER_FILE, ec) || !other_owner(installed).empty())

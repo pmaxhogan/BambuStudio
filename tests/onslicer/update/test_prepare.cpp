@@ -343,3 +343,15 @@ TEST_CASE("A folder with a version from before is only used when the updater mad
 #endif
     CHECK(read_file(kept / "who") == "the version before");
 }
+
+TEST_CASE("The text beside the app goes when an app from that place says that it is up", "[update][prepare]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", note = temp.path / "App - where is it.txt";
+    write_file(note, "Your version from before is in this folder: ...");
+    CHECK(tell_helper(app, 7));
+    CHECK(fs::exists(note)); // there is no app
+    fs::create_directory(app);
+    CHECK(tell_helper(app, 7)); // also when the app quits before its first check
+    CHECK_FALSE(fs::exists(note));
+}

@@ -149,8 +149,8 @@ bool give_up(const SwapPlan &plan, const std::string &reason);
 extern const char *const UPDATE_NOT_STARTED;
 bool leave_to_helper(const SwapPlan &plan, const std::function<std::string()> &start);
 
-// Tells a waiting helper that this build is up. False when it could not be told. Leaves the reason of a failed update for
-// report_started().
+// Tells a waiting helper that this build is up. False when it could not be told. Removes the text beside the app that says
+// where its versions are. Leaves the reason of a failed update for report_started().
 bool tell_helper(const std::filesystem::path &installed, int own_build);
 // At start: does the same, and returns the reason when the last update failed, once. Leaves the folder, because the helper
 // may still run and the old version may still be needed. `said` is what tell_helper() returns: when it is false, the helper
