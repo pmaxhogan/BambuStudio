@@ -1846,21 +1846,33 @@ TEST_CASE("A look at the links leaves the project as it is", "[recut][links][rem
     SECTION("a good project") {}
     SECTION("the kept file is gone") { fs::remove(kept); }
     SECTION("the kept file is broken") { boost::nowide::ofstream(kept, std::ios::binary | std::ios::trunc) << "solid no"; }
+    // These have no links for the app. Nothing of them may be written again, or taken for empty and written over.
+    const std::string links = CR::read_link_file(s.model).value();
+    SECTION("the links are damaged") { REQUIRE(CR::write_link_file(s.model, links.substr(0, links.size() / 2))); }
+    SECTION("the links are too deep") { REQUIRE(CR::write_link_file(s.model, "{\"schema\":\"" + std::string(CR::LinkSchema) + "\",\"links\":" + std::string(CR::MaxJsonDepth + 1, '[') + std::string(CR::MaxJsonDepth + 1, ']') + "}")); }
+    SECTION("the links are too long") { REQUIRE(CR::write_link_file(s.model, links + std::string(CR::MaxJsonBytes, ' '))); }
     const auto all = [&] {
-        std::string text = CR::read_link_file(s.model).value_or("none");
+        std::string text;
+        if (s.model.model_info)
+            for (const auto &[key, value] : s.model.model_info->metadata_items)
+                text += "\n" + key + " " + value;
         for (const ModelObject *o : s.model.objects) {
             text += "\n" + o->name + " " + std::to_string(o->id().id) + " " + std::to_string(o->timestamp()) + " " + std::to_string(o->instances.size());
             for (const ModelVolume *v : o->volumes)
                 text += "\n  " + v->name + " " + std::to_string(v->id().id) + " " + std::to_string(size_t(v->mesh_ptr())) + " " + v->source.input_file + " " + v->part_guid();
         }
         for (auto entry = fs::recursive_directory_iterator(s.aux); entry != fs::recursive_directory_iterator(); ++entry)
-            text += "\n" + entry->path().string();
+            if (text += "\n" + entry->path().string(); fs::is_regular_file(entry->path())) {
+                boost::nowide::ifstream file(entry->path().string(), std::ios::binary);
+                text += std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+            }
         return text;
     };
     const std::string before = all();
     CR::link_state(s.model, s.p.project.recipe.journal);
     CR::link_state(s.model, s.p.project.recipe.journal);
-    CHECK(all() == before);
+    const bool same_as_before = all() == before; // too long to print
+    CHECK(same_as_before);
 }
 
 TEST_CASE("What is remembered of the links follows each change", "[recut][links][remember]")
