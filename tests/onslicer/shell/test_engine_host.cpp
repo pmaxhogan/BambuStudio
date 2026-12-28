@@ -101,14 +101,18 @@ int get(const EngineStatus &status, const std::string &target, const std::string
 // itself: any other test can have a long one, because it goes on as soon as something happens.
 template<class Answer, class Ask> Answer ask_in_time(milliseconds limit, const Answer &too_early, const Ask &ask)
 {
-    Answer answer = ask(limit);
-    while (answer == too_early && limit * 2 <= milliseconds(8000)) {
+    Answer answer = ask(limit, 1);
+    for (int attempt = 2; answer == too_early && limit * 2 <= milliseconds(8000); ++attempt) {
         WARN("The limit of " << limit.count() << " ms was over too early. Once more with twice the time.");
         limit *= 2;
-        answer = ask(limit);
+        answer = ask(limit, attempt);
     }
     return answer;
 }
+
+// On a quick computer no attempt is ever repeated. With ONSLICER_TEST_REPEATS=1 the first one of each test that can repeat goes
+// wrong on purpose: the tests have to pass with exactly three warnings, one for each of them.
+bool goes_wrong(int attempt) { return attempt == 1 && std::getenv("ONSLICER_TEST_REPEATS") != nullptr; }
 
 } // namespace
 
@@ -116,10 +120,13 @@ TEST_CASE("A request that nobody got is not one without an answer", "[engine]")
 {
     boost::asio::io_context        context;
     boost::asio::ip::tcp::acceptor silent(context, { boost::asio::ip::address_v4::loopback(), 0 });
-    const unsigned short           port = silent.local_endpoint().port();
+    const unsigned short           port = silent.local_endpoint().port(), nobody = 1;
     std::string                    reply;
     // The system takes the connection. The limit covers that, too.
-    CHECK(ask_in_time(milliseconds(200), int(HTTP_NOT_SENT), [&](milliseconds limit) { return local_http(port, "POST", "/", {}, "{}", limit, reply); }) == HTTP_NO_ANSWER);
+    const auto ask = [&](milliseconds limit, int attempt) {
+        return local_http(goes_wrong(attempt) ? nobody : port, "POST", "/", {}, "{}", limit, reply);
+    };
+    CHECK(ask_in_time(milliseconds(200), int(HTTP_NOT_SENT), ask) == HTTP_NO_ANSWER);
     silent.close();
     CHECK(local_http(port, "POST", "/", {}, "{}", milliseconds(200), reply) == HTTP_NOT_SENT);
 }
@@ -278,7 +285,8 @@ TEST_CASE("The engine is told the open project and asked for newer parts", "[eng
             host.start();
             fixture.wait(EngineStatus::Running, attempt);
             std::this_thread::sleep_for(milliseconds(100));
-            host.set_project(path, false, true, {});
+            if (!goes_wrong(attempt))
+                host.set_project(path, false, true, {});
             told = comes(1, std::chrono::seconds(5)).has_value();
         }
         INFO("Counts from the last host: " << counted() << ". None: it did not ask, or got no answer. One: it asked before the engine knew the project.");
@@ -331,15 +339,18 @@ TEST_CASE("Engines that do not start are reported", "[engine]")
         seen(status);
     };
     int               reported = 0;
-    const auto        attempt  = [&](milliseconds limit) {
-        config.start_timeout = limit;
-        EngineHost host(config, on_status);
+    const auto        ask      = [&](milliseconds limit, int attempt) {
+        EngineConfig own  = config;
+        own.start_timeout = limit;
+        if (goes_wrong(attempt) && !too_early.empty())
+            own.command[1] = "silent";
+        EngineHost host(own, on_status);
         host.start();
         const EngineStatus failed = fixture.wait(EngineStatus::Failed, ++reported);
         CHECK_FALSE(failed.message.empty());
         return failed.message;
     };
-    const std::string message = too_early.empty() ? attempt(config.start_timeout) : ask_in_time(config.start_timeout, too_early, attempt);
+    const std::string message = too_early.empty() ? ask(config.start_timeout, 1) : ask_in_time(config.start_timeout, too_early, ask);
     if (!expected.empty())
         CHECK(message == expected);
     std::lock_guard<std::mutex> lock(fixture.mutex);
