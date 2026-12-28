@@ -543,16 +543,25 @@ TEST_CASE("The next update first gives the version from before its place back", 
     }
     SECTION("a program from the folder still runs")
     {
-        const fs::path program = state / fs::path(ONSLICER_TEST_APP).filename();
+        // The rule for each test that starts a program: it has run its first line and has ended before its file goes. Every
+        // wait has a limit.
+        const fs::path program = state / fs::path(ONSLICER_TEST_APP).filename(), up = temp.path / "up";
         fs::copy_file(path_from_utf8(ONSLICER_TEST_APP), program);
-        ChildProcess sleeper;
-        REQUIRE(sleeper.start({ path_to_utf8(program), "--sleep", "20" }, error));
+        write_file(state / "what.txt", "write|" + path_to_utf8(up) + "|up\nsleep|20\n");
+        struct Sleeper
+        {
+            ChildProcess process;
+            ~Sleeper() { process.kill(); process.wait(5.); }
+        } sleeper;
+        REQUIRE(sleeper.process.start({ path_to_utf8(program), "argument" }, error));
+        for (int i = 0; i < 300 && read_file(up).empty(); ++i) sleep_seconds(0.1);
+        REQUIRE_FALSE(read_file(up).empty());
         CHECK_FALSE(prepare());
         CHECK(error == "a program still runs from the folder for updates. If it does not end by itself, restart the computer.");
         CHECK(read_file(state / "old" / "App" / "who") == "the version before");
         CHECK(read_file(state / "new" / "App" / "who") == "the next version");
-        sleeper.kill();
-        CHECK(sleeper.wait(5.));
+        sleeper.process.kill();
+        CHECK(sleeper.process.wait(5.));
     }
 }
 
