@@ -402,6 +402,17 @@ class Workflows(unittest.TestCase):
         self.assertGreaterEqual(len(calls), 3)
         self.assertEqual([call for call in calls if not has_limit(call[1])], [])
 
+    def test_shades_that_nobody_has_measured_are_a_warning(self):
+        (command,) = re.findall(r"^        run: (awk .*)$", self.text("onslicer-checks.yml"), re.M)
+        with tempfile.TemporaryDirectory() as folder:
+            os.makedirs(folder + "/onslicer/theme")
+            with open(folder + "/onslicer/theme/left.txt", "w", encoding="utf-8") as file:
+                file.write("#   <path>: <how many> not measured, <which text>\n# src/a.cpp: 1 not measured, x\n\nsrc/a.cpp: 2 on #2D2D31 3.02, a link\n"
+                           "src/a.cpp: 12 not measured, the name: a link\nsrc/b.cpp: 1 fine, not measured, never seen\n")
+            run = subprocess.run(["bash", "-e", "-c", command], cwd=folder, text=True, capture_output=True)
+        self.assertEqual((run.returncode, run.stdout, run.stderr),
+                         (0, "::warning file=onslicer/theme/left.txt,line=5::src/a.cpp: 12 not measured, the name: a link\n", ""))
+
     def test_the_log_names_the_updater_tests_that_ran(self):
         """Not every computer may run the tests that start the real updater, so a person or a script looks for their names in the log of
         GitHub: "<seconds> s: <name>"."""

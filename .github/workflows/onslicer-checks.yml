@@ -60,6 +60,10 @@ jobs:
           build="$(onslicer/ci/build-number.sh HEAD)"
           echo "version=$version" | tee -a "$GITHUB_OUTPUT"
           echo "build=$build" | tee -a "$GITHUB_OUTPUT"
+      # Allowed, so that no upstream version has to wait for them. But somebody should look at these texts some day.
+      - name: Texts in a color that nobody has measured
+        if: (success() || failure()) && hashFiles('onslicer/theme/left.txt') != ''
+        run: awk '/^[^#:][^:]*:[ ]+[0-9]+ not measured,/ { printf "::warning file=onslicer/theme/left.txt,line=%d::%s\n", NR, $0 }' onslicer/theme/left.txt
       - name: Fork-owned files are ASCII with LF line endings
         run: |
           rc=0
