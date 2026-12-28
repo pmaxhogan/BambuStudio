@@ -362,6 +362,14 @@ static std::optional<int> try_program(const std::vector<std::string> &command, c
     return code;
 }
 
+// Three words for three cases: it ended with a code, the system did not start it, it did not end in time.
+static std::string why_not(const std::string &program, const std::optional<int> &code, const std::string &reason, const std::string &time)
+{
+    if (code) return program + " does not work on this computer (code " + std::to_string(*code) + ")";
+    if (!reason.empty()) return program + " does not start on this computer (" + reason + ")";
+    return program + " did not answer within " + time;
+}
+
 bool starts(const fs::path &app, std::string &error)
 {
 #ifdef __APPLE__
@@ -381,7 +389,7 @@ bool starts(const fs::path &app, std::string &error)
     }
     const std::optional<int> code = try_program({ path_to_utf8(program), "--help" }, app.parent_path(), 180., error);
     if (code.value_or(-1) == 0) return true;
-    if (error.empty()) error = "the new version does not start on this computer" + (code ? " (code " + std::to_string(*code) + ")" : std::string());
+    error = why_not("the new version", code, error, "three minutes");
     return false;
 }
 
@@ -389,13 +397,8 @@ bool helper_starts(const fs::path &app, int build, std::string &error)
 {
     const std::optional<int> code = try_program({ path_to_utf8(helper_in(app)), "--is-build", std::to_string(build) }, app.parent_path(), 60., error);
     if (code.value_or(-1) == 0) return true;
-    const std::string helper = "the update helper of the new version ";
-    if (code.value_or(-1) == 1) // its own answer, see helper.cpp
-        error = "the package does not contain build " + std::to_string(build);
-    else if (code || !error.empty())
-        error = helper + "does not start on this computer (" + (code ? "code " + std::to_string(*code) : error) + ")";
-    else
-        error = helper + "did not answer within a minute";
+    // Also for 1, "another build" in helper.cpp: has_build() has just found this build in its file.
+    error = why_not("the update helper of the new version", code, error, "a minute");
     return false;
 }
 

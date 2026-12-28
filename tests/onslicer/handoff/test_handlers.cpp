@@ -309,17 +309,15 @@ TEST_CASE("Another build is told from a build that cannot be read", "[handoff][h
     CHECK(has_build.find("error = found ? \"the package does not contain build \" + std::to_string(build) : std::string(\"the build of the new version cannot be read from its file\");") != std::string::npos);
 }
 
-TEST_CASE("The user can tell why the helper of a new version was refused", "[handoff][handlers]")
+TEST_CASE("The user can tell why a program of a new version was refused", "[handoff][handlers]")
 {
-    const std::string asks = body(read(INSTALL), "bool helper_starts(");
-    size_t            at   = 0;
-    for (const char *step : { "\"--is-build\", std::to_string(build) }, app.parent_path(), 60., error);", "if (code.value_or(-1) == 0) return true;", "if (code.value_or(-1) == 1)",
-                              "error = \"the package does not contain build \" + std::to_string(build);", "else if (code || !error.empty())",
-                              "\"does not start on this computer (\" + (code ? \"code \" + std::to_string(*code) : error) + \")\";", "\"did not answer within a minute\";" }) {
-        INFO(step);
-        at = asks.find(step, at);
-        REQUIRE(at != std::string::npos);
-    }
+    const std::string install = read(INSTALL), app = body(install, "bool starts("), helper = body(install, "bool helper_starts("), why = body(install, "static std::string why_not(");
+    CHECK(why.find("if (code) return program + \" does not work on this computer (code \" + std::to_string(*code) + \")\";") != std::string::npos);
+    CHECK(why.find("if (!reason.empty()) return program + \" does not start on this computer (\" + reason + \")\";") != std::string::npos);
+    CHECK(why.find("return program + \" did not answer within \" + time;") != std::string::npos);
+    CHECK(app.find("app.parent_path(), 180., error);\n    if (code.value_or(-1) == 0) return true;\n    error = why_not(\"the new version\", code, error, \"three minutes\");") != std::string::npos);
+    CHECK(helper.find("\"--is-build\", std::to_string(build) }, app.parent_path(), 60., error);\n    if (code.value_or(-1) == 0) return true;\n") != std::string::npos);
+    CHECK(helper.find("error = why_not(\"the update helper of the new version\", code, error, \"a minute\");") != std::string::npos);
 }
 
 // The system may still look at the file of a program that has just ended.
