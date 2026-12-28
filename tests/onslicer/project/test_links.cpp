@@ -201,7 +201,9 @@ TEST_CASE("A part without a uuid gets one when the data of its link is written",
         REQUIRE(uuids(project) == std::vector<std::string>{ "", "" });
         const std::string old = read_file(project);
         UpdateOptions     options;
-        options.policy.embed_sources = false; // or the mesh file in the project would say which part it is
+        // With the mesh file in the project, that says which part it is, too.
+        options.policy.embed_sources = GENERATE(true, false);
+        INFO("embedded " << options.policy.embed_sources);
 
         // Nothing to write is still nothing to write.
         options.replacements = { { folder.stl("part.stl", bracket(), "same"), {} } };
@@ -246,6 +248,62 @@ TEST_CASE("A part without a uuid gets one when the data of its link is written",
         const Json *left = finding(second, "same-name-not-linked");
         CHECK((left && (*left)["guid"] == then[2]));
         CHECK(uuids(saved) == then);
+    }
+
+    SECTION("and that counts when the app has given the part another mesh")
+    {
+        // Then it is no longer the one of the mesh file that the project keeps. A post with fewer sides is what "Simplify
+        // model" can leave: all its corners are still those of the file. A shorter part is not found in the new file.
+        const auto with_post = [](float arm, double angle) { return RT::operator+(bracket(arm), RT::moved(its_make_cylinder(3., 8., angle), Vec3d(7., 18., 14.))); };
+        const double fine = PI / 18., coarse = PI / 9.;
+        const bool   simplified = GENERATE(true, false), embedded = GENERATE(true, false);
+        INFO("simplified " << simplified << ", embedded " << embedded);
+        const std::string project = make_project(folder, "p.3mf", { { "linked", { { "part.stl", with_post(40, fine) } }, { place({ 40, 40, 7.5 }) } } }, { { LinkDataEntry, link_data({ make_link("l_a", "part.stl") }) } });
+        without_uuids(project);
+        UpdateOptions options;
+        options.policy.embed_sources = embedded;
+        options.replacements         = { { folder.stl("part.stl", with_post(48, fine), "longer"), {} } };
+        const Json first             = update(project, options);
+        INFO(first.dump(1));
+        REQUIRE(first["status"] == "written");
+
+        const std::string saved = folder.file("saved.3mf");
+        {
+            LoadedProject app(project);
+            REQUIRE(app.model.objects.size() == 1);
+            ModelVolume &linked = *app.model.objects[0]->volumes.front();
+            REQUIRE(linked.mesh().its.indices.size() == with_post(48, fine).indices.size());
+            const indexed_triangle_set mesh = simplified ? with_post(48, coarse) : with_post(47, fine);
+            linked.set_mesh(RT::moved(mesh, -center_of(mesh)));
+            linked.calculate_convex_hull();
+            app.model.objects[0]->invalidate_bounding_box();
+            ModelObject *other = app.model.add_object();
+            other->name        = "other";
+            other->add_volume(TriangleMesh(with_post(36, fine)))->name = "part.stl";
+            other->add_instance()->set_offset(Vec3d(120., 120., 7.5));
+            save(app.model, saved);
+        }
+        REQUIRE(length(saved, 0) == (simplified ? 48 : 47));
+        REQUIRE(length(saved, 1) == 36);
+        const std::string before = read_file(saved);
+
+        options.replacements = { { folder.stl("part.stl", with_post(52, fine), "longest"), {} } };
+        const Json second    = update(saved, options);
+        INFO(second.dump(1));
+        // Whatever comes of it, the update is about the linked part only.
+        const Project  is(saved);
+        std::set<Json> about;
+        for (const Json &change : second["parts"])
+            for (const Json &part : change["used_by"])
+                about.insert(part["object_id"]);
+        CHECK(about == std::set<Json>{ Json(is.objects().at(0).id) });
+        CHECK(finding(second, "same-name-not-linked"));
+        CHECK(length(saved, 1) == 36);
+        CHECK(second["status"] == (simplified ? "written" : "refused"));
+        if (simplified)
+            CHECK(length(saved, 0) == 52);
+        else
+            CHECK(read_file(saved) == before);
     }
 
     SECTION("but not without a link")
