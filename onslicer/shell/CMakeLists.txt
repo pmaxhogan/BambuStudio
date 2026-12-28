@@ -34,6 +34,7 @@ target_link_libraries(onslicer_shell PUBLIC boost_libs PRIVATE OpenSSL::Crypto)
 # Stands in for the Onshape engine: in the tests, and in a development build that has no engine yet.
 add_executable(onslicer_stub_engine EXCLUDE_FROM_ALL stub/stub_engine.cpp)
 target_link_libraries(onslicer_stub_engine PRIVATE boost_libs onslicer_shell)
+set_target_properties(onslicer_stub_engine PROPERTIES MACOSX_BUNDLE OFF)
 if (WIN32)
     target_link_libraries(onslicer_shell PUBLIC ws2_32 mswsock crypt32) # crypt32: for OpenSSL
     target_link_libraries(onslicer_stub_engine PRIVATE ws2_32 mswsock)
