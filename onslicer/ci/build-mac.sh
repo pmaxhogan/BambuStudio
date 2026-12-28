@@ -55,6 +55,7 @@ case "${1:-}" in
   package)
     zip=$2
     app="$build/BambuStudio/BambuStudio.app"
+    theme="$app/Contents/onslicer-theme"
     test ! -L "$app/Contents/Resources"
     if [ -d helpers/bin ]; then
       mkdir -p "$app/Contents/Helpers"
@@ -136,7 +137,7 @@ case "${1:-}" in
       /usr/bin/codesign --verify --deep "$own/$(basename "$app")"
       rm -rf "$own"
     fi
-    BUILD_NUMBER="$BUILD_NUMBER" onslicer/ci/check-zip.sh "$zip"
+    BUILD_NUMBER="$BUILD_NUMBER" onslicer/ci/check-zip.sh "$zip" "$theme"
     ;;
 
   *)

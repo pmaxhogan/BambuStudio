@@ -1439,6 +1439,86 @@ class Hooks(Case):
         self.assertNotRegex(self.output, "old row|both about")
 
 
+class LaidOver(unittest.TestCase):
+    """check-package.py laid-over: the fork's own files are in the package, not the ones of resources/ below them."""
+
+    THEME = {"images/a.svg": b"recolored", "web/page/x.css": b"recolored too", "images/both.svg": b"recolored"}
+    OWN = {"Icon.icns": b"the fork's icon", "images/both.svg": b"the fork's picture"}
+    GOOD = {**THEME, **OWN, "images/other.svg": b"as it is in resources/"}
+    PLACES = {"macos-arm64": "Onslicer.app/Contents/Resources/", "windows-x64": "BambuStudio/resources/"}
+
+    def check(self, files, system, theme=THEME, own=OWN, more=()):
+        with tempfile.TemporaryDirectory() as folder:
+            for name, content in ("theme", theme), ("own", own):
+                for path, data in (content or {}).items():
+                    path = os.path.join(folder, name, path)
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    with open(path, "wb") as file:
+                        file.write(data)
+            path = os.path.join(folder, f"onslicer-{system}.zip")
+            with zipfile.ZipFile(path, "w") as package:
+                for name, data in files.items():
+                    package.writestr(self.PLACES[system] + name, data)
+                for name in more:
+                    package.writestr(name, "x")
+            with open(path, "rb") as file:
+                before = file.read()
+            run = subprocess.run([sys.executable, os.path.join(CI, "check-package.py"), "laid-over", "theme", "own", os.path.basename(path)],
+                                 cwd=folder, capture_output=True, text=True)
+            with open(path, "rb") as file:
+                self.assertEqual(file.read(), before, "the check changes nothing")
+        self.output = run.stdout + run.stderr
+        self.assertNotIn("Traceback", self.output)
+        return run.returncode
+
+    def test_all_files_are_there(self):
+        for system in self.PLACES:
+            with self.subTest(system):
+                self.assertEqual(self.check(self.GOOD, system, more=["__MACOSX/a.txt"]), 0, self.output)
+                self.assertEqual(self.output, "")
+
+    def test_each_file_that_was_left_is_named(self):
+        for system, place in self.PLACES.items():
+            self.assertEqual(self.check({**self.GOOD, "Icon.icns": b"the official icon"}, system), 1, self.output)
+            self.assertEqual(self.output, f"{place}Icon.icns is not {os.path.join('own', 'Icon.icns')}\n")
+            files = {**self.GOOD, "Icon.icns": b"the official icon", "web/page/x.css": b"green"}
+            del files["images/a.svg"]
+            self.assertEqual(self.check(files, system), 1, self.output)
+            self.assertEqual([line.split(" ")[0] for line in self.output.splitlines()],
+                             [place + name for name in ("Icon.icns", "images/a.svg", "web/page/x.css")])
+            self.assertIn("a.svg is missing", self.output)
+
+    def test_the_same_length_is_not_enough(self):
+        self.assertEqual(self.check({**self.GOOD, "images/a.svg": b"Recolored"}, "windows-x64"), 1, self.output)
+
+    def test_the_fork_s_own_picture_is_on_top(self):
+        self.assertEqual(self.check({**self.GOOD, "images/both.svg": self.THEME["images/both.svg"]}, "windows-x64"), 1, self.output)
+        self.assertIn(os.path.join("own", "images/both.svg"), self.output)
+
+    def test_a_folder_that_is_gone(self):
+        """Nothing to compare must not look like nothing wrong."""
+        for args, name in ({"theme": None}, "theme"), ({"own": None}, "own"):
+            with self.subTest(name):
+                self.assertEqual(self.check(self.GOOD, "windows-x64", **args), 1, self.output)
+                self.assertIn(f"no files in '{name}'", self.output)
+
+    def test_not_one_folder_with_the_resources(self):
+        for more, files in ([], {}), (["Other/resources/a.txt"], self.GOOD):
+            self.assertEqual(self.check(files, "windows-x64", more=more), 1, self.output)
+            self.assertIn("times the folder resources, not once", self.output)
+
+    def test_the_build_jobs_name_the_folder_that_the_theme_uses(self):
+        def text(name):
+            with open(os.path.join(CI, "../..", name), encoding="utf-8") as file:
+                return file.read()
+        theme = text("onslicer/theme/theme.cmake")
+        self.assertIn('set(ONSLICER_THEMED_RESOURCES "${CMAKE_BINARY_DIR}/onslicer/themed-resources")\n', theme)
+        self.assertIn("cmake --build build --target install", text(".github/workflows/onslicer-build.yml"))
+        self.assertIn("$<TARGET_BUNDLE_CONTENT_DIR:BambuStudio>/onslicer-theme", theme)
+        self.assertIn('    theme="$app/Contents/onslicer-theme"\n', text("onslicer/ci/build-mac.sh"))
+        self.assertIn('cp -R "$app/Contents/onslicer-theme/" "$app/Contents/Resources/"\n', text("onslicer/package-macos.sh"))
+
+
 class CheckZip(Case):
     """check-zip.sh, which both build jobs run on the package that they have just made."""
 
@@ -1513,6 +1593,33 @@ class CheckZip(Case):
                     (name,) = [name for name in os.listdir(dist) if system in name]
                     self.assertEqual(self.check(dist, system), int(bool(args)), self.output)
                     self.assertEqual([n for n in os.listdir(dist) if system in n], ["refused-" + name if kept else name])
+
+    def test_a_file_of_the_fork_that_was_not_laid_over(self):
+        """December 2026: the fork's install rules left Icon.icns out, because the official file had the same time."""
+        self.commit({"onslicer/theme/theme.cmake": "x\n", "onslicer/shell/branding/web/own.css": "blue", "build/theme/web/page.css": "blue"}, "feat: theme")
+
+        def with_files(own, page):
+            def change(path):
+                with zipfile.ZipFile(path, "a") as package:
+                    place = "Onslicer.app/Contents/Resources/" if "-macos-" in path else "Onslicer/resources/"
+                    package.writestr(place + "images/BambuStudio.ico", OWN_ICON)
+                    package.writestr(place + "web/own.css", own)
+                    package.writestr(place + "web/page.css", page)
+            return change
+
+        for system in "macos", "windows":
+            for own, page, theme, words in (("blue", "blue", ["build/theme"], None), ("green", "blue", ["build/theme"], "web/own.css is not "),
+                                            ("blue", "green", ["build/theme"], "web/page.css is not "), ("blue", "blue", [], "no files in ''"),
+                                            ("blue", "blue", ["build/other"], "no files in 'build/other'")):
+                with self.subTest(system=system, own=own, page=page, theme=theme):
+                    dist = self.changed(system, with_files(own, page))
+                    (name,) = [name for name in os.listdir(dist) if system in name]
+                    code = self.run_script("check-zip.sh", os.path.join(dist, name), *theme, BUILD_NUMBER="5")
+                    self.assertEqual(code, int(words is not None), self.output)
+                    if words:
+                        self.assertIn(words, self.output)
+                        self.assertIn("::error::This package is refused by: laid-over.", self.output)
+                    self.assertEqual([n for n in os.listdir(dist) if system in n], ["refused-" + name if words else name])
 
     def test_nobody_downloads_a_refused_package(self):
         """The name of the file is the name of the artifact ("archive: false")."""
@@ -1635,10 +1742,10 @@ class CheckZip(Case):
             steps = re.split(r"(?m)^      - ", file.read())
         with open(os.path.join(CI, "build-mac.sh")) as file:
             package = file.read().split("  package)")[1]
-        self.assertRegex(package, r"ditto -c -k [^\n]*\n(?s:.*)\n    BUILD_NUMBER=\"\$BUILD_NUMBER\" onslicer/ci/check-zip.sh \"\$zip\"\n")
+        self.assertRegex(package, r"ditto -c -k [^\n]*\n(?s:.*)\n    BUILD_NUMBER=\"\$BUILD_NUMBER\" onslicer/ci/check-zip.sh \"\$zip\" \"\$theme\"\n")
         (windows,) = [i for i, step in enumerate(steps) if step.startswith("name: Pack (Windows x64)")]
         (mac,) = [i for i, step in enumerate(steps) if "build-mac.sh package" in step]
-        self.assertRegex(steps[windows], r"7z a (?s:.*)\n          onslicer/ci/check-zip.sh \"\$ZIP\"\n")
+        self.assertRegex(steps[windows], r"7z a (?s:.*)\n          onslicer/ci/check-zip.sh \"\$ZIP\" build/onslicer/themed-resources\n")
         (upload,) = [i for i, step in enumerate(steps) if "steps.name.outputs.base }}-*.zip" in step]
         self.assertLess(max(windows, mac), upload)
         for i in windows, mac, upload:

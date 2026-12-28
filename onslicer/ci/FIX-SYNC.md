@@ -127,6 +127,11 @@ gh run view <run id> --repo pmaxhogan/BambuStudio --log-failed
 - `This package is refused by: identity` with the name of a picture: it shows the official app's mark. Draw a file of our
   own with `onslicer/shell/make_branding.py`, or add it to `STAYS` in `onslicer/ci/pictures.py` if it means the vendor or
   its products. A picture that the check cannot read: look at it, then add its SHA-256 to `LOOKED_AT` there.
+- `This package is refused by: laid-over`: the named files in the package are not the fork's own icons or recolored
+  files, so the app would show the ones from `resources/`. On Windows, look first at the install lines in the log of the
+  step `Build app`: each named file needs a last line with `Installing`, not `Up-to-date`. The rules are at the end of
+  `onslicer/shell/identity.cmake` and of `onslicer/theme/theme.cmake`. For the Mac, `onslicer/package-macos.sh` copies
+  the files. The run keeps the zip for three days as the artifact `refused-...`.
 - `Timeout` behind a test: it ran for more than 40 minutes, or longer than the limit in its `CMakeLists.txt`.
 - A download or runner error is not a code problem: run the sync again with `-f force=true`.
 

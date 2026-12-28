@@ -13,11 +13,15 @@
                                                       list of files are where that app looks for
                                                       them, and no link leads out
                                                       ("-macos-" or "-windows-" in the name)
+  check-package.py laid-over <theme> <own> <zip>...   the files of both folders, which the packages lay
+                                                      over resources/, are in it byte for byte. Where
+                                                      both have a file, the one in <own> counts
 
 Exits with 1 and says why if something is wrong. The names must match
 onslicer/shell/identity.cmake and onslicer/package-macos.sh.
 """
 import functools
+import os
 import plistlib
 import posixpath
 import re
@@ -248,12 +252,49 @@ def check_identity(zips):
     return problems
 
 
+def files_in(folder):
+    """The path of every file below the folder, by its name in there with "/"."""
+    return {os.path.relpath(os.path.join(place, name), folder).replace(os.sep, "/"): os.path.join(place, name)
+            for place, _, names in os.walk(folder) for name in names}
+
+
+def check_laid_over(theme, own, zips):
+    """A file of the fork that did not get into the package is not an error for the build, but the app would show it."""
+    problems, wanted = [], {}
+    for folder in theme, own:
+        files = files_in(folder)
+        if not files:
+            problems.append(f"there are no files in {folder!r}. This check no longer understands the build.")
+        wanted.update(files)
+    for path in zips:
+        with zipfile.ZipFile(path) as package:
+            mac, names = is_mac(path, package), set(package.namelist())
+            place = re.compile(r"[^/]+\.app/Contents/Resources/" if mac else r"[^/]+/resources/")
+            found = {match[0] for match in map(place.match, names) if match}
+            if len(found) != 1:
+                problems.append(f"{path}: {len(found)} times the folder {'Resources' if mac else 'resources'}, not once")
+                continue
+            top = found.pop()
+            for name in sorted(wanted):
+                if top + name not in names:
+                    problems.append(f"{top + name} is missing. It should be {wanted[name]}")
+                    continue
+                data = read(package, top + name, problems)
+                with open(wanted[name], "rb") as file:
+                    if data is not None and data != file.read():
+                        problems.append(f"{top + name} is not {wanted[name]}")
+    return problems
+
+
 def main():
     what, args = sys.argv[1:2], sys.argv[2:]
     checks = {"paths": check_paths, "identity": check_identity, "openssl": check_openssl}
     if what == ["build"] and len(args) > 2:
         zips = args[2:]
         check = functools.partial(check_build, args[0], args[1])
+    elif what == ["laid-over"] and len(args) > 2:
+        zips = args[2:]
+        check = functools.partial(check_laid_over, args[0], args[1])
     elif what and what[0] in checks and args:
         zips = args
         check = checks[what[0]]

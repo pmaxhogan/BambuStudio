@@ -135,11 +135,12 @@ Every full build ends with a dry run of the release (`release.sh --dry-run`, job
 manifest, but nothing on GitHub changes. A check that no package can pass turns that build red, not the first real release.
 Only the packages count there: a question that GitHub does not answer is a warning.
 
-What the package step checks: `check-zip.sh` (no account names, no build folder, OpenSSL's folders are the ones
-that the fork sets, the updater has the build number of the manifest, the app has the fork's own identity), the app and
-its helpers start, the updater's list of files is complete, and on Windows a real HTTPS request. If only the identity
-is wrong, the run keeps the package for three days as `refused-...`. No release takes that name. Like the package of
-every build, it is an artifact of a public repository, so others can download it in that time.
+What the package step checks: `check-zip.sh` (no account names, no build folder, OpenSSL's folders are the ones that the
+fork sets, the updater has the build number of the manifest, the app has the fork's own identity, every icon and
+recolored file of the fork is in it byte for byte), the app and its helpers start, the updater's list of files is
+complete, and on Windows a real HTTPS request. If only the look is wrong (`identity` or `laid-over`), the run keeps the
+package for three days as `refused-...`. No release takes that name. Like the package of every build, it is an artifact
+of a public repository, so others can download it in that time.
 
 The build number is the number of fork commits (`onslicer/ci/build-number.sh`). It goes up with every push and every
 upstream merge, as long as nobody force-pushes `onslicer`. CMake gets it as `ONSLICER_BUILD_NUMBER`; other builds
