@@ -4,7 +4,8 @@
 // New meshes for parts of the open project that are linked to a CAD document, without any selection. The links are in
 // Auxiliaries/Onshape/link.json, see libslic3r/onslicer/RecutLinks.hpp, where the types are explained.
 //
-// Main thread only, and not from inside an event of a web view. No function here opens a window.
+// Main thread only, and not from inside an event of a web view. Only update_links() opens windows,
+// to ask about old cuts and new bodies: other events of the app can run meanwhile.
 
 #include "libslic3r/onslicer/RecutLinks.hpp"
 

@@ -43,6 +43,7 @@ namespace Slic3r { namespace GUI { namespace Onslicer {
 namespace {
 
 using Slic3r::Onslicer::guarded;
+using Slic3r::Onslicer::window_loop;
 
 // Every choice about limits, moved parts, connectors and what needs a confirmation is made here.
 Recut::Options refresh_options() { return {}; }
@@ -128,7 +129,7 @@ wxString shape_is_kept() { return _L("The project file keeps the original shape 
 bool is_yes(MessageDialog &dialog)
 {
     dialog.SetButtonLabel(wxID_NO, _L("No"), true);
-    return dialog.ShowModal() == wxID_YES;
+    return window_loop([&] { return dialog.ShowModal(); }) == wxID_YES;
 }
 
 bool ask(Plater &plater, const wxString &intro, const std::string &text, const wxString &question)
@@ -146,7 +147,7 @@ std::optional<bool> ask_moved(Plater &plater, const Recut::Choice &choice)
     MessageDialog  dialog(&plater, text, _L("Reload parts"), wxYES_NO | wxCANCEL | wxICON_QUESTION);
     dialog.SetButtonLabel(wxID_YES, _L("Stay"));
     dialog.SetButtonLabel(wxID_NO, _L("Move along"));
-    const int answer = dialog.ShowModal();
+    const int answer = window_loop([&] { return dialog.ShowModal(); });
     return answer == wxID_YES ? std::optional<bool>(true) : answer == wxID_NO ? std::optional<bool>(false) : std::nullopt;
 }
 
@@ -160,7 +161,7 @@ std::optional<size_t> ask_reading(Plater &plater, const Recut::ReadingChoice &ch
         names[0] += " " + _L("(most likely)");
     wxSingleChoiceDialog dialog(&plater, from_u8(choice.about) + "\n\n" + _L("Where was the part cut? This is asked only once, the project keeps the answer."), _L("Reload parts"), names);
     dialog.SetSelection(0);
-    return dialog.ShowModal() == wxID_OK && dialog.GetSelection() >= 0 ? std::optional<size_t>(choice.readings[dialog.GetSelection()].first) : std::nullopt;
+    return window_loop([&] { return dialog.ShowModal(); }) == wxID_OK && dialog.GetSelection() >= 0 ? std::optional<size_t>(choice.readings[dialog.GetSelection()].first) : std::nullopt;
 }
 
 // A file beside the project can be the mesh of a linked part, while `parts` are others whose file had the same name. Then
@@ -191,7 +192,7 @@ Recut::SourcePath find_source(Plater &plater, const Recut::Journal &journal, con
     const std::string file = Recut::file_name_of(journal, name);
     const PickerIsOpen guard; // no link update or other project meanwhile
     wxFileDialog dialog(&plater, _L("Please select a file") + " (" + from_u8(file) + "):", from_u8(wxGetApp().app_config->get_last_dir()), from_u8(file), file_wildcards(FT_MODEL), wxFD_OPEN | wxFD_FILE_MUST_EXIST);
-    if (dialog.ShowModal() != wxID_OK)
+    if (window_loop([&] { return dialog.ShowModal(); }) != wxID_OK)
         return {};
     const std::string path = into_u8(dialog.GetPath());
     return { path, Recut::is_beside(project, path), Recut::is_accepted(path_memory(), journal, solids, path) };
@@ -482,7 +483,7 @@ static std::optional<Origin> find_origin(Plater &plater, Recut::Recipe &recipe, 
     const wxString    folder  = project.empty() ? from_u8(wxGetApp().app_config->get_last_dir()) : from_path(boost::filesystem::path(into_path(from_u8(project))).parent_path());
     const PickerIsOpen guard; // no link update or other project meanwhile
     wxFileDialog      dialog(&plater, _L("Please select the file that this part was made from:"), folder, "", file_wildcards(FT_MODEL), wxFD_OPEN | wxFD_FILE_MUST_EXIST);
-    if (dialog.ShowModal() != wxID_OK)
+    if (window_loop([&] { return dialog.ShowModal(); }) != wxID_OK)
         return {};
     const std::string           path = into_u8(dialog.GetPath());
     std::optional<wxBusyCursor> wait(std::in_place);
