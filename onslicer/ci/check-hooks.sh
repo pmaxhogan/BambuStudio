@@ -45,7 +45,7 @@ done <<< "$listed"
 hooks=$(mktemp)
 git show "$commit:onslicer/HOOKS.md" > "$hooks" 2> /dev/null || true
 if ! "$(dirname "$0")/tidy-hooks.sh" --check "$hooks"; then
-  echo "::error file=onslicer/HOOKS.md::Not one table in good order. Run onslicer/ci/tidy-hooks.sh and commit the result."
+  echo "::error file=onslicer/HOOKS.md::The table is not in order, see above. Run onslicer/ci/tidy-hooks.sh, change by hand what it still names, and commit the result."
   rc=1
 fi
 rm "$hooks"
