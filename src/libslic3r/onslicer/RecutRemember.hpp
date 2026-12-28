@@ -26,7 +26,7 @@ size_t worked_out();
 // How often a part was looked at, to find its place in the record of cuts or whether it belongs to a link. For tests.
 void   count_look();
 size_t looked_at();
-// How often used_up() went through a record. For tests.
+// How often a record was gone through for the ids of its pieces. For tests.
 void   count_used_up();
 size_t used_up_made();
 // How often the pieces of a version were taken apart for a split, and how many of these bodies were measured. For tests.

@@ -42,7 +42,7 @@ enum class Reason {
     NothingToRefresh,     // no recorded solid comes from the given files
     Unchanged,            // the new file gives the same solid
     PlanOutdated,         // apply: project or recipe changed since the plan was made
-    PlanRefused,          // apply: the plan has level Refuse
+    PlanRefused,          // apply: the plan has level Refuse; plan: the entries make no sense
     Canceled,             // apply: the cancel callback returned true; nothing was changed
     RecordNotStored,      // apply: `store` returned false; nothing was changed
     RecordFull,           // record, or storing it: load_recipe() would not read it any more, see within_limits()
@@ -71,6 +71,7 @@ enum class Reason {
     PieceEdited,          // the live mesh is not the recorded one
     PieceAmbiguous,       // several recorded pieces look like this volume
     PieceMissing,         // a recorded piece is no longer in the project
+    PartIdsLost,          // no part of the project has an id that somebody knows; the pieces were found by their shape
     PieceEmpty,           // nothing of the new solid is left on this side
     PieceNotClosed,       // the new piece has open edges although its solid is closed
     SectionOutline,       // the cut face has another number of outlines or holes
@@ -193,6 +194,7 @@ struct Input
     int         solid { -1 };                                     // index in Journal::solids, or -1
     int         op { -1 }, output { -1 };                         // the piece of an earlier cut, or -1
     Transform3d X { Transform3d::Identity() };                    // CAD, or OUT of the earlier cut -> OBJ
+    std::string guid {};                                          // of the part that went in. Not in records of older builds
 };
 struct BodyMark                                                   // finds a body again in the same mesh
 {
@@ -217,6 +219,7 @@ struct Output
     bool                    upper { true };
     std::string             guid, object_name;
     std::vector<Generation> gens;                                 // appended by each refresh, never edited
+    std::vector<std::string> copies {};                           // guids of the copies that the program noted, see keep_copies()
 };
 
 enum class Mode {
@@ -271,6 +274,15 @@ struct Journal
     std::string        id;                                       // random, tells projects apart; copies share it
     // Not stored, see name_links(): onslicer-cli names the solids of a part with a link by the id of the link.
     std::map<std::string, std::string> link_files;
+    // Not stored either: what link.json says about whole parts.
+    struct Link
+    {
+        std::string file;                                         // links[].mesh_file
+        std::string kept;                                         // full path of the mesh that the project keeps; may be empty
+        bool operator==(const Link &other) const { return file == other.file && kept == other.kept; }
+    };
+    std::map<std::string, Link>                  links;           // by id
+    std::map<std::string, std::set<std::string>> bound;           // links by the guid of a part, in lower case
 };
 // Everything a project stores. `solids` holds the exact meshes that were cut, in CAD coordinates, by content id.
 struct Recipe
@@ -329,14 +341,34 @@ struct RecordResult
     std::vector<Reason>   reasons;
     explicit operator bool() const { return can_refresh; }
 };
+// The files of the parts that are cut or split, see sources_at_cut().
+struct CutSources
+{
+    SourceFiles                        files;
+    std::map<std::string, std::string> paths;     // of the files that exist, by the same names
+    std::map<std::string, std::string> names;     // those names, by ModelVolume::source::input_file
+    CutSources() = default;
+    CutSources(SourceFiles files) : files(std::move(files)) {}
+    CutSources(std::initializer_list<SourceFiles::value_type> files) : files(files) {}
+};
+// Each part that goes in is one of these, and nothing else: a recorded piece, by its id or as a noted copy; a part of a
+// link, by its id; a part of the file that it names. Another part is taken as it is, and is never updated. When one of
+// them says what it is and that cannot be met, as for a piece that was changed since, the whole step is not recorded.
 // `before` is the object as it was given to Cut, connectors included. `pieces` are the resulting objects that are
 // in the project now. Their volumes get a part guid. The cut is repeated at once and compared with the pieces.
-RecordResult record_cut(Recipe &recipe, const ModelObject &before, const CutCall &call, const ModelObjectPtrs &pieces, const SourceFiles &files, const Options &options = {});
+RecordResult record_cut(Recipe &recipe, const ModelObject &before, const CutCall &call, const ModelObjectPtrs &pieces, const CutSources &sources, const Options &options = {});
 
 // After "split to parts", or "split to objects" of one part. `before` is a copy of the volume as it was, `pieces` are
 // the volumes that it became and get a part guid. When the parts of an object became objects of their own, each part
 // is a call with one piece. Only needed for parts that the recipe does not know: a recorded piece keeps its guid.
-RecordResult record_split(Recipe &recipe, const ModelVolume &before, const std::vector<ModelVolume *> &pieces, const SourceFiles &files, const Options &options = {});
+RecordResult record_split(Recipe &recipe, const ModelVolume &before, const std::vector<ModelVolume *> &pieces, const CutSources &sources, const Options &options = {});
+
+// An older version of the program saves a project without the ids of the parts. When no part has one that the record or a
+// link knows, the pieces are found by their shape. This gives them the recorded ids again; true when there was one. To be
+// called before any part gets a new id. Second form: right before a cut or a split is recorded. `before` is the object as
+// it was, in the project or a copy, and `pieces` are what it became.
+bool give_ids_back(Model &model, const Journal &journal);
+bool give_ids_back(Model &model, ModelObject &before, const std::vector<ModelVolume *> &pieces, const Journal &journal);
 
 // The connectors of an object that is about to be cut, in the form CutCall wants. Call it before
 // add_connector_volumes() and before the gizmo prepares them.
@@ -500,6 +532,14 @@ struct PlanReading
     std::vector<std::string> pieces;                            // the names of their objects
     std::vector<std::pair<int, size_t>> places;                 // op and index in Op::readings, for each volume
 };
+// A part that has the shape of a recorded piece, and nothing says that it is one. It stays as it is and is named.
+struct LeftPart
+{
+    ObjectID    object_id, volume_id;
+    std::string name;                                           // of the part, or of its object when that has no other
+    int         solid { -1 };                                   // that it looks like a piece of; one entry for each
+    int         op { -1 }, output { -1 };                       // the piece, or -1 when several come into question that will differ
+};
 struct RefreshPlan
 {
     Level                  level { Level::Silent };             // highest level of all findings
@@ -513,6 +553,9 @@ struct RefreshPlan
     std::vector<ReplacedBody>     replaced;                     // one for each finding BodyReplaced
     std::vector<std::array<int, 3>> kept;                       // op, output, generation of pieces whose body is gone
     std::vector<PlanReading>      readings;                     // the most likely one of each solid first
+    std::vector<LeftPart>  left;                                // not those that have the new shape already
+    std::vector<size_t>    without_piece;                       // indexes of entries of which no piece is in the project
+    std::map<int, std::string> files;                           // new names for solids, by the caller: apply_refresh() writes them
     std::string            journal;                             // the journal this was planned with
     bool has(Reason reason) const;
     bool can_apply() const { return level < Level::Ask && !pieces.empty(); }
@@ -546,8 +589,18 @@ struct SourceChange
 };
 SourceChange compare_source(const indexed_triangle_set &old_file, const indexed_triangle_set &new_file, const Options &options = {});
 
-// Changes nothing. Plans every recorded solid that comes from one of `files`; the others are left alone.
+// A new file, and the recorded solids that it is for: indexes in Journal::solids.
+struct RefreshEntry
+{
+    indexed_triangle_set mesh;
+    std::set<int>        solids;
+};
+// Changes nothing. Plans the solids of the entries. All others are left alone, and say nothing about these: what is decided
+// for solids of the same part together, as where a part moved to, needs them in ONE entry. Two entries can be about files of
+// the same name. A solid in two entries, or one that is not recorded, gives a plan with nothing but Reason::PlanRefused.
 // A plan with level Ask or Refuse still has all pieces that could be computed, for a preview.
+RefreshPlan plan_refresh(const Model &model, const Recipe &recipe, const std::vector<RefreshEntry> &entries, const Options &options = {});
+// The same with one entry for each file name, for all solids that are recorded with it.
 RefreshPlan plan_refresh(const Model &model, const Recipe &recipe, const SourceFiles &files, const Options &options = {});
 
 struct ApplyResult

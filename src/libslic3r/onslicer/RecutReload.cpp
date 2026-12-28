@@ -104,7 +104,8 @@ CutSources sources_at_cut(const ModelObject &before, const std::function<std::st
             for (const ModelVolume *v : volumes)
                 its_merge(*mesh, translated(v->mesh().its, v->source.mesh_offset));
         }
-        out.files[name] = std::move(*mesh);
+        out.files[name]       = std::move(*mesh);
+        out.names[input_file] = name;
     }
     return out;
 }
@@ -260,19 +261,18 @@ bool may_be_piece(const Journal &journal, const ModelVolume &volume)
 
 PiecesFound find_pieces(const Journal &journal, const std::vector<const ModelVolume *> &volumes)
 {
-    PiecesFound              out;
-    std::set<int>            solids;
-    const std::set<OutputId> used = used_up(journal);
-    for (const ModelVolume *v : volumes) {
-        if (!may_be_piece(journal, *v))
+    PiecesFound                      out;
+    std::set<int>                    solids;
+    std::vector<const ModelVolume *> all;
+    std::copy_if(volumes.begin(), volumes.end(), std::back_inserter(all), [&journal](const ModelVolume *v) { return may_be_piece(journal, *v); });
+    const std::vector<Match> matches = matches_of(journal, all);
+    for (size_t i = 0; i < all.size(); ++i) {
+        if (matches[i].op < 0)
             continue;
-        const Match match = resolve(journal, *v, used);
-        if (match.op < 0)
-            continue;
-        out.volumes.push_back(v);
-        const int          solid = root_solid(journal, match.op, match.output);
+        out.volumes.push_back(all[i]);
+        const int          solid = root_solid(journal, matches[i].op, matches[i].output);
         const std::string &name  = journal.solids[solid].file;
-        out.parts[name].push_back(v);
+        out.parts[name].push_back(all[i]);
         if (solids.insert(solid).second)
             out.solids[name].push_back(solid);
     }
@@ -642,7 +642,16 @@ Options overridden(Options options, const RefreshPlan &plan, Level highest)
     return options;
 }
 
-std::string report(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles &used)
+std::vector<std::string> left_lines(const RefreshPlan &plan, const Recipe &recipe)
+{
+    std::vector<std::string> out;
+    for (const LeftPart &l : plan.left)
+        if (const std::string line = l.name + " has the shape of a piece of " + file_name_of(recipe.journal, recipe.journal.solids[l.solid].file) + " and was not updated."; std::find(out.begin(), out.end(), line) == out.end())
+            out.push_back(line);
+    return out;
+}
+
+std::string report(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles &used, bool left)
 {
     std::set<std::string> files;
     for (const SolidPlan &s : plan.solids)
@@ -670,6 +679,9 @@ std::string report(const RefreshPlan &plan, const Recipe &recipe, const UsedFile
         if (f.reason == Reason::StockCutBroken && std::none_of(plan.findings.begin(), plan.findings.end(), [&f](const Finding &g) { return g.reason == Reason::PieceNotClosed && g.op == f.op && g.output == f.output; }))
             repaired += (repaired.empty() ? " Repaired, as the cut had left it damaged: " : ", ") + (f.part_name.empty() ? f.object_name : f.part_name);
     out += repaired.empty() ? "" : repaired + ".";
+    if (left)
+        for (const std::string &line : left_lines(plan, recipe))
+            out += " " + line;
     // At the end, so that nothing follows a path.
     std::string paths;
     for (const auto &[name, file] : used)

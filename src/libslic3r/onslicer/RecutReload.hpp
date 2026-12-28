@@ -25,8 +25,9 @@ std::string source_name(const std::string &path);
 // Two files with the same name in one project get "part.stl" and "part.stl~2".
 std::string file_name_of(const std::string &source); // back to "part.stl"
 std::string file_name_of(const Journal &journal, const std::string &source); // also when `source` is the id of a link
-// Fills Journal::link_files from link.json, for solids that have the id of a link as their file. load_recipe() calls it.
-void name_links(Journal &journal, const std::string &link_data);
+// Fills Journal::link_files from link.json, for solids that have the id of a link as their file, and what it says about
+// whole parts. load_recipe() calls it. `auxiliaries`: folder of the project's auxiliary files; may be empty.
+void name_links(Journal &journal, const std::string &link_data, const std::string &auxiliaries = {});
 
 struct SourcePath
 {
@@ -65,11 +66,6 @@ std::map<std::string, std::string> known_paths(const PathMemory &memory, const s
 bool       is_beside(const std::string &project_file, const std::string &path);
 bool       is_full_path_of_file(const std::string &path);
 
-struct CutSources
-{
-    SourceFiles                        files;
-    std::map<std::string, std::string> paths; // of the files that exist, by the same names
-};
 // For record_cut(). When a file is gone, or no longer holds the mesh that is about to be cut, the mesh itself is
 // taken, moved back to where the file had it.
 //   find_file  gives the full path for ModelVolume::source::input_file, or nothing, see file_of_part(). Without it no file is read.
@@ -187,7 +183,10 @@ Options     overridden(Options options, const RefreshPlan &plan, Level highest =
 // The findings of one level, each line once.
 std::vector<std::string> lines_of(const RefreshPlan &plan, const Recipe &recipe, Level level);
 // "Reloaded bracket.stl: 2 pieces updated."
-std::string report(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles &files = {});
+// What stays as it is, although it looks like a piece: one line for each part.
+std::vector<std::string> left_lines(const RefreshPlan &plan, const Recipe &recipe);
+// With the lines of left_lines() when `left` is set.
+std::string report(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles &files = {}, bool left = true);
 
 }} // namespace Slic3r::Recut
 

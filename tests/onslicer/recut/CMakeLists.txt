@@ -10,6 +10,10 @@ add_executable(onslicer_recut_tests
     test_identity.cpp
     test_connectors.cpp
     test_refresh.cpp
+    equal_parts.hpp
+    test_equal_parts.cpp
+    test_copies.cpp
+    test_origins.cpp
     test_links.cpp
     test_mixed_up.cpp
     test_moved.cpp

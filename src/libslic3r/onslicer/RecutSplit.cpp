@@ -588,19 +588,20 @@ std::vector<BodyMatch> match_bodies(const std::vector<const ModelVolume *> &volu
 
 // ---- Recording -----------------------------------------------------------------------------
 
-RecordResult record_split(Recipe &recipe, const ModelVolume &before, const std::vector<ModelVolume *> &pieces, const SourceFiles &files, const Options &options)
+RecordResult record_split(Recipe &recipe, const ModelVolume &before, const std::vector<ModelVolume *> &pieces, const CutSources &sources, const Options &options)
 {
     if (!is_solid(before) || pieces.empty())
         return { -1, false, { Reason::SourceNotFound } };
-    Recipe next  = recipe;
-    Vec3d  shift = Vec3d::Zero(); // OUT = mesh of `before` + shift
-    bool   known = false;
-    Op     op;
-    op.mode    = Mode::Split;
-    Input in   = input_of(next, before, files, options, known, &shift);
-    in.X       = Transform3d::Identity();
-    if (!known)
-        return { -1, false, { Reason::SourceNotFound } };
+    Recipe         next = recipe;
+    Op             op;
+    const CutInput from = input_of(next, before, sources, options);
+    if (from.refused || !from.known)
+        return { -1, false, { from.refused.value_or(Reason::SourceNotFound) } };
+    const Vec3d    shift   = from.shift; // OUT = mesh of `before` + shift
+    const int      version = from.version;
+    Input          in      = from.input;
+    in.X    = Transform3d::Identity();
+    op.mode = Mode::Split;
     if (Op with = op; true) {
         with.inputs.push_back(in);
         if (chain_of(with, next.journal).cuts > MaxChain)
@@ -611,12 +612,6 @@ RecordResult record_split(Recipe &recipe, const ModelVolume &before, const std::
     // The bodies as a refresh will see them.
     Journal &   journal = next.journal;
     const int   index   = int(journal.ops.size());
-    int         version = 0;
-    if (in.op >= 0) {
-        const Match match = resolve(journal, before);
-        version           = journal.ops[in.op].outputs[in.output].gens[match.generation].version;
-    } else
-        version = int(journal.solids[in.solid].versions.size()) - 1;
     journal.ops.push_back(op);
     int               at = index;
     Reason            why = Reason::SelfCheckFailed;

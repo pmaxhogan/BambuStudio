@@ -396,7 +396,7 @@ LoadStatus load_recipe(Model &model, Recipe &out)
     if (!journal)
         return LoadStatus::Unreadable;
     out.journal = std::move(*journal);
-    name_links(out.journal, read_link_file(model).value_or(""));
+    name_links(out.journal, read_link_file(model).value_or(""), model.get_auxiliary_file_temp_path());
     bool missing = false;
     const boost::filesystem::path folder = sidecar(model);
     for (const Solid &solid : out.journal.solids)

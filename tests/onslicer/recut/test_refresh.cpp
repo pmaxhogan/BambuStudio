@@ -181,7 +181,13 @@ TEST_CASE("Copies of a piece are refreshed together", "[recut][plan][copy]")
     ModelObject *copy = c.project.model.add_object(*c.pieces[0]);
     copy->name        = "copy";
     copy->instances.front()->set_offset(Vec3d(200., 10., 0.));
-    REQUIRE(copy->volumes[0]->part_guid() == c.pieces[0]->volumes[0]->part_guid());
+    // An instance that became an object keeps the id. Copy and paste gives a new one, and the program notes what was copied.
+    const bool own_id = GENERATE(false, true);
+    INFO("the copy has an id of its own: " << own_id);
+    if (own_id)
+        copied(*c.pieces[0]->volumes[0], *copy->volumes[0]);
+    const std::string id = copy->volumes[0]->part_guid();
+    REQUIRE((id == c.pieces[0]->volumes[0]->part_guid()) != own_id);
     // Another copy lost its place in the object: turned inside its object.
     const Transform3d turned = Geometry::translation_transform(Vec3d(3., 4., 5.)) * Rng(5).rotation() * copy->volumes[0]->get_matrix();
     copy->volumes[0]->set_transformation(turned);
@@ -191,6 +197,7 @@ TEST_CASE("Copies of a piece are refreshed together", "[recut][plan][copy]")
     REQUIRE(plan.pieces.size() == 3);
     REQUIRE(c.apply(plan).changed.size() == 3);
     CHECK(CR::compare(c.pieces[0]->volumes[0]->mesh().its, copy->volumes[0]->mesh().its).max_dev < 1e-6);
+    CHECK(copy->volumes[0]->part_guid() == id);
     CHECK(c.project.recipe.journal.ops[0].outputs[0].gens.size() == 2);
     // Out frame to object frame is as before, so points of the part stay where they were.
     CHECK((copy->volumes[0]->get_matrix().matrix() - (to_object * Geometry::translation_transform(copy->volumes[0]->source.mesh_offset)).matrix()).cwiseAbs().maxCoeff() < 1e-9);
@@ -223,19 +230,20 @@ TEST_CASE("Missing, unknown and look-alike pieces", "[recut][plan][identity]")
         CHECK(plan.level == Level::Warn);
         CHECK(c.apply(plan).changed.size() == 1);
     }
-    SECTION("one guid lost: the other one tells them apart")
+    SECTION("one guid lost: a piece that only has the shape is left")
     {
         Cut30 c({ old_mesh });
         ModelVolume &v = *c.pieces[0]->volumes[0];
-        const std::string guid = v.part_guid();
         v.set_part_guid("");
         v.source.mesh_offset = Vec3d::Zero();
         c.pieces[0]->name    = "renamed";
+        const TriangleMesh *  mesh = v.mesh_ptr();
         const CR::RefreshPlan plan = c.plan(new_mesh);
-        REQUIRE(plan.pieces.size() == 2);
-        CHECK(plan.pieces[0].output != plan.pieces[1].output);
+        REQUIRE(plan.pieces.size() == 1);
+        CHECK(plan.pieces[0].volume_id == c.pieces[1]->volumes[0]->id());
         REQUIRE(c.apply(plan).ok);
-        CHECK(v.part_guid() == guid);
+        CHECK(v.mesh_ptr() == mesh);
+        CHECK(v.part_guid().empty());
     }
     SECTION("both guids lost and nothing else left")
     {
@@ -513,6 +521,95 @@ TEST_CASE("Several parts of one object, from files and from the program", "[recu
     const CR::RefreshPlan all = CR::plan_refresh(two.model, two.recipe, { { "part#0.stl", block(44.) }, { "part#1.stl", box({ 0., 50., 0. }, { 60., 71., 8. }) } });
     CHECK(all.pieces.size() == 6);
     CHECK(CR::apply_refresh(two.model, two.recipe, all).ok);
+}
+
+TEST_CASE("A plan for some solids does not look at the others of the same file", "[recut][plan][entries]")
+{
+    // Two bodies of one file, each cut alone. In the new file one of them is somewhere else.
+    const indexed_triangle_set first = box({ 0., 0., 0. }, { 60., 20., 30. }), second = box({ 0., 50., 0. }, { 60., 74., 26. }), later = together(moved(first, Vec3d(0., 0., 4.)), second);
+    auto make = [&](bool both) {
+        Project project;
+        int     op = -1;
+        for (const indexed_triangle_set &body : both ? std::vector<indexed_triangle_set> { first, second } : std::vector<indexed_triangle_set> { first }) {
+            ModelObject *object              = project.import("part", { body });
+            project.files["part#0.stl"]      = together(first, second);
+            project.cut(object, cut_at_30(), op);
+            REQUIRE(project.recorded.can_refresh);
+        }
+        return project;
+    };
+    const Project two = make(true), one = make(false);
+    REQUIRE(two.recipe.journal.solids.size() == 2);
+    REQUIRE_FALSE(two.recipe.journal.solids[0].whole_file);
+    auto text = [](const CR::RefreshPlan &plan) {
+        std::string out = std::to_string(int(plan.level));
+        for (const CR::Finding &f : plan.findings)
+            out += "; " + std::string(CR::to_string(f.reason)) + " " + std::to_string(f.solid) + " " + std::to_string(int(f.level)) + " " + std::to_string(f.value);
+        for (const CR::PiecePlan &q : plan.pieces)
+            out += "; piece " + std::to_string(q.op) + "." + std::to_string(q.output) + " " + CR::content_id(q.mesh);
+        return out;
+    };
+    const CR::RefreshPlan alone = CR::plan_refresh(one.model, one.recipe, { { "part#0.stl", later } });
+    CHECK(alone.pieces.size() == 2);
+    CHECK(text(CR::plan_refresh(two.model, two.recipe, std::vector<CR::RefreshEntry> { { later, { 0 } } })) == text(alone));
+    // By name both are in it, and then the other one counts.
+    CHECK(text(CR::plan_refresh(two.model, two.recipe, { { "part#0.stl", later } })) == text(CR::plan_refresh(two.model, two.recipe, std::vector<CR::RefreshEntry> { { later, { 0, 1 } } })));
+
+    // An entry without a piece in the project is named. The others are planned all the same.
+    Project gone = make(true);
+    for (const LivePiece &l : live_pieces(gone))
+        if (l.op == 1)
+            gone.model.delete_object(l.object);
+    const CR::RefreshPlan rest = CR::plan_refresh(gone.model, gone.recipe, std::vector<CR::RefreshEntry> { { later, { 1 } }, { later, { 0 } } });
+    CHECK(rest.without_piece == std::vector<size_t> { 0 });
+    CHECK(text(rest) == text(alone));
+
+    for (const std::vector<CR::RefreshEntry> &wrong : { std::vector<CR::RefreshEntry> { { later, { 0 } }, { later, { 0, 1 } } }, std::vector<CR::RefreshEntry> { { later, { 2 } } } }) {
+        const CR::RefreshPlan plan = CR::plan_refresh(two.model, two.recipe, wrong);
+        CHECK(plan.level == Level::Refuse);
+        CHECK(plan.has(Reason::PlanRefused));
+        CHECK(plan.pieces.empty());
+    }
+}
+
+TEST_CASE("Only a piece of the same part speaks about the readings of an old cut", "[recut][infer][entries]")
+{
+    // The small end fits at both ends of the bar. The long piece has a hole, so it knows where the cut was.
+    auto bar = [](double x1) { return box({ -30., 0., 0. }, { x1, 20., 12. }) - box({ -31., 7., 8. }, { x1 + 1., 13., 13. }) - moved(its_make_cylinder(2., 40., PI / 16.), Vec3d(-5., 3.5, -10.)); };
+    Project      project;
+    ModelObject *object = project.import("bar", { bar(30.) });
+    CR::CutCall  call;
+    call.C          = plane_at(object->instance_bounding_box(0, true).center() + Vec3d(18., 0., 0.), rotation_to(Vec3d::UnitX()));
+    call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+    int        op     = -1;
+    const auto live   = project.cut(object, call, op);
+    project.recipe    = CR::Recipe();
+    REQUIRE(live.size() == 2);
+    for (ModelObject *o : live) {
+        ModelVolume &v     = *o->volumes[0];
+        const bool   small_end = CR::mesh_volume(v.mesh().its) < 5000.;
+        v.set_part_guid("");
+        // The two were cut from files that differ at the small end, so they are two solids of one file.
+        const auto inferred = CR::infer_view(v.mesh().its, small_end ? bar(30.) : bar(33.));
+        INFO((small_end ? "the small end" : "the long piece"));
+        REQUIRE(inferred);
+        REQUIRE(CR::adopt_piece(project.recipe, v, *inferred, "bar#0.stl").can_refresh);
+        CR::Op &last = project.recipe.journal.ops.back();
+        if (!small_end)
+            continue;
+        REQUIRE(last.readings.size() >= 2);
+        // As if it had been turned: the first reading is the wrong one.
+        std::swap(last.readings[0], last.readings[1]);
+        std::swap(last.readings[0].turn, last.readings[1].turn);
+    }
+    REQUIRE(project.recipe.journal.solids.size() == 2);
+    const int small_end = project.recipe.journal.ops[0].readings.size() >= 2 ? 0 : 1;
+    auto      asked = [&](const std::set<int> &solids) {
+        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, std::vector<CR::RefreshEntry> { { bar(30.5), solids } });
+        return std::any_of(plan.findings.begin(), plan.findings.end(), [](const CR::Finding &f) { return f.reason == Reason::InferredAmbiguous && f.level == Level::Ask; });
+    };
+    CHECK(asked({ 0, 1 }));
+    CHECK_FALSE(asked({ small_end }));
 }
 
 TEST_CASE("Policies decide what the plan does", "[recut][plan][policy]")

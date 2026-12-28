@@ -1952,9 +1952,9 @@ TEST_CASE("What the program does right before an update is not done for one that
     // The second one is planned again after the first one. With this file it is a question then.
     const bool refused = GENERATE(false, true);
     INFO("refused " << refused);
-    REQUIRE(plans[1].files.size() == 1);
+    REQUIRE(plans[1].entries.size() == 1);
     if (refused)
-        plans[1].files.begin()->second = CR::translated(block(44.), Vec3d(60., 0., 0.));
+        plans[1].entries.front().mesh = CR::translated(block(44.), Vec3d(60., 0., 0.));
     // How the parts are before the first update, and after it: that one alone, on a copy.
     const auto before = corners(model), first = [&] {
         Model              copy(model);

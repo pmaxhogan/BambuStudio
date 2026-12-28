@@ -140,7 +140,7 @@ TEST_CASE("Some bodies of a file that all moved are asked about", "[recut][moved
     const auto add = [&](double x) {
         ModelObject *object = project.import("part", { moved(first, { x, 0., 0. }), moved(second, { x, 0., 0. }) });
         for (ModelVolume *v : object->volumes)
-            v->name = "part#0.stl";
+            v->name = v->source.input_file = "part#0.stl";
         project.files = { { "part#0.stl", file(x) } };
         project.cut(object, cut_at(*object, { 50. + x, 40., 10. }, Vec3d::UnitX()), op);
         REQUIRE(project.recorded.can_refresh);

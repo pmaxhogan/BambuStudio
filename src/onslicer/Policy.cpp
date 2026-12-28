@@ -200,7 +200,7 @@ const std::vector<Recut::Reason> &cut_reasons()
 {
     using R = Recut::Reason;
     static const std::vector<R> reasons{ R::ContourCut,      R::SelfCheckFailed, R::AnchorNotSupported, R::AnchorUndecided, R::InferredCut,     R::InferredAmbiguous, R::ReadingChosen, R::StockCutBroken,  R::AnotherPart, R::LargeChange, R::SurfaceChanged,
-                                         R::PartMoved,       R::PartGrew,        R::NewBodies,       R::BodyMissing,        R::BodyNotFound,    R::SourceNotClosed, R::OldSourceMissing, R::PieceEdited,      R::PieceAmbiguous,  R::PieceMissing,
+                                         R::PartMoved,       R::PartGrew,        R::NewBodies,       R::BodyMissing,        R::BodyNotFound,    R::SourceNotClosed, R::OldSourceMissing, R::PieceEdited,      R::PieceAmbiguous,  R::PieceMissing,   R::PartIdsLost,
                                          R::PieceEmpty,      R::PieceNotClosed,  R::SectionOutline,     R::SectionChanged,  R::ShellCount,      R::VolumeChanged,     R::ConnectorSticksOut, R::ConnectorNearEdge,
                                          R::InferredSplit,   R::BodyGone,        R::BodyDivided,     R::BodiesMerged,       R::BodyAmbiguous,   R::BodyMoved,       R::BodyAdded,         R::BodyLeftOut,
                                          R::BodyReplaced };

@@ -453,6 +453,13 @@ static void store_links(Plater &plater, const std::string &links)
     plater.set_plater_dirty(true);
 }
 
+static void tell_ids_lost(Plater &plater)
+{
+    Recut::Finding f;
+    f.reason = Recut::Reason::PartIdsLost;
+    notify(plater, Recut::describe(f, {}), true);
+}
+
 struct Made
 {
     std::vector<const ModelVolume *> from;
@@ -461,7 +468,7 @@ struct Made
 
 // Finds the files behind `before` and stores what `record` adds to the recipe for each of `made`. That is nothing when it
 // needs no record. Returns whether all is recorded.
-template<class Record> static bool record_step(Plater &plater, const char *what, const ModelObject &before, const std::vector<Made> &made, Record record)
+template<class Record> static bool record_step(Plater &plater, const char *what, ModelObject &before, const std::vector<Made> &made, Record record)
 {
     wxBusyCursor  wait;
     Model &       model = plater.model();
@@ -479,6 +486,11 @@ template<class Record> static bool record_step(Plater &plater, const char *what,
         return false;
     }
     ensure_id(recipe.journal);
+    std::vector<ModelVolume *> pieces;
+    for (const Made &m : made)
+        pieces.insert(pieces.end(), m.pieces.begin(), m.pieces.end());
+    if (Recut::give_ids_back(model, before, pieces, recipe.journal))
+        tell_ids_lost(plater);
     const std::string                        project = project_file(plater);
     const std::map<std::string, std::string> known   = Recut::known_paths(path_memory(), project, recipe.journal);
     auto find_file = [&](const std::string &path) { return Recut::file_of_part(path, project, known); };
@@ -488,7 +500,7 @@ template<class Record> static bool record_step(Plater &plater, const char *what,
     std::string       why; // the first one is told
     bool              all   = true;
     for (const Made &m : made) {
-        const std::optional<Recut::RecordResult> result = record(recipe, sources.files, m);
+        const std::optional<Recut::RecordResult> result = record(recipe, sources, m);
         if (!result)
             continue;
         for (Recut::Reason reason : result->reasons)
@@ -525,11 +537,11 @@ template<class Record> static bool record_step(Plater &plater, const char *what,
 void record_cut(Plater &plater, size_t object, const ModelObjectPtrs &pieces)
 {
     recording(plater, "the record of a cut", [&] {
-        const Model &model = plater.model();
+        Model &model = plater.model();
         if (object >= model.objects.size())
             return;
         const ObjectID id = model.objects[object]->id();
-        const ModelObject &before = *model.objects[object];
+        ModelObject &before = *model.objects[object];
         std::vector<ModelVolume *> volumes;
         for (ModelObject *piece : pieces)
             volumes.insert(volumes.end(), piece->volumes.begin(), piece->volumes.end());
@@ -541,7 +553,7 @@ void record_cut(Plater &plater, size_t object, const ModelObjectPtrs &pieces)
         if (!s_note || id != s_note->object)
             return;
         const std::vector<Made> made { { { before.volumes.begin(), before.volumes.end() }, volumes } };
-        record_step(plater, "cut", before, made, [&](Recut::Recipe &recipe, const Recut::SourceFiles &files, const Made &) {
+        record_step(plater, "cut", before, made, [&](Recut::Recipe &recipe, const Recut::CutSources &files, const Made &) {
             return std::make_optional(Recut::record_cut(recipe, before, s_note->call, pieces, files, refresh_options()));
         });
         s_note.reset();
@@ -568,10 +580,10 @@ SplitRecorder::~SplitRecorder()
         recorded = false;
         if (!m_before)
             return tell_failed(m_plater); // there is no copy
-        const ModelObject &before = *m_before->objects.front();
+        ModelObject &before = *m_before->objects.front();
         const auto                       first = m_object->volumes.begin() + long(m_index);
         const std::vector<ModelVolume *> pieces(first, first + long(m_object->volumes.size() - m_count + 1));
-        recorded = record_step(m_plater, "split", before, { { { before.volumes[m_index] }, pieces } }, [&](Recut::Recipe &recipe, const Recut::SourceFiles &files, const Made &m) {
+        recorded = record_step(m_plater, "split", before, { { { before.volumes[m_index] }, pieces } }, [&](Recut::Recipe &recipe, const Recut::CutSources &files, const Made &m) {
             return std::make_optional(Recut::record_split(recipe, *m.from.front(), m.pieces, files, refresh_options()));
         });
     });
@@ -591,18 +603,16 @@ void record_split_objects(Plater &plater, const ModelObject &before, const Model
             volumes.push_back(object->volumes.empty() ? nullptr : object->volumes.front());
         if (parts.empty() || (parts.size() != 1 && parts.size() != volumes.size()) || std::count(volumes.begin(), volumes.end(), nullptr) != 0)
             return;
-        // A recorded piece keeps its guid, so there is nothing to add for it.
-        const Recut::Journal *journal = journal_of(plater.model());
-        if (journal && std::all_of(volumes.begin(), volumes.end(), [&](const ModelVolume *v) { return Recut::is_recorded(*journal, *v); }))
-            return;
         std::vector<Made> made;
         if (parts.size() == 1)
             made.push_back({ parts, volumes });
         else
             for (size_t i = 0; i < parts.size(); ++i)
                 made.push_back({ { parts[i] }, { volumes[i] } });
-        record_step(plater, "split", before, made, [&](Recut::Recipe &recipe, const Recut::SourceFiles &files, const Made &m) -> std::optional<Recut::RecordResult> {
-            if (parts.size() > 1 && Recut::is_recorded(recipe.journal, *m.pieces.front()))
+        // `before` is still in the project, which is about to delete it.
+        record_step(plater, "split", const_cast<ModelObject &>(before), made, [&](Recut::Recipe &recipe, const Recut::CutSources &files, const Made &m) -> std::optional<Recut::RecordResult> {
+            // A recorded piece keeps its guid, so there is nothing to add for it.
+            if (std::all_of(m.pieces.begin(), m.pieces.end(), [&](const ModelVolume *v) { return Recut::is_recorded(recipe.journal, *v); }))
                 return {};
             return Recut::record_split(recipe, *m.from.front(), m.pieces, files, refresh_options());
         });
@@ -613,7 +623,7 @@ static bool has_own(const Model &model, const Selection &selection)
 {
     const Recut::Journal *journal = journal_of(model);
     for (const ModelVolume *volume : selected_volumes(model, selection))
-        if ((journal && Recut::may_be_piece(*journal, *volume)) || Recut::lacks_file(*volume))
+        if ((journal && Recut::may_be_piece(*journal, *volume) && Recut::is_recorded(*journal, *volume)) || Recut::lacks_file(*volume))
             return true;
     return false;
 }
@@ -1099,13 +1109,14 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
         std::optional<SceneUpdate>          scene; // after the snapshot: after an exception it ends first
         struct Path
         {
-            std::string link, source, file;
+            std::string      link, file;
+            std::vector<int> solids;
         };
         std::vector<Path> paths; // of cuts. Made now, as nothing may fail once the undo step has begun.
         for (const Recut::LinkPlan &plan : plans)
             if (plan.has_refresh)
-                for (const auto &[source, mesh] : plan.files)
-                    paths.push_back({ plan.update.link, source, plan.update.file });
+                for (const Recut::RefreshEntry &entry : plan.entries)
+                    paths.push_back({ plan.update.link, plan.update.file, { entry.solids.begin(), entry.solids.end() } });
         if (Recut::changes_model(plans))
             scene.emplace(plater);
         const bool stores = chosen || Recut::stores_recipe(plans, known.journal, recipe.journal);
@@ -1139,11 +1150,8 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
             ids.keep();
             for (const Path &path : paths) {
                 const auto is_done = [&path](const LinkResult &r) { return r.link == path.link && r.status == LinkStatus::Updated; };
-                if (std::none_of(results.begin(), results.end(), is_done))
-                    continue;
-                for (int i = 0; i < int(recipe.journal.solids.size()); ++i)
-                    if (recipe.journal.solids[i].file == path.source)
-                        Recut::remember_path(path_memory(), recipe.journal, { i }, path.file);
+                if (std::any_of(results.begin(), results.end(), is_done))
+                    Recut::remember_path(path_memory(), recipe.journal, path.solids, path.file);
             }
         }
         if (links == before)
@@ -1195,9 +1203,12 @@ bool set_link(Plater &plater, const std::string &entry, const std::vector<size_t
     try {
         Model &               model   = plater.model();
         const Recut::Journal *journal = journal_of(model);
+        const bool            lost    = journal && Recut::give_ids_back(model, *journal);
         if (!Recut::store_link(model, journal ? *journal : Recut::Journal(), entry, objects, error))
             return false;
         plater.set_plater_dirty(true);
+        if (lost)
+            tell_ids_lost(plater);
         return true;
     } catch (const std::exception &e) {
         error = e.what();

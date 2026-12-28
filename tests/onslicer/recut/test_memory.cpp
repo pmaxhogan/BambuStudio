@@ -84,12 +84,11 @@ struct Case
             files["part#0.stl"] = box({ 0., 0., 0. }, { 60., 30., 20. });
         }
         REQUIRE(project.recorded.can_refresh);
-        // One that is found by its shape. It gets the id of the record with the new shape.
-        for (ModelVolume *v : project.model.objects.front()->volumes)
-            if (CR::is_solid(*v)) {
-                v->ensure_part_guid(true);
-                break;
-            }
+        // All ids are lost, so the pieces are found by their shape. They get the ids of the record with the new shape.
+        for (ModelObject *o : project.model.objects)
+            for (ModelVolume *v : o->volumes)
+                if (CR::is_solid(*v))
+                    v->ensure_part_guid(true);
         for (ModelObject *o : project.model.objects)
             for (ModelVolume *v : o->volumes)
                 if (painted && CR::is_solid(*v))
@@ -181,6 +180,7 @@ TEST_CASE("A reload that runs out of memory changes nothing, and the next one do
         REQUIRE(plan.can_apply());
         CHECK(plan.new_bodies.size() == size_t(kind == Kind::NewPart));
         CHECK(plan.dropped.size() == size_t(kind == Kind::NewPart ? 0 : 2));
+        CHECK(plan.has(CR::Reason::PartIdsLost));
         REQUIRE(c.try_reload(plan, 0, false));
         all      = Memory::so_far();
         prepared = c.prepared;

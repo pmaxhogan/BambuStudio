@@ -30,6 +30,7 @@ struct SameFile
     Model                              model;
     CR::Recipe                         recipe;
     std::string                        links;
+    std::string                        aux; // the folder with the meshes that the links keep
     std::map<std::string, char>        who; // a letter for the part that a volume comes from, by guid
     bool                               recorded { true };
 
@@ -118,9 +119,10 @@ struct SameFile
         if (how != Record::Full)
             call.C = plane_at(Vec3d(2., 0., 1.), rotation_to(Vec3d::UnitX())); // not where the pieces were made
         call.by_contour = how == Record::Contour;
+        CR::name_links(recipe.journal, links, aux); // as load_recipe() does it
         const CR::CutSources   used   = sources(*object);
         const size_t           first  = recipe.journal.ops.size();
-        const CR::RecordResult result = CR::record_cut(recipe, *object, call, live, used.files);
+        const CR::RecordResult result = CR::record_cut(recipe, *object, call, live, used);
         for (ModelObject *piece : live)
             for (ModelVolume *volume : piece->volumes) {
                 const auto from = std::min_element(object->volumes.begin(), object->volumes.end(), [volume](const ModelVolume *a, const ModelVolume *b) {
@@ -141,9 +143,10 @@ struct SameFile
         object->volumes[index]->split(1);
         REQUIRE(object->volumes.size() == before.volumes.size() + 1);
         const std::vector<ModelVolume *> pieces(object->volumes.begin() + long(index), object->volumes.begin() + long(index) + 2);
+        CR::name_links(recipe.journal, links, aux);
         const CR::CutSources             used   = sources(before);
         const size_t                     first  = recipe.journal.ops.size();
-        const CR::RecordResult           result = CR::record_split(recipe, *before.volumes[index], pieces, used.files);
+        const CR::RecordResult           result = CR::record_split(recipe, *before.volumes[index], pieces, used);
         for (ModelVolume *volume : pieces)
             who[volume->ensure_part_guid()] = letter;
         store(used, result, first);
@@ -355,7 +358,7 @@ TEST_CASE("A copy of a piece is updated when the piece was cut again and is gone
         p.cut(p.other);
     ModelObject *copy = p.model.add_object(*pieces.front());
     copy->volumes.front()->source.mesh_offset = Vec3d::Zero();
-    p.who[copy->volumes.front()->ensure_part_guid(true)] = 'C';
+    p.who[copied(*pieces.front()->volumes.front(), *copy->volumes.front())] = 'C';
     p.cut(pieces.front(), true);
     REQUIRE(p.recorded);
     p.remove('1');
@@ -432,3 +435,198 @@ static void cut_two_files(const indexed_triangle_set &first, const indexed_trian
 }
 
 TEST_CASE("Two files of one name in one object are each recorded for their own part", "[recut][reload][same_file]") { cut_two_files(block(40.), block(45., 18.), GENERATE(false, true)); }
+
+TEST_CASE("Two files of one name and one shape in one object are each recorded for their own part", "[recut][reload][same_file]")
+{
+    const bool away = GENERATE(false, true), swapped = GENERATE(false, true);
+    INFO((away ? "at two places" : "at one place"));
+    cut_two_files(block(40.), away ? moved(block(40.), Vec3d(70., 0., 0.)) : block(40.), swapped);
+}
+
+// ---- Projects with the mesh that the link keeps --------------------------------------------------
+
+namespace {
+// "1" is the linked part. "X" comes from another a.stl.
+struct Kept : SameFile
+{
+    ModelObject *one, *x;
+    Kept(const indexed_triangle_set &mine, const indexed_triangle_set &another)
+    {
+        model.set_backup_path((dir / "backup").string());
+        aux = model.get_auxiliary_file_temp_path();
+        fs::create_directories(dir / "new");
+        write("cad/a.stl", mine);
+        write("other/a.stl", another);
+        one = add('1', "cad/a.stl", mine);
+        x   = add('X', "other/a.stl", another);
+        links = with_link("l_a", one);
+    }
+    std::string with_link(const std::string &id, const ModelObject *object, const std::string &mesh_file = "a.stl")
+    {
+        std::string  out = links, error;
+        const size_t at  = std::find(model.objects.begin(), model.objects.end(), object) - model.objects.begin();
+        const bool   ok  = CR::set_link(model, recipe.journal, out, json { { "id", id }, { "mesh_file", mesh_file }, { "applied", { { "mid", "m1" } } } }.dump(), { at }, "p_1", error, aux);
+        INFO(error);
+        REQUIRE(ok);
+        return out;
+    }
+    std::vector<std::string> guids(char letter) const
+    {
+        std::vector<std::string> out;
+        for (const ModelObject *o : model.objects)
+            for (const ModelVolume *v : o->volumes)
+                if (who.count(v->part_guid()) != 0 && who.at(v->part_guid()) == letter)
+                    out.push_back(v->part_guid());
+        return out;
+    }
+    CR::LinkResult update(const indexed_triangle_set &mesh, const std::string &id = "l_a", CR::WhenUnsure unsure = CR::WhenUnsure::Ask)
+    {
+        write("new/a.stl", mesh);
+        std::set<ObjectID> ids;
+        return CR::apply_links(model, recipe, links, CR::plan_links(model, recipe, links, { { id, file("new/a.stl"), "" } }, { CR::WhenMoved::Stay, unsure }, [](const std::string &path) { return CR::read_source(path); }, aux), ids, aux).front();
+    }
+};
+} // namespace
+
+// Not yet: waits for the mark on each solid, which tells whose it is.
+TEST_CASE("Pieces of another part that once got the shape of the linked one are asked about", "[recut][links][same_file][origins][!shouldfail]")
+{
+    const bool cut_too = GENERATE(false, true), old_meshes = GENERATE(true, false); // the linked part is cut, too; the meshes from before are there
+    INFO((cut_too ? "the linked part is cut" : "the linked part is whole") << (old_meshes ? "" : ", the older meshes are gone"));
+    const auto second = block(42., 21.);
+    Kept       p(cut_too ? block(40.) : second, block(45., 18.));
+    if (cut_too) {
+        p.cut(p.one);
+        json data = json::parse(p.links);
+        data["links"][0]["bind"]["guids"] = p.guids('1');
+        p.links = data.dump();
+    }
+    p.cut(p.x);
+    REQUIRE(p.recorded);
+    for (CR::Solid &solid : p.recipe.journal.solids)
+        solid.file = "a.stl"; // one name for all
+    // What an older version did: all pieces of this name got the new file.
+    CR::Options options;
+    options.same_part  = true;
+    options.moved_part = CR::MovedPart::KeepPlane;
+    REQUIRE(CR::apply_refresh(p.model, p.recipe, CR::plan_refresh(p.model, p.recipe, { { "a.stl", second } }, options)).ok);
+    REQUIRE(p.recipe.journal.solids.back().versions.size() == 2);
+    if (!old_meshes)
+        for (const CR::Solid &solid : p.recipe.journal.solids)
+            if (solid.versions.size() > 1)
+                p.recipe.solids.erase(solid.versions.front().id);
+    const auto           was = p.volumes();
+    const CR::LinkResult r   = p.update(block(38., 22.));
+    INFO("status " << int(r.status) << " " << r.code << " " << r.message);
+    CHECK(r.status == LinkStatus::NeedsDecision);
+    CHECK(p.changed(was) == (cut_too ? "1:0/2 X:0/2" : "1:0/1 X:0/2"));
+}
+
+// `listed`: the link says that it was left. Else its shape was another one all the time.
+static void left_once(bool listed)
+{
+    INFO((listed ? "the link says that it was left" : "it never had the shape of the linked part"));
+    const auto shape = block(38.);
+    Kept       p(listed ? shape : block(40.), shape);
+    p.cut(p.x);
+    REQUIRE(p.recorded);
+    if (listed) {
+        json data = json::parse(p.links);
+        for (const std::string &guid : p.guids('X'))
+            data["links"][0]["bind"]["left"].push_back({ { "guid", guid }, { "name", "a.stl" }, { "reason", "refused" }, { "solid", "0" } });
+        p.links = data.dump();
+    }
+    const auto was  = p.volumes();
+    int        step = 0;
+    for (const indexed_triangle_set &next : { block(42., 21.), shape, block(36., 23.) }) {
+        const CR::LinkResult r = p.update(next);
+        INFO("update " << ++step << ", status " << int(r.status) << " " << r.code << " " << r.message);
+        CHECK(r.status == LinkStatus::Updated);
+        CHECK(CR::mesh_volume(p.one->volumes.front()->mesh().its) == Approx(CR::mesh_volume(next)));
+        CHECK(p.changed(was).find("X:0/2") != std::string::npos);
+    }
+}
+
+// Not yet, both: wait for the mark on each solid, and for the list of the parts that were left.
+TEST_CASE("A part that was left once stays as it is when the linked one goes back to its shape", "[recut][links][same_file][left][!shouldfail]") { left_once(true); }
+TEST_CASE("A part of another shape stays as it is when the linked one gets this shape", "[recut][links][same_file][left][!shouldfail]") { left_once(false); }
+
+TEST_CASE("A record with the id of a link belongs to this link only", "[recut][links][same_file][id]")
+{
+    // Two links of one file name. The record of the pieces has the id of the first one, as older versions wrote it.
+    const std::string which = GENERATE(as<std::string>(), "its own link", "the other link", "the other link, its own is gone");
+    INFO("update of " << which);
+    Kept p(block(40.), block(40.));
+    ModelObject *second = p.x;
+    p.links             = p.with_link("l_b", second, "b.stl");
+    p.cut(p.one);
+    REQUIRE(p.recorded);
+    p.recipe.journal.solids.front().file = "l_a";
+    json data = json::parse(p.links);
+    data["links"][0]["bind"]["guids"] = json::array();
+    data["links"][1]["mesh_file"]     = "a.stl";
+    if (which.find("gone") != std::string::npos)
+        data["links"].erase(0);
+    p.links = data.dump();
+    const auto           was = p.volumes();
+    const CR::LinkResult r   = p.update(block(38., 22.), which == "its own link" ? "l_a" : "l_b");
+    INFO("status " << int(r.status) << " " << r.code << " " << r.message);
+    CHECK(r.status == LinkStatus::Updated);
+    CHECK(p.changed(was) == (which == "its own link" ? "1:2/2 X:0/1" : "1:0/2 X:1/1"));
+}
+
+// Not yet: waits for the mark on each solid.
+TEST_CASE("A cut of one half with another part that cannot be repeated does not stop the update of the other half", "[recut][links][same_file][contour][!shouldfail]")
+{
+    Kept p(block(40.), block(45., 18.));
+    const auto halves = p.cut(p.one);
+    REQUIRE(p.recorded);
+    json data = json::parse(p.links);
+    data["links"][0]["bind"]["guids"] = p.guids('1');
+    p.links = data.dump();
+    p.cut(p.join(halves.front(), p.x), true, SameFile::Record::Contour);
+    REQUIRE_FALSE(p.recorded);
+    for (CR::Output &out : p.recipe.journal.ops.back().outputs)
+        out.input = 0; // as such a cut is recorded today
+    const std::string    half = halves.back()->volumes.front()->part_guid();
+    const auto           was  = p.volumes();
+    const CR::LinkResult r    = p.update(block(38., 22.));
+    INFO("status " << int(r.status) << " " << r.code << " " << r.message);
+    CHECK(r.status == LinkStatus::Updated);
+    const auto now = p.volumes();
+    for (const auto &[guid, volume] : was) {
+        INFO("a piece of " << p.who[guid] << (guid == half ? ", the other half" : ""));
+        CHECK((std::abs(now.at(guid) - volume) > 0.5) == (guid == half));
+    }
+}
+
+TEST_CASE("A linked part without a stored shift is cut and updated at the right place", "[recut][links][same_file][shift]")
+{
+    const std::string disk = GENERATE(as<std::string>(), "the same file", "a newer file", "no file");
+    INFO("on the disk is " << disk);
+    std::vector<BoundingBoxf3> places[2];
+    for (const bool stored : { true, false }) {
+        Kept p(block(40.), block(45., 18.));
+        if (!stored) // as in an opened project
+            p.one->volumes.front()->source.mesh_offset = Vec3d::Zero();
+        else
+            p.one->volumes.front()->source.mesh_offset = CR::used_bounding_box(block(40.)).center();
+        if (disk == "a newer file")
+            p.write("cad/a.stl", block(38., 22.));
+        else if (disk == "no file")
+            fs::remove(p.dir / "cad/a.stl");
+        const auto halves = p.cut(p.one);
+        CHECK(p.recorded);
+        const CR::LinkResult r = p.update(block(38., 22.));
+        INFO("a shift is stored " << stored << ", status " << int(r.status) << " " << r.code << " " << r.message);
+        CHECK(r.status == LinkStatus::Updated);
+        for (const ModelObject *o : halves)
+            places[stored].push_back(o->instance_bounding_box(0));
+    }
+    REQUIRE(places[0].size() == places[1].size());
+    for (size_t i = 0; i < places[0].size(); ++i) {
+        INFO("piece " << i << " is from " << places[0][i].min.transpose() << " to " << places[0][i].max.transpose() << ", expected from " << places[1][i].min.transpose() << " to " << places[1][i].max.transpose());
+        CHECK((places[0][i].min - places[1][i].min).norm() < 1e-3);
+        CHECK((places[0][i].max - places[1][i].max).norm() < 1e-3);
+    }
+}

@@ -46,6 +46,7 @@ const char *to_string(Reason reason)
     case Reason::PieceEdited: return "piece-edited";
     case Reason::PieceAmbiguous: return "piece-ambiguous";
     case Reason::PieceMissing: return "piece-missing";
+    case Reason::PartIdsLost: return "part-ids-lost";
     case Reason::PieceEmpty: return "piece-empty";
     case Reason::PieceNotClosed: return "piece-not-closed";
     case Reason::SectionOutline: return "section-outline";
@@ -83,6 +84,7 @@ Level default_level(Reason reason)
     case Reason::SourceNotClosed:
     case Reason::OldSourceMissing:
     case Reason::PieceMissing:
+    case Reason::PartIdsLost:
     case Reason::PieceNotClosed:
     case Reason::SectionOutline:
     case Reason::SectionChanged:
@@ -150,8 +152,11 @@ std::string to_json(const Journal &journal)
             if (set.has(a))
                 attributes.push_back(int(a));
         }
-        for (const Input &in : op.inputs)
+        for (const Input &in : op.inputs) {
             inputs.push_back({ { "solid", in.solid }, { "op", in.op }, { "output", in.output }, { "X", to_j(in.X) } });
+            if (!in.guid.empty())
+                inputs.back()["guid"] = in.guid;
+        }
         for (const Output &out : op.outputs) {
             json gens = json::array();
             for (const Generation &g : out.gens) {
@@ -170,6 +175,8 @@ std::string to_json(const Journal &journal)
                 gens.back()["gone"]   = g.gone;
             }
             outputs.push_back({ { "input", out.input }, { "upper", out.upper }, { "guid", out.guid }, { "object_name", out.object_name }, { "gens", gens } });
+            if (!out.copies.empty())
+                outputs.back()["copies"] = out.copies;
         }
         for (const ConnectorDef &c : op.connectors)
             connectors.push_back({ { "type", c.type }, { "style", c.style }, { "shape", c.shape }, { "pos", to_j(c.pos) }, { "radius", c.radius }, { "height", c.height },
@@ -307,7 +314,7 @@ std::optional<Journal> from_json(const std::string &text)
                 return std::nullopt;
             const int op_idx = int(journal.ops.size());
             for (const json &i : j.at("inputs")) {
-                Input in { i.at("solid").get<int>(), i.at("op").get<int>(), i.at("output").get<int>(), trafo_from(i.at("X")) };
+                Input in { i.at("solid").get<int>(), i.at("op").get<int>(), i.at("output").get<int>(), trafo_from(i.at("X")), i.value("guid", "") };
                 // An input may only refer to an output of an earlier op, or to a solid.
                 if (in.op < 0 && (in.solid < 0 || in.solid >= int(journal.solids.size())))
                     return std::nullopt;
@@ -321,6 +328,7 @@ std::optional<Journal> from_json(const std::string &text)
                 out.upper       = o.at("upper").get<bool>();
                 out.guid        = o.at("guid").get<std::string>();
                 out.object_name = o.at("object_name").get<std::string>();
+                out.copies      = o.value("copies", std::vector<std::string>());
                 if (out.input < 0 || out.input >= int(op.inputs.size()) || o.at("gens").empty())
                     return std::nullopt;
                 for (const json &g : o.at("gens")) {

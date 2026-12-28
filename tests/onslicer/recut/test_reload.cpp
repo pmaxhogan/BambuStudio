@@ -63,7 +63,7 @@ struct App
         ModelObjectPtrs live;
         for (const ModelObject *r : tool.perform_with_plane())
             live.push_back(model.add_object(*r));
-        recorded = CR::record_cut(recipe, *object, call, live, sources.files);
+        recorded = CR::record_cut(recipe, *object, call, live, sources);
         model.delete_object(object);
         return live;
     }

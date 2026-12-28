@@ -133,8 +133,9 @@ std::string describe(const Finding &f, const RefreshPlan &plan)
     case Reason::SourceNotClosed: return text("The new part is not closed. Open edges: %.0f.", f.value);
     case Reason::OldSourceMissing: return "The project lost its copy of the old part, so the change could only be judged by the pieces.";
     case Reason::PieceEdited: return "The piece was changed after the cut. A refresh would lose that change.";
+    case Reason::PartIdsLost: return "The parts of this project had no ids any more (saved by an older program?). They were matched by their shape: look at the result.";
     case Reason::PieceAmbiguous: return "Several recorded pieces look like this one.";
-    case Reason::PieceMissing: return "The piece is no longer in the project.";
+    case Reason::PieceMissing: return "It was deleted, or it was changed and then cut again. Nothing is updated for it.";
     case Reason::PieceEmpty: return "Nothing of the new part is left on this side of the cut.";
     case Reason::PieceNotClosed: return text("The new piece is not closed. Open edges: %.0f.", f.value);
     case Reason::SectionOutline: return text("The cut face has another number of outlines or holes: %.0f before, %.0f now.", f.limit, f.value);

@@ -20,29 +20,6 @@ bool RefreshPlan::has(Reason reason) const
     return std::any_of(findings.begin(), findings.end(), [reason](const Finding &f) { return f.reason == reason; });
 }
 
-std::vector<Live> find_live(const Model &model, const Journal &journal, Shapes *shapes)
-{
-    std::vector<Live>  out;
-    std::set<OutputId> used = used_up(journal);
-    // By guid first. What is found that way can not be meant by a volume that only looks alike.
-    for (bool by_guid : { true, false })
-        for (size_t o = 0; o < model.objects.size(); ++o)
-            for (size_t i = 0; i < model.objects[o]->volumes.size(); ++i) {
-                const ModelVolume *v = model.objects[o]->volumes[i];
-                if (std::any_of(out.begin(), out.end(), [v](const Live &l) { return l.v == v; }))
-                    continue;
-                const Match match = resolve(journal, *v, used, shapes);
-                const bool  guid  = match.how == Match::How::Guid || match.how == Match::How::Stale;
-                if (match.how == Match::How::None || guid != by_guid)
-                    continue;
-                if (by_guid)
-                    used.insert({ match.op, match.output });
-                out.push_back({ o, i, v, match });
-            }
-    std::sort(out.begin(), out.end(), [](const Live &a, const Live &b) { return std::tie(a.object, a.volume) < std::tie(b.object, b.volume); });
-    return out;
-}
-
 namespace {
 
 // What to say about the size of a change. Without a finding it is a small one.
@@ -79,6 +56,8 @@ struct Planner
     const Options &    options;
     RefreshPlan        plan;
     std::vector<Live>  live;
+    std::vector<Alike> alike {};
+    std::vector<int>   entry_of {};                              // by solid: its entry, or -1. Empty: everything belongs together
 
     void find(Reason reason, int solid, int op = -1, int output = -1, double value = 0., double limit = 0., std::optional<Level> policy = {}, int connector = -1)
     {
@@ -134,8 +113,19 @@ struct Planner
         return it == recipe.solids.end() ? nullptr : &it->second;
     }
 
-    void plan_file(const std::string &name, const indexed_triangle_set &given);
+    bool has_live(int solid) const
+    {
+        return std::any_of(live.begin(), live.end(), [&](const Live &l) { return l.match.op >= 0 && root_solid(recipe.journal, l.match.op, l.match.output) == solid; });
+    }
+    // Do the two come from the same part?
+    bool belong_together(int a, int b) const
+    {
+        return entry_of.empty() ? recipe.journal.solids[a].file == recipe.journal.solids[b].file : entry_of[a] >= 0 && entry_of[a] == entry_of[b];
+    }
+    void plan_file(const std::vector<int> &solids, const indexed_triangle_set &given);
     void plan_pieces(const SolidPlan &solid);
+    // Names what only looks like a piece of this solid. `now`: the pieces as they are after the refresh.
+    void list_left(int solid, Pieces &now);
     void plan_splits(const SolidPlan &solid, int version, Pieces &old, Pieces &now);
     // Did a body of a split leave, so that a piece here still shows its last shape? It may be back in the new file, and
     // plan_splits() has to see it then.
@@ -199,7 +189,7 @@ struct Planner
         std::vector<HalfSpace>      known;
         for (const Live &l : live) {
             int at = l.match.op;
-            if (l.v == &volume || !l.match.found() || recipe.journal.solids[root_solid(recipe.journal, op, 0)].file != recipe.journal.solids[root_solid(recipe.journal, l.match.op, l.match.output)].file ||
+            if (l.v == &volume || !l.match.found() || !belong_together(root_solid(recipe.journal, op, 0), root_solid(recipe.journal, l.match.op, l.match.output)) ||
                 !has_view(recipe.journal, at, l.match.output))
                 continue;
             // Only one that is sure of its own place.
@@ -261,16 +251,11 @@ struct Planner
     std::map<std::pair<int, int>, Fit> connector_fit;
 };
 
-void Planner::plan_file(const std::string &name, const indexed_triangle_set &given)
+// `solids`: with a piece in the project.
+void Planner::plan_file(const std::vector<int> &solids, const indexed_triangle_set &given)
 {
-    const Journal &   journal = recipe.journal;
-    std::vector<int>  solids;
-    for (int i = 0; i < int(journal.solids.size()); ++i)
-        if (journal.solids[i].file == name && std::any_of(live.begin(), live.end(), [&](const Live &l) { return l.match.op >= 0 && root_solid(journal, l.match.op, l.match.output) == i; }))
-            solids.push_back(i);
-    if (solids.empty())
-        return;
-    const indexed_triangle_set file = normalized(given);
+    const Journal &            journal = recipe.journal;
+    const indexed_triangle_set file    = normalized(given);
 
     // Each solid has its own way to the new file: the same file can have been imported twice, before and after a move. Some
     // bodies of a file say little about the whole, so they go with a solid that they lie on, or else together.
@@ -391,6 +376,10 @@ void Planner::plan_file(const std::string &name, const indexed_triangle_set &giv
                               });
             if (same) {
                 find(Reason::Unchanged, i);
+                if (!alike.empty()) {
+                    Pieces now(journal, translated(*stored, -last.follow), at, options.plane_snap);
+                    list_left(i, now);
+                }
                 continue;
             }
             if (moved)
@@ -585,6 +574,7 @@ void Planner::plan_pieces(const SolidPlan &solid)
         plan.pieces.push_back(std::move(p));
     }
     judge_connectors(solid.solid);
+    list_left(solid.solid, now);
 
     // Undo removes a cut from the project, but not from the journal. So only a cut that something is left of can
     // miss a piece. A piece that was cut again is there as long as one of its own pieces is.
@@ -605,6 +595,35 @@ void Planner::plan_pieces(const SolidPlan &solid)
             if (any && !left(i) && journal.ops[o].mode != Mode::Unsupported && root_solid(journal, o, i) == solid.solid)
                 // After a split it is usual to delete what is not needed.
                 find(Reason::PieceMissing, solid.solid, o, i, 0., 0., journal.ops[o].mode == Mode::Split ? std::optional<Level>(Level::Silent) : std::nullopt);
+    }
+}
+
+void Planner::list_left(int solid, Pieces &now)
+{
+    const Journal &journal = recipe.journal;
+    for (const Alike &a : alike) {
+        std::vector<Match> of;
+        std::copy_if(a.of.begin(), a.of.end(), std::back_inserter(of), [&](const Match &m) { return root_solid(journal, m.op, m.output) == solid; });
+        if (of.empty())
+            continue;
+        const Fingerprint                                       is = fingerprint(a.v->mesh().its);
+        std::vector<std::optional<std::pair<Fingerprint, Vec3d>>> next; // shape and place
+        for (const Match &m : of = spoken_for(journal, *a.v, of)) {
+            int                         op   = m.op;
+            const indexed_triangle_set *mesh = has_view(journal, op, m.output) ? now.mesh({ m.op, m.output }) : nullptr;
+            next.push_back(mesh && !mesh->indices.empty() ? std::make_optional(std::make_pair(fingerprint(translated(*mesh, -used_bounding_box(*mesh).center())), used_bounding_box(*mesh).center())) : std::nullopt);
+        }
+        if (std::any_of(next.begin(), next.end(), [&is](const auto &n) { return n && same_shape(n->first, is); }))
+            continue;
+        LeftPart   left { model.objects[a.object]->id(), a.v->id(), part_name(*a.v), solid };
+        const bool clear = next.front() && std::all_of(next.begin(), next.end(), [&next](const auto &n) { return n && same_shape(n->first, next.front()->first) && close_abs(n->second, next.front()->second, 1e-3); });
+        if (left.name.empty())
+            left.name = model.objects[a.object]->name;
+        if (clear) {
+            left.op     = of.front().op;
+            left.output = of.front().output;
+        }
+        plan.left.push_back(std::move(left));
     }
 }
 
@@ -1110,12 +1129,43 @@ SourceChange compare_source(const indexed_triangle_set &old_file, const indexed_
 
 RefreshPlan plan_refresh(const Model &model, const Recipe &recipe, const SourceFiles &files, const Options &options)
 {
+    std::vector<RefreshEntry> entries;
+    for (const auto &[name, mesh] : files) {
+        RefreshEntry entry { mesh, {} };
+        for (int i = 0; i < int(recipe.journal.solids.size()); ++i)
+            if (!name.empty() && recipe.journal.solids[i].file == name)
+                entry.solids.insert(i);
+        entries.push_back(std::move(entry));
+    }
+    return plan_refresh(model, recipe, entries, options);
+}
+
+RefreshPlan plan_refresh(const Model &model, const Recipe &recipe, const std::vector<RefreshEntry> &entries, const Options &options)
+{
     Planner planner { model, recipe, options, {}, {} };
     planner.plan.journal = state_of(recipe.journal);
-    planner.live         = find_live(model, recipe.journal);
-    for (const auto &[name, mesh] : files)
-        if (!name.empty())
-            planner.plan_file(name, mesh);
+    planner.entry_of.assign(recipe.journal.solids.size(), -1);
+    for (size_t e = 0; e < entries.size(); ++e)
+        for (int solid : entries[e].solids) {
+            if (solid < 0 || solid >= int(planner.entry_of.size()) || planner.entry_of[solid] >= 0) {
+                planner.find(Reason::PlanRefused, -1, -1, -1, 0., 0., Level::Refuse);
+                return std::move(planner.plan);
+            }
+            planner.entry_of[solid] = int(e);
+        }
+    Origins origins = origins_of(model, recipe.journal);
+    planner.live    = std::move(origins.live);
+    planner.alike   = std::move(origins.alike);
+    for (size_t e = 0; e < entries.size(); ++e) {
+        std::vector<int> solids;
+        std::copy_if(entries[e].solids.begin(), entries[e].solids.end(), std::back_inserter(solids), [&planner](int solid) { return planner.has_live(solid); });
+        if (solids.empty())
+            planner.plan.without_piece.push_back(e);
+        else
+            planner.plan_file(solids, entries[e].mesh);
+    }
+    if (!planner.plan.pieces.empty() && origins.lost)
+        planner.find(Reason::PartIdsLost, -1);
     if (planner.plan.solids.empty() && planner.plan.findings.empty())
         planner.find(Reason::NothingToRefresh, -1);
     return std::move(planner.plan);
@@ -1382,19 +1432,24 @@ static void apply(Model &model, Recipe &recipe, const RefreshPlan &plan, const O
         drop[i].settings = object->config.get();
         drop[i].settings.apply(drop[i].last->config.get());
     }
+    // All pieces of the project, also those that stay as they are. A copy keeps the id of its own.
     // A string keeps its room, so the id goes in later without asking for more.
-    for (size_t i = 0; i < ready.size(); ++i)
-        if (const std::string was = ready[i].volume->part_guid(), &guid = next.journal.ops[plan.pieces[i].op].outputs[plan.pieces[i].output].guid; was != guid) {
-            ready[i].volume->set_part_guid(guid);
-            ready[i].volume->set_part_guid(was);
-        }
+    const std::vector<std::pair<ModelVolume *, std::string>> lost = lost_ids(model, recipe.journal);
+    for (const auto &[volume, guid] : lost) {
+        const std::string was = volume->part_guid();
+        volume->set_part_guid(guid);
+        volume->set_part_guid(was);
+    }
+    for (const auto &[solid, file] : plan.files)
+        next.journal.solids[solid].file = file;
+    keep_copies(next.journal, model);
 
     if (store && !store(next))
         return fail(Reason::RecordNotStored);
-    for (size_t i = 0; i < ready.size(); ++i) {
-        put_mesh(*ready[i].volume, ready[i].is, ready[i].by, ready[i].c_new);
-        ready[i].volume->set_part_guid(next.journal.ops[plan.pieces[i].op].outputs[plan.pieces[i].output].guid);
-    }
+    for (const auto &[volume, guid] : lost)
+        volume->set_part_guid(guid);
+    for (Ready &r : ready)
+        put_mesh(*r.volume, r.is, r.by, r.c_new);
     new_volumes.place();
     for (Drop &d : drop) {
         remove_volume(*d.object, d.volume);

@@ -70,7 +70,7 @@ struct CutProject
         for (const ModelObject *r : tool.perform_with_plane())
             live.push_back(model.add_object(*r));
         const auto sources = CR::sources_at_cut(*object);
-        REQUIRE(CR::record_cut(recipe, *object, call, live, sources.files).op == 0);
+        REQUIRE(CR::record_cut(recipe, *object, call, live, sources).op == 0);
         model.delete_object(object);
         REQUIRE(CR::save_recipe(model, recipe).ok);
     }

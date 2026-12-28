@@ -194,8 +194,16 @@ struct ShellLinks
     std::vector<char>             guess;           // by old shell: only near it, and another one is as well, or it looks different
 };
 ShellLinks           link_shells(const std::vector<indexed_triangle_set> &old_shells, const std::vector<indexed_triangle_set> &new_shells);
-// What a volume is for the next operation: a recorded piece, bodies of a file (`known`), or neither. Adds solids.
-Input                input_of(Recipe &recipe, const ModelVolume &volume, const SourceFiles &files, const Options &options, bool &known, Vec3d *shift = nullptr);
+// What a volume is for the next operation, see record_cut(). Adds solids.
+struct CutInput
+{
+    Input                 input;
+    Vec3d                 shift { Vec3d::Zero() }; // what `input` is made of = mesh + shift
+    int                   version { 0 };           // of its solid
+    bool                  known { false };         // a piece, or from a file
+    std::optional<Reason> refused;                 // it says what it is, but that cannot be met
+};
+CutInput             input_of(Recipe &recipe, const ModelVolume &volume, const CutSources &sources, const Options &options);
 
 // ---- Record-time check ---------------------------------------------------------------------
 
@@ -221,15 +229,17 @@ struct Match
     enum class How {
         None,        // not a piece of any recorded cut
         Guid,        // guid and shape agree
+        Copy,        // the program noted that it is a copy of the piece, and the shape agrees
+        Lost,        // only the shape, in a project that lost all its guids
         Shape,       // only one output has this shape
         MeshOffset,  // equal shapes, told apart by the centering shift (same session only)
         ObjectName,  // equal shapes, told apart by the object name
-        Stale,       // guid is known but the mesh was edited
+        Stale,       // the guid of the piece or of a copy, but the mesh was edited
         Ambiguous    // equal shapes and nothing tells them apart: must be refused; op and output are the first of them
     };
     How how { How::None };
     int op { -1 }, output { -1 }, generation { -1 };
-    bool found() const { return how == How::Guid || how == How::Shape || how == How::MeshOffset || how == How::ObjectName; }
+    bool found() const { return how == How::Guid || how == How::Copy || how == How::Lost || how == How::Shape || how == How::MeshOffset || how == How::ObjectName; }
 };
 // `taken` are outputs that other volumes were found for; only a guid can still match those.
 // The mesh was centered anew: moves the volume by that, on the plate and in the assembly view. In the frame of the mesh.
@@ -250,8 +260,33 @@ Match resolve(const Journal &journal, const ModelVolume &volume, const std::set<
 Match resolve(const Journal &journal, const ModelVolume &volume);
 // Is the mesh of the volume one of several bodies of the file, or some of them? Its name and place do not count.
 bool  is_body_of(const ModelVolume &v, const indexed_triangle_set &file, const Options &options);
+// Which piece a volume is, by its guid or as a noted copy. A copy of a copy belongs to the first piece. Nothing for all
+// others, also when they look like a piece.
+Match piece_of(const Journal &journal, const ModelVolume &volume, Shapes *shapes = nullptr);
+// The same, and what the whole project says about it when all guids are lost, see Origins.
+Match match_of(const Journal &journal, const ModelVolume &volume);
+std::vector<Match> matches_of(const Journal &journal, const std::vector<const ModelVolume *> &volumes); // goes through the record once
+// The ids of the links that have this part among their whole parts.
+std::set<std::string> links_with(const Journal &journal, const std::string &guid);
+// Has any part of the project a guid that the journal, a note about a copy or a link knows?
+bool  knows_a_part(const Model &model, const Journal &journal);
 // The volumes of the project that come from the journal, in the order of the model.
 struct Live { size_t object, volume; const ModelVolume *v; Match match; };
+// One that only has the shape of these outputs. It can be a copy that an older version made, or another part.
+struct Alike { size_t object, volume; const ModelVolume *v; std::vector<Match> of; };
+struct Origins
+{
+    std::vector<Live>  live;
+    std::vector<Alike> alike;                      // no pieces; not those with the name of another file
+    bool               lost { false };             // knows_a_part() is false: here the shape tells, one piece for one part
+};
+Origins origins_of(const Model &model, const Journal &journal, Shapes *shapes = nullptr);
+// The outputs among these that the place, the name of the object or the name of the part speaks for; all when nothing does.
+std::vector<Match> spoken_for(const Journal &journal, const ModelVolume &v, const std::vector<Match> &all);
+// The pieces of such a project, and the guids of the record for them. The second one gives them, true when there was one.
+std::vector<std::pair<ModelVolume *, std::string>> lost_ids(Model &model, const Journal &journal);
+// Writes the noted copies of recorded pieces that are in the project into the journal. True when it changed.
+bool    keep_copies(Journal &journal, const Model &model);
 std::vector<Live> find_live(const Model &model, const Journal &journal, Shapes *shapes = nullptr);
 // The solid a piece goes back to, over all earlier cuts.
 int   root_solid(const Journal &journal, int op, int output);

@@ -1,0 +1,266 @@
+// Which volume is which recorded piece. A guid tells it, or a note about a copy. The shape alone does not: another part of
+// the same shape can be in the project.
+#include "Copies.hpp"
+#include "RecutDetail.hpp"
+#include "RecutRemember.hpp"
+#include "RecutReload.hpp"
+
+#include <boost/algorithm/string/case_conv.hpp>
+#include <boost/algorithm/string/predicate.hpp>
+
+#include <algorithm>
+#include <tuple>
+
+namespace Slic3r { namespace Recut {
+
+using boost::algorithm::iequals;
+using boost::algorithm::to_lower_copy;
+
+static Fingerprint shape_of(const ModelVolume &v, Shapes *shapes) { return shapes ? shapes->fingerprint(v) : fingerprint(v.mesh().its); }
+// Newest first: after undo the older generation is the one that fits.
+static int generation_of(const Output &out, const Fingerprint &fp)
+{
+    for (int g = int(out.gens.size()) - 1; g >= 0; --g)
+        if (same_shape(out.gens[g].fp, fp))
+            return g;
+    return -1;
+}
+struct Known { OutputId id; bool copy; };
+// The ids that a record knows, listed once for a look at many parts.
+class RecordIds
+{
+public:
+    explicit RecordIds(const Journal &journal) : m_journal(journal)
+    {
+        count_used_up();
+        for (int o = 0; o < int(journal.ops.size()); ++o) {
+            for (int i = 0; i < int(journal.ops[o].outputs.size()); ++i) {
+                m_own.insert({ journal.ops[o].outputs[i].guid, { o, i } });
+                for (const std::string &guid : journal.ops[o].outputs[i].copies)
+                    m_copies.insert({ guid, { o, i } });
+            }
+            for (const Input &in : journal.ops[o].inputs)
+                if (in.op >= 0)
+                    m_used.insert({ in.op, in.output });
+        }
+    }
+    // Nothing for a whole part of a link, too: it is no piece, whatever it is a copy of.
+    std::optional<Known> find(const std::string &guid) const
+    {
+        std::set<std::string> seen;
+        for (std::string id = guid; !id.empty() && seen.insert(id).second; id = original_of(id)) {
+            if (const auto own = m_own.find(id); own != m_own.end())
+                return Known { own->second, id != guid };
+            if (!links_with(m_journal, id).empty())
+                return {};
+            if (const auto copy = m_copies.find(id); copy != m_copies.end())
+                return Known { copy->second, true };
+        }
+        return {};
+    }
+    bool is_listed_copy(const std::string &guid) const { return m_copies.count(guid) > 0; }
+    // Something later was made from it.
+    bool is_used(const OutputId &id) const { return m_used.count(id) > 0; }
+
+private:
+    const Journal &                 m_journal;
+    std::map<std::string, OutputId> m_own, m_copies;
+    std::set<OutputId>              m_used;
+};
+
+std::set<std::string> links_with(const Journal &journal, const std::string &guid)
+{
+    const auto it = guid.empty() ? journal.bound.end() : journal.bound.find(to_lower_copy(guid));
+    return it == journal.bound.end() ? std::set<std::string>() : it->second;
+}
+
+static Match piece_of(const Journal &journal, const RecordIds &ids, const ModelVolume &volume, Shapes *shapes)
+{
+    count_look();
+    if (!is_solid(volume) || journal.ops.empty())
+        return {};
+    const std::optional<Known> known = ids.find(volume.part_guid());
+    if (!known)
+        return {};
+    const auto &[op, output] = known->id;
+    const int generation     = generation_of(journal.ops[op].outputs[output], shape_of(volume, shapes));
+    return { generation < 0 ? Match::How::Stale : known->copy ? Match::How::Copy : Match::How::Guid, op, output, generation };
+}
+Match piece_of(const Journal &journal, const ModelVolume &volume, Shapes *shapes) { return piece_of(journal, RecordIds(journal), volume, shapes); }
+
+static bool knows_a_part(const Model &model, const Journal &journal, const RecordIds &ids)
+{
+    for (const ModelObject *object : model.objects)
+        for (const ModelVolume *v : object->volumes)
+            if (is_solid(*v) && (ids.find(v->part_guid()) || !links_with(journal, v->part_guid()).empty()))
+                return true;
+    return false;
+}
+bool knows_a_part(const Model &model, const Journal &journal) { return knows_a_part(model, journal, RecordIds(journal)); }
+
+// Does the volume say itself that it comes from another file? `lost`: the name of the file itself says nothing then.
+static bool names_another(const Journal &journal, const ModelVolume &v, int op, int output, bool lost)
+{
+    const std::string file = file_name_of(journal, journal.solids[root_solid(journal, op, output)].file), own = source_name(v.source.input_file);
+    return (!own.empty() && !(lost && iequals(own, file))) || is_from_other_file(v, file);
+}
+
+std::vector<Match> spoken_for(const Journal &journal, const ModelVolume &v, const std::vector<Match> &all)
+{
+    auto of     = [&journal](const Match &m) -> const Output & { return journal.ops[m.op].outputs[m.output]; };
+    auto object = v.get_object() ? v.get_object()->name : std::string();
+    auto half   = [](const std::string &name) { return boost::algorithm::ends_with(name, "_A") ? 1 : boost::algorithm::ends_with(name, "_B") ? 0 : -1; };
+    const std::function<bool(const Match &)> signs[] = {
+        // A volume read from a 3mf has no shift, and a zero shift must not be mistaken for a real one.
+        [&](const Match &m) { return v.source.mesh_offset != Vec3d::Zero() && close_abs(of(m).gens[m.generation].c, v.source.mesh_offset, 1e-3); },
+        [&](const Match &m) { return !object.empty() && of(m).object_name == object; },
+        [&](const Match &m) { return half(v.name) >= 0 && half(v.name) == int(of(m).upper) && journal.ops[m.op].mode != Mode::Split; },
+    };
+    for (const auto &sign : signs) {
+        std::vector<Match> fits;
+        std::copy_if(all.begin(), all.end(), std::back_inserter(fits), sign);
+        if (fits.size() == 1)
+            return fits;
+    }
+    return all;
+}
+
+static Origins origins_of(const Model &model, const Journal &journal, const RecordIds &ids, Shapes *shapes)
+{
+    Origins out;
+    if (journal.ops.empty())
+        return out;
+    out.lost = !knows_a_part(model, journal, ids);
+    for (size_t o = 0; o < model.objects.size(); ++o)
+        for (size_t i = 0; i < model.objects[o]->volumes.size(); ++i) {
+            const ModelVolume &v = *model.objects[o]->volumes[i];
+            if (const Match match = piece_of(journal, ids, v, shapes); match.op >= 0) {
+                out.live.push_back({ o, i, &v, match });
+                continue;
+            }
+            if (!links_with(journal, v.part_guid()).empty() || !may_be_piece(journal, v))
+                continue;
+            const Fingerprint fp = shape_of(v, shapes);
+            Alike             alike { o, i, &v, {} };
+            for (int op = 0; op < int(journal.ops.size()); ++op)
+                for (int output = 0; output < int(journal.ops[op].outputs.size()); ++output)
+                    if (const int g = generation_of(journal.ops[op].outputs[output], fp); g >= 0 && !(out.lost && ids.is_used({ op, output })) && !names_another(journal, v, op, output, out.lost))
+                        alike.of.push_back({ Match::How::Lost, op, output, g });
+            if (!alike.of.empty())
+                out.alike.push_back(std::move(alike));
+        }
+    if (!out.lost)
+        return out;
+
+    // No part of the project has an id that somebody knows, as after an older version saved it. One piece for one part.
+    for (Alike &a : out.alike)
+        a.of = spoken_for(journal, *a.v, a.of);
+    std::vector<Alike> left;
+    for (const Alike &a : out.alike) {
+        const auto same = [&a](const Match &m) { return m.op == a.of.front().op && m.output == a.of.front().output; };
+        if (a.of.size() > 1)
+            out.live.push_back({ a.object, a.volume, a.v, { Match::How::Ambiguous, a.of.front().op, a.of.front().output, -1 } });
+        else if (std::count_if(out.alike.begin(), out.alike.end(), [&](const Alike &b) { return std::any_of(b.of.begin(), b.of.end(), same); }) > 1)
+            left.push_back(a);
+        else
+            out.live.push_back({ a.object, a.volume, a.v, a.of.front() });
+    }
+    out.alike = std::move(left);
+    std::sort(out.live.begin(), out.live.end(), [](const Live &a, const Live &b) { return std::tie(a.object, a.volume) < std::tie(b.object, b.volume); });
+    return out;
+}
+
+Origins origins_of(const Model &model, const Journal &journal, Shapes *shapes) { return origins_of(model, journal, RecordIds(journal), shapes); }
+
+std::vector<Live> find_live(const Model &model, const Journal &journal, Shapes *shapes) { return origins_of(model, journal, shapes).live; }
+
+std::vector<Match> matches_of(const Journal &journal, const std::vector<const ModelVolume *> &volumes)
+{
+    const RecordIds    ids(journal);
+    Shapes             shapes;
+    std::vector<Match> out;
+    std::map<const Model *, std::map<const ModelVolume *, Match>> lost; // what the shapes say in a project without ids
+    for (const ModelVolume *v : volumes) {
+        out.push_back(piece_of(journal, ids, *v, &shapes));
+        const Model *model = v->get_object() ? v->get_object()->get_model() : nullptr;
+        if (out.back().op >= 0 || !model || !may_be_piece(journal, *v))
+            continue;
+        const auto [known, fresh] = lost.insert({ model, {} });
+        if (fresh && !knows_a_part(*model, journal, ids))
+            for (const Live &l : origins_of(*model, journal, ids, &shapes).live)
+                known->second[l.v] = l.match;
+        if (const auto match = known->second.find(v); match != known->second.end())
+            out.back() = match->second;
+    }
+    return out;
+}
+Match match_of(const Journal &journal, const ModelVolume &volume) { return matches_of(journal, { &volume }).front(); }
+
+std::vector<std::pair<ModelVolume *, std::string>> lost_ids(Model &model, const Journal &journal)
+{
+    std::vector<std::pair<ModelVolume *, std::string>> out;
+    for (const Live &l : origins_of(model, journal).live)
+        if (l.match.how == Match::How::Lost)
+            if (const std::string &guid = journal.ops[l.match.op].outputs[l.match.output].guid; !guid.empty())
+                out.emplace_back(model.objects[l.object]->volumes[l.volume], guid);
+    return out;
+}
+bool give_ids_back(Model &model, const Journal &journal)
+{
+    const auto lost = lost_ids(model, journal);
+    for (const auto &[volume, guid] : lost)
+        volume->set_part_guid(guid);
+    return !lost.empty();
+}
+
+bool give_ids_back(Model &model, ModelObject &before, const std::vector<ModelVolume *> &pieces, const Journal &journal)
+{
+    if (journal.ops.empty())
+        return false;
+    const RecordIds ids(journal);
+    const auto      known = [&](const ModelVolume *v) { return ids.find(v->part_guid()) || !links_with(journal, v->part_guid()).empty(); };
+    if (knows_a_part(model, journal, ids) || std::any_of(before.volumes.begin(), before.volumes.end(), known))
+        return false;
+    // The project as it was.
+    std::vector<ModelObject *> objects { &before };
+    for (ModelObject *o : model.objects)
+        if (o != &before && std::none_of(pieces.begin(), pieces.end(), [o](const ModelVolume *v) { return v->get_object() == o; }))
+            objects.push_back(o);
+    Model was;
+    for (const ModelObject *o : objects)
+        was.add_object(*o);
+    if (!give_ids_back(was, journal))
+        return false;
+    for (size_t o = 0; o < objects.size(); ++o)
+        for (size_t i = 0; i < objects[o]->volumes.size(); ++i)
+            if (known(was.objects[o]->volumes[i]))
+                objects[o]->volumes[i]->set_part_guid(was.objects[o]->volumes[i]->part_guid());
+    // Parts that only went along, in the object of the pieces or as an object of their own.
+    std::set<ModelObject *> made;
+    for (const ModelVolume *v : pieces)
+        made.insert(const_cast<ModelObject *>(v->get_object()));
+    for (const ModelVolume *v : before.volumes) {
+        const Fingerprint fp = known(v) ? fingerprint(v->mesh().its) : Fingerprint();
+        for (ModelObject *o : made)
+            for (ModelVolume *w : o->volumes)
+                if (o != &before && known(v) && !known(w) && is_solid(*w) && w->name == v->name && same_shape(fingerprint(w->mesh().its), fp))
+                    w->set_part_guid(v->part_guid());
+    }
+    return true;
+}
+
+bool keep_copies(Journal &journal, const Model &model)
+{
+    const RecordIds       ids(journal);
+    std::set<std::string> added;
+    for (const ModelObject *object : model.objects)
+        for (const ModelVolume *v : object->volumes) {
+            const std::string &guid  = v->part_guid();
+            const auto         known = is_solid(*v) ? ids.find(guid) : std::optional<Known>();
+            if (known && known->copy && !ids.is_listed_copy(guid) && added.insert(guid).second)
+                journal.ops[known->id.first].outputs[known->id.second].copies.push_back(guid);
+        }
+    return !added.empty();
+}
+
+}} // namespace Slic3r::Recut

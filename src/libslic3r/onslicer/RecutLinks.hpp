@@ -135,6 +135,10 @@ enum class LinkStatus {
     NotFound,
     Failed
 };
+// LinkResult::code: one recorded solid has the pieces of two links. An update would change both.
+constexpr const char *RecordShared = "cut-record-shared";
+// The record names a file that no link has. The question is whether that is the part of the link.
+constexpr const char *RecordOtherFile = "cut-record-other-file";
 // LinkResult::code for a cut that this program did not make, e.g. in the official app. It cannot be made again in the
 // open project; onslicer-cli can do it when the project is closed.
 constexpr const char *CutNotRecorded = "cut-not-recorded";
@@ -157,7 +161,7 @@ struct LinkResult
     LinkStatus               status { LinkStatus::Failed };
     std::string              decision;       // NeedsDecision: "moved" or "unsure"
     std::string              message;        // plain English
-    std::string              code;           // Refused: CutNotRecorded, SplitNotRecorded, SplitEqualBodies, PaintTooDeep, "converted-unit", or to_string() of a Reason; Failed: "record-not-stored", "record-full" or empty; Declined: CutReadingUndecided, BodyUndecided; NeedsDecision "unsure": BodyUndecided when it is among the reasons
+    std::string              code;           // Refused: CutNotRecorded, RecordShared, SplitNotRecorded, SplitEqualBodies, PaintTooDeep, "converted-unit", or to_string() of a Reason; Failed: "record-not-stored", "record-full" or empty; Declined: CutReadingUndecided, BodyUndecided; NeedsDecision "unsure": BodyUndecided or RecordOtherFile when it is among the reasons
     std::vector<std::string> warnings;
     int                      parts { 0 }, pieces { 0 }; // volumes in one piece, and pieces of cuts
     // NeedsDecision
@@ -181,7 +185,8 @@ struct LinkPlan
     std::set<ObjectID>    others;            // volumes with only the name of the link's part
     bool                  has_refresh { false };
     RefreshPlan           refresh;
-    SourceFiles           files;             // what `refresh` was planned with
+    std::vector<RefreshEntry> entries;       // what `refresh` was planned with
+    std::set<int>         adopted;           // solids recorded with a file that no link has: they belong to this link from now on
     Options               options;
     std::optional<long long> grows;          // the link data gets at most so many bytes longer; nothing: nobody could read it then
 };

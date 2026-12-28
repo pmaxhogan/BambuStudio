@@ -1,5 +1,7 @@
 # Fork-owned sources of libslic3r. Included by ../CMakeLists.txt before add_library().
 list(APPEND lisbslic3r_sources
+    onslicer/Copies.cpp
+    onslicer/Copies.hpp
     onslicer/GCodeName.hpp
     onslicer/Json.hpp
     onslicer/MeshFingerprint.cpp
@@ -15,6 +17,7 @@ list(APPEND lisbslic3r_sources
     onslicer/RecutJournal.cpp
     onslicer/RecutLinks.cpp
     onslicer/RecutLinks.hpp
+    onslicer/RecutOrigins.cpp
     onslicer/RecutRecord.cpp
     onslicer/RecutRefresh.cpp
     onslicer/RecutReload.cpp
