@@ -141,7 +141,7 @@ std::string describe(const OldPieces &old);
 
 enum class Ask {
     Nothing,       // no piece comes from these files
-    Unchanged,     // tell that nothing changed
+    Unchanged,     // tell that nothing changed; the text names copies that are still old
     Apply,         // go ahead
     Confirm,       // show the text and ask
     Choose,        // the part moved in its file: plan with KeepPlane and with FollowPart, show choice(), and ask which

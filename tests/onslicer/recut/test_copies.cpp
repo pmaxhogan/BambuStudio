@@ -372,3 +372,18 @@ TEST_CASE("Copies that nobody noted are named also when no piece is left", "[rec
     CHECK(r.status == LinkStatus::NotFound);
     CHECK(r.message.find("the lid") != std::string::npos);
 }
+
+TEST_CASE("When the file did not change, a copy that stayed old is named", "[recut][reload][copies]")
+{
+    const bool stays = GENERATE(false, true); // nobody noted the copy, so the update before did not change it
+    Halves     h(block(), 25.);
+    copy_of(h.project.model, *h.pieces.front(), !stays)->name = "the lid";
+    h.project.model.objects.back()->volumes.front()->name     = "the lid";
+    REQUIRE(h.apply(h.plan(block(40., 21.))));
+    const CR::RefreshPlan plan = h.plan(block(40., 21.));
+    REQUIRE(plan.left.size() == (stays ? 1 : 0));
+    const CR::Question question = CR::question(plan, h.project.recipe);
+    INFO((stays ? "stayed: " : "followed: ") << question.text);
+    CHECK(question.ask == CR::Ask::Unchanged);
+    CHECK((question.text.find("the lid has the shape of a piece of part") != std::string::npos) == stays);
+}

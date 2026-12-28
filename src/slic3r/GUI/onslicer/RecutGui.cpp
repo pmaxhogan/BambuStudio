@@ -823,6 +823,8 @@ static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::
             std::string text = _u8L("The parts are up to date, the file did not change.");
             for (const auto &[name, file] : paths)
                 text += "\n" + file.path;
+            if (!question.text.empty())
+                text += "\n" + question.text;
             notify(plater, text);
             return false;
         }

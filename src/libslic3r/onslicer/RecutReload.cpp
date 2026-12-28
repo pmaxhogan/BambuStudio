@@ -574,6 +574,8 @@ Question question(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles
         // Nothing can be done, but not without saying why: the body of the last piece can be gone from the file.
         const bool why = plan.level == Level::Warn && !lines.empty() && (plan.has(Reason::BodyGone) || !plan.has(Reason::Unchanged));
         out.ask        = why ? Ask::Refuse : plan.has(Reason::Unchanged) ? Ask::Unchanged : Ask::Nothing;
+        if (out.ask == Ask::Unchanged) // there is a message of its own for this, and only the parts that were left are news
+            out.text = boost::algorithm::join(left_lines(plan, recipe), "\n");
     }
     else if (plan.level == Level::Silent && elsewhere.empty())
         out = { Ask::Apply, "" };
