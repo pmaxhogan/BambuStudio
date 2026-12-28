@@ -443,10 +443,15 @@ private:
         if (m_plan) quit_for_update();
     }
 
-    bool only_window()
+    // `by_menu`: the entry of the menu begins this again. It does not offer the way back, only a new start does. All that is
+    // known is that another process runs the same program. One that hangs may have no window.
+    bool only_window(bool by_menu = false)
     {
         if (other_processes_of(this_program()).empty()) return true;
-        show_message(wxString::Format(_L("%s is open in more than one window. Close the others first, then choose %s > %s."), SLIC3R_APP_FULL_NAME, _L("Help"), _L("Check for Update")), wxICON_WARNING);
+        show_message(by_menu ?
+                         wxString::Format(_L("%s is open in more than one window. Close the others first, then choose %s > %s. If you see no other window, restart the computer."), SLIC3R_APP_FULL_NAME, _L("Help"), _L("Check for Update")) :
+                         wxString::Format(_L("%s is open in more than one window. Close the others first, then quit the app and open it again. If you see no other window, restart the computer."), SLIC3R_APP_FULL_NAME),
+                     wxICON_WARNING);
         return false;
     }
 
@@ -462,7 +467,7 @@ private:
             return;
         default: show_message(with_release_page(_L("This copy of the app was not installed from a release, so it cannot replace itself.")), wxICON_WARNING); return;
         }
-        if (!only_window()) return;
+        if (!only_window(true)) return;
 
         std::optional<SwapPlan> plan;
         std::string             error;
@@ -497,7 +502,7 @@ private:
             return;
         }
         bool alone = false;
-        guarded("looking for other windows of the app", [&] { alone = only_window(); }, [](const std::string &) { tell_later(with_release_page(did_not_work())); });
+        guarded("looking for other windows of the app", [&] { alone = only_window(true); }, [](const std::string &) { tell_later(with_release_page(did_not_work())); });
         if (alone)
             m_plan = std::move(plan);
         else

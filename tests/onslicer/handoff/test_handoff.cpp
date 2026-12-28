@@ -571,7 +571,13 @@ TEST_CASE("The windows of the fork name the menu as it is, and keep their border
     const fs::path    gui = fs::path(ONSLICER_SOURCE_DIR) / "src/slic3r/GUI";
     const std::string item = "_L(\"Check for Update\")", update = read(gui / "onslicer/UpdateActions.cpp");
     CHECK(read(gui / "MainFrame.cpp").find("append_menu_item(helpMenu, wxID_ANY, " + item) != std::string::npos);
-    CHECK(update.find("then choose %s > %s.\"), SLIC3R_APP_FULL_NAME, _L(\"Help\"), " + item + ")") != std::string::npos);
+    CHECK(update.find("then choose %s > %s. If you see no other window, restart the computer.\"), SLIC3R_APP_FULL_NAME, _L(\"Help\"), " + item + ")") != std::string::npos);
+    // The entry of the menu begins an update. It does not offer the way back: a new start does.
+    CHECK(update.find("Close the others first, then quit the app and open it again. If you see no other window, restart the computer.\"), SLIC3R_APP_FULL_NAME)") != std::string::npos);
+    size_t by_menu = 0;
+    for (size_t at = update.find("only_window(true)"); at != std::string::npos; at = update.find("only_window(true)", at + 1)) ++by_menu;
+    CHECK(by_menu == 2);
+    CHECK(update.find("only_window(true)") > update.find("void update(const Release &release)"));
     CHECK(update.find("Check for Update.") == std::string::npos);
 
     // A second Border() of a wxSizerFlags takes the place of the first one, with all its sides.
