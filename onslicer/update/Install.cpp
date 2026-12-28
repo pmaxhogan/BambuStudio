@@ -527,6 +527,14 @@ bool use_update(SwapPlan &plan, std::string &error)
     return false;
 }
 
+// A helper that is still there works with these folders, and copy_helper() would remove its file.
+static bool is_in_use(const fs::path &state, std::string &error)
+{
+    if (processes_in(path_to_utf8(state)).empty()) return false;
+    error = "a program still runs from the folder for updates. If it does not end by itself, restart the computer.";
+    return true;
+}
+
 std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release, const fs::path &installed, const Progress &progress, std::string &error)
 {
     std::error_code ec;
@@ -545,11 +553,7 @@ std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release,
             error = "another copy of the app in the same folder, \"" + other + "\", still keeps its version from before the last update. Use that copy two times for two minutes, or move this copy to another folder.";
         return std::nullopt;
     }
-    // A helper that is still there works with these folders.
-    if (!processes_in(path_to_utf8(state)).empty()) {
-        error = "a program still runs from the folder for updates. If it does not end by itself, restart the computer.";
-        return std::nullopt;
-    }
+    if (is_in_use(state, error)) return std::nullopt;
     if (!settle_update(installed, build_number())) {
         error = "the folder of the app cannot be written";
         return std::nullopt;
@@ -620,6 +624,8 @@ std::optional<SwapPlan> prepare_way_back(const fs::path &installed, int own_buil
     std::optional<SwapPlan> plan = plan_to_go_back(installed, own_build);
     if (!plan)
         error = "the version from before is not there any more";
+    else if (is_in_use(plan->state, error))
+        plan.reset();
     // The helper that is there belongs to the version before and may want other arguments.
     else if (error = why_not_replaceable(installed); !error.empty() || !copy_helper(helper_in(installed), plan->state / HELPER, error))
         plan.reset();

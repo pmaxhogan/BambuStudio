@@ -560,6 +560,13 @@ TEST_CASE("The next update first gives the version from before its place back", 
         CHECK(error == "a program still runs from the folder for updates. If it does not end by itself, restart the computer.");
         CHECK(read_file(state / "old" / "App" / "who") == "the version before");
         CHECK(read_file(state / "new" / "App" / "who") == "the next version");
+        // The same for the way back.
+        REQUIRE(settle_update(app, running));
+        REQUIRE(plan_to_go_back(app, running));
+        error.clear();
+        CHECK_FALSE(prepare_way_back(app, running, error));
+        CHECK(error == "a program still runs from the folder for updates. If it does not end by itself, restart the computer.");
+        CHECK_FALSE(fs::exists(state / fs::path(HELPER_PLACE).filename()));
         sleeper.process.kill();
         CHECK(sleeper.process.wait(5.));
     }
