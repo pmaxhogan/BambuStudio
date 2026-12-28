@@ -209,6 +209,8 @@ def check_app(app, mac, package, problems):
     files = app + "Contents/Resources/" * mac + "onslicer-files.txt"
     if files not in names:
         problems.append(f"{files} is missing")
+    elif (lines := read(package, files, problems)) is not None and not lines.strip(b"\r\n"):
+        problems.append(f"{files} is empty")
     for info in package.infolist():
         if stat.S_ISLNK(info.external_attr >> 16) and info.filename.startswith(app):
             target = (read(package, info.filename, problems) or b"").decode("utf-8", "replace")

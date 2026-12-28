@@ -122,13 +122,13 @@ class Case(unittest.TestCase):
             package.writestr("Onslicer.app/Contents/Info.plist", plistlib.dumps(info))
             package.writestr("Onslicer.app/Contents/MacOS/Onslicer", "")
             package.writestr("Onslicer.app/Contents/MacOS/onslicer-updater", updater)
-            package.writestr("Onslicer.app/Contents/Resources/onslicer-files.txt", "")
+            package.writestr("Onslicer.app/Contents/Resources/onslicer-files.txt", "Contents/Info.plist\n")
             package.writestr("Onslicer.app/Contents/Resources/images/a.svg", "<svg/>")
         with zipfile.ZipFile(base + "windows-x64.zip", "w") as package:
             package.writestr("Onslicer/onslicer.exe", b"".join(
                 f"{key}\0\0{name}\0".encode("utf-16-le") for key in ("ProductName", "FileDescription")) + ICON)
             package.writestr("Onslicer/onslicer-updater.exe", updater)
-            package.writestr("Onslicer/onslicer-files.txt", "")
+            package.writestr("Onslicer/onslicer-files.txt", "onslicer.exe\n")
             package.writestr("Onslicer/resources/images/a.svg", "<svg/>")
         return dist
 
@@ -179,7 +179,7 @@ class UpdaterLine(unittest.TestCase):
             with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as package:
                 package.writestr("Onslicer.app/Contents/MacOS/Onslicer", "")
                 package.writestr("Onslicer.app/Contents/MacOS/onslicer-updater", data)
-                package.writestr("Onslicer.app/Contents/Resources/onslicer-files.txt", "")
+                package.writestr("Onslicer.app/Contents/Resources/onslicer-files.txt", "Contents/Info.plist\n")
             run = subprocess.run([sys.executable, os.path.join(CI, "check-package.py"), "build", version, number, path],
                                  capture_output=True, text=True)
         self.output = run.stdout + run.stderr
@@ -251,8 +251,8 @@ class PlacesInThePackage(unittest.TestCase):
 
     LINE = f"onslicer-updater {OLD} build 5\n"
     MAC = {"Onslicer.app/Contents/MacOS/Onslicer": "", "Onslicer.app/Contents/MacOS/onslicer-updater": LINE,
-           "Onslicer.app/Contents/Resources/onslicer-files.txt": ""}
-    WINDOWS = {"BambuStudio/onslicer.exe": "", "BambuStudio/onslicer-updater.exe": LINE, "BambuStudio/onslicer-files.txt": ""}
+           "Onslicer.app/Contents/Resources/onslicer-files.txt": "Contents/MacOS/Onslicer\n"}
+    WINDOWS = {"BambuStudio/onslicer.exe": "", "BambuStudio/onslicer-updater.exe": LINE, "BambuStudio/onslicer-files.txt": "onslicer.exe\n"}
 
     def check(self, files, system, links=(), damage=None):
         with tempfile.TemporaryDirectory() as folder:
@@ -331,6 +331,10 @@ class PlacesInThePackage(unittest.TestCase):
                 self.assertEqual(self.check(self.renamed(files, "onslicer-files.txt", "files.txt"), system), 1, self.output)
                 self.assertIn("onslicer-files.txt", self.output)
                 self.assertEqual(self.check(self.renamed(files, "onslicer-files.txt", "more/onslicer-files.txt"), system), 1, self.output)
+                for text in "", "\n", "\r\n\r\n":
+                    empty = {name: text if name.endswith("/onslicer-files.txt") else data for name, data in files.items()}
+                    self.assertEqual(self.check(empty, system), 1, repr(text))
+                    self.assertIn("onslicer-files.txt is empty", self.output)
 
     def test_links(self):
         for target, code in {
@@ -1621,6 +1625,7 @@ class CheckZip(Case):
     def test_the_signature_is_checked_as_an_installed_app_does_it(self):
         with open(os.path.join(CI, "../update/Install.cpp"), encoding="utf-8") as file:
             (call,) = re.findall(r'verify\.start\(\{ (.*), path_to_utf8\(app\) \}', file.read())
+        self.assertEqual(call, '"/usr/bin/codesign", "--verify", "--deep"')
         with open(os.path.join(CI, "build-mac.sh"), encoding="utf-8") as file:
             steps = [line.strip() for line in file]
         self.assertEqual(steps.count(" ".join(re.findall('"(.*?)"', call)) + ' "$own/$(basename "$app")"'), 1, call)
