@@ -377,7 +377,10 @@ static std::optional<int> ask_build(const fs::path &program, const fs::path &fol
     if (!helper.start({ path_to_utf8(program), "--is-build", std::to_string(build) }, error, path_to_utf8(folder), true))
         return std::nullopt;
     const std::optional<int> answer = helper.wait(seconds);
-    if (!answer) helper.kill();
+    if (!answer) {
+        helper.kill();
+        helper.wait(2.); // Windows removes the file of a program only when it has ended
+    }
     return answer;
 }
 
