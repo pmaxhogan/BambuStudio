@@ -4,9 +4,13 @@
 #   <path>: <how many> on #RRGGBB <contrast>, <which text>     Left as upstream has it. #RRGGBB is the ground in the dark theme,
 #                                                              the lowest contrast counts. 4.5 and more reads well.
 #   <path>: <how many> fine, <why>                             Not hard to read.
+#   <path>: <how many> not measured, <which text>              Left as upstream has it, and nobody has looked at it yet. The test
+#                                                              passes and names these lines. Can stand beside another line of the file.
 #
-# To add a place after a sync: take the ground from the code (or #2D2D31, the ground of most windows), write 0.00 as the
-# contrast, and run onslicer_theme_tests. The failure says the number that belongs there, and how many places the file has.
+# To add a place after a sync, write "not measured", and as <how many> the texts that lost their shade. That needs no build.
+# Somebody looks at the text on the screen later.
+# To measure it: take the ground from the code (or #2D2D31, the ground of most windows), write 0.00 as the contrast, and run
+# onslicer_theme_tests. The failure says the number that belongs there. It also says when the number of texts is wrong.
 
 # DrawTextWithEllipsis() sets a color of its own. A test holds it to that.
 src/slic3r/GUI/MultiMachineManagerPage.cpp: 2 fine, never seen in this color

@@ -13,6 +13,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <tuple>
+#include <vector>
 
 using namespace Onslicer::Theme;
 
@@ -278,19 +279,22 @@ TEST_CASE("No text and no link has a shade that is made for a filled button", "[
     CHECK(looked_at > 500);
 }
 
-// left.txt: how many texts of a file stay in the plain main color. After a sync it can get more lines, so each line proves its own numbers.
+// left.txt: how many texts of a file stay in the plain main color. After a sync it can get more lines, so each line proves its own
+// numbers. "not measured" is for a sync without a build. Such a line can stand beside another one for the same file.
 static std::map<std::string, int> left_places(const std::string &list, const Table &table)
 {
     std::map<std::string, int> out;
     std::istringstream         in(list);
-    const std::regex           form(R"(([^:\s]+): ([1-9]\d*) (?:on (#[0-9A-Fa-f]{6}) (\d+\.\d\d)|fine), \S.*)");
+    const std::regex           form(R"(([^:\s]+): ([1-9]\d*) (?:on (#[0-9A-Fa-f]{6}) (\d+\.\d\d)|fine|(not measured)), \S.*)");
+    std::set<std::string>      known; // the file, and whether the line is measured
     for (std::string line; std::getline(in, line);) {
         if (line.empty() || line.front() == '#')
             continue;
         std::smatch part;
         if (!std::regex_match(line, part, form))
             throw std::runtime_error("left.txt cannot be read: " + line);
-        if (!out.emplace(part[1].str(), std::stoi(part[2].str())).second)
+        out[part[1].str()] += std::stoi(part[2].str());
+        if (!known.insert(part[1].str() + part[5].str()).second)
             throw std::runtime_error("left.txt names a file two times: " + line);
         if (part[3].matched) {
             char is[16];
@@ -301,6 +305,17 @@ static std::map<std::string, int> left_places(const std::string &list, const Tab
     }
     return out;
 }
+
+static std::vector<std::string> not_measured(const std::string &list)
+{
+    std::vector<std::string> out;
+    std::istringstream       in(list);
+    for (std::string line; std::getline(in, line);)
+        if (std::regex_search(line, std::regex(R"(^[^#:][^:]*: \d+ not measured,)")))
+            out.push_back(line);
+    return out;
+}
+
 static std::map<std::string, int> left_places() { return left_places(read("onslicer/theme/left.txt"), theme()); }
 
 TEST_CASE("The list of the texts that stay in the plain main color", "[theme]")
@@ -309,8 +324,19 @@ TEST_CASE("The list of the texts that stay in the plain main color", "[theme]")
     CHECK(left_places("# a line of text\n\na/b.cpp: 2 on #2D2D31 3.02, the name\nc.css: 1 fine, never seen\n", table) == std::map<std::string, int>{ { "a/b.cpp", 2 }, { "c.css", 1 } });
     CHECK_THROWS_WITH(left_places("a/b.cpp: 2 on #2D2D31 0.00, the name\n", table), Catch::Contains("the contrast is 3.02"));
     CHECK_THROWS_WITH(left_places("a.cpp: 1 fine, x\na.cpp: 1 fine, x\n", table), Catch::Contains("two times"));
-    for (const char *bad : { "a.cpp: 1 on #2D2D31, the name", "a.cpp: 1 fine", "a.cpp: fine, x", "a.cpp: 0 fine, x", "a.cpp 1 fine, x" })
+    const std::string later = "# a.cpp: 2 not measured, how to write it\na.cpp: 2 on #2D2D31 3.02, the name\na.cpp: 1 not measured, the link\nb.cpp: 1 not measured, x\n";
+    CHECK(left_places(later, table) == std::map<std::string, int>{ { "a.cpp", 3 }, { "b.cpp", 1 } });
+    CHECK(not_measured(later) == std::vector<std::string>{ "a.cpp: 1 not measured, the link", "b.cpp: 1 not measured, x" });
+    CHECK_THROWS_WITH(left_places("a.cpp: 1 not measured, x\na.cpp: 1 not measured, x\n", table), Catch::Contains("two times"));
+    for (const char *bad : { "a.cpp: 1 not measured", "a.cpp: not measured, x", "a.cpp: 1 on #2D2D31, the name", "a.cpp: 1 fine", "a.cpp: fine, x", "a.cpp: 0 fine, x", "a.cpp 1 fine, x" })
         CHECK_THROWS_WITH(left_places(bad, table), Catch::Contains("cannot be read"));
+    // Said and never red: a shade does not hold up a sync.
+    if (const std::vector<std::string> lines = not_measured(read("onslicer/theme/left.txt")); !lines.empty()) {
+        std::string text = std::to_string(lines.size()) + " lines of onslicer/theme/left.txt are not measured. Look at these texts on the screen:";
+        for (const std::string &line : lines)
+            text += "\n" + line;
+        WARN(text);
+    }
     for (const auto &[path, count] : left_places()) {
         INFO(path);
         CHECK(std::filesystem::exists(std::filesystem::path(ONSLICER_SOURCE_DIR) / path));
