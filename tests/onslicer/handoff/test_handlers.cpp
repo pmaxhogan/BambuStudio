@@ -187,6 +187,17 @@ TEST_CASE("Why an update was not installed is told at the next start, or in the 
     CHECK(exchange.find("return \"another window of the app was open\";") < exchange.find("start_helper("));
 }
 
+TEST_CASE("A build to skip that was not saved is logged, and told to the user who chose it", "[handoff][handlers]")
+{
+    const std::string update = read(UPDATE);
+    REQUIRE(places(update, "bool skip_build(int build)").size() == 1);
+    CHECK(body(update, "bool skip_build(int build)").find("return guarded(\"saving which build to skip\", [&] {") != std::string::npos);
+    CHECK(body(update, "bool skip_build(int build)").find("if (!settings().set(SECTION, \"skip_build\", build)) throw ") != std::string::npos);
+    CHECK(places(update, ".set(SECTION, ").size() == 1); // nowhere else, and never without a look at the result
+    CHECK(body(update, "    void offer()").find("if (answer == wxID_IGNORE && !skip_build(release.build)) tell_later(_L(\"The setting was not saved.\"));") != std::string::npos);
+    CHECK(body(update, "void offer_way_back(int before)").find("        skip_build(build_number());\n        quit_for_update();\n") != std::string::npos);
+}
+
 TEST_CASE("A start counts as ended early only when the end of the wait was not written", "[handoff][handlers]")
 {
     const std::string update = read(UPDATE), clean_up = body(update, "void clean_up(std::time_t now)");
