@@ -10,6 +10,12 @@ namespace Slic3r { namespace Onslicer {
 // result has the own name in every case, also when upstream's text has changed.
 std::string own_user_agent(const std::string &upstream, const std::string &own);
 
+struct ClientName
+{
+    std::string name;       // X-BBL-Client-Name
+    std::string user_agent; // of requests, and a part of the one of web views
+};
+
 constexpr size_t MaxClientText = 200;
 
 // What the user chose as a name for web requests, without spaces around it. `fallback` when that is empty, longer than

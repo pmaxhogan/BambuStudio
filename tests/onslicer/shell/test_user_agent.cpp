@@ -1,5 +1,6 @@
 #include <catch2/catch.hpp>
 
+#include "onslicer/shell/ClientChoice.hpp"
 #include "onslicer/shell/UserAgent.hpp"
 
 #include <boost/filesystem.hpp>
@@ -9,8 +10,7 @@
 #include <set>
 #include <string>
 
-using Slic3r::Onslicer::client_text;
-using Slic3r::Onslicer::own_user_agent;
+using namespace Slic3r::Onslicer;
 
 namespace {
 const std::string own = "Onslicer/1.2 (fork of Bambu Studio 1.2)";
@@ -78,7 +78,7 @@ TEST_CASE("The default names are the fork's honest ones, and the warning about o
     CHECK(rows.find("_L(\"Not recommended: a change here is not tested. ") != std::string::npos);
     // Without a choice of the user the names are these two.
     CHECK(rows.find("defaults{ ONSLICER_CLIENT_NAME, ONSLICER_USER_AGENT };") != std::string::npos);
-    CHECK(rows.find("client_text(chosen(NAME), defaults.name), client_text(chosen(USER_AGENT), defaults.user_agent)") != std::string::npos);
+    CHECK(rows.find("chosen_client_name(data_dir(), defaults)") != std::string::npos);
 }
 
 TEST_CASE("The app's name in web requests is one value", "[user_agent][hooks]")
@@ -96,6 +96,49 @@ TEST_CASE("The app's name in web requests is one value", "[user_agent][hooks]")
     CHECK(count("std::make_pair(\"X-BBL-Client-Name\", Onslicer::client_name().name)") == 1);
     CHECK(count("Http::set_extra_headers(extra_headers);") == 2);
     CHECK(count("m_agent->set_extra_http_header(extra_headers);") == 2);
+}
+
+TEST_CASE("The names in web requests are saved and read again", "[user_agent]")
+{
+    namespace fs = boost::filesystem;
+    struct Folder
+    {
+        fs::path path = fs::temp_directory_path() / fs::unique_path("onslicer-client-%%%%%%%%");
+        ~Folder() { boost::system::error_code ec; fs::remove_all(path, ec); }
+    } folder;
+    const ClientName defaults{ "Onslicer", own };
+    const auto       names = [&] { return chosen_client_name(folder.path, defaults); };
+    CHECK(names().name == "Onslicer"); // no file yet
+    CHECK(names().user_agent == own);
+
+    save_client_choice(folder.path, ClientNameKey, " MyFork ");
+    CHECK(names().name == "MyFork");
+    CHECK(names().user_agent == own); // each one by itself
+    save_client_choice(folder.path, ClientAgentKey, "MyFork/3 (test)");
+    CHECK(names().user_agent == "MyFork/3 (test)");
+
+    SECTION("a text that cannot be sent leaves the choice before")
+    {
+        for (const std::string &refused : { std::string("My\nFork"), std::string("\t"), std::string("\r\n"), std::string(201, 'a') }) {
+            save_client_choice(folder.path, ClientNameKey, refused);
+            CHECK(names().name == "MyFork");
+        }
+    }
+    SECTION("an empty field is the default again")
+    {
+        const std::string empty = GENERATE("", "   ");
+        save_client_choice(folder.path, ClientNameKey, empty);
+        CHECK(names().name == "Onslicer");
+        CHECK(names().user_agent == "MyFork/3 (test)");
+    }
+    SECTION("a settings file that was changed by hand")
+    {
+        const ForkSettings settings(folder.path);
+        REQUIRE(settings.set(ClientSection, ClientNameKey, "MyFork\r\nX-Other: 1"));
+        CHECK(names().name == "Onslicer");
+        REQUIRE(settings.set(ClientSection, ClientNameKey, 3));
+        CHECK(names().name == "Onslicer");
+    }
 }
 
 // The user can choose any name, so a page of the app must not look for one.

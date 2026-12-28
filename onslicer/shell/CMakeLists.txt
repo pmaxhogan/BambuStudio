@@ -5,6 +5,7 @@ add_library(onslicer_shell STATIC
     Bridge.hpp
     ChildProcess.cpp
     ChildProcess.hpp
+    ClientChoice.hpp
     EngineHost.cpp
     EngineHost.hpp
     FreePlace.cpp
