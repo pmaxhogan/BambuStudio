@@ -1,5 +1,6 @@
 // New meshes for parts that are known by their link: found without a selection, whole or cut, and link.json kept in step.
 #include "onslicer/handoff/log_text.hpp" // before libslic3r/Log.hpp, which stands in for a header of Boost
+#include "failing_memory.hpp"
 #include "recut_utils.hpp"
 
 #include "libslic3r/onslicer/Json.hpp"
@@ -723,45 +724,56 @@ TEST_CASE("A record of cuts from a newer version is told apart from a damaged on
     CHECK_FALSE(CR::has_newer_record(model));
 }
 
-// "Use Undo, then try again." is what the program says then.
-TEST_CASE("When the record of the cuts cannot be stored after an update, the pieces are refused until Undo", "[recut][links][store]")
+// While it lives, the files for the new meshes of cut and split parts cannot be written.
+struct NoNewRecord
 {
+    std::vector<boost::filesystem::path> blocked;
+    NoNewRecord(const std::string &aux, const std::vector<CR::LinkPlan> &plans)
+    {
+        for (const CR::LinkPlan &plan : plans)
+            for (const auto &solid : plan.refresh.solids) {
+                blocked.push_back(boost::filesystem::path(aux) / CR::SidecarFolder / ("src-" + CR::content_id(solid.mesh) + ".stl.part"));
+                boost::filesystem::create_directories(blocked.back() / "x");
+            }
+    }
+    ~NoNewRecord()
+    {
+        boost::system::error_code ec;
+        for (const auto &path : blocked)
+            boost::filesystem::remove_all(path, ec);
+    }
+};
+std::vector<CR::LinkPlan> plans_from_files(Stored &s, const std::vector<CR::LinkUpdate> &updates)
+{
+    REQUIRE(CR::load_recipe(s.p.project.model, s.p.project.recipe) == CR::LoadStatus::Loaded);
+    s.p.links = CR::read_link_file(s.p.project.model).value();
+    return CR::plan_links(s.p.project.model, s.p.project.recipe, s.p.links, updates, {}, [](const std::string &path) { return CR::read_source(path); }, s.aux);
+}
+void check_not_stored(const CR::LinkResult &r)
+{
+    INFO(r.message);
+    CHECK(r.status == LinkStatus::Failed);
+    CHECK(r.code == "record-not-stored");
+    const bool said = r.message == "The part was not updated. The record of cuts and splits could not be stored in the project. You can try again.";
+    CHECK(said);
+}
+
+TEST_CASE("Cut and split parts whose new record cannot be stored are not updated", "[recut][links][store]")
+{
+    const bool  whole = GENERATE(false, true); // a part in one piece is updated, too
+    INFO("whole part " << whole);
     Stored      s;
     Model &     model  = s.p.project.model;
     CR::Recipe &recipe = s.p.project.recipe;
-    // Beside the whole part and the cut one, a part that is split.
-    const auto pair = [](double x) { return block(x + 3.) + CR::translated(block(x + 7.), Vec3d(0., 60., 0.)); }; // neither is like the other parts
+    const auto  pair   = [](double x) { return block(x + 3.) + CR::translated(block(x + 7.), Vec3d(0., 60., 0.)); }; // neither is like the other parts
     REQUIRE(s.p.project.split(s.p.add("l_c", "c.stl", pair(40.))).size() == 2);
     s.store();
-    const CR::MeshReader read   = [](const std::string &path) { return CR::read_source(path); };
-    const Model          kept(model);
-    const auto           state  = CR::project_state(model);
-    const std::string    before = s.look();
-    const auto           update = [&](double x) {
-        REQUIRE(CR::load_recipe(model, recipe) == CR::LoadStatus::Loaded);
-        s.p.links = CR::read_link_file(model).value();
-        const std::vector<CR::LinkUpdate> updates { { "l_a", s.write("a", block(x)), "" }, { "l_b", s.write("b", block(x)), "" }, { "l_c", s.write("c", pair(x)), "" } };
-        std::set<ObjectID>                changed;
-        return CR::apply_links(model, recipe, s.p.links, CR::plan_links(model, recipe, s.p.links, updates, {}, read, s.aux), changed, s.aux);
+    const auto updates = [&](double x) {
+        std::vector<CR::LinkUpdate> out { { "l_b", s.write("b", block(x)), "" }, { "l_c", s.write("c", pair(x)), "" } };
+        if (whole)
+            out.push_back({ "l_a", s.write("a", block(x)), "" });
+        return out;
     };
-    for (const CR::LinkResult &r : update(44.))
-        REQUIRE(r.status == LinkStatus::Updated);
-    // The file for the new mesh cannot be written.
-    std::vector<boost::filesystem::path> blocked;
-    for (const CR::Solid &solid : recipe.journal.solids)
-        for (const CR::SolidVersion &version : solid.versions) {
-            const auto file = boost::filesystem::path(s.aux) / CR::SidecarFolder / ("src-" + version.id + ".stl");
-            if (!boost::filesystem::exists(file))
-                blocked.push_back(file.string() + ".part");
-        }
-    REQUIRE(blocked.size() == 2); // of the cut part and of the split one
-    for (const auto &path : blocked)
-        boost::filesystem::create_directories(path / "x");
-    REQUIRE_FALSE(CR::save_recipe(model, recipe).ok);
-    for (const auto &path : blocked)
-        boost::filesystem::remove_all(path);
-    REQUIRE(CR::write_link_file(model, s.p.links));
-
     const auto pieces = [&model] {
         std::vector<const TriangleMesh *> out;
         for (size_t i = 1; i < model.objects.size(); ++i)
@@ -769,40 +781,251 @@ TEST_CASE("When the record of the cuts cannot be stored after an update, the pie
                 out.push_back(v->mesh_ptr());
         return out;
     };
-    const auto updated = pieces();
-    REQUIRE(updated.size() == 4);
-    // This pins a fault: without Undo these pieces are refused at each later update and reload. A repair in the core turns
-    // the next checks red, rightly.
-    for (double x : { 44., 47. }) {
-        INFO("size " << x);
-        const auto results = update(x);
-        REQUIRE(results.size() == 3);
-        CHECK(results[0].status == (x == 44. ? LinkStatus::Unchanged : LinkStatus::Updated));
-        CHECK(results[1].status == LinkStatus::Refused); // cut
-        CHECK(results[2].status == LinkStatus::Refused); // split
-        CHECK(pieces() == updated);
-        CHECK(CR::question(CR::plan_refresh(model, recipe, { { "b.stl", block(x) } }), recipe).ask == CR::Ask::Refuse);
-        CHECK(CR::question(CR::plan_refresh(model, recipe, { { "c.stl", pair(x) } }), recipe).ask == CR::Ask::Refuse);
+    const auto        applied = [&](int link) { return json::parse(s.p.links)["links"][link]["applied"].dump(); };
+    const auto        before  = pieces();
+    const std::string known   = model.model_info->metadata_items.at(CR::MetadataKey), all = s.look();
+    REQUIRE(before.size() == 4);
+    std::set<ObjectID> changed;
+    int                started = 0; // the undo step begins there
+    {
+        auto               plans = plans_from_files(s, updates(44.));
+        const std::string  cut = applied(1), split = applied(2);
+        const NoNewRecord  blocked(s.aux, plans);
+        REQUIRE(blocked.blocked.size() == 2);
+        const auto         results = CR::apply_links(model, recipe, s.p.links, std::move(plans), changed, s.aux, [&started](const CR::LinkPlan &) { ++started; });
+        check_not_stored(results.at(0));
+        check_not_stored(results.at(1));
+        if (whole)
+            CHECK(results.at(2).status == LinkStatus::Updated);
+        CHECK(applied(1) == cut); // so the next look finds the new version again
+        CHECK(applied(2) == split);
     }
-
-    model = kept;
-    REQUIRE(CR::restore_project_state(model, state.get()));
-    const bool as_before = s.look() == before;
-    CHECK(as_before);
+    CHECK(started == int(whole)); // so nothing can be undone when nothing was done
+    CHECK(changed.size() == size_t(whole));
+    CHECK(pieces() == before);
+    const bool same_record = model.model_info->metadata_items.at(CR::MetadataKey) == known;
+    CHECK(same_record);
+    s.store(); // the rest of what the program does
+    if (!whole) {
+        const bool same_project = s.look() == all;
+        CHECK(same_project);
+    }
+    // "You can try again.", and then a newer version.
     for (double x : { 44., 47. }) {
         INFO("size " << x);
         const auto last = pieces();
-        for (const CR::LinkResult &r : update(x)) {
-            INFO(r.message);
-            CHECK(r.status == LinkStatus::Updated);
+        for (const CR::LinkResult &r : CR::apply_links(model, recipe, s.p.links, plans_from_files(s, updates(x)), changed, s.aux)) {
+            INFO(r.link << " " << r.message);
+            CHECK(r.status == (r.link == "l_a" && x == 44. ? LinkStatus::Unchanged : LinkStatus::Updated));
         }
         s.store();
-        s.check(x);
         const auto now = pieces();
         REQUIRE(now.size() == 4);
-        CHECK(now[2] != last[2]);
-        CHECK(now[3] != last[3]);
+        for (size_t i = 0; i < 4; ++i)
+            CHECK(now[i] != last[i]);
+        CHECK(same(s.kept("l_b"), block(x)));
+        CHECK(same(s.kept("l_c"), pair(x)));
     }
+}
+
+TEST_CASE("A link with a whole and a cut part is updated in all of them or in none", "[recut][links][store]")
+{
+    Stored       s;
+    Model &      model = s.p.project.model;
+    ModelObject *part  = s.p.add("l_d", "d.stl", block(50.));
+    s.p.cut(model.add_object(*part));
+    s.store();
+    const auto look = [&] {
+        std::string out;
+        for (const CR::LinkedVolume &v : CR::find_link(model, s.p.project.recipe.journal, s.p.links, "l_d"))
+            out += CR::content_id(model.objects[v.object]->volumes[v.volume]->mesh().its) + (v.piece ? " piece\n" : " whole\n");
+        return out;
+    };
+    const std::string before = look(), links = CR::read_link_file(model).value();
+    REQUIRE(std::count(before.begin(), before.end(), '\n') == 3);
+    REQUIRE(before.find("whole") != std::string::npos);
+    // The record cannot be stored, then the same again, and once more.
+    for (const LinkStatus expected : { LinkStatus::Failed, LinkStatus::Updated, LinkStatus::Unchanged }) {
+        INFO("expected " << int(expected));
+        auto                       plans = plans_from_files(s, { { "l_d", s.write("d", block(54.)), "" } });
+        std::set<ObjectID>         changed;
+        std::optional<NoNewRecord> blocked;
+        if (expected == LinkStatus::Failed) {
+            blocked.emplace(s.aux, plans);
+            REQUIRE(blocked->blocked.size() == 1);
+        }
+        const std::string    now = look();
+        const CR::LinkResult r   = CR::apply_links(model, s.p.project.recipe, s.p.links, std::move(plans), changed, s.aux).front();
+        INFO(r.message);
+        CHECK(r.status == expected);
+        if (expected == LinkStatus::Updated) {
+            CHECK(r.parts == 1);
+            CHECK(r.pieces == 2);
+            CHECK(changed.size() == 3);
+        } else {
+            CHECK(changed.empty());
+            CHECK(look() == now);
+        }
+        if (expected == LinkStatus::Failed) {
+            check_not_stored(r);
+            const bool same_links = s.p.links == links; // with the old version, for all of its parts
+            CHECK(same_links);
+        }
+        s.store();
+    }
+    CHECK(same(s.kept("l_d"), block(54.)));
+}
+
+TEST_CASE("Undo finds the project as it was before the first change of an update", "[recut][links][store]")
+{
+    Stored      s;
+    Model &     model = s.p.project.model;
+    const auto  bytes = [&s] { return *CR::read_bytes((boost::filesystem::path(s.aux) / CR::LinkSources / "l_a.stl").string()); };
+    std::string file  = s.write("a", block());
+    {
+        boost::nowide::fstream out(file, std::ios::in | std::ios::out | std::ios::binary);
+        out << "another title"; // other bytes, the same shape: the whole part is up to date, and its kept mesh is replaced
+    }
+    const std::string before = s.look(), old = bytes();
+    auto              plans  = plans_from_files(s, { { "l_a", file, entry("l_a", "a.stl", "m9").dump() }, { "l_b", s.write("b", block(44.)), entry("l_b", "b.stl", "m9").dump() } });
+    REQUIRE(plans.at(0).result.status == LinkStatus::Unchanged);
+    REQUIRE(plans.at(1).has_refresh);
+    std::unique_ptr<Model>                   kept;
+    std::shared_ptr<const CR::ProjectState>  state;
+    std::set<ObjectID>                       changed;
+    const auto results = CR::apply_links(model, s.p.project.recipe, s.p.links, std::move(plans), changed, s.aux, [&](const CR::LinkPlan &) {
+        REQUIRE_FALSE(kept);
+        kept  = std::make_unique<Model>(model);
+        state = CR::project_state(model);
+        const bool same_mesh = bytes() == old;
+        CHECK(same_mesh);
+    });
+    REQUIRE(kept);
+    REQUIRE(results.size() == 2); // in the order of the updates
+    CHECK(results[0].link == "l_a");
+    CHECK(results[0].status == LinkStatus::Unchanged);
+    CHECK(results[1].link == "l_b");
+    CHECK(results[1].status == LinkStatus::Updated);
+    s.store();
+    REQUIRE(bytes() != old); // otherwise this tests nothing
+    REQUIRE(s.look() != before);
+    model = *kept;
+    CHECK(CR::restore_project_state(model, state.get()));
+    const bool as_before = s.look() == before; // the parts, the record, the links and their meshes
+    CHECK(as_before);
+    const bool old_mesh = bytes() == old;
+    CHECK(old_mesh);
+    s.update(47.);
+    s.check(47.);
+}
+
+TEST_CASE("An update that runs out of memory changes all parts of a link or none, and the next one does the rest", "[recut][links][store][memory]")
+{
+    struct Two : Stored // a link with a whole and a cut part
+    {
+        size_t started { 0 };
+        Two()
+        {
+            ModelObject *part = p.add("l_d", "d.stl", block(50.));
+            p.cut(p.project.model.add_object(*part));
+            store();
+        }
+        std::vector<CR::LinkPlan> plan() { return plans_from_files(*this, { { "l_d", write("d", block(54.)), entry("l_d", "d.stl", "m54").dump() } }); }
+        // Nothing: it stopped. Counts from the first piece on, when the whole part is prepared. `after`: from the undo step on.
+        std::optional<LinkStatus> update(size_t fails_at = 0, bool after = false)
+        {
+            auto               plans = plan();
+            std::set<ObjectID> changed;
+            bool               begun               = false;
+            plans.front().options.cancel           = [&] {
+                if (!begun && !after)
+                    Memory::start(fails_at);
+                begun = true;
+                return false;
+            };
+            std::optional<LinkStatus> out;
+            started = 0;
+            try {
+                out = CR::apply_links(p.project.model, p.project.recipe, p.links, std::move(plans), changed, aux, [&](const CR::LinkPlan &) {
+                    ++started;
+                    if (after)
+                        Memory::start(fails_at);
+                }).front().status;
+            } catch (const std::bad_alloc &) {
+            }
+            Memory::stop();
+            return out;
+        }
+        std::string shapes() const
+        {
+            std::string out;
+            for (const ModelObject *o : p.project.model.objects)
+                for (const ModelVolume *v : o->volumes)
+                    out += CR::content_id(v->mesh().its) + "\n";
+            return out;
+        }
+        std::string look() const
+        {
+            std::string out = shapes() + p.project.model.model_info->metadata_items.at(CR::MetadataKey) + CR::to_json(p.project.recipe.journal) + p.links;
+            for (const ModelObject *o : p.project.model.objects)
+                for (const ModelVolume *v : o->volumes)
+                    out += "\n" + std::to_string(v->id().id) + v->part_guid() + v->source.input_file;
+            return out;
+        }
+    };
+    std::string right;
+    size_t      prepared = 0; // requests until the record is stored
+    {
+        Two  s;
+        auto plans = s.plan();
+        REQUIRE(plans.front().swaps.size() == 1);
+        REQUIRE(plans.front().has_refresh);
+        CR::Options options = plans.front().options;
+        bool        begun   = false;
+        options.cancel      = [&] {
+            if (!begun)
+                Memory::start();
+            begun = true;
+            return false;
+        };
+        CHECK_FALSE(CR::apply_refresh(s.p.project.model, s.p.project.recipe, plans.front().refresh, options, [&](const CR::Recipe &) { prepared = Memory::stop(); return false; }).ok);
+        REQUIRE(s.update() == LinkStatus::Updated);
+        CHECK(s.started == 1);
+        right = s.shapes();
+    }
+    REQUIRE(prepared > 100);
+    std::optional<Two> s;
+    std::string        before;
+    int                stops = 0, wrong = 0;
+    for (size_t n = 1; n < prepared; n += std::max<size_t>(1, prepared / 60)) {
+        if (!s)
+            before = s.emplace().look();
+        const auto r = s->update(n);
+        if (r && *r != LinkStatus::Failed) { // some of what it calls goes on without the memory
+            s.reset();
+            continue;
+        }
+        ++stops;
+        CHECK(s->started == 0); // so there is no undo step for nothing
+        wrong += s->look() != before;
+    }
+    CHECK(wrong == 0);
+    CHECK(stops > 20);
+
+    // The first request after the undo step begins is one for the links. All parts are up to date then, and only the links
+    // do not know it. The next update sees that and notes it.
+    Two               late;
+    const std::string links = late.p.links;
+    CHECK_FALSE(late.update(1, true));
+    CHECK(late.started == 1);
+    const bool all_parts = late.shapes() == right, same_links = late.p.links == links;
+    CHECK(all_parts);
+    CHECK(same_links);
+    CHECK(late.update() == LinkStatus::Unchanged);
+    const bool still = late.shapes() == right;
+    CHECK(still);
+    late.store();
+    CHECK(same(late.kept("l_d"), block(54.)));
 }
 
 // The parts have the new shape then, and so have the kept meshes. Only link.json is the old one.
@@ -1607,6 +1830,7 @@ TEST_CASE("What the program does right before an update is not done for one that
     // How the parts are before the first update, and after it: that one alone, on a copy.
     const auto before = corners(model), first = [&] {
         Model              copy(model);
+        copy.set_backup_path((s.folder / "copy").string()); // its record is stored there
         CR::Recipe         recipe = s.p.project.recipe;
         std::string        links  = s.p.links;
         std::set<ObjectID> ignored;

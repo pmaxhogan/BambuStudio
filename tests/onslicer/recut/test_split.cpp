@@ -246,6 +246,65 @@ TEST_CASE("Cut, then split a half", "[recut][split][chain]")
     CHECK(volumes == std::multiset<int> { 15 * 20 * 18, 20 * 20 * 29 });
 }
 
+TEST_CASE("The record of a reload is stored before a part changes, or nothing is changed", "[recut][split][store]")
+{
+    struct Folder {
+        boost::filesystem::path path { test_folder() };
+        ~Folder() { boost::system::error_code ec; boost::filesystem::remove_all(path, ec); }
+    } folder;
+    Split  s;
+    Model &model = s.project.model;
+    model.set_backup_path((folder.path / "project").string());
+    s.project.recipe.journal.id = "p_1";
+    // Two files in one reload. Only the mesh of the second cannot be stored.
+    const auto two = [](double x) { return all_of({ box({ 0., 0., 0. }, { x, 11., 13. }), box({ 0., 50., 0. }, { x + 5., 61., 17. }) }); };
+    REQUIRE(s.project.split(s.project.import("other", { two(31.) })).size() == 2);
+    REQUIRE(CR::save_recipe(model, s.project.recipe).ok);
+    const auto look = [&] {
+        std::string out = model.model_info->metadata_items.at(CR::MetadataKey) + CR::to_json(s.project.recipe.journal);
+        for (const ModelObject *o : model.objects)
+            for (const ModelVolume *v : o->volumes)
+                out += "\n" + v->name + " " + v->part_guid() + " " + CR::content_id(v->mesh().its) + " " + std::to_string(v->id().id);
+        return out;
+    };
+    const std::string     before = look();
+    // With a new part in the first one.
+    const CR::RefreshPlan plan = CR::plan_refresh(model, s.project.recipe, { { "part#0", all_of({ block(24.), ell(), post(), box({ 200., 0., 0. }, { 212., 9., 14. }) }) }, { "other#0", two(35.) } });
+    REQUIRE(plan.solids.size() == 2);
+    REQUIRE(plan.can_apply());
+    REQUIRE(plan.new_bodies.size() == 1);
+    int        asked = 0, ready = 0;
+    bool       same  = false;
+    const auto store = [&](const CR::Recipe &next) {
+        ++asked;
+        // The undo step begins in the inner one.
+        return CR::save_recipe(model, next, [&] { ++ready; same = look() == before; }).ok;
+    };
+    const boost::filesystem::path blocked = boost::filesystem::path(model.get_auxiliary_file_temp_path()) / CR::SidecarFolder / ("src-" + CR::content_id(plan.solids.at(1).mesh) + ".stl.part");
+    boost::filesystem::create_directories(blocked / "x");
+    const CR::ApplyResult failed = CR::apply_refresh(model, s.project.recipe, plan, {}, store);
+    CHECK_FALSE(failed.ok);
+    CHECK((failed.error && std::string(CR::to_string(*failed.error)) == "record-not-stored"));
+    CHECK(asked == 1);
+    CHECK(ready == 0);
+    const bool untouched = look() == before;
+    CHECK(untouched);
+
+    // "You can try again."
+    boost::filesystem::remove_all(blocked);
+    REQUIRE(CR::apply_refresh(model, s.project.recipe, plan, {}, store).ok);
+    CHECK(asked == 2);
+    CHECK(ready == 1);
+    CHECK(same);
+    CHECK(s.object->volumes.size() == 4);
+    // It knows the new part, too.
+    const std::string now    = CR::to_json(s.project.recipe.journal);
+    const bool        stored = model.model_info->metadata_items.at(CR::MetadataKey) == now;
+    CHECK(stored);
+    CHECK_FALSE(s.object->volumes.back()->part_guid().empty());
+    CHECK(now.find(s.object->volumes.back()->part_guid()) != std::string::npos);
+}
+
 TEST_CASE("What happens when the bodies change", "[recut][split][bodies]")
 {
     SECTION("one is gone: a warning, and the part stays; when it is back it follows again") {

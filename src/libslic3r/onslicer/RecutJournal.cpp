@@ -22,6 +22,7 @@ const char *to_string(Reason reason)
     case Reason::PlanOutdated: return "plan-outdated";
     case Reason::PlanRefused: return "plan-refused";
     case Reason::Canceled: return "canceled";
+    case Reason::RecordNotStored: return "record-not-stored";
     case Reason::ContourCut: return "contour-cut";
     case Reason::SelfCheckFailed: return "self-check-failed";
     case Reason::AnchorNotSupported: return "anchor-not-supported";

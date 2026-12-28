@@ -111,6 +111,7 @@ std::string describe(const Finding &f, const RefreshPlan &plan)
     case Reason::PlanOutdated: return "The project changed in the meantime.";
     case Reason::PlanRefused: return "The refresh was refused.";
     case Reason::Canceled: return "Canceled. Nothing was changed.";
+    case Reason::RecordNotStored: return "The record of cuts and splits could not be stored in the project. You can try again.";
     case Reason::ContourCut: return "This was cut by its contours, with parts moved to the other side. Such a cut cannot be repeated.";
     case Reason::SelfCheckFailed: return "The cut could not be reproduced when it was made, so it cannot be repeated.";
     case Reason::AnchorNotSupported: return "The cut plane is set to move with the size of the part. That is not supported yet.";

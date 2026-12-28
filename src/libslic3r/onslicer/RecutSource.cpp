@@ -319,10 +319,11 @@ std::optional<indexed_triangle_set> read_solid(const std::string &path)
 
 static boost::filesystem::path sidecar(Model &model) { return boost::filesystem::path(model.get_auxiliary_file_temp_path()) / SidecarFolder; }
 
-SaveResult save_recipe(Model &model, const Recipe &recipe)
+SaveResult save_recipe(Model &model, const Recipe &recipe, const std::function<void()> &ready)
 {
     SaveResult result;
     result.metadata_key = MetadataKey;
+    std::map<std::string, std::string> record; // as an entry of its own, it can be moved without asking for memory
     try {
         const boost::filesystem::path folder = sidecar(model);
         for (const Solid &solid : recipe.journal.solids)
@@ -339,14 +340,21 @@ SaveResult save_recipe(Model &model, const Recipe &recipe)
                     return result;
                 result.files.push_back(std::string(SidecarFolder) + "/" + name);
             }
+        record[MetadataKey] = to_json(recipe.journal);
         if (!model.model_info)
             model.model_info = std::make_shared<ModelInfo>();
-        // Last, so that the journal never names a file that could not be written.
-        model.model_info->metadata_items[MetadataKey] = to_json(recipe.journal);
-        result.ok = true;
     } catch (const std::exception &) {
-        result.ok = false;
+        return result;
     }
+    if (ready)
+        ready();
+    // Last, so that the journal never names a file that could not be written.
+    std::map<std::string, std::string> &items = model.model_info->metadata_items;
+    if (const auto it = items.find(MetadataKey); it != items.end())
+        it->second.swap(record.begin()->second);
+    else
+        items.insert(record.extract(record.begin()));
+    result.ok = true;
     return result;
 }
 

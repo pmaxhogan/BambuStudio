@@ -3,6 +3,9 @@
 
 #include "../Geometry.hpp"
 
+#include <boost/uuid/random_generator.hpp>
+#include <boost/uuid/uuid_io.hpp>
+
 #include <algorithm>
 #include <limits>
 #include <map>
@@ -1091,10 +1094,103 @@ void shift_volume(ModelVolume &volume, const Vec3d &by)
     volume.set_transformation(volume.get_matrix() * translation_transform(by));
 }
 
-ApplyResult apply_refresh(Model &model, Recipe &recipe, const RefreshPlan &plan, const Options &options, const std::function<void()> &starts)
+void set_new_mesh(NewMesh &to, const indexed_triangle_set &its)
 {
-    ApplyResult result;
-    auto        fail = [&result](Reason reason) { result.error = reason; return result; };
+    to.mesh = std::make_shared<const TriangleMesh>(its);
+    to.hull = std::make_shared<const TriangleMesh>(to.mesh->convex_hull_3d());
+}
+
+void put_mesh(ModelVolume &volume, NewMesh &from, const Vec3d &by, const Vec3d &center)
+{
+    // As commit_mesh_keep_paint() does it, which asks for memory.
+    volume.set_mesh(from.mesh);
+    volume.supported_facets.assign(std::move(from.paint.supported));
+    volume.seam_facets.assign(std::move(from.paint.seam));
+    volume.mmu_segmentation_facets.assign(std::move(from.paint.mmu));
+    volume.fuzzy_skin_facets.assign(std::move(from.paint.fuzzy));
+    // Upstream leaves the rest to the caller. center_geometry_after_creation() cannot do it: it adds the
+    // shift to the volume offset without applying the rotation and scale of the volume.
+    shift_volume(volume, by);
+    volume.source.mesh_offset = center;
+    volume.set_convex_hull_shared_ptr(from.hull);
+    volume.invalidate_convex_hull_2d();
+    volume.set_new_unique_id();
+    volume.get_object()->invalidate_bounding_box();
+}
+
+// New parts, finished but not in their object yet, so that they can be put there without asking for memory.
+class NewVolumes
+{
+public:
+    explicit NewVolumes(size_t count) : m_count(count) { m_made.reserve(count); }
+    NewVolumes(const NewVolumes &) = delete;
+    ~NewVolumes()
+    {
+        for (const auto &[object, volume] : m_made)
+            delete volume;
+    }
+    // A copy of `next_to` with another mesh.
+    ModelVolume &make(ModelObject &object, const ModelVolume &next_to, TriangleMesh &&mesh)
+    {
+        // Without instances the program stores no backup of the object, which would have the part already.
+        struct Hidden {
+            ModelObject &     object;
+            ModelInstancePtrs instances;
+            explicit Hidden(ModelObject &o) : object(o) { instances.swap(object.instances); }
+            ~Hidden() { instances.swap(object.instances); }
+        } hidden(object);
+        const size_t before = object.volumes.size();
+        object.volumes.reserve(before + m_count);
+        // Also when add_volume() stops after it put the part there.
+        const auto take_out = [&] {
+            if (object.volumes.size() > before) {
+                m_made.emplace_back(&object, object.volumes.back());
+                object.volumes.pop_back();
+                object.invalidate_bounding_box();
+            }
+        };
+        try {
+            object.add_volume(next_to, std::move(mesh));
+        } catch (...) {
+            take_out();
+            throw;
+        }
+        take_out();
+        return *m_made.back().second;
+    }
+    void place()
+    {
+        for (const auto &[object, volume] : m_made) {
+            object->volumes.push_back(volume);
+            object->invalidate_bounding_box();
+        }
+        m_made.clear();
+    }
+
+private:
+    size_t                                              m_count;
+    std::vector<std::pair<ModelObject *, ModelVolume *>> m_made;
+};
+
+// As ModelObject::delete_volume(), but the last volume and the copies of the object keep their matrix, and there is no backup,
+// which could fail.
+static void remove_volume(ModelObject &object, const ObjectID &id)
+{
+    const auto it  = std::find_if(object.volumes.begin(), object.volumes.end(), [&id](const ModelVolume *v) { return v->id() == id; });
+    const int  idx = int(it - object.volumes.begin());
+    delete *it;
+    object.volumes.erase(it);
+    BrimPoints &brim = object.brim_points;
+    brim.erase(std::remove_if(brim.begin(), brim.end(), [idx](const BrimPoint &p) { return p.volume_idx == idx; }), brim.end());
+    for (BrimPoint &p : brim)
+        if (p.volume_idx > idx)
+            --p.volume_idx;
+    object.invalidate_bounding_box();
+}
+
+static void apply(Model &model, Recipe &recipe, const RefreshPlan &plan, const Options &options, const std::function<bool(const Recipe &next)> &store, ApplyResult &result)
+{
+    const auto fail = [&result](Reason reason) { result.error = reason; };
     if (plan.level >= Level::Ask)
         return fail(Reason::PlanRefused);
     if (plan.pieces.empty())
@@ -1102,8 +1198,9 @@ ApplyResult apply_refresh(Model &model, Recipe &recipe, const RefreshPlan &plan,
     if (state_of(recipe.journal) != plan.journal)
         return fail(Reason::PlanOutdated);
 
-    // Everything that can fail comes first and works on copies.
-    struct Ready { ModelVolume *volume; PaintKeepPrepared prepared; Vec3d c_old, c_new, by; };
+    // Everything that can fail or needs memory comes first and works on copies. After `store` nothing may do that any more:
+    // the record is ahead of the parts then, and one that moved but kept its shape would pass for one that is up to date.
+    struct Ready { ModelVolume *volume; NewMesh is; Vec3d c_old, c_new, by; };
     std::vector<Ready> ready;
     Recipe             next = recipe;
     for (const SolidPlan &s : plan.solids) {
@@ -1133,11 +1230,11 @@ ApplyResult apply_refresh(Model &model, Recipe &recipe, const RefreshPlan &plan,
         r.c_new  = used_bounding_box(p.mesh).center();
         r.by     = r.c_new - r.c_old - (p.stay ? p.body_moved : Vec3d(Vec3d::Zero()));
         // Paint is carried over by position, so it needs the new mesh in the frame of the old one.
-        if (!r.volume->reproject_paint_keep(TriangleMesh(translated(p.mesh, -r.c_old - p.body_moved)), r.prepared, nullptr, options.cancel))
+        if (!r.volume->reproject_paint_keep(TriangleMesh(translated(p.mesh, -r.c_old - p.body_moved)), r.is.paint, nullptr, options.cancel))
             return fail(Reason::Canceled);
-        r.prepared.mesh = TriangleMesh(translated(p.mesh, -r.c_new));
+        set_new_mesh(r.is, translated(p.mesh, -r.c_new));
         if (grown.insert({ p.op, p.output }).second)
-            out.gens.push_back({ int(next.journal.solids[root_solid(next.journal, p.op, p.output)].versions.size()) - 1, r.c_new, fingerprint(r.prepared.mesh.its) });
+            out.gens.push_back({ int(next.journal.solids[root_solid(next.journal, p.op, p.output)].versions.size()) - 1, r.c_new, fingerprint(r.is.mesh->its) });
         result.changed.emplace_back(oi, vi);
         ready.push_back(std::move(r));
     }
@@ -1179,7 +1276,8 @@ ApplyResult apply_refresh(Model &model, Recipe &recipe, const RefreshPlan &plan,
         gen.c       = used_bounding_box(b.mesh).center();
         gen.fp      = fingerprint(translated(b.mesh, -gen.c));
         gen.bodies  = b.bodies;
-        Addition a { nullptr, nullptr, &b, "", recipe.journal.ops[b.op].outputs[b.output].gens[b.generation].c, gen.c };
+        // One id for all copies.
+        Addition a { nullptr, nullptr, &b, boost::uuids::to_string(boost::uuids::random_generator()()), recipe.journal.ops[b.op].outputs[b.output].gens[b.generation].c, gen.c };
         for (const auto &[object_id, volume_id] : b.next_to)
             for (ModelObject *object : model.objects)
                 if (object->id() == object_id)
@@ -1191,76 +1289,75 @@ ApplyResult apply_refresh(Model &model, Recipe &recipe, const RefreshPlan &plan,
                         }
         if (a.object == nullptr)
             return fail(Reason::PlanOutdated);
-        op.outputs.push_back({ op.outputs[b.output].input, true, "", op.outputs[b.output].object_name, { gen } });
-        // The guid comes with the first volume, below.
+        op.outputs.push_back({ op.outputs[b.output].input, true, a.guid, op.outputs[b.output].object_name, { gen } });
     }
 
-    std::vector<std::pair<ModelObject *, ObjectID>> drop;
+    // Before the matrix of the part next to it changes.
+    NewVolumes new_volumes(additions.size());
+    for (const Addition &a : additions) {
+        ModelVolume &v       = new_volumes.make(*a.object, *a.next_to, TriangleMesh(translated(a.body->mesh, -a.c_new)));
+        v.name               = a.body->name;
+        v.source             = ModelVolume::Source();
+        v.source.mesh_offset = a.c_new;
+        v.cut_info           = ModelVolume::CutInfo();
+        v.set_transformation(a.next_to->get_matrix());
+        shift_volume(v, a.c_new - a.c_old);
+        v.calculate_convex_hull();
+        v.set_part_guid(a.guid);
+        result.extended.insert(size_t(std::find(model.objects.begin(), model.objects.end(), a.object) - model.objects.begin()));
+    }
+
+    struct Drop { ModelObject *object; ObjectID volume; ModelVolume *last; DynamicPrintConfig settings; };
+    std::vector<Drop> drop;
     for (const DroppedConnector &d : plan.dropped) {
         const auto object = std::find_if(model.objects.begin(), model.objects.end(), [&d](const ModelObject *o) { return o->id() == d.object_id; });
         if (object == model.objects.end() || std::none_of((*object)->volumes.begin(), (*object)->volumes.end(), [&d](const ModelVolume *v) { return v->id() == d.volume_id; }))
             return fail(Reason::PlanOutdated);
-        drop.emplace_back(*object, d.volume_id);
+        drop.push_back({ *object, d.volume_id, nullptr, {} });
     }
-
-    if (starts)
-        starts();
-    // Before the matrix of the part next to it changes.
-    std::map<const NewBody *, std::string> guids;
-    std::map<int, int>                     first_new; // by split
-    for (const NewBody &b : plan.new_bodies)
-        first_new.insert({ b.op, int(recipe.journal.ops[b.op].outputs.size()) });
-    for (const Addition &a : additions) {
-        ModelVolume *v = a.object->add_volume(*a.next_to, TriangleMesh(translated(a.body->mesh, -a.c_new)));
-        v->name        = a.body->name;
-        v->source      = ModelVolume::Source();
-        v->source.mesh_offset = a.c_new;
-        v->cut_info    = ModelVolume::CutInfo();
-        v->set_transformation(a.next_to->get_matrix());
-        shift_volume(*v, a.c_new - a.c_old);
-        v->calculate_convex_hull();
-        auto [guid, fresh] = guids.insert({ a.body, "" });
-        if (fresh) {
-            guid->second = v->ensure_part_guid(true);
-            next.journal.ops[a.body->op].outputs[first_new[a.body->op]++].guid = guid->second;
+    // The settings of a single part belong to its object. A project file keeps them nowhere else.
+    for (size_t i = 0; i < drop.size(); ++i) {
+        ModelObject *const                 object = drop[i].object;
+        const auto                         here   = [object](const auto &x) { return x.object == object; };
+        const std::vector<ModelVolume *> & all    = object->volumes;
+        if (std::any_of(drop.begin() + long(i) + 1, drop.end(), here) || std::any_of(additions.begin(), additions.end(), here))
+            continue; // the last one of an object does it
+        const auto stays = [&](const ModelVolume *v) { return std::none_of(drop.begin(), drop.end(), [v](const Drop &d) { return d.volume == v->id(); }); };
+        if (std::count_if(all.begin(), all.end(), stays) != 1)
+            continue;
+        drop[i].last     = *std::find_if(all.begin(), all.end(), stays);
+        drop[i].settings = object->config.get();
+        drop[i].settings.apply(drop[i].last->config.get());
+    }
+    // A string keeps its room, so the id goes in later without asking for more.
+    for (size_t i = 0; i < ready.size(); ++i)
+        if (const std::string was = ready[i].volume->part_guid(), &guid = next.journal.ops[plan.pieces[i].op].outputs[plan.pieces[i].output].guid; was != guid) {
+            ready[i].volume->set_part_guid(guid);
+            ready[i].volume->set_part_guid(was);
         }
-        v->set_part_guid(guid->second);
-        a.object->invalidate_bounding_box();
-        result.extended.insert(size_t(std::find(model.objects.begin(), model.objects.end(), a.object) - model.objects.begin()));
-    }
+
+    if (store && !store(next))
+        return fail(Reason::RecordNotStored);
     for (size_t i = 0; i < ready.size(); ++i) {
-        ModelVolume &volume = *ready[i].volume;
-        volume.commit_mesh_keep_paint(std::move(ready[i].prepared));
-        // Upstream leaves the rest to the caller. center_geometry_after_creation() cannot do it: it adds the
-        // shift to the volume offset without applying the rotation and scale of the volume.
-        shift_volume(volume, ready[i].by);
-        volume.source.mesh_offset = ready[i].c_new;
-        volume.set_part_guid(next.journal.ops[plan.pieces[i].op].outputs[plan.pieces[i].output].guid);
-        volume.calculate_convex_hull();
-        volume.invalidate_convex_hull_2d();
-        volume.set_new_unique_id();
-        volume.get_object()->invalidate_bounding_box();
+        put_mesh(*ready[i].volume, ready[i].is, ready[i].by, ready[i].c_new);
+        ready[i].volume->set_part_guid(next.journal.ops[plan.pieces[i].op].outputs[plan.pieces[i].output].guid);
     }
-    for (const auto &[object, id] : drop) {
-        const auto it = std::find_if(object->volumes.begin(), object->volumes.end(), [id = id](const ModelVolume *v) { return v->id() == id; });
-        // When one volume is left, upstream moves its matrix into the instances. The piece shall keep both.
-        std::vector<Transform3d> instances;
-        for (const ModelInstance *instance : object->instances)
-            instances.push_back(instance->get_matrix());
-        ModelVolume *     other = object->volumes.size() == 2 ? object->volumes[it == object->volumes.begin() ? 1 : 0] : nullptr;
-        const Transform3d matrix = other ? other->get_matrix() : Transform3d::Identity();
-        object->delete_volume(size_t(it - object->volumes.begin()));
-        if (other) {
-            // The settings of a single part belong to its object. A project file keeps them nowhere else.
-            object->config.apply(other->config);
-            other->config.reset();
-            other->set_transformation(matrix);
-            for (size_t i = 0; i < instances.size(); ++i)
-                object->instances[i]->set_transformation(Geometry::Transformation(instances[i]));
+    new_volumes.place();
+    for (Drop &d : drop) {
+        remove_volume(*d.object, d.volume);
+        if (d.last) {
+            d.object->config.assign_config(std::move(d.settings));
+            d.last->config.reset();
         }
     }
     recipe    = std::move(next);
     result.ok = true;
+}
+
+ApplyResult apply_refresh(Model &model, Recipe &recipe, const RefreshPlan &plan, const Options &options, const std::function<bool(const Recipe &next)> &store)
+{
+    ApplyResult result; // not moved at the end: some standard libraries ask for memory when they move a set
+    apply(model, recipe, plan, options, store, result);
     return result;
 }
 

@@ -227,6 +227,15 @@ struct Match
 // `taken` are outputs that other volumes were found for; only a guid can still match those.
 // The mesh was centered anew: moves the volume by that, on the plate and in the assembly view. In the frame of the mesh.
 void  shift_volume(ModelVolume &volume, const Vec3d &by);
+// A new mesh for a volume, with its paint. All that can fail or needs memory is done before put_mesh().
+struct NewMesh
+{
+    PaintKeepPrepared                   paint; // see ModelVolume::reproject_paint_keep(). Its mesh is not used.
+    std::shared_ptr<const TriangleMesh> mesh, hull;
+};
+void set_new_mesh(NewMesh &to, const indexed_triangle_set &its);
+// Fails never. `by`: see shift_volume(). `center`: that of the mesh in its file.
+void put_mesh(ModelVolume &volume, NewMesh &from, const Vec3d &by, const Vec3d &center);
 // `shapes` remembers the fingerprints.
 Match resolve(const Journal &journal, const ModelVolume &volume, const std::set<OutputId> &taken = {}, Shapes *shapes = nullptr);
 // Is the mesh of the volume one of several bodies of the file, or some of them? Its name and place do not count.

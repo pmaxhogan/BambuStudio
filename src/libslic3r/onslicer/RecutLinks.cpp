@@ -1407,63 +1407,92 @@ static ModelVolume *find_volume(Model &model, const PartSwap &swap)
     return nullptr;
 }
 
-// As apply_refresh() does it for a piece.
-static bool swap_mesh(ModelVolume &v, const indexed_triangle_set &file, const Vec3d &c_old, const std::string &path)
+// As apply_refresh() does it for a piece: all that can fail or needs memory first.
+struct ReadySwap
 {
-    const Vec3d       c_new = used_bounding_box(file).center();
-    PaintKeepPrepared prepared;
-    if (!is_paint_within_limits(v) || !v.reproject_paint_keep(TriangleMesh(translated(file, -c_old)), prepared, nullptr, {}))
+    ModelVolume *volume { nullptr };
+    NewMesh      is;
+    Vec3d        c_old, c_new;
+    std::string  input_file; // for a later cut, or "Reload from disk"
+};
+
+static bool prepare_swap(ReadySwap &to, ModelVolume *volume, const indexed_triangle_set &file, const Vec3d &c_old, const std::string &path)
+{
+    // An update before this one can have changed the part, when two links have the same.
+    if (volume == nullptr || !is_paint_within_limits(*volume) || !volume->reproject_paint_keep(TriangleMesh(translated(file, -c_old)), to.is.paint, nullptr, {}))
         return false;
-    prepared.mesh = TriangleMesh(translated(file, -c_new));
-    v.commit_mesh_keep_paint(std::move(prepared));
-    shift_volume(v, c_new - c_old);
-    v.source.mesh_offset = c_new;
-    v.source.input_file  = path; // for a later cut, or "Reload from disk"
-    v.calculate_convex_hull();
-    v.invalidate_convex_hull_2d();
-    v.set_new_unique_id();
-    v.get_object()->invalidate_bounding_box();
+    to.volume     = volume;
+    to.c_old      = c_old;
+    to.c_new      = used_bounding_box(file).center();
+    to.input_file = path;
+    set_new_mesh(to.is, translated(file, -to.c_new));
     return true;
+}
+
+static void swap_mesh(ReadySwap &from)
+{
+    put_mesh(*from.volume, from.is, from.c_new - from.c_old, from.c_new);
+    from.volume->source.input_file.swap(from.input_file);
 }
 
 std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &link_data, std::vector<LinkPlan> plans, std::set<ObjectID> &changed, const std::string &auxiliaries,
                                     const std::function<void(const LinkPlan &)> &starts)
 {
-    std::vector<LinkResult> out;
     std::optional<json>     data = parse_links(link_data);
     size_t                  size = data ? shortest(*data).size() : 0; // with the updates so far
     bool                    noted = false;
-    for (LinkPlan &plan : plans) {
-        LinkResult &r = plan.result;
+    // Those that change parts first: noting an update writes its mesh file, and the first `starts` has to see the project as
+    // it was.
+    std::vector<LinkPlan *> order;
+    for (const bool changes : { true, false })
+        for (LinkPlan &plan : plans)
+            if ((plan.result.status == LinkStatus::Updated) == changes)
+                order.push_back(&plan);
+    for (LinkPlan *next : order) {
+        LinkPlan &  plan = *next;
+        LinkResult &r    = plan.result;
         if (r.status == LinkStatus::Updated && !is_without_room(plan, size)) {
-            // An update before this one can have changed one of the parts, when two links have the same.
-            bool ok = std::all_of(plan.swaps.begin(), plan.swaps.end(), [&model](const PartSwap &swap) { return find_volume(model, swap) != nullptr; });
             if (plan.has_refresh && state_of(recipe.journal) != plan.refresh.journal) // another link of this call was updated
                 plan.refresh = plan_refresh(model, recipe, plan.files, plan.options);
             const auto start = [&starts, &plan] {
                 if (starts)
                     starts(plan);
             };
-            // The pieces first: only they can still fail, and then the link stays as it is.
+            // From `start` on nothing can fail any more, so a link is updated in all of its parts or in none.
+            std::vector<ReadySwap> swaps(plan.swaps.size());
+            std::set<ObjectID>     objects;
+            bool                   ok = true;
+            for (size_t i = 0; ok && i < swaps.size(); ++i) {
+                ok = prepare_swap(swaps[i], find_volume(model, plan.swaps[i]), plan.mesh, plan.swaps[i].c_old, plan.update.file);
+                objects.insert(plan.swaps[i].object);
+            }
+            if (plan.has_refresh) {
+                for (const PiecePlan &piece : plan.refresh.pieces)
+                    objects.insert(piece.object_id);
+                for (const NewBody &body : plan.refresh.new_bodies)
+                    for (const auto &[object, volume] : body.next_to)
+                        objects.insert(object);
+            }
+            std::string code, why = "The part could not be updated.";
             if (ok && !plan.has_refresh)
                 start();
             else if (ok) {
-                const ApplyResult done = apply_refresh(model, recipe, plan.refresh, plan.options, start);
-                if ((ok = done.ok))
-                    for (const auto &[object, volume] : done.changed)
-                        changed.insert(model.objects[object]->id());
-                for (size_t object : done.extended)
-                    changed.insert(model.objects[object]->id());
+                const ApplyResult done = apply_refresh(model, recipe, plan.refresh, plan.options, [&](const Recipe &next) { return save_recipe(model, next, start).ok; });
+                if (done.error == Reason::RecordNotStored) {
+                    code = to_string(Reason::RecordNotStored);
+                    why  = "The part was not updated. " + describe(Finding { Reason::RecordNotStored }, {});
+                }
+                ok = done.ok;
             }
-            for (const PartSwap &swap : plan.swaps)
-                if (ModelVolume *v = ok ? find_volume(model, swap) : nullptr; v && swap_mesh(*v, plan.mesh, swap.c_old, plan.update.file))
-                    changed.insert(swap.object);
-                else
-                    ok = false;
-            if (!ok) {
+            if (ok) {
+                for (ReadySwap &swap : swaps)
+                    swap_mesh(swap);
+                changed.merge(objects);
+            } else {
                 LinkResult failed;
                 failed.link    = r.link;
-                failed.message = "The part could not be updated.";
+                failed.code    = std::move(code);
+                failed.message = std::move(why);
                 r              = std::move(failed);
             }
         }
@@ -1500,7 +1529,6 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
                     }
                     break;
                 }
-        out.push_back(r);
     }
     if (noted) {
         std::optional<std::string> text = file_text(*data);
@@ -1508,6 +1536,9 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
             throw std::runtime_error("The link data is longer than it was counted.");
         link_data = std::move(*text);
     }
+    std::vector<LinkResult> out;
+    for (LinkPlan &plan : plans)
+        out.push_back(std::move(plan.result));
     return out;
 }
 

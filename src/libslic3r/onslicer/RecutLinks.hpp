@@ -157,7 +157,7 @@ struct LinkResult
     LinkStatus               status { LinkStatus::Failed };
     std::string              decision;       // NeedsDecision: "moved" or "unsure"
     std::string              message;        // plain English
-    std::string              code;           // Refused: CutNotRecorded, SplitNotRecorded, SplitEqualBodies, PaintTooDeep, "converted-unit", or to_string() of a Reason; Declined: CutReadingUndecided, BodyUndecided; NeedsDecision "unsure": BodyUndecided when it is among the reasons
+    std::string              code;           // Refused: CutNotRecorded, SplitNotRecorded, SplitEqualBodies, PaintTooDeep, "converted-unit", or to_string() of a Reason; Failed: "record-not-stored" or empty; Declined: CutReadingUndecided, BodyUndecided; NeedsDecision "unsure": BodyUndecided when it is among the reasons
     std::vector<std::string> warnings;
     int                      parts { 0 }, pieces { 0 }; // volumes in one piece, and pieces of cuts
     // NeedsDecision
@@ -205,9 +205,11 @@ bool                  stores_recipe(const std::vector<LinkPlan> &plans, const Jo
 
 // Does what the plans say to the model, the recipe and the text of link.json, and returns the results. `changed` gets
 // the objects with a new mesh. The caller brings the objects down to the bed and stores the recipe and the text. The
-// updates before one can have taken its room: then it is Failed, too. `starts` is called for each other one that changes
-// parts, right before it does. The text changes once, at the end: after an exception it is as before, but parts, the recipe
-// and kept mesh files may have changed.
+// updates before one can have taken its room: then it is Failed, too. So is one of pieces whose record cannot be stored:
+// that is done here, before they change. `starts` is called for each other one that changes parts, right before it does.
+// The first time the project is as it was before the call, with the record and the mesh files of the links. The text
+// changes once, at the end: after an exception it is as before, but parts, the recipe, the record in the model and kept
+// mesh files may have changed.
 std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &link_data, std::vector<LinkPlan> plans, std::set<ObjectID> &changed, const std::string &auxiliaries = {},
                                     const std::function<void(const LinkPlan &)> &starts = {});
 

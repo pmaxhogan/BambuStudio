@@ -4,7 +4,7 @@
 // Re-applies recorded cuts after the CAD model changed. No GUI types; nothing here shows or asks anything.
 //
 //   at the cut:   record_cut(), then save_recipe()
-//   at a reload:  load_recipe(), plan_refresh(), show the plan if you like, apply_refresh(), save_recipe()
+//   at a reload:  load_recipe(), plan_refresh(), show the plan if you like, apply_refresh() with save_recipe() in `store`
 //   old projects: infer_view(), then adopt_piece()
 //
 // A piece is a view of its source solid: the solid, clipped by the recorded planes, mapped by one matrix.
@@ -44,6 +44,7 @@ enum class Reason {
     PlanOutdated,         // apply: project or recipe changed since the plan was made
     PlanRefused,          // apply: the plan has level Refuse
     Canceled,             // apply: the cancel callback returned true; nothing was changed
+    RecordNotStored,      // apply: `store` returned false; nothing was changed
     // About the recorded cut
     ContourCut,           // cut by contour with parts moved to the other side
     SelfCheckFailed,      // the record did not reproduce the live pieces
@@ -294,7 +295,8 @@ struct SaveResult
     std::vector<std::string> files;               // written by this call, relative to the auxiliary folder
 };
 // Writes only files that are not there yet and removes none. See remove_unneeded_files() in RecutStore.hpp.
-SaveResult save_recipe(Model &model, const Recipe &recipe);
+// `ready` is called when all that can fail is done, right before the record in the model changes. Not when it fails.
+SaveResult save_recipe(Model &model, const Recipe &recipe, const std::function<void()> &ready = {});
 enum class LoadStatus { NoRecipe, Loaded, SolidsMissing, Unreadable }; // after Unreadable, do not save over it
 LoadStatus load_recipe(Model &model, Recipe &out);
 // After Unreadable: a newer version of the app wrote the record. Else it is damaged. The second one is for its text alone.
@@ -562,8 +564,10 @@ std::string describe(const Reading &reading);                  // "cut at x = 18
 // All pieces or none: when it fails, model and recipe are as before. Changes in a volume: mesh, matrix, paint,
 // source.mesh_offset, part guid when it had another one, ObjectID, convex hull. The volumes in RefreshPlan::dropped
 // are removed, those for RefreshPlan::new_bodies added. Objects, instances, all other volumes and their order stay as they are.
-// `starts` is called right before the first change, when nothing can refuse the plan any more.
-ApplyResult apply_refresh(Model &model, Recipe &recipe, const RefreshPlan &plan, const Options &options = {}, const std::function<void()> &starts = {});
+// `store` gets the recipe as it will be, right before the first change. When it returns false or throws, nothing is changed.
+// After it nothing can fail and nothing asks for memory: a record that is ahead of its pieces would take one that only
+// moved for up to date.
+ApplyResult apply_refresh(Model &model, Recipe &recipe, const RefreshPlan &plan, const Options &options = {}, const std::function<bool(const Recipe &next)> &store = {});
 
 }} // namespace Slic3r::Recut
 
