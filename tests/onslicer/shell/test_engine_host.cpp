@@ -302,6 +302,7 @@ TEST_CASE("Engines that do not start are reported", "[engine]")
     Fixture      fixture;
     EngineConfig config = fixture.config("serve");
     std::string  expected, too_early;
+    int          at_least = 0; // starts that the logs have to show
     SECTION("dies") { config.command[1] = "die"; config.end_wait = milliseconds(4000); expected = "The engine stopped while starting."; }
     SECTION("says nothing") { config.command[1] = "silent"; config.start_timeout = milliseconds(300); expected = "The engine did not start in time."; }
     SECTION("says something else") { config.command[1] = "garbage"; expected = "The engine sent an unexpected answer."; }
@@ -314,24 +315,39 @@ TEST_CASE("Engines that do not start are reported", "[engine]")
         too_early            = "The engine did not start in time."; // its first line did not come within start_timeout
         expected             = "The engine does not answer.";
     }
-    SECTION("speaks another protocol") { config.command[1] = "other-protocol"; expected = "The engine does not fit this version of the app."; }
+    SECTION("speaks another protocol") { config.command[1] = "other-protocol"; at_least = 2; expected = "The engine does not fit this version of the app."; }
     SECTION("is not there") { config.command[0] += "-missing"; }
+    // The host starts the engine twice, and each start makes the log anew. So it is read at each report: then the engine before is gone,
+    // and the next one is not there yet.
+    std::string logs;
+    const auto  on_status = [&, seen = fixture.callback()](const EngineStatus &status) {
+        {
+            std::lock_guard<std::mutex> lock(fixture.mutex);
+            std::ifstream               log(fixture.log.string());
+            std::stringstream           text;
+            text << log.rdbuf();
+            logs += text.str();
+        }
+        seen(status);
+    };
     int               reported = 0;
     const auto        attempt  = [&](milliseconds limit) {
         config.start_timeout = limit;
-        EngineHost host(config, fixture.callback());
+        EngineHost host(config, on_status);
         host.start();
         const EngineStatus failed = fixture.wait(EngineStatus::Failed, ++reported);
         CHECK_FALSE(failed.message.empty());
-        std::ifstream     log(fixture.log.string());
-        std::stringstream text;
-        text << log.rdbuf();
-        CHECK(text.str().find("got the token") == std::string::npos);
         return failed.message;
     };
     const std::string message = too_early.empty() ? attempt(config.start_timeout) : ask_in_time(config.start_timeout, too_early, attempt);
     if (!expected.empty())
         CHECK(message == expected);
+    std::lock_guard<std::mutex> lock(fixture.mutex);
+    CHECK(logs.find("got the token") == std::string::npos);
+    int starts = 0;
+    for (size_t at = logs.find("stub engine started"); at != std::string::npos; at = logs.find("stub engine started", at + 1))
+        ++starts;
+    CHECK(starts >= at_least);
 }
 
 TEST_CASE("The first line may come in pieces", "[engine]")
