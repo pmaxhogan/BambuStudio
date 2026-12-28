@@ -14,6 +14,7 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 import warnings
@@ -114,7 +115,7 @@ class Case(unittest.TestCase):
         """Two small zips that the real check-package.py accepts."""
         dist = tempfile.mkdtemp(dir=self.root)
         base = os.path.join(dist, f"onslicer-{version}-b{build}-")
-        updater = f'{version} build {number or build}\0OPENSSLDIR: "/System/onslicer"'
+        updater = f'onslicer-updater {version} build {number or build}\n\0OPENSSLDIR: "/System/onslicer"'
         info = {"CFBundleIdentifier": "dev.maxhogan.onslicer", "CFBundleName": name, "CFBundleDisplayName": name,
                 "CFBundleExecutable": name}
         with zipfile.ZipFile(base + "macos-arm64.zip", "w") as package:
@@ -162,6 +163,72 @@ class Case(unittest.TestCase):
 
     def list_id(self):
         return self.state["issues"][-1]["body"].split("<!-- list: ")[1].split(" ")[0]
+
+
+class UpdaterLine(unittest.TestCase):
+    """check-package.py build: a package passes only when the updater of an installed app reads the same build in it."""
+
+    LIMIT = 64 << 20
+
+    def check(self, data, version=OLD, number="5"):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "onslicer-macos-arm64.zip")
+            with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as package:
+                package.writestr("Onslicer.app/Contents/MacOS/onslicer-updater", data)
+            run = subprocess.run([sys.executable, os.path.join(CI, "check-package.py"), "build", version, number, path],
+                                 capture_output=True, text=True)
+        self.output = run.stdout + run.stderr
+        self.assertNotIn("Traceback", self.output)
+        return run.returncode
+
+    def line(self, number="5", version=OLD, end="\n"):
+        return f"onslicer-updater {version} build {number}{end}".encode()
+
+    def test_the_whole_line_with_its_end(self):
+        self.assertEqual(self.check(b"\1\0" + self.line() + b"\0\2"), 0, self.output)
+        self.assertEqual(self.check(self.line() + b"\0" + self.line()), 0, self.output)
+
+    def test_anything_but_the_whole_line(self):
+        for name, data in {
+            "no name": f"\0{OLD} build 5\n\0".encode(),
+            "another program": f"\0onslicer {OLD} build 5\n\0".encode(),
+            "no end": self.line(end="\0"),
+            "the end of the file": self.line(end=""),
+            "a space before the end": self.line(end=" \n"),
+            "the end of a line of Windows": self.line(end="\r\n"),
+            "words before the end": self.line(end=" (test)\n"),
+            "another number": self.line("6"),
+            "a longer number": self.line("51"),
+            "no number": self.line(""),
+            "a sign": self.line("+5"),
+            "another version": self.line(version=NEW),
+            "nothing": b"",
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(self.check(data), 1, self.output)
+                self.assertIn(f"is not {OLD} build 5", self.output)
+
+    def test_a_second_line(self):
+        self.assertEqual(self.check(self.line() + b"\0" + self.line("6")), 1, self.output)
+        self.assertEqual(self.check(self.line("6") + b"\0" + self.line()), 1, self.output)
+        # Not read as a line with a number.
+        self.assertEqual(self.check(self.line() + b"\0" + self.line("6", end="\0") + b"onslicer-updater \0usage\n"), 0, self.output)
+
+    def test_nine_digits(self):
+        self.assertEqual(self.check(self.line("123456789"), number="123456789"), 0, self.output)
+        self.assertEqual(self.check(self.line("1234567890"), number="1234567890"), 1, self.output)
+
+    def test_the_length_of_the_line(self):
+        for length, code in (99, 0), (100, 1):  # after the name of the program
+            version = "1" * (length - len(" build 5"))
+            with self.subTest(length):
+                self.assertEqual(self.check(self.line(version=version) + b"\0" * 100, version), code, self.output)
+
+    def test_the_size_of_the_program(self):
+        line = self.line()
+        self.assertEqual(self.check(line + bytes(self.LIMIT - len(line))), 0, self.output)
+        self.assertEqual(self.check(line + bytes(self.LIMIT - len(line) + 1)), 1, self.output)
+        self.assertIn("64 MB", self.output)
 
 
 class Release(Case):
