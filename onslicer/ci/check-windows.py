@@ -17,6 +17,7 @@ show_error() is in neither list: it opens its window later. Text in comments and
 through a pointer (&wxDialog::ShowModal, or a function that is kept somewhere for later) or a macro, a progress window that
 is kept in a header, other work in a step of the progress window when it stands in the block of an `if` or in what is handed
 to Update(), and the lines of the fork in upstream files (onslicer/HOOKS.md). Only the fork's own folders are read.
+WAITS and APP are written by hand: a function that opens a window or waits and stands in neither is not seen.
 Can be found although it is right: Close() of a file, and Update() of another window in a file that has a progress window.
 """
 import os
@@ -27,7 +28,8 @@ FOLDERS = ("src/slic3r/GUI/onslicer", "onslicer")
 WAITS = ("ShowModal", "ShowQuickModal", "wxMessageBox", "MessageBoxW", "wxGetTextFromUser", "wxGetPasswordFromUser", "wxGetNumberFromUser",
          "wxGetSingleChoice", "wxGetSingleChoiceIndex", "wxGetSelectedChoices", "wxGetColourFromUser", "wxGetFontFromUser", "wxAboutBox", "wxFileSelector", "wxLoadFileSelector", "wxSaveFileSelector", "wxDirSelector", "PopupMenu",
          "GetPopupMenuSelectionFromUser", "DoDragDrop", "show_info", "show_substitutions_info", "warning_catcher", "wxYield", "wxSafeYield", "Yield",
-         "YieldFor", "Dispatch", "Run", "GetUserAgent", "wxExecute", "CFUserNotificationDisplayAlert")  # and runModal
+         "YieldFor", "Dispatch", "Run", "GetUserAgent", "AddScriptMessageHandler", "CreateWebView", "wxExecute",
+         "CFUserNotificationDisplayAlert")  # and runModal, and RunScript() of a web view, but not WebView::RunScript()
 # A progress window runs waiting events when it is made and at each step.
 PROGRESS = r"\b(?:Progress|wxProgress)Dialog\b"
 APP = ("load_project", "save_project", "new_project", "load_files", "add_file", "check_send_print_version_policy", "export_3mf",
@@ -50,11 +52,15 @@ PLACES = {  # (file, function, call): how it gets there
 }
 HELPER = ("the update helper is a program of its own, without an event loop, another window or a second thread: no code of the fork runs while "
           "this window is open")
+NEW_VIEW = ("no other work runs in there. On Windows a new web view only keeps the name of the handler (webview_edge.cpp:904 and :469 of wxWidgets), and "
+            "on macOS and Linux upstream adds the handler in an event of its own")
 DECIDED = {  # (file, function, call): the guards it may stand in, and why. For a call in WAITS: why it needs no window_loop()
     ("PartActions.cpp", "add_parts", "undo"): (("all_or_nothing",), "the way back after a change that went wrong: what fails here has to be told as a "
                                                "project that is changed in part. Around it are also run_parts() and later(), in OnshapePanel.cpp"),
     ("HandoffActions.cpp", "sliced_file", "export_3mf"): (("try", "guarded_handoff", "guarded_handoff_around"), "its only window is the message about "
                                                           "an error, and SaveStrategy::Silence, which is handed over, leaves that out"),
+    ("OnshapePanel.cpp", "OnshapePanel::on_engine", "CreateWebView"): ((), NEW_VIEW),
+    ("WebCheckDialog.cpp", "WebCheckDialog::WebCheckDialog", "CreateWebView"): ((), NEW_VIEW),
     ("helper.cpp", "show", "MessageBoxW"): ((), HELPER),
     ("helper.cpp", "show", "CFUserNotificationDisplayAlert"): ((), HELPER),
 }
@@ -205,6 +211,7 @@ def problems_in(name, source, used=None):
 
     waits = [(m.start(), closing(code, m.end() - 1) + 1, m.group(1) + "()") for m in re.finditer(r"\b(%s)\s*\(" % "|".join(WAITS), code)
              if not is_declared(code, m.start())]
+    waits += [(m.start(1), closing(code, m.end() - 1) + 1, "RunScript()") for m in re.finditer(r"(?:\.|->)\s*(RunScript)\s*\(", code)]
     for m in re.finditer(r"\s(runModal\w*)\b", code):
         begin = next((i for i in range(m.start(), -1, -1) if code[i] == "[" and closing(code, i) > m.start()), None)
         if begin is not None:

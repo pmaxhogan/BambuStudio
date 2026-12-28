@@ -27,7 +27,7 @@ def finds(source, name="a/New.cpp"):
 # Written out here as well: a name that gets lost in the script turns a test red.
 WAITS = """ShowModal ShowQuickModal wxMessageBox MessageBoxW wxGetTextFromUser wxGetPasswordFromUser wxGetNumberFromUser wxGetSingleChoice
     wxGetSingleChoiceIndex wxGetSelectedChoices wxGetColourFromUser wxGetFontFromUser wxAboutBox wxFileSelector wxLoadFileSelector wxSaveFileSelector wxDirSelector PopupMenu GetPopupMenuSelectionFromUser DoDragDrop show_info
-    show_substitutions_info warning_catcher wxYield wxSafeYield Yield YieldFor Dispatch Run GetUserAgent wxExecute
+    show_substitutions_info warning_catcher wxYield wxSafeYield Yield YieldFor Dispatch Run GetUserAgent AddScriptMessageHandler CreateWebView wxExecute
     CFUserNotificationDisplayAlert""".split()
 APP = """load_project save_project new_project load_files add_file check_send_print_version_policy export_3mf reload_from_disk delete_from_model_and_list
     Close recreate_GUI undo redo""".split()
@@ -119,6 +119,19 @@ class Windows(unittest.TestCase):
                           ("auto s = view->GetUserAgent();", "GetUserAgent"), ('auto n = 1\'000; d.ShowModal();', "ShowModal")):
             with self.subTest(bad):
                 self.assertEqual(finds("\n\n" + bad), [["a/New.cpp:3", f"{call}() waits for the user or runs other work. Put it into window_loop()."]])
+
+    def test_a_script_that_is_run_in_a_web_view(self):
+        self.assertEqual(finds("WebView::RunScript(m_browser, script, true);"), [])  # does not wait
+        for bad in ("m_browser->RunScript(script, &out);", "guarded(what, [&] { view.RunScript(script); });"):
+            with self.subTest(bad):
+                self.assertEqual(finds(bad), [["a/New.cpp:1", "RunScript() waits for the user or runs other work. Put it into window_loop()."]])
+        self.assertEqual(finds("window_loop([&] { return m_browser->RunScript(script, &out); });"), [])
+
+    def test_a_web_view_that_is_made(self):
+        made = "%s\n{\n    m_browser = WebView::CreateWebView(this, url, name);\n}\n"
+        self.assertEqual(finds(made % "void OnshapePanel::on_engine(const Status &status)", "x/OnshapePanel.cpp"), [])
+        self.assertEqual(finds(made % "WebCheckDialog::WebCheckDialog(wxWindow *parent) : wxDialog(parent), m_a(1)", "x/WebCheckDialog.cpp"), [])
+        self.assertEqual(len(finds(made % "void OnshapePanel::on_timer()", "x/OnshapePanel.cpp")), 1)
 
     def test_a_call_below_a_line_of_the_preprocessor(self):
         self.assertEqual([place for place, _ in finds("#ifdef __APPLE__\n    wxYield();\n#endif\n    wxMessageBox(text);")], ["a/New.cpp:2", "a/New.cpp:4"])
