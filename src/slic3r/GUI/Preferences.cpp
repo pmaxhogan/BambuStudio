@@ -1547,7 +1547,7 @@ wxWindow *PreferencesDialog::create_general_tab()
     scrolled->SetSizer(sizer);
     item_beta_version_update->GetContainingWindow()->Hide(); // fork code
     sizer->Add(create_item_title("Onslicer", scrolled, ""), wxSizerFlags().Expand().Border(wxTOP, FromDIP(24))); // fork code
-    sizer->Add(wrap_option_row(scrolled, Onslicer::create_target_row(scrolled, [] { wxGetApp().mainframe->set_print_button_to_default(MainFrame::ePrintPlate); })), flags); // fork code
+    sizer->Add(wrap_option_row(scrolled, Onslicer::create_target_row(scrolled, [] { wxGetApp().mainframe->update_send_label(); })), flags); // fork code
     sizer->Add(wrap_option_row(scrolled, Onslicer::create_sharing_row(scrolled)), flags); // fork code
     scrolled->FitInside();
     return scrolled;

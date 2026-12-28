@@ -526,3 +526,29 @@ TEST_CASE("Nothing is printed or uploaded, a LAN access code can still be checke
     CHECK(refuse_upload("test", "verify_job", true)); // a project that happens to have this name
     CHECK_FALSE(refuse_upload("test", "verify_job", false));
 }
+
+// Read in the source, because it needs the GUI. The button does what m_print_select says.
+TEST_CASE("Another app for sending changes the text of the button, not what it does", "[handoff][send_label]")
+{
+    const auto read = [](const std::string &file) {
+        fs::ifstream in(fs::path(ONSLICER_SOURCE_DIR) / "src/slic3r/GUI" / file, std::ios::binary);
+        std::string  text{ std::istreambuf_iterator<char>(in), {} };
+        text.erase(std::remove(text.begin(), text.end(), '\r'), text.end());
+        INFO(file);
+        REQUIRE_FALSE(text.empty());
+        return text;
+    };
+    // The two places where the user chooses the app: "Always use this app" in the question, and the row in the preferences.
+    const std::string call = "[] { wxGetApp().mainframe->update_send_label(); }";
+    CHECK(read("onslicer/HandoffActions.cpp").find("save_target(parent, target, " + call + ");") != std::string::npos);
+    CHECK(read("Preferences.cpp").find("Onslicer::create_target_row(scrolled, " + call + ")") != std::string::npos);
+
+    const std::string window = read("MainFrame.cpp"), head = "\nvoid MainFrame::update_send_label()";
+    const size_t      begin = window.find(head);
+    REQUIRE(begin != std::string::npos);
+    const std::string body = window.substr(begin, window.find("\n}\n", begin) - begin);
+    CHECK(body.find("if (m_print_select != ePrintPlate && m_print_select != ePrintAll) return;") != std::string::npos);
+    CHECK(body.find("m_print_btn->SetLabel(Onslicer::send_label(m_print_select == ePrintAll));") != std::string::npos);
+    CHECK(body.find("m_print_select = ") == std::string::npos);
+    CHECK(body.find("m_print_enable") == std::string::npos);
+}
