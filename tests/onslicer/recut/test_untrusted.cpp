@@ -11,6 +11,8 @@
 #include <boost/filesystem.hpp>
 #include <boost/nowide/fstream.hpp>
 
+#include <sstream>
+
 using namespace RecutTest;
 namespace CR = Slic3r::Recut;
 namespace fs = boost::filesystem;
@@ -171,6 +173,36 @@ TEST_CASE("link.json names mesh files in one folder only", "[untrusted][files][l
     }
 }
 
+namespace {
+// Stands for a reader that goes by the limits alone: it takes each text that gets to it.
+struct GetsThrough
+{
+    enum class value_t { discarded };
+    bool yes { false };
+    explicit GetsThrough(value_t) {}
+    static GetsThrough parse(const std::string &, std::nullptr_t, bool)
+    {
+        GetsThrough out(value_t::discarded);
+        out.yes = true;
+        return out;
+    }
+};
+}
+
+TEST_CASE("The limits of JSON hold for a text that closes more than it opened", "[untrusted][json]")
+{
+    const auto        passes = [](const std::string &text) { return CR::parse_json<GetsThrough>(text).yes; };
+    const std::string deep   = nested("[", "", "]", CR::MaxJsonDepth + 1);
+    CHECK(passes("{}"));
+    CHECK(passes(nested("[", "", "]", CR::MaxJsonDepth)));
+    CHECK(passes("[\"]]]]\"]")); // in a text they close nothing
+    CHECK_FALSE(passes(deep));
+    CHECK_FALSE(passes("{}]"));
+    CHECK_FALSE(passes("}"));
+    CHECK_FALSE(passes("{}" + std::string(1000, ']') + deep));
+    CHECK_FALSE(passes("[]" + std::string(1000, '}') + "{}"));
+}
+
 TEST_CASE("JSON that is nested without end is refused", "[untrusted][json]")
 {
     CHECK(CR::parse_json(nested("[", "", "]", CR::MaxJsonDepth)).is_array());
@@ -210,6 +242,45 @@ TEST_CASE("JSON that is nested without end is refused", "[untrusted][json]")
     CHECK(CR::remove_unneeded_files(p.model) == 0); // what cannot be read may still need them
 }
 
+TEST_CASE("A file that cannot be read gives nothing, whatever the reader throws", "[untrusted]")
+{
+    struct Other {}; // no std::exception
+    CHECK_FALSE(CR::solids_of([]() -> Model { throw std::runtime_error("no"); }));
+    CHECK_FALSE(CR::solids_of([]() -> Model { throw Other(); }));
+    CHECK_FALSE(CR::solids_of([] { return Model(); }));
+    const auto cube = CR::solids_of([] {
+        Model model;
+        model.add_object()->add_volume(TriangleMesh(its_make_cube(10., 10., 10.)));
+        return model;
+    });
+    REQUIRE(cube);
+    CHECK(cube->indices.size() == 12);
+
+    const fs::path file = fs::temp_directory_path() / fs::unique_path("onslicer-%%%%%%%%.step");
+    boost::nowide::ofstream(file.string()) << "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n#1=NO_SUCH_THING(#2);\n";
+    CHECK_FALSE(CR::read_source(file.string()));
+    fs::remove(file);
+}
+
+TEST_CASE("A file that ends too early or too late is not read", "[untrusted][files]")
+{
+    // A disk that gives an error half way looks like the end of the file. The size of the file tells the two apart.
+    const auto read = [](const std::string &bytes, uintmax_t size) {
+        std::istringstream from(bytes);
+        return CR::read_whole(from, size);
+    };
+    const std::string text("ab\0\n\r\n\xff", 7);
+    CHECK(read(text, 7) == std::optional<std::string>(text));
+    CHECK(read("", 0) == std::optional<std::string>(""));
+    CHECK_FALSE(read(text, 8));
+    CHECK_FALSE(read("", 7));
+    CHECK_FALSE(read(text, 6));
+    CHECK_FALSE(read(text, 0));
+    std::istringstream broken(text);
+    broken.setstate(std::ios::badbit);
+    CHECK_FALSE(CR::read_whole(broken, 7));
+}
+
 TEST_CASE("Link data that is there and cannot be opened is told from none", "[untrusted][links]")
 {
     CutProject     p;
@@ -229,7 +300,7 @@ TEST_CASE("Link data that is there and cannot be opened is told from none", "[un
     REQUIRE(state);
     fs::remove(path);
     REQUIRE(CR::write_link_file(p.model, std::string("{ }")));
-    CHECK(CR::restore_project_state(p.model, state.get()));
+    CHECK_FALSE(CR::restore_project_state(p.model, state.get()));
     CHECK(CR::read_link_file(p.model) == std::optional<std::string>("{ }"));
 }
 
@@ -243,7 +314,18 @@ TEST_CASE("Link data that is far too long is not read, and not lost", "[untruste
     CHECK_FALSE(readable);
     const auto state = CR::project_state(p.model);
     REQUIRE(state);
-    CHECK(CR::restore_project_state(p.model, state.get()));
+    CHECK_FALSE(CR::restore_project_state(p.model, state.get()));
+    CHECK(fs::file_size(fs::path(p.aux) / "Onshape" / "link.json") == links.size());
+    // Undo to a step whose links are known, and to one without any: what cannot be read is not replaced.
+    CR::ProjectState good = *state;
+    good.links_known      = true;
+    good.links            = "{\"schema\":\"" + std::string(CR::LinkSchema) + "\",\"links\":[]}";
+    CHECK_FALSE(CR::restore_project_state(p.model, &good));
+    CHECK(fs::file_size(fs::path(p.aux) / "Onshape" / "link.json") == links.size());
+    good.links.reset();
+    CHECK_FALSE(CR::restore_project_state(p.model, &good));
+    CHECK_FALSE(CR::restore_project_state(p.model, nullptr));
+    REQUIRE(fs::exists(fs::path(p.aux) / "Onshape" / "link.json"));
     CHECK(fs::file_size(fs::path(p.aux) / "Onshape" / "link.json") == links.size());
 }
 

@@ -2,22 +2,32 @@
 #include "Json.hpp"
 #include "MeshFingerprint.hpp"
 #include "OpenedFiles.hpp"
+#include "PaintLimits.hpp"
 #include "RecutLinks.hpp"
 #include "RecutDetail.hpp"
 #include "RecutReload.hpp"
 #include "RecutRemember.hpp"
+#include "RecutStore.hpp"
 
 #include "../Geometry.hpp"
 
+#include <boost/algorithm/string/case_conv.hpp>
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/filesystem.hpp>
+#include <boost/log/trivial.hpp>
 #include <boost/nowide/fstream.hpp>
+#include <boost/uuid/uuid_generators.hpp>
+#include <boost/uuid/uuid_io.hpp>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <ctime>
 #include <iterator>
+#include <map>
+#include <numeric>
+#include <string_view>
 
 namespace Slic3r { namespace Recut {
 
@@ -45,12 +55,23 @@ std::optional<std::string> read_link_file(Model &model, bool *readable)
     said(none);
     if (none)
         return {};
-    boost::nowide::ifstream file(link_file(model).string(), std::ios::binary);
+    const uintmax_t            size = fs::file_size(link_file(model), ec);
+    boost::nowide::ifstream    file(link_file(model).string(), std::ios::binary);
     // Read for each step of undo. Too long for parse_json() too, so it only has to be there and make no sense.
-    if (!file || fs::file_size(link_file(model), ec) > MaxJsonBytes || ec)
-        return std::string();
-    said(true);
-    return std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    std::optional<std::string> text = ec || !file || size > MaxJsonBytes ? std::nullopt : read_whole(file, size);
+    said(text.has_value());
+    return text ? std::move(*text) : std::string();
+}
+
+static const char *const CannotBeRead = "The link data of this project cannot be read.";
+
+bool read_links(Model &model, std::string &link_data, std::string &error)
+{
+    bool readable = false;
+    link_data     = read_link_file(model, &readable).value_or("");
+    if (!readable)
+        error = CannotBeRead;
+    return readable;
 }
 
 bool write_link_file(Model &model, const std::optional<std::string> &text)
@@ -81,13 +102,37 @@ static json &object_at(json &object, const char *key)
     return out;
 }
 
-// Nothing for a text that is not of this schema.
-static std::optional<json> parse_links(const std::string &text)
+static bool has_too_many_links(const json &data)
+{
+    const size_t count = child(data, "links").size();
+    if (count <= MaxLinks)
+        return false;
+    static std::atomic<size_t> told { 0 }; // the app looks each second
+    if (told.exchange(count) != count)
+        BOOST_LOG_TRIVIAL(warning) << "onslicer: link.json has " << count << " links. The limit is " << MaxLinks << ", so it counts as a file that cannot be read.";
+    return true;
+}
+// Nothing for a text that is not of this schema, or that has too many links. `readable`: only the second of them.
+static std::optional<json> parse_links(const std::string &text, bool *readable = nullptr)
 {
     json data = parse_json(text);
     if (!data.is_object() || text_at(data, "schema") != LinkSchema || (data.contains("links") && !data["links"].is_array()))
         return {};
+    if (has_too_many_links(data)) {
+        if (readable)
+            *readable = false;
+        return {};
+    }
     return data;
+}
+// Why parse_links() gave nothing. Only a whole number after the name of the schema is a newer version, the same rule as
+// link_trouble() in onslicer/shell/LinkFile.cpp: the two must not tell the user different things.
+static bool is_newer_version(const std::string &text)
+{
+    static const std::string Name    = "onslicer.link/";
+    const std::string        schema  = text_at(parse_json(text), "schema");
+    const std::string        version = boost::algorithm::starts_with(schema, Name) ? schema.substr(Name.size()) : std::string();
+    return !version.empty() && version != "1" && version[0] != '0' && version.find_first_not_of("0123456789") == std::string::npos;
 }
 static std::string dump(const json &data) { return data.dump(2, ' ', false, json::error_handler_t::replace) + "\n"; }
 
@@ -103,16 +148,6 @@ static bool has_guid(const json &list, const std::string &guid)
     return !guid.empty() && std::any_of(list.begin(), list.end(), [&guid](const json &g) { return g.is_string() && iequals(g.get<std::string>(), guid); });
 }
 static bool is_not_this(const json &entry, const std::string &guid) { return has_guid(child(child(entry, "bind"), "not_this"), guid); }
-static bool is_bound(const json &entry, const std::string &guid)
-{
-    const json &bind = child(entry, "bind");
-    if (has_guid(child(bind, "guids"), guid))
-        return true;
-    for (const json &p : child(bind, "pieces"))
-        if (iequals(text_at(p, "guid"), guid))
-            return true;
-    return false;
-}
 
 static bool add_not_this(json &entry, const std::string &guid)
 {
@@ -220,6 +255,164 @@ static bool has_name(const ModelVolume &v, const std::string &mesh_file)
 {
     return !mesh_file.empty() && (iequals(source_name(v.source.input_file), mesh_file) || iequals(v.name, mesh_file) || is_piece_name(v.name, mesh_file));
 }
+// Which links know a part by its guid or by a name. Made once for a look at all links: comparing each link with each other
+// one takes too long when a project has thousands.
+class LinksBy
+{
+public:
+    explicit LinksBy(const json &data)
+    {
+        for (const json &entry : child(data, "links")) {
+            const std::string id   = text_at(entry, "id");
+            const json &      bind = child(entry, "bind");
+            for (const json &guid : child(bind, "guids"))
+                if (guid.is_string())
+                    add(m_guids, guid.get<std::string>(), id);
+            for (const json &piece : child(bind, "pieces"))
+                add(m_guids, text_at(piece, "guid"), id);
+            add(m_files, text_at(entry, "mesh_file"), id);
+        }
+    }
+    // Another link than `id`, as PartsBy::bound_to() and has_name() find it.
+    bool has_other_with_guid(const std::string &id, const std::string &guid) const { return !guid.empty() && has_other(m_guids, id, boost::algorithm::to_upper_copy(guid)); }
+    bool has_other_with_file(const std::string &id, const std::string &mesh_file) const { return has_other(m_files, id, boost::algorithm::to_upper_copy(mesh_file)); }
+    bool has_other_for_name(const std::string &id, const ModelVolume &v) const
+    {
+        if (const std::string source = source_name(v.source.input_file); !source.empty() && has_other_with_file(id, source))
+            return true;
+        const std::string name = boost::algorithm::to_upper_copy(v.name);
+        for (size_t n = name.size(); n > 0; n -= 2) {
+            if (has_other(m_files, id, std::string_view(name).substr(0, n)))
+                return true;
+            if (n < 3 || v.name[n - 2] != '_' || (v.name[n - 1] != 'A' && v.name[n - 1] != 'B')) // see is_piece_name()
+                break;
+        }
+        return false;
+    }
+
+private:
+    using Ids = std::map<std::string, std::set<std::string>, std::less<>>; // by a text in capitals
+
+    static void add(Ids &to, const std::string &text, const std::string &id) { to[boost::algorithm::to_upper_copy(text)].insert(id); }
+    static bool has_other(const Ids &in, const std::string &id, std::string_view text)
+    {
+        const auto it = in.find(text);
+        return it != in.end() && (it->second.size() > 1 || *it->second.begin() != id);
+    }
+
+    Ids m_guids, m_files;
+};
+
+// The parts of a project, for a look at all links. Each part is looked up in the record of cuts once, and not once more for
+// each link, and a link finds the parts that can be its own without going through all of them.
+class PartsBy
+{
+public:
+    struct Part
+    {
+        LinkedVolume at;
+        ModelVolume *v;
+        std::string  source; // of a piece: the name of its solid in the record
+    };
+
+    PartsBy(const Model &model, const Journal &journal, Shapes &shapes) : m_model(model), m_journal(journal), m_shapes(shapes)
+    {
+        for (size_t o = 0; o < model.objects.size(); ++o)
+            for (size_t i = 0; i < model.objects[o]->volumes.size(); ++i) {
+                ModelVolume &v = *model.objects[o]->volumes[i];
+                if (!is_solid(v))
+                    continue;
+                Part part { { o, i, false }, &v, "" };
+                // Also a piece that was edited since: it is no part in one piece.
+                if (const Match match = resolve(journal, v, {}, &shapes); match.op >= 0) {
+                    part.at.piece = true;
+                    part.source   = journal.solids[root_solid(journal, match.op, match.output)].file;
+                    m_sources.emplace(part.source, m_parts.size());
+                    add_name(file_name_of(part.source));
+                }
+                if (!v.part_guid().empty())
+                    m_guids.emplace(boost::algorithm::to_upper_copy(v.part_guid()), m_parts.size());
+                add_name(v.name);
+                add_name(source_name(v.source.input_file));
+                m_parts.push_back(std::move(part));
+            }
+        std::sort(m_names.begin(), m_names.end());
+    }
+
+    const Part &operator[](size_t index) const { return m_parts[index]; }
+    // Those that find_live() finds.
+    bool is_live(const ModelVolume &v) const
+    {
+        if (!m_live) {
+            m_live.emplace();
+            for (const Live &live : find_live(m_model, m_journal, &m_shapes))
+                m_live->insert(live.v);
+        }
+        return m_live->count(&v) > 0;
+    }
+
+    // All below: places in this list, in the order of the model.
+    std::vector<size_t> all() const
+    {
+        std::vector<size_t> out(m_parts.size());
+        std::iota(out.begin(), out.end(), size_t(0));
+        return out;
+    }
+    // Each part with a name that is `name`, or begins with it: the pieces of a cut or a split have more behind it.
+    std::vector<size_t> with_name(const std::string &name) const
+    {
+        const std::string   text = boost::algorithm::to_upper_copy(name);
+        std::vector<size_t> out;
+        for (auto it = std::lower_bound(m_names.begin(), m_names.end(), std::make_pair(text, size_t(0))); it != m_names.end() && it->first.compare(0, text.size(), text) == 0 && text.empty() == it->first.empty(); ++it)
+            out.push_back(it->second);
+        return in_order(std::move(out));
+    }
+    // Each part whose guid the link has.
+    std::vector<size_t> bound_to(const json &entry) const
+    {
+        const json &        bind = child(entry, "bind");
+        std::vector<size_t> out;
+        for (const json &guid : child(bind, "guids"))
+            if (guid.is_string())
+                add_all(out, m_guids, boost::algorithm::to_upper_copy(guid.get<std::string>()));
+        for (const json &piece : child(bind, "pieces"))
+            add_all(out, m_guids, boost::algorithm::to_upper_copy(text_at(piece, "guid")));
+        return in_order(std::move(out));
+    }
+    std::vector<size_t> from_source(const std::string &source) const
+    {
+        std::vector<size_t> out;
+        add_all(out, m_sources, source);
+        return in_order(std::move(out));
+    }
+
+    static std::vector<size_t> in_order(std::vector<size_t> list)
+    {
+        std::sort(list.begin(), list.end());
+        list.erase(std::unique(list.begin(), list.end()), list.end());
+        return list;
+    }
+
+private:
+    using Places = std::multimap<std::string, size_t>;
+
+    void        add_name(const std::string &name) { m_names.emplace_back(boost::algorithm::to_upper_copy(name), m_parts.size()); }
+    static void add_all(std::vector<size_t> &to, const Places &from, const std::string &text)
+    {
+        for (auto [it, end] = from.equal_range(text); it != end; ++it)
+            to.push_back(it->second);
+    }
+
+    const Model &                                            m_model;
+    const Journal &                                          m_journal;
+    Shapes &                                                 m_shapes;
+    std::vector<Part>                                        m_parts;
+    std::vector<std::pair<std::string, size_t>>              m_names; // in capitals, sorted
+    Places                                                   m_guids; // in capitals
+    Places                                                   m_sources;
+    mutable std::optional<std::set<const ModelVolume *>>     m_live;
+};
+
 // For a volume that the record of cuts does not know.
 static bool is_cut_elsewhere(const ModelObject &object, const ModelVolume &v, const std::string &mesh_file)
 {
@@ -266,33 +459,27 @@ void name_links(Journal &journal, const std::string &link_data)
 }
 
 // `sure`: beside a bound part, one that has no guid, or was cut, needs more than the name, too.
-static Found find_entry(const Model &model, const Journal &journal, const json &data, const json &entry, const std::string &auxiliaries, Shapes &shapes, bool sure = false)
+static Found find_entry(const Model &model, const PartsBy &parts, const LinksBy &links, const json &entry, const std::string &auxiliaries, Shapes &shapes, bool sure = false)
 {
     const std::string mesh_file = text_at(entry, "mesh_file"), id = text_at(entry, "id");
     Found             out;
     struct Candidate { LinkedVolume at; std::string guid, source; bool bound, named; };
     std::vector<Candidate> all;
-    for (size_t o = 0; o < model.objects.size(); ++o)
-        for (size_t i = 0; i < model.objects[o]->volumes.size(); ++i) {
-            const ModelVolume &v = *model.objects[o]->volumes[i];
-            if (!is_solid(v))
-                continue;
-            Candidate c { { o, i, false }, v.part_guid(), "", false, false };
-            // Also a piece that was edited since: it is no part in one piece.
-            if (const Match match = resolve(journal, v, {}, &shapes); match.op >= 0) {
-                c.at.piece = true;
-                c.source   = journal.solids[root_solid(journal, match.op, match.output)].file;
-            }
-            c.bound = !c.guid.empty() && is_bound(entry, c.guid);
-            bool elsewhere = false;
-            for (const json &other : child(data, "links"))
-                elsewhere |= !c.guid.empty() && text_at(other, "id") != text_at(entry, "id") && is_bound(other, c.guid);
-            // The id is as good as a guid, and stays when a piece is cut again.
-            c.bound |= !elsewhere && !id.empty() && c.source == id;
-            c.named = !elsewhere && (c.at.piece ? iequals(file_name_of(c.source), mesh_file) : has_name(v, mesh_file));
-            if (c.bound || c.named)
-                all.push_back(std::move(c));
-        }
+    const std::vector<size_t> bound_parts = parts.bound_to(entry);
+    std::vector<size_t>       places      = parts.with_name(mesh_file);
+    for (const std::vector<size_t> &more : { bound_parts, parts.from_source(id) })
+        places.insert(places.end(), more.begin(), more.end());
+    for (const size_t place : PartsBy::in_order(std::move(places))) {
+        count_look();
+        const PartsBy::Part &part = parts[place];
+        Candidate            c { part.at, part.v->part_guid(), part.source, std::binary_search(bound_parts.begin(), bound_parts.end(), place), false };
+        const bool           elsewhere = links.has_other_with_guid(id, c.guid);
+        // The id is as good as a guid, and stays when a piece is cut again.
+        c.bound |= !elsewhere && !id.empty() && c.source == id;
+        c.named = !elsewhere && (c.at.piece ? iequals(file_name_of(c.source), mesh_file) : has_name(*part.v, mesh_file));
+        if (c.bound || c.named)
+            all.push_back(std::move(c));
+    }
     // While something is bound, a part that was given a guid and has another shape is another part of the same name.
     if (std::any_of(all.begin(), all.end(), [](const Candidate &c) { return c.bound || c.at.piece; })) {
         std::optional<KeptFile> kept;
@@ -325,7 +512,7 @@ static Found find_entry(const Model &model, const Journal &journal, const json &
             (c.bound ? bound : named).insert(c.source);
     // The id tells nothing about pieces with the file name. They belong here unless another link has the same file name.
     const bool by_id = bound.erase(id) > 0;
-    if (const json links = child(data, "links"); by_id && bound.empty() && std::any_of(links.begin(), links.end(), [&](const json &l) { return text_at(l, "id") != id && iequals(text_at(l, "mesh_file"), mesh_file); }))
+    if (by_id && bound.empty() && links.has_other_with_file(id, mesh_file))
         named.clear();
     out.sources = !bound.empty() ? bound : named.size() > 1 && named.count(mesh_file) > 0 ? std::set<std::string> { mesh_file } : named;
     if (by_id)
@@ -341,7 +528,25 @@ std::vector<LinkedVolume> find_link(const Model &model, const Journal &journal, 
     const std::optional<json> data  = parse_links(link_data);
     const json *              entry = data ? entry_of(*data, link) : nullptr;
     Shapes                    shapes;
-    return entry ? find_entry(model, journal, *data, *entry, auxiliaries, shapes).volumes : std::vector<LinkedVolume>();
+    return entry ? find_entry(model, PartsBy(model, journal, shapes), LinksBy(*data), *entry, auxiliaries, shapes).volumes : std::vector<LinkedVolume>();
+}
+
+std::vector<LinkedVolume> find_all_links(const Model &model, const Journal &journal, const std::string &link_data, const std::string &auxiliaries)
+{
+    const std::optional<json> data = parse_links(link_data);
+    std::vector<LinkedVolume> out;
+    if (!data)
+        return out;
+    const LinksBy         links(*data);
+    Shapes                shapes;
+    const PartsBy         parts(model, journal, shapes);
+    std::set<std::string> seen;
+    for (const json &entry : child(*data, "links"))
+        if (const std::string id = text_at(entry, "id"); !id.empty() && seen.insert(id).second) {
+            const std::vector<LinkedVolume> found = find_entry(model, parts, links, entry, auxiliaries, shapes).volumes;
+            out.insert(out.end(), found.begin(), found.end());
+        }
+    return out;
 }
 
 // Says in the entry which volumes it is about.
@@ -439,10 +644,14 @@ bool set_link(Model &model, const Journal &journal, std::string &link_data, cons
         return false;
     std::optional<json> data = link_data.empty() ? json { { "schema", LinkSchema }, { "project_id", project_id }, { "links", json::array() } } : parse_links(link_data);
     if (!data) {
-        error = "The links of this project were made by another version.";
+        error = is_newer_version(link_data) ? "The links of this project were made by another version." : CannotBeRead;
         return false;
     }
     const std::string id = text_at(*entry, "id"), mesh_file = text_at(*entry, "mesh_file");
+    if (child(*data, "links").size() >= MaxLinks && !entry_of(*data, id)) {
+        error = "This project already has " + std::to_string(MaxLinks) + " links, and it cannot have more.";
+        return false;
+    }
     for (const json &other : child(*data, "links"))
         if (text_at(other, "id") != id && iequals(text_at(other, "mesh_file"), mesh_file)) {
             error = "Another link of this project has the mesh file " + mesh_file + ".";
@@ -483,6 +692,38 @@ bool set_link(Model &model, const Journal &journal, std::string &link_data, cons
         *old = *entry;
     }
     link_data = dump(*data);
+    return true;
+}
+
+bool store_link(Model &model, const Journal &journal, const std::string &entry, const std::vector<size_t> &objects, std::string &error)
+{
+    std::string before;
+    if (!read_links(model, before, error))
+        return false;
+    // The name of the field is that of onslicer-cli.
+    static const std::string IdKey = "OnslicerProjectId";
+    std::string              id;
+    if (model.model_info)
+        if (const auto it = model.model_info->metadata_items.find(IdKey); it != model.model_info->metadata_items.end())
+            id = it->second;
+    if (id.empty()) {
+        id = "p_";
+        for (char c : boost::uuids::to_string(boost::uuids::random_generator()()))
+            if (c != '-' && id.size() < 18)
+                id += c;
+    }
+    std::string links = before;
+    if (!set_link(model, journal, links, entry, objects, id, error, model.get_auxiliary_file_temp_path()))
+        return false;
+    if (!write_link_file(model, links)) {
+        error = "The links could not be stored in the project.";
+        return false;
+    }
+    if (before.empty()) {
+        if (!model.model_info)
+            model.model_info = std::make_shared<ModelInfo>();
+        model.model_info->metadata_items[IdKey] = id;
+    }
     return true;
 }
 
@@ -572,21 +813,22 @@ static IsBody body_of(const std::optional<indexed_triangle_set> &file, const Opt
 // The parts without a record that look split off from the file of the link. `is_body` of the file that the project keeps,
 // which has several bodies; empty when it is not known.
 // `by_shape`: also when all of them have other names.
-static std::vector<ModelVolume *> split_off(const Model &model, const Journal &journal, const json &data, const json &entry, const IsBody &is_body, Shapes &shapes, bool by_shape = false)
+static std::vector<ModelVolume *> split_off(const PartsBy &parts, const LinksBy &links, const json &entry, const IsBody &is_body, bool by_shape = false)
 {
-    const std::string          mesh_file = text_at(entry, "mesh_file");
-    const std::vector<Live>    live      = find_live(model, journal, &shapes);
+    const std::string          mesh_file = text_at(entry, "mesh_file"), id = text_at(entry, "id");
+    const std::vector<size_t>  places    = is_body ? parts.all() : parts.with_name(mesh_file); // a body can have any name
     std::vector<ModelVolume *> out;
-    for (const ModelObject *object : model.objects) {
+    for (auto it = places.begin(); it != places.end();) {
+        const size_t               at     = parts[*it].at.object;
+        const ModelObject *        object = parts[*it].v->get_object();
         std::vector<ModelVolume *> others;
         bool                       any = by_shape;
-        for (ModelVolume *v : object->volumes) {
-            if (!is_solid(*v) || std::any_of(live.begin(), live.end(), [v](const Live &l) { return l.v == v; }))
+        for (; it != places.end() && parts[*it].at.object == at; ++it) {
+            count_look();
+            ModelVolume *v = parts[*it].v;
+            if (parts.is_live(*v))
                 continue;
-            bool elsewhere = false;
-            for (const json &other : child(data, "links"))
-                elsewhere |= text_at(other, "id") != text_at(entry, "id") && ((!v->part_guid().empty() && is_bound(other, v->part_guid())) || has_name(*v, text_at(other, "mesh_file")));
-            if (elsewhere)
+            if (links.has_other_with_guid(id, v->part_guid()) || links.has_other_for_name(id, *v))
                 continue;
             // Before 1.10 the program gave the number only to the object.
             const bool split = is_split_name(v->name, mesh_file, true) || (iequals(v->name, mesh_file) && (is_split_name(object->name, mesh_file, true) || (is_body && is_body(*v))));
@@ -602,22 +844,28 @@ static std::vector<ModelVolume *> split_off(const Model &model, const Journal &j
     return out;
 }
 
-std::vector<std::string> links_without_part(const Model &model, const Journal &journal, const std::string &link_data, const std::string &auxiliaries, const Options &options)
+static std::vector<std::string> without_part(const Model &model, const Journal &journal, const std::optional<json> &data, const std::string &auxiliaries, const Options &options)
 {
-    const std::optional<json> data = parse_links(link_data);
     Shapes                    shapes;
     std::vector<std::string>  out;
+    const LinksBy             links(data ? *data : json());
+    const PartsBy             parts(model, journal, shapes);
     if (data)
         for (const json &entry : child(*data, "links")) {
             const std::string id = text_at(entry, "id");
-            if (id.empty() || !find_entry(model, journal, *data, entry, auxiliaries, shapes).volumes.empty())
+            if (id.empty() || !find_entry(model, parts, links, entry, auxiliaries, shapes).volumes.empty())
                 continue;
             KeptFile     kept(shapes, kept_path(entry, auxiliaries));
             const IsBody is_body = kept.can_be_read() ? IsBody([&](const ModelVolume &v) { return kept.has_body(v, options); }) : IsBody();
-            if ((is_body && !kept.has_bodies()) || split_off(model, journal, *data, entry, is_body, shapes, true).empty())
+            if ((is_body && !kept.has_bodies()) || split_off(parts, links, entry, is_body, true).empty())
                 out.push_back(id);
         }
     return out;
+}
+
+std::vector<std::string> links_without_part(const Model &model, const Journal &journal, const std::string &link_data, const std::string &auxiliaries, const Options &options)
+{
+    return without_part(model, journal, parse_links(link_data), auxiliaries, options);
 }
 
 LinkState link_state(Model &model, const Journal &journal, const Options &options)
@@ -625,7 +873,9 @@ LinkState link_state(Model &model, const Journal &journal, const Options &option
     LinkState out;
     out.links = read_link_file(model, &out.readable).value_or("");
     if (!out.links.empty())
-        out.without_part = links_without_part(model, journal, out.links, model.get_auxiliary_file_temp_path(), options);
+        out.without_part = without_part(model, journal, parse_links(out.links, &out.readable), model.get_auxiliary_file_temp_path(), options);
+    if (!out.readable)
+        out.links.clear();
     return out;
 }
 
@@ -636,12 +886,14 @@ std::string linked_mesh_file(const Model &model, const Journal &journal, const s
     std::set<const ModelVolume *> linked;
     Shapes                        shapes;
     const IsBody                  is_body = [&](const ModelVolume &v) { return is_body_of(v, old, options); };
+    const LinksBy                 links(data ? *data : json());
+    const PartsBy                 parts_by(model, journal, shapes);
     if (data)
         for (const json &entry : child(*data, "links")) {
             std::set<const ModelVolume *> of_entry;
-            for (const LinkedVolume &at : find_entry(model, journal, *data, entry, "", shapes).volumes)
+            for (const LinkedVolume &at : find_entry(model, parts_by, links, entry, "", shapes).volumes)
                 of_entry.insert(model.objects[at.object]->volumes[at.volume]);
-            for (const ModelVolume *v : split_off(model, journal, *data, entry, is_body, shapes))
+            for (const ModelVolume *v : split_off(parts_by, links, entry, is_body))
                 of_entry.insert(v);
             if (std::none_of(parts.begin(), parts.end(), [&of_entry](const ModelVolume *v) { return of_entry.count(v) > 0; }))
                 continue;
@@ -667,11 +919,13 @@ std::optional<std::string> linked_part_of_file(const Model &model, const Journal
     if (!data || !is_beside(project_file, path))
         return {};
     const std::string file = fs::path(path).filename().string();
+    const LinksBy     links(*data);
     Shapes            shapes;
+    const PartsBy     parts_by(model, journal, shapes);
     for (const json &entry : child(*data, "links")) {
         if (!iequals(text_at(entry, "mesh_file"), file))
             continue;
-        const std::vector<LinkedVolume> found = find_entry(model, journal, *data, entry, auxiliaries, shapes, true).volumes;
+        const std::vector<LinkedVolume> found = find_entry(model, parts_by, links, entry, auxiliaries, shapes, true).volumes;
         auto                            at    = [&model](const LinkedVolume &l) -> const ModelVolume * { return model.objects[l.object]->volumes[l.volume]; };
         if (std::all_of(parts.begin(), parts.end(), [&](const ModelVolume *v) { return std::any_of(found.begin(), found.end(), [&](const LinkedVolume &l) { return at(l) == v; }); }))
             continue;
@@ -704,7 +958,7 @@ std::vector<ModelVolume *> record_link_splits(Model &model, Recipe &recipe, cons
         if (!has_bodies(kept))
             continue;
         Shapes                           shapes;
-        const std::vector<ModelVolume *> split = split_off(model, recipe.journal, *data, *entry, body_of(kept, options), shapes);
+        const std::vector<ModelVolume *> split = split_off(PartsBy(model, recipe.journal, shapes), LinksBy(*data), *entry, body_of(kept, options));
         if (split.empty() || std::any_of(split.begin(), split.end(), [](const ModelVolume *v) { return v->get_object()->is_cut(); }))
             continue;
         Recipe           next = recipe;
@@ -746,14 +1000,16 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
             return end(LinkStatus::Failed, "The new entry is about another link or another mesh file.");
     }
     Shapes                                    shapes;
-    const Found                               found = find_entry(model, recipe.journal, data, *entry, auxiliaries, shapes);
+    const LinksBy                             links(data);
+    const PartsBy                             parts(model, recipe.journal, shapes);
+    const Found                               found = find_entry(model, parts, links, *entry, auxiliaries, shapes);
     const OldMesh                             old   = old_mesh(*entry, plan.update, auxiliaries);
     const std::optional<indexed_triangle_set> kept  = old.given ? std::nullopt : old.mesh;
     const bool                                many  = has_bodies(kept);
     // What record_link_splits() could not record. Without the old mesh only the names tell, so then a part that is found
     // counts more, unless it is one of them: it must not become the whole file.
     if (many || !kept)
-        if (const std::vector<ModelVolume *> split = split_off(model, recipe.journal, data, *entry, body_of(kept, plan.options), shapes);
+        if (const std::vector<ModelVolume *> split = split_off(parts, links, *entry, body_of(kept, plan.options));
             !split.empty() && (many || found.volumes.empty() || std::any_of(split.begin(), split.end(), [&mesh_file](const ModelVolume *v) { return iequals(v->name, mesh_file); }))) {
             const auto cut = std::find_if(split.begin(), split.end(), [&mesh_file](const ModelVolume *v) {
                 return v->get_object()->is_cut() || (is_split_name(v->name, mesh_file, true) && !is_split_name(v->name, mesh_file)) || (is_split_name(v->get_object()->name, mesh_file, true) && !is_split_name(v->get_object()->name, mesh_file));
@@ -802,6 +1058,8 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
         if (const std::optional<Located> same = locate_in_file(v.mesh().its, plan.mesh, swap.c_old, options.same_vertex);
             same && same->whole_file && (same->shift - swap.c_old).cwiseAbs().maxCoeff() < 1e-3)
             continue;
+        if (!is_paint_within_limits(v))
+            return end(LinkStatus::Refused, object.name + ": The paint is too detailed to be kept on a new mesh. Remove it, then update again.", PaintTooDeep);
         const SourceChange change = compare_source(translated(v.mesh().its, swap.c_old), plan.mesh, options);
         if (change.moved) {
             moved = change.moved->norm();
@@ -949,7 +1207,7 @@ std::vector<LinkPlan> plan_links(const Model &model, const Recipe &given, const 
         Doubt doubt;
         if (!data) {
             plan.result.status  = LinkStatus::NotFound;
-            plan.result.message = "This project has no links that this version can read.";
+            plan.result.message = link_data.empty() || is_newer_version(link_data) ? "This project has no links that this version can read." : CannotBeRead + std::string(" No part was updated.");
         } else if (!seen.insert(update.link).second)
             plan.result.message = "The link is in the list twice.";
         else if (std::optional<indexed_triangle_set> mesh = read(update.file); !mesh || mesh->indices.empty())
@@ -1008,7 +1266,7 @@ static bool swap_mesh(ModelVolume &v, const indexed_triangle_set &file, const Ve
 {
     const Vec3d       c_new = used_bounding_box(file).center();
     PaintKeepPrepared prepared;
-    if (!v.reproject_paint_keep(TriangleMesh(translated(file, -c_old)), prepared, nullptr, {}))
+    if (!is_paint_within_limits(v) || !v.reproject_paint_keep(TriangleMesh(translated(file, -c_old)), prepared, nullptr, {}))
         return false;
     prepared.mesh = TriangleMesh(translated(file, -c_new));
     v.commit_mesh_keep_paint(std::move(prepared));
@@ -1057,7 +1315,7 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
             for (json &entry : (*data)["links"])
                 if (text_at(entry, "id") == plan.update.link) {
                     Shapes                    shapes;
-                    std::vector<LinkedVolume> volumes = find_entry(model, recipe.journal, *data, entry, auxiliaries, shapes).volumes;
+                    std::vector<LinkedVolume> volumes = find_entry(model, PartsBy(model, recipe.journal, shapes), LinksBy(*data), entry, auxiliaries, shapes).volumes;
                     // One that has the new shape already looks like a bound one now.
                     volumes.erase(std::remove_if(volumes.begin(), volumes.end(), [&](const LinkedVolume &v) { return plan.others.count(model.objects[v.object]->volumes[v.volume]->id()) > 0; }), volumes.end());
                     const bool                      fresh   = !plan.update.entry.empty();

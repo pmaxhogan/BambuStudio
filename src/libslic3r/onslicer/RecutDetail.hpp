@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <set>
 #include <unordered_map>
 
@@ -199,6 +200,12 @@ struct ReplayedPiece
 };
 // Cuts one solid alone with the upstream Cut class. V is the volume matrix.
 std::vector<ReplayedPiece> replay(const Op &op, const Transform3d &V, const TriangleMesh &mesh);
+
+// ---- Files ---------------------------------------------------------------------------------
+
+// The solids of what `read` gives, where they are in the file. Nothing when there are none, or when `read` throws, whatever
+// that is.
+std::optional<indexed_triangle_set> solids_of(const std::function<Model()> &read);
 
 // ---- Finding the live pieces ---------------------------------------------------------------
 

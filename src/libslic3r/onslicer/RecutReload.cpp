@@ -15,15 +15,10 @@ namespace Slic3r { namespace Recut {
 
 // ---- Files ---------------------------------------------------------------------------------
 
-std::optional<indexed_triangle_set> read_source(const std::string &path, const MeshSettings &settings)
+std::optional<indexed_triangle_set> solids_of(const std::function<Model()> &read)
 {
-    if (source_name(path).empty())
-        return {};
     try {
-        // Without AddDefaultInstances nothing is put on the bed.
-        Model model = boost::iends_with(path, ".step") || boost::iends_with(path, ".stp") ?
-                          Model::read_from_step(path, LoadStrategy::LoadModel, nullptr, nullptr, nullptr, settings.linear_deflection, settings.angle_deflection, settings.split_compound) :
-                          Model::read_from_file(path, nullptr, nullptr, LoadStrategy::LoadModel);
+        const Model          model = read();
         indexed_triangle_set out;
         for (const ModelObject *object : model.objects)
             for (const ModelVolume *volume : object->volumes)
@@ -34,8 +29,22 @@ std::optional<indexed_triangle_set> read_source(const std::string &path, const M
             return out;
     } catch (const std::exception &e) {
         BOOST_LOG_TRIVIAL(warning) << "recut: cannot read a source file: " << e.what();
+    } catch (...) {
+        BOOST_LOG_TRIVIAL(warning) << "recut: cannot read a source file";
     }
     return {};
+}
+
+std::optional<indexed_triangle_set> read_source(const std::string &path, const MeshSettings &settings)
+{
+    if (source_name(path).empty())
+        return {};
+    // Without AddDefaultInstances nothing is put on the bed.
+    return solids_of([&] {
+        return boost::iends_with(path, ".step") || boost::iends_with(path, ".stp") ?
+                   Model::read_from_step(path, LoadStrategy::LoadModel, nullptr, nullptr, nullptr, settings.linear_deflection, settings.angle_deflection, settings.split_compound) :
+                   Model::read_from_file(path, nullptr, nullptr, LoadStrategy::LoadModel);
+    });
 }
 
 std::string source_name(const std::string &path)

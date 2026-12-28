@@ -6,6 +6,7 @@ list(APPEND lisbslic3r_sources
     onslicer/MeshFingerprint.hpp
     onslicer/OpenedFiles.cpp
     onslicer/OpenedFiles.hpp
+    onslicer/PaintLimits.hpp
     onslicer/Random.hpp
     onslicer/Recut.hpp
     onslicer/RecutDetail.hpp

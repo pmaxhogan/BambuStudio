@@ -18,6 +18,10 @@ static std::atomic<size_t>   s_worked_out { 0 };
 void   count_write() { ++s_writes; }
 size_t worked_out() { return s_worked_out; }
 
+static std::atomic<size_t> s_looks { 0 };
+void   count_look() { ++s_looks; }
+size_t looked_at() { return s_looks; }
+
 // ---- Keys ----------------------------------------------------------------------------------
 
 static void mix(MeshKey &key, const void *data, size_t size)

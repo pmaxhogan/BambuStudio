@@ -5,6 +5,8 @@
 // the meshes that both name (files below Auxiliaries). The project has one mesh file for each linked part, the one that
 // its present shape was made from. Undo knows nothing about any of this, so each snapshot holds the state of its time.
 
+#include <cstdint>
+#include <istream>
 #include <map>
 #include <memory>
 #include <optional>
@@ -18,16 +20,23 @@ class Model;
 class ObjectID;
 namespace Recut {
 
+// The bytes of a file whose size is known. Nothing when it has less or more: a stream that cannot go on ends like one that
+// is at its end.
+std::optional<std::string> read_whole(std::istream &from, uintmax_t size);
+
 struct ProjectState
 {
     std::optional<std::string> record, links;                         // nothing: the project has none
     std::map<std::string, std::shared_ptr<const std::string>> files;  // the named mesh files, by path below Auxiliaries
+    std::set<std::string>      unread;                                // those that were there and could not be read
     bool                       links_known { true };                  // false: they could not be read, so they are left alone
+    bool                       known { true };                        // false: nothing of this could be read, so all of it is left alone
 };
 
 // Null when there is nothing of all this. States share everything that did not change in between.
 std::shared_ptr<const ProjectState> project_state(Model &model);
-// Null for a project without any. False when a file could not be written.
+// Null for a project without any. False when a file could not be written, or when the state is not known as a whole. What
+// is not known of it stays as it is now, and so does a link.json that cannot be read now: false, too.
 bool   restore_project_state(Model &model, const ProjectState *state);
 
 // After undo or redo: is what is on a plate still what it was sliced from? `sliced` is the copy of the model

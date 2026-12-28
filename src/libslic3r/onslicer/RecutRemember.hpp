@@ -23,6 +23,9 @@ MeshKey mesh_key(const indexed_triangle_set &its);
 void   count_write();
 // How many answers had to be worked out so far. For tests.
 size_t worked_out();
+// How often a part was looked at, to find its place in the record of cuts or whether it belongs to a link. For tests.
+void   count_look();
+size_t looked_at();
 
 // The meshes of one look at a project, which does not change meanwhile. Each is hashed once.
 class Shapes

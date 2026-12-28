@@ -26,9 +26,13 @@ namespace Slic3r { namespace Recut {
 
 extern const char *const LinkSchema;         // "schema" in link.json
 extern const char *const LinkSources;        // the folder of src_entry, below Auxiliaries
+constexpr size_t         MaxLinks = 10000;   // with more, link.json counts as a file that cannot be read
 
 // Nothing when there is no file. An empty text when it cannot be opened or is too long; `readable` is false then.
 std::optional<std::string> read_link_file(Model &model, bool *readable = nullptr);
+// For whoever changes them: `link_data` is empty when the project has none. False with an error when they cannot be read,
+// and then nobody may write new ones over them.
+bool read_links(Model &model, std::string &link_data, std::string &error);
 // Without a text the file is removed. False when it cannot be written.
 bool                       write_link_file(Model &model, const std::optional<std::string> &text);
 
@@ -64,6 +68,8 @@ struct LinkedVolume
 // with a guid of its own needs more than the name: the mesh of a bound part, or of the file that the project keeps for the
 // link. `auxiliaries`: folder of the project's auxiliary files, for that file; may be empty.
 std::vector<LinkedVolume> find_link(const Model &model, const Journal &journal, const std::string &link_data, const std::string &link, const std::string &auxiliaries = {});
+// The same for all links at once, one after the other.
+std::vector<LinkedVolume> find_all_links(const Model &model, const Journal &journal, const std::string &link_data, const std::string &auxiliaries = {});
 
 // The ids of the links that an update could do nothing for, because their part is not in the project. Parts that somebody
 // split without a record are there, whatever their names, if the project keeps their mesh file. Empty when the links cannot be read. May read mesh files of the project.
@@ -73,7 +79,7 @@ std::vector<std::string> links_without_part(const Model &model, const Journal &j
 // remembered, see RecutRemember.hpp. Everything else is looked up each time.
 struct LinkState
 {
-    bool                     readable { true }; // false: link.json is there and cannot be read now, or is too long. The rest is empty then.
+    bool                     readable { true }; // false: link.json is there and cannot be read now, is too long, or has too many links. The rest is empty then.
     std::string              links;             // the text of link.json; empty: none
     std::vector<std::string> without_part;      // ids, see links_without_part()
 };
@@ -85,6 +91,10 @@ LinkState link_state(Model &model, const Journal &journal, const Options &option
 // kept; may be empty.
 bool set_link(Model &model, const Journal &journal, std::string &link_data, const std::string &entry, const std::vector<size_t> &objects, const std::string &project_id, std::string &error,
               const std::string &auxiliaries = {});
+
+// The same with the files of the project. A project that has no id gets one with its first link. False with an error:
+// link.json is as before; the caller takes back the rest.
+bool store_link(Model &model, const Journal &journal, const std::string &entry, const std::vector<size_t> &objects, std::string &error);
 
 // ---- Updates -------------------------------------------------------------------------------
 
@@ -121,6 +131,8 @@ constexpr const char *CutNotRecorded = "cut-not-recorded";
 constexpr const char *SplitNotRecorded = "split-not-recorded";
 // The same, but the part is equal to several bodies of that mesh, and nothing tells which one it is.
 constexpr const char *SplitEqualBodies = "split-equal-bodies";
+// Its paint is split into more levels than MaxPaintDepth.
+constexpr const char *PaintTooDeep     = "paint-too-deep";
 // LinkResult::code, Declined: the old cut of the part can be read in several ways, none is likely, and nobody chose one
 // with use_reading(). WhenUnsure::Apply does not choose one.
 constexpr const char *CutReadingUndecided = "cut-reading-undecided";
@@ -134,7 +146,7 @@ struct LinkResult
     LinkStatus               status { LinkStatus::Failed };
     std::string              decision;       // NeedsDecision: "moved" or "unsure"
     std::string              message;        // plain English
-    std::string              code;           // Refused: CutNotRecorded, SplitNotRecorded, SplitEqualBodies, "converted-unit", or to_string() of a Reason; Declined: CutReadingUndecided, BodyUndecided; NeedsDecision "unsure": BodyUndecided when it is among the reasons
+    std::string              code;           // Refused: CutNotRecorded, SplitNotRecorded, SplitEqualBodies, PaintTooDeep, "converted-unit", or to_string() of a Reason; Declined: CutReadingUndecided, BodyUndecided; NeedsDecision "unsure": BodyUndecided when it is among the reasons
     std::vector<std::string> warnings;
     int                      parts { 0 }, pieces { 0 }; // volumes in one piece, and pieces of cuts
     // NeedsDecision

@@ -3,6 +3,7 @@
 
 // Reads JSON that comes from a project. The project may be somebody else's, so nothing in it may crash the program:
 // nlohmann copies, compares and writes a value by calling itself for each level, and enough levels use up the stack.
+// The information about a new release and the settings file of the fork are read this way, too.
 
 #include <nlohmann/json.hpp>
 
@@ -29,10 +30,8 @@ template<class Json = nlohmann::json> Json parse_json(const std::string &text)
                 quoted = false;
         } else if (c == '"')
             quoted = true;
-        else if (c == ']' || c == '}')
-            --depth;
-        else if ((c == '[' || c == '{') && ++depth > MaxJsonDepth)
-            return Json(Json::value_t::discarded);
+        else if (((c == ']' || c == '}') && --depth < 0) || ((c == '[' || c == '{') && ++depth > MaxJsonDepth))
+            return Json(Json::value_t::discarded); // also one that closes more than it opened
     }
     return Json::parse(text, nullptr, false);
 }

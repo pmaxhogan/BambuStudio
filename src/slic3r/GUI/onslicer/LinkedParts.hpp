@@ -4,7 +4,8 @@
 // New meshes for parts of the open project that are linked to a CAD document, without any selection. The links are in
 // Auxiliaries/Onshape/link.json, see libslic3r/onslicer/RecutLinks.hpp, where the types are explained.
 //
-// Main thread only, and not from inside an event of a web view. No function here opens a window.
+// Main thread only, and not from inside an event of a web view. Only update_links() opens windows,
+// to ask about old cuts and new bodies: other events of the app can run meanwhile.
 
 #include "libslic3r/onslicer/RecutLinks.hpp"
 
@@ -36,7 +37,8 @@ LinkState link_state(Plater &plater);
 
 // After the mesh file of a new link was loaded as an object, or as a part of one: puts the entry for links[], a JSON
 // text, into link.json and binds it to the parts of these objects that come from its mesh file. Call it while the undo
-// snapshot of the loading is still open. False with an error text: nothing was changed.
+// snapshot of the loading is still open. False with an error text: link.json is as before, and
+// the caller takes back the rest.
 bool set_link(Plater &plater, const std::string &entry, const std::vector<size_t> &objects, std::string &error);
 
 }}} // namespace Slic3r::GUI::Onslicer

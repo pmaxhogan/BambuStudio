@@ -29,12 +29,22 @@ namespace fs = boost::filesystem;
 
 static fs::path in_project(Model &model, const std::string &name) { return fs::path(model.get_auxiliary_file_temp_path()) / name; }
 
+std::optional<std::string> read_whole(std::istream &from, uintmax_t size)
+{
+    std::string out(size_t(size), '\0');
+    from.read(out.data(), std::streamsize(size));
+    if (uintmax_t(from.gcount()) != size || from.peek() != std::istream::traits_type::eof())
+        return {};
+    return out;
+}
+
 static std::shared_ptr<const std::string> read_bytes(const fs::path &path)
 {
-    boost::nowide::ifstream file(path.string(), std::ios::binary);
-    if (!file)
-        return {};
-    return std::make_shared<const std::string>((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    boost::system::error_code  ec;
+    const uintmax_t            size = fs::file_size(path, ec);
+    boost::nowide::ifstream    file(path.string(), std::ios::binary);
+    std::optional<std::string> bytes = ec || !file ? std::nullopt : read_whole(file, size);
+    return bytes ? std::make_shared<const std::string>(std::move(*bytes)) : nullptr;
 }
 
 bool write_bytes(const std::string &to, const std::string &bytes)
@@ -66,6 +76,11 @@ struct Stamp
     std::filesystem::file_time_type time;
     bool operator==(const Stamp &other) const { return size == other.size && time == other.time; }
 };
+static bool is_there(const fs::path &path)
+{
+    boost::system::error_code ec;
+    return fs::status(path, ec).type() != fs::file_not_found;
+}
 static std::optional<Stamp> stamp_of(const fs::path &path)
 {
     std::error_code             ec;
@@ -98,7 +113,7 @@ static std::optional<std::set<std::string>> named_by(const std::optional<std::st
     if (!links)
         return std::set<std::string>();
     const json data = parse_json(*links);
-    if (!data.is_object() || !data.contains("schema") || data["schema"] != LinkSchema || (data.contains("links") && !data["links"].is_array()))
+    if (!data.is_object() || !data.contains("schema") || data["schema"] != LinkSchema || (data.contains("links") && (!data["links"].is_array() || data["links"].size() > MaxLinks)))
         return {};
     std::set<std::string> out;
     if (data.contains("links"))
@@ -166,7 +181,7 @@ std::shared_ptr<const ProjectState> project_state(Model &model)
         stamps[std::string(LinkSources) + "/" + name];
     for (auto &[name, stamp] : stamps)
         stamp = stamp_of(in_project(model, name));
-    if (same_text && stamps == last_stamps)
+    if (same_text && stamps == last_stamps && before->unread.empty())
         return before;
 
     auto out    = std::make_shared<ProjectState>();
@@ -174,8 +189,11 @@ std::shared_ptr<const ProjectState> project_state(Model &model)
     out->links  = std::move(links);
     out->links_known = links_known;
     for (const auto &[name, stamp] : stamps) {
-        if (!stamp)
+        if (!stamp) {
+            if (is_there(in_project(model, name)))
+                out->unread.insert(name);
             continue;
+        }
         std::shared_ptr<const std::string> bytes;
         if (const auto old = last_stamps.find(name); before && before->files.count(name) != 0 && old != last_stamps.end() && old->second == stamp)
             bytes = before->files.at(name);
@@ -183,7 +201,11 @@ std::shared_ptr<const ProjectState> project_state(Model &model)
             bytes = read_bytes(in_project(model, name));
         if (bytes)
             out->files[name] = std::move(bytes);
+        else
+            out->unread.insert(name);
     }
+    if (!out->unread.empty())
+        BOOST_LOG_TRIVIAL(warning) << "onslicer: " << out->unread.size() << " mesh files of the project cannot be read, so undo leaves them alone";
     last        = out;
     last_folder = folder;
     last_stamps = std::move(stamps);
@@ -194,7 +216,9 @@ bool restore_project_state(Model &model, const ProjectState *state)
 {
     static const ProjectState None;
     const ProjectState &      to = state ? *state : None;
-    bool                      ok = true;
+    bool                      ok = to.links_known && to.unread.empty();
+    if (!to.known)
+        return false;
     // First the meshes, so that nothing names one that is not there.
     for (const auto &[name, bytes] : to.files) {
         const fs::path                           path = in_project(model, name);
@@ -203,10 +227,12 @@ bool restore_project_state(Model &model, const ProjectState *state)
             ok = write_bytes(path.string(), *bytes) && ok;
     }
     for (const std::string &name : named_by(to.links).value_or(std::set<std::string>()))
-        if (to.files.count(name) == 0) {
+        if (to.files.count(name) == 0 && to.unread.count(name) == 0) {
             // It was not there at that time. The file of another version must not pass for it.
             boost::system::error_code ec;
             fs::remove(in_project(model, name), ec);
+            if (ec)
+                ok = false;
         }
     if (to.record) {
         if (!model.model_info)
@@ -214,7 +240,14 @@ bool restore_project_state(Model &model, const ProjectState *state)
         model.model_info->metadata_items[MetadataKey] = *to.record;
     } else if (model.model_info)
         model.model_info->metadata_items.erase(MetadataKey);
-    if (to.links_known && read_link_file(model) != to.links)
+    if (!to.links_known)
+        return false;
+    // As for every writer: what cannot be read is not replaced.
+    bool                             readable = false;
+    const std::optional<std::string> links    = read_link_file(model, &readable);
+    if (!readable)
+        return false;
+    if (links != to.links)
         ok = write_link_file(model, to.links) && ok;
     return ok;
 }
@@ -288,12 +321,8 @@ bool is_as_sliced(const Model &sliced, const std::set<ObjectID> &printed, const 
 static std::set<std::string> names_without_link(const Model &model, const Journal &journal, const std::string &links)
 {
     std::set<const ModelVolume *> linked;
-    const json                    data = parse_json(links);
-    if (data.is_object() && data.contains("links"))
-        for (const json &link : data["links"])
-            if (link.is_object() && link.contains("id") && link["id"].is_string())
-                for (const LinkedVolume &v : find_link(model, journal, links, link["id"].get<std::string>()))
-                    linked.insert(model.objects[v.object]->volumes[v.volume]);
+    for (const LinkedVolume &v : find_all_links(model, journal, links))
+        linked.insert(model.objects[v.object]->volumes[v.volume]);
     std::set<std::string> out;
     for (const ModelObject *object : model.objects)
         for (const ModelVolume *volume : object->volumes)
