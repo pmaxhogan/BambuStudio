@@ -33,3 +33,11 @@ if (WIN32)
     set_tests_properties(onslicer_file_picker PROPERTIES SKIP_REGULAR_EXPRESSION "Left out:;Not checked:" TIMEOUT 60)
 endif ()
 add_test(NAME onslicer_one_icon COMMAND ${CMAKE_COMMAND} "-DSOURCE=${CMAKE_SOURCE_DIR}" -P "${CMAKE_CURRENT_SOURCE_DIR}/one_icon.cmake")
+# Visual Studio finds its own program.
+if (NOT CMAKE_CONFIGURATION_TYPES)
+    set(_make_program "-DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}")
+endif ()
+add_test(NAME onslicer_laid_over COMMAND ${CMAKE_COMMAND} "-DSOURCE=${CMAKE_SOURCE_DIR}"
+    "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/laid_over" "-DGENERATOR=${CMAKE_GENERATOR}"
+    ${_make_program} -P "${CMAKE_CURRENT_SOURCE_DIR}/laid_over.cmake")
+set_tests_properties(onslicer_laid_over PROPERTIES TIMEOUT 120)

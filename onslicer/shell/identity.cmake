@@ -15,8 +15,8 @@ add_subdirectory(${CMAKE_CURRENT_LIST_DIR})
 # this has to go through here: by default install() leaves a file alone when its time is less than a second from the time
 # of the new one, whatever is in it, and in a fresh checkout that is often so. With CMAKE_INSTALL_ALWAYS every file is
 # copied. CMake reads that variable (seen in the source of 3.31.0 and 4.2.5) but does not document it. If it ever stops
-# working, the identity check of onslicer/ci/check-zip.sh finds a left file only when it shows the official mark, and no
-# check finds a color.
+# working, the test onslicer_laid_over is red, and the laid-over check of onslicer/ci/check-zip.sh finds every file that was
+# left in a package.
 function(onslicer_install_over_resources folder)
     install(CODE "set(ENV{CMAKE_INSTALL_ALWAYS} 1)")
     install(DIRECTORY "${folder}/" DESTINATION "${CMAKE_INSTALL_PREFIX}/resources")
