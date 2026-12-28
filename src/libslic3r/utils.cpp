@@ -12,6 +12,7 @@
 #include "Platform.hpp"
 #include "Time.hpp"
 #include "libslic3r.h"
+#include "onslicer/UserIdPlace.hpp" // fork code
 
 #ifdef __APPLE__
 #include "MacUtils.hpp"
@@ -944,7 +945,7 @@ const UserPathLayout &user_path_layout()
 #ifdef _WIN32
         const char *env = std::getenv("USERPROFILE");
     #if BBL_RELEASE_TO_PUBLIC
-        const size_t suffix_len = strlen("\\AppData\\Roaming\\Onslicer\\user"); // fork code
+        const size_t suffix_len = strlen("\\AppData\\Roaming\\BambuStudio\\user");
     #else
         const size_t suffix_len = BBL_INTERNAL_TESTING == 1 ? strlen("\\AppData\\Roaming\\BambuStudioInternal\\user") :
                                                               strlen("\\AppData\\Roaming\\BambuStudioBeta\\user");
@@ -952,7 +953,7 @@ const UserPathLayout &user_path_layout()
 #elif __APPLE__
         const char *env = std::getenv("HOME");
     #if BBL_RELEASE_TO_PUBLIC
-        const size_t suffix_len = strlen("/Library/Application Support/Onslicer/user"); // fork code
+        const size_t suffix_len = strlen("/Library/Application Support/BambuStudio/user");
     #else
         const size_t suffix_len = BBL_INTERNAL_TESTING == 1 ? strlen("/Library/Application Support/BambuStudioInternal/user") :
                                                               strlen("/Library/Application Support/BambuStudioBeta/user");
@@ -1035,7 +1036,7 @@ std::string PathSanitizer::sanitize_impl(std::string raw)
     else
         return file_name_part(raw);
 
-    const size_t id_pos = layout.id_pos;
+    const size_t id_pos = ::Onslicer::user_id_place(raw, layout.id_pos); // fork code
     if (id_pos < raw.size() && is_separator(raw[id_pos - 1]) && std::isdigit(static_cast<unsigned char>(raw[id_pos]))) {
         size_t id_end = raw.find_first_of(path_separators, id_pos);
         if (id_end == std::string::npos)

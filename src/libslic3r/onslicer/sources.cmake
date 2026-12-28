@@ -29,4 +29,5 @@ list(APPEND lisbslic3r_sources
     onslicer/RecutText.cpp
     onslicer/SharedPresets.cpp
     onslicer/SharedPresets.hpp
+    onslicer/UserIdPlace.hpp
 )
