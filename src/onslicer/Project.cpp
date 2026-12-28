@@ -407,17 +407,23 @@ std::string Project::read_kept(const std::string &entry) const
     const int index = m_zip.find(entry);
     if (index < 0)
         return m_zip.read(entry); // throws
-    const auto count = [this](int i) {
-        if (m_kept.insert(i).second)
-            m_kept_bytes += m_zip.size(size_t(i));
-    };
-    if (m_kept.empty())
-        for (size_t i = 0; i < m_zip.names().size(); ++i)
-            if (boost::algorithm::istarts_with(m_zip.names()[i], SourcesFolder))
-                count(int(i));
-    count(index); // a link can name one in another folder
     limit(m_zip.size(size_t(index)), MaxModelBytes, "a mesh file that the project keeps is too long", entry);
-    limit(m_kept_bytes, MaxAllModelBytes, "the mesh files that the project keeps are too long together", SourcesFolder);
+    static const char *const Together = "the mesh files that the project keeps are too long together";
+    if (m_kept.empty()) {
+        std::set<int>      kept;
+        unsigned long long bytes = 0;
+        for (size_t i = 0; i < m_zip.names().size(); ++i)
+            if (boost::algorithm::istarts_with(m_zip.names()[i], SourcesFolder)) {
+                limit(m_zip.size(i), MaxAllModelBytes, Together, SourcesFolder); // the sum of any sizes could start again at 0
+                bytes += m_zip.size(i);
+                kept.insert(int(i));
+            }
+        m_kept       = std::move(kept); // only when all of them were counted
+        m_kept_bytes = bytes;
+    }
+    if (m_kept.insert(index).second) // a link can name one in another folder
+        m_kept_bytes += m_zip.size(size_t(index));
+    limit(m_kept_bytes, MaxAllModelBytes, Together, SourcesFolder);
     return m_zip.read(size_t(index));
 }
 

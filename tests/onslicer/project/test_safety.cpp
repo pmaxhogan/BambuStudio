@@ -68,6 +68,33 @@ static void say_size(const std::string &project, const std::string &entry, unsig
     write_file(project, bytes);
 }
 
+// The same for a size that does not fit into 4 bytes. It stands in a field behind the name then.
+static void say_large_size(const std::string &project, const std::string &entry, unsigned long long size)
+{
+    say_size(project, entry, 0xFFFFFFFFu);
+    std::string  bytes = read_file(project);
+    const size_t at    = bytes.rfind(std::string("PK\x01\x02", 4), bytes.rfind(entry)), end = bytes.rfind(std::string("PK\x05\x06", 4));
+    REQUIRE(end != std::string::npos);
+    const auto number = [&](size_t place, int length) {
+        unsigned out = 0;
+        for (int i = 0; i < length; ++i)
+            out |= unsigned(static_cast<unsigned char>(bytes[place + size_t(i)])) << (8 * i);
+        return out;
+    };
+    const auto put = [&](size_t place, int length, unsigned value) {
+        for (int i = 0; i < length; ++i)
+            bytes[place + size_t(i)] = char(value >> (8 * i));
+    };
+    REQUIRE(number(at + 30, 2) == 0); // no such field yet
+    std::string field("\x01\x00\x08\x00", 4);
+    for (int i = 0; i < 8; ++i)
+        field += char(size >> (8 * i));
+    put(at + 30, 2, unsigned(field.size()));
+    put(end + 12, 4, number(end + 12, 4) + unsigned(field.size())); // the length of the directory
+    bytes.insert(at + 46 + number(at + 28, 2), field);
+    write_file(project, bytes);
+}
+
 TEST_CASE("An empty guid names no part", "[onslicer][safety]")
 {
     const Folder      folder;
@@ -306,6 +333,22 @@ TEST_CASE("Files that would use up the memory are refused", "[onslicer][safety]"
             CHECK_THROWS_WITH(inspect(kept, {}), Catch::Contains("damaged")); // each one and both are within the limits
             say_size(kept, "Auxiliaries/ONSHAPE/src/x3.stl", 0x7ffffff0u);
             both("the mesh files that the project keeps are too long together", Src);
+        }
+        SECTION("one that nobody reads and that says a size with which the sum starts again at 0")
+        {
+            for (const char *name : { "Auxiliaries/ONSHAPE/src/x3.stl", "Auxiliaries/Onshape/src/block.stl" })
+                say_size(kept, name, 0x7ffff000u);
+            const unsigned long long large = 0ull - 2 * 0x7ffff000ull;
+            say_large_size(kept, Src + "x2.stl", large);
+            const ZipReader zip(kept);
+            REQUIRE(zip.size(Src + "x2.stl") == large);
+            REQUIRE(zip.find(Src + "x2.stl") > zip.find(Src + "block.stl")); // so the others are counted before it
+            const std::string what = "the mesh files that the project keeps are too long together (" + std::to_string(large);
+            CHECK_THROWS_WITH(inspect(kept, {}), Catch::Contains(what) && Catch::Contains(Src));
+            CHECK_THROWS_WITH(update(kept, longer(folder, 60, "block.stl")), Catch::Contains(what) && Catch::Contains(Src));
+            const Project again(kept);
+            for (int i = 0; i < 2; ++i) // the second look says it, too
+                CHECK_THROWS_WITH(again.read_kept(Src + "block.stl"), Catch::Contains(what));
         }
     }
     SECTION("text in a mesh that is no mesh of an object")
