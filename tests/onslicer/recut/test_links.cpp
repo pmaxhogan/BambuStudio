@@ -2002,14 +2002,27 @@ TEST_CASE("A look at the links leaves the project as it is", "[recut][links][rem
 {
     SplitElsewhere    s(SplitElsewhere::How::Objects);
     const std::string kept = s.aux + "/" + CR::LinkSources + "/l_c.stl";
+    bool readable = true, has_links = true;
     SECTION("a good project") {}
     SECTION("the kept file is gone") { fs::remove(kept); }
     SECTION("the kept file is broken") { boost::nowide::ofstream(kept, std::ios::binary | std::ios::trunc) << "solid no"; }
     // These have no links for the app. Nothing of them may be written again, or taken for empty and written over.
     const std::string links = CR::read_link_file(s.model).value();
-    SECTION("the links are damaged") { REQUIRE(CR::write_link_file(s.model, links.substr(0, links.size() / 2))); }
-    SECTION("the links are too deep") { REQUIRE(CR::write_link_file(s.model, "{\"schema\":\"" + std::string(CR::LinkSchema) + "\",\"links\":" + std::string(CR::MaxJsonDepth + 1, '[') + std::string(CR::MaxJsonDepth + 1, ']') + "}")); }
-    SECTION("the links are too long") { REQUIRE(CR::write_link_file(s.model, links + std::string(CR::MaxJsonBytes, ' '))); }
+    std::string bad; // what the app gets then, and it takes no link from it, see tests/onslicer/shell/test_link_file.cpp
+    SECTION("the links are damaged") { REQUIRE(CR::write_link_file(s.model, bad = links.substr(0, links.size() / 2))); }
+    SECTION("the links are too deep") { REQUIRE(CR::write_link_file(s.model, bad = "{\"schema\":\"" + std::string(CR::LinkSchema) + "\",\"links\":" + std::string(CR::MaxJsonDepth + 1, '[') + std::string(CR::MaxJsonDepth + 1, ']') + "}")); }
+    SECTION("the links are too long")
+    {
+        REQUIRE(CR::write_link_file(s.model, links + std::string(CR::MaxJsonBytes, ' ')));
+        readable = has_links = false;
+    }
+    SECTION("the links cannot be opened")
+    {
+        const fs::path file = fs::path(s.aux) / "Onshape" / "link.json";
+        fs::remove(file);
+        fs::create_directory(file);
+        readable = has_links = false;
+    }
     const auto all = [&] {
         std::string text;
         if (s.model.model_info)
@@ -2028,8 +2041,13 @@ TEST_CASE("A look at the links leaves the project as it is", "[recut][links][rem
         return text;
     };
     const std::string before = all();
-    CR::link_state(s.model, s.p.project.recipe.journal);
-    CR::link_state(s.model, s.p.project.recipe.journal);
+    for (int look = 0; look < 2; ++look) {
+        const CR::LinkState state = CR::link_state(s.model, s.p.project.recipe.journal);
+        CHECK(state.readable == readable);
+        const bool as_expected = state.links == (!has_links ? "" : bad.empty() ? links : bad);
+        CHECK(as_expected);
+        CHECK((bad.empty() || state.without_part.empty()));
+    }
     const bool same_as_before = all() == before; // too long to print
     CHECK(same_as_before);
 }
