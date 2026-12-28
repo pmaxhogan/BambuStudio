@@ -502,7 +502,11 @@ std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release,
         return std::nullopt;
     }
     // A helper that is still there works with these folders.
-    if (processes_in(path_to_utf8(state)).empty() && !settle_update(installed, build_number())) {
+    if (!processes_in(path_to_utf8(state)).empty()) {
+        error = "another update of the app is not finished yet";
+        return std::nullopt;
+    }
+    if (!settle_update(installed, build_number())) {
         error = "the folder of the app cannot be written";
         return std::nullopt;
     }
