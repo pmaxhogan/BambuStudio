@@ -127,7 +127,7 @@ gh run view <run id> --repo pmaxhogan/BambuStudio --log-failed
 - `This package is refused by: identity` with the name of a picture: it shows the official app's mark. Draw a file of our
   own with `onslicer/shell/make_branding.py`, or add it to `STAYS` in `onslicer/ci/pictures.py` if it means the vendor or
   its products. A picture that the check cannot read: look at it, then add its SHA-256 to `LOOKED_AT` there.
-- `Timeout` behind a test: it ran for more than 20 minutes, or longer than the limit in its `CMakeLists.txt`.
+- `Timeout` behind a test: it ran for more than 40 minutes, or longer than the limit in its `CMakeLists.txt`.
 - A download or runner error is not a code problem: run the sync again with `-f force=true`.
 
 Commit the fix on top with a conventional subject, for example `fix(sync): follow the renamed cut API`.
