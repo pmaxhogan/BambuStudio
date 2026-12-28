@@ -1318,6 +1318,8 @@ TEST_CASE("Connectors that no longer fit are removed", "[onslicer][cuts]")
 {
     // The second connector is near the side that goes away, and later the first one as well.
     const auto       type = GENERATE(CutConnectorType::Plug, CutConnectorType::Dowel, CutConnectorType::Snap);
+    // The objects from this one on have one ear, and that is on a connector.
+    const size_t     lonely = type == CutConnectorType::Dowel ? 0 : type == CutConnectorType::Snap ? 1 : 2;
     const Folder     folder;
     const TempFolder scratch;
     const auto       before = RT::box({ 0., 0., 0. }, { 60., 40., 20. });
@@ -1350,7 +1352,8 @@ TEST_CASE("Connectors that no longer fit are removed", "[onslicer][cuts]")
                 v->config.set("extruder", 2); // the filament of the piece, not of the object
     for (size_t o = 0; o < 2; ++o)
         for (int v = 0; v < 3; ++v)
-            cut.model.objects[o]->brim_points.emplace_back(Vec3f(1.f, 2.f, 10.f * float(v)), 5.f, v);
+            if (o < lonely || v == 1)
+                cut.model.objects[o]->brim_points.emplace_back(Vec3f(1.f, 2.f, 10.f * float(v)), 5.f, v);
     const std::string project = save(cut.model, folder.file("p.3mf"));
     const size_t      objects = cut.model.objects.size();
     // Ears that name a part far behind the last one. They cost no time, and their number follows the parts that go.
@@ -1418,7 +1421,10 @@ TEST_CASE("Connectors that no longer fit are removed", "[onslicer][cuts]")
                 CHECK(text.objects()[o].connectors.size() == size_t(left - 1));
                 const ConfigOption *own = solid_of(is, o).config.option("extruder"), *all = now.config.option("extruder");
                 CHECK((own ? own : all)->getInt() == 2);
-                CHECK(now.brim_points.size() == size_t(left) + (o == 0 ? odd : 0));
+                if (o >= lonely)
+                    CHECK(now.brim_points.size() <= size_t(left - 1));
+                else
+                    CHECK(now.brim_points.size() == size_t(left) + (o == 0 ? odd : 0));
                 for (size_t ear = 0; ear < now.brim_points.size(); ++ear)
                     CHECK((ear < size_t(left) ? now.brim_points[ear].volume_idx < left : now.brim_points[ear].volume_idx == 2000000000 - (3 - left)));
                 if (const XmlElement *assemble = text.config().child("assemble"))
@@ -1439,6 +1445,11 @@ TEST_CASE("Connectors that no longer fit are removed", "[onslicer][cuts]")
         CHECK(at == wanted.size());
         CHECK(update(project, options)["status"] == "unchanged");
     }
+    // An object without ears has no line.
+    const std::string ears = ZipReader(project).read("Metadata/brim_ear_points.txt");
+    CHECK((ears.find("object_id=1|") == std::string::npos) == (lonely < 1));
+    CHECK((ears.find("object_id=2|") == std::string::npos) == (lonely < 2));
+    CHECK((ears == "brim_points_format_version=1\n") == (lonely < 1));
 }
 
 TEST_CASE("Paint on a piece follows the policy", "[onslicer][cuts]")

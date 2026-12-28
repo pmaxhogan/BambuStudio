@@ -1330,8 +1330,13 @@ private:
 
             m_raised[o] = heights;
         }
-        if (m_brim_ears)
-            m_zip.replace[real_name("Metadata/brim_ear_points.txt")] = boost::join(m_brim_ears->lines, "\n");
+        if (m_brim_ears) {
+            std::vector<std::string> lines;
+            for (size_t i = 0; i < m_brim_ears->lines.size(); ++i)
+                if (m_brim_ears->without_ears.count(i) == 0)
+                    lines.push_back(m_brim_ears->lines[i]);
+            m_zip.replace[real_name("Metadata/brim_ear_points.txt")] = boost::join(lines, "\n");
+        }
         if (m_cut_information && !m_cut_information->edits.empty())
             m_zip.replace[real_name(CutInformationEntry)] = m_cut_information->edits.apply(m_cut_information->text);
     }
@@ -1839,6 +1844,8 @@ private:
                 kept.insert(kept.end(), values.begin() + long(i), values.begin() + long(i + columns));
             }
             line = start + boost::join(kept, " ");
+            if (kept.empty()) // they were all on connectors that are gone
+                m_brim_ears->without_ears.insert(number);
         }
         m_findings.add("brim-ears", "the brim ears stay at their place, which may not be at the edge of the part any more", object_ref(object(position)));
     }
@@ -2287,6 +2294,7 @@ private:
         std::vector<std::string>                   lines;
         size_t                                     columns = 0;
         std::map<std::string, std::vector<size_t>> of_object; // by the start of the line
+        std::set<size_t>                           without_ears; // lines that go
     };
     struct CutInformation
     {
