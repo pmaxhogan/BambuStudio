@@ -57,6 +57,7 @@ Output slice(GCodeFlavor flavor, bool bbl_printer, const std::string &object_nam
     config.set_key_value("filament_ids", new ConfigOptionStrings({ material }));
     config.set_key_value("filename_format", new ConfigOptionString("{plate_name} {input_filename_base}.gcode"));
     Print print;
+    print.set_plate_origin(Vec3d::Zero()); // the app says for each plate where it begins
     print.set_BBL_Printer(bbl_printer);
     print.set_plate_name(plate_name);
     print.set_status_silent();
