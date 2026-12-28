@@ -32,6 +32,9 @@ bool no_print(wxString &error_message);
 // "Send to Bambu Studio", "Send all to ...", as the settings have it now.
 wxString send_label(bool all_plates);
 
+// Another app for sending: the button of the main window names it, and still does the same.
+void update_send_label();
+
 // The menu next to the print button. `select` gets a MainFrame::PrintSelectType and the text for the button.
 void show_send_menu(wxWindow *parent, wxWindow *button, bool bambu_printer, std::function<void(int, const wxString &)> select);
 
