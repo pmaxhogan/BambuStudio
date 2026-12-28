@@ -212,28 +212,40 @@ std::shared_ptr<const ProjectState> project_state(Model &model)
     return out;
 }
 
-bool restore_project_state(Model &model, const ProjectState *state)
+// `below`: only the files whose name starts with it.
+static bool restore_files(Model &model, const ProjectState &to, const std::string &below)
 {
-    static const ProjectState None;
-    const ProjectState &      to = state ? *state : None;
-    bool                      ok = to.links_known && to.unread.empty();
-    if (!to.known)
-        return false;
-    // First the meshes, so that nothing names one that is not there.
+    bool ok = true;
     for (const auto &[name, bytes] : to.files) {
+        if (!boost::algorithm::starts_with(name, below))
+            continue;
         const fs::path                           path = in_project(model, name);
         const std::shared_ptr<const std::string> now  = read_bytes(path.string());
         if (!now || *now != *bytes)
             ok = write_bytes(path.string(), *bytes) && ok;
     }
     for (const std::string &name : named_by(to.links).value_or(std::set<std::string>()))
-        if (to.files.count(name) == 0 && to.unread.count(name) == 0) {
+        if (to.files.count(name) == 0 && to.unread.count(name) == 0 && boost::algorithm::starts_with(name, below)) {
             // It was not there at that time. The file of another version must not pass for it.
             boost::system::error_code ec;
             fs::remove(in_project(model, name), ec);
             if (ec)
                 ok = false;
         }
+    return ok;
+}
+
+bool restore_kept_meshes(Model &model, const ProjectState *state) { return !state || (state->known && restore_files(model, *state, std::string(LinkSources) + "/")); }
+
+bool restore_project_state(Model &model, const ProjectState *state)
+{
+    static const ProjectState None;
+    const ProjectState &      to = state ? *state : None;
+    if (!to.known)
+        return false;
+    // First the meshes, so that nothing names one that is not there.
+    bool ok = restore_files(model, to, "");
+    ok      = ok && to.links_known && to.unread.empty();
     if (to.record) {
         if (!model.model_info)
             model.model_info = std::make_shared<ModelInfo>();

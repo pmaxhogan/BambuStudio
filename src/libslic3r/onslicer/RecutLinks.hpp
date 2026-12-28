@@ -40,24 +40,35 @@ bool                       write_link_file(Model &model, const std::optional<std
 // have its name. Nothing is decided by it here, the list is only kept: also when a new entry takes the place of the old
 // one, and when "Reload from disk" or "Replace with STL" puts a new volume without a guid in the place of such a part. Make
 // one of these before, after everything that adds or deletes other volumes, and call carry() after it. True when
-// `link_data` changed. `kept`: false when it had to change and could not, see set_link().
+// `link_data` changed. `kept`: false when it had to change and could not, see set_link(). `known`: false when there is link
+// data that cannot be read, so nobody can say whether it had to change.
 class PartsInPlace
 {
 public:
     explicit PartsInPlace(const Model &model);
     bool replaced(const Model &model) const; // is any other volume in one of the places?
-    bool carry(const Model &model, std::string &link_data, bool *kept = nullptr) const;
+    bool carry(const Model &model, std::string &link_data, bool *kept = nullptr, bool *known = nullptr) const;
 
 private:
     struct Place { ObjectID object; size_t index; ObjectID volume; std::string guid; };
     std::vector<Place> m_places;
 };
 
-// For "Reload from disk", which finds a file by its name beside the project. The mesh of a link can be there, too. When
-// `path` is that and one of `parts` does not belong to the link: the name of the linked part, for a question. A part whose
-// link is only known by the name of the file belongs to it.
-std::optional<std::string> linked_part_of_file(const Model &model, const Journal &journal, const std::string &link_data, const std::string &project_file, const std::string &path,
-                                               const std::vector<const ModelVolume *> &parts, const std::string &auxiliaries = {});
+// For "Reload from disk", which finds a file by its name beside the project. The mesh of a link can be there, too.
+struct FileOfParts
+{
+    std::string                      path;
+    std::vector<const ModelVolume *> parts; // that shall get its shape
+};
+struct WhoseFile
+{
+    bool                       known { true }; // false when the link data cannot be read, so nobody can say whose file it is
+    // The file of a link, and one of the parts does not belong to that: the name of the linked part, for a question. A part
+    // whose link is only known by the name of the file belongs to it.
+    std::optional<std::string> linked;
+};
+// For all files of one reload: the links are read once. One for each of `files`.
+std::vector<WhoseFile> whose_files(Model &model, const Journal &journal, const std::string &project_file, const std::vector<FileOfParts> &files);
 
 struct LinkedVolume
 {
@@ -195,7 +206,8 @@ bool                  stores_recipe(const std::vector<LinkPlan> &plans, const Jo
 // Does what the plans say to the model, the recipe and the text of link.json, and returns the results. `changed` gets
 // the objects with a new mesh. The caller brings the objects down to the bed and stores the recipe and the text. The
 // updates before one can have taken its room: then it is Failed, too. `starts` is called for each other one that changes
-// parts, right before it does.
+// parts, right before it does. The text changes once, at the end: after an exception it is as before, but parts, the recipe
+// and kept mesh files may have changed.
 std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &link_data, std::vector<LinkPlan> plans, std::set<ObjectID> &changed, const std::string &auxiliaries = {},
                                     const std::function<void(const LinkPlan &)> &starts = {});
 

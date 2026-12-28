@@ -7,7 +7,9 @@
 
 #include <nlohmann/json.hpp>
 
+#include <optional>
 #include <string>
+#include <utility>
 
 namespace Slic3r { namespace Recut {
 
@@ -39,6 +41,15 @@ inline bool is_within_json_limits(const std::string &text)
 template<class Json = nlohmann::json> Json parse_json(const std::string &text)
 {
     return is_within_json_limits(text) ? Json::parse(text, nullptr, false) : Json(Json::value_t::discarded);
+}
+// The text of a file for `data`: with spaces and line breaks, and without them when it would be too long for parse_json().
+// Nothing when it is too long, or too deep, that way as well.
+template<class Json> std::optional<std::string> json_file_text(const Json &data)
+{
+    for (const int spaces : { 2, -1 })
+        if (std::string text = data.dump(spaces, ' ', false, Json::error_handler_t::replace) + "\n"; is_within_json_limits(text))
+            return std::optional<std::string>(std::move(text));
+    return std::nullopt;
 }
 
 }} // namespace Slic3r::Recut

@@ -1091,7 +1091,7 @@ void shift_volume(ModelVolume &volume, const Vec3d &by)
     volume.set_transformation(volume.get_matrix() * translation_transform(by));
 }
 
-ApplyResult apply_refresh(Model &model, Recipe &recipe, const RefreshPlan &plan, const Options &options)
+ApplyResult apply_refresh(Model &model, Recipe &recipe, const RefreshPlan &plan, const Options &options, const std::function<void()> &starts)
 {
     ApplyResult result;
     auto        fail = [&result](Reason reason) { result.error = reason; return result; };
@@ -1203,6 +1203,8 @@ ApplyResult apply_refresh(Model &model, Recipe &recipe, const RefreshPlan &plan,
         drop.emplace_back(*object, d.volume_id);
     }
 
+    if (starts)
+        starts();
     // Before the matrix of the part next to it changes.
     std::map<const NewBody *, std::string> guids;
     std::map<int, int>                     first_new; // by split

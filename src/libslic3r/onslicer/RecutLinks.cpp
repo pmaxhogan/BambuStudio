@@ -115,6 +115,7 @@ static bool has_too_many_links(const json &data)
 // Nothing for a text that is not of this schema, or that has too many links. `readable`: only the second of them.
 static std::optional<json> parse_links(const std::string &text, bool *readable = nullptr)
 {
+    count_links_read();
     json data = parse_json(text);
     if (!data.is_object() || text_at(data, "schema") != LinkSchema || (data.contains("links") && !data["links"].is_array()))
         return {};
@@ -134,14 +135,21 @@ static bool is_newer_version(const std::string &text)
     const std::string        version = boost::algorithm::starts_with(schema, Name) ? schema.substr(Name.size()) : std::string();
     return !version.empty() && version != "1" && version[0] != '0' && version.find_first_not_of("0123456789") == std::string::npos;
 }
-static std::string dump(const json &data) { return data.dump(2, ' ', false, json::error_handler_t::replace) + "\n"; }
-// Nothing for link data that nobody could read again. It can get longer here also without a new link: another program may
-// write it without spaces.
-static std::optional<std::string> readable_text(const json &data)
+// The shortest text that json_file_text() can write: this one must have room.
+static std::string shortest(const json &data)
 {
-    std::string text = dump(data);
-    return is_within_json_limits(text) ? std::optional<std::string>(std::move(text)) : std::nullopt;
+    std::string text = data.dump(-1, ' ', false, json::error_handler_t::replace) + "\n";
+    count_link_text(text.size());
+    return text;
 }
+static std::optional<std::string> file_text(const json &data)
+{
+    std::optional<std::string> text = json_file_text(data);
+    count_link_text(text ? text->size() : 0);
+    return text;
+}
+// The same with only one link in it. Whatever is around an entry, it adds as many bytes and levels as here.
+static std::string shortest_of(const json &entry) { return shortest(json { { "links", json::array({ entry }) } }); }
 
 static const json *entry_of(const json &data, const std::string &link)
 {
@@ -205,11 +213,13 @@ bool PartsInPlace::replaced(const Model &model) const
     });
 }
 
-bool PartsInPlace::carry(const Model &model, std::string &link_data, bool *kept) const
+bool PartsInPlace::carry(const Model &model, std::string &link_data, bool *kept, bool *known) const
 {
     if (kept)
         *kept = true;
     std::optional<json> data = parse_links(link_data);
+    if (known)
+        *known = data || link_data.empty();
     if (!data || !data->contains("links"))
         return false;
     bool changed = false;
@@ -218,8 +228,8 @@ bool PartsInPlace::carry(const Model &model, std::string &link_data, bool *kept)
             if (object->id() != place.object || place.index >= object->volumes.size())
                 continue;
             const ModelVolume &now   = *by_type(*object)[place.index];
-            auto               known = [&now](const Place &p) { return p.volume == now.id(); };
-            if (std::any_of(m_places.begin(), m_places.end(), known) || iequals(now.part_guid(), place.guid))
+            auto               was_there = [&now](const Place &p) { return p.volume == now.id(); };
+            if (std::any_of(m_places.begin(), m_places.end(), was_there) || iequals(now.part_guid(), place.guid))
                 continue;
             for (json &entry : (*data)["links"])
                 if (is_not_this(entry, place.guid))
@@ -227,7 +237,7 @@ bool PartsInPlace::carry(const Model &model, std::string &link_data, bool *kept)
         }
     if (!changed)
         return false;
-    std::optional<std::string> text = readable_text(*data);
+    std::optional<std::string> text = file_text(*data);
     if (kept)
         *kept = text.has_value();
     if (text)
@@ -647,10 +657,10 @@ static bool store_source(const Source &source)
 // again.
 static std::optional<std::string> store_entry(const json &data, json &entry, const Source &source)
 {
-    std::optional<std::string> text = readable_text(data);
+    std::optional<std::string> text = file_text(data);
     if (text && !store_source(source)) {
         object_at(entry, "applied")["src_entry"] = nullptr;
-        text = readable_text(data); // shorter
+        text = file_text(data); // shorter
     }
     return text;
 }
@@ -952,30 +962,78 @@ static std::string name_of(const ModelVolume &v)
     return std::count_if(object.volumes.begin(), object.volumes.end(), [](const ModelVolume *w) { return is_solid(*w); }) == 1 ? object.name : v.name;
 }
 
-std::optional<std::string> linked_part_of_file(const Model &model, const Journal &journal, const std::string &link_data, const std::string &project_file, const std::string &path,
-                                               const std::vector<const ModelVolume *> &parts, const std::string &auxiliaries)
+// The links that have the name of a file. The parts are looked at once, and only when there is such a link.
+class FileOwners
 {
-    if (!is_beside(project_file, path))
-        return {};
-    const std::optional<json> data = parse_links(link_data);
-    const std::string         file = fs::path(path).filename().string();
-    // Asked for each file of a reload. The tables below look at all parts.
-    if (!data || std::none_of(child(*data, "links").begin(), child(*data, "links").end(), [&file](const json &entry) { return iequals(text_at(entry, "mesh_file"), file); }))
-        return {};
-    const LinksBy     links(*data);
-    Shapes            shapes;
-    const PartsBy     parts_by(model, journal, shapes);
-    for (const json &entry : child(*data, "links")) {
-        if (!iequals(text_at(entry, "mesh_file"), file))
-            continue;
-        const std::vector<LinkedVolume> found = find_entry(model, parts_by, links, entry, auxiliaries, shapes, true).volumes;
-        auto                            at    = [&model](const LinkedVolume &l) -> const ModelVolume * { return model.objects[l.object]->volumes[l.volume]; };
-        if (std::all_of(parts.begin(), parts.end(), [&](const ModelVolume *v) { return std::any_of(found.begin(), found.end(), [&](const LinkedVolume &l) { return at(l) == v; }); }))
-            continue;
-        const auto linked = std::find_if(found.begin(), found.end(), [&](const LinkedVolume &l) { return std::count(parts.begin(), parts.end(), at(l)) == 0; });
-        return linked == found.end() ? file : name_of(*at(*linked));
+public:
+    // `data` must live as long as this.
+    FileOwners(const Model &model, const Journal &journal, const json &data, const std::string &auxiliaries) : m_model(model), m_journal(journal), m_data(data), m_auxiliaries(auxiliaries)
+    {
+        for (const json &entry : child(data, "links"))
+            m_entries.emplace(boost::algorithm::to_upper_copy(text_at(entry, "mesh_file")), &entry);
     }
-    return {};
+    std::optional<std::string> linked_part(const std::string &path, const std::vector<const ModelVolume *> &parts)
+    {
+        const std::string file        = fs::path(path).filename().string();
+        const auto        at          = [this](const LinkedVolume &l) -> const ModelVolume * { return m_model.objects[l.object]->volumes[l.volume]; };
+        auto [it, end]                = m_entries.equal_range(boost::algorithm::to_upper_copy(file));
+        for (; it != end; ++it) {
+            const std::vector<LinkedVolume> &found = parts_of(*it->second);
+            if (std::all_of(parts.begin(), parts.end(), [&](const ModelVolume *v) { return std::any_of(found.begin(), found.end(), [&](const LinkedVolume &l) { return at(l) == v; }); }))
+                continue;
+            const auto linked = std::find_if(found.begin(), found.end(), [&](const LinkedVolume &l) { return std::count(parts.begin(), parts.end(), at(l)) == 0; });
+            return linked == found.end() ? file : name_of(*at(*linked));
+        }
+        return {};
+    }
+
+private:
+    const std::vector<LinkedVolume> &parts_of(const json &entry)
+    {
+        const auto known = m_found.find(&entry);
+        if (known != m_found.end())
+            return known->second;
+        if (!m_links) {
+            m_links.emplace(m_data);
+            m_parts.emplace(m_model, m_journal, m_shapes);
+        }
+        return m_found[&entry] = find_entry(m_model, *m_parts, *m_links, entry, m_auxiliaries, m_shapes, true).volumes;
+    }
+
+    const Model &                                      m_model;
+    const Journal &                                    m_journal;
+    const json &                                       m_data;
+    const std::string                                  m_auxiliaries;
+    std::multimap<std::string, const json *>           m_entries; // by the name of the file in capitals
+    Shapes                                             m_shapes;
+    std::optional<LinksBy>                             m_links;
+    std::optional<PartsBy>                             m_parts;
+    std::map<const json *, std::vector<LinkedVolume>>  m_found;
+};
+
+std::vector<WhoseFile> whose_files(Model &model, const Journal &journal, const std::string &project_file, const std::vector<FileOfParts> &files)
+{
+    std::vector<WhoseFile> out(files.size());
+    // A link never names a project. The user knows a file that is not beside the project.
+    const auto in_doubt = [&project_file](const FileOfParts &f) { return !f.parts.empty() && !source_name(f.path).empty() && is_beside(project_file, f.path); };
+    if (std::none_of(files.begin(), files.end(), in_doubt))
+        return out;
+    bool                      known     = true;
+    const std::string         link_data = read_link_file(model, &known).value_or("");
+    const std::optional<json> data      = known && !link_data.empty() ? parse_links(link_data) : std::nullopt;
+    known                               = known && (data || link_data.empty());
+    if (known && !data)
+        return out;
+    std::optional<FileOwners> owners;
+    if (known)
+        owners.emplace(model, journal, *data, model.get_auxiliary_file_temp_path());
+    for (size_t i = 0; i < files.size(); ++i)
+        if (in_doubt(files[i])) {
+            out[i].known = known;
+            if (known)
+                out[i].linked = owners->linked_part(files[i].path, files[i].parts);
+        }
+    return out;
 }
 
 // The name in the recipe: another file of the same name gets a number.
@@ -1024,9 +1082,8 @@ struct Doubt { bool moved { false }, unsure { false }; };
 // what is written there. All texts here can have any length, and JSON makes up to six bytes of one.
 static std::optional<long long> growth(const Model &model, const json &entry, const LinkPlan &plan, const std::vector<LinkedVolume> &volumes)
 {
-    const auto text  = [](const json &one) { return dump(json { { "links", json::array({ one }) } }); };
     const json fresh = plan.update.entry.empty() ? entry : parse_json(plan.update.entry);
-    if (!is_within_json_limits(text(fresh)))
+    if (!is_within_json_limits(shortest_of(fresh)))
         return {};
     size_t out = 4096 + 6 * text_at(entry, "id").size(); // set_applied() and note_source()
     for (const LinkedVolume &at : volumes) {         // bind_entry()
@@ -1036,8 +1093,8 @@ static std::optional<long long> growth(const Model &model, const json &entry, co
     for (const NewBody &body : plan.refresh.new_bodies)
         out += 512 + 6 * body.name.size();
     if (!plan.update.entry.empty())
-        out += text(json { { "bind", child(entry, "bind") } }).size(); // keep_binding()
-    return (long long) (out + text(fresh).size()) - (long long) text(entry).size();
+        out += shortest_of(json { { "bind", child(entry, "bind") } }).size(); // keep_binding()
+    return (long long) (out + shortest_of(fresh).size()) - (long long) shortest_of(entry).size();
 }
 // Whether the link data, which has `size` bytes now, may have no room for an update. Then the plan is Failed.
 static bool is_without_room(LinkPlan &plan, size_t size)
@@ -1166,6 +1223,7 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
         if (plan.update.body_is_same)
             plan.options.levels[Reason::BodyReplaced] = Level::Warn;
         plan.refresh            = plan_refresh(model, recipe, plan.files, plan.options);
+        plan.grows              = growth(model, *entry, plan, found.volumes);
         const bool undecided    = std::any_of(plan.refresh.findings.begin(), plan.refresh.findings.end(), [](const Finding &f) { return f.reason == Reason::InferredAmbiguous && f.level == Level::Ask; });
         if (undecided && answers.unsure != WhenUnsure::Ask) {
             std::string message = "The part was left as it is.";
@@ -1235,6 +1293,7 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
                         r.warnings.push_back(name_of(*v) + ": It has the shape of a part of the old " + mesh_file + ", but another name, so it was not updated.");
     }
 
+    plan.grows = growth(model, *entry, plan, found.volumes);
     if (doubt.moved) {
         char by[100];
         std::snprintf(by, sizeof(by), "The part seems to have moved by %.2f mm in its CAD file.", moved);
@@ -1255,7 +1314,6 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
     }
     if (another)
         r.warnings.push_back("Another part named " + mesh_file + (found.compared ? " has a different shape and was not updated." : " was not updated, because nothing tells whether it is the same part."));
-    plan.grows = growth(model, *entry, plan, found.volumes);
     if (plan.swaps.empty() && !plan.has_refresh)
         return end(LinkStatus::Unchanged, "The part is up to date.");
     if (plan.has_refresh)
@@ -1275,6 +1333,7 @@ std::vector<LinkPlan> plan_links(const Model &model, const Recipe &given, const 
     const std::optional<json> data = parse_links(link_data);
     std::vector<LinkPlan>     out;
     std::set<std::string>     seen;
+    std::optional<size_t>     size; // of the link data
     bool                      moved = false, unsure = false;
     for (const LinkUpdate &update : updates) {
         LinkPlan plan;
@@ -1293,6 +1352,13 @@ std::vector<LinkPlan> plan_links(const Model &model, const Recipe &given, const 
         else {
             plan.mesh = std::move(*mesh);
             plan_link(plan, model, recipe, *data, answers, auxiliaries, doubt);
+            // Before anybody is asked a question about it. The app asks about these two that were left, too.
+            const LinkResult &r = plan.result;
+            if (r.status == LinkStatus::Updated || r.status == LinkStatus::NeedsDecision || (r.status == LinkStatus::Declined && (r.code == CutReadingUndecided || r.code == BodyUndecided))) {
+                if (!size)
+                    size = shortest(*data).size();
+                is_without_room(plan, *size);
+            }
         }
         moved |= plan.result.decision == "moved";
         unsure |= plan.result.decision == "unsure";
@@ -1315,12 +1381,6 @@ std::vector<LinkPlan> plan_links(const Model &model, const Recipe &given, const 
             plan.swaps.clear();
             plan.has_refresh = false;
         }
-    else if (changes_model(out)) {
-        const size_t size = dump(*data).size();
-        for (LinkPlan &plan : out)
-            if (plan.result.status == LinkStatus::Updated)
-                is_without_room(plan, size);
-    }
     return out;
 }
 
@@ -1369,18 +1429,24 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
 {
     std::vector<LinkResult> out;
     std::optional<json>     data = parse_links(link_data);
-    size_t                  size = data ? dump(*data).size() : 0; // as it is written, with the updates so far
+    size_t                  size = data ? shortest(*data).size() : 0; // with the updates so far
+    bool                    noted = false;
     for (LinkPlan &plan : plans) {
         LinkResult &r = plan.result;
         if (r.status == LinkStatus::Updated && !is_without_room(plan, size)) {
-            bool ok = true;
+            // An update before this one can have changed one of the parts, when two links have the same.
+            bool ok = std::all_of(plan.swaps.begin(), plan.swaps.end(), [&model](const PartSwap &swap) { return find_volume(model, swap) != nullptr; });
             if (plan.has_refresh && state_of(recipe.journal) != plan.refresh.journal) // another link of this call was updated
                 plan.refresh = plan_refresh(model, recipe, plan.files, plan.options);
-            if (starts)
-                starts(plan);
+            const auto start = [&starts, &plan] {
+                if (starts)
+                    starts(plan);
+            };
             // The pieces first: only they can still fail, and then the link stays as it is.
-            if (plan.has_refresh) {
-                const ApplyResult done = apply_refresh(model, recipe, plan.refresh, plan.options);
+            if (ok && !plan.has_refresh)
+                start();
+            else if (ok) {
+                const ApplyResult done = apply_refresh(model, recipe, plan.refresh, plan.options, start);
                 if ((ok = done.ok))
                     for (const auto &[object, volume] : done.changed)
                         changed.insert(model.objects[object]->id());
@@ -1415,17 +1481,30 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
                     set_applied(entry, used_bounding_box(plan.mesh).center(), fresh);
                     const Source source = note_source(entry, auxiliaries, plan.update.file);
                     bind_entry(entry, model, recipe.journal, volumes);
-                    if (std::optional<std::string> stored = store_entry(*data, entry, source)) {
-                        link_data = std::move(*stored);
-                        size      = link_data.size();
+                    // Counted with this entry alone: the whole text can be long, and there can be thousands of updates.
+                    const size_t      others = size - shortest_of(before).size();
+                    const std::string text   = shortest_of(entry);
+                    if (is_within_json_limits(text) && others + text.size() <= MaxJsonBytes) {
+                        if (!store_source(source))
+                            object_at(entry, "applied")["src_entry"] = nullptr; // shorter
+                        size  = others + shortest_of(entry).size();
+                        noted = true;
                     } else {
                         // The link stays as it was, together with its mesh file, so the next look finds the same new mesh.
                         entry = before;
-                        r.warnings.push_back("This update was not noted in the project. With it, the app could no longer read the link data of this project.");
+                        // A warning in both cases: the page does not show the message of a part that is up to date.
+                        r.warnings.push_back(r.status == LinkStatus::Updated ? "This update was not noted in the project. With it, the app could no longer read the link data of this project." :
+                                                                               "The part already has the shape of the new version, but that version was not noted in the project. With it, the app could no longer read the link data of this project.");
                     }
                     break;
                 }
         out.push_back(r);
+    }
+    if (noted) {
+        std::optional<std::string> text = file_text(*data);
+        if (!text)
+            throw std::runtime_error("The link data is longer than it was counted.");
+        link_data = std::move(*text);
     }
     return out;
 }

@@ -11,6 +11,7 @@
 #include <boost/filesystem.hpp>
 #include <boost/nowide/fstream.hpp>
 
+#include <algorithm>
 #include <sstream>
 
 using namespace RecutTest;
@@ -201,6 +202,33 @@ TEST_CASE("The limits of JSON hold for a text that closes more than it opened", 
     CHECK_FALSE(passes("}"));
     CHECK_FALSE(passes("{}" + std::string(1000, ']') + deep));
     CHECK_FALSE(passes("[]" + std::string(1000, '}') + "{}"));
+}
+
+TEST_CASE("The text of a JSON file is always one that can be read again", "[untrusted][json]")
+{
+    using nlohmann::json;
+    CHECK(CR::json_file_text(json { { "a", 1 } }) == "{\n  \"a\": 1\n}\n");
+    CHECK(CR::json_file_text(nlohmann::ordered_json::parse("{\"b\":1,\"a\":2}")) == "{\n  \"b\": 1,\n  \"a\": 2\n}\n");
+    const auto bad = CR::json_file_text(json { { "a", "\xff" } }); // no UTF-8
+    REQUIRE(bad);
+    CHECK(CR::parse_json(*bad)["a"] == "\xEF\xBF\xBD");
+    // [0,0,0] and its line end: two bytes for each number and one more, or five and four more with spaces.
+    const auto zeros = [](size_t count) { return CR::json_file_text(json(std::vector<int>(count, 0))); };
+    const size_t with = (CR::MaxJsonBytes - 3) / 5, without = (CR::MaxJsonBytes - 2) / 2;
+    const std::optional<std::string> spaces = zeros(with), none = zeros(with + 1), last = zeros(without);
+    REQUIRE(spaces);
+    REQUIRE(none);
+    REQUIRE(last);
+    CHECK(spaces->size() > none->size());
+    CHECK(std::count(none->begin(), none->end(), '\n') == 1);
+    CHECK(CR::is_within_json_limits(*spaces));
+    CHECK(CR::is_within_json_limits(*last));
+    CHECK_FALSE(zeros(without + 1));
+    json deep = 1;
+    for (int i = 0; i < CR::MaxJsonDepth; ++i)
+        deep = json::array({ deep });
+    CHECK(CR::json_file_text(deep));
+    CHECK_FALSE(CR::json_file_text(json::array({ deep })));
 }
 
 TEST_CASE("JSON that is nested without end is refused", "[untrusted][json]")

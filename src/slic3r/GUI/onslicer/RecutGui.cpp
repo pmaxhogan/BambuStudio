@@ -186,30 +186,67 @@ std::optional<size_t> ask_reading(Plater &plater, const Recut::ReadingChoice &ch
     return window_loop([&] { return dialog.ShowModal(); }) == wxID_OK && dialog.GetSelection() >= 0 ? std::optional<size_t>(choice.readings[dialog.GetSelection()].first) : std::nullopt;
 }
 
-// A file beside the project can be the mesh of a linked part, while `parts` are others whose file had the same name. Then
-// the user is asked. False: not this file.
-bool may_take(Plater &plater, const Recut::Journal &journal, const std::string &path, const std::vector<const ModelVolume *> &parts)
+// The name that the list of objects shows for a part.
+std::string shown_name(const ModelVolume &part) { return part.get_object()->volumes.size() == 1 ? part.get_object()->name : part.name; }
+
+// For a question about many of them.
+wxString first_names(const std::set<std::string> &names)
 {
-    Model &                          model = plater.model();
-    const std::optional<std::string> other = parts.empty() ? std::nullopt : Recut::linked_part_of_file(model, journal, Recut::read_link_file(model).value_or(""), project_file(plater), path, parts,
-                                                                                                       model.get_auxiliary_file_temp_path());
-    if (!other)
-        return true;
-    std::set<std::string> each;
-    for (const ModelVolume *part : parts)
-        each.insert(part->get_object()->volumes.size() == 1 ? part->get_object()->name : part->name);
-    const std::string names = boost::algorithm::join(each, ", ");
-    const wxString text = format_wxstr(_L("The file %1% beside the project is the shape of the linked part \"%2%\". It has the same name as the file of \"%3%\", which is not linked to it."),
-                                       boost::filesystem::path(path).filename().string(), *other, names);
-    MessageDialog dialog(&plater, text + "\n\n" + format_wxstr(_L("Give \"%1%\" the shape of this file?"), names), _L("Reload parts"), wxYES_NO | wxNO_DEFAULT | wxICON_WARNING);
-    return is_yes(dialog);
+    constexpr size_t               Most = 10;
+    const std::vector<std::string> first(names.begin(), std::next(names.begin(), std::min(Most, names.size())));
+    const wxString                 text = from_u8(boost::algorithm::join(first, ", "));
+    return names.size() > Most ? format_wxstr(_L("%1% and %2% more"), text, names.size() - Most) : text;
+}
+
+// A file beside the project can be the mesh of a linked part, while the parts that shall get its shape are others whose file
+// had the same name. Then the user is asked, and once for all of them when the links cannot be read. Returns the parts that
+// shall not get the shape of their file.
+std::vector<const ModelVolume *> not_from_file(Plater &plater, const Recut::Journal &journal, const std::vector<Recut::FileOfParts> &files)
+{
+    const auto may_take = [&plater](const wxString &text, const wxString &question) {
+        MessageDialog dialog(&plater, text + "\n\n" + question, _L("Reload parts"), wxYES_NO | wxNO_DEFAULT | wxICON_WARNING);
+        return is_yes(dialog);
+    };
+    const auto shown = [](const std::vector<const ModelVolume *> &parts) {
+        std::set<std::string> names;
+        for (const ModelVolume *part : parts)
+            names.insert(shown_name(*part));
+        return first_names(names);
+    };
+    const std::vector<Recut::WhoseFile> whose = Recut::whose_files(plater.model(), journal, project_file(plater), files);
+    std::vector<const ModelVolume *>    out, open;
+    std::set<std::string>               open_files;
+    for (size_t i = 0; i < files.size(); ++i) {
+        const std::vector<const ModelVolume *> &parts = files[i].parts;
+        const std::string                       file  = boost::filesystem::path(files[i].path).filename().string();
+        if (!whose[i].known) {
+            open.insert(open.end(), parts.begin(), parts.end());
+            open_files.insert(file);
+        } else if (whose[i].linked) {
+            const wxString names = shown(parts);
+            if (!may_take(format_wxstr(_L("The file %1% beside the project is the shape of the linked part \"%2%\". It has the same name as the file of \"%3%\", which is not linked to it."), file, *whose[i].linked, names),
+                          format_wxstr(_L("Give \"%1%\" the shape of this file?"), names)))
+                out.insert(out.end(), parts.begin(), parts.end());
+        }
+    }
+    if (open.empty())
+        return out;
+    const wxString names = shown(open);
+    const bool     yes   = open_files.size() == 1 ?
+                               may_take(format_wxstr(_L("The link data of this project cannot be read. The file %1% beside the project may be the shape of a linked part, and not of \"%2%\"."), *open_files.begin(), names),
+                                        format_wxstr(_L("Give \"%1%\" the shape of this file?"), names)) :
+                               may_take(format_wxstr(_L("The link data of this project cannot be read. The files beside the project may be the shapes of linked parts, and not of these parts: %1%."), names),
+                                        _L("Give these parts the shapes of these files?"));
+    if (!yes)
+        out.insert(out.end(), open.begin(), open.end());
+    return out;
 }
 
 // The file behind some solids. Its path is empty when the user gives up.
 Recut::SourcePath find_source(Plater &plater, const Recut::Journal &journal, const std::string &name, const std::vector<int> &solids, const std::vector<const ModelVolume *> &parts)
 {
     const std::string project = project_file(plater);
-    if (Recut::SourcePath found = Recut::find_source_file(path_memory(), project, journal, name, solids); !found.path.empty() && may_take(plater, journal, found.path, parts))
+    if (Recut::SourcePath found = Recut::find_source_file(path_memory(), project, journal, name, solids); !found.path.empty() && not_from_file(plater, journal, { { found.path, parts } }).empty())
         return found;
     const std::string file = Recut::file_name_of(journal, name);
     const PickerIsOpen guard; // no link update or other project meanwhile
@@ -341,9 +378,10 @@ bool apply(Plater &plater, Recut::Recipe &recipe, const Recut::RefreshPlan &plan
 {
     Model &     model = plater.model();
     SceneUpdate scene(plater);
-    begin(plater, step);
-    scene.drop_connectors(plan);
-    const Recut::ApplyResult result = Recut::apply_refresh(model, recipe, plan, options);
+    const Recut::ApplyResult result = Recut::apply_refresh(model, recipe, plan, options, [&] {
+        begin(plater, step);
+        scene.drop_connectors(plan);
+    });
     if (!result.ok) {
         BOOST_LOG_TRIVIAL(error) << "recut: refresh failed: " << (result.error ? Recut::to_string(*result.error) : "unknown");
         return false;
@@ -398,8 +436,11 @@ template<class Record> static void record_step(Plater &plater, const char *what,
     Model &       model = plater.model();
     Recut::Recipe recipe;
     if (Recut::load_recipe(model, recipe) == Recut::LoadStatus::Unreadable) {
-        BOOST_LOG_TRIVIAL(warning) << "recut: the project holds cuts of another version, this " << what << " is not recorded";
-        tell_not_recorded(plater, Recut::cannot_reload(_u8L("the record of cuts in this project is from a newer version of the program.")));
+        BOOST_LOG_TRIVIAL(warning) << "recut: the record of the project cannot be read, this " << what << " is not recorded";
+        tell_not_recorded(plater, Recut::cannot_reload(Recut::has_newer_record(model) ?
+                                                           _u8L("the cuts and splits in this project were recorded by a newer version of the app. Update the app before you cut or split parts here.") :
+                                                           _u8L("the record of cuts and splits in this project cannot be read.")));
+        Recut::keep_origin(before, pieces); // so that "Reload from disk" can say it again
         return;
     }
     ensure_id(recipe.journal);
@@ -615,10 +656,23 @@ static bool reload_pieces(Plater &plater, const Selection &selection, std::vecto
         return false;
     std::optional<Origin> origin;
     close_tools(plater);
-    Recut::Recipe recipe;
-    if (Recut::load_recipe(model, recipe) == Recut::LoadStatus::Unreadable)
-        return false;
     const std::vector<const ModelVolume *> selected = selected_volumes(model, selection);
+    Recut::Recipe recipe;
+    if (Recut::load_recipe(model, recipe) == Recut::LoadStatus::Unreadable) {
+        // The file that such a part names is the project itself. The normal reload would take what stands there in the place
+        // that the part once had, and that can be another part by now.
+        std::string names;
+        for (const ModelVolume *volume : selected)
+            if (Recut::lacks_file(*volume)) {
+                pieces.push_back(volume);
+                names += (names.empty() ? "" : ", ") + shown_name(*volume);
+            }
+        if (!pieces.empty())
+            notify(plater, names + ": " + (Recut::has_newer_record(model) ?
+                                               _u8L("Not reloaded, because the cuts and splits in this project were recorded by a newer version of the app. Update the app, then try again.") :
+                                               _u8L("Not reloaded, because the record of cuts and splits in this project cannot be read. To change such a part, delete it, add the new file and cut or split it again.")), true);
+        return false;
+    }
     const Recut::PiecesFound               found    = Recut::find_pieces(recipe.journal, selected);
 
     pieces = found.volumes;
@@ -792,9 +846,10 @@ PartsReplaced::~PartsReplaced()
         std::string links, error;
         if (!m_linked || !Recut::read_links(model, links, error))
             return;
-        if (m_linked->carry(model, links, &kept))
+        bool readable = false;
+        if (m_linked->carry(model, links, &kept, &readable))
             store_links(m_plater, links);
-        known = true;
+        known = readable;
     });
     if (!known)
         guarded("the message about the links of replaced parts", [&] {
@@ -837,12 +892,13 @@ void Reload::start(Plater &plater, const Selection &selection)
         return;
     // The parts in one piece. The user is asked before anything is hidden.
     const std::vector<const ModelVolume *> selected = selected_volumes(m_model, selection);
-    std::vector<const ModelVolume *>       others;
+    std::vector<Recut::FileOfParts>        files;
     const Recut::Journal *                 journal = journal_of(m_model);
     for (const ModelVolume *volume : selected)
         if (std::count(pieces.begin(), pieces.end(), volume) == 0 && !volume->source.is_from_builtin_objects)
-            if (const std::string path = file_of_reload(*volume); !path.empty() && !may_take(plater, journal ? *journal : Recut::Journal(), path, { volume }))
-                others.push_back(volume);
+            if (const std::string path = file_of_reload(*volume); !path.empty())
+                files.push_back({ path, { volume } });
+    const std::vector<const ModelVolume *> others = not_from_file(plater, journal ? *journal : Recut::Journal(), files);
     if (pieces.empty() && others.empty())
         return;
     // The normal reload picks volumes by their input file. A piece has none after the cut, but gets the name of the
@@ -866,7 +922,7 @@ void Reload::start(Plater &plater, const Selection &selection)
             continue;
         }
         std::string &names = other ? kept : missing;
-        names += (names.empty() ? "" : ", ") + part->name;
+        names += (names.empty() ? "" : ", ") + shown_name(*part);
         for (ModelVolume *volume : part->get_object()->volumes)
             if (volume == part) {
                 m_hidden.emplace_back(volume, volume->source.input_file);
@@ -919,7 +975,9 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
         Model &                     model = plater.model();
         Recut::Recipe               recipe;
         if (Recut::load_recipe(model, recipe) == Recut::LoadStatus::Unreadable)
-            return all_failed("The cuts in this project were recorded by another version of the app.");
+            return all_failed(Recut::has_newer_record(model) ?
+                                  "The cuts and splits in this project were recorded by a newer version of the app. No part was updated. Update the app, then try again." :
+                                  "The record of cuts and splits in this project cannot be read. No part was updated.");
         std::string                  before, unreadable;
         if (!Recut::read_links(model, before, unreadable))
             return all_failed(unreadable + " No part was updated.");
@@ -989,6 +1047,13 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
         if (!stores || begun)
             ids.keep(); // from here on the parts can be others, and an id that no record knows does no harm
         std::set<ObjectID> changed;
+        const auto         kept = Recut::project_state(model);
+        TakeBack           meshes("putting back the meshes of the links", [&model, &kept] {
+            if (!Recut::restore_kept_meshes(model, kept.get()))
+                BOOST_LOG_TRIVIAL(error) << "onslicer: not all meshes of the links could be put back";
+        });
+        if (begun)
+            meshes.keep(); // the changed parts were made from the new ones, and Undo takes back both
         results = Recut::apply_links(model, recipe, links, std::move(plans), changed, model.get_auxiliary_file_temp_path(), [&](const Recut::LinkPlan &plan) {
             if (!plan.has_refresh)
                 return;
@@ -1005,8 +1070,12 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
                     if (recipe.journal.solids[i].file == source)
                         Recut::remember_path(path_memory(), recipe.journal, { i }, path);
         }
-        if (links != before) {
-            if (!Recut::write_link_file(model, links))
+        if (links == before)
+            meshes.keep();
+        else {
+            if (Recut::write_link_file(model, links))
+                meshes.keep();
+            else
                 notify(plater, _u8L("The links of the parts could not be stored in the project."), true);
             plater.set_plater_dirty(true);
         }

@@ -297,6 +297,9 @@ struct SaveResult
 SaveResult save_recipe(Model &model, const Recipe &recipe);
 enum class LoadStatus { NoRecipe, Loaded, SolidsMissing, Unreadable }; // after Unreadable, do not save over it
 LoadStatus load_recipe(Model &model, Recipe &out);
+// After Unreadable: a newer version of the app wrote the record. Else it is damaged. The second one is for its text alone.
+bool       has_newer_record(const Model &model);
+bool       has_newer_record(const std::string &record);
 
 // ---- Recording -----------------------------------------------------------------------------
 
@@ -559,7 +562,8 @@ std::string describe(const Reading &reading);                  // "cut at x = 18
 // All pieces or none: when it fails, model and recipe are as before. Changes in a volume: mesh, matrix, paint,
 // source.mesh_offset, part guid when it had another one, ObjectID, convex hull. The volumes in RefreshPlan::dropped
 // are removed, those for RefreshPlan::new_bodies added. Objects, instances, all other volumes and their order stay as they are.
-ApplyResult apply_refresh(Model &model, Recipe &recipe, const RefreshPlan &plan, const Options &options = {});
+// `starts` is called right before the first change, when nothing can refuse the plan any more.
+ApplyResult apply_refresh(Model &model, Recipe &recipe, const RefreshPlan &plan, const Options &options = {}, const std::function<void()> &starts = {});
 
 }} // namespace Slic3r::Recut
 
