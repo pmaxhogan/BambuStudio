@@ -730,9 +730,12 @@ TEST_CASE("A version that the helper took back stays for a minute, too", "[updat
     write_file(state / "result.txt", "updated\n");
     CHECK(report_started(app, build_number()).empty());
     CHECK(read_file(tried) == old);
-    write_file(state / "result.txt", "failed: a reason\n");
-    CHECK(report_started(app, build_number()) == "a reason");
-    CHECK(read_file(tried).rfind("begun ", 0) == 0);
+    // The new version has ended before the helper writes this. The second one was cut off.
+    const bool whole = GENERATE(true, false);
+    write_file(state / "result.txt", whole ? "failed: a reason\n" : "fail");
+    CHECK(report_started(app, build_number()) == (whole ? "a reason" : ""));
+    CHECK(read_file(tried).rfind("ended ", 0) == 0);
+    CHECK(read_file(tried) != old);
     // The user tries again at once, and stops while it waits.
     CHECK_FALSE(prepare_update({ nobody + "m.json", nobody, true }, { build_number() + 1, "1", "t", "", "", "", nobody + "p.zip", 1, "" }, app, [&](uint64_t, uint64_t) { return ++asked < 3; }, error));
     CHECK(asked == 3);

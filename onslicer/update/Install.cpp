@@ -790,7 +790,7 @@ std::string report_started(const fs::path &installed, int own_build, bool *said)
     const std::string word   = "failed: ";
     const bool        failed = result.rfind(word, 0) == 0;
     // The helper ran a moment ago, and perhaps the new version, which it took back. So their files stay for the minute, too.
-    if (failed) write_mark(state, "begun");
+    if (result != "updated") write_mark(state, runs_in(state) ? "begun" : "ended");
     // Taken, so that it is told once.
     fs::remove(state / RESULT_FILE, ec);
     return failed ? result.substr(word.size()) : std::string();
