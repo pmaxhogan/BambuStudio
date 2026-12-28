@@ -114,13 +114,13 @@ class Case(unittest.TestCase):
             package.writestr("Onslicer/onslicer-updater.exe", updater)
         return dist
 
-    def run_script(self, *command, **env):
+    def run_script(self, *command, python=False, **env):
         with open(self.state_file, "w") as file:
             json.dump(self.state, file)
         for name in ("GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY"):
             open(self.env[name], "w").close()
         # GitHub's runner ignores SIGPIPE too: a write into a closed pipe is an error message there.
-        run = subprocess.run(["bash", "onslicer/ci/" + command[0], *command[1:]], cwd=self.work, env={**self.env, **env},
+        run = subprocess.run(["python3" if python else "bash", "onslicer/ci/" + command[0], *command[1:]], cwd=self.work, env={**self.env, **env},
                              text=True, capture_output=True, restore_signals=False)
         with open(self.state_file) as file:
             self.state = json.load(file)
@@ -439,6 +439,30 @@ class NamesAndPictures(Case):
                     self.assertIn(f"bad.{end}: cannot be read", self.output)
                     self.assertIn("not 'Onslicer'", self.output)
                     self.assertNotIn("Traceback", self.output)
+
+    def test_a_damaged_program_does_not_hide_a_picture(self):
+        self.commit({"version.inc": f'set(SLIC3R_VERSION "{OLD}")\n', "onslicer/shell/identity.cmake": "x\n", "onslicer/update/app.cmake": "x\n"}, "base")
+        with open(os.path.join(CI, "../../resources/images/BambuStudio.ico"), "rb") as file:
+            mark = file.read()
+        for system, damaged in ("macos", "Info.plist"), ("windows", "onslicer.exe"):
+            with self.subTest(system):
+                dist = self.packages(OLD, 5)
+                (path,) = [os.path.join(dist, name) for name in os.listdir(dist) if system in name]
+                with zipfile.ZipFile(path, "a") as package:
+                    package.writestr(package.namelist()[0].split("/")[0] + "/resources/images/mark.ico", mark)
+                    (entry,) = [e for e in package.infolist() if e.filename.endswith("/" + damaged)]
+                    at = entry.header_offset + 30 + len(entry.filename) + len(entry.extra)
+                with open(path, "r+b") as file:  # one byte in the middle of its data
+                    file.seek(at + entry.compress_size // 2)
+                    byte = file.read(1)[0]
+                    file.seek(-1, os.SEEK_CUR)
+                    file.write(bytes([byte ^ 255]))
+                for what in "identity", "openssl":
+                    self.assertEqual(self.run_script("check-package.py", what, path, python=True), 1, self.output)
+                    self.assertRegex(self.output, re.escape(damaged) + ": cannot be read")
+                    self.assertNotIn("Traceback", self.output)
+                    if what == "identity":
+                        self.assertIn("mark.ico: shows the official app's mark", self.output)
 
 
 class NeedsBuild(unittest.TestCase):
