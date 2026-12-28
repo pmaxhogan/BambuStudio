@@ -22,6 +22,10 @@ static std::atomic<size_t> s_looks { 0 };
 void   count_look() { ++s_looks; }
 size_t looked_at() { return s_looks; }
 
+static std::atomic<size_t> s_links_read { 0 };
+void   count_links_read() { ++s_links_read; }
+size_t links_read() { return s_links_read; }
+
 // ---- Keys ----------------------------------------------------------------------------------
 
 static void mix(MeshKey &key, const void *data, size_t size)

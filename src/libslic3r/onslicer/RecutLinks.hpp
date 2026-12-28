@@ -54,11 +54,21 @@ private:
     std::vector<Place> m_places;
 };
 
-// For "Reload from disk", which finds a file by its name beside the project. The mesh of a link can be there, too. When
-// `path` is that and one of `parts` does not belong to the link: the name of the linked part, for a question. A part whose
-// link is only known by the name of the file belongs to it.
-std::optional<std::string> linked_part_of_file(const Model &model, const Journal &journal, const std::string &link_data, const std::string &project_file, const std::string &path,
-                                               const std::vector<const ModelVolume *> &parts, const std::string &auxiliaries = {});
+// For "Reload from disk", which finds a file by its name beside the project. The mesh of a link can be there, too.
+struct FileOfParts
+{
+    std::string                      path;
+    std::vector<const ModelVolume *> parts; // that shall get its shape
+};
+struct WhoseFile
+{
+    bool                       known { true }; // false when the link data cannot be read, so nobody can say whose file it is
+    // The file of a link, and one of the parts does not belong to that: the name of the linked part, for a question. A part
+    // whose link is only known by the name of the file belongs to it.
+    std::optional<std::string> linked;
+};
+// For all files of one reload: the links are read once. One for each of `files`.
+std::vector<WhoseFile> whose_files(Model &model, const Journal &journal, const std::string &project_file, const std::vector<FileOfParts> &files);
 
 struct LinkedVolume
 {

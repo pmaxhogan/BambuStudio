@@ -115,6 +115,7 @@ static bool has_too_many_links(const json &data)
 // Nothing for a text that is not of this schema, or that has too many links. `readable`: only the second of them.
 static std::optional<json> parse_links(const std::string &text, bool *readable = nullptr)
 {
+    count_links_read();
     json data = parse_json(text);
     if (!data.is_object() || text_at(data, "schema") != LinkSchema || (data.contains("links") && !data["links"].is_array()))
         return {};
@@ -954,30 +955,78 @@ static std::string name_of(const ModelVolume &v)
     return std::count_if(object.volumes.begin(), object.volumes.end(), [](const ModelVolume *w) { return is_solid(*w); }) == 1 ? object.name : v.name;
 }
 
-std::optional<std::string> linked_part_of_file(const Model &model, const Journal &journal, const std::string &link_data, const std::string &project_file, const std::string &path,
-                                               const std::vector<const ModelVolume *> &parts, const std::string &auxiliaries)
+// The links that have the name of a file. The parts are looked at once, and only when there is such a link.
+class FileOwners
 {
-    if (!is_beside(project_file, path))
-        return {};
-    const std::optional<json> data = parse_links(link_data);
-    const std::string         file = fs::path(path).filename().string();
-    // Asked for each file of a reload. The tables below look at all parts.
-    if (!data || std::none_of(child(*data, "links").begin(), child(*data, "links").end(), [&file](const json &entry) { return iequals(text_at(entry, "mesh_file"), file); }))
-        return {};
-    const LinksBy     links(*data);
-    Shapes            shapes;
-    const PartsBy     parts_by(model, journal, shapes);
-    for (const json &entry : child(*data, "links")) {
-        if (!iequals(text_at(entry, "mesh_file"), file))
-            continue;
-        const std::vector<LinkedVolume> found = find_entry(model, parts_by, links, entry, auxiliaries, shapes, true).volumes;
-        auto                            at    = [&model](const LinkedVolume &l) -> const ModelVolume * { return model.objects[l.object]->volumes[l.volume]; };
-        if (std::all_of(parts.begin(), parts.end(), [&](const ModelVolume *v) { return std::any_of(found.begin(), found.end(), [&](const LinkedVolume &l) { return at(l) == v; }); }))
-            continue;
-        const auto linked = std::find_if(found.begin(), found.end(), [&](const LinkedVolume &l) { return std::count(parts.begin(), parts.end(), at(l)) == 0; });
-        return linked == found.end() ? file : name_of(*at(*linked));
+public:
+    // `data` must live as long as this.
+    FileOwners(const Model &model, const Journal &journal, const json &data, const std::string &auxiliaries) : m_model(model), m_journal(journal), m_data(data), m_auxiliaries(auxiliaries)
+    {
+        for (const json &entry : child(data, "links"))
+            m_entries.emplace(boost::algorithm::to_upper_copy(text_at(entry, "mesh_file")), &entry);
     }
-    return {};
+    std::optional<std::string> linked_part(const std::string &path, const std::vector<const ModelVolume *> &parts)
+    {
+        const std::string file        = fs::path(path).filename().string();
+        const auto        at          = [this](const LinkedVolume &l) -> const ModelVolume * { return m_model.objects[l.object]->volumes[l.volume]; };
+        auto [it, end]                = m_entries.equal_range(boost::algorithm::to_upper_copy(file));
+        for (; it != end; ++it) {
+            const std::vector<LinkedVolume> &found = parts_of(*it->second);
+            if (std::all_of(parts.begin(), parts.end(), [&](const ModelVolume *v) { return std::any_of(found.begin(), found.end(), [&](const LinkedVolume &l) { return at(l) == v; }); }))
+                continue;
+            const auto linked = std::find_if(found.begin(), found.end(), [&](const LinkedVolume &l) { return std::count(parts.begin(), parts.end(), at(l)) == 0; });
+            return linked == found.end() ? file : name_of(*at(*linked));
+        }
+        return {};
+    }
+
+private:
+    const std::vector<LinkedVolume> &parts_of(const json &entry)
+    {
+        const auto known = m_found.find(&entry);
+        if (known != m_found.end())
+            return known->second;
+        if (!m_links) {
+            m_links.emplace(m_data);
+            m_parts.emplace(m_model, m_journal, m_shapes);
+        }
+        return m_found[&entry] = find_entry(m_model, *m_parts, *m_links, entry, m_auxiliaries, m_shapes, true).volumes;
+    }
+
+    const Model &                                      m_model;
+    const Journal &                                    m_journal;
+    const json &                                       m_data;
+    const std::string                                  m_auxiliaries;
+    std::multimap<std::string, const json *>           m_entries; // by the name of the file in capitals
+    Shapes                                             m_shapes;
+    std::optional<LinksBy>                             m_links;
+    std::optional<PartsBy>                             m_parts;
+    std::map<const json *, std::vector<LinkedVolume>>  m_found;
+};
+
+std::vector<WhoseFile> whose_files(Model &model, const Journal &journal, const std::string &project_file, const std::vector<FileOfParts> &files)
+{
+    std::vector<WhoseFile> out(files.size());
+    // A link never names a project. The user knows a file that is not beside the project.
+    const auto in_doubt = [&project_file](const FileOfParts &f) { return !f.parts.empty() && !source_name(f.path).empty() && is_beside(project_file, f.path); };
+    if (std::none_of(files.begin(), files.end(), in_doubt))
+        return out;
+    bool                      known     = true;
+    const std::string         link_data = read_link_file(model, &known).value_or("");
+    const std::optional<json> data      = known && !link_data.empty() ? parse_links(link_data) : std::nullopt;
+    known                               = known && (data || link_data.empty());
+    if (known && !data)
+        return out;
+    std::optional<FileOwners> owners;
+    if (known)
+        owners.emplace(model, journal, *data, model.get_auxiliary_file_temp_path());
+    for (size_t i = 0; i < files.size(); ++i)
+        if (in_doubt(files[i])) {
+            out[i].known = known;
+            if (known)
+                out[i].linked = owners->linked_part(files[i].path, files[i].parts);
+        }
+    return out;
 }
 
 // The name in the recipe: another file of the same name gets a number.

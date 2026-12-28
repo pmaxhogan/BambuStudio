@@ -1251,8 +1251,8 @@ TEST_CASE("A file beside the project that no link has the name of is known witho
     add_parts(s, Count, true);
     Model &           model   = s.p.project.model;
     const CR::Journal journal = s.p.project.recipe.journal;
-    const std::string links   = CR::read_link_file(model).value(), project = (s.folder / "p.3mf").string();
-    const auto        asked   = [&](const std::string &file, const ModelObject *part) { return CR::linked_part_of_file(model, journal, links, project, (s.folder / file).string(), { part->volumes.front() }, s.aux); };
+    const std::string project = (s.folder / "p.3mf").string();
+    const auto        asked   = [&](const std::string &file, const ModelObject *part) { return CR::whose_files(model, journal, project, { { (s.folder / file).string(), { part->volumes.front() } } }).front().linked; };
     const size_t      before  = CR::looked_at();
     for (int i = 0; i < Count; ++i)
         CHECK_FALSE(asked("other" + std::to_string(i) + ".stl", model.objects.back()));
@@ -1260,6 +1260,102 @@ TEST_CASE("A file beside the project that no link has the name of is known witho
     CHECK_FALSE(asked("a.stl", model.objects.front()));
     CHECK(asked("a.stl", model.objects.back()) == std::optional<std::string>("a.stl"));
     CHECK(CR::looked_at() > before);
+}
+
+TEST_CASE("Nobody can say whose file is beside the project when the link data cannot be read", "[recut][links][reload]")
+{
+    Stored            s;
+    Model &           model   = s.p.project.model;
+    const CR::Journal journal = s.p.project.recipe.journal;
+    const std::string links   = CR::read_link_file(model).value(), project = (s.folder / "p.3mf").string();
+    ModelObject *     part    = s.p.project.import("c.stl", { block(30.) });
+    boost::filesystem::create_directories(s.folder / "away");
+    for (const char *file : { "a.stl", "c.stl", "away/a.stl" })
+        REQUIRE(CR::write_solid((s.folder / file).string(), block()));
+    bool       known = false;
+    const auto asked = [&](const std::string &file) {
+        const CR::WhoseFile whose = CR::whose_files(model, journal, project, { { (s.folder / file).string(), { part->volumes.front() } } }).front();
+        known                     = whose.known;
+        return whose.linked.value_or("-");
+    };
+    CHECK(asked("a.stl") == "a.stl");
+    CHECK(known);
+    CHECK(asked("c.stl") == "-");
+    CHECK(known);
+    std::string text;
+    SECTION("more links than it can have")
+    {
+        json data = json::parse(links);
+        while (data["links"].size() <= CR::MaxLinks)
+            data["links"].push_back({ { "id", "x" + std::to_string(data["links"].size()) } });
+        text = data.dump();
+    }
+    SECTION("too long") { text = links + std::string(CR::MaxJsonBytes, ' '); }
+    SECTION("damaged") { text = links.substr(0, links.size() / 2); }
+    SECTION("of a newer version") { text = "{ \"schema\": \"onslicer.link/2\", \"links\": [] }"; }
+    REQUIRE(CR::write_link_file(model, text));
+    CHECK(asked("a.stl") == "-");
+    CHECK_FALSE(known);
+    CHECK(asked("c.stl") == "-");
+    CHECK_FALSE(known);
+    CHECK(asked("away/a.stl") == "-"); // the user knows a file that is not beside the project
+    CHECK(known);
+    CHECK(asked("p.3mf") == "-"); // the name that lettering and connectors have after a project was opened
+    CHECK(known);
+    REQUIRE(CR::write_link_file(model, {}));
+    CHECK(asked("a.stl") == "-");
+    CHECK(known); // a project without links
+}
+
+TEST_CASE("The links are read once for all files of a reload", "[recut][links][reload]")
+{
+    constexpr int     Count = 50;
+    const bool        damaged = GENERATE(false, true);
+    INFO("damaged " << damaged);
+    Stored            s;
+    add_parts(s, Count, true);
+    Model &           model   = s.p.project.model;
+    const CR::Journal journal = s.p.project.recipe.journal;
+    const std::string project = (s.folder / "p.3mf").string();
+    if (damaged)
+        REQUIRE(CR::write_link_file(model, CR::read_link_file(model).value() + "}"));
+    // Each part has the name of its link: that one is its own. The first one gets the files of the others, too.
+    std::vector<CR::FileOfParts> files;
+    std::vector<std::string>     expected;
+    const ModelVolume *          first = model.objects[model.objects.size() - Count]->volumes.front();
+    for (int i = 0; i < Count; ++i) {
+        const ModelVolume *part = model.objects[model.objects.size() - Count + i]->volumes.front();
+        const std::string  file = (s.folder / ("part" + std::to_string(i) + ".stl")).string();
+        files.push_back({ file, { part } });
+        files.push_back({ file, { first } });
+        expected.push_back("-");
+        expected.push_back(i == 0 ? "-" : part->name);
+    }
+    files.push_back({ (s.folder / "elsewhere" / "part1.stl").string(), { first } });
+    files.push_back({ project, { first } });
+    files.push_back({ (s.folder / "part1.stl").string(), {} });
+    const auto   run  = [&](const std::vector<CR::FileOfParts> &of) { return CR::whose_files(model, journal, project, of); };
+    size_t       read = CR::links_read(), looks = CR::looked_at();
+    run({ files.front() });
+    const size_t one = CR::looked_at() - looks;
+    CHECK(CR::links_read() - read == 1);
+    read  = CR::links_read();
+    looks = CR::looked_at();
+    const std::vector<CR::WhoseFile> whose = run(files);
+    CHECK(CR::links_read() - read == 1);
+    std::printf("%zu files, damaged %d: %zu look-ups, for one file %zu, limit %zu\n", files.size(), int(damaged), CR::looked_at() - looks, one, one + 10 * Count);
+    CHECK(CR::looked_at() - looks <= one + 10 * Count);
+    REQUIRE(whose.size() == files.size());
+    for (size_t i = 0; i < files.size(); ++i) {
+        INFO(files[i].path << ", " << i);
+        const bool beside = i < expected.size();
+        CHECK(whose[i].known == (!damaged || !beside));
+        CHECK(whose[i].linked.value_or("-") == (damaged || !beside ? "-" : expected[i]));
+    }
+    // Nothing is read when no file is beside the project.
+    read = CR::links_read();
+    run({ files[files.size() - 3], files[files.size() - 2], files.back() });
+    CHECK(CR::links_read() == read);
 }
 
 // Only measures. Run with "[.measure]".
@@ -2226,8 +2322,10 @@ TEST_CASE("The mesh file of a link beside the project is not the file of another
             REQUIRE(p.project.recorded.can_refresh);
         }
     }
+    model.set_backup_path((folder / "project").string());
+    REQUIRE(CR::write_link_file(model, p.links));
     auto asked = [&](const std::string &path, const std::vector<const ModelVolume *> &parts, const std::string &of) {
-        return CR::linked_part_of_file(model, p.project.recipe.journal, p.links, of, path, parts).value_or("-");
+        return CR::whose_files(model, p.project.recipe.journal, of, { { path, parts } }).front().linked.value_or("-");
     };
     const std::string expected = other == "none" || other == "the same shape" ? "-" : "the lid";
     CHECK(asked(file, { both.front() }, project) == "-");
