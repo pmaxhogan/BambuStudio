@@ -216,7 +216,7 @@ TEST_CASE("The version from before is replaced in the last step only", "[update]
         int tries   = 0;
         plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
             if (++tries % 3) ec = std::make_error_code(std::errc::permission_denied);
-            else fs::rename(from, to, ec);
+            else rename_when_free(from, to, ec);
         };
         REQUIRE(use_update(plan, error));
         CHECK(tries == 6); // two moves
@@ -226,7 +226,7 @@ TEST_CASE("The version from before is replaced in the last step only", "[update]
     {
         plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
             if (from == next.parent_path()) ec = std::make_error_code(std::errc::permission_denied);
-            else fs::rename(from, to, ec);
+            else rename_when_free(from, to, ec);
         };
         CHECK_FALSE(use_update(plan, error));
         CHECK(error.find(std::make_error_code(std::errc::permission_denied).message()) != std::string::npos); // for the log
@@ -433,13 +433,13 @@ TEST_CASE("The version from before is offered again when the update was not inst
     }
     SECTION("stopped after the first move")
     {
-        plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) { fs::rename(from, to, ec); throw Killed(); };
+        plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) { rename_when_free(from, to, ec); throw Killed(); };
         CHECK_THROWS_AS(use_update(plan, error), Killed);
         is_back(running);
     }
     SECTION("stopped after the second move")
     {
-        plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) { fs::rename(from, to, ec); if (++moves == 2) throw Killed(); };
+        plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) { rename_when_free(from, to, ec); if (++moves == 2) throw Killed(); };
         CHECK_THROWS_AS(use_update(plan, error), Killed);
         CHECK(session_started(app, running) == 0); // it would offer the next version under the number of the one before
         count = std::to_string(before) + " 3 1\n";
@@ -450,7 +450,7 @@ TEST_CASE("The version from before is offered again when the update was not inst
     {
         plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
             if (++moves > 1) ec = std::make_error_code(std::errc::permission_denied);
-            else fs::rename(from, to, ec);
+            else rename_when_free(from, to, ec);
         };
         CHECK_FALSE(use_update(plan, error));
         is_back(running);
