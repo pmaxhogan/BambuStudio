@@ -3,12 +3,16 @@
 
   python3 onslicer/ci/tests/test_windows.py
 """
+import contextlib
 import importlib.util
+import io
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "check-windows.py")
 spec = importlib.util.spec_from_file_location("check_windows", SCRIPT)
@@ -20,9 +24,57 @@ def finds(source, name="a/New.cpp"):
     return [problem.split(": ", 1) for problem in check.problems_in(name, source)]
 
 
+# Written out here as well: a name that gets lost in the script turns a test red.
+WAITS = """ShowModal ShowQuickModal wxMessageBox MessageBoxW wxGetTextFromUser wxGetPasswordFromUser wxGetNumberFromUser wxGetSingleChoice
+    wxGetColourFromUser wxFileSelector wxLoadFileSelector wxSaveFileSelector wxDirSelector PopupMenu GetPopupMenuSelectionFromUser DoDragDrop show_info
+    show_substitutions_info warning_catcher wxYield wxSafeYield Yield YieldFor Dispatch GetUserAgent wxExecute""".split()
+APP = """load_project save_project new_project load_files add_file check_send_print_version_policy export_3mf reload_from_disk delete_from_model_and_list
+    Close recreate_GUI undo redo""".split()
+# and wrap_before, which has a test of its own
+GUARDS = "guarded later now safely wrap all_or_nothing run_parts handled guarded_handoff show_send_menu create_target_row".split()
+
+PANEL = "x/OnshapePanel.cpp"
+LOADS = "void OnshapePanel::on_message(Message m)\n{\n    %s\n}\n"  # a place that PLACES knows
+
+
+def guards_of_the_fork(source):
+    """The functions that run something they are given inside of a guard: guarded() has a try, now() has guarded()."""
+    code, out = check.without_text(source), set()
+    for block in re.finditer(r"\{", code):
+        function = check.function_of(code[:block.start()])
+        if not function:
+            continue
+        name, at = function
+        first = code.index("(", at + len(name))
+        parameters = code[first + 1:check.closing(code, first)]
+        body, end = block.start(), check.closing(code, block.start())
+        for given in re.findall(r"(?:\bfunction\s*<[^;{}]*>\s*(?:const\s*)?&{0,2}|&&|\bauto\s*&{0,2})\s*(\w+)\s*(?=[,=)]|$)", parameters):
+            for use in re.finditer(r"\b%s\b" % given, code[body:end]):
+                around = check.places_around(code, body + use.start())
+                if any(start > body and (kind == "try" or (kind == "call" and call in check.GUARDS and check.OUTSIDE.get(call) != number))
+                       for kind, call, start, number in around):
+                    out.add(name.split("::")[-1])
+    return out
+
+
 class Windows(unittest.TestCase):
+    def test_every_name_of_the_lists(self):
+        self.assertEqual((sorted(WAITS), sorted(APP), sorted([*GUARDS, "wrap_before"])), (sorted(check.WAITS), sorted(check.APP), sorted(check.GUARDS)))
+        for name in WAITS:
+            with self.subTest(name):
+                self.assertEqual(finds(f"{name}(a);"), [["a/New.cpp:1", f"{name}() waits for the user or runs other work. Put it into window_loop()."]])
+                self.assertEqual(finds("window_loop([&] { return %s(a); });" % name), [])
+        for name in APP:
+            with self.subTest(name):
+                self.assertIn("to PLACES in", finds(f"a->{name}();")[0][1])
+        for name in GUARDS:
+            with self.subTest(name):
+                self.assertIn(f"stands in {name}: move it out.", finds(LOADS % (name + "([&] { plater->load_project(path); });"), PANEL)[0][1])
+
     def test_a_window_that_waits_stands_alone_in_window_loop(self):
         for good in ("const int answer = window_loop([&] { return dialog.ShowModal(); });",
+                     "window_loop([&]() { return dialog.ShowModal(); });", "window_loop([&]() -> int { return dialog.ShowModal(); });",
+                     "int ShowModal() override;", "int Dialog::ShowModal()\n{\n}", "window_loop([&] { [alert runModal]; });",
                      "return Slic3r::Onslicer::window_loop([&dialog] { return dialog->ShowModal(); }) == wxID_YES;",
                      "window_loop([&] { this->m_dialog.ShowModal(); });", "window_loop([] { wxYield(); });",
                      "window_loop([&] {\n    return m_browser->GetUserAgent();\n});",
@@ -38,11 +90,16 @@ class Windows(unittest.TestCase):
                 self.assertEqual(finds("\n\n" + bad), [["a/New.cpp:3", f"{call}() waits for the user or runs other work. Put it into window_loop()."]])
 
     def test_only_the_call_itself_is_in_window_loop(self):
-        for bad in ("window_loop([&] { return MessageDialog(parent, text).ShowModal(); });",
+        for bad in ("window_loop([&] { dialog.ShowModal(); save(); });", "window_loop([&] { return dialog.ShowModal() == wxID_OK && apply(); });",
+                    "window_loop([&] { return MessageDialog(parent, text).ShowModal(); });",
                     "window_loop([&] { MessageDialog dialog(parent, text); return dialog.ShowModal(); });",
                     "window_loop([&] { save(); return dialog.ShowModal(); });"):
             with self.subTest(bad):
-                self.assertEqual(finds(bad), [["a/New.cpp:1", "window_loop() may hold only ShowModal(). Make the window before it."]])
+                self.assertEqual(finds(bad), [["a/New.cpp:1", "window_loop() may hold only ShowModal(). Do the rest before or after it."]])
+
+    def test_a_window_of_macos(self):
+        self.assertEqual(finds("NSInteger answer = [alert runModal];", "a/New.mm"),
+                         [["a/New.mm:1", "runModal waits for the user or runs other work. Put it into window_loop()."]])
 
     def test_a_progress_window(self):
         self.assertEqual(finds("window_loop([&] { progress.emplace(new ProgressDialog(title, text)); });"), [])
@@ -53,24 +110,70 @@ class Windows(unittest.TestCase):
         for step in ("progress->Update(5);", "progress.Pulse(text);"):
             self.assertEqual([place for place, _ in finds(made + step)], ["a/New.cpp:2"], step)
         self.assertEqual(finds("m_list.Update();"), [])  # some other window
+        for made in ("auto progress = std::make_unique<ProgressDialog>(title, text);", "std::optional<ProgressDialog> progress;\nprogress.emplace(title, text);"):
+            with self.subTest(made):
+                self.assertEqual(len(finds(made)), 1)
+                self.assertEqual(len(finds(made + "\nprogress->Update(5);")), 2)
 
     def test_a_function_of_the_app_that_opens_windows(self):
-        self.assertIn("add the place to PLACES", finds("plater->load_project(path);")[0][1])
-        known = "x/OnshapePanel.cpp"
-        self.assertEqual(finds("wrap_before([] { return true; }, [path] { plater->load_project(path); });", known), [])
-        for guard in ("guarded(what, [&] { %s });", "later([this] { if (a) { %s } });", "now(what, [&] { %s });", "safely([this] { %s });",
-                      "m_while_open.wrap([this] { %s });", "all_or_nothing([&](bool &begun) { %s return true; }, undo);"):
-            with self.subTest(guard):
-                self.assertIn("stands in ", finds(guard % "plater->load_project(path);", known)[0][1])
-        self.assertIn("stands in try.", finds("try { plater->save_project(); } catch (...) {}", "UpdateActions.cpp")[0][1])
-        self.assertEqual(finds("guarded(what, [&] { read(); }); plater->load_project(path);", known), [])
+        load = "plater->load_project(path);"
+        self.assertEqual(finds(LOADS % "wrap_before([] { return true; }, [path] { plater->load_project(path); });", PANEL), [])
+        self.assertEqual(finds(LOADS % ("guarded(what, [&] { read(); }); " + load), PANEL), [])
+        self.assertEqual(finds("bool load_project(const Path &path);"), [])
+        for around, guard in (("later([this] { if (a) { %s } });", "later"), ("m_while_open.wrap([this] { %s });", "wrap"),
+                              ("all_or_nothing([&](bool &begun) { %s return true; }, undo_it);", "all_or_nothing"), ("try { %s } catch (...) {}", "try"),
+                              ("guarded(what, [&] { try { %s } catch (...) {} });", "try"), ("try { guarded(what, [&] { %s }); } catch (...) {}", "guarded"),
+                              ("wrap_before([this] { %s return true; }, [] {});", "wrap_before"), ("wrap_before([] { return true; }, [] {}, [] { %s });", "wrap_before"),
+                              ("guarded(what, [&] { wrap_before([] { return true; }, [path] { %s }); });", "guarded"),
+                              ("const auto load_it = [&] { %s }; guarded(what, load_it);", "guarded")):
+            with self.subTest(around):
+                self.assertIn(f"stands in {guard}: move it out.", finds(LOADS % (around % load), PANEL)[0][1])
+
+    def test_a_place_is_a_file_and_a_function_and_a_call(self):
+        for source, name in ((LOADS % "plater->load_project(path);", "x/New.cpp"), (LOADS % "plater->save_project();", PANEL),
+                             ("void OnshapePanel::on_show()\n{\n    plater->load_project(path);\n}\n", PANEL)):
+            with self.subTest(source):
+                self.assertIn("to PLACES in", finds(source, name)[0][1])
+        self.assertIn("('OnshapePanel.cpp', 'OnshapePanel::on_show', 'load_project')", finds(source, name)[0][1])
+
+    def test_a_function_that_is_called_in_a_guard(self):
+        quits = "void quit_for_update()\n{\n    frame->Close();\n}\n"
+        name = "UpdateActions.cpp"
+        self.assertEqual(finds(quits + "void run()\n{\n    quit_for_update();\n}\n", name), [])
+        self.assertIn("stands in handled:", finds(quits + "void run()\n{\n    handled([&] { quit_for_update(); });\n}\n", name)[0][1])
+        self.assertIn("stands in handled:", finds(quits + "void run()\n{\n    handled(quit_for_update);\n}\n", name)[0][1])
+        between = "void done()\n{\n    quit_for_update();\n}\n"
+        self.assertIn("stands in handled:", finds(quits + between + "void run()\n{\n    handled([&] { done(); });\n}\n", name)[0][1])
+        self.assertEqual(finds(quits + "void run()\n{\n    handled([&] { CallAfter([] { quit_for_update(); }); });\n}\n", name), [])
+        self.assertEqual(finds(quits + "void run()\n{\n    run();\n    quit_for_update();\n}\n", name), [])  # it calls itself
+
+    def test_a_call_that_stands_in_a_guard_on_purpose(self):
+        part = "bool add_parts()\n{\n    return %s([&] { return add(); }, [&] { plater->undo(); });\n}\n"
+        self.assertEqual(finds(part % "all_or_nothing", "x/PartActions.cpp"), [])
+        self.assertIn("stands in guarded:", finds(part % "guarded", "x/PartActions.cpp")[0][1])
+        again = "bool add_parts()\n{\n    guarded(what, [&] { all_or_nothing([&] { return add(); }, [&] { plater->undo(); }); });\n}\n"
+        self.assertIn("stands in guarded:", finds(again, "x/PartActions.cpp")[0][1])
+        self.assertIn("stands in all_or_nothing:", finds(part % "all_or_nothing", "x/New.cpp")[0][1])
+        self.assertIn("stands in all_or_nothing:", finds((part % "all_or_nothing").replace("add_parts", "take_parts"), "x/PartActions.cpp")[0][1])
+
+    def test_every_guard_of_the_fork_is_known(self):
+        self.assertEqual(guards_of_the_fork("template<class F> void hold(F &&run) { try { run(); } catch (...) {} }"), {"hold"})
+        self.assertEqual(guards_of_the_fork("void hold(const std::function<void()> &run) { a(); guarded(what, [&] { run(); }); }"), {"hold"})
+        self.assertEqual(guards_of_the_fork("void hold(std::function<void(int)> run) { guarded(what, [&] { a(); }); run(1); }"), set())
+        found, root = set(), os.path.join(os.path.dirname(SCRIPT), "../..")
+        for name in check.files_of(root):
+            with open(os.path.join(root, name), encoding="utf-8") as file:
+                found |= guards_of_the_fork(file.read())
+        self.assertLessEqual({"guarded", "now", "later", "safely", "all_or_nothing", "run_parts"}, found)  # it does find them
+        self.assertEqual(found - set(check.GUARDS), set())
 
     def test_the_script(self):
         with tempfile.TemporaryDirectory() as root:
-            def run():
-                done = subprocess.run([sys.executable, SCRIPT, root], capture_output=True, text=True)
-                self.assertEqual(done.stderr, "")
-                return done.returncode, done.stdout.splitlines()
+            def run(places=None):
+                with (contextlib.redirect_stdout(io.StringIO()) as out, mock.patch.dict(check.PLACES, places or {}, clear=True),
+                      mock.patch.dict(check.DECIDED, clear=True)):
+                    code = check.main(root)
+                return code, out.getvalue().splitlines()
             self.assertEqual(run(), (1, ["::error::no files of the fork found here", "0 files, 1 finds"]))
             os.makedirs(os.path.join(root, "src/slic3r/GUI/onslicer"))
             os.makedirs(os.path.join(root, "src/slic3r/GUI/Widgets"))
@@ -78,11 +181,17 @@ class Windows(unittest.TestCase):
                 with open(os.path.join(root, "src/slic3r/GUI", name), "w") as file:
                     file.write(text)
             self.assertEqual(run(), (0, ["1 files, 0 finds"]))
+            place = ("A.cpp", "f", "undo")
+            self.assertEqual(run({place: "why"}), (1, [f"::error::onslicer/ci/check-windows.py: no call needs the line {place} any more. Remove it.",
+                                                        "1 files, 1 finds"]))
             with open(os.path.join(root, "src/slic3r/GUI/onslicer/B.mm"), "w") as file:
                 file.write("\na.ShowModal();\n")
             code, lines = run()
             self.assertEqual((code, lines[-1]), (1, "2 files, 1 finds"))
             self.assertTrue(lines[0].startswith("::error::src/slic3r/GUI/onslicer/B.mm:2: ShowModal()"), lines[0])
+            done = subprocess.run([sys.executable, SCRIPT, root], capture_output=True, text=True)
+            self.assertEqual((done.returncode, done.stderr), (1, ""))
+            self.assertIn(lines[0], done.stdout)
 
 
 if __name__ == "__main__":
