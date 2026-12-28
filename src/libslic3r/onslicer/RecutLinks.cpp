@@ -957,10 +957,13 @@ static std::string name_of(const ModelVolume &v)
 std::optional<std::string> linked_part_of_file(const Model &model, const Journal &journal, const std::string &link_data, const std::string &project_file, const std::string &path,
                                                const std::vector<const ModelVolume *> &parts, const std::string &auxiliaries)
 {
-    const std::optional<json> data = parse_links(link_data);
-    if (!data || !is_beside(project_file, path))
+    if (!is_beside(project_file, path))
         return {};
-    const std::string file = fs::path(path).filename().string();
+    const std::optional<json> data = parse_links(link_data);
+    const std::string         file = fs::path(path).filename().string();
+    // Asked for each file of a reload. The tables below look at all parts.
+    if (!data || std::none_of(child(*data, "links").begin(), child(*data, "links").end(), [&file](const json &entry) { return iequals(text_at(entry, "mesh_file"), file); }))
+        return {};
     const LinksBy     links(*data);
     Shapes            shapes;
     const PartsBy     parts_by(model, journal, shapes);

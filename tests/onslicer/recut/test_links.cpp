@@ -1083,6 +1083,24 @@ TEST_CASE("A look at all links looks at each part a few times, and not once for 
 }
 
 // Only measures. Run with "[.measure]".
+TEST_CASE("A file beside the project that no link has the name of is known without a look at the parts", "[recut][links][reload]")
+{
+    constexpr int     Count = 50;
+    Stored            s;
+    add_parts(s, Count, true);
+    Model &           model   = s.p.project.model;
+    const CR::Journal journal = s.p.project.recipe.journal;
+    const std::string links   = CR::read_link_file(model).value(), project = (s.folder / "p.3mf").string();
+    const auto        asked   = [&](const std::string &file, const ModelObject *part) { return CR::linked_part_of_file(model, journal, links, project, (s.folder / file).string(), { part->volumes.front() }, s.aux); };
+    const size_t      before  = CR::looked_at();
+    for (int i = 0; i < Count; ++i)
+        CHECK_FALSE(asked("other" + std::to_string(i) + ".stl", model.objects.back()));
+    CHECK(CR::looked_at() == before);
+    CHECK_FALSE(asked("a.stl", model.objects.front()));
+    CHECK(asked("a.stl", model.objects.back()) == std::optional<std::string>("a.stl"));
+    CHECK(CR::looked_at() > before);
+}
+
 TEST_CASE("How long a look takes in a project with a part for each link", "[.measure]")
 {
     const bool linked = GENERATE(true, false);
