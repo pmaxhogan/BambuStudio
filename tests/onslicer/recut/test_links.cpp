@@ -545,6 +545,55 @@ TEST_CASE("A project keeps one mesh file for each link, and undo has the older o
     s.check(50.);
 }
 
+TEST_CASE("An update that stops after the first part is taken back as a whole", "[recut][links][store]")
+{
+    // The undo stack belongs to the app. What it puts back is a copy of the model that keeps the ids, and the state.
+    Stored     s;
+    Model &    model = s.p.project.model;
+    s.p.cut(model.objects[0], 30.); // both are cut
+    s.store();
+    const auto look  = [&] {
+        std::string text = CR::read_link_file(model).value_or("none");
+        for (const auto &[key, value] : model.model_info->metadata_items)
+            text += "\n" + key + " " + value;
+        for (const ModelObject *o : model.objects) {
+            text += "\n" + o->name + " " + std::to_string(o->id().id);
+            for (const ModelVolume *v : o->volumes)
+                text += "\n  " + v->name + " " + std::to_string(v->id().id) + " " + std::to_string(size_t(v->mesh_ptr())) + " " + v->part_guid();
+        }
+        for (const char *file : { "l_a.stl", "l_b.stl" })
+            text += "\n" + CR::mesh_fingerprint(s.aux + "/" + CR::LinkSources + "/" + file).dump();
+        return text;
+    };
+    const Model       kept(model);
+    const auto        state  = CR::project_state(model);
+    const std::string before = look();
+
+    REQUIRE(CR::load_recipe(model, s.p.project.recipe) == CR::LoadStatus::Loaded);
+    const std::string links = CR::read_link_file(model).value(), record = model.model_info->metadata_items.at(CR::MetadataKey);
+    const auto        read  = [](const std::string &path) { return CR::read_source(path); };
+    auto              plans = CR::plan_links(model, s.p.project.recipe, s.p.links, { { "l_b", s.write("b", block(44.)), "" }, { "l_a", s.write("a", block(44.)), "" } }, {}, read, s.aux);
+    REQUIRE(plans.size() == 2);
+    REQUIRE(plans[0].result.status == LinkStatus::Updated);
+    REQUIRE(plans[1].has_refresh);
+    plans[1].options.cancel = []() -> bool { throw std::runtime_error("stop"); };
+    std::set<ObjectID> changed;
+    CHECK_THROWS(CR::apply_links(model, s.p.project.recipe, s.p.links, plans, changed, s.aux));
+    s.store(); // the most that can be in the project by then
+    // Otherwise this tests nothing.
+    CHECK(changed.size() == 2);
+    CHECK(CR::read_link_file(model) != std::optional<std::string>(links));
+    CHECK(model.model_info->metadata_items.at(CR::MetadataKey) != record);
+    CHECK(look() != before);
+
+    model = kept;
+    CHECK(CR::restore_project_state(model, state.get()));
+    CHECK(look() == before);
+    s.check(40.);
+    s.update(47.); // and the next update is a normal one
+    s.check(47.);
+}
+
 TEST_CASE("Undo to a time that nothing is known about leaves the record and the links", "[recut][links][store]")
 {
     Stored       s;
