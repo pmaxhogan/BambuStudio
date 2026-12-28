@@ -109,9 +109,9 @@
 #include <imgui/imgui_internal.h>
 #include <imguizmo/ImGuizmo.h>
 #include "libslic3r/Log.hpp"
+#include "slic3r/GUI/onslicer/ThemeLink.hpp"
 #ifdef __APPLE__
 #include "MacIME.hpp"
-#include "slic3r/GUI/onslicer/ThemeLink.hpp"
 #endif
 
 static const float SLIDER_DEFAULT_RIGHT_MARGIN  = 10.0f;
