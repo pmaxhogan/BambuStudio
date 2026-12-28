@@ -5,6 +5,7 @@
 #include "onslicer/handoff/ForkSettings.hpp"
 #include "onslicer/handoff/Handoff.hpp"
 #include "onslicer/handoff/NoPrint.hpp"
+#include "onslicer/update/AskAgain.hpp"
 #include "onslicer/process/DiskFile.hpp"
 
 #include <boost/filesystem.hpp>
@@ -571,13 +572,21 @@ TEST_CASE("The windows of the fork name the menu as it is, and keep their border
     const fs::path    gui = fs::path(ONSLICER_SOURCE_DIR) / "src/slic3r/GUI";
     const std::string item = "_L(\"Check for Update\")", update = read(gui / "onslicer/UpdateActions.cpp");
     CHECK(read(gui / "MainFrame.cpp").find("append_menu_item(helpMenu, wxID_ANY, " + item) != std::string::npos);
-    CHECK(update.find("then choose %s > %s. If you see no other window, restart the computer.\"), SLIC3R_APP_FULL_NAME, _L(\"Help\"), " + item + ")") != std::string::npos);
-    // The entry of the menu begins an update. It does not offer the way back: a new start does.
-    CHECK(update.find("Close the others first, then quit the app and open it again. If you see no other window, restart the computer.\"), SLIC3R_APP_FULL_NAME)") != std::string::npos);
-    size_t by_menu = 0;
-    for (size_t at = update.find("only_window(true)"); at != std::string::npos; at = update.find("only_window(true)", at + 1)) ++by_menu;
-    CHECK(by_menu == 2);
-    CHECK(update.find("only_window(true)") > update.find("void update(const Release &release)"));
+    CHECK(update.find("_L(\"%s is running more than once. Close its other windows first, then choose %s > %s. If you see no other window, restart the computer.\"), SLIC3R_APP_FULL_NAME, _L(\"Help\"), " + item + ")") != std::string::npos);
+    // The entry of the menu begins an update again, but not the way back. So there the question comes again, with OK and Cancel.
+    const std::string back = update.substr(update.find("void offer_way_back(int before)"), update.find("wxString ready() const") - update.find("void offer_way_back(int before)"));
+    const size_t      question = back.find("_L(\"%s is running more than once. Close its other windows, then choose OK to go on. If you see no other window, restart the computer.\"), SLIC3R_APP_FULL_NAME)");
+    REQUIRE(question != std::string::npos);
+    CHECK(question > back.find("if (answer != wxID_YES) {"));
+    CHECK(back.find("wxOK | wxCANCEL", question) != std::string::npos);
+    CHECK(back.find("return window_loop([&] { return dialog.ShowModal(); }) == wxID_OK;", question) != std::string::npos);
+    CHECK(back.find("if (!alone_or_asked(m_busy, ", question) != std::string::npos);
+    CHECK(back.find("only_window()") == std::string::npos);
+    size_t in_update = 0;
+    for (size_t at = update.find("only_window();"); at != std::string::npos; at = update.find("only_window();", at + 1)) ++in_update;
+    CHECK(update.find("if (!only_window()) return;") > update.find("void update(const Release &release)"));
+    CHECK(in_update == 1); // before the exchange; the one above has no semicolon
+    CHECK(update.find("more than one window") == std::string::npos);
     CHECK(update.find("Check for Update.") == std::string::npos);
 
     // A second Border() of a wxSizerFlags takes the place of the first one, with all its sides.
@@ -590,4 +599,45 @@ TEST_CASE("The windows of the fork name the menu as it is, and keep their border
             CHECK(rest.substr(0, rest.find("wxSizerFlags")).find(".Border(") == std::string::npos);
         }
     }
+}
+
+TEST_CASE("The way back asks again while another process of the app runs", "[handoff][ask_again]")
+{
+    int  others = 0, looks = 0, questions = 0; // how often it finds another process, how often it looked and asked
+    bool busy   = false;
+    const auto alone = [&] {
+        CHECK(busy); // also between the question and the next look
+        ++looks;
+        return others-- <= 0;
+    };
+    SECTION("alone: it goes on and asks nothing")
+    {
+        CHECK(alone_or_asked(busy, alone, [&] { ++questions; return true; }));
+        CHECK(looks == 1);
+        CHECK(questions == 0);
+    }
+    SECTION("each OK looks once more")
+    {
+        others = 2;
+        CHECK(alone_or_asked(busy, alone, [&] {
+            CHECK(looks == ++questions);
+            CHECK(busy); // nothing else of the updater asks or counts the session
+            return true;
+        }));
+        CHECK(questions == 2);
+        CHECK(looks == 3);
+    }
+    SECTION("Cancel ends it, and nothing looks again")
+    {
+        others = 5;
+        CHECK_FALSE(alone_or_asked(busy, alone, [&] { return ++questions < 2; }));
+        CHECK(questions == 2);
+        CHECK(looks == 2);
+    }
+    SECTION("a problem goes on to the handler")
+    {
+        others = 1;
+        CHECK_THROWS_AS(alone_or_asked(busy, alone, [&]() -> bool { throw std::runtime_error("no window"); }), std::runtime_error);
+    }
+    CHECK_FALSE(busy);
 }

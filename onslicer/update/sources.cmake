@@ -12,6 +12,7 @@ set(ONSLICER_SWAP_SOURCES
     ${ONSLICER_FILE_SOURCES}
 )
 set(ONSLICER_UPDATE_SOURCES
+    ${CMAKE_SOURCE_DIR}/onslicer/update/AskAgain.hpp
     ${CMAKE_SOURCE_DIR}/onslicer/update/Background.cpp
     ${CMAKE_SOURCE_DIR}/onslicer/update/BuildNumber.cpp
     ${CMAKE_SOURCE_DIR}/onslicer/update/Download.cpp

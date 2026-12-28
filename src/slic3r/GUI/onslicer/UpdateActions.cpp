@@ -4,6 +4,7 @@
 #include "onslicer/handoff/ForkSettings.hpp"
 #include "onslicer/process/Guard.hpp"
 #include "onslicer/process/Process.hpp"
+#include "onslicer/update/AskAgain.hpp"
 #include "onslicer/update/Update.hpp"
 
 #include "libslic3r/Utils.hpp"
@@ -298,7 +299,15 @@ private:
             session_ended(m_installed, build_number());
             return;
         }
-        if (!only_window()) return;
+        // When the user closes the other windows and then quits this one, the next start does not offer the way back. So the
+        // question stays until the app is alone. All that time the updater is busy: no other question, and no clean-up, which
+        // would count the session as one that lasted.
+        const auto ask_again = [] {
+            MessageDialog dialog(parent(), wxString::Format(_L("%s is running more than once. Close its other windows, then choose OK to go on. If you see no other window, restart the computer."), SLIC3R_APP_FULL_NAME),
+                                 SLIC3R_APP_FULL_NAME, wxICON_WARNING | wxOK | wxCANCEL);
+            return window_loop([&] { return dialog.ShowModal(); }) == wxID_OK;
+        };
+        if (!alone_or_asked(m_busy, [] { return other_processes_of(this_program()).empty(); }, ask_again)) return;
         std::string error, reason;
         // Before anything is changed: it may be another build when somebody exchanged the versions by hand.
         const std::optional<SwapPlan> kept = plan_to_go_back(m_installed, build_number());
@@ -443,15 +452,12 @@ private:
         if (m_plan) quit_for_update();
     }
 
-    // `by_menu`: the entry of the menu begins this again. It does not offer the way back, only a new start does. All that is
-    // known is that another process runs the same program. One that hangs may have no window.
-    bool only_window(bool by_menu = false)
+    // For an update, which the entry of the menu begins again. All that is known is that another process runs the same program.
+    // One that hangs may have no window.
+    bool only_window()
     {
         if (other_processes_of(this_program()).empty()) return true;
-        show_message(by_menu ?
-                         wxString::Format(_L("%s is open in more than one window. Close the others first, then choose %s > %s. If you see no other window, restart the computer."), SLIC3R_APP_FULL_NAME, _L("Help"), _L("Check for Update")) :
-                         wxString::Format(_L("%s is open in more than one window. Close the others first, then quit the app and open it again. If you see no other window, restart the computer."), SLIC3R_APP_FULL_NAME),
-                     wxICON_WARNING);
+        show_message(wxString::Format(_L("%s is running more than once. Close its other windows first, then choose %s > %s. If you see no other window, restart the computer."), SLIC3R_APP_FULL_NAME, _L("Help"), _L("Check for Update")), wxICON_WARNING);
         return false;
     }
 
@@ -467,7 +473,7 @@ private:
             return;
         default: show_message(with_release_page(_L("This copy of the app was not installed from a release, so it cannot replace itself.")), wxICON_WARNING); return;
         }
-        if (!only_window(true)) return;
+        if (!only_window()) return;
 
         std::optional<SwapPlan> plan;
         std::string             error;
@@ -503,7 +509,7 @@ private:
             return;
         }
         bool alone = false;
-        guarded("looking for other windows of the app", [&] { alone = only_window(true); }, [](const std::string &) { tell_later(with_release_page(did_not_work())); });
+        guarded("looking for other windows of the app", [&] { alone = only_window(); }, [](const std::string &) { tell_later(with_release_page(did_not_work())); });
         if (alone)
             m_plan = std::move(plan);
         else

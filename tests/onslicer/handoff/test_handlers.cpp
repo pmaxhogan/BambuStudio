@@ -270,7 +270,7 @@ TEST_CASE("The build of the kept version is looked at before the app goes back t
     const size_t      asked = offer.find("        if (kept && is_another_build(*kept, reason)) {");
     REQUIRE(asked != std::string::npos);
     CHECK(offer.find("if (answer != wxID_YES) {") < asked);
-    CHECK(offer.find("if (!only_window()) return;") < asked);
+    CHECK(offer.find("if (!alone_or_asked(m_busy, ") < asked);
     // Only a clear No ends it, with the message. When its file does not say it, it goes on, and the log says so.
     const size_t      refused = offer.find("            error = \"the version that is kept is another build\";\n        } else {", asked);
     REQUIRE(refused != std::string::npos);
