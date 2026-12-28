@@ -171,16 +171,31 @@ TEST_CASE("Each run on the parts knows how far it came, whatever happened before
     HostMessage message;
     message.type = GENERATE(HostMessage::AddParts, HostMessage::ReloadLinked);
     message.path = "/p.3mf";
-    message.parts.resize(1);
-    message.parts[0].link = { { "id", "l_1" } };
+    if (message.type == HostMessage::AddParts) {
+        message.parts.resize(2);
+        message.parts[0].link = { { "id", "l_1" } };
+        message.parts[1].link = { { "id", "l_2" } };
+    } else {
+        message.updates.resize(2);
+        message.updates[0].link_id = "l_1";
+        message.updates[1].link_id = "l_2";
+    }
     const auto fine       = [] { return std::string(); };
     const auto fails      = []() -> nlohmann::json { throw std::runtime_error("made up"); };
+    const auto check_all  = [](const PartsRun &run, const std::string &status, const std::string &error) {
+        const nlohmann::json &results = run.message["payload"]["results"];
+        REQUIRE(results.size() == 2); // the page waits for each link
+        for (size_t i = 0; i < 2; ++i) {
+            CHECK(results[i]["linkId"] == "l_" + std::to_string(i + 1));
+            CHECK(results[i]["status"] == status);
+            CHECK(results[i]["error"] == error);
+        }
+    };
     const auto check_run  = [&](Step step, const PartsRun &run) {
         CHECK(run.step == step);
         CHECK(run.why == "made up");
         CHECK(run.trouble == trouble_text(message.type, step));
-        CHECK(run.message["payload"]["results"][0]["status"] == status_after(message.type, step));
-        CHECK(run.message["payload"]["results"][0]["error"] == run.trouble);
+        check_all(run, status_after(message.type, step), run.trouble);
         CHECK(run.message["payload"]["projectPath"] == "/p.3mf");
     };
     bool       changed      = false;
@@ -198,8 +213,7 @@ TEST_CASE("Each run on the parts knows how far it came, whatever happened before
     const PartsRun refused = run_parts(message, [] { return std::string("busy"); }, [&] { changed = true; return nlohmann::json(); });
     CHECK(refused.step == Step::Checks);
     CHECK(refused.trouble.empty());
-    CHECK(refused.message["payload"]["results"][0]["status"] == "failed");
-    CHECK(refused.message["payload"]["results"][0]["error"] == "busy");
+    check_all(refused, "failed", "busy");
     CHECK_FALSE(changed);
 
     const PartsRun done = run_parts(message, fine, [] { return nlohmann::json("done"); });
