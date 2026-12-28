@@ -390,7 +390,7 @@ std::string Project::mesh_entry_text(const MeshKey &key, Span &object, Span &mes
     m_checked.insert(key.entry);
     const auto  root = parse_root(key.entry, "model", text, Opaque);
     if (const std::string unit = root->value("unit"); !unit.empty() && unit != "millimeter")
-        throw Error("a mesh is not in millimeters");
+        throw Error("a mesh is not in millimeters: " + key.entry);
     if (const XmlElement *resources = root->child("resources"))
         for (const XmlElement *o : resources->all("object"))
             if (to_int(o->value("id")) == key.id)
@@ -399,7 +399,7 @@ std::string Project::mesh_entry_text(const MeshKey &key, Span &object, Span &mes
                     mesh   = m->content;
                     return text;
                 }
-    throw Error("a part has no mesh in the archive");
+    throw Error("a part has no mesh in the archive: object " + std::to_string(key.id) + " in " + key.entry);
 }
 
 std::string Project::read_kept(const std::string &entry) const
@@ -433,7 +433,11 @@ Mesh Project::mesh(const MeshKey &key) const
 {
     Span              object, content;
     const std::string text = mesh_entry_text(key, object, content);
-    return parse_mesh(std::string_view(text).substr(content.begin, content.size()));
+    try {
+        return parse_mesh(std::string_view(text).substr(content.begin, content.size()));
+    } catch (const Error &e) {
+        throw Error(std::string(e.what()) + ": object " + std::to_string(key.id) + " in " + key.entry);
+    }
 }
 
 namespace {

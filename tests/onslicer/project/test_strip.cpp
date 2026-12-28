@@ -619,6 +619,29 @@ TEST_CASE("A broken entry is named", "[onslicer][strip][cli]")
     CHECK(sha256(read_file(project)) == hash);
 }
 
+TEST_CASE("A broken mesh is named", "[onslicer][strip][cli]")
+{
+    const Folder      folder;
+    const std::string from = make_project(folder, "from.3mf", { { "o", { { "a.stl", block({ 0, 0, 0 }, { 20, 30, 10 }) }, { "b.stl", block({ 0, 0, 0 }, { 10, 10, 10 }) } }, { place({ 50, 50, 5 }) } } });
+    const MeshKey     key  = Project(from).objects().front().parts.back().mesh; // the second one
+    const std::string text = ZipReader(from).read(key.entry), where = ": object " + std::to_string(key.id) + " in " + key.entry;
+    REQUIRE(key.id != Project(from).objects().front().parts.front().mesh.id);
+    const auto [old, now, message] = GENERATE_REF(table<std::string, std::string, std::string>({
+        { "<vertex ", "<vertex <vertex ", "a mesh row is broken" + where },
+        { "v3=\"", "v3=\"9", "a triangle names a vertex that does not exist" + where },
+        { "<object id=\"" + std::to_string(key.id) + "\"", "<object id=\"77\"", "a part has no mesh in the archive" + where },
+        { "unit=\"millimeter\"", "unit=\"inch\"", "a mesh is not in millimeters: " + key.entry },
+    }));
+    INFO(message);
+    std::string  changed = text;
+    const size_t at      = text.find(old, old.compare(0, 2, "un") == 0 ? 0 : text.find("<object id=\"" + std::to_string(key.id) + "\""));
+    REQUIRE(at != std::string::npos);
+    changed.replace(at, old.size(), now);
+    const Run result = run({ "inspect", changed_project(folder, "p.3mf", { { key.entry, changed } }) }, folder);
+    CHECK(result.code == 1);
+    CHECK(result.json.value("error", "") == message);
+}
+
 TEST_CASE("Entries that are easily overlooked have the limits, too", "[onslicer][strip][cli]")
 {
     const Folder      folder;
