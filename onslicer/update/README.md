@@ -62,7 +62,8 @@ An installed version checks the next one, and a later release cannot repair it f
   the line, the number has at most 9 digits, and the program's file is not larger than 64 MB. Before a release
   onslicer/ci/check-package.py looks for this line by the same rule. It refuses a package when the line has another
   version or number, and when the program is not at `<folder>.app/Contents/MacOS/onslicer-updater` or
-  `<folder>/onslicer-updater.exe`.
+  `<folder>/onslicer-updater.exe`. It also refuses one without the app's own program or `onslicer-files.txt` in its
+  place, or with a link that leads out of the app.
 - `onslicer-updater --is-build <number>`: exit code 0 for its own number, else 1. An installed version starts the
   program of the next version once with this. It refuses the update, and says which of the three it was, when the
   program ends with another code, when the system does not start it, or when it has not answered within a minute.
