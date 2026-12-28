@@ -366,6 +366,7 @@ TEST_CASE("After a No the question about the way back comes only after two more 
     REQUIRE(prepare_state_folder(state, error));
     write_file(state / "new" / "App" / "who", "the version before");
     REQUIRE(remember_previous(app, 10));
+    if (GENERATE(false, true)) write_file(state / "previous.txt", "10 7 0\n"); // a version before this rule has counted on
     for (int i = 0; i < 4; ++i) session_started(app, 11); // the question did not come, for example because of another window
     CHECK(session_started(app, 11) == 10);
     session_ended(app, 11); // No

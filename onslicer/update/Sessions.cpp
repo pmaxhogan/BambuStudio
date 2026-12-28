@@ -1,6 +1,7 @@
 // Has the version of the last update proven itself? The one before it stays until two sessions have lasted 90 seconds.
 #include "Update.hpp"
 
+#include <algorithm>
 #include <fstream>
 
 namespace Slic3r { namespace Onslicer {
@@ -22,8 +23,10 @@ std::optional<Previous> read_previous(const fs::path &installed, int own_build)
 {
     Previous      previous;
     std::ifstream in(state_folder(installed) / PREVIOUS_FILE);
-    if (!installed.empty() && other_owner(installed).empty() && in >> previous.build >> previous.ended_early >> previous.lasted && previous.build != own_build)
+    if (!installed.empty() && other_owner(installed).empty() && in >> previous.build >> previous.ended_early >> previous.lasted && previous.build != own_build) {
+        previous.ended_early = std::min(previous.ended_early, 3); // see session_started(). A version before that rule counted on.
         return previous;
+    }
     return std::nullopt;
 }
 
