@@ -792,9 +792,10 @@ PartsReplaced::~PartsReplaced()
         std::string links, error;
         if (!m_linked || !Recut::read_links(model, links, error))
             return;
-        if (m_linked->carry(model, links, &kept))
+        bool readable = false;
+        if (m_linked->carry(model, links, &kept, &readable))
             store_links(m_plater, links);
-        known = true;
+        known = readable;
     });
     if (!known)
         guarded("the message about the links of replaced parts", [&] {

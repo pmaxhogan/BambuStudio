@@ -205,11 +205,13 @@ bool PartsInPlace::replaced(const Model &model) const
     });
 }
 
-bool PartsInPlace::carry(const Model &model, std::string &link_data, bool *kept) const
+bool PartsInPlace::carry(const Model &model, std::string &link_data, bool *kept, bool *known) const
 {
     if (kept)
         *kept = true;
     std::optional<json> data = parse_links(link_data);
+    if (known)
+        *known = data || link_data.empty();
     if (!data || !data->contains("links"))
         return false;
     bool changed = false;

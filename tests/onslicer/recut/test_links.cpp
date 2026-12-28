@@ -2053,6 +2053,36 @@ TEST_CASE("What a link says about a part follows it to a new volume", "[recut][l
     CHECK_FALSE(before.carry(model, p.links));
 }
 
+TEST_CASE("Nobody can say what a link says about a new volume when the link data cannot be read", "[recut][links][names][not_this]")
+{
+    Linked       p;
+    Model &      model  = p.project.model;
+    ModelObject *object = p.add("l_a", "a.stl", block());
+    const std::string guid = object->volumes.front()->ensure_part_guid();
+    json              data = json::parse(p.links);
+    data["links"][0]["bind"]["not_this"] = json::array({ guid });
+    const std::string good = data.dump();
+    while (data["links"].size() <= CR::MaxLinks)
+        data["links"].push_back({ { "id", "x" + std::to_string(data["links"].size()) } });
+    const std::string      many = data.dump();
+    const CR::PartsInPlace before(model);
+    replace_volume(*object, 0, block(41.));
+    const auto known = [&](std::string text) {
+        const std::string was   = text;
+        bool              kept  = false, said = false;
+        const bool        moved = before.carry(model, text, &kept, &said), same = text == was; // too long to print
+        CHECK(kept);
+        CHECK(moved != same);
+        CHECK((said || !moved));
+        return said;
+    };
+    CHECK(known(good));
+    CHECK(known("")); // a project without links
+    CHECK_FALSE(known(many));
+    CHECK_FALSE(known("{ \"schema\" "));
+    CHECK_FALSE(known("{ \"schema\": \"onslicer.link/2\", \"links\": [] }"));
+}
+
 TEST_CASE("What a link says about a part follows it when the parts are put in order by type", "[recut][links][names][not_this]")
 {
     // [linked, modifier, other, third], and one of the last two gets a new volume. Then the program sorts by type.
