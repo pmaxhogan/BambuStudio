@@ -13,6 +13,7 @@
 #include "deep_text.hpp"
 #include "libslic3r/onslicer/Json.hpp"
 #include "onslicer/shell/LinkFile.hpp"
+#include "onslicer/shell/PlainLog.hpp"
 
 #ifndef _WIN32
 #include <csignal>
@@ -66,7 +67,7 @@ TEST_CASE("Link data that cannot be written stays as it was", "[linkfile]")
     const fs::path folder = fs::temp_directory_path() / fs::unique_path("onslicer-link-%%%%%%%%");
     const fs::path file   = link_file(folder);
     fs::create_directories(file.parent_path());
-    const std::string text = R"({"schema":"onslicer.link/1","links":[{"id":"l_gone","request_key":"k1"},{"id":"l_else","request_key":"k2","more":")" + std::string(100000, 'x') + "\"}]}";
+    const std::string text = R"({"schema":"onslicer.link/1","links":[{"id":"l_gone","request_key":"k1","bind":{"not_this":["g1"]}},{"id":"l_else","request_key":"k2","more":")" + std::string(100000, 'x') + "\"}]}";
     boost::nowide::ofstream(file.string(), std::ios::binary) << text;
     const std::vector<std::string> before{ R"({"id":"l_new","request_key":"k1"})" };
     std::vector<std::string>       entries = before;
@@ -217,7 +218,7 @@ TEST_CASE("Link data that would get too long to be read is not written", "[linkf
     };
     // Another program may write it without spaces and line ends. Here each number gets its own line and is 5 times as long.
     const auto data = [](size_t numbers) {
-        return R"({"schema":"onslicer.link/1","links":[{"id":"l_gone","request_key":"k1"},{"id":"l_other","new":[1)" + [&] {
+        return R"({"schema":"onslicer.link/1","links":[{"id":"l_gone","request_key":"k1","bind":{"not_this":["g1"]}},{"id":"l_other","new":[1)" + [&] {
             std::string out;
             for (size_t i = 1; i < numbers; ++i)
                 out += ",1";
@@ -231,13 +232,38 @@ TEST_CASE("Link data that would get too long to be read is not written", "[linkf
 
     std::vector<std::string> entries{ again };
     write(grows);
-    CHECK((drop_replaced_links(file, entries, no_part) == Dropped::Failed));
+    open_plain_log(folder / "log");
+    CHECK((drop_replaced_links(file, entries, no_part) == Dropped::TooLong));
     CHECK((read() == grows)); // in brackets: a failure does not print the file
+    std::string log;
+    std::getline(boost::nowide::ifstream((folder / "log" / "onslicer-app.log").string()), log, '\0');
+    open_plain_log(fs::temp_directory_path() / "onslicer-log-end"); // so that this folder can go on Windows too
+    CHECK_THAT(log, Catch::Contains("the link data was not written: ") && Catch::Contains(" bytes, and the limit is 16777216"));
     CHECK(entries == std::vector<std::string>{ again });
 
     write(fits);
     CHECK((drop_replaced_links(file, entries, no_part) == Dropped::Done));
     CHECK(nlohmann::json::parse(read())["links"].size() == 1);
+    CHECK(entries != std::vector<std::string>{ again }); // it took over what the old link knew
+
+    SECTION("one byte decides")
+    {
+        const auto padded = [](size_t length) {
+            return R"({"schema":"onslicer.link/1","links":[{"id":"l_gone","request_key":"k1"},{"id":"l_other","more":")" + std::string(length, 'x') + "\"}]}";
+        };
+        write(padded(1));
+        entries = { again };
+        REQUIRE((drop_replaced_links(file, entries, no_part) == Dropped::Done));
+        const size_t most = Slic3r::Recut::MaxJsonBytes - fs::file_size(file) + 1;
+
+        write(padded(most));
+        CHECK((drop_replaced_links(file, entries, no_part) == Dropped::Done));
+        CHECK(fs::file_size(file) == Slic3r::Recut::MaxJsonBytes);
+        CHECK((Slic3r::Recut::parse_json(read()).is_object()));
+        write(padded(most + 1));
+        CHECK((drop_replaced_links(file, entries, no_part) == Dropped::TooLong));
+        CHECK((read() == padded(most + 1)));
+    }
     fs::remove_all(folder);
 }
 
