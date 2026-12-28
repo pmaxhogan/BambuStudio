@@ -224,6 +224,7 @@ TEST_CASE("The version from before is replaced in the last step only", "[update]
             else fs::rename(from, to, ec);
         };
         CHECK_FALSE(use_update(plan, error));
+        CHECK(error.find(std::make_error_code(std::errc::permission_denied).message()) != std::string::npos); // for the log
         as_it_was();
     }
     SECTION("the build that runs cannot be written down")
