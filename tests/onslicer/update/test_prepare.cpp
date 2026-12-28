@@ -232,7 +232,7 @@ TEST_CASE("The version from before is replaced in the last step only", "[update]
     {
         fs::create_directory(state / "previous.new");
         CHECK_FALSE(use_update(plan, error));
-        CHECK_FALSE(error.empty());
+        CHECK(error.find("the build that runs could not be written down") != std::string::npos);
         as_it_was();
         CHECK(read_file(next / "who") == "the next version");
     }

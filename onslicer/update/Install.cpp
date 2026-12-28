@@ -624,6 +624,7 @@ bool use_update(SwapPlan &plan, std::string &error)
             error.clear();
             return true; // "old" stays until settle_update() knows whether the update was installed
         }
+        error += "; the build that runs could not be written down";
         move_folder(plan, place, next, error);
     }
     if (kept) move_folder(plan, old, place, error);
