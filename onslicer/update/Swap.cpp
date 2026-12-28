@@ -15,6 +15,10 @@
 #include <memory>
 
 #ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #include <io.h>
 #else
 #include <fcntl.h>
@@ -68,6 +72,13 @@ fs::path aside_of(const fs::path &fresh)
 
 // Beside the app's place while there may be no app in it. If the computer stops then, nothing of ours runs any more.
 fs::path note_of(const fs::path &installed) { return installed.parent_path() / path_from_utf8(path_to_utf8(installed.filename()) + " - where is it.txt"); }
+// The same text until all of it is on the disk.
+fs::path new_note_of(const fs::path &installed)
+{
+    fs::path note = note_of(installed);
+    note += ".new";
+    return note;
+}
 
 // Again and again until `action` returns true or the time is over. At least once.
 template<class Action> bool within(double seconds, double pause, Action &&action)
@@ -91,15 +102,29 @@ template<class Action> bool quietly(Action &&action) noexcept
     }
 }
 
-bool to_disk(FILE *file)
+bool to_disk(int file)
 {
 #ifdef _WIN32
-    return _commit(_fileno(file)) == 0;
+    return _commit(file) == 0;
 #else
 #ifdef __APPLE__
-    if (fcntl(fileno(file), F_FULLFSYNC) == 0) return true; // fsync() may leave it in the disk's own memory. Not every disk format has this.
+    if (fcntl(file, F_FULLFSYNC) == 0) return true; // fsync() may leave it in the disk's own memory. Not every disk format has this.
 #endif
-    return fsync(fileno(file)) == 0;
+    return fsync(file) == 0;
+#endif
+}
+
+// Puts `file` in the place of `old`, if there is one, in one step. True when that is on the disk.
+bool replace_on_disk(const fs::path &file, const fs::path &old)
+{
+#ifdef _WIN32
+    return MoveFileExW(file.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
+    if (std::rename(file.c_str(), old.c_str()) != 0) return false;
+    const int  folder = open(old.parent_path().c_str(), O_RDONLY);
+    const bool done   = folder >= 0 && to_disk(folder);
+    if (folder >= 0) close(folder);
+    return done;
 #endif
 }
 
@@ -111,18 +136,31 @@ bool write_note(const fs::path &installed, const fs::path &folder, const std::st
     const std::string text = "An update of " + name + " was interrupted, so the app is not here. It is not lost. " + which + " is this folder:\n\n" + path_to_utf8(folder) +
                              "\n\nMove that folder here and rename it to " + name + ". Then the app is back, and you can delete this text.\n" +
                              "The folder .onslicer-update is hidden. Paste its path into the file manager to open it.\n";
+    // A text that is there stays as it is until the new one is complete.
+    const fs::path part    = new_note_of(installed);
+    bool           written = false;
+    {
 #ifdef _WIN32
-    std::unique_ptr<FILE, int (*)(FILE *)> file(_wfopen(note_of(installed).c_str(), L"w"), std::fclose);
+        std::unique_ptr<FILE, int (*)(FILE *)> file(_wfopen(part.c_str(), L"w"), std::fclose);
+        const int                              number = file ? _fileno(file.get()) : -1;
 #else
-    std::unique_ptr<FILE, int (*)(FILE *)> file(std::fopen(note_of(installed).c_str(), "w"), std::fclose);
+        std::unique_ptr<FILE, int (*)(FILE *)> file(std::fopen(part.c_str(), "w"), std::fclose);
+        const int                              number = file ? fileno(file.get()) : -1;
 #endif
-    return file && std::fwrite(text.data(), 1, text.size(), file.get()) == text.size() && std::fflush(file.get()) == 0 && to_disk(file.get());
+        written = file && std::fwrite(text.data(), 1, text.size(), file.get()) == text.size() && std::fflush(file.get()) == 0 && to_disk(number);
+    }
+    if (written && replace_on_disk(part, note_of(installed))) return true;
+    std::error_code ec;
+    fs::remove(part, ec);
+    return false;
 }
 
 void drop_note(const fs::path &installed)
 {
     std::error_code ec;
-    if (is_there(installed)) fs::remove(note_of(installed), ec);
+    if (!is_there(installed)) return;
+    fs::remove(note_of(installed), ec);
+    fs::remove(new_note_of(installed), ec);
 }
 
 bool swap_folders(const fs::path &installed, const fs::path &fresh, std::string &error, double patience, const Rename &given, Exchange kind, bool *noted)

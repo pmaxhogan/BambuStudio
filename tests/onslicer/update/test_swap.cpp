@@ -7,6 +7,7 @@
 #include "onslicer/update/FileList.hpp"
 
 #include <chrono>
+#include <csignal>
 #include <memory>
 
 #ifdef _WIN32
@@ -15,6 +16,7 @@
 #endif
 #include <windows.h>
 #else
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -257,6 +259,58 @@ TEST_CASE("Writing the text says whether it is on the disk", "[update][swap]")
     CHECK(text.find("Your version from before is this folder:") != std::string::npos);
     CHECK(text.back() == '\n');
     CHECK_FALSE(write_note(temp.path / "no such folder" / "App", before, "Your version from before"));
+}
+
+#ifndef _WIN32
+TEST_CASE("A text that cannot be written leaves the one that is there", "[update][swap]")
+{
+    // While it lives, a file cannot get longer than a few bytes, as on a full disk.
+    struct FullDisk
+    {
+        rlimit before{};
+        void (*handler)(int);
+        FullDisk() : handler(std::signal(SIGXFSZ, SIG_IGN))
+        {
+            getrlimit(RLIMIT_FSIZE, &before);
+            rlimit small   = before;
+            small.rlim_cur = 16;
+            setrlimit(RLIMIT_FSIZE, &small);
+        }
+        ~FullDisk()
+        {
+            setrlimit(RLIMIT_FSIZE, &before);
+            std::signal(SIGXFSZ, handler);
+        }
+    };
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", note = temp.path / "App - where is it.txt";
+    REQUIRE(write_note(app, temp.path / "before", "Your version from before"));
+    const std::string text = read_file(note);
+    bool              written;
+    {
+        FullDisk full;
+        written = write_note(app, temp.path / "newer", "The newer version");
+    }
+    CHECK_FALSE(written);
+    CHECK(read_file(note) == text);
+    CHECK(files_in(temp.path) == 1);
+    CHECK(write_note(app, temp.path / "newer", "The newer version"));
+    CHECK(has_line(read_file(note), path_to_utf8(temp.path / "newer")));
+    CHECK(files_in(temp.path) == 1);
+}
+#endif
+
+TEST_CASE("A text that was left half written goes when the app is there", "[update][swap]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App";
+    write_file(temp.path / "App - where is it.txt.new", "An upd");
+    drop_note(app);
+    CHECK(files_in(temp.path) == 1);
+    fs::create_directories(app);
+    drop_note(app);
+    CHECK(files_in(temp.path) == 1);
+    CHECK(fs::exists(app));
 }
 
 TEST_CASE("While the version from before is put back, the text names that one", "[update][swap]")
