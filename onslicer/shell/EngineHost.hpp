@@ -24,6 +24,8 @@ struct EngineConfig
     boost::filesystem::path   log_file;
     std::chrono::milliseconds start_timeout{ 15000 };
     std::chrono::milliseconds stop_grace{ 1500 };
+    // A program that ends closes its output a moment before. When it is gone within this time, it counts as one that stopped.
+    std::chrono::milliseconds end_wait{ 200 };
     std::chrono::milliseconds poll{ 500 };
     // After running this long the engine may be started again once more.
     std::chrono::milliseconds stable_after{ 5 * 60 * 1000 };

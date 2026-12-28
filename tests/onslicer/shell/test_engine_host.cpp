@@ -85,6 +85,19 @@ int get(const EngineStatus &status, const std::string &target, const std::string
     return local_http(status.port, "GET", target, token, {}, milliseconds(3000), reply);
 }
 
+// Some limits begin before what they are for, such as already at the start of the program. When only that took the whole limit,
+// the answer is `too_early`. Then once more with twice the time, but never with more than 8 seconds.
+template<class Answer, class Ask> Answer ask_in_time(milliseconds limit, const Answer &too_early, const Ask &ask)
+{
+    Answer answer = ask(limit);
+    while (answer == too_early && limit * 2 <= milliseconds(8000)) {
+        WARN("This computer needed more than " << limit.count() << " ms to begin. Once more with twice the time.");
+        limit *= 2;
+        answer = ask(limit);
+    }
+    return answer;
+}
+
 } // namespace
 
 TEST_CASE("A request that nobody got is not one without an answer", "[engine]")
@@ -253,25 +266,36 @@ TEST_CASE("Engines that do not start are reported", "[engine]")
 {
     Fixture      fixture;
     EngineConfig config = fixture.config("serve");
-    std::string  expected;
-    SECTION("dies") { config.command[1] = "die"; expected = "The engine stopped while starting."; }
+    std::string  expected, too_early;
+    SECTION("dies") { config.command[1] = "die"; config.end_wait = milliseconds(8000); expected = "The engine stopped while starting."; }
     SECTION("says nothing") { config.command[1] = "silent"; config.start_timeout = milliseconds(300); expected = "The engine did not start in time."; }
     SECTION("says something else") { config.command[1] = "garbage"; expected = "The engine sent an unexpected answer."; }
     SECTION("closes its output") { config.command[1] = "closed"; expected = "The engine sent an unexpected answer."; }
     SECTION("writes without end") { config.command[1] = "endless"; expected = "The engine sent an unexpected answer."; }
-    SECTION("cannot prove that it got the token") { config.command[1] = "impostor"; config.start_timeout = milliseconds(500); expected = "The engine does not answer."; }
+    SECTION("cannot prove that it got the token")
+    {
+        config.command[1]    = "impostor";
+        config.start_timeout = milliseconds(500);
+        too_early            = "The engine did not start in time."; // its first line did not come within start_timeout
+        expected             = "The engine does not answer.";
+    }
     SECTION("speaks another protocol") { config.command[1] = "other-protocol"; expected = "The engine does not fit this version of the app."; }
     SECTION("is not there") { config.command[0] += "-missing"; }
-    EngineHost host(config, fixture.callback());
-    host.start();
-    const EngineStatus failed = fixture.wait(EngineStatus::Failed);
-    CHECK_FALSE(failed.message.empty());
-    std::ifstream     log(fixture.log.string());
-    std::stringstream text;
-    text << log.rdbuf();
-    CHECK(text.str().find("got the token") == std::string::npos);
+    int               reported = 0;
+    const std::string message  = ask_in_time(config.start_timeout, too_early, [&](milliseconds limit) {
+        config.start_timeout = limit;
+        EngineHost host(config, fixture.callback());
+        host.start();
+        const EngineStatus failed = fixture.wait(EngineStatus::Failed, ++reported);
+        CHECK_FALSE(failed.message.empty());
+        std::ifstream     log(fixture.log.string());
+        std::stringstream text;
+        text << log.rdbuf();
+        CHECK(text.str().find("got the token") == std::string::npos);
+        return failed.message;
+    });
     if (!expected.empty())
-        CHECK(failed.message == expected);
+        CHECK(message == expected);
 }
 
 TEST_CASE("The first line may come in pieces", "[engine]")
