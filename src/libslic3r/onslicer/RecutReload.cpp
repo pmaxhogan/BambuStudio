@@ -137,10 +137,24 @@ SourcePath find_source_file(const std::string &project_file, const std::string &
     return {};
 }
 
+// Two files can hold the same part, so the name of the file belongs to the key.
 static std::string path_key(const Journal &journal, int solid)
 {
-    const std::vector<SolidVersion> &versions = journal.solids[solid].versions;
-    return journal.id.empty() || versions.empty() ? std::string() : journal.id + "-" + versions.front().id;
+    const Solid &s = journal.solids[solid];
+    return journal.id.empty() || s.versions.empty() ? std::string() : journal.id + "-" + s.versions.front().id + "-" + s.file;
+}
+
+// `what`: added to the key. An entry of an older version has no file name, and counts when only one solid can be meant.
+static std::string remembered_for(const PathMemory &memory, const Journal &journal, int solid, const std::string &what = {})
+{
+    const std::string key = path_key(journal, solid);
+    if (key.empty())
+        return {};
+    if (const std::string path = memory.get(key + what); !path.empty())
+        return path;
+    const std::string &id = journal.solids[solid].versions.front().id;
+    return std::count_if(journal.solids.begin(), journal.solids.end(), [&id](const Solid &s) { return !s.versions.empty() && s.versions.front().id == id; }) == 1 ? memory.get(journal.id + "-" + id + what) :
+                                                                                                                                                                       std::string();
 }
 
 void remember_path(const PathMemory &memory, const Journal &journal, const std::vector<int> &solids, const std::string &path)
@@ -155,34 +169,26 @@ SourcePath find_source_file(const PathMemory &memory, const std::string &project
 {
     std::string remembered;
     for (int i : solids)
-        if (const std::string key = path_key(journal, i); !key.empty())
-            if (const std::string path = memory.get(key); is_full_path_of_file(path))
-                remembered = path;
+        if (const std::string path = remembered_for(memory, journal, i); is_full_path_of_file(path))
+            remembered = path;
     SourcePath found = find_source_file(project_file, source, remembered, journal);
     found.accepted   = is_accepted(memory, journal, solids, found.path);
     return found;
 }
 
-static std::string yes_key(const Journal &journal, int solid)
-{
-    const std::string key = path_key(journal, solid);
-    return key.empty() ? key : key + "-accepted";
-}
+static const std::string Accepted = "-accepted";
 
 void accept_path(const PathMemory &memory, const Journal &journal, const std::vector<int> &solids, const std::string &path)
 {
     if (is_full_path_of_file(path))
         for (int i : solids)
-            if (const std::string key = yes_key(journal, i); !key.empty())
-                memory.set(key, path);
+            if (const std::string key = path_key(journal, i); !key.empty())
+                memory.set(key + Accepted, path);
 }
 
 bool is_accepted(const PathMemory &memory, const Journal &journal, const std::vector<int> &solids, const std::string &path)
 {
-    return !path.empty() && !solids.empty() && std::all_of(solids.begin(), solids.end(), [&](int i) {
-        const std::string key = yes_key(journal, i);
-        return !key.empty() && memory.get(key) == path;
-    });
+    return !path.empty() && !solids.empty() && std::all_of(solids.begin(), solids.end(), [&](int i) { return remembered_for(memory, journal, i, Accepted) == path; });
 }
 
 std::map<std::string, std::string> known_paths(const PathMemory &memory, const std::string &project_file, const Journal &journal)

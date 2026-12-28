@@ -376,3 +376,59 @@ TEST_CASE("A reload takes the file beside the project, also with another part of
     CHECK(p.reload('1') == p.file("project/a.stl"));
     CHECK(p.changed(was) == "1:2/2 2:2/2 B:2/2"); // all pieces of the file, as the question says
 }
+
+TEST_CASE("Equal files from two folders are each remembered for their own part", "[recut][reload][same_file]")
+{
+    const bool one_name = GENERATE(true, false);
+    SameFile   p;
+    const std::string second = one_name ? "other/a.stl" : "other/b.stl";
+    p.write("cad/a.stl", block(40.));
+    p.write(second, block(40.));
+    ModelObject *a = p.add('1', "cad/a.stl", block(40.)), *b = p.add('2', second, block(40.));
+    p.cut(a);
+    p.cut(b);
+    REQUIRE(p.recorded);
+    INFO((one_name ? "one name" : "two names") << ", solids " << p.recipe.journal.solids.size());
+    REQUIRE(p.recipe.journal.solids.size() == 2);
+    CHECK(CR::find_source_file(p.memory, p.project(), p.recipe.journal, p.recipe.journal.solids[0].file, { 0 }).path == p.file("cad/a.stl"));
+    CHECK(CR::find_source_file(p.memory, p.project(), p.recipe.journal, p.recipe.journal.solids[1].file, { 1 }).path == p.file(second));
+}
+
+TEST_CASE("A path that an older version remembered is still found", "[recut][reload][same_file]")
+{
+    SameFile p;
+    p.write("cad/a.stl", block(40.));
+    ModelObject *a = p.add('1', "cad/a.stl", block(40.));
+    p.cut(a);
+    REQUIRE(p.recipe.journal.solids.size() == 1);
+    // The form of the key at that time: the id of the project and the first version of the solid.
+    p.settings = { { p.recipe.journal.id + "-" + p.recipe.journal.solids[0].versions[0].id, p.file("cad/a.stl") } };
+    CHECK(CR::find_source_file(p.memory, p.project(), p.recipe.journal, "a.stl", { 0 }).path == p.file("cad/a.stl"));
+    CHECK(CR::known_paths(p.memory, p.project(), p.recipe.journal) == std::map<std::string, std::string> { { "a.stl", p.file("cad/a.stl") } });
+}
+
+static void cut_two_files(const indexed_triangle_set &first, const indexed_triangle_set &second, bool swapped)
+{
+    SameFile p;
+    p.write("cad/a.stl", first);
+    p.write("other/a.stl", second);
+    ModelObject *a = p.add('1', "cad/a.stl", first), *b = p.add('X', "other/a.stl", second);
+    for (const ModelObject *o : { a, b })
+        o->volumes.front()->source.mesh_offset = CR::used_bounding_box(o == a ? first : second).center(); // as the program imports it
+    const std::vector<std::string> paths = swapped ? std::vector<std::string> { "other/a.stl", "cad/a.stl" } : std::vector<std::string> { "cad/a.stl", "other/a.stl" };
+    p.cut(swapped ? p.join(b, a) : p.join(a, b));
+    REQUIRE(p.recorded);
+    const CR::Journal &journal = p.recipe.journal;
+    const auto &       inputs  = journal.ops.back().inputs;
+    REQUIRE(inputs.size() == 2);
+    INFO("the second file " << (swapped ? "first" : "second") << ", solids of the inputs " << inputs[0].solid << " and " << inputs[1].solid);
+    CHECK(inputs[0].solid != inputs[1].solid);
+    for (size_t i = 0; i < 2; ++i) {
+        const CR::Solid &solid = journal.solids.at(size_t(inputs[i].solid));
+        INFO("part " << i << " has the name " << solid.file);
+        CHECK(CR::find_source_file(p.memory, p.project(), journal, solid.file, { inputs[i].solid }).path == p.file(paths[i]));
+        CHECK(solid.versions.back().id == CR::content_id(CR::normalized(*CR::read_source(p.file(paths[i])))));
+    }
+}
+
+TEST_CASE("Two files of one name in one object are each recorded for their own part", "[recut][reload][same_file]") { cut_two_files(block(40.), block(45., 18.), GENERATE(false, true)); }
