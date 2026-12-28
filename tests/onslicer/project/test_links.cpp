@@ -297,13 +297,16 @@ TEST_CASE("A part without a uuid gets one when the data of its link is written",
             for (const Json &part : change["used_by"])
                 about.insert(part["object_id"]);
         CHECK(about == std::set<Json>{ Json(is.objects().at(0).id) });
-        CHECK(finding(second, "same-name-not-linked"));
+        const Json *left = finding(second, "same-name-not-linked");
+        CHECK((left && (*left)["object_id"] == is.objects().at(1).id));
         CHECK(length(saved, 1) == 36);
         CHECK(second["status"] == (simplified ? "written" : "refused"));
         if (simplified)
             CHECK(length(saved, 0) == 52);
-        else
+        else {
+            CHECK(finding(second, "center-unverified"));
             CHECK(read_file(saved) == before);
+        }
     }
 
     SECTION("and so does a renamed part, by its source file")
@@ -358,6 +361,24 @@ TEST_CASE("A part without a uuid gets one when the data of its link is written",
         CHECK(length(saved, 1) == 36);
         const Json *left = finding(second, "same-name-not-linked");
         CHECK((left && (*left)["guid"] == uuids(saved).at(1)));
+    }
+
+    SECTION("each part its own, and only for the links of the call")
+    {
+        const std::string project = make_project(folder, "p.3mf", { { "one", { { "part.stl", bracket() } }, { place({ 40, 40, 5 }) } }, { "two", { { "part.stl", bracket() } }, { place({ 100, 40, 5 }) } }, { "other", { { "other.stl", bracket() } }, { place({ 40, 100, 5 }) } } },
+                                                 { { LinkDataEntry, link_data({ make_link("l_a", "part.stl"), make_link("l_b", "other.stl") }) } });
+        without_uuids(project);
+        UpdateOptions options;
+        options.replacements = { { folder.stl("part.stl", bracket(48)), {} } };
+        REQUIRE(update(project, options)["status"] == "written");
+        const std::vector<std::string> now = uuids(project);
+        REQUIRE(now.size() == 3);
+        CHECK(now[0].size() == 36);
+        CHECK(now[1].size() == 36);
+        CHECK(now[0] != now[1]);
+        CHECK(now[2].empty());
+        Json links = links_of(project);
+        CHECK(links["links"][0]["bind"]["guids"] == Json::array({ now[0], now[1] }));
     }
 
     SECTION("but not without a link")
