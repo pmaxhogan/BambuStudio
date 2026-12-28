@@ -18,6 +18,7 @@ const indexed_triangle_set &MeshLooks::read(const MeshKey &mesh)
 
 MeshLooks::Look MeshLooks::look_at(const indexed_triangle_set &its)
 {
+    m_work.limit += WorkForEachRow * (its.vertices.size() + its.indices.size());
     Look          out;
     BoundingBoxf3 box;
     for (const auto &t : its.indices) {
@@ -67,7 +68,7 @@ bool MeshLooks::is_in_file(const MeshKey &mesh, const SourceMesh &file)
     bool out = can_be_same(look_of(mesh), look_of(file));
     if (out) {
         ++m_comparisons;
-        out = center_in_file(read(mesh), file, {}, m_tolerance).has_value();
+        out = center_in_file(read(mesh), file, {}, m_tolerance, &m_work).has_value();
     }
     m_in_file.emplace(std::pair(mesh, &file), out);
     return out;
@@ -97,7 +98,7 @@ bool MeshLooks::is_like_one_of(int link, const MeshKey &mesh, const std::set<Mes
             continue;
         ++m_comparisons;
         const indexed_triangle_set &a = read(mesh), &b = read(other);
-        if ((out = same_mesh(a, b, box_of(b).center() - box_of(a).center(), m_tolerance)))
+        if ((out = same_mesh(a, b, box_of(b).center() - box_of(a).center(), m_tolerance, &m_work)))
             break;
     }
     m_like_others.emplace(std::pair(link, mesh), out);
@@ -106,7 +107,7 @@ bool MeshLooks::is_like_one_of(int link, const MeshKey &mesh, const std::set<Mes
 
 MeshLooks::Counts MeshLooks::counts() const
 {
-    return { m_reads, m_comparisons, m_in_file.size() + m_is_body.size() + m_like_others.size() };
+    return { m_reads, m_comparisons, m_in_file.size() + m_is_body.size() + m_like_others.size(), m_work.done, m_work.limit };
 }
 
 } // namespace Onslicer

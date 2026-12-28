@@ -732,6 +732,69 @@ TEST_CASE("The size and the number of triangles only save comparisons", "[onslic
     CHECK(in_file < shapes.size() * shapes.size());
 }
 
+TEST_CASE("Small parts are not compared with a large mesh file", "[onslicer][links][same-name]")
+{
+    // 40 different parts, and a mesh file with 400 blocks.
+    const Folder         folder;
+    FixtureObject        object{ "o", {}, { place({ 50, 50, 5 }) } };
+    indexed_triangle_set large;
+    for (int i = 0; i < 400; ++i)
+        its_merge(large, block(Vec3f(float(i % 20) * 3.f, float(i / 20) * 3.f, 0.f), Vec3f(float(i % 20) * 3.f + 2.f, float(i / 20) * 3.f + 2.f, 5.f)));
+    for (int i = 0; i < 40; ++i)
+        object.parts.push_back({ File, bracket(20.f + float(i)) });
+    const Project project(make_project(folder, "p.3mf", { object }, { { LinkDataEntry, link_json({}, true) }, { Kept, read_file(folder.stl("l_a.stl", large, "kept")) } }));
+    LinkData      links(project.zip().read(LinkDataEntry));
+    MeshLooks     looks(project, Policy().mesh_tolerance);
+    CHECK(leave_out_others(project, links, looks).size() == 40);
+    CHECK(looks.counts().reads == 40);
+    CHECK(looks.counts().comparisons == 0);
+    CHECK(looks.counts().work == 0);
+}
+
+TEST_CASE("The work to tell parts with the name of a link apart has a limit", "[onslicer][links][same-name]")
+{
+    // The link knows the first half.
+    const int                half = 12;
+    const Folder             folder;
+    FixtureObject            object{ "o", {}, { place({ 100, 100, 5 }) } };
+    std::vector<std::string> guids;
+    for (int i = 0; i < 2 * half; ++i) {
+        object.parts.push_back({ File, notched(i) });
+        if (i < half)
+            guids.push_back("guid-o-" + std::to_string(i));
+    }
+    const Project project(make_project(folder, "p.3mf", { object }, { { LinkDataEntry, link_json(guids, false) } }));
+    MeshLooks     looks(project, Policy().mesh_tolerance);
+    LinkData      links(project.zip().read(LinkDataEntry));
+    CHECK(leave_out_others(project, links, looks).size() == size_t(half));
+    const MeshLooks::Counts all = looks.counts();
+    CHECK(all.comparisons == size_t(half * half));
+    CHECK(all.work >= 1000 * all.comparisons);
+    CHECK(all.work < all.limit / 100);
+    const size_t more = all.limit - MeshLooks::MaxWork; // from the meshes
+    REQUIRE(all.work > more);
+    LinkData  again(project.zip().read(LinkDataEntry));
+    MeshLooks few(project, Policy().mesh_tolerance, all.work - more - 1);
+    CHECK_THROWS_WITH(leave_out_others(project, again, few), Catch::Equals("the parts with the name of a link are too many or too large to compare"));
+}
+
+TEST_CASE("Points that are near each other count as work", "[onslicer][links][same-name]")
+{
+    // Many vertices within one tolerance of each other.
+    const int            points = 300;
+    indexed_triangle_set mesh   = block(Vec3f(0, 0, 0), Vec3f(20, 20, 20));
+    const int            base   = int(mesh.vertices.size());
+    for (int i = 0; i < points; ++i)
+        mesh.vertices.emplace_back(10.f + float(i) * 1e-5f, 10.f, 10.f);
+    for (int i = 0; i + 1 < points; ++i)
+        mesh.indices.emplace_back(base + i, base + i + 1, 0);
+    Work work{ size_t(-1), "" };
+    CHECK(same_mesh(mesh, mesh, Vec3d::Zero(), Policy().mesh_tolerance, &work));
+    CHECK(work.done >= size_t(points * points / 2)); // and not only 3 for each vertex
+    Work less{ size_t(points * points / 4), "too much" };
+    CHECK_THROWS_WITH(same_mesh(mesh, mesh, Vec3d::Zero(), Policy().mesh_tolerance, &less), Catch::Equals("too much"));
+}
+
 TEST_CASE("An update looks once at a mesh that many parts with the name of a link share", "[onslicer][links][same-name]")
 {
     // One part has a mesh of its own, all others share another one. They are a question, or are left alone.

@@ -32,7 +32,7 @@ std::optional<EmbeddedSource> embedded_source(const Project &project, const Link
 std::vector<std::string> kept_entries(const Project &project, const LinkData &links, const Part &part);
 
 // Computed from the mesh file. Nothing when the file has another mesh than the project.
-std::optional<Slic3r::Vec3d> center_in_file(const indexed_triangle_set &stored, const SourceMesh &file, const std::optional<Slic3r::Vec3d> &hint, double tolerance);
+std::optional<Slic3r::Vec3d> center_in_file(const indexed_triangle_set &stored, const SourceMesh &file, const std::optional<Slic3r::Vec3d> &hint, double tolerance, Work *work = nullptr);
 
 // The same with the first one of kept_entries() that has the mesh.
 struct KeptCenter

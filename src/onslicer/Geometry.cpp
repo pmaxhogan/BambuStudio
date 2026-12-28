@@ -130,7 +130,7 @@ namespace {
 class VertexGrid
 {
 public:
-    VertexGrid(const std::vector<stl_vertex> &points, double tolerance) : m_points(points), m_tolerance(tolerance), m_cell(std::max(4. * tolerance, 1e-6))
+    VertexGrid(const std::vector<stl_vertex> &points, double tolerance, Work *work = nullptr) : m_points(points), m_tolerance(tolerance), m_cell(std::max(4. * tolerance, 1e-6)), m_work(work)
     {
         m_grid.reserve(points.size());
         for (size_t i = 0; i < points.size(); ++i)
@@ -148,11 +148,14 @@ public:
             if (std::find(seen.begin(), seen.begin() + count, k) != seen.begin() + count)
                 continue;
             seen[count++] = k;
-            for (auto [it, end] = m_grid.equal_range(k); it != end; ++it)
+            for (auto [it, end] = m_grid.equal_range(k); it != end; ++it) {
+                if (m_work)
+                    m_work->add(1);
                 if (const double d = (m_points[size_t(it->second)].cast<double>() - p).cwiseAbs().maxCoeff(); d < limit || (d == limit && (best < 0 || it->second < best))) {
                     best  = it->second;
                     limit = d;
                 }
+            }
         }
         return best;
     }
@@ -167,6 +170,7 @@ private:
 
     const std::vector<stl_vertex>          &m_points;
     double                                  m_tolerance, m_cell;
+    Work                                   *m_work;
     std::unordered_multimap<Key, int, Hash> m_grid;
 };
 
@@ -200,10 +204,12 @@ std::array<int, 3> sorted_by_first(int a, int b, int c)
 
 } // namespace
 
-bool same_mesh(const indexed_triangle_set &a, const indexed_triangle_set &b, const Vec3d &shift, double tolerance)
+bool same_mesh(const indexed_triangle_set &a, const indexed_triangle_set &b, const Vec3d &shift, double tolerance, Work *work)
 {
     if (a.indices.empty() || b.indices.empty())
         return false;
+    if (work)
+        work->add(1000 + a.vertices.size() + a.indices.size() + b.vertices.size() + b.indices.size()); // also a small one takes a while
     // One vertex of b stands for all that are at the same place.
     std::map<std::array<float, 3>, int> places;
     std::vector<stl_vertex>             unique;
@@ -215,7 +221,7 @@ bool same_mesh(const indexed_triangle_set &a, const indexed_triangle_set &b, con
             unique.push_back(v);
         of_b[i] = it->second;
     }
-    const VertexGrid  grid(unique, tolerance);
+    const VertexGrid  grid(unique, tolerance, work);
     std::vector<int>  of_a(a.vertices.size());
     for (size_t i = 0; i < a.vertices.size(); ++i)
         if ((of_a[i] = grid.find(a.vertices[i].cast<double>() + shift)) < 0)

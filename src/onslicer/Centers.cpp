@@ -59,14 +59,14 @@ std::optional<EmbeddedSource> embedded_source(const Project &project, const Link
     return entries.empty() ? std::nullopt : std::optional<EmbeddedSource>(read_embedded(project, entries.front()));
 }
 
-std::optional<Vec3d> center_in_file(const indexed_triangle_set &stored, const SourceMesh &file, const std::optional<Vec3d> &hint, double tolerance)
+std::optional<Vec3d> center_in_file(const indexed_triangle_set &stored, const SourceMesh &file, const std::optional<Vec3d> &hint, double tolerance, Work *work)
 {
     // The app centers a mesh on import, so the first guess is nearly always right.
     std::vector<Vec3d> guesses{ box_of(file.its).center() - box_of(stored).center(), Vec3d::Zero() };
     if (hint)
         guesses.push_back(*hint - file.center);
     for (const Vec3d &by : guesses)
-        if (same_mesh(stored, file.its, by, tolerance))
+        if (same_mesh(stored, file.its, by, tolerance, work))
             return by + file.center;
     return {};
 }
