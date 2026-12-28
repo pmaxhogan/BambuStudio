@@ -12,7 +12,7 @@
 
 namespace Onslicer {
 
-// With more, link.json counts as a file that this version does not know. The same number as Recut::MaxLinks: the app finds
+// With more, link.json counts as a file that cannot be read. The same number as Recut::MaxLinks: the app finds
 // no part of a link in such a file, so nobody may take a link out of it because its part is gone.
 constexpr size_t MaxLinks = 10000;
 
@@ -27,7 +27,8 @@ std::string read_project_id(const boost::filesystem::path &link_file, const std:
 // these new entries for links[] (the same request_key) and has no part any more. Two links for the same thing are fine as
 // long as both have parts. The new entry takes over "bind" of the link that goes, except for the parts it had: not_this has parts
 // of which somebody said that they are another one, and a newer version may have more. Nothing: there is no such link, or this
-// version does not know the file. Failed: the file could not be written, and it is as it was, like the entries.
+// version does not know the file. Failed: the file could not be written or would get too long to be read, and it is as it
+// was, like the entries.
 enum class Dropped { Nothing, Done, Failed };
 Dropped drop_replaced_links(const boost::filesystem::path &link_file, std::vector<std::string> &new_entries, const std::function<bool(const std::string &link_id)> &has_part);
 

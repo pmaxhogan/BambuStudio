@@ -139,7 +139,9 @@ Dropped drop_replaced_links(const boost::filesystem::path &link_file, std::vecto
             text = entry.dump(-1, ' ', false, json::error_handler_t::replace);
     }
     links = std::move(kept);
-    if (!write_whole_file(link_file, data.dump(2, ' ', false, json::error_handler_t::replace) + "\n"))
+    const std::string text = data.dump(2, ' ', false, json::error_handler_t::replace) + "\n";
+    // Too long, nobody could read it again, and undo does not replace a file that it cannot read.
+    if (text.size() > Slic3r::Recut::MaxJsonBytes || !write_whole_file(link_file, text))
         return Dropped::Failed;
     new_entries = std::move(entries);
     return Dropped::Done;
