@@ -114,13 +114,13 @@ class Case(unittest.TestCase):
             package.writestr("Onslicer/onslicer-updater.exe", updater)
         return dist
 
-    def run_script(self, *command, **env):
+    def run_script(self, *command, python=False, **env):
         with open(self.state_file, "w") as file:
             json.dump(self.state, file)
         for name in ("GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY"):
             open(self.env[name], "w").close()
         # GitHub's runner ignores SIGPIPE too: a write into a closed pipe is an error message there.
-        run = subprocess.run(["bash", "onslicer/ci/" + command[0], *command[1:]], cwd=self.work, env={**self.env, **env},
+        run = subprocess.run(["python3" if python else "bash", "onslicer/ci/" + command[0], *command[1:]], cwd=self.work, env={**self.env, **env},
                              text=True, capture_output=True, restore_signals=False)
         with open(self.state_file) as file:
             self.state = json.load(file)
@@ -923,6 +923,35 @@ class Hooks(Case):
                 self.assertRegex(self.output, r"::error file=onslicer/HOOKS.md,line=\d+::Line \d+ \(src/a.cpp, f\) is an old row")
                 self.assertEqual(self.output.count("::error"), 1, self.output)
                 self.git("branch", "-q", "-D", "side")
+
+    def test_a_row_that_a_sync_may_drop(self):
+        """"Look only:" at the start of "Why". A row that nearly says so is an error: does a sync have to repair the place, or not?"""
+        row = "| src/a.cpp | f | %s | %s |\n"
+        for change, why, code in (("one", "Look only: a lighter shade.", 0), ("one", "It looks fine. Only the shade changes.", 0),
+                                  ("one", "look only: a shade.", 1), ("one", "Look only a shade.", 1), ("one", "Look-only: a shade.", 1),
+                                  ("one", "Looks only: a shade.", 1), ("one", "Lookonly: a shade.", 1), ("one", "Look only:", 1),
+                                  ("one", "Look only:a shade.", 1), ("one", "A shade. Look only: no more.", 1), ("Look only: one", "A shade.", 1),
+                                  ("a \\| b", "Look only: a shade.", 0), ("one", "Look only: a shade. Look only: twice.", 1)):
+            with self.subTest(change=change, why=why):
+                self.commit({"onslicer/HOOKS.md": self.HEAD + row % (change, why) + self.B}, "docs: table")
+                self.assertEqual(self.run_script("check-hooks.sh"), code, self.output)
+                self.assertEqual(self.output.count('onslicer/HOOKS.md:5: "Look only:" has to stand'), code, self.output)
+
+    def test_an_open_place_of_a_row_that_a_sync_may_drop(self):
+        only, other = "| `src/%s` | f | one | Look only: a shade. |\n", "| src/%s | g | two | Why. |\n"
+        table = self.HEAD + only % "both.cpp" + other % "both.cpp" + only % "gone.cpp" + only % "only.cpp" + only % "only.cpp" + other % "other.cpp"
+        names = [f"src/{name}.cpp" for name in ("both", "gone", "only", "other")]
+        self.commit({"onslicer/HOOKS.md": table, **{name: "a\nb\nc\n" for name in names}}, "base")
+        self.git("checkout", "-q", "-b", "new")
+        self.git("rm", "-q", "src/gone.cpp")
+        self.commit({name: "a\nupstream\nc\n" for name in names if "gone" not in name}, "upstream")
+        self.git("checkout", "-q", "onslicer")
+        self.commit({name: "a\nfork\nc\n" for name in names}, "fork")
+        subprocess.run(["git", "merge", "-q", "new"], cwd=self.work, env=self.env, capture_output=True)
+        self.assertEqual(self.run_script("keep-hooks.py", python=True), 1, self.output)
+        hint = ': look only, do not repair it. See "Look only:" in onslicer/ci/FIX-SYNC.md'
+        self.assertEqual(self.output.splitlines(), [
+            "OPEN    src/both.cpp:2", "OPEN    src/gone.cpp: added, deleted or renamed on one side only" + hint, "OPEN    src/only.cpp:2" + hint, "OPEN    src/other.cpp:2"])
 
     def test_deleting_the_old_row_makes_it_green(self):
         changed = self.A.replace("Why.", "Better.")

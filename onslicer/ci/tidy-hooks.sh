@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Put onslicer/HOOKS.md in order after a merge: text first, then one table with one header,
 # sorted by file, without exact duplicates. No text gets lost: columns that the table does
-# not have move into "Why" under their own name.
+# not have move into "Why" under their own name. It names a wrong "Look only:", but only a
+# person knows what the row means.
 #
 #   onslicer/ci/tidy-hooks.sh                  rewrite onslicer/HOOKS.md
 #   onslicer/ci/tidy-hooks.sh --check <file>   only say what is wrong (check-hooks.sh)
@@ -14,6 +15,7 @@ import sys
 
 mode, path = sys.argv[1:]
 COLUMNS = ["File", "Function", "Change", "Why"]
+LOOK_ONLY = re.compile(r"\blooks?[\s_-]*only\b", re.IGNORECASE)
 lines = open(path, encoding="utf-8").read().splitlines()
 
 
@@ -70,6 +72,10 @@ for number, line in enumerate(lines, 1):
         continue
     seen.add(tuple(row))
     rows.append(row)
+    # A sync drops such a change, and repairs all others.
+    if LOOK_ONLY.search(" | ".join(row)) and not (re.match(r"Look only: \S", row[3]) and len(LOOK_ONLY.findall(" | ".join(row))) == 1):
+        note(number, '"Look only:" has to stand at the start of "Why", in exactly this form and once. If the change is more than a shade, use other words.')
+        problems += mode == "check"
     if row[2] == "-":
         note(number, f"no change given for {row[0]}, please add it")
     elif tuple(row[:3]) in changes:

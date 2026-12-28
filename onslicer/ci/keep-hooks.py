@@ -105,6 +105,16 @@ def merge_file(path):
     return "".join(out), solved, left
 
 
+def look_only():
+    """The files of which every row in HOOKS.md says that the change is a matter of looks. A sync drops those."""
+    kinds = collections.defaultdict(set)
+    for line in git("show", "HEAD:onslicer/HOOKS.md", ok=(0, 128)).splitlines():
+        cells = re.split(r"(?<!\\)\|", line)
+        if len(cells) > 3 and not cells[0]:
+            kinds[cells[1].strip(" `")].add(cells[-2].strip().startswith("Look only: "))
+    return {path for path, kind in kinds.items() if kind == {True}}
+
+
 def solve_all():
     stages = collections.defaultdict(set)
     for line in git("-c", "core.quotepath=off", "ls-files", "-u").splitlines():
@@ -112,10 +122,11 @@ def solve_all():
         stages[path].add(info.split()[2])
     if not stages:
         print("no conflicts")
-    still = 0
+    still, looks = 0, look_only()
     for path, have in sorted(stages.items()):
+        hint = ': look only, do not repair it. See "Look only:" in onslicer/ci/FIX-SYNC.md' if path in looks else ""
         if have != {"1", "2", "3"}:
-            print(f"OPEN    {path}: added, deleted or renamed on one side only")
+            print(f"OPEN    {path}: added, deleted or renamed on one side only{hint}")
             still += 1
             continue
         text, solved, left = merge_file(path)
@@ -124,7 +135,7 @@ def solve_all():
         for line in solved:
             print(f"solved  {path}:{line}: read it")
         for line in left:
-            print(f"OPEN    {path}:{line}")
+            print(f"OPEN    {path}:{line}{hint}")
         still += len(left)
         if not left:
             git("add", "--", path)
