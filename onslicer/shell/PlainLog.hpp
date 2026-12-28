@@ -16,8 +16,9 @@ void open_plain_log(const boost::filesystem::path &folder);
 void plain_log(const std::string &text); // from any thread; does nothing before open_plain_log()
 
 // The text as it goes into the log. The error of a file has its whole path in it, and people send this log to others. So
-// the user's own folder becomes "~". The name of a folder in "Users", "home" or "media", a number in "user" and what looks
-// like a mail address become "*". The rest of a path stays, also the names of projects.
+// the user's own folder becomes "~". What comes behind "Users" or "home", a folder in "media", a number in "user" and what
+// looks like a mail address become "*". The rest of a path stays. The name of a file goes only when it stands directly in
+// "Users" or "home", or looks like an address: "icon@2x.png" does, "part@0.2mm.3mf" does not.
 std::string without_names(const std::string &text, std::string home);
 
 } // namespace Onslicer

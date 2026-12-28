@@ -63,12 +63,15 @@ static bool is_in(const std::string &text, size_t entry, const std::string &word
     return end < entry && end > word.size() && is_separator(text[end - word.size() - 1]) && has_at(text, end - word.size(), word);
 }
 
-// Where the mail address ends whose "@" is here. The place of the "@" when there is no name of a server behind it.
+static bool is_letter(char c) { return in_name(c) && !is_digit(c) && c != '_' && c != '-'; }
+
+// Where the mail address ends whose "@" is here. The place of the "@" when there is no name of a server behind it: that has a
+// full stop with two letters behind it, and "part@0.2mm.3mf" has not.
 static size_t end_of_address(const std::string &text, size_t at)
 {
     size_t end = at + 1, dot = 0;
     for (; end < text.size() && ((in_name(text[end]) && text[end] != '_') || text[end] == '.'); ++end)
-        if (text[end] == '.' && end > at + 1 && end + 1 < text.size() && in_name(text[end + 1]))
+        if (text[end] == '.' && end > at + 1 && end + 2 < text.size() && is_letter(text[end + 1]) && is_letter(text[end + 2]))
             dot = end;
     while (end > at + 1 && text[end - 1] == '.') // of the sentence
         --end;
@@ -94,13 +97,18 @@ std::string without_names(const std::string &text, std::string home)
             }
         }
         if (at > 0 && is_separator(text[at - 1]) && !is_separator(text[at])) {
-            size_t end = at;
-            if (is_in(text, at, "users") || is_in(text, at, "home") || is_in(text, at, "media")) // whoever it is, and however it is spelled
+            size_t     end   = at;
+            const bool media = is_in(text, at, "media");
+            if (media || is_in(text, at, "users") || is_in(text, at, "home")) // whoever it is, and however it is spelled
                 while (end < text.size() && !is_separator(text[end]) && std::strchr("\"<>|?*:\r\n", text[end]) == nullptr)
                     ++end;
             else if (is_in(text, at, "user"))
                 while (end < text.size() && is_digit(text[end]))
                     ++end;
+            // People have folders called "Media", so there a name is only taken out when it is that of a folder. After a space
+            // the separator begins another path.
+            if (media && (end == text.size() || !is_separator(text[end]) || text[end - 1] == ' '))
+                end = at;
             if (end > at) {
                 out += '*';
                 at = end;

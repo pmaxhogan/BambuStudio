@@ -118,6 +118,11 @@ TEST_CASE("What looks like a mail address is taken out of the log", "[log]")
     CHECK(without_names("\"b\xC3\xB6" "b@example.com\", <a@example.com>", "") == "\"*\", <*>");
     CHECK(without_names("/Users/bob@example.com/a", "") == "/Users/*/a");
     CHECK(without_names("a @ b.c, a@b, @example.com, a@.com, a@", "") == "a @ b.c, a@b, @example.com, a@.com, a@");
+    CHECK(without_names("/x/bob@example.com.3mf", "") == "/x/*");
+    // Usual names of files for a printer.
+    for (const char *file : { "/x/bracket@0.2mm.3mf", "/x/part@v2.3mf", "/x/part@v2.3mf.", "/x/part@1.c" })
+        CHECK(without_names(file, "") == file);
+    CHECK(without_names("/x/icon@2x.png", "") == "/x/*"); // nothing tells it from an address
 }
 
 TEST_CASE("The user's name in the place of a drive on Linux is taken out of the log", "[log]")
@@ -125,6 +130,9 @@ TEST_CASE("The user's name in the place of a drive on Linux is taken out of the 
     CHECK(without_names("/media/bob/disk/a", "") == "/media/*/disk/a");
     CHECK(without_names("/run/media/bob/disk/a", "") == "/run/media/*/disk/a");
     CHECK(without_names("/x/multimedia/bob", "") == "/x/multimedia/bob");
+    // A file in a folder that the user calls so.
+    for (const char *file : { "D:\\Media\\part.3mf", "\"/x/Media/my part.3mf\", \"/x/y\"", "/x/Media/part.3mf to /x/y" })
+        CHECK(without_names(file, "") == file);
 }
 
 TEST_CASE("The number of an account is taken out of the log", "[log]")
