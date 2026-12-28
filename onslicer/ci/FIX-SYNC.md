@@ -114,8 +114,9 @@ gh run view <run id> --repo pmaxhogan/BambuStudio --log-failed
 - A compile error in fork code usually means that an upstream signature changed. Fix the fork's file.
 - A compile error in upstream code often means that a hook is in the wrong place. Go through its rows in `HOOKS.md`.
   If "Why" of its row begins with `Look only:`, drop the change as in step 2, point 2.
-- `onslicer_theme_tests` names a file and `left.txt`: upstream has a new text in the main color. Add the place to
-  `onslicer/theme/left.txt` as `not measured`, or correct the number there.
+- `onslicer_theme_tests` names a file and `left.txt`: a text in the main color has no shade for the dark theme. It is new in
+  upstream, or the merge lost a change of the fork: then drop its row in `HOOKS.md`, as in step 2, point 2. In both cases add
+  the place to `onslicer/theme/left.txt` as `not measured`, or correct the number there.
 - `Fork files and hooks` names the file and the rule.
 - wxWidgets: the fork builds one commit, set in `deps/wxWidgets/wxWidgets.cmake`. `onslicer/ci/check-deps.py` accepts
   only a commit or a version tag. If `src/` needs something that this wxWidgets does not have, or that line is the
@@ -151,5 +152,6 @@ The sync takes the pushed merge, builds it and lands it when it is green. The is
 Put the explanation in the body of the fix or merge commit, before you push it; the PR shows it. Short: what
 conflicted or broke, what you changed (files and why), what you tested, and anything that behaves differently now.
 List the lines that `grep '^[^#].*not measured,' onslicer/theme/left.txt` shows: somebody has to look at these texts on
-the screen, and a green test does not show them.
+the screen, and a green test does not show them. On a machine with a build, `ctest -V -R onslicer_theme_tests` also names
+the numbers in that file that are too high, and files that are gone.
 No attribution lines. Do not post comments in the owner's name; a Claude session reports through its own session.
