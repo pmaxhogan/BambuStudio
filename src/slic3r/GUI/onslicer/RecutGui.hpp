@@ -45,6 +45,7 @@ private:
     Plater &               m_plater;
     std::unique_ptr<Model> m_before;
     ModelObject *          m_object;
+    size_t                 m_count; // of its parts, before the split
     size_t                 m_index { 0 };
 };
 

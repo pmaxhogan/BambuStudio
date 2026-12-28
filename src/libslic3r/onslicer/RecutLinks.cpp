@@ -1156,13 +1156,15 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
             while (what + 1 < split.size() && !matches[what].bodies.empty() && !matches[what].whole)
                 ++what;
             if (cut != split.end())
-                return end(LinkStatus::Refused, name_of(**cut) + ": This cut was made outside Onslicer. Save and close the project, and update it from the Projects tab.", CutNotRecorded);
+                return end(LinkStatus::Refused, name_of(**cut) + ": The project has no record of this cut. Save and close the project, and update it under \"Projects\" in the Onshape tab.", CutNotRecorded);
             if (matches[what].unsure)
-                return end(LinkStatus::Refused, name_of(*split[what]) + ": This part was split outside Onslicer. It is equal to several parts of the old " + mesh_file +
+                return end(LinkStatus::Refused, name_of(*split[what]) + ": The project has no record of how this part was split. It is equal to several parts of the old " + mesh_file +
                                                     ", and nothing tells which one it is. Delete the parts of " + mesh_file + " and import the new file.", SplitEqualBodies);
-            return end(LinkStatus::Refused, name_of(*split[what]) + ": This part was split outside Onslicer, and " +
-                                                (many ? "it is not a part of the old " + mesh_file + " that this project keeps." : "this project does not keep the old " + mesh_file + ".") +
-                                                " Right-click it, choose \"Reload from disk\", and pick the file as it was when the part was split. After that it can be updated.",
+            // A part that was split since the project was opened has no file name yet, and "Reload from disk" needs one.
+            const std::string reload = split[what]->source.input_file.empty() ? "Save and close the project, open it again, right-click the part" : many ? "Right-click it" : "Right-click the part";
+            return end(LinkStatus::Refused, name_of(*split[what]) + ": The project has no record of how this part was split" +
+                                                (many ? ". It is not a part of the old " + mesh_file + " that this project keeps. " : ", and it does not keep the old " + mesh_file + ". ") + reload +
+                                                ", choose \"Reload from disk\", and pick the file as it was when the part was split. Then update it again.",
                        SplitNotRecorded);
         }
     if (found.volumes.empty())
@@ -1184,7 +1186,7 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
         const ModelObject &object = *model.objects[at.object];
         const ModelVolume &v      = *object.volumes[at.volume];
         if (is_cut_elsewhere(object, v, mesh_file))
-            return end(LinkStatus::Refused, object.name + ": This cut was made outside Onslicer. Save and close the project, and update it from the Projects tab.", CutNotRecorded);
+            return end(LinkStatus::Refused, object.name + ": The project has no record of this cut. Save and close the project, and update it under \"Projects\" in the Onshape tab.", CutNotRecorded);
         if (v.source.is_converted_from_inches || v.source.is_converted_from_meters)
             return end(LinkStatus::Refused, object.name + " was converted from another unit, so its mesh cannot be replaced.", "converted-unit");
         bool     guessed = false;

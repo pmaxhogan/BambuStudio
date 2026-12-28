@@ -323,7 +323,7 @@ TEST_CASE("Questions of an update", "[recut][links]")
             const auto r = p.run({ large });
             CHECK(r[0].status == LinkStatus::Refused);
             CHECK(r[0].code == CR::CutNotRecorded);
-            CHECK(r[0].message.find("outside Onslicer") != std::string::npos);
+            CHECK(r[0].message.find(": The project has no record of this cut. Save and close the project, and update it under \"Projects\" in the Onshape tab.") != std::string::npos);
             CHECK(p.volume() == volume);
         }
     }
@@ -721,6 +721,132 @@ TEST_CASE("A record of cuts from a newer version is told apart from a damaged on
     CHECK_FALSE(CR::has_newer_record(model));
     model.model_info.reset();
     CHECK_FALSE(CR::has_newer_record(model));
+}
+
+// "Use Undo, then try again." is what the program says then.
+TEST_CASE("When the record of the cuts cannot be stored after an update, the pieces are refused until Undo", "[recut][links][store]")
+{
+    Stored      s;
+    Model &     model  = s.p.project.model;
+    CR::Recipe &recipe = s.p.project.recipe;
+    // Beside the whole part and the cut one, a part that is split.
+    const auto pair = [](double x) { return block(x + 3.) + CR::translated(block(x + 7.), Vec3d(0., 60., 0.)); }; // neither is like the other parts
+    REQUIRE(s.p.project.split(s.p.add("l_c", "c.stl", pair(40.))).size() == 2);
+    s.store();
+    const CR::MeshReader read   = [](const std::string &path) { return CR::read_source(path); };
+    const Model          kept(model);
+    const auto           state  = CR::project_state(model);
+    const std::string    before = s.look();
+    const auto           update = [&](double x) {
+        REQUIRE(CR::load_recipe(model, recipe) == CR::LoadStatus::Loaded);
+        s.p.links = CR::read_link_file(model).value();
+        const std::vector<CR::LinkUpdate> updates { { "l_a", s.write("a", block(x)), "" }, { "l_b", s.write("b", block(x)), "" }, { "l_c", s.write("c", pair(x)), "" } };
+        std::set<ObjectID>                changed;
+        return CR::apply_links(model, recipe, s.p.links, CR::plan_links(model, recipe, s.p.links, updates, {}, read, s.aux), changed, s.aux);
+    };
+    for (const CR::LinkResult &r : update(44.))
+        REQUIRE(r.status == LinkStatus::Updated);
+    // The file for the new mesh cannot be written.
+    std::vector<boost::filesystem::path> blocked;
+    for (const CR::Solid &solid : recipe.journal.solids)
+        for (const CR::SolidVersion &version : solid.versions) {
+            const auto file = boost::filesystem::path(s.aux) / CR::SidecarFolder / ("src-" + version.id + ".stl");
+            if (!boost::filesystem::exists(file))
+                blocked.push_back(file.string() + ".part");
+        }
+    REQUIRE(blocked.size() == 2); // of the cut part and of the split one
+    for (const auto &path : blocked)
+        boost::filesystem::create_directories(path / "x");
+    REQUIRE_FALSE(CR::save_recipe(model, recipe).ok);
+    for (const auto &path : blocked)
+        boost::filesystem::remove_all(path);
+    REQUIRE(CR::write_link_file(model, s.p.links));
+
+    const auto pieces = [&model] {
+        std::vector<const TriangleMesh *> out;
+        for (size_t i = 1; i < model.objects.size(); ++i)
+            for (const ModelVolume *v : model.objects[i]->volumes)
+                out.push_back(v->mesh_ptr());
+        return out;
+    };
+    const auto updated = pieces();
+    REQUIRE(updated.size() == 4);
+    // This pins a fault: without Undo these pieces are refused at each later update and reload. A repair in the core turns
+    // the next checks red, rightly.
+    for (double x : { 44., 47. }) {
+        INFO("size " << x);
+        const auto results = update(x);
+        REQUIRE(results.size() == 3);
+        CHECK(results[0].status == (x == 44. ? LinkStatus::Unchanged : LinkStatus::Updated));
+        CHECK(results[1].status == LinkStatus::Refused); // cut
+        CHECK(results[2].status == LinkStatus::Refused); // split
+        CHECK(pieces() == updated);
+        CHECK(CR::question(CR::plan_refresh(model, recipe, { { "b.stl", block(x) } }), recipe).ask == CR::Ask::Refuse);
+        CHECK(CR::question(CR::plan_refresh(model, recipe, { { "c.stl", pair(x) } }), recipe).ask == CR::Ask::Refuse);
+    }
+
+    model = kept;
+    REQUIRE(CR::restore_project_state(model, state.get()));
+    const bool as_before = s.look() == before;
+    CHECK(as_before);
+    for (double x : { 44., 47. }) {
+        INFO("size " << x);
+        const auto last = pieces();
+        for (const CR::LinkResult &r : update(x)) {
+            INFO(r.message);
+            CHECK(r.status == LinkStatus::Updated);
+        }
+        s.store();
+        s.check(x);
+        const auto now = pieces();
+        REQUIRE(now.size() == 4);
+        CHECK(now[2] != last[2]);
+        CHECK(now[3] != last[3]);
+    }
+}
+
+// The parts have the new shape then, and so have the kept meshes. Only link.json is the old one.
+TEST_CASE("When the links cannot be stored after an update, the next update still finds the parts", "[recut][links][store]")
+{
+    const bool lost = GENERATE(false, true); // the whole part does not know its centre any more, as after some saved projects
+    const bool same = GENERATE(false, true); // the same update again, before a newer one
+    INFO("centre lost " << lost << ", the same again " << same);
+    Stored      s;
+    Model &     model  = s.p.project.model;
+    CR::Recipe &recipe = s.p.project.recipe;
+    REQUIRE(CR::load_recipe(model, recipe) == CR::LoadStatus::Loaded);
+    s.p.links          = CR::read_link_file(model).value();
+    const auto  corner = [&model] {
+        const ModelObject &o = *model.objects.front();
+        return Vec3d(o.volumes.front()->mesh().transformed_bounding_box(o.instances.front()->get_matrix() * o.volumes.front()->get_matrix()).min);
+    };
+    const Vec3d before = corner();
+    // With the whole new entry, as the page sends it.
+    const std::vector<CR::LinkUpdate> updates { { "l_a", s.write("a", block(44.)), entry("l_a", "a.stl", "m44").dump() }, { "l_b", s.write("b", block(44.)), entry("l_b", "b.stl", "m44").dump() } };
+    std::set<ObjectID>                changed;
+    for (const CR::LinkResult &r : CR::apply_links(model, recipe, s.p.links, CR::plan_links(model, recipe, s.p.links, updates, {}, [](const std::string &path) { return CR::read_source(path); }, s.aux), changed, s.aux))
+        REQUIRE(r.status == LinkStatus::Updated);
+    REQUIRE(CR::save_recipe(model, recipe).ok);
+    const boost::filesystem::path blocked = boost::filesystem::path(s.aux) / "Onshape" / "link.json.part";
+    boost::filesystem::create_directories(blocked / "x");
+    REQUIRE_FALSE(CR::write_link_file(model, s.p.links));
+    boost::filesystem::remove_all(blocked);
+    if (lost)
+        model.objects.front()->volumes.front()->source.mesh_offset = Vec3d::Zero();
+
+    if (same) {
+        REQUIRE(CR::load_recipe(model, recipe) == CR::LoadStatus::Loaded);
+        s.p.links = CR::read_link_file(model).value();
+        for (const CR::LinkResult &r : CR::apply_links(model, recipe, s.p.links, CR::plan_links(model, recipe, s.p.links, updates, {}, [](const std::string &path) { return CR::read_source(path); }, s.aux), changed, s.aux)) {
+            INFO(r.message);
+            CHECK(r.status == LinkStatus::Unchanged);
+        }
+        s.store();
+        s.check(44.);
+    }
+    s.update(47.);
+    s.check(47.);
+    CHECK((corner() - before).norm() < 1e-3); // the first corner of the part stays in its place
 }
 
 TEST_CASE("A new link is not written over link data that cannot be read", "[recut][links][store]")
@@ -1916,6 +2042,29 @@ double height(const ModelVolume &v) { return v.mesh().bounding_box().size().z();
 
 } // namespace
 
+TEST_CASE("Parts that were split without a record are updated again when their first record could not be stored", "[recut][links][split][store]")
+{
+    const auto how   = GENERATE(SplitElsewhere::How::Parts, SplitElsewhere::How::Objects);
+    const bool fresh = GENERATE(false, true); // with a new entry, as the page sends it
+    const bool again = GENERATE(true, false); // the same version once more, before a newer one
+    INFO("way " << int(how) << ", new entry " << fresh << ", the same version again " << again);
+    SplitElsewhere s(how);
+    const auto     update = [&](double h) { return s.update(SplitElsewhere::three(h), {}, fresh ? entry("l_c", "c.stl", "m" + std::to_string(int(h))).dump() : ""); };
+    const CR::Recipe none = s.p.project.recipe; // knows another part only
+    CHECK(update(24.).status == LinkStatus::Updated);
+    REQUIRE(s.p.project.recipe.journal.solids.size() == none.journal.solids.size() + 1);
+    s.p.project.recipe = none; // it could not be stored
+    if (again)
+        CHECK(update(24.).status == LinkStatus::Unchanged);
+    for (double h : { 27., 30. }) {
+        const CR::LinkResult r = update(h);
+        INFO(r.message);
+        CHECK(r.status == LinkStatus::Updated);
+        CHECK(height(*s.parts[0]) == Approx(h));
+        CHECK(CR::find_pieces(s.p.project.recipe.journal, { s.parts[0], s.parts[1], s.parts[2] }).volumes.size() == 3);
+    }
+}
+
 TEST_CASE("A linked part that was split without a record is updated", "[recut][links][split]")
 {
     const auto how = GENERATE(SplitElsewhere::How::Parts, SplitElsewhere::How::Objects, SplitElsewhere::How::OldObjects);
@@ -1970,8 +2119,7 @@ TEST_CASE("A linked part that was split without a record is updated", "[recut][l
         INFO(r.message);
         CHECK(r.status == LinkStatus::Refused);
         CHECK(r.code == CR::SplitNotRecorded);
-        CHECK(r.message.find("c.stl_2") == 0);
-        CHECK(r.message.find("Reload from disk") != std::string::npos);
+        CHECK(r.message.find("c.stl_2: The project has no record of how this part was split. It is not a part of the old c.stl that this project keeps. Right-click it, choose \"Reload from disk\", and pick the file as it was when the part was split. Then update it again.") == 0);
         CHECK(s.state() == before);
     }
     SECTION("the project does not keep the old mesh")
@@ -1984,6 +2132,15 @@ TEST_CASE("A linked part that was split without a record is updated", "[recut][l
             CHECK(r.status == LinkStatus::Refused);
         CHECK(r.code == CR::SplitNotRecorded);
         CHECK(s.state() == before);
+
+        // Split since the project was opened: "Reload from disk" cannot take such a part yet.
+        for (ModelVolume *part : s.parts)
+            part->source = ModelVolume::Source();
+        const CR::LinkResult now = s.update(SplitElsewhere::three(24.), (s.folder / "none").string());
+        INFO(now.message);
+        CHECK(now.code == CR::SplitNotRecorded);
+        const bool open_again = now.message.find(", and it does not keep the old c.stl. Save and close the project, open it again, right-click the part, choose \"Reload from disk\", and pick the file as it was when the part was split. Then update it again.") != std::string::npos;
+        CHECK(open_again);
     }
 }
 
@@ -2085,7 +2242,7 @@ TEST_CASE("The mesh from before the change is used when the project keeps none",
         INFO(r.message);
         CHECK(r.status == LinkStatus::Refused);
         CHECK(r.code == CR::SplitNotRecorded);
-        CHECK(r.message.find("this project does not keep the old c.stl") != std::string::npos);
+        CHECK(r.message.find(": The project has no record of how this part was split, and it does not keep the old c.stl. Right-click the part, choose \"Reload from disk\", and pick the file as it was when the part was split. Then update it again.") != std::string::npos);
         CHECK(s.state() == before);
     }
     SECTION("the mesh in the project counts more")
@@ -2286,6 +2443,7 @@ TEST_CASE("Parts with other names next to a split without a record", "[recut][li
         INFO(r.message);
         CHECK(r.status == LinkStatus::Refused);
         CHECK(r.code == CR::CutNotRecorded);
+        CHECK(r.message.find(": The project has no record of this cut. Save and close the project, and update it under \"Projects\" in the Onshape tab.") != std::string::npos);
         CHECK(s.state() == before);
     }
 }
