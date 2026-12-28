@@ -14,6 +14,8 @@
 #include "slic3r/GUI/I18N.hpp"
 #include "slic3r/GUI/MainFrame.hpp"
 #include "slic3r/GUI/MsgDialog.hpp"
+#include "slic3r/GUI/NotificationManager.hpp"
+#include "slic3r/GUI/Plater.hpp"
 #include "slic3r/GUI/Widgets/Button.hpp"
 #include "slic3r/GUI/Widgets/Label.hpp"
 #include "slic3r/GUI/Widgets/ProgressDialog.hpp"
@@ -54,7 +56,7 @@ void show_message(const wxString &text, long style)
     window_loop([&] { return dialog.ShowModal(); });
 }
 
-// After the handler that has a problem has returned.
+// After the step that has a problem. A window that the same handler opens later can still show it first.
 void tell_later(const wxString &text)
 {
     if (wxGetApp().is_closing()) return;
@@ -73,7 +75,15 @@ template<class Work, class Text> void handled(const char *what, Work &&work, Tex
 // True until the app quits: only then the helper is started, and it alone changes the installed app.
 wxString not_updated() { return with_release_page(_L("The update was not installed. The app is unchanged.")); }
 
-wxString ready() { return _L("The update is ready. It is installed when you quit."); }
+// The build that runs is in its place.
+wxString did_not_work() { return wxString::Format(_L("The update did not work. You still have build %d."), build_number()); }
+
+// Not a window: nothing waits for it. The 3D view and the preview show it for 20 seconds. Later, Help > Check for Update
+// says the same.
+void notice(const wxString &text)
+{
+    wxGetApp().plater()->get_notification_manager()->push_notification(NotificationType::CustomNotification, NotificationManager::NotificationLevel::ImportantNotificationLevel, into_u8(text));
+}
 
 wxString not_checked() { return with_release_page(_L("The check for a new version did not work.")); }
 
@@ -304,18 +314,25 @@ private:
         quit_for_update();
     }
 
+    wxString ready() const
+    {
+        return m_plan && m_plan->way_back ? _L("The version from before is ready. The app tries to put it back when you quit.") :
+                                            _L("The update is ready. The app tries to install it when you quit.");
+    }
+
     // The usual way out, with the question about unsaved changes. That is the app's own window: it opens after the handler
-    // that asks for it, and not in a guard.
+    // that asks for it, and not in a guard. When Close() returns false, the project page may still close the app a little
+    // later, and with it the main window. So no window is opened here.
     void quit_for_update()
     {
-        wxGetApp().CallAfter([] {
+        wxGetApp().CallAfter([this] {
             bool closing = false, can_close = false;
             guarded("quitting for the update", [&] {
                 closing   = wxGetApp().is_closing() || !wxGetApp().mainframe;
                 can_close = !closing && !a_dialog_is_open();
             });
             if (closing || (can_close && wxGetApp().mainframe->Close())) return;
-            guarded("the message that the update is ready", [] { if (!wxGetApp().is_closing()) show_message(ready(), wxICON_INFORMATION); });
+            guarded("the message that the update is ready", [this] { if (!wxGetApp().is_closing()) notice(ready()); });
         });
     }
 
@@ -438,8 +455,10 @@ private:
             BackgroundUpdate work([&](const Progress &progress, std::string &why) { return prepare_update(release_feed(), release, m_installed, progress, why); });
             {
                 const wxString title    = wxString::Format(_L("Update %s"), SLIC3R_APP_FULL_NAME);
+                // Making it runs waiting events, so it stands in there, too.
                 const auto     progress = window_loop([&] { return std::make_unique<ProgressDialog>(title, _L("Downloading ..."), 100, parent(), wxPD_APP_MODAL | wxPD_CAN_ABORT); });
                 while (!work.done()) {
+                    if (wxGetApp().is_closing() || m_exiting) work.stop();
                     const int      percent   = int(work.bytes() * 95 / release.size);
                     const bool     loaded    = work.bytes() >= release.size;
                     const wxString step      = work.stopped() ? _L("Stopping ...") : loaded ? _L("Checking the new version ...") : _L("Downloading ...");
@@ -454,11 +473,11 @@ private:
         if (stopped) return;
         if (!plan) {
             BOOST_LOG_TRIVIAL(error) << "onslicer: the update failed: " << error;
-            show_message(with_release_page(_L("The update did not work. Nothing was changed.") + "\n" + from_u8(error)), wxICON_WARNING);
+            show_message(with_release_page(did_not_work() + "\n" + from_u8(error)), wxICON_WARNING);
             return;
         }
         bool alone = false;
-        guarded("looking for other windows of the app", [&] { alone = only_window(); }, [](const std::string &) { tell_later(with_release_page(_L("The update did not work. Nothing was changed."))); });
+        guarded("looking for other windows of the app", [&] { alone = only_window(); }, [](const std::string &) { tell_later(with_release_page(did_not_work())); });
         if (alone)
             m_plan = std::move(plan);
         else
