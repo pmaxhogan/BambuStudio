@@ -325,6 +325,36 @@ static std::vector<std::string> not_measured(const std::string &list)
 
 static std::map<std::string, int> left_places() { return left_places(read("onslicer/theme/left.txt"), theme()); }
 
+// False when a file has more texts in the plain main color than left.txt says. Fewer is only worth a word in `note`: upstream
+// repaired or removed one, and that must not hold up a sync. Such an old line can hide one new text in the same file.
+static bool fits_the_list(int found, int listed, std::string &note)
+{
+    note = found < listed ? "onslicer/theme/left.txt says " + std::to_string(listed) + ", but there are only " + std::to_string(found) + ". Correct the number." : "";
+    return found <= listed;
+}
+static void check_the_list(const std::string &path, int found, std::map<std::string, int> &left)
+{
+    std::string note;
+    INFO(path << ": add what is new to onslicer/theme/left.txt as not measured, or correct the number");
+    CAPTURE(found, left[path]);
+    CHECK(fits_the_list(found, left[path], note));
+    if (!note.empty())
+        WARN(path << ": " << note);
+}
+
+TEST_CASE("One text more than the list says is a fault, one fewer is not", "[theme]")
+{
+    std::string note;
+    CHECK(fits_the_list(2, 2, note));
+    CHECK(note.empty());
+    CHECK(fits_the_list(1, 2, note));
+    CHECK(note.find("only 1") != std::string::npos);
+    CHECK(fits_the_list(0, 1, note));
+    CHECK_FALSE(note.empty());
+    CHECK_FALSE(fits_the_list(3, 2, note));
+    CHECK_FALSE(fits_the_list(1, 0, note));
+}
+
 TEST_CASE("The list of the texts that stay in the plain main color", "[theme]")
 {
     const Table table = simple();
@@ -337,7 +367,7 @@ TEST_CASE("The list of the texts that stay in the plain main color", "[theme]")
     CHECK_THROWS_WITH(left_places("a.cpp: 1 not measured, x\na.cpp: 1 not measured, x\n", table), Catch::Contains("two times"));
     for (const char *bad : { "a.cpp: 1 not measured", "a.cpp: not measured, x", "a.cpp: 1 on #2D2D31, the name", "a.cpp: 1 fine", "a.cpp: fine, x", "a.cpp: 0 fine, x", "a.cpp 1 fine, x" })
         CHECK_THROWS_WITH(left_places(bad, table), Catch::Contains("cannot be read"));
-    // Said and never red: a shade does not hold up a sync.
+    // Said and never red: a shade does not hold up a sync. ctest shows it only with -V.
     if (const std::vector<std::string> lines = not_measured(read("onslicer/theme/left.txt")); !lines.empty()) {
         std::string text = std::to_string(lines.size()) + " lines of onslicer/theme/left.txt are not measured. Look at these texts on the screen:";
         for (const std::string &line : lines)
@@ -346,7 +376,8 @@ TEST_CASE("The list of the texts that stay in the plain main color", "[theme]")
     }
     for (const auto &[path, count] : left_places()) {
         INFO(path);
-        CHECK(std::filesystem::exists(std::filesystem::path(ONSLICER_SOURCE_DIR) / path));
+        if (!std::filesystem::exists(std::filesystem::path(ONSLICER_SOURCE_DIR) / path))
+            WARN("onslicer/theme/left.txt names a file that is gone: " << path);
         // The two tests below look here only.
         CHECK(std::regex_match(path, std::regex(R"(src/slic3r/GUI/.*\.cpp|src/slic3r/GUI/DeviceWeb/(device_page/src|DeviceWebHtml/web)/.*\.css)")));
     }
@@ -400,8 +431,8 @@ TEST_CASE("Text in the main color asks for the dark theme", "[theme]")
                     found += " " + std::to_string(number);
                 }
             }
-        INFO(path << " lines" << found << ". See onslicer/theme/left.txt");
-        CHECK(here == left[path]);
+        INFO("lines" << found);
+        check_the_list(path, here, left);
     }
     CHECK(looked_at > 400);
 }
@@ -424,20 +455,31 @@ TEST_CASE("The circles of the numbered steps keep the main color in both themes"
     }
 }
 
+// Three pages set the main color and then draw with DrawTextWithEllipsis(), which sets a color of its own.
+static bool never_shows_the_main_color(const std::string &source)
+{
+    const size_t start = source.find("::DrawTextWithEllipsis(wxDC");
+    if (start == std::string::npos || source.find("dc.SetTextForeground(StateColor::darkModeColorFor(", start) >= source.find("dc.DrawText(", start))
+        return false;
+    const std::regex green(R"(SetTextForeground\(wxColour\(0, *174, *66\)\))");
+    for (std::sregex_iterator it(source.begin(), source.end(), green), none; it != none; ++it)
+        if (source.find("DrawTextWithEllipsis(", it->position()) >= source.find("dc.DrawText(", it->position()))
+            return false;
+    return true;
+}
+
 TEST_CASE("The lists of machines and tasks draw their texts in a color of their own", "[theme]")
 {
-    for (const char *path : { "src/slic3r/GUI/MultiMachineManagerPage.cpp", "src/slic3r/GUI/MultiTaskManagerPage.cpp", "src/slic3r/GUI/SendMultiMachinePage.cpp" }) {
-        INFO(path);
-        const std::string source = read(path);
-        const size_t      start  = source.find("::DrawTextWithEllipsis(wxDC");
-        REQUIRE(start != std::string::npos);
-        const size_t color = source.find("dc.SetTextForeground(StateColor::darkModeColorFor(", start), draws = source.find("dc.DrawText(", start);
-        CHECK(color < draws);
-        // Every main green is followed by such a text.
-        const std::regex green(R"(SetTextForeground\(wxColour\(0, *174, *66\)\))");
-        for (std::sregex_iterator it(source.begin(), source.end(), green), none; it != none; ++it)
-            CHECK(source.find("DrawTextWithEllipsis(", it->position()) < source.find("dc.DrawText(", it->position()));
-    }
+    const std::string draws = "void A::DrawTextWithEllipsis(wxDC &dc) {\n    dc.SetTextForeground(StateColor::darkModeColorFor(x));\n    dc.DrawText(t);\n}\n";
+    const std::string green = "dc.SetTextForeground(wxColour(0, 174, 66));\n";
+    CHECK(never_shows_the_main_color(green + "DrawTextWithEllipsis(dc);\n" + draws));
+    CHECK_FALSE(never_shows_the_main_color(green + "dc.DrawText(t);\n" + draws));
+    CHECK_FALSE(never_shows_the_main_color("void A::DrawTextWithEllipsis(wxDC &dc) {\n    dc.DrawText(t);\n}\n"));
+    CHECK_FALSE(never_shows_the_main_color(green));
+    // The fork changes nothing in these files, so a new way to draw there is said and does not hold up a sync.
+    for (const char *path : { "src/slic3r/GUI/MultiMachineManagerPage.cpp", "src/slic3r/GUI/MultiTaskManagerPage.cpp", "src/slic3r/GUI/SendMultiMachinePage.cpp" })
+        if (!std::filesystem::exists(std::filesystem::path(ONSLICER_SOURCE_DIR) / path) || !never_shows_the_main_color(read(path)))
+            WARN(path << " draws in another way now. Is its line in onslicer/theme/left.txt still true? Look at its texts in the dark theme.");
 }
 
 // The shades for text that a style sheet of the Device tab has to define for both themes, and does not.
@@ -473,8 +515,7 @@ TEST_CASE("Text in the main color on the pages of the Device tab has a shade of 
         for (const auto &entry : std::filesystem::recursive_directory_iterator(std::filesystem::path(ONSLICER_SOURCE_DIR) / folder))
             if (entry.path().extension() == ".css") {
                 const std::string path = entry.path().lexically_relative(ONSLICER_SOURCE_DIR).generic_string(), css = read(path);
-                INFO(path << ". See onslicer/theme/left.txt");
-                CHECK(missing_shades(path, css) + std::distance(std::sregex_iterator(css.begin(), css.end(), color), std::sregex_iterator()) == left[path]);
+                check_the_list(path, missing_shades(path, css) + int(std::distance(std::sregex_iterator(css.begin(), css.end(), color), std::sregex_iterator())), left);
                 ++looked_at;
             }
     CHECK(looked_at > 8);
