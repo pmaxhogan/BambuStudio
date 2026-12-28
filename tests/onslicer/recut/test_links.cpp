@@ -861,27 +861,56 @@ TEST_CASE("A project with thousands of links takes no time for each pair of them
     CHECK(s.files(CR::LinkSources) == std::set<std::string> { "l_a.stl", "l_b.stl" });
 }
 
-// Only measures: the app looks each second, so this says how large a project can be. Run with "[.measure]".
+// The parts and links of a large project. `linked`: each link has its part, else each part has another name and another id
+// than its link says.
+static void add_parts(Stored &s, int count, bool linked)
+{
+    Model &      model = s.p.project.model;
+    json         data  = json::parse(s.p.links);
+    ModelVolume *first = nullptr;
+    for (int i = 0; i < count; ++i) {
+        const std::string number = std::to_string(i), file = "part" + number + ".stl", guid = "guid-of-part-" + number;
+        ModelObject *     object = model.add_object();
+        ModelVolume *     volume = first ? object->add_volume(*first) : object->add_volume(TriangleMesh(its_make_cube(5., 5., 5.)));
+        if (!first)
+            first = volume; // they share its mesh
+        object->add_instance();
+        object->name = volume->name = linked ? file : "other" + number;
+        volume->set_part_guid(linked ? guid : "other-" + number);
+        data["links"].push_back({ { "id", "x" + number }, { "mesh_file", file }, { "bind", { { "guids", { guid } } } } });
+    }
+    REQUIRE(CR::write_link_file(model, data.dump()));
+}
+
+TEST_CASE("A look at all links looks at each part a few times, and not once for each link", "[recut][links][store]")
+{
+    // Counted, not timed: once for each link would be 160000 and more.
+    constexpr int Count  = 400;
+    const bool    linked = GENERATE(true, false);
+    INFO((linked ? "each link has its part" : "no link has a part"));
+    Stored        s;
+    add_parts(s, Count, linked);
+    Model &       model   = s.p.project.model;
+    size_t        gone    = 0, before = CR::looked_at();
+    gone                  = CR::link_state(model, s.p.project.recipe.journal).without_part.size();
+    const size_t  looking = CR::looked_at() - before;
+    before                = CR::looked_at();
+    CR::remove_unneeded_files(model);
+    const size_t  saving  = CR::looked_at() - before;
+    std::printf("%d links and parts, %s: %zu look-ups for a look, %zu before saving, limit %d\n", Count, linked ? "each link with its part" : "no link with a part", looking, saving, 10 * Count);
+    CHECK(gone == size_t(linked ? 0 : Count));
+    CHECK(looking < 10 * Count);
+    CHECK(saving < 10 * Count);
+}
+
+// Only measures. Run with "[.measure]".
 TEST_CASE("How long a look takes in a project with a part for each link", "[.measure]")
 {
-    const bool linked = GENERATE(true, false); // else each part has another name and another id than its link says
+    const bool linked = GENERATE(true, false);
     for (const int count : { 50, 200, 1000, 3000, 6000 }) {
-        Stored       s;
+        Stored s;
+        add_parts(s, count, linked);
         Model &      model = s.p.project.model;
-        json         data  = json::parse(s.p.links);
-        ModelVolume *first = nullptr;
-        for (int i = 0; i < count; ++i) {
-            const std::string number = std::to_string(i), file = "part" + number + ".stl", guid = "guid-of-part-" + number;
-            ModelObject *     object = model.add_object();
-            ModelVolume *     volume = first ? object->add_volume(*first) : object->add_volume(TriangleMesh(its_make_cube(5., 5., 5.)));
-            if (!first)
-                first = volume; // they share its mesh
-            object->add_instance();
-            object->name = volume->name = linked ? file : "other" + number;
-            volume->set_part_guid(linked ? guid : "other-" + number);
-            data["links"].push_back({ { "id", "x" + number }, { "mesh_file", file }, { "bind", { { "guids", { guid } } } } });
-        }
-        REQUIRE(CR::write_link_file(model, data.dump()));
         size_t       gone  = 0;
         const auto   look  = [&] { gone = CR::link_state(model, s.p.project.recipe.journal).without_part.size(); };
         const double once  = seconds(look), again = seconds(look), saving = seconds([&] { CR::remove_unneeded_files(model); });

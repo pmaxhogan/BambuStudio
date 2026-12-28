@@ -23,6 +23,7 @@ int root_solid(const Journal &journal, int op, int output)
 
 Match resolve(const Journal &journal, const ModelVolume &volume, const std::set<OutputId> &taken, Shapes *shapes)
 {
+    count_look();
     if (!is_solid(volume) || journal.ops.empty())
         return {};
     const Fingerprint fp       = shapes ? shapes->fingerprint(volume) : fingerprint(volume.mesh().its);
