@@ -152,7 +152,7 @@ TEST_CASE("What the page hears when parts were not added", "[trouble]")
         for (size_t i = 0; i < 2; ++i)
             CHECK(heard(links, i) == "left-in-part||The parts were not added completely, and it is not known whether your project is as before. Check it before you save it.");
     }
-    SECTION("a failure that nobody expected, in the step that changes the project: the files stay")
+    SECTION("the files stay: a failure that nobody expected, in the step that changes the project")
     {
         const auto links = outcome_for_all(message, status_after(message.type, Step::Change), trouble_text(message.type, Step::Change));
         for (size_t i = 0; i < 2; ++i)
