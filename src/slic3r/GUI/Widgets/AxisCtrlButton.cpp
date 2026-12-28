@@ -286,10 +286,18 @@ void AxisCtrlButton::render(wxDC& dc)
 
 void AxisCtrlButton::mouseDown(wxMouseEvent& event)
 {
+    // fork code: no press while the control, or what it is in, is greyed out. One that has the mouse ends at its release, any other ends here.
+    if (!IsEnabled()) { pressedDown = HasCapture(); return; }
     event.Skip();
+    // fork code: the direction is the one that is pressed, also when no movement came before. On the thin ring around home it is none.
+    pressedDown = false;
+    current_pos = CurrentPos::UNDEFINED;
+    mouseMoving(event);
     pressedDown = true;
     SetFocus();
-    CaptureMouse();
+    // fork code: take the mouse once, and only while the left button is down. A late mouse-down has no mouse-up after it.
+    if (!HasCapture() && wxGetMouseState().LeftIsDown())
+        CaptureMouse();
 }
 
 void AxisCtrlButton::mouseReleased(wxMouseEvent& event)
@@ -297,16 +305,19 @@ void AxisCtrlButton::mouseReleased(wxMouseEvent& event)
     event.Skip();
     if (pressedDown) {
         pressedDown = false;
-        ReleaseMouse();
-        if (wxRect({ 0, 0 }, GetSize()).Contains(event.GetPosition()))
+        if (HasCapture()) // fork code
+            ReleaseMouse();
+        if (IsEnabled() && wxRect({ 0, 0 }, GetSize()).Contains(event.GetPosition())) // fork code: nothing while greyed out
             sendButtonEvent();
     }
 }
 
 void AxisCtrlButton::mouseMoving(wxMouseEvent& event)
 {
-    if (pressedDown)
+    // fork code: a movement without the left button ends a press that had no release here.
+    if (pressedDown && (HasCapture() || event.LeftIsDown()))
         return;
+    pressedDown = false;
 	wxPoint mouse_pos(event.GetX(), event.GetY());
 	wxPoint transformed_mouse_pos = mouse_pos - center;
 	double r_temp = transformed_mouse_pos.x * transformed_mouse_pos.x + transformed_mouse_pos.y * transformed_mouse_pos.y;

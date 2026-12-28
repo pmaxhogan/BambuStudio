@@ -38,7 +38,12 @@ bool SidePopup::ProcessLeftDown(wxMouseEvent& event)
 }
 bool SidePopup::Show( bool show )
 {
-    return PopupWindow::Show(show);
+    const bool changed = PopupWindow::Show(show);
+    // fork code: a button that was pressed and not let go inside the menu still has the mouse. The menu may be deleted next.
+    if (!show)
+        for (SideButton *btn : btn_list)
+            if (btn->HasCapture()) btn->ReleaseMouse();
+    return changed;
 }
 
 void SidePopup::Popup(wxWindow* focus)
