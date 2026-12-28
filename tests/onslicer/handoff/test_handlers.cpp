@@ -189,7 +189,7 @@ TEST_CASE("The files of the last update are gone before the next one is loaded",
 {
     const std::string update = read(UPDATE), loading = body(update, "    void update(const Release &release)");
     CHECK(places(update, ".detach()").empty());
-    CHECK(body(update, "void remove_left_files(const std::filesystem::path &state)").find("m_removal = std::thread(") != std::string::npos);
+    CHECK(body(update, "void remove_left_files(const std::filesystem::path &state, bool all)").find("m_removal = std::thread(") != std::string::npos);
     CHECK(loading.find("if (m_removal.joinable()) m_removal.join();") < loading.find("return prepare_update("));
 }
 
@@ -269,6 +269,9 @@ TEST_CASE("A start counts as ended early only when the end of the wait was not w
     REQUIRE(places(update, "m_lasted           = ").size() == 1);
     CHECK(clean_up.find("session_lasted(m_installed, build_number(), &counted);") < clean_up.find("m_lasted           = counted;"));
     CHECK(clean_up.find("m_lasted           = counted;") != std::string::npos);
+    CHECK(body(update, "void remove_left_files(const std::filesystem::path &state, bool all)").find("if (all) remove_state_folder(state); else clear_next(state);") != std::string::npos);
+    // First the version from before gets its place back when the update was not installed. Nothing is counted or removed without that.
+    CHECK(clean_up.find("const bool done    = settle_update(m_installed, build_number()) && session_lasted(") != std::string::npos);
     CHECK(clean_up.find("report_started(") < clean_up.find("m_lasted           = counted;"));
     CHECK(body(update, "    void finish()").find("if (m_started && !m_lasted) session_ended(") != std::string::npos);
     // The sign of life for the helper, until it is written.

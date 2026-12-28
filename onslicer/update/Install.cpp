@@ -390,14 +390,51 @@ bool copy_helper(const fs::path &from, const fs::path &to, std::string &error)
 
 // Where the next version is made ready, so that the version from before stays in "new" until it is replaced.
 static fs::path next_in(const fs::path &state) { return state / "next"; }
+// use_update() moves the version from before to "old". This is a copy of its count.
+static const char OLD_COUNT[] = "old.txt";
 
-static bool clear_next(const fs::path &state)
+bool clear_next(const fs::path &state)
 {
     if (!is_ours(state)) return false;
-    std::error_code ec, old;
+    std::error_code ec, old, count;
     fs::remove_all(next_in(state), ec);
     fs::remove_all(state / "old", old);
-    return !ec && !old;
+    fs::remove(state / OLD_COUNT, count);
+    return !ec && !old && !count;
+}
+
+// The build in a count, or 0. The two numbers after it change with every start.
+static int counted_build(const fs::path &file) { return std::atoi(first_line(file).c_str()); }
+
+bool is_half_used(const fs::path &state)
+{
+    std::error_code ec;
+    const int       build = counted_build(state / OLD_COUNT);
+    return build > 0 && fs::is_directory(state / "old", ec) && build == counted_build(state / PREVIOUS_FILE);
+}
+
+bool settle_update(const fs::path &installed, int own_build)
+{
+    const fs::path  state = state_folder(installed), place = state / "new", old = state / "old", next = next_in(state), written = state / "previous.new";
+    std::error_code ec;
+    if (installed.empty() || !is_ours(state) || !other_owner(installed).empty() || !fs::is_directory(old, ec)) return true;
+    const int  build = counted_build(state / OLD_COUNT), now = counted_build(state / PREVIOUS_FILE);
+    const bool missing = !fs::exists(fs::symlink_status(state / PREVIOUS_FILE, ec));
+    // After an update that worked, the count names the build that ran before this one.
+    if (build <= 0 || !(missing || now == build || now == own_build)) return true;
+    // In this order, so that it can be done again after a stop at any place.
+    ec.clear();
+    if (fs::exists(fs::symlink_status(place, ec))) {
+        fs::remove_all(next, ec);
+        if (!ec) fs::rename(place, next, ec);
+        if (ec) return false;
+    }
+    if (now != build) {
+        if (!write_line(written, first_line(state / OLD_COUNT))) return false;
+        fs::rename(written, state / PREVIOUS_FILE, ec);
+    }
+    if (!ec) fs::rename(old, place, ec);
+    return !ec;
 }
 
 void drop_update(const fs::path &installed, const fs::path &state)
@@ -432,12 +469,12 @@ bool use_update(SwapPlan &plan, std::string &error)
     fs::remove_all(old, ec);
     if (ec || !fs::is_directory(next, none)) return false;
     const bool kept = fs::exists(fs::symlink_status(place, none));
-    if (kept && !move_folder(plan, place, old, error)) return false;
+    if (kept && !(write_line(plan.state / OLD_COUNT, first_line(plan.state / PREVIOUS_FILE)) && move_folder(plan, place, old, error))) return false;
     if (move_folder(plan, next, place, error)) {
         if (remember_previous(plan.installed, build_number())) {
             plan.fresh = place / plan.fresh.filename();
             error.clear();
-            return true; // "old" goes with the folder. Removing it here would make the end of the app longer.
+            return true; // "old" stays until settle_update() knows whether the update was installed
         }
         move_folder(plan, place, next, error);
     }
@@ -461,6 +498,11 @@ std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release,
             error = "an update of \"" + other + "\" in the same folder was interrupted. Both of its versions are in " + path_to_utf8(state / "new") + ". Move one of them back first, or move this copy to another folder.";
         else
             error = "another copy of the app in the same folder, \"" + other + "\", still keeps its version from before the last update. Use that copy two times for two minutes, or move this copy to another folder.";
+        return std::nullopt;
+    }
+    // A helper that is still there works with these folders.
+    if (processes_in(path_to_utf8(state)).empty() && !settle_update(installed, build_number())) {
+        error = "the folder of the app cannot be written";
         return std::nullopt;
     }
     if (is_ours(state) && plan_to_go_back(installed, build_number())) {

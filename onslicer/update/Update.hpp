@@ -109,6 +109,14 @@ void drop_update(const std::filesystem::path &installed, const std::filesystem::
 // everything is as it was. Does nothing for a way back.
 bool use_update(SwapPlan &plan, std::string &error);
 
+// Only what an update that was not used, or that is installed, left beside the version from before. False when something stays.
+bool clear_next(const std::filesystem::path &state);
+// use_update() was stopped before the build that runs was written down: what is in "new" is not the version that the count names.
+bool is_half_used(const std::filesystem::path &state);
+// When use_update() was stopped, or the helper did not install the update: the version from before gets its place and its
+// count back. Not while a helper runs. False when that did not work: try again, and remove nothing until then.
+bool settle_update(const std::filesystem::path &installed, int own_build);
+
 // prepare_update() on a thread of its own, for a window that shows the progress. Always waits for the end of the thread.
 class BackgroundUpdate
 {
@@ -161,6 +169,7 @@ bool was_updated(const std::filesystem::path &installed, int own_build);
 // For the user, with that reason. It names the build that runs: which one that is does not follow from the failure.
 std::string failure_message(int own_build, const std::string &reason);
 
+extern const char PREVIOUS_FILE[]; // "previous.txt"
 // After an update the version before it is kept until the new one has lasted (90 seconds) in two sessions. False when that
 // was not written. Then the last count is still there.
 bool remember_previous(const std::filesystem::path &installed, int build);

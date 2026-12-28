@@ -369,20 +369,21 @@ private:
             // From an update that another window gave up on after this one was opened. Told now, because it is removed.
             if (!m_not_counted) failed = report_started(m_installed, build_number());
             bool       counted = false;
-            const bool done    = session_lasted(m_installed, build_number(), &counted);
+            const bool done    = settle_update(m_installed, build_number()) && session_lasted(m_installed, build_number(), &counted);
             m_lasted           = counted; // finish() has to know when it did not work, and the next timer event tries again
             if (!counted && !m_not_counted) BOOST_LOG_TRIVIAL(warning) << "onslicer: the count of the sessions after an update cannot be written";
             m_not_counted = !counted;
-            if (done) remove_left_files(state);
+            if (done || (counted && plan_to_go_back(m_installed, build_number()))) remove_left_files(state, done);
         });
         tell_failure(failed);
     }
 
     // On a thread of its own: it can take long. What stays is removed in the next session. The next update waits for it.
-    void remove_left_files(const std::filesystem::path &state)
+    // While a version from before is kept, only the rest goes.
+    void remove_left_files(const std::filesystem::path &state, bool all)
     {
         if (m_removal.joinable()) m_removal.join();
-        m_removal = std::thread([state] { guarded("removing what an update left", [&] { remove_state_folder(state); }); });
+        m_removal = std::thread([state, all] { guarded("removing what an update left", [&] { if (all) remove_state_folder(state); else clear_next(state); }); });
     }
 
     // Guarded by itself.
