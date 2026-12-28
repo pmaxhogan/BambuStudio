@@ -210,7 +210,7 @@ bool swap_folders(const fs::path &installed, const fs::path &fresh, std::string 
         return false;
     // Only the name. swap_folders() and its callers also know the other one. The exchange is done, whatever happens here.
     quietly([&] {
-        std::string why = "an unexpected error";
+        std::string why = "it ended in an exception";
         quietly([&] {
             if (within(std::min(patience, 2.), 0.1, [&] { rename(aside, fresh, ec); return !ec; })) why.clear();
             else why = ec.message();

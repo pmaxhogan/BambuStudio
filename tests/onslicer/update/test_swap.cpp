@@ -1069,7 +1069,7 @@ TEST_CASE("An exchange says why the other version did not get its usual name bac
     }, Exchange::Update, &facts));
     CHECK(read_file(app / "who") == "new");
     CHECK(read_file((kind == 0 ? fresh : aside) / "who") == "old");
-    CHECK(facts.still_aside == (kind == 0 ? "" : kind == 1 ? std::make_error_code(std::errc::permission_denied).message() : "an unexpected error"));
+    CHECK(facts.still_aside == (kind == 0 ? "" : kind == 1 ? std::make_error_code(std::errc::permission_denied).message() : "it ended in an exception"));
 }
 
 TEST_CASE("The new version does not come up, and the old one is still in the folder where it was put aside", "[update][swap][trouble]")
