@@ -15,6 +15,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <functional>
 
 using namespace RecutTest;
 namespace CR = Slic3r::Recut;
@@ -788,6 +789,13 @@ TEST_CASE("Undo to an unknown state leaves the record and the links", "[recut][l
     s.check(40.);
 }
 
+static double seconds(const std::function<void()> &work)
+{
+    const auto start = std::chrono::steady_clock::now();
+    work();
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+}
+
 TEST_CASE("A project with thousands of links takes no time for each pair of them", "[recut][links][store]")
 {
     // About a minute when each link is compared with each other one, and less than a second when not.
@@ -798,11 +806,6 @@ TEST_CASE("A project with thousands of links takes no time for each pair of them
     for (int i = 0; i < Count; ++i)
         data["links"].push_back({ { "id", "x" + std::to_string(i) } });
     REQUIRE(CR::write_link_file(model, data.dump()));
-    const auto seconds = [](auto &&work) {
-        const auto start = std::chrono::steady_clock::now();
-        work();
-        return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-    };
     size_t        removed = 0, gone = 0;
     const double  saving  = seconds([&] { removed = CR::remove_unneeded_files(model); });
     const double  looking = seconds([&] { gone = CR::link_state(model, s.p.project.recipe.journal).without_part.size(); });
@@ -812,6 +815,38 @@ TEST_CASE("A project with thousands of links takes no time for each pair of them
     CHECK(saving < 5.);
     CHECK(looking < 5.);
     CHECK(s.files(CR::LinkSources) == std::set<std::string> { "l_a.stl", "l_b.stl" });
+}
+
+// Only measures: the app looks each second, so this says how large a project can be. Run with "[.measure]".
+TEST_CASE("How long a look takes in a project with a part for each link", "[.measure]")
+{
+    const bool linked = GENERATE(true, false); // else each part has another name and another id than its link says
+    for (const int count : { 50, 200, 1000, 3000, 6000 }) {
+        Stored       s;
+        Model &      model = s.p.project.model;
+        json         data  = json::parse(s.p.links);
+        ModelVolume *first = nullptr;
+        for (int i = 0; i < count; ++i) {
+            const std::string number = std::to_string(i), file = "part" + number + ".stl", guid = "guid-of-part-" + number;
+            ModelObject *     object = model.add_object();
+            ModelVolume *     volume = first ? object->add_volume(*first) : object->add_volume(TriangleMesh(its_make_cube(5., 5., 5.)));
+            if (!first)
+                first = volume; // they share its mesh
+            object->add_instance();
+            object->name = volume->name = linked ? file : "other" + number;
+            volume->set_part_guid(linked ? guid : "other-" + number);
+            data["links"].push_back({ { "id", "x" + number }, { "mesh_file", file }, { "bind", { { "guids", { guid } } } } });
+        }
+        REQUIRE(CR::write_link_file(model, data.dump()));
+        size_t       gone  = 0;
+        const auto   look  = [&] { gone = CR::link_state(model, s.p.project.recipe.journal).without_part.size(); };
+        const double once  = seconds(look), again = seconds(look), saving = seconds([&] { CR::remove_unneeded_files(model); });
+        std::printf("%d links, %d parts, %s: %.3f s for the first look, %.3f s for the next one, %.3f s before saving\n", count, count, linked ? "each link with its part" : "no link with a part", once, again, saving);
+        std::fflush(stdout);
+        CHECK(gone == size_t(linked ? 0 : count));
+        if (once > 30.)
+            break; // four times as long for twice the count
+    }
 }
 
 TEST_CASE("A saved project loses no mesh that something still needs", "[recut][links][store]")
