@@ -80,6 +80,9 @@ changes anything of a printer. `onslicer-updater --version` prints its version a
 - On a Windows disk that has no attribute for hidden files, the folder `.onslicer-update` is visible, although the message
   and the text file call it hidden. The path to paste that they name works either way.
 - A version that starts but hangs is left alone. When it ends without having come up, the old one returns.
+- While a version hangs at its start, the helper waits until that version ends or another start of it comes up. The program
+  that hangs counts as another window of the app. Until it ends, at the latest with a restart of the computer, the app does
+  not remove the version from before, and refuses an update and the way back.
 - A version that comes up once and later always ends before its main window cannot offer the way back. The old version is
   then still in `.onslicer-update/new`.
 - The folder `.onslicer-update` knows its app by name. When the user renames the app before the new version has lasted
