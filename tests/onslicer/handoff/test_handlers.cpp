@@ -16,6 +16,7 @@ namespace {
 
 const char UPDATE[]  = "src/slic3r/GUI/onslicer/UpdateActions.cpp";
 const char HANDOFF[] = "src/slic3r/GUI/onslicer/HandoffActions.cpp";
+const char INSTALL[] = "onslicer/update/Install.cpp";
 
 // Without comments, so that only code counts.
 std::string read(const std::string &file)
@@ -293,6 +294,59 @@ TEST_CASE("A start counts as ended early only when the end of the wait was not w
     CHECK(body(update, "void on_timer()").find("if (!m_said && !m_plan && !m_busy) tell_failure(say_started());") != std::string::npos);
     CHECK(body(update, "    void finish()").find("if (!m_said && !m_plan) tell_helper(") != std::string::npos);
     CHECK(places(body(update, "    void finish()"), "report_started(").empty()); // it takes the reason away, and nobody would read it
+}
+
+TEST_CASE("The progress says that it downloads only when something has arrived", "[handoff][handlers]")
+{
+    const std::string update = body(read(UPDATE), "    void update(const Release &release)");
+    CHECK(places(update, "_L(\"Downloading ...\")").size() == 1);
+    CHECK(update.find(": work.bytes() > 0 ? _L(\"Downloading ...\") : _L(\"Preparing ...\");") != std::string::npos);
+}
+
+TEST_CASE("Another build is told from a build that cannot be read", "[handoff][handlers]")
+{
+    const std::string has_build = body(read(INSTALL), "bool has_build(");
+    CHECK(has_build.find("error = found ? \"the package does not contain build \" + std::to_string(build) : std::string(\"the build of the new version cannot be read from its file\");") != std::string::npos);
+}
+
+TEST_CASE("The user can tell why the helper of a new version was refused", "[handoff][handlers]")
+{
+    const std::string asks = body(read(INSTALL), "bool helper_starts(");
+    size_t            at   = 0;
+    for (const char *step : { "\"--is-build\", std::to_string(build) }, app.parent_path(), 60., error);", "if (code.value_or(-1) == 0) return true;", "if (code.value_or(-1) == 1)",
+                              "error = \"the package does not contain build \" + std::to_string(build);", "else if (code || !error.empty())",
+                              "\"does not start on this computer (\" + (code ? \"code \" + std::to_string(*code) : error) + \")\";", "\"did not answer within a minute\";" }) {
+        INFO(step);
+        at = asks.find(step, at);
+        REQUIRE(at != std::string::npos);
+    }
+}
+
+// The system may still look at the file of a program that has just ended.
+TEST_CASE("The files of an update that was tried are not removed right after it", "[handoff][handlers]")
+{
+    const std::string clean_up = body(read(UPDATE), "void clean_up(std::time_t now)");
+    const size_t      waits    = clean_up.find(" || was_just_tried(state)) return;");
+    REQUIRE(waits != std::string::npos);
+    for (const char *later : { "report_started(", "settle_update(", "session_lasted(", "remove_left_files(" }) CHECK(waits < clean_up.find(later));
+
+    const std::string prepare = body(read(INSTALL), "std::optional<SwapPlan> prepare_update(");
+    size_t            at      = 0;
+    for (const char *step : { "if (is_in_use(state, error)) return std::nullopt;", "for (; was_just_tried(state); ", "settle_update(", "clear_next(state)", "prepare_state_folder(state, error)",
+                              // The build is known before anything is started, and the mark is there before.
+                              "!has_build(*fresh, release.build, error))", "if (!mark_tried(state)) {", "starts(*fresh, error) && helper_starts(*fresh, release.build, error);", "fs::last_write_time(next / TRIED, " }) {
+        INFO(step);
+        const size_t found = prepare.find(step, at);
+        REQUIRE(found != std::string::npos);
+        CHECK(places(prepare, step).size() == 1);
+        at = found;
+    }
+    // After a kill, too, the program has ended before anything else happens.
+    CHECK(body(read(INSTALL), "static std::optional<int> try_program(").find("        trial.kill();\n        trial.wait(2.);\n") != std::string::npos);
+    // Written, and its time can be read. Else it is removed and nothing is started.
+    const std::string mark = body(read(INSTALL), "static bool mark_tried(");
+    CHECK(mark.find("    done = done && !ec && was_just_tried(state);\n    if (!done) fs::remove(tried, ec);\n    return done;") != std::string::npos);
+    CHECK(prepare.find("        if (!mark_tried(state)) {\n            error = \"the disk cannot be written\";\n            return std::nullopt;") != std::string::npos);
 }
 
 // "The app is unchanged", "Nothing was changed", "You still have build ..."

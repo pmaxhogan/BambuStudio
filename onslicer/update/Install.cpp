@@ -341,6 +341,26 @@ std::optional<fs::path> unpack(const fs::path &package, const fs::path &state, s
     return entries.front();
 }
 
+// Starts one of the programs of the new version and returns the code with which it ends. Nothing with a reason in `error`: it
+// was not started. Nothing without one: it was killed after that time, and this waits for its end, because its file is removed
+// later.
+static std::optional<int> try_program(const std::vector<std::string> &command, const fs::path &folder, double seconds, std::string &error)
+{
+    const NoErrorWindows quiet;
+    ChildProcess         trial;
+    error.clear();
+    if (!trial.start(command, error, path_to_utf8(folder), true)) {
+        if (error.empty()) error = "no reason is known";
+        return std::nullopt;
+    }
+    const std::optional<int> code = trial.wait(seconds);
+    if (!code) {
+        trial.kill();
+        trial.wait(2.);
+    }
+    return code;
+}
+
 bool starts(const fs::path &app, std::string &error)
 {
 #ifdef __APPLE__
@@ -358,16 +378,23 @@ bool starts(const fs::path &app, std::string &error)
         error = "the package does not contain the app";
         return false;
     }
-    const NoErrorWindows quiet;
-    ChildProcess         trial;
-    if (!trial.start({ path_to_utf8(program), "--help" }, error, path_to_utf8(app.parent_path()), true))
-        return false;
-    const std::optional<int> code = trial.wait(180.);
-    if (code.value_or(-1) == 0)
-        return true;
-    trial.kill();
-    trial.wait(2.);
-    error = "the new version does not start on this computer" + (code ? " (code " + std::to_string(*code) + ")" : std::string());
+    const std::optional<int> code = try_program({ path_to_utf8(program), "--help" }, app.parent_path(), 180., error);
+    if (code.value_or(-1) == 0) return true;
+    if (error.empty()) error = "the new version does not start on this computer" + (code ? " (code " + std::to_string(*code) + ")" : std::string());
+    return false;
+}
+
+bool helper_starts(const fs::path &app, int build, std::string &error)
+{
+    const std::optional<int> code = try_program({ path_to_utf8(helper_in(app)), "--is-build", std::to_string(build) }, app.parent_path(), 60., error);
+    if (code.value_or(-1) == 0) return true;
+    const std::string helper = "the update helper of the new version ";
+    if (code.value_or(-1) == 1) // its own answer, see helper.cpp
+        error = "the package does not contain build " + std::to_string(build);
+    else if (code || !error.empty())
+        error = helper + "does not start on this computer (" + (code ? "code " + std::to_string(*code) : error) + ")";
+    else
+        error = helper + "did not answer within a minute";
     return false;
 }
 
@@ -398,8 +425,9 @@ static std::optional<int> build_in_file(const fs::path &helper)
 
 bool has_build(const fs::path &app, int build, std::string &error)
 {
-    if (build_in_file(helper_in(app)) == build) return true;
-    error = "the package does not contain build " + std::to_string(build);
+    const std::optional<int> found = build_in_file(helper_in(app));
+    if (found == build) return true;
+    error = found ? "the package does not contain build " + std::to_string(build) : std::string("the build of the new version cannot be read from its file");
     return false;
 }
 
@@ -425,12 +453,36 @@ bool is_another_build(const SwapPlan &kept, std::string &reason)
     return build && *build != kept.build;
 }
 
-// In "next" from the moment when a program in it is started. The system may still look at the file of a program that has just
-// ended, so the folder is not removed then: the clean-up of a later session does that, or the next update.
+// In "next" from the moment when a program in it is started. Its time is the end of the last one.
 static const char TRIED[] = "tried.txt";
 
 // Where the next version is made ready, so that the version from before stays in "new" until it is replaced.
 static fs::path next_in(const fs::path &state) { return state / "next"; }
+
+bool was_just_tried(const fs::path &state)
+{
+    // Only the time of the file counts, not its text. Without the file no program was started, and when its time cannot be read
+    // or written, nothing can be removed there either.
+    std::error_code ec;
+    const fs::path  tried = next_in(state) / TRIED;
+    const auto      time = fs::last_write_time(tried, ec), now = fs::file_time_type::clock::now();
+    if (ec || now - time >= std::chrono::minutes(1)) return false;
+    // The clock was set back: a minute from now. When it is set forward, the wait ends early.
+    if (time > now) fs::last_write_time(tried, now, ec);
+    return !ec;
+}
+
+// Before the first start. False when the file would not hold the clean-up: then nothing may be started.
+static bool mark_tried(const fs::path &state)
+{
+    std::error_code ec;
+    const fs::path  tried = next_in(state) / TRIED;
+    bool            done  = write_line(tried, "a program in this folder was started");
+    if (done) fs::last_write_time(tried, fs::file_time_type::clock::now(), ec); // a server can have another clock
+    done = done && !ec && was_just_tried(state);
+    if (!done) fs::remove(tried, ec);
+    return done;
+}
 
 bool clear_next(const fs::path &state)
 {
@@ -554,6 +606,8 @@ std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release,
         return std::nullopt;
     }
     if (is_in_use(state, error)) return std::nullopt;
+    for (; was_just_tried(state); sleep_seconds(0.2)) // what follows removes it
+        if (progress && !progress(0, release.size)) return std::nullopt;
     if (!settle_update(installed, build_number())) {
         error = "the folder of the app cannot be written";
         return std::nullopt;
@@ -594,11 +648,13 @@ std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release,
         fs::remove(package, ec);
         if (!fresh || !has_build(*fresh, release.build, error))
             return std::nullopt;
-        if (!write_line(next / TRIED, "a program in this folder was started")) {
+        if (!mark_tried(state)) {
             error = "the disk cannot be written";
             return std::nullopt;
         }
-        if (!starts(*fresh, error))
+        const bool runs = starts(*fresh, error) && helper_starts(*fresh, release.build, error);
+        fs::last_write_time(next / TRIED, fs::file_time_type::clock::now(), ec);
+        if (!runs)
             return std::nullopt;
         // With a wrong list it could never be updated again.
         if (error = why_not_replaceable(*fresh); !error.empty()) {

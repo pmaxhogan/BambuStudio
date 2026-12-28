@@ -608,6 +608,9 @@ TEST_CASE("The kept version is refused only when its file names another build", 
         SECTION("too large for a helper") { file(line("12")); fs::resize_file(helper, (64 << 20) + 1); }
         CHECK_FALSE(is_another_build(*plan, reason));
         CHECK(reason == "it cannot be read from its file");
+        // The same for an unpacked package.
+        CHECK_FALSE(has_build(plan->fresh, 12, error));
+        CHECK(error == "the build of the new version cannot be read from its file");
     }
 }
 
@@ -707,4 +710,39 @@ TEST_CASE("An update that was started for a trial stays until the clean-up", "[u
         REQUIRE(prepare_state_folder(state, error));
         CHECK_FALSE(fs::exists(state / "next"));
     }
+}
+
+TEST_CASE("The next update waits a minute after the end of one that was tried", "[update][prepare]")
+{
+    TempFolder        temp;
+    const fs::path    app = temp.path / "App", state = state_folder(app), who = state / "next" / "new" / "App" / "who", tried = state / "next" / "tried.txt";
+    const std::string nobody = "http://127.0.0.1:1/";
+    std::string       error;
+    int               asked = 0;
+    fs::create_directories(file_list_in(app).parent_path());
+    write_file(app / HELPER_PLACE, "program");
+    REQUIRE(write_file_list(app, error));
+    REQUIRE(prepare_state_folder(state, error));
+    REQUIRE(claim_state_folder(app));
+    CHECK_FALSE(was_just_tried(state)); // nothing is there
+    write_file(who, "the next version");
+    CHECK_FALSE(was_just_tried(state)); // no program was started
+    write_file(tried, "a program in this folder was started\n");
+    CHECK(was_just_tried(state));
+    const auto prepare = [&] {
+        return prepare_update({ nobody + "m.json", nobody, true }, { build_number() + 1, "1", "t", "", "", "", nobody + "p.zip", 1, "" }, app, [&](uint64_t, uint64_t) { return ++asked < 3; }, error);
+    };
+    // The user can stop it while it waits.
+    CHECK_FALSE(prepare());
+    CHECK(asked == 3);
+    CHECK(read_file(who) == "the next version");
+    // The clock was set back: it does not wait longer than a minute from now.
+    fs::last_write_time(tried, fs::file_time_type::clock::now() + std::chrono::hours(24));
+    CHECK(was_just_tried(state));
+    CHECK(fs::last_write_time(tried) < fs::file_time_type::clock::now() + std::chrono::minutes(1));
+    // After that it is removed at once.
+    fs::last_write_time(tried, fs::file_time_type::clock::now() - std::chrono::minutes(2));
+    CHECK_FALSE(was_just_tried(state));
+    CHECK_FALSE(prepare()); // nobody answers
+    CHECK_FALSE(fs::exists(who));
 }
