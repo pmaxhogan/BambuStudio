@@ -348,13 +348,12 @@ private:
             return r.part.substr(5) == std::to_string(o.id) + "/" + std::to_string(part);
         return o.parts[part].name == r.part;
     }
-    // A mesh file with a link is for the parts of that link, unless the call names the part. A part that is bound to another
-    // link can have its name, too.
+    // A mesh file is for the parts of its own link, or for parts without a link when it has none, unless the call names the
+    // part. A part that is bound to another link can have its name, too.
     bool is_of_another_link(const Replacement &r, const SourceMesh &source, size_t o, size_t p) const
     {
-        const int file = r.part.empty() ? m_links.find_file(source.name) : -1;
-        const int link = file < 0 ? -1 : link_of_part(o, p);
-        return link >= 0 && link != file;
+        const int link = r.part.empty() ? link_of_part(o, p) : -1;
+        return link >= 0 && link != m_links.find_file(source.name);
     }
     // Also the one that the part may belong to, when that is a question.
     int link_of_part(size_t o, size_t p) const
@@ -392,8 +391,8 @@ private:
     // True when the pieces belong to another link than the file.
     bool pass_by_cut(const SourceMesh &source, const std::string &recorded)
     {
-        const int file = m_links.find_file(source.name), link = link_of_cut(recorded);
-        if (file < 0 || link < 0 || link == file)
+        const int link = link_of_cut(recorded);
+        if (link < 0 || link == m_links.find_file(source.name))
             return false;
         for (size_t o = 0; o < m_project.objects().size(); ++o)
             for (size_t p = 0; p < object(o).parts.size(); ++p)
@@ -702,13 +701,14 @@ private:
         const Part &part = object(other.object).parts[other.part];
         Json        ref  = part_ref(object(other.object), other.part);
         ref["guid"]      = part.uuid;
-        ref["link"]      = m_links.id(m_links.find_file(other.file));
+        const int   link = m_links.find_file(other.file);
+        ref["link"]      = link < 0 ? Json() : Json(m_links.id(link));
         ref["linked_to"] = m_links.id(link_of_part(other.object, other.part));
         const char *which = other.by == By::Name ? "a part has the name of this mesh file, but it" :
                             other.by == By::Body ? "a part has the name of a body of this mesh file, but it" :
                             other.by == By::Cut  ? "a part that was cut from a file with this name" :
                                                    "a part that was loaded from a file with this name";
-        m_findings.add("same-name-not-linked", std::string(which) + (is_undecided(other.object, other.part) ? " may belong" : " belongs") + " to another link, so it was not updated", ref);
+        m_findings.add("same-name-not-linked", std::string(which) + (is_undecided(other.object, other.part) ? " may belong" : " belongs") + (link < 0 ? " to a link" : " to another link") + ", so it was not updated", ref);
     }
 
     // Somebody who names a part by its guid knows which part it is. A name can be a coincidence.
@@ -838,7 +838,7 @@ private:
         UnrecordedSplit split{ link >= 0 ? m_links.id(link) : parent.empty() ? boost::filesystem::path(r.mesh_file).filename().string() : parent, {}, {} };
         std::set<PartAt> found;
         const auto       is_of_other = [&](size_t i, size_t j) {
-            const int other = link < 0 ? -1 : link_of_part(i, j);
+            const int other = link_of_part(i, j);
             return other >= 0 && other != link;
         };
         const auto       is_from = [&](const std::string &path) {

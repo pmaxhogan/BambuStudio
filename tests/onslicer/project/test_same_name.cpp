@@ -869,13 +869,47 @@ TEST_CASE("A mesh file is not for a part of another link that has its name", "[o
         check_named(result.json, has_name);
         CHECK(sha256(read_file(project)) == hash);
     }
-    SECTION("a mesh file without a link still goes by the name")
+    SECTION("a mesh file without a link is for parts without a link")
+    {
+        const bool        with_other = GENERATE(true, false), may = GENERATE(false, true), has_name = GENERATE(true, false);
+        const std::string project    = make_it({ link("l_a", "a.stl", may ? Gone : "guid-one-0") }, with_other, has_name && !may, {}, may ? "a.stl" : "renamed");
+        const std::string hash       = sha256(read_file(project));
+        const Json        before     = links_in(project);
+        const auto        check_it   = [&](const Json &result) {
+            const Json *left = entry_about(result, "findings", "same-name-not-linked");
+            REQUIRE(left);
+            CHECK((*left)["level"] == "warn");
+            CHECK((*left)["guid"] == "guid-one-0");
+            CHECK((*left)["link"].is_null());
+            CHECK(left->value("linked_to", Json()) == "l_a");
+            CHECK((*left)["text"] == (has_name && !may ? "a part has the name of this mesh file, but it " : "a part that was loaded from a file with this name ") + std::string(may ? "may belong" : "belongs") + " to a link, so it was not updated");
+        };
+        INFO("with a part without a link " << with_other << ", the other one is a question " << may);
+        if (with_other) {
+            const Json result = update(project, options);
+            INFO(result.dump(1));
+            REQUIRE(result["status"] == "written");
+            CHECK(length_of(project, 0) == 40);
+            CHECK(length_of(project, 1) == 44);
+            CHECK(links_in(project) == before);
+            check_it(result);
+        } else {
+            const Run result = run({ "update", project, "--mesh", mesh }, folder);
+            INFO(result.json.dump(1));
+            REQUIRE(result.code == 1);
+            CHECK(result.json["error"] == "the project has no part for b.stl");
+            check_it(result.json);
+            CHECK(sha256(read_file(project)) == hash);
+        }
+    }
+    SECTION("a mesh file without a link goes to a part that the call names")
     {
         // The data of the link fits the part afterwards, but its `mesh_file` stays.
         Json of_a                          = link("l_a", "a.stl", "guid-one-0");
         of_a["applied"]["src_entry"]       = Src + "l_a.stl";
         const std::string project          = make_it({ of_a }, false, true, { { Src + "l_a.stl", read_file(folder.stl("a.stl", bracket(40), "old")) } });
         options.policy.embed_sources       = GENERATE(true, false);
+        options.replacements               = { { mesh, "guid:guid-one-0" } };
         const Json result                  = update(project, options);
         INFO("embedded " << options.policy.embed_sources << "\n" << result.dump(1));
         REQUIRE(result["status"] == "written");
