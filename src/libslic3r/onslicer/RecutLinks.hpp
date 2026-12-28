@@ -91,8 +91,8 @@ LinkState link_state(Model &model, const Journal &journal, const Options &option
 bool set_link(Model &model, const Journal &journal, std::string &link_data, const std::string &entry, const std::vector<size_t> &objects, const std::string &project_id, std::string &error,
               const std::string &auxiliaries = {});
 
-// The same with the files of the project. A project that has no id gets one with its first link. False with an error: the
-// links of the project are as before.
+// The same with the files of the project. A project that has no id gets one with its first link. False with an error:
+// link.json is as before; the caller takes back the rest.
 bool store_link(Model &model, const Journal &journal, const std::string &entry, const std::vector<size_t> &objects, std::string &error);
 
 // ---- Updates -------------------------------------------------------------------------------
