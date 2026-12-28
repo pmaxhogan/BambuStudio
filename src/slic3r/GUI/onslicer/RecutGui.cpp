@@ -329,8 +329,7 @@ void explain_cut(ImGuiWrapper &imgui)
 // Right after a cut or split. Without this the user would find out when the part has changed, weeks later.
 static void tell_not_recorded(Plater &plater, const std::string &text) { notify(plater, text, true); }
 
-static void check_sliced_plates(const Model &model);
-static void tell_plates_not_checked(Plater &plater) { notify(plater, _u8L("The app could not check whether the plates are still as they were sliced. Slice them again before you print."), true); }
+static void look_at_plates(Plater &plater);
 
 static void store_links(Plater &plater, const std::string &links)
 {
@@ -731,14 +730,25 @@ void PartsReplaced::parts_changed() { m_linked = Recut::PartsInPlace(m_plater.mo
 
 PartsReplaced::~PartsReplaced()
 {
-    guarded("the look at links and plates after new parts", [&] {
-        Model &model = m_plater.model();
-        if (!m_parts.replaced(model))
+    Model &model    = m_plater.model();
+    bool   replaced = true; // also when nobody can say
+    guarded("the look for replaced parts", [&] { replaced = m_parts.replaced(model); });
+    if (!replaced)
+        return;
+    bool known = false;
+    guarded("the look at the links of replaced parts", [&] {
+        std::string links, error;
+        if (!Recut::read_links(model, links, error))
             return;
-        if (std::string links = Recut::read_link_file(model).value_or(""); m_linked.carry(model, links))
+        if (m_linked.carry(model, links))
             store_links(m_plater, links);
-        check_sliced_plates(model);
-    }, [&](const std::string &) { tell_plates_not_checked(m_plater); });
+        known = true;
+    });
+    if (!known)
+        guarded("the message about the links of replaced parts", [&] {
+            notify(m_plater, _u8L("The app could not check whether the replaced parts are still the ones of their links. Check them before you update linked parts."), true);
+        });
+    look_at_plates(m_plater);
 }
 
 // The file that the normal reload takes without asking, or nothing.
@@ -999,6 +1009,13 @@ std::shared_ptr<const void> record_for_undo(Model &model)
     return out;
 }
 
+static void slice_again(PartPlate &plate)
+{
+    plate.update_slice_result_valid_state(false);
+    for (ThumbnailData *picture : { &plate.thumbnail_data, &plate.no_light_thumbnail_data, &plate.top_thumbnail_data, &plate.pick_thumbnail_data })
+        picture->reset();
+}
+
 // After undo, redo, a reload or a replacement, a plate whose parts changed is sliced again. The others keep their G-code.
 static void check_sliced_plates(const Model &model)
 {
@@ -1018,10 +1035,24 @@ static void check_sliced_plates(const Model &model)
         const bool                  known  = !print->model().objects.empty() || (result && !result->filename.empty());
         if (known && Recut::is_as_sliced(print->model(), printed, model, plate->get_obj_and_inst_set(), stride))
             continue;
-        plate->update_slice_result_valid_state(false);
-        for (ThumbnailData *picture : { &plate->thumbnail_data, &plate->no_light_thumbnail_data, &plate->top_thumbnail_data, &plate->pick_thumbnail_data })
-            picture->reset();
+        slice_again(*plate);
     }
+}
+
+// Does not throw. A plate that cannot be checked is sliced again, too.
+static void look_at_plates(Plater &plater)
+{
+    if (guarded("the look at the sliced plates", [&] { check_sliced_plates(plater.model()); }))
+        return;
+    bool           still  = false; // counts as sliced
+    PartPlateList &plates = plater.get_partplate_list();
+    for (int i = 0; i < plates.get_plate_count(); ++i)
+        if (PartPlate *plate = plates.get_plate(i); plate->is_slice_result_valid())
+            guarded("taking back the G-code of a plate", [&] { slice_again(*plate); }, [&](const std::string &) { still |= plate->is_slice_result_valid(); });
+    if (still)
+        guarded("the message about the sliced plates", [&] {
+            notify(plater, _u8L("The app could not check whether the plates are still as they were sliced. Slice them again before you print."), true);
+        });
 }
 
 void restore_record(Model &model, const std::shared_ptr<const void> &state)
@@ -1033,7 +1064,7 @@ void restore_record(Model &model, const std::shared_ptr<const void> &state)
         guarded("the message about the record after undo", [&] {
             notify(plater, _u8L("What the project knows about cut and linked parts may not fit this step. Check these parts before you reload or update them."), true);
         });
-    guarded("the look at the plates after undo", [&] { check_sliced_plates(model); }, [&](const std::string &) { tell_plates_not_checked(plater); });
+    look_at_plates(plater);
 }
 
 void before_save(Model &model)
