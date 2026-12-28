@@ -548,7 +548,7 @@ TEST_CASE("The next update first gives the version from before its place back", 
         ChildProcess sleeper;
         REQUIRE(sleeper.start({ path_to_utf8(program), "--sleep", "20" }, error));
         CHECK_FALSE(prepare());
-        CHECK(error == "a program still runs from the folder for updates");
+        CHECK(error == "a program still runs from the folder for updates. If it does not end by itself, restart the computer.");
         CHECK(read_file(state / "old" / "App" / "who") == "the version before");
         CHECK(read_file(state / "new" / "App" / "who") == "the next version");
         sleeper.kill();

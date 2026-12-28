@@ -547,7 +547,7 @@ std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release,
     }
     // A helper that is still there works with these folders.
     if (!processes_in(path_to_utf8(state)).empty()) {
-        error = "a program still runs from the folder for updates";
+        error = "a program still runs from the folder for updates. If it does not end by itself, restart the computer.";
         return std::nullopt;
     }
     if (!settle_update(installed, build_number())) {
