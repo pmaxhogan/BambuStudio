@@ -117,7 +117,7 @@ struct Apps
         plan.state       = state;
         plan.launch      = { path_to_utf8(app / RUN), "argument" };
         plan.program     = plan.launch.front();
-        plan.tell        = [this](const std::string &text) { told.push_back(text); };
+        plan.tell        = [this](const std::string &text) { told.push_back(text); return true; };
     }
     // The app that quits is a process that nobody has to collect.
     long quitting(const std::string &seconds)
@@ -384,7 +384,7 @@ TEST_CASE("Both versions are locked in the middle of the exchange", "[update][sw
         LockedRename rename{ 2, 1000., { apps.aside, apps.fresh } };
         apps.plan.rename       = std::ref(rename);
         apps.plan.lock_timeout = 0.5;
-        apps.plan.tell         = [&](const std::string &) { rename.locks.clear(); };
+        apps.plan.tell         = [&](const std::string &) { rename.locks.clear(); return true; };
         CHECK_FALSE(run_swap(apps.plan));
         CHECK(apps.installed() == "old");
         CHECK_FALSE(fs::exists(apps.note));
@@ -729,6 +729,7 @@ void check_after_trouble(Apps &apps, const Trouble &trouble)
             CHECK(complete_app(other) == "old");
             CHECK(apps.told[0].find(path_to_utf8(other) + "\n") != std::string::npos);
         }
+        if (complete_app(apps.app) == "old") CHECK(apps.told.empty());
     } else {
         // The user does what the text says.
         const fs::path named = fs::exists(apps.aside) && note.find(path_to_utf8(apps.aside) + "\n") != std::string::npos ? apps.aside : apps.fresh;
@@ -830,6 +831,85 @@ TEST_CASE("Something unexpected after the new version came up is no failed updat
     CHECK(read_file(apps.state / LOG_FILE).find("an unexpected error: trouble") != std::string::npos);
     CHECK(apps.told.empty());
     CHECK_FALSE(fs::exists(apps.note));
+}
+
+TEST_CASE("The new version does not come up, and the old one is still in the folder where it was put aside", "[update][swap][trouble]")
+{
+    Apps apps("exit|3\n");
+    int  calls = 0, throws_in = 0;
+    bool thrown = false;
+    apps.plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
+        // The third one gives the old version its usual name. Then come the three of the way back.
+        if (++calls == 3) ec = std::make_error_code(std::errc::permission_denied);
+        else fs::rename(from, to, ec);
+        if (calls == throws_in) throw std::runtime_error("trouble");
+    };
+    apps.plan.lock_timeout = 0.;
+    apps.plan.pid          = apps.quitting("0.1");
+    SECTION("something unexpected happens before the way back: the user hears where the old one is")
+    {
+        apps.plan.step = [&] {
+            if (thrown || read_file(apps.state / LOG_FILE).find("before it was up") == std::string::npos) return;
+            thrown = true;
+            throw std::runtime_error("trouble");
+        };
+        CHECK_FALSE(run_swap(apps.plan));
+        CHECK(thrown);
+        CHECK(calls == 3);
+        CHECK(apps.installed() == "new");
+        CHECK(read_file(apps.aside / "who") == "old");
+        CHECK_FALSE(fs::exists(apps.fresh));
+        REQUIRE(apps.told.size() == 1);
+        CHECK(has_line(apps.told[0], path_to_utf8(apps.aside)));
+        CHECK(apps.told[0].find("The new version does not start, and the old one could not be put back.") == 0);
+    }
+    SECTION("something unexpected happens when it is back: there is nothing to tell")
+    {
+        throws_in = 6;
+        CHECK_FALSE(run_swap(apps.plan));
+        CHECK(calls == 6);
+        CHECK(apps.installed() == "old");
+        CHECK(read_file(apps.aside / "who") == "new");
+        CHECK_FALSE(fs::exists(apps.fresh));
+        CHECK(apps.told.empty());
+    }
+}
+
+TEST_CASE("A message that was not shown is not taken for one that was", "[update][swap][trouble]")
+{
+    const bool there  = GENERATE(true, false); // is there an app in its place?
+    const bool throws = GENERATE(true, false); // else it says that it was not shown, and something unexpected happens after it
+    CAPTURE(there, throws);
+    Apps apps("exit|3\n");
+    int  calls = 0, tries = 0;
+    apps.plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
+        // Nothing can be moved, from the way back on or from the middle of the first exchange on.
+        if (++calls > (there ? 3 : 1)) ec = std::make_error_code(std::errc::permission_denied);
+        else fs::rename(from, to, ec);
+    };
+    apps.plan.lock_timeout = 0.;
+    apps.plan.pid          = apps.quitting("0.1");
+    bool trouble = false;
+    apps.plan.step = [&] {
+        if (!trouble) return;
+        trouble = false;
+        throw std::runtime_error("trouble");
+    };
+    apps.plan.tell = [&](const std::string &text) {
+        if (++tries == 1) {
+            if (throws) throw std::bad_alloc();
+            trouble = true;
+            return false;
+        }
+        apps.told.push_back(text);
+        return true;
+    };
+    CHECK_FALSE(run_swap(apps.plan));
+    CHECK(fs::exists(apps.app) == there);
+    CHECK(tries == 2);
+    REQUIRE(apps.told.size() == 1);
+    CHECK(has_line(apps.told[0], path_to_utf8(there ? apps.fresh : apps.aside)));
+    CHECK(read_file((there ? apps.fresh : apps.aside) / "who") == "old");
 }
 
 // helper.cpp as it is, with trouble in run_swap(): see test_helper.cpp.

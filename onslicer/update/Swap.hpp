@@ -22,11 +22,17 @@ enum class Exchange
     Undo,   // the newer version, which is in `fresh`: the one from before was put back and does not come up
 };
 
+struct ExchangeFacts
+{
+    bool noted{true};  // false: the text could not be written
+    bool moved{false}; // the installed version was moved away, or that was tried. Not set when macOS does it in one step.
+};
+
 // Exchanges two folders on the same disk. macOS does it in one step, so there is no moment without an app. Windows needs
 // three renames, over <fresh>.old. When the second one fails, it and the way back are tried in turns for `patience`
 // seconds. A call that finds an exchange half done goes on with it.
-// Tests pass a `rename`; then macOS takes three steps too. `noted` becomes false when the text could not be written.
-bool swap_folders(const std::filesystem::path &installed, const std::filesystem::path &fresh, std::string &error, double patience = 10., const Rename &rename = {}, Exchange kind = Exchange::Update, bool *noted = nullptr);
+// Tests pass a `rename`; then macOS takes three steps too. `facts` are also there when it is left by an exception.
+bool swap_folders(const std::filesystem::path &installed, const std::filesystem::path &fresh, std::string &error, double patience = 10., const Rename &rename = {}, Exchange kind = Exchange::Update, ExchangeFacts *facts = nullptr);
 
 // That text: `which`, for example "Your version from before", is in `folder`. True when it is on the disk, not only in the
 // system's memory: the computer may stop right after it. When it cannot be written, an older text stays as it was. The
@@ -51,7 +57,7 @@ struct SwapPlan
     double                                   lock_timeout{60.}; // other programs keep files open for a moment
     Rename                                   rename;            // for tests
     std::function<void()>                    step;              // for tests: called before and after every step, and may throw
-    std::function<void(const std::string &)> tell;              // shows a message when the user has to put something right
+    std::function<bool(const std::string &)> tell;              // shows a message when the user has to put something right. True: the window was up and was closed.
 };
 
 // Written by the new app when it is up: its build number. Until then the update counts as not finished. An app of

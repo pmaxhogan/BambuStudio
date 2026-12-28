@@ -163,7 +163,7 @@ void drop_note(const fs::path &installed)
     fs::remove(new_note_of(installed), ec);
 }
 
-bool swap_folders(const fs::path &installed, const fs::path &fresh, std::string &error, double patience, const Rename &given, Exchange kind, bool *noted)
+bool swap_folders(const fs::path &installed, const fs::path &fresh, std::string &error, double patience, const Rename &given, Exchange kind, ExchangeFacts *facts)
 {
     const Rename    rename = given ? given : Rename([](const fs::path &from, const fs::path &to, std::error_code &ec) { fs::rename(from, to, ec); });
     const fs::path  aside  = aside_of(fresh);
@@ -193,7 +193,8 @@ bool swap_folders(const fs::path &installed, const fs::path &fresh, std::string 
             }
         }
 #endif
-        if (!write_note(installed, kind == Exchange::Update ? aside : fresh, kind == Exchange::Undo ? NEWER : FROM_BEFORE) && noted) *noted = false;
+        if (!write_note(installed, kind == Exchange::Update ? aside : fresh, kind == Exchange::Undo ? NEWER : FROM_BEFORE) && facts) facts->noted = false;
+        if (facts) facts->moved = true;
         rename(installed, aside, ec);
         if (ec) {
             error = "moving the installed app: " + ec.message();
@@ -248,17 +249,18 @@ bool run_swap(const SwapPlan &plan)
         if (!app.start(launch, error, folder)) log("the old app did not start: " + error);
         step();
     };
-    std::string error;
-    Exchange    last      = plan.way_back ? Exchange::Back : Exchange::Update; // the last exchange that was tried
-    bool        done_last = false;                                             // and is it done?
-    auto        swap      = [&](Exchange kind) {
+    std::string   error;
+    Exchange      last      = plan.way_back ? Exchange::Back : Exchange::Update; // the last exchange that was tried
+    bool          done_last = false;                                             // and is it done?
+    ExchangeFacts facts;                                                         // of it
+    auto          swap      = [&](Exchange kind) {
         step();
         last      = kind;
         done_last = false;
-        bool noted = true;
-        done_last  = within(plan.lock_timeout, 0.5, [&] { return swap_folders(plan.installed, plan.fresh, error, std::min(plan.lock_timeout, 10.), plan.rename, kind, &noted); });
+        facts     = {};
+        done_last = within(plan.lock_timeout, 0.5, [&] { return swap_folders(plan.installed, plan.fresh, error, std::min(plan.lock_timeout, 10.), plan.rename, kind, &facts); });
         step();
-        if (!noted) log("the text beside the app could not be written");
+        if (!facts.noted) log("the text beside the app could not be written");
         return done_last;
     };
     // The version that the user should have is not where it belongs, and only the user can change that now.
@@ -267,8 +269,8 @@ bool run_swap(const SwapPlan &plan)
         const std::string text = what + " " + which + " is in this folder:\n\n" + path_to_utf8(wanted) + "\n\nIts place is:\n\n" + path_to_utf8(plan.installed) +
                                  "\n\nClose other programs that use these folders and move it there, or restart the computer first. (" + error + ")";
         quietly([&] { write_log(text); });
-        told = true;
-        if (plan.tell) plan.tell(text);
+        told = plan.tell && plan.tell(text); // not before it was shown
+        if (!told) quietly([&] { write_log("the message was not shown"); });
         step();
     };
     auto tell_not_restored = [&] {
@@ -343,6 +345,7 @@ bool run_swap(const SwapPlan &plan)
 
         not_up    = true;
         done_last = false;
+        facts     = {};
         log(error);
         const std::string why      = error;
         const bool        restored = swap(plan.way_back ? Exchange::Undo : Exchange::Back);
@@ -385,8 +388,9 @@ bool run_swap(const SwapPlan &plan)
             put_back(first); // the message may have been open for a while
         }
     });
-    // It does not start, so it cannot tell this itself.
-    quietly([&] { if (not_up && !done_last && !told && is_there(plan.fresh)) tell_not_restored(); });
+    // The one that does not start cannot tell this itself. The other one is in `fresh`, or still aside when the way back has
+    // not begun. After that, what is aside is the one that does not start.
+    quietly([&] { if (not_up && !done_last && !told && (is_there(plan.fresh) || (!facts.moved && is_there(aside_of(plan.fresh))))) tell_not_restored(); });
     quietly([&] { if (!note_was_there) drop_note(plan.installed); });
     return false;
 }

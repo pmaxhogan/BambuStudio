@@ -22,7 +22,7 @@ bool run_swap_with_trouble(const SwapPlan &given)
         wait_until_running(plan.installed.parent_path());
         throw 1;
     };
-    plan.tell         = [&](const std::string &text) { std::ofstream(plan.state / "told") << text; }; // no window in a test
+    plan.tell         = [&](const std::string &text) { std::ofstream(plan.state / "told") << text; return true; }; // no window in a test
     return run_swap(plan);
 }
 
