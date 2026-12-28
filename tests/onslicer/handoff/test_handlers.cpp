@@ -266,7 +266,7 @@ TEST_CASE("A build to skip that was not saved is logged, and told to the user wh
 TEST_CASE("The kept version is asked for its build before the app goes back to it", "[handoff][handlers]")
 {
     const std::string offer = body(read(UPDATE), "void offer_way_back(int before)");
-    const size_t      asked = offer.find("!has_build(kept->fresh, kept->build, reason, 10.)"); // the window waits for it
+    const size_t      asked = offer.find("{ const wxBusyCursor wait; return has_build(kept->fresh, kept->build, reason, 10.); };\n        if (kept && !is_right_build()) {"); // the window waits for it
     REQUIRE(asked != std::string::npos);
     CHECK(offer.find("if (answer != wxID_YES) {") < asked);
     CHECK(offer.find("if (!only_window()) return;") < asked);

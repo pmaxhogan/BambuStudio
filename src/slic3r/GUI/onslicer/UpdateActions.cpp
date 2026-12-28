@@ -300,7 +300,9 @@ private:
         std::string error, reason;
         // Before anything is changed: it may be another build when somebody exchanged the versions by hand. The window waits for
         // the answer, so not long. It only compares a number.
-        if (const std::optional<SwapPlan> kept = plan_to_go_back(m_installed, build_number()); kept && !has_build(kept->fresh, kept->build, reason, 10.)) {
+        const std::optional<SwapPlan> kept = plan_to_go_back(m_installed, build_number());
+        const auto is_right_build = [&] { const wxBusyCursor wait; return has_build(kept->fresh, kept->build, reason, 10.); };
+        if (kept && !is_right_build()) {
             BOOST_LOG_TRIVIAL(error) << "onslicer: the kept version, which should be build " << kept->build << ": " << reason;
             error = "the kept version could not be checked";
         } else
