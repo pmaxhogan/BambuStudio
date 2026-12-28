@@ -316,6 +316,34 @@ std::vector<std::string> parts_in(const std::string &path)
 
 } // namespace
 
+TEST_CASE("A new part gets no name that the tool refuses", "[onslicer][split]")
+{
+    // The new part has the name of its neighbour with "_1".
+    const size_t  length = GENERATE(1022, 1023);
+    const Folder  folder;
+    std::string   project = make_split_project(folder, How::Parts);
+    {
+        LoadedProject app(project);
+        for (ModelVolume *volume : app.model.objects.front()->volumes)
+            volume->name = std::string(length, 'x');
+        project = save(app.model, folder.file("named.3mf"));
+    }
+    const std::string hash    = sha256(read_file(project)), stl = folder.stl(File, all_of({ tall(24.), flat(), small(), post() }));
+    UpdateOptions     options = by_guid(project, stl);
+    if (length == 1022) {
+        const Json result = update(project, options);
+        REQUIRE(result["status"] == "written");
+        CHECK(result["new_parts"][0]["name"] == std::string(length, 'x') + "_1");
+        CHECK_NOTHROW(Project(project));
+        return;
+    }
+    for (const bool dry_run : { true, false }) {
+        options.dry_run = dry_run;
+        CHECK_THROWS_WITH(update(project, options), Catch::Contains("the name of a part is too long (1025, the limit is 1024)"));
+    }
+    CHECK(sha256(read_file(project)) == hash);
+}
+
 TEST_CASE("A new body becomes a new part, as in the app", "[onslicer][split]")
 {
     const Folder folder;

@@ -1,5 +1,7 @@
 #include "LinkData.hpp"
 
+#include "Verify.hpp"
+
 #include "Centers.hpp"
 #include "Files.hpp"
 #include "Project.hpp"
@@ -83,6 +85,12 @@ std::string LinkData::dump() const
     return std::move(out->text);
 }
 
+static void check_link_name(const std::string &key, const std::string &text)
+{
+    if (text.size() > MaxNameBytes)
+        throw LinkDataLimit("the " + key + " of a link in the link data is too long (" + std::to_string(text.size()) + ", the limit is " + std::to_string(MaxNameBytes) + ")");
+}
+
 LinkData::LinkData(const std::string &text)
 {
     if (text.empty())
@@ -105,6 +113,9 @@ LinkData::LinkData(const std::string &text)
     for (const Json &l : m_data["links"]) {
         const int         i  = int(m_ids.size());
         const std::string id = text_at(l, "id");
+        // The output says them for each part of the link, or for each cut of its mesh file.
+        for (const auto &[key, text] : { std::pair("id", id), std::pair("mesh_file", text_at(l, "mesh_file")), std::pair("src_entry", text_at(child(l, "applied"), "src_entry")) })
+            check_link_name(key, text);
         // It becomes part of a file name.
         if (id.empty() || !std::all_of(id.begin(), id.end(), [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'; }))
             throw Error("a link has no usable id");
@@ -202,7 +213,12 @@ std::string LinkData::mesh_file(int link) const { return link < 0 ? std::string(
 
 const Json &LinkData::applied_fingerprint(int link) const { return link < 0 ? child(Json(), "") : child(child(m_data.at("links").at(size_t(link)), "applied"), "fp"); }
 
-std::string LinkData::new_source_entry(int link) const { return "Auxiliaries/Onshape/src/" + id(link) + ".stl"; }
+std::string LinkData::new_source_entry(int link) const
+{
+    const std::string out = "Auxiliaries/Onshape/src/" + id(link) + ".stl";
+    check_link_name("src_entry", out); // or the next call would refuse the link data
+    return out;
+}
 
 bool LinkData::inherit_source_entries(const LinkData &before)
 {
@@ -252,6 +268,7 @@ bool LinkData::adopt_source_entries(const LinkData &before, const std::vector<st
         if (first_of(before.m_ids, id(i)) >= 0 || !source_entry(i).empty() || file.empty())
             continue;
         if (const auto entry = stored.find(boost::algorithm::to_lower_copy(SourcesFolder + file)); entry != stored.end()) {
+            check_link_name("src_entry", entry->second);
             object_at(link(i), "applied")["src_entry"] = entry->second;
             any                                        = true;
         }

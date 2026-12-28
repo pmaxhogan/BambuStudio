@@ -368,7 +368,8 @@ removed data is read, so `strip` also helps with a project whose link data is da
 - `presets`: `printer_settings_id`, `printer_model`, `print_settings_id`, `filament_settings_id[]`, `version`; each only when
   the project has it
 - `link_data`: link.json parsed and printed again, or null. A string when it is no JSON, too long,
-  or has too many links, and then the string says so; `auxiliaries[]` with `name` and `size`; `has_gcode`
+  or has too many links or a name in a link that is too long, and then the string says so; `auxiliaries[]` with `name` and
+  `size`; `has_gcode`
 - `plates[]`: `index`, `name`, `instances[]`; `cut_record`: null, or `readable` and `files[]`
 - `objects[]`: `id`, `position`, `name`, `cut`, `connectors[]`, `settings`, `instances[]`, `parts[]`
 - `objects[].parts[]`: `index`, `id`, `type`, `name`, `guid`, `mesh`, `paint`, `source`, `settings`, `transform`, `world[]`
@@ -457,7 +458,7 @@ The size, the turn and the mirroring that a copy got on the plate do not count. 
   names the entry, and nothing is written. This holds for `update`, `strip` and `create` (the template); `inspect` does it for
   the number of entries, the models and what else it cannot work without (`model_settings.config`, `cut_information.xml`, the
   `.rels`). It shows the project otherwise: without `presets` when `project_settings.config` is too long or nested too deeply, but it
-  does not say why, and with a message in `link_data` when link.json is too long or has too many links.
+  does not say why, and with a message in `link_data` when link.json is too long, or has too many links or a name that is too long.
   - XML and JSON can have 64 levels. This counts for the entries below `Metadata/`, the models with their meshes, and the `.rels`.
   - An entry below `Metadata/` and a `.rels` can have 16 MB, all of them together 64 MB, and there can be 1000 of them. Pictures
     and G-code do not count. The archive can have 10000 entries of any kind. What is below `Auxiliaries/` does not count
@@ -485,6 +486,12 @@ The size, the turn and the mirroring that a copy got on the plate do not count. 
   - A project can have 10000 objects, 10000 copies of them on the plates, and 10000 components, each one counted where it is
     used. All copies together can have 100000 parts. `model_settings.config` can have 10000 parts and 100000 rows. A project made
     for it can still keep `inspect` and the other commands busy for a long time.
+  - The name of an object can have 1024 bytes, because it is said again for each copy, and so can the name of a part, which is
+    said again for each connector of its cut. The same limit holds for the `id`, the `mesh_file` and the `src_entry` of a link
+    and for the names of mesh files and objects in the record of the cuts. Here the message names the link data or the record,
+    not the entry. `strip` and `create` do not read these two. `inspect` shows a project with a longer name in a link, but with
+    an empty `links[]` and the message in `link_data`. A call that would write a longer name, with `--one-object` or for a new
+    part, is refused in the same way, and nothing is written.
   - Paint can split a triangle into 64 levels. This is looked at when paint is kept on a part or on a piece of a cut that
     changes; with `--set paint=drop` it gets its new mesh without it. Paint on parts that an update does not change is not looked
     at, and neither is the new paint.

@@ -296,6 +296,7 @@ void Project::read_config()
             continue;
         object.settings = read_settings(*object.config);
         object.name     = find_setting(object.settings, "name");
+        limit(object.name.size(), MaxNameBytes, "the name of an object is too long", ModelSettingsEntry); // each finding about a copy has it
         const auto                        parts = object.config->all("part");
         std::map<int, const XmlElement *> part_by_id; // the first one of an id counts
         for (const XmlElement *p : parts)
@@ -313,6 +314,7 @@ void Project::read_config()
             limit(copied, MaxXmlBytes, "the settings of the parts are too long", ModelSettingsEntry);
             part.settings = read_settings(*part.config);
             part.name     = find_setting(part.settings, "name");
+            limit(part.name.size(), MaxNameBytes, "the name of a part is too long", ModelSettingsEntry); // each finding about a connector next to it has it
             part.uuid     = part.config->value("uuid");
             part.type     = part.config->value("subtype");
         }

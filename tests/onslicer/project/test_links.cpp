@@ -1,9 +1,11 @@
 #include <catch2/catch.hpp>
 
 #include "app_project.hpp"
+#include "cli.hpp"
 
 #include "onslicer/Centers.hpp"
 #include "onslicer/Create.hpp"
+#include "onslicer/CutRefresh.hpp"
 #include "onslicer/Inspect.hpp"
 #include "onslicer/LinkData.hpp"
 #include "onslicer/Verify.hpp"
@@ -179,6 +181,103 @@ TEST_CASE("Link data that is refused", "[onslicer][links]")
     Part part;
     part.name = "A.STL";
     CHECK(LinkData(link_data({ make_link("l_a", "a.stl") })).find(part) == 0);
+}
+
+TEST_CASE("The names in a link and in a record of cuts have a limit", "[onslicer][links]")
+{
+    const std::string longest(1024, 'x'), longer(1025, 'x');
+    const auto        link = [](const std::string &id, const std::string &file, const std::string &entry) {
+        return link_data({ Json{ { "id", id }, { "mesh_file", file }, { "applied", { { "src_entry", entry } } } } });
+    };
+    CHECK(LinkData(link(longest, longest, longest)).id(0) == longest);
+    const std::string id = "the id of a link in the link data is too long (1025, the limit is 1024)";
+    CHECK_THROWS_WITH(LinkData(link(longer, "a.stl", "")), Catch::Contains(id));
+    CHECK_THROWS_WITH(LinkData(link("l_a", longer, "")), Catch::Contains("the mesh_file of a link in the link data is too long (1025, the limit is 1024)"));
+    CHECK_THROWS_WITH(LinkData(link("l_a", "a.stl", longer)), Catch::Contains("the src_entry of a link in the link data is too long (1025, the limit is 1024)"));
+
+    const auto record = [](const std::string &file, const std::string &object = "half") {
+        Slic3r::Recut::Journal journal;
+        journal.solids.emplace_back();
+        journal.solids.back().file = file;
+        journal.solids.back().versions.push_back({ "a" });
+        journal.ops.emplace_back();
+        journal.ops.back().inputs.push_back({ 0 });
+        journal.ops.back().outputs.push_back({ 0, true, "", object, { {} } });
+        return Slic3r::Recut::to_json(journal);
+    };
+    const CutRecord read = parse_cut_record(record(longest));
+    REQUIRE(read.readable);
+    CHECK(read.files.count(longest) == 1);
+    const std::string file = "the name of a mesh file in the record of the cuts is too long (1025, the limit is 1024)";
+    CHECK_THROWS_WITH(parse_cut_record(record(longer)), Catch::Contains(file));
+    CHECK(parse_cut_record(record("a.stl", longest)).readable);
+    const std::string object = "the name of an object in the record of the cuts is too long (1025, the limit is 1024)";
+    CHECK_THROWS_WITH(parse_cut_record(record("a.stl", longer)), Catch::Contains(object));
+
+    // Nothing is written then.
+    const Folder      folder;
+    const std::string mesh = folder.stl("new.stl", block({ 0, 0, 0 }, { 10, 10, 10 })), sample = make_project(folder, "sample.3mf", { { "old", { { "old.stl", block({ 0, 0, 0 }, { 20, 30, 10 }) } }, { place({ 50, 50, 5 }) } } });
+    ZipChanges        named;
+    named.add["Auxiliaries/Onshape/link.json"] = link(longer, "a.stl", "");
+    rewrite_zip(ZipReader(sample), folder.file("named.3mf"), named);
+    for (const auto &[name, text] : { std::pair("cut.3mf", record(longer)), std::pair("half.3mf", record("a.stl", longer)) }) {
+        ZipChanges  cut;
+        std::string root = ZipReader(sample).read("3D/3dmodel.model");
+        root.insert(root.find("<resources>"), "<metadata name=\"OnslicerRecut\">" + boost::algorithm::replace_all_copy(text, "\"", "&quot;") + "</metadata>");
+        cut.replace["3D/3dmodel.model"] = root;
+        rewrite_zip(ZipReader(sample), folder.file(name), cut);
+    }
+    // The others do not read it, or do without it.
+    const std::map<std::string, std::string> refused{ { "update named", id }, { "update cut", file }, { "inspect cut", file }, { "update half", object }, { "inspect half", object } };
+    for (const std::string which : { "named", "cut", "half" }) {
+        const std::string project = folder.file(which + ".3mf"), hash = sha256(read_file(project)), made = folder.file("new of " + which + ".3mf");
+        for (const std::vector<std::string> &args : { std::vector<std::string>{ "inspect", project }, { "update", project, "--add", mesh }, { "create", made, "--template", project, "--mesh", mesh }, { "strip", project, "--dry-run" } }) {
+            const Run  result = run(args, folder);
+            const auto words  = refused.find(args.front() + " " + which);
+            INFO(args.front() << " " << which << " " << result.json.dump());
+            CHECK(result.code == (words == refused.end() ? 0 : 1));
+            CHECK((words == refused.end() || result.json.value("error", "").find(words->second) != std::string::npos));
+            if (args.front() == "inspect" && which == "named")
+                CHECK((result.json["links"].empty() && result.json["link_data"] == id && result.json["objects"].size() == 1)); // it says why
+            CHECK(sha256(read_file(project)) == hash);
+        }
+    }
+}
+
+TEST_CASE("The tool writes no name that it refuses", "[onslicer][links][cli]")
+{
+    const Folder      folder;
+    const std::string mesh = folder.stl("new.stl", block({ 0, 0, 0 }, { 10, 10, 10 })), sample = make_project(folder, "sample.3mf", { { "old", { { "old.stl", block({ 0, 0, 0 }, { 20, 30, 10 }) } }, { place({ 50, 50, 5 }) } } });
+    const std::string hash = sha256(read_file(sample)), out = folder.file("out.3mf");
+    SECTION("the one of an object from the caller")
+    {
+        const std::vector<std::vector<std::string>> calls{ { "update", sample, "--add", mesh, "--output", out, "--one-object" }, { "create", out, "--template", sample, "--mesh", mesh, "--one-object" } };
+        for (std::vector<std::string> args : calls) {
+            INFO(args.front());
+            args.emplace_back(1025, 'x');
+            const Run refused = run(args, folder);
+            CHECK(refused.code == 1);
+            CHECK(refused.json.value("error", "") == "the name of an object is too long (1025, the limit is 1024)");
+            CHECK_FALSE(boost::filesystem::exists(out));
+            args.back().pop_back();
+            CHECK(run(args, folder).code == 0);
+            REQUIRE(boost::filesystem::exists(out));
+            CHECK(Project(out).objects().back().name.size() == 1024);
+            boost::filesystem::remove(out);
+        }
+        CHECK(sha256(read_file(sample)) == hash);
+    }
+    SECTION("the one of a stored mesh file")
+    {
+        const std::string what = "the src_entry of a link in the link data is too long (1025, the limit is 1024)", src = "Auxiliaries/Onshape/src/";
+        CHECK(LinkData(link_data({ make_link(std::string(996, 'x'), "a.stl") })).new_source_entry(0).size() == 1024);
+        CHECK_THROWS_WITH(LinkData(link_data({ make_link(std::string(997, 'x'), "a.stl") })).new_source_entry(0), Catch::Contains(what));
+        const std::string longest = std::string(996, 'x') + ".stl", longer = "x" + longest;
+        LinkData          fits(link_data({ make_link("l_a", longest) })), not_fits(link_data({ make_link("l_a", longer) }));
+        CHECK(fits.adopt_source_entries(LinkData(""), { src + longest }));
+        CHECK(fits.source_entry(0).size() == 1024);
+        CHECK_THROWS_WITH(not_fits.adopt_source_entries(LinkData(""), { src + longer }), Catch::Contains(what));
+    }
 }
 
 TEST_CASE("The number of links has a limit", "[onslicer][links]")

@@ -121,6 +121,12 @@ static void refuse(const ZipReader &project, size_t index, const std::string &wh
 
 static std::string over(unsigned long long found, unsigned long long limit, const std::string &unit = {}) { return " (" + std::to_string(found) + unit + ", the limit is " + std::to_string(limit) + ")"; }
 
+void check_name(const std::string &name, const std::string &what)
+{
+    if (name.size() > MaxNameBytes)
+        throw Error(what + " is too long" + over(name.size(), MaxNameBytes));
+}
+
 // From the directory of the archive, so before anything is unpacked.
 static size_t checked_size(const ZipReader &project, size_t index, unsigned long long limit = MaxXmlBytes)
 {

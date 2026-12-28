@@ -19,9 +19,13 @@ extern const char *const ProjectIdName; // of the model metadata
 using Slic3r::Recut::triangle_set_hash;
 Json triangle_set(const std::string &mesh_file); // mesh_fingerprint(), or an error
 
-struct TooManyLinks : Error
+struct LinkDataLimit : Error // too much of it; "inspect" says why it shows no links
 {
     using Error::Error;
+};
+struct TooManyLinks : LinkDataLimit
+{
+    using LinkDataLimit::LinkDataLimit;
 };
 
 // Auxiliaries/Onshape/link.json with the schema onslicer.link/1. The caller owns what it says about the source of a

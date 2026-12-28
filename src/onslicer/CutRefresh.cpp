@@ -34,15 +34,19 @@ CutRecord parse_cut_record(const std::string &text)
     if (!journal)
         return out;
     out.readable = true;
-    for (const Recut::Solid &solid : journal->solids)
+    for (const Recut::Solid &solid : journal->solids) {
+        check_name(solid.file, "the name of a mesh file in the record of the cuts"); // each piece gets a copy of it
         if (!solid.file.empty())
             out.files.insert(solid.file);
+    }
     for (size_t op = 0; op < journal->ops.size(); ++op)
-        for (size_t i = 0; i < journal->ops[op].outputs.size(); ++i)
+        for (size_t i = 0; i < journal->ops[op].outputs.size(); ++i) {
+            check_name(journal->ops[op].outputs[i].object_name, "the name of an object in the record of the cuts"); // each finding about a connector has it
             if (const std::string &guid = journal->ops[op].outputs[i].guid; !guid.empty()) {
                 out.pieces.push_back({ guid, file_of(*journal, int(op), int(i)), int(op), int(i) });
                 out.file_of_guid[guid] = out.pieces.back().file;
             }
+        }
     return out;
 }
 
@@ -519,7 +523,8 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
             before.back().emplace_back(volume, volume->get_matrix());
     }
     // In the order in which apply_refresh() adds them.
-    for (const Recut::NewBody &body : plan.new_bodies)
+    for (const Recut::NewBody &body : plan.new_bodies) {
+        check_name(body.name, "the name of a part"); // or the next call would refuse the project
         for (const auto &[object_id, volume_id] : body.next_to)
             for (size_t o = 0; o < model.objects.size(); ++o)
                 for (size_t v = 0; model.objects[o]->id() == object_id && v < model.objects[o]->volumes.size(); ++v)
@@ -529,6 +534,7 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
                         out.added.back().next_to = v;
                         out.added.back().name    = body.name;
                     }
+    }
     std::set<size_t> extended;
     for (const AddedBody &added : out.added)
         extended.insert(added.object);

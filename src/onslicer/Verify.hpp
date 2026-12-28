@@ -21,10 +21,14 @@ Expected describe(const Project &project);
 
 // Real projects have up to 41 entries, 13 of them with data, and up to 122 KB of data.
 constexpr size_t MaxEntries     = 10000;
+constexpr size_t MaxNameBytes   = 1024; // of a name that is said again for each part or copy
 constexpr size_t MaxDataEntries = 1000;
 constexpr size_t MaxDataBytes   = 64 * 1024 * 1024;
 // The largest real model has 83 MB.
 constexpr unsigned long long MaxModelBytes = 2ull << 30, MaxAllModelBytes = 4ull << 30;
+
+// Throws when it is longer than MaxNameBytes. `what` is for the message: "the name of a part".
+void check_name(const std::string &name, const std::string &what);
 
 // Throws when data of the project in XML or JSON has more than 64 levels or is not in valid UTF-8, when an entry with data
 // is longer than 16 MB, or when there is more than the numbers above. Entries with data are those below Metadata/ and each

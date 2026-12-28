@@ -468,9 +468,44 @@ TEST_CASE("What a project multiplies has limits", "[onslicer][safety]")
     }
     SECTION("the settings of a part that is used many times")
     {
-        const std::string settings = "<object id=\"9001\"><part id=\"1\" subtype=\"normal_part\"><metadata key=\"name\" value=\"" + std::string(10000, 'x') + "\"/></part></object>";
+        const std::string settings = "<object id=\"9001\"><part id=\"1\" subtype=\"normal_part\"><metadata key=\"note\" value=\"" + std::string(10000, 'x') + "\"/></part></object>";
         CHECK_NOTHROW(Project(with(object(9001, part, 1000), item(9001), settings)));
         CHECK_THROWS_WITH(Project(with(object(9001, part, 2000), item(9001), settings)), Catch::Contains("the settings of the parts are too long") && Catch::Contains(config));
+    }
+    SECTION("the name of an object")
+    {
+        const auto named = [&](const std::string &name) {
+            return with(object(9001, part, 1), item(9001), "<object id=\"9001\"><metadata key=\"name\" value=\"" + name + "\"/></object>");
+        };
+        CHECK(Project(named(std::string(1024, 'x'))).objects().back().name.size() == 1024);
+        const std::string message = "the name of an object is too long (1025, the limit is 1024): " + config;
+        CHECK_THROWS_WITH(Project(named(std::string(1025, 'x'))), Catch::Contains(message));
+        CHECK_THROWS_WITH(Project(named(std::string(1023, 'x') + "\xc3\xa4")), Catch::Contains(message)); // one letter with 2 bytes
+        const std::string path = named(std::string(1025, 'x')), hash = sha256(read_file(path)), mesh = folder.stl("new.stl", block({ 0, 0, 0 }, { 10, 10, 10 }));
+        for (const std::vector<std::string> &args : { std::vector<std::string>{ "inspect", path }, { "strip", path }, { "update", path, "--add", mesh }, { "create", folder.file("new.3mf"), "--template", path, "--mesh", mesh } }) {
+            const Run result = run(args, folder);
+            INFO(args.front());
+            CHECK(result.code == 1);
+            CHECK(result.json.value("error", "").find(message) != std::string::npos);
+        }
+        CHECK(sha256(read_file(path)) == hash);
+    }
+    SECTION("the name of a part")
+    {
+        const auto named = [&](const std::string &name) {
+            return with(object(9001, part, 1), item(9001), "<object id=\"9001\"><part id=\"1\" subtype=\"normal_part\"><metadata key=\"name\" value=\"" + name + "\"/></part></object>");
+        };
+        CHECK(Project(named(std::string(1024, 'x'))).objects().back().parts.front().name.size() == 1024);
+        const std::string message = "the name of a part is too long (1025, the limit is 1024): " + config;
+        const std::string path = named(std::string(1025, 'x')), hash = sha256(read_file(path)), mesh = folder.stl("new.stl", block({ 0, 0, 0 }, { 10, 10, 10 }));
+        CHECK_THROWS_WITH(Project(path), Catch::Contains(message));
+        for (const std::vector<std::string> &args : { std::vector<std::string>{ "inspect", path }, { "strip", path }, { "update", path, "--add", mesh }, { "create", folder.file("new.3mf"), "--template", path, "--mesh", mesh } }) {
+            const Run result = run(args, folder);
+            INFO(args.front());
+            CHECK(result.code == 1);
+            CHECK(result.json.value("error", "").find(message) != std::string::npos);
+        }
+        CHECK(sha256(read_file(path)) == hash);
     }
     SECTION("the attributes of a component and of a copy")
     {

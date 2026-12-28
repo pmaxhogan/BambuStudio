@@ -141,7 +141,7 @@ Json inspect(const std::string &path, const InspectOptions &options)
     LinkData links;
     try {
         links = LinkData(link_text);
-    } catch (const TooManyLinks &e) {
+    } catch (const LinkDataLimit &e) {
         out["link_data"] = e.what();
     } catch (const Error &) {
     }
