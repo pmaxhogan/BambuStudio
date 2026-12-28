@@ -90,6 +90,9 @@ std::optional<std::filesystem::path> unpack(const std::filesystem::path &package
 
 // Runs the unpacked app with --help: it is complete and this system lets it start.
 bool starts(const std::filesystem::path &app, std::string &error);
+// This system lets its helper start, too, and the helper says that it is this build. The new version needs it for its own next
+// update and for the way back.
+bool helper_starts(const std::filesystem::path &app, int build, std::string &error);
 
 // The file of its helper names this build; nothing is started. An installed version cannot be repaired by a later release,
 // so a package with another build inside than the manifest says is refused.

@@ -309,6 +309,19 @@ TEST_CASE("Another build is told from a build that cannot be read", "[handoff][h
     CHECK(has_build.find("error = found ? \"the package does not contain build \" + std::to_string(build) : std::string(\"the build of the new version cannot be read from its file\");") != std::string::npos);
 }
 
+TEST_CASE("The user can tell why the helper of a new version was refused", "[handoff][handlers]")
+{
+    const std::string asks = body(read(INSTALL), "bool helper_starts(");
+    size_t            at   = 0;
+    for (const char *step : { "\"--is-build\", std::to_string(build) }, app.parent_path(), 60., error);", "if (code.value_or(-1) == 0) return true;", "if (code.value_or(-1) == 1)",
+                              "error = \"the package does not contain build \" + std::to_string(build);", "else if (code || !error.empty())",
+                              "\"does not start on this computer (\" + (code ? \"code \" + std::to_string(*code) : error) + \")\";", "\"did not answer within a minute\";" }) {
+        INFO(step);
+        at = asks.find(step, at);
+        REQUIRE(at != std::string::npos);
+    }
+}
+
 // The system may still look at the file of a program that has just ended.
 TEST_CASE("The files of an update that was tried are not removed right after it", "[handoff][handlers]")
 {
@@ -321,13 +334,15 @@ TEST_CASE("The files of an update that was tried are not removed right after it"
     size_t            at      = 0;
     for (const char *step : { "if (is_in_use(state, error)) return std::nullopt;", "for (; was_just_tried(state); ", "settle_update(", "clear_next(state)", "prepare_state_folder(state, error)",
                               // The build is known before anything is started, and the mark is there before.
-                              "!has_build(*fresh, release.build, error))", "if (!mark_tried(state)) {", "starts(*fresh, error)", "fs::last_write_time(next / TRIED, " }) {
+                              "!has_build(*fresh, release.build, error))", "if (!mark_tried(state)) {", "starts(*fresh, error) && helper_starts(*fresh, release.build, error);", "fs::last_write_time(next / TRIED, " }) {
         INFO(step);
         const size_t found = prepare.find(step, at);
         REQUIRE(found != std::string::npos);
         CHECK(places(prepare, step).size() == 1);
         at = found;
     }
+    // After a kill, too, the program has ended before anything else happens.
+    CHECK(body(read(INSTALL), "static std::optional<int> try_program(").find("        trial.kill();\n        trial.wait(2.);\n") != std::string::npos);
     // Written, and its time can be read. Else it is removed and nothing is started.
     const std::string mark = body(read(INSTALL), "static bool mark_tried(");
     CHECK(mark.find("    done = done && !ec && was_just_tried(state);\n    if (!done) fs::remove(tried, ec);\n    return done;") != std::string::npos);

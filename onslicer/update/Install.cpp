@@ -341,6 +341,26 @@ std::optional<fs::path> unpack(const fs::path &package, const fs::path &state, s
     return entries.front();
 }
 
+// Starts one of the programs of the new version and returns the code with which it ends. Nothing with a reason in `error`: it
+// was not started. Nothing without one: it was killed after that time, and this waits for its end, because its file is removed
+// later.
+static std::optional<int> try_program(const std::vector<std::string> &command, const fs::path &folder, double seconds, std::string &error)
+{
+    const NoErrorWindows quiet;
+    ChildProcess         trial;
+    error.clear();
+    if (!trial.start(command, error, path_to_utf8(folder), true)) {
+        if (error.empty()) error = "no reason is known";
+        return std::nullopt;
+    }
+    const std::optional<int> code = trial.wait(seconds);
+    if (!code) {
+        trial.kill();
+        trial.wait(2.);
+    }
+    return code;
+}
+
 bool starts(const fs::path &app, std::string &error)
 {
 #ifdef __APPLE__
@@ -358,16 +378,23 @@ bool starts(const fs::path &app, std::string &error)
         error = "the package does not contain the app";
         return false;
     }
-    const NoErrorWindows quiet;
-    ChildProcess         trial;
-    if (!trial.start({ path_to_utf8(program), "--help" }, error, path_to_utf8(app.parent_path()), true))
-        return false;
-    const std::optional<int> code = trial.wait(180.);
-    if (code.value_or(-1) == 0)
-        return true;
-    trial.kill();
-    trial.wait(2.);
-    error = "the new version does not start on this computer" + (code ? " (code " + std::to_string(*code) + ")" : std::string());
+    const std::optional<int> code = try_program({ path_to_utf8(program), "--help" }, app.parent_path(), 180., error);
+    if (code.value_or(-1) == 0) return true;
+    if (error.empty()) error = "the new version does not start on this computer" + (code ? " (code " + std::to_string(*code) + ")" : std::string());
+    return false;
+}
+
+bool helper_starts(const fs::path &app, int build, std::string &error)
+{
+    const std::optional<int> code = try_program({ path_to_utf8(helper_in(app)), "--is-build", std::to_string(build) }, app.parent_path(), 60., error);
+    if (code.value_or(-1) == 0) return true;
+    const std::string helper = "the update helper of the new version ";
+    if (code.value_or(-1) == 1) // its own answer, see helper.cpp
+        error = "the package does not contain build " + std::to_string(build);
+    else if (code || !error.empty())
+        error = helper + "does not start on this computer (" + (code ? "code " + std::to_string(*code) : error) + ")";
+    else
+        error = helper + "did not answer within a minute";
     return false;
 }
 
@@ -625,7 +652,7 @@ std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release,
             error = "the disk cannot be written";
             return std::nullopt;
         }
-        const bool runs = starts(*fresh, error);
+        const bool runs = starts(*fresh, error) && helper_starts(*fresh, release.build, error);
         fs::last_write_time(next / TRIED, fs::file_time_type::clock::now(), ec);
         if (!runs)
             return std::nullopt;
