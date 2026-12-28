@@ -5,6 +5,7 @@
 #include "FileList.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -407,6 +408,18 @@ void drop_update(const fs::path &installed, const fs::path &state)
         remove_state_folder(state);
 }
 
+// Another program can hold a file of a new folder for a moment, for example a virus scanner. The app is quitting, so not long.
+static bool move_folder(const SwapPlan &plan, const fs::path &from, const fs::path &to)
+{
+    for (const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);; sleep_seconds(0.1)) {
+        std::error_code ec;
+        if (plan.rename) plan.rename(from, to, ec);
+        else fs::rename(from, to, ec);
+        if (!ec) return true;
+        if (std::chrono::steady_clock::now() >= end) return false;
+    }
+}
+
 bool use_update(SwapPlan &plan, std::string &error)
 {
     if (plan.way_back) return true;
@@ -416,16 +429,16 @@ bool use_update(SwapPlan &plan, std::string &error)
     fs::remove_all(old, ec);
     if (ec || !fs::is_directory(next, none)) return false;
     const bool kept = fs::exists(fs::symlink_status(place, none));
-    if (kept) fs::rename(place, old, ec);
-    if (ec) return false;
-    fs::rename(next, place, ec);
-    if (!ec && remember_previous(plan.installed, build_number())) {
-        plan.fresh = place / plan.fresh.filename();
-        error.clear();
-        return true; // "old" goes with the folder. Removing it here would make the end of the app longer.
+    if (kept && !move_folder(plan, place, old)) return false;
+    if (move_folder(plan, next, place)) {
+        if (remember_previous(plan.installed, build_number())) {
+            plan.fresh = place / plan.fresh.filename();
+            error.clear();
+            return true; // "old" goes with the folder. Removing it here would make the end of the app longer.
+        }
+        move_folder(plan, place, next);
     }
-    if (!ec) fs::rename(place, next, none);
-    if (kept) fs::rename(old, place, none);
+    if (kept) move_folder(plan, old, place);
     return false;
 }
 

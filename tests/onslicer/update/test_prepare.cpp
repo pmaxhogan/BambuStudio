@@ -206,6 +206,26 @@ TEST_CASE("The version from before is replaced in the last step only", "[update]
         remove_state_folder(state);
         CHECK_FALSE(fs::exists(state));
     }
+    SECTION("another program holds a file for a moment")
+    {
+        int tries   = 0;
+        plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
+            if (++tries % 3) ec = std::make_error_code(std::errc::permission_denied);
+            else fs::rename(from, to, ec);
+        };
+        REQUIRE(use_update(plan, error));
+        CHECK(tries == 6); // two moves
+        CHECK(read_file(place / "who") == "the next version");
+    }
+    SECTION("another program holds a file for long")
+    {
+        plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
+            if (from == next.parent_path()) ec = std::make_error_code(std::errc::permission_denied);
+            else fs::rename(from, to, ec);
+        };
+        CHECK_FALSE(use_update(plan, error));
+        as_it_was();
+    }
     SECTION("the build that runs cannot be written down")
     {
         fs::create_directory(state / "previous.new");
