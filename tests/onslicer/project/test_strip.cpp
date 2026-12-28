@@ -630,6 +630,8 @@ TEST_CASE("Entries that are easily overlooked have the limits, too", "[onslicer]
         { "3D/Objects/nobody names this.model", "<a b=\"\xe4\"/>", "not valid UTF-8 at byte 6" },
         { "Metadata/filament_sequence.json", "{\"x\":\"\xe4\"}", "not valid UTF-8 at byte 6" },
         { "Metadata/filament_sequence.json", wide("{\"x\":[]}", 2, true), "not valid UTF-8 at byte 1" },
+        { "Metadata/x.json", "{\"x\":1}]", "its brackets do not match" },
+        { "Metadata/x.json", "{}" + std::string(1000, ']') + std::string(1000, '['), "its brackets do not match" },
         { "3D/Objects/nobody names this.model", deep, "nested too deeply" },
         { "3D/Objects/in a mesh.model", "<model><resources><object id=\"1\"><mesh>" + deep + "</mesh></object></resources></model>", "nested too deeply" },
         { "3D\\Objects\\OTHER.MODEL", deep, "nested too deeply" },
