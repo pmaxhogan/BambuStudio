@@ -62,7 +62,7 @@
 }
 
 .tab-group .tab.active {
-  color: var(--ams-brand);
+  color: var(--ams-brand-text);
   font-weight: 600;
 }
 
@@ -1318,7 +1318,7 @@
   padding: 0 8px;
   border: 0;
   background: transparent;
-  color: var(--ams-brand);
+  color: var(--ams-brand-text);
   font: inherit;
   cursor: pointer;
 }
@@ -1567,7 +1567,7 @@
 }
 
 .footer-tip {
-  color: var(--ams-brand);
+  color: var(--ams-brand-text);
   font-size: 13px;
   line-height: 22px;
 }
@@ -1758,7 +1758,7 @@
 
 .filament-change-manual-title {
   margin-bottom: 8px;
-  color: var(--ams-brand);
+  color: var(--ams-brand-text);
   font-size: 13px;
   line-height: 22px;
 }
@@ -1837,7 +1837,7 @@
 .filament-change-batch-item.state-running,
 .filament-change-batch-item.state-success {
   border-color: var(--ams-batch-state-running-border);
-  color: var(--ams-brand);
+  color: var(--ams-brand-text);
   background: var(--ams-batch-state-running-bg);
 }
 

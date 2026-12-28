@@ -391,7 +391,7 @@ body.refill-slot-dragging * {
   line-height: 14px;
   padding: 1px 5px;
   border-radius: 8px;
-  color: var(--ams-brand);
+  color: var(--ams-brand-text);
   background: var(--ams-brand-tint);
 }
 

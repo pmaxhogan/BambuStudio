@@ -17,6 +17,7 @@
 #include "libslic3r/Geometry/ConvexHull.hpp"
 #include "libslic3r/Print.hpp"
 #include "../Utils/HelioDragon.hpp"
+#include "slic3r/GUI/onslicer/ThemeLink.hpp"
 #include <imgui/imgui_internal.h>
 #include <GL/glew.h>
 #include <chrono>
@@ -2213,7 +2214,7 @@ namespace Slic3r
                     ImGui::SameLine();
                     const float target_x = nozzle_panel_width - table_inset_x - mode_label_width;
                     ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), target_x));
-                    const ImColor link_color(0, 174, 66, 255);
+                    const ImColor link_color = ::Onslicer::link_color(false, true); // fork code: the ground is dark in both themes
                     ImGui::PushStyleColor(ImGuiCol_Text, link_color.Value);
                     imgui.text(mode_label);
                     ImGui::PopStyleColor();
@@ -2783,7 +2784,7 @@ namespace Slic3r
 
                         // Render as hyperlink with green color and underline
                         std::string label = _u8L("View Summary");
-                        ImColor HyperColor = ImColor(0, 174, 66, 255).Value;
+                        ImColor HyperColor = ::Onslicer::link_color(false, true); // fork code: the ground is dark in both themes
                         ImGui::PushStyleColor(ImGuiCol_Text, HyperColor.Value);
                         imgui.text(label.c_str());
                         ImGui::PopStyleColor();

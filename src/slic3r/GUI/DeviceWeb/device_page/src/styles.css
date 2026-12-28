@@ -126,6 +126,7 @@
 
   /* Brand / Status (kept as raw hues; dark mode lifts brightness) */
   --ams-brand: #00ae42;
+  --ams-brand-text: #00ae42;
   --ams-text-on-brand: #ffffff;
   --ams-route-active: #7a75ff;
   --ams-route-inactive: #c2c2c2;
@@ -225,6 +226,7 @@
 
   /* Brand / Status (lift brightness for legibility on dark) */
   --ams-brand: #34c400;
+  --ams-brand-text: #3cd000;
   --ams-route-active: #8e89ff;
   --ams-route-inactive: rgba(255, 255, 255, 0.3);
   --ams-temp-heating: #ff9c3d;

@@ -7,7 +7,7 @@
 
 namespace Onslicer {
 
-// A link in the 3D view. Upstream has one color for both themes, and the main color of the fork is too dark for text on
+// A link in the 3D view, or another text in the main color. Upstream has one color for both themes, and the main color of the fork is too dark for text on
 // a dark ground.
 inline ImColor link_color(bool is_under_mouse, bool is_dark_theme)
 {

@@ -6,10 +6,12 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <regex>
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <tuple>
 
 using namespace Onslicer::Theme;
 
@@ -77,6 +79,12 @@ TEST_CASE("The colors of the fork can be read, and none is a green", "[theme]")
         CHECK(contrast(ground, at(0x3CD000)) >= contrast(ground, 0x2CAD00));
     for (Rgb ground : { 0x4A312A, 0x2D2D31, 0x1A1A1A, 0x222222 })
         CHECK(contrast(ground, at(0x5CE620)) > contrast(ground, at(0x3CD000)));
+    // The same shade in the label of the slider and in the legend of the preview, which is dark in both themes.
+    for (Rgb ground : { 0x414147, 0x434343, 0x262627 })
+        CHECK(contrast(ground, at(0x3CD000)) >= contrast(ground, 0x00AE42));
+    // And on the page of the Device tab: on its cards, and on a small tag with a tint of the main color.
+    CHECK(contrast(dark_ground, at(0x3CD000)) > 4.5);
+    CHECK(contrast(0x313A4F, at(0x3CD000)) > 4.);
     // The colors of the page for filaments. #34C400 is also the main color of the device page in the dark theme.
     CHECK(at(0x2CAD00) == table.main);
     CHECK(contrast(white, at(0x34C400)) > 3.5);
@@ -267,6 +275,84 @@ TEST_CASE("No text and no link has a shade that is made for a filled button", "[
         }
     }
     CHECK(looked_at > 500);
+}
+
+// The plain main color reads well on a white ground only. Text that is drawn by hand has to ask for the dark theme itself.
+TEST_CASE("Text in the main color asks for the dark theme", "[theme]")
+{
+    const std::regex text(R"(SetTextForeground|TextColored|text_colored|ImGuiCol_Text\b|HyperColor|link_col)"), asks(R"(darkModeColorFor|Onslicer::link_color|dark_mode|is_dark)"),
+        main(R"(\b0, *174, *66\b|(0x|#)00AE42|\b0(\.0+f?)?, *0\.68\d*f?, *0\.2[56]\d*f?|\b(AUFILE_BRAND|BrandGreen|ONSLICER_00AE42)\b)", std::regex::icase);
+    // Decisions: how many such lines a file has, and why they stay.
+    std::map<std::string, int> known = {
+        // Never seen: DrawTextWithEllipsis() sets a color of its own. The next test holds it to that.
+        { "src/slic3r/GUI/MultiMachineManagerPage.cpp", 2 }, { "src/slic3r/GUI/MultiTaskManagerPage.cpp", 2 }, { "src/slic3r/GUI/SendMultiMachinePage.cpp", 1 },
+        // on_paint() asks for the dark theme.
+        { "src/slic3r/GUI/Widgets/RichTextLabel.cpp", 1 },
+    };
+    int looked_at = 0;
+    for (const std::string &path : sources("src/slic3r/GUI")) {
+        std::istringstream in(read(path));
+        std::string        line, found;
+        int                here = 0;
+        for (int number = 1; std::getline(in, line); ++number)
+            if (std::regex_search(line, text)) {
+                ++looked_at;
+                if (std::regex_search(line, main) && !std::regex_search(line, asks)) {
+                    ++here;
+                    found += " " + std::to_string(number);
+                }
+            }
+        INFO(path << " lines" << found);
+        CHECK(here == known[path]);
+    }
+    CHECK(looked_at > 400);
+    // One color for all windows in the 3D view. It follows the theme here.
+    const std::string imgui = read("src/slic3r/GUI/ImGuiWrapper.cpp");
+    const size_t      start = imgui.find("void ImGuiWrapper::on_change_color_mode(bool is_dark)\n{");
+    REQUIRE(start != std::string::npos);
+    CHECK(imgui.substr(start, imgui.find("\n}", start) - start).find("COL_BAMBU = ::Onslicer::link_color(false, is_dark);") != std::string::npos);
+}
+
+TEST_CASE("The lists of machines and tasks draw their texts in a color of their own", "[theme]")
+{
+    for (const char *path : { "src/slic3r/GUI/MultiMachineManagerPage.cpp", "src/slic3r/GUI/MultiTaskManagerPage.cpp", "src/slic3r/GUI/SendMultiMachinePage.cpp" }) {
+        INFO(path);
+        const std::string source = read(path);
+        const size_t      start  = source.find("::DrawTextWithEllipsis(wxDC");
+        REQUIRE(start != std::string::npos);
+        const size_t color = source.find("dc.SetTextForeground(StateColor::darkModeColorFor(", start), draws = source.find("dc.DrawText(", start);
+        CHECK(color < draws);
+        // Every main green is followed by such a text.
+        const std::regex green(R"(SetTextForeground\(wxColour\(0, *174, *66\)\))");
+        for (std::sregex_iterator it(source.begin(), source.end(), green), none; it != none; ++it)
+            CHECK(source.find("DrawTextWithEllipsis(", it->position()) < source.find("dc.DrawText(", it->position()));
+    }
+}
+
+TEST_CASE("Text in the main color on the page of the Device tab has a shade of its own", "[theme]")
+{
+    const std::string web = "src/slic3r/GUI/DeviceWeb/";
+    for (const auto &[path, light, dark] : { std::tuple{ "device_page/src/styles.css", "--ams-brand-text: #00ae42;", "--ams-brand-text: #3cd000;" },
+                                             std::tuple{ "DeviceWebHtml/web/css/tokens.css", "--ams-brand-text:#00ae42;", "--ams-brand-text:#3cd000;" } }) {
+        INFO(path);
+        const std::string css = read(web + path);
+        // The light theme comes first in both, and --ams-brand stands next to it.
+        const size_t first = css.find("--ams-brand:"), second = css.find("--ams-brand:", first + 1);
+        REQUIRE(second != std::string::npos);
+        CHECK(css.find(light, first) < second);
+        CHECK(css.find(dark, second) != std::string::npos);
+    }
+    const std::regex color(R"((^|[;{\s])color:\s*(var\(--ams-brand[,)]|#00ae42|#34c400))", std::regex::icase);
+    int              looked_at = 0;
+    for (const char *folder : { "device_page/src", "DeviceWebHtml/web" })
+        for (const auto &entry : std::filesystem::recursive_directory_iterator(std::filesystem::path(ONSLICER_SOURCE_DIR) / web / folder))
+            if (entry.path().extension() == ".css") {
+                const std::string path = entry.path().lexically_relative(ONSLICER_SOURCE_DIR).generic_string();
+                INFO(path);
+                CHECK_FALSE(std::regex_search(read(path), color));
+                ++looked_at;
+            }
+    CHECK(looked_at > 8);
 }
 
 TEST_CASE("Brand text on the page for filaments has a shade of its own in the dark theme", "[theme]")
