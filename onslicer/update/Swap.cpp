@@ -275,7 +275,8 @@ bool run_swap(const SwapPlan &plan)
         tell(plan.way_back ? "The version from before does not start, and the newer one could not be put back." : "The new version does not start, and the old one could not be put back.",
              plan.way_back ? NEWER : FROM_BEFORE, is_there(plan.fresh) ? plan.fresh : aside_of(plan.fresh));
     };
-    bool       not_up         = false; // the version that was started
+    bool       up             = false; // the version that was started
+    bool       not_up         = false; // it ended without that
     const bool note_was_there = is_there(note_of(plan.installed));
 
     try {
@@ -328,7 +329,6 @@ bool run_swap(const SwapPlan &plan)
         // After a step back the version from before is the one that was started, and the newer one returns.
         const std::string started_now = plan.way_back ? "the version from before" : "the new version", other = plan.way_back ? "the newer version" : "the old version";
         ChildProcess      app;
-        bool              up = false;
         if (app.start(plan.launch, error, folder)) {
             while (!(up = is_up()) && !app.poll())
                 sleep_seconds(0.2);
@@ -361,7 +361,8 @@ bool run_swap(const SwapPlan &plan)
     // Something unexpected. Each version is a complete folder at any time, so what is left to do is to have one of them in
     // its place. No other exchange, and nothing is started.
     quietly([&] { write_log(error); });
-    quietly([&] { if (!written) std::ofstream(plan.state / RESULT_FILE, std::ios::binary) << "failed: " << error << "\n"; });
+    quietly([&] { if (!written) std::ofstream(plan.state / RESULT_FILE, std::ios::binary) << (up ? "updated" : "failed: " + error) << "\n"; });
+    if (up) return true;
     quietly([&] {
         const fs::path aside = aside_of(plan.fresh);
         // The one that the text beside the app names, else the other one.

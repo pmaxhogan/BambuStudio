@@ -796,6 +796,14 @@ TEST_CASE("Something unexpected at any step of the exchange leaves an app in its
             CHECK(done == comes_up);
             continue;
         }
+        if (apps.result() == "updated\n") { // it was up by then
+            CHECK(comes_up);
+            CHECK(done);
+            CHECK(apps.installed() == "new");
+            CHECK_FALSE(fs::exists(apps.note));
+            CHECK(apps.told.empty());
+            continue;
+        }
         CHECK_FALSE(done);
         CHECK((fs::exists(apps.app) || on || locked)); // else it can be put back
         check_after_trouble(apps, trouble);
@@ -803,6 +811,25 @@ TEST_CASE("Something unexpected at any step of the exchange leaves an app in its
         if (plain && !on && !locked) CHECK(trouble.renames_after <= (trouble.app_was_there ? 0 : 1));
     }
     CHECK(at >= 8); // all steps were tried
+}
+
+TEST_CASE("Something unexpected after the new version came up is no failed update", "[update][swap][trouble]")
+{
+    Apps apps("");
+    apps.plan.pid  = apps.quitting("0.1");
+    int after      = 0; // steps after the exchange. The first one is right before the look whether the new version is up.
+    apps.plan.step = [&] {
+        if (read_file(apps.state / LOG_FILE).find("swapped") == std::string::npos) return;
+        if (++after == 1) write_file(apps.state / STARTED_FILE, "2\n");
+        if (after == 2) throw std::runtime_error("trouble");
+    };
+    CHECK(run_swap(apps.plan));
+    CHECK(after >= 2);
+    CHECK(apps.installed() == "new");
+    CHECK(apps.result() == "updated\n");
+    CHECK(read_file(apps.state / LOG_FILE).find("an unexpected error: trouble") != std::string::npos);
+    CHECK(apps.told.empty());
+    CHECK_FALSE(fs::exists(apps.note));
 }
 
 // helper.cpp as it is, with trouble in run_swap(): see test_helper.cpp.

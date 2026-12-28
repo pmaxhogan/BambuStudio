@@ -63,7 +63,8 @@ extern const char LOG_FILE[];    // "log.txt"
 
 // Waits for the app to quit, swaps, starts the new app. When that ends without having come up, swaps back and starts
 // the old one. True when the update went through. When something unexpected happens it puts an app back into its place, or
-// the text beside it says where it is; then it returns false like after every other failure.
+// the text beside it says where it is; then it returns false like after every other failure. When the new version was up by
+// then, the update went through all the same.
 bool run_swap(const SwapPlan &plan);
 
 // Only between an app and the helper that it copied out of itself, so this may change.
