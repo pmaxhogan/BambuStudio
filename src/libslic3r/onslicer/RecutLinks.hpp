@@ -40,13 +40,13 @@ bool                       write_link_file(Model &model, const std::optional<std
 // have its name. Nothing is decided by it here, the list is only kept: also when a new entry takes the place of the old
 // one, and when "Reload from disk" or "Replace with STL" puts a new volume without a guid in the place of such a part. Make
 // one of these before, after everything that adds or deletes other volumes, and call carry() after it. True when
-// `link_data` changed.
+// `link_data` changed. `kept`: false when it had to change and could not, see set_link().
 class PartsInPlace
 {
 public:
     explicit PartsInPlace(const Model &model);
     bool replaced(const Model &model) const; // is any other volume in one of the places?
-    bool carry(const Model &model, std::string &link_data) const;
+    bool carry(const Model &model, std::string &link_data, bool *kept = nullptr) const;
 
 private:
     struct Place { ObjectID object; size_t index; ObjectID volume; std::string guid; };
@@ -87,8 +87,8 @@ LinkState link_state(Model &model, const Journal &journal, const Options &option
 
 // Puts the entry, the JSON text for links[], in place of the one with the same id or adds it, and binds it to the parts
 // of these objects that come from its mesh file. `link_data` may be empty; the project gets `project_id` then. False
-// with an error: nothing was changed. `auxiliaries`: folder of the project's auxiliary files, where the mesh file is
-// kept; may be empty.
+// with an error: `link_data` and the files are as before, but parts that had no id may have one now. `auxiliaries`:
+// folder of the project's auxiliary files, where the mesh file is kept; may be empty.
 bool set_link(Model &model, const Journal &journal, std::string &link_data, const std::string &entry, const std::vector<size_t> &objects, const std::string &project_id, std::string &error,
               const std::string &auxiliaries = {});
 
@@ -172,6 +172,7 @@ struct LinkPlan
     RefreshPlan           refresh;
     SourceFiles           files;             // what `refresh` was planned with
     Options               options;
+    std::optional<long long> grows;          // the link data gets at most so many bytes longer; nothing: nobody could read it then
 };
 using MeshReader = std::function<std::optional<indexed_triangle_set>(const std::string &path)>;
 // Before plan_links(), with the same updates: writes a split that this program did not make into the recipe, a copy of the
@@ -181,7 +182,9 @@ using MeshReader = std::function<std::optional<indexed_triangle_set>(const std::
 std::vector<ModelVolume *> record_link_splits(Model &model, Recipe &recipe, const std::string &link_data, const std::vector<LinkUpdate> &updates, const std::string &auxiliaries, const Options &options = {});
 
 // `auxiliaries`: folder of the project's auxiliary files, for the mesh that a link was made from; may be empty.
-// Changes nothing. One plan per update, in their order. When one needs a decision, no other is Updated.
+// Changes nothing. One plan per update, in their order. When one needs a decision, no other is Updated. An update that the
+// link data may have no room for is Failed: without its entry nobody would know later where the new mesh was in its file.
+// Here each update is looked at as if it were the only one.
 std::vector<LinkPlan> plan_links(const Model &model, const Recipe &recipe, const std::string &link_data, const std::vector<LinkUpdate> &updates, const UpdateAnswers &answers, const MeshReader &read,
                                  const std::string &auxiliaries = {}, const Options &options = {});
 bool                  changes_model(const std::vector<LinkPlan> &plans);
@@ -190,8 +193,11 @@ bool                  changes_model(const std::vector<LinkPlan> &plans);
 bool                  stores_recipe(const std::vector<LinkPlan> &plans, const Journal &before, const Journal &now);
 
 // Does what the plans say to the model, the recipe and the text of link.json, and returns the results. `changed` gets
-// the objects with a new mesh. The caller brings the objects down to the bed and stores the recipe and the text.
-std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &link_data, std::vector<LinkPlan> plans, std::set<ObjectID> &changed, const std::string &auxiliaries = {});
+// the objects with a new mesh. The caller brings the objects down to the bed and stores the recipe and the text. The
+// updates before one can have taken its room: then it is Failed, too. `starts` is called for each other one that changes
+// parts, right before it does.
+std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &link_data, std::vector<LinkPlan> plans, std::set<ObjectID> &changed, const std::string &auxiliaries = {},
+                                    const std::function<void(const LinkPlan &)> &starts = {});
 
 }} // namespace Slic3r::Recut
 

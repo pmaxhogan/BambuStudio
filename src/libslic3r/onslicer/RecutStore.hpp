@@ -23,6 +23,8 @@ namespace Recut {
 // The bytes of a file whose size is known. Nothing when it has less or more: a stream that cannot go on ends like one that
 // is at its end.
 std::optional<std::string> read_whole(std::istream &from, uintmax_t size);
+// Null when the file cannot be read to its end.
+std::shared_ptr<const std::string> read_bytes(const std::string &path);
 
 struct ProjectState
 {

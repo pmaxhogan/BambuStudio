@@ -135,6 +135,13 @@ static bool is_newer_version(const std::string &text)
     return !version.empty() && version != "1" && version[0] != '0' && version.find_first_not_of("0123456789") == std::string::npos;
 }
 static std::string dump(const json &data) { return data.dump(2, ' ', false, json::error_handler_t::replace) + "\n"; }
+// Nothing for link data that nobody could read again. It can get longer here also without a new link: another program may
+// write it without spaces.
+static std::optional<std::string> readable_text(const json &data)
+{
+    std::string text = dump(data);
+    return is_within_json_limits(text) ? std::optional<std::string>(std::move(text)) : std::nullopt;
+}
 
 static const json *entry_of(const json &data, const std::string &link)
 {
@@ -198,8 +205,10 @@ bool PartsInPlace::replaced(const Model &model) const
     });
 }
 
-bool PartsInPlace::carry(const Model &model, std::string &link_data) const
+bool PartsInPlace::carry(const Model &model, std::string &link_data, bool *kept) const
 {
+    if (kept)
+        *kept = true;
     std::optional<json> data = parse_links(link_data);
     if (!data || !data->contains("links"))
         return false;
@@ -216,9 +225,14 @@ bool PartsInPlace::carry(const Model &model, std::string &link_data) const
                 if (is_not_this(entry, place.guid))
                     changed |= add_not_this(entry, now.ensure_part_guid());
         }
-    if (changed)
-        link_data = dump(*data);
-    return changed;
+    if (!changed)
+        return false;
+    std::optional<std::string> text = readable_text(*data);
+    if (kept)
+        *kept = text.has_value();
+    if (text)
+        link_data = std::move(*text);
+    return text.has_value();
 }
 
 // "a.stl_A_B" for "a.stl": the program names the halves of a cut like that.
@@ -599,25 +613,46 @@ static void set_applied(json &entry, const std::optional<Vec3d> &center, bool ke
 // Keeps the mesh file in the project, byte by byte. onslicer-cli proves with it where the old mesh was. The fingerprint
 // is of the same file: the next change in the document is found by comparing with it. Both are null when that is not
 // possible: an entry must never describe another mesh.
-static void store_source(json &entry, const std::string &auxiliaries, const std::string &file)
+// In two steps: note_source() writes the entry, and store_source() the file, once it is known that the entry can be stored.
+struct Source
+{
+    std::string                        path;  // empty: the project has no folder for it
+    std::shared_ptr<const std::string> bytes; // null: no file belongs there
+};
+static Source note_source(json &entry, const std::string &auxiliaries, const std::string &file)
 {
     json &applied = object_at(entry, "applied");
     applied["src_entry"] = nullptr;
     applied["fp"]        = mesh_fingerprint(file);
-    boost::nowide::ifstream in(file, std::ios::binary);
+    Source out;
     if (auxiliaries.empty())
-        return;
-    const std::string         name = std::string(LinkSources) + "/" + text_at(entry, "id") + ".stl";
-    const fs::path            path = fs::path(auxiliaries) / name;
-    boost::system::error_code ec;
-    if (!in || !iends_with(file, ".stl")) {
-        fs::remove(path, ec);
-        return;
-    }
-    if (write_bytes(path.string(), std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>())))
+        return out;
+    const std::string name = std::string(LinkSources) + "/" + text_at(entry, "id") + ".stl";
+    out.path               = (fs::path(auxiliaries) / name).string();
+    out.bytes              = iends_with(file, ".stl") ? read_bytes(file) : nullptr;
+    if (out.bytes)
         applied["src_entry"] = "Auxiliaries/" + name;
-    else
-        fs::remove(path, ec);
+    return out;
+}
+// False: the file could not be written, and "src_entry" must become null.
+static bool store_source(const Source &source)
+{
+    if (source.path.empty() || (source.bytes && write_bytes(source.path, *source.bytes)))
+        return true;
+    boost::system::error_code ec;
+    fs::remove(source.path, ec);
+    return !source.bytes;
+}
+// Both, and the text of `data`, which has `entry` in it. Nothing, and no file is changed, when the text could not be read
+// again.
+static std::optional<std::string> store_entry(const json &data, json &entry, const Source &source)
+{
+    std::optional<std::string> text = readable_text(data);
+    if (text && !store_source(source)) {
+        object_at(entry, "applied")["src_entry"] = nullptr;
+        text = readable_text(data); // shorter
+    }
+    return text;
 }
 
 static std::optional<json> parse_entry(const std::string &text, std::string &error)
@@ -649,7 +684,7 @@ bool set_link(Model &model, const Journal &journal, std::string &link_data, cons
     }
     const std::string id = text_at(*entry, "id"), mesh_file = text_at(*entry, "mesh_file");
     if (child(*data, "links").size() >= MaxLinks && !entry_of(*data, id)) {
-        error = "This project already has " + std::to_string(MaxLinks) + " links, and it cannot have more.";
+        error = "A project cannot have more than " + std::to_string(MaxLinks) + " links.";
         return false;
     }
     for (const json &other : child(*data, "links"))
@@ -680,18 +715,23 @@ bool set_link(Model &model, const Journal &journal, std::string &link_data, cons
     const ModelVolume &first = *model.objects[named.front().object]->volumes[named.front().volume];
     set_applied(*entry, first.source.input_file.empty() ? std::nullopt : std::optional<Vec3d>(first.source.mesh_offset), true);
     // Only a file that was read just now.
-    store_source(*entry, auxiliaries, was_opened(first.source.input_file) ? first.source.input_file : std::string());
+    const Source source = note_source(*entry, auxiliaries, was_opened(first.source.input_file) ? first.source.input_file : std::string());
     json &links = (*data)["links"];
     if (!links.is_array())
         links = json::array();
-    const auto old = std::find_if(links.begin(), links.end(), [&id](const json &l) { return text_at(l, "id") == id; });
-    if (old == links.end())
-        links.push_back(*entry);
+    auto place = std::find_if(links.begin(), links.end(), [&id](const json &l) { return text_at(l, "id") == id; });
+    if (place == links.end())
+        place = links.insert(links.end(), *entry);
     else {
-        keep_binding(*entry, *old);
-        *old = *entry;
+        keep_binding(*entry, *place);
+        *place = *entry;
     }
-    link_data = dump(*data);
+    std::optional<std::string> stored = store_entry(*data, *place, source);
+    if (!stored) {
+        error = "This link was not stored. With it, the app could no longer read the link data of this project.";
+        return false;
+    }
+    link_data = std::move(*stored);
     return true;
 }
 
@@ -915,10 +955,13 @@ static std::string name_of(const ModelVolume &v)
 std::optional<std::string> linked_part_of_file(const Model &model, const Journal &journal, const std::string &link_data, const std::string &project_file, const std::string &path,
                                                const std::vector<const ModelVolume *> &parts, const std::string &auxiliaries)
 {
-    const std::optional<json> data = parse_links(link_data);
-    if (!data || !is_beside(project_file, path))
+    if (!is_beside(project_file, path))
         return {};
-    const std::string file = fs::path(path).filename().string();
+    const std::optional<json> data = parse_links(link_data);
+    const std::string         file = fs::path(path).filename().string();
+    // Asked for each file of a reload. The tables below look at all parts.
+    if (!data || std::none_of(child(*data, "links").begin(), child(*data, "links").end(), [&file](const json &entry) { return iequals(text_at(entry, "mesh_file"), file); }))
+        return {};
     const LinksBy     links(*data);
     Shapes            shapes;
     const PartsBy     parts_by(model, journal, shapes);
@@ -975,6 +1018,40 @@ std::vector<ModelVolume *> record_link_splits(Model &model, Recipe &recipe, cons
 
 namespace {
 struct Doubt { bool moved { false }, unsure { false }; };
+}
+
+// For LinkPlan::grows. apply_links() knows the exact text, but only after the parts have changed. So this has a reserve for
+// what is written there. All texts here can have any length, and JSON makes up to six bytes of one.
+static std::optional<long long> growth(const Model &model, const json &entry, const LinkPlan &plan, const std::vector<LinkedVolume> &volumes)
+{
+    const auto text  = [](const json &one) { return dump(json { { "links", json::array({ one }) } }); };
+    const json fresh = plan.update.entry.empty() ? entry : parse_json(plan.update.entry);
+    if (!is_within_json_limits(text(fresh)))
+        return {};
+    size_t out = 4096 + 6 * text_at(entry, "id").size(); // set_applied() and note_source()
+    for (const LinkedVolume &at : volumes) {         // bind_entry()
+        const ModelVolume &v = *model.objects[at.object]->volumes[at.volume];
+        out += 512 + 6 * (v.name.size() + v.part_guid().size());
+    }
+    for (const NewBody &body : plan.refresh.new_bodies)
+        out += 512 + 6 * body.name.size();
+    if (!plan.update.entry.empty())
+        out += text(json { { "bind", child(entry, "bind") } }).size(); // keep_binding()
+    return (long long) (out + text(fresh).size()) - (long long) text(entry).size();
+}
+// Whether the link data, which has `size` bytes now, may have no room for an update. Then the plan is Failed.
+static bool is_without_room(LinkPlan &plan, size_t size)
+{
+    if (plan.grows && (long long) size + *plan.grows <= (long long) MaxJsonBytes)
+        return false;
+    LinkResult out;
+    out.link    = plan.result.link;
+    out.message = plan.grows ? "The part was not updated. Its new version might not fit into the link data of this project." :
+                               "The part was not updated. The link data of this project cannot take in its new version.";
+    plan.result = std::move(out);
+    plan.swaps.clear();
+    plan.has_refresh = false;
+    return true;
 }
 
 static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, const json &data, const UpdateAnswers &answers, const std::string &auxiliaries, Doubt &doubt)
@@ -1178,6 +1255,7 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
     }
     if (another)
         r.warnings.push_back("Another part named " + mesh_file + (found.compared ? " has a different shape and was not updated." : " was not updated, because nothing tells whether it is the same part."));
+    plan.grows = growth(model, *entry, plan, found.volumes);
     if (plan.swaps.empty() && !plan.has_refresh)
         return end(LinkStatus::Unchanged, "The part is up to date.");
     if (plan.has_refresh)
@@ -1237,6 +1315,12 @@ std::vector<LinkPlan> plan_links(const Model &model, const Recipe &given, const 
             plan.swaps.clear();
             plan.has_refresh = false;
         }
+    else if (changes_model(out)) {
+        const size_t size = dump(*data).size();
+        for (LinkPlan &plan : out)
+            if (plan.result.status == LinkStatus::Updated)
+                is_without_room(plan, size);
+    }
     return out;
 }
 
@@ -1280,18 +1364,22 @@ static bool swap_mesh(ModelVolume &v, const indexed_triangle_set &file, const Ve
     return true;
 }
 
-std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &link_data, std::vector<LinkPlan> plans, std::set<ObjectID> &changed, const std::string &auxiliaries)
+std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &link_data, std::vector<LinkPlan> plans, std::set<ObjectID> &changed, const std::string &auxiliaries,
+                                    const std::function<void(const LinkPlan &)> &starts)
 {
     std::vector<LinkResult> out;
     std::optional<json>     data = parse_links(link_data);
+    size_t                  size = data ? dump(*data).size() : 0; // as it is written, with the updates so far
     for (LinkPlan &plan : plans) {
         LinkResult &r = plan.result;
-        if (r.status == LinkStatus::Updated) {
+        if (r.status == LinkStatus::Updated && !is_without_room(plan, size)) {
             bool ok = true;
+            if (plan.has_refresh && state_of(recipe.journal) != plan.refresh.journal) // another link of this call was updated
+                plan.refresh = plan_refresh(model, recipe, plan.files, plan.options);
+            if (starts)
+                starts(plan);
             // The pieces first: only they can still fail, and then the link stays as it is.
             if (plan.has_refresh) {
-                if (state_of(recipe.journal) != plan.refresh.journal) // another link of this call was updated
-                    plan.refresh = plan_refresh(model, recipe, plan.files, plan.options);
                 const ApplyResult done = apply_refresh(model, recipe, plan.refresh, plan.options);
                 if ((ok = done.ok))
                     for (const auto &[object, volume] : done.changed)
@@ -1319,15 +1407,22 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
                     // One that has the new shape already looks like a bound one now.
                     volumes.erase(std::remove_if(volumes.begin(), volumes.end(), [&](const LinkedVolume &v) { return plan.others.count(model.objects[v.object]->volumes[v.volume]->id()) > 0; }), volumes.end());
                     const bool                      fresh   = !plan.update.entry.empty();
+                    const json                      before  = entry;
                     if (fresh) {
-                        const json before = entry;
-                        entry             = parse_json(plan.update.entry);
+                        entry = parse_json(plan.update.entry);
                         keep_binding(entry, before);
                     }
                     set_applied(entry, used_bounding_box(plan.mesh).center(), fresh);
-                    store_source(entry, auxiliaries, plan.update.file);
+                    const Source source = note_source(entry, auxiliaries, plan.update.file);
                     bind_entry(entry, model, recipe.journal, volumes);
-                    link_data = dump(*data);
+                    if (std::optional<std::string> stored = store_entry(*data, entry, source)) {
+                        link_data = std::move(*stored);
+                        size      = link_data.size();
+                    } else {
+                        // The link stays as it was, together with its mesh file, so the next look finds the same new mesh.
+                        entry = before;
+                        r.warnings.push_back("This update was not noted in the project. With it, the app could no longer read the link data of this project.");
+                    }
                     break;
                 }
         out.push_back(r);

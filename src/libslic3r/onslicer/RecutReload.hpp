@@ -92,7 +92,9 @@ struct PiecesFound
 {
     std::vector<const ModelVolume *>        volumes; // those that are pieces, also when they were edited since
     std::map<std::string, std::vector<int>> solids;  // to be refreshed, by source name; that name can be empty
+    std::map<std::string, std::vector<const ModelVolume *>> parts; // the pieces of each source name
 };
+// Measures each volume once.
 PiecesFound find_pieces(const Journal &journal, const std::vector<const ModelVolume *> &volumes);
 
 // ---- Pieces without a record ---------------------------------------------------------------

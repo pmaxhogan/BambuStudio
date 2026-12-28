@@ -653,11 +653,7 @@ static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::
     for (const auto &[name, solids] : found.solids) {
         if (name.empty())
             continue;
-        std::vector<const ModelVolume *> parts;
-        for (const ModelVolume *volume : found.volumes)
-            if (Recut::find_pieces(recipe.journal, { volume }).solids.count(name) > 0)
-                parts.push_back(volume);
-        const Recut::SourcePath found_file = find_source(plater, recipe.journal, name, solids, parts);
+        const Recut::SourcePath found_file = find_source(plater, recipe.journal, name, solids, found.parts.at(name));
         const std::string &     path       = found_file.path;
         if (path.empty())
             return true;
@@ -791,18 +787,22 @@ PartsReplaced::~PartsReplaced()
     guarded("the look for replaced parts", [&] { replaced = !m_parts || m_parts->replaced(model); });
     if (!replaced)
         return;
-    bool known = false;
+    bool known = false, kept = true;
     guarded("the look at the links of replaced parts", [&] {
         std::string links, error;
         if (!m_linked || !Recut::read_links(model, links, error))
             return;
-        if (m_linked->carry(model, links))
+        if (m_linked->carry(model, links, &kept))
             store_links(m_plater, links);
         known = true;
     });
     if (!known)
         guarded("the message about the links of replaced parts", [&] {
             notify(m_plater, _u8L("The app could not check whether replaced parts are linked. Check linked parts before you update them."), true);
+        });
+    else if (!kept)
+        guarded("the message about the links of replaced parts", [&] {
+            notify(m_plater, _u8L("The project could not store that a replaced part is not the linked one, because its link data would get too large. Check linked parts before you update them."), true);
         });
     look_at_plates(m_plater);
 }
@@ -979,12 +979,6 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
             scene.emplace(plater);
             snapshot.emplace(&plater, "Update linked parts");
             begun = true;
-            for (const Recut::LinkPlan &plan : plans)
-                if (plan.has_refresh) {
-                    scene->drop_connectors(plan.refresh);
-                    for (const auto &[source, mesh] : plan.files)
-                        paths.emplace_back(source, plan.update.file);
-                }
         }
         const bool stores = chosen || Recut::stores_recipe(plans, known.journal, recipe.journal);
         if (!stores) {
@@ -995,7 +989,13 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
         if (!stores || begun)
             ids.keep(); // from here on the parts can be others, and an id that no record knows does no harm
         std::set<ObjectID> changed;
-        results = Recut::apply_links(model, recipe, links, std::move(plans), changed, model.get_auxiliary_file_temp_path());
+        results = Recut::apply_links(model, recipe, links, std::move(plans), changed, model.get_auxiliary_file_temp_path(), [&](const Recut::LinkPlan &plan) {
+            if (!plan.has_refresh)
+                return;
+            scene->drop_connectors(plan.refresh);
+            for (const auto &[source, mesh] : plan.files)
+                paths.emplace_back(source, plan.update.file);
+        });
         if (stores) {
             ensure_id(recipe.journal);
             save(plater, recipe);
