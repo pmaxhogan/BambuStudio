@@ -12,6 +12,9 @@
 #include <boost/nowide/fstream.hpp>
 #include <nlohmann/json.hpp>
 
+#include <chrono>
+#include <cstdio>
+
 using namespace RecutTest;
 namespace CR = Slic3r::Recut;
 using CR::LinkStatus;
@@ -637,6 +640,32 @@ TEST_CASE("Undo to an unknown state leaves the record and the links", "[recut][l
     CHECK_FALSE(CR::restore_project_state(model, &unknown));
     CHECK(CR::project_state(model) == now);
     s.check(40.);
+}
+
+TEST_CASE("A project with thousands of links takes no time for each pair of them", "[recut][links][store]")
+{
+    // About a minute when each link is compared with each other one, and less than a second when not.
+    constexpr int Count = 6000;
+    Stored        s;
+    Model &       model = s.p.project.model;
+    json          data  = json::parse(s.p.links);
+    for (int i = 0; i < Count; ++i)
+        data["links"].push_back({ { "id", "x" + std::to_string(i) } });
+    REQUIRE(CR::write_link_file(model, data.dump()));
+    const auto seconds = [](auto &&work) {
+        const auto start = std::chrono::steady_clock::now();
+        work();
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    };
+    size_t        removed = 0, gone = 0;
+    const double  saving  = seconds([&] { removed = CR::remove_unneeded_files(model); });
+    const double  looking = seconds([&] { gone = CR::link_state(model, s.p.project.recipe.journal).without_part.size(); });
+    std::printf("%d links: %.2f s before saving, %.2f s for a look, limit 5 s\n", Count, saving, looking);
+    CHECK(removed == 0);
+    CHECK(gone == size_t(Count));
+    CHECK(saving < 5.);
+    CHECK(looking < 5.);
+    CHECK(s.files(CR::LinkSources) == std::set<std::string> { "l_a.stl", "l_b.stl" });
 }
 
 TEST_CASE("A saved project loses no mesh that something still needs", "[recut][links][store]")

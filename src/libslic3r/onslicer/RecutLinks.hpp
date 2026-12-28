@@ -64,6 +64,8 @@ struct LinkedVolume
 // with a guid of its own needs more than the name: the mesh of a bound part, or of the file that the project keeps for the
 // link. `auxiliaries`: folder of the project's auxiliary files, for that file; may be empty.
 std::vector<LinkedVolume> find_link(const Model &model, const Journal &journal, const std::string &link_data, const std::string &link, const std::string &auxiliaries = {});
+// The same for all links at once, one after the other.
+std::vector<LinkedVolume> find_all_links(const Model &model, const Journal &journal, const std::string &link_data, const std::string &auxiliaries = {});
 
 // The ids of the links that an update could do nothing for, because their part is not in the project. Parts that somebody
 // split without a record are there, whatever their names, if the project keeps their mesh file. Empty when the links cannot be read. May read mesh files of the project.

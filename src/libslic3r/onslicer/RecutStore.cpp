@@ -302,12 +302,8 @@ bool is_as_sliced(const Model &sliced, const std::set<ObjectID> &printed, const 
 static std::set<std::string> names_without_link(const Model &model, const Journal &journal, const std::string &links)
 {
     std::set<const ModelVolume *> linked;
-    const json                    data = parse_json(links);
-    if (data.is_object() && data.contains("links"))
-        for (const json &link : data["links"])
-            if (link.is_object() && link.contains("id") && link["id"].is_string())
-                for (const LinkedVolume &v : find_link(model, journal, links, link["id"].get<std::string>()))
-                    linked.insert(model.objects[v.object]->volumes[v.volume]);
+    for (const LinkedVolume &v : find_all_links(model, journal, links))
+        linked.insert(model.objects[v.object]->volumes[v.volume]);
     std::set<std::string> out;
     for (const ModelObject *object : model.objects)
         for (const ModelVolume *volume : object->volumes)
