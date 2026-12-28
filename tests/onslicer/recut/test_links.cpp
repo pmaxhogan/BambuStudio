@@ -604,6 +604,72 @@ TEST_CASE("An update that stops after the first part is taken back as a whole", 
     s.check(47.);
 }
 
+TEST_CASE("When the links cannot be written after an update, the kept meshes are still those that the parts were made from", "[recut][links][store]")
+{
+    enum New { SameShape, Larger, Moved };
+    const New  change = GENERATE(SameShape, Larger, Moved); // the first: another file with the same shape, so no part changes
+    const auto mesh   = change == SameShape ? block() : change == Larger ? block(44.) : moved(block(), Vec3d(5., 0., 0.));
+    INFO("change " << int(change));
+    Stored      s;
+    Model &     model  = s.p.project.model;
+    CR::Recipe &recipe = s.p.project.recipe;
+    const auto  bytes  = [&s](const std::string &name) { return *CR::read_bytes((boost::filesystem::path(s.aux) / CR::LinkSources / (name + ".stl")).string()); };
+    const std::map<std::string, std::string> old { { "l_a", bytes("l_a") }, { "l_b", bytes("l_b") } };
+    const auto        is_old = [&](const std::string &name) { return bytes(name) == old.at(name); }; // too long to print
+    const std::string links  = CR::read_link_file(model).value();
+    const auto        file   = [&s](const std::string &name, const indexed_triangle_set &mesh) {
+        const std::string     path = s.write(name, mesh);
+        boost::nowide::fstream out(path, std::ios::in | std::ios::out | std::ios::binary);
+        out << "another title"; // other bytes, the same triangles
+        return path;
+    };
+    const auto plan = [&](const indexed_triangle_set &now, const CR::UpdateAnswers &answers) {
+        REQUIRE(CR::load_recipe(model, recipe) == CR::LoadStatus::Loaded);
+        s.p.links = CR::read_link_file(model).value();
+        const std::vector<CR::LinkUpdate> updates { { "l_a", file("a", now), entry("l_a", "a.stl", "m9").dump() }, { "l_b", file("b", now), entry("l_b", "b.stl", "m9").dump() } };
+        return CR::plan_links(model, recipe, s.p.links, updates, answers, [](const std::string &path) { return CR::read_source(path); }, s.aux);
+    };
+    CR::UpdateAnswers follow;
+    follow.moved = CR::WhenMoved::Follow;
+
+    const auto         state = CR::project_state(model);
+    const auto         plans = plan(mesh, follow);
+    const bool         undo  = CR::changes_model(plans); // then the program has an undo step, which takes back the meshes, too
+    std::set<ObjectID> changed;
+    REQUIRE(plans.size() == 2);
+    REQUIRE(undo == (change != SameShape));
+    for (const CR::LinkResult &r : CR::apply_links(model, recipe, s.p.links, plans, changed, s.aux))
+        REQUIRE(r.status == (undo ? LinkStatus::Updated : LinkStatus::Unchanged));
+    REQUIRE(CR::save_recipe(model, recipe).ok);
+    const boost::filesystem::path blocked = boost::filesystem::path(s.aux) / "Onshape" / "link.json.part";
+    boost::filesystem::create_directories(blocked / "x");
+    REQUIRE_FALSE(CR::write_link_file(model, s.p.links));
+    boost::filesystem::remove_all(blocked);
+    REQUIRE(CR::read_link_file(model) == std::optional<std::string>(links));
+    REQUIRE_FALSE(is_old("l_a")); // otherwise this tests nothing
+    REQUIRE_FALSE(is_old("l_b"));
+    if (!undo)
+        CHECK(CR::restore_kept_meshes(model, state.get()));
+
+    CHECK(is_old("l_a") == !undo);
+    CHECK(is_old("l_b") == !undo);
+    if (!undo)
+        s.check(40.); // the links tell about the meshes that are there
+    // The same update again: nobody is asked about a move that was made already.
+    for (const CR::LinkPlan &p : plan(mesh, {})) {
+        INFO(p.update.link << " " << p.result.message);
+        CHECK(p.result.status == LinkStatus::Unchanged);
+    }
+    if (change == Moved) // and back again is a move
+        for (const CR::LinkPlan &p : plan(block(), {})) {
+            INFO(p.update.link << " " << p.result.message);
+            CHECK(p.result.status == LinkStatus::NeedsDecision);
+        }
+    const bool here = is_old("l_a");
+    CHECK(CR::restore_kept_meshes(model, nullptr)); // a project without any
+    CHECK(is_old("l_a") == here);
+}
+
 TEST_CASE("A new link is not written over link data that cannot be read", "[recut][links][store]")
 {
     Stored                        s;

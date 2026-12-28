@@ -40,6 +40,10 @@ std::shared_ptr<const ProjectState> project_state(Model &model);
 // Null for a project without any. False when a file could not be written, or when the state is not known as a whole. What
 // is not known of it stays as it is now, and so does a link.json that cannot be read now: false, too.
 bool   restore_project_state(Model &model, const ProjectState *state);
+// Only the kept meshes of the links. For an update that changed no part and could not write link.json, or stopped before:
+// that file is still the old one, and tells about the old meshes. Not after a part was changed, as that one was made from
+// the new mesh. False when one could not be written.
+bool   restore_kept_meshes(Model &model, const ProjectState *state);
 
 // After undo or redo: is what is on a plate still what it was sliced from? `sliced` is the copy of the model
 // that Print keeps, `printed` are the instances in its G-code, and `on_plate` are object and instance numbers in `now`.
