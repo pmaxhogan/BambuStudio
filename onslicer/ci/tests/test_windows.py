@@ -269,8 +269,8 @@ class Windows(unittest.TestCase):
         types = set().union(*map(function_types, sources))
         for source in sources:
             found |= guards_of_the_fork(source, types)
-        self.assertLessEqual({"guarded", "now", "later", "safely", "wrap", "wrap_before", "all_or_nothing", "run_parts"}, found)  # it does find them
-        self.assertEqual(found - set(check.GUARDS), set())
+        # A guard that is gone: take it out of GUARDS and out of the list at the top of this file.
+        self.assertEqual(found, set(check.GUARDS))
 
     def test_the_script(self):
         with tempfile.TemporaryDirectory() as root:
