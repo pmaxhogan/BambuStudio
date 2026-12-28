@@ -12,11 +12,13 @@ import os
 import plistlib
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 import unittest
 import warnings
 import zipfile
+import zlib
 
 CI = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = "owner/fork"
@@ -27,6 +29,12 @@ TOO_LONG = "The job has exceeded the maximum execution time of 5h55m0s"
 # macOS has no date -d, which lost-runner.sh uses on GitHub.
 FAKE_DATE = '#!/bin/sh\nif [ "$1" = -d ]; then echo "Dec 25, 1:00 AM CT"; else exec /bin/date "$@"; fi\n'
 CALIBRATION = "int NetworkAgent::start_{}(PrintParams params)\n"
+
+
+# One gray pixel as a PNG file, in place of the icon of the program. OWN_ICON: the file that the program got it from.
+ICON = b"\x89PNG\r\n\x1a\n" + b"".join(struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d)) for k, d in (
+    (b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 0, 0, 0, 0)), (b"IDAT", zlib.compress(b"\0\x80")), (b"IEND", b"")))
+OWN_ICON = struct.pack("<HHHBBBBHHII", 0, 1, 1, 1, 1, 0, 0, 1, 8, len(ICON), 22) + ICON
 
 
 class Case(unittest.TestCase):
@@ -57,6 +65,9 @@ class Case(unittest.TestCase):
         self.git("config", "user.email", "t@example.invalid")
         self.git("remote", "add", "origin", self.origin)
         shutil.copytree(CI, os.path.join(self.work, "onslicer/ci"), ignore=shutil.ignore_patterns("tests", "__pycache__"))
+        os.makedirs(os.path.join(self.work, "onslicer/shell/branding/images"))
+        with open(os.path.join(self.work, "onslicer/shell/branding/images/BambuStudio.ico"), "wb") as file:
+            file.write(OWN_ICON)
         os.makedirs(os.path.join(self.work, ".github/workflows"))
         shutil.copy(os.path.join(CI, "../../.github/workflows/onslicer-ci.yml"), os.path.join(self.work, ".github/workflows"))
         self.commit({"src/slic3r/Utils/NetworkAgent.cpp": CALIBRATION.format("print")}, "upstream old")
@@ -109,10 +120,12 @@ class Case(unittest.TestCase):
         with zipfile.ZipFile(base + "macos-arm64.zip", "w") as package:
             package.writestr("Onslicer.app/Contents/Info.plist", plistlib.dumps(info))
             package.writestr("Onslicer.app/Contents/Helpers/onslicer-updater", updater)
+            package.writestr("Onslicer.app/Contents/Resources/images/a.svg", "<svg/>")
         with zipfile.ZipFile(base + "windows-x64.zip", "w") as package:
             package.writestr("Onslicer/onslicer.exe", b"".join(
-                f"{key}\0\0{name}\0".encode("utf-16-le") for key in ("ProductName", "FileDescription")))
+                f"{key}\0\0{name}\0".encode("utf-16-le") for key in ("ProductName", "FileDescription")) + ICON)
             package.writestr("Onslicer/onslicer-updater.exe", updater)
+            package.writestr("Onslicer/resources/images/a.svg", "<svg/>")
         return dist
 
     def run_script(self, *command, python=False, **env):

@@ -81,6 +81,9 @@ jobs:
       - name: The release and sync scripts do what FORK.md says
         if: success() || failure()
         run: python3 onslicer/ci/tests/test_release_ci.py
+      - name: No picture shows the official app's mark as the fork's own
+        if: success() || failure()
+        run: python3 onslicer/ci/tests/test_pictures.py
 
   build:
     name: ${{ matrix.name }}

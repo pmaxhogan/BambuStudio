@@ -1,6 +1,7 @@
 #ifndef slic3r_GUI_ProgressBar_hpp_
 #define slic3r_GUI_ProgressBar_hpp_
 
+#include "onslicer/ThemeColors.hpp"
 #include <optional>
 #include <vector>
 
@@ -41,7 +42,7 @@ public:
     double   m_radius                     = {7};
     double   m_proportion                 = {0};
     wxColour m_progress_background_colour = {233, 233, 233};
-    wxColour m_progress_colour            = {0, 174, 66};
+    wxColour m_progress_colour            = {ONSLICER_00AE42};
     wxColour m_progress_colour_disable    = {255, 111, 0};
     wxString m_disable_text;
     

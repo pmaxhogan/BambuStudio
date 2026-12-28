@@ -182,7 +182,7 @@ body {
 /*ckeditor custom styles*/
 :root {
   --ck-color-focus-border: #50A90B !important;
-  --ck-color-button-on-hover-background: hsl(122, 33%, 83%) !important;
+  --ck-color-button-on-hover-background: #cafcd5 !important;
   --ck-color-button-on-color: #50A90B !important;
   --ck-color-button-on-background: #8bf13c41 !important;
   --ck-color-focus-outer-shadow: #cafcd5 !important;

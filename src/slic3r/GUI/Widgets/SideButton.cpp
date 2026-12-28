@@ -1,5 +1,6 @@
 #include "SideButton.hpp"
 #include "Label.hpp"
+#include "slic3r/GUI/onslicer/ThemeFill.hpp"
 
 #include <wx/dcclient.h>
 #include <wx/dcgraph.h>
@@ -213,9 +214,9 @@ void SideButton::dorender(wxDC& dc, wxDC& text_dc)
     dc.DrawRectangle(0, 0, size.x, size.y);
 
     int states = state_handler.states();
-    dc.SetBrush(wxBrush(background_color.colorForStates(states)));
+    dc.SetBrush(wxBrush(::Onslicer::fill_color(background_color.colorForStates(states)))); // fork code
 
-    dc.SetPen(wxPen(border_color.colorForStates(states)));
+    dc.SetPen(wxPen(::Onslicer::fill_color(border_color.colorForStates(states)))); // fork code
     int pen_width = dc.GetPen().GetWidth();
 
 

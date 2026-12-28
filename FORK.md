@@ -191,6 +191,44 @@ git push origin v02.09.02.62^{commit}:refs/heads/sync-test
 gh workflow run onslicer-sync-upstream.yml -f target=sync-test -f tag=v02.09.02.65 -f checks=pretend-pass
 ```
 
+## Main color
+
+The fork's main color is one line in `onslicer/theme/colors.txt`. No upstream `.cpp` file is changed for it:
+the build runs `onslicer_recolor` (onslicer/theme) over src/slic3r/GUI and compiles the copies, which it writes to
+`<build>/onslicer/themed`. Errors, debug information and crash reports name the original file and line. The
+package gets copies of the pictures (SVG) and web pages in the same way. PNG and GIF files stay as they are.
+
+- `colors.txt` says what becomes of each upstream green; `keep.txt` names the places where a green stays, because it
+  means a filament, a printer, somebody's logo, or that something went well.
+- Only the look of the app changes. The rule does not touch libslic3r, profiles, or anything that is saved.
+- A new upstream file is covered without any work. Every green from yellow-green to teal needs a decision: a shade that
+  `colors.txt` does not know fails the test `onslicer_theme_check` with file and line, also in the source of the device
+  page (`.ts`, `.tsx`), which is recolored after the build has made the page. Add one line to `colors.txt`, or
+  an exception to `keep.txt`. An exception can be one text instead of a whole line, and it can ask for another shade.
+  A line for a `.ts` or `.tsx` file is only for the check: the finished page needs a line of its own.
+- Text in the main color that is drawn by hand has to ask for the dark theme (`StateColor::darkModeColorFor`, or
+  `::Onslicer::link_color` in the 3D view). The test finds a color that stands in the
+  line of the text call, and a few known variables; a new color in a variable it does not see. `onslicer/theme/left.txt` lists
+  the texts that stay as they are, with their contrast, or as `not measured` after a sync. Such a shade is never worth a stuck sync: see `Look only:` in onslicer/ci/FIX-SYNC.md.
+- The rule and the test read `#RRGGBB`, `#RRGGBBAA`, `rgb(1, 2, 3)`, `0xRRGGBB`, and three numbers in `wxColour`, `ImVec4`
+  and the like. They do not see `#RGB`, `rgb()` with blanks or percent, `hsl()` and newer forms of CSS, names of colors
+  (`green`, `*wxGREEN`), and Tailwind names (`bg-green-500`). Look for those by hand in what a sync brings.
+- A green in a header fails the test too. Include `onslicer/ThemeColors.hpp` there, use the name of the color, and
+  add a row to HOOKS.md.
+- An app that runs from the build folder uses `resources/` itself, so its pictures and web pages are still green.
+
+## The app's mark
+
+The fork has a mark of its own. `onslicer/shell/make_branding.py` draws every file that shows it into
+`onslicer/shell/branding/`, which the packages lay over `resources/`. Its first lines say how to run it. Never edit a
+file in that folder by hand.
+
+`onslicer/ci/pictures.py` searches every packaged picture for the official app's mark, by its shape, and a find stops the
+release. For a new picture from upstream there are two answers: draw a file of our own with `make_branding.py`, or, if
+the picture means the vendor or its products, add it to `STAYS` there. It also wants the fork's own icon in
+`onslicer.exe`, byte for byte. For a picture that it cannot read, the log has the SHA-256, the length, the place in the
+file and the first 40 bytes. Look at the picture, then add that SHA-256 to `LOOKED_AT`.
+
 ## Building locally
 
 macOS arm64 (Xcode, CMake 3.31, `brew install ninja automake texinfo nasm yasm`):

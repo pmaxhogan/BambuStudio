@@ -5,7 +5,7 @@
 #
 # The build output keeps upstream's file names, because upstream's scripts and CMake files name it in many
 # places. Bundle id and display name are already right in it (onslicer/shell/identity.cmake). This script
-# renames the executable, lays the fork's icons over the resources and signs ad hoc. It leaves only
+# renames the executable, lays the fork's colors and icons over the resources and signs ad hoc. It leaves only
 # Onslicer.app in <out dir>, and exits non-zero on any failure.
 set -euo pipefail
 
@@ -38,6 +38,9 @@ cp -cpR "$source_app" "$app" 2>/dev/null || { rm -rf "$app"; cp -pR "$source_app
 old_name="$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$plist")"
 mv "$app/Contents/MacOS/$old_name" "$app/Contents/MacOS/Onslicer"
 /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable Onslicer" "$plist"
+# The pictures and web pages in the fork's color, which onslicer/theme/theme.cmake puts there.
+cp -R "$app/Contents/onslicer-theme/" "$app/Contents/Resources/"
+rm -rf "$app/Contents/onslicer-theme"
 cp -R "$here/shell/branding/" "$app/Contents/Resources/"
 
 # The last change before signing. The updater only updates an app that names its own files.

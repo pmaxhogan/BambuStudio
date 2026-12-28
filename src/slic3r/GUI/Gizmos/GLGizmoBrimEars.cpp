@@ -4,6 +4,7 @@
 #include "slic3r/GUI/Camera.hpp"
 #include "slic3r/GUI/Gizmos/GLGizmosCommon.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
+#include "slic3r/GUI/onslicer/ThemeLink.hpp"
 #include "slic3r/GUI/Plater.hpp"
 #include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/ExPolygon.hpp"
@@ -710,7 +711,7 @@ void GLGizmoBrimEars::on_render_input_window(float x, float y, float bottom_limi
     if (glb_cfg.opt_enum<BrimType>("brim_type") != btBrimEars) {
         ImGui::SameLine();
         auto link_text = [&]() {
-            ImColor HyperColor = m_link_text_hover ? ImColor(0, 240, 91).Value : ImColor(0, 174, 66).Value;
+            ImColor HyperColor = ::Onslicer::link_color(m_link_text_hover, wxGetApp().dark_mode()); // fork code
             ImGui::PushStyleColor(ImGuiCol_Text, ImGuiWrapper::to_ImVec4(ColorRGB::WARNING()));
             float parent_width = ImGui::GetContentRegionAvail().x;
             m_imgui->text_wrapped(_L("Warning: The brim type is not set to \"painted\",the brim ears will not take effect !"), parent_width);

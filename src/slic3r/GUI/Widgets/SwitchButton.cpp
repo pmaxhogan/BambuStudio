@@ -1,6 +1,7 @@
 #include "SwitchButton.hpp"
 #include "Label.hpp"
 #include "StaticBox.hpp"
+#include "slic3r/GUI/onslicer/ThemeFill.hpp"
 
 #include "../wxExtensions.hpp"
 #include "../Utils/MacDarkMode.hpp"
@@ -143,8 +144,8 @@ void SwitchButton::Rescale()
 				dc2.SetBrush(wxBrush(track_color.colorForStates(state)));
 				dc2.SetPen(wxPen(track_color.colorForStates(state)));
                 dc2.DrawRoundedRectangle(wxRect({0, 0}, trackSize), trackSize.y / 2);
-				dc2.SetBrush(wxBrush(thumb_color.colorForStates(StateColor::Checked | StateColor::Enabled)));
-				dc2.SetPen(wxPen(thumb_color.colorForStates(StateColor::Checked | StateColor::Enabled)));
+				dc2.SetBrush(wxBrush(::Onslicer::fill_color(thumb_color.colorForStates(StateColor::Checked | StateColor::Enabled)))); // fork code
+				dc2.SetPen(wxPen(::Onslicer::fill_color(thumb_color.colorForStates(StateColor::Checked | StateColor::Enabled)))); // fork code
 				dc2.DrawRoundedRectangle(wxRect({ i == 0 ? BS : (trackSize.x - thumbSize.x - BS), BS}, thumbSize), thumbSize.y / 2);
 			}
             memdc.SetTextForeground(text_color.colorForStates(state ^ StateColor::Checked));

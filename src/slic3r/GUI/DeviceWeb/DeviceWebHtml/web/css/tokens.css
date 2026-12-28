@@ -488,6 +488,7 @@
   --ams-text-batch-idle:#6b7280;
   --ams-index-bg:#dbdbdb;
   --ams-brand:#00ae42;
+  --ams-brand-text:#00ae42;
   --ams-text-on-brand:#fff;
   --ams-route-active:#7a75ff;
   --ams-route-inactive:#c2c2c2;
@@ -572,6 +573,7 @@
   --ams-text-batch-idle:#ffffff8c;
   --ams-index-bg:#ffffff2e;
   --ams-brand:#34c400;
+  --ams-brand-text:#3cd000;
   --ams-route-active:#8e89ff;
   --ams-route-inactive:#ffffff4d;
   --ams-temp-heating:#ff9c3d;

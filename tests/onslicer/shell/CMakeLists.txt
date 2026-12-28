@@ -32,3 +32,4 @@ if (WIN32)
     # The test closes the picker after about 10 s, but only while the picker handles messages. ctest itself sets no limit.
     set_tests_properties(onslicer_file_picker PROPERTIES SKIP_REGULAR_EXPRESSION "Left out:;Not checked:" TIMEOUT 60)
 endif ()
+add_test(NAME onslicer_one_icon COMMAND ${CMAKE_COMMAND} "-DSOURCE=${CMAKE_SOURCE_DIR}" -P "${CMAKE_CURRENT_SOURCE_DIR}/one_icon.cmake")

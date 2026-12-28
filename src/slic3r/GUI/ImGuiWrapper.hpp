@@ -363,7 +363,7 @@ public:
     static const ImVec4 COL_WINDOW_BG_DARK;
     static const ImVec4 COL_SEPARATOR;
     static const ImVec4 COL_SEPARATOR_DARK;
-    static const ImVec4 COL_BAMBU;
+    static ImVec4 COL_BAMBU; // fork code: not const, on_change_color_mode() sets it
     static const ImVec4 COL_BAMBU_CHANGE;
     //BBS
     static void on_change_color_mode(bool is_dark);

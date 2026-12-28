@@ -1,4 +1,5 @@
 #include "StaticBox.hpp"
+#include "slic3r/GUI/onslicer/ThemeFill.hpp"
 #include "../GUI.hpp"
 #include <wx/dcclient.h>
 #include <wx/dcgraph.h>
@@ -209,10 +210,10 @@ void StaticBox::doRender(wxDC& dc)
                 }
                 dc.SetPen(wxPen(border_color.colorForStates(states), border_width, border_style));
             } else {
-                dc.SetPen(wxPen(background_color.colorForStates(states)));
+                dc.SetPen(wxPen(::Onslicer::fill_color(background_color.colorForStates(states)))); // fork code
             }
             if (background_color.count() > 0)
-                dc.SetBrush(wxBrush(background_color.colorForStates(states)));
+                dc.SetBrush(wxBrush(::Onslicer::fill_color(background_color.colorForStates(states)))); // fork code
             else
                 dc.SetBrush(wxBrush(GetBackgroundColour()));
             if (radius == 0) {

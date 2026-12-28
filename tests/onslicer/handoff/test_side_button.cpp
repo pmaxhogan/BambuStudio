@@ -2,13 +2,17 @@
 #define CATCH_CONFIG_RUNNER
 #include <catch2/catch.hpp>
 
+#include <cstdlib>
+
 #include <wx/app.h>
+#include <wx/dcmemory.h>
 #include <wx/frame.h>
 #include <wx/init.h>
 #include <wx/mousestate.h>
 
 #include "slic3r/GUI/Widgets/Label.hpp"
 #include "slic3r/GUI/Widgets/SideButton.hpp"
+#include "onslicer/ThemeColors.hpp"
 
 ScalableBitmap::ScalableBitmap(wxWindow *parent, const std::string &, const int, const bool, const bool, const bool, const std::vector<std::string> &) : m_parent(parent) {}
 wxSize ScalableBitmap::GetBmpSize() const { return m_bmp.IsOk() ? m_bmp.GetSize() : wxSize(0, 0); }
@@ -23,6 +27,14 @@ wxMouseState test_mouse_state()
     state.SetLeftDown(left_is_down);
     return state;
 }
+
+// SideButton::dorender is private. The names in an explicit instantiation are not checked for access.
+void draw(SideButton &button, wxDC &dc);
+template<void (SideButton::*Method)(wxDC &, wxDC &)> struct Draw
+{
+    friend void draw(SideButton &button, wxDC &dc) { (button.*Method)(dc, dc); }
+};
+template struct Draw<&SideButton::dorender>;
 
 namespace {
 
@@ -129,6 +141,30 @@ TEST_CASE_METHOD(Fixture, "A disabled button takes no mouse and does not fire", 
     up();
     CHECK(wxWindow::GetCapture() == nullptr);
     CHECK(fired == 0);
+}
+
+// White text on the lighter blue of the dark theme has a contrast of 3.2 to 1, on the main color 4.5.
+TEST_CASE_METHOD(Fixture, "The button has the main color in both themes", "[handoff][theme]")
+{
+    const wxColour main(ONSLICER_00AE42);
+    const bool     dark = GENERATE(false, true);
+    StateColor::SetDarkMode(dark);
+    button->SetBackgroundColor(StateColor(std::make_pair(main, int(StateColor::Normal))));
+    button->SetBorderColor(StateColor(std::make_pair(main, int(StateColor::Normal))));
+    wxBitmap   picture(100, 30, 24);
+    wxMemoryDC dc(picture);
+    draw(*button, dc);
+    dc.SelectObject(wxNullBitmap);
+    StateColor::SetDarkMode(false);
+
+    const wxImage image = picture.ConvertToImage();
+    for (int x : { 0, 5 }) { // the border, and the ground beside the text
+        INFO("dark " << dark << ", x " << x);
+        // The system converts colors a little.
+        CHECK(std::abs(int(image.GetRed(x, 15)) - int(main.Red())) < 20);
+        CHECK(std::abs(int(image.GetGreen(x, 15)) - int(main.Green())) < 20);
+        CHECK(std::abs(int(image.GetBlue(x, 15)) - int(main.Blue())) < 20);
+    }
 }
 
 int main(int argc, char *argv[])

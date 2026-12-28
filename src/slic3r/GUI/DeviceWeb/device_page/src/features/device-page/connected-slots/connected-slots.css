@@ -298,7 +298,7 @@
 .cs-ams-climate-status--interactive:hover,
 .cs-ams-climate-status--interactive:focus-visible {
   border-color: var(--ams-brand, #00ae42);
-  color: var(--ams-brand, #00ae42);
+  color: var(--ams-brand-text, #00ae42);
 }
 
 .cs-ams-climate-status--interactive:focus-visible {

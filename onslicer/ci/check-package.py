@@ -2,7 +2,8 @@
 """Look into the two zips of a release before anybody can download them.
 
   check-package.py paths    <zip>...                  no paths with a private account name
-  check-package.py identity <zip>...                  the app is Onslicer, not the stock app
+  check-package.py identity <zip>...                  the app is Onslicer, not the stock app, and has
+                                                      its own mark (pictures.py)
                                                       ("-macos-" in the name: the Mac app)
   check-package.py openssl  <zip>...                  OpenSSL's folders are the ones that the fork
                                                       sets, and nothing names the build folder
@@ -18,6 +19,8 @@ import plistlib
 import re
 import sys
 import zipfile
+
+import pictures
 
 NAME = "Onslicer"
 BUNDLE_ID = "dev.maxhogan.onslicer"
@@ -82,6 +85,12 @@ def check_paths(zips):
     return problems
 
 
+def print_not_read(system, package):
+    line = pictures.not_read(package)
+    if line:
+        print(f"{system}: pictures {line}")
+
+
 def check_identity_mac(path):
     problems = []
     with zipfile.ZipFile(path) as package:
@@ -103,6 +112,8 @@ def check_identity_mac(path):
                 problems.append(f"macOS: {key} is {info.get(key)!r}, not {value!r}")
         if "bambustudioopen" in repr(info.get("CFBundleURLTypes")):
             problems.append("macOS: it takes over the links of the stock app")
+        problems += [f"macOS: {problem}" for problem in pictures.problems_of(package)]
+        print_not_read("macOS", package)
     return problems
 
 
@@ -127,6 +138,8 @@ def check_identity_windows(path):
                 # Version resource: key, zero, padding to 4 bytes, value, zero.
                 if not re.search(re.escape(wide(key)) + rb"(?:\0\0){1,3}" + re.escape(wide(NAME + "\0")), data):
                     problems.append(f"Windows: {key} of {WINDOWS_EXE} is not {NAME!r}")
+        problems += [f"Windows: {problem}" for problem in pictures.problems_of(package)]
+        print_not_read("Windows", package)
     return problems
 
 

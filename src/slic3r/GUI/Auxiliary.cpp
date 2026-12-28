@@ -252,7 +252,7 @@ void AuFile::PaintForeground(wxDC &dc)
             auto pos = wxPoint(0, 0);
             pos.x = (size.x - sizet.x) / 2;
             pos.y = (size.y - 40); // to modify
-            dc.SetTextForeground(AUFILE_BRAND);
+            dc.SetTextForeground(StateColor::darkModeColorFor(AUFILE_BRAND)); // fork code
             dc.DrawText(m_add_file, pos);
             return;
         }

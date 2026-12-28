@@ -1,0 +1,31 @@
+# Texts in the plain main color that do not ask for the dark theme, where the main color is hard to read. The test
+# "Text in the main color asks for the dark theme" finds them and accepts only what is listed here. One line for each file:
+#
+#   <path>: <how many> on #RRGGBB <contrast>, <which text>     Left as upstream has it. #RRGGBB is the ground in the dark theme,
+#                                                              the lowest contrast counts. 4.5 and more reads well.
+#   <path>: <how many> fine, <why>                             Not hard to read.
+#   <path>: <how many> not measured, <which text>              Left as upstream has it, and nobody has looked at it yet. The test
+#                                                              passes. Can stand beside another line of the file.
+#
+# To add a place after a sync, write "not measured", and as <how many> the texts that lost their shade, for styles.css
+# and tokens.css the definitions that are missing. That needs no build. Somebody looks at the text on the screen later.
+# To measure it: take the ground from the code (or #2D2D31, the ground of most windows), write 0.00 as the contrast, and run
+# onslicer_theme_tests. The failure says the number that belongs there. It also says when a file has more texts than
+# its number here. With fewer texts the test passes, and "ctest -V" shows the line to correct.
+
+# DrawTextWithEllipsis() sets a color of its own. A test looks whether that is still so.
+src/slic3r/GUI/MultiMachineManagerPage.cpp: 2 fine, never seen in this color
+src/slic3r/GUI/MultiTaskManagerPage.cpp: 2 fine, never seen in this color
+src/slic3r/GUI/SendMultiMachinePage.cpp: 1 fine, never seen in this color
+
+# These get their shade in another place.
+src/slic3r/GUI/NotificationManager.cpp: 1 fine, the first color of a link, set again before it is drawn
+src/slic3r/GUI/SelectMachine.cpp: 1 fine, "Auto Refill" as it is made: the window changes it when it opens
+src/slic3r/GUI/Widgets/RichTextLabel.cpp: 1 fine, on_paint() asks for the dark theme
+
+# Left as they are.
+src/slic3r/GUI/AMSMaterialsSetting.cpp: 2 on #2D2D31 3.02, the link to the wiki after the mouse has left it
+src/slic3r/GUI/DailyTips.cpp: 2 on #2D2D31 3.02, the two arrows under the mouse
+src/slic3r/GUI/DeviceTab/wgtDeviceNozzleRackUpdate.cpp: 1 on #2D2D31 3.02, "Refresh" beside a nozzle
+src/slic3r/GUI/Overview/AssemblyStepsUtilsImgui.cpp: 2 on #363F54 2.31, the tag of the chosen step and the label of the chosen key frame
+src/slic3r/GUI/TextureImportDialog.cpp: 3 on #2D2D31 3.02, the link that adds a filament

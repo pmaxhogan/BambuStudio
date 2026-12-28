@@ -1,6 +1,7 @@
 #ifndef slic3r_GLGizmoMeshBoolean_hpp_
 #define slic3r_GLGizmoMeshBoolean_hpp_
 
+#include "onslicer/ThemeColors.hpp"
 #include "GLGizmoBase.hpp"
 #include "GLGizmosCommon.hpp"
 #include "libslic3r/Model.hpp"
@@ -87,9 +88,9 @@ struct MeshBooleanConfig {
     // ========================== UI COLORS ==========================
     static constexpr unsigned int COLOR_LIST_A = 0xFFFFCC75;        // List A title (light blue)
     static constexpr unsigned int COLOR_LIST_B = 0xFF00ECBD;        // List B title (green-yellow)
-    static constexpr unsigned int COLOR_SELECTED_BG = 0xFFF1FBEA;   // Selected item background light
-    static constexpr unsigned int COLOR_SELECTED_BG_DARK = 0xFF354124; // Selected item background dark
-    static constexpr unsigned int COLOR_HOVER_BORDER = 0xFF42AE00;  // Hover border
+    static constexpr unsigned int COLOR_SELECTED_BG = ONSLICER_ABGR_EAFBF1;   // Selected item background light
+    static constexpr unsigned int COLOR_SELECTED_BG_DARK = ONSLICER_ABGR_244135; // Selected item background dark
+    static constexpr unsigned int COLOR_HOVER_BORDER = ONSLICER_ABGR_00AE42;  // Hover border
     static constexpr unsigned int COLOR_NON_MODEL = 0x80808080;     // Non-model volumes (semi-transparent gray)
     static constexpr unsigned int COLOR_SEPARATOR = 0xFFCCCCCC;
     static constexpr unsigned int COLOR_SEPARATOR_DARK = 0xFF4A4A4A;

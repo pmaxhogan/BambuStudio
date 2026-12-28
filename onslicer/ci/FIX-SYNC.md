@@ -72,11 +72,17 @@ For each open place:
 
 1. Find the rows of the file in `onslicer/HOOKS.md`: the function, and why the change is there. The exact lines are in
    `git diff <base_tag> origin/onslicer -- <file>`.
-2. Start from the text of the new release and make the fork's change again. Edit only between the markers. Do not take the
+2. If "Why" in the row begins with `Look only:`, do not repair the place. The change gives a text another shade, and no more.
+   Take upstream's lines, and take the change out everywhere in the file, also where it merged without a conflict: an
+   `#include` that no other row of the file needs, or a second line that belongs to it.
+   `git diff <base_tag> origin/onslicer -- <file>` shows all of it. Drop the row and the rows that it says go with it. Other
+   rows of the file and their changes stay. Then add the place to `onslicer/theme/left.txt`, as `not measured`. That file says
+   how, and it needs no build. The theme test accepts what is on that list.
+3. Start from the text of the new release and make the fork's change again. Edit only between the markers. Do not take the
    whole file from upstream: that also drops the hooks that merged without a conflict.
-3. If upstream moved the code, follow it. If the function is gone, find what replaced it:
+4. If upstream moved the code, follow it. If the function is gone, find what replaced it:
    `git log -S'<name>' <base_tag>..<tag> -- <file>`.
-4. If upstream now does the same thing itself, drop the change and its row.
+5. If upstream now does the same thing itself, drop the change and its row.
 
 A file without rows in `HOOKS.md` is the fork's own, or the row was forgotten. Look at
 `git log <base_tag>..origin/onslicer -- <file>` to see what the change was for, and add the row.
@@ -107,6 +113,9 @@ gh run view <run id> --repo pmaxhogan/BambuStudio --log-failed
   `gh run list --workflow onslicer-ci.yml --branch onslicer`.
 - A compile error in fork code usually means that an upstream signature changed. Fix the fork's file.
 - A compile error in upstream code often means that a hook is in the wrong place. Go through its rows in `HOOKS.md`.
+  If "Why" of its row begins with `Look only:`, drop the change as in step 2, point 2.
+- `onslicer_theme_tests` names a file and `left.txt`: upstream has a new text in the main color. Add the place to
+  `onslicer/theme/left.txt` as `not measured`, or correct the number there.
 - `Fork files and hooks` names the file and the rule.
 - wxWidgets: the fork builds one commit, set in `deps/wxWidgets/wxWidgets.cmake`. `onslicer/ci/check-deps.py` accepts
   only a commit or a version tag. If `src/` needs something that this wxWidgets does not have, or that line is the
@@ -141,4 +150,6 @@ The sync takes the pushed merge, builds it and lands it when it is green. The is
 
 Put the explanation in the body of the fix or merge commit, before you push it; the PR shows it. Short: what
 conflicted or broke, what you changed (files and why), what you tested, and anything that behaves differently now.
+List the lines that `grep '^[^#].*not measured,' onslicer/theme/left.txt` shows: somebody has to look at these texts on
+the screen, and a green test does not show them.
 No attribution lines. Do not post comments in the owner's name; a Claude session reports through its own session.

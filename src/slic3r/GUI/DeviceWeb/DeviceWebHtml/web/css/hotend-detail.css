@@ -40,7 +40,7 @@
 .hotend-detail-tabs button.active {
   border-color: var(--ams-brand);
   background: var(--ams-card-text-bg);
-  color: var(--ams-brand);
+  color: var(--ams-brand-text);
 }
 
 .hotend-detail-content {

@@ -309,7 +309,7 @@ wxSizer* wgtDeviceNozzleRackArea::CreateRefreshBook(wxPanel* parent)
     m_progress_refresh = new Label(parent, "(1/6)");
     m_progress_refresh->SetFont(Label::Body_14);
     m_progress_refresh->SetBackgroundColour(*wxWHITE);
-    m_progress_refresh->SetForegroundColour(*wxGREEN);
+    m_progress_refresh->SetForegroundColour(wxColour(0, 174, 66)); // fork code
     Label* progress_suffix = new Label(parent, " ...");
     progress_suffix->SetBackgroundColour(*wxWHITE);
 

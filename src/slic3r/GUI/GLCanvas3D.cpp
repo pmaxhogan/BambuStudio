@@ -109,6 +109,7 @@
 #include <imgui/imgui_internal.h>
 #include <imguizmo/ImGuizmo.h>
 #include "libslic3r/Log.hpp"
+#include "slic3r/GUI/onslicer/ThemeLink.hpp"
 #ifdef __APPLE__
 #include "MacIME.hpp"
 #endif
@@ -540,7 +541,7 @@ void GLCanvas3D::LayersEditing::render_variable_layer_height_dialog(const GLCanv
         ImGui::SetCursorScreenPos(link_pos);
         ImGui::InvisibleButton("##mixed_sublayer_variable_layer_wiki", link_size);
         const bool link_hovered = ImGui::IsItemHovered();
-        const ImU32 link_col    = link_hovered ? IM_COL32(0, 240, 91, 255) : IM_COL32(0, 174, 66, 255);
+        const ImU32 link_col    = ::Onslicer::link_color(link_hovered, wxGetApp().dark_mode()); // fork code
         draw_list->AddText(link_pos, link_col, link.c_str());
         draw_list->AddLine(ImVec2(link_pos.x, link_pos.y + link_size.y - 1.0f * scale),
                            ImVec2(link_pos.x + link_size.x, link_pos.y + link_size.y - 1.0f * scale), link_col, std::max(1.0f, scale));
