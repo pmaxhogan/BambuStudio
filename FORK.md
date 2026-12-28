@@ -21,9 +21,11 @@ Upstream cuts release tags on branches that are not all merged back to `master`
    and touch upstream files only with the smallest possible hook, ideally one line. Every
    changed upstream line is a possible conflict at the next sync. List each one in
    `onslicer/HOOKS.md`; CI fails when an upstream file changed without a row there.
-2. Fork-owned paths: `FORK.md`, `onslicer/`, `.github/workflows/onslicer-*`,
+2. Fork-owned paths: `FORK.md`, `CLAUDE.md`, `onslicer/`, `.github/workflows/onslicer-*`,
    `.github/actions/onslicer-*`, and new directories named `onslicer` below `src/` or
-   `tests/`. They are ASCII with LF line endings; CI checks the first four.
+   `tests/`. They are ASCII with LF line endings; CI checks all but the last.
+   A binary file without a NUL byte in its first 8000 bytes counts as text there: give it the attribute `binary` in a
+   `.gitattributes` of its folder.
 3. **Never edit `version.inc`.** `SLIC3R_VERSION` stays byte-identical to upstream:
    components that upstream ships for one version expect that version, and the line would
    conflict at every sync. The sync refuses a merge that changes it.

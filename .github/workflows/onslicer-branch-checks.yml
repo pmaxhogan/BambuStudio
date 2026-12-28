@@ -18,7 +18,7 @@ run-name: ${{ inputs.tests_of && format('Quick look at {0}', inputs.tests_of) ||
 
 on:
   push:
-    branches: [recut-core, recut-gui, recut-spike, onslicer-tool, fork-shell, fork-handoff, merge-staging, tmp-engine-import]
+    branches: [onslicer-tool, fork-shell, fork-handoff, merge-staging]
     paths: ["**", "!**.md", "onslicer/HOOKS.md"]
   workflow_dispatch:
     inputs:
@@ -188,7 +188,7 @@ jobs:
         run: |
           $prefix = "$PWD\deps\build\BambuStudio_dep\usr\local"
           $env:PATH = "$prefix\bin;$prefix\bin\occt;$PWD\deps\GMP\gmp\lib\win64;$PWD\deps\MPFR\mpfr\lib\win64;$env:PATH"
-          ctest --test-dir build/tests/onslicer --no-tests=error -j 4 | Tee-Object -Variable result
+          ctest --test-dir build/tests/onslicer --no-tests=error --timeout 1200 -j 4 | Tee-Object -Variable result
           $code = $LASTEXITCODE
           Copy-Item build/tests/onslicer/Testing/Temporary/LastTest.log windows-tests.txt
           Get-Content windows-tests.txt

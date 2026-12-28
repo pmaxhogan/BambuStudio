@@ -363,6 +363,23 @@ class Release(Case):
         self.assertEqual(self.tags(False), [f"onslicer-v{OLD}-b9"], self.output)
 
 
+def ctest_calls(text):
+    """The command line of every call of ctest in a script or workflow. A line that goes on in the next one is one line.
+    Not looked for: a name in a variable ($CTEST), "--target test" or "ninja test", Python, and scripts without an ending."""
+    calls = []
+    for line in re.sub(r"[\\`]\n\s*", " ", text).splitlines():
+        if re.match(r"\s*(#|::|rem\b|(- )?name:)", line, re.I):
+            continue
+        line = re.sub(r"\s#.*", "", line)
+        line = re.sub(r"""(["'])ctest\1(?!\s+-)""", "", line)  # only its name
+        calls += re.findall(r"""\bctest(?:\.exe)?(?=\s*(?:$|[-|;&)$"'@<>%]|\d>))(?:>&|[^|;&])*""", line)
+    return calls
+
+
+def has_limit(call):
+    return bool(re.search(r"\s--timeout[ =][1-9]\d*(\s|$)", call))
+
+
 class Workflows(unittest.TestCase):
     """Settings in the workflow files that no script can test."""
 
@@ -386,6 +403,102 @@ class Workflows(unittest.TestCase):
         self.assertIn("name: Tracking issue\n", self.text("onslicer-sync-upstream.yml"))
         for name in ("onslicer-ci.yml", "onslicer-branch-checks.yml"):
             self.assertIn("name: Waiting for a runner?\n", self.text(name))
+
+    def test_every_run_of_the_tests_has_a_time_limit(self):
+        root = os.path.join(CI, "../..")
+        names = subprocess.run(["git", "-C", root, "ls-files", "--", "onslicer", ".github/workflows/onslicer-*", ".github/actions/onslicer-*"],
+                               capture_output=True, text=True, check=True).stdout.splitlines()
+        calls = []
+        for name in names:
+            if name.endswith((".sh", ".yml", ".yaml", ".ps1", ".cmd", ".bat")) and os.path.exists(os.path.join(root, name)):
+                with open(os.path.join(root, name), encoding="utf-8") as file:
+                    calls += [(name, call) for call in ctest_calls(file.read())]
+        self.assertGreaterEqual(len(calls), 3)
+        self.assertEqual([call for call in calls if not has_limit(call[1])], [])
+
+    def test_shades_that_nobody_has_measured_are_a_warning(self):
+        (command,) = re.findall(r"^        run: (awk .*)$", self.text("onslicer-checks.yml"), re.M)
+        with tempfile.TemporaryDirectory() as folder:
+            os.makedirs(folder + "/onslicer/theme")
+            with open(folder + "/onslicer/theme/left.txt", "w", encoding="utf-8") as file:
+                file.write("#   <path>: <how many> not measured, <which text>\n# src/a.cpp: 1 not measured, x\n\nsrc/a.cpp: 2 on #2D2D31 3.02, a link\n"
+                           "src/a.cpp: 12 not measured, the name: a link\nsrc/b.cpp: 1 fine, not measured, never seen\n")
+            run = subprocess.run(["bash", "-e", "-c", command], cwd=folder, text=True, capture_output=True)
+        self.assertEqual((run.returncode, run.stdout, run.stderr),
+                         (0, "::warning file=onslicer/theme/left.txt,line=5::src/a.cpp: 12 not measured, the name: a link\n", ""))
+
+    def test_the_log_names_the_updater_tests_that_ran(self):
+        """Not every computer may run the tests that start the real updater, so a person or a script looks for their names in the log of
+        GitHub: "<seconds> s: <name>"."""
+        for path in "onslicer/ci/build-mac.sh", ".github/workflows/onslicer-build.yml":
+            with self.subTest(path), open(os.path.join(CI, "../..", path), encoding="utf-8") as file:
+                (call,) = ctest_calls(file.read())
+                self.assertRegex(call, r"\s-V\s", "shows what a test prints that passes")
+        with open(os.path.join(CI, "../../tests/onslicer/update/CMakeLists.txt"), encoding="utf-8") as file:
+            self.assertRegex(file.read(), r"(?ms)^list\(APPEND CATCH_EXTRA_ARGS --durations yes\).*^add_test\(.* \$\{CATCH_EXTRA_ARGS\}\)")
+
+    def test_a_run_of_the_tests_is_found_however_it_is_written(self):
+        for text in ("        run: ctest --test-dir x", "if ! ctest --test-dir x; then", "cd x && ctest -C Release", "& ctest --test-dir x", "ctest",
+                     "\"$tools/ctest\" --test-dir x", "'ctest' -C Release", "ctest.exe --test-dir x | cat --timeout 5", "x=$(ctest)", "ctest > log.txt", "ctest 2>&1", "ctest %ARGS%", "ctest < x",
+                     "ctest --test-dir x # --timeout 5", "ctest --timeout 0", "bash -c \"ctest --test-dir x\"", "ctest --test-dir x \\\n  -C Release"):
+            with self.subTest(text):
+                calls = ctest_calls(text)
+                self.assertEqual(len(calls), 1)
+                self.assertFalse(has_limit(calls[0]))
+        for text in ("# ctest --test-dir x", "x # like ctest -C", "rem ctest -C Release", ":: ctest", "- name: Run ctest", '$failed += "ctest" }', "echo 'ctest failed'",
+                     "myctest -C x"):
+            with self.subTest(text):
+                self.assertEqual(ctest_calls(text), [])
+        for text in "ctest --test-dir x --timeout 1200", "ctest --test-dir x \\\n  --timeout 1200", "ctest --test-dir x `\n  --timeout=60 | cat", "ctest 2>&1 --timeout 5 > x":
+            with self.subTest(text):
+                self.assertEqual([has_limit(call) for call in ctest_calls(text)], [True])
+
+
+@unittest.skipUnless(all(os.path.exists(os.path.join(CI, name)) for name in ("check-zip.sh", "pictures.py")), "one of the two checks is not here")
+class NamesAndPictures(Case):
+    """Two parts of the check `identity` in one package."""
+
+    def test_a_file_that_cannot_be_read_hides_nothing(self):
+        self.commit({"version.inc": f'set(SLIC3R_VERSION "{OLD}")\n', "onslicer/shell/identity.cmake": "x\n", "onslicer/update/app.cmake": "x\n"}, "base")
+        for system in "macos", "windows":
+            for end in "txt", "png":
+                with self.subTest(system=system, end=end):
+                    dist = self.packages(OLD, 5, name="BambuStudio")
+                    (path,) = [os.path.join(dist, name) for name in os.listdir(dist) if system in name]
+                    with zipfile.ZipFile(path, "a") as package:
+                        package.writestr(package.namelist()[0].split("/")[0] + f"/bad.{end}", "somebody was here")
+                    with open(path, "rb") as file:
+                        data = file.read()
+                    with open(path, "wb") as file:
+                        file.write(data.replace(b"somebody was", b"somebody is "))
+                    self.assertEqual(self.run_script("check-zip.sh", path, BUILD_NUMBER="5"), 1, self.output)
+                    self.assertIn(f"bad.{end}: cannot be read", self.output)
+                    self.assertIn("not 'Onslicer'", self.output)
+                    self.assertNotIn("Traceback", self.output)
+
+    def test_a_damaged_program_does_not_hide_a_picture(self):
+        self.commit({"version.inc": f'set(SLIC3R_VERSION "{OLD}")\n', "onslicer/shell/identity.cmake": "x\n", "onslicer/update/app.cmake": "x\n"}, "base")
+        with open(os.path.join(CI, "../../resources/images/BambuStudio.ico"), "rb") as file:
+            mark = file.read()
+        for system, damaged in ("macos", "Info.plist"), ("windows", "onslicer.exe"):
+            with self.subTest(system):
+                dist = self.packages(OLD, 5)
+                (path,) = [os.path.join(dist, name) for name in os.listdir(dist) if system in name]
+                with zipfile.ZipFile(path, "a") as package:
+                    package.writestr(package.namelist()[0].split("/")[0] + "/resources/images/mark.ico", mark)
+                    (entry,) = [e for e in package.infolist() if e.filename.endswith("/" + damaged)]
+                    at = entry.header_offset + 30 + len(entry.filename) + len(entry.extra)
+                with open(path, "r+b") as file:  # one byte in the middle of its data
+                    file.seek(at + entry.compress_size // 2)
+                    byte = file.read(1)[0]
+                    file.seek(-1, os.SEEK_CUR)
+                    file.write(bytes([byte ^ 255]))
+                for what in "identity", "openssl":
+                    self.assertEqual(self.run_script("check-package.py", what, path, python=True), 1, self.output)
+                    self.assertRegex(self.output, re.escape(damaged) + ": cannot be read")
+                    self.assertNotIn("Traceback", self.output)
+                    if what == "identity":
+                        self.assertIn("mark.ico: shows the official app's mark", self.output)
 
 
 class NeedsBuild(unittest.TestCase):
