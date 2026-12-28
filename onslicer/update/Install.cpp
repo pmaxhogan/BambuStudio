@@ -390,7 +390,8 @@ bool copy_helper(const fs::path &from, const fs::path &to, std::string &error)
 
 // Where the next version is made ready, so that the version from before stays in "new" until it is replaced.
 static fs::path next_in(const fs::path &state) { return state / "next"; }
-// use_update() moves the version from before to "old". This is a copy of its count.
+// use_update() moves the version from before to "old". This is a copy of its count, and in the second line the build that is
+// to be installed: when another one runs, the update was not installed.
 static const char OLD_COUNT[] = "old.txt";
 
 bool clear_next(const fs::path &state)
@@ -406,34 +407,33 @@ bool clear_next(const fs::path &state)
 // The build in a count, or 0. The two numbers after it change with every start.
 static int counted_build(const fs::path &file) { return std::atoi(first_line(file).c_str()); }
 
-bool is_half_used(const fs::path &state)
+bool is_half_used(const fs::path &state, int own_build)
 {
     std::error_code ec;
-    const int       build = counted_build(state / OLD_COUNT);
-    return build > 0 && fs::is_directory(state / "old", ec) && build == counted_build(state / PREVIOUS_FILE);
+    std::string     kept, next;
+    std::ifstream   in(state / OLD_COUNT, std::ios::binary);
+    std::getline(in, kept);
+    std::getline(in, next);
+    return std::atoi(kept.c_str()) > 0 && std::atoi(next.c_str()) != own_build && fs::is_directory(state / "old", ec);
 }
 
 bool settle_update(const fs::path &installed, int own_build)
 {
-    const fs::path  state = state_folder(installed), place = state / "new", old = state / "old", next = next_in(state), written = state / "previous.new";
-    std::error_code ec;
-    if (installed.empty() || !is_ours(state) || !other_owner(installed).empty() || !fs::is_directory(old, ec)) return true;
-    const int  build = counted_build(state / OLD_COUNT), now = counted_build(state / PREVIOUS_FILE);
-    const bool missing = !fs::exists(fs::symlink_status(state / PREVIOUS_FILE, ec));
-    // After an update that worked, the count names the build that ran before this one.
-    if (build <= 0 || !(missing || now == build || now == own_build)) return true;
+    const fs::path  state = state_folder(installed), place = state / "new", next = next_in(state), written = state / "previous.new";
+    std::error_code ec, none;
+    if (installed.empty() || !is_ours(state) || !other_owner(installed).empty() || !is_half_used(state, own_build)) return true;
     // In this order, so that it can be done again after a stop at any place.
-    ec.clear();
-    if (fs::exists(fs::symlink_status(place, ec))) {
+    if (fs::exists(fs::symlink_status(place, none))) {
         fs::remove_all(next, ec);
         if (!ec) fs::rename(place, next, ec);
         if (ec) return false;
     }
-    if (now != build) {
+    if (counted_build(state / PREVIOUS_FILE) != counted_build(state / OLD_COUNT)) {
         if (!write_line(written, first_line(state / OLD_COUNT))) return false;
         fs::rename(written, state / PREVIOUS_FILE, ec);
+        if (ec) return false;
     }
-    if (!ec) fs::rename(old, place, ec);
+    fs::rename(state / "old", place, ec);
     return !ec;
 }
 
@@ -466,10 +466,11 @@ bool use_update(SwapPlan &plan, std::string &error)
     const fs::path  next = next_in(plan.state) / "new", place = plan.state / "new", old = plan.state / "old";
     std::error_code ec, none;
     error = "the prepared version could not be put in its place";
-    fs::remove_all(old, ec);
+    fs::remove(plan.state / OLD_COUNT, ec); // first: it says that what is in "old" is whole
+    if (!ec) fs::remove_all(old, ec);
     if (ec || !fs::is_directory(next, none)) return false;
     const bool kept = fs::exists(fs::symlink_status(place, none));
-    if (kept && !(write_line(plan.state / OLD_COUNT, first_line(plan.state / PREVIOUS_FILE)) && move_folder(plan, place, old, error))) return false;
+    if (kept && !(write_line(plan.state / OLD_COUNT, first_line(plan.state / PREVIOUS_FILE) + "\n" + std::to_string(plan.build)) && move_folder(plan, place, old, error))) return false;
     if (move_folder(plan, next, place, error)) {
         if (remember_previous(plan.installed, build_number())) {
             plan.fresh = place / plan.fresh.filename();

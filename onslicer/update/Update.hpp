@@ -111,8 +111,8 @@ bool use_update(SwapPlan &plan, std::string &error);
 
 // Only what an update that was not used, or that is installed, left beside the version from before. False when something stays.
 bool clear_next(const std::filesystem::path &state);
-// use_update() was stopped before the build that runs was written down: what is in "new" is not the version that the count names.
-bool is_half_used(const std::filesystem::path &state);
+// use_update() was stopped, or its update was not installed: what is in "new" may not be the version that the count names.
+bool is_half_used(const std::filesystem::path &state, int own_build);
 // When use_update() was stopped, or the helper did not install the update: the version from before gets its place and its
 // count back. Not while a helper runs. False when that did not work: try again, and remove nothing until then.
 bool settle_update(const std::filesystem::path &installed, int own_build);

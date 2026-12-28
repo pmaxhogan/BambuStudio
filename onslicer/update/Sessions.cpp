@@ -99,7 +99,7 @@ std::optional<SwapPlan> plan_to_go_back(const fs::path &installed, int own_build
     plan.way_back  = true;
     plan.installed = installed;
     plan.state     = state_folder(installed);
-    if (is_half_used(plan.state)) return std::nullopt;
+    if (is_half_used(plan.state, own_build)) return std::nullopt;
     std::error_code ec;
     for (fs::directory_iterator it(plan.state / "new", ec), end; !ec && it != end; it.increment(ec))
         if (fs::is_directory(it->symlink_status(ec))) {
