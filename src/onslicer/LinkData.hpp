@@ -79,6 +79,7 @@ public:
     const Json &left(int link) const;
 
 private:
+    std::map<std::string, int> by_id() const;
     Json &link(int i) { return m_data["links"][size_t(i)]; }
 
     Json m_data;

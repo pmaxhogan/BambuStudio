@@ -2,12 +2,19 @@
 
 #include "app_project.hpp"
 
+#include "onslicer/Centers.hpp"
 #include "onslicer/Create.hpp"
 #include "onslicer/Inspect.hpp"
 #include "onslicer/LinkData.hpp"
 #include "onslicer/Verify.hpp"
 
 #include "libslic3r/onslicer/RecutLinks.hpp"
+
+#include <boost/algorithm/string.hpp>
+#include <chrono>
+#include <functional>
+#include <random>
+#include <set>
 
 using namespace Fixtures;
 
@@ -274,6 +281,219 @@ TEST_CASE("Link data that would be too long to be read again is not written", "[
     change.extras.link_data = data;
     CHECK_THROWS_WITH(update(project, change), Catch::Contains("the link data would have"));
     CHECK((read_file(project) == before));
+}
+
+// The code that LinkData had for this before it looked links up by their id: each link was compared with each one of the project.
+struct OneByOne
+{
+    Json       m_data;
+    const bool m_managed = true;
+
+    int   count() const { return int(m_data.at("links").size()); }
+    Json &link(int i) { return m_data["links"][size_t(i)]; }
+    static std::string text_at(const Json &object, const char *key)
+    {
+        const auto it = object.is_object() ? object.find(key) : object.end();
+        return object.is_object() && it != object.end() && it->is_string() ? it->get<std::string>() : std::string();
+    }
+    static const Json &child(const Json &object, const char *key)
+    {
+        static const Json none;
+        return object.is_object() && object.contains(key) ? object.at(key) : none;
+    }
+    static Json &object_at(Json &object, const char *key)
+    {
+        Json &out = object[key];
+        if (!out.is_object())
+            out = Json::object();
+        return out;
+    }
+
+    std::string id(int link) const { return link < 0 ? std::string() : text_at(m_data.at("links").at(size_t(link)), "id"); }
+    std::string source_entry(int link) const { return link < 0 ? std::string() : text_at(child(m_data.at("links").at(size_t(link)), "applied"), "src_entry"); }
+    std::string mesh_file(int link) const { return link < 0 ? std::string() : text_at(m_data.at("links").at(size_t(link)), "mesh_file"); }
+    int find_file(const std::string &mesh_file) const
+    {
+        const Json &links = child(m_data, "links");
+        if (m_managed && !mesh_file.empty())
+            for (size_t i = 0; i < links.size(); ++i)
+                if (boost::algorithm::iequals(text_at(links[i], "mesh_file"), mesh_file))
+                    return int(i);
+        return -1;
+    }
+
+    bool inherit_source_entries(const OneByOne &before)
+    {
+        bool any = false;
+        for (int i = 0; i < count(); ++i) {
+            const std::string id = this->id(i);
+            for (int old = 0; old < before.count(); ++old)
+                if (source_entry(i).empty() && before.id(old) == id && !before.source_entry(old).empty()) {
+                    object_at(link(i), "applied")["src_entry"] = before.source_entry(old);
+                    any = true;
+                }
+        }
+        return any;
+    }
+
+    bool inherit_binding(const OneByOne &before)
+    {
+        bool any = false;
+        for (int i = 0; i < count(); ++i)
+            for (int old = 0; old < before.count(); ++old) {
+                const Json &bind = child(before.m_data.at("links").at(size_t(old)), "bind");
+                if (before.id(old) != id(i) || !bind.is_object())
+                    continue;
+                if (!link(i).contains("bind")) {
+                    link(i)["bind"] = bind;
+                    any             = true;
+                    continue;
+                }
+                if (!link(i)["bind"].is_object())
+                    continue;
+                for (const auto &[key, value] : bind.items())
+                    if (key != "guids" && key != "pieces" && key != "object_names" && !link(i)["bind"].contains(key)) {
+                        link(i)["bind"][key] = value;
+                        any                  = true;
+                    }
+            }
+        return any;
+    }
+
+    bool adopt_source_entries(const OneByOne &before, const std::vector<std::string> &entries)
+    {
+        bool any = false;
+        for (int i = 0; i < count(); ++i) {
+            const std::string id = this->id(i), file = mesh_file(i);
+            bool              known = false;
+            for (int old = 0; old < before.count(); ++old)
+                known |= before.id(old) == id;
+            if (known || !source_entry(i).empty() || file.empty() || find_file(file) != i)
+                continue;
+            const auto entry = std::find_if(entries.begin(), entries.end(), [&file](const std::string &e) { return boost::algorithm::iequals(e, SourcesFolder + file); });
+            if (entry != entries.end()) {
+                object_at(link(i), "applied")["src_entry"] = *entry;
+                any                                        = true;
+            }
+        }
+        return any;
+    }
+
+    bool take_over(const OneByOne &before, const std::vector<std::string> &entries)
+    {
+        bool any = inherit_source_entries(before);
+        any |= adopt_source_entries(before, entries);
+        any |= inherit_binding(before);
+        return any;
+    }
+};
+
+TEST_CASE("Link data takes the same over from a project as by comparing each pair of links", "[onslicer][links]")
+{
+    const std::string Src = "Auxiliaries/Onshape/src/";
+    const auto        both = [](const std::vector<Json> &given, const std::vector<Json> &old, const std::vector<std::string> &entries) {
+        LinkData       links(link_data(given));
+        const LinkData before(link_data(old));
+        bool           any = links.inherit_source_entries(before);
+        any |= links.adopt_source_entries(before, entries);
+        any |= links.inherit_binding(before);
+        OneByOne       expected{ Json::parse(link_data(given)) };
+        const bool     expected_any = expected.take_over({ Json::parse(link_data(old)) }, entries);
+        INFO(Json(given).dump(1) << "\n" << Json(old).dump(1) << "\n" << Json(entries).dump(1));
+        CHECK(any == expected_any);
+        CHECK(Json::parse(links.dump()) == expected.m_data); // with the order of the links
+        return any;
+    };
+    const Json a = { { "id", "l_a" }, { "mesh_file", "a.stl" }, { "applied", { { "src_entry", Src + "l_a.stl" } } }, { "bind", { { "guids", { "g" } }, { "left", { "x" } } } } };
+    CHECK_FALSE(both({}, {}, {}));
+    CHECK_FALSE(both({}, { a }, { Src + "a.stl" }));
+    CHECK_FALSE(both({ a }, {}, { Src + "a.stl" }));
+    CHECK_FALSE(both({ a }, { a }, {}));
+    CHECK_FALSE(both({ { { "id", "l_b" } } }, { a }, { Src + "a.stl" }));                       // an id that is not there
+    CHECK_FALSE(both({ { { "id", "L_A" } } }, { a }, {}));                                      // ids are not names of files
+    CHECK(both({ { { "id", "l_a" } } }, { a }, {}));
+    CHECK(both({ { { "id", "l_b" }, { "mesh_file", "A.STL" } } }, { a }, { Src + "a.stl", Src + "A.stl" })); // the first one
+    CHECK_THROWS_WITH(both({ a }, { a, a }, {}), Catch::Contains("same id")); // so an id has one link on both sides
+
+    std::mt19937 random(7);
+    const auto   one_of = [&random](size_t count) { return size_t(random() % count); };
+    int          taken  = 0;
+    for (int round = 0; round < 2000; ++round) {
+        const auto some_links = [&](const char *who) {
+            std::vector<Json>     out;
+            std::set<std::string> ids, files;
+            const size_t          count = one_of(7);
+            for (size_t i = 0; i < count; ++i) {
+                static const std::vector<std::string> Ids{ "l_a", "l_b", "l_c", "L_A", "l_d", "l_e" }, Files{ "a.stl", "A.STL", "b.stl", "c d.stl", "\xc3\xa4.stl", "\xc3\x84.stl", "" };
+                Json              link{ { "id", Ids[one_of(Ids.size())] } };
+                const std::string file = Files[one_of(Files.size())];
+                if (!ids.insert(link["id"].get<std::string>()).second || (!file.empty() && !files.insert(boost::algorithm::to_lower_copy(file)).second))
+                    continue;
+                if (one_of(5) > 0)
+                    link["mesh_file"] = file;
+                switch (one_of(5)) {
+                case 0: link["applied"] = nullptr; break;
+                case 1: link["applied"] = Json{ { "src_entry", nullptr } }; break;
+                case 2: link["applied"] = Json{ { "src_entry", "" } }; break;
+                case 3: link["applied"] = Json{ { "src_entry", std::string(who) + std::to_string(i) } }; break;
+                }
+                switch (one_of(5)) {
+                case 0: link["bind"] = nullptr; break;
+                case 1: link["bind"] = "text"; break;
+                case 2: link["bind"] = Json{ { "guids", { who } }, { "left", { who } } }; break;
+                case 3: link["bind"] = Json{ { "pieces", { who } }, { "object_names", { who } }, { std::string("future_") + who, i } }; break;
+                }
+                out.push_back(link);
+            }
+            return out;
+        };
+        const std::vector<Json>  given = some_links("new"), old = some_links("old");
+        std::vector<std::string> entries{ "3D/3dmodel.model" };
+        for (const char *name : { "a.stl", "A.stl", "b.STL", "C D.stl", "\xc3\xa4.stl" })
+            if (one_of(2) == 0)
+                entries.insert(entries.begin() + int(one_of(entries.size() + 1)), Src + name);
+        taken += both(given, old, entries);
+    }
+    CHECK(taken > 500);
+    CHECK(taken < 2000);
+}
+
+TEST_CASE("Link data is not compared link by link", "[onslicer][links]")
+{
+    // Both ways in the same run, so that a slow computer slows both. With this many links the old way takes many times as long. 5 is
+    // far below that, for the case that another program comes between, and far above the 1 of the same way twice.
+    std::vector<Json>        given, old;
+    std::vector<std::string> entries;
+    for (int i = 0; i < 2000; ++i) {
+        const std::string n = std::to_string(i), back = std::to_string(1999 - i);
+        given.push_back(Json{ { "id", "l_" + n }, { "mesh_file", "part " + n + ".stl" } });
+        old.push_back(Json{ { "id", "l_" + back }, { "bind", { { "left", { back } } } }, { "applied", { { "src_entry", "from " + back } } } });
+        entries.push_back("Auxiliaries/Onshape/src/PART " + back + ".stl");
+    }
+    const bool known = GENERATE(true, false); // whether the project has the links
+    if (!known)
+        old.clear();
+    const auto seconds = [](const std::function<void()> &work) {
+        const auto began = std::chrono::steady_clock::now();
+        work();
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+    };
+    OneByOne       expected{ Json::parse(link_data(given)) };
+    const OneByOne project{ Json::parse(link_data(old)) };
+    const LinkData before(link_data(old));
+    const double   one_by_one = seconds([&] { expected.take_over(project, entries); });
+    double         best       = one_by_one;
+    for (int run = 0; run < 3; ++run) { // the best of three, as another program can come between
+        LinkData links(link_data(given));
+        best = std::min(best, seconds([&] {
+            links.inherit_source_entries(before);
+            links.adopt_source_entries(before, entries);
+            links.inherit_binding(before);
+        }));
+        CHECK((Json::parse(links.dump()) == expected.m_data));
+    }
+    INFO("one by one " << one_by_one << " s, link data " << best << " s");
+    CHECK(best < one_by_one / 5);
 }
 
 TEST_CASE("The name of a source file is not a link", "[onslicer][links]")
