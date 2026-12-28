@@ -476,6 +476,56 @@ TEST_CASE("The fork's own values stay when it is not known which settings are ne
     CHECK(json::parse(own())["app"]["units"] == "0");
 }
 
+TEST_CASE("Settings are taken over with the list of seen ones or not at all", "[settings]")
+{
+    TempRoot              root;
+    const SettingsFolders folders = folders_in(root);
+    const fs::path        own = folders.own / "BambuStudio.conf", list = folders.own / "onslicer" / "stock-settings-seen.json";
+    const std::string     mine = R"({"app": {"units": "0"}})";
+    // Nothing can be written beside this file, so it cannot be replaced.
+    const auto block   = [](const fs::path &file) { write(file.string() + ".new/in the way", ""); };
+    const auto unblock = [](const fs::path &file) { fs::remove_all(file.string() + ".new"); };
+    write(folders.stock / "BambuStudio.conf", R"({"app": {"units": "1"}})");
+    write(own, mine);
+
+    SECTION("the folder of the list cannot be made")
+    {
+        write(folders.own / "onslicer", "");
+        CHECK_FALSE(import_settings_file(folders));
+        CHECK(read(own) == mine);
+    }
+    SECTION("the list cannot be written")
+    {
+        block(list);
+        CHECK_FALSE(import_settings_file(folders));
+        CHECK(read(own) == mine);
+        CHECK_FALSE(fs::exists(list));
+    }
+    SECTION("the first settings cannot be written")
+    {
+        block(own);
+        CHECK_FALSE(import_settings_file(folders));
+        CHECK(read(own) == mine);
+        CHECK_FALSE(fs::exists(list));
+        unblock(own);
+        CHECK(import_settings_file(folders)); // the next start
+        CHECK(json::parse(read(own))["app"]["units"] == "1");
+    }
+    SECTION("later settings cannot be written")
+    {
+        REQUIRE(import_settings_file(folders));
+        const std::string settings = read(own), seen = read(list);
+        write(folders.stock / "BambuStudio.conf", R"({"app": {"units": "2"}})");
+        block(own);
+        CHECK_FALSE(import_settings_file(folders));
+        CHECK(read(own) == settings);
+        CHECK(read(list) == seen);
+        unblock(own);
+        CHECK(import_settings_file(folders));
+        CHECK(json::parse(read(own))["app"]["units"] == "2");
+    }
+}
+
 TEST_CASE("Settings that belong to one app are never imported", "[settings]")
 {
     std::map<std::string, std::string> seen;

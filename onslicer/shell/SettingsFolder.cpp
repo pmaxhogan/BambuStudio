@@ -297,9 +297,17 @@ bool import_settings_file(const SettingsFolders &folders)
     const json before = own;
     import_settings(own, stock, seen);
     fs::create_directories(seen_file.parent_path(), ec); // also makes the folder of own_file
-    if (own != before && !write_json(own_file, own))
+    // The list first. Settings that are taken over but not in the list would be taken over again at the next start, over what
+    // the user has changed in the fork since. The other way round only a change in the stock app is missed.
+    if (!write_json(seen_file, json(seen)))
         return false;
-    return write_json(seen_file, json(seen));
+    if (own == before || write_json(own_file, own))
+        return true;
+    if (seen_json.is_object())
+        write_json(seen_file, seen_json);
+    else
+        fs::remove(seen_file, ec);
+    return false;
 }
 
 std::string stock_preset_folder(const fs::path &stock)
