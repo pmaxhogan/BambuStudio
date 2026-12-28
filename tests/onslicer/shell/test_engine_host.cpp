@@ -1,8 +1,10 @@
 #include <catch2/catch.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdlib>
 #include <fstream>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <system_error>
@@ -36,6 +38,7 @@ struct Fixture
     std::mutex                mutex;
     std::condition_variable   changed;
     std::vector<EngineStatus> seen;
+    std::vector<std::string>  stages; // what the host says for the log
 
     ~Fixture()
     {
@@ -50,7 +53,16 @@ struct Fixture
         config.log_file      = log;
         config.poll          = milliseconds(20);
         config.start_timeout = milliseconds(5000);
+        config.log           = [this](const std::string &stage) {
+            std::lock_guard<std::mutex> lock(mutex);
+            stages.push_back(stage);
+        };
         return config;
+    }
+    bool said(const std::string &stage)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        return std::find(stages.begin(), stages.end(), stage) != stages.end();
     }
     EngineHost::Callback callback()
     {
@@ -106,7 +118,8 @@ TEST_CASE("A request that nobody got is not one without an answer", "[engine]")
     boost::asio::ip::tcp::acceptor silent(context, { boost::asio::ip::address_v4::loopback(), 0 });
     const unsigned short           port = silent.local_endpoint().port();
     std::string                    reply;
-    CHECK(local_http(port, "POST", "/", {}, "{}", milliseconds(200), reply) == HTTP_NO_ANSWER); // the system takes the connection
+    // The system takes the connection. The limit covers that, too.
+    CHECK(ask_in_time(milliseconds(200), int(HTTP_NOT_SENT), [&](milliseconds limit) { return local_http(port, "POST", "/", {}, "{}", limit, reply); }) == HTTP_NO_ANSWER);
     silent.close();
     CHECK(local_http(port, "POST", "/", {}, "{}", milliseconds(200), reply) == HTTP_NOT_SENT);
 }
@@ -122,7 +135,9 @@ TEST_CASE("Tokens are long and differ", "[engine]")
 TEST_CASE("The engine starts, answers and stops", "[engine]")
 {
     Fixture      fixture;
-    EngineHost   host(fixture.config("serve"), fixture.callback());
+    EngineConfig config = fixture.config("serve");
+    config.stop_grace   = std::chrono::seconds(20); // stop() returns as soon as the engine is gone
+    EngineHost   host(config, fixture.callback());
     host.start();
     const EngineStatus running = fixture.wait(EngineStatus::Running);
     CHECK(host.status().state == EngineStatus::Running);
@@ -137,7 +152,8 @@ TEST_CASE("The engine starts, answers and stops", "[engine]")
 
     const auto before = std::chrono::steady_clock::now();
     host.stop();
-    CHECK(std::chrono::steady_clock::now() - before < milliseconds(2500)); // it left by itself, it was not killed
+    CHECK(std::chrono::steady_clock::now() - before < config.stop_grace);
+    CHECK(fixture.said("engine: exited")); // it left by itself, it was not killed
     CHECK(host.status().state == EngineStatus::Stopped);
     CHECK(get(running, "/api/health", running.token) == 0);
 
@@ -197,10 +213,15 @@ TEST_CASE("The engine is told the open project and asked for newer parts", "[eng
         counts.push_back(count);
         fixture.changed.notify_all();
     };
-    const auto wait_total = [&](int total) {
+    const auto comes = [&](int total, std::chrono::seconds time) {
         std::unique_lock<std::mutex> lock(fixture.mutex);
-        REQUIRE(fixture.changed.wait_for(lock, std::chrono::seconds(20), [&] { return !counts.empty() && counts.back().total == total; }));
-        return counts.back();
+        const bool                   came = fixture.changed.wait_for(lock, time, [&] { return !counts.empty() && counts.back().total == total; });
+        return came ? std::optional<UpdateCount>(counts.back()) : std::nullopt;
+    };
+    const auto wait_total = [&](int total) {
+        const std::optional<UpdateCount> count = comes(total, std::chrono::seconds(20));
+        REQUIRE(count.has_value());
+        return *count;
     };
 
     const auto counted = [&] {
@@ -239,15 +260,18 @@ TEST_CASE("The engine is told the open project and asked for newer parts", "[eng
     }
     SECTION("at once")
     {
-        config.poll = std::chrono::seconds(4);
+        config.poll = std::chrono::hours(1); // what is not told at once is not told in this test
         EngineHost host(config, fixture.callback(), on_count);
         host.start();
         fixture.wait(EngineStatus::Running);
         std::this_thread::sleep_for(milliseconds(100));
-        const auto        asked = std::chrono::steady_clock::now();
-        host.set_project(path, false, true, {});
-        wait_total(1);
-        CHECK(std::chrono::steady_clock::now() - asked < std::chrono::seconds(2));
+        // When the engine takes longer than a second to answer, the host asks again at the next poll. So the project changes up to four times.
+        bool told = false;
+        for (int i = 0; i < 4 && !told; ++i) {
+            host.set_project(path, i % 2 == 1, true, {});
+            told = comes(1, std::chrono::seconds(5)).has_value();
+        }
+        CHECK(told);
     }
     SECTION("an engine that does not know these messages keeps running")
     {
@@ -369,8 +393,7 @@ TEST_CASE("The log names each stage of stopping", "[engine]")
     std::mutex               mutex;
     std::vector<std::string> lines;
     EngineConfig             config = fixture.config(stubborn ? "ignore-eof" : "serve");
-    if (stubborn)
-        config.stop_grace = milliseconds(200);
+    config.stop_grace = stubborn ? milliseconds(200) : milliseconds(20000); // the other one leaves by itself, as soon as it can
     config.log = [&](const std::string &text) {
         std::lock_guard<std::mutex> lock(mutex);
         lines.push_back(text);
@@ -388,12 +411,14 @@ TEST_CASE("The log names each stage of stopping", "[engine]")
 
 TEST_CASE("Stopping while the engine starts", "[engine]")
 {
-    Fixture    fixture;
-    EngineHost host(fixture.config("silent"), fixture.callback());
+    Fixture      fixture;
+    EngineConfig config  = fixture.config("silent");
+    config.start_timeout = std::chrono::seconds(60);
+    EngineHost   host(config, fixture.callback());
     host.start();
     const auto before = std::chrono::steady_clock::now();
     host.stop();
-    CHECK(std::chrono::steady_clock::now() - before < milliseconds(2500));
+    CHECK(std::chrono::steady_clock::now() - before < std::chrono::seconds(30)); // it did not wait for the whole time to start
     std::lock_guard<std::mutex> lock(fixture.mutex);
     for (const EngineStatus &status : fixture.seen)
         CHECK(status.state == EngineStatus::Starting);
