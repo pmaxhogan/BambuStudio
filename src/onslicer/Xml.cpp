@@ -170,6 +170,21 @@ struct Parser
         }
     }
 
+    // In front of the root and behind it: only spaces, comments, and <?...?> with the declaration. False at the end of the text.
+    bool skip_outside()
+    {
+        for (;;) {
+            skip_space();
+            const std::string_view rest = text.substr(pos, 4);
+            if (rest == "<!--")
+                skip_past("-->", 4);
+            else if (rest.substr(0, 2) == "<?")
+                skip_past("?>", 2);
+            else
+                return pos < text.size();
+        }
+    }
+
     std::unique_ptr<XmlElement> element(int depth)
     {
         if (depth >= MaxXmlDepth)
@@ -251,8 +266,18 @@ std::unique_ptr<XmlElement> parse_xml(std::string_view text, const std::vector<s
     if (opaque.empty() && text.size() > MaxXmlBytes)
         throw Error("the XML is too long");
     Parser parser{ text, opaque };
-    parser.next_tag();
-    return parser.element(0);
+    if (text.substr(0, 3) == "\xef\xbb\xbf")
+        parser.pos = 3;
+    if (!parser.skip_outside())
+        parser.fail("the text ends too early");
+    if (text[parser.pos] != '<' || text.substr(parser.pos, 2) == "<!")
+        throw Error("the XML is not well-formed: there is something in front of its first element");
+    parser.check_length(parser.pos);
+    auto root = parser.element(0);
+    if (parser.skip_outside())
+        throw Error("the XML is not well-formed: there is something behind its first element");
+    parser.check_length(parser.pos);
+    return root;
 }
 
 // Each time that the declaration has the word, or somebody could put another one in front of the real one.

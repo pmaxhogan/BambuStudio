@@ -463,6 +463,11 @@ The size, the turn and the mirroring that a copy got on the plate do not count. 
     either, but link.json can have 16 MB, too.
   - A model can have 2 GB, and all models together 4 GB. In each model that is used, 16 MB and 1000000 elements can be
     outside of the meshes. The path of a component has to end in `.model`.
+  - XML has to start with `<`, after spaces or one UTF-8 mark. In front of the first element and behind it there can only be
+    comments, spaces and `<?...?>`, and in an entry that the tool reads itself this element has to be the right one, such as
+    `<config>` in `model_settings.config`.
+    This counts for a call that has to read the entry: `strip` hands on `layer_config_ranges.xml` with a second element as it
+    is, and `update` refuses it when the height of an object changes.
   - XML and JSON have to be valid UTF-8 without a zero byte. One wrong byte is enough to refuse a project, also with `strip`. An
     XML declaration has to be at the start and cannot name another encoding, and XML cannot have a DOCTYPE. The other text files
     below `Metadata/`, such as `brim_ear_points.txt`, only have the limit for their length.

@@ -130,7 +130,7 @@ static void check_text(const ZipReader &project, size_t index, Kind kind, const 
 {
     if (kind == Kind::Skipped || kind == Kind::Other)
         return;
-    const size_t begin = text.find_first_not_of(" \t\r\n\xef\xbb\xbf");
+    const size_t begin = text.find_first_not_of(" \t\r\n", text.compare(0, 3, "\xef\xbb\xbf") == 0 ? 3 : 0);
     if (begin == std::string::npos)
         return;
     const char first = text[begin];

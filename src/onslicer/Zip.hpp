@@ -41,7 +41,7 @@ public:
     size_t                          size(const std::string &name) const; // unpacked
     size_t                          size(size_t index) const;
     const std::string              &path() const { return m_path; }
-    // The loader compares entry names without case, so this does too when there is no exact match. -1 for none.
+    // Compares without case when there is no exact match. -1 for none.
     int find(const std::string &name) const;
 
 private:

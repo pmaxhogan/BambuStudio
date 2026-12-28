@@ -138,12 +138,21 @@ static Transform3d transform_of(const XmlElement &element, const std::string &en
     return matrix_from_3mf(text ? text->value : std::string());
 }
 
+// The root has to be the one that the format has in this entry, or all of its content would be missing without a word.
+static std::unique_ptr<XmlElement> parse_root(const std::string &entry, const char *root, std::string_view text, const std::vector<std::string_view> &opaque = {})
+{
+    auto out = parse_entry(entry, text, opaque);
+    if (out->name != root)
+        throw Error(entry + ": the XML is not well-formed for a project: its first element is not <" + root + ">");
+    return out;
+}
+
 Project::Project(const std::string &path) : m_zip(path)
 {
     check_directory(m_zip);
     m_root_entry = "3D/3dmodel.model";
     if (m_zip.has("_rels/.rels")) {
-        const auto rels = parse_entry("_rels/.rels", read_checked(m_zip, "_rels/.rels"));
+        const auto rels = parse_root("_rels/.rels", "Relationships", read_checked(m_zip, "_rels/.rels"));
         for (const XmlElement *r : rels->all("Relationship")) {
             const std::string type = r->value("Type"), suffix = "3dmodel";
             if (type.size() > suffix.size() && type.compare(type.size() - suffix.size(), suffix.size(), suffix) == 0) {
@@ -158,8 +167,8 @@ Project::Project(const std::string &path) : m_zip(path)
         throw Error("not a Bambu Studio project: it has no model or project settings");
     m_root_text   = read_checked(m_zip, m_root_entry, true);
     m_config_text = read_checked(m_zip, ModelSettingsEntry);
-    m_root        = parse_entry(m_root_entry, m_root_text, Opaque);
-    m_config      = parse_entry(ModelSettingsEntry, m_config_text);
+    m_root        = parse_root(m_root_entry, "model", m_root_text, Opaque);
+    m_config      = parse_root(ModelSettingsEntry, "config", m_config_text);
     for (const XmlElement *m : m_root->all("metadata"))
         m_metadata.push_back({ m->value("name"), xml_unescape(std::string_view(m_root_text).substr(m->content.begin, m->content.size())), m->content });
     if (const std::string unit = m_root->value("unit"); !unit.empty() && unit != "millimeter")
@@ -330,7 +339,7 @@ void Project::read_cuts()
     const std::string text = read_checked(m_zip, CutInformationEntry);
     if (text.empty())
         return;
-    const auto root = parse_entry(CutInformationEntry, text);
+    const auto root = parse_root(CutInformationEntry, "objects", text);
     for (const XmlElement *o : root->all("object")) {
         const int position = to_int(o->value("id")); // counts from 1
         if (position < 1 || size_t(position) > m_objects.size())
@@ -367,7 +376,7 @@ std::string Project::mesh_entry_text(const MeshKey &key, Span &object, Span &mes
     const bool  known = key.entry == m_root_entry || m_checked.count(key.entry) > 0;
     std::string text  = !known ? read_checked(m_zip, key.entry, true) : key.entry == m_root_entry ? m_root_text : m_zip.read(key.entry);
     m_checked.insert(key.entry);
-    const auto  root = parse_entry(key.entry, text, Opaque);
+    const auto  root = parse_root(key.entry, "model", text, Opaque);
     if (const std::string unit = root->value("unit"); !unit.empty() && unit != "millimeter")
         throw Error("a mesh is not in millimeters");
     if (const XmlElement *resources = root->child("resources"))

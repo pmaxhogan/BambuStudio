@@ -447,6 +447,74 @@ TEST_CASE("The XML that the tool reads itself has nothing in front of it", "[ons
     CHECK(sha256(read_file(project)) == hash);
 }
 
+TEST_CASE("The XML that the tool reads itself has one root with the right name", "[onslicer][strip][cli]")
+{
+    const Folder      folder;
+    const std::string entry = GENERATE("Metadata/model_settings.config", "Metadata/cut_information.xml", "3D/3dmodel.model", "_rels/.rels"), from = sample(folder), text = ZipReader(from).read(entry);
+    const auto        problem = [&](const std::string &changed) -> std::string {
+        const std::string project = changed_project(folder, "p.3mf", { { entry, changed } });
+        try {
+            Project again(project);
+        } catch (const Error &e) {
+            return e.what();
+        }
+        return {};
+    };
+    const std::string plain = text.substr(text.find("?>") + 2); // a declaration can only be at the start
+    REQUIRE(text.find("<?xml") == 0);
+    INFO(entry);
+    for (const std::string &changed : { "<x/>" + plain, "<![CDATA[any text]]>" + plain, text + "x", text + "<x/>", text + "<![CDATA[]]>", "<a></a>" + std::string() }) {
+        INFO(changed.substr(0, 40) << "\n" << changed.substr(changed.size() - std::min<size_t>(changed.size(), 10)));
+        const std::string error = problem(changed);
+        CHECK(error.find("not well-formed") != std::string::npos);
+        CHECK(error.find(entry) != std::string::npos);
+    }
+    for (const std::string &changed : { "\xef\xbb\xbf\r\n" + plain, "\r\n" + plain, "\xef\xbb\xbf" + text, "<!-- <x/> --><?x <x/>?>\n" + plain, text + "\r\n<!-- <x/> --><?x <x/>?>\n" }) {
+        INFO(changed.substr(0, 40));
+        CHECK(problem(changed).empty());
+    }
+}
+
+// The form of an entry counts for a call that has to read it. The others hand it on as it is.
+TEST_CASE("An entry that a call does not read can have a second root", "[onslicer][strip][cli]")
+{
+    const Folder      folder;
+    const std::string entry = "Metadata/layer_config_ranges.xml", text = "<objects></objects><x/>";
+    const auto        make  = [&](const std::string &name) { return make_project(folder, name, { { "block", { { "block.stl", block({ 0, 0, 0 }, { 30, 20, 10 }) } }, { place({ 60, 60, 5 }) } } }, { { entry, text }, { "Auxiliaries/Onshape/link.json", "{}" } }); };
+    const std::string stripped = make("stripped.3mf"), added = make("added.3mf"), higher = make("higher.3mf"), hash = sha256(read_file(higher));
+    const Run         strip = run({ "strip", stripped }, folder);
+    INFO(strip.json.dump(1));
+    CHECK(strip.code == 0);
+    CHECK(strip.json["status"] == "written");
+    CHECK(ZipReader(stripped).read(entry) == text);
+    const Run add = run({ "update", added, "--add", std::string(ONSLICER_SAMPLE_DIR) + "/bracket.stl" }, folder);
+    INFO(add.json.dump(1));
+    CHECK(add.json["status"] == "written");
+    CHECK(ZipReader(added).read(entry) == text);
+    // With another height the update has to know whether the object has such settings.
+    const Run update = run({ "update", higher, "--mesh", folder.stl("block.stl", block({ 0, 0, 0 }, { 30, 20, 10.5 })) }, folder);
+    INFO(update.json.dump(1));
+    CHECK(update.code == 1);
+    CHECK(update.json.value("error", "").find("not well-formed") != std::string::npos);
+    CHECK(update.json.value("error", "").find(entry) != std::string::npos);
+    CHECK(sha256(read_file(higher)) == hash);
+}
+
+// Whatever a call does with such a project: nothing of it gets lost.
+TEST_CASE("A project with an element in front of its data is not written", "[onslicer][strip][cli]")
+{
+    const Folder      folder;
+    const std::string entry = GENERATE("Metadata/model_settings.config", "3D/3dmodel.model"), front = GENERATE("<x/>", "<![CDATA[any text]]>"), stl = std::string(ONSLICER_SAMPLE_DIR) + "/bracket.stl", created = folder.file("created.3mf");
+    const std::string text = ZipReader(sample(folder)).read(entry), project = changed_project(folder, "p.3mf", { { entry, front + text.substr(text.find("?>") + 2) } }), hash = sha256(read_file(project));
+    for (const std::vector<std::string> &args : std::vector<std::vector<std::string>>{ { "update", project, "--add", stl }, { "update", project, "--mesh", stl }, { "strip", project }, { "create", created, "--template", project, "--mesh", stl } }) {
+        const Run result = run(args, folder);
+        INFO(entry << "\n" << front << "\n" << args.front() << " " << args[2 < args.size() ? 2 : 1] << "\n" << result.json.dump(1));
+        CHECK(result.code == 1);
+        CHECK(sha256(read_file(project)) == hash);
+        CHECK_FALSE(boost::filesystem::exists(created));
+    }
+}
+
 TEST_CASE("The parts of a project that the tool reads itself have the same limits", "[onslicer][strip][cli]")
 {
     const Folder      folder;
@@ -486,6 +554,7 @@ TEST_CASE("Attachments of the user are no project data", "[onslicer][strip][cli]
     const auto [entry, text] = GENERATE(table<std::string, std::string>({
         { "Auxiliaries/Others/network.model", "\x80\x02" },
         { "Auxiliaries/Others/notes.rels", "</a>" },
+        { "Auxiliaries/Others/plain.model", "a plain text" },
         { "auxiliaries/Others/NETWORK.MODEL", "<!DOCTYPE a><a>" },
     }));
     const std::string project = changed_project(folder, "p.3mf", { { entry, text } });
@@ -511,10 +580,11 @@ TEST_CASE("The models of a project have limits by their use", "[onslicer][strip]
     {
         const std::string entry = Project(from).objects().front().parts.front().mesh.entry;
         std::string       text  = ZipReader(from).read(entry);
-        const size_t      at    = text.find("<mesh>");
-        REQUIRE(at != std::string::npos);
-        const auto [more, what] = GENERATE_REF(table<std::string, std::string>({ { deep, "nested too deeply" }, { "<!-- \xe4 -->", "not valid UTF-8" } }));
-        text.insert(at + 6, more);
+        REQUIRE(text.find("<mesh>") != std::string::npos);
+        const auto [more, what] = GENERATE_REF(table<std::string, std::string>({ { deep, "nested too deeply" }, { "<!-- \xe4 -->", "not valid UTF-8" }, { "", "not well-formed" } }));
+        if (more.empty())
+            text = GENERATE(as<std::string>(), "x", "<x/>") + text.substr(text.find("?>") + 2);
+        text.insert(text.find("<mesh>") + 6, more);
         const std::string project = changed_project(folder, "p.3mf", { { entry, text } });
         const Run         result  = run({ "inspect", project }, folder);
         INFO(entry << "\n" << what);
@@ -572,6 +642,11 @@ TEST_CASE("Entries that are easily overlooked have the limits, too", "[onslicer]
         { "Metadata/x.xml", "<a b=1><a></a></a>", "not well-formed" },
         { "Metadata/x.xml", "</a><a></a>", "not well-formed" },
         { "Metadata/x.xml", "\x01<a></a>", "not well-formed" },
+        { "Metadata/x.xml", "\xef\xbb\xbf\xef\xbb\xbf<a></a>", "not well-formed" }, // one mark is enough
+        { "Metadata/x.xml", "\xbf\xef", "not valid UTF-8 at byte 0" }, // bytes of the mark, but no mark
+        { "3D/_rels/3dmodel.model.rels", "x<a></a>", "not well-formed" },
+        { "Metadata/layer_config_ranges.xml", "x<a></a>", "not well-formed" },
+        { "3D/Objects/nobody names this.model", "x<a></a>", "not well-formed" },
         { "Metadata/PROCESS_settings_1.png", nested("[", "1", "]", 100), "nested too deeply" }, // a preset has any ending
         { "Metadata/print_setting_1.gcode", nested("[", "1", "]", 100), "nested too deeply" },
     }));
@@ -700,6 +775,11 @@ TEST_CASE("Parsed XML has the same limits", "[onslicer][strip]")
     CHECK_NOTHROW(parse_xml("<a>" + many + "</a>"));
     CHECK_THROWS_WITH(parse_xml("<a>" + many + "<b/></a>"), Catch::Contains("too many elements"));
     CHECK_NOTHROW(parse_xml("<a><mesh>" + many + "</mesh><b/></a>", { "mesh" }));
+    const std::string comment = "<!--" + std::string(17 * 1024 * 1024, 'x') + "-->"; // in front of the root and behind it
+    CHECK_THROWS_WITH(parse_xml(comment + "<a/>", { "mesh" }), Catch::Contains("too long"));
+    CHECK_THROWS_WITH(parse_xml("<a/>" + comment, { "mesh" }), Catch::Contains("too long"));
+    CHECK_THROWS_AS(parse_xml("<a/><!--"), Error);
+    CHECK_THROWS_AS(parse_xml("<a/><?"), Error);
 }
 
 TEST_CASE("The levels of XML are counted without parsing it", "[onslicer][strip]")
