@@ -41,9 +41,14 @@ The key `check` in the section `update` of `onslicer/settings.json` in the setti
 
 An installed version checks the next one, and a later release cannot repair it from outside. So these must stay:
 
-- `onslicer-updater --is-build <number>`: exit code 0 for its own number, else 1. `--version` prints
-  `onslicer-updater <version> build <number>`. Both take the number from one line of text in helper.cpp, which is in the
-  program's file in one piece: onslicer/ci/check-package.py looks for `<version> build <number>` there before a release.
+- `onslicer-updater --version` prints `onslicer-updater <version> build <number>` and the end of the line. This line is one
+  text in helper.cpp. An installed version looks for the whole line, with the end of the line right after the number, in
+  the program's file of the next version, and starts nothing for it. After `onslicer-updater ` the line has to be shorter
+  than 100 characters, and there must not be a second one with another number. Nothing stands between the number and the
+  end of the line, the number has at most 9 digits, and the program's file is not larger than 64 MB.
+  onslicer/ci/check-package.py looks for `<version> build <number>` in that file before a release.
+- `onslicer-updater --is-build <number>`: exit code 0 for its own number, else 1. Versions from before the one that reads
+  the file start the program of the next version and ask with this.
 - In `.onslicer-update`: `started` has the build number of the version that is up. `result.txt` is one line, `updated`
   or `failed: <reason>`. `previous.txt` has three numbers: the build that is kept, starts that ended early, sessions
   that lasted. The kept version is the only folder in `new`. When the helper refuses after the app has quit, `new` holds
