@@ -2,6 +2,7 @@
 #include "recut_utils.hpp"
 
 #include "libslic3r/onslicer/RecutReload.hpp"
+#include "libslic3r/onslicer/RecutRemember.hpp"
 
 #include <cstdio>
 
@@ -316,4 +317,35 @@ TEST_CASE("Connectors of a cut that was never recorded are found on the pieces",
             CHECK(next.can_apply());
             CHECK(std::none_of(next.findings.begin(), next.findings.end(), [](const CR::Finding &f) { return f.reason == CR::Reason::InferredCut && f.level != CR::Level::Silent; }));
         }
+}
+
+TEST_CASE("Many connectors of one size need no more sections and views than one", "[recut][connectors][count]")
+{
+    struct Counts { size_t sections, views; };
+    const auto run = [](int count, bool one_size) {
+        Project      project;
+        ModelObject *object = project.import("part", { box({ 0., 0., 0. }, { 200., 120., 40. }) });
+        CR::CutCall  call;
+        call.C          = plane_at({ 100., 60., 20. }, Transform3d::Identity());
+        call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+        for (int i = 0; i < count; ++i)
+            call.connectors.push_back(connector(CutConnectorType::Plug, { 12. + 18. * (i % 10), 15. + 18. * (i / 10), 20. }, 3., one_size ? 6. : 6. + 0.1 * i, 0.1));
+        CR::add_connector_volumes(*object, call.connectors, call.C);
+        int op = -1;
+        project.cut(object, call, op);
+        REQUIRE(op == 0);
+        REQUIRE(project.recorded.can_refresh);
+        const Counts          before { CR::sections_made(), CR::views_made() };
+        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", box({ 0., 0., 0. }, { 200., 121., 41. }) } });
+        const Counts          out { CR::sections_made() - before.sections, CR::views_made() - before.views };
+        std::printf("%d connectors, one size %d: %zu sections, %zu views\n", count, int(one_size), out.sections, out.views);
+        CHECK(plan.connectors.size() == size_t(count));
+        CHECK(std::none_of(plan.connectors.begin(), plan.connectors.end(), [](const CR::ConnectorPlan &c) { return c.dropped; }));
+        return out;
+    };
+    const Counts one = run(1, true), many = run(50, true);
+    CHECK(many.sections == one.sections);
+    CHECK(many.views == one.views);
+    // Each in its own depths: more than are kept at a time.
+    CHECK(run(50, false).sections > many.sections);
 }

@@ -34,6 +34,12 @@ void   count_taken_apart();
 size_t taken_apart();
 void   count_marks(size_t bodies);
 size_t marks_made();
+// How many sections of pieces were made. For tests.
+void   count_section();
+size_t sections_made();
+// How often the place of a piece in its cuts was worked out. For tests.
+void   count_view();
+size_t views_made();
 // How often link data was read from its text. For tests.
 void   count_links_read();
 size_t links_read();

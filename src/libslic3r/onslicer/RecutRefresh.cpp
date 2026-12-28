@@ -60,6 +60,18 @@ static std::optional<Finding> judge_change(double fit, double changed, bool clea
     return out;
 }
 
+// Names in a plan are for texts, and one can be there many times. The name of the part or in the record stays as it is.
+std::string for_plan(const std::string &name)
+{
+    constexpr size_t Most = 200; // bytes
+    if (name.size() <= Most)
+        return name;
+    size_t end = Most;
+    while (end > Most - 3 && (static_cast<unsigned char>(name[end]) & 0xC0) == 0x80) // not within a character
+        --end;
+    return name.substr(0, end);
+}
+
 struct Planner
 {
     const Model &      model;
@@ -70,24 +82,25 @@ struct Planner
 
     void find(Reason reason, int solid, int op = -1, int output = -1, double value = 0., double limit = 0., std::optional<Level> policy = {}, int connector = -1)
     {
-        for (const Finding &f : plan.findings)
-            if (f.reason == reason && f.solid == solid && f.op == op && f.output == output && f.connector == connector)
-                return;
+        if (!found.emplace(reason, solid, op, output, connector).second)
+            return;
         Level level = default_level(reason);
         if (const auto it = options.levels.find(reason); it != options.levels.end() && can_override(reason))
             level = it->second;
         level = policy.value_or(level);
         Finding f { reason, level, solid, op, output, connector, value, limit, {} };
         if (op >= 0 && output >= 0) {
-            f.object_name = recipe.journal.ops[op].outputs[output].object_name;
-            for (const Live &l : live)
-                if (l.match.op == op && l.match.output == output) {
-                    f.object_name = model.objects[l.object]->name; // as the user sees it now
-                    f.part_name   = part_name(*l.v);
-                    break;
-                }
-            if (recipe.journal.ops[op].mode == Mode::Split && std::none_of(live.begin(), live.end(), [&](const Live &l) { return l.match.op == op && l.match.output == output; }))
-                f.part_name = names_below(op, output);
+            const auto [it, first] = names.try_emplace({ op, output });
+            if (auto &[object, part] = it->second; first) {
+                object = for_plan(recipe.journal.ops[op].outputs[output].object_name);
+                const auto l = std::find_if(live.begin(), live.end(), [&](const Live &l) { return l.match.op == op && l.match.output == output; });
+                if (l != live.end()) {
+                    object = for_plan(model.objects[l->object]->name); // as the user sees it now
+                    part   = part_name(*l->v);
+                } else if (recipe.journal.ops[op].mode == Mode::Split)
+                    part = names_below(op, output);
+            }
+            std::tie(f.object_name, f.part_name) = it->second;
         }
         plan.level = std::max(plan.level, level);
         plan.findings.push_back(std::move(f));
@@ -100,7 +113,7 @@ struct Planner
         for (const Live &l : live)
             for (int a = l.match.op, b = l.match.output; a >= 0;) {
                 if (a == op && b == output) {
-                    const std::string part = part_name(*l.v), &name = part.empty() ? model.objects[l.object]->name : part;
+                    const std::string part = part_name(*l.v), name = part.empty() ? for_plan(model.objects[l.object]->name) : part;
                     if (std::find(names.begin(), names.end(), name) == names.end())
                         names.push_back(name);
                     break;
@@ -175,7 +188,7 @@ struct Planner
     std::string part_name(const ModelVolume &volume) const
     {
         const auto n = std::count_if(live.begin(), live.end(), [&volume](const Live &l) { return l.match.op >= 0 && l.v->get_object() == volume.get_object(); });
-        return n > 1 ? volume.name : std::string();
+        return n > 1 ? for_plan(volume.name) : std::string();
     }
     void add_readings(int solid, int op, const ModelVolume &volume);
     // Does another piece have the other side of a plane of a later reading, and not of the first one? A piece whose ends
@@ -230,8 +243,19 @@ struct Planner
     }
     void judge(const PieceSignals &s, int solid, int op, int output, bool is_live);
     void judge_connectors(int solid);
-    std::vector<DroppedConnector> connector_volumes(int op, int connector) const;
+    // What of the project lies at a cut. The same for all its connectors.
+    struct AtCut
+    {
+        struct Piece { const Live *live; Transform3d to_plane; }; // from the frame of the object
+        int                                               op { -1 };
+        std::vector<Piece>                                pieces;
+        std::map<const ModelVolume *, std::vector<Vec3d>> points;
+    };
+    std::vector<DroppedConnector> connector_volumes(int op, int connector, AtCut &at) const;
 
+    // What find() told already, and its names by cut and output.
+    std::set<std::tuple<Reason, int, int, int, int>>        found;
+    std::map<OutputId, std::pair<std::string, std::string>> names;
     // Smallest value of both sides, by cut and connector.
     struct Fit { double was, is; int output; };
     std::map<std::pair<int, int>, Fit> connector_fit;
@@ -424,7 +448,7 @@ void Planner::add_readings(int solid, int op, const ModelVolume &volume)
         it->reading.ways = std::max(it->reading.ways, r.ways);
         it->volumes.push_back(volume.id());
         it->places.emplace_back(op, size_t(&r - readings.data()));
-        if (const std::string &name = volume.get_object()->name; std::count(it->pieces.begin(), it->pieces.end(), name) == 0)
+        if (const std::string name = for_plan(volume.get_object()->name); std::count(it->pieces.begin(), it->pieces.end(), name) == 0)
             it->pieces.push_back(name);
     }
     std::stable_sort(plan.readings.begin(), plan.readings.end(), [](const PlanReading &a, const PlanReading &b) {
@@ -550,7 +574,7 @@ void Planner::plan_pieces(const SolidPlan &solid)
         PiecePlan p   = it->second;
         p.object_id   = model.objects[l.object]->id();
         p.volume_id   = l.v->id();
-        p.object_name = model.objects[l.object]->name;
+        p.object_name = for_plan(model.objects[l.object]->name);
         p.part_name   = part_name(*l.v);
         p.generation  = l.match.generation;
         p.current     = fingerprint(l.v->mesh().its);
@@ -885,6 +909,7 @@ void Planner::plan_splits(const SolidPlan &solid, int version, Pieces &old, Piec
             for (const ModelVolume *v : object.volumes)
                 if (v->name.size() > base.size() + 1 && v->name.compare(0, base.size() + 1, base + "_") == 0)
                     number = std::max(number, std::atoi(v->name.c_str() + base.size() + 1));
+            base = for_plan(base);
         }
         for (int j : added) {
             NewBody b;
@@ -943,15 +968,20 @@ void Planner::judge_connectors(int solid)
 {
     // The two sides of an old cut were inferred one by one, so each has the connector in a cut of its own.
     struct Found { int op, connector; Fit fit; Vec3d pos, axis; bool drop; std::vector<DroppedConnector> volumes; };
-    std::vector<Found> all;
+    std::vector<Found>              all;
+    AtCut                           at_cut;
+    std::map<OutputId, Transform3d> to_cads;
     for (const auto &[key, fit] : connector_fit) {
         const auto [op, connector] = key;
         // It may be gone already: deleted by the user, or by an earlier refresh.
-        std::vector<DroppedConnector> volumes = connector_volumes(op, connector);
+        std::vector<DroppedConnector> volumes = connector_volumes(op, connector, at_cut);
         int                           at      = op;
         if (volumes.empty() || !has_view(recipe.journal, at, fit.output))
             continue;
-        const Transform3d to_cad = derive_view(recipe.journal, op, fit.output).M.inverse();
+        const auto [known, first] = to_cads.try_emplace({ op, fit.output });
+        if (first)
+            known->second = derive_view(recipe.journal, op, fit.output).M.inverse();
+        const Transform3d to_cad = known->second;
         const Op &        o      = recipe.journal.ops[op];
         Found             found { op, connector, fit, to_cad * o.connectors[connector].pos, (to_cad.linear() * o.C.linear() * Vec3d::UnitZ()).normalized(), fit.is < 0. && fit.was >= 0., std::move(volumes) };
         const auto        twin = std::find_if(all.begin(), all.end(), [&found](const Found &f) { return (f.pos - found.pos).norm() < 0.1 && std::abs(f.axis.dot(found.axis)) > 0.9999; });
@@ -969,7 +999,7 @@ void Planner::judge_connectors(int solid)
         if (name.size() > 2 && recipe.journal.ops[f.op].connectors[f.connector].type == int(CutConnectorType::Dowel))
             if (const std::string end = name.substr(name.size() - 2); end == "_A" || end == "_B") // halves of the hole
                 name.resize(name.size() - 2);
-        plan.connectors.push_back({ f.op, f.connector, name, f.drop });
+        plan.connectors.push_back({ f.op, f.connector, for_plan(name), f.drop });
         if (!f.drop) {
             if (f.fit.is < options.min_connector_clearance && f.fit.is < f.fit.was - 0.05)
                 find(Reason::ConnectorNearEdge, solid, f.op, f.fit.output, f.fit.is, options.min_connector_clearance, {}, f.connector);
@@ -985,15 +1015,18 @@ void Planner::judge_connectors(int solid)
 }
 
 // The live volumes of a connector, found by their place on the cut face: their names can be changed.
-std::vector<DroppedConnector> Planner::connector_volumes(int op_idx, int connector) const
+std::vector<DroppedConnector> Planner::connector_volumes(int op_idx, int connector, AtCut &at_cut) const
 {
     const Journal &               journal = recipe.journal;
     const Op &                    op      = journal.ops[op_idx];
     const ConnectorDef &          def     = op.connectors[connector];
     const Vec3d                   center  = op.C.inverse() * def.pos;
     const double                  radius = def.radius + def.radius_tolerance, height = def.height + def.height_tolerance;
-    std::vector<DroppedConnector> out;
+    if (at_cut.op != op_idx)
+        at_cut.pieces.clear();
     for (const Live &l : live) {
+        if (at_cut.op == op_idx)
+            break; // known from the connector before
         if (!l.match.found())
             continue;
         // The piece itself, or one that was cut from it.
@@ -1008,22 +1041,33 @@ std::vector<DroppedConnector> Planner::connector_volumes(int op_idx, int connect
             continue;
         const Generation &gen = journal.ops[l.match.op].outputs[l.match.output].gens[l.match.generation];
         // Object frame -> OUT of the piece -> CAD -> OUT of the cut -> cut plane
-        const Transform3d to_plane = op.C.inverse() * derive_view(journal, o, i).M * derive_view(journal, l.match.op, l.match.output).M.inverse() * translation_transform(gen.c) * l.v->get_matrix().inverse();
-        const ModelObject &object  = *model.objects[l.object];
+        at_cut.pieces.push_back({ &l, op.C.inverse() * derive_view(journal, o, i).M * derive_view(journal, l.match.op, l.match.output).M.inverse() * translation_transform(gen.c) * l.v->get_matrix().inverse() });
+    }
+    at_cut.op = op_idx;
+    std::vector<DroppedConnector> out;
+    for (const AtCut::Piece &piece : at_cut.pieces) {
+        const Live &       l      = *piece.live;
+        const ModelObject &object = *model.objects[l.object];
         for (size_t v = 0; v < object.volumes.size(); ++v) {
             const ModelVolume &volume = *object.volumes[v];
             // A blocker or a modifier at the same place was made by the user.
             if (is_solid(volume) || volume.mesh().empty() || !(volume.is_negative_volume() || volume.is_model_part()))
                 continue;
-            const Transform3d t        = to_plane * volume.get_matrix();
+            const auto [points, first] = at_cut.points.try_emplace(&volume);
+            if (first)
+                points->second = points_of(volume.mesh().its);
+            const Transform3d t        = piece.to_plane * volume.get_matrix();
             double            farthest = 0., depth = 0.;
-            for (const Vec3d &p : points_of(volume.mesh().its)) {
+            // The bulge of a snap reaches a bit beyond the radius.
+            const auto        fits     = [&] { return farthest < 1.35 * radius + 0.15 && depth < 2. * height + 0.5; };
+            for (const Vec3d &p : points->second) {
                 const Vec3d q = t * p - center;
                 farthest      = std::max(farthest, q.head<2>().norm());
                 depth         = std::max(depth, std::abs(q.z()));
+                if (!fits())
+                    break;
             }
-            // The bulge of a snap reaches a bit beyond the radius.
-            if (farthest > 0.7 * def.radius && farthest < 1.35 * radius + 0.15 && depth < 2. * height + 0.5)
+            if (farthest > 0.7 * def.radius && fits())
                 out.push_back({ object.id(), volume.id(), l.object, v, 0 });
         }
     }

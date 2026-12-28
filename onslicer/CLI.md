@@ -498,8 +498,9 @@ The size, the turn and the mirroring that a copy got on the plate do not count. 
     of an object it is an error as for the others. For a link or the record the message names the link data or the record, not the
     entry. `update` looks at the names again in the loaded project, and for one that is too
     long only there, the message names no entry. `strip` and `create` do not read these two. `inspect` shows a project with a
-    longer name in a link, but with an empty `links[]` and the message in `link_data`. A call that would write a longer name,
-    with `--one-object` or for a new part, is refused in the same way, and nothing is written.
+    longer name in a link, but with an empty `links[]` and the message in `link_data`. A call that would write a longer name
+    with `--one-object` is refused in the same way, and nothing is written. (7) A new part from a split gets the beginning of a
+    long name.
   - Paint can split a triangle into 64 levels. This is looked at when paint is kept on a part or on a piece of a cut that
     changes; with `--set paint=drop` it gets its new mesh without it. Paint on parts that an update does not change is not looked
     at, and neither is the new paint.

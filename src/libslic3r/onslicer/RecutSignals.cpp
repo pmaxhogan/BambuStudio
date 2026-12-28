@@ -1,6 +1,7 @@
 // How sure is a refresh? Compares old and new solids and pieces.
 #include "Random.hpp"
 #include "RecutDetail.hpp"
+#include "RecutRemember.hpp"
 
 #include "../ClipperUtils.hpp"
 #include "../ExPolygon.hpp"
@@ -10,6 +11,7 @@
 #include <cmath>
 #include <functional>
 #include <limits>
+#include <map>
 #include <set>
 
 namespace Slic3r { namespace Recut {
@@ -53,12 +55,34 @@ double surface_agreement(const indexed_triangle_set &a, const indexed_triangle_s
     return double(hits) / double(N);
 }
 
-static ExPolygons section(const indexed_triangle_set &piece, const Transform3d &C, double z)
+namespace {
+
+// The sections of a piece along a cut. Connectors of one size are looked at in the same depths, so these are kept.
+class Sections
 {
-    MeshSlicingParamsEx params;
-    params.trafo = C.inverse();
-    return slice_mesh_ex(piece, { float(z) }, params).front();
-}
+public:
+    Sections(const indexed_triangle_set &piece, const Transform3d &C) : m_piece(piece) { m_params.trafo = C.inverse(); }
+    // Until the next call.
+    const ExPolygons &at(double depth)
+    {
+        const float z = float(depth);
+        if (const auto it = m_kept.find(z); it != m_kept.end())
+            return it->second;
+        if (m_kept.size() == 32) // each connector has a size of its own
+            m_kept.clear();
+        count_section();
+        return m_kept[z] = slice_mesh_ex(m_piece, { z }, m_params).front();
+    }
+
+private:
+    const indexed_triangle_set &m_piece;
+    MeshSlicingParamsEx         m_params;
+    std::map<float, ExPolygons> m_kept;
+};
+
+} // namespace
+
+static ConnectorCheck check_connector(const ConnectorDef &c, const Op &op, bool upper, Sections &piece);
 
 static double unscaled_area(const ExPolygons &p) { return area(p) * SCALING_FACTOR * SCALING_FACTOR; }
 
@@ -79,8 +103,9 @@ PieceSignals piece_signals(const indexed_triangle_set &old_piece, const indexed_
     if (op.mode == Mode::Groove)
         levels.push_back(0.5 * double(op.groove.depth) + SectionOffset);
     auto holes = [](const ExPolygons &p) { int n = 0; for (const ExPolygon &e : p) n += int(e.holes.size()); return n; };
+    Sections old_sections(old_piece, op.C), new_sections(new_piece, op.C);
     for (double level : levels) {
-        const ExPolygons so = section(old_piece, op.C, upper ? level : -level), sn = section(new_piece, op.C, upper ? level : -level);
+        const ExPolygons &so = old_sections.at(upper ? level : -level), &sn = new_sections.at(upper ? level : -level);
         s.section_old += unscaled_area(so);
         s.section_new += unscaled_area(sn);
         const double joined = unscaled_area(union_ex(so, sn));
@@ -95,8 +120,8 @@ PieceSignals piece_signals(const indexed_triangle_set &old_piece, const indexed_
     s.open_edges_old = its_num_open_edges(old_piece);
     s.open_edges_new = its_num_open_edges(new_piece);
     for (const ConnectorDef &c : op.connectors) {
-        s.connectors_old.push_back(check_connector(c, op, upper, old_piece));
-        s.connectors_new.push_back(check_connector(c, op, upper, new_piece));
+        s.connectors_old.push_back(check_connector(c, op, upper, old_sections));
+        s.connectors_new.push_back(check_connector(c, op, upper, new_sections));
     }
     return s;
 }
@@ -123,9 +148,15 @@ static double disk_clearance(const ExPolygons &section, const Vec2d &center, dou
 
 ConnectorCheck check_connector(const ConnectorDef &c, const Op &op, bool upper, const indexed_triangle_set &piece_out)
 {
+    Sections sections(piece_out, op.C);
+    return check_connector(c, op, upper, sections);
+}
+
+static ConnectorCheck check_connector(const ConnectorDef &c, const Op &op, bool upper, Sections &piece)
+{
     const Vec3d          in_plane = op.C.inverse() * c.pos;
     const Vec2d          center   = in_plane.head<2>();
-    auto                 at       = [&](double depth) { return disk_clearance(section(piece_out, op.C, upper ? depth : -depth), center, c.radius); };
+    auto                 at       = [&](double depth) { return disk_clearance(piece.at(upper ? depth : -depth), center, c.radius); };
     const double         on_plane = at(SectionOffset);
     ConnectorCheck       check { on_plane, on_plane };
     // A plug stands on the lower piece and reaches into the upper one only; a dowel into both.

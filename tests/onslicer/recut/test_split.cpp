@@ -462,6 +462,50 @@ TEST_CASE("Each body of a split is measured once for each version", "[recut][spl
     check_places(*s.object, want);
 }
 
+TEST_CASE("A long name is short in a plan and stays as it is in the project", "[recut][split][names]")
+{
+    constexpr int Parts = 100;
+    const auto file = [](double z) {
+        indexed_triangle_set out;
+        for (int i = 0; i < Parts; ++i)
+            its_merge(out, box({ 20. * i, 0., 0. }, { 20. * i + 5. + 0.1 * i, 10. + 0.1 * i, z + 0.1 * i }));
+        return out;
+    };
+    Split s(file(10.));
+    REQUIRE(s.parts.size() == Parts);
+    std::string name = "a";
+    while (name.size() < 1000000)
+        name += "\xC3\xA9"; // two bytes, so one begins at byte 199
+    const std::string in_plan = name.substr(0, 199);
+    for (ModelVolume *part : s.parts)
+        part->name = name;
+    s.object->name             = name;
+    const CR::RefreshPlan plan = s.plan(file(30.));
+    size_t                bytes = 0;
+    for (const CR::Finding &f : plan.findings)
+        bytes += f.object_name.size() + f.part_name.size();
+    for (const CR::PiecePlan &p : plan.pieces) {
+        const bool cut = p.object_name == in_plan && p.part_name == in_plan;
+        CHECK(cut);
+        bytes += p.object_name.size() + p.part_name.size();
+    }
+    CHECK(plan.pieces.size() == Parts);
+    std::printf("%d parts with a name of %zu bytes: %zu bytes of names in the plan, %zu findings\n", Parts, name.size(), bytes, plan.findings.size());
+    CHECK(bytes <= 400 * (plan.findings.size() + plan.pieces.size()));
+    CR::Options all_of_it;
+    all_of_it.same_part = true;
+    CHECK(CR::question(plan, s.project.recipe, {}).text.size() < 10000);
+    REQUIRE(s.apply(s.plan(file(10.5), all_of_it), all_of_it).ok);
+    const bool kept = s.object->name == name && std::all_of(s.object->volumes.begin(), s.object->volumes.end(), [&](const ModelVolume *v) { return v->name == name; });
+    CHECK(kept);
+
+    // Two new bodies: the short name is the same, and their numbers tell them apart.
+    const CR::RefreshPlan more = s.plan(file(10.5) + box({ 0., 100., 0. }, { 9., 109., 9. }) + box({ 40., 100., 0. }, { 47., 111., 8. }));
+    REQUIRE(more.new_bodies.size() == 2);
+    const bool numbered = more.new_bodies[0].name == in_plan + "_1" && more.new_bodies[1].name == in_plan + "_2";
+    CHECK(numbered);
+}
+
 TEST_CASE("One body is gone and another one is new: is it the same part?", "[recut][split][replaced]")
 {
     Split      s;

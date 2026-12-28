@@ -1,5 +1,6 @@
 // Measuring and comparing meshes, and the view: clip a solid by the cut planes and map it.
 #include "RecutDetail.hpp"
+#include "RecutRemember.hpp"
 
 #include "../Geometry.hpp"
 #include "../TriangleMeshSlicer.hpp"
@@ -248,6 +249,7 @@ static HalfSpace to_half_space(const PlaneStep &step, const Transform3d &M)
 
 View derive_view(const Journal &journal, int op_idx, int output, OutputId from)
 {
+    count_view();
     const Op &   op    = journal.ops[op_idx];
     const Input &input = op.inputs[op.outputs[output].input];
     View         view;

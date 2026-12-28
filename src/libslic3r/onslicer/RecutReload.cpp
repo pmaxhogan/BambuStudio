@@ -494,10 +494,11 @@ static std::string list(const std::vector<std::string> &lines, size_t most)
 static std::vector<std::string> findings_of(const RefreshPlan &plan, const Recipe &recipe, Level level, std::optional<Reason> without = {})
 {
     std::vector<std::string> lines;
+    std::set<std::string>    known;
     for (const Finding &f : plan.findings) {
         if (f.level != level || (level == Level::Silent && f.reason != Reason::Unchanged) || (without && f.reason == *without))
             continue;
-        if (std::string line = about(f, plan, recipe); std::find(lines.begin(), lines.end(), line) == lines.end())
+        if (std::string line = about(f, plan, recipe); known.insert(line).second)
             lines.push_back(std::move(line));
     }
     return lines;

@@ -32,6 +32,14 @@ size_t taken_apart() { return s_taken_apart; }
 void   count_marks(size_t bodies) { s_marks += bodies; }
 size_t marks_made() { return s_marks; }
 
+static std::atomic<size_t> s_sections { 0 };
+void   count_section() { ++s_sections; }
+size_t sections_made() { return s_sections; }
+
+static std::atomic<size_t> s_views { 0 };
+void   count_view() { ++s_views; }
+size_t views_made() { return s_views; }
+
 static std::atomic<size_t> s_links_read { 0 };
 void   count_links_read() { ++s_links_read; }
 size_t links_read() { return s_links_read; }
