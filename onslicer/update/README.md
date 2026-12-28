@@ -5,11 +5,13 @@ package for this system, checks size and SHA-256, unpacks it next to the app, ru
 and quits. `onslicer-updater`, copied out of the running version, then exchanges the two app folders and starts the new
 one. If that one ends before its main window is up, the helper exchanges them again and starts the old one.
 
-Everything is in `.onslicer-update` next to the app until the exchange. A download or an unpacking that is interrupted
-leaves the app as it was, and the next update clears the folder first.
+Everything is in `.onslicer-update` next to the app until the exchange. A new version is made ready in its folder `next`
+and moves to `new` when the app quits, unless another window of it is open. A download or an unpacking that is
+interrupted leaves the app as it was, and the next update clears `next` first.
 
-The old version stays in that folder until two sessions of the new one have lasted 90 seconds. When two starts ended
-earlier, and the user had not quit in the normal way, the next start offers to go back to the old version.
+The old version stays in `new` until two sessions of the new one have lasted 90 seconds, or until another update is
+ready and the app quits for it. When two starts ended earlier, and the user had not quit in the normal way, the next
+start offers to go back to the old version.
 
 Nothing is exchanged, and the next start says why, when
 
@@ -42,11 +44,13 @@ An installed version checks the next one, and a later release cannot repair it f
 - `onslicer-updater --is-build <number>`: exit code 0 for its own number, else 1. `--version` prints
   `onslicer-updater <version> build <number>`. Both take the number from one line of text in helper.cpp, which is in the
   program's file in one piece: onslicer/ci/check-package.py looks for `<version> build <number>` there before a release.
-- In `.onslicer-update`: `started` has the build number of the version that is up. `result.txt` is one line, `updated` or
-  `failed: <reason>`. `previous.txt` has three numbers: the build that is kept, starts that ended early, sessions that
-  lasted. The kept version is the only folder in `new`. `app.txt` has the name of the app's folder. Another copy of the
-  app next to it does not touch any of this and does not update itself as long as that app is there. Without `app.txt`
-  the folder belongs to whoever asks.
+- In `.onslicer-update`: `started` has the build number of the version that is up. `result.txt` is one line, `updated`
+  or `failed: <reason>`. `previous.txt` has three numbers: the build that is kept, starts that ended early, sessions
+  that lasted. The kept version is the only folder in `new`. When the helper refuses after the app has quit, `new` holds
+  the version that was not installed, and the older one cannot be offered any more. `old` has one that was replaced
+  there, until the clean-up. `app.txt` has the name of the app's folder. Another copy of the app next to it does not
+  touch any of this and does not update itself as long as that app is there. Without `app.txt` the folder belongs to
+  whoever asks.
 - `onslicer-files.txt`, on macOS in Contents/Resources, else next to the program: UTF-8, one path per line, relative to
   the app folder, with `/`. Written by `onslicer-updater --write-file-list <app folder>` as the last step before signing.
   `--check-file-list` compares it with a folder and exits with 1 when a name is missing on either side. Folders named
