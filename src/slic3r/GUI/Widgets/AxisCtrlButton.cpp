@@ -286,9 +286,12 @@ void AxisCtrlButton::render(wxDC& dc)
 
 void AxisCtrlButton::mouseDown(wxMouseEvent& event)
 {
+    // fork code: no press while the control, or what it is in, is greyed out. One that has the mouse ends at its release, any other ends here.
+    if (!IsEnabled()) { pressedDown = HasCapture(); return; }
     event.Skip();
-    // fork code: the direction is the one that is pressed, also when no movement came before.
+    // fork code: the direction is the one that is pressed, also when no movement came before. On the thin ring around home it is none.
     pressedDown = false;
+    current_pos = CurrentPos::UNDEFINED;
     mouseMoving(event);
     pressedDown = true;
     SetFocus();

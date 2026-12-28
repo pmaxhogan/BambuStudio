@@ -10,6 +10,7 @@
 #include <wx/frame.h>
 #include <wx/init.h>
 #include <wx/mousestate.h>
+#include <wx/panel.h>
 
 #include "slic3r/GUI/TabButton.hpp"
 #include "slic3r/GUI/Widgets/AxisCtrlButton.hpp"
@@ -286,6 +287,59 @@ TEST_CASE("The axis control sends the direction where it was pressed", "[handoff
         CHECK(test.fired == 2);
         CHECK(test.last == 0);
     }
+}
+
+// Three places from the middle, straight up: home, the thin ring around it, the inner ring with its own up (4).
+TEST_CASE("The axis control sends no direction from the ring around home", "[handoff][mouse]")
+{
+    Fixture test(Kind::Axis);
+    test.button->SetSize(228, 228);
+    test.button->SetMinSize(wxSize(228, 228));
+    const int     none = 9, thin = test.button->FromDIP(24);
+    const wxPoint middle(114, 114), right(114 + test.button->FromDIP(80), 114);
+    const auto    click = [&](const wxPoint &at) {
+        test.move(right); // the direction that was seen last
+        left_is_down = true;
+        test.down(at);
+        left_is_down = false;
+        test.up(at);
+        return test.last;
+    };
+    CHECK(click(middle) == 8);
+    CHECK(click(middle - wxPoint(0, thin)) == none);
+    CHECK(click(middle - wxPoint(0, thin + 1)) == 4);
+    CHECK(test.fired == 3);
+}
+
+TEST_CASE("The axis control ignores a press while it is greyed out", "[handoff][mouse]")
+{
+    Fixture test(Kind::Axis);
+    auto   *panel = new wxPanel(test.frame);
+    test.button->Reparent(panel);
+    test.button->SetSize(228, 228);
+    test.button->SetMinSize(wxSize(228, 228));
+    const wxPoint right(114 + test.button->FromDIP(80), 114);
+    wxWindow     *grey = GENERATE(true, false) ? test.button : static_cast<wxWindow *>(panel); // itself, or what it is in
+    CAPTURE(grey == panel);
+    const bool late = GENERATE(true, false); // a press from before that had no release
+    CAPTURE(late);
+    if (late) test.down(right);
+    grey->Enable(false);
+    left_is_down = true;
+    test.down(right);
+    CHECK(wxWindow::GetCapture() == nullptr);
+    left_is_down = false;
+    test.up(right);
+    CHECK(test.fired == 0);
+
+    grey->Enable(true);
+    left_is_down = true;
+    test.down(right);
+    left_is_down = false;
+    test.up(right);
+    CHECK(test.fired == 1);
+    CHECK(test.last == 3);
+    CHECK(wxWindow::GetCapture() == nullptr);
 }
 
 int main(int argc, char *argv[])
