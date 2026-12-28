@@ -385,11 +385,12 @@ bool has_build(const fs::path &app, int build, std::string &error)
 
 bool copy_helper(const fs::path &from, const fs::path &to, std::string &error)
 {
+    std::error_code ec;
+    fs::remove(to, ec); // a new file, not another program in the old one
     std::ifstream in(from, std::ios::binary);
     std::ofstream out(to, std::ios::binary | std::ios::trunc);
     out << in.rdbuf();
     out.close();
-    std::error_code ec;
     if (in && out) fs::permissions(to, fs::perms::owner_all, ec);
     if (in && out && !ec) return true;
     error = "the update helper could not be copied";

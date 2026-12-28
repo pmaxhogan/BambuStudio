@@ -627,3 +627,16 @@ TEST_CASE("A removal of the whole folder begins with the texts that name the ver
     CHECK(read_file(state / "new" / "App" / "who") == "one version");
     CHECK(read_file(state / "old" / "App" / "who") == "another version");
 }
+
+TEST_CASE("The copy of the helper is a new file", "[update][prepare]")
+{
+    TempFolder     temp;
+    const fs::path from = temp.path / "from", to = temp.path / "to", linked = temp.path / "linked";
+    std::string    error;
+    write_file(from, "the new helper");
+    write_file(to, "the old helper");
+    fs::create_hard_link(to, linked);
+    REQUIRE(copy_helper(from, to, error));
+    CHECK(read_file(to) == "the new helper");
+    CHECK(read_file(linked) == "the old helper");
+}
