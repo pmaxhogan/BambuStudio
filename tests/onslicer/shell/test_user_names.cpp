@@ -68,10 +68,12 @@ static fs::path engine_in(const std::string &folder)
     const fs::path engine = ONSLICER_STUB_ENGINE;
     const fs::path copy   = engine.parent_path() / (folder + " " + std::to_string(fs::last_write_time(engine))) / engine.filename();
     if (!fs::exists(copy)) {
-        const fs::path unfinished = copy.string() + ".new";
+        // A name of its own, so that a copy that was cut off is never started and two runs do not write the same file.
+        const fs::path unfinished = copy.parent_path() / fs::unique_path("%%%%-%%%%.new");
         fs::create_directories(copy.parent_path());
-        fs::copy_file(engine, unfinished, fs::copy_options::overwrite_existing);
-        fs::rename(unfinished, copy); // so a copy that was cut off is never started
+        fs::copy_file(engine, unfinished);
+        if (!fs::exists(copy)) // another run may have made it, and started it
+            fs::rename(unfinished, copy);
     }
     return copy;
 }

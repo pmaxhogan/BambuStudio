@@ -28,11 +28,12 @@ target_compile_definitions(onslicer_shell_tests PRIVATE
 set_property(TARGET onslicer_shell_tests PROPERTY FOLDER "tests")
 add_test(NAME onslicer_shell_tests COMMAND onslicer_shell_tests "~[new-program]~[.]" ${CATCH_EXTRA_ARGS})
 # By itself, because ctest does not show the warnings of a test that passed: "Skipped" says that nothing was started.
-add_test(NAME onslicer_new_program COMMAND onslicer_shell_tests "[new-program]")
+# NoTests: without a case that has the tag it fails.
+add_test(NAME onslicer_new_program COMMAND onslicer_shell_tests "[new-program]" -w NoTests)
 set_tests_properties(onslicer_new_program PROPERTIES SKIP_REGULAR_EXPRESSION "Left out:" TIMEOUT 120)
 if (WIN32)
     # By itself, because ctest does not show the warnings of a test that passed: "Skipped" says that no picker was checked.
-    add_test(NAME onslicer_file_picker COMMAND onslicer_shell_tests "[github]")
+    add_test(NAME onslicer_file_picker COMMAND onslicer_shell_tests "[github]" -w NoTests)
     # The test closes the picker after about 10 s, but only while the picker handles messages. Without TIMEOUT it could
     # wait for 20 minutes.
     set_tests_properties(onslicer_file_picker PROPERTIES SKIP_REGULAR_EXPRESSION "Left out:;Not checked:" TIMEOUT 60)
