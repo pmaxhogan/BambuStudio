@@ -289,7 +289,9 @@ void AxisCtrlButton::mouseDown(wxMouseEvent& event)
     event.Skip();
     pressedDown = true;
     SetFocus();
-    CaptureMouse();
+    // fork code: take the mouse once, and only while the left button is down. A late mouse-down has no mouse-up after it.
+    if (!HasCapture() && wxGetMouseState().LeftIsDown())
+        CaptureMouse();
 }
 
 void AxisCtrlButton::mouseReleased(wxMouseEvent& event)
@@ -297,7 +299,8 @@ void AxisCtrlButton::mouseReleased(wxMouseEvent& event)
     event.Skip();
     if (pressedDown) {
         pressedDown = false;
-        ReleaseMouse();
+        if (HasCapture()) // fork code
+            ReleaseMouse();
         if (wxRect({ 0, 0 }, GetSize()).Contains(event.GetPosition()))
             sendButtonEvent();
     }

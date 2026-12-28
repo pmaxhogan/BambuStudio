@@ -1,8 +1,9 @@
-// The button class of "Send" and "Slice plate" alone, with stand-ins for its icon and font. No window is shown.
+// The button classes of the app alone, with stand-ins for their icons and fonts. No window is shown.
 #define CATCH_CONFIG_RUNNER
 #include <catch2/catch.hpp>
 
 #include <cstdlib>
+#include <iostream>
 
 #include <wx/app.h>
 #include <wx/dcmemory.h>
@@ -10,14 +11,23 @@
 #include <wx/init.h>
 #include <wx/mousestate.h>
 
+#include "slic3r/GUI/TabButton.hpp"
+#include "slic3r/GUI/Widgets/AxisCtrlButton.hpp"
+#include "slic3r/GUI/Widgets/Button.hpp"
+#include "slic3r/GUI/Widgets/ImageSwitchButton.hpp"
 #include "slic3r/GUI/Widgets/Label.hpp"
 #include "slic3r/GUI/Widgets/SideButton.hpp"
 #include "onslicer/ThemeColors.hpp"
 
+#include <ApplicationServices/ApplicationServices.h>
+
 ScalableBitmap::ScalableBitmap(wxWindow *parent, const std::string &, const int, const bool, const bool, const bool, const std::vector<std::string> &) : m_parent(parent) {}
 wxSize ScalableBitmap::GetBmpSize() const { return m_bmp.IsOk() ? m_bmp.GetSize() : wxSize(0, 0); }
 void   ScalableBitmap::msw_rescale() {}
-wxFont Label::Body_14;
+int    ScalableBitmap::GetBmpWidth() const { return GetBmpSize().x; }
+int    ScalableBitmap::GetBmpHeight() const { return GetBmpSize().y; }
+wxFont Label::Body_14, Label::Body_12, Label::Body_10, Label::Head_15, Label::Head_12;
+wxSize Label::split_lines(wxDC &, int, const wxString &text, wxString &lines, int) { lines = text; return wxSize(); }
 
 // What the button gets when it asks for the state of the mouse, see CMakeLists.txt.
 static bool  left_is_down = false;
@@ -47,13 +57,28 @@ public:
 #endif
 };
 
+enum class Kind { Side, Plain, Tab, Switch, Fan, Axis };
+
+wxWindow *make_button(Kind kind, wxWindow *parent)
+{
+    ScalableBitmap none;
+    switch (kind) {
+    case Kind::Plain: return new Button(parent, "Button");
+    case Kind::Tab: return new TabButton(parent, "Tab", none);
+    case Kind::Switch: return new ImageSwitchButton(parent, none, none);
+    case Kind::Fan: return new FanSwitchButton(parent, none, none);
+    case Kind::Axis: return new AxisCtrlButton(parent, none);
+    default: return new SideButton(parent, "Send", "");
+    }
+}
+
 struct Fixture
 {
-    wxFrame    *frame  = new wxFrame(nullptr, wxID_ANY, "test");
-    SideButton *button = new SideButton(frame, "Send", "");
-    int         fired  = 0;
+    wxFrame  *frame = new wxFrame(nullptr, wxID_ANY, "test");
+    wxWindow *button;
+    int       fired = 0;
 
-    Fixture()
+    explicit Fixture(Kind kind = Kind::Side) : button(make_button(kind, frame))
     {
         left_is_down = false;
         button->SetSize(100, 30);
@@ -146,14 +171,16 @@ TEST_CASE_METHOD(Fixture, "A disabled button takes no mouse and does not fire", 
 // White text on the lighter blue of the dark theme has a contrast of 3.2 to 1, on the main color 4.5.
 TEST_CASE_METHOD(Fixture, "The button has the main color in both themes", "[handoff][theme]")
 {
+    auto *side = dynamic_cast<SideButton *>(button);
+    REQUIRE(side);
     const wxColour main(ONSLICER_00AE42);
     const bool     dark = GENERATE(false, true);
     StateColor::SetDarkMode(dark);
-    button->SetBackgroundColor(StateColor(std::make_pair(main, int(StateColor::Normal))));
-    button->SetBorderColor(StateColor(std::make_pair(main, int(StateColor::Normal))));
+    side->SetBackgroundColor(StateColor(std::make_pair(main, int(StateColor::Normal))));
+    side->SetBorderColor(StateColor(std::make_pair(main, int(StateColor::Normal))));
     wxBitmap   picture(100, 30, 24);
     wxMemoryDC dc(picture);
-    draw(*button, dc);
+    draw(*side, dc);
     dc.SelectObject(wxNullBitmap);
     StateColor::SetDarkMode(false);
 
@@ -167,8 +194,55 @@ TEST_CASE_METHOD(Fixture, "The button has the main color in both themes", "[hand
     }
 }
 
+TEST_CASE("No button class keeps the mouse", "[handoff][mouse]")
+{
+    const Kind kind = GENERATE(Kind::Side, Kind::Plain, Kind::Tab, Kind::Switch, Kind::Fan, Kind::Axis);
+    CAPTURE(int(kind));
+    Fixture test(kind);
+    SECTION("from the press to the release it has it")
+    {
+        left_is_down = true;
+        test.down();
+        CHECK(wxWindow::GetCapture() == test.button);
+        left_is_down = false;
+        test.up();
+    }
+    SECTION("the mouse-down comes after the mouse-up")
+    {
+        test.up();
+        test.down();
+        CHECK(wxWindow::GetCapture() == nullptr);
+        CHECK(test.fired == 0);
+        left_is_down = true;
+        test.down();
+        left_is_down = false;
+        test.up();
+    }
+    SECTION("two presses and one release")
+    {
+        left_is_down = true;
+        test.down();
+        test.down();
+        left_is_down = false;
+        test.up();
+    }
+    SECTION("the left button is up again before the mouse-down is handled")
+    {
+        test.down();
+        test.up();
+    }
+    CHECK(wxWindow::GetCapture() == nullptr);
+    CHECK(test.fired == 1);
+}
+
 int main(int argc, char *argv[])
 {
+    if (CFDictionaryRef session = CGSessionCopyCurrentDictionary())
+        CFRelease(session);
+    else {
+        std::cerr << "skipped: this login has no window service" << std::endl;
+        return 77;
+    }
     wxApp::SetInstance(new TestApp);
     int            no_arguments = 0;
     wxInitializer  wx(no_arguments, static_cast<char **>(nullptr));
