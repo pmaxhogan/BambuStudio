@@ -195,6 +195,8 @@ bool restore_project_state(Model &model, const ProjectState *state)
     static const ProjectState None;
     const ProjectState &      to = state ? *state : None;
     bool                      ok = true;
+    if (!to.known)
+        return false;
     // First the meshes, so that nothing names one that is not there.
     for (const auto &[name, bytes] : to.files) {
         const fs::path                           path = in_project(model, name);

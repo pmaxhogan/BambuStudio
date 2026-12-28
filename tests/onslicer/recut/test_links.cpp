@@ -545,6 +545,19 @@ TEST_CASE("A project keeps one mesh file for each link, and undo has the older o
     s.check(50.);
 }
 
+TEST_CASE("Undo to a time that nothing is known about leaves the record and the links", "[recut][links][store]")
+{
+    Stored       s;
+    Model &      model = s.p.project.model;
+    const auto   now   = CR::project_state(model);
+    REQUIRE(now);
+    CR::ProjectState unknown;
+    unknown.known = false;
+    CHECK_FALSE(CR::restore_project_state(model, &unknown));
+    CHECK(CR::project_state(model) == now);
+    s.check(40.);
+}
+
 TEST_CASE("A saved project loses no mesh that something still needs", "[recut][links][store]")
 {
     Stored s;

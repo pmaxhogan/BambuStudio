@@ -20,6 +20,7 @@
 #include "../Selection.hpp"
 #include "../format.hpp"
 
+#include "onslicer/process/Guard.hpp"
 #include "onslicer/shell/Trouble.hpp"
 
 #include <boost/algorithm/string/join.hpp>
@@ -40,6 +41,8 @@
 namespace Slic3r { namespace GUI { namespace Onslicer {
 
 namespace {
+
+using Slic3r::Onslicer::guarded;
 
 // Every choice about limits, moved parts, connectors and what needs a confirmation is made here.
 Recut::Options refresh_options() { return {}; }
@@ -327,6 +330,7 @@ void explain_cut(ImGuiWrapper &imgui)
 static void tell_not_recorded(Plater &plater, const std::string &text) { notify(plater, text, true); }
 
 static void check_sliced_plates(const Model &model);
+static void tell_plates_not_checked(Plater &plater) { notify(plater, _u8L("The app could not check whether the plates are still as they were sliced. Slice them again before you print."), true); }
 
 static void store_links(Plater &plater, const std::string &links)
 {
@@ -985,12 +989,14 @@ bool set_link(Plater &plater, const std::string &entry, const std::vector<size_t
 
 std::shared_ptr<const void> record_for_undo(Model &model)
 {
-    try {
-        return Recut::project_state(model);
-    } catch (const std::exception &e) {
-        BOOST_LOG_TRIVIAL(error) << "onslicer: no copy of the record for undo: " << e.what();
-        return {};
-    }
+    static const auto unknown = [] {
+        auto state   = std::make_shared<Recut::ProjectState>();
+        state->known = false;
+        return state;
+    }();
+    std::shared_ptr<const void> out = unknown;
+    guarded("the copy of the record for undo", [&] { out = Recut::project_state(model); });
+    return out;
 }
 
 // After undo, redo, a reload or a replacement, a plate whose parts changed is sliced again. The others keep their G-code.
@@ -1020,17 +1026,14 @@ static void check_sliced_plates(const Model &model)
 
 void restore_record(Model &model, const std::shared_ptr<const void> &state)
 {
-    try {
-        if (!Recut::restore_project_state(model, static_cast<const Recut::ProjectState *>(state.get())))
-            BOOST_LOG_TRIVIAL(error) << "onslicer: undo could not put back all files";
-    } catch (const std::exception &e) {
-        BOOST_LOG_TRIVIAL(error) << "onslicer: undo could not put back the record: " << e.what();
-    }
-    try {
-        check_sliced_plates(model);
-    } catch (const std::exception &e) {
-        BOOST_LOG_TRIVIAL(error) << "onslicer: the plates could not be checked after undo: " << e.what();
-    }
+    Plater &plater = *wxGetApp().plater();
+    bool    all    = false;
+    guarded("putting back the record after undo", [&] { all = Recut::restore_project_state(model, static_cast<const Recut::ProjectState *>(state.get())); });
+    if (!all)
+        guarded("the message about the record after undo", [&] {
+            notify(plater, _u8L("What the project knows about cut and linked parts may not fit this step. Check these parts before you reload or update them."), true);
+        });
+    guarded("the look at the plates after undo", [&] { check_sliced_plates(model); }, [&](const std::string &) { tell_plates_not_checked(plater); });
 }
 
 void before_save(Model &model)
