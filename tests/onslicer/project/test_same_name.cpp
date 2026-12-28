@@ -6,6 +6,7 @@
 
 #include "onslicer/Inspect.hpp"
 #include "onslicer/LinkData.hpp"
+#include "onslicer/SameName.hpp"
 #include "onslicer/Update.hpp"
 
 using namespace Fixtures;
@@ -571,6 +572,35 @@ TEST_CASE("Each part with the name of a linked one gets its own answer", "[onsli
         options.same_names.push_back({ "l_b", parts[2]["id"] });
         CHECK_THROWS_WITH(update(project, options), Catch::Contains("--same-name is not about a link of this call"));
     }
+}
+
+TEST_CASE("A mesh that many parts with the name of a link share is read once", "[onslicer][links][same-name]")
+{
+    // 200 parts with one mesh, and a first part with an equal mesh of its own.
+    enum class Link { KnowsNone, KnowsTheFirst, HasTheFile, HasAnotherFile };
+    const Link link   = GENERATE(Link::KnowsNone, Link::KnowsTheFirst, Link::HasTheFile, Link::HasAnotherFile);
+    const bool differ = GENERATE(false, true);
+    INFO("link " << int(link) << ", the others differ " << differ);
+    const Folder  folder;
+    FixtureObject object{ "o", { { File, bracket(40) } }, { place({ 50, 50, 5 }) } };
+    for (int i = 0; i < 200; ++i) {
+        object.parts.push_back({ File, bracket(differ ? 36.f : 40.f) });
+        object.parts.back().shares_mesh_of = i == 0 ? -1 : 1;
+    }
+    const bool                         kept = link == Link::HasTheFile || link == Link::HasAnotherFile;
+    std::map<std::string, std::string> extra{ { LinkDataEntry, link_json(link == Link::KnowsTheFirst ? std::vector<std::string>{ "guid-o-0" } : std::vector<std::string>{}, kept) } };
+    if (kept)
+        extra[Kept] = read_file(folder.stl("l_a.stl", bracket(link == Link::HasTheFile ? 40.f : 52.f), "kept"));
+    const Project project(make_project(folder, "p.3mf", { object }, extra));
+    REQUIRE(project.objects()[0].parts.size() == 201);
+    LinkData     links(project.zip().read(LinkDataEntry));
+    const size_t before = project.mesh_reads();
+    const auto   others = leave_out_others(project, links, Policy().mesh_tolerance);
+    CHECK(project.mesh_reads() - before == 2);
+    // The answers are those from before: all are the linked one, or each of the 200 is another part, or nobody can tell.
+    CHECK(others.size() == (!differ ? 0 : link == Link::KnowsTheFirst || link == Link::HasTheFile ? 200 : 201));
+    for (const SameName &other : others)
+        CHECK(other.undecided == (link != Link::KnowsTheFirst && link != Link::HasTheFile));
 }
 
 TEST_CASE("A yes for one of two parts that share a mesh is not enough", "[onslicer][links][same-name]")
