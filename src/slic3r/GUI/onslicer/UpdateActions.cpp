@@ -278,14 +278,14 @@ private:
 
     void offer_way_back(int before)
     {
-        if (m_busy || m_plan) return;
+        if (m_busy || m_plan || !other_processes_of(this_program()).empty()) return; // the other windows have started, and still run
         int answer = wxID_NONE;
         {
             const Busy busy(m_busy);
             if (test_click())
                 answer = wxID_YES;
             else {
-                MessageDialog dialog(parent(), wxString::Format(_L("This version (build %d) ended soon after its start two times. Do you want to go back to build %d, which is still kept?"), build_number(), before),
+                MessageDialog dialog(parent(), wxString::Format(_L("The app ended soon after its start two times since its last update. This is build %d. Do you want to go back to build %d, which is still kept?"), build_number(), before),
                                      SLIC3R_APP_FULL_NAME, wxICON_QUESTION | wxYES_NO);
                 answer = window_loop([&] { return dialog.ShowModal(); });
             }

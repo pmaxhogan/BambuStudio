@@ -171,7 +171,7 @@ TEST_CASE("A prepared update stays prepared until the app quits", "[handoff][han
     const std::string update = read(UPDATE);
     CHECK(places(update, "m_plan = ").size() == 2);
     CHECK(places(body(update, "void offer_way_back(int before)"), "m_plan = ").size() == 1);
-    CHECK(body(update, "void offer_way_back(int before)").find("if (m_busy || m_plan) return;") != std::string::npos);
+    CHECK(body(update, "void offer_way_back(int before)").find("if (m_busy || m_plan || ") != std::string::npos);
     CHECK(body(update, "    void offer()").find("if (m_busy || m_plan) return;") != std::string::npos); // before the only call of update()
     CHECK(places(update, "update(release);").size() == 1);
     for (const std::string gone : { "m_plan.reset(", "swap(m_plan", "exchange(m_plan", "move(m_plan", "move(*m_plan" }) CHECK(places(update, gone).empty());
@@ -208,7 +208,12 @@ TEST_CASE("A message about a failure says only what is known", "[handoff][handle
     CHECK(places(update, "did_not_work()").size() == 3); // itself, and the two places
     // The kept version can be the one of a copy that was renamed since.
     CHECK(places(update, "which you had before").empty());
-    CHECK(body(update, "void offer_way_back(int before)").find("Do you want to go back to build %d, which is still kept?\"), build_number(), before)") != std::string::npos);
+    const std::string question = body(update, "void offer_way_back(int before)");
+    // The starts that are counted can be the ones of another build, which the user has replaced by hand since.
+    CHECK(places(update, "This version (build %d) ended").empty());
+    CHECK(question.find("_L(\"The app ended soon after its start two times since its last update. This is build %d. Do you want to go back to build %d, which is still kept?\"), build_number(), before)") != std::string::npos);
+    // The start of a window that is still open counts, too, until it has lasted.
+    CHECK(question.find("{\n        if (m_busy || m_plan || !other_processes_of(this_program()).empty()) return; ") == 0);
     // A sliced file or G-code that is only viewed is no project.
     const std::string send = body(handoff, "void send_to(Plater *plater, bool all_plates)");
     CHECK(send.find("opened = plater->only_gcode_mode() || plater->using_exported_file();") < send.find("target = target_setting();"));
