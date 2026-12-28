@@ -758,6 +758,23 @@ TEST_CASE("Undo keeps a mesh that could not be read at that time", "[recut][link
     CHECK_FALSE(boost::filesystem::exists(kept));
 }
 
+TEST_CASE("Undo says so when the mesh of another version stays", "[recut][links][store]")
+{
+    Stored                        s;
+    Model &                       model = s.p.project.model;
+    const boost::filesystem::path kept  = boost::filesystem::path(s.aux) / CR::LinkSources / "l_a.stl";
+    boost::filesystem::remove(kept);
+    const auto without = CR::project_state(model); // its links name a mesh that is not there
+    REQUIRE(without);
+    REQUIRE(without->unread.empty());
+    // What cannot be removed on any system: a folder with something in it.
+    REQUIRE(CR::write_bytes((kept / "file").string(), "x"));
+    CHECK_FALSE(CR::restore_project_state(model, without.get()));
+    CHECK(boost::filesystem::exists(kept / "file"));
+    boost::filesystem::remove_all(kept);
+    CHECK(CR::restore_project_state(model, without.get()));
+}
+
 TEST_CASE("Undo to an unknown state leaves the record and the links", "[recut][links][store]")
 {
     Stored       s;

@@ -231,6 +231,8 @@ bool restore_project_state(Model &model, const ProjectState *state)
             // It was not there at that time. The file of another version must not pass for it.
             boost::system::error_code ec;
             fs::remove(in_project(model, name), ec);
+            if (ec)
+                ok = false;
         }
     if (to.record) {
         if (!model.model_info)
