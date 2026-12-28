@@ -66,6 +66,11 @@ struct Stamp
     std::filesystem::file_time_type time;
     bool operator==(const Stamp &other) const { return size == other.size && time == other.time; }
 };
+static bool is_there(const fs::path &path)
+{
+    boost::system::error_code ec;
+    return fs::status(path, ec).type() != fs::file_not_found;
+}
 static std::optional<Stamp> stamp_of(const fs::path &path)
 {
     std::error_code             ec;
@@ -166,7 +171,7 @@ std::shared_ptr<const ProjectState> project_state(Model &model)
         stamps[std::string(LinkSources) + "/" + name];
     for (auto &[name, stamp] : stamps)
         stamp = stamp_of(in_project(model, name));
-    if (same_text && stamps == last_stamps)
+    if (same_text && stamps == last_stamps && before->unread.empty())
         return before;
 
     auto out    = std::make_shared<ProjectState>();
@@ -174,8 +179,11 @@ std::shared_ptr<const ProjectState> project_state(Model &model)
     out->links  = std::move(links);
     out->links_known = links_known;
     for (const auto &[name, stamp] : stamps) {
-        if (!stamp)
+        if (!stamp) {
+            if (is_there(in_project(model, name)))
+                out->unread.insert(name);
             continue;
+        }
         std::shared_ptr<const std::string> bytes;
         if (const auto old = last_stamps.find(name); before && before->files.count(name) != 0 && old != last_stamps.end() && old->second == stamp)
             bytes = before->files.at(name);
@@ -183,7 +191,11 @@ std::shared_ptr<const ProjectState> project_state(Model &model)
             bytes = read_bytes(in_project(model, name));
         if (bytes)
             out->files[name] = std::move(bytes);
+        else
+            out->unread.insert(name);
     }
+    if (!out->unread.empty())
+        BOOST_LOG_TRIVIAL(warning) << "onslicer: " << out->unread.size() << " mesh files of the project cannot be read, so undo leaves them alone";
     last        = out;
     last_folder = folder;
     last_stamps = std::move(stamps);
@@ -194,7 +206,7 @@ bool restore_project_state(Model &model, const ProjectState *state)
 {
     static const ProjectState None;
     const ProjectState &      to = state ? *state : None;
-    bool                      ok = true;
+    bool                      ok = to.links_known && to.unread.empty();
     if (!to.known)
         return false;
     // First the meshes, so that nothing names one that is not there.
@@ -205,7 +217,7 @@ bool restore_project_state(Model &model, const ProjectState *state)
             ok = write_bytes(path.string(), *bytes) && ok;
     }
     for (const std::string &name : named_by(to.links).value_or(std::set<std::string>()))
-        if (to.files.count(name) == 0) {
+        if (to.files.count(name) == 0 && to.unread.count(name) == 0) {
             // It was not there at that time. The file of another version must not pass for it.
             boost::system::error_code ec;
             fs::remove(in_project(model, name), ec);

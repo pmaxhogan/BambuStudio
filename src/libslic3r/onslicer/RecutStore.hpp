@@ -22,13 +22,15 @@ struct ProjectState
 {
     std::optional<std::string> record, links;                         // nothing: the project has none
     std::map<std::string, std::shared_ptr<const std::string>> files;  // the named mesh files, by path below Auxiliaries
+    std::set<std::string>      unread;                                // those that were there and could not be read
     bool                       links_known { true };                  // false: they could not be read, so they are left alone
     bool                       known { true };                        // false: nothing of this could be read, so all of it is left alone
 };
 
 // Null when there is nothing of all this. States share everything that did not change in between.
 std::shared_ptr<const ProjectState> project_state(Model &model);
-// Null for a project without any. False when a file could not be written, or when the state is not known.
+// Null for a project without any. False when a file could not be written, or when the state is not known as a whole. What
+// is not known of it stays as it is now.
 bool   restore_project_state(Model &model, const ProjectState *state);
 
 // After undo or redo: is what is on a plate still what it was sliced from? `sliced` is the copy of the model

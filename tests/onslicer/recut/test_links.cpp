@@ -594,7 +594,39 @@ TEST_CASE("An update that stops after the first part is taken back as a whole", 
     s.check(47.);
 }
 
-TEST_CASE("Undo to a time that nothing is known about leaves the record and the links", "[recut][links][store]")
+TEST_CASE("Undo keeps a mesh that could not be read at that time", "[recut][links][store]")
+{
+    Stored                        s;
+    Model &                       model = s.p.project.model;
+    const boost::filesystem::path kept  = boost::filesystem::path(s.aux) / CR::LinkSources / "l_a.stl", away = s.folder / "away.stl";
+    const auto                    good  = CR::project_state(model);
+    boost::filesystem::rename(kept, away);
+    boost::filesystem::create_directory(kept);
+    const auto state = CR::project_state(model);
+    REQUIRE(state);
+    CHECK(state->files.count(std::string(CR::LinkSources) + "/l_a.stl") == 0);
+    boost::filesystem::remove(kept);
+    boost::filesystem::rename(away, kept);
+
+    CHECK_FALSE(CR::restore_project_state(model, state.get()));
+    REQUIRE(boost::filesystem::is_regular_file(kept));
+    s.check(40.);
+    // The next step knows it again.
+    const auto next = CR::project_state(model);
+    REQUIRE(next);
+    CHECK(next->files.size() == good->files.size());
+    CHECK(CR::restore_project_state(model, next.get()));
+    s.check(40.);
+    // One that was not there is no failure.
+    boost::filesystem::remove(kept);
+    const auto without = CR::project_state(model);
+    CHECK(CR::restore_project_state(model, good.get()));
+    s.check(40.);
+    CHECK(CR::restore_project_state(model, without.get()));
+    CHECK_FALSE(boost::filesystem::exists(kept));
+}
+
+TEST_CASE("Undo to an unknown state leaves the record and the links", "[recut][links][store]")
 {
     Stored       s;
     Model &      model = s.p.project.model;

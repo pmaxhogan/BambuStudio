@@ -249,7 +249,7 @@ TEST_CASE("Link data that is there and cannot be opened is told from none", "[un
     REQUIRE(state);
     fs::remove(path);
     REQUIRE(CR::write_link_file(p.model, std::string("{ }")));
-    CHECK(CR::restore_project_state(p.model, state.get()));
+    CHECK_FALSE(CR::restore_project_state(p.model, state.get()));
     CHECK(CR::read_link_file(p.model) == std::optional<std::string>("{ }"));
 }
 
@@ -263,7 +263,7 @@ TEST_CASE("Link data that is far too long is not read, and not lost", "[untruste
     CHECK_FALSE(readable);
     const auto state = CR::project_state(p.model);
     REQUIRE(state);
-    CHECK(CR::restore_project_state(p.model, state.get()));
+    CHECK_FALSE(CR::restore_project_state(p.model, state.get()));
     CHECK(fs::file_size(fs::path(p.aux) / "Onshape" / "link.json") == links.size());
 }
 
