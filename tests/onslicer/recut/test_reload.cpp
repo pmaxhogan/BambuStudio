@@ -52,10 +52,11 @@ struct App
         object->ensure_on_bed();
         return object;
     }
-    ModelObjectPtrs cut(ModelObject *object, double z, const std::map<std::string, std::string> &known = {})
+    ModelObjectPtrs cut(ModelObject *object, double z, const std::map<std::string, std::string> &known = {}) { return cut(object, plane_at(Vec3d(0., 0., z), Rng(3).rotation()), known); }
+    ModelObjectPtrs cut(ModelObject *object, const Transform3d &plane, const std::map<std::string, std::string> &known = {})
     {
         CR::CutCall call;
-        call.C          = plane_at(Vec3d(0., 0., z), Rng(3).rotation());
+        call.C          = plane;
         call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
         sources         = CR::sources_at_cut(*object, [&known](const std::string &file) { return CR::file_of_part(file, "", known); }, known);
         Cut             tool(object, 0, call.C, call.attributes);
@@ -552,6 +553,16 @@ TEST_CASE("Pieces without a record can be found in the file that the part had", 
             CHECK(CR::lacks_file(*v));
         CHECK(CR::adopt_old_pieces(app.model, app.recipe, { pieces[0] }, path, *CR::read_source(path)).found.size() == pieces.size());
     }
+    SECTION("there was no copy to take the name from: once the project was opened again")
+    {
+        for (ModelVolume *v : pieces) {
+            CHECK_FALSE(CR::lacks_file(*v));
+            v->source.input_file = dir.file("project.3mf"); // as the reader of project files does for a part without a name
+        }
+        const CR::OldPieces old = CR::adopt_old_pieces(app.model, app.recipe, { pieces[0] }, path, *CR::read_source(path));
+        CHECK(old.found.size() == pieces.size());
+        CHECK(old.source == "part.stl");
+    }
     SECTION("cut again: the user hears that this is not recorded")
     {
         CR::keep_origin(before, pieces);
@@ -568,6 +579,69 @@ TEST_CASE("Pieces without a record can be found in the file that the part had", 
         for (const ModelVolume *v : pieces)
             CHECK(v->source.input_file.empty());
     }
+}
+
+// Has corners of its own in each quarter.
+static indexed_triangle_set bar(double z)
+{
+    return box({ -30., 0., 0. }, { 30., 20., 12. }) - box({ -31., 7., 8. }, { 31., 13., 13. }) + box({ -34., 8., 1. }, { -29., 12., 4. }) + box({ 29., 6., 1. }, { 36., 12., 3. }) + box({ 10., 1., 11. }, { 20., 5., z }) +
+           box({ -24., 15., 11. }, { -18., 19., 15. });
+}
+
+TEST_CASE("A recorded piece that is cut again without a record can be found once the project was opened again", "[reload][old]")
+{
+    const bool halves = GENERATE(true, false); // or most of the piece, and a small rest that says too little about the file
+    INFO("halves " << halves);
+    Folder            dir;
+    App               app;
+    const auto        shape  = [halves](double by) { return halves ? bar(16. + by) : stand(40. + by); };
+    const std::string path   = dir.write("part.stl", shape(0.));
+    const Transform3d tilted = Rng(3).rotation();
+    ModelObject *     part   = app.import(path);
+    app.cut(part, halves ? plane_at(part->instance_bounding_box(0, true).center() - Vec3d(0., 0., 2.), Transform3d::Identity()) : plane_at(Vec3d(0., 0., 2.), tilted));
+    REQUIRE(app.recorded.can_refresh);
+    const CR::Recipe   recorded = app.recipe;
+    ModelObject *      piece    = app.model.objects.back();
+    Model              copy;
+    const ModelObject &before = *copy.add_object(*piece);
+    const size_t       others = app.model.objects.size() - 1;
+    const Vec3d        center   = piece->instance_bounding_box(0, true).center();
+    app.cut(piece, halves ? plane_at(center, rotation_to(Vec3d::UnitX())) : plane_at(Vec3d(0., 0., center.z()), tilted));
+    app.recipe = recorded; // the second cut could not be stored
+    std::vector<ModelVolume *> pieces;
+    for (size_t o = others; o < app.model.objects.size(); ++o)
+        for (ModelVolume *v : app.model.objects[o]->volumes) {
+            v->set_part_guid("");
+            pieces.push_back(v);
+        }
+    REQUIRE(pieces.size() == 2);
+    CR::keep_origin(before, pieces);
+    // A recorded piece has no file name, so these get none. They are no pieces of the record either.
+    for (const ModelVolume *v : pieces)
+        CHECK_FALSE(CR::lacks_file(*v));
+    CHECK(CR::find_pieces(app.recipe.journal, { pieces[0], pieces[1] }).volumes.empty());
+    // The reader of project files gives its file's name to a part without a name.
+    for (ModelVolume *v : pieces)
+        v->source.input_file = dir.file("project.3mf");
+    const std::string   stored = CR::to_json(app.recipe.journal);
+    const CR::OldPieces old    = CR::adopt_old_pieces(app.model, app.recipe, { pieces[0] }, path, *CR::read_source(path), { { "part.stl", path } });
+    if (!halves) {
+        // The user hears which one is not found, and nothing is changed.
+        CHECK(old.found.empty());
+        CHECK(old.missing == std::vector<const ModelVolume *> { pieces[0] });
+        CHECK(CR::to_json(app.recipe.journal) == stored);
+        return;
+    }
+    CHECK(old.found.size() == 2);
+    CHECK(old.source == "part.stl");
+    dir.write("part.stl", shape(3.));
+    const CR::RefreshPlan plan = app.plan("part.stl", path);
+    CHECK(plan.pieces.size() == 3);
+    CHECK(CR::apply_refresh(app.model, app.recipe, plan).ok);
+    double volume = 0.;
+    for (const ModelObject *o : app.model.objects)
+        volume += CR::mesh_volume(o->volumes.front()->mesh().its);
+    CHECK(volume == Approx(CR::mesh_volume(shape(3.))).epsilon(1e-4));
 }
 
 TEST_CASE("Old pieces that the record has no room for are told and stay as they are", "[reload][old][full]")
