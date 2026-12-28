@@ -1198,6 +1198,33 @@ TEST_CASE("Something unexpected before anybody looked whether the new version is
     }
 }
 
+TEST_CASE("After something unexpected the new version comes up and ends between the two looks at it", "[update][swap][trouble]")
+{
+    Apps apps("");
+    apps.make(apps.fresh, "new", WAITS + apps.up(2));
+    apps.plan.pid = apps.quitting("0.1");
+    bool thrown = false, between = false;
+    apps.step = [&] {
+        if (thrown && !between) {
+            // The first look, whether it has ended, is over: it still ran. The second one is for its sign of life.
+            between = true;
+            CHECK_FALSE(fs::exists(apps.state / STARTED_FILE));
+            write_file(apps.go, "now\n");
+            if (!comes_true([&] { return apps.all_have_ended(); })) apps.leave("the new version did not end");
+            CHECK(fs::exists(apps.state / STARTED_FILE));
+        }
+        if (thrown || read_file(apps.log) != "new argument\n") return; // it runs, and waits for the test
+        thrown = true;
+        throw std::runtime_error("trouble");
+    };
+    CHECK(apps.exchange()); // with the looks in the other order it would be taken for one that did not come up
+    CHECK(between);
+    INFO(read_file(apps.state / LOG_FILE));
+    CHECK(apps.installed() == "new");
+    CHECK(apps.result() == "updated\n");
+    CHECK(apps.told.empty());
+}
+
 TEST_CASE("A message that was not shown is not taken for one that was", "[update][swap][trouble]")
 {
     const bool there  = GENERATE(true, false); // is there an app in its place?

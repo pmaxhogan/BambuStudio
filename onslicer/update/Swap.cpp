@@ -381,7 +381,8 @@ bool run_swap(const SwapPlan &plan)
     quietly([&] {
         if (!launched || up || not_up) return;
         const bool over = app.poll().has_value(); // first, because it may come up and end between the two looks
-        up              = says_up();
+        quietly([&] { step(); });                 // nothing in the app. A test lets it come up and end here.
+        up = says_up();
         if (!up && over) ended();
     });
     // Each version is a complete folder at any time, so what is left to do is to have one of them in its place. No other
