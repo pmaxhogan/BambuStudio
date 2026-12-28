@@ -291,10 +291,24 @@ class Pictures(unittest.TestCase):
                 ("x-macos-arm64.zip", "Onslicer.app/Contents/Resources", {"Onslicer.app/Contents/Info.plist": plistlib.dumps(info)}),
                 ("x-windows-x64.zip", "Onslicer/resources", {"Onslicer/onslicer.exe": program})):
             with self.subTest(name):
-                self.assertEqual(self.check_package(name, {**files, f"{folder}/images/a.png": plain}), (0, []))
+                good = {**files, f"{folder}/images/a.png": plain, f"{folder}/a.txt": b"x", f"{folder}/images/": b""}
+                # The program for Windows has pictures too.
+                self.assertEqual(self.check_package(name, good),
+                                 (0, [f"identity: {name}: 3 files, {2 if 'windows' in name else 1} of them searched for pictures"]))
                 code, lines = self.check_package(name, {**files, f"{folder}/images/a.png": shape})
                 self.assertEqual((code, len(lines)), (1, 1), lines)
                 self.assertIn(f"{folder}/images/a.png: {WRONG}", lines[0])
+
+    def test_a_package_without_pictures(self):
+        """Nothing to search must not look like nothing wrong, and a picture that is too large is not searched."""
+        large = png(600, [BLUE] * 600 * 600)
+        for name, folder in ("x-macos-arm64.zip", "Onslicer.app/Contents/Resources"), ("x-windows-x64.zip", "Onslicer/resources"):
+            for files in {}, {f"{folder}/a.txt": b"x"}, {f"{folder}/a.png": large}:
+                with self.subTest(name, files=list(files)):
+                    code, lines = self.check_package(name, files)
+                    self.assertEqual(code, 1, lines)
+                    self.assertIn(("macOS" if "macos" in name else "Windows") + ": the package has no pictures", lines)
+                    self.assertFalse([line for line in lines if line.startswith("identity:")], lines)
 
     def test_the_check_says_what_it_did_not_look_at(self):
         plain = png(64, [BLUE] * 64 * 64)

@@ -1475,7 +1475,8 @@ class LaidOver(unittest.TestCase):
         for system in self.PLACES:
             with self.subTest(system):
                 self.assertEqual(self.check(self.GOOD, system, more=["__MACOSX/a.txt"]), 0, self.output)
-                self.assertEqual(self.output, "")
+                # Three files of the theme and two of the fork's own, one of them in both.
+                self.assertEqual(self.output, f"laid-over: onslicer-{system}.zip: 4 files compared\n")
 
     def test_each_file_that_was_left_is_named(self):
         for system, place in self.PLACES.items():
@@ -1497,10 +1498,12 @@ class LaidOver(unittest.TestCase):
 
     def test_a_folder_that_is_gone(self):
         """Nothing to compare must not look like nothing wrong."""
-        for args, name in ({"theme": None}, "theme"), ({"own": None}, "own"):
-            with self.subTest(name):
+        for args in {"theme": None}, {"own": None}, {"theme": None, "own": None}:
+            with self.subTest(args):
                 self.assertEqual(self.check(self.GOOD, "windows-x64", **args), 1, self.output)
-                self.assertIn(f"no files in '{name}'", self.output)
+                lines = self.output.splitlines()
+                self.assertEqual(lines[:len(args)], [f"there are no files in '{name}'. This check no longer understands the build." for name in args])
+                self.assertNotIn("laid-over:", self.output)
 
     def test_not_one_folder_with_the_resources(self):
         for more, files in ([], {}), (["Other/resources/a.txt"], self.GOOD):

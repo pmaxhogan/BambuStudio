@@ -17,7 +17,9 @@
                                                       over resources/, are in it byte for byte. Where
                                                       both have a file, the one in <own> counts
 
-Exits with 1 and says why if something is wrong. The names must match
+Exits with 1 and says why if something is wrong. If not, identity and laid-over
+print one line for each zip with the number of files that they looked at, so that
+the log shows that they ran. No file to look at is wrong too. The names must match
 onslicer/shell/identity.cmake and onslicer/package-macos.sh.
 """
 import functools
@@ -105,7 +107,7 @@ def print_not_read(system, package):
         print(f"{system}: pictures {line}")
 
 
-def check_identity_mac(path):
+def check_identity_mac(path, searched):
     problems = []
     with zipfile.ZipFile(path) as package:
         problems += check_names("macOS", package)
@@ -126,12 +128,12 @@ def check_identity_mac(path):
                 problems.append(f"macOS: {key} is {info.get(key)!r}, not {value!r}")
         if "bambustudioopen" in repr(info.get("CFBundleURLTypes")):
             problems.append("macOS: it takes over the links of the stock app")
-        problems += [f"macOS: {problem}" for problem in pictures.problems_of(package)]
+        problems += [f"macOS: {problem}" for problem in pictures.problems_of(package, searched)]
         print_not_read("macOS", package)
     return problems
 
 
-def check_identity_windows(path):
+def check_identity_windows(path, searched):
     problems = []
     with zipfile.ZipFile(path) as package:
         problems += check_names("Windows", package)
@@ -152,7 +154,7 @@ def check_identity_windows(path):
                 # Version resource: key, zero, padding to 4 bytes, value, zero.
                 if not re.search(re.escape(wide(key)) + rb"(?:\0\0){1,3}" + re.escape(wide(NAME + "\0")), data):
                     problems.append(f"Windows: {key} of {WINDOWS_EXE} is not {NAME!r}")
-        problems += [f"Windows: {problem}" for problem in pictures.problems_of(package)]
+        problems += [f"Windows: {problem}" for problem in pictures.problems_of(package, searched)]
         print_not_read("Windows", package)
     return problems
 
@@ -248,7 +250,12 @@ def check_identity(zips):
     for path in zips:
         with zipfile.ZipFile(path) as package:
             mac = is_mac(path, package)
-        problems += check_identity_mac(path) if mac else check_identity_windows(path)
+            count = sum(not entry.is_dir() for entry in package.infolist())
+        searched = []
+        found = (check_identity_mac if mac else check_identity_windows)(path, searched)
+        if not found:
+            print(f"identity: {path.split('/')[-1]}: {count} files, {len(searched)} of them searched for pictures")
+        problems += found
     return problems
 
 
@@ -283,6 +290,8 @@ def check_laid_over(theme, own, zips):
                 with open(wanted[name], "rb") as file:
                     if data is not None and data != file.read():
                         problems.append(f"{top + name} is not {wanted[name]}")
+        if not problems:
+            print(f"laid-over: {path.split('/')[-1]}: {len(wanted)} files compared")
     return problems
 
 

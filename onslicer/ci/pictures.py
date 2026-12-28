@@ -462,9 +462,9 @@ def not_read(package):
     return "not looked at: " + ", ".join(parts) if parts else ""
 
 
-def problems_of(package):
-    """Of an open zip file."""
-    found = []
+def problems_of(package, searched=None):
+    """Of an open zip file. The list searched gets the name of every file that was searched for the mark."""
+    found, searched = [], [] if searched is None else searched
     for entry in package.infolist():
         if entry.is_dir():
             continue
@@ -474,6 +474,8 @@ def problems_of(package):
             found.append((entry.filename, f"cannot be read ({type(error).__name__}: {error})"))
         else:
             found.append((entry.filename, problem_of(entry.filename, data)))
-    if all(problem is None for _, problem in found):
+            if found[-1][1] is not None and not (entry.filename.lower().endswith(".png") and is_large(data)):
+                searched.append(entry.filename)
+    if not searched and not any(problem for _, problem in found):
         return ["the package has no pictures"]
     return [f"{name}: {problem}" for name, problem in found if problem]
