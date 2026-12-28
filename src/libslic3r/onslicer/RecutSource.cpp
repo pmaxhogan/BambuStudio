@@ -1,4 +1,5 @@
 // Finding what was cut inside a CAD file, and storing the recipe in a project.
+#include "Json.hpp"
 #include "RecutDetail.hpp"
 #include "RecutLinks.hpp"
 #include "RecutReload.hpp"
@@ -347,6 +348,20 @@ SaveResult save_recipe(Model &model, const Recipe &recipe)
         result.ok = false;
     }
     return result;
+}
+
+bool has_newer_record(const std::string &record)
+{
+    const nlohmann::json root   = parse_json(record);
+    const auto           schema = root.is_object() ? root.find("schema") : root.end();
+    return schema != root.end() && schema->is_number_integer() && *schema > Journal::CurrentSchema;
+}
+bool has_newer_record(const Model &model)
+{
+    if (!model.model_info)
+        return false;
+    const auto it = model.model_info->metadata_items.find(MetadataKey);
+    return it != model.model_info->metadata_items.end() && has_newer_record(it->second);
 }
 
 LoadStatus load_recipe(Model &model, Recipe &out)

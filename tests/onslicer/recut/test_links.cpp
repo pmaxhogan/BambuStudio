@@ -670,6 +670,57 @@ TEST_CASE("When the links cannot be written after an update, the kept meshes are
     CHECK(is_old("l_a") == here);
 }
 
+TEST_CASE("A record of cuts from a newer version is told apart from a damaged one", "[recut][links][store]")
+{
+    Stored            s;
+    Model &           model  = s.p.project.model;
+    CR::Recipe        recipe;
+    const std::string right  = model.model_info->metadata_items.at(CR::MetadataKey);
+    const auto        status = [&](const std::string &record) {
+        model.model_info->metadata_items[CR::MetadataKey] = record;
+        return CR::load_recipe(model, recipe);
+    };
+    const auto        of_schema = [&right](const json &schema) {
+        json record      = json::parse(right);
+        record["schema"] = schema;
+        return record.dump();
+    };
+    CHECK(status(right) == CR::LoadStatus::Loaded);
+    CHECK_FALSE(CR::has_newer_record(model));
+    for (const json &newer : { json(CR::Journal::CurrentSchema + 1), json(4000000000u), json(9000000000000000000ull) }) {
+        INFO("schema " << newer.dump());
+        CHECK(status(of_schema(newer)) == CR::LoadStatus::Unreadable);
+        CHECK(CR::has_newer_record(model));
+        CHECK(CR::has_newer_record(of_schema(newer)));
+    }
+    for (const std::string &damaged : { of_schema(0), of_schema(-1), of_schema("2"), of_schema(nullptr), right.substr(0, right.size() / 2), std::string("[2]"), std::string("2"), std::string("x") }) {
+        INFO("record " << damaged.substr(0, 20));
+        CHECK(status(damaged) == CR::LoadStatus::Unreadable);
+        CHECK_FALSE(CR::has_newer_record(model));
+        CHECK_FALSE(CR::has_newer_record(damaged));
+    }
+    // What the program tells the user to do. With a damaged record: the new file, cut again.
+    ModelObject *added = s.p.project.import("c.stl", { block(50.) });
+    added->volumes.front()->source.input_file = "c.stl";
+    s.p.project.files["c.stl"]                = block(50.);
+    const auto pieces = s.p.cut(added);
+    REQUIRE(pieces.size() == 2);
+    double volume = 0.;
+    for (const ModelObject *piece : pieces)
+        volume += CR::mesh_volume(piece->volumes.front()->mesh().its);
+    CHECK(volume == Approx(CR::mesh_volume(block(50.))));
+    // With one of a newer version: an app that knows it.
+    CHECK(status(of_schema(CR::Journal::CurrentSchema)) == CR::LoadStatus::Loaded);
+    CHECK_FALSE(CR::has_newer_record(model));
+    s.update(44.);
+    s.check(44.);
+    // A project without a record.
+    model.model_info->metadata_items.erase(CR::MetadataKey);
+    CHECK_FALSE(CR::has_newer_record(model));
+    model.model_info.reset();
+    CHECK_FALSE(CR::has_newer_record(model));
+}
+
 TEST_CASE("A new link is not written over link data that cannot be read", "[recut][links][store]")
 {
     Stored                        s;
@@ -1077,8 +1128,21 @@ TEST_CASE("An update that could not be noted says so, and leaves the link as it 
     CHECK(same(s.kept("l_a"), block()));
     CHECK(same(s.kept("l_b"), block()));
 
-    // With room again, the next update is a normal one.
+    // Nothing changed for a part that is up to date, so nothing is said that sounds like it.
     REQUIRE(CR::write_link_file(model, data.dump()));
+    s.p.links                 = filled(json::parse(CR::read_link_file(model).value()), 100);
+    const std::string    full = s.p.links;
+    std::set<ObjectID>   none;
+    for (const CR::LinkResult &r : CR::apply_links(model, recipe, s.p.links, CR::plan_links(model, recipe, s.p.links, updates, {}, [](const std::string &path) { return CR::read_source(path); }, s.aux), none, s.aux)) {
+        CHECK(r.status == LinkStatus::Unchanged);
+        // The page shows warnings, but not the message of a part that is up to date.
+        CHECK(r.warnings == std::vector<std::string> { "The part already has the shape of the new version, but that version was not noted in the project. With it, the app could no longer read the link data of this project." });
+    }
+    CHECK(none.empty());
+    const bool same_text = s.p.links == full; // too long to print
+    CHECK(same_text);
+
+    // With room again, the next update is a normal one.
     s.update(47.);
     s.check(47.);
     CHECK(CR::link_state(model, recipe.journal).without_part.empty());

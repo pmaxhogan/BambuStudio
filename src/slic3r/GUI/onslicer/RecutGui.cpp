@@ -435,8 +435,11 @@ template<class Record> static void record_step(Plater &plater, const char *what,
     Model &       model = plater.model();
     Recut::Recipe recipe;
     if (Recut::load_recipe(model, recipe) == Recut::LoadStatus::Unreadable) {
-        BOOST_LOG_TRIVIAL(warning) << "recut: the project holds cuts of another version, this " << what << " is not recorded";
-        tell_not_recorded(plater, Recut::cannot_reload(_u8L("the record of cuts in this project is from a newer version of the program.")));
+        BOOST_LOG_TRIVIAL(warning) << "recut: the record of the project cannot be read, this " << what << " is not recorded";
+        tell_not_recorded(plater, Recut::cannot_reload(Recut::has_newer_record(model) ?
+                                                           _u8L("the cuts and splits in this project were recorded by a newer version of the app. Update the app before you cut or split parts here.") :
+                                                           _u8L("the record of cuts and splits in this project cannot be read.")));
+        Recut::keep_origin(before, pieces); // so that "Reload from disk" can say it again
         return;
     }
     ensure_id(recipe.journal);
@@ -652,10 +655,23 @@ static bool reload_pieces(Plater &plater, const Selection &selection, std::vecto
         return false;
     std::optional<Origin> origin;
     close_tools(plater);
-    Recut::Recipe recipe;
-    if (Recut::load_recipe(model, recipe) == Recut::LoadStatus::Unreadable)
-        return false;
     const std::vector<const ModelVolume *> selected = selected_volumes(model, selection);
+    Recut::Recipe recipe;
+    if (Recut::load_recipe(model, recipe) == Recut::LoadStatus::Unreadable) {
+        // The file that such a part names is the project itself. The normal reload would take what stands there in the place
+        // that the part once had, and that can be another part by now.
+        std::string names;
+        for (const ModelVolume *volume : selected)
+            if (Recut::lacks_file(*volume)) {
+                pieces.push_back(volume);
+                names += (names.empty() ? "" : ", ") + shown_name(*volume);
+            }
+        if (!pieces.empty())
+            notify(plater, names + ": " + (Recut::has_newer_record(model) ?
+                                               _u8L("Not reloaded, because the cuts and splits in this project were recorded by a newer version of the app. Update the app, then try again.") :
+                                               _u8L("Not reloaded, because the record of cuts and splits in this project cannot be read. To change such a part, delete it, add the new file and cut or split it again.")), true);
+        return false;
+    }
     const Recut::PiecesFound               found    = Recut::find_pieces(recipe.journal, selected);
 
     pieces = found.volumes;
@@ -958,7 +974,9 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
         Model &                     model = plater.model();
         Recut::Recipe               recipe;
         if (Recut::load_recipe(model, recipe) == Recut::LoadStatus::Unreadable)
-            return all_failed("The cuts in this project were recorded by another version of the app.");
+            return all_failed(Recut::has_newer_record(model) ?
+                                  "The cuts and splits in this project were recorded by a newer version of the app. No part was updated. Update the app, then try again." :
+                                  "The record of cuts and splits in this project cannot be read. No part was updated.");
         std::string                  before, unreadable;
         if (!Recut::read_links(model, before, unreadable))
             return all_failed(unreadable + " No part was updated.");

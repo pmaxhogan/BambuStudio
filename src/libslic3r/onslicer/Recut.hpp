@@ -297,6 +297,9 @@ struct SaveResult
 SaveResult save_recipe(Model &model, const Recipe &recipe);
 enum class LoadStatus { NoRecipe, Loaded, SolidsMissing, Unreadable }; // after Unreadable, do not save over it
 LoadStatus load_recipe(Model &model, Recipe &out);
+// After Unreadable: a newer version of the app wrote the record. Else it is damaged. The second one is for its text alone.
+bool       has_newer_record(const Model &model);
+bool       has_newer_record(const std::string &record);
 
 // ---- Recording -----------------------------------------------------------------------------
 

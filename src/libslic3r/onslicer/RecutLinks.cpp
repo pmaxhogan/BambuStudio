@@ -221,8 +221,8 @@ bool PartsInPlace::carry(const Model &model, std::string &link_data, bool *kept,
             if (object->id() != place.object || place.index >= object->volumes.size())
                 continue;
             const ModelVolume &now   = *by_type(*object)[place.index];
-            auto               known = [&now](const Place &p) { return p.volume == now.id(); };
-            if (std::any_of(m_places.begin(), m_places.end(), known) || iequals(now.part_guid(), place.guid))
+            auto               was_there = [&now](const Place &p) { return p.volume == now.id(); };
+            if (std::any_of(m_places.begin(), m_places.end(), was_there) || iequals(now.part_guid(), place.guid))
                 continue;
             for (json &entry : (*data)["links"])
                 if (is_not_this(entry, place.guid))
@@ -1472,7 +1472,9 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
                     } else {
                         // The link stays as it was, together with its mesh file, so the next look finds the same new mesh.
                         entry = before;
-                        r.warnings.push_back("This update was not noted in the project. With it, the app could no longer read the link data of this project.");
+                        // A warning in both cases: the page does not show the message of a part that is up to date.
+                        r.warnings.push_back(r.status == LinkStatus::Updated ? "This update was not noted in the project. With it, the app could no longer read the link data of this project." :
+                                                                               "The part already has the shape of the new version, but that version was not noted in the project. With it, the app could no longer read the link data of this project.");
                     }
                     break;
                 }
