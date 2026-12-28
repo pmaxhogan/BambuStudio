@@ -342,8 +342,9 @@ std::optional<fs::path> unpack(const fs::path &package, const fs::path &state, s
 }
 
 // Starts one of the programs of the new version and returns the code with which it ends. Nothing with a reason in `error`: it
-// was not started. Nothing without one: it was killed after that time, and this waits for its end, because its file is removed
-// later.
+// was not started. Nothing without one: it was killed after that time. This waits up to 2 seconds for its end, and runs_in()
+// looks for it after that.
+static std::vector<ChildProcess> &not_ended();
 static std::optional<int> try_program(const std::vector<std::string> &command, const fs::path &folder, double seconds, std::string &error)
 {
     const NoErrorWindows quiet;
@@ -356,9 +357,17 @@ static std::optional<int> try_program(const std::vector<std::string> &command, c
     const std::optional<int> code = trial.wait(seconds);
     if (!code) {
         trial.kill();
-        trial.wait(2.);
+        if (!trial.wait(2.)) not_ended().push_back(std::move(trial));
     }
     return code;
+}
+
+// Three words for three cases: it ended with a code, the system did not start it, it did not end in time.
+static std::string why_not(const std::string &program, const std::optional<int> &code, const std::string &reason, const std::string &time)
+{
+    if (code) return program + " does not work on this computer (code " + std::to_string(*code) + ")";
+    if (!reason.empty()) return program + " does not start on this computer (" + reason + ")";
+    return program + " did not answer within " + time;
 }
 
 bool starts(const fs::path &app, std::string &error)
@@ -380,7 +389,7 @@ bool starts(const fs::path &app, std::string &error)
     }
     const std::optional<int> code = try_program({ path_to_utf8(program), "--help" }, app.parent_path(), 180., error);
     if (code.value_or(-1) == 0) return true;
-    if (error.empty()) error = "the new version does not start on this computer" + (code ? " (code " + std::to_string(*code) + ")" : std::string());
+    error = why_not("the new version", code, error, "three minutes");
     return false;
 }
 
@@ -388,13 +397,8 @@ bool helper_starts(const fs::path &app, int build, std::string &error)
 {
     const std::optional<int> code = try_program({ path_to_utf8(helper_in(app)), "--is-build", std::to_string(build) }, app.parent_path(), 60., error);
     if (code.value_or(-1) == 0) return true;
-    const std::string helper = "the update helper of the new version ";
-    if (code.value_or(-1) == 1) // its own answer, see helper.cpp
-        error = "the package does not contain build " + std::to_string(build);
-    else if (code || !error.empty())
-        error = helper + "does not start on this computer (" + (code ? "code " + std::to_string(*code) : error) + ")";
-    else
-        error = helper + "did not answer within a minute";
+    // Also for 1, "another build" in helper.cpp: has_build() has just found this build in its file.
+    error = why_not("the update helper of the new version", code, error, "a minute");
     return false;
 }
 
@@ -459,29 +463,65 @@ static const char TRIED[] = "tried.txt";
 // Where the next version is made ready, so that the version from before stays in "new" until it is replaced.
 static fs::path next_in(const fs::path &state) { return state / "next"; }
 
-bool was_just_tried(const fs::path &state)
+// The mark: "begun <time>" before the first start, "ended <time>" when all these programs were seen to end. The time is in
+// seconds and in the text, because a disk can have another clock.
+static long long now_in_seconds() { return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count(); }
+static bool write_mark(const fs::path &state, const char *word) { return write_line(next_in(state) / TRIED, word + (" " + std::to_string(now_in_seconds()))); }
+
+// A tried program that did not end in time. The list of processes may not name it any more while the system still ends it.
+static std::vector<ChildProcess> &not_ended()
 {
-    // Only the time of the file counts, not its text. Without the file no program was started, and when its time cannot be read
-    // or written, nothing can be removed there either.
-    std::error_code ec;
-    const fs::path  tried = next_in(state) / TRIED;
-    const auto      time = fs::last_write_time(tried, ec), now = fs::file_time_type::clock::now();
-    if (ec || now - time >= std::chrono::minutes(1)) return false;
-    // The clock was set back: a minute from now. When it is set forward, the wait ends early.
-    if (time > now) fs::last_write_time(tried, now, ec);
-    return !ec;
+    static std::vector<ChildProcess> programs;
+    return programs;
 }
 
-// Before the first start. False when the file would not hold the clean-up: then nothing may be started.
-static bool mark_tried(const fs::path &state)
+static bool runs_in(const fs::path &state)
 {
+    std::vector<ChildProcess> &tried = not_ended();
+    tried.erase(std::remove_if(tried.begin(), tried.end(), [](ChildProcess &program) { return program.poll().has_value(); }), tried.end());
+    if (tried.empty() && processes_in(path_to_utf8(state)).empty()) return false;
+    // It was started again after the trial, so nobody knows its end yet.
+    if (first_line(next_in(state) / TRIED).rfind("ended ", 0) == 0) write_mark(state, "begun");
+    return true;
+}
+
+bool was_just_tried(const fs::path &state)
+{
+    if (runs_in(state)) return true;
     std::error_code ec;
     const fs::path  tried = next_in(state) / TRIED;
-    bool            done  = write_line(tried, "a program in this folder was started");
-    if (done) fs::last_write_time(tried, fs::file_time_type::clock::now(), ec); // a server can have another clock
-    done = done && !ec && was_just_tried(state);
-    if (!done) fs::remove(tried, ec);
-    return done;
+    if (!fs::exists(tried, ec) && !ec) return false; // no program was started
+    std::istringstream in(first_line(tried));
+    std::string        word;
+    long long          time = 0;
+    const long long    now  = now_in_seconds();
+    if (in >> word >> time && word == "ended" && time <= now) return now - time <= 60; // too early when the clock is set forward
+    // Nobody has seen the end: the app was ended during the trial, or the clock was set back. A minute from now.
+    static std::optional<std::chrono::steady_clock::time_point> seen;
+    if (write_mark(state, "ended")) {
+        seen.reset();
+        return true;
+    }
+    // The disk may be full, and only a removal helps. So it does not wait for the mark.
+    const auto time_now = std::chrono::steady_clock::now();
+    if (!seen) seen = time_now;
+    if (time_now - *seen <= std::chrono::seconds(60)) return true;
+    seen.reset();
+    return false;
+}
+
+bool try_version(const fs::path &state, const std::function<bool()> &goes_on, const std::function<bool()> &app, const std::function<bool()> &helper, std::string &error)
+{
+    if (!write_mark(state, "begun")) { // it would not hold the clean-up
+        std::error_code ec;
+        fs::remove(next_in(state) / TRIED, ec);
+        error = "the disk cannot be written";
+        return false;
+    }
+    const bool good = app() && goes_on() && helper();
+    // Else, and after an exception, the minute begins when somebody sees that nothing runs any more.
+    if (!runs_in(state)) write_mark(state, "ended");
+    return good;
 }
 
 bool clear_next(const fs::path &state)
@@ -582,7 +622,7 @@ bool use_update(SwapPlan &plan, std::string &error)
 // A helper that is still there works with these folders, and copy_helper() would remove its file.
 static bool is_in_use(const fs::path &state, std::string &error)
 {
-    if (processes_in(path_to_utf8(state)).empty()) return false;
+    if (!runs_in(state)) return false;
     error = "a program still runs from the folder for updates. If it does not end by itself, restart the computer.";
     return true;
 }
@@ -648,13 +688,8 @@ std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release,
         fs::remove(package, ec);
         if (!fresh || !has_build(*fresh, release.build, error))
             return std::nullopt;
-        if (!mark_tried(state)) {
-            error = "the disk cannot be written";
-            return std::nullopt;
-        }
-        const bool runs = starts(*fresh, error) && helper_starts(*fresh, release.build, error);
-        fs::last_write_time(next / TRIED, fs::file_time_type::clock::now(), ec);
-        if (!runs)
+        const auto goes_on = [&] { return !progress || progress(release.size, release.size); };
+        if (!try_version(state, goes_on, [&] { return starts(*fresh, error); }, [&] { return helper_starts(*fresh, release.build, error); }, error))
             return std::nullopt;
         // With a wrong list it could never be updated again.
         if (error = why_not_replaceable(*fresh); !error.empty()) {

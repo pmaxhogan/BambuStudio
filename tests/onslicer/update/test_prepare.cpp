@@ -715,6 +715,55 @@ TEST_CASE("An update that was started for a trial stays until the clean-up", "[u
     }
 }
 
+TEST_CASE("The minute after a trial begins at its end", "[update][prepare]")
+{
+    TempFolder     temp;
+    const fs::path state = temp.path / "state", tried = state / "next" / "tried.txt";
+    std::string    error, during;
+    fs::create_directories(state / "next");
+    const auto stamp = [&] { return std::stoll(read_file(tried).substr(6)); };
+    long long  begun = 0;
+    const auto app   = [&] {
+        during = read_file(tried);
+        begun  = stamp();
+        sleep_seconds(2.1);
+        return true;
+    };
+    const auto yes = [] { return true; };
+    SECTION("the user stops it during the first one")
+    {
+        bool helper = false;
+        CHECK_FALSE(try_version(state, [] { return false; }, app, [&] { return helper = true; }, error));
+        CHECK_FALSE(helper);
+        CHECK(error.empty());
+        CHECK(stamp() >= begun + 2);
+    }
+    SECTION("both start, or one does not")
+    {
+        const bool starts = GENERATE(true, false);
+        CHECK(try_version(state, yes, app, [&] { return starts; }, error) == starts);
+        CHECK(during.rfind("begun ", 0) == 0);
+        CHECK(read_file(tried).rfind("ended ", 0) == 0);
+        CHECK(stamp() >= begun + 2);
+        CHECK(was_just_tried(state));
+    }
+    SECTION("it ends with an exception")
+    {
+        CHECK_THROWS(try_version(state, yes, app, []() -> bool { throw std::runtime_error("no memory"); }, error));
+        CHECK(read_file(tried) == during);
+        CHECK(was_just_tried(state));
+        CHECK(stamp() >= begun + 2);
+    }
+    SECTION("the mark cannot be written")
+    {
+        write_file(tried / "file", "");
+        CHECK_FALSE(try_version(state, yes, app, app, error));
+        CHECK(during.empty()); // nothing was started
+        CHECK(error == "the disk cannot be written");
+        CHECK(was_just_tried(state));
+    }
+}
+
 TEST_CASE("The next update waits a minute after the end of one that was tried", "[update][prepare]")
 {
     TempFolder        temp;
@@ -730,8 +779,15 @@ TEST_CASE("The next update waits a minute after the end of one that was tried", 
     CHECK_FALSE(was_just_tried(state)); // nothing is there
     write_file(who, "the next version");
     CHECK_FALSE(was_just_tried(state)); // no program was started
-    write_file(tried, "a program in this folder was started\n");
+    const auto time = [](int seconds) { return std::to_string(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count() + seconds) + "\n"; };
+    // Nobody has seen the end, or the clock was set back: the minute begins now. The time of the file does not count.
+    const std::string mark = GENERATE(as<std::string>{}, "", "a program in this folder was started\n", "begun -600", "ended 86400");
+    CAPTURE(mark);
+    write_file(tried, mark.find(' ') == 5 ? mark.substr(0, 6) + time(std::stoi(mark.substr(6))) : mark);
+    fs::last_write_time(tried, fs::file_time_type::clock::now() - std::chrono::hours(1));
     CHECK(was_just_tried(state));
+    CHECK(read_file(tried).rfind("ended ", 0) == 0);
+    CHECK(std::abs(std::stoll(read_file(tried).substr(6)) - std::stoll(time(0))) < 30);
     const auto prepare = [&] {
         return prepare_update({ nobody + "m.json", nobody, true }, { build_number() + 1, "1", "t", "", "", "", nobody + "p.zip", 1, "" }, app, [&](uint64_t, uint64_t) { return ++asked < 3; }, error);
     };
@@ -739,12 +795,9 @@ TEST_CASE("The next update waits a minute after the end of one that was tried", 
     CHECK_FALSE(prepare());
     CHECK(asked == 3);
     CHECK(read_file(who) == "the next version");
-    // The clock was set back: it does not wait longer than a minute from now.
-    fs::last_write_time(tried, fs::file_time_type::clock::now() + std::chrono::hours(24));
-    CHECK(was_just_tried(state));
-    CHECK(fs::last_write_time(tried) < fs::file_time_type::clock::now() + std::chrono::minutes(1));
-    // After that it is removed at once.
-    fs::last_write_time(tried, fs::file_time_type::clock::now() - std::chrono::minutes(2));
+    // After that it is removed at once, whatever clock the disk has.
+    write_file(tried, "ended " + time(-120));
+    fs::last_write_time(tried, fs::file_time_type::clock::now() + std::chrono::hours(1));
     CHECK_FALSE(was_just_tried(state));
     CHECK_FALSE(prepare()); // nobody answers
     CHECK_FALSE(fs::exists(who));
