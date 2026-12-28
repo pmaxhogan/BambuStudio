@@ -9,14 +9,19 @@
                                                       sets, and nothing names the build folder
   check-package.py build <version> <number> <zip>...  the updater in it says the same build as the
                                                       manifest, in the line that an installed app
-                                                      looks for in its file
+                                                      looks for in its file. It, the program and the
+                                                      list of files are where that app looks for
+                                                      them, and no link leads out
+                                                      ("-macos-" or "-windows-" in the name)
 
 Exits with 1 and says why if something is wrong. The names must match
 onslicer/shell/identity.cmake and onslicer/package-macos.sh.
 """
 import functools
 import plistlib
+import posixpath
 import re
+import stat
 import sys
 import zipfile
 
@@ -25,8 +30,10 @@ import pictures
 NAME = "Onslicer"
 BUNDLE_ID = "dev.maxhogan.onslicer"
 WINDOWS_EXE = "onslicer.exe"
-# Where an installed app looks for the updater of a new version, and up to which size it reads its build.
-UPDATER = re.compile(r"[^/]+\.app/Contents/MacOS/onslicer-updater|[^/]+/onslicer-updater\.exe")
+# Where an installed app looks for the updater of a new version, and up to which size it reads its build. "." is no folder:
+# what is in it is at the top once it is unpacked.
+UPDATER_MAC = re.compile(r"((?!\.)[^/]+\.app/)Contents/MacOS/onslicer-updater")
+UPDATER_WINDOWS = re.compile(r"((?!\.)[^/]+/)onslicer-updater\.exe")
 UPDATER_LIMIT = 64 << 20
 
 # Accounts of GitHub's runners, and what build-mac.sh writes over the real one.
@@ -181,16 +188,49 @@ def updater_lines(data):
             yield version, number
 
 
+def is_mac(path, package):
+    name = path.split("/")[-1]
+    if "-macos-" in name or "-windows-" in name:
+        return "-macos-" in name
+    return any(".app/" in entry for entry in package.namelist())  # any other name, by hand
+
+
+def check_app(app, mac, package, problems):
+    """What else an installed app needs in the folder of a new version, see onslicer/update/Install.cpp: the program,
+    the list of its files, and no link that leads out."""
+    names = package.namelist()
+    folder = app + "Contents/MacOS/" * mac
+    programs = [name[len(folder):] for name in names if re.fullmatch(re.escape(folder) + "[^/]+", name)]
+    programs = [name for name in programs if not name.startswith("onslicer-")]
+    if not mac:
+        programs = [name for name in programs if name in (WINDOWS_EXE, "bambu-studio.exe")]
+    if (NAME if mac else WINDOWS_EXE) not in programs and len(programs) != 1:
+        problems.append(f"{folder} does not have the program of the app")
+    files = app + "Contents/Resources/" * mac + "onslicer-files.txt"
+    if files not in names:
+        problems.append(f"{files} is missing")
+    for info in package.infolist():
+        if stat.S_ISLNK(info.external_attr >> 16) and info.filename.startswith(app):
+            target = (read(package, info.filename, problems) or b"").decode("utf-8", "replace")
+            if not (posixpath.normpath(posixpath.join(posixpath.dirname(info.filename), target)) + "/").startswith(app):
+                problems.append(f"{info.filename} is a link that leads out of the app")
+
+
 def check_build(version, number, zips):
     problems = []
     for path in zips:
         with zipfile.ZipFile(path) as package:
+            mac = is_mac(path, package)
             helpers = [name for name in package.namelist() if re.search(r"/onslicer-updater(\.exe)?$", name)]
             if len(helpers) != 1:
                 problems.append(f"{path}: {len(helpers)} times onslicer-updater, not once")
-            elif not UPDATER.fullmatch(helpers[0]):
+                continue
+            place = (UPDATER_MAC if mac else UPDATER_WINDOWS).fullmatch(helpers[0])
+            if not place:
                 problems.append(f"{helpers[0]} is not where an installed app looks for it")
-            elif package.getinfo(helpers[0]).file_size > UPDATER_LIMIT:
+                continue
+            check_app(place[1], mac, package, problems)
+            if package.getinfo(helpers[0]).file_size > UPDATER_LIMIT:
                 problems.append(f"{helpers[0]} is larger than {UPDATER_LIMIT >> 20} MB. An installed app does not read its build then")
             elif set(updater_lines(read(package, helpers[0], problems) or b"")) != {(version.encode(), number.encode())}:
                 problems.append(f"{helpers[0]} is not {version} build {number}, or does not say it in one whole line")
@@ -200,11 +240,8 @@ def check_build(version, number, zips):
 def check_identity(zips):
     problems = []
     for path in zips:
-        name = path.split("/")[-1]
-        mac = "-macos-" in name
-        if not mac and "-windows-" not in name:  # any other name, by hand
-            with zipfile.ZipFile(path) as package:
-                mac = any(".app/" in entry for entry in package.namelist())
+        with zipfile.ZipFile(path) as package:
+            mac = is_mac(path, package)
         problems += check_identity_mac(path) if mac else check_identity_windows(path)
     return problems
 

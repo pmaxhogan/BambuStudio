@@ -132,6 +132,8 @@ case "${1:-}" in
       own="$(mktemp -d)"
       ditto -x -k "$zip" "$own"
       "$app/Contents/MacOS/onslicer-updater" --check-file-list "$own/$(basename "$app")"
+      # What an installed app asks of a new version, with the same words: starts() in onslicer/update/Install.cpp.
+      /usr/bin/codesign --verify --deep "$own/$(basename "$app")"
       rm -rf "$own"
     fi
     BUILD_NUMBER="$BUILD_NUMBER" onslicer/ci/check-zip.sh "$zip"
