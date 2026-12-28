@@ -33,6 +33,7 @@
 #endif
 #include <imgui/imgui_internal.h>
 #include "libslic3r/Log.hpp"
+#include "slic3r/GUI/onslicer/ThemeLink.hpp"
 
 static constexpr float GAP_WIDTH = 10.0f;
 static constexpr float SPACE_RIGHT_PANEL = 10.0f;
@@ -259,7 +260,7 @@ void NotificationManager::PopNotification::use_bbl_theme()
 
 	m_WindowBkgColor = m_is_dark ? ImVec4(45 / 255.f, 45 / 255.f, 49 / 255.f, 1.f) : ImVec4(1, 1, 1, use_card_layout() ? CARD_BG_ALPHA : 1.f);
 	m_TextColor = m_is_dark ? ImVec4(224 / 255.f, 224 / 255.f, 224 / 255.f, 1.f) : ImVec4(50 / 255.f, 58 / 255.f, 61 / 255.f, 1.0f);
-	m_HyperTextColor = m_NormalColor;
+	m_HyperTextColor = ::Onslicer::link_color(false, m_is_dark); // fork code
 	push_style_color(ImGuiCol_Border, m_CurrentColor, true, m_current_fade_opacity);
     push_style_color(ImGuiCol_WindowBg, m_WindowBkgColor, true, m_current_fade_opacity);
     push_style_color(ImGuiCol_Text, m_TextColor, true, m_current_fade_opacity);

@@ -3593,7 +3593,7 @@ void SelectMachineDialog::check_tpu_aero_flow_cali(MachineObject* obj)
 void SelectMachineDialog::Enable_Auto_Refill(bool enable)
 {
     if (enable) {
-        m_ams_backup_tip->SetForegroundColour(wxColour("#00AE42"));
+        m_ams_backup_tip->SetForegroundColour(StateColor::darkModeColorFor(wxColour("#00AE42"))); // fork code
     }
     else {
         m_ams_backup_tip->SetForegroundColour(wxColour(0x90, 0x90, 0x90));

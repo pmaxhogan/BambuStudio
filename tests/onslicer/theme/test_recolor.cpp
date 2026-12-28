@@ -322,8 +322,15 @@ TEST_CASE("The list of the texts that stay in the plain main color", "[theme]")
 // The plain main color reads well on a white ground only. Text that is drawn by hand has to ask for the dark theme itself.
 TEST_CASE("Text in the main color asks for the dark theme", "[theme]")
 {
-    const std::regex text(R"(SetTextForeground|TextColored|text_colored|ImGuiCol_Text\b|HyperColor|link_col)"), asks(R"(darkModeColorFor|Onslicer::link_color|dark_mode|is_dark)"),
-        main(R"(\b0, *174, *66\b|(0x|#)00AE42|\b0(\.0+f?)?, *0\.68\d*f?, *0\.2[56]\d*f?|\b(AUFILE_BRAND|BrandGreen|ONSLICER_00AE42)\b)", std::regex::icase);
+    const std::regex text(R"(SetTextForeground|TextColored|text_colored|ImGuiCol_Text\b|HyperColor|link_col)"
+                          // Known colors of a text that are set in a line of their own. A new one is not found.
+                          R"(|m_HyperTextColor =|LINE_NUMBER_COLOR =|\bbrand_color\(|ImVec4 green\(|\btag_txt +=|\blbl_col =|button_text_color =)"
+                          R"(|(m_ams_backup_tip|m_unmatched_add_link|m_status_label|m_wiki_ctrl)->SetForegroundColour)");
+    const std::regex asks(R"(darkModeColorFor|Onslicer::link_color|dark_mode|is_dark)");
+    const std::regex main(R"(\b0, *174, *66\b|(0x|#)00AE42|\b0(\.0*f?)?, *0\.68\d*f?, *0\.2[56]\d*f?)"
+                          R"(|\b0(\.0*f?)?, *174(\.0*f?)? */ *255(\.0*f?)?, *66(\.0*f?)? */ *255)"
+                          R"(|\b(AUFILE_BRAND|BrandGreen|ONSLICER_00AE42|m_NormalColor|col_brand|brand)\b)", std::regex::icase);
+    const std::regex comment(R"(^\s*//)");
     std::map<std::string, int> left = left_places();
     int looked_at = 0;
     for (const std::string &path : sources("src/slic3r/GUI")) {
@@ -341,7 +348,7 @@ TEST_CASE("Text in the main color asks for the dark theme", "[theme]")
             }
         }
         for (int number = 1; std::getline(in, line); ++number)
-            if (std::regex_search(line, text)) {
+            if (!std::regex_search(line, comment) && std::regex_search(line, text)) {
                 ++looked_at;
                 if (std::regex_search(line, main) && !std::regex_search(line, asks)) {
                     ++here;
@@ -359,10 +366,17 @@ TEST_CASE("The circles of the numbered steps keep the main color in both themes"
 {
     const std::string source = read("src/slic3r/GUI/Widgets/StepCtrl.cpp");
     const std::regex  fill(R"(dc\.Set(Pen|Brush)\(wx(Pen|Brush)\((::Onslicer::fill_color\()?clr_step\.)");
-    int               count = 0;
-    for (std::sregex_iterator it(source.begin(), source.end(), fill), none; it != none; ++it, ++count)
-        CHECK((*it)[3].matched);
-    CHECK(count == 4);
+    // Not StepCtrl::doRender: its circles are gray.
+    for (const char *of : { "StepIndicator", "FilamentStepIndicator" }) {
+        INFO(of);
+        const size_t start = source.find("\nvoid " + std::string(of) + "::doRender(");
+        REQUIRE(start != std::string::npos);
+        const std::string body  = source.substr(start, source.find("\n}", start) - start);
+        int               count = 0;
+        for (std::sregex_iterator it(body.begin(), body.end(), fill), none; it != none; ++it, ++count)
+            CHECK((*it)[3].matched);
+        CHECK(count == 2);
+    }
 }
 
 TEST_CASE("The lists of machines and tasks draw their texts in a color of their own", "[theme]")

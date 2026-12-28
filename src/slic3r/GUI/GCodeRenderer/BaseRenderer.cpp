@@ -3509,7 +3509,7 @@ namespace Slic3r
                     if (show_action_buttons) {
                         if (tip.kind != FilamentGroupTip::Kind::None)
                             ImGui::SetCursorPosY(ImGui::GetCursorPosY() + std::max(0.0f, 12.0f * ui_scale - default_spacing_y));
-                        const ImVec4 brand_color(0.0f, 174 / 255.0f, 66 / 255.0f, 1.0f);
+                        const ImVec4 brand_color = ::Onslicer::link_color(false, true); // fork code
                         const ImVec4 grey_color(178 / 255.0f, 178 / 255.0f, 178 / 255.0f, 1.0f);
                         ImGui::SetCursorPosX(text_left);
                         if (!is_optimal_group) {
@@ -4123,7 +4123,7 @@ namespace Slic3r
                     }
                     return ret;
                 };
-                static const ImVec4 LINE_NUMBER_COLOR = { 0, 174.0f / 255.0f, 66.0f / 255.0f, 1.0f };
+                static const ImVec4 LINE_NUMBER_COLOR = ::Onslicer::link_color(false, true); // fork code
                 static const ImVec4 SELECTION_RECT_COLOR = { 0, 174.0f / 255.0f, 66.0f / 255.0f, 1.0f };
                 static const ImVec4 COMMAND_COLOR = m_is_dark ? ImVec4(240.0f / 255.0f, 240.0f / 255.0f, 240.0f / 255.0f, 1.0f) : ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
                 static const ImVec4 PARAMETERS_COLOR = m_is_dark ? ImVec4(179.0f / 255.0f, 179.0f / 255.0f, 179.0f / 255.0f, 1.0f) : ImVec4(206.0f / 255.0f, 206.0f / 255.0f, 206.0f / 255.0f, 1.0f);

@@ -12,4 +12,15 @@
 src/slic3r/GUI/MultiMachineManagerPage.cpp: 2 fine, never seen in this color
 src/slic3r/GUI/MultiTaskManagerPage.cpp: 2 fine, never seen in this color
 src/slic3r/GUI/SendMultiMachinePage.cpp: 1 fine, never seen in this color
+
+# These get their shade in another place.
+src/slic3r/GUI/NotificationManager.cpp: 1 fine, the first color of a link, set again before it is drawn
+src/slic3r/GUI/SelectMachine.cpp: 1 fine, "Auto Refill" as it is made: the window changes it when it opens
 src/slic3r/GUI/Widgets/RichTextLabel.cpp: 1 fine, on_paint() asks for the dark theme
+
+# Left as they are.
+src/slic3r/GUI/AMSMaterialsSetting.cpp: 2 on #2D2D31 3.02, the link to the wiki after the mouse has left it
+src/slic3r/GUI/DailyTips.cpp: 2 on #2D2D31 3.02, the two arrows under the mouse
+src/slic3r/GUI/DeviceTab/wgtDeviceNozzleRackUpdate.cpp: 1 on #2D2D31 3.02, "Refresh" beside a nozzle
+src/slic3r/GUI/Overview/AssemblyStepsUtilsImgui.cpp: 2 on #363F54 2.31, the tag of the chosen step and the label of the chosen key frame
+src/slic3r/GUI/TextureImportDialog.cpp: 3 on #2D2D31 3.02, the link that adds a filament

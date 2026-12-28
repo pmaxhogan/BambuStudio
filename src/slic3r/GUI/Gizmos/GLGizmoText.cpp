@@ -44,6 +44,7 @@
 
 #include "../ParamsPanel.hpp"
 #include "libslic3r/Log.hpp"
+#include "slic3r/GUI/onslicer/ThemeLink.hpp"
 using namespace Slic3r;
 using namespace Slic3r::GUI;
 using namespace Slic3r::GUI::Emboss;
@@ -2872,7 +2873,7 @@ void GLGizmoText::on_render_input_window(float x, float y, float bottom_limit)
     ImGui::SetCursorPosY(align_row_y + ImGui::GetFontSize() + 20.f * currt_scale);
     {
         // Green label plus a 14px chevron: down while open, right while closed.
-        const ImVec4 green(0.f, 174.f / 255.f, 66.f / 255.f, 1.f);
+        const ImVec4 green = ::Onslicer::link_color(false, m_is_dark_mode); // fork code
         const float adv_icon = px(14.f);
         const float adv_gap  = px(4.f);
         const std::string advanced = _u8L("Advanced settings");
