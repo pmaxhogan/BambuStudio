@@ -346,6 +346,11 @@ TEST_CASE("The files of an update that was tried are not removed right after it"
     CHECK(runs.find(".rfind(\"ended \", 0) == 0) write_mark(state, \"begun\");\n    return true;") != std::string::npos);
     CHECK(body(install, "static bool is_in_use(").find("    if (!runs_in(state)) return false;") != std::string::npos);
     CHECK(tried.find("{\n    if (runs_in(state)) return true;\n") == 0);
+    // The version that the helper took back ran as the installed app, after the trial.
+    CHECK(body(install, "std::string report_started(").find("    if (failed) write_mark(state, \"begun\");\n    \n    fs::remove(state / RESULT_FILE, ec);") != std::string::npos);
+    const size_t told = clean_up.find("report_started(m_installed, build_number());\n            if (!failed.empty()) return;");
+    REQUIRE(told != std::string::npos);
+    CHECK(told < clean_up.find("settle_update("));
     // It ends also on a disk that takes no mark.
     CHECK(tried.find("    if (time_now - *seen <= std::chrono::seconds(60)) return true;\n    seen.reset();\n    return false;") != std::string::npos);
     CHECK(body(install, "bool try_version(").find("app() && goes_on() && helper();") != std::string::npos);

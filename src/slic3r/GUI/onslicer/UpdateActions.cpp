@@ -376,6 +376,7 @@ private:
         guarded("the end of the wait after an update", [&] {
             // From an update that another window gave up on after this one was opened. Told now, because it is removed.
             if (!m_not_counted) failed = report_started(m_installed, build_number());
+            if (!failed.empty()) return; // its programs have just ended, see was_just_tried(). A later timer event goes on.
             bool       counted = false;
             const bool done    = settle_update(m_installed, build_number()) && session_lasted(m_installed, build_number(), &counted);
             m_lasted           = counted; // finish() has to know when it did not work, and the next timer event tries again
