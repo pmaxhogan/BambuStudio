@@ -460,7 +460,7 @@ bool is_another_build(const SwapPlan &kept, std::string &reason)
     return build && *build != kept.build;
 }
 
-// In "next" from the moment when a program in it is started. Its time is the end of the last one.
+// In "next" from the moment when a program in it is started.
 static const char TRIED[] = "tried.txt";
 
 // Where the next version is made ready, so that the version from before stays in "new" until it is replaced.

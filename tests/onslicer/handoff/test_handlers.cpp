@@ -378,7 +378,7 @@ TEST_CASE("The files of an update that was tried are not removed right after it"
     size_t            at      = 0;
     for (const char *step : { "if (is_in_use(state, error)) return std::nullopt;", "for (; was_just_tried(state); ", "settle_update(", "clear_next(state)", "prepare_state_folder(state, error)",
                               // The build is known before anything is started, and the mark is there before.
-                              "!has_build(*fresh, release.build, error))", "progress(release.size, release.size); };", "if (!try_version(state, goes_on, [&] { return starts(*fresh, error); }, " }) {
+                              "!has_build(*fresh, release.build, error))", "progress(release.size, release.size); };", "if (!try_version(state, goes_on, [&] { return starts(*fresh, error); }, [&] { return helper_starts(*fresh, release.build, error); }, error))" }) {
         INFO(step);
         const size_t found = prepare.find(step, at);
         REQUIRE(found != std::string::npos);
@@ -387,7 +387,9 @@ TEST_CASE("The files of an update that was tried are not removed right after it"
     }
     // Whoever sees a program there, or does not know its end, does not count the minute from the time before.
     const std::string install = read(INSTALL), runs = body(install, "static bool runs_in("), tried = body(install, "bool was_just_tried(");
-    CHECK(body(install, "static std::optional<int> try_program(").find("if (!trial.wait(2.)) not_ended().push_back(std::move(trial));") != std::string::npos);
+    CHECK(body(install, "static std::optional<int> try_program(").find("        trial.kill();\n        if (!trial.wait(2.)) not_ended().push_back(std::move(trial));") != std::string::npos);
+    CHECK(runs.find("    tried.erase(std::remove_if(tried.begin(), tried.end(), [](ChildProcess &program) { return program.poll().has_value(); }), tried.end());") != std::string::npos);
+    CHECK(tried.find("return now - time <= 60;") != std::string::npos);
     CHECK(runs.find("    if (tried.empty() && processes_in(path_to_utf8(state)).empty()) return false;") != std::string::npos);
     CHECK(runs.find(".rfind(\"ended \", 0) == 0) write_mark(state, \"begun\");\n    return true;") != std::string::npos);
     CHECK(body(install, "static bool is_in_use(").find("    if (!runs_in(state)) return false;") != std::string::npos);

@@ -831,6 +831,10 @@ TEST_CASE("The next update waits a minute after the end of one that was tried", 
     CHECK_FALSE(prepare());
     CHECK(asked == 3);
     CHECK(read_file(who) == "the next version");
+    const std::string recent = "ended " + time(-50);
+    write_file(tried, recent);
+    CHECK(was_just_tried(state));
+    CHECK(read_file(tried) == recent); // it does not begin again
     // After that it is removed at once, whatever clock the disk has.
     write_file(tried, "ended " + time(-120));
     fs::last_write_time(tried, fs::file_time_type::clock::now() + std::chrono::hours(1));
