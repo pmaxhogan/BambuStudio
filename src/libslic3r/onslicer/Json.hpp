@@ -14,11 +14,11 @@ namespace Slic3r { namespace Recut {
 constexpr int    MaxJsonDepth = 64;               // our own texts have less than 10
 constexpr size_t MaxJsonBytes = 16 * 1024 * 1024; // a cut takes about 2 KB
 
-// Discarded, see is_discarded() and is_object(), for a text that is no JSON, too deep or too long. Never throws for it.
-template<class Json = nlohmann::json> Json parse_json(const std::string &text)
+// Not too deep and not too long for parse_json(). For who writes a text that has to be read again.
+inline bool is_within_json_limits(const std::string &text)
 {
     if (text.size() > MaxJsonBytes)
-        return Json(Json::value_t::discarded);
+        return false;
     int  depth  = 0;
     bool quoted = false;
     for (size_t i = 0; i < text.size(); ++i) {
@@ -31,9 +31,14 @@ template<class Json = nlohmann::json> Json parse_json(const std::string &text)
         } else if (c == '"')
             quoted = true;
         else if (((c == ']' || c == '}') && --depth < 0) || ((c == '[' || c == '{') && ++depth > MaxJsonDepth))
-            return Json(Json::value_t::discarded); // also one that closes more than it opened
+            return false; // also one that closes more than it opened
     }
-    return Json::parse(text, nullptr, false);
+    return true;
+}
+// Discarded, see is_discarded() and is_object(), for a text that is no JSON, too deep or too long. Never throws for it.
+template<class Json = nlohmann::json> Json parse_json(const std::string &text)
+{
+    return is_within_json_limits(text) ? Json::parse(text, nullptr, false) : Json(Json::value_t::discarded);
 }
 
 }} // namespace Slic3r::Recut

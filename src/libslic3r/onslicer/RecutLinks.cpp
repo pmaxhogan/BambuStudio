@@ -135,6 +135,13 @@ static bool is_newer_version(const std::string &text)
     return !version.empty() && version != "1" && version[0] != '0' && version.find_first_not_of("0123456789") == std::string::npos;
 }
 static std::string dump(const json &data) { return data.dump(2, ' ', false, json::error_handler_t::replace) + "\n"; }
+// Nothing for link data that nobody could read again. It can get longer here also without a new link: another program may
+// write it without spaces.
+static std::optional<std::string> readable_text(const json &data)
+{
+    std::string text = dump(data);
+    return is_within_json_limits(text) ? std::optional<std::string>(std::move(text)) : std::nullopt;
+}
 
 static const json *entry_of(const json &data, const std::string &link)
 {
@@ -198,8 +205,10 @@ bool PartsInPlace::replaced(const Model &model) const
     });
 }
 
-bool PartsInPlace::carry(const Model &model, std::string &link_data) const
+bool PartsInPlace::carry(const Model &model, std::string &link_data, bool *kept) const
 {
+    if (kept)
+        *kept = true;
     std::optional<json> data = parse_links(link_data);
     if (!data || !data->contains("links"))
         return false;
@@ -216,9 +225,14 @@ bool PartsInPlace::carry(const Model &model, std::string &link_data) const
                 if (is_not_this(entry, place.guid))
                     changed |= add_not_this(entry, now.ensure_part_guid());
         }
-    if (changed)
-        link_data = dump(*data);
-    return changed;
+    if (!changed)
+        return false;
+    std::optional<std::string> text = readable_text(*data);
+    if (kept)
+        *kept = text.has_value();
+    if (text)
+        link_data = std::move(*text);
+    return text.has_value();
 }
 
 // "a.stl_A_B" for "a.stl": the program names the halves of a cut like that.
@@ -599,25 +613,48 @@ static void set_applied(json &entry, const std::optional<Vec3d> &center, bool ke
 // Keeps the mesh file in the project, byte by byte. onslicer-cli proves with it where the old mesh was. The fingerprint
 // is of the same file: the next change in the document is found by comparing with it. Both are null when that is not
 // possible: an entry must never describe another mesh.
-static void store_source(json &entry, const std::string &auxiliaries, const std::string &file)
+// In two steps: note_source() writes the entry, and store_source() the file, once it is known that the entry can be stored.
+struct Source
+{
+    std::string                path;         // empty: the project has no folder for it
+    std::optional<std::string> bytes;        // nothing: no file belongs there
+};
+static Source note_source(json &entry, const std::string &auxiliaries, const std::string &file)
 {
     json &applied = object_at(entry, "applied");
     applied["src_entry"] = nullptr;
     applied["fp"]        = mesh_fingerprint(file);
-    boost::nowide::ifstream in(file, std::ios::binary);
+    Source out;
     if (auxiliaries.empty())
-        return;
-    const std::string         name = std::string(LinkSources) + "/" + text_at(entry, "id") + ".stl";
-    const fs::path            path = fs::path(auxiliaries) / name;
-    boost::system::error_code ec;
-    if (!in || !iends_with(file, ".stl")) {
-        fs::remove(path, ec);
-        return;
-    }
-    if (write_bytes(path.string(), std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>())))
+        return out;
+    const std::string       name = std::string(LinkSources) + "/" + text_at(entry, "id") + ".stl";
+    boost::nowide::ifstream in(file, std::ios::binary);
+    out.path = (fs::path(auxiliaries) / name).string();
+    if (in && iends_with(file, ".stl")) {
+        out.bytes            = std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         applied["src_entry"] = "Auxiliaries/" + name;
-    else
-        fs::remove(path, ec);
+    }
+    return out;
+}
+// False: the file could not be written, and "src_entry" must become null.
+static bool store_source(const Source &source)
+{
+    if (source.path.empty() || (source.bytes && write_bytes(source.path, *source.bytes)))
+        return true;
+    boost::system::error_code ec;
+    fs::remove(source.path, ec);
+    return !source.bytes;
+}
+// Both, and the text of `data`, which has `entry` in it. Nothing, and no file is changed, when the text could not be read
+// again.
+static std::optional<std::string> store_entry(const json &data, json &entry, const Source &source)
+{
+    std::optional<std::string> text = readable_text(data);
+    if (text && !store_source(source)) {
+        object_at(entry, "applied")["src_entry"] = nullptr;
+        text = readable_text(data); // shorter
+    }
+    return text;
 }
 
 static std::optional<json> parse_entry(const std::string &text, std::string &error)
@@ -680,18 +717,23 @@ bool set_link(Model &model, const Journal &journal, std::string &link_data, cons
     const ModelVolume &first = *model.objects[named.front().object]->volumes[named.front().volume];
     set_applied(*entry, first.source.input_file.empty() ? std::nullopt : std::optional<Vec3d>(first.source.mesh_offset), true);
     // Only a file that was read just now.
-    store_source(*entry, auxiliaries, was_opened(first.source.input_file) ? first.source.input_file : std::string());
+    const Source source = note_source(*entry, auxiliaries, was_opened(first.source.input_file) ? first.source.input_file : std::string());
     json &links = (*data)["links"];
     if (!links.is_array())
         links = json::array();
-    const auto old = std::find_if(links.begin(), links.end(), [&id](const json &l) { return text_at(l, "id") == id; });
-    if (old == links.end())
-        links.push_back(*entry);
+    auto place = std::find_if(links.begin(), links.end(), [&id](const json &l) { return text_at(l, "id") == id; });
+    if (place == links.end())
+        place = links.insert(links.end(), *entry);
     else {
-        keep_binding(*entry, *old);
-        *old = *entry;
+        keep_binding(*entry, *place);
+        *place = *entry;
     }
-    link_data = dump(*data);
+    std::optional<std::string> stored = store_entry(*data, *place, source);
+    if (!stored) {
+        error = "This link was not stored. With it, the app could no longer read the link data of this project.";
+        return false;
+    }
+    link_data = std::move(*stored);
     return true;
 }
 
@@ -1319,15 +1361,21 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
                     // One that has the new shape already looks like a bound one now.
                     volumes.erase(std::remove_if(volumes.begin(), volumes.end(), [&](const LinkedVolume &v) { return plan.others.count(model.objects[v.object]->volumes[v.volume]->id()) > 0; }), volumes.end());
                     const bool                      fresh   = !plan.update.entry.empty();
+                    const json                      before  = entry;
                     if (fresh) {
-                        const json before = entry;
-                        entry             = parse_json(plan.update.entry);
+                        entry = parse_json(plan.update.entry);
                         keep_binding(entry, before);
                     }
                     set_applied(entry, used_bounding_box(plan.mesh).center(), fresh);
-                    store_source(entry, auxiliaries, plan.update.file);
+                    const Source source = note_source(entry, auxiliaries, plan.update.file);
                     bind_entry(entry, model, recipe.journal, volumes);
-                    link_data = dump(*data);
+                    if (std::optional<std::string> stored = store_entry(*data, entry, source))
+                        link_data = std::move(*stored);
+                    else {
+                        // The link stays as it was, together with its mesh file, so the next look finds the same new mesh.
+                        entry = before;
+                        r.warnings.push_back("This update was not noted in the project. With it, the app could no longer read the link data of this project.");
+                    }
                     break;
                 }
         out.push_back(r);

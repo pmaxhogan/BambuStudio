@@ -780,6 +780,110 @@ TEST_CASE("A project can have 10000 links, and with more its link data cannot be
     }
 }
 
+// Something of another program, so long that the text of the project's links ends `left` bytes before the limit.
+static std::string filled(json data, size_t left)
+{
+    data["other"] = "";
+    data["other"] = std::string(CR::MaxJsonBytes - left - (data.dump(2).size() + 1), 'x');
+    return data.dump(2) + "\n";
+}
+
+TEST_CASE("A link is stored only when the link data can be read again with it", "[recut][links][store]")
+{
+    Stored            s;
+    Model &           model   = s.p.project.model;
+    const CR::Journal journal = s.p.project.recipe.journal;
+    json              data    = json::parse(CR::read_link_file(model).value()), fresh = entry("l_c", "c.stl");
+    ModelObject *     part    = s.p.project.import("c.stl", { block(30.) });
+    part->volumes[0]->name    = "c.stl";
+    part->volumes[0]->ensure_part_guid();
+    std::vector<size_t> objects { model.objects.size() - 1 };
+    std::string         text;
+    SECTION("it is almost too long") { text = filled(data, 100); }
+    SECTION("it is almost too long, and the link is there already")
+    {
+        text                                         = filled(data, 100);
+        fresh                                        = entry("l_a", "a.stl");
+        fresh["note"]                                = std::string(200, 'n');
+        objects                                      = { 0 };
+        model.objects[0]->volumes[0]->source.input_file = s.write("a", block(44.));
+        CR::note_opened(model.objects[0]->volumes[0]->source.input_file);
+    }
+    SECTION("it has no spaces, and gets them")
+    {
+        data["other"] = std::vector<int>(3000000, 0);
+        text          = data.dump();
+        REQUIRE(text.size() < CR::MaxJsonBytes / 2);
+    }
+    SECTION("the new link is as deep as a text can be")
+    {
+        const std::string deep(size_t(CR::MaxJsonDepth) - 1, '['), end(size_t(CR::MaxJsonDepth) - 1, ']');
+        text           = data.dump(2);
+        fresh["other"] = json::parse(deep + end);
+        REQUIRE(CR::parse_json(fresh.dump()).is_object());
+    }
+    REQUIRE(CR::write_link_file(model, text));
+    REQUIRE(CR::link_state(model, journal).readable);
+    const std::string before = s.look();
+    const auto        stored = s.files(CR::LinkSources);
+    std::string       error;
+    CHECK_FALSE(CR::store_link(model, journal, fresh.dump(), objects, error));
+    CHECK(error == "This link was not stored. With it, the app could no longer read the link data of this project.");
+    const bool same = s.look() == before; // too long to print
+    CHECK(same);
+    CHECK(s.files(CR::LinkSources) == stored);
+    CHECK(CR::link_state(model, journal).readable);
+
+    // With some room it is stored, and can be read again.
+    data.erase("other");
+    fresh.erase("other");
+    REQUIRE(CR::write_link_file(model, filled(data, 10000)));
+    CHECK(CR::store_link(model, journal, fresh.dump(), objects, error));
+    const CR::LinkState state = CR::link_state(model, journal);
+    CHECK(state.readable);
+    CHECK(state.without_part.empty());
+}
+
+TEST_CASE("An update that the link data has no room for says so, and leaves the link as it was", "[recut][links][store]")
+{
+    Stored      s;
+    Model &     model  = s.p.project.model;
+    CR::Recipe &recipe = s.p.project.recipe;
+    const json  data   = json::parse(CR::read_link_file(model).value());
+    REQUIRE(CR::write_link_file(model, filled(data, 100)));
+    REQUIRE(CR::load_recipe(model, recipe) == CR::LoadStatus::Loaded);
+    s.p.links                = CR::read_link_file(model).value();
+    const std::string before = s.p.links;
+    std::vector<CR::LinkUpdate> updates;
+    for (const std::string name : { "a", "b" }) {
+        json fresh    = entry("l_" + name, name + ".stl", "m9");
+        fresh["note"] = std::string(200, 'n');
+        updates.push_back({ "l_" + name, s.write(name, block(44.)), fresh.dump() });
+    }
+    std::set<ObjectID> changed;
+    const auto         read    = [](const std::string &path) { return CR::read_source(path); };
+    const auto         results = CR::apply_links(model, recipe, s.p.links, CR::plan_links(model, recipe, s.p.links, updates, {}, read, s.aux), changed, s.aux);
+    REQUIRE(results.size() == 2);
+    for (const CR::LinkResult &r : results) {
+        CHECK(r.status == LinkStatus::Updated);
+        CHECK(std::count(r.warnings.begin(), r.warnings.end(), "This update was not noted in the project. With it, the app could no longer read the link data of this project.") == 1);
+    }
+    CHECK(changed.size() == 3);
+    const bool same_links = s.p.links == before; // too long to print
+    CHECK(same_links);
+    s.store();
+    CHECK(CR::link_state(model, recipe.journal).readable);
+    // The kept meshes are those that the links tell about.
+    CHECK(same(s.kept("l_a"), block()));
+    CHECK(same(s.kept("l_b"), block()));
+
+    // With room again, the next update is a normal one.
+    REQUIRE(CR::write_link_file(model, data.dump()));
+    s.update(47.);
+    s.check(47.);
+    CHECK(CR::link_state(model, recipe.journal).without_part.empty());
+}
+
 TEST_CASE("Link data that cannot be read is told from that of a newer version", "[recut][links][store]")
 {
     Stored                    s;
@@ -1754,7 +1858,16 @@ TEST_CASE("What a link says about a part follows it to a new volume", "[recut][l
     const CR::PartsInPlace before(model);
     other = replace_volume(*object, at, block(41.));
     CHECK(before.replaced(model));
-    CHECK(before.carry(model, p.links));
+    // Not when nobody could read it again.
+    const std::string full  = filled(data, 10);
+    std::string       tried = full;
+    bool              kept  = true;
+    CHECK_FALSE(before.carry(model, tried, &kept));
+    CHECK_FALSE(kept);
+    const bool same_text = tried == full; // too long to print
+    CHECK(same_text);
+    CHECK(before.carry(model, p.links, &kept));
+    CHECK(kept);
     REQUIRE_FALSE(other->part_guid().empty());
     CHECK(p.link(0)["bind"]["not_this"] == json::array({ guid, other->part_guid() }));
     CHECK_FALSE(before.carry(model, p.links));

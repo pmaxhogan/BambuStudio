@@ -40,13 +40,13 @@ bool                       write_link_file(Model &model, const std::optional<std
 // have its name. Nothing is decided by it here, the list is only kept: also when a new entry takes the place of the old
 // one, and when "Reload from disk" or "Replace with STL" puts a new volume without a guid in the place of such a part. Make
 // one of these before, after everything that adds or deletes other volumes, and call carry() after it. True when
-// `link_data` changed.
+// `link_data` changed. `kept`: false when it had to change and could not, see set_link().
 class PartsInPlace
 {
 public:
     explicit PartsInPlace(const Model &model);
     bool replaced(const Model &model) const; // is any other volume in one of the places?
-    bool carry(const Model &model, std::string &link_data) const;
+    bool carry(const Model &model, std::string &link_data, bool *kept = nullptr) const;
 
 private:
     struct Place { ObjectID object; size_t index; ObjectID volume; std::string guid; };
