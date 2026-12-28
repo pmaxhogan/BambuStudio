@@ -29,7 +29,8 @@ struct SameName
 // 6   it goes by the name when it is the only one left for the link, or all of them have the same mesh. With different meshes
 //     all of them are undecided: the name does not say which one it is
 //
-// Those that it returns are left out of the links. Pieces of cuts without a record still go by name. The app has the same
+// Those that it returns are left out of the links, and all others that it looks at are assigned to theirs, also a part that
+// was renamed and is known by its source file. Pieces of cuts without a record still go by name. The app has the same
 // rule, see find_entry() in RecutLinks.cpp.
 std::vector<SameName> leave_out_others(const Project &project, LinkData &links, double tolerance);
 

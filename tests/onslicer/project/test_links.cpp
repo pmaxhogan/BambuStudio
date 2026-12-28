@@ -306,6 +306,60 @@ TEST_CASE("A part without a uuid gets one when the data of its link is written",
             CHECK(read_file(saved) == before);
     }
 
+    SECTION("and so does a renamed part, by its source file")
+    {
+        const bool embedded = GENERATE(true, false);
+        INFO("embedded " << embedded);
+        const std::string project = make_project(folder, "p.3mf", { { "linked", { { "part.stl", bracket() } }, { place({ 40, 40, 5 }) } } }, { { LinkDataEntry, link_data({ make_link("l_a", "part.stl") }) } });
+        without_uuids(project);
+        {
+            const std::string was = "<metadata key=\"name\" value=\"part.stl\"/>";
+            std::string       text = Project(project).config_text();
+            const size_t      at   = text.find(was);
+            REQUIRE(at != std::string::npos);
+            text.replace(at, was.size(), "<metadata key=\"name\" value=\"renamed\"/>");
+            ZipChanges changes;
+            changes.replace[ModelSettingsEntry] = text;
+            rewrite_zip(ZipReader(project), project + ".new", changes);
+            boost::filesystem::rename(project + ".new", project);
+        }
+        const Json seen = inspect(project, {});
+        CHECK(seen["objects"][0]["parts"][0]["name"] == "renamed");
+        CHECK(seen["objects"][0]["parts"][0]["source"]["link"] == "l_a");
+        CHECK(seen["links"][0]["parts"].size() == 1);
+
+        UpdateOptions options;
+        options.policy.embed_sources = embedded;
+        options.replacements         = { { folder.stl("part.stl", bracket(48), "longer"), {} } };
+        const Json first             = update(project, options);
+        INFO(first.dump(1));
+        REQUIRE(first["status"] == "written");
+        const std::string uuid = uuids(project).at(0);
+        CHECK(uuid.size() == 36);
+        Json links = links_of(project);
+        CHECK(links["links"][0]["bind"]["guids"] == Json::array({ uuid }));
+        CHECK(links["links"][0]["applied"]["fp"].is_object());
+
+        // Another part that is called like the file is not it.
+        const std::string saved = folder.file("saved.3mf");
+        {
+            LoadedProject app(project);
+            ModelObject  *other = app.model.add_object();
+            other->name         = "other";
+            other->add_volume(TriangleMesh(bracket(36)))->name = "part.stl";
+            other->add_instance()->set_offset(Vec3d(120., 120., 5.));
+            save(app.model, saved);
+        }
+        options.replacements = { { folder.stl("part.stl", bracket(52), "longest"), {} } };
+        const Json second    = update(saved, options);
+        INFO(second.dump(1));
+        REQUIRE(second["status"] == "written");
+        CHECK(length(saved, 0) == 52);
+        CHECK(length(saved, 1) == 36);
+        const Json *left = finding(second, "same-name-not-linked");
+        CHECK((left && (*left)["guid"] == uuids(saved).at(1)));
+    }
+
     SECTION("but not without a link")
     {
         const std::string project = make_project(folder, "p.3mf", { { "o", { { "part.stl", bracket() } }, { place({ 40, 40, 5 }) } } });

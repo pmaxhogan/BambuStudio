@@ -378,6 +378,7 @@ removed data is read, so `strip` also helps with a project whose link data is da
 - `parts[].source`: `file` (the stored name, only a hint), `file_kind` (mesh, project, other, null), `stored_offset` (can be
   wrong), `computed_offset` and `computed_from` (proved with a mesh file), `link` (id or null), `cut_from`, `split_from`
   (null, or `mesh`, `by` (mesh or name), `bodies[]` from 1, `of`)
+  A renamed part that belongs to a link by its source file has the id of this link in `link`, and it is in `links[].parts[]`
 - `links[]`: `id`, `mesh_file`, `state`, `by` (hash, vertices, null), `parts[]` and `pieces[]` with `object_id` and `part`, and
   `same_name[]` (5) with the same fields: parts that have the name `mesh_file` and do not belong to the link; `undecided[]` (6), the same for
   parts of which only a person can say it. An update of the link asks about them. `left[]` (6), the same for pieces with an older shape, see `bind.left`
@@ -422,7 +423,8 @@ The size, the turn and the mirroring that a copy got on the plate do not count. 
   the call, and `applied.applied_at` and `applied.by` when they are missing.
 - A project from an older app has parts without a guid. When `update` writes the entry of a link, each whole part of that link
   gets one, in the project and in `bind.guids`, so that the next update knows it by more than its name. The output has the
-  guids from before the update: `inspect` shows the new ones. Pieces of a cut and parts without a link do not get one this way.
+  guids from before the update: `inspect` shows the new ones. A part that was renamed and still has `mesh_file` as its
+  source file is such a part, too. Pieces of a cut and parts without a link do not get one this way.
 - A project has one mesh file for each link, the one that the present shape was made from: `Auxiliaries/Onshape/src/<link id>.stl`,
   named by `applied.src_entry`. An update replaces it and removes the files in that folder that no link names. Files of parts
   without a link stay, under the name of the mesh file. `Auxiliaries/.recut/` has the solids that recorded cuts were made

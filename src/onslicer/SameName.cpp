@@ -87,13 +87,17 @@ std::vector<SameName> leave_out_others(const Project &project, LinkData &links, 
         if (!same_mesh(its, *one.its, box_of(*one.its).center() - box_of(its).center(), tolerance))
             differ.insert(n.link);
     }
+    // find() goes by the name of a part only, and a renamed one is known by its source file.
+    const auto keep = [&](const SameName &n) { links.assign(part_of(n), n.link); };
     for (size_t i = 0; i < named.size(); ++i) {
         SameName  &n     = named[i];
         const Part &part = part_of(n);
         const auto known = bound.find(n.link);
         n.bound          = known != bound.end();
-        if (has_kept_mesh[i] || (!n.bound && !links.has_known_a_part(n.link) && !differ.count(n.link)))
+        if (has_kept_mesh[i] || (!n.bound && !links.has_known_a_part(n.link) && !differ.count(n.link))) {
+            keep(n);
             continue;
+        }
         if (n.bound) {
             const indexed_triangle_set its     = to_its(project.mesh(part.mesh));
             const auto                 is_same = [&](const Part *other) {
@@ -102,8 +106,10 @@ std::vector<SameName> leave_out_others(const Project &project, LinkData &links, 
                 const indexed_triangle_set of_other = to_its(project.mesh(other->mesh));
                 return same_mesh(its, of_other, box_of(of_other).center() - box_of(its).center(), tolerance);
             };
-            if (std::any_of(known->second.begin(), known->second.end(), is_same))
+            if (std::any_of(known->second.begin(), known->second.end(), is_same)) {
+                keep(n);
                 continue;
+            }
         }
         n.undecided = !n.bound || part.uuid.empty();
         n.compared  = kept_of(n.link) || (n.bound && !known->second.empty());
