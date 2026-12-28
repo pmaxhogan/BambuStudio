@@ -4,6 +4,7 @@
 
 #include "libslic3r/onslicer/OpenedFiles.hpp"
 #include "libslic3r/onslicer/RecutReload.hpp"
+#include "libslic3r/onslicer/RecutRemember.hpp"
 #include "libslic3r/Utils.hpp"
 
 #include <boost/filesystem.hpp>
@@ -709,6 +710,30 @@ TEST_CASE("Pieces are found among selected volumes", "[reload]")
     // An edited piece still counts, so that the reload can say why it does not touch it.
     pieces[1]->volumes[0]->set_mesh(block(10.));
     CHECK(CR::find_pieces(journal, { pieces[1]->volumes[0] }).volumes.size() == 1);
+}
+
+TEST_CASE("Many pieces of many files are each measured once", "[reload]")
+{
+    constexpr int                    Files = 12;
+    Folder                           dir;
+    App                              app;
+    std::vector<const ModelVolume *> selected;
+    std::map<std::string, std::vector<const ModelVolume *>> expected;
+    for (int i = 0; i < Files; ++i) {
+        const std::string name = "part" + std::to_string(i) + ".stl";
+        for (const ModelObject *piece : app.cut(app.import(dir.write(name, block(40. + i))), 2.)) {
+            selected.push_back(piece->volumes[0]);
+            expected[name].push_back(piece->volumes[0]);
+        }
+    }
+    REQUIRE(selected.size() == 2 * Files);
+
+    const size_t          before = CR::looked_at();
+    const CR::PiecesFound found  = CR::find_pieces(app.recipe.journal, selected);
+    CHECK(CR::looked_at() - before == selected.size());
+    CHECK(found.volumes == selected);
+    CHECK(found.parts == expected);
+    CHECK(found.solids.size() == Files);
 }
 
 TEST_CASE("Cut, undo, cut again: the undone cut is not mentioned", "[reload]")

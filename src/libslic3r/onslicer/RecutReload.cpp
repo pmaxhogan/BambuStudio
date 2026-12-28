@@ -264,8 +264,11 @@ PiecesFound find_pieces(const Journal &journal, const std::vector<const ModelVol
         if (match.op < 0)
             continue;
         out.volumes.push_back(v);
-        if (const int solid = root_solid(journal, match.op, match.output); solids.insert(solid).second)
-            out.solids[journal.solids[solid].file].push_back(solid);
+        const int          solid = root_solid(journal, match.op, match.output);
+        const std::string &name  = journal.solids[solid].file;
+        out.parts[name].push_back(v);
+        if (solids.insert(solid).second)
+            out.solids[name].push_back(solid);
     }
     return out;
 }

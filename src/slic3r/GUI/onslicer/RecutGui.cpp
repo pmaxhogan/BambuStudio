@@ -653,11 +653,7 @@ static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::
     for (const auto &[name, solids] : found.solids) {
         if (name.empty())
             continue;
-        std::vector<const ModelVolume *> parts;
-        for (const ModelVolume *volume : found.volumes)
-            if (Recut::find_pieces(recipe.journal, { volume }).solids.count(name) > 0)
-                parts.push_back(volume);
-        const Recut::SourcePath found_file = find_source(plater, recipe.journal, name, solids, parts);
+        const Recut::SourcePath found_file = find_source(plater, recipe.journal, name, solids, found.parts.at(name));
         const std::string &     path       = found_file.path;
         if (path.empty())
             return true;
