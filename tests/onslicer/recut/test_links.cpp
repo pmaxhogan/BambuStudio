@@ -323,7 +323,7 @@ TEST_CASE("Questions of an update", "[recut][links]")
             const auto r = p.run({ large });
             CHECK(r[0].status == LinkStatus::Refused);
             CHECK(r[0].code == CR::CutNotRecorded);
-            CHECK(r[0].message.find("outside Onslicer") != std::string::npos);
+            CHECK(r[0].message.find(": The project has no record of this cut. Save and close the project, and update it under \"Projects\" in the Onshape tab.") != std::string::npos);
             CHECK(p.volume() == volume);
         }
     }
@@ -2119,8 +2119,7 @@ TEST_CASE("A linked part that was split without a record is updated", "[recut][l
         INFO(r.message);
         CHECK(r.status == LinkStatus::Refused);
         CHECK(r.code == CR::SplitNotRecorded);
-        CHECK(r.message.find("c.stl_2") == 0);
-        CHECK(r.message.find("Reload from disk") != std::string::npos);
+        CHECK(r.message.find("c.stl_2: The project has no record of how this part was split. It is not a part of the old c.stl that this project keeps. Right-click it, choose \"Reload from disk\", and pick the file as it was when the part was split. Then update it again.") == 0);
         CHECK(s.state() == before);
     }
     SECTION("the project does not keep the old mesh")
@@ -2133,6 +2132,15 @@ TEST_CASE("A linked part that was split without a record is updated", "[recut][l
             CHECK(r.status == LinkStatus::Refused);
         CHECK(r.code == CR::SplitNotRecorded);
         CHECK(s.state() == before);
+
+        // Split since the project was opened: "Reload from disk" cannot take such a part yet.
+        for (ModelVolume *part : s.parts)
+            part->source = ModelVolume::Source();
+        const CR::LinkResult now = s.update(SplitElsewhere::three(24.), (s.folder / "none").string());
+        INFO(now.message);
+        CHECK(now.code == CR::SplitNotRecorded);
+        const bool open_again = now.message.find(", and it does not keep the old c.stl. Save and close the project, open it again, right-click the part, choose \"Reload from disk\", and pick the file as it was when the part was split. Then update it again.") != std::string::npos;
+        CHECK(open_again);
     }
 }
 
@@ -2234,7 +2242,7 @@ TEST_CASE("The mesh from before the change is used when the project keeps none",
         INFO(r.message);
         CHECK(r.status == LinkStatus::Refused);
         CHECK(r.code == CR::SplitNotRecorded);
-        CHECK(r.message.find("this project does not keep the old c.stl") != std::string::npos);
+        CHECK(r.message.find(": The project has no record of how this part was split, and it does not keep the old c.stl. Right-click the part, choose \"Reload from disk\", and pick the file as it was when the part was split. Then update it again.") != std::string::npos);
         CHECK(s.state() == before);
     }
     SECTION("the mesh in the project counts more")
@@ -2435,6 +2443,7 @@ TEST_CASE("Parts with other names next to a split without a record", "[recut][li
         INFO(r.message);
         CHECK(r.status == LinkStatus::Refused);
         CHECK(r.code == CR::CutNotRecorded);
+        CHECK(r.message.find(": The project has no record of this cut. Save and close the project, and update it under \"Projects\" in the Onshape tab.") != std::string::npos);
         CHECK(s.state() == before);
     }
 }
