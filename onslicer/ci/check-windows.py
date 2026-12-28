@@ -52,7 +52,8 @@ PLACES = {  # (file, function, call): how it gets there
 }
 HELPER = ("the update helper is a program of its own, without an event loop, another window or a second thread: no code of the fork runs while "
           "this window is open")
-NEW_VIEW = ("no other work runs in there. On Windows a new web view only keeps the name of the handler (webview_edge.cpp:904 and :469 of wxWidgets), and "
+WX = "988b1d16"  # the source of wxWidgets in which the next reason was read. A test compares it with the one that is built.
+NEW_VIEW = (f"no other work runs in there. On Windows a new web view only keeps the name of the handler (wxWidgets {WX}, webview_edge.cpp:904 and :469), and "
             "on macOS and Linux upstream adds the handler in an event of its own")
 DECIDED = {  # (file, function, call): the guards it may stand in, and why. For a call in WAITS: why it needs no window_loop()
     ("PartActions.cpp", "add_parts", "undo"): (("all_or_nothing",), "the way back after a change that went wrong: what fails here has to be told as a "
