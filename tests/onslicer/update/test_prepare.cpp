@@ -588,8 +588,10 @@ TEST_CASE("The kept version is refused only when its file names another build", 
         SECTION("cut short in the number") { write_file(helper, "onslicer-updater 1.2.3 build 1"); }
         SECTION("an empty file") { write_file(helper, ""); }
         SECTION("no file") { fs::remove(helper); }
+        SECTION("a folder") { fs::remove(helper); fs::create_directory(helper); }
+        SECTION("too large for a helper") { file(line("12")); fs::resize_file(helper, (64 << 20) + 1); }
         CHECK_FALSE(is_another_build(*plan, reason));
-        CHECK(reason == "its file does not say it");
+        CHECK(reason == "it cannot be read from its file");
     }
 }
 
@@ -609,6 +611,10 @@ TEST_CASE("The build is found in the file of the real helper", "[update][prepare
     ++plan.build;
     CHECK(is_another_build(plan, reason));
     CHECK(reason == "it is build " + std::to_string(ONSLICER_TEST_HELPER_BUILD));
+    // The same for an unpacked package.
+    CHECK(has_build(plan.fresh, ONSLICER_TEST_HELPER_BUILD, error));
+    CHECK_FALSE(has_build(plan.fresh, ONSLICER_TEST_HELPER_BUILD + 1, error));
+    CHECK(error == "the package does not contain build " + std::to_string(ONSLICER_TEST_HELPER_BUILD + 1));
 }
 
 TEST_CASE("A removal of the whole folder begins with the texts that name the versions", "[update][prepare]")

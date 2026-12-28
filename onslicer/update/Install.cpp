@@ -370,38 +370,13 @@ bool starts(const fs::path &app, std::string &error)
     return false;
 }
 
-bool has_build(const fs::path &app, int build, std::string &error)
-{
-    const NoErrorWindows quiet;
-    ChildProcess         helper;
-    if (!helper.start({ path_to_utf8(helper_in(app)), "--is-build", std::to_string(build) }, error, path_to_utf8(app.parent_path()), true))
-        return false;
-    if (helper.wait(60.).value_or(-1) == 0)
-        return true;
-    helper.kill();
-    error = "the package does not contain build " + std::to_string(build);
-    return false;
-}
-
-bool copy_helper(const fs::path &from, const fs::path &to, std::string &error)
-{
-    std::error_code ec;
-    fs::remove(to, ec); // a new file, not another program in the old one
-    std::ifstream in(from, std::ios::binary);
-    std::ofstream out(to, std::ios::binary | std::ios::trunc);
-    out << in.rdbuf();
-    out.close();
-    if (in && out) fs::permissions(to, fs::perms::owner_all, ec);
-    if (in && out && !ec) return true;
-    error = "the update helper could not be copied";
-    return false;
-}
-
 // The build in the file of a helper: "onslicer-updater <version> build <number>" and the end of the line, see helper.cpp.
 // Nothing when the file does not say it, or says two different ones.
 static std::optional<int> build_in_file(const fs::path &helper)
 {
     const std::string name = "onslicer-updater ", word = " build ";
+    std::error_code   ec;
+    if (!fs::is_regular_file(helper, ec) || fs::file_size(helper, ec) > (64 << 20) || ec) return std::nullopt; // not the helper
     std::ifstream     in(helper, std::ios::binary);
     std::stringstream all;
     all << in.rdbuf();
@@ -420,11 +395,32 @@ static std::optional<int> build_in_file(const fs::path &helper)
     return found;
 }
 
+bool has_build(const fs::path &app, int build, std::string &error)
+{
+    if (build_in_file(helper_in(app)) == build) return true;
+    error = "the package does not contain build " + std::to_string(build);
+    return false;
+}
+
+bool copy_helper(const fs::path &from, const fs::path &to, std::string &error)
+{
+    std::error_code ec;
+    fs::remove(to, ec); // a new file, not another program in the old one
+    std::ifstream in(from, std::ios::binary);
+    std::ofstream out(to, std::ios::binary | std::ios::trunc);
+    out << in.rdbuf();
+    out.close();
+    if (in && out) fs::permissions(to, fs::perms::owner_all, ec);
+    if (in && out && !ec) return true;
+    error = "the update helper could not be copied";
+    return false;
+}
+
 bool is_another_build(const SwapPlan &kept, std::string &reason)
 {
     std::optional<int> build;
     guarded("reading the build of the kept version", [&] { build = build_in_file(helper_in(kept.fresh)); });
-    reason = !build ? "its file does not say it" : *build != kept.build ? "it is build " + std::to_string(*build) : std::string();
+    reason = !build ? "it cannot be read from its file" : *build != kept.build ? "it is build " + std::to_string(*build) : std::string();
     return build && *build != kept.build;
 }
 
