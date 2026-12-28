@@ -33,7 +33,7 @@ indexed_triangle_set all_of(const std::vector<indexed_triangle_set> &bodies)
 
 enum class How { Parts, Objects, PartsAndCut, OnlySmall };
 
-std::string make_split_project(const Folder &folder, How how, const std::string &file_key = File, const indexed_triangle_set &mesh = all_of({ tall(), flat(), small() }))
+std::string make_split_project(const Folder &folder, How how, const std::string &file_key = File, const indexed_triangle_set &mesh = all_of({ tall(), flat(), small() }), const std::string &paint = {})
 {
     const TempFolder scratch;
     set_temporary_dir(scratch.path());
@@ -58,6 +58,8 @@ std::string make_split_project(const Folder &folder, How how, const std::string 
         while (project.model.objects.size() > 1)
             project.model.delete_object(size_t(0));
     REQUIRE(Recut::save_recipe(project.model, project.recipe).ok);
+    if (!paint.empty())
+        project.model.objects.front()->volumes.front()->seam_facets.set_triangle_from_string(0, paint);
     return save(project.model, folder.file("p.3mf"));
 }
 
@@ -117,6 +119,28 @@ TEST_CASE("Each part of a split gets its own body", "[onslicer][split]")
     CHECK(same_box(after[2], before[2]));
     CHECK(update(project, by_guid(project, stl))["status"] == "unchanged");
     CHECK(inspect(project, {})["cut_record"]["readable"] == true);
+}
+
+TEST_CASE("Paint on a part of a split follows the policy, and is refused deeper than 64 levels", "[onslicer][split]")
+{
+    const Folder      folder;
+    const size_t      levels  = GENERATE(as<size_t>(), 64, 65);
+    const bool        keep    = GENERATE(true, false);
+    const std::string project = make_split_project(folder, How::Parts, File, all_of({ tall(), flat(), small() }), std::string(levels + 1, '4') + std::string(levels, '1')), hash = sha256(read_file(project));
+    UpdateOptions     options = by_guid(project, folder.stl(File, all_of({ tall(24.), flat(), small() })));
+    options.policy.apply("paint", keep ? "keep" : "drop");
+    INFO(levels << (keep ? " keep" : " drop"));
+    if (keep && levels > 64) {
+        CHECK_THROWS_WITH(update(project, options), Catch::Contains("the paint of ") && Catch::Contains("is split too deeply"));
+        CHECK(sha256(read_file(project)) == hash);
+        return;
+    }
+    const Json result = update(project, options);
+    INFO(result.dump(1));
+    CHECK(result["status"] == "written");
+    CHECK(finding(result, keep ? "paint-moved" : "paint-dropped"));
+    CHECK(boxes(project)[0].size().z() == Approx(24.));
+    CHECK(LoadedProject(project).model.objects.front()->volumes.front()->seam_facets.empty() == !keep);
 }
 
 TEST_CASE("A part that was split and then cut follows, too", "[onslicer][split]")
