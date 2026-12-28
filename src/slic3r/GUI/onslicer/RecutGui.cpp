@@ -710,7 +710,7 @@ static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::
             if (!reading)
                 return true;
             if (!Recut::use_reading(recipe, plan, *reading)) {
-                show_error(&plater, _L("The parts could not be reloaded. Nothing was changed."));
+                show_error(&plater, _L("The parts could not be reloaded."));
                 return true;
             }
             break;
@@ -758,7 +758,7 @@ static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::
     wxBusyCursor      wait;
     ensure_id(recipe.journal);
     if (!apply(plater, recipe, plan, options, step)) {
-        show_error(&plater, _L("The parts could not be reloaded. Nothing was changed."));
+        show_error(&plater, _L("The parts could not be reloaded."));
         return true;
     }
     remember();
