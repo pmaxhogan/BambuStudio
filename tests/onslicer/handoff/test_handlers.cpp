@@ -321,13 +321,17 @@ TEST_CASE("The files of an update that was tried are not removed right after it"
     size_t            at      = 0;
     for (const char *step : { "if (is_in_use(state, error)) return std::nullopt;", "for (; was_just_tried(state); ", "settle_update(", "clear_next(state)", "prepare_state_folder(state, error)",
                               // The build is known before anything is started, and the mark is there before.
-                              "!has_build(*fresh, release.build, error))", "if (!write_line(next / TRIED, ", "fs::remove(next / TRIED, ec);", "starts(*fresh, error)", "fs::last_write_time(next / TRIED, " }) {
+                              "!has_build(*fresh, release.build, error))", "if (!mark_tried(state)) {", "starts(*fresh, error)", "fs::last_write_time(next / TRIED, " }) {
         INFO(step);
         const size_t found = prepare.find(step, at);
         REQUIRE(found != std::string::npos);
         CHECK(places(prepare, step).size() == 1);
         at = found;
     }
+    // Written, and its time can be read. Else it is removed and nothing is started.
+    const std::string mark = body(read(INSTALL), "static bool mark_tried(");
+    CHECK(mark.find("    done = done && !ec && was_just_tried(state);\n    if (!done) fs::remove(tried, ec);\n    return done;") != std::string::npos);
+    CHECK(prepare.find("        if (!mark_tried(state)) {\n            error = \"the disk cannot be written\";\n            return std::nullopt;") != std::string::npos);
 }
 
 // "The app is unchanged", "Nothing was changed", "You still have build ..."

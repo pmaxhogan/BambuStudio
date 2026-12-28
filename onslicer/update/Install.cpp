@@ -445,6 +445,18 @@ bool was_just_tried(const fs::path &state)
     return !ec;
 }
 
+// Before the first start. False when the file would not hold the clean-up: then nothing may be started.
+static bool mark_tried(const fs::path &state)
+{
+    std::error_code ec;
+    const fs::path  tried = next_in(state) / TRIED;
+    bool            done  = write_line(tried, "a program in this folder was started");
+    if (done) fs::last_write_time(tried, fs::file_time_type::clock::now(), ec); // a server can have another clock
+    done = done && !ec && was_just_tried(state);
+    if (!done) fs::remove(tried, ec);
+    return done;
+}
+
 bool clear_next(const fs::path &state)
 {
     if (!is_ours(state)) return false;
@@ -609,8 +621,7 @@ std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release,
         fs::remove(package, ec);
         if (!fresh || !has_build(*fresh, release.build, error))
             return std::nullopt;
-        if (!write_line(next / TRIED, "a program in this folder was started")) {
-            fs::remove(next / TRIED, ec); // nothing was started
+        if (!mark_tried(state)) {
             error = "the disk cannot be written";
             return std::nullopt;
         }
