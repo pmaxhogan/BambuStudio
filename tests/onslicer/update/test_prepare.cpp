@@ -67,6 +67,8 @@ TEST_CASE("The sign of life for the helper is written again when it did not work
     bool           said = false;
     CHECK(report_started(app, 7, &said).empty());
     CHECK(said); // nobody waits
+    CHECK(report_started({}, 7, &said).empty());
+    CHECK_FALSE(said); // not known where
     REQUIRE(prepare_state_folder(state, error));
     fs::create_directory(state / STARTED_FILE); // in the way
     CHECK(report_started(app, 7, &said).empty());
@@ -245,4 +247,21 @@ TEST_CASE("Without a version from before, an update that is not used leaves noth
     plan.fresh     = state / "next" / "new" / "App";
     SECTION("used") { CHECK(use_update(plan, error)); CHECK(plan.fresh == state / "new" / "App"); }
     SECTION("not used") { drop_update(app, state); CHECK_FALSE(fs::exists(state)); }
+}
+
+TEST_CASE("The sign of life at the end of the app leaves the reason of a failed update for the next start", "[update][prepare]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", state = state_folder(app);
+    std::string    error;
+    CHECK_FALSE(tell_helper({}, 7));
+    CHECK(tell_helper(app, 7));
+    CHECK_FALSE(fs::exists(state));
+    REQUIRE(prepare_state_folder(state, error));
+    CHECK(tell_helper(app, 7));
+    CHECK(read_file(state / STARTED_FILE) == "7\n");
+    write_file(state / RESULT_FILE, "failed: a reason\n");
+    CHECK(tell_helper(app, 7));
+    CHECK(report_started(app, 7) == "a reason");
+    CHECK(report_started(app, 7).empty());
 }

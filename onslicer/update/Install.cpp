@@ -521,23 +521,37 @@ bool leave_to_helper(const SwapPlan &plan, const std::function<std::string()> &s
     return false;
 }
 
+static std::string first_line(const fs::path &file)
+{
+    std::string   line;
+    std::ifstream in(file);
+    std::getline(in, line);
+    return line;
+}
+
+bool tell_helper(const fs::path &installed, int own_build)
+{
+    if (installed.empty()) return false; // where it is waiting is not known
+    const fs::path  state = state_folder(installed);
+    std::error_code ec;
+    if (!fs::is_regular_file(state / OWNER_FILE, ec) || !other_owner(installed).empty() || !first_line(state / RESULT_FILE).empty())
+        return true; // nobody waits
+    return write_line(state / STARTED_FILE, std::to_string(own_build));
+}
+
 std::string report_started(const fs::path &installed, int own_build, bool *said)
 {
-    if (said) *said = true;
+    if (said) *said = false;
     const fs::path  state = state_folder(installed);
     std::error_code ec;
     if (!installed.empty()) drop_note(installed);
+    const bool told = tell_helper(installed, own_build);
+    if (said) *said = told;
     if (installed.empty() || !fs::is_regular_file(state / OWNER_FILE, ec) || !other_owner(installed).empty())
         return {};
-    std::string   result;
-    std::ifstream in(state / RESULT_FILE);
-    std::getline(in, result);
-    in.close();
-    if (result.empty()) { // the helper is waiting
-        const bool written = write_line(state / STARTED_FILE, std::to_string(own_build));
-        if (said) *said = written;
+    const std::string result = first_line(state / RESULT_FILE);
+    if (result.empty())
         return {};
-    }
     const std::string failed = "failed: ";
     // Taken, so that it is told once.
     fs::remove(state / RESULT_FILE, ec);

@@ -151,7 +151,7 @@ public:
         guarded("the end of the session", [this] {
             m_timer.Stop();
             // Quit before the first check, for example in the setup wizard: a version that quits in good order works.
-            if (!m_said && !m_plan) report_started(m_started ? m_installed : installed_app(this_program()), build_number());
+            if (!m_said && !m_plan) tell_helper(m_started ? m_installed : installed_app(this_program()), build_number());
             if (m_started && !m_lasted) session_ended(m_installed, build_number());
         });
         guarded("the end of the update check", [this] { if (m_thread.joinable()) m_thread.join(); });
@@ -247,10 +247,12 @@ private:
     // written, the next timer event tries again.
     std::string say_started()
     {
-        bool              said   = false;
+        bool said = false;
+        if (m_installed.empty()) m_installed = installed_app(this_program());
         const std::string failed = report_started(m_installed, build_number(), &said);
-        m_said                   = said;
-        if (!said) BOOST_LOG_TRIVIAL(warning) << "onslicer: the update helper could not be told that this version has started";
+        m_said                   = said || build_number() == 0; // a build for development has no helper
+        if (!m_said && !m_not_said) BOOST_LOG_TRIVIAL(warning) << "onslicer: the update helper could not be told that this version has started";
+        m_not_said = !m_said;
         return failed;
     }
 
@@ -467,7 +469,7 @@ private:
     std::thread             m_thread;
     std::atomic<bool>       m_exiting{ false };
     std::atomic<bool>       m_lost_result{ false };
-    bool                    m_started{ false }, m_said{ false }, m_checking{ false }, m_by_user{ false }, m_busy{ false }, m_lasted{ false }, m_not_counted{ false };
+    bool                    m_started{ false }, m_said{ false }, m_not_said{ false }, m_checking{ false }, m_by_user{ false }, m_busy{ false }, m_lasted{ false }, m_not_counted{ false };
     std::time_t             m_start{ 0 }, m_last_check{ 0 };
     std::filesystem::path   m_installed;
     std::optional<Release>  m_offer;
