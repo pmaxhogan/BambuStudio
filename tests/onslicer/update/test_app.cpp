@@ -20,13 +20,15 @@
 
 using namespace Slic3r::Onslicer;
 
-// False when the file did not come in this time.
+// False when the file did not come in this time, and when its folder is gone: then the test is over, and nobody writes it.
 static bool wait_for(const std::string &file, double seconds)
 {
-    const auto      end = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
-    std::error_code ec;
-    while (!std::filesystem::exists(path_from_utf8(file), ec)) {
+    const auto                  end  = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
+    const std::filesystem::path path = path_from_utf8(file);
+    std::error_code             ec;
+    while (!std::filesystem::exists(path, ec)) {
         if (std::chrono::steady_clock::now() >= end) return false;
+        if (!std::filesystem::exists(path.parent_path(), ec) && !ec) return false; // with an error nobody knows
         sleep_seconds(0.02);
     }
     return true;

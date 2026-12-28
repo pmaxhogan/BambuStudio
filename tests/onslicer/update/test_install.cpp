@@ -93,7 +93,10 @@ TEST_CASE("A folder for updates that somebody holds is emptied, used again, and 
     write_file(state / "previous.txt", "1 0 2");
 #ifdef _WIN32
     // Somebody has it as working folder. It holds the folder before its own first line, which writes the file.
-    ChildProcess   holder;
+    struct Holder : ChildProcess
+    {
+        ~Holder() { kill(); wait(5.); } // also after a check that failed: else the folder could not be removed
+    } holder;
     const fs::path runs = temp.path / "runs";
     REQUIRE(holder.start({ ONSLICER_TEST_APP, "--runs", path_to_utf8(runs) }, error, path_to_utf8(state)));
     REQUIRE(comes_true([&] { return fs::exists(runs); }));
@@ -494,7 +497,9 @@ TEST_CASE("After another copy took the version that a renamed copy kept, the ren
         const std::optional<SwapPlan> back = prepare_way_back(other, 11, error);
         INFO(error);
         REQUIRE(back);
-        REQUIRE(comes_true([&] { return swap_folders(other, back->fresh, error, 1.); }, HELD_SECONDS)); // run_swap() makes the call again, too
+        const bool done = swap_when_free(other, back->fresh, error);
+        INFO(error);
+        REQUIRE(done);
         REQUIRE(read_file(kept / "who") == "the other copy"); // no longer build 10
         for (int i = 0; i < 4; ++i) CHECK(session_started(renamed, 12) == 0);
         CHECK_FALSE(plan_to_go_back(renamed, 12));

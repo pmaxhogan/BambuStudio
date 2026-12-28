@@ -122,7 +122,9 @@ struct Apps
         return fs::exists(mark);
     }
     // Has each program that left a mark ended, so that whoever started it can ask for its code? This does not take the code
-    // away. On macOS a program is not in the list of processes any more a moment before that.
+    // away. On macOS a program is not in the list of processes any more a moment before that. Only for programs that the test
+    // itself has started, also by run_swap() in the test: elsewhere than on Windows any other one counts as ended, even while
+    // it runs. So not for a version that the helper has started.
     bool all_have_ended() const
     {
         for (const fs::directory_entry &mark : fs::directory_iterator(marks_in(temp.path))) {
@@ -289,8 +291,9 @@ TEST_CASE("Two folders change places, or nothing changes", "[update][swap]")
         write_file(temp.path / "App" / "who", "old");
         write_file(temp.path / "state" / "new" / "Other name" / "who", "new");
         const fs::path fresh = temp.path / "state" / "new" / "Other name";
-        // Its own first rename has one try, and run_swap() makes the call again.
-        REQUIRE(comes_true([&] { return swap_folders(temp.path / "App", fresh, error, 1., rename); }, rename ? 0. : HELD_SECONDS));
+        const bool done = rename ? swap_folders(temp.path / "App", fresh, error, 1., rename) : swap_when_free(temp.path / "App", fresh, error);
+        INFO(error);
+        REQUIRE(done);
         CHECK(read_file(temp.path / "App" / "who") == "new");
         CHECK(read_file(fresh / "who") == "old");
         CHECK(files_in(fresh.parent_path()) == 1);
@@ -807,13 +810,14 @@ TEST_CASE("The old version was opened again and says that it is up: the new one 
     write_file(apps.quit, "now\n");
     REQUIRE(apps.starts("new argument\n") == "new argument\n");
     CHECK_FALSE(fs::exists(apps.state / STARTED_FILE)); // the first one does not count for the new version
+    CHECK_FALSE(fs::exists(apps.state / RESULT_FILE));  // before the next line, which would take it away
     report_started(apps.app, 1);
     CHECK(fs::exists(apps.state / STARTED_FILE));
-    CHECK_FALSE(fs::exists(apps.state / RESULT_FILE));
     write_file(apps.go, "now\n");
     CHECK(helper.wait(30.) == 1);
     CHECK(apps.installed() == "old");
     CHECK(apps.result().rfind("failed: ", 0) == 0);
+    CHECK(apps.result().find("ended with code 3 before") != std::string::npos); // 9 when it gave up waiting for the test
     CHECK(apps.starts("new argument\nold argument\n") == "new argument\nold argument\n");
 }
 
@@ -895,6 +899,7 @@ TEST_CASE("A slow new version is left alone while it runs", "[update][swap][help
     write_file(apps.go, "now\n");
     CHECK(helper.wait(30.) == 1); // it ended without a word
     CHECK(apps.installed() == "old");
+    CHECK(apps.result().find("ended with code 0 before") != std::string::npos); // 9 when it gave up waiting for the test
     CHECK(apps.starts("new argument\nold argument\n") == "new argument\nold argument\n");
 }
 
@@ -1028,7 +1033,9 @@ TEST_CASE("Something unexpected at any step of the exchange leaves an app in its
         Trouble trouble{ at, on };
         apps.plan.pid          = ended;
         apps.plan.way_back     = way_back;
-        apps.plan.lock_timeout = plain ? 0. : HELD_SECONDS; // without a rename of the test only run_swap() can try again
+        // Without a rename of the test only run_swap() itself can try again, and no line in the log says so. That is enough
+        // here: with `plain` the same code runs with one try, and there a line says when a rename was refused.
+        apps.plan.lock_timeout = plain ? 0. : HELD_SECONDS;
         apps.step              = [&] { trouble.step(apps); };
         if (plain)
             apps.plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) {

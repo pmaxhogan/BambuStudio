@@ -8,6 +8,7 @@
 #include "onslicer/process/Process.hpp"
 #include "onslicer/update/Update.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -68,24 +69,47 @@ const double HELD_SECONDS = 0.;
 inline bool  is_held(const std::error_code &) { return false; }
 #endif
 
+// Counts the tries that were refused, and at the end writes one line about them to the log. A script looks for its beginning
+// and for the number of programs. That is the largest number at any of these tries: programs that ran from this folder.
+struct RefusedRenames
+{
+    std::chrono::steady_clock::time_point begin{ std::chrono::steady_clock::now() };
+    int                                   times{ 0 };
+    size_t                                programs{ 0 };
+    std::string                           folder, why;
+
+    RefusedRenames() = default;
+    RefusedRenames(const RefusedRenames &) = delete;
+    void add(const std::filesystem::path &from, const std::string &reason)
+    {
+        ++times;
+        folder   = Slic3r::Onslicer::path_to_utf8(from);
+        why      = reason;
+        programs = std::max(programs, Slic3r::Onslicer::processes_in(folder).size());
+    }
+    ~RefusedRenames()
+    {
+        if (times == 0) return;
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - begin).count();
+        std::cerr << "A rename was refused " << times << " times in " << double(ms) / 1000 << " s, programs running from the folder: " << programs
+                  << ", folder: " << folder << ", reason: " << why << std::endl;
+    }
+};
+
 // One rename for the test, however many tries it takes. Any other error is handed on at once. Not for folders that the test
-// itself holds. When one try was not enough, the log has a line that begins with "A rename was refused ".
+// itself holds, and not in a case about a folder that is held.
+// What this can hide on Windows: the exchange moves the folder of a version that it has started and that still runs, and
+// that version ends within these seconds. Then only the line in the log shows it. "A slow new version is left alone while
+// it runs" is the case about that, and it does not use this.
 inline void rename_when_free(const std::filesystem::path &from, const std::filesystem::path &to, std::error_code &ec)
 {
-    const auto  begin   = std::chrono::steady_clock::now();
-    int         refused = 0;
-    std::string why;
-    const bool  over    = comes_true([&] {
+    RefusedRenames refused;
+    const bool     over = comes_true([&] {
         std::filesystem::rename(from, to, ec);
         if (!is_held(ec)) return true;
-        ++refused;
-        why = ec.message();
+        refused.add(from, ec.message());
         return false;
     }, HELD_SECONDS);
-    if (refused > 0) {
-        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - begin).count();
-        std::cerr << "A rename was refused " << refused << " times in " << double(ms) / 1000 << " s: " << why << std::endl;
-    }
     if (!over)
         FAIL_CHECK("for " << HELD_SECONDS << " seconds this could not be moved, " << Slic3r::Onslicer::path_to_utf8(from) << ", " << ec.message());
 }
@@ -96,6 +120,21 @@ inline void rename_when_free(const std::filesystem::path &from, const std::files
     rename_when_free(from, to, ec);
     INFO(Slic3r::Onslicer::path_to_utf8(from) << ", " << ec.message());
     REQUIRE_FALSE(ec);
+}
+
+// swap_folders() with its own renames. Its first one has one try, and run_swap() makes the call again. So does this, but only
+// after a rename that was refused: `error` begins with "moving " then.
+inline bool swap_when_free(const std::filesystem::path &installed, const std::filesystem::path &fresh, std::string &error)
+{
+    RefusedRenames refused;
+    bool           done = false;
+    comes_true([&] {
+        done = Slic3r::Onslicer::swap_folders(installed, fresh, error, 1.);
+        if (done || error.rfind("moving ", 0) != 0) return true;
+        refused.add(error.rfind("moving the other app", 0) == 0 ? fresh : installed, error);
+        return false;
+    }, HELD_SECONDS);
+    return done;
 }
 
 inline std::string random_text(size_t size)
