@@ -193,7 +193,8 @@ bool swap_folders(const fs::path &installed, const fs::path &fresh, std::string 
             }
         }
 #endif
-        if (!write_note(installed, kind == Exchange::Update ? aside : fresh, kind == Exchange::Undo ? NEWER : FROM_BEFORE) && facts) facts->noted = false;
+        const bool noted = write_note(installed, kind == Exchange::Update ? aside : fresh, kind == Exchange::Undo ? NEWER : FROM_BEFORE);
+        if (facts) facts->noted = noted;
         if (facts) facts->moved = true;
         rename(installed, aside, ec);
         if (ec) {

@@ -24,7 +24,7 @@ enum class Exchange
 
 struct ExchangeFacts
 {
-    bool noted{true};  // false: the text could not be written
+    bool noted{true};  // false: the text could not be written, also not at the last try
     bool moved{false}; // the installed version was moved away, or that was tried. Not set when macOS does it in one step.
 };
 

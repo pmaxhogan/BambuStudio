@@ -440,6 +440,30 @@ TEST_CASE("The text beside the app cannot be written: the update goes on, and th
     CHECK(log.find(line, log.find(line) + 1) == std::string::npos);
 }
 
+TEST_CASE("The text beside the app is written at the second try: nothing about it in the log", "[update][swap]")
+{
+    Apps apps("");
+    apps.make(apps.fresh, "new", apps.up(2));
+    fs::create_directories(apps.note);
+    int  calls       = 0;
+    apps.plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
+        if (++calls == 1) { // the app is locked, and then the place of the text gets free
+            fs::remove(apps.note);
+            ec = std::make_error_code(std::errc::permission_denied);
+        } else {
+            if (calls == 2) CHECK(fs::is_regular_file(apps.note));
+            fs::rename(from, to, ec);
+        }
+    };
+    apps.plan.pid = apps.quitting("0.1");
+    CHECK(run_swap(apps.plan));
+    CHECK(calls == 4);
+    CHECK(apps.installed() == "new");
+    const std::string log = read_file(apps.state / LOG_FILE);
+    INFO(log);
+    CHECK(log.find("the text beside the app") == std::string::npos);
+}
+
 TEST_CASE("After a step back that does not work, message and text name the newer version", "[update][swap][locked]")
 {
     Apps         apps("exit|3\n");
