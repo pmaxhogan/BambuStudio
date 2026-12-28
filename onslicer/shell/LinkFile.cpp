@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <optional>
 #include <set>
 
 #include <boost/algorithm/string/predicate.hpp>
@@ -145,13 +146,13 @@ Dropped drop_replaced_links(const boost::filesystem::path &link_file, std::vecto
             text = entry.dump(-1, ' ', false, json::error_handler_t::replace);
     }
     links = std::move(kept);
-    const std::string text = data.dump(2, ' ', false, json::error_handler_t::replace) + "\n";
-    // When it is too long, nobody could read it again, and undo does not replace a file that it cannot read.
-    if (text.size() > Slic3r::Recut::MaxJsonBytes) {
-        plain_log("the link data was not written: " + std::to_string(text.size()) + " bytes, and the limit is " + std::to_string(Slic3r::Recut::MaxJsonBytes));
+    // When it is too long also without spaces, nobody could read it again, and undo does not replace a file that it cannot read.
+    const std::optional<std::string> text = Slic3r::Recut::json_file_text(data);
+    if (!text) {
+        plain_log("the link data was not written: it would have more than " + std::to_string(Slic3r::Recut::MaxJsonBytes) + " bytes");
         return Dropped::TooLong;
     }
-    if (!write_whole_file(link_file, text))
+    if (!write_whole_file(link_file, *text))
         return Dropped::Failed;
     new_entries = std::move(entries);
     return Dropped::Done;

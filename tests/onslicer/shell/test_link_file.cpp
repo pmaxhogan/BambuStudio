@@ -3,6 +3,7 @@
 #include <boost/filesystem.hpp>
 #include <boost/nowide/fstream.hpp>
 
+#include <algorithm>
 #include <functional>
 #include <iterator>
 #include <string>
@@ -216,19 +217,19 @@ TEST_CASE("Link data that would get too long to be read is not written", "[linkf
         boost::nowide::ifstream stream(file.string(), std::ios::binary);
         return std::string(std::istreambuf_iterator<char>(stream), {});
     };
-    // Another program may write it without spaces and line ends. Here each number gets its own line and is 5 times as long.
-    const auto data = [](size_t numbers) {
-        return R"({"schema":"onslicer.link/1","links":[{"id":"l_gone","request_key":"k1","bind":{"not_this":["g1"]}},{"id":"l_other","new":[1)" + [&] {
-            std::string out;
-            for (size_t i = 1; i < numbers; ++i)
-                out += ",1";
-            return out;
-        }() + "]}]}";
+    // Another program may write it without spaces and line ends. With them each number gets a line of its own.
+    const auto data = [](size_t numbers, const std::string &number) {
+        std::string out = R"({"schema":"onslicer.link/1","links":[{"id":"l_gone","request_key":"k1","bind":{"not_this":["g1"]}},{"id":"l_other","new":[)" + number;
+        for (size_t i = 1; i < numbers; ++i)
+            out += "," + number;
+        return out + "]}]}";
     };
     const auto        no_part = [](const std::string &) { return false; };
     const std::string again   = R"({"id":"l_new","request_key":"k1"})";
-    const std::string fits = data(1000), grows = data(1700000);
-    REQUIRE(grows.size() < Slic3r::Recut::MaxJsonBytes / 4);
+    // 1e9 is written as 1000000000.0, so this gets too long also without spaces.
+    const std::string fits = data(1000, "1"), without_spaces = data(1700000, "1"), grows = data(1700000, "1e9");
+    REQUIRE(without_spaces.size() < Slic3r::Recut::MaxJsonBytes / 4);
+    REQUIRE(grows.size() < Slic3r::Recut::MaxJsonBytes / 2);
 
     std::vector<std::string> entries{ again };
     write(grows);
@@ -238,13 +239,24 @@ TEST_CASE("Link data that would get too long to be read is not written", "[linkf
     std::string log;
     std::getline(boost::nowide::ifstream((folder / "log" / "onslicer-app.log").string()), log, '\0');
     open_plain_log(fs::temp_directory_path() / "onslicer-log-end"); // so that this folder can go on Windows too
-    CHECK_THAT(log, Catch::Contains("the link data was not written: ") && Catch::Contains(" bytes, and the limit is 16777216"));
+    CHECK_THAT(log, Catch::Contains("the link data was not written: it would have more than 16777216 bytes"));
     CHECK(entries == std::vector<std::string>{ again });
 
     write(fits);
     CHECK((drop_replaced_links(file, entries, no_part) == Dropped::Done));
     CHECK(nlohmann::json::parse(read())["links"].size() == 1);
     CHECK(entries != std::vector<std::string>{ again }); // it took over what the old link knew
+    CHECK(std::count(entries.front().begin(), entries.front().end(), '\n') == 0);
+    const std::string with_spaces = read();
+    CHECK(std::count(with_spaces.begin(), with_spaces.end(), '\n') > 1000);
+
+    write(without_spaces);
+    entries = { again };
+    CHECK((drop_replaced_links(file, entries, no_part) == Dropped::Done));
+    const std::string short_text = read();
+    CHECK(std::count(short_text.begin(), short_text.end(), '\n') == 1);
+    CHECK(short_text.size() < without_spaces.size());
+    CHECK((Slic3r::Recut::parse_json(short_text)["links"][0]["new"].size() == 1700000));
 
     SECTION("one byte decides")
     {
@@ -260,9 +272,11 @@ TEST_CASE("Link data that would get too long to be read is not written", "[linkf
         CHECK((drop_replaced_links(file, entries, no_part) == Dropped::Done));
         CHECK(fs::file_size(file) == Slic3r::Recut::MaxJsonBytes);
         CHECK((Slic3r::Recut::parse_json(read()).is_object()));
+        CHECK(read().find("\n  ") != std::string::npos);
         write(padded(most + 1));
-        CHECK((drop_replaced_links(file, entries, no_part) == Dropped::TooLong));
-        CHECK((read() == padded(most + 1)));
+        CHECK((drop_replaced_links(file, entries, no_part) == Dropped::Done));
+        CHECK(fs::file_size(file) < Slic3r::Recut::MaxJsonBytes); // the spaces are gone
+        CHECK((Slic3r::Recut::parse_json(read()).is_object()));
     }
     fs::remove_all(folder);
 }
