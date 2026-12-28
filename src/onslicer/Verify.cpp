@@ -13,7 +13,6 @@
 #include <boost/algorithm/string.hpp>
 
 #include <algorithm>
-#include <cstdlib>
 
 using namespace Slic3r;
 
@@ -131,32 +130,31 @@ static size_t checked_size(const ZipReader &project, size_t index, unsigned long
     return size;
 }
 
-// The first line, from 1, with a brim ear that lacks some of its values. An ear has 5 of them, or 4 without a version in the
-// first line, and there is one space between two values.
-static size_t broken_ear(const std::string &text)
+// An ear has 4 values in version 0 and 5 in version 1. Without a version in the first line it is version 0. There is one space
+// between two values.
+static std::string ears_problem(const std::string &text)
 {
     static const std::string Version = "brim_points_format_version=";
     size_t                   columns = 4, number = 0;
-    for (size_t begin = 0; begin < text.size(); ++number) {
+    for (size_t begin = 0; begin < text.size();) {
         const size_t      end  = std::min(text.find('\n', begin), text.size());
         const std::string line = text.substr(begin, end - begin);
         begin                  = end + 1;
-        if (number == 0 && line.find(Version) != std::string::npos) {
-            const long version = std::strtol(line.c_str() + Version.size(), nullptr, 10);
-            if (version != 0 && version != 1)
-                return 0; // another form
-            columns = version == 1 ? 5 : 4;
+        if (++number == 1 && line.find(Version) != std::string::npos) {
+            if (line != Version + "0" && line != Version + "1")
+                return "has brim ears of a version other than 0 or 1";
+            columns = line.back() == '1' ? 5 : 4;
         } else if (const size_t bar = line.rfind('|'); bar != std::string::npos && size_t(std::count(line.begin() + long(bar), line.end(), ' ') + 1) % columns != 0)
-            return number + 1;
+            return "has a brim ear without all of its values in line " + std::to_string(number);
     }
-    return 0;
+    return {};
 }
 
 static void check_text(const ZipReader &project, size_t index, Kind kind, const std::string &text)
 {
     if (kind == Kind::Ears) {
-        if (const size_t line = broken_ear(text); line > 0)
-            refuse(project, index, "has a brim ear without all of its values in line " + std::to_string(line));
+        if (const std::string problem = ears_problem(text); !problem.empty())
+            refuse(project, index, problem);
         return;
     }
     if (kind == Kind::Skipped || kind == Kind::Other)

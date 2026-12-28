@@ -684,6 +684,35 @@ TEST_CASE("Brim ears without all of their values are refused", "[onslicer][strip
     }
 }
 
+TEST_CASE("Brim ears of a version that the tool does not know are refused", "[onslicer][strip][cli]")
+{
+    const Folder      folder;
+    const std::string key = "brim_points_format_version=", ear = "1.0 2.0 -5.0 5.0 0", four = "1.0 2.0 -5.0 5.0", mesh = std::string(ONSLICER_SAMPLE_DIR) + "/bracket.stl";
+    const std::string part = folder.stl("part.stl", block({ 0, 0, 0 }, { 40, 30, 20 })), what = "has brim ears of a version other than 0 or 1: Metadata/brim_ear_points.txt";
+    const auto        project = [&](const std::string &ears) { return changed_project(folder, "p.3mf", { { "Metadata/brim_ear_points.txt", ears } }); };
+    for (const std::string &version : { "2", "10", "-1", "", "x", "1x", " 1", "01" }) {
+        const std::string path = project(key + version + "\nobject_id=1|" + ear + " " + ear + " " + ear + " " + ear + "\n"), hash = sha256(read_file(path));
+        INFO("version \"" << version << "\"");
+        CHECK_THROWS_WITH(check_limits(ZipReader(path)), Catch::Contains(what));
+        const auto refused = [&](const std::vector<std::string> &args) {
+            const Run result = run(args, folder);
+            CHECK(result.code == 1);
+            CHECK(result.json.value("error", "").find(what) != std::string::npos);
+            return result.code == 1;
+        };
+        // The other calls only when this one is refused.
+        REQUIRE(refused({ "update", path, "--add", mesh, "--dry-run" }));
+        refused({ "update", path, "--mesh", part });
+        refused({ "strip", path });
+        refused({ "create", folder.file("new.3mf"), "--template", path, "--mesh", mesh });
+        CHECK(sha256(read_file(path)) == hash);
+    }
+    for (const std::string &ears : { key + "0\nobject_id=1|" + four, key + "1\nobject_id=1|" + ear, key + "1", "object_id=1|" + four }) {
+        INFO(ears);
+        CHECK_NOTHROW(check_limits(ZipReader(project(ears))));
+    }
+}
+
 TEST_CASE("Entries that are easily overlooked have the limits, too", "[onslicer][strip][cli]")
 {
     const Folder      folder;

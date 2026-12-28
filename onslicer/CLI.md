@@ -477,7 +477,8 @@ The size, the turn and the mirroring that a copy got on the plate do not count. 
   - XML and JSON have to be valid UTF-8 without a zero byte. One wrong byte is enough to refuse a project, also with `strip`. An
     XML declaration has to be at the start and cannot name another encoding, and XML cannot have a DOCTYPE. The other text files
     below `Metadata/`, such as `layer_heights_profile.txt`, only have the limit for their length. In `brim_ear_points.txt` each
-    ear needs all of its values, too: 5, or 4 in the old form.
+    ear needs all of its values, too: 5 in version 1, and 4 in version 0 or without a version. Another version is refused. Each
+    line with a `|` is looked at, also one that is about no object of the project.
   - Text in a `.config` or `.json` that starts with another ASCII character than `<`, `{` or `[` is not looked into. Only its
     length is limited. One that starts with `{` or `[` cannot close more of them than it opens. `model_settings.config` is
     always XML.
