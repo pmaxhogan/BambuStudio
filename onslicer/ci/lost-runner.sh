@@ -23,7 +23,7 @@ set -euo pipefail
 
 # One try per hour, so about 48 hours. GitHub allows 50 re-runs of a run.
 MAX_ATTEMPTS=48
-MAX_ATTEMPTS_OTHER=6 # other branches than onslicer and Dependabot's
+MAX_ATTEMPTS_OTHER=6 # other branches than onslicer, merge-staging and Dependabot's
 WAIT_MINUTES=55
 # What a newer run replaces: the one of the same branch, but tests by hand do not replace a
 # full build (their titles are set in the workflows). The sync: per target, also in the title.
@@ -80,7 +80,7 @@ is_newest() {
 BOOKKEEPING='^(Waiting for a runner\\?|Tracking issue|Mirror master)'
 real_failures() { cmd_failed "$1" "$2" | jq -r --arg skip "$BOOKKEEPING" 'select(.name | test($skip) | not) | .name'; }
 
-cap_for() { if [[ $1 == onslicer || $1 == dependabot/* ]]; then echo "$MAX_ATTEMPTS"; else echo "$MAX_ATTEMPTS_OTHER"; fi; }
+cap_for() { if [[ $1 == onslicer || $1 == merge-staging || $1 == dependabot/* ]]; then echo "$MAX_ATTEMPTS"; else echo "$MAX_ATTEMPTS_OTHER"; fi; }
 
 cmd_state() {
   local run=$1 attempt=$2 lost facts branch since cap

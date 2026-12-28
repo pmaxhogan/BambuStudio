@@ -1171,6 +1171,24 @@ class Retry(Case):
         self.run_script("lost-runner.sh", "retry")
         self.assertEqual(self.reruns(), ["10"])
 
+    def test_how_often(self):
+        for branch, most in {"onslicer": 48, "merge-staging": 48, "dependabot/npm/a": 48, "merge-staging-wip": 6, "fork-shell": 6}.items():
+            self.state["branches"][branch] = "a"
+            for attempt, again in (most - 1, 1), (most, 0):
+                with self.subTest(branch=branch, attempt=attempt):
+                    self.state["calls"] = []
+                    self.state["runs"] = [self.run_of(10, "a", branch=branch, attempt=attempt)]
+                    self.assertEqual(self.run_script("lost-runner.sh", "retry"), 0, self.output)
+                    self.assertEqual(self.reruns(), ["10"] * again, self.output)
+                    self.assertEqual(self.run_script("lost-runner.sh", "quiet", "10", str(attempt)), 0, self.output)
+                    self.assertEqual((len(self.called("workflow", "run")), len(self.called("run", "cancel"))), (again, again), self.output)
+
+    def test_merge_staging_only_for_its_newest_commit(self):
+        self.state["branches"]["merge-staging"] = "b"
+        self.state["runs"] = [self.run_of(10, "a", branch="merge-staging")]
+        self.assertEqual(self.run_script("lost-runner.sh", "retry"), 0, self.output)
+        self.assertEqual(self.reruns(), [])
+
     def test_a_real_failure_is_left_alone(self):
         self.state["jobs"]["10"].append(job(WINDOWS, "failure", number=2))
         self.state["runs"][0]["conclusion"] = "failure"
