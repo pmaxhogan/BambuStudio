@@ -51,8 +51,7 @@ struct Fixture
         EngineConfig config;
         config.command       = { ONSLICER_STUB_ENGINE, mode };
         config.log_file      = log;
-        config.poll          = milliseconds(20);
-        config.start_timeout = milliseconds(5000);
+        config.poll          = milliseconds(20); // start_timeout stays the one of the app: the host goes on as soon as the engine says something
         config.log           = [this](const std::string &stage) {
             std::lock_guard<std::mutex> lock(mutex);
             stages.push_back(stage);
