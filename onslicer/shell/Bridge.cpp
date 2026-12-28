@@ -236,7 +236,7 @@ public:
     bool binary(binary_t &) override { return true; }
     bool string(string_t &value) override
     {
-        if (m_depth != 1 || !m_is_id)
+        if (!m_is_id)
             return true;
         id = value;
         return false; // enough
@@ -256,7 +256,7 @@ private:
     }
 
     size_t m_depth = 0;
-    bool   m_is_id = false;
+    bool   m_is_id = false; // only for a key at the top; each value that is a list or an object clears it
 };
 
 } // namespace
