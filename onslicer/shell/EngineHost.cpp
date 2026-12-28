@@ -213,7 +213,8 @@ bool EngineHost::run_once(std::string &problem, bool &was_stable)
     auto child = ChildProcess::start(m_config.command, m_config.log_file, problem);
     if (!child)
         return wait_stop(milliseconds(0));
-    child->on_stage = m_config.log;
+    child->on_stage  = m_config.log;
+    child->kill_wait = m_config.kill_wait;
 
     EngineStatus status;
     status.token        = random_token();

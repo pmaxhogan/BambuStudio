@@ -24,6 +24,7 @@ struct EngineConfig
     boost::filesystem::path   log_file;
     std::chrono::milliseconds start_timeout{ 15000 };
     std::chrono::milliseconds stop_grace{ 1500 };
+    std::chrono::milliseconds kill_wait{ 2000 }; // see ChildProcess
     // A program that ends closes its output a moment before. When it is gone within this time, it counts as one that stopped.
     // Counted in waits of 10 ms, not by the clock: when the computer stalls, the program gets as many looks as always.
     std::chrono::milliseconds end_wait{ 200 };

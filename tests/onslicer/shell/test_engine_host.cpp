@@ -136,6 +136,7 @@ TEST_CASE("Tokens are long and differ", "[engine]")
 TEST_CASE("The app keeps its own times for an engine that ends", "[engine]")
 {
     CHECK(EngineConfig().end_wait == milliseconds(200));
+    CHECK(EngineConfig().kill_wait == milliseconds(2000));
 }
 
 TEST_CASE("The engine starts, answers and stops", "[engine]")
@@ -377,6 +378,7 @@ TEST_CASE("An engine that will not leave is killed", "[engine]")
     Fixture      fixture;
     EngineConfig config = fixture.config("ignore-eof");
     config.stop_grace   = milliseconds(200);
+    config.kill_wait    = std::chrono::seconds(20); // stop() returns as soon as the engine is gone
     EngineHost host(config, fixture.callback());
     host.start();
     const EngineStatus running = fixture.wait(EngineStatus::Running);
@@ -406,6 +408,7 @@ TEST_CASE("The log names each stage of stopping", "[engine]")
     std::vector<std::string> lines;
     EngineConfig             config = fixture.config(stubborn ? "ignore-eof" : "serve");
     config.stop_grace = stubborn ? milliseconds(200) : milliseconds(20000); // the other one leaves by itself, as soon as it can
+    config.kill_wait  = std::chrono::seconds(20);
     config.log = [&](const std::string &text) {
         std::lock_guard<std::mutex> lock(mutex);
         lines.push_back(text);
