@@ -266,16 +266,21 @@ TEST_CASE("The engine is told the open project and asked for newer parts", "[eng
     SECTION("at once")
     {
         config.poll = std::chrono::hours(1); // what is not told at once is not told in this test
-        EngineHost host(config, fixture.callback(), on_count);
-        host.start();
-        fixture.wait(EngineStatus::Running);
-        std::this_thread::sleep_for(milliseconds(100));
-        // When the engine takes longer than a second to answer, the host asks again at the next poll. So the project changes up to four times.
+        // When a request takes longer than a second, the host makes it again only at the next poll. So up to four attempts, each with a
+        // new host and with one change of the project: a second change would also bring out what the host had left lying.
         bool told = false;
-        for (int i = 0; i < 4 && !told; ++i) {
-            host.set_project(path, i % 2 == 1, true, {});
+        for (int attempt = 1; attempt <= 4 && !told; ++attempt) {
+            if (attempt > 1)
+                WARN("The count did not come within 5 seconds. Once more with a new host.");
+            forget();
+            EngineHost host(config, fixture.callback(), on_count);
+            host.start();
+            fixture.wait(EngineStatus::Running, attempt);
+            std::this_thread::sleep_for(milliseconds(100));
+            host.set_project(path, false, true, {});
             told = comes(1, std::chrono::seconds(5)).has_value();
         }
+        INFO("Counts from the last host: " << counted() << ". None: it did not ask, or got no answer. One: it asked before the engine knew the project.");
         CHECK(told);
     }
     SECTION("an engine that does not know these messages keeps running")
