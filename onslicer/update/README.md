@@ -22,8 +22,15 @@ Nothing is exchanged, and the next start says why, when
   each other's versions away. The message says what to do: use the other copy two times for two minutes, or move this one;
 - the package has another build in it than the manifest says, no complete list of its files, or a link that leads out.
 
-If other programs keep the folders locked so that neither version can be put in its place, a message names the folder
-where the old version is.
+If other programs keep the folders locked so that the version that the user should have cannot be put in its place, the
+helper tries to show a message that says where that version is and what to do. Before that it tries to write the same
+words into a text file beside the app's place, from which the path can be copied. That file stays until an app in that
+place has come up.
+
+If something unexpected happens in the helper itself before the new version is up, it tries to have one of the two
+versions in the app's place. Where that does not work, or where the one in the place does not start, it tries to show
+the message and to write the text file. A version that still runs then and ends later without having come up is not
+noticed: nobody hears of that one. The helper starts nothing: the user opens the app.
 
 The key `check` in the section `update` of `onslicer/settings.json` in the settings folder turns the check off:
 `"update": { "check": false }`. Then there is no request to GitHub, except after a click on Help > Check for Update.
@@ -66,6 +73,8 @@ changes anything of a printer. `onslicer-updater --version` prints its version a
   being put back, it is the one without `.old`. If that one does not start and the newer one returns, the text names the
   newer one. The text is written before the first rename and removed after the last, or
   by the next start of the app. The same goes for a macOS disk that is not APFS.
+- On a Windows disk that has no attribute for hidden files, the folder `.onslicer-update` is visible, although the message
+  and the text file call it hidden. The path to paste that they name works either way.
 - A version that starts but hangs is left alone. When it ends without having come up, the old one returns.
 - A version that comes up once and later always ends before its main window cannot offer the way back. The old version is
   then still in `.onslicer-update/new`.

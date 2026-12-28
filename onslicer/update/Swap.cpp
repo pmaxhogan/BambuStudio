@@ -1,28 +1,21 @@
 #include "Swap.hpp"
 
+#include "../process/DiskFile.hpp"
 #include "../process/Process.hpp"
 #include "FileList.hpp"
 
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <exception>
 #include <fstream>
-#include <memory>
+#include <iterator>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <io.h>
-#else
-#include <fcntl.h>
-#include <unistd.h>
+#ifdef __APPLE__
+#include <stdio.h> // renamex_np()
 #endif
 
 namespace Slic3r { namespace Onslicer {
@@ -102,57 +95,57 @@ template<class Action> bool quietly(Action &&action) noexcept
     }
 }
 
-bool to_disk(int file)
+// What the user can do, for the message and for the text file. `occupied`: an app is in the place.
+std::string way_out(const fs::path &installed, const fs::path &folder, const std::string &which, bool occupied)
 {
-#ifdef _WIN32
-    return _commit(file) == 0;
+    const auto        quoted = [](const fs::path &path) { return "\"" + path_to_utf8(path) + "\""; };
+    const std::string place  = quoted(installed.parent_path());
+    int               number = 0;
+    const auto        step   = [&] { return std::to_string(++number) + ". "; };
+    std::string       text   = which + " is this folder:\n\n" + path_to_utf8(folder) + "\n\nTo bring it back:\n";
+    if (occupied) text += step() + "Move " + quoted(installed.filename()) + " out of the folder " + place + ", for example to the desktop.\n";
+    text += step() + "Move the folder from above into the folder " + place + ".\n";
+    if (folder.filename() != installed.filename()) text += step() + "Rename it to " + quoted(installed.filename()) + ".\n";
+    text += "\nThe folder from above is inside a hidden one. ";
+#if defined(_WIN32)
+    text += "To see it, paste this path into the address bar of the Explorer:";
+#elif defined(__APPLE__)
+    text += "To see it, choose Go > Go to Folder in the Finder and paste this path:";
 #else
-#ifdef __APPLE__
-    if (fcntl(file, F_FULLFSYNC) == 0) return true; // fsync() may leave it in the disk's own memory. Not every disk format has this.
+    text += "To see it, open this path in the file manager:";
 #endif
-    return fsync(file) == 0;
-#endif
+    return text + "\n\n" + path_to_utf8(folder.parent_path()) + "\n\nIf a step is refused, another program may be using these folders: close it, or restart the computer, and try again.";
 }
 
-// Puts `file` in the place of `old`, if there is one, in one step. True when that is on the disk.
-bool replace_on_disk(const fs::path &file, const fs::path &old)
+bool write_beside(const fs::path &installed, const std::string &text)
 {
-#ifdef _WIN32
-    return MoveFileExW(file.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
-#else
-    if (std::rename(file.c_str(), old.c_str()) != 0) return false;
-    const int  folder = open(old.parent_path().c_str(), O_RDONLY);
-    const bool done   = folder >= 0 && to_disk(folder);
-    if (folder >= 0) close(folder);
-    return done;
-#endif
+    // A text that is there stays as it is until the new one is complete.
+    const fs::path note    = note_of(installed);
+    Written        written = replace_file(note, new_note_of(installed), text, true);
+    if (written == Written::No && !is_there(note)) {
+        // It cannot take its place in one step. Where there is none, a text in two steps is better than none.
+        written = write_and_flush(note, text, true);
+        std::error_code ec;
+        if (written == Written::No) fs::remove(note, ec); // there may be a part of it
+    }
+    return written == Written::OnDisk;
+}
+
+bool note_has(const fs::path &installed, const std::string &text)
+{
+    std::error_code ec;
+    if (!fs::is_regular_file(note_of(installed), ec)) return false;
+    std::ifstream in(note_of(installed));
+    return std::string(std::istreambuf_iterator<char>(in), {}).find(text) != std::string::npos;
 }
 
 } // namespace
 
 bool write_note(const fs::path &installed, const fs::path &folder, const std::string &which)
 {
-    const std::string name = "\"" + path_to_utf8(installed.filename()) + "\"";
-    const std::string text = "An update of " + name + " was interrupted, so the app is not here. It is not lost. " + which + " is this folder:\n\n" + path_to_utf8(folder) +
-                             "\n\nMove that folder here and rename it to " + name + ". Then the app is back, and you can delete this text.\n" +
-                             "The folder .onslicer-update is hidden. Paste its path into the file manager to open it.\n";
-    // A text that is there stays as it is until the new one is complete.
-    const fs::path part    = new_note_of(installed);
-    bool           written = false;
-    {
-#ifdef _WIN32
-        std::unique_ptr<FILE, int (*)(FILE *)> file(_wfopen(part.c_str(), L"w"), std::fclose);
-        const int                              number = file ? _fileno(file.get()) : -1;
-#else
-        std::unique_ptr<FILE, int (*)(FILE *)> file(std::fopen(part.c_str(), "w"), std::fclose);
-        const int                              number = file ? fileno(file.get()) : -1;
-#endif
-        written = file && std::fwrite(text.data(), 1, text.size(), file.get()) == text.size() && std::fflush(file.get()) == 0 && to_disk(number);
-    }
-    if (written && replace_on_disk(part, note_of(installed))) return true;
-    std::error_code ec;
-    fs::remove(part, ec);
-    return false;
+    // It is written while the app is still here, and the computer may also stop before that changes.
+    return write_beside(installed, "If \"" + path_to_utf8(installed.filename()) + "\" is not in this folder: an update of it was interrupted. It is not lost. " +
+                                       way_out(installed, folder, which, false) + "\n\nWhen the app is back, you can delete this text.\n");
 }
 
 void drop_note(const fs::path &installed)
@@ -261,30 +254,50 @@ bool run_swap(const SwapPlan &plan)
         facts     = {};
         done_last = within(plan.lock_timeout, 0.5, [&] { return swap_folders(plan.installed, plan.fresh, error, std::min(plan.lock_timeout, 10.), plan.rename, kind, &facts); });
         step();
-        if (!facts.noted) log("the text beside the app could not be written");
+        if (!facts.noted) log("the text beside the app may not be on the disk");
         return done_last;
     };
     // The version that the user should have is not where it belongs, and only the user can change that now.
-    bool told = false;
-    auto tell = [&](const std::string &what, const std::string &which, const fs::path &wanted) {
-        const std::string text = what + " " + which + " is in this folder:\n\n" + path_to_utf8(wanted) + "\n\nIts place is:\n\n" + path_to_utf8(plan.installed) +
-                                 "\n\nClose other programs that use these folders and move it there, or restart the computer first. (" + error + ")";
-        quietly([&] { write_log(text); });
-        told = plan.tell && plan.tell(text); // not before it was shown
+    bool told      = false;
+    bool keep_note = false; // the user needs the text beside the app, also after the message: its path can be copied
+    auto tell      = [&](const std::string &what, const std::string &which, const fs::path &wanted) {
+        const std::string steps = way_out(plan.installed, wanted, which, is_there(plan.installed)), why = "\n\n(" + error + ")";
+        std::string       also;
+        quietly([&] { write_log(what + " " + steps + why); });
+        // First the text, because showing the message may end in an exception or never.
+        quietly([&] { write_beside(plan.installed, what + " " + steps + why + "\n"); });
+        keep_note = is_there(note_of(plan.installed));
+        quietly([&] {
+            if (note_has(plan.installed, steps))
+                also = "\n\nThese steps are also in the text file \"" + path_to_utf8(note_of(plan.installed).filename()) + "\" in the folder \"" + path_to_utf8(plan.installed.parent_path()) + "\".";
+        });
+        told = plan.tell && plan.tell(what + " " + steps + also + why); // not before it was shown
         if (!told) quietly([&] { write_log("the message was not shown"); });
         step();
     };
     auto tell_not_restored = [&] {
-        tell(plan.way_back ? "The version from before does not start, and the newer one could not be put back." : "The new version does not start, and the old one could not be put back.",
+        tell(plan.way_back ? "The version from before does not start, and the newer one was not put back." : "The new version does not start, and the old one was not put back.",
              plan.way_back ? NEWER : FROM_BEFORE, is_there(plan.fresh) ? plan.fresh : aside_of(plan.fresh));
     };
-    bool       up             = false; // the version that was started
-    bool       not_up         = false; // it ended without that
-    const bool note_was_there = is_there(note_of(plan.installed));
+    ChildProcess   app;              // the version that is started after the exchange
+    bool           launched = false;
+    bool           up       = false; // it has said so
+    bool           not_up   = false; // it ended without that
+    const bool     note_was_there = is_there(note_of(plan.installed));
+    const fs::path started        = plan.state / STARTED_FILE;
+    auto           says_up        = [&] {
+        int build = 0;
+        return bool(std::ifstream(started) >> build) && build == plan.build;
+    };
+    // From here on it is about bringing back the other version.
+    auto ended = [&] {
+        not_up    = true;
+        done_last = false;
+        facts     = {};
+    };
 
     try {
         std::error_code ec;
-        const fs::path  started = plan.state / STARTED_FILE;
         fs::remove(plan.state / RESULT_FILE, ec);
 
         log("waiting for process " + std::to_string(plan.pid));
@@ -323,16 +336,12 @@ bool run_swap(const SwapPlan &plan)
         }
         log("swapped");
 
-        auto is_up = [&] {
-            step();
-            int build = 0;
-            return bool(std::ifstream(started) >> build) && build == plan.build;
-        };
+        auto is_up = [&] { step(); return says_up(); };
         fs::remove(started, ec);
         // After a step back the version from before is the one that was started, and the newer one returns.
         const std::string started_now = plan.way_back ? "the version from before" : "the new version", other = plan.way_back ? "the newer version" : "the old version";
-        ChildProcess      app;
-        if (app.start(plan.launch, error, folder)) {
+        launched = app.start(plan.launch, error, folder);
+        if (launched) {
             while (!(up = is_up()) && !app.poll())
                 sleep_seconds(0.2);
             // It may have come up and quit between the two looks.
@@ -344,9 +353,7 @@ bool run_swap(const SwapPlan &plan)
             return finish("updated");
         }
 
-        not_up    = true;
-        done_last = false;
-        facts     = {};
+        ended();
         log(error);
         const std::string why      = error;
         const bool        restored = swap(plan.way_back ? Exchange::Undo : Exchange::Back);
@@ -362,8 +369,15 @@ bool run_swap(const SwapPlan &plan)
         quietly([&] { error = "an unexpected error"; });
     }
 
-    // Something unexpected. Each version is a complete folder at any time, so what is left to do is to have one of them in
-    // its place. No other exchange, and nothing is started.
+    // Something unexpected, perhaps before anybody looked how the version that was started is doing.
+    quietly([&] {
+        if (!launched || up || not_up) return;
+        const bool over = app.poll().has_value(); // first, because it may come up and end between the two looks
+        up              = says_up();
+        if (!up && over) ended();
+    });
+    // Each version is a complete folder at any time, so what is left to do is to have one of them in its place. No other
+    // exchange, and nothing is started.
     quietly([&] { write_log(error); });
     quietly([&] { if (!written) std::ofstream(plan.state / RESULT_FILE, std::ios::binary) << (up ? "updated" : "failed: " + error) << "\n"; });
     if (up) return true;
@@ -391,8 +405,12 @@ bool run_swap(const SwapPlan &plan)
     });
     // The one that does not start cannot tell this itself. The other one is in `fresh`, or still aside when the way back has
     // not begun. After that, what is aside is the one that does not start.
-    quietly([&] { if (not_up && !done_last && !told && (is_there(plan.fresh) || (!facts.moved && is_there(aside_of(plan.fresh))))) tell_not_restored(); });
-    quietly([&] { if (!note_was_there) drop_note(plan.installed); });
+    quietly([&] {
+        const bool not_restored = not_up && !done_last && (is_there(plan.fresh) || (!facts.moved && is_there(aside_of(plan.fresh))));
+        if (not_restored && !told) tell_not_restored();
+        else if (!not_restored && is_there(plan.installed)) keep_note = false; // what an earlier text says is over
+    });
+    quietly([&] { if (!note_was_there && !keep_note) drop_note(plan.installed); });
     return false;
 }
 

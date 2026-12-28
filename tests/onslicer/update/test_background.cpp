@@ -162,7 +162,7 @@ TEST_CASE("An update that is not started when the app quits is told at the next 
     CHECK(fs::is_empty(app));              // nothing of the app was touched
 }
 
-// The app says that it tries again after its next start.
+// Nothing is noted about them: while the folder is there, each session that lasts long enough tries again.
 TEST_CASE("Files that could not be removed are due again in the next session", "[update][background]")
 {
     TempFolder     folder;

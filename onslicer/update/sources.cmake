@@ -1,5 +1,6 @@
 # GUI-free sources of the updater. onslicer/process comes with it.
 set(ONSLICER_FILE_SOURCES
+    ${CMAKE_SOURCE_DIR}/onslicer/process/DiskFile.hpp
     ${CMAKE_SOURCE_DIR}/onslicer/update/FileList.cpp
     ${CMAKE_SOURCE_DIR}/onslicer/update/FileList.hpp
     ${CMAKE_SOURCE_DIR}/onslicer/update/Swap.cpp
