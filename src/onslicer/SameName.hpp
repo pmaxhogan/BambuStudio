@@ -2,6 +2,7 @@
 #define ONSLICER_SAME_NAME_HPP
 
 #include "LinkData.hpp"
+#include "MeshLooks.hpp"
 #include "Project.hpp"
 
 namespace Onslicer {
@@ -32,7 +33,7 @@ struct SameName
 // Those that it returns are left out of the links, and all others that it looks at are assigned to theirs, also a part that
 // was renamed and is known by its source file. Pieces of cuts without a record still go by name. The app has the same
 // rule, see find_entry() in RecutLinks.cpp.
-std::vector<SameName> leave_out_others(const Project &project, LinkData &links, double tolerance);
+std::vector<SameName> leave_out_others(const Project &project, LinkData &links, MeshLooks &looks);
 
 } // namespace Onslicer
 

@@ -4,6 +4,7 @@
 #include "app_project.hpp"
 #include "cli.hpp"
 
+#include "onslicer/Centers.hpp"
 #include "onslicer/Inspect.hpp"
 #include "onslicer/LinkData.hpp"
 #include "onslicer/SameName.hpp"
@@ -609,10 +610,11 @@ TEST_CASE("A mesh that many parts with the name of a link share is read once", "
         extra[Kept] = read_file(folder.stl("l_a.stl", bracket(link == Link::HasTheFile ? 40.f : 52.f), "kept"));
     const Project project(make_project(folder, "p.3mf", { object }, extra));
     REQUIRE(project.objects()[0].parts.size() == 201);
-    LinkData     links(project.zip().read(LinkDataEntry));
-    const size_t before = project.mesh_reads();
-    const auto   others = leave_out_others(project, links, Policy().mesh_tolerance);
-    CHECK(project.mesh_reads() - before == 2);
+    LinkData  links(project.zip().read(LinkDataEntry));
+    MeshLooks looks(project, Policy().mesh_tolerance);
+    const auto others = leave_out_others(project, links, looks);
+    CHECK(looks.counts().reads == 2);
+    CHECK(looks.counts().kept <= 10);
     // The answers are those from before: all are the linked one, or each of the 200 is another part, or nobody can tell.
     CHECK(others.size() == (!differ ? 0 : link == Link::KnowsTheFirst || link == Link::HasTheFile ? 200 : 201));
     for (const SameName &other : others)
@@ -644,9 +646,121 @@ TEST_CASE("A model that components spell in upper and lower case is one model", 
     for (const Part &part : parts)
         CHECK(part.mesh.entry == Entry);
     CHECK(project.users(parts[0].mesh) == 3);
-    LinkData links(project.zip().read(LinkDataEntry));
-    CHECK(leave_out_others(project, links, Policy().mesh_tolerance).empty());
-    CHECK(project.mesh_reads() == 1);
+    LinkData  links(project.zip().read(LinkDataEntry));
+    MeshLooks looks(project, Policy().mesh_tolerance);
+    CHECK(leave_out_others(project, links, looks).empty());
+    CHECK(looks.counts().reads == 1);
+}
+
+// All of these have the same size and as many triangles. The notch is in another place each time, for i < 100.
+indexed_triangle_set notched(int i)
+{
+    const float at = 5.f + float(i) * 0.7f;
+    return prism({ { 0, 0 }, { 80, 0 }, { 80, 20 }, { at + 3, 20 }, { at, 10 }, { 0, 20 } }, { { 0, 1, 4 }, { 1, 2, 3 }, { 1, 3, 4 }, { 0, 4, 5 } }, 0.f, 6.f);
+}
+
+TEST_CASE("One answer is kept for each mesh with the name of a link, not one for each pair", "[onslicer][links][same-name]")
+{
+    // All parts have different meshes. The link knows the first 50 of them, or none and only has a mesh file.
+    const bool knows = GENERATE(true, false), alike = GENERATE(false, true);
+    INFO("the link knows 50 parts " << knows << ", all have the same size " << alike);
+    const auto               shape = [alike](int i) { return alike ? notched(i) : bracket(20.f + float(i)); };
+    const Folder             folder;
+    FixtureObject            object{ "o", {}, { place({ 100, 100, 5 }) } };
+    std::vector<std::string> guids;
+    for (int i = 0; i < 100; ++i) {
+        object.parts.push_back({ File, shape(i) });
+        if (knows && i < 50)
+            guids.push_back("guid-o-" + std::to_string(i));
+    }
+    std::map<std::string, std::string> extra{ { LinkDataEntry, link_json(guids, !knows) } };
+    if (!knows)
+        extra[Kept] = read_file(folder.stl("l_a.stl", shape(0), "kept"));
+    const Project project(make_project(folder, "p.3mf", { object }, extra));
+    LinkData      links(project.zip().read(LinkDataEntry));
+    MeshLooks     looks(project, Policy().mesh_tolerance);
+    CHECK(leave_out_others(project, links, looks).size() == (knows ? 50 : 99));
+    // Each mesh is read once, also when each of the others has to be compared with all that the link knows.
+    CHECK(looks.counts().reads == 100);
+    CHECK(looks.counts().comparisons == (alike ? (knows ? 2500 : 100) : (knows ? 0 : 1)));
+    CHECK(looks.counts().kept <= (knows ? 100 : 200)); // one for a part and its link, one for a part and the mesh file
+}
+
+TEST_CASE("The size and the number of triangles only save comparisons", "[onslicer][links][same-name]")
+{
+    const indexed_triangle_set plain = block(Vec3f(0, 0, 0), Vec3f(20, 12, 8));
+    indexed_triangle_set       stray = plain, flat = plain, tiny = plain, moved = plain, less = plain;
+    stray.vertices.emplace_back(90.f, 0.f, 0.f); // no triangle uses it
+    flat.indices.emplace_back(0, 0, 1);          // these are no real triangles
+    flat.indices.emplace_back(1, 2, 2);
+    const int base = int(tiny.vertices.size()); // one smaller than the tolerance, at a corner
+    for (const Vec3f &by : { Vec3f(1e-4f, 0, 0), Vec3f(0, 1e-4f, 0), Vec3f(0, 0, 1e-4f) })
+        tiny.vertices.push_back(tiny.vertices[0] + by);
+    tiny.indices.emplace_back(base, base + 1, base + 2);
+    for (stl_vertex &v : moved.vertices)
+        v += Vec3f(5, 5, 5);
+    less.indices.pop_back();
+    const std::vector<indexed_triangle_set> shapes{ plain, stray, flat, tiny, moved, less, block(Vec3f(0, 0, 0), Vec3f(20, 12, 9)) };
+
+    const Folder  folder;
+    FixtureObject object{ "o", {}, { place({ 50, 50, 5 }) } };
+    for (const indexed_triangle_set &its : shapes)
+        object.parts.push_back({ File, its });
+    const Project             project(make_project(folder, "p.3mf", { object }));
+    const double              tolerance = Policy().mesh_tolerance;
+    MeshLooks                 looks(project, tolerance);
+    const std::vector<Part>  &parts = project.objects().at(0).parts;
+    REQUIRE(parts.size() == shapes.size());
+    size_t in_file = 0, alike = 0;
+    for (size_t b = 0; b < shapes.size(); ++b) {
+        SourceMesh file;
+        file.its = to_its(project.mesh(parts[b].mesh));
+        for (size_t a = 0; a < shapes.size(); ++a) {
+            INFO("part " << a << " and " << b);
+            const indexed_triangle_set its      = to_its(project.mesh(parts[a].mesh));
+            const bool                 is_there = center_in_file(its, file, {}, tolerance).has_value();
+            MeshLooks                  one(project, tolerance); // the file has the same place in memory each time
+            CHECK(one.is_in_file(parts[a].mesh, file) == is_there);
+            const bool is_same = a == b || same_mesh(its, file.its, box_of(file.its).center() - box_of(its).center(), tolerance);
+            CHECK(looks.is_like_one_of(int(b), parts[a].mesh, { parts[b].mesh }) == is_same);
+            in_file += is_there;
+            alike += is_same;
+        }
+    }
+    CHECK(in_file > shapes.size() + 5); // so not only each with itself
+    CHECK(alike > shapes.size() + 5);
+    CHECK(in_file < shapes.size() * shapes.size());
+}
+
+TEST_CASE("An update looks once at a mesh that many parts with the name of a link share", "[onslicer][links][same-name]")
+{
+    // One part has a mesh of its own, all others share another one. They are a question, or are left alone.
+    const bool knows = GENERATE(false, true), kept = GENERATE(false, true);
+    INFO("the link knows the first part " << knows << ", it has a mesh file " << kept);
+    const auto looks = [&](int others) {
+        const Folder  folder;
+        FixtureObject object{ "o", { { File, bracket(40) } }, { place({ 50, 50, 5 }) } };
+        for (int i = 0; i < others; ++i) {
+            object.parts.push_back({ File, bracket(36) });
+            object.parts.back().shares_mesh_of = i == 0 ? -1 : 1;
+        }
+        std::map<std::string, std::string> extra{ { LinkDataEntry, link_json(knows ? std::vector<std::string>{ "guid-o-0" } : std::vector<std::string>{}, kept) } };
+        if (kept)
+            extra[Kept] = read_file(folder.stl("l_a.stl", bracket(knows ? 40.f : 52.f), "kept"));
+        MeshLooks::Counts out;
+        UpdateOptions     options = longer(folder);
+        options.looks             = &out;
+        const Json result = update(make_project(folder, "p.3mf", { object }, extra), options);
+        INFO(result.dump(1));
+        CHECK(result["status"] == (knows ? "written" : "needs-decision"));
+        CHECK(std::count_if(result["findings"].begin(), result["findings"].end(), [&](const Json &f) { return f["code"] == (knows ? "same-name-not-linked" : "same-name-other-shape"); }) == others + (knows ? 0 : 1));
+        return out;
+    };
+    const MeshLooks::Counts few = looks(3), many = looks(40);
+    CHECK(few.reads > 0);
+    CHECK(many.reads == few.reads);
+    CHECK(many.comparisons == few.comparisons);
+    CHECK(many.kept == few.kept);
 }
 
 TEST_CASE("A mesh file is not for a part of another link that has its name", "[onslicer][links][same-name]")

@@ -145,7 +145,9 @@ Json inspect(const std::string &path, const InspectOptions &options)
         out["link_data"] = e.what();
     } catch (const Error &) {
     }
-    const std::vector<SameName> same_names = leave_out_others(project, links, options.mesh_tolerance);
+    MeshLooks                   looks(project, options.mesh_tolerance);
+    const std::vector<SameName> same_names = leave_out_others(project, links, looks);
+    looks.release();
     out["auxiliaries"] = Json::array();
     bool gcode         = false;
     for (const std::string &name : project.zip().names()) {

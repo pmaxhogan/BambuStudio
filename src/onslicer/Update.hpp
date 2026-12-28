@@ -1,6 +1,7 @@
 #ifndef ONSLICER_UPDATE_HPP
 #define ONSLICER_UPDATE_HPP
 
+#include "MeshLooks.hpp"
 #include "Policy.hpp"
 
 namespace Onslicer {
@@ -58,6 +59,7 @@ struct UpdateOptions
     bool                     dry_run = false;
     bool                     rewrite_unchanged = false; // write parts whose shape did not change too; for tests
     std::function<void()>    before_replace; // called when the new file is about to take the place of the old one; for tests
+    MeshLooks::Counts       *looks = nullptr; // counts what was done to tell parts apart; for tests
 };
 
 // Puts new meshes into a project. Every CAD point that did not change keeps its place on the plate, and every

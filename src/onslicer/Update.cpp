@@ -205,7 +205,7 @@ public:
             m_inherited |= m_links.adopt_source_entries(before, m_project.zip().names());
             m_inherited |= m_links.inherit_binding(before);
         }
-        for (const SameName &n : leave_out_others(m_project, m_links, m_policy.mesh_tolerance))
+        for (const SameName &n : leave_out_others(m_project, m_links, m_looks))
             m_same_names.push_back({ n });
     }
 
@@ -223,6 +223,7 @@ public:
                 find_center(change);
 
         name_others();
+        m_looks.release(); // the answers to a question make plans of their own
         note_left_pieces();
         load_additions();
 
@@ -317,6 +318,12 @@ public:
         // The status first, for people.
         Json sorted{ { "status", out["status"] }, { "level", m_refused_either_way ? "refuse" : m_findings.level() } };
         sorted.update(out);
+        if (m_options.looks) {
+            const MeshLooks::Counts counts = m_looks.counts();
+            m_options.looks->reads += counts.reads;
+            m_options.looks->comparisons += counts.comparisons;
+            m_options.looks->kept += counts.kept;
+        }
         return sorted;
     }
 
@@ -360,8 +367,10 @@ private:
         m_sources.reserve(m_options.replacements.size()); // pointers into it must stay valid
         for (const Replacement &r : m_options.old_meshes)
             m_old_sources.push_back(load_source(r.mesh_file));
-        for (const Replacement &r : m_options.replacements)
+        for (const Replacement &r : m_options.replacements) {
             m_sources.push_back(load_source(r.mesh_file));
+            m_source_of.emplace(r.mesh_file, &m_sources.back());
+        }
         decide_same_names();
         for (size_t at = 0; at < m_options.replacements.size(); ++at) {
             const Replacement &r         = m_options.replacements[at];
@@ -507,7 +516,7 @@ private:
             const auto called = m_called_links.find(n.is.link);
             if (!n.is.undecided || called == m_called_links.end())
                 continue;
-            const bool has_new_shape = center_in_file(to_its(m_project.mesh(part_of(n).mesh)), load_source(called->second), {}, m_policy.mesh_tolerance).has_value(); // by a reload in the app
+            const bool has_new_shape = m_looks.is_in_file(part_of(n).mesh, *m_source_of.at(called->second)); // by a reload in the app
             if (!has_new_shape && (!answers.count({ n.is.link, question_of(n) }) || m_outdated_names.count(n.is.link)))
                 continue;
             n.taken        = true;
@@ -548,9 +557,7 @@ private:
             added.key         = key;
             added.source_path = path;
             added.certain     = true;
-            for (size_t i = 0; i < m_sources.size() && !added.source; ++i)
-                if (m_options.replacements[i].mesh_file == path)
-                    added.source = &m_sources[i];
+            added.source      = m_source_of.at(path);
             m_changes.push_back(std::move(added));
         }
     }
@@ -571,7 +578,6 @@ private:
 
     Json same_name_json(const Named &n) const
     {
-        const auto        size   = [](const indexed_triangle_set &its) { return to_json(box_of(its).size()); };
         const Part       &part   = part_of(n);
         const std::string entry  = m_links.source_entry(n.is.link);
         const bool        stored = !entry.empty() && m_project.zip().has(entry);
@@ -581,8 +587,8 @@ private:
                      { "object_id", object(n.is.object).id },
                      { "part", n.is.part },
                      { "object_name", object(n.is.object).name },
-                     { "size_here", size(to_its(m_project.mesh(part.mesh))) },
-                     { "size_stored", stored ? size(m_project.kept_mesh(entry).its) : Json() } };
+                     { "size_here", to_json(m_looks.size_of(part.mesh)) },
+                     { "size_stored", stored ? to_json(m_looks.size_of(m_project.kept_mesh(entry))) : Json() } };
     }
 
     // Adds them to the parts in doubt, for each link of the call.
@@ -631,7 +637,7 @@ private:
             if (link == links.end() || is_updated_part({ other.object, other.part }))
                 continue;
             // Somebody has given it the new shape already, by a reload in the app.
-            if (center_in_file(to_its(m_project.mesh(object(other.object).parts[other.part].mesh)), load_source(link->second), {}, m_policy.mesh_tolerance))
+            if (m_looks.is_in_file(object(other.object).parts[other.part].mesh, *m_source_of.at(link->second)))
                 continue;
             Json ref    = part_ref(object(other.object), other.part);
             ref["guid"] = object(other.object).parts[other.part].uuid;
@@ -714,7 +720,7 @@ private:
                 if (link < 0 && !parent.empty())
                     link = m_links.find_file(parent);
                 const std::string file = file_of(link);
-                if (file.empty() || !find_bodies(to_its(m_project.mesh(part.mesh)), load_source(file), m_policy.mesh_tolerance).bodies.empty())
+                if (file.empty() || m_looks.is_body_of(part.mesh, *m_source_of.at(file)))
                     continue; // it may have the new shape, too
                 if (!is_left) {
                     m_split_why[{ o, p }] = "not-named";
@@ -2351,12 +2357,14 @@ private:
     const std::string    m_hash;
     const Project        m_project;
     const SplitParents   m_split_parents{ m_project };
+    mutable MeshLooks    m_looks{ m_project, m_policy.mesh_tolerance };
     Findings             m_findings;
     const CutRecord      m_record;
     LinkData             m_links; // of the caller, or else of the project
     bool                 m_inherited = false; // see LinkData::inherit_source_entries()
 
     std::vector<SourceMesh>      m_sources, m_old_sources;
+    std::map<std::string, const SourceMesh *> m_source_of; // by the path
     std::vector<MeshChange>      m_changes;
     struct SelectedPiece
     {

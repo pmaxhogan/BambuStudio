@@ -1,0 +1,112 @@
+#include "MeshLooks.hpp"
+
+#include "Centers.hpp"
+#include "Splits.hpp"
+
+using namespace Slic3r;
+
+namespace Onslicer {
+
+const indexed_triangle_set &MeshLooks::read(const MeshKey &mesh)
+{
+    const auto known = m_meshes.find(mesh);
+    if (known != m_meshes.end())
+        return known->second;
+    ++m_reads;
+    return m_meshes.emplace(mesh, to_its(m_project.mesh(mesh))).first->second;
+}
+
+MeshLooks::Look MeshLooks::look_at(const indexed_triangle_set &its)
+{
+    Look          out;
+    BoundingBoxf3 box;
+    for (const auto &t : its.indices) {
+        const stl_vertex &a = its.vertices[size_t(t[0])], &b = its.vertices[size_t(t[1])], &c = its.vertices[size_t(t[2])];
+        if (a == b || b == c || c == a)
+            continue;
+        ++out.real;
+        for (const stl_vertex *v : { &a, &b, &c })
+            box.merge(v->cast<double>());
+    }
+    if (out.real > 0)
+        out.real_size = box.size();
+    if (!its.vertices.empty())
+        out.size = box_of(its).size();
+    return out;
+}
+
+const MeshLooks::Look &MeshLooks::look_of(const MeshKey &mesh)
+{
+    const auto known = m_looks.find(mesh);
+    return known != m_looks.end() ? known->second : m_looks.emplace(mesh, look_at(read(mesh))).first->second;
+}
+
+const MeshLooks::Look &MeshLooks::look_of(const SourceMesh &file)
+{
+    const auto known = m_file_looks.find(&file);
+    return known != m_file_looks.end() ? known->second : m_file_looks.emplace(&file, look_at(file.its)).first->second;
+}
+
+Vec3d MeshLooks::size_of(const MeshKey &mesh) { return look_of(mesh).size; }
+Vec3d MeshLooks::size_of(const SourceMesh &file) { return look_of(file).size; }
+
+// same_mesh() needs a vertex of b within the tolerance of each vertex of a. The real triangles of b are then those of a, and a
+// real triangle of a can only be lost when its corners come to one place in b.
+bool MeshLooks::can_be_same(const Look &a, const Look &b) const
+{
+    const double play   = 2. * m_tolerance + 1e-6;
+    const auto   within = [play](const Vec3d &small, const Vec3d &large) { return (small - large).maxCoeff() <= play; };
+    return b.real <= a.real && within(a.size, b.size) && within(b.real_size, a.size);
+}
+
+bool MeshLooks::is_in_file(const MeshKey &mesh, const SourceMesh &file)
+{
+    const auto known = m_in_file.find({ mesh, &file });
+    if (known != m_in_file.end())
+        return known->second;
+    bool out = can_be_same(look_of(mesh), look_of(file));
+    if (out) {
+        ++m_comparisons;
+        out = center_in_file(read(mesh), file, {}, m_tolerance).has_value();
+    }
+    m_in_file.emplace(std::pair(mesh, &file), out);
+    return out;
+}
+
+bool MeshLooks::is_body_of(const MeshKey &mesh, const SourceMesh &file)
+{
+    const auto known = m_is_body.find({ mesh, &file });
+    if (known != m_is_body.end())
+        return known->second;
+    ++m_comparisons;
+    const bool out = !find_bodies(read(mesh), file, m_tolerance).bodies.empty();
+    m_is_body.emplace(std::pair(mesh, &file), out);
+    return out;
+}
+
+bool MeshLooks::is_like_one_of(int link, const MeshKey &mesh, const std::set<MeshKey> &others)
+{
+    if (others.count(mesh))
+        return true;
+    const auto known = m_like_others.find({ link, mesh });
+    if (known != m_like_others.end())
+        return known->second;
+    bool out = false;
+    for (const MeshKey &other : others) {
+        if (!can_be_same(look_of(mesh), look_of(other)))
+            continue;
+        ++m_comparisons;
+        const indexed_triangle_set &a = read(mesh), &b = read(other);
+        if ((out = same_mesh(a, b, box_of(b).center() - box_of(a).center(), m_tolerance)))
+            break;
+    }
+    m_like_others.emplace(std::pair(link, mesh), out);
+    return out;
+}
+
+MeshLooks::Counts MeshLooks::counts() const
+{
+    return { m_reads, m_comparisons, m_in_file.size() + m_is_body.size() + m_like_others.size() };
+}
+
+} // namespace Onslicer

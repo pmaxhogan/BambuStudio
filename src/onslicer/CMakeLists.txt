@@ -15,6 +15,8 @@ add_library(onslicer_project STATIC EXCLUDE_FROM_ALL
     Inspect.hpp
     LinkData.cpp
     LinkData.hpp
+    MeshLooks.cpp
+    MeshLooks.hpp
     NewObjects.cpp
     NewObjects.hpp
     OpenProjects.cpp
