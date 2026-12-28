@@ -227,7 +227,33 @@ bool prepare_state_folder(const fs::path &state, std::string &error)
     return true;
 }
 
-void claim_state_folder(const fs::path &installed) { std::ofstream(state_folder(installed) / APP_FILE, std::ios::binary) << path_to_utf8(installed.filename()) << "\n"; }
+static bool write_line(const fs::path &file, const std::string &line)
+{
+    std::ofstream out(file, std::ios::binary);
+    out << line << "\n";
+    out.close();
+    return bool(out);
+}
+
+static std::string first_line(const fs::path &file)
+{
+    std::string   line;
+    std::ifstream in(file, std::ios::binary);
+    std::getline(in, line);
+    return line;
+}
+
+// In one step: without a name the folder would belong to everybody.
+bool claim_state_folder(const fs::path &installed)
+{
+    const fs::path    file = state_folder(installed) / APP_FILE, next = state_folder(installed) / "app.new";
+    const std::string name = path_to_utf8(installed.filename());
+    std::error_code   ec;
+    if (first_line(file) == name) return true;
+    if (!write_line(next, name)) return false;
+    fs::rename(next, file, ec);
+    return !ec;
+}
 
 // Stopped between the two renames of swap_folders(): the app is not in its place, and both of its versions are here.
 static bool half_swapped(const fs::path &state)
@@ -428,7 +454,10 @@ std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release,
         bool            used{false};
         ~Folder() { if (!used) guarded("removing an update that did not get ready", [this] { drop_update(installed, state); }); }
     } folder{ installed, state };
-    claim_state_folder(installed);
+    if (!claim_state_folder(installed)) {
+        error = "the folder of the app cannot be written";
+        return std::nullopt;
+    }
     std::optional<SwapPlan> result = [&]() -> std::optional<SwapPlan> {
         const fs::space_info space = fs::space(state, ec);
         if (!ec && space.available < release.size * 5) { // the package, and the app unpacked
@@ -473,8 +502,10 @@ std::optional<SwapPlan> prepare_way_back(const fs::path &installed, int own_buil
     // The helper that is there belongs to the version before and may want other arguments.
     else if (error = why_not_replaceable(installed); !error.empty() || !copy_helper(helper_in(installed), plan->state / HELPER, error))
         plan.reset();
-    else
-        claim_state_folder(installed); // it may be the folder of a copy that was renamed. What is kept from now on is not.
+    else if (!claim_state_folder(installed)) { // it may be the folder of a copy that was renamed. What is kept from now on is not.
+        error = "the folder of the app cannot be written";
+        plan.reset();
+    }
     return plan;
 }
 
@@ -498,14 +529,6 @@ bool start_helper(SwapPlan plan, const std::vector<std::string> &app_arguments, 
     return ChildProcess().start(to_arguments(path_to_utf8(plan.state / HELPER), plan), error, path_to_utf8(plan.state), true);
 }
 
-static bool write_line(const fs::path &file, const std::string &line)
-{
-    std::ofstream out(file, std::ios::binary);
-    out << line << "\n";
-    out.close();
-    return bool(out);
-}
-
 bool give_up(const SwapPlan &plan, const std::string &reason) { return write_line(plan.state / RESULT_FILE, "failed: " + reason); }
 
 const char *const UPDATE_NOT_STARTED = "The update could not be started when the app quit.";
@@ -519,14 +542,6 @@ bool leave_to_helper(const SwapPlan &plan, const std::function<std::string()> &s
         if (!give_up(plan, reason)) throw std::runtime_error("the file cannot be written");
     });
     return false;
-}
-
-static std::string first_line(const fs::path &file)
-{
-    std::string   line;
-    std::ifstream in(file);
-    std::getline(in, line);
-    return line;
 }
 
 bool tell_helper(const fs::path &installed, int own_build)

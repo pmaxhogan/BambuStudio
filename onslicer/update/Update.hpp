@@ -80,8 +80,8 @@ std::filesystem::path state_folder(const std::filesystem::path &installed);
 bool prepare_state_folder(const std::filesystem::path &state, std::string &error);
 void remove_state_folder(const std::filesystem::path &state);
 // Another copy of the app next to this one has the same folder for updates. Its name in the folder is written down, and all
-// others leave the folder alone.
-void claim_state_folder(const std::filesystem::path &installed);
+// others leave the folder alone. False when that did not work: then the name is what it was.
+bool claim_state_folder(const std::filesystem::path &installed);
 // The name of the other copy that uses the folder. Empty when this copy may use it.
 std::string other_owner(const std::filesystem::path &installed);
 

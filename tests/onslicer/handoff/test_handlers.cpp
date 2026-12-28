@@ -172,11 +172,21 @@ TEST_CASE("A prepared update stays prepared until the app quits", "[handoff][han
     CHECK(places(update, "update(release);").size() == 1);
     for (const std::string gone : { "m_plan.reset(", "swap(m_plan", "exchange(m_plan", "move(m_plan", "move(*m_plan" }) CHECK(places(update, gone).empty());
     CHECK(body(update, "void quit_for_update()").find("m_plan") == std::string::npos);
+    // The clean-up after the last update would take the prepared one along.
+    CHECK(body(update, "void clean_up(std::time_t now)").find("{\n        if (m_lasted || m_plan || m_busy || now - m_start < 90) return;\n") == 0);
     CHECK(body(update, "    void finish()").find("if (m_plan && leave_to_helper(*m_plan, [this] { return start_exchange(); }))") != std::string::npos);
     const std::string ready = body(update, "wxString ready() const");
     CHECK(ready.find("m_plan && m_plan->way_back ? _L(\"The version from before is ready. The app tries to put it back when you quit.\") :") != std::string::npos);
     CHECK(ready.find("_L(\"The update is ready. The app tries to install it when you quit.\")") != std::string::npos);
     CHECK(places(update, "is ready.").size() == 2);
+}
+
+TEST_CASE("The files of the last update are gone before the next one is loaded", "[handoff][handlers]")
+{
+    const std::string update = read(UPDATE), loading = body(update, "    void update(const Release &release)");
+    CHECK(places(update, ".detach()").empty());
+    CHECK(body(update, "void remove_left_files(const std::filesystem::path &state)").find("m_removal = std::thread(") != std::string::npos);
+    CHECK(loading.find("if (m_removal.joinable()) m_removal.join();") < loading.find("return prepare_update("));
 }
 
 TEST_CASE("The loading of an update stops when the app closes", "[handoff][handlers]")

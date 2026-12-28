@@ -234,6 +234,30 @@ TEST_CASE("The version from before is replaced in the last step only", "[update]
     }
 }
 
+TEST_CASE("The name of the copy that uses the folder is changed in one step", "[update][prepare]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", other = temp.path / "App2", state = state_folder(app);
+    std::string    error;
+    fs::create_directories(app);
+    fs::create_directories(file_list_in(other).parent_path());
+    write_file(other / HELPER_PLACE, "program");
+    REQUIRE(write_file_list(other, error));
+    REQUIRE(prepare_state_folder(state, error));
+    claim_state_folder(app);
+    write_file(state / "new" / "App" / "who", "the version before");
+    REQUIRE(remember_previous(app, 1));
+    fs::rename(app, temp.path / "App3"); // so the other copy may use the folder
+    fs::create_directory(state / "app.new"); // like a full disk: the name cannot be written
+    CHECK_FALSE(prepare_way_back(other, 2, error));
+    CHECK_FALSE(error.empty());
+    CHECK(read_file(state / "app.txt") == "App\n");
+    fs::remove(state / "app.new");
+    CHECK(prepare_way_back(other, 2, error));
+    CHECK(read_file(state / "app.txt") == "App2\n");
+    CHECK(claim_state_folder(other)); // it is there already
+}
+
 TEST_CASE("Without a version from before, an update that is not used leaves nothing", "[update][prepare]")
 {
     TempFolder     temp;

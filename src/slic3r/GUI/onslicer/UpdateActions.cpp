@@ -373,10 +373,11 @@ private:
         tell_failure(failed);
     }
 
-    // On a thread of its own: it can take long. What stays is removed in the next session.
-    static void remove_left_files(const std::filesystem::path &state)
+    // On a thread of its own: it can take long. What stays is removed in the next session. The next update waits for it.
+    void remove_left_files(const std::filesystem::path &state)
     {
-        std::thread([state] { guarded("removing what an update left", [&] { remove_state_folder(state); }); }).detach();
+        if (m_removal.joinable()) m_removal.join();
+        m_removal = std::thread([state] { guarded("removing what an update left", [&] { remove_state_folder(state); }); });
     }
 
     // Guarded by itself.
@@ -452,7 +453,10 @@ private:
         bool                    stopped = false;
         guarded("the update", [&] {
             // Ends before this block is left, also when the window fails.
-            BackgroundUpdate work([&](const Progress &progress, std::string &why) { return prepare_update(release_feed(), release, m_installed, progress, why); });
+            BackgroundUpdate work([&](const Progress &progress, std::string &why) {
+                if (m_removal.joinable()) m_removal.join(); // else it would remove the new files, too
+                return prepare_update(release_feed(), release, m_installed, progress, why);
+            });
             {
                 const wxString title    = wxString::Format(_L("Update %s"), SLIC3R_APP_FULL_NAME);
                 // Making it runs waiting events, so it stands in there, too.
@@ -485,7 +489,7 @@ private:
     }
 
     wxTimer                 m_timer;
-    std::thread             m_thread;
+    std::thread             m_thread, m_removal;
     std::atomic<bool>       m_exiting{ false };
     std::atomic<bool>       m_lost_result{ false };
     bool                    m_started{ false }, m_said{ false }, m_not_said{ false }, m_checking{ false }, m_by_user{ false }, m_busy{ false }, m_lasted{ false }, m_not_counted{ false };
