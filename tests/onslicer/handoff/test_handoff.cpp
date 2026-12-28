@@ -233,6 +233,55 @@ TEST_CASE("After a failure it is known whether the other app was started", "[han
     }
 }
 
+TEST_CASE("Saving the project is the app's own step between two guarded ones", "[handoff]")
+{
+    struct FromTheApp {};
+    std::vector<std::string> steps;
+    std::vector<bool>        told;
+    const auto               tell = [&](bool started) { told.push_back(started); };
+    const auto               look = [&](bool &) { steps.push_back("look"); return true; };
+    const auto               open = [&](bool &started) { steps.push_back("open"); started = true; };
+    using Steps = std::vector<std::string>;
+
+    SECTION("saved, then opened")
+    {
+        guarded_handoff_around(look, [&] { steps.push_back("save"); return true; }, open, tell);
+        CHECK(steps == Steps{ "look", "save", "open" });
+        CHECK(told.empty());
+    }
+    SECTION("the user cancels: nothing is opened")
+    {
+        guarded_handoff_around(look, [&] { steps.push_back("save"); return false; }, open, tell);
+        CHECK(steps == Steps{ "look", "save" });
+        CHECK(told.empty());
+    }
+    SECTION("nothing to save, or no app to open it")
+    {
+        guarded_handoff_around([&](bool &) { return false; }, [&] { steps.push_back("save"); return true; }, open, tell);
+        CHECK(steps.empty());
+        CHECK(told.empty());
+    }
+    SECTION("what goes wrong while the app saves is for the app")
+    {
+        CHECK_THROWS_AS(guarded_handoff_around(look, [&]() -> bool { throw FromTheApp(); }, open, tell), FromTheApp);
+        CHECK(steps == Steps{ "look" });
+        CHECK(told.empty());
+    }
+    SECTION("our step before it fails: nothing is saved or opened")
+    {
+        guarded_handoff_around([&](bool &) -> bool { throw std::runtime_error("bad path"); }, [&] { steps.push_back("save"); return true; }, open, tell);
+        CHECK(steps.empty());
+        CHECK(told == std::vector<bool>{ false });
+    }
+    SECTION("our step after it fails")
+    {
+        const auto save = [] { return true; };
+        guarded_handoff_around(look, save, [&](bool &) { throw std::runtime_error("bad path"); }, tell);
+        guarded_handoff_around(look, save, [&](bool &started) { started = true; throw 1; }, tell);
+        CHECK(told == std::vector<bool>{ false, true });
+    }
+}
+
 TEST_CASE("Project names become file names", "[handoff]")
 {
     CHECK(file_name_for("Bracket", ".gcode.3mf") == "Bracket.gcode.3mf");

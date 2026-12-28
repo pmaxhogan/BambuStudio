@@ -24,8 +24,10 @@
 
 #include <wx/sizer.h>
 #include <wx/utils.h>
+#include <wx/weakref.h>
 
 #include <ctime>
+#include <functional>
 
 namespace Slic3r { namespace GUI { namespace Onslicer {
 
@@ -47,12 +49,36 @@ std::optional<std::string> installed(Target target) { return find_target(this_co
 
 wxString name_of(Target target) { return from_u8(display_name(target)); }
 
-void show_message(wxWindow *parent, const wxString &text, long style) { MessageDialog(parent, text, SLIC3R_APP_FULL_NAME, style | wxOK).ShowModal(); }
-
-// For the outermost place of each handler. What goes wrong in `work` is logged, and the user reads text().
-template<class Work, class Text> void handled(wxWindow *parent, const char *what, Work &&work, Text &&text)
+void show_message(wxWindow *parent, const wxString &text, long style)
 {
-    guarded(what, std::forward<Work>(work), [&](const std::string &) { if (!wxGetApp().is_closing()) show_message(parent, text(), wxICON_WARNING); });
+    MessageDialog dialog(parent, text, SLIC3R_APP_FULL_NAME, style | wxOK);
+    window_loop([&] { return dialog.ShowModal(); });
+}
+
+// After the handler that has a problem has returned: a menu or a list is closed by then. `parent` may be gone too.
+void tell_later(wxWindow *parent, const wxString &text)
+{
+    if (wxGetApp().is_closing()) return;
+    wxGetApp().CallAfter([window = wxWeakRef<wxWindow>(parent), text] {
+        guarded("a message of the hand-off", [&] { if (!wxGetApp().is_closing()) show_message(window ? window.get() : wxGetApp().mainframe, text, wxICON_WARNING); });
+    });
+}
+
+// Writes the choice, and runs changed() after that. False when it was not saved. The user hears what did not work.
+bool save_target(wxWindow *parent, Target target, const std::function<void()> &changed)
+{
+    bool       saved = false;
+    const bool shown = guarded("choosing the app for sending", [&] {
+        saved = settings().set(SECTION, "target", to_string(target));
+        if (saved && changed) changed();
+    });
+    guarded("the message about the app for sending", [&] {
+        if (!saved)
+            tell_later(parent, _L("The setting was not saved."));
+        else if (!shown)
+            tell_later(parent, _L("The setting was saved, but the window does not show it everywhere yet."));
+    });
+    return saved;
 }
 
 wxString not_installed(Target target)
@@ -83,10 +109,10 @@ Target ask_target(wxWindow *parent)
     dialog.AddButton(wxID_CANCEL, _L("Cancel"));
     dialog.show_dsa_button(_L("Always use this app"));
     dialog.Finalize();
-    const int    answer = dialog.ShowModal();
+    const int    answer = window_loop([&] { return dialog.ShowModal(); });
     const Target target = answer == wxID_YES ? Target::Studio : answer == wxID_NO ? Target::Connect : Target::Ask;
-    if (target != Target::Ask && dialog.get_checkbox_state() && settings().set(SECTION, "target", to_string(target)))
-        wxGetApp().mainframe->set_print_button_to_default(MainFrame::ePrintPlate);
+    if (target != Target::Ask && dialog.get_checkbox_state())
+        save_target(parent, target, [] { wxGetApp().mainframe->set_print_button_to_default(MainFrame::ePrintPlate); });
     return target;
 }
 
@@ -96,7 +122,7 @@ void tell_not_started(wxWindow *parent, Target target, const std::string &error)
     show_message(parent, wxString::Format(_L("%s could not be started."), name_of(target)) + "\n" + from_u8(error), wxICON_ERROR);
 }
 
-// `started` becomes true as soon as the other app was started.
+// `started` becomes true as soon as the other app was asked to open the file.
 void open_file(wxWindow *parent, Target target, const std::string &app, const std::string &file, const std::string &name, bool &started)
 {
     std::string error;
@@ -141,15 +167,52 @@ std::string sliced_file(Plater *plater, bool all_plates, const std::string &name
     return {};
 }
 
+void fill_target_row(wxBoxSizer *row, wxWindow *parent, const std::function<void()> &changed)
+{
+    static const Target targets[] = { Target::Ask, Target::Studio, Target::Connect };
+
+    // The measures of the other rows, see the top of Preferences.cpp.
+    const wxString tooltip = wxString::Format(_L("%s does not print by itself. It opens the sliced file in this app, and you start the print there."), SLIC3R_APP_FULL_NAME);
+    row->AddSpacer(parent->FromDIP(64));
+    row->SetMinSize(wxSize(-1, parent->FromDIP(24)));
+    auto *title = new ::Label(parent, ::Label::Body_14, _L("Send sliced plates to"));
+    title->SetForegroundColour(ThemeColor::TextPrimary);
+    title->SetToolTip(tooltip);
+    row->Add(title, wxSizerFlags().CenterVertical().Proportion(1).Border(wxRIGHT, parent->FromDIP(20)));
+
+    auto *box = new ::ComboBox(parent, wxID_ANY, wxEmptyString, wxDefaultPosition, wxSize(parent->FromDIP(144), -1), 0, nullptr, wxCB_READONLY);
+    box->SetFont(::Label::Body_13);
+    box->GetDropDown().SetFont(::Label::Body_13);
+    box->SetToolTip(tooltip);
+    const Target now = target_setting();
+    for (const Target target : targets) {
+        box->Append(target == Target::Ask ? _L("Ask each time") : name_of(target));
+        if (target == now)
+            box->SetSelection(int(box->GetCount()) - 1);
+    }
+    // It comes before the list closes and shows the new choice. Without Skip() the list stays at the saved one.
+    box->GetDropDown().Bind(wxEVT_COMBOBOX, [parent, changed](wxCommandEvent &event) {
+        const int i = event.GetSelection();
+        if (i >= 0 && i < 3 && save_target(parent, targets[i], changed)) event.Skip();
+    });
+    row->Add(box, wxSizerFlags().CenterVertical().Border(wxRIGHT, parent->FromDIP(24)));
+}
+
+wxString sent_but(Target target)
+{
+    return wxString::Format(_L("%s was asked to open the sliced file, but something after that did not work here. Look in %s whether the file is there. No print was started from here."), name_of(target), name_of(target));
+}
+
 } // namespace
 
 void send_to(Plater *plater, bool all_plates)
 {
+    // Upstream's own check of the version, before anything is sent. The hooks stand above upstream's call. It can open a
+    // window of the app, so it stands before the guard.
+    if (!wxGetApp().check_send_print_version_policy())
+        return;
     Target target = Target::Ask;
     guarded_handoff([&](bool &started) {
-        // Upstream's own check of the version, before anything is sent. The hooks stand above upstream's call.
-        if (!wxGetApp().check_send_print_version_policy())
-            return;
         target = target_setting();
         if (target == Target::Ask && (target = ask_target(plater)) == Target::Ask)
             return;
@@ -164,37 +227,34 @@ void send_to(Plater *plater, bool all_plates)
         const std::string file = sliced_file(plater, all_plates, name);
         if (!file.empty())
             open_file(plater, target, *app, file, name, started);
-    }, [&](bool started) {
-        if (wxGetApp().is_closing())
-            return;
-        show_message(plater, started ? wxString::Format(_L("%s was started with the sliced file, but something after that did not work here. Look in %s whether the file is there. No print was started from here."), name_of(target), name_of(target)) :
-                                       _L("The sliced file was not sent. No print was started. Your project is still open."), wxICON_WARNING);
-    });
+    }, [&](bool started) { tell_later(plater, started ? sent_but(target) : _L("The sliced file was not sent. No print was started. Your project is still open.")); });
 }
 
 void open_project_in_studio(Plater *plater)
 {
-    guarded_handoff([&](bool &started) {
-        const std::optional<std::string> app = installed(Target::Studio);
+    std::optional<std::string> app;
+    bool                       sliced = false; // a sliced file or G-code opened for viewing: it has no project to save
+    guarded_handoff_around([&](bool &started) {
+        sliced = plater->only_gcode_mode() || plater->using_exported_file();
+        app    = installed(Target::Studio);
         if (!app) {
             show_message(plater, not_installed(Target::Studio), wxICON_WARNING);
-            return;
+            return false;
         }
-        // A sliced file or G-code opened for viewing has no project to save.
-        if (plater->only_gcode_mode() || plater->using_exported_file()) {
-            const std::string file = sliced_file(plater, true, "project");
-            if (!file.empty())
-                open_file(plater, Target::Studio, *app, file, {}, started);
-            return;
-        }
-        if (plater->save_project() != wxID_YES)
-            return;
-        open_file(plater, Target::Studio, *app, into_u8(plater->get_project_filename(".3mf")), {}, started);
-    }, [&](bool started) {
-        if (wxGetApp().is_closing())
-            return;
-        show_message(plater, started ? _L("Bambu Studio was started with the project, but something after that did not work here. The project is still open here too.") :
-                                       _L("The project was not opened in Bambu Studio. It is still open here. Save it again to be sure that your last changes are in the file."), wxICON_WARNING);
+        if (!sliced)
+            return true;
+        const std::string file = sliced_file(plater, true, "project");
+        if (!file.empty())
+            open_file(plater, Target::Studio, *app, file, {}, started);
+        return false;
+    }, [&] { return plater->save_project() == wxID_YES; },
+    [&](bool &started) { open_file(plater, Target::Studio, *app, into_u8(plater->get_project_filename(".3mf")), {}, started); },
+    [&](bool started) {
+        if (sliced)
+            tell_later(plater, started ? sent_but(Target::Studio) : _L("The file was not opened in Bambu Studio. It is still open here."));
+        else
+            tell_later(plater, started ? _L("Bambu Studio was asked to open the project, but something after that did not work here. The project is still open here too.") :
+                                         _L("The project was not opened in Bambu Studio. It is still open here. Save it again to be sure that your last changes are in the file."));
     });
 }
 
@@ -221,16 +281,18 @@ wxString send_label(bool all_plates)
 
 void show_send_menu(wxWindow *parent, wxWindow *button, bool bambu_printer, std::function<void(int, const wxString &)> select)
 {
-    handled(parent, "opening the menu for sending", [&] {
+    guarded("opening the menu for sending", [&] {
         SidePopup *menu = new SidePopup(parent);
         auto add = [&](int type, const wxString &label) {
             SideButton *entry = new SideButton(menu, label, "");
             entry->SetCornerRadius(0);
             entry->Bind(wxEVT_BUTTON, [parent, menu, select, type, label](wxCommandEvent &) {
-                handled(parent, "a choice in the menu for sending", [&] {
-                    select(type, label);
+                const bool chosen = guarded("a choice in the menu for sending", [&] { select(type, label); });
+                guarded("closing the menu for sending", [&] {
                     menu->Dismiss();
-                }, [] { return _L("Your choice did not work. Choose again before you press the button."); });
+                    if (!chosen) wxGetApp().set_side_menu_popup_status(false);
+                });
+                if (!chosen) guarded("the message about a choice", [&] { tell_later(parent, _L("Your choice did not work. Choose again before you press the button.")); });
             });
             menu->append_button(entry);
         };
@@ -243,45 +305,13 @@ void show_send_menu(wxWindow *parent, wxWindow *button, bool bambu_printer, std:
             add(MainFrame::eExportGcode, _L("Export G-code file"));
         }
         menu->Popup(button);
-    }, [] { return _L("The menu could not be opened."); });
+    }, [&](const std::string &) { tell_later(parent, _L("The menu could not be opened.")); });
 }
 
 wxSizer *create_target_row(wxWindow *parent, std::function<void()> changed)
 {
-    static const Target targets[] = { Target::Ask, Target::Studio, Target::Connect };
-
-    // The measures of the other rows, see the top of Preferences.cpp.
-    const wxString tooltip = wxString::Format(_L("%s does not print by itself. It opens the sliced file in this app, and you start the print there."), SLIC3R_APP_FULL_NAME);
     auto *row = new wxBoxSizer(wxHORIZONTAL);
-    row->AddSpacer(parent->FromDIP(64));
-    row->SetMinSize(wxSize(-1, parent->FromDIP(24)));
-    auto *title = new ::Label(parent, ::Label::Body_14, _L("Send sliced plates to"));
-    title->SetForegroundColour(ThemeColor::TextPrimary);
-    title->SetToolTip(tooltip);
-    row->Add(title, wxSizerFlags().CenterVertical().Proportion(1).Border(wxRIGHT, parent->FromDIP(20)));
-
-    auto *box = new ::ComboBox(parent, wxID_ANY, wxEmptyString, wxDefaultPosition, wxSize(parent->FromDIP(144), -1), 0, nullptr, wxCB_READONLY);
-    box->SetFont(::Label::Body_13);
-    box->GetDropDown().SetFont(::Label::Body_13);
-    box->SetToolTip(tooltip);
-    const Target now = target_setting();
-    for (const Target target : targets) {
-        box->Append(target == Target::Ask ? _L("Ask each time") : name_of(target));
-        if (target == now)
-            box->SetSelection(int(box->GetCount()) - 1);
-    }
-    box->GetDropDown().Bind(wxEVT_COMBOBOX, [parent, changed](wxCommandEvent &event) {
-        bool saved = false;
-        handled(parent, "choosing the app for sending", [&] {
-            const int i = event.GetSelection();
-            if (i < 0 || i >= 3) return;
-            saved = settings().set(SECTION, "target", to_string(targets[i]));
-            if (!saved) show_message(parent, _L("The setting was not saved."), wxICON_WARNING);
-            else if (changed) changed();
-        }, [&] { return saved ? _L("The setting was saved, but the window does not show it everywhere yet.") : _L("The setting was not saved."); });
-        event.Skip();
-    });
-    row->Add(box, wxSizerFlags().CenterVertical().Border(wxRIGHT, parent->FromDIP(24)));
+    guarded("the row for the app that gets sliced plates", [&] { fill_target_row(row, parent, changed); });
     return row;
 }
 

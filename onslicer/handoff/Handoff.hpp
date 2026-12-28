@@ -84,15 +84,24 @@ System this_computer();
 std::optional<std::string> find_target(const System &system, Target target, const std::string &configured = {});
 
 // Opens `file` in `target` and returns at once. On failure `error` says why, for the log. `started` becomes true as soon
-// as the other app was started.
+// as the other app was asked to open it: whether it does is not known here.
 bool open_in_target(const System &system, Target target, const std::string &app, const std::string &file, const std::string &name, std::string &error, const LateFailure &late = {}, bool *started = nullptr);
 
 // Runs work(started) under the guard. When it goes wrong, failed(started) tells the user what is known: was the other app
-// started by then?
+// asked to open the file by then?
 template<class Work, class Failed> bool guarded_handoff(Work &&work, Failed &&failed) noexcept
 {
     bool started = false;
     return guarded("the hand-off", [&] { work(started); }, [&](const std::string &) { failed(started); });
+}
+
+// With a step of the app in the middle that opens windows of its own, like saving the project. That one is not guarded:
+// what goes wrong there is told by the app. before(started) and asks() return whether to go on.
+template<class Before, class Asks, class After, class Failed> void guarded_handoff_around(Before &&before, Asks &&asks, After &&after, Failed &&failed)
+{
+    bool go_on = false;
+    if (guarded_handoff([&](bool &started) { go_on = before(started); }, failed) && go_on && asks())
+        guarded_handoff(after, failed);
 }
 
 }} // namespace Slic3r::Onslicer
