@@ -246,12 +246,15 @@ void Project::read_objects()
                 for (const XmlElement *c : components->all("component")) {
                     if (places + queue.size() > MaxPlaces)
                         break; // see above
-                    const int         id    = to_int(c->value("objectid"));
-                    const std::string entry = c->attribute("p:path") ? without_slash(c->value("p:path")) : m_root_entry;
+                    const int   id    = to_int(c->value("objectid"));
+                    std::string entry = c->attribute("p:path") ? without_slash(c->value("p:path")) : m_root_entry;
                     if (entry.size() > MaxModelPath)
                         throw Error("the path of a component is too long: " + m_root_entry);
                     if (entry != m_root_entry && !boost::algorithm::iends_with(entry, ".model"))
                         throw Error("the entry of a part is not a model: " + entry);
+                    // An entry is found in upper and lower case. All parts with a mesh of it have to give it one name, see MeshKey.
+                    if (const int known = entry == m_root_entry ? -1 : m_zip.find(entry); known >= 0)
+                        entry = known == m_zip.find(m_root_entry) ? m_root_entry : m_zip.names()[size_t(known)];
                     const Transform3d local = todo.transform * transform_of(*c, m_root_entry);
                     limit(c->start_tag.size(), MaxComponent, "a component is too long", m_root_entry);
                     if (entry == m_root_entry) {

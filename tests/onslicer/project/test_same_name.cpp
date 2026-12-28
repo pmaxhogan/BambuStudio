@@ -619,6 +619,36 @@ TEST_CASE("A mesh that many parts with the name of a link share is read once", "
         CHECK(other.undecided == (link != Link::KnowsTheFirst && link != Link::HasTheFile));
 }
 
+TEST_CASE("A model that components spell in upper and lower case is one model", "[onslicer][links][same-name]")
+{
+    const Folder  folder;
+    FixtureObject object{ "o", { { File, bracket(40) }, { File, bracket(40) }, { File, bracket(40) } }, { place({ 50, 50, 5 }) } };
+    object.parts[1].shares_mesh_of = object.parts[2].shares_mesh_of = 0;
+    const std::string made = make_project(folder, "p.3mf", { object }, { { LinkDataEntry, link_json({}, true) }, { Kept, read_file(folder.stl("l_a.stl", bracket(40), "kept")) } });
+    const std::string Entry = Project(made).objects().at(0).parts.at(0).mesh.entry;
+    REQUIRE(Entry == "3D/Objects/object_1.model");
+    std::string root = Project(made).root_text();
+    for (const char *other : { "3d/objects/OBJECT_1.model", "3D/OBJECTS/object_1.MODEL" }) {
+        const size_t at = root.rfind("/" + Entry);
+        REQUIRE(at != std::string::npos);
+        root.replace(at + 1, Entry.size(), other);
+    }
+    ZipChanges changes;
+    changes.replace[Project(made).root_entry()] = root;
+    const std::string path = folder.file("spelled.3mf");
+    rewrite_zip(ZipReader(made), path, changes);
+    const Project project(path);
+    REQUIRE(project.root_text() == root);
+    const std::vector<Part> &parts = project.objects().at(0).parts;
+    REQUIRE(parts.size() == 3);
+    for (const Part &part : parts)
+        CHECK(part.mesh.entry == Entry);
+    CHECK(project.users(parts[0].mesh) == 3);
+    LinkData links(project.zip().read(LinkDataEntry));
+    CHECK(leave_out_others(project, links, Policy().mesh_tolerance).empty());
+    CHECK(project.mesh_reads() == 1);
+}
+
 TEST_CASE("A mesh file is not for a part of another link that has its name", "[onslicer][links][same-name]")
 {
     const std::string Src = "Auxiliaries/Onshape/src/";
