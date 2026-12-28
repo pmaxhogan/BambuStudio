@@ -255,12 +255,13 @@ bool may_be_piece(const Journal &journal, const ModelVolume &volume)
 
 PiecesFound find_pieces(const Journal &journal, const std::vector<const ModelVolume *> &volumes)
 {
-    PiecesFound   out;
-    std::set<int> solids;
+    PiecesFound              out;
+    std::set<int>            solids;
+    const std::set<OutputId> used = used_up(journal);
     for (const ModelVolume *v : volumes) {
         if (!may_be_piece(journal, *v))
             continue;
-        const Match match = resolve(journal, *v);
+        const Match match = resolve(journal, *v, used);
         if (match.op < 0)
             continue;
         out.volumes.push_back(v);

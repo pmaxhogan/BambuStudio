@@ -23,7 +23,7 @@ bool RefreshPlan::has(Reason reason) const
 std::vector<Live> find_live(const Model &model, const Journal &journal, Shapes *shapes)
 {
     std::vector<Live>  out;
-    std::set<OutputId> taken;
+    std::set<OutputId> used = used_up(journal);
     // By guid first. What is found that way can not be meant by a volume that only looks alike.
     for (bool by_guid : { true, false })
         for (size_t o = 0; o < model.objects.size(); ++o)
@@ -31,12 +31,12 @@ std::vector<Live> find_live(const Model &model, const Journal &journal, Shapes *
                 const ModelVolume *v = model.objects[o]->volumes[i];
                 if (std::any_of(out.begin(), out.end(), [v](const Live &l) { return l.v == v; }))
                     continue;
-                const Match match = resolve(journal, *v, taken, shapes);
+                const Match match = resolve(journal, *v, used, shapes);
                 const bool  guid  = match.how == Match::How::Guid || match.how == Match::How::Stale;
                 if (match.how == Match::How::None || guid != by_guid)
                     continue;
                 if (by_guid)
-                    taken.insert({ match.op, match.output });
+                    used.insert({ match.op, match.output });
                 out.push_back({ o, i, v, match });
             }
     std::sort(out.begin(), out.end(), [](const Live &a, const Live &b) { return std::tie(a.object, a.volume) < std::tie(b.object, b.volume); });

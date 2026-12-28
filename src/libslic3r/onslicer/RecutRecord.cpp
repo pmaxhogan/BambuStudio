@@ -21,7 +21,20 @@ int root_solid(const Journal &journal, int op, int output)
     return input.op < 0 ? input.solid : root_solid(journal, input.op, input.output);
 }
 
-Match resolve(const Journal &journal, const ModelVolume &volume, const std::set<OutputId> &taken, Shapes *shapes)
+std::set<OutputId> used_up(const Journal &journal)
+{
+    count_used_up();
+    std::set<OutputId> out;
+    for (const Op &op : journal.ops)
+        for (const Input &in : op.inputs)
+            if (in.op >= 0)
+                out.insert({ in.op, in.output });
+    return out;
+}
+
+Match resolve(const Journal &journal, const ModelVolume &volume) { return resolve(journal, volume, used_up(journal)); }
+
+Match resolve(const Journal &journal, const ModelVolume &volume, const std::set<OutputId> &used, Shapes *shapes)
 {
     count_look();
     if (!is_solid(volume) || journal.ops.empty())
@@ -35,12 +48,6 @@ Match resolve(const Journal &journal, const ModelVolume &volume, const std::set<
         return -1;
     };
 
-    std::set<OutputId> consumed = taken;
-    for (const Op &op : journal.ops)
-        for (const Input &in : op.inputs)
-            if (in.op >= 0)
-                consumed.insert({ in.op, in.output });
-
     std::vector<Match> candidates;
     for (int o = 0; o < int(journal.ops.size()); ++o)
         for (int i = 0; i < int(journal.ops[o].outputs.size()); ++i) {
@@ -48,7 +55,7 @@ Match resolve(const Journal &journal, const ModelVolume &volume, const std::set<
             const int     gen = shape_of(out);
             if (!volume.part_guid().empty() && volume.part_guid() == out.guid)
                 return { gen >= 0 ? Match::How::Guid : Match::How::Stale, o, i, gen };
-            if (gen >= 0 && consumed.count({ o, i }) == 0)
+            if (gen >= 0 && used.count({ o, i }) == 0)
                 candidates.push_back({ Match::How::Shape, o, i, gen });
         }
     if (candidates.size() <= 1)

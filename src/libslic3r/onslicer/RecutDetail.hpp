@@ -240,8 +240,11 @@ struct NewMesh
 void set_new_mesh(NewMesh &to, const indexed_triangle_set &its);
 // Fails never. `by`: see shift_volume(). `center`: that of the mesh in its file.
 void put_mesh(ModelVolume &volume, NewMesh &from, const Vec3d &by, const Vec3d &center);
-// `shapes` remembers the fingerprints.
-Match resolve(const Journal &journal, const ModelVolume &volume, const std::set<OutputId> &taken = {}, Shapes *shapes = nullptr);
+// What a later cut or split was made from. No part is one of these only because it has their shape.
+std::set<OutputId> used_up(const Journal &journal);
+// For many volumes: `used` is used_up(), and what other volumes were found to be. `shapes` remembers the fingerprints.
+Match resolve(const Journal &journal, const ModelVolume &volume, const std::set<OutputId> &used, Shapes *shapes = nullptr);
+Match resolve(const Journal &journal, const ModelVolume &volume);
 // Is the mesh of the volume one of several bodies of the file, or some of them? Its name and place do not count.
 bool  is_body_of(const ModelVolume &v, const indexed_triangle_set &file, const Options &options);
 // The volumes of the project that come from the journal, in the order of the model.

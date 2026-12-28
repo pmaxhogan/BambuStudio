@@ -335,12 +335,13 @@ static std::set<std::string> names_without_link(const Model &model, const Journa
     std::set<const ModelVolume *> linked;
     for (const LinkedVolume &v : find_all_links(model, journal, links))
         linked.insert(model.objects[v.object]->volumes[v.volume]);
-    std::set<std::string> out;
+    std::set<std::string>    out;
+    const std::set<OutputId> used = used_up(journal);
     for (const ModelObject *object : model.objects)
         for (const ModelVolume *volume : object->volumes)
             if (linked.count(volume) == 0) {
                 // A piece of a cut may know neither name. The record of cuts has the file.
-                const Match piece = may_be_piece(journal, *volume) ? resolve(journal, *volume) : Match();
+                const Match piece = may_be_piece(journal, *volume) ? resolve(journal, *volume, used) : Match();
                 for (const std::string &name : { volume->name, source_name(volume->source.input_file), piece.op < 0 ? std::string() : file_name_of(journal.solids[root_solid(journal, piece.op, piece.output)].file) })
                     if (!name.empty())
                         out.insert(boost::algorithm::to_lower_copy(name));
@@ -371,10 +372,11 @@ size_t remove_unneeded_files(Model &model)
             older = older || (version.id != solid.versions.back().id && fs::exists(in_project(model, solid_file(version.id))));
     }
     // A piece may still have the shape of an older version. To look at all meshes takes time, so only when it matters.
+    const std::set<OutputId> used = older ? used_up(*journal) : std::set<OutputId>();
     if (older)
         for (const ModelObject *object : model.objects)
             for (const ModelVolume *volume : object->volumes)
-                if (const Match m = resolve(*journal, *volume); m.op >= 0 && m.generation >= 0) {
+                if (const Match m = resolve(*journal, *volume, used); m.op >= 0 && m.generation >= 0) {
                     const Solid &solid = journal->solids[root_solid(*journal, m.op, m.output)];
                     keep.insert(fs::path(solid_file(solid.versions[journal->ops[m.op].outputs[m.output].gens[m.generation].version].id)).filename().string());
                     // A body of a split that is gone can come back. The last shape that it had tells which one it is.

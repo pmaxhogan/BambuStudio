@@ -341,6 +341,7 @@ public:
 
     PartsBy(const Model &model, const Journal &journal, Shapes &shapes) : m_model(model), m_journal(journal), m_shapes(shapes)
     {
+        const std::set<OutputId> used = used_up(journal);
         for (size_t o = 0; o < model.objects.size(); ++o)
             for (size_t i = 0; i < model.objects[o]->volumes.size(); ++i) {
                 ModelVolume &v = *model.objects[o]->volumes[i];
@@ -348,7 +349,7 @@ public:
                     continue;
                 Part part { { o, i, false }, &v, "" };
                 // Also a piece that was edited since: it is no part in one piece.
-                if (const Match match = resolve(journal, v, {}, &shapes); match.op >= 0) {
+                if (const Match match = resolve(journal, v, used, &shapes); match.op >= 0) {
                     part.at.piece = true;
                     part.source   = journal.solids[root_solid(journal, match.op, match.output)].file;
                     m_sources.emplace(part.source, m_parts.size());
@@ -581,13 +582,14 @@ static void bind_entry(json &entry, Model &model, const Journal &journal, const 
         if (std::find(list.begin(), list.end(), value) == list.end())
             list.push_back(value);
     };
+    const std::set<OutputId> used = used_up(journal);
     for (const LinkedVolume &at : volumes) {
         ModelVolume &     v    = *model.objects[at.object]->volumes[at.volume];
         const std::string guid = v.ensure_part_guid();
         add(names, v.name);
         if (!at.piece)
             add(guids, guid);
-        else if (const Match match = resolve(journal, v); match.op >= 0)
+        else if (const Match match = resolve(journal, v, used); match.op >= 0)
             add(pieces, json { { "guid", guid }, { "journal_op", match.op }, { "output", match.output } });
     }
     json &out           = object_at(entry, "bind");
