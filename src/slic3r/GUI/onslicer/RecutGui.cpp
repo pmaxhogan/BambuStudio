@@ -974,12 +974,6 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
             scene.emplace(plater);
             snapshot.emplace(&plater, "Update linked parts");
             begun = true;
-            for (const Recut::LinkPlan &plan : plans)
-                if (plan.has_refresh) {
-                    scene->drop_connectors(plan.refresh);
-                    for (const auto &[source, mesh] : plan.files)
-                        paths.emplace_back(source, plan.update.file);
-                }
         }
         const bool stores = chosen || Recut::stores_recipe(plans, known.journal, recipe.journal);
         if (!stores) {
@@ -990,7 +984,13 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
         if (!stores || begun)
             ids.keep(); // from here on the parts can be others, and an id that no record knows does no harm
         std::set<ObjectID> changed;
-        results = Recut::apply_links(model, recipe, links, std::move(plans), changed, model.get_auxiliary_file_temp_path());
+        results = Recut::apply_links(model, recipe, links, std::move(plans), changed, model.get_auxiliary_file_temp_path(), [&](const Recut::LinkPlan &plan) {
+            if (!plan.has_refresh)
+                return;
+            scene->drop_connectors(plan.refresh);
+            for (const auto &[source, mesh] : plan.files)
+                paths.emplace_back(source, plan.update.file);
+        });
         if (stores) {
             ensure_id(recipe.journal);
             save(plater, recipe);

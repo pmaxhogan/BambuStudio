@@ -865,7 +865,118 @@ TEST_CASE("A new mesh file that cannot be read to its end is not kept", "[recut]
     CHECK(s.files(CR::LinkSources) == std::set<std::string> { "l_b.stl" });
 }
 
-TEST_CASE("An update that the link data has no room for says so, and leaves the link as it was", "[recut][links][store]")
+TEST_CASE("An update that the link data has no room for changes nothing", "[recut][links][store]")
+{
+    Stored      s;
+    Model &     model  = s.p.project.model;
+    CR::Recipe &recipe = s.p.project.recipe;
+    const json  data   = json::parse(CR::read_link_file(model).value());
+    const bool  fresh  = GENERATE(true, false); // with a new entry, or the new mesh alone
+    INFO("with a new entry: " << fresh);
+    std::vector<CR::LinkUpdate> updates;
+    for (const std::string name : { "a", "b" })
+        updates.push_back({ "l_" + name, s.write(name, block(44.)), fresh ? entry("l_" + name, name + ".stl", "m9").dump() : "" });
+    REQUIRE(CR::write_link_file(model, filled(data, 100)));
+    REQUIRE(CR::load_recipe(model, recipe) == CR::LoadStatus::Loaded);
+    s.p.links                = CR::read_link_file(model).value();
+    const std::string before = s.p.links;
+    std::set<ObjectID> changed;
+    auto               plans = CR::plan_links(model, recipe, s.p.links, updates, {}, [](const std::string &path) { return CR::read_source(path); }, s.aux);
+    CHECK_FALSE(CR::changes_model(plans)); // no undo step
+    for (const CR::LinkResult &r : CR::apply_links(model, recipe, s.p.links, std::move(plans), changed, s.aux)) {
+        CHECK(r.status == LinkStatus::Failed);
+        CHECK(r.message == "The part was not updated. Its new version might not fit into the link data of this project.");
+        CHECK(r.parts + r.pieces == 0);
+        CHECK(r.warnings.empty());
+    }
+    CHECK(changed.empty());
+    const bool same_links = s.p.links == before; // too long to print
+    CHECK(same_links);
+    CHECK(same(s.kept("l_a"), block()));
+    CHECK(same(s.kept("l_b"), block()));
+}
+
+TEST_CASE("An update that finds its room taken by the one before it changes nothing", "[recut][links][store]")
+{
+    Stored      s;
+    Model &     model  = s.p.project.model;
+    CR::Recipe &recipe = s.p.project.recipe;
+    REQUIRE(CR::write_link_file(model, filled(json::parse(CR::read_link_file(model).value()), 60000)));
+    REQUIRE(CR::load_recipe(model, recipe) == CR::LoadStatus::Loaded);
+    s.p.links = CR::read_link_file(model).value();
+    std::vector<CR::LinkUpdate> updates;
+    for (const std::string name : { "a", "b" }) {
+        json fresh    = entry("l_" + name, name + ".stl", "m9");
+        fresh["note"] = std::string(40000, 'n');
+        updates.push_back({ "l_" + name, s.write(name, block(44.)), fresh.dump() });
+    }
+    auto plans = CR::plan_links(model, recipe, s.p.links, updates, {}, [](const std::string &path) { return CR::read_source(path); }, s.aux);
+    REQUIRE(plans.size() == 2);
+    for (const CR::LinkPlan &plan : plans)
+        CHECK(plan.result.status == LinkStatus::Updated); // each alone has room
+    std::set<ObjectID>       changed;
+    std::vector<std::string> started;
+    const auto               out = CR::apply_links(model, recipe, s.p.links, std::move(plans), changed, s.aux, [&](const CR::LinkPlan &plan) {
+        started.push_back(plan.update.link);
+        CHECK(changed.empty());
+    });
+    CHECK(started == std::vector<std::string>{ "l_a" });
+    CHECK(out[0].status == LinkStatus::Updated);
+    CHECK(out[0].warnings.empty());
+    CHECK(out[1].status == LinkStatus::Failed);
+    CHECK(out[1].message == "The part was not updated. Its new version might not fit into the link data of this project.");
+    CHECK(changed == std::set<ObjectID>{ model.objects[0]->id() });
+    s.store();
+    CHECK(CR::link_state(model, recipe.journal).readable);
+    CHECK(same(s.kept("l_a"), block(44.)));
+    CHECK(same(s.kept("l_b"), block()));
+}
+
+TEST_CASE("An entry that nobody could read in the link data is not taken in", "[recut][links][store]")
+{
+    Stored            s;
+    Model &           model = s.p.project.model;
+    json              deep  = entry("l_a", "a.stl", "m9");
+    const std::string open(size_t(CR::MaxJsonDepth) - 1, '['), close(size_t(CR::MaxJsonDepth) - 1, ']');
+    deep["other"] = json::parse(open + close);
+    REQUIRE(CR::parse_json(deep.dump()).is_object()); // alone it can be read
+    const std::string links = CR::read_link_file(model).value();
+    const auto        plans = CR::plan_links(model, s.p.project.recipe, links, { { "l_a", s.write("a", block(44.)), deep.dump() }, { "l_b", s.write("b", block(44.)), "" } }, {},
+                                             [](const std::string &path) { return CR::read_source(path); }, s.aux);
+    CHECK(plans[0].result.status == LinkStatus::Failed);
+    CHECK(plans[0].result.message == "The part was not updated. The link data of this project cannot take in its new version.");
+    CHECK(plans[0].swaps.empty());
+    CHECK(plans[1].result.status == LinkStatus::Updated); // the others go on
+}
+
+TEST_CASE("The room for an update is never thought larger than it is", "[recut][links][store]")
+{
+    // A copy of the part whose names take much more room in the link data than they have letters.
+    int updated = 0, failed = 0;
+    for (size_t left = 0; left <= 40000; left += 4000) {
+        Stored       s;
+        Model &      model  = s.p.project.model;
+        ModelVolume &copy   = *model.add_object(*model.objects.front())->volumes.front();
+        copy.name           = std::string(1500, '\x01');
+        copy.set_part_guid(std::string(3000, '\x02'));
+        REQUIRE(CR::write_link_file(model, filled(json::parse(s.p.links), left)));
+        s.p.links = CR::read_link_file(model).value();
+        std::set<ObjectID> changed;
+        auto               plans = CR::plan_links(model, s.p.project.recipe, s.p.links, { { "l_a", s.write("a", block(44.)), entry("l_a", "a.stl", "m9").dump() } }, {},
+                                                  [](const std::string &path) { return CR::read_source(path); }, s.aux);
+        const CR::LinkResult r = CR::apply_links(model, s.p.project.recipe, s.p.links, std::move(plans), changed, s.aux).front();
+        INFO(left << " bytes left: " << r.message);
+        CHECK(r.warnings.empty()); // it was noted, or nothing was changed
+        CHECK(changed.size() == (r.status == LinkStatus::Updated ? 2 : 0));
+        CHECK(CR::is_within_json_limits(s.p.links));
+        ++(r.status == LinkStatus::Updated ? updated : failed);
+    }
+    CHECK(updated > 0);
+    CHECK(failed > 0);
+}
+
+// The room is looked at before. This is for what that did not foresee.
+TEST_CASE("An update that could not be noted says so, and leaves the link as it was", "[recut][links][store]")
 {
     Stored      s;
     Model &     model  = s.p.project.model;
@@ -882,8 +993,10 @@ TEST_CASE("An update that the link data has no room for says so, and leaves the 
         updates.push_back({ "l_" + name, s.write(name, block(44.)), fresh.dump() });
     }
     std::set<ObjectID> changed;
-    const auto         read    = [](const std::string &path) { return CR::read_source(path); };
-    const auto         results = CR::apply_links(model, recipe, s.p.links, CR::plan_links(model, recipe, s.p.links, updates, {}, read, s.aux), changed, s.aux);
+    auto               plans = CR::plan_links(model, recipe, data.dump(), updates, {}, [](const std::string &path) { return CR::read_source(path); }, s.aux);
+    for (CR::LinkPlan &plan : plans)
+        plan.grows = 0; // too small
+    const auto results = CR::apply_links(model, recipe, s.p.links, std::move(plans), changed, s.aux);
     REQUIRE(results.size() == 2);
     for (const CR::LinkResult &r : results) {
         CHECK(r.status == LinkStatus::Updated);
@@ -1082,6 +1195,34 @@ static void add_parts(Stored &s, int count, bool linked)
     REQUIRE(CR::write_link_file(model, data.dump()));
 }
 
+TEST_CASE("What is kept free for the updates of one call does not add up", "[recut][links][store]")
+{
+    constexpr int Count = 12, Left = 40000;
+    Stored        s;
+    add_parts(s, Count, true);
+    Model &       model = s.p.project.model;
+    s.p.links           = filled(json::parse(CR::read_link_file(model).value()), Left);
+    REQUIRE(CR::write_link_file(model, s.p.links));
+    std::vector<CR::LinkUpdate> updates;
+    for (int i = 0; i < Count; ++i)
+        updates.push_back({ "x" + std::to_string(i), s.write("part" + std::to_string(i), its_make_cube(6., 6., 6.)), "" });
+    CR::UpdateAnswers answers;
+    answers.moved = CR::WhenMoved::Follow;
+    auto      plans = CR::plan_links(model, s.p.project.recipe, s.p.links, updates, answers, [](const std::string &path) { return CR::read_source(path); }, s.aux);
+    long long all   = 0;
+    for (const CR::LinkPlan &plan : plans) {
+        INFO(plan.result.message);
+        CHECK(plan.result.status == LinkStatus::Updated);
+        all += plan.grows.value_or(0);
+    }
+    REQUIRE(all > Left);
+    std::set<ObjectID> changed;
+    for (const CR::LinkResult &r : CR::apply_links(model, s.p.project.recipe, s.p.links, std::move(plans), changed, s.aux))
+        CHECK(r.status == LinkStatus::Updated);
+    CHECK(changed.size() == size_t(Count));
+    CHECK(CR::is_within_json_limits(s.p.links));
+}
+
 TEST_CASE("A look at all links looks at each part a few times, and not once for each link", "[recut][links][store]")
 {
     // Counted, not timed: once for each link would be 160000 and more.
@@ -1103,7 +1244,6 @@ TEST_CASE("A look at all links looks at each part a few times, and not once for 
     CHECK(saving < 10 * Count);
 }
 
-// Only measures. Run with "[.measure]".
 TEST_CASE("A file beside the project that no link has the name of is known without a look at the parts", "[recut][links][reload]")
 {
     constexpr int     Count = 50;
@@ -1122,6 +1262,7 @@ TEST_CASE("A file beside the project that no link has the name of is known witho
     CHECK(CR::looked_at() > before);
 }
 
+// Only measures. Run with "[.measure]".
 TEST_CASE("How long a look takes in a project with a part for each link", "[.measure]")
 {
     const bool linked = GENERATE(true, false);

@@ -1020,6 +1020,40 @@ namespace {
 struct Doubt { bool moved { false }, unsure { false }; };
 }
 
+// For LinkPlan::grows. apply_links() knows the exact text, but only after the parts have changed. So this has a reserve for
+// what is written there. All texts here can have any length, and JSON makes up to six bytes of one.
+static std::optional<long long> growth(const Model &model, const json &entry, const LinkPlan &plan, const std::vector<LinkedVolume> &volumes)
+{
+    const auto text  = [](const json &one) { return dump(json { { "links", json::array({ one }) } }); };
+    const json fresh = plan.update.entry.empty() ? entry : parse_json(plan.update.entry);
+    if (!is_within_json_limits(text(fresh)))
+        return {};
+    size_t out = 4096 + 6 * text_at(entry, "id").size(); // set_applied() and note_source()
+    for (const LinkedVolume &at : volumes) {         // bind_entry()
+        const ModelVolume &v = *model.objects[at.object]->volumes[at.volume];
+        out += 512 + 6 * (v.name.size() + v.part_guid().size());
+    }
+    for (const NewBody &body : plan.refresh.new_bodies)
+        out += 512 + 6 * body.name.size();
+    if (!plan.update.entry.empty())
+        out += text(json { { "bind", child(entry, "bind") } }).size(); // keep_binding()
+    return (long long) (out + text(fresh).size()) - (long long) text(entry).size();
+}
+// Whether the link data, which has `size` bytes now, may have no room for an update. Then the plan is Failed.
+static bool is_without_room(LinkPlan &plan, size_t size)
+{
+    if (plan.grows && (long long) size + *plan.grows <= (long long) MaxJsonBytes)
+        return false;
+    LinkResult out;
+    out.link    = plan.result.link;
+    out.message = plan.grows ? "The part was not updated. Its new version might not fit into the link data of this project." :
+                               "The part was not updated. The link data of this project cannot take in its new version.";
+    plan.result = std::move(out);
+    plan.swaps.clear();
+    plan.has_refresh = false;
+    return true;
+}
+
 static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, const json &data, const UpdateAnswers &answers, const std::string &auxiliaries, Doubt &doubt)
 {
     LinkResult &r     = plan.result;
@@ -1221,6 +1255,7 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
     }
     if (another)
         r.warnings.push_back("Another part named " + mesh_file + (found.compared ? " has a different shape and was not updated." : " was not updated, because nothing tells whether it is the same part."));
+    plan.grows = growth(model, *entry, plan, found.volumes);
     if (plan.swaps.empty() && !plan.has_refresh)
         return end(LinkStatus::Unchanged, "The part is up to date.");
     if (plan.has_refresh)
@@ -1280,6 +1315,12 @@ std::vector<LinkPlan> plan_links(const Model &model, const Recipe &given, const 
             plan.swaps.clear();
             plan.has_refresh = false;
         }
+    else if (changes_model(out)) {
+        const size_t size = dump(*data).size();
+        for (LinkPlan &plan : out)
+            if (plan.result.status == LinkStatus::Updated)
+                is_without_room(plan, size);
+    }
     return out;
 }
 
@@ -1323,18 +1364,22 @@ static bool swap_mesh(ModelVolume &v, const indexed_triangle_set &file, const Ve
     return true;
 }
 
-std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &link_data, std::vector<LinkPlan> plans, std::set<ObjectID> &changed, const std::string &auxiliaries)
+std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &link_data, std::vector<LinkPlan> plans, std::set<ObjectID> &changed, const std::string &auxiliaries,
+                                    const std::function<void(const LinkPlan &)> &starts)
 {
     std::vector<LinkResult> out;
     std::optional<json>     data = parse_links(link_data);
+    size_t                  size = data ? dump(*data).size() : 0; // as it is written, with the updates so far
     for (LinkPlan &plan : plans) {
         LinkResult &r = plan.result;
-        if (r.status == LinkStatus::Updated) {
+        if (r.status == LinkStatus::Updated && !is_without_room(plan, size)) {
             bool ok = true;
+            if (plan.has_refresh && state_of(recipe.journal) != plan.refresh.journal) // another link of this call was updated
+                plan.refresh = plan_refresh(model, recipe, plan.files, plan.options);
+            if (starts)
+                starts(plan);
             // The pieces first: only they can still fail, and then the link stays as it is.
             if (plan.has_refresh) {
-                if (state_of(recipe.journal) != plan.refresh.journal) // another link of this call was updated
-                    plan.refresh = plan_refresh(model, recipe, plan.files, plan.options);
                 const ApplyResult done = apply_refresh(model, recipe, plan.refresh, plan.options);
                 if ((ok = done.ok))
                     for (const auto &[object, volume] : done.changed)
@@ -1370,9 +1415,10 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
                     set_applied(entry, used_bounding_box(plan.mesh).center(), fresh);
                     const Source source = note_source(entry, auxiliaries, plan.update.file);
                     bind_entry(entry, model, recipe.journal, volumes);
-                    if (std::optional<std::string> stored = store_entry(*data, entry, source))
+                    if (std::optional<std::string> stored = store_entry(*data, entry, source)) {
                         link_data = std::move(*stored);
-                    else {
+                        size      = link_data.size();
+                    } else {
                         // The link stays as it was, together with its mesh file, so the next look finds the same new mesh.
                         entry = before;
                         r.warnings.push_back("This update was not noted in the project. With it, the app could no longer read the link data of this project.");
