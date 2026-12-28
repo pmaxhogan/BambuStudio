@@ -35,7 +35,7 @@ struct Output
     }
 };
 
-Output slice(GCodeFlavor flavor, bool bbl_printer, const std::string &object_name, const std::string &plate_name)
+Output slice(GCodeFlavor flavor, bool bbl_printer, const std::string &object_name, const std::string &plate_name, const std::string &material = "PLA")
 {
     Model model;
     for (int i = 0; i < 2; ++i) {
@@ -52,7 +52,9 @@ Output slice(GCodeFlavor flavor, bool bbl_printer, const std::string &object_nam
         config.set_key_value(key, print_config_def.get(key)->create_default_option());
     config.set_key_value("gcode_flavor", new ConfigOptionEnum<GCodeFlavor>(flavor));
     config.set_key_value("exclude_object", new ConfigOptionBool(true));
-    config.set_key_value("machine_start_gcode", new ConfigOptionString("; plate {plate_name}\n; file {input_filename}\n; base {input_filename_base}"));
+    config.set_key_value("machine_start_gcode", new ConfigOptionString("; plate {plate_name}\n; file {input_filename}\n; base {input_filename_base}\n; type {filament_type[0]} {filament_type[current_extruder]} [filament_type]\n; id {filament_ids[0]}{if filament_type[0]==\"PLA\"}\n; usual{endif}"));
+    config.set_key_value("filament_type", new ConfigOptionStrings({ material }));
+    config.set_key_value("filament_ids", new ConfigOptionStrings({ material }));
     config.set_key_value("filename_format", new ConfigOptionString("{plate_name} {input_filename_base}.gcode"));
     Print print;
     print.set_BBL_Printer(bbl_printer);
@@ -142,4 +144,21 @@ TEST_CASE("An object name is one value in the lines that define, start and end a
     CHECK(output.with("; printing object box_a_b_c_d_e_f_id_").size() >= 2);
     CHECK(output.with("; printing object ").size() == output.with("; printing object box_a_b_c_d_e_f_id_").size());
     CHECK(output.with("EXCLUDE_OBJECT_END ").size() == output.with("EXCLUDE_OBJECT_END " + name).size());
+}
+
+TEST_CASE("The type and the id of a filament are written to the G-code on one line", "[gcode_name][gcode_output]")
+{
+    const Output usual = slice(gcfMarlinLegacy, false, "box", "plate");
+    CHECK(usual.with("; type PLA PLA PLA").size() == 1);
+    CHECK(usual.with("; id PLA").size() == 1);
+    CHECK(usual.with("; usual").size() == 1);
+
+    for (const std::string end : { "\n", "\r\n", "\r", "\xC2\x85", "\xE2\x80\xA8" }) {
+        INFO("a line end of " << end.size() << " bytes");
+        const std::string one    = "PLA" + std::string(end == "\r\n" ? 2 : 1, '_') + "MARKER";
+        const Output      output = slice(gcfMarlinLegacy, false, "box", "plate", "PLA" + end + "MARKER");
+        CHECK(output.with("; type " + one + " " + one + " " + one).size() == 1);
+        CHECK(output.with("; id " + one).size() == 1);
+        for (const std::string &line : output.with("MARKER")) CHECK(line.find("MARKER") > 4);
+    }
 }

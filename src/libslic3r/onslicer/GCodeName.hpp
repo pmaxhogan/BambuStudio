@@ -1,8 +1,11 @@
 #ifndef slic3r_onslicer_GCodeName_hpp_
 #define slic3r_onslicer_GCodeName_hpp_
 
+#include "libslic3r/Config.hpp"
+
 #include <initializer_list>
 #include <string>
+#include <vector>
 
 namespace Onslicer {
 
@@ -44,6 +47,21 @@ template<class Config> void put_on_one_line(Config &config, std::initializer_lis
     for (const char *key : keys)
         if (config.has(key))
             config.opt_string(key) = on_one_line(config.opt_string(key));
+}
+
+// The same for settings that are lists of texts. The parser finds its own values before the ones of all settings, so these
+// stay as they are.
+template<class Parser> void put_lists_on_one_line(Parser &parser, std::initializer_list<const char *> keys)
+{
+    for (const char *key : keys) {
+        const Slic3r::ConfigOption *option = parser.option(key);
+        if (!option && parser.external_config()) option = parser.external_config()->option(key);
+        const auto *list = dynamic_cast<const Slic3r::ConfigOptionStrings *>(option);
+        if (!list) continue;
+        std::vector<std::string> values = list->values;
+        for (std::string &value : values) value = on_one_line(value);
+        parser.set(key, values);
+    }
 }
 
 } // namespace Onslicer
