@@ -116,8 +116,8 @@ struct Parser
     std::string_view                     text;
     const std::vector<std::string_view> &opaque;
     size_t                               pos = 0, skipped = 0; // in opaque elements
+    size_t                               elements = 0;
 
-    // What is parsed takes much more memory than its text.
     void check_length(size_t at) const
     {
         if (at - skipped > MaxXmlBytes)
@@ -174,6 +174,8 @@ struct Parser
     {
         if (depth >= MaxXmlDepth)
             throw Error("the XML is nested too deeply");
+        if (++elements > MaxXmlElements)
+            throw Error("the XML has too many elements");
         auto out         = std::make_unique<XmlElement>();
         out->whole.begin = out->start_tag.begin = pos++;
         out->name                               = std::string(name());

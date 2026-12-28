@@ -524,11 +524,16 @@ TEST_CASE("The models of a project have limits by their use", "[onslicer][strip]
     }
     SECTION("the length of everything but the meshes")
     {
+        const auto [element, count, what] = GENERATE_REF(table<std::string, int, std::string>({
+            { "<a b=\"" + std::string(1000, 'x') + "\"/>", 17 * 1024, "too long" },
+            { "<a/>", 1000000, "too many elements" }, // with the one around them there is one more than the limit
+        }));
         std::string text = "<model>";
-        for (size_t i = 0; i < 17 * 1024 * 1024 / 4; ++i)
-            text += "<a/>";
+        for (int i = 0; i < count; ++i)
+            text += element;
         const std::string project = changed_project(folder, "p.3mf", { { "3D/3dmodel.model", text + "</model>" } });
-        CHECK_THROWS_WITH(Project(project), Catch::Contains("too long") && Catch::Contains("3D/3dmodel.model"));
+        INFO(what);
+        CHECK_THROWS_WITH(Project(project), Catch::Contains(what) && Catch::Contains("3D/3dmodel.model"));
         CHECK(run({ "inspect", project }, folder).code == 1);
     }
 }
@@ -689,6 +694,12 @@ TEST_CASE("Parsed XML has the same limits", "[onslicer][strip]")
     CHECK_NOTHROW(parse_xml("<a><mesh>" + longer + "</mesh><b/></a>", { "mesh" }));
     CHECK_THROWS_WITH(parse_xml("<a><mesh>" + longer + "</mesh><b c=\"" + longer + "\"/></a>", { "mesh" }), Catch::Contains("too long"));
     CHECK_THROWS_AS(parse_xml("<a><?></a>"), Error);
+    std::string many;
+    for (int i = 0; i < 999999; ++i)
+        many += "<b/>";
+    CHECK_NOTHROW(parse_xml("<a>" + many + "</a>"));
+    CHECK_THROWS_WITH(parse_xml("<a>" + many + "<b/></a>"), Catch::Contains("too many elements"));
+    CHECK_NOTHROW(parse_xml("<a><mesh>" + many + "</mesh><b/></a>", { "mesh" }));
 }
 
 TEST_CASE("The levels of XML are counted without parsing it", "[onslicer][strip]")
