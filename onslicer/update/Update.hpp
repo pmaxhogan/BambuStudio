@@ -109,7 +109,8 @@ bool is_another_build(const SwapPlan &kept, std::string &reason);
 // comes before start_helper().
 std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release, const std::filesystem::path &installed, const Progress &progress, std::string &error);
 
-// For an update that is not used after all. The version from before stays, when there is one.
+// For an update that is not used after all. The version from before stays, when there is one. When a program of the update
+// was started, its files stay, too, until the clean-up of a later session or the next update.
 void drop_update(const std::filesystem::path &installed, const std::filesystem::path &state);
 // The prepared version takes the place of the one from before, which cannot be offered any more. When that does not work,
 // everything is as it was. Does nothing for a way back.

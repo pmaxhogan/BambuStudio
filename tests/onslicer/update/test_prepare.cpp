@@ -646,3 +646,49 @@ TEST_CASE("The copy of the helper is a new file", "[update][prepare]")
     CHECK(read_file(to) == "the new helper");
     CHECK(read_file(linked) == "the old helper");
 }
+
+TEST_CASE("An update that was started for a trial stays until the clean-up", "[update][prepare]")
+{
+    TempFolder     temp;
+    const int      running = build_number(), before = running + 1;
+    const fs::path app = temp.path / "App", state = state_folder(app), who = state / "next" / "new" / "App" / "who";
+    std::string    error;
+    fs::create_directories(app);
+    REQUIRE(prepare_state_folder(state, error));
+    REQUIRE(claim_state_folder(app));
+    write_file(who, "the next version");
+    write_file(state / "next" / "tried.txt", "a program in this folder was started\n");
+    SECTION("without a version from before")
+    {
+        drop_update(app, state);
+        CHECK(fs::exists(who));
+        CHECK_FALSE(plan_to_go_back(app, running));
+        // Another copy in the same folder is not held up by it.
+        fs::create_directories(temp.path / "Other");
+        CHECK(other_owner(temp.path / "Other").empty());
+        // The clean-up: nothing is kept, so all goes.
+        CHECK(session_started(app, running) == 0);
+        CHECK(session_lasted(app, running));
+        remove_state_folder(state);
+        CHECK_FALSE(fs::exists(state));
+    }
+    SECTION("beside a version from before")
+    {
+        write_file(state / "new" / "App" / "who", "the version before");
+        REQUIRE(remember_previous(app, before));
+        drop_update(app, state);
+        CHECK(fs::exists(who));
+        CHECK(fs::exists(state / "app.txt"));
+        REQUIRE(plan_to_go_back(app, running));
+        CHECK(plan_to_go_back(app, running)->build == before);
+        CHECK(clear_next(state));
+        CHECK_FALSE(fs::exists(state / "next"));
+        CHECK(read_file(state / "new" / "App" / "who") == "the version before");
+    }
+    SECTION("the next update removes it first")
+    {
+        drop_update(app, state);
+        REQUIRE(prepare_state_folder(state, error));
+        CHECK_FALSE(fs::exists(state / "next"));
+    }
+}

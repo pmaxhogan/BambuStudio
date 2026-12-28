@@ -366,6 +366,7 @@ bool starts(const fs::path &app, std::string &error)
     if (code.value_or(-1) == 0)
         return true;
     trial.kill();
+    trial.wait(2.);
     error = "the new version does not start on this computer" + (code ? " (code " + std::to_string(*code) + ")" : std::string());
     return false;
 }
@@ -424,6 +425,10 @@ bool is_another_build(const SwapPlan &kept, std::string &reason)
     return build && *build != kept.build;
 }
 
+// In "next" from the moment when a program in it is started. The system may still look at the file of a program that has just
+// ended, so the folder is not removed then: the clean-up of a later session does that, or the next update.
+static const char TRIED[] = "tried.txt";
+
 // Where the next version is made ready, so that the version from before stays in "new" until it is replaced.
 static fs::path next_in(const fs::path &state) { return state / "next"; }
 
@@ -474,7 +479,11 @@ bool settle_update(const fs::path &installed, int own_build)
 void drop_update(const fs::path &installed, const fs::path &state)
 {
     if (is_half_used(state, build_number())) return; // the version from before is in there. settle_update() comes later.
-    if (plan_to_go_back(installed, build_number()))
+    const bool      kept = bool(plan_to_go_back(installed, build_number()));
+    std::error_code ec;
+    if (is_ours(state) && fs::exists(next_in(state) / TRIED, ec)) {
+        if (!kept) fs::remove(state / APP_FILE, ec); // nothing is kept, so another copy of the app may use the folder
+    } else if (kept)
         clear_next(state);
     else
         remove_state_folder(state);
@@ -579,7 +588,13 @@ std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release,
             return std::nullopt;
         const std::optional<fs::path> fresh = unpack(package, next, error);
         fs::remove(package, ec);
-        if (!fresh || !starts(*fresh, error) || !has_build(*fresh, release.build, error))
+        if (!fresh || !has_build(*fresh, release.build, error))
+            return std::nullopt;
+        if (!write_line(next / TRIED, "a program in this folder was started")) {
+            error = "the disk cannot be written";
+            return std::nullopt;
+        }
+        if (!starts(*fresh, error))
             return std::nullopt;
         // With a wrong list it could never be updated again.
         if (error = why_not_replaceable(*fresh); !error.empty()) {
