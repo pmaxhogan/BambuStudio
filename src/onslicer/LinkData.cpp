@@ -10,6 +10,7 @@
 #include <boost/algorithm/string/case_conv.hpp>
 #include <boost/algorithm/string/predicate.hpp>
 #include <ctime>
+#include <memory>
 #include <set>
 
 using namespace Slic3r;
@@ -51,6 +52,35 @@ int LinkData::first_of(const Names &names, const std::string &name)
 {
     const auto first = names.lower_bound({ name, 0 });
     return first == names.end() || first->first != name ? -1 : first->second;
+}
+
+void LinkData::check_length(size_t bytes)
+{
+    if (bytes > Recut::MaxJsonBytes)
+        throw Error("the link data would have " + std::to_string(bytes) + " bytes in the project, and it can have " + std::to_string(Recut::MaxJsonBytes));
+}
+
+std::string LinkData::dump() const
+{
+    // Spaces in front of each line can make the text a hundred times as long as what was read. Such a text is only counted.
+    struct Counted : nlohmann::detail::output_adapter_protocol<char>
+    {
+        std::string text;
+        size_t      bytes = 0;
+
+        void write_character(char c) override { write_characters(&c, 1); }
+        void write_characters(const char *s, size_t length) override
+        {
+            bytes += length;
+            if (bytes <= Recut::MaxJsonBytes)
+                text.append(s, length);
+        }
+    };
+    const auto out = std::make_shared<Counted>();
+    nlohmann::detail::serializer<Json>(out, ' ', Json::error_handler_t::replace).dump(m_data, true, false, 2);
+    out->write_character('\n');
+    check_length(out->bytes);
+    return std::move(out->text);
 }
 
 LinkData::LinkData(const std::string &text)

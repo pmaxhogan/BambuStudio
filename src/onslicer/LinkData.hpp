@@ -37,7 +37,8 @@ public:
 
     bool        managed() const { return m_managed; }
     std::string project_id() const;
-    std::string dump() const { return m_data.dump(2, ' ', false, Json::error_handler_t::replace) + "\n"; }
+    std::string dump() const; // throws when nothing could read it again, see check_length()
+    static void check_length(size_t bytes);
 
     struct PartRef
     {

@@ -245,6 +245,38 @@ TEST_CASE("The number of links has a limit", "[onslicer][links]")
     CHECK(refused(broken, full) == "in the project, " + too_many); // not in the file of the call
 }
 
+TEST_CASE("The length of link data is counted without making its text", "[onslicer][links]")
+{
+    // The text is the same as that of the library, with all kinds of values, also text that is no UTF-8.
+    Json link      = make_link("l_a", "part.stl");
+    link["future"] = Json::parse(R"([{}, [], "", "a\"\u00e4\n", null, true, -1, 0.1, 1e300, {"x": [1, [2, {"y": {}}]]}])");
+    Json data      = Json::parse(link_data({ link }));
+    data["broken"] = "x\xffy";
+    CHECK((LinkData(data.dump(-1, ' ', false, Json::error_handler_t::replace)).dump() == data.dump(2, ' ', false, Json::error_handler_t::replace) + "\n"));
+
+    // At the limit, and one byte more.
+    data["broken"]    = "";
+    const size_t rest = Slic3r::Recut::MaxJsonBytes - LinkData(data.dump()).dump().size();
+    data["broken"]    = std::string(rest, 'x');
+    CHECK(LinkData(data.dump()).dump().size() == Slic3r::Recut::MaxJsonBytes);
+    data["broken"] = std::string(rest + 1, 'x');
+    CHECK_THROWS_WITH(LinkData(data.dump()).dump(), Catch::Equals("the link data would have 16777217 bytes in the project, and it can have 16777216"));
+
+    // 4 MB as it was read, and 60 levels deep. With its spaces it would have more than 200 MB, which only the number says.
+    link["future"] = std::vector<int>(2000000);
+    for (int i = 0; i < 56; ++i)
+        link["future"] = Json::array({ link["future"] });
+    std::string error;
+    try {
+        LinkData(link_data({ link })).dump();
+    } catch (const Error &e) {
+        error = e.what();
+    }
+    const std::string before = "the link data would have ";
+    REQUIRE(error.compare(0, before.size(), before) == 0);
+    CHECK(std::stoul(error.substr(before.size())) > 200000000);
+}
+
 TEST_CASE("Link data that would be too long to be read again is not written", "[onslicer][links]")
 {
     // Short in the file of the call. The tool writes it with a line for each number.

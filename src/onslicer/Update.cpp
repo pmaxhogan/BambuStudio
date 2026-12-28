@@ -46,8 +46,7 @@ void Extras::check() const
 
 void Extras::add_to(ZipChanges &changes) const
 {
-    if (link_data.size() > Recut::MaxJsonBytes) // nothing could read it again
-        throw Error("the link data would have " + std::to_string(link_data.size()) + " bytes in the project, and it can have " + std::to_string(Recut::MaxJsonBytes));
+    LinkData::check_length(link_data.size());
     if (!link_data.empty())
         changes.add[LinkDataEntry] = link_data;
     for (const auto &[name, content] : auxiliaries)
