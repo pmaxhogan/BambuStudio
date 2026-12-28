@@ -229,8 +229,9 @@ bool EngineHost::run_once(std::string &problem, bool &was_stable)
         have_line = Clock::now() < deadline && child->can_read_line() && child->running();
     }
     if (!have_line) {
-        const auto end = Clock::now() + m_config.end_wait;
-        while (!child->can_read_line() && child->running() && Clock::now() < end && !wait_stop(milliseconds(10))) {}
+        for (auto left = m_config.end_wait; left > milliseconds(0) && !child->can_read_line() && child->running(); left -= milliseconds(10))
+            if (wait_stop(milliseconds(10)))
+                break;
         problem = !child->running() ? "The engine stopped while starting." : child->can_read_line() ? "The engine did not start in time." : "The engine sent an unexpected answer.";
         return wait_stop(milliseconds(0));
     }

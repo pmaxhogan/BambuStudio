@@ -132,6 +132,11 @@ TEST_CASE("Tokens are long and differ", "[engine]")
     CHECK(token != random_token());
 }
 
+TEST_CASE("The app keeps its own times for an engine that ends", "[engine]")
+{
+    CHECK(EngineConfig().end_wait == milliseconds(200));
+}
+
 TEST_CASE("The engine starts, answers and stops", "[engine]")
 {
     Fixture      fixture;
@@ -291,7 +296,7 @@ TEST_CASE("Engines that do not start are reported", "[engine]")
     Fixture      fixture;
     EngineConfig config = fixture.config("serve");
     std::string  expected, too_early;
-    SECTION("dies") { config.command[1] = "die"; config.end_wait = milliseconds(8000); expected = "The engine stopped while starting."; }
+    SECTION("dies") { config.command[1] = "die"; config.end_wait = milliseconds(4000); expected = "The engine stopped while starting."; }
     SECTION("says nothing") { config.command[1] = "silent"; config.start_timeout = milliseconds(300); expected = "The engine did not start in time."; }
     SECTION("says something else") { config.command[1] = "garbage"; expected = "The engine sent an unexpected answer."; }
     SECTION("closes its output") { config.command[1] = "closed"; expected = "The engine sent an unexpected answer."; }
