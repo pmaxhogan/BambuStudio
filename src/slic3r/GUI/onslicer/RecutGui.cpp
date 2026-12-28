@@ -453,13 +453,14 @@ template<class Record> static void record_step(Plater &plater, const char *what,
 {
     wxBusyCursor  wait;
     Model &       model = plater.model();
+    // So that "Reload from disk" asks for the file, or says it again, however this ends without a record.
+    TakeBack      names("the names of pieces without a record", [&] { Recut::keep_origin(before, pieces); });
     Recut::Recipe recipe;
     if (Recut::load_recipe(model, recipe) == Recut::LoadStatus::Unreadable) {
         BOOST_LOG_TRIVIAL(warning) << "recut: the record of the project cannot be read, this " << what << " is not recorded";
         tell_not_recorded(plater, Recut::cannot_reload(Recut::has_newer_record(model) ?
                                                            _u8L("the cuts and splits in this project were recorded by a newer version of the app. Update the app before you cut or split parts here.") :
                                                            _u8L("the record of cuts and splits in this project cannot be read.")));
-        Recut::keep_origin(before, pieces); // so that "Reload from disk" can say it again
         return;
     }
     ensure_id(recipe.journal);
@@ -473,12 +474,14 @@ template<class Record> static void record_step(Plater &plater, const char *what,
     for (const Recut::RecordResult &result : results)
         for (Recut::Reason reason : result.reasons)
             BOOST_LOG_TRIVIAL(info) << "recut: recording the " << what << ": " << Recut::to_string(reason);
-    if (const std::string why = Recut::not_recorded(before, results); !why.empty()) {
-        Recut::keep_origin(before, pieces);
+    const std::string why = Recut::not_recorded(before, results);
+    if (!why.empty())
         tell_not_recorded(plater, why);
-    }
-    if (recipe.journal.ops.size() == first)
+    if (recipe.journal.ops.size() == first) {
+        if (why.empty())
+            names.keep();
         return;
+    }
     for (size_t op = first; op < recipe.journal.ops.size(); ++op)
         for (const Recut::Input &input : recipe.journal.ops[op].inputs)
             if (input.solid >= 0)
@@ -486,6 +489,8 @@ template<class Record> static void record_step(Plater &plater, const char *what,
                     Recut::remember_path(path_memory(), recipe.journal, { input.solid }, it->second);
     const bool saved = Recut::save_recipe(model, recipe).ok;
     BOOST_LOG_TRIVIAL(info) << "recut: " << what << " recorded as " << first << ", saved: " << saved;
+    if (saved && why.empty())
+        names.keep();
     if (!saved)
         tell_not_recorded(plater, _u8L("The cut or split is done, but its record could not be stored in the project. Undo the cut or split, then try again."));
 }
@@ -497,16 +502,17 @@ void record_cut(Plater &plater, size_t object, const ModelObjectPtrs &pieces)
         if (object >= model.objects.size())
             return;
         const ObjectID id = model.objects[object]->id();
-        if (s_not_noted.valid() && s_not_noted == id) {
-            s_not_noted = ObjectID();
-            return tell_failed(plater);
-        }
-        if (!s_note || id != s_note->object)
-            return;
         const ModelObject &before = *model.objects[object];
         std::vector<ModelVolume *> volumes;
         for (ModelObject *piece : pieces)
             volumes.insert(volumes.end(), piece->volumes.begin(), piece->volumes.end());
+        if (s_not_noted.valid() && s_not_noted == id) {
+            s_not_noted = ObjectID();
+            Recut::keep_origin(before, volumes);
+            return tell_failed(plater);
+        }
+        if (!s_note || id != s_note->object)
+            return;
         record_step(plater, "cut", before, volumes, [&](Recut::Recipe &recipe, const Recut::SourceFiles &files) {
             return std::vector<Recut::RecordResult> { Recut::record_cut(recipe, before, s_note->call, pieces, files, refresh_options()) };
         });

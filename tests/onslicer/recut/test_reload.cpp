@@ -522,6 +522,54 @@ TEST_CASE("The pieces of a cut that was not recorded can still be found in their
         CHECK(CR::adopt_old_pieces(app.model, app.recipe, { pieces[0] }, path, *CR::read_source(path)).found.size() == 2);
 }
 
+TEST_CASE("Pieces without a record can be found in the file that the part had", "[reload][old][split]")
+{
+    const bool        split = GENERATE(false, true);
+    Folder            dir;
+    App               app;
+    const std::string path   = dir.write("part.stl", split ? block(40.) + box({ 80., 0., 0. }, { 95., 15., 25. }) + box({ 80., 30., 0. }, { 90., 38., 9. }) : stand(40.));
+    ModelObject *     object = app.import(path);
+    Model             copy;
+    ModelObject &     before = *copy.add_object(*object);
+    if (split)
+        object->volumes[0]->split(16, 1.f);
+    else
+        app.cut(object, 2.);
+    app.recipe = CR::Recipe(); // it could not be stored
+    std::vector<ModelVolume *> pieces;
+    for (ModelObject *o : app.model.objects)
+        for (ModelVolume *v : o->volumes) {
+            v->set_part_guid("");
+            pieces.push_back(v);
+        }
+    REQUIRE(pieces.size() == (split ? 3 : 2));
+    for (const ModelVolume *v : pieces)
+        REQUIRE(v->source.input_file.empty());
+    SECTION("found")
+    {
+        CR::keep_origin(before, pieces);
+        for (const ModelVolume *v : pieces)
+            CHECK(CR::lacks_file(*v));
+        CHECK(CR::adopt_old_pieces(app.model, app.recipe, { pieces[0] }, path, *CR::read_source(path)).found.size() == pieces.size());
+    }
+    SECTION("cut again: the user hears that this is not recorded")
+    {
+        CR::keep_origin(before, pieces);
+        Model              second;
+        const ModelObject &piece = *second.add_object(*pieces[0]->get_object());
+        app.cut(pieces[0]->get_object(), 1.);
+        CHECK(app.recorded.op == -1);
+        CHECK(CR::not_recorded(piece, { app.recorded }) == "These pieces are not recorded, as the project does not know which file the part comes from. \"Reload from disk\" will ask for that file.");
+    }
+    SECTION("made in the program")
+    {
+        before.volumes[0]->source.is_from_builtin_objects = true;
+        CR::keep_origin(before, pieces);
+        for (const ModelVolume *v : pieces)
+            CHECK(v->source.input_file.empty());
+    }
+}
+
 TEST_CASE("Only solid parts take over the file name of the project", "[reload][old]")
 {
     Folder            dir;

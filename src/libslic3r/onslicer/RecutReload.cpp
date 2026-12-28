@@ -275,19 +275,25 @@ PiecesFound find_pieces(const Journal &journal, const std::vector<const ModelVol
 
 // ---- Pieces without a record ---------------------------------------------------------------
 
-bool lacks_file(const ModelVolume &volume)
+static bool is_from_file(const ModelVolume &volume)
 {
-    return is_solid(volume) && !volume.source.is_from_builtin_objects && !volume.is_text() && !volume.is_svg() && !volume.source.input_file.empty() &&
-           source_name(volume.source.input_file).empty();
+    return is_solid(volume) && !volume.source.is_from_builtin_objects && !volume.is_text() && !volume.is_svg() && !volume.source.input_file.empty();
 }
+
+bool lacks_file(const ModelVolume &volume) { return is_from_file(volume) && source_name(volume.source.input_file).empty(); }
 
 void keep_origin(const ModelObject &before, const std::vector<ModelVolume *> &pieces)
 {
-    const auto from = std::find_if(before.volumes.begin(), before.volumes.end(), [](const ModelVolume *v) { return lacks_file(*v); });
-    if (from != before.volumes.end())
-        for (ModelVolume *piece : pieces)
-            if (is_solid(*piece) && piece->source.input_file.empty())
-                piece->source.input_file = (*from)->source.input_file;
+    auto from = std::find_if(before.volumes.begin(), before.volumes.end(), [](const ModelVolume *v) { return lacks_file(*v); });
+    if (from == before.volumes.end())
+        from = std::find_if(before.volumes.begin(), before.volumes.end(), [](const ModelVolume *v) { return is_from_file(*v); });
+    if (from == before.volumes.end())
+        return;
+    // Not the name of its own file: a reload would put the whole file in the place of the piece.
+    const std::string own = source_name((*from)->source.input_file), name = own.empty() ? (*from)->source.input_file : own + ".3mf";
+    for (ModelVolume *piece : pieces)
+        if (is_solid(*piece) && piece->source.input_file.empty())
+            piece->source.input_file = name;
 }
 
 using InferredPieces = std::vector<std::pair<ModelVolume *, const Inferred *>>;

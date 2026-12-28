@@ -2345,6 +2345,15 @@ TEST_CASE("A linked part that was split without a record is updated", "[recut][l
         CHECK(r.code == CR::SplitNotRecorded);
         CHECK(r.message.find("c.stl_2: The project has no record of how this part was split. It is not a part of the old c.stl that this project keeps. Right-click it, choose \"Reload from disk\", and pick the file as it was when the part was split. Then update it again.") == 0);
         CHECK(s.state() == before);
+
+        // Split since the project was opened, by a step that left no name.
+        for (ModelVolume *part : s.parts)
+            part->source = ModelVolume::Source();
+        const CR::LinkResult now = s.update(SplitElsewhere::three(24.));
+        INFO(now.message);
+        CHECK(now.code == CR::SplitNotRecorded);
+        const bool open_again = now.message.find("c.stl_2: The project has no record of how this part was split. It is not a part of the old c.stl that this project keeps. Save and close the project, open it again, right-click the part, choose \"Reload from disk\", and pick the file as it was when the part was split. Then update it again.") == 0;
+        CHECK(open_again);
     }
     SECTION("the project does not keep the old mesh")
     {

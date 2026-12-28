@@ -151,6 +151,26 @@ TEST_CASE("The centering shift is saved only for volumes with an input file", "[
         CHECK(loaded.source.mesh_offset == Vec3d::Zero());
 }
 
+TEST_CASE("Parts of a split without a record lack their file, at the latest when the project is opened again", "[recut_3mf][old][split]")
+{
+    const bool   named = GENERATE(false, true);
+    TempDir      dir;
+    Project      project;
+    Model        before, out;
+    ModelObject *object = project.import("part", { box({ 0., 0., 0. }, { 20., 30., 10. }) + box({ 40., 0., 0. }, { 55., 12., 25. }) });
+    object->volumes[0]->source.input_file = "/some/folder/part.stl";
+    before.add_object(*object);
+    REQUIRE(object->volumes[0]->split(16, 1.f) == 2);
+    if (named)
+        CR::keep_origin(*before.objects[0], object->volumes);
+    for (const ModelVolume *v : object->volumes)
+        CHECK(CR::lacks_file(*v) == named);
+    REQUIRE(round_trip(dir, project.model, out));
+    REQUIRE(out.objects.front()->volumes.size() == 2);
+    for (const ModelVolume *v : out.objects.front()->volumes)
+        CHECK(CR::lacks_file(*v));
+}
+
 TEST_CASE("Pieces loaded from a project file are found and refreshed in place", "[recut_3mf][identity]")
 {
     // A box cut in the middle has identical halves; the bracket is the ordinary case.
