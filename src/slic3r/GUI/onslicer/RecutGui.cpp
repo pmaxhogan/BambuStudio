@@ -378,9 +378,15 @@ template<class Record> static void record_step(Plater &plater, const char *what,
         tell_not_recorded(plater, Recut::cannot_reload(_u8L("the record could not be written.")));
 }
 
+// The cut or split itself is done. When `record` fails the user is told that it is not recorded.
+template<class Record> static void recording(Plater &plater, const char *what, Record record)
+{
+    guarded(what, record, [&](const std::string &) { tell_not_recorded(plater, Recut::cannot_reload(_u8L("something went wrong when this was recorded."))); });
+}
+
 void record_cut(Plater &plater, size_t object, const ModelObjectPtrs &pieces)
 {
-    try {
+    recording(plater, "the record of a cut", [&] {
         const Model &model = plater.model();
         if (!s_note || object >= model.objects.size() || model.objects[object]->id() != s_note->object)
             return;
@@ -392,10 +398,7 @@ void record_cut(Plater &plater, size_t object, const ModelObjectPtrs &pieces)
             return std::vector<Recut::RecordResult> { Recut::record_cut(recipe, before, s_note->call, pieces, files, refresh_options()) };
         });
         s_note.reset();
-    } catch (const std::exception &e) {
-        BOOST_LOG_TRIVIAL(error) << "recut: the cut was not recorded: " << e.what();
-        tell_not_recorded(plater, Recut::cannot_reload(_u8L("something went wrong when this was recorded.")));
-    }
+    });
 }
 
 SplitRecorder::SplitRecorder(Plater &plater, const ModelVolume &volume) : m_plater(plater), m_before(std::make_unique<Model>()), m_object(volume.get_object())
@@ -406,7 +409,7 @@ SplitRecorder::SplitRecorder(Plater &plater, const ModelVolume &volume) : m_plat
 
 SplitRecorder::~SplitRecorder()
 {
-    try {
+    recording(m_plater, "the record of a split", [&] {
         const ModelObject &before = *m_before->objects.front();
         if (m_index >= before.volumes.size() || m_object->volumes.size() <= before.volumes.size())
             return; // it was not split
@@ -415,10 +418,7 @@ SplitRecorder::~SplitRecorder()
         record_step(m_plater, "split", before, pieces, [&](Recut::Recipe &recipe, const Recut::SourceFiles &files) {
             return std::vector<Recut::RecordResult> { Recut::record_split(recipe, *before.volumes[m_index], pieces, files, refresh_options()) };
         });
-    } catch (const std::exception &e) {
-        BOOST_LOG_TRIVIAL(error) << "recut: the split was not recorded: " << e.what();
-        tell_not_recorded(m_plater, Recut::cannot_reload(_u8L("something went wrong when this was recorded.")));
-    }
+    });
 }
 
 // Known to the record, also when it was changed or cannot be told from another one.
@@ -426,7 +426,7 @@ static bool is_piece(const Recut::Journal &journal, const ModelVolume &volume) {
 
 void record_split_objects(Plater &plater, const ModelObject &before, const ModelObjectPtrs &pieces)
 {
-    try {
+    recording(plater, "the record of a split to objects", [&] {
         std::vector<const ModelVolume *> parts;
         for (const ModelVolume *volume : before.volumes)
             if (volume->is_model_part() && volume->mesh().facets_count() >= 3)
@@ -450,19 +450,23 @@ void record_split_objects(Plater &plater, const ModelObject &before, const Model
                         out.push_back(Recut::record_split(recipe, *parts[i], { volumes[i] }, files, refresh_options()));
             return out;
         });
-    } catch (const std::exception &e) {
-        BOOST_LOG_TRIVIAL(error) << "recut: the split was not recorded: " << e.what();
-        tell_not_recorded(plater, Recut::cannot_reload(_u8L("something went wrong when this was recorded.")));
-    }
+    });
 }
 
-bool can_reload(const Model &model, const Selection &selection)
+static bool has_own(const Model &model, const Selection &selection)
 {
     const Recut::Journal *journal = journal_of(model);
     for (const ModelVolume *volume : selected_volumes(model, selection))
         if ((journal && Recut::may_be_piece(*journal, *volume)) || Recut::lacks_file(*volume))
             return true;
     return false;
+}
+
+bool can_reload(const Model &model, const Selection &selection)
+{
+    bool out = false;
+    guarded("the look for cut parts in the selection", [&] { out = has_own(model, selection); });
+    return out;
 }
 
 struct Origin
@@ -542,11 +546,18 @@ static void store_origin(Plater &plater, Recut::Recipe &recipe, const Origin &or
 
 static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::PiecesFound &found, std::shared_ptr<void> &step);
 
+// `step`: from begin(), so there is something to undo.
+static void tell_stopped(Plater &plater, const std::shared_ptr<void> &step, const std::string &why)
+{
+    const wxString text = step ? _L("The reload stopped before it was finished. Some parts may have changed already. Use Undo, then check these parts.") : _L("The parts could not be reloaded.");
+    show_error(&plater, text + "\n\n" + from_u8(why));
+}
+
 // True when nothing is left to do for the normal reload. `pieces` gets those that it must not see.
 static bool reload_pieces(Plater &plater, const Selection &selection, std::vector<const ModelVolume *> &pieces, std::shared_ptr<void> &step)
 {
     Model &model = plater.model();
-    if (!can_reload(model, selection))
+    if (!has_own(model, selection))
         return false;
     std::optional<Origin> origin;
     try {
@@ -577,12 +588,12 @@ static bool reload_pieces(Plater &plater, const Selection &selection, std::vecto
         return canceled;
     } catch (const std::exception &e) {
         BOOST_LOG_TRIVIAL(error) << "recut: reload failed: " << e.what();
-        show_error(&plater, _L("The parts could not be reloaded.") + "\n\n" + from_u8(e.what()));
+        tell_stopped(plater, step, e.what());
         return true;
     }
 }
 
-// The pieces that the record knows. True when the user canceled, or when it failed. Then nothing was changed.
+// The pieces that the record knows. True when the user canceled, and then nothing was changed, or when it failed.
 static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::PiecesFound &found, std::shared_ptr<void> &step)
 {
     Model &model = plater.model();
@@ -709,7 +720,7 @@ static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::
         return false;
     } catch (const std::exception &e) {
         BOOST_LOG_TRIVIAL(error) << "recut: reload failed: " << e.what();
-        show_error(&plater, _L("The parts could not be reloaded.") + "\n\n" + from_u8(e.what()));
+        tell_stopped(plater, step, e.what());
         return true;
     }
 }
@@ -720,16 +731,14 @@ void PartsReplaced::parts_changed() { m_linked = Recut::PartsInPlace(m_plater.mo
 
 PartsReplaced::~PartsReplaced()
 {
-    try {
+    guarded("the look at links and plates after new parts", [&] {
         Model &model = m_plater.model();
         if (!m_parts.replaced(model))
             return;
         if (std::string links = Recut::read_link_file(model).value_or(""); m_linked.carry(model, links))
             store_links(m_plater, links);
         check_sliced_plates(model);
-    } catch (const std::exception &e) {
-        BOOST_LOG_TRIVIAL(error) << "onslicer: the links and plates could not be checked after new parts: " << e.what();
-    }
+    }, [&](const std::string &) { tell_plates_not_checked(m_plater); });
 }
 
 // The file that the normal reload takes without asking, or nothing.
@@ -745,6 +754,13 @@ static std::string file_of_reload(const ModelVolume &volume)
 }
 
 Reload::Reload(Plater &plater, const Selection &selection) : m_model(plater.model()), m_replaced(plater)
+{
+    // The normal reload must not go on then: it would put a whole file in the place of a piece.
+    if (!guarded("reload from disk", [&] { start(plater, selection); }, [&](const std::string &why) { tell_stopped(plater, m_step, why); }))
+        m_done = true;
+}
+
+void Reload::start(Plater &plater, const Selection &selection)
 {
     std::vector<const ModelVolume *> pieces;
     m_done = reload_pieces(plater, selection, pieces, m_step);
@@ -828,6 +844,7 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
         }
         return results;
     };
+    bool begun = false; // there is something to undo
     try {
         close_tools(plater);
         std::optional<wxBusyCursor> wait(std::in_place);
@@ -887,6 +904,7 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
         if (Recut::changes_model(plans)) {
             scene.emplace(plater);
             snapshot.emplace(&plater, "Update linked parts");
+            begun = true;
             for (const Recut::LinkPlan &plan : plans)
                 if (plan.has_refresh) {
                     scene->drop_connectors(plan.refresh);
@@ -922,7 +940,7 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
         return results;
     } catch (const std::exception &e) {
         BOOST_LOG_TRIVIAL(error) << "onslicer: updating linked parts failed: " << e.what();
-        return all_failed(std::string("The parts could not be updated: ") + e.what());
+        return all_failed((begun ? "The update stopped before it was finished. Some parts may have changed already. Use Undo, then check these parts. " : "The parts could not be updated: ") + std::string(e.what()));
     }
 }
 

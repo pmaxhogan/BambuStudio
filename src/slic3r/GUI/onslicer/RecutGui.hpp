@@ -82,6 +82,8 @@ public:
     bool done() const { return m_done; }
 
 private:
+    void start(Plater &plater, const Selection &selection);
+
     Model &                                                  m_model;
     PartsReplaced                                            m_replaced;
     bool                                                     m_done { false };
