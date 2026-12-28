@@ -4695,6 +4695,14 @@ void MainFrame::set_print_button_to_default(PrintSelectType select_type)
     }
 }
 
+// fork code: another app for sending. The button names it and still does the same.
+void MainFrame::update_send_label()
+{
+    if (m_print_select != ePrintPlate && m_print_select != ePrintAll) return;
+    m_print_btn->SetLabel(Onslicer::send_label(m_print_select == ePrintAll));
+    Layout();
+}
+
 void MainFrame::add_to_recent_projects(const wxString& filename)
 {
     // Never record a path that would break out of its attribute when the home page renders the

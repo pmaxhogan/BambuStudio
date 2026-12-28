@@ -115,7 +115,7 @@ Target ask_target(wxWindow *parent)
     const int    answer = window_loop([&] { return dialog.ShowModal(); });
     const Target target = answer == wxID_YES ? Target::Studio : answer == wxID_NO ? Target::Connect : Target::Ask;
     if (target != Target::Ask && dialog.get_checkbox_state())
-        save_target(parent, target, [] { wxGetApp().mainframe->set_print_button_to_default(MainFrame::ePrintPlate); });
+        save_target(parent, target, [] { wxGetApp().mainframe->update_send_label(); });
     return target;
 }
 
