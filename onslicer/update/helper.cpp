@@ -63,17 +63,21 @@ void print(const std::string &text)
 #endif
 }
 
-void show(const std::string &text)
+// True when the window was up and was closed.
+bool show(const std::string &text)
 {
 #ifdef _WIN32
-    MessageBoxW(nullptr, widen_utf8(text).c_str(), L"Update", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+    return MessageBoxW(nullptr, widen_utf8(text).c_str(), L"Update", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND) != 0;
 #elif defined(__APPLE__)
     CFStringRef         message = CFStringCreateWithCString(nullptr, text.c_str(), kCFStringEncodingUTF8);
     CFOptionFlags       answer  = 0;
-    if (message) CFUserNotificationDisplayAlert(0, kCFUserNotificationCautionAlertLevel, nullptr, nullptr, nullptr, CFSTR("Update"), message, nullptr, nullptr, nullptr, &answer);
-    if (message) CFRelease(message);
+    if (!message) return false;
+    const bool shown = CFUserNotificationDisplayAlert(0, kCFUserNotificationCautionAlertLevel, nullptr, nullptr, nullptr, CFSTR("Update"), message, nullptr, nullptr, nullptr, &answer) == 0;
+    CFRelease(message);
+    return shown;
 #else
-    print(text + "\n");
+    print(text + "\n"); // no window there
+    return true;
 #endif
 }
 

@@ -5,11 +5,13 @@ package for this system, checks size and SHA-256, unpacks it next to the app, ru
 and quits. `onslicer-updater`, copied out of the running version, then exchanges the two app folders and starts the new
 one. If that one ends before its main window is up, the helper exchanges them again and starts the old one.
 
-Everything is in `.onslicer-update` next to the app until the exchange. A download or an unpacking that is interrupted
-leaves the app as it was, and the next update clears the folder first.
+Everything is in `.onslicer-update` next to the app until the exchange. A new version is made ready in its folder `next`
+and moves to `new` when the app quits, unless another window of it is open. A download or an unpacking that is
+interrupted leaves the app as it was, and the next update clears `next` first.
 
-The old version stays in that folder until two sessions of the new one have lasted 90 seconds. When two starts ended
-earlier, and the user had not quit in the normal way, the next start offers to go back to the old version.
+The old version stays in `new` until two sessions of the new one have lasted 90 seconds, or until another update is
+ready and the app quits for it. When two starts ended earlier, and the user had not quit in the normal way, the next
+start offers to go back to the old version.
 
 Nothing is exchanged, and the next start says why, when
 
@@ -22,8 +24,15 @@ Nothing is exchanged, and the next start says why, when
   each other's versions away. The message says what to do: use the other copy two times for two minutes, or move this one;
 - the package has another build in it than the manifest says, no complete list of its files, or a link that leads out.
 
-If other programs keep the folders locked so that neither version can be put in its place, a message names the folder
-where the old version is.
+If other programs keep the folders locked so that the version that the user should have cannot be put in its place, the
+helper tries to show a message that says where that version is and what to do. Before that it tries to write the same
+words into a text file beside the app's place, from which the path can be copied. That file stays until an app in that
+place has come up.
+
+If something unexpected happens in the helper itself before the new version is up, it tries to have one of the two
+versions in the app's place. Where that does not work, or where the one in the place does not start, it tries to show
+the message and to write the text file. A version that still runs then and ends later without having come up is not
+noticed: nobody hears of that one. The helper starts nothing: the user opens the app.
 
 The key `check` in the section `update` of `onslicer/settings.json` in the settings folder turns the check off:
 `"update": { "check": false }`. Then there is no request to GitHub, except after a click on Help > Check for Update.
@@ -35,11 +44,13 @@ An installed version checks the next one, and a later release cannot repair it f
 - `onslicer-updater --is-build <number>`: exit code 0 for its own number, else 1. `--version` prints
   `onslicer-updater <version> build <number>`. Both take the number from one line of text in helper.cpp, which is in the
   program's file in one piece: onslicer/ci/check-package.py looks for `<version> build <number>` there before a release.
-- In `.onslicer-update`: `started` has the build number of the version that is up. `result.txt` is one line, `updated` or
-  `failed: <reason>`. `previous.txt` has three numbers: the build that is kept, starts that ended early, sessions that
-  lasted. The kept version is the only folder in `new`. `app.txt` has the name of the app's folder. Another copy of the
-  app next to it does not touch any of this and does not update itself as long as that app is there. Without `app.txt`
-  the folder belongs to whoever asks.
+- In `.onslicer-update`: `started` has the build number of the version that is up. `result.txt` is one line, `updated`
+  or `failed: <reason>`. `previous.txt` has three numbers: the build that is kept, starts that ended early, sessions
+  that lasted. The kept version is the only folder in `new`. When the helper refuses after the app has quit, `new` holds
+  the version that was not installed, and the older one cannot be offered any more. `old` has one that was replaced
+  there, until the clean-up. `app.txt` has the name of the app's folder. Another copy of the app next to it does not
+  touch any of this and does not update itself as long as that app is there. Without `app.txt` the folder belongs to
+  whoever asks.
 - `onslicer-files.txt`, on macOS in Contents/Resources, else next to the program: UTF-8, one path per line, relative to
   the app folder, with `/`. Written by `onslicer-updater --write-file-list <app folder>` as the last step before signing.
   `--check-file-list` compares it with a folder and exits with 1 when a name is missing on either side. Folders named
@@ -59,21 +70,27 @@ changes anything of a printer. `onslicer-updater --version` prints its version a
 ## Limits
 
 - Windows has no call that exchanges two folders at once, so there are two renames. If the computer stops between them,
-  the app's folder is missing, and nothing repairs that by itself. Nothing is lost: next to the app's place, in the hidden
-  folder `.onslicer-update\new`, are both versions. The text file `<name of the app> - where is it.txt` beside the app's
-  place has the full path of the version from before. Moved back to the app's place and renamed to the app's name, it is
-  the app again. In an update that is the folder with `.old` at the end of its name. When the version from before was just
-  being put back, it is the one without `.old`. If that one does not start and the newer one returns, the text names the
-  newer one. The text is written before the first rename and removed after the last, or
-  by the next start of the app. The same goes for a macOS disk that is not APFS.
+  the app's folder is missing, and nothing repairs that by itself. Nothing is lost: next to the app's place, in the
+  hidden folder `.onslicer-update\new`, are both versions. The text file `<name of the app> - where is it.txt` beside
+  the app's place has the full path of the version from before. Moved back to the app's place and renamed to the app's
+  name, it is the app again. In an update that is the folder with `.old` at the end of its name. When the version from
+  before was just being put back, it is the one without `.old`. If that one does not start and the newer one returns,
+  the text names the newer one. The text is written before the first rename and removed after the last, or by the next
+  start of the app, also when the user quits it in the setup wizard. The same goes for a macOS disk that is not APFS.
+- On a Windows disk that has no attribute for hidden files, the folder `.onslicer-update` is visible, although the message
+  and the text file call it hidden. The path to paste that they name works either way.
 - A version that starts but hangs is left alone. When it ends without having come up, the old one returns.
+- While a version hangs at its start, the helper waits until that version ends or another start of it comes up. The program
+  that hangs counts as another window of the app. Until it ends, at the latest with a restart of the computer, the app does
+  not remove the version from before, and refuses an update and the way back.
 - A version that comes up once and later always ends before its main window cannot offer the way back. The old version is
   then still in `.onslicer-update/new`.
 - The folder `.onslicer-update` knows its app by name. When the user renames the app before the new version has lasted
   two times, another copy in the same folder can be offered the version that the renamed one kept, or remove it. Nothing
   changes in either copy unless the user accepts the offer. Then the other copy is replaced by that version, and its own
-  one is kept. The renamed copy loses its way back when the other one accepts, or when the other one has lasted and
-  removes the kept version. When the user of the other copy declines, the renamed one can still go back.
+  one is kept. The renamed copy loses its way back when the other one accepts, also if nothing is exchanged after that, when
+  it updates itself, or when it has lasted and removes the kept version. It is not offered what the other one keeps. When
+  the user of the other copy declines, the renamed one can still go back.
 - The app must be in a folder that the user can write to.
 
 ## Measured on macOS 27.2, arm64, app signed ad hoc

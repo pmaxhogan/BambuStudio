@@ -4,10 +4,14 @@
 #include "stand_ins.hpp"
 #include "test_utils.hpp"
 
+#include "onslicer/process/DiskFile.hpp"
 #include "onslicer/update/FileList.hpp"
 
 #include <chrono>
+#include <csignal>
 #include <memory>
+#include <sstream>
+#include <thread>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -15,6 +19,7 @@
 #endif
 #include <windows.h>
 #else
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -80,13 +85,49 @@ struct Apps
     TempFolder               temp;
     fs::path                 app = temp.path / "App", state = temp.path / ".onslicer-update", fresh = state / "new" / "App", aside = state / "new" / "App.old", log = temp.path / "starts", note = temp.path / "App - where is it.txt";
     SwapPlan                 plan;
+    std::function<void()>    step; // what a test wants to do at each step, in the place of plan.step
+    double                   until{ now() + 60. };
     std::vector<std::string> told;
     long                     quits{ 0 };
 
-    // The app that quits ends by itself. What was started from the folder: see TempFolder.
+    // The app that quits ends by itself. What was started from the folder: see TempFolder. After "swapped" a version was
+    // started, so there has to be a mark. Without one it ended before its first line. (When it could not be started at all,
+    // the old version has left the mark.)
     ~Apps()
     {
         for (int i = 0; i < 100 && quits && process_is_running(quits); ++i) sleep_seconds(0.05);
+        wait_until_running(temp.path);
+        if (log_has("swapped") && nothing_ran()) temp.stays = true;
+    }
+    bool log_has(const std::string &text) const { return read_file(state / LOG_FILE).find(text) != std::string::npos; }
+    bool nothing_ran() const
+    {
+        std::error_code ec;
+        return fs::is_empty(marks_in(temp.path), ec) || ec;
+    }
+    // Has this program run its first line? For those that a test starts itself, before anything else happens.
+    bool has_run(const ChildProcess &program)
+    {
+        const fs::path mark = marks_in(temp.path) / std::to_string(program.pid());
+        for (int i = 0; i < 1000 && !fs::exists(mark); ++i) sleep_seconds(0.02);
+        if (!fs::exists(mark)) temp.stays = true;
+        return fs::exists(mark);
+    }
+    // Leaves run_swap() by an exception. A version that it has started is in its place, so it is not moved any more.
+    // TempFolder does the rest.
+    void leave(const std::string &why)
+    {
+        temp.stays = true;
+        FAIL_CHECK(why);
+        throw std::runtime_error(why);
+    }
+    // run_swap() in the test itself. A test does not go on after leave(), because it may move folders, too. That also holds
+    // inside of a CHECK, but only with CATCH_CONFIG_FAST_COMPILE (tests/CMakeLists.txt): else CHECK catches the exception.
+    bool exchange()
+    {
+        const bool done = run_swap(plan);
+        REQUIRE_FALSE(temp.stays);
+        return done;
     }
 
     void make(const fs::path &folder, const std::string &name, const std::string &steps, const char *program = RUN)
@@ -115,7 +156,14 @@ struct Apps
         plan.state       = state;
         plan.launch      = { path_to_utf8(app / RUN), "argument" };
         plan.program     = plan.launch.front();
-        plan.tell        = [this](const std::string &text) { told.push_back(text); };
+        plan.tell        = [this](const std::string &text) { told.push_back(text); return true; };
+        plan.step = [this] {
+            // run_swap() waits for the new version as long as that runs.
+            if (now() > until) leave("the exchange took too long");
+            // This line is in the log before the way back begins, and there is a step between them.
+            if (log_has("ended with code") && nothing_ran()) leave("the new version ended before its first line");
+            if (step) step();
+        };
     }
     // The app that quits is a process that nobody has to collect.
     long quitting(const std::string &seconds)
@@ -128,7 +176,7 @@ struct Apps
     }
     int run(const char *program = ONSLICER_HELPER)
     {
-        Helper      helper;
+        Helper      helper(temp.stays);
         std::string error;
         REQUIRE(helper.start(to_arguments(program, plan), error, path_to_utf8(state)));
         const auto code = helper.wait(30.);
@@ -138,8 +186,10 @@ struct Apps
     // The old app is started last and nobody waits for it.
     std::string starts(const std::string &expected)
     {
-        for (int i = 0; i < 50 && read_file(log).size() < expected.size(); ++i) sleep_seconds(0.1);
-        return read_file(log);
+        for (int i = 0; i < 200 && read_file(log).size() < expected.size(); ++i) sleep_seconds(0.1);
+        const std::string started = read_file(log);
+        if (started.size() < expected.size()) temp.stays = true;
+        return started;
     }
     std::string installed() { return read_file(app / "who"); }
     std::string result() { return read_file(state / RESULT_FILE); }
@@ -149,6 +199,55 @@ struct Apps
 bool has_line(const std::string &text, const std::string &line)
 {
     return text.find("\n" + line + "\n") != std::string::npos || text.find("\n" + line + "\r\n") != std::string::npos;
+}
+
+// Does what a message or a text beside the app says, step by step and nothing else. What has to go first is put into `away`.
+void follow(const std::string &text, const fs::path &away)
+{
+    INFO(text);
+    std::vector<std::string> lines;
+    std::istringstream       in(text);
+    for (std::string line; std::getline(in, line);) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        lines.push_back(line);
+    }
+    // The text between the quotes, the first one or the second one.
+    const auto quoted = [](const std::string &line, int which) {
+        size_t begin = line.find('"');
+        for (int i = 0; i < which * 2 && begin != std::string::npos; ++i) begin = line.find('"', begin + 1);
+        REQUIRE(begin != std::string::npos);
+        return path_from_utf8(line.substr(begin + 1, line.find('"', begin + 1) - begin - 1));
+    };
+    const auto starts = [](const std::string &line, const std::string &with) { return line.compare(0, with.size(), with) == 0; };
+    fs::path folder;
+    int      steps = 0;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const std::string &line = lines[i];
+        if (folder.empty() && line.size() > 15 && line.compare(line.size() - 15, 15, "is this folder:") == 0) {
+            REQUIRE(i + 2 < lines.size());
+            folder = path_from_utf8(lines[i + 2]);
+            CHECK(has_line(text, path_to_utf8(folder.parent_path()))); // where it can be seen
+        }
+        if (line.empty() || line[0] < '0' || line[0] > '9') continue;
+        REQUIRE(starts(line, std::to_string(++steps) + ". "));
+        const std::string step = line.substr(3);
+        if (starts(step, "Move the folder from above into the folder ")) {
+            const fs::path to = quoted(step, 0) / folder.filename();
+            REQUIRE_FALSE(fs::exists(to));
+            fs::rename(folder, to);
+            folder = to;
+        } else if (starts(step, "Rename it to ")) {
+            const fs::path to = folder.parent_path() / quoted(step, 0);
+            REQUIRE_FALSE(fs::exists(to));
+            fs::rename(folder, to);
+        } else if (starts(step, "Move \"")) {
+            fs::create_directories(away);
+            fs::rename(quoted(step, 1) / quoted(step, 0), away / quoted(step, 0));
+        } else {
+            FAIL("a step that this test does not know: " << line);
+        }
+    }
+    CHECK(steps > 0);
 }
 
 const Rename PLAIN = [](const fs::path &from, const fs::path &to, std::error_code &ec) { fs::rename(from, to, ec); };
@@ -228,7 +327,7 @@ TEST_CASE("While there is no app in its place, a text beside it says where the o
 
     SECTION("the user does what it says")
     {
-        fs::rename(aside, place);
+        follow(text, temp.path / "away");
         CHECK(read_file(place / "what.txt") == "old");
     }
     SECTION("the exchange goes on, and the text goes")
@@ -254,9 +353,115 @@ TEST_CASE("Writing the text says whether it is on the disk", "[update][swap]")
     const std::string text = read_file(temp.path / path_from_utf8("My \xC3\xBC App - where is it.txt"));
     INFO(text);
     CHECK(has_line(text, path_to_utf8(before)));
-    CHECK(text.find("Your version from before is this folder:") != std::string::npos);
+    CHECK(text.find("If \"My \xC3\xBC App\" is not in this folder: an update of it was interrupted. It is not lost. Your version from before is this folder:") == 0);
+    CHECK(text.find(" out of the folder ") == std::string::npos); // nothing has to go first
     CHECK(text.back() == '\n');
     CHECK_FALSE(write_note(temp.path / "no such folder" / "App", before, "Your version from before"));
+}
+
+#ifndef _WIN32
+TEST_CASE("A text that cannot be written leaves the one that is there", "[update][swap]")
+{
+    // While it lives, a file cannot get longer than a few bytes, as on a full disk.
+    struct FullDisk
+    {
+        rlimit before{};
+        void (*handler)(int);
+        FullDisk() : handler(std::signal(SIGXFSZ, SIG_IGN))
+        {
+            getrlimit(RLIMIT_FSIZE, &before);
+            rlimit small   = before;
+            small.rlim_cur = 16;
+            setrlimit(RLIMIT_FSIZE, &small);
+        }
+        ~FullDisk()
+        {
+            setrlimit(RLIMIT_FSIZE, &before);
+            std::signal(SIGXFSZ, handler);
+        }
+    };
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", note = temp.path / "App - where is it.txt";
+    REQUIRE(write_note(app, temp.path / "before", "Your version from before"));
+    const std::string text = read_file(note);
+    bool              written;
+    {
+        FullDisk full;
+        written = write_note(app, temp.path / "newer", "The newer version");
+    }
+    CHECK_FALSE(written);
+    CHECK(read_file(note) == text);
+    CHECK(files_in(temp.path) == 1);
+}
+
+TEST_CASE("A text whose folder cannot be flushed is there all the same", "[update][swap]")
+{
+    if (geteuid() == 0) return; // may open every folder
+    TempFolder     temp;
+    const fs::path app = temp.path / "App";
+    REQUIRE(chmod(temp.path.c_str(), 0300) == 0);
+    const bool on_disk = write_note(app, temp.path / "before", "Your version from before");
+    REQUIRE(chmod(temp.path.c_str(), 0700) == 0);
+    CHECK_FALSE(on_disk);
+    CHECK(has_line(read_file(temp.path / "App - where is it.txt"), path_to_utf8(temp.path / "before")));
+    CHECK(files_in(temp.path) == 1);
+}
+#else
+TEST_CASE("Another program has the new text open", "[update][swap]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", part = temp.path / "App - where is it.txt.new";
+    const bool     older = GENERATE(false, true), for_good = GENERATE(false, true);
+    CAPTURE(older, for_good);
+    if (older) REQUIRE(write_note(app, temp.path / "older", "Your version from before"));
+    struct Restore
+    {
+        std::function<bool(int)> flush = disk_flush();
+        ~Restore() { disk_flush() = flush; }
+    } restore;
+    // It opens the file when all of it is written, and nobody may rename it until it is closed.
+    HANDLE      file = INVALID_HANDLE_VALUE;
+    std::thread closes;
+    disk_flush() = [&](int written) {
+        if (file == INVALID_HANDLE_VALUE) {
+            file = CreateFileW(part.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (!for_good) closes = std::thread([&] { Sleep(300); CloseHandle(file); });
+        }
+        return flush_to_disk(written);
+    };
+    const bool on_disk = write_note(app, temp.path / "newer", "The newer version");
+    if (closes.joinable()) closes.join();
+    else if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+    CHECK(file != INVALID_HANDLE_VALUE);
+    // Only an older text is not given up for a new one that would have to be written in two steps.
+    CHECK(on_disk == !(older && for_good));
+    CHECK(has_line(read_file(temp.path / "App - where is it.txt"), path_to_utf8(temp.path / (on_disk ? "newer" : "older"))));
+}
+#endif
+
+TEST_CASE("A second text takes the place of the first one", "[update][swap]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App";
+    CHECK(write_note(app, temp.path / "before", "Your version from before"));
+    CHECK(write_note(app, temp.path / "newer", "The newer version"));
+    const std::string text = read_file(temp.path / "App - where is it.txt");
+    CHECK(has_line(text, path_to_utf8(temp.path / "newer")));
+    CHECK(text.find(path_to_utf8(temp.path / "before")) == std::string::npos);
+    CHECK(files_in(temp.path) == 1);
+}
+
+TEST_CASE("A text that was left half written goes when the app is there", "[update][swap]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App";
+    write_file(temp.path / "App - where is it.txt.new", "An upd");
+    drop_note(app);
+    CHECK(files_in(temp.path) == 1);
+    fs::create_directories(app);
+    drop_note(app);
+    CHECK(files_in(temp.path) == 1);
+    CHECK(fs::exists(app));
 }
 
 TEST_CASE("While the version from before is put back, the text names that one", "[update][swap]")
@@ -277,7 +482,7 @@ TEST_CASE("While the version from before is put back, the text names that one", 
     INFO(text);
     CHECK(has_line(text, path_to_utf8(apps.fresh)));
     CHECK(text.find(path_to_utf8(apps.aside)) == std::string::npos);
-    fs::rename(apps.fresh, apps.app); // as it says
+    follow(text, apps.temp.path / "away");
     CHECK(apps.installed() == "old");
 }
 
@@ -287,7 +492,7 @@ TEST_CASE("The old app is locked right after the exchange, and the new one does 
     LockedRename rename{ 3, 4., { apps.aside } };
     apps.plan.rename = std::ref(rename);
     apps.plan.pid    = apps.quitting("0.1");
-    CHECK_FALSE(run_swap(apps.plan));
+    CHECK_FALSE(apps.exchange());
     CHECK(rename.refused > 0);
     CHECK(apps.installed() == "old");
     CHECK(apps.starts("new argument\nold argument\n") == "new argument\nold argument\n");
@@ -303,35 +508,41 @@ TEST_CASE("Both versions are locked in the middle of the exchange", "[update][sw
         LockedRename rename{ 2, 1.5, { apps.aside, apps.fresh } };
         apps.plan.rename       = std::ref(rename);
         apps.plan.lock_timeout = 1.;
-        CHECK_FALSE(run_swap(apps.plan));
+        CHECK_FALSE(apps.exchange());
         CHECK(rename.refused > 0);
         CHECK(apps.installed() == "old");
         CHECK_FALSE(fs::exists(apps.note));
         CHECK(apps.starts("old argument\n").find("old argument\n") != std::string::npos);
         CHECK(apps.told.empty());
+        // The second one when the computer was so slow that the lock was gone before the last try.
+        const std::string result = apps.result();
+        INFO(result);
+        CHECK((result.rfind("failed: moving the other app: ", 0) == 0 || result.rfind("failed: the new version ended with code ", 0) == 0));
     }
     SECTION("for good: the user hears where the old version is")
     {
         LockedRename rename{ 2, 1000., { apps.aside, apps.fresh } };
         apps.plan.rename       = std::ref(rename);
         apps.plan.lock_timeout = 0.5;
-        CHECK_FALSE(run_swap(apps.plan));
+        CHECK_FALSE(apps.exchange());
         CHECK_FALSE(fs::exists(apps.app));
         CHECK(read_file(apps.note).find(path_to_utf8(apps.aside)) != std::string::npos);
         REQUIRE(apps.told.size() == 1);
         CHECK(apps.told[0].find(path_to_utf8(apps.aside)) != std::string::npos);
-        CHECK(apps.told[0].find(path_to_utf8(apps.app)) != std::string::npos);
         CHECK(read_file(apps.aside / "who") == "old");
         CHECK(read_file(apps.fresh / "who") == "new");
         CHECK(apps.starts("").empty());
+        rename.locks.clear();
+        follow(apps.told[0], apps.temp.path / "away");
+        CHECK(apps.installed() == "old");
     }
     SECTION("until the user has closed the message")
     {
         LockedRename rename{ 2, 1000., { apps.aside, apps.fresh } };
         apps.plan.rename       = std::ref(rename);
         apps.plan.lock_timeout = 0.5;
-        apps.plan.tell         = [&](const std::string &) { rename.locks.clear(); };
-        CHECK_FALSE(run_swap(apps.plan));
+        apps.plan.tell         = [&](const std::string &) { rename.locks.clear(); return true; };
+        CHECK_FALSE(apps.exchange());
         CHECK(apps.installed() == "old");
         CHECK_FALSE(fs::exists(apps.note));
         CHECK(apps.starts("old argument\n") == "old argument\n");
@@ -353,7 +564,7 @@ TEST_CASE("Both versions are locked while the version from before is put back: m
     apps.plan.rename       = std::ref(rename);
     apps.plan.lock_timeout = 0.5;
     apps.plan.pid          = apps.quitting("0.1");
-    CHECK_FALSE(run_swap(apps.plan));
+    CHECK_FALSE(apps.exchange());
     CHECK(rename.refused > 0);
     CHECK_FALSE(fs::exists(apps.app));
     CHECK(read_file(apps.fresh / "who") == "old");
@@ -378,12 +589,36 @@ TEST_CASE("The text beside the app cannot be written: the update goes on, and th
     };
     apps.plan.rename = rename;
     apps.plan.pid    = apps.quitting("0.1");
-    CHECK(run_swap(apps.plan));
+    CHECK(apps.exchange());
     CHECK(apps.installed() == "new");
-    const std::string log = read_file(apps.state / LOG_FILE), line = "the text beside the app could not be written";
+    const std::string log = read_file(apps.state / LOG_FILE), line = "the text beside the app may not be on the disk";
     INFO(log);
     REQUIRE(log.find(line) != std::string::npos);
     CHECK(log.find(line, log.find(line) + 1) == std::string::npos);
+}
+
+TEST_CASE("The text beside the app is written at the second try: nothing about it in the log", "[update][swap]")
+{
+    Apps apps("");
+    apps.make(apps.fresh, "new", apps.up(2));
+    fs::create_directories(apps.note);
+    int  calls       = 0;
+    apps.plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
+        if (++calls == 1) { // the app is locked, and then the place of the text gets free
+            fs::remove(apps.note);
+            ec = std::make_error_code(std::errc::permission_denied);
+        } else {
+            if (calls == 2) CHECK(fs::is_regular_file(apps.note));
+            fs::rename(from, to, ec);
+        }
+    };
+    apps.plan.pid = apps.quitting("0.1");
+    CHECK(apps.exchange());
+    CHECK(calls == 4);
+    CHECK(apps.installed() == "new");
+    const std::string log = read_file(apps.state / LOG_FILE);
+    INFO(log);
+    CHECK(log.find("the text beside the app") == std::string::npos);
 }
 
 TEST_CASE("After a step back that does not work, message and text name the newer version", "[update][swap][locked]")
@@ -396,7 +631,7 @@ TEST_CASE("After a step back that does not work, message and text name the newer
     apps.plan.rename       = std::ref(rename);
     apps.plan.lock_timeout = 0.5;
     apps.plan.pid          = apps.quitting("0.1");
-    CHECK_FALSE(run_swap(apps.plan));
+    CHECK_FALSE(apps.exchange());
     CHECK(rename.refused > 0);
     CHECK_FALSE(fs::exists(apps.app));
     CHECK(read_file(apps.fresh / "who") == "new");
@@ -407,7 +642,7 @@ TEST_CASE("After a step back that does not work, message and text name the newer
         CHECK(text.find("The newer version is ") != std::string::npos);
         CHECK(text.find("our version from before") == std::string::npos);
     }
-    CHECK(apps.told[0].find("The version from before does not start, and the newer one could not be put back.") == 0);
+    CHECK(apps.told[0].find("The version from before does not start, and the newer one was not put back.") == 0);
     CHECK(apps.result().find("the version from before ended with code 3") != std::string::npos);
     CHECK(apps.result().find("the newer version could not be put back") != std::string::npos);
 }
@@ -419,17 +654,54 @@ TEST_CASE("The old version cannot be put back: the user hears where it is", "[up
     apps.plan.rename       = std::ref(rename);
     apps.plan.lock_timeout = 0.5;
     apps.plan.pid          = apps.quitting("0.1");
-    CHECK_FALSE(run_swap(apps.plan));
+    CHECK_FALSE(apps.exchange());
     CHECK(rename.refused > 0);
     CHECK(apps.installed() == "new");
     REQUIRE(apps.told.size() == 1);
     CHECK(apps.told[0].find(path_to_utf8(apps.aside)) != std::string::npos);
     CHECK(read_file(apps.aside / "who") == "old");
+    // The user has closed the message and still needs the path.
+    CHECK(has_line(read_file(apps.note), path_to_utf8(apps.aside)));
 
     // The new one is still in the place. The user opens it again, and now it comes up.
     const std::string failed = report_started(apps.app, 2);
     CHECK(failed.find("the old version could not be put back") != std::string::npos);
     CHECK(failure_message(2, failed) == "Changing to the other version did not work as planned. This is build 2.\n" + failed);
+    CHECK_FALSE(fs::exists(apps.note));
+}
+
+TEST_CASE("The message names the text beside the app only when the steps are in it", "[update][swap]")
+{
+    enum Beside { Steps, Folder, Older }; // what has the name of the text when the message is shown
+    const Beside beside = GENERATE(Steps, Folder, Older);
+    CAPTURE(int(beside));
+    Apps              apps("exit|3\n");
+    int               calls = 0;
+    const std::string older = "Your version from before is this folder:\n\n" + path_to_utf8(apps.temp.path / "elsewhere") + "\n";
+    if (beside == Folder) fs::create_directories(apps.note / "folder");
+    if (beside == Older) {
+        // It comes after the last exchange, and no new text can be written.
+        fs::create_directories(apps.note.string() + ".new/folder");
+        apps.step = [&] { if (calls > 3) write_file(apps.note, older); };
+    }
+    apps.plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
+        if (++calls > 3) ec = std::make_error_code(std::errc::permission_denied); // from the way back on
+        else fs::rename(from, to, ec);
+    };
+    std::string text; // while the message is open
+    apps.plan.tell         = [&](const std::string &told) { if (beside != Folder) text = read_file(apps.note); apps.told.push_back(told); return true; };
+    apps.plan.lock_timeout = 0.;
+    apps.plan.pid          = apps.quitting("0.1");
+    CHECK_FALSE(apps.exchange());
+    REQUIRE(apps.told.size() == 1);
+    INFO(apps.told[0]);
+    CHECK(has_line(text, path_to_utf8(apps.fresh)) == (beside == Steps));
+    if (beside == Older) CHECK(text == older);
+    const std::string sentence = "These steps are also in the text file \"App - where is it.txt\" in the folder \"" + path_to_utf8(apps.temp.path) + "\".";
+    CHECK(has_line(apps.told[0], sentence) == (beside == Steps));
+    CHECK((apps.told[0].find("These steps are also") == std::string::npos) == (beside != Steps));
+    follow(apps.told[0], apps.temp.path / "away");
+    CHECK(apps.installed() == "old");
 }
 
 TEST_CASE("Arguments of the helper", "[update][swap]")
@@ -493,7 +765,7 @@ TEST_CASE("The old version was opened again and says that it is up: the new one 
     Apps apps("sleep|0.5\nexit|3\n");
     apps.plan.pid = apps.quitting("1");
     // What the old version does when somebody opens it now, and once more while the new one starts.
-    Helper      helper;
+    Helper      helper(apps.temp.stays);
     std::string error;
     REQUIRE(helper.start(to_arguments(ONSLICER_HELPER, apps.plan), error, path_to_utf8(apps.state)));
     sleep_seconds(0.4);
@@ -504,6 +776,7 @@ TEST_CASE("The old version was opened again and says that it is up: the new one 
     CHECK(helper.wait(30.) == 1);
     CHECK(apps.installed() == "old");
     CHECK(apps.result().rfind("failed: ", 0) == 0);
+    CHECK(apps.starts("new argument\nold argument\n") == "new argument\nold argument\n");
 }
 
 TEST_CASE("Nothing is exchanged while another window is open", "[update][swap][helper]")
@@ -513,13 +786,13 @@ TEST_CASE("Nothing is exchanged while another window is open", "[update][swap][h
     std::string  error;
     apps.make(apps.fresh, "new", apps.up(2));
     REQUIRE(window.start({ path_to_utf8(apps.app / RUN), "--sleep", "20" }, error));
+    REQUIRE(apps.has_run(window));
     apps.plan.pid          = apps.quitting("0.1");
     apps.plan.lock_timeout = 1.;
-    CHECK_FALSE(run_swap(apps.plan));
+    CHECK_FALSE(apps.exchange());
     CHECK(apps.installed() == "old");
     CHECK(apps.starts("").empty());
     CHECK(report_started(apps.app, 1) == "another window of the app was open");
-    REQUIRE(wait_until_running(apps.temp.path));
     window.kill();
     CHECK(window.wait(5.));
 }
@@ -531,9 +804,10 @@ TEST_CASE("A program that the app left running does not get exchanged, and the a
     std::string  error;
     fs::copy_file(apps.app / RUN, apps.app / OTHER_NAME);
     REQUIRE(left.start({ path_to_utf8(apps.app / OTHER_NAME), "--sleep", "20" }, error));
+    REQUIRE(apps.has_run(left));
     apps.plan.pid          = apps.quitting("0.1");
     apps.plan.lock_timeout = 1.;
-    CHECK_FALSE(run_swap(apps.plan));
+    CHECK_FALSE(apps.exchange());
     CHECK(apps.installed() == "old");
     CHECK(apps.starts("old argument\n") == "old argument\n");
     CHECK(report_started(apps.app, 1).find("still running") != std::string::npos);
@@ -572,7 +846,7 @@ TEST_CASE("A slow new version is left alone while it runs", "[update][swap][help
 {
     Apps apps("sleep|3\n");
     apps.plan.pid = apps.quitting("0.1");
-    Helper      helper;
+    Helper      helper(apps.temp.stays);
     std::string error;
     REQUIRE(helper.start(to_arguments(ONSLICER_HELPER, apps.plan), error, path_to_utf8(apps.state)));
     CHECK(apps.starts("new argument\n") == "new argument\n");
@@ -581,6 +855,7 @@ TEST_CASE("A slow new version is left alone while it runs", "[update][swap][help
     CHECK_FALSE(fs::exists(apps.state / RESULT_FILE));
     CHECK(helper.wait(30.) == 1); // it ended without a word
     CHECK(apps.installed() == "old");
+    CHECK(apps.starts("new argument\nold argument\n") == "new argument\nold argument\n");
 }
 
 TEST_CASE("A new version that cannot be started at all is taken back", "[update][swap][helper]")
@@ -591,6 +866,8 @@ TEST_CASE("A new version that cannot be started at all is taken back", "[update]
     CHECK(apps.run() == 1);
     CHECK(apps.installed() == "old");
     CHECK(apps.starts("old argument\n") == "old argument\n");
+    CHECK(apps.result().rfind("failed: ", 0) == 0);
+    CHECK(apps.result().size() > std::string("failed: \n").size()); // with a reason
 }
 
 TEST_CASE("Nothing happens while the app is still open", "[update][swap][helper]")
@@ -598,9 +875,10 @@ TEST_CASE("Nothing happens while the app is still open", "[update][swap][helper]
     Apps apps("");
     apps.plan.pid          = apps.quitting("3");
     apps.plan.quit_timeout = 0.5;
-    CHECK_FALSE(run_swap(apps.plan));
+    CHECK_FALSE(apps.exchange());
     CHECK(apps.installed() == "old");
     CHECK(apps.starts("").empty());
+    CHECK(report_started(apps.app, 1) == "the app did not quit");
 }
 
 TEST_CASE("A new version that is gone leaves the old one", "[update][swap][helper]")
@@ -609,9 +887,10 @@ TEST_CASE("A new version that is gone leaves the old one", "[update][swap][helpe
     fs::remove_all(apps.fresh);
     apps.plan.pid          = apps.quitting("0.1");
     apps.plan.lock_timeout = 0.5;
-    CHECK_FALSE(run_swap(apps.plan));
+    CHECK_FALSE(apps.exchange());
     CHECK(apps.installed() == "old");
     CHECK(apps.starts("old argument\n") == "old argument\n");
+    CHECK(apps.result().rfind("failed: ", 0) == 0);
 }
 
 namespace {
@@ -624,21 +903,15 @@ struct Trouble
     int  at;
     bool on;
     int  steps{ 0 }, renames_after{ 0 };
-    bool app_was_there{ true }, stuck{ false };
-    double until{ now() + 60. };
+    bool app_was_there{ true };
 
     bool happened() const { return steps >= at; }
-    void step(const Apps &apps)
+    void step(Apps &apps)
     {
         ++steps;
-        // run_swap() waits for the new version as long as it runs. One that never got going would hold the test forever.
-        if (now() > until && !stuck) {
-            stuck = true;
-            end_programs_in(apps.temp.path);
-        }
         if (steps < at || (steps > at && !on)) return;
         // What comes next can move the folder of a program that was just started.
-        if (!wait_until_running(apps.temp.path)) stuck = true;
+        if (!wait_until_running(apps.temp.path)) apps.temp.stays = true;
         if (steps == at) app_was_there = fs::exists(apps.app);
         if (at % 2 == 0) throw std::runtime_error("trouble");
         throw Unexpected();
@@ -667,7 +940,7 @@ void check_after_trouble(Apps &apps, const Trouble &trouble)
     CHECK(found == std::vector<std::string>{ "new", "old" });
     CHECK(result.rfind("failed: ", 0) == 0);
     if (fs::exists(apps.app)) {
-        CHECK_FALSE(fs::exists(apps.note));
+        CHECK(fs::exists(apps.note) == !apps.told.empty());
         // A new version that does not start cannot tell anything itself. The message says where the other one is.
         if (complete_app(apps.app) == "new" && read_file(apps.state / LOG_FILE).find("before it was up") != std::string::npos) {
             REQUIRE(apps.told.size() == 1);
@@ -675,14 +948,14 @@ void check_after_trouble(Apps &apps, const Trouble &trouble)
             CHECK(complete_app(other) == "old");
             CHECK(apps.told[0].find(path_to_utf8(other) + "\n") != std::string::npos);
         }
+        if (complete_app(apps.app) == "old") CHECK(apps.told.empty());
     } else {
         // The user does what the text says.
         const fs::path named = fs::exists(apps.aside) && note.find(path_to_utf8(apps.aside) + "\n") != std::string::npos ? apps.aside : apps.fresh;
         CHECK(note.find(path_to_utf8(named) + "\n") != std::string::npos);
         CHECK(note.find(complete_app(named) == (apps.plan.way_back ? "new" : "old") ? "Your version from before" : "The newer version") != std::string::npos);
-        CHECK(note.find("rename it to \"App\"") != std::string::npos);
         REQUIRE(fs::exists(named));
-        fs::rename(named, apps.app);
+        follow(note, apps.temp.path / "away");
         CHECK_FALSE(complete_app(apps.app).empty());
         CHECK(apps.told.size() == 1);
     }
@@ -715,7 +988,7 @@ TEST_CASE("Something unexpected at any step of the exchange leaves an app in its
         apps.plan.pid          = ended;
         apps.plan.way_back     = way_back;
         apps.plan.lock_timeout = 0.;
-        apps.plan.step         = [&] { trouble.step(apps); };
+        apps.step              = [&] { trouble.step(apps); };
         if (plain)
             apps.plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
                 if (trouble.happened()) ++trouble.renames_after;
@@ -730,9 +1003,10 @@ TEST_CASE("Something unexpected at any step of the exchange leaves an app in its
         } catch (...) {
             FAIL("it left the exchange at step " << at << ", app " << (fs::exists(apps.app) ? "there" : "not there") << ", result \"" << apps.result() << "\"");
         }
-        CHECK_FALSE(trouble.stuck);
+        REQUIRE_FALSE(apps.temp.stays); // else each further round could start one more program that stands still
         if (!trouble.happened()) {
             CHECK(done == (comes_up && !locked));
+            if (apps.installed() == "old" && apps.log_has("ended with code")) CHECK(apps.starts("new argument\nold argument\n") == "new argument\nold argument\n");
             break;
         }
         // Not in the last rename, which only gives the other version its usual name: the exchange is done by then and goes on.
@@ -742,6 +1016,14 @@ TEST_CASE("Something unexpected at any step of the exchange leaves an app in its
             CHECK(done == comes_up);
             continue;
         }
+        if (apps.result() == "updated\n") { // it was up by then
+            CHECK(comes_up);
+            CHECK(done);
+            CHECK(apps.installed() == "new");
+            CHECK_FALSE(fs::exists(apps.note));
+            CHECK(apps.told.empty());
+            continue;
+        }
         CHECK_FALSE(done);
         CHECK((fs::exists(apps.app) || on || locked)); // else it can be put back
         check_after_trouble(apps, trouble);
@@ -749,6 +1031,213 @@ TEST_CASE("Something unexpected at any step of the exchange leaves an app in its
         if (plain && !on && !locked) CHECK(trouble.renames_after <= (trouble.app_was_there ? 0 : 1));
     }
     CHECK(at >= 8); // all steps were tried
+}
+
+TEST_CASE("Something unexpected after the new version came up is no failed update", "[update][swap][trouble]")
+{
+    Apps apps("");
+    apps.plan.pid = apps.quitting("0.1");
+    int after     = 0; // steps after the exchange. The first one is right before the look whether the new version is up.
+    apps.step     = [&] {
+        if (read_file(apps.state / LOG_FILE).find("swapped") == std::string::npos) return;
+        if (++after == 1) write_file(apps.state / STARTED_FILE, "2\n");
+        if (after == 2) throw std::runtime_error("trouble");
+    };
+    CHECK(apps.exchange());
+    CHECK(after >= 2);
+    CHECK(apps.installed() == "new");
+    CHECK(apps.result() == "updated\n");
+    CHECK(read_file(apps.state / LOG_FILE).find("an unexpected error: trouble") != std::string::npos);
+    CHECK(apps.told.empty());
+    CHECK_FALSE(fs::exists(apps.note));
+}
+
+TEST_CASE("The new version does not come up, and the old one is still in the folder where it was put aside", "[update][swap][trouble]")
+{
+    Apps apps("exit|3\n");
+    int  calls = 0, throws_in = 0;
+    bool thrown = false;
+    apps.plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
+        // The third one gives the old version its usual name. Then come the three of the way back.
+        if (++calls == 3) ec = std::make_error_code(std::errc::permission_denied);
+        else fs::rename(from, to, ec);
+        if (calls == throws_in) throw std::runtime_error("trouble");
+    };
+    apps.plan.lock_timeout = 0.;
+    apps.plan.pid          = apps.quitting("0.1");
+    SECTION("something unexpected happens before the way back: the user hears where the old one is")
+    {
+        apps.step = [&] {
+            if (thrown || read_file(apps.state / LOG_FILE).find("before it was up") == std::string::npos) return;
+            thrown = true;
+            throw std::runtime_error("trouble");
+        };
+        CHECK_FALSE(apps.exchange());
+        CHECK(thrown);
+        CHECK(calls == 3);
+        CHECK(apps.installed() == "new");
+        CHECK(read_file(apps.aside / "who") == "old");
+        CHECK_FALSE(fs::exists(apps.fresh));
+        REQUIRE(apps.told.size() == 1);
+        CHECK(has_line(apps.told[0], path_to_utf8(apps.aside)));
+        CHECK(apps.told[0].find("The new version does not start, and the old one was not put back.") == 0);
+        follow(apps.told[0], apps.temp.path / "away");
+        CHECK(apps.installed() == "old");
+    }
+    SECTION("something unexpected happens when it is back: there is nothing to tell")
+    {
+        throws_in = 6;
+        CHECK_FALSE(apps.exchange());
+        CHECK(calls == 6);
+        CHECK(apps.installed() == "old");
+        CHECK(read_file(apps.aside / "who") == "new");
+        CHECK_FALSE(fs::exists(apps.fresh));
+        CHECK(apps.told.empty());
+    }
+}
+
+TEST_CASE("Something unexpected before anybody looked whether the new version is up", "[update][swap][trouble]")
+{
+    const bool comes_up = GENERATE(true, false);
+    CAPTURE(comes_up);
+    Apps apps("exit|3\n");
+    if (comes_up) apps.make(apps.fresh, "new", apps.up(2));
+    apps.plan.pid = apps.quitting("0.1");
+    bool thrown   = false;
+    apps.step     = [&] {
+        if (thrown || read_file(apps.log) != "new argument\n") return; // it runs
+        for (int i = 0; i < 100 && !processes_in(path_to_utf8(apps.app)).empty(); ++i) sleep_seconds(0.05);
+        sleep_seconds(0.3);
+        // It has ended. If it came up, and somebody saw that already, this is too late.
+        if (read_file(apps.state / RESULT_FILE).empty()) {
+            thrown = true;
+            throw std::runtime_error("trouble");
+        }
+    };
+    CHECK(apps.exchange() == comes_up);
+    CHECK(thrown);
+    CHECK(apps.installed() == "new");
+    INFO(read_file(apps.state / LOG_FILE));
+    if (comes_up) {
+        CHECK(apps.result() == "updated\n");
+        CHECK(apps.told.empty());
+    } else {
+        CHECK(apps.result() == "failed: an unexpected error: trouble\n");
+        REQUIRE(apps.told.size() == 1);
+        CHECK(has_line(apps.told[0], path_to_utf8(apps.fresh)));
+        CHECK(read_file(apps.fresh / "who") == "old");
+    }
+}
+
+TEST_CASE("A message that was not shown is not taken for one that was", "[update][swap][trouble]")
+{
+    const bool there  = GENERATE(true, false); // is there an app in its place?
+    const bool throws = GENERATE(true, false); // else it says that it was not shown, and something unexpected happens after it
+    CAPTURE(there, throws);
+    Apps apps("exit|3\n");
+    int  calls = 0, tries = 0;
+    apps.plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
+        // Nothing can be moved, from the way back on or from the middle of the first exchange on.
+        if (++calls > (there ? 3 : 1)) ec = std::make_error_code(std::errc::permission_denied);
+        else fs::rename(from, to, ec);
+    };
+    apps.plan.lock_timeout = 0.;
+    apps.plan.pid          = apps.quitting("0.1");
+    bool trouble = false;
+    apps.step = [&] {
+        if (!trouble) return;
+        trouble = false;
+        throw std::runtime_error("trouble");
+    };
+    apps.plan.tell = [&](const std::string &text) {
+        if (++tries == 1) {
+            if (throws) throw std::bad_alloc();
+            trouble = true;
+            return false;
+        }
+        apps.told.push_back(text);
+        return true;
+    };
+    CHECK_FALSE(apps.exchange());
+    CHECK(fs::exists(apps.app) == there);
+    CHECK(tries == 2);
+    REQUIRE(apps.told.size() == 1);
+    CHECK(has_line(apps.told[0], path_to_utf8(there ? apps.fresh : apps.aside)));
+    CHECK(read_file((there ? apps.fresh : apps.aside) / "who") == "old");
+    CHECK(has_line(read_file(apps.note), path_to_utf8(there ? apps.fresh : apps.aside)));
+    follow(apps.told[0], apps.temp.path / "away");
+    CHECK(apps.installed() == "old");
+}
+
+TEST_CASE("When the message cannot be shown at all, a text stays beside the app that does not start", "[update][swap][trouble]")
+{
+    const bool stands_aside = GENERATE(false, true); // is the old version still where it was put for the exchange?
+    const bool unexpected   = GENERATE(false, true); // something else goes wrong before the way back
+    const bool flushes      = GENERATE(true, false); // can the disk do that?
+    CAPTURE(stands_aside, unexpected, flushes);
+    struct Restore
+    {
+        std::function<bool(int)> flush = disk_flush();
+        ~Restore() { disk_flush() = flush; }
+    } restore;
+    if (!flushes) disk_flush() = [](int) { return false; };
+    Apps apps("exit|3\n");
+    int  calls  = 0;
+    bool thrown = false;
+    if (unexpected)
+        apps.step = [&] {
+            if (thrown || read_file(apps.state / LOG_FILE).find("before it was up") == std::string::npos) return;
+            thrown = true;
+            throw std::runtime_error("trouble");
+        };
+    apps.plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
+        // The third one gives the old version its usual name. After it, nothing can be moved.
+        if (++calls > (stands_aside ? 2 : 3)) ec = std::make_error_code(std::errc::permission_denied);
+        else fs::rename(from, to, ec);
+    };
+    apps.plan.tell         = [](const std::string &) { return false; };
+    apps.plan.lock_timeout = 0.;
+    apps.plan.pid          = apps.quitting("0.1");
+    CHECK_FALSE(apps.exchange());
+    CHECK(thrown == unexpected);
+    CHECK(apps.installed() == "new");
+    const std::string text = read_file(apps.note);
+    CHECK(has_line(text, path_to_utf8(stands_aside ? apps.aside : apps.fresh)));
+    CHECK(read_file(apps.state / LOG_FILE).find("the message was not shown") != std::string::npos);
+    SECTION("the user follows it")
+    {
+        follow(text, apps.temp.path / "away");
+        CHECK(apps.installed() == "old");
+    }
+    SECTION("the app comes up when the user opens it again: then the text goes away")
+    {
+        CHECK(report_started(apps.app, 2).find(unexpected ? "an unexpected error: trouble" : "the old version could not be put back") != std::string::npos);
+        CHECK_FALSE(fs::exists(apps.note));
+    }
+}
+
+TEST_CASE("The message was not shown, and then a version is back in its place: no text stays", "[update][swap][trouble]")
+{
+    Apps apps("");
+    int  calls   = 0;
+    bool trouble = false;
+    apps.plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
+        if (++calls > 1 && !trouble) ec = std::make_error_code(std::errc::permission_denied);
+        else fs::rename(from, to, ec);
+    };
+    apps.plan.tell = [&](const std::string &) { trouble = true; return false; };
+    bool thrown = false;
+    apps.step   = [&] {
+        if (!trouble || thrown) return;
+        thrown = true;
+        throw std::runtime_error("trouble");
+    };
+    apps.plan.lock_timeout = 0.;
+    apps.plan.pid          = apps.quitting("0.1");
+    CHECK_FALSE(apps.exchange());
+    CHECK(thrown);
+    CHECK(apps.installed() == "old");
+    CHECK_FALSE(fs::exists(apps.note));
 }
 
 // helper.cpp as it is, with trouble in run_swap(): see test_helper.cpp.
@@ -771,10 +1260,10 @@ TEST_CASE("Other processes of a program are found", "[update][swap]")
     std::string  error;
     const std::string program = path_to_utf8(apps.app / RUN);
     REQUIRE(sleeper.start({ program, "--sleep", "10" }, error));
+    REQUIRE(apps.has_run(sleeper));
     CHECK(other_processes_of(program) == std::vector<long>{ sleeper.pid() });
     CHECK(processes_in(path_to_utf8(apps.app)) == std::vector<long>{ sleeper.pid() });
     CHECK(processes_in(path_to_utf8(apps.temp.path / "Ap")).empty());
-    REQUIRE(wait_until_running(apps.temp.path));
     sleeper.kill();
     CHECK(sleeper.wait(5.));
     CHECK(other_processes_of(program).empty());

@@ -26,7 +26,8 @@ public:
     bool           flag(const std::string &section, const std::string &key, bool fallback) const;
 
     // Reads the file, changes one value and replaces the file in one step. A file that is not JSON is kept as
-    // settings.json.broken. False when nothing was written.
+    // settings.json.broken, the next one as settings.json.broken-2. False when nothing was written, also when the file is
+    // there and cannot be read.
     bool set(const std::string &section, const std::string &key, const nlohmann::json &value) const;
 
     const boost::filesystem::path &file() const { return m_file; }
