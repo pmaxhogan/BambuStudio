@@ -477,11 +477,14 @@ RecordResult adopt_piece(Recipe &recipe, ModelVolume &volume, const Inferred &in
     for (HalfSpace h : inferred.view.cells.front()) {
         Op   op;
         bool plug = false;
-        for (const auto &[w, found] : faces[face]) {
-            const bool best = std::none_of(faces.begin(), faces.end(), [&, w = w, off = found.first](const auto &other) { const auto it = other.find(w); return it != other.end() && it->second.first < off; });
+        for (const ModelVolume *w : volume.get_object() ? volume.get_object()->volumes : ModelVolumePtrs()) { // the order of a map of pointers is chance
+            const auto found = faces[face].find(w);
+            if (found == faces[face].end())
+                continue;
+            const bool best = std::none_of(faces.begin(), faces.end(), [w, off = found->second.first](const auto &other) { const auto it = other.find(w); return it != other.end() && it->second.first < off; });
             if (!best)
                 continue;
-            op.connectors.push_back(found.second);
+            op.connectors.push_back(found->second.second);
             plug |= w->is_model_part();
         }
         ++face;

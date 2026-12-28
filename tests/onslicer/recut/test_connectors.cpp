@@ -5,6 +5,7 @@
 #include "libslic3r/onslicer/RecutRemember.hpp"
 
 #include <cstdio>
+#include <sstream>
 
 using namespace RecutTest;
 namespace CR = Slic3r::Recut;
@@ -317,6 +318,69 @@ TEST_CASE("Connectors of a cut that was never recorded are found on the pieces",
             CHECK(next.can_apply());
             CHECK(std::none_of(next.findings.begin(), next.findings.end(), [](const CR::Finding &f) { return f.reason == CR::Reason::InferredCut && f.level != CR::Level::Silent; }));
         }
+}
+
+TEST_CASE("The connectors of a cut without a record are noted in the order of the object", "[recut][connectors][infer]")
+{
+    constexpr int              Count = 10; // more than a question lists
+    const indexed_triangle_set file  = box({ 0., 0., 0. }, { 60., 60., 20. }) + box({ 5., 5., 15. }, { 12., 16., 27. }) + box({ 48., 7., 15. }, { 57., 13., 31. });
+    // Where the program put the volumes in memory is chance. So the volumes are put in an order that goes with it and against it.
+    for (bool against : { false, true }) {
+        INFO((against ? "against" : "with") << " the order in memory");
+        Project      project;
+        ModelObject *object = project.import("part", { file });
+        const Vec3d  put    = object->instances.front()->get_offset();
+        CR::CutCall  call;
+        call.C          = plane_at({ 30. - put.x(), 30. - put.y(), 10. }, rotation_to(Vec3d::UnitX()));
+        call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+        const Vec3d  off    = Vec3d(30., 30., 10.) - Vec3d(call.C.translation());
+        for (int i = 0; i < Count; ++i)
+            call.connectors.push_back(connector(CutConnectorType::Plug, Vec3d(30., 4. + 5.7 * i, 3.5) - off, 2., 5., 0.1));
+        CR::add_connector_volumes(*object, call.connectors, call.C);
+        int        op   = -1;
+        const auto live = project.cut(object, call, op);
+        REQUIRE(project.recorded.can_refresh);
+        REQUIRE(live.size() == 2);
+        project.recipe = CR::Recipe(); // as in a project from before
+        for (ModelObject *o : live) {
+            const auto first = std::stable_partition(o->volumes.begin(), o->volumes.end(), [](const ModelVolume *v) { return !v->cut_info.is_connector; });
+            REQUIRE(o->volumes.end() - first == Count);
+            std::sort(first, o->volumes.end(), [against](const ModelVolume *a, const ModelVolume *b) { return against ? std::less<const ModelVolume *>()(b, a) : std::less<const ModelVolume *>()(a, b); });
+            ModelVolume *piece = o->volumes.front();
+            REQUIRE(is_solid(*piece));
+            piece->set_part_guid("");
+            const auto inferred = CR::infer_view(piece->mesh().its, file);
+            REQUIRE(inferred);
+            REQUIRE(CR::adopt_piece(project.recipe, *piece, *inferred, "part#0.stl").can_refresh);
+            const auto &noted = project.recipe.journal.ops.back().connectors;
+            REQUIRE(noted.size() == size_t(Count));
+            for (size_t i = 0; i < noted.size(); ++i) {
+                const ModelVolume *v  = o->volumes[i + 1];
+                const Vec3d        at = v->get_matrix() * v->mesh().bounding_box().center();
+                INFO("connector " << i << " noted at y " << (piece->get_matrix() * noted[i].pos).y() << ", volume at y " << at.y());
+                CHECK(std::abs((piece->get_matrix() * noted[i].pos).y() - at.y()) < 1.);
+            }
+        }
+        // All of them are near the new edge. The question names the first ones of the object and counts the others.
+        CR::Options bold;
+        bold.levels[CR::Reason::AnotherPart] = CR::Level::Warn;
+        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", file - box({ -1., -1., -1. }, { 61., 61., 1.2 }) } }, bold);
+        CHECK(std::count_if(plan.findings.begin(), plan.findings.end(), [](const CR::Finding &f) { return f.reason == CR::Reason::ConnectorNearEdge; }) == Count);
+        const std::string        text = CR::question(plan, project.recipe).text;
+        std::vector<std::string> named, first;
+        std::istringstream       lines(text);
+        for (std::string line; std::getline(lines, line);)
+            if (const size_t end = line.find(" is only "); end != std::string::npos)
+                if (const size_t begin = line.find("Connector-"); begin < end)
+                    named.push_back(line.substr(begin, end - begin));
+        for (size_t i = 0; i < named.size(); ++i)
+            first.push_back(live.front()->volumes[i + 1]->name);
+        INFO(text);
+        CHECK(named.size() >= 3);
+        CHECK(named.size() < size_t(Count));
+        CHECK(named == first);
+        CHECK(text.find(" more\n") != std::string::npos);
+    }
 }
 
 TEST_CASE("Many connectors of one size need no more sections and views than one", "[recut][connectors][count]")
