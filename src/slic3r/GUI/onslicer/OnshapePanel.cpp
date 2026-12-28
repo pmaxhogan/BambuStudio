@@ -443,15 +443,18 @@ void OnshapePanel::handle(const HostMessage &message)
                 const ::Onslicer::PartsRun run = ::Onslicer::run_parts(message, [&] { return why_not(plater, message, m_status.data_folder); }, change);
                 if (alive.expired()) // the user may have been asked something
                     return;
-                if (!run.trouble.empty()) {
-                    ::Onslicer::plain_log("an action in the tab failed: " + run.why);
-                    tell_trouble(run.trouble);
-                }
                 // The parts are in the project now, or not. A failure from here on must not tell the page something else.
                 const std::string text = ::Onslicer::look_trouble_text();
                 now("telling the engine of the project", [this] { tell_engine(); }, {}, text); // before the page hears of it and asks the engine
                 now("telling the page of the parts", [this, &run] { send(run.message); }, {}, text);
                 now("telling the page of the project", [this] { report_project(false); }, {}, text);
+                // Last: the page waits for its answer also when the notification fails.
+                now("telling the user of a failure", [this, &run] {
+                    if (run.trouble.empty())
+                        return;
+                    ::Onslicer::plain_log("an action in the tab failed: " + run.why);
+                    tell_trouble(run.trouble);
+                }, {}, text);
             }, [refuse] { refuse(WINDOW_CLOSES); });
             return;
         }
