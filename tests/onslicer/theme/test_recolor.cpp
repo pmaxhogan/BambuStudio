@@ -2,6 +2,7 @@
 
 #include "onslicer/theme/Recolor.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -17,11 +18,17 @@
 
 using namespace Onslicer::Theme;
 
+// On Windows git may write CRLF into the files of upstream.
+static std::string with_plain_lines(std::string text)
+{
+    text.erase(std::remove(text.begin(), text.end(), '\r'), text.end());
+    return text;
+}
 static std::string read(const std::string &path)
 {
     std::ifstream in(std::string(ONSLICER_SOURCE_DIR) + "/" + path, std::ios::binary);
     REQUIRE(in);
-    return { std::istreambuf_iterator<char>(in), {} };
+    return with_plain_lines({ std::istreambuf_iterator<char>(in), {} });
 }
 static Table theme() { return read_table(read("onslicer/theme/colors.txt")); }
 static Table simple() { return read_table("main = #2F6FED\n#00AE42 = main\n#3DCB73 = main 50% in #FFFFFF\n#EDFAF2 = main 8% in #FFFFFF\n"); }
@@ -345,6 +352,23 @@ TEST_CASE("The list of the texts that stay in the plain main color", "[theme]")
     }
 }
 
+// One color for all windows in the 3D view, in ImGuiWrapper.cpp. It follows the theme here.
+static bool link_follows_the_theme(const std::string &source)
+{
+    const size_t start = source.find("void ImGuiWrapper::on_change_color_mode(bool is_dark)\n{");
+    return start != std::string::npos &&
+           source.substr(start, source.find("\n}", start) - start).find("COL_BAMBU = ::Onslicer::link_color(false, is_dark);") != std::string::npos;
+}
+
+TEST_CASE("The searches find the same in a file with the line ends of Windows", "[theme]")
+{
+    const std::string source  = read("src/slic3r/GUI/ImGuiWrapper.cpp");
+    const std::string windows = std::regex_replace(source, std::regex("\n"), "\r\n");
+    REQUIRE(windows.size() > source.size());
+    CHECK(link_follows_the_theme(with_plain_lines(windows)) == link_follows_the_theme(source));
+    CHECK((with_plain_lines(windows) == source)); // in brackets: a failure does not print the file
+}
+
 // The plain main color reads well on a white ground only. Text that is drawn by hand has to ask for the dark theme itself.
 TEST_CASE("Text in the main color asks for the dark theme", "[theme]")
 {
@@ -364,14 +388,9 @@ TEST_CASE("Text in the main color asks for the dark theme", "[theme]")
         std::istringstream in(source);
         std::string        line, found;
         int                here = 0;
-        if (path == "src/slic3r/GUI/ImGuiWrapper.cpp") {
-            // One color for all windows in the 3D view. It follows the theme here.
-            const size_t start = source.find("void ImGuiWrapper::on_change_color_mode(bool is_dark)\n{");
-            if (start == std::string::npos ||
-                source.substr(start, source.find("\n}", start) - start).find("COL_BAMBU = ::Onslicer::link_color(false, is_dark);") == std::string::npos) {
-                ++here;
-                found += " COL_BAMBU";
-            }
+        if (path == "src/slic3r/GUI/ImGuiWrapper.cpp" && !link_follows_the_theme(source)) {
+            ++here;
+            found += " COL_BAMBU";
         }
         for (int number = 1; std::getline(in, line); ++number)
             if (!std::regex_search(line, comment) && std::regex_search(line, text)) {
