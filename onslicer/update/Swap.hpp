@@ -27,6 +27,7 @@ struct ExchangeFacts
 {
     bool noted{true};  // false: the text may not be on the disk, also not after the last try
     bool moved{false}; // the installed version was moved away, or that was tried. Not set when macOS does it in one step.
+    std::string still_aside; // why the other version did not get its usual name back after the exchange. Empty when it did.
 };
 
 // Exchanges two folders on the same disk. macOS does it in one step, so there is no moment without an app. Windows needs

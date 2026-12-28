@@ -209,7 +209,14 @@ bool swap_folders(const fs::path &installed, const fs::path &fresh, std::string 
     if (!done)
         return false;
     // Only the name. swap_folders() and its callers also know the other one. The exchange is done, whatever happens here.
-    quietly([&] { within(std::min(patience, 2.), 0.1, [&] { rename(aside, fresh, ec); return !ec; }); });
+    quietly([&] {
+        std::string why = "an unexpected error";
+        quietly([&] {
+            if (within(std::min(patience, 2.), 0.1, [&] { rename(aside, fresh, ec); return !ec; })) why.clear();
+            else why = ec.message();
+        });
+        if (facts) facts->still_aside = why;
+    });
     return true;
 }
 
@@ -255,6 +262,7 @@ bool run_swap(const SwapPlan &plan)
         done_last = within(plan.lock_timeout, 0.5, [&] { return swap_folders(plan.installed, plan.fresh, error, std::min(plan.lock_timeout, 10.), plan.rename, kind, &facts); });
         step();
         if (!facts.noted) log("the text beside the app may not be on the disk");
+        if (!facts.still_aside.empty()) log("the version that made way may still have the name " + path_to_utf8(aside_of(plan.fresh).filename()) + ": " + facts.still_aside);
         return done_last;
     };
     // The version that the user should have is not where it belongs, and only the user can change that now.
