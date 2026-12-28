@@ -53,7 +53,8 @@ bool is_as_sliced(const Model &sliced, const std::set<ObjectID> &printed, const 
                   const Vec2d &stride = Vec2d::Zero());
 
 // Before the project is saved: removes the mesh files that nothing in it needs, which are older versions and those of
-// links that are gone. A file with the name of a part that has no link stays. The number of removed files.
+// links that are gone. A file with the name of a part that has no link stays. The number of removed files. Also writes the
+// noted copies of recorded pieces into the record, see Copies.hpp.
 size_t remove_unneeded_files(Model &model);
 
 // ---- What is ours --------------------------------------------------------------------------

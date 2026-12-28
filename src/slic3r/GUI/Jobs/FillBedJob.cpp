@@ -6,6 +6,7 @@
 #include "slic3r/GUI/Plater.hpp"
 #include "slic3r/GUI/GUI_ObjectList.hpp"
 #include "libnest2d/common.hpp"
+#include "libslic3r/onslicer/Copies.hpp"
 
 #include <algorithm>
 #include <numeric>
@@ -177,6 +178,7 @@ void FillBedJob::prepare()
             for (ModelVolume *mv : newObj->volumes)
                 if (mv->is_model_part())
                     mv->ensure_part_guid(true);
+            Recut::note_copies(*mo, *newObj); // fork code
             for (ModelInstance *newInst : newObj->instances) {
                 newInst->set_transformation(mi_orig_trafo);
                 newInst->apply_arrange_result(p.translation.cast<double>(), p.rotation);

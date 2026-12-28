@@ -771,6 +771,7 @@ TEST_CASE("A copy of a cut half follows after the project was saved and opened",
     CR::Recipe  recipe = project.recipe;
     for (int i = 0; i < times; ++i) {
         REQUIRE(CR::save_recipe(*model, recipe).ok);
+        CR::remove_unneeded_files(*model); // as before every save
         models.push_back(std::make_unique<Model>());
         REQUIRE(round_trip(dir, *model, *models.back()));
         model  = models.back().get();
@@ -778,6 +779,9 @@ TEST_CASE("A copy of a cut half follows after the project was saved and opened",
         REQUIRE(CR::load_recipe(*model, recipe) == CR::LoadStatus::Loaded);
     }
     REQUIRE(model->objects.size() == 3);
+    // The next start of the program knows it, too.
+    const auto &outputs = recipe.journal.ops.front().outputs;
+    CHECK(std::count_if(outputs.begin(), outputs.end(), [&](const CR::Output &o) { return o.copies == std::vector<std::string> { model->objects[2]->volumes[0]->part_guid() }; }) == 1);
     const CR::RefreshPlan plan = CR::plan_refresh(*model, recipe, { { "part#0.stl", part(40., 21.) } });
     const double          before = CR::mesh_volume(model->objects[2]->volumes[0]->mesh().its);
     CHECK(plan.pieces.size() == 3);
