@@ -147,6 +147,7 @@ enum class Ask {
     Choose,        // the part moved in its file: plan with KeepPlane and with FollowPart, show choice(), and ask which
     Reading,       // an old cut can be read in several ways: show reading_choice(), then use_reading(), and plan again
     Replace,       // a new body may be a piece whose body is gone: show the text and ask whether it is the same part
+    Arrange,       // parts stand as in an older version of the file: show the text and question, and tell left_where_it_is() after a No
     Override,      // refused or in doubt, but the user may insist
     Refuse         // show the text
 };
@@ -154,11 +155,17 @@ struct Question
 {
     Ask         ask { Ask::Nothing };
     std::string text;                        // plain English, several lines
+    std::string question;                    // Arrange: what to ask below it
 };
 // With `files`, by source name, a file from outside of the project's folder is named with its path and never applied
 // without a question.
 using UsedFiles = std::map<std::string, SourcePath>;
 Question    question(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles &files = {});
+// Is Reason::OlderPlace all that the plan asks about?
+bool        asks_for_place(const RefreshPlan &plan);
+// For the page, and after a No.
+std::string may_be_moved(const RefreshPlan &plan);
+std::string left_where_it_is(const RefreshPlan &plan, const Recipe &recipe);
 // What both alternatives of Ask::Choose lead to.
 struct Choice
 {

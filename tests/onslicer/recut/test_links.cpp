@@ -2657,6 +2657,44 @@ TEST_CASE("A body is gone and another one is new, by the link", "[recut][links][
     }
 }
 
+TEST_CASE("Parts that are arranged as in an older version of the file are asked about, by the link", "[recut][links][split][copies]")
+{
+    CHECK(CR::UpdateAnswers().unsure == CR::WhenUnsure::Ask); // the caller has to say that the part may be moved
+    SplitElsewhere s(SplitElsewhere::How::Parts);
+    const Vec3d    by(0., 5., 0.);
+    const auto     mesh = [](double h) { return box({ 0., 0., 0. }, { 60., 40., h }) + box({ 70., 0., 0. }, { 90., 20., 30. }) + box({ 70., 35., 0. }, { 82., 45., 9. }); };
+    REQUIRE(s.update(mesh(20.)).status == LinkStatus::Updated);
+    const Vec3d place = s.parts[2]->get_offset();
+    // As a project from before the update has it, saved without the places.
+    s.parts[2]->set_offset(place - by);
+    for (ModelVolume *v : s.parts)
+        v->source.mesh_offset = Vec3d::Zero();
+    const std::string before   = s.state(), object = s.parts[2]->get_object()->name;
+    const std::string arranged = "The parts of " + object + " are arranged as in an older version";
+    CR::LinkResult    r        = s.update(mesh(24.));
+    INFO(r.message);
+    CHECK(r.status == LinkStatus::NeedsDecision);
+    CHECK(r.decision == "unsure");
+    CHECK(r.message == arranged + ". c.stl_3 can be moved to its place in the newest version, or stay.");
+    CHECK(s.state() == before);
+
+    s.unsure = CR::WhenUnsure::Skip;
+    r        = s.update(mesh(24.));
+    INFO(r.message);
+    CHECK(r.status == LinkStatus::Declined);
+    CHECK(r.message == "c.stl_3 was left where it is. " + arranged + " of c.stl.");
+    CHECK(s.state() == before);
+    CHECK((s.parts[2]->get_offset() - (place - by)).norm() < 1e-9);
+
+    s.unsure = CR::WhenUnsure::Apply;
+    r        = s.update(mesh(24.));
+    INFO(r.message);
+    CHECK(r.status == LinkStatus::Updated);
+    CHECK(height(*s.parts[0]) == Approx(24.));
+    CHECK((s.parts[2]->get_offset() - place).norm() < 1e-3);
+    CHECK(std::any_of(r.warnings.begin(), r.warnings.end(), [](const std::string &w) { return w.find("Its place in the file was 76.00, 35.00, 4.50 mm then and is 76.00, 40.00, 4.50 mm in the newest version loaded into this project.") != std::string::npos; }));
+}
+
 TEST_CASE("Equal bodies in the mesh from before the change", "[recut][links][split][given]")
 {
     const auto     two = [](double h, double z = 20.) { return box({ 0., 0., 0. }, { 60., 40., z }) + box({ 70., 0., 0. }, { 80., 10., h }) + box({ 70., 30., 0. }, { 80., 40., 30. }); };

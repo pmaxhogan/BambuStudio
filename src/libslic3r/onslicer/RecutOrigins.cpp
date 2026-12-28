@@ -9,6 +9,9 @@
 #include <boost/algorithm/string/predicate.hpp>
 
 #include <algorithm>
+#include <functional>
+#include <map>
+#include <optional>
 #include <tuple>
 
 namespace Slic3r { namespace Recut {
@@ -79,6 +82,50 @@ std::set<std::string> links_with(const Journal &journal, const std::string &guid
     return it == journal.bound.end() ? std::set<std::string>() : it->second;
 }
 
+// A part of a project from before its place was saved, with a shape that the record has at several places. Then the parts of
+// its object tell: in which version do most of them stand to it as in the file? The newest one when nothing speaks for another.
+// `piece`: which piece another part of the object is.
+static int generation_by_arrangement(const Journal &journal, const std::function<std::optional<OutputId>(const ModelVolume &)> &piece, const ModelVolume &volume, const OutputId &id, int newest, Shapes *shapes)
+{
+    if (newest <= 0)
+        return newest;
+    const Fingerprint              fp    = shape_of(volume, shapes);
+    const std::vector<Generation> &gens  = journal.ops[id.first].outputs[id.second].gens;
+    const auto                     other = [&](const Generation &g) { return same_shape(g.fp, fp) && !close_abs(g.c, gens[newest].c, 1e-3); };
+    if (volume.source.mesh_offset != Vec3d::Zero() || !volume.get_object() || std::none_of(gens.begin(), gens.begin() + newest, other))
+        return newest;
+    // Where the file would be, in the frame of the object.
+    const auto file_at = [&journal](const ModelVolume &v, const OutputId &of, int g) { return Transform3d(v.get_matrix() * Geometry::translation_transform(-journal.ops[of.first].outputs[of.second].gens[g].c) * derive_view(journal, of.first, of.second).M); };
+    struct Beside { const ModelVolume *v; OutputId id; Fingerprint fp; };
+    std::vector<Beside> others;
+    const int           root = root_solid(journal, id.first, id.second);
+    for (const ModelVolume *v : volume.get_object()->volumes)
+        if (const std::optional<OutputId> of = v != &volume && is_solid(*v) ? piece(*v) : std::nullopt; of && *of != id && root_solid(journal, of->first, of->second) == root)
+            others.push_back({ v, *of, shape_of(*v, shapes) });
+    int    best = newest;
+    size_t most = 0;
+    for (int g = newest; g >= 0; --g) {
+        if (!same_shape(gens[g].fp, fp))
+            continue;
+        const Transform3d at     = file_at(volume, id, g);
+        const auto        agrees = [&](const Beside &b) {
+            const std::vector<Generation> &of = journal.ops[b.id.first].outputs[b.id.second].gens;
+            int                            h  = int(of.size()) - 1;
+            while (h >= 0 && of[h].version > gens[g].version)
+                --h;
+            if (h < 0 || !same_shape(of[h].fp, b.fp))
+                return false;
+            const Transform3d is = file_at(*b.v, b.id, h);
+            return (is.linear() - at.linear()).cwiseAbs().maxCoeff() < 1e-5 && close_abs(is.translation(), at.translation(), 0.01);
+        };
+        if (const size_t n = std::count_if(others.begin(), others.end(), agrees); n > most) {
+            best = g;
+            most = n;
+        }
+    }
+    return best;
+}
+
 static Match piece_of(const Journal &journal, const RecordIds &ids, const ModelVolume &volume, Shapes *shapes)
 {
     count_look();
@@ -88,8 +135,10 @@ static Match piece_of(const Journal &journal, const RecordIds &ids, const ModelV
     if (!known)
         return {};
     const auto &[op, output] = known->id;
-    const int generation     = generation_of(journal.ops[op].outputs[output], shape_of(volume, shapes), volume.source.mesh_offset);
-    return { generation < 0 ? Match::How::Stale : known->copy ? Match::How::Copy : Match::How::Guid, op, output, generation };
+    const int newest         = generation_of(journal.ops[op].outputs[output], shape_of(volume, shapes), volume.source.mesh_offset);
+    const auto piece         = [&ids](const ModelVolume &v) { const auto is = ids.find(v.part_guid()); return is ? std::optional<OutputId>(is->id) : std::nullopt; };
+    const int generation     = generation_by_arrangement(journal, piece, volume, known->id, newest, shapes);
+    return { generation < 0 ? Match::How::Stale : known->copy ? Match::How::Copy : Match::How::Guid, op, output, generation, generation != newest };
 }
 Match piece_of(const Journal &journal, const ModelVolume &volume, Shapes *shapes) { return piece_of(journal, RecordIds(journal), volume, shapes); }
 
@@ -171,6 +220,17 @@ static Origins origins_of(const Model &model, const Journal &journal, const Reco
             out.live.push_back({ a.object, a.volume, a.v, a.of.front() });
     }
     out.alike = std::move(left);
+    std::map<const ModelVolume *, OutputId> found;
+    for (const Live &l : out.live)
+        if (l.match.found())
+            found.insert({ l.v, { l.match.op, l.match.output } });
+    const auto piece = [&found](const ModelVolume &v) { const auto it = found.find(&v); return it == found.end() ? std::nullopt : std::optional<OutputId>(it->second); };
+    for (Live &l : out.live)
+        if (l.match.found()) {
+            const int newest       = l.match.generation;
+            l.match.generation     = generation_by_arrangement(journal, piece, *l.v, { l.match.op, l.match.output }, newest, shapes);
+            l.match.by_arrangement = l.match.generation != newest;
+        }
     std::sort(out.live.begin(), out.live.end(), [](const Live &a, const Live &b) { return std::tie(a.object, a.volume) < std::tie(b.object, b.volume); });
     return out;
 }

@@ -524,6 +524,7 @@ The size, the turn and the mirroring that a copy got on the plate do not count. 
 | moved-in-file, cut-part-moved | see `decision` |
 | cut-reading-chosen | (3) somebody has said how the old cut is to be read, now or in an earlier update |
 | cut-large-change, cut-inferred-ambiguous | (2) see `decision`, "unsure" |
+| cut-older-place | (7) see `decision`, "unsure": the project does not say where the part was in its file, and the parts of its object are arranged as in an older version of the file. `from`: where the middle of the part was in the file then, in mm. `to`: where it is in the newest version loaded into this project; the new file of this update may move it again. "apply" moves the part, "skip" leaves it. Once for all copies of a part |
 | cut-body-replaced | (5) the part got a new body that may be another part: `size_before`, `size_after`, `likely`, and `answered`: true when a person has said so with `--same-part` |
 | split-by-number, split-by-place | (5) several bodies of the old file are equal; `matched_by` says what told which one the part is |
 | cut-skipped | (2) see `skipped` |

@@ -1573,7 +1573,7 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
                     r.size_after = list_of(s.size_new);
                 r.stayed = std::clamp(1. - s.changed, 0., 1.);
             }
-            text = reasons;
+            text = asks_for_place(plan.refresh) ? may_be_moved(plan.refresh) : reasons;
             if (!plan.refresh.replaced.empty())
                 text += " If they are different parts, leave them as they are, delete the old one, and update again.";
         }
@@ -1619,7 +1619,7 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
             plan.has_refresh = false;
             r.parts = r.pieces = 0;
             r.warnings.clear();
-            return end(LinkStatus::Declined, "The part was left as it is. " + text);
+            return end(LinkStatus::Declined, asks_for_place(plan.refresh) ? left_where_it_is(plan.refresh, recipe) : "The part was left as it is. " + text);
         }
         r.decision = "unsure";
         return end(LinkStatus::NeedsDecision, text, unsure_code);

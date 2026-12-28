@@ -391,6 +391,77 @@ TEST_CASE("The parts of a recorded split know their place in the file", "[recut]
         CHECK(same(CR::translated(s.parts[i]->mesh().its, s.parts[i]->source.mesh_offset), want[i]));
 }
 
+// A project from before the places were saved. Its parts stand to each other as in one of the versions of the file.
+TEST_CASE("Parts that are arranged as in an older version of the file are asked about", "[recut][split][copies]")
+{
+    const std::string ids  = GENERATE("the same", "all lost");
+    const bool        done = GENERATE(false, true); // the parts are those from after the reload
+    INFO("ids " << ids << ", from after the reload " << done);
+    Split                                   s;
+    const std::vector<indexed_triangle_set> old { block(), ell(), post() }, want { block(), ell(), moved(post(), Vec3d(0., 5., 0.)) };
+    Model                                   stored;
+    if (!done)
+        stored.add_object(*s.object);
+    REQUIRE(s.apply(s.plan(all_of(want))).ok);
+    if (done)
+        stored.add_object(*s.object);
+    s.project.model.delete_object(s.object);
+    s.object = s.project.model.add_object(*stored.objects.front());
+    for (ModelVolume *v : s.object->volumes) {
+        v->source = ModelVolume::Source();
+        if (ids == "all lost")
+            v->ensure_part_guid(true);
+    }
+    CR::RefreshPlan plan = s.plan(all_of(want));
+    if (done) {
+        CHECK_FALSE(plan.has(Reason::OlderPlace));
+        CHECK(plan.has(Reason::Unchanged));
+        check_places(*s.object, want);
+        return;
+    }
+    CHECK_FALSE(plan.has(Reason::Unchanged));
+    REQUIRE(plan.has(Reason::OlderPlace));
+    CHECK(plan.level == Level::Ask);
+    CHECK_FALSE(plan.can_apply());
+    const std::string part = s.object->volumes[2]->name, file = CR::file_name_of(s.project.recipe.journal, s.project.recipe.journal.solids[0].file);
+    const std::string arranged = "The parts of " + s.object->name + " are arranged as in an older version of " + file + ".";
+    CR::Question      question = CR::question(plan, s.project.recipe);
+    INFO(question.text << " / " << question.question);
+    CHECK(question.ask == CR::Ask::Arrange);
+    CHECK(question.text.rfind(arranged, 0) == 0);
+    CHECK(question.text.find("- " + part + ": The body of this piece moved by 5.00 mm within the part.") != std::string::npos);
+    CHECK(question.question == "Move " + part + " to its place in the newest version?");
+    CHECK(CR::left_where_it_is(plan, s.project.recipe) == part + " was left where it is. " + arranged);
+    check_places(*s.object, old);
+
+    // Yes.
+    const CR::Options yes = CR::overridden({}, plan, Level::Ask);
+    plan                  = s.plan(all_of(want), yes);
+    question              = CR::question(plan, s.project.recipe);
+    CHECK(question.ask != CR::Ask::Arrange);
+    bool told = false; // both places, whoever said yes
+    for (const std::string &line : CR::lines_of(plan, s.project.recipe, Level::Warn))
+        told = told || line == part + ": The parts of its object are arranged as in an older version of the file. Its place in the file was 80.00, 12.00, 17.50 mm then and is 80.00, 17.00, 17.50 mm in the newest version loaded into this project.";
+    CHECK(told);
+    REQUIRE(s.apply(plan, yes).ok);
+    check_places(*s.object, want);
+    CHECK(s.plan(all_of(want)).has(Reason::Unchanged));
+}
+
+// Known limit: nothing tells where a part belongs that is alone in its object.
+TEST_CASE("A part of an older project that is alone in its object is not asked about", "[recut][split][copies]")
+{
+    Split                                   s;
+    const std::vector<indexed_triangle_set> want { block(), ell(), moved(post(), Vec3d(0., 5., 0.)) };
+    REQUIRE(s.apply(s.plan(all_of(want))).ok);
+    ModelObject *alone = s.project.model.add_object(*s.object);
+    s.project.model.delete_object(s.object);
+    alone->delete_volume(1);
+    alone->delete_volume(0);
+    alone->volumes.front()->source = ModelVolume::Source();
+    CHECK_FALSE(s.plan(all_of(want)).has(Reason::OlderPlace));
+}
+
 TEST_CASE("A part that was cut out during a reload and pasted after it follows with the next one", "[recut][split][copies]")
 {
     // Known limit: when an older version of the program pasted it, nothing tells that it is that part. It is left where it is.

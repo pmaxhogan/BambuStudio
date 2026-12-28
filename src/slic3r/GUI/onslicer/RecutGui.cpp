@@ -845,6 +845,16 @@ static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::
             options = Recut::overridden(options, plan, Recut::Level::Ask);
             asked   = true;
             break;
+        case Recut::Ask::Arrange: {
+            MessageDialog dialog(&plater, from_u8(question.text) + "\n\n" + from_u8(question.question), _L("Reload parts"), wxYES_NO | wxNO_DEFAULT | wxICON_QUESTION);
+            if (!is_yes(dialog)) {
+                notify(plater, Recut::left_where_it_is(plan, recipe));
+                return true;
+            }
+            options = Recut::overridden(options, plan, Recut::Level::Ask);
+            asked   = true;
+            break;
+        }
         case Recut::Ask::Override:
             if (!ask(plater, _L("The parts should not be reloaded:"), question.text, _L("Reload them anyway?")))
                 return true;

@@ -3,6 +3,7 @@
 #include "OpenedFiles.hpp"
 #include "RecutDetail.hpp"
 
+#include <boost/algorithm/string/join.hpp>
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/filesystem.hpp>
 #include <boost/log/trivial.hpp>
@@ -553,6 +554,38 @@ static std::string about_replaced(const RefreshPlan &plan)
     return plan.replaced.empty() ? "" : "\n\nIf it is the same part after a large change, it gets the new shape. If they are different parts, change nothing here, delete the old one, and do this again.";
 }
 
+bool asks_for_place(const RefreshPlan &plan)
+{
+    return plan.level == Level::Ask && plan.has(Reason::OlderPlace) && std::none_of(plan.findings.begin(), plan.findings.end(), [](const Finding &f) { return f.level == Level::Ask && f.reason != Reason::OlderPlace; });
+}
+
+// Names of the parts that stand as in an older version, of their objects, and of the files.
+struct OlderParts { std::set<std::string> parts, objects, files; };
+static OlderParts older_parts(const RefreshPlan &plan, const Recipe *recipe)
+{
+    OlderParts out;
+    for (const Finding &f : plan.findings)
+        if (f.reason == Reason::OlderPlace) {
+            out.parts.insert(f.part_name.empty() ? f.object_name : f.part_name);
+            out.objects.insert(f.object_name);
+            if (recipe && f.solid >= 0)
+                out.files.insert(file_name_of(recipe->journal, recipe->journal.solids[f.solid].file));
+        }
+    return out;
+}
+static std::string arranged(const OlderParts &older) { return "The parts of " + boost::algorithm::join(older.objects, ", ") + " are arranged as in an older version" + (older.files.empty() ? "" : " of " + boost::algorithm::join(older.files, ", ")) + "."; }
+
+std::string may_be_moved(const RefreshPlan &plan)
+{
+    const OlderParts older = older_parts(plan, nullptr);
+    return arranged(older) + " " + boost::algorithm::join(older.parts, ", ") + " can be moved to " + (older.parts.size() == 1 ? "its place" : "their places") + " in the newest version, or stay.";
+}
+std::string left_where_it_is(const RefreshPlan &plan, const Recipe &recipe)
+{
+    const OlderParts older = older_parts(plan, &recipe);
+    return boost::algorithm::join(older.parts, ", ") + (older.parts.size() == 1 ? " was left where it is. " : " were left where they are. ") + arranged(older);
+}
+
 Question question(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles &files)
 {
     Question          out;
@@ -566,6 +599,12 @@ Question question(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles
     } else if (!reading_choice(plan, recipe).readings.empty()) {
         // First of all: how far a plane is from an edge, or what moved, depends on the reading.
         out.ask = Ask::Reading;
+    } else if (asks_for_place(plan)) {
+        const OlderParts older = older_parts(plan, &recipe);
+        const std::string more = elsewhere + list(findings_of(plan, recipe, Level::Warn), 5);
+        out.ask      = Ask::Arrange;
+        out.text     = arranged(older) + (more.empty() ? "" : "\n\n" + more);
+        out.question = "Move " + boost::algorithm::join(older.parts, ", ") + " to " + (older.parts.size() == 1 ? "its place" : "their places") + " in the newest version?";
     } else if (plan.level == Level::Ask) {
         const bool same  = std::all_of(plan.findings.begin(), plan.findings.end(), [](const Finding &f) { return f.reason == Reason::BodyReplaced || f.level != Level::Ask; });
         out.ask          = where ? Ask::Choose : same ? Ask::Replace : Ask::Override;

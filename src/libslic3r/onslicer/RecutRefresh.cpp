@@ -571,6 +571,17 @@ void Planner::plan_pieces(const SolidPlan &solid)
             find(l.match.how == Match::How::Stale ? Reason::PieceEdited : Reason::PieceAmbiguous, solid.solid, id.first, id.second);
             continue;
         }
+        if (l.match.by_arrangement) {
+            const size_t known = plan.findings.size(); // once for all copies of a part: their place in the file is the same
+            find(Reason::OlderPlace, solid.solid, id.first, id.second);
+            if (plan.findings.size() > known) {
+                const std::vector<Generation> &gens  = journal.ops[id.first].outputs[id.second].gens;
+                const Transform3d              back  = derive_view(journal, id.first, id.second).M.inverse();
+                const auto                     place = [&](const Generation &g) { return Vec3d(back * g.c + journal.solids[solid.solid].versions[g.version].follow); };
+                plan.findings.back().from = place(gens[l.match.generation]);
+                plan.findings.back().to   = place(gens.back());
+            }
+        }
         int at = id.first;
         if (!has_view(journal, at, id.second) || solid.mesh.indices.empty())
             continue;

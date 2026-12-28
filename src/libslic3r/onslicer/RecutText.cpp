@@ -133,6 +133,12 @@ std::string describe(const Finding &f, const RefreshPlan &plan)
     case Reason::SourceNotClosed: return text("The new part is not closed. Open edges: %.0f.", f.value);
     case Reason::OldSourceMissing: return "The project lost its copy of the old part, so the change could only be judged by the pieces.";
     case Reason::PieceEdited: return "The piece was changed after the cut. A refresh would lose that change.";
+    case Reason::OlderPlace: {
+        const std::string arranged = "The parts of its object are arranged as in an older version of the file.";
+        // Somebody has said that it goes to its new place.
+        const auto        at       = [](const Vec3d &p) { return text("%.2f, %.2f, %.2f mm", no_negative_zero(p.x(), 0.01), no_negative_zero(p.y(), 0.01), no_negative_zero(p.z(), 0.01)); };
+        return f.level >= Level::Ask ? arranged : arranged + " Its place in the file was " + at(f.from) + " then and is " + at(f.to) + " in the newest version loaded into this project.";
+    }
     case Reason::PartIdsLost: return "The parts of this project had no ids any more (saved by an older program?). They were matched by their shape: look at the result.";
     case Reason::PieceAmbiguous: return "Several recorded pieces look like this one.";
     case Reason::PieceMissing: return "It was deleted, or it was changed and then cut again. Nothing is updated for it.";

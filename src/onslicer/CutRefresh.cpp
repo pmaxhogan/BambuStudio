@@ -79,7 +79,7 @@ CutRecord parse_cut_record(const std::string &text)
 }
 
 // See Policy::unsure.
-static constexpr Recut::Reason Doubts[] = { Recut::Reason::LargeChange, Recut::Reason::InferredAmbiguous, Recut::Reason::BodyReplaced };
+static constexpr Recut::Reason Doubts[] = { Recut::Reason::LargeChange, Recut::Reason::InferredAmbiguous, Recut::Reason::BodyReplaced, Recut::Reason::OlderPlace };
 
 static bool is_doubt(const Recut::Finding &f) { return f.level >= Recut::Level::Warn && std::find(std::begin(Doubts), std::end(Doubts), f.reason) != std::end(Doubts); }
 
@@ -476,6 +476,8 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
                 details.update(replaced_json(r));
                 details["answered"] = answer_for(file_of_solid(f)) != nullptr && f.level != Recut::Level::Ask;
             }
+        if (f.reason == Recut::Reason::OlderPlace)
+            details.update(Json{ { "from", to_json(f.from) }, { "to", to_json(f.to) } });
         const bool moved = f.reason == Recut::Reason::PartMoved;
         for (const Recut::SolidPlan &solid : plan.solids)
             if (moved && solid.solid == f.solid && solid.moved) {

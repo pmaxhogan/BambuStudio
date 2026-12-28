@@ -71,6 +71,7 @@ enum class Reason {
     PieceEdited,          // the live mesh is not the recorded one
     PieceAmbiguous,       // several recorded pieces look like this volume
     PieceMissing,         // a recorded piece is no longer in the project
+    OlderPlace,           // its own place is not known, and it stands to the others as in an older version of the file
     PartIdsLost,          // no part of the project has an id that somebody knows; the pieces were found by their shape
     PieceEmpty,           // nothing of the new solid is left on this side
     PieceNotClosed,       // the new piece has open edges although its solid is closed
@@ -463,6 +464,7 @@ struct Finding
     double      value { 0. }, limit { 0. };                     // when the reason has a number
     std::string object_name;
     std::string part_name;                                      // when the object holds several pieces, else empty
+    Vec3d       from { Vec3d::Zero() }, to { Vec3d::Zero() };   // OlderPlace: middle of the part in the file, in that older version and in the newest recorded one
 };
 // One live volume. A copied piece has one entry per copy.
 struct PiecePlan

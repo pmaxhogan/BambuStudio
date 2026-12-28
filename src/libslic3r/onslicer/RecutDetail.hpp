@@ -239,6 +239,7 @@ struct Match
     };
     How how { How::None };
     int op { -1 }, output { -1 }, generation { -1 };
+    bool by_arrangement { false }; // the place of the part is not known, and the parts of its object stand as in this older generation
     bool found() const { return how == How::Guid || how == How::Copy || how == How::Lost || how == How::Shape || how == How::MeshOffset || how == How::ObjectName; }
 };
 // `taken` are outputs that other volumes were found for; only a guid can still match those.

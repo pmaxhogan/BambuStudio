@@ -46,6 +46,7 @@ const char *to_string(Reason reason)
     case Reason::PieceEdited: return "piece-edited";
     case Reason::PieceAmbiguous: return "piece-ambiguous";
     case Reason::PieceMissing: return "piece-missing";
+    case Reason::OlderPlace: return "older-place";
     case Reason::PartIdsLost: return "part-ids-lost";
     case Reason::PieceEmpty: return "piece-empty";
     case Reason::PieceNotClosed: return "piece-not-closed";
@@ -99,6 +100,7 @@ Level default_level(Reason reason)
     case Reason::ConnectorNearEdge: return Level::Warn;
     case Reason::InferredAmbiguous:
     case Reason::BodyReplaced:
+    case Reason::OlderPlace:
     case Reason::LargeChange: return Level::Ask;
     default: return Level::Refuse;
     }
