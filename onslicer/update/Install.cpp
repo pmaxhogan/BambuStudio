@@ -178,10 +178,17 @@ static bool is_ours(const fs::path &state)
     return fs::is_directory(fs::symlink_status(state, ec)) && (fs::is_regular_file(state / OWNER_FILE, ec) || fs::is_empty(state, ec));
 }
 
+// use_update() moves the version from before to "old". This is a copy of its count, and in the second line the build that is
+// to be installed: when another one runs, the update was not installed.
+static const char OLD_COUNT[] = "old.txt";
+
 // All but the owner file, so that what an interrupted removal leaves can still be recognized.
 static bool empty_state_folder(const fs::path &state)
 {
-    std::error_code       ec;
+    std::error_code ec;
+    // First: they say that the versions are whole. A removal can be stopped.
+    for (const char *file : { OLD_COUNT, PREVIOUS_FILE })
+        if (fs::remove(state / file, ec); ec) return false;
     std::vector<fs::path> entries;
     for (fs::directory_iterator it(state, ec), end; !ec && it != end; it.increment(ec))
         if (it->path().filename() != OWNER_FILE) entries.push_back(it->path());
@@ -390,18 +397,16 @@ bool copy_helper(const fs::path &from, const fs::path &to, std::string &error)
 
 // Where the next version is made ready, so that the version from before stays in "new" until it is replaced.
 static fs::path next_in(const fs::path &state) { return state / "next"; }
-// use_update() moves the version from before to "old". This is a copy of its count, and in the second line the build that is
-// to be installed: when another one runs, the update was not installed.
-static const char OLD_COUNT[] = "old.txt";
 
 bool clear_next(const fs::path &state)
 {
     if (!is_ours(state)) return false;
-    std::error_code ec, old, count;
+    std::error_code ec, old;
+    fs::remove(state / OLD_COUNT, ec); // first: it says that what is in "old" is whole
+    if (ec) return false;
     fs::remove_all(next_in(state), ec);
     fs::remove_all(state / "old", old);
-    fs::remove(state / OLD_COUNT, count);
-    return !ec && !old && !count;
+    return !ec && !old;
 }
 
 // The build in a count, or 0. The two numbers after it change with every start.
