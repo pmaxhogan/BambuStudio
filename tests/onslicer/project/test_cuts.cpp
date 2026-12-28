@@ -589,7 +589,7 @@ TEST_CASE("A piece of a cut gets no uuid with the whole part of its link", "[ons
     CHECK(links["links"][0]["bind"]["guids"] == guids);
 }
 
-TEST_CASE("A simplified half of a cut without a record is refused, and nothing is written", "[onslicer][cuts][links]")
+TEST_CASE("A simplified or converted half of a cut without a record is refused, and nothing is written", "[onslicer][cuts][links]")
 {
     const Folder     folder;
     const TempFolder scratch;
@@ -614,10 +614,14 @@ TEST_CASE("A simplified half of a cut without a record is refused, and nothing i
     ModelObject *object           = project.import(File, { mesh });
     object->volumes.front()->name = File;
     object->instances.front()->set_offset(Vec3d(100., 90., 30.));
-    const std::string what = GENERATE(as<std::string>(), "nothing", "half", "part"); // the last one before its cut
-    INFO("simplified: " << what);
+    const std::string what = GENERATE(as<std::string>(), "nothing", "half", "part", "converted"); // the last two before the cut
+    INFO("changed: " << what);
     if (what == "part")
         simplify(*object->volumes.front());
+    if (what == "converted") {
+        object->volumes.front()->convert_from_imperial_units();
+        object->invalidate_bounding_box();
+    }
     Recut::CutCall call;
     call.C          = RT::plane_at(object->instance_bounding_box(0, true).center() - Vec3d(10., 0., 0.), RT::rotation_to(Vec3d::UnitX()));
     call.attributes = RT::Attrs(RT::Attr::KeepUpper) | RT::Attr::KeepLower;

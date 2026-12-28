@@ -387,6 +387,58 @@ TEST_CASE("Different parts with the name of a link that knows none of them are a
     }
 }
 
+TEST_CASE("A linked part that was converted from another unit is refused, and nothing is written", "[onslicer][links][same-name]")
+{
+    const auto unit = GENERATE(std::pair<const char *, float>{ "source_in_inches", 25.4f }, std::pair<const char *, float>{ "source_in_meters", 1000.f });
+    // The link knows the part by its uuid, or the part has a new one. The offset is that of the mesh file, or zero.
+    const bool same_uuid = GENERATE(true, false), kept = GENERATE(true, false), has_offset = GENERATE(true, false);
+    INFO(unit.first << ", same uuid " << same_uuid << ", kept " << kept << ", has offset " << has_offset);
+    const Folder         folder;
+    const Vec3d          center    = center_of(bracket());
+    indexed_triangle_set converted = bracket();
+    for (stl_vertex &v : converted.vertices)
+        v = (v - center.cast<float>()) * unit.second;
+
+    const std::string                  uuid = "guid-linked-0";
+    std::map<std::string, std::string> extra{ { LinkDataEntry, link_json({ same_uuid ? uuid : Gone }, kept) } };
+    if (kept)
+        extra[Kept] = read_file(folder.stl("l_a.stl", bracket(), "kept"));
+    const std::string path = make_project(folder, "p.3mf", { { "linked", { { File, converted } }, { place({ 100, 100, 5 }) } } }, extra, {}, has_offset ? center : Vec3d(Vec3d::Zero()));
+    std::string       config = Project(path).config_text();
+    const std::string before = "      <metadata key=\"wall_loops\"";
+    REQUIRE(config.find(before) != std::string::npos);
+    config.insert(config.find(before), std::string("      <metadata key=\"") + unit.first + "\" value=\"1\"/>\n");
+    ZipChanges changes;
+    changes.replace[ModelSettingsEntry] = config;
+    const std::string project           = folder.file("converted.3mf");
+    rewrite_zip(ZipReader(path), project, changes);
+    const Project was(project);
+    REQUIRE(was.objects().at(0).parts.at(0).uuid == uuid);
+    REQUIRE(was.objects()[0].parts[0].setting(unit.first));
+    REQUIRE(length_of(project, 0) == std::lround(40 * unit.second));
+    const std::string hash = sha256(read_file(project));
+
+    UpdateOptions options             = longer(folder);
+    options.replacements.front().part = "guid:" + uuid;
+    if (!same_uuid) {
+        const Json asked = update(project, options);
+        INFO(asked.dump(1));
+        REQUIRE(asked["status"] == "needs-decision");
+        const Json question = asked["decision"]["unsure"][0]["same_name"];
+        REQUIRE(question.size() == 1);
+        CHECK(sha256(read_file(project)) == hash);
+        options.same_names = { { "l_a", question[0]["id"] } };
+    }
+    const Json result = update(project, options);
+    INFO(result.dump(1));
+    CHECK(result["status"] == "refused");
+    const Json *why = entry_about(result, "findings", "center-unverified");
+    REQUIRE(why);
+    CHECK((*why)["level"] == "refuse");
+    CHECK(sha256(read_file(project)) == hash);
+    CHECK(backups_in(folder) == 0);
+}
+
 TEST_CASE("The link keeps fields of its binding that are not known here", "[onslicer][links][same-name]")
 {
     // `not_this` was read once. The part on that list is updated like any other.
