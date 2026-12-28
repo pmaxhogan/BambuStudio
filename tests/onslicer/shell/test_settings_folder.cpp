@@ -437,6 +437,17 @@ TEST_CASE("Settings are imported once per change", "[settings]")
     }
 }
 
+TEST_CASE("The first settings make the fork's folder", "[settings]")
+{
+    TempRoot              root;
+    const SettingsFolders folders = folders_in(root);
+    write(folders.stock / "BambuStudio.conf", R"({"app": {"units": "1"}})");
+    REQUIRE_FALSE(fs::exists(folders.own));
+    REQUIRE(import_settings_file(folders));
+    CHECK(json::parse(read(folders.own / "BambuStudio.conf"))["app"]["units"] == "1");
+    CHECK(fs::exists(folders.own / "onslicer" / "stock-settings-seen.json"));
+}
+
 TEST_CASE("The fork's own values stay when it is not known which settings are new", "[settings]")
 {
     TempRoot              root;

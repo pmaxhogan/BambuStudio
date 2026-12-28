@@ -296,9 +296,9 @@ bool import_settings_file(const SettingsFolders &folders)
 
     const json before = own;
     import_settings(own, stock, seen);
+    fs::create_directories(seen_file.parent_path(), ec); // also makes the folder of own_file
     if (own != before && !write_json(own_file, own))
         return false;
-    fs::create_directories(seen_file.parent_path(), ec);
     return write_json(seen_file, json(seen));
 }
 
