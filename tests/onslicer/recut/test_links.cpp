@@ -989,16 +989,20 @@ TEST_CASE("An update that the link data has no room for changes nothing", "[recu
     CR::Recipe &recipe = s.p.project.recipe;
     const json  data   = json::parse(CR::read_link_file(model).value());
     const bool  fresh  = GENERATE(true, false); // with a new entry, or the new mesh alone
-    INFO("with a new entry: " << fresh);
+    const bool  asks   = GENERATE(false, true); // the part moved in its file, which is a question otherwise
+    INFO("with a new entry: " << fresh << " with a question: " << asks);
     std::vector<CR::LinkUpdate> updates;
     for (const std::string name : { "a", "b" })
-        updates.push_back({ "l_" + name, s.write(name, block(44.)), fresh ? entry("l_" + name, name + ".stl", "m9").dump() : "" });
-    REQUIRE(CR::write_link_file(model, filled(data, 100)));
+        updates.push_back({ "l_" + name, s.write(name, asks ? CR::translated(block(), Vec3d(3., 0., 0.)) : block(44.)), fresh ? entry("l_" + name, name + ".stl", "m9").dump() : "" });
+    const CR::MeshReader read = [](const std::string &path) { return CR::read_source(path); };
     REQUIRE(CR::load_recipe(model, recipe) == CR::LoadStatus::Loaded);
+    for (const CR::LinkPlan &plan : CR::plan_links(model, recipe, data.dump(), updates, {}, read, s.aux)) // with room
+        CHECK(plan.result.status == (asks ? LinkStatus::NeedsDecision : LinkStatus::Updated));
+    REQUIRE(CR::write_link_file(model, filled(data, 100)));
     s.p.links                = CR::read_link_file(model).value();
     const std::string before = s.p.links;
     std::set<ObjectID> changed;
-    auto               plans = CR::plan_links(model, recipe, s.p.links, updates, {}, [](const std::string &path) { return CR::read_source(path); }, s.aux);
+    auto               plans = CR::plan_links(model, recipe, s.p.links, updates, {}, read, s.aux);
     CHECK_FALSE(CR::changes_model(plans)); // no undo step
     for (const CR::LinkResult &r : CR::apply_links(model, recipe, s.p.links, std::move(plans), changed, s.aux)) {
         CHECK(r.status == LinkStatus::Failed);

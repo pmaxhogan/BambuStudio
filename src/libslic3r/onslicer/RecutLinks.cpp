@@ -1217,6 +1217,7 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
         if (plan.update.body_is_same)
             plan.options.levels[Reason::BodyReplaced] = Level::Warn;
         plan.refresh            = plan_refresh(model, recipe, plan.files, plan.options);
+        plan.grows              = growth(model, *entry, plan, found.volumes);
         const bool undecided    = std::any_of(plan.refresh.findings.begin(), plan.refresh.findings.end(), [](const Finding &f) { return f.reason == Reason::InferredAmbiguous && f.level == Level::Ask; });
         if (undecided && answers.unsure != WhenUnsure::Ask) {
             std::string message = "The part was left as it is.";
@@ -1286,6 +1287,7 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
                         r.warnings.push_back(name_of(*v) + ": It has the shape of a part of the old " + mesh_file + ", but another name, so it was not updated.");
     }
 
+    plan.grows = growth(model, *entry, plan, found.volumes);
     if (doubt.moved) {
         char by[100];
         std::snprintf(by, sizeof(by), "The part seems to have moved by %.2f mm in its CAD file.", moved);
@@ -1306,7 +1308,6 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
     }
     if (another)
         r.warnings.push_back("Another part named " + mesh_file + (found.compared ? " has a different shape and was not updated." : " was not updated, because nothing tells whether it is the same part."));
-    plan.grows = growth(model, *entry, plan, found.volumes);
     if (plan.swaps.empty() && !plan.has_refresh)
         return end(LinkStatus::Unchanged, "The part is up to date.");
     if (plan.has_refresh)
@@ -1326,6 +1327,7 @@ std::vector<LinkPlan> plan_links(const Model &model, const Recipe &given, const 
     const std::optional<json> data = parse_links(link_data);
     std::vector<LinkPlan>     out;
     std::set<std::string>     seen;
+    std::optional<size_t>     size; // of the link data as it is written
     bool                      moved = false, unsure = false;
     for (const LinkUpdate &update : updates) {
         LinkPlan plan;
@@ -1344,6 +1346,13 @@ std::vector<LinkPlan> plan_links(const Model &model, const Recipe &given, const 
         else {
             plan.mesh = std::move(*mesh);
             plan_link(plan, model, recipe, *data, answers, auxiliaries, doubt);
+            // Before anybody is asked a question about it. The app asks about these two that were left, too.
+            const LinkResult &r = plan.result;
+            if (r.status == LinkStatus::Updated || r.status == LinkStatus::NeedsDecision || (r.status == LinkStatus::Declined && (r.code == CutReadingUndecided || r.code == BodyUndecided))) {
+                if (!size)
+                    size = dump(*data).size();
+                is_without_room(plan, *size);
+            }
         }
         moved |= plan.result.decision == "moved";
         unsure |= plan.result.decision == "unsure";
@@ -1366,12 +1375,6 @@ std::vector<LinkPlan> plan_links(const Model &model, const Recipe &given, const 
             plan.swaps.clear();
             plan.has_refresh = false;
         }
-    else if (changes_model(out)) {
-        const size_t size = dump(*data).size();
-        for (LinkPlan &plan : out)
-            if (plan.result.status == LinkStatus::Updated)
-                is_without_room(plan, size);
-    }
     return out;
 }
 
