@@ -3,11 +3,16 @@
 
 // For each test that starts a program. The rule: no file of a program is moved or removed before the program has run its
 // first line and has ended, and every wait has a limit. The system may look at the file of a new program before it runs.
-// Not noticed: a program that ended before its first line. It counts as one that ran.
 //
 // TempFolder (test_utils.hpp) holds it at the end of a test. In between the test has to: wait_until_running() before it
 // ends a program or moves its folder. For that, the programs that stand in for the app (test_app.cpp) leave a mark when
 // they run: a file with the number of their process in the folder "ran" of the test.
+//
+// A program that ended before its first line leaves no mark, and wait_until_running() does not notice that. Apps in
+// test_swap.cpp does: the folder stays, and an exchange in the test itself is left before it moves anything more. Three things
+// stay open. The helper is a program of its own and moves the folder of such a program at once. The version that an exchange
+// starts last is not checked, except where the test waits for it with starts(). And when the same copy of the helper is
+// started twice, only the first start is checked (test_install.cpp).
 
 #include "onslicer/process/Process.hpp"
 #include "onslicer/update/Swap.hpp"

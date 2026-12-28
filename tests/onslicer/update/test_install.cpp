@@ -267,7 +267,9 @@ TEST_CASE("The commands of the helper", "[update][install][helper]")
 #if ONSLICER_TEST_HELPER_BUILD < 3
     CHECK(own == ONSLICER_TEST_HELPER_BUILD);
 #endif
-    CHECK(has_build(app, ONSLICER_TEST_HELPER_BUILD, error));
+    const bool ran = has_build(app, ONSLICER_TEST_HELPER_BUILD, error);
+    if (!ran) temp.stays = true;
+    CHECK(ran);
     CHECK_FALSE(has_build(app, ONSLICER_TEST_HELPER_BUILD + 1, error));
     CHECK(error.find(std::to_string(ONSLICER_TEST_HELPER_BUILD + 1)) != std::string::npos);
 }
@@ -577,7 +579,9 @@ TEST_CASE("A package is unpacked, and refused when a link leads out of it", "[up
     const std::optional<fs::path> fresh = unpack(package, state, error);
     REQUIRE(fresh);
     CHECK(why_not_replaceable(*fresh).empty());
-    REQUIRE(has_build(*fresh, ONSLICER_TEST_HELPER_BUILD, error)); // it ran, so the next package can take its place
+    const bool ran = has_build(*fresh, ONSLICER_TEST_HELPER_BUILD, error);
+    if (!ran) temp.stays = true;
+    REQUIRE(ran); // so the next package can take its place
 #ifndef _WIN32
     fs::create_symlink("resources/a.json", app / "inside");
     fs::remove(package);
@@ -627,6 +631,7 @@ TEST_CASE("A new version is only accepted when its start check ends with 0", "[u
         REQUIRE(sign.wait(30.) == 0);
         error.clear();
         const bool ok = starts(app, error);
+        if (!ok && error.find("(code 3)") == std::string::npos) temp.stays = true; // it did not get to its last line
         CHECK(ok == error.empty());
         return ok;
     };
