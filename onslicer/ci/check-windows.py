@@ -42,21 +42,27 @@ PLACES = {  # (file, function, call): how it gets there
     ("OnshapePanel.cpp", "OnshapePanel::test_action", "recreate_GUI"): TEST_SCRIPT,
     ("OnshapePanel.cpp", "OnshapePanel::test_action", "undo"): TEST_SCRIPT,
     ("OnshapePanel.cpp", "OnshapePanel::test_action", "redo"): TEST_SCRIPT,
-    ("UpdateActions.cpp", "quit_for_update", "Close"): "the handler of the update has no guard",
+    ("UpdateActions.cpp", "quit_for_update", "Close"): "in an event of its own after the handler of the update, between two guards",
+    ("HandoffActions.cpp", "send_to", "check_send_print_version_policy"): "the first line of send_to(), before its guard. The hooks in Plater.cpp "
+                                                                          "call it from handlers of upstream",
+    ("HandoffActions.cpp", "open_project_in_studio", "save_project"): "guarded_handoff_around() runs it between its two guards. The hook in "
+                                                                      "MainFrame.cpp calls it from the handler of a menu",
 }
 HELPER = ("the update helper is a program of its own, without an event loop, another window or a second thread: no code of the fork runs while "
           "this window is open")
 DECIDED = {  # (file, function, call): the guards it may stand in, and why. For a call in WAITS: why it needs no window_loop()
     ("PartActions.cpp", "add_parts", "undo"): (("all_or_nothing",), "the way back after a change that went wrong: what fails here has to be told as a "
                                                "project that is changed in part. Around it are also run_parts() and later(), in OnshapePanel.cpp"),
+    ("HandoffActions.cpp", "sliced_file", "export_3mf"): (("try", "guarded_handoff", "guarded_handoff_around"), "its only window is the message about "
+                                                          "an error, and SaveStrategy::Silence, which is handed over, leaves that out"),
     ("helper.cpp", "show", "MessageBoxW"): ((), HELPER),
     ("helper.cpp", "show", "CFUserNotificationDisplayAlert"): ((), HELPER),
 }
 # These run what they are given inside of a guard. The tests look for functions of the fork that are missing here.
 GUARDS = ("guarded", "later", "now", "safely", "wrap", "wrap_before", "all_or_nothing", "run_parts", "handled", "guarded_handoff",
           "show_send_menu", "create_target_row", "guarded_check", "BackgroundUpdate", "leave_to_helper", "quietly", "run_safely", "run",
-          "open_in_target", "swap_folders", "recording")
-OUTSIDE = {"wrap_before": 1}  # but this argument runs after the guard, counted from 0
+          "open_in_target", "swap_folders", "recording", "guarded_handoff_around", "save_target", "fill_target_row")
+OUTSIDE = {"wrap_before": 1, "guarded_handoff_around": 1}  # but this argument runs outside of the guard, counted from 0
 LATER = ("CallAfter", "Bind")  # what is around these is over when their argument runs
 
 

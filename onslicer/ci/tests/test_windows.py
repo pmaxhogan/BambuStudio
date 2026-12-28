@@ -33,7 +33,7 @@ APP = """load_project save_project new_project load_files add_file check_send_pr
     Close recreate_GUI undo redo""".split()
 # and wrap_before, which has a test of its own
 GUARDS = """guarded later now safely wrap all_or_nothing run_parts handled guarded_handoff show_send_menu create_target_row guarded_check BackgroundUpdate
-    leave_to_helper quietly run_safely run open_in_target swap_folders recording""".split()
+    leave_to_helper quietly run_safely run open_in_target swap_folders recording guarded_handoff_around save_target fill_target_row""".split()
 
 PANEL = "x/OnshapePanel.cpp"
 LOADS = "void OnshapePanel::on_message(Message m)\n{\n    %s\n}\n"  # a place that PLACES knows
@@ -216,6 +216,14 @@ class Windows(unittest.TestCase):
         self.assertIn("stands in guarded:", finds(again, "x/PartActions.cpp")[0][1])
         self.assertIn("stands in all_or_nothing:", finds(part % "all_or_nothing", "x/New.cpp")[0][1])
         self.assertIn("stands in all_or_nothing:", finds((part % "all_or_nothing").replace("add_parts", "take_parts"), "x/PartActions.cpp")[0][1])
+
+    def test_a_step_of_the_app_between_two_guards(self):
+        for number, expected in enumerate((1, 0, 1, 1)):
+            work = ["[&] { a(); }"] * 4
+            work[number] = "[&] { return plater->save_project(); }"
+            found = finds("void open_project_in_studio()\n{\n    guarded_handoff_around(%s);\n}\n" % ", ".join(work), "x/HandoffActions.cpp")
+            self.assertEqual(len(found), expected, (number, found))
+        self.assertIn("stands in save_target:", finds("void choose()\n{\n    save_target(parent, target, [&] { plater->save_project(); });\n}\n")[0][1])
 
     def test_every_guard_of_the_fork_is_known(self):
         self.assertEqual(guards_of_the_fork("template<class F> void hold(F &&run) { try { run(); } catch (...) {} }"), {"hold"})
