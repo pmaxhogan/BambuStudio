@@ -16,6 +16,10 @@ on:
       build:
         required: true
         type: string
+      draft:
+        description: Never publish this build.
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -51,7 +55,7 @@ jobs:
           VERSION: ${{ inputs.version }}
           BUILD: ${{ inputs.build }}
           # The owner's switch. Not set, or anything but yes: the release stays a draft.
-          PUBLISH: ${{ vars.ONSLICER_PUBLISH }}
+          PUBLISH: ${{ !inputs.draft && vars.ONSLICER_PUBLISH || '' }}
         run: |
           git remote add upstream https://github.com/bambulab/BambuStudio.git
           git fetch --quiet --no-tags --filter=tree:0 upstream '+refs/tags/v*:refs/tags/v*'
