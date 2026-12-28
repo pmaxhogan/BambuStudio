@@ -95,8 +95,9 @@ public:
         auto *sizer = new wxBoxSizer(wxVERTICAL);
         auto *title = new ::Label(this, ::Label::Head_16, wxString::Format(_L("Build %d is available. You have build %d."), release.build, build_number()));
         sizer->Add(title, wxSizerFlags().Border(wxLEFT | wxRIGHT | wxTOP, FromDIP(24)));
+        sizer->AddSpacer(FromDIP(6));
         sizer->Add(new ::Label(this, ::Label::Body_13, wxString::Format(_L("Based on Bambu Studio %s, %.0f MB to download"), from_u8(release.version), double(release.size) / 1e6)),
-                   wxSizerFlags().Border(wxLEFT | wxRIGHT | wxTOP, FromDIP(24)).Border(wxTOP, FromDIP(6)));
+                   wxSizerFlags().Border(wxLEFT | wxRIGHT, FromDIP(24)));
         auto *notes = new wxTextCtrl(this, wxID_ANY, from_u8(release.notes), wxDefaultPosition, wxSize(FromDIP(520), FromDIP(260)), wxTE_MULTILINE | wxTE_READONLY | wxTE_WORDWRAP | wxBORDER_SIMPLE);
         notes->SetFont(::Label::Body_13);
         sizer->Add(notes, wxSizerFlags(1).Expand().Border(wxALL, FromDIP(24)));
@@ -181,7 +182,7 @@ private:
             if (by_user) show_message(ready(), wxICON_INFORMATION);
             return;
         }
-        // Off in the settings file: no request, except when the user chooses Help > Check for Update.
+        // Off in the settings file: no request, except when the user chooses Help > Check for Updates.
         if (!by_user && !settings().flag(SECTION, "check", true)) return;
         m_by_user = m_by_user || by_user;
         if (m_checking) return;
@@ -261,11 +262,12 @@ private:
 
     static wxString not_put_back() { return wxString::Format(_L("The version from before was not put back. You still have build %d."), build_number()); }
 
+    // The message names the build that runs: which one that is does not follow from the failure.
     void tell_failure(const std::string &failed)
     {
         if (failed.empty()) return;
         BOOST_LOG_TRIVIAL(error) << "onslicer: the last update failed: " << failed;
-        show_message(with_release_page(from_u8(failure_message(build_number(), failed))), wxICON_WARNING);
+        show_message(with_release_page(wxString::Format(_L("Changing to the other version did not work as planned. This is build %d."), build_number()) + "\n" + from_u8(failed)), wxICON_WARNING);
     }
 
     // This build is not offered again. False when that was not saved.
@@ -322,7 +324,7 @@ private:
     }
 
     // Not a window: nothing waits for it. The 3D view and the preview show it for 20 seconds. The time also runs while neither
-    // is on the screen, so it waits for one of them. Later, Help > Check for Update says the same.
+    // is on the screen, so it waits for one of them. Later, Help > Check for Updates says the same.
     void show_notice()
     {
         if (!m_notice || wxGetApp().is_closing()) return;
@@ -444,7 +446,7 @@ private:
     bool only_window()
     {
         if (other_processes_of(this_program()).empty()) return true;
-        show_message(wxString::Format(_L("%s is open in more than one window. Close the others first, then choose Help > Check for Update."), SLIC3R_APP_FULL_NAME), wxICON_WARNING);
+        show_message(wxString::Format(_L("%s is open in more than one window. Close the others first, then choose %s > %s."), SLIC3R_APP_FULL_NAME, _L("Help"), _L("Check for Update")), wxICON_WARNING);
         return false;
     }
 

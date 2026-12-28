@@ -9,10 +9,9 @@
 // they run: a file with the number of their process in the folder "ran" of the test.
 //
 // A program that ended before its first line leaves no mark, and wait_until_running() does not notice that. Apps in
-// test_swap.cpp does: the folder stays, and an exchange in the test itself is left before it moves anything more. Three things
-// stay open. The helper is a program of its own and moves the folder of such a program at once. The version that an exchange
-// starts last is not checked, except where the test waits for it with starts(). And when the same copy of the helper is
-// started twice, only the first start is checked (test_install.cpp).
+// test_swap.cpp does: the folder stays, and an exchange in the test itself is left before it moves anything more. Two things
+// stay open. The helper is a program of its own and moves the folder of such a program at once. And the version that an
+// exchange starts last is not checked, except where the test waits for it with starts().
 
 #include "onslicer/process/Process.hpp"
 #include "onslicer/update/Swap.hpp"

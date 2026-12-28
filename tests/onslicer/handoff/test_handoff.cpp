@@ -552,3 +552,36 @@ TEST_CASE("Another app for sending changes the text of the button, not what it d
     CHECK(body.find("m_print_select = ") == std::string::npos);
     CHECK(body.find("m_print_enable") == std::string::npos);
 }
+
+TEST_CASE("The windows of the fork name the menu as it is, and keep their borders", "[handoff][update_texts]")
+{
+    // Without line breaks and what follows them, so that one statement is one line.
+    const auto read = [](const fs::path &file) {
+        fs::ifstream in(file, std::ios::binary);
+        std::string  text, line;
+        while (std::getline(in, line)) {
+            const size_t begin = line.find_first_not_of(" \t"), end = line.find_last_not_of("\r ");
+            if (begin != std::string::npos && line.compare(begin, 2, "//") != 0) text += line.substr(begin, end + 1 - begin);
+        }
+        INFO(file.string());
+        REQUIRE_FALSE(text.empty());
+        return text;
+    };
+    // The menu has its name from the translation, in English, too: "Check for Updates".
+    const fs::path    gui = fs::path(ONSLICER_SOURCE_DIR) / "src/slic3r/GUI";
+    const std::string item = "_L(\"Check for Update\")", update = read(gui / "onslicer/UpdateActions.cpp");
+    CHECK(read(gui / "MainFrame.cpp").find("append_menu_item(helpMenu, wxID_ANY, " + item) != std::string::npos);
+    CHECK(update.find("then choose %s > %s.\"), SLIC3R_APP_FULL_NAME, _L(\"Help\"), " + item + ")") != std::string::npos);
+    CHECK(update.find("Check for Update.") == std::string::npos);
+
+    // A second Border() of a wxSizerFlags takes the place of the first one, with all its sides.
+    for (const fs::directory_entry &entry : fs::directory_iterator(gui / "onslicer")) {
+        if (entry.path().extension() != ".cpp") continue;
+        const std::string text = read(entry.path());
+        for (size_t at = text.find(".Border("); at != std::string::npos; at = text.find(".Border(", at + 1)) {
+            const std::string rest = text.substr(at + 1, text.find(';', at) - at - 1);
+            INFO(entry.path().filename().string() + ": " + rest);
+            CHECK(rest.substr(0, rest.find("wxSizerFlags")).find(".Border(") == std::string::npos);
+        }
+    }
+}

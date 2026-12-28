@@ -267,9 +267,7 @@ TEST_CASE("The commands of the helper", "[update][install][helper]")
 #if ONSLICER_TEST_HELPER_BUILD < 3
     CHECK(own == ONSLICER_TEST_HELPER_BUILD);
 #endif
-    const bool ran = has_build(app, ONSLICER_TEST_HELPER_BUILD, error);
-    if (!ran) temp.stays = true;
-    CHECK(ran);
+    CHECK(has_build(app, ONSLICER_TEST_HELPER_BUILD, error));
     CHECK_FALSE(has_build(app, ONSLICER_TEST_HELPER_BUILD + 1, error));
     CHECK(error.find(std::to_string(ONSLICER_TEST_HELPER_BUILD + 1)) != std::string::npos);
 }
@@ -583,7 +581,11 @@ TEST_CASE("A package is unpacked, and refused when a link leads out of it", "[up
     const std::optional<fs::path> fresh = unpack(package, state, error);
     REQUIRE(fresh);
     CHECK(why_not_replaceable(*fresh).empty());
-    const bool ran = has_build(*fresh, ONSLICER_TEST_HELPER_BUILD, error);
+    CHECK(has_build(*fresh, ONSLICER_TEST_HELPER_BUILD, error)); // starts nothing
+    // This stands for the installed versions from before the one that reads the file: they start the helper of the package and
+    // ask it. It has run and has ended when it answers. Else the folder stays (stand_ins.hpp), and the test ends here.
+    ChildProcess helper;
+    const bool   ran = helper.start({ path_to_utf8(*fresh / PROGRAMS / HELPER), "--is-build", std::to_string(ONSLICER_TEST_HELPER_BUILD) }, error, {}, true) && helper.wait(60.) == 0;
     if (!ran) temp.stays = true;
     REQUIRE(ran); // so the next package can take its place
 #ifndef _WIN32

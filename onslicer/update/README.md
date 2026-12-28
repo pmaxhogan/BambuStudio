@@ -35,7 +35,7 @@ the message and to write the text file. A version that still runs then and ends 
 noticed: nobody hears of that one. The helper starts nothing: the user opens the app.
 
 The key `check` in the section `update` of `onslicer/settings.json` in the settings folder turns the check off:
-`"update": { "check": false }`. Then there is no request to GitHub, except after a click on Help > Check for Update.
+`"update": { "check": false }`. Then there is no request to GitHub, except after a click on Help > Check for Updates.
 
 ## What installed versions rely on
 

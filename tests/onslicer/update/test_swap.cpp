@@ -666,7 +666,6 @@ TEST_CASE("The old version cannot be put back: the user hears where it is", "[up
     // The new one is still in the place. The user opens it again, and now it comes up.
     const std::string failed = report_started(apps.app, 2);
     CHECK(failed.find("the old version could not be put back") != std::string::npos);
-    CHECK(failure_message(2, failed) == "Changing to the other version did not work as planned. This is build 2.\n" + failed);
     CHECK_FALSE(fs::exists(apps.note));
 }
 
