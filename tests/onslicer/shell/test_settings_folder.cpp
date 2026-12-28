@@ -8,6 +8,7 @@
 
 #include "onslicer/handoff/ForkSettings.hpp"
 #include "deep_text.hpp"
+#include "libslic3r/onslicer/Json.hpp"
 #include "onslicer/shell/SettingsFolder.hpp"
 
 namespace fs = boost::filesystem;
@@ -300,8 +301,12 @@ TEST_CASE("Both readers of settings.json take the same files", "[settings]")
     check(whole + " }", false);
     check(whole + whole, false);
     check("[" + whole + "]", false);
-    check("{\"settings\": {\"share_with_stock\": false}, \"new\": " + deep_list(100) + "}", false);
-    check(whole + std::string(16 * 1024 * 1024, ' '), false);
+    // The limits, from both sides. The file itself is one level.
+    const auto nested = [](int levels) { return "{\"settings\": {\"share_with_stock\": false}, \"new\": " + deep_list(size_t(levels - 1)) + "}"; };
+    check(nested(Slic3r::Recut::MaxJsonDepth), true);
+    check(nested(Slic3r::Recut::MaxJsonDepth + 1), false);
+    check(whole + std::string(Slic3r::Recut::MaxJsonBytes - whole.size(), ' '), true);
+    check(whole + std::string(Slic3r::Recut::MaxJsonBytes - whole.size() + 1, ' '), false);
 }
 
 TEST_CASE("Sharing with an own folder that cannot be made", "[settings]")
