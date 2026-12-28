@@ -409,6 +409,7 @@ TEST_CASE("The version from before is offered again when the update was not inst
     plan.installed = app;
     plan.state     = state;
     plan.fresh     = next;
+    plan.rename    = when_free; // some sections have their own
     int        moves = 0;
     const auto is_back = [&](int own_build) {
         CHECK_FALSE(plan_to_go_back(app, own_build)); // not while something else is in its place
@@ -467,7 +468,7 @@ TEST_CASE("The version from before is offered again when the update was not inst
     {
         REQUIRE(use_update(plan, error));
         fs::create_directory(state / "previous.new");
-        CHECK_FALSE(settle_update(app, running));
+        CHECK_FALSE(settle_update(app, running, when_free)); // so it is the count, and not a move before it
         CHECK(read_file(state / "old" / "App" / "who") == "the version before");
         fs::remove(state / "previous.new");
         is_back(running);
@@ -552,6 +553,7 @@ TEST_CASE("The next update first gives the version from before its place back", 
     plan.installed = app;
     plan.state     = state;
     plan.fresh     = state / "next" / "new" / "App";
+    plan.rename    = when_free;
     REQUIRE(use_update(plan, error)); // and the helper did not install it
     const std::string nobody = "http://127.0.0.1:1/";
     const auto        prepare = [&] { return prepare_update({ nobody + "m.json", nobody, true }, { newer, "1", "t", "", "", "", nobody + "p.zip", 1, "" }, app, {}, error); };
