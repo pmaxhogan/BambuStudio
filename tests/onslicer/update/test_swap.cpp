@@ -951,8 +951,8 @@ void check_after_trouble(Apps &apps, const Trouble &trouble)
         if (complete_app(apps.app) == "old") CHECK(apps.told.empty());
     } else {
         // The user does what the text says.
-        const fs::path named = fs::exists(apps.aside) && note.find(path_to_utf8(apps.aside) + "\n") != std::string::npos ? apps.aside : apps.fresh;
-        CHECK(note.find(path_to_utf8(named) + "\n") != std::string::npos);
+        const fs::path named = fs::exists(apps.aside) && has_line(note, path_to_utf8(apps.aside)) ? apps.aside : apps.fresh;
+        CHECK(has_line(note, path_to_utf8(named)));
         CHECK(note.find(complete_app(named) == (apps.plan.way_back ? "new" : "old") ? "Your version from before" : "The newer version") != std::string::npos);
         REQUIRE(fs::exists(named));
         follow(note, apps.temp.path / "away");
