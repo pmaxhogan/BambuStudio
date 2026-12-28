@@ -287,6 +287,9 @@ void AxisCtrlButton::render(wxDC& dc)
 void AxisCtrlButton::mouseDown(wxMouseEvent& event)
 {
     event.Skip();
+    // fork code: the direction is the one that is pressed, also when no movement came before.
+    pressedDown = false;
+    mouseMoving(event);
     pressedDown = true;
     SetFocus();
     // fork code: take the mouse once, and only while the left button is down. A late mouse-down has no mouse-up after it.
@@ -308,8 +311,10 @@ void AxisCtrlButton::mouseReleased(wxMouseEvent& event)
 
 void AxisCtrlButton::mouseMoving(wxMouseEvent& event)
 {
-    if (pressedDown)
+    // fork code: a movement without the left button ends a press that had no release here.
+    if (pressedDown && (HasCapture() || event.LeftIsDown()))
         return;
+    pressedDown = false;
 	wxPoint mouse_pos(event.GetX(), event.GetY());
 	wxPoint transformed_mouse_pos = mouse_pos - center;
 	double r_temp = transformed_mouse_pos.x * transformed_mouse_pos.x + transformed_mouse_pos.y * transformed_mouse_pos.y;

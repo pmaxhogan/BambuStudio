@@ -76,13 +76,13 @@ struct Fixture
 {
     wxFrame  *frame = new wxFrame(nullptr, wxID_ANY, "test");
     wxWindow *button;
-    int       fired = 0;
+    int       fired = 0, last = -1; // what the last click says, for the axis control its direction
 
     explicit Fixture(Kind kind = Kind::Side) : button(make_button(kind, frame))
     {
         left_is_down = false;
         button->SetSize(100, 30);
-        button->Bind(wxEVT_BUTTON, [this](wxCommandEvent &) { ++fired; });
+        button->Bind(wxEVT_BUTTON, [this](wxCommandEvent &event) { ++fired; last = event.GetInt(); });
     }
     ~Fixture()
     {
@@ -94,10 +94,12 @@ struct Fixture
         wxMouseEvent event(type);
         event.SetEventObject(button);
         event.SetPosition(at);
+        event.SetLeftDown(type == wxEVT_LEFT_DOWN || (type == wxEVT_MOTION && left_is_down));
         button->GetEventHandler()->ProcessEvent(event);
     }
     void down(const wxPoint &at = wxPoint(5, 5)) { send(wxEVT_LEFT_DOWN, at); }
     void up(const wxPoint &at = wxPoint(5, 5)) { send(wxEVT_LEFT_UP, at); }
+    void move(const wxPoint &at) { send(wxEVT_MOTION, at); }
 };
 
 } // namespace
@@ -233,6 +235,57 @@ TEST_CASE("No button class keeps the mouse", "[handoff][mouse]")
     }
     CHECK(wxWindow::GetCapture() == nullptr);
     CHECK(test.fired == 1);
+}
+
+// It moves the axes of a printer. The numbers are those of StatusPanel::on_axis_ctrl_xy(): up is 0, right is 3.
+TEST_CASE("The axis control sends the direction where it was pressed", "[handoff][mouse]")
+{
+    Fixture test(Kind::Axis);
+    test.button->SetSize(228, 228);
+    test.button->SetMinSize(wxSize(228, 228));
+    const int     ring = test.button->FromDIP(80); // from the middle to the outer ring
+    const wxPoint up(114, 114 - ring), right(114 + ring, 114), outside(900, 900);
+    // One whole click says that the two places are what they are called.
+    test.move(up);
+    left_is_down = true;
+    test.down(up);
+    left_is_down = false;
+    test.up(up);
+    REQUIRE(test.fired == 1);
+    REQUIRE(test.last == 0);
+    // A press that comes late: the button was let go somewhere else before.
+    test.down(up);
+    REQUIRE(test.fired == 1);
+    SECTION("the next click is somewhere else")
+    {
+        const bool moved = GENERATE(true, false);
+        CAPTURE(moved);
+        if (moved) test.move(right);
+        left_is_down = true;
+        test.down(right);
+        left_is_down = false;
+        test.up(right);
+        CHECK(test.fired == 2);
+        CHECK(test.last == 3);
+    }
+    SECTION("something is dragged from outside and let go over it")
+    {
+        test.move(outside);
+        left_is_down = true;
+        test.move(right);
+        left_is_down = false;
+        test.up(right);
+        CHECK(test.fired == 1);
+    }
+    SECTION("the release of a fast click comes after a movement with the button down")
+    {
+        left_is_down = true;
+        test.move(right);
+        left_is_down = false;
+        test.up(up);
+        CHECK(test.fired == 2);
+        CHECK(test.last == 0);
+    }
 }
 
 int main(int argc, char *argv[])
