@@ -380,8 +380,8 @@ bool starts(const fs::path &app, std::string &error)
     }
     const std::optional<int> checked = verify.wait(300.);
     if (!checked) verify.kill();
-    if (checked.value_or(-1) != 0) { // 1 is its answer, see "man codesign"
-        error = !checked ? "the new version could not be checked within five minutes" : *checked == 1 ? "the new version is damaged" : "the new version could not be checked (code " + std::to_string(*checked) + ")";
+    if (checked.value_or(-1) != 0) { // 1: the check failed, see "man codesign". Also without a signature.
+        error = !checked ? "the new version could not be checked within five minutes" : *checked == 1 ? "the new version did not pass the signature check of macOS" : "the new version could not be checked (code " + std::to_string(*checked) + ")";
         return false;
     }
 #endif

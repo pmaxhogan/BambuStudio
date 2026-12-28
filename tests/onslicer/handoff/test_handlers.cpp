@@ -360,7 +360,7 @@ TEST_CASE("The user can tell why a program of a new version was refused", "[hand
     CHECK(why.find("if (!reason.empty()) return program + \" does not start on this computer (\" + reason + \")\";") != std::string::npos);
     CHECK(why.find("return program + \" did not answer within \" + time;") != std::string::npos);
     CHECK(app.find("path_to_utf8(app) }, error)) {\n        error = \"the new version could not be checked (\" + error + \")\";\n        return false;") != std::string::npos);
-    CHECK(app.find("error = !checked ? \"the new version could not be checked within five minutes\" : *checked == 1 ? \"the new version is damaged\" : \"the new version could not be checked (code \" + std::to_string(*checked) + \")\";") != std::string::npos);
+    CHECK(app.find("error = !checked ? \"the new version could not be checked within five minutes\" : *checked == 1 ? \"the new version did not pass the signature check of macOS\" : \"the new version could not be checked (code \" + std::to_string(*checked) + \")\";") != std::string::npos);
     CHECK(app.find("app.parent_path(), 180., error);\n    if (code.value_or(-1) == 0) return true;\n    error = why_not(\"the new version\", code, error, \"three minutes\");") != std::string::npos);
     CHECK(helper.find("\"--is-build\", std::to_string(build) }, app.parent_path(), 60., error);\n    if (code.value_or(-1) == 0) return true;\n") != std::string::npos);
     CHECK(helper.find("error = why_not(\"the update helper of the new version\", code, error, \"a minute\");") != std::string::npos);
