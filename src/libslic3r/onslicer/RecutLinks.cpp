@@ -6,6 +6,7 @@
 #include "RecutDetail.hpp"
 #include "RecutReload.hpp"
 #include "RecutRemember.hpp"
+#include "RecutStore.hpp"
 
 #include "../Geometry.hpp"
 
@@ -50,12 +51,12 @@ std::optional<std::string> read_link_file(Model &model, bool *readable)
     said(none);
     if (none)
         return {};
-    boost::nowide::ifstream file(link_file(model).string(), std::ios::binary);
+    const uintmax_t            size = fs::file_size(link_file(model), ec);
+    boost::nowide::ifstream    file(link_file(model).string(), std::ios::binary);
     // Read for each step of undo. Too long for parse_json() too, so it only has to be there and make no sense.
-    if (!file || fs::file_size(link_file(model), ec) > MaxJsonBytes || ec)
-        return std::string();
-    said(true);
-    return std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    std::optional<std::string> text = ec || !file || size > MaxJsonBytes ? std::nullopt : read_whole(file, size);
+    said(text.has_value());
+    return text ? std::move(*text) : std::string();
 }
 
 bool read_links(Model &model, std::string &link_data, std::string &error)

@@ -29,12 +29,22 @@ namespace fs = boost::filesystem;
 
 static fs::path in_project(Model &model, const std::string &name) { return fs::path(model.get_auxiliary_file_temp_path()) / name; }
 
+std::optional<std::string> read_whole(std::istream &from, uintmax_t size)
+{
+    std::string out(size_t(size), '\0');
+    from.read(out.data(), std::streamsize(size));
+    if (uintmax_t(from.gcount()) != size || from.peek() != std::istream::traits_type::eof())
+        return {};
+    return out;
+}
+
 static std::shared_ptr<const std::string> read_bytes(const fs::path &path)
 {
-    boost::nowide::ifstream file(path.string(), std::ios::binary);
-    if (!file)
-        return {};
-    return std::make_shared<const std::string>((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    boost::system::error_code  ec;
+    const uintmax_t            size = fs::file_size(path, ec);
+    boost::nowide::ifstream    file(path.string(), std::ios::binary);
+    std::optional<std::string> bytes = ec || !file ? std::nullopt : read_whole(file, size);
+    return bytes ? std::make_shared<const std::string>(std::move(*bytes)) : nullptr;
 }
 
 bool write_bytes(const std::string &to, const std::string &bytes)

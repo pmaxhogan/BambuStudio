@@ -11,6 +11,8 @@
 #include <boost/filesystem.hpp>
 #include <boost/nowide/fstream.hpp>
 
+#include <sstream>
+
 using namespace RecutTest;
 namespace CR = Slic3r::Recut;
 namespace fs = boost::filesystem;
@@ -228,6 +230,25 @@ TEST_CASE("A file that cannot be read gives nothing, whatever the reader throws"
     boost::nowide::ofstream(file.string()) << "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n#1=NO_SUCH_THING(#2);\n";
     CHECK_FALSE(CR::read_source(file.string()));
     fs::remove(file);
+}
+
+TEST_CASE("A file that ends too early or too late is not read", "[untrusted][files]")
+{
+    // A disk that gives an error half way looks like the end of the file. The size of the file tells the two apart.
+    const auto read = [](const std::string &bytes, uintmax_t size) {
+        std::istringstream from(bytes);
+        return CR::read_whole(from, size);
+    };
+    const std::string text("ab\0\n\r\n\xff", 7);
+    CHECK(read(text, 7) == std::optional<std::string>(text));
+    CHECK(read("", 0) == std::optional<std::string>(""));
+    CHECK_FALSE(read(text, 8));
+    CHECK_FALSE(read("", 7));
+    CHECK_FALSE(read(text, 6));
+    CHECK_FALSE(read(text, 0));
+    std::istringstream broken(text);
+    broken.setstate(std::ios::badbit);
+    CHECK_FALSE(CR::read_whole(broken, 7));
 }
 
 TEST_CASE("Link data that is there and cannot be opened is told from none", "[untrusted][links]")

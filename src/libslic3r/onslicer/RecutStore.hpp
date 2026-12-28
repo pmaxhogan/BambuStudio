@@ -5,6 +5,8 @@
 // the meshes that both name (files below Auxiliaries). The project has one mesh file for each linked part, the one that
 // its present shape was made from. Undo knows nothing about any of this, so each snapshot holds the state of its time.
 
+#include <cstdint>
+#include <istream>
 #include <map>
 #include <memory>
 #include <optional>
@@ -17,6 +19,10 @@ namespace Slic3r {
 class Model;
 class ObjectID;
 namespace Recut {
+
+// The bytes of a file whose size is known. Nothing when it has less or more: a stream that cannot go on ends like one that
+// is at its end.
+std::optional<std::string> read_whole(std::istream &from, uintmax_t size);
 
 struct ProjectState
 {
