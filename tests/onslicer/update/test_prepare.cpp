@@ -184,6 +184,7 @@ TEST_CASE("The version from before is replaced in the last step only", "[update]
     REQUIRE(remember_previous(app, build_number() + 1));
     write_file(next / "who", "the next version");
     SwapPlan plan;
+    plan.build     = build_number() + 2;
     plan.installed = app;
     plan.state     = state;
     plan.fresh     = next;
