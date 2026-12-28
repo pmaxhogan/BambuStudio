@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <stdexcept>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -446,7 +447,15 @@ bool start_helper(SwapPlan plan, const std::vector<std::string> &app_arguments, 
     return ChildProcess().start(to_arguments(path_to_utf8(plan.state / HELPER), plan), error, path_to_utf8(plan.state), true);
 }
 
-void give_up(const SwapPlan &plan, const std::string &reason) { std::ofstream(plan.state / RESULT_FILE, std::ios::binary) << "failed: " << reason << "\n"; }
+static bool write_line(const fs::path &file, const std::string &line)
+{
+    std::ofstream out(file, std::ios::binary);
+    out << line << "\n";
+    out.close();
+    return bool(out);
+}
+
+bool give_up(const SwapPlan &plan, const std::string &reason) { return write_line(plan.state / RESULT_FILE, "failed: " + reason); }
 
 const char *const UPDATE_NOT_STARTED = "The update could not be started when the app quit.";
 
@@ -455,12 +464,15 @@ bool leave_to_helper(const SwapPlan &plan, const std::function<std::string()> &s
     std::string reason = UPDATE_NOT_STARTED;
     guarded("starting the update helper", [&] { reason = start(); });
     if (reason.empty()) return true;
-    guarded("the note for the next start", [&] { give_up(plan, reason); });
+    guarded("the note for the next start", [&] {
+        if (!give_up(plan, reason)) throw std::runtime_error("the file cannot be written");
+    });
     return false;
 }
 
-std::string report_started(const fs::path &installed, int own_build)
+std::string report_started(const fs::path &installed, int own_build, bool *said)
 {
+    if (said) *said = true;
     const fs::path  state = state_folder(installed);
     std::error_code ec;
     if (!installed.empty()) drop_note(installed);
@@ -471,7 +483,8 @@ std::string report_started(const fs::path &installed, int own_build)
     std::getline(in, result);
     in.close();
     if (result.empty()) { // the helper is waiting
-        std::ofstream(state / STARTED_FILE, std::ios::binary) << own_build << "\n";
+        const bool written = write_line(state / STARTED_FILE, std::to_string(own_build));
+        if (said) *said = written;
         return {};
     }
     const std::string failed = "failed: ";

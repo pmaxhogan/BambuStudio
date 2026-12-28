@@ -134,8 +134,8 @@ void set_launch(SwapPlan &plan, const std::vector<std::string> &app_arguments);
 // Last action before the app quits. `app_arguments` are for the new app.
 bool start_helper(SwapPlan plan, const std::vector<std::string> &app_arguments, std::string &error);
 
-// The update is not done after all. report_started() of the next start returns the reason.
-void give_up(const SwapPlan &plan, const std::string &reason);
+// The update is not done after all. report_started() of the next start returns the reason. False when it was not written.
+bool give_up(const SwapPlan &plan, const std::string &reason);
 
 // When the app quits for an update. start() starts the helper and returns nothing, or a reason why it did not. That reason,
 // or UPDATE_NOT_STARTED when something unexpected happens, is told at the next start. True when the helper runs.
@@ -143,8 +143,11 @@ extern const char *const UPDATE_NOT_STARTED;
 bool leave_to_helper(const SwapPlan &plan, const std::function<std::string()> &start);
 
 // At start: tells a waiting helper that this build is up. Returns the reason when the last update failed, once. Leaves the
-// folder, because the helper may still run and the old version may still be needed.
-std::string report_started(const std::filesystem::path &installed, int own_build);
+// folder, because the helper may still run and the old version may still be needed. `said` becomes false when the helper
+// could not be told: it would take this version back, so try again.
+std::string report_started(const std::filesystem::path &installed, int own_build, bool *said = nullptr);
+// Does the folder show that there was an update? Not when one was only prepared.
+bool was_updated(const std::filesystem::path &installed, int own_build);
 // For the user, with that reason. It names the build that runs: which one that is does not follow from the failure.
 std::string failure_message(int own_build, const std::string &reason);
 

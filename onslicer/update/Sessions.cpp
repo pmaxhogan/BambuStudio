@@ -36,6 +36,13 @@ void write_previous(const fs::path &installed, const Previous &previous)
 
 void remember_previous(const fs::path &installed, int build) { write_previous(installed, { build, 0, 0 }); }
 
+bool was_updated(const fs::path &installed, int own_build)
+{
+    std::error_code ec;
+    if (installed.empty() || !other_owner(installed).empty()) return false;
+    return read_previous(installed, own_build) || fs::is_regular_file(state_folder(installed) / RESULT_FILE, ec);
+}
+
 int session_started(const fs::path &installed, int own_build)
 {
     std::optional<Previous> previous = read_previous(installed, own_build);

@@ -58,3 +58,46 @@ TEST_CASE("A note for the next start that cannot be written is logged", "[update
     CHECK_FALSE(leave_to_helper(plan, [] { return std::string("another window of the app was open"); }));
     CHECK(log.has("the note for the next start failed: "));
 }
+
+TEST_CASE("The sign of life for the helper is written again when it did not work", "[update][prepare]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", state = state_folder(app);
+    std::string    error;
+    bool           said = false;
+    CHECK(report_started(app, 7, &said).empty());
+    CHECK(said); // nobody waits
+    REQUIRE(prepare_state_folder(state, error));
+    fs::create_directory(state / STARTED_FILE); // in the way
+    CHECK(report_started(app, 7, &said).empty());
+    CHECK_FALSE(said);
+    fs::remove(state / STARTED_FILE);
+    CHECK(report_started(app, 7, &said).empty());
+    CHECK(said);
+    CHECK(read_file(state / STARTED_FILE) == "7\n");
+    SwapPlan plan;
+    plan.state = state;
+    REQUIRE(give_up(plan, "a reason"));
+    CHECK(report_started(app, 7, &said) == "a reason");
+    CHECK(said);
+}
+
+TEST_CASE("Only what an exchange leaves shows that there was an update", "[update][prepare]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", state = state_folder(app);
+    std::string    error;
+    fs::create_directories(app);
+    fs::create_directories(temp.path / "App2");
+    CHECK_FALSE(was_updated({}, 7));
+    CHECK_FALSE(was_updated(app, 7));
+    REQUIRE(prepare_state_folder(state, error));
+    claim_state_folder(app);
+    CHECK_FALSE(was_updated(app, 7));
+    remember_previous(app, 7); // the next version is ready, and build 7 still runs
+    CHECK_FALSE(was_updated(app, 7));
+    CHECK(was_updated(app, 8));
+    write_file(state / RESULT_FILE, "failed: a reason\n");
+    CHECK(was_updated(app, 7));
+    CHECK_FALSE(was_updated(temp.path / "App2", 7)); // it is the folder of the other copy
+}
