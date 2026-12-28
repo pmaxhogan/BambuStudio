@@ -361,11 +361,15 @@ private:
     bool               m_finished { false };
 };
 
-void save(Plater &plater, const Recut::Recipe &recipe)
+// `then`: what that means for the parts. False when the record could not be stored.
+bool save(Plater &plater, const Recut::Recipe &recipe, const std::string &then)
 {
-    if (!Recut::save_recipe(plater.model(), recipe).ok)
-        notify(plater, _u8L("The parts were updated, but the record of their cuts and splits could not be stored in the project. They cannot be reloaded again."), true);
+    const bool stored = Recut::save_recipe(plater.model(), recipe).ok;
+    if (!stored)
+        notify(plater, _u8L("The record of cuts and splits could not be stored in the project.") + then, true);
+    return stored;
 }
+std::string changes_not_recorded() { return " " + _u8L("The project has no record of how its cut and split parts were just changed. Use Undo, then try again."); }
 
 // All changes of one reload are one undo step. It ends with `step`.
 void begin(Plater &plater, std::shared_ptr<void> &step)
@@ -374,8 +378,8 @@ void begin(Plater &plater, std::shared_ptr<void> &step)
         step = std::make_shared<Plater::TakeSnapshot>(&plater, "Reload from disk");
 }
 
-// Puts the plan into the project and brings the scene up to date.
-bool apply(Plater &plater, Recut::Recipe &recipe, const Recut::RefreshPlan &plan, const Recut::Options &options, std::shared_ptr<void> &step)
+// Puts the plan into the project and brings the scene up to date. `stored`: whether the record is in the project, too.
+bool apply(Plater &plater, Recut::Recipe &recipe, const Recut::RefreshPlan &plan, const Recut::Options &options, std::shared_ptr<void> &step, bool &stored)
 {
     Model &     model = plater.model();
     SceneUpdate scene(plater);
@@ -387,7 +391,7 @@ bool apply(Plater &plater, Recut::Recipe &recipe, const Recut::RefreshPlan &plan
         BOOST_LOG_TRIVIAL(error) << "recut: refresh failed: " << (result.error ? Recut::to_string(*result.error) : "unknown");
         return false;
     }
-    save(plater, recipe);
+    stored = save(plater, recipe, changes_not_recorded());
     std::set<ObjectID> changed;
     for (const auto &[object, volume] : result.changed)
         changed.insert(model.objects[object]->id());
@@ -402,7 +406,7 @@ bool apply(Plater &plater, Recut::Recipe &recipe, const Recut::RefreshPlan &plan
 // Right after a cut or split. Without this the user would find out when the part has changed, weeks later.
 static void tell_not_recorded(Plater &plater, const std::string &text) { notify(plater, text, true); }
 
-static void tell_failed(Plater &plater) { tell_not_recorded(plater, Recut::cannot_reload(_u8L("something went wrong when this was recorded."))); }
+static void tell_failed(Plater &plater) { tell_not_recorded(plater, _u8L("The cut or split is done, but recording it failed. Undo the cut or split, then try again.")); }
 
 // The cut or split itself is done. When `record` fails the user is told.
 template<class Record> static void recording(Plater &plater, const char *what, Record record)
@@ -483,7 +487,7 @@ template<class Record> static void record_step(Plater &plater, const char *what,
     const bool saved = Recut::save_recipe(model, recipe).ok;
     BOOST_LOG_TRIVIAL(info) << "recut: " << what << " recorded as " << first << ", saved: " << saved;
     if (!saved)
-        tell_not_recorded(plater, Recut::cannot_reload(_u8L("the record could not be written.")));
+        tell_not_recorded(plater, _u8L("The cut or split is done, but its record could not be stored in the project. Undo the cut or split, then try again."));
 }
 
 void record_cut(Plater &plater, size_t object, const ModelObjectPtrs &pieces)
@@ -640,14 +644,15 @@ static std::optional<Origin> find_origin(Plater &plater, Recut::Recipe &recipe, 
     return out;
 }
 
-// Tells the user when the record could not be stored. The ids of the parts stay then: one that no record knows does no harm.
-static void store_origin(Plater &plater, Recut::Recipe &recipe, const Origin &origin, std::shared_ptr<void> &step)
+// Tells the user when the record could not be stored, if not `quiet`. The ids of the parts stay then: one that no record knows does no harm.
+static void store_origin(Plater &plater, Recut::Recipe &recipe, const Origin &origin, std::shared_ptr<void> &step, bool quiet)
 {
     const auto &[old, path] = origin;
     ensure_id(recipe.journal);
     begin(plater, step);
     if (!Recut::save_recipe(plater.model(), recipe).ok) {
-        tell_not_recorded(plater, Recut::cannot_reload(_u8L("the record could not be written.")));
+        if (!quiet)
+            tell_not_recorded(plater, _u8L("How these parts were made could not be stored in the project. Choose \"Reload from disk\" again."));
         return;
     }
     std::vector<int> solids;
@@ -659,7 +664,7 @@ static void store_origin(Plater &plater, Recut::Recipe &recipe, const Origin &or
     notify(plater, Recut::describe(old));
 }
 
-static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::PiecesFound &found, std::shared_ptr<void> &step);
+static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::PiecesFound &found, std::shared_ptr<void> &step, bool &stored);
 
 // `step`: from begin(), so there is something to undo.
 static void tell_stopped(Plater &plater, const std::shared_ptr<void> &step, const std::string &why)
@@ -712,16 +717,17 @@ static bool reload_pieces(Plater &plater, const Selection &selection, std::vecto
         if (origin && !step) // else the parts can be others, and an id that no record knows does no harm
             Recut::take_back(origin->old);
     });
-    if (!found.volumes.empty() && reload_recorded(plater, recipe, found, step))
+    bool stored = true;
+    if (!found.volumes.empty() && reload_recorded(plater, recipe, found, step, stored))
         return true;
     if (origin)
-        store_origin(plater, recipe, *origin, step);
+        store_origin(plater, recipe, *origin, step, !stored); // the user knows by then, and has to use Undo first
     ids.keep();
     return false;
 }
 
 // The pieces that the record knows. True when the user canceled, and then nothing was changed, or when it cannot be done.
-static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::PiecesFound &found, std::shared_ptr<void> &step)
+static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::PiecesFound &found, std::shared_ptr<void> &step, bool &stored)
 {
     Model &model = plater.model();
     Recut::SourceFiles files;
@@ -767,7 +773,7 @@ static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::
         case Recut::Ask::Unchanged: {
             if (recipe.journal.id.empty()) { // recorded by a very old build
                 ensure_id(recipe.journal);
-                save(plater, recipe);
+                save(plater, recipe, ""); // other selected parts may still be reloaded
             }
             remember();
             std::string text = _u8L("The parts are up to date, the file did not change.");
@@ -829,7 +835,7 @@ static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::
     const std::string done = Recut::report(plan, recipe, paths);
     wxBusyCursor      wait;
     ensure_id(recipe.journal);
-    if (!apply(plater, recipe, plan, options, step)) {
+    if (!apply(plater, recipe, plan, options, step, stored)) {
         show_error(&plater, _L("The parts could not be reloaded."));
         return true;
     }
@@ -1055,6 +1061,8 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
         std::optional<Plater::TakeSnapshot> snapshot;
         std::optional<SceneUpdate>          scene; // after the snapshot: after an exception it ends first
         std::vector<std::pair<std::string, std::string>> paths; // source and file, of updated cuts
+        bool                                             pieces = false; // a cut or split part was updated
+        bool                                             stored = true;  // the record, if there is something new in it
         if (Recut::changes_model(plans)) {
             scene.emplace(plater);
             snapshot.emplace(&plater, "Update linked parts");
@@ -1079,13 +1087,14 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
         results = Recut::apply_links(model, recipe, links, std::move(plans), changed, model.get_auxiliary_file_temp_path(), [&](const Recut::LinkPlan &plan) {
             if (!plan.has_refresh)
                 return;
+            pieces = true;
             scene->drop_connectors(plan.refresh);
             for (const auto &[source, mesh] : plan.files)
                 paths.emplace_back(source, plan.update.file);
         });
         if (stores) {
             ensure_id(recipe.journal);
-            save(plater, recipe);
+            stored = save(plater, recipe, pieces ? changes_not_recorded() : begun ? "" : " " + _u8L("No part was changed."));
             ids.keep();
             for (const auto &[source, path] : paths)
                 for (int i = 0; i < int(recipe.journal.solids.size()); ++i)
@@ -1098,7 +1107,9 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
             if (Recut::write_link_file(model, links))
                 meshes.keep();
             else
-                notify(plater, _u8L("The links of the parts could not be stored in the project."), true);
+                notify(plater, _u8L("The links of the parts could not be stored in the project.") +
+                                   // Without the record cut and split parts are refused then, until Undo.
+                                   (pieces && !stored ? "" : " " + _u8L("Update the parts again.")), true);
             plater.set_plater_dirty(true);
         }
         if (scene)
