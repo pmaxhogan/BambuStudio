@@ -43,7 +43,11 @@ size_t views_made();
 // How often link data was read from its text. For tests.
 void   count_links_read();
 size_t links_read();
-// How many bytes of link data were written as text, also where only the length was wanted. For tests.
+// How many links were looked through for the guids and files that they know. For tests.
+void   count_link_known();
+size_t links_known();
+// How many bytes of link data were written as text, also where only the length was wanted. When json_file_text() writes a
+// second, shorter text, only that one counts. For tests.
 void   count_link_text(size_t bytes);
 size_t link_text_written();
 

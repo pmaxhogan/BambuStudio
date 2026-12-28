@@ -286,16 +286,14 @@ class LinksBy
 public:
     explicit LinksBy(const json &data)
     {
-        for (const json &entry : child(data, "links")) {
-            const std::string id   = text_at(entry, "id");
-            const json &      bind = child(entry, "bind");
-            for (const json &guid : child(bind, "guids"))
-                if (guid.is_string())
-                    add(m_guids, guid.get<std::string>(), id);
-            for (const json &piece : child(bind, "pieces"))
-                add(m_guids, text_at(piece, "guid"), id);
-            add(m_files, text_at(entry, "mesh_file"), id);
-        }
+        for (const json &entry : child(data, "links"))
+            count(entry, 1);
+    }
+    // One link has changed.
+    void replace(const json &before, const json &now)
+    {
+        count(before, -1);
+        count(now, 1);
     }
     // Another link than `id`, as PartsBy::bound_to() and has_name() find it.
     bool has_other_with_guid(const std::string &id, const std::string &guid) const { return !guid.empty() && has_other(m_guids, id, boost::algorithm::to_upper_copy(guid)); }
@@ -315,13 +313,32 @@ public:
     }
 
 private:
-    using Ids = std::map<std::string, std::set<std::string>, std::less<>>; // by a text in capitals
+    using Ids = std::map<std::string, std::map<std::string, int>, std::less<>>; // by a text in capitals: how often each link has it
 
-    static void add(Ids &to, const std::string &text, const std::string &id) { to[boost::algorithm::to_upper_copy(text)].insert(id); }
+    void count(const json &entry, int by)
+    {
+        count_link_known();
+        const std::string id   = text_at(entry, "id");
+        const json &      bind = child(entry, "bind");
+        for (const json &guid : child(bind, "guids"))
+            if (guid.is_string())
+                add(m_guids, guid.get<std::string>(), id, by);
+        for (const json &piece : child(bind, "pieces"))
+            add(m_guids, text_at(piece, "guid"), id, by);
+        add(m_files, text_at(entry, "mesh_file"), id, by);
+    }
+    static void add(Ids &to, const std::string &text, const std::string &id, int by)
+    {
+        const auto it = to.try_emplace(boost::algorithm::to_upper_copy(text)).first;
+        if ((it->second[id] += by) == 0)
+            it->second.erase(id);
+        if (it->second.empty())
+            to.erase(it);
+    }
     static bool has_other(const Ids &in, const std::string &id, std::string_view text)
     {
         const auto it = in.find(text);
-        return it != in.end() && (it->second.size() > 1 || *it->second.begin() != id);
+        return it != in.end() && (it->second.size() > 1 || it->second.begin()->first != id);
     }
 
     Ids m_guids, m_files;
@@ -1113,7 +1130,16 @@ static bool is_without_room(LinkPlan &plan, size_t size)
     return true;
 }
 
-static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, const json &data, const UpdateAnswers &answers, const std::string &auxiliaries, Doubt &doubt)
+// What all updates of a call look at. Nothing of it changes while they are planned.
+struct LookedAt
+{
+    LookedAt(const Model &model, const Journal &journal, const json &data) : links(data), parts(model, journal, shapes) {}
+    Shapes        shapes;
+    const LinksBy links;
+    const PartsBy parts;
+};
+
+static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, const json &data, std::optional<LookedAt> &looked_at, const UpdateAnswers &answers, const std::string &auxiliaries, Doubt &doubt)
 {
     LinkResult &r     = plan.result;
     const auto  end   = [&r](LinkStatus status, std::string message, std::string code = {}) {
@@ -1135,9 +1161,9 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
         if (text_at(*fresh, "id") != plan.update.link || !iequals(text_at(*fresh, "mesh_file"), mesh_file))
             return end(LinkStatus::Failed, "The new entry is about another link or another mesh file.");
     }
-    Shapes                                    shapes;
-    const LinksBy                             links(data);
-    const PartsBy                             parts(model, recipe.journal, shapes);
+    if (!looked_at)
+        looked_at.emplace(model, recipe.journal, data);
+    auto &[shapes, links, parts] = *looked_at;
     const Found                               found = find_entry(model, parts, links, *entry, auxiliaries, shapes);
     const OldMesh                             old   = old_mesh(*entry, plan.update, auxiliaries);
     const std::optional<indexed_triangle_set> kept  = old.given ? std::nullopt : old.mesh;
@@ -1338,6 +1364,7 @@ std::vector<LinkPlan> plan_links(const Model &model, const Recipe &given, const 
     std::vector<LinkPlan>     out;
     std::set<std::string>     seen;
     std::optional<size_t>     size; // of the link data
+    std::optional<LookedAt>   looked_at;
     bool                      moved = false, unsure = false;
     for (const LinkUpdate &update : updates) {
         LinkPlan plan;
@@ -1355,7 +1382,7 @@ std::vector<LinkPlan> plan_links(const Model &model, const Recipe &given, const 
             plan.result.message = "The new file cannot be read: " + update.file;
         else {
             plan.mesh = std::move(*mesh);
-            plan_link(plan, model, recipe, *data, answers, auxiliaries, doubt);
+            plan_link(plan, model, recipe, *data, looked_at, answers, auxiliaries, doubt);
             // Before anybody is asked a question about it. The app asks about these two that were left, too.
             const LinkResult &r = plan.result;
             if (r.status == LinkStatus::Updated || r.status == LinkStatus::NeedsDecision || (r.status == LinkStatus::Declined && (r.code == CutReadingUndecided || r.code == BodyUndecided))) {
@@ -1443,6 +1470,7 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
     std::optional<json>     data = parse_links(link_data);
     size_t                  size = data ? shortest(*data).size() : 0; // with the updates so far
     bool                    noted = false;
+    std::optional<LinksBy>  links; // the parts change from one update to the next, the links only where one is noted
     // Those that change parts first: noting an update writes its mesh file, and the first `starts` has to see the project as
     // it was.
     std::vector<LinkPlan *> order;
@@ -1504,7 +1532,9 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
             for (json &entry : (*data)["links"])
                 if (text_at(entry, "id") == plan.update.link) {
                     Shapes                    shapes;
-                    std::vector<LinkedVolume> volumes = find_entry(model, PartsBy(model, recipe.journal, shapes), LinksBy(*data), entry, auxiliaries, shapes).volumes;
+                    if (!links)
+                        links.emplace(*data);
+                    std::vector<LinkedVolume> volumes = find_entry(model, PartsBy(model, recipe.journal, shapes), *links, entry, auxiliaries, shapes).volumes;
                     // One that has the new shape already looks like a bound one now.
                     volumes.erase(std::remove_if(volumes.begin(), volumes.end(), [&](const LinkedVolume &v) { return plan.others.count(model.objects[v.object]->volumes[v.volume]->id()) > 0; }), volumes.end());
                     const bool                      fresh   = !plan.update.entry.empty();
@@ -1524,6 +1554,7 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
                             object_at(entry, "applied")["src_entry"] = nullptr; // shorter
                         size  = others + shortest_of(entry).size();
                         noted = true;
+                        links->replace(before, entry);
                     } else {
                         // The link stays as it was, together with its mesh file, so the next look finds the same new mesh.
                         entry = before;

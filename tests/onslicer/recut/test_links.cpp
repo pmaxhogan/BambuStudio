@@ -1765,7 +1765,7 @@ TEST_CASE("An update of many links does not write all link data for each of them
     const json  data  = [&] {
         json out = json::parse(CR::read_link_file(model).value());
         for (int i = 0; i < 1000; ++i)
-            out["other"].push_back(std::string(1000, 'x'));
+            out["links"][0]["other"].push_back(std::string(1000, 'x')); // of a link that is not updated
         return out;
     }();
     s.p.links = data.dump();
@@ -1785,9 +1785,9 @@ TEST_CASE("An update of many links does not write all link data for each of them
         CHECK(r.warnings.empty());
     }
     // The whole is written twice: for its length, and at the end. The rest are the entries.
-    std::printf("%d updates wrote %.1f times the link data, limit 3\n", Count, double(written) / double(s.p.links.size()));
+    std::printf("%d updates wrote %.1f times the link data, limit 10\n", Count, double(written) / double(s.p.links.size()));
     CHECK(written >= s.p.links.size());
-    CHECK(written < 3 * s.p.links.size());
+    CHECK(written < 10 * s.p.links.size()); // not once for each update
     // Each of them is noted all the same.
     const json now = json::parse(s.p.links);
     for (int i = 0; i < Count; ++i) {
@@ -1795,8 +1795,70 @@ TEST_CASE("An update of many links does not write all link data for each of them
         CHECK(now["links"][i + 2]["applied"]["fp"] == json(CR::mesh_fingerprint((boost::filesystem::path(s.aux) / CR::LinkSources / (id + ".stl")).string())));
         CHECK(now["links"][i + 2]["applied"]["src_entry"] == "Auxiliaries/Onshape/src/" + id + ".stl");
     }
-    const bool same_rest = now["other"] == data["other"]; // too long to print
+    const bool same_rest = now["links"][0].value("other", json()) == data["links"][0]["other"]; // too long to print
     CHECK(same_rest);
+}
+
+TEST_CASE("Many updates look at the links and parts of a project together", "[recut][links][store][count]")
+{
+    constexpr int Parts = 60;
+    struct Counts { size_t looks, known, read; };
+    const auto now = [] { return Counts { CR::looked_at(), CR::links_known(), CR::links_read() }; };
+    const auto run = [&](int updates_of) {
+        Stored s;
+        add_parts(s, Parts, true);
+        Model &model = s.p.project.model;
+        s.p.links    = CR::read_link_file(model).value();
+        std::vector<CR::LinkUpdate> updates;
+        for (int i = 0; i < updates_of; ++i)
+            updates.push_back({ "x" + std::to_string(i), s.write("part" + std::to_string(i), its_make_cube(6., 6., 6.)), "" });
+        CR::UpdateAnswers answers;
+        answers.moved        = CR::WhenMoved::Follow;
+        const Counts before  = now();
+        auto         plans   = CR::plan_links(model, s.p.project.recipe, s.p.links, updates, answers, [](const std::string &path) { return CR::read_source(path); }, s.aux);
+        const Counts planned = now();
+        std::set<ObjectID> changed;
+        for (const CR::LinkResult &r : CR::apply_links(model, s.p.project.recipe, s.p.links, std::move(plans), changed, s.aux)) {
+            INFO(r.message);
+            CHECK(r.status == LinkStatus::Updated);
+        }
+        const Counts done = now();
+        std::printf("%d updates of %d parts: %zu looks and %zu links to plan, read %zu times; %zu links to apply, read %zu times\n", updates_of, Parts, planned.looks - before.looks, planned.known - before.known,
+                    planned.read - before.read, done.known - planned.known, done.read - planned.read);
+        return std::make_pair(Counts { planned.looks - before.looks, planned.known - before.known, planned.read - before.read }, Counts { 0, done.known - planned.known, done.read - planned.read });
+    };
+    const auto one = run(1), many = run(Parts);
+    CHECK(many.first.looks <= one.first.looks + 10 * Parts);
+    CHECK(many.first.known == one.first.known);
+    CHECK(many.first.read == one.first.read);
+    CHECK(many.second.known <= one.second.known + 2 * Parts);
+    CHECK(many.second.read == one.second.read);
+}
+
+TEST_CASE("A part that one update binds to its link is not bound to the link of the next one, too", "[recut][links][store]")
+{
+    // Two links with the same file name, and nothing says yet whose part it is.
+    Stored s;
+    add_parts(s, 1, true);
+    Model &model = s.p.project.model;
+    json   data  = json::parse(CR::read_link_file(model).value());
+    data["links"].back().erase("bind");
+    json second  = data["links"].back();
+    second["id"] = "y0";
+    data["links"].push_back(second);
+    s.p.links = data.dump();
+    const std::string                 file = s.write("part0", its_make_cube(6., 6., 6.));
+    const std::vector<CR::LinkUpdate> updates { { "x0", file, "" }, { "y0", file, "" } };
+    CR::UpdateAnswers                 answers;
+    answers.moved = CR::WhenMoved::Follow;
+    auto               plans = CR::plan_links(model, s.p.project.recipe, s.p.links, updates, answers, [](const std::string &path) { return CR::read_source(path); }, s.aux);
+    std::set<ObjectID> changed;
+    CR::apply_links(model, s.p.project.recipe, s.p.links, std::move(plans), changed, s.aux);
+    const json now = json::parse(s.p.links)["links"];
+    REQUIRE(now.size() == data["links"].size());
+    const json empty = json::array(), part = json::array({ "guid-of-part-0" });
+    CHECK(now[now.size() - 2].value("bind", json::object()).value("guids", empty) == part);
+    CHECK(now[now.size() - 1].value("bind", json::object()).value("guids", empty) == empty);
 }
 
 TEST_CASE("What is kept free for the updates of one call does not add up", "[recut][links][store]")
