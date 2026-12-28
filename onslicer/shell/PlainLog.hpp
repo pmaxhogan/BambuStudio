@@ -16,8 +16,8 @@ void open_plain_log(const boost::filesystem::path &folder);
 void plain_log(const std::string &text); // from any thread; does nothing before open_plain_log()
 
 // The text as it goes into the log. The error of a file has its whole path in it, and people send this log to others. So
-// the user's own folder becomes "~", and the number of an account becomes "*".
-std::string without_names(std::string text, std::string home);
+// the user's own folder becomes "~". The name of a folder in "Users" or "home", and a number in "user", become "*".
+std::string without_names(const std::string &text, std::string home);
 
 } // namespace Onslicer
 

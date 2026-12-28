@@ -3,6 +3,7 @@
 #include <boost/filesystem.hpp>
 #include <boost/nowide/cstdlib.hpp>
 
+#include <chrono>
 #include <fstream>
 #include <regex>
 #include <sstream>
@@ -84,14 +85,50 @@ TEST_CASE("The plain log has neither the user's own folder nor the number of an 
 
 TEST_CASE("Only whole folder names are taken out of a line of the log", "[log]")
 {
-    CHECK(without_names("copy: \"/Users/bob/a.3mf\", \"/Users/bob/b.3mf\"", "/Users/bob") == "copy: \"~/a.3mf\", \"~/b.3mf\"");
-    CHECK(without_names("/Users/bob", "/Users/bob/") == "~");
-    CHECK(without_names("/Users/bobby/a.3mf /Users/bob/b.3mf", "/Users/bob") == "/Users/bobby/a.3mf ~/b.3mf");
-    CHECK(without_names("/x/user/12/filament and /x/user/default", "/Users/bob") == "/x/user/*/filament and /x/user/default");
-    CHECK(without_names("C:\\x\\user\\12", "C:\\Users\\bob") == "C:\\x\\user\\*");
+    const std::string bob = "/data/bob";
+    CHECK(without_names("copy: \"/data/bob/a.3mf\", \"/data/bob/b.3mf\"", bob) == "copy: \"~/a.3mf\", \"~/b.3mf\"");
+    CHECK(without_names("/data/bob", "/data/bob/") == "~");
+    CHECK(without_names("/data/bobby/a.3mf /data/bob/b.3mf", bob) == "/data/bobby/a.3mf ~/b.3mf");
+    CHECK(without_names("/data/bob.smith/a.3mf", bob) == "/data/bob.smith/a.3mf");
     CHECK(without_names("nothing to take out", "") == "nothing to take out");
+    CHECK(without_names("", bob).empty());
     CHECK(without_names("/a/b", "/") == "/a/b");
-#ifdef _WIN32
-    CHECK(without_names("c:/users/BOB/a.3mf", "C:\\Users\\bob") == "~/a.3mf");
-#endif
+    CHECK(without_names("D:/people/BOB/a.3mf", "D:\\people\\bob") == "~/a.3mf");
+    // Whatever ends the name.
+    for (const char *end : { ". The app ends.", ".", "\n", "\t", "<", ">", "|", "&", " x", "'" })
+        CHECK(without_names(bob + end, bob) == std::string("~") + end);
+}
+
+TEST_CASE("A home folder that is spelled in another way is taken out of the log", "[log]")
+{
+    CHECK(without_names("C:\\Users\\LONGNA~1\\AppData\\Local\\Temp\\x", "C:\\Users\\longname.person") == "C:\\Users\\*\\AppData\\Local\\Temp\\x");
+    CHECK(without_names("C:\\\\Users\\\\bob\\\\a", "C:\\Users\\bob") == "C:\\\\Users\\\\*\\\\a");
+    CHECK(without_names("/users/Bob/a", "/data/x") == "/users/*/a");
+    CHECK(without_names("\"/home/b o b\": it is not there", "") == "\"/home/*\": it is not there");
+    CHECK(without_names("file:///Users/b%20o%20b/a", "") == "file:///Users/*/a");
+    CHECK(without_names("/Users/bob.smith/a and /Users/bob/b", "/Users/bob") == "/Users/*/a and ~/b");
+    CHECK(without_names("/x/Users", "") == "/x/Users");
+    CHECK(without_names("/x/allusers/a /x/homes/a", "") == "/x/allusers/a /x/homes/a");
+}
+
+TEST_CASE("The number of an account is taken out of the log", "[log]")
+{
+    CHECK(without_names("/x/user/12/filament and /x/user/default", "") == "/x/user/*/filament and /x/user/default");
+    CHECK(without_names("C:\\x\\user\\12", "") == "C:\\x\\user\\*");
+    CHECK(without_names("C:\\x/user\\12", "") == "C:\\x/user\\*");
+    CHECK(without_names("C:\\x\\user/12", "") == "C:\\x\\user/*");
+    CHECK(without_names("/x/user/user/12", "") == "/x/user/user/*");
+    CHECK(without_names("/x/superuser/12", "") == "/x/superuser/12");
+}
+
+TEST_CASE("A long line of the log takes no longer for each name in it", "[log]")
+{
+    std::string text, wanted;
+    for (int i = 0; i < 1000000; ++i) {
+        text += "/user/12";
+        wanted += "/user/*";
+    }
+    const auto start = std::chrono::steady_clock::now();
+    CHECK((without_names(text, "/data/bob") == wanted)); // in brackets: a failure does not print it
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(20)); // it takes far less than a second
 }

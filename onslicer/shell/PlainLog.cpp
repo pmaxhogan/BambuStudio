@@ -1,7 +1,5 @@
 #include "PlainLog.hpp"
 
-#include <algorithm>
-#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -29,6 +27,7 @@ struct PlainLog
 {
     std::mutex   mutex;
     fs::ofstream file;
+    std::string  home;
 };
 
 // Never deleted: the last line is written while the program's other objects go away.
@@ -39,37 +38,66 @@ static PlainLog &the_log()
 }
 
 static bool is_separator(char c) { return c == '/' || c == '\\'; }
+static bool is_digit(char c) { return c >= '0' && c <= '9'; }
+static char small(char c) { return c >= 'A' && c <= 'Z' ? char(c - 'A' + 'a') : c; }
+static bool in_name(char c) { return is_digit(c) || (small(c) >= 'a' && small(c) <= 'z') || c == '_' || c == '-' || (unsigned char) c > 127; }
 
-std::string without_names(std::string text, std::string home)
+// Whether text has word at this place, in any capitals and with any separators. On Linux that can mean another folder, and
+// then a name too many is taken out.
+static bool has_at(const std::string &text, size_t at, const std::string &word)
 {
-    // Both kinds of separators, and on Windows also small and capital letters, mean the same folder.
-    const auto same = [](char a, char b) {
-#ifdef _WIN32
-        return (is_separator(a) && is_separator(b)) || std::tolower((unsigned char) a) == std::tolower((unsigned char) b);
-#else
-        return a == b;
-#endif
-    };
+    if (word.size() > text.size() - at)
+        return false;
+    for (size_t i = 0; i < word.size(); ++i)
+        if (small(text[at + i]) != small(word[i]) && !(is_separator(text[at + i]) && is_separator(word[i])))
+            return false;
+    return true;
+}
+
+// The name of the folder in front of the entry that begins here is word.
+static bool is_in(const std::string &text, size_t entry, const std::string &word)
+{
+    size_t end = entry;
+    while (end > 0 && is_separator(text[end - 1]))
+        --end;
+    return end < entry && end > word.size() && is_separator(text[end - word.size() - 1]) && has_at(text, end - word.size(), word);
+}
+
+std::string without_names(const std::string &text, std::string home)
+{
     while (!home.empty() && is_separator(home.back()))
         home.pop_back();
-    for (auto at = text.begin(); !home.empty() && (at = std::search(at, text.end(), home.begin(), home.end(), same)) != text.end();) {
-        const size_t begin = size_t(at - text.begin()), end = begin + home.size();
-        // Not the folder of somebody whose name only begins the same.
-        const bool   whole = end == text.size() || is_separator(text[end]) || std::strchr("\"' :;,)]", text[end]) != nullptr;
-        if (whole)
-            text.replace(begin, home.size(), "~");
-        at = text.begin() + begin + 1;
-    }
-    for (const char *user : { "/user/", "\\user\\" })
-        for (size_t at = 0; (at = text.find(user, at)) != std::string::npos;) {
-            at += std::strlen(user);
-            size_t end = at;
-            while (end < text.size() && text[end] >= '0' && text[end] <= '9')
-                ++end;
-            if (end > at)
-                text.replace(at, end - at, "*");
+    // One pass that only appends, because nobody knows how long the text of an error can get.
+    std::string out;
+    out.reserve(text.size());
+    for (size_t at = 0; at < text.size();) {
+        if (!home.empty() && has_at(text, at, home)) {
+            const size_t end = at + home.size();
+            // Not the folder of somebody whose name only begins the same. A full stop can end a sentence or go on with a name.
+            const size_t next = end < text.size() && text[end] == '.' ? end + 1 : end;
+            if (next >= text.size() || !in_name(text[next])) {
+                out += '~';
+                at = end;
+                continue;
+            }
         }
-    return text;
+        if (at > 0 && is_separator(text[at - 1]) && !is_separator(text[at])) {
+            size_t end = at;
+            if (is_in(text, at, "users") || is_in(text, at, "home")) // whoever it is, and however it is spelled
+                while (end < text.size() && !is_separator(text[end]) && std::strchr("\"<>|?*:\r\n", text[end]) == nullptr)
+                    ++end;
+            else if (is_in(text, at, "user"))
+                while (end < text.size() && is_digit(text[end]))
+                    ++end;
+            if (end > at) {
+                out += '*';
+                at = end;
+                continue;
+            }
+        }
+        out += text[at++];
+    }
+    return out;
 }
 
 static std::string home_folder()
@@ -102,7 +130,7 @@ void plain_log(const std::string &text)
     char head[64];
     const size_t size = std::strftime(head, sizeof(head), "%Y-%m-%d %H:%M:%S", &time);
     std::snprintf(head + size, sizeof(head) - size, ".%03d [%d] ", milli, pid);
-    log.file << head << without_names(text, home_folder()) << '\n' << std::flush;
+    log.file << head << without_names(text, log.home) << '\n' << std::flush;
 }
 
 void open_plain_log(const fs::path &folder)
@@ -112,6 +140,7 @@ void open_plain_log(const fs::path &folder)
         std::lock_guard<std::mutex> lock(log.mutex);
         if (log.file.is_open())
             log.file.close();
+        log.home = home_folder(); // here and not at each line, because a line can come from any thread
         boost::system::error_code ec;
         const fs::path            path = folder / "onslicer-app.log";
         fs::create_directories(folder, ec);
