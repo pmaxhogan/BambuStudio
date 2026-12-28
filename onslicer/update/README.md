@@ -19,9 +19,10 @@ quit in the normal way, the next start offers to go back to the old version.
 
 A new version that was started for the check and is then not used stays in `next`, up to the size of one unpacked app.
 It is removed by the next clean-up, a minute after its last program ended at the earliest, or by the next update, which
-waits for the rest of that minute. The user can stop that wait. Each session cleans up once, 90 seconds after its start
-or later: not while an update is offered or prepared, while another window is open, or while a program from the folder
-runs. What is tried after that stays until the clean-up of a later session or the next update.
+waits for the rest of that minute. The user can stop that wait. After an update that the helper did not install, the
+next one waits up to a minute, too. Each session cleans up once, 90 seconds after its start or later: not while an
+update is offered or prepared, while another window is open, or while a program from the folder runs. What is tried
+after that stays until the clean-up of a later session or the next update.
 
 Nothing is exchanged, and the app says why, at once or at its next start, when
 
