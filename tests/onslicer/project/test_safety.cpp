@@ -515,6 +515,35 @@ TEST_CASE("Objects are not compared with each object of the settings", "[onslice
         many_rows    = time_of(1, 400000);
         both         = time_of(200, 400000);
     }
+    SECTION("when their height changes")
+    {
+        const auto time_of = [&](int objects, int rows) {
+            std::vector<FixtureObject> all;
+            for (int i = 0; i < objects; ++i)
+                all.push_back({ "block", { { "block.stl", block({ 0, 0, 0 }, { 20, 20, 10 }) } }, { place({ 40, 40, 5 }) } });
+            std::string lines, ranges = "<objects>";
+            for (int i = 0; i < objects + rows; ++i) {
+                const std::string id = std::to_string(i + 1);
+                lines += "object_id=" + id + "|1.000000 2.000000 3.000000 5.000000\n";
+                ranges += "<object id=\"" + id + "\"/>";
+            }
+            const std::string project = make_project(folder, "p.3mf", all, { { "Metadata/brim_ear_points.txt", lines }, { "Metadata/layer_heights_profile.txt", lines }, { "Metadata/layer_config_ranges.xml", ranges + "</objects>" } });
+            UpdateOptions     options;
+            options.replacements = { { folder.stl("block.stl", block({ 0, 0, 0 }, { 20, 20, 11 })), {} } };
+            options.dry_run      = true;
+            return seconds([&] {
+                std::map<std::string, int> found;
+                const Json                 out = update(project, options);
+                for (const Json &f : out["findings"])
+                    ++found[f["code"].get<std::string>()];
+                for (const char *code : { "brim-ears", "layer-heights", "layer-ranges" })
+                    CHECK(found[code] == objects);
+            });
+        };
+        many_objects = time_of(100, 1);
+        many_rows    = time_of(1, 250000);
+        both         = time_of(100, 250000);
+    }
     INFO("many objects " << many_objects << " s, many rows " << many_rows << " s, both " << both << " s");
     CHECK(both < 3 * (many_objects + many_rows));
 }

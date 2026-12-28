@@ -163,6 +163,30 @@ TEST_CASE("A part of an object moves in the frame of the object", "[onslicer][up
     same_place(ears_is[1].pos.cast<double>() + center_of(after), ears_was[1].pos.cast<double>() + center_of(before));
 }
 
+TEST_CASE("Each object finds its own lines in the files with numbers of objects", "[onslicer][update]")
+{
+    const Folder      folder;
+    const auto        cube = block({ 0, 0, 0 }, { 20, 20, 10 }), higher = block({ 0, 0, 0 }, { 20, 20, 11 });
+    const auto        object = [&](const std::string &name, double x) { return FixtureObject{ name, { { name + ".stl", cube } }, { on_bed(cube, place({ x, 60, 0 })) } }; };
+    const std::string ears = "brim_points_format_version=1\nobject_id=4|3.500000 2.000000 -5.000000 5.000000 0\nobject_id=2|2.000000 2.000000 -5.000000 5.000000 0\n"
+                             "object_id=1|3.000000 2.000000 -5.000000 5.000000 0 4.000000 2.000000 -5.000000 5.000000 0";
+    const std::string project = make_project(folder, "p.3mf", { object("a", 30), object("b", 60), object("a", 90), object("a", 120) },
+                                             { { "Metadata/brim_ear_points.txt", ears }, { "Metadata/layer_heights_profile.txt", "object_id=3|0;1\nobject_id=2|0;1\n" }, { "Metadata/layer_config_ranges.xml", "<objects><object id=\"4\"/><object id=\"2\"/></objects>" } });
+    const Json result = update(project, with({ folder.stl("a.stl", higher) }));
+    INFO(result["findings"].dump(1));
+    REQUIRE(result["status"] == "written");
+    std::string codes;
+    for (const Json &f : result["findings"])
+        if (const std::string code = f["code"]; code == "brim-ears" || code == "layer-heights" || code == "layer-ranges")
+            codes += code + " " + std::to_string(f["object_id"].get<int>()) + ", ";
+    CHECK(codes == "brim-ears 2, layer-heights 6, brim-ears 8, layer-ranges 8, "); // the objects have the ids 2, 4, 6 and 8
+    // The center of the new mesh is 0.5 mm higher.
+    std::string expected = ears;
+    for (const char *x : { "3.500000", "3.000000", "4.000000" })
+        boost::replace_first(expected, std::string(x) + " 2.000000 -5.000000", std::string(x) + " 2.000000 -5.500000");
+    CHECK(Project(project).zip().read("Metadata/brim_ear_points.txt") == expected);
+}
+
 TEST_CASE("The only part of an object keeps its place in the assembly view", "[onslicer][update]")
 {
     const Folder      folder;

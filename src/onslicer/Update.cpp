@@ -1331,6 +1331,10 @@ private:
 
             m_raised[o] = heights;
         }
+        if (m_brim_ears)
+            m_zip.replace[real_name("Metadata/brim_ear_points.txt")] = boost::join(m_brim_ears->lines, "\n");
+        if (m_cut_information && !m_cut_information->edits.empty())
+            m_zip.replace[real_name(CutInformationEntry)] = m_cut_information->edits.apply(m_cut_information->text);
     }
 
     // Once it is clear where everything is.
@@ -1633,15 +1637,17 @@ private:
 
         if (!m_project.zip().has(CutInformationEntry))
             return;
-        const std::string text = text_of(CutInformationEntry);
-        const auto        root = parse_entry(CutInformationEntry, text);
-        TextEdits         edits;
-        for (const XmlElement *item : root->all("object"))
-            if (const XmlElement *list = item->child("connectors"); list && std::atoi(item->value("id").c_str()) == int(o + 1))
+        if (!m_cut_information) { // once, as many objects can lose parts
+            m_cut_information.emplace();
+            m_cut_information->text = text_of(CutInformationEntry);
+            m_cut_information->root = parse_entry(CutInformationEntry, m_cut_information->text);
+            for (const XmlElement *item : m_cut_information->root->all("object"))
+                m_cut_information->of_object[std::atoi(item->value("id").c_str())].push_back(item);
+        }
+        for (const XmlElement *item : m_cut_information->of_object[int(o + 1)])
+            if (const XmlElement *list = item->child("connectors"))
                 for (const XmlElement *connector : list->all("connector"))
-                    renumber(edits, text, *connector, left);
-        if (!edits.empty())
-            m_zip.replace[real_name(CutInformationEntry)] = edits.apply(text);
+                    renumber(m_cut_information->edits, m_cut_information->text, *connector, left);
     }
 
     // For an element that belongs to the part at the position in its attribute volume_id.
@@ -1746,28 +1752,38 @@ private:
         }
     }
 
-    std::string text_of(const std::string &entry) const
+    std::string text_of(const std::string &entry) const { return m_project.zip().has(entry) ? m_project.zip().read(entry) : std::string(); }
+
+    // These files say "object_id=<position from 1>|..." in each line. Each one is read once, as many objects can change.
+    bool has_position(const std::string &entry, size_t position)
     {
-        const auto changed = m_zip.replace.find(entry);
-        if (changed != m_zip.replace.end())
-            return changed->second;
-        return m_project.zip().has(entry) ? m_project.zip().read(entry) : std::string();
+        const auto [it, inserted] = m_positions.try_emplace(entry);
+        if (inserted) {
+            static const std::string Key  = "object_id=";
+            const std::string        text = text_of(entry);
+            for (size_t at = text.find(Key); at != std::string::npos; at = text.find(Key, at)) {
+                at += Key.size();
+                const size_t end = text.find_first_not_of("0123456789", at);
+                if (end != std::string::npos && end > at && end - at < 10 && text[end] == '|' && text[at] != '0')
+                    it->second.insert(size_t(std::atol(text.substr(at, end - at).c_str())));
+            }
+        }
+        return it->second.count(position + 1) > 0;
     }
 
-    // These files say "object_id=<position from 1>|..." in each line.
-    bool has_position(const std::string &entry, size_t position) const { return text_of(entry).find("object_id=" + std::to_string(position + 1) + "|") != std::string::npos; }
-
-    bool has_layer_ranges(size_t position) const
+    bool has_layer_ranges(size_t position)
     {
         static const std::string Ranges = "Metadata/layer_config_ranges.xml";
-        const std::string        text   = text_of(Ranges);
-        if (text.empty())
-            return false;
-        const auto root = parse_entry(Ranges, text);
-        for (const XmlElement *o : root->all("object"))
-            if (std::atoi(o->value("id").c_str()) == int(position + 1))
-                return true;
-        return false;
+        if (!m_layer_ranges) {
+            std::set<int> found;
+            if (const std::string text = text_of(Ranges); !text.empty()) {
+                const auto root = parse_entry(Ranges, text);
+                for (const XmlElement *o : root->all("object"))
+                    found.insert(std::atoi(o->value("id").c_str()));
+            }
+            m_layer_ranges = std::move(found);
+        }
+        return m_layer_ranges->count(int(position + 1)) > 0;
     }
 
     // Ears stay at the same CAD point. They are in the frame of a part or, in old files, of the object.
@@ -1776,18 +1792,28 @@ private:
         static const std::string Entry = "Metadata/brim_ear_points.txt";
         if (!has_position(Entry, position))
             return;
-        std::vector<std::string> lines;
-        const std::string        text = text_of(Entry);
-        boost::split(lines, text, boost::is_any_of("\n"));
-        const size_t      columns = text.find("brim_points_format_version=1") == 0 ? 5 : 4;
+        if (!m_brim_ears) {
+            m_brim_ears.emplace();
+            const std::string text = text_of(Entry);
+            boost::split(m_brim_ears->lines, text, boost::is_any_of("\n"));
+            m_brim_ears->columns = text.find("brim_points_format_version=1") == 0 ? 5 : 4;
+            for (size_t i = 0; i < m_brim_ears->lines.size(); ++i)
+                if (const std::string &line = m_brim_ears->lines[i]; line.rfind("object_id=", 0) == 0)
+                    m_brim_ears->of_object[line.substr(0, line.find('|') + 1)].push_back(i);
+        }
+        const size_t      columns = m_brim_ears->columns;
         const std::string start   = "object_id=" + std::to_string(position + 1) + "|";
-        std::set<int>     dropped; // the number of a part in the file can be any
+        std::vector<int>  dropped; // the number of a part in the file can be any
         for (const DroppedConnector &d : m_cuts.dropped)
             if (d.object == position)
-                dropped.insert(int(d.part));
-        for (std::string &line : lines) {
-            if (line.rfind(start, 0) != 0)
-                continue;
+                dropped.push_back(int(d.part));
+        std::sort(dropped.begin(), dropped.end());
+        dropped.erase(std::unique(dropped.begin(), dropped.end()), dropped.end());
+        std::map<int, const MeshChange *> change_of;
+        for (const auto &[p, c] : changes)
+            change_of[int(p)] = c;
+        for (const size_t number : m_brim_ears->of_object[start]) {
+            std::string             &line = m_brim_ears->lines[number];
             std::vector<std::string> values;
             const std::string        row = boost::trim_copy(line.substr(start.size()));
             boost::split(values, row, boost::is_any_of(" "));
@@ -1795,16 +1821,16 @@ private:
             for (size_t i = 0; i + columns <= values.size(); i += columns) {
                 const int volume = columns == 5 ? std::atoi(values[i + 4].c_str()) : -1;
                 Vec3d     by     = Vec3d::Zero();
-                const int gone   = int(std::distance(dropped.begin(), dropped.lower_bound(volume)));
-                if (dropped.count(volume) > 0)
+                const auto lower = std::lower_bound(dropped.begin(), dropped.end(), volume);
+                const int  gone  = int(lower - dropped.begin());
+                if (lower != dropped.end() && *lower == volume)
                     continue;
                 if (gone > 0)
                     values[i + 4] = std::to_string(volume - gone);
                 if (volume < 0)
                     by = frame;
-                for (const auto &[p, c] : changes)
-                    if (volume == int(p))
-                        by = c->shift;
+                if (const auto change = change_of.find(volume); change != change_of.end())
+                    by = change->second->shift;
                 for (size_t axis = 0; axis < 3; ++axis)
                     if (by[int(axis)] != 0.) {
                         char number[64];
@@ -1815,7 +1841,6 @@ private:
             }
             line = start + boost::join(kept, " ");
         }
-        m_zip.replace[real_name(Entry)] = boost::join(lines, "\n");
         m_findings.add("brim-ears", "the brim ears stay at their place, which may not be at the edge of the part any more", object_ref(object(position)));
     }
 
@@ -2254,6 +2279,23 @@ private:
     CutRefresh                   m_cuts;
     Expected                     m_before, m_after;
     TextEdits                    m_root_edits, m_config_edits;
+    struct BrimEars
+    {
+        std::vector<std::string>                   lines;
+        size_t                                     columns = 0;
+        std::map<std::string, std::vector<size_t>> of_object; // by the start of the line
+    };
+    struct CutInformation
+    {
+        std::string                                    text;
+        std::unique_ptr<XmlElement>                    root;
+        TextEdits                                      edits;
+        std::map<int, std::vector<const XmlElement *>> of_object; // by its position from 1
+    };
+    std::optional<CutInformation>           m_cut_information;
+    std::map<std::string, std::set<size_t>> m_positions;    // by the entry, see has_position()
+    std::optional<std::set<int>>            m_layer_ranges; // positions, too
+    std::optional<BrimEars>                 m_brim_ears;
     std::set<const XmlElement *> m_edited_blocks, m_edited_guids;
     std::optional<std::map<int, std::vector<const XmlElement *>>> m_assembled; // the places in the assembly view, by the id of the object
     ZipChanges                   m_zip;
