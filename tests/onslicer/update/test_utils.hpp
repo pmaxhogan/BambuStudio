@@ -16,15 +16,16 @@
 
 struct TempFolder
 {
-    std::filesystem::path                 path;
+    const std::filesystem::path           path{ next() }; // what the end of the test clears away, so nobody changes it
     bool                                  stays{ false }; // a program in it could not be started, or never ran
     std::chrono::steady_clock::time_point begin{ std::chrono::steady_clock::now() };
 
-    TempFolder()
+    TempFolder() { std::filesystem::create_directories(path); }
+    TempFolder(const TempFolder &) = delete;
+    static std::filesystem::path next()
     {
         static int n = 0;
-        path = std::filesystem::canonical(std::filesystem::temp_directory_path()) / ("onslicer-update-test-" + std::to_string(Slic3r::Onslicer::this_process()) + "-" + std::to_string(n++));
-        std::filesystem::create_directories(path);
+        return std::filesystem::canonical(std::filesystem::temp_directory_path()) / (TEST_FOLDER + std::to_string(Slic3r::Onslicer::this_process()) + "-" + std::to_string(n++));
     }
     // See stand_ins.hpp.
     ~TempFolder()

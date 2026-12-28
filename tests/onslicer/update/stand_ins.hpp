@@ -55,9 +55,13 @@ inline bool wait_until_running(const std::filesystem::path &folder, double secon
     }
 }
 
-// Ends the programs that were started from this folder. False when one of them is still there after a few seconds.
+const char TEST_FOLDER[] = "onslicer-update-test-"; // how the name of each TempFolder begins
+
+// Ends the programs that were started from this folder of a test. False when one of them is still there after a few seconds,
+// and for any other folder: an empty path would stand for all programs of the computer.
 inline bool end_programs_in(const std::filesystem::path &folder)
 {
+    if (!folder.is_absolute() || folder.filename().string().rfind(TEST_FOLDER, 0) != 0) return false;
     for (int i = 0; i < 100; ++i) {
         const std::vector<long> pids = Slic3r::Onslicer::processes_in(Slic3r::Onslicer::path_to_utf8(folder));
         if (pids.empty()) return true;
