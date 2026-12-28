@@ -342,6 +342,38 @@ TEST_CASE("The axis control ignores a press while it is greyed out", "[handoff][
     CHECK(wxWindow::GetCapture() == nullptr);
 }
 
+TEST_CASE("The axis control sends nothing when it is greyed out at the release", "[handoff][mouse]")
+{
+    Fixture test(Kind::Axis);
+    auto   *panel = new wxPanel(test.frame);
+    test.button->Reparent(panel);
+    test.button->SetSize(228, 228);
+    test.button->SetMinSize(wxSize(228, 228));
+    const int     ring = test.button->FromDIP(80);
+    const wxPoint right(114 + ring, 114), up(114, 114 - ring);
+    wxWindow     *grey = GENERATE(true, false) ? test.button : static_cast<wxWindow *>(panel); // itself, or what it is in
+    CAPTURE(grey == panel);
+    left_is_down = true;
+    test.down(right);
+    REQUIRE(wxWindow::GetCapture() == test.button);
+    grey->Enable(false);
+    left_is_down = false;
+    test.up(right);
+    CHECK(test.fired == 0);
+    CHECK(wxWindow::GetCapture() == nullptr);
+
+    // The press is over: a release without one sends nothing, and the next click sends its own direction.
+    grey->Enable(true);
+    test.up(right);
+    CHECK(test.fired == 0);
+    left_is_down = true;
+    test.down(up);
+    left_is_down = false;
+    test.up(up);
+    CHECK(test.fired == 1);
+    CHECK(test.last == 0);
+}
+
 int main(int argc, char *argv[])
 {
     if (CFDictionaryRef session = CGSessionCopyCurrentDictionary())

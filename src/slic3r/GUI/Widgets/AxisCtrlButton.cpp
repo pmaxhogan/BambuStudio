@@ -307,7 +307,7 @@ void AxisCtrlButton::mouseReleased(wxMouseEvent& event)
         pressedDown = false;
         if (HasCapture()) // fork code
             ReleaseMouse();
-        if (wxRect({ 0, 0 }, GetSize()).Contains(event.GetPosition()))
+        if (IsEnabled() && wxRect({ 0, 0 }, GetSize()).Contains(event.GetPosition())) // fork code: nothing while greyed out
             sendButtonEvent();
     }
 }
