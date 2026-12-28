@@ -1,6 +1,7 @@
 #include <catch2/catch.hpp>
 
 #include <boost/filesystem.hpp>
+#include <boost/nowide/cstdlib.hpp>
 
 #include <fstream>
 #include <regex>
@@ -48,4 +49,49 @@ TEST_CASE("The plain log has the time of each line and does not grow without end
     boost::system::error_code ec;
     fs::remove_all(folder, ec);
     CHECK_FALSE(ec);
+}
+
+TEST_CASE("The plain log has neither the user's own folder nor the number of an account", "[log]")
+{
+#ifdef _WIN32
+    const char *home = boost::nowide::getenv("USERPROFILE");
+#else
+    const char *home = boost::nowide::getenv("HOME");
+#endif
+    REQUIRE(home != nullptr);
+    const fs::path folder = fs::temp_directory_path() / fs::unique_path("onslicer-log-%%%%%%%%");
+    open_plain_log(folder);
+    // A real error of a file, as it is caught in the app.
+    std::string why;
+    try {
+        fs::file_size(fs::path(home) / "onslicer-is-not-here" / "user" / "1234567890" / "a.json");
+    } catch (const std::exception &problem) {
+        why = problem.what();
+    }
+    REQUIRE(why.find(home) != std::string::npos);
+    REQUIRE(why.find("1234567890") != std::string::npos);
+    plain_log("sharing with the stock app: " + why);
+    const std::string text = read(folder / "onslicer-app.log");
+    CHECK(text.find(home) == std::string::npos);
+    CHECK(text.find("1234567890") == std::string::npos);
+    CHECK(text.find("onslicer-is-not-here") != std::string::npos); // the rest still says what is wrong
+
+    open_plain_log(fs::temp_directory_path() / "onslicer-log-end");
+    boost::system::error_code ec;
+    fs::remove_all(folder, ec);
+    CHECK_FALSE(ec);
+}
+
+TEST_CASE("Only whole folder names are taken out of a line of the log", "[log]")
+{
+    CHECK(without_names("copy: \"/Users/bob/a.3mf\", \"/Users/bob/b.3mf\"", "/Users/bob") == "copy: \"~/a.3mf\", \"~/b.3mf\"");
+    CHECK(without_names("/Users/bob", "/Users/bob/") == "~");
+    CHECK(without_names("/Users/bobby/a.3mf /Users/bob/b.3mf", "/Users/bob") == "/Users/bobby/a.3mf ~/b.3mf");
+    CHECK(without_names("/x/user/12/filament and /x/user/default", "/Users/bob") == "/x/user/*/filament and /x/user/default");
+    CHECK(without_names("C:\\x\\user\\12", "C:\\Users\\bob") == "C:\\x\\user\\*");
+    CHECK(without_names("nothing to take out", "") == "nothing to take out");
+    CHECK(without_names("/a/b", "/") == "/a/b");
+#ifdef _WIN32
+    CHECK(without_names("c:/users/BOB/a.3mf", "C:\\Users\\bob") == "~/a.3mf");
+#endif
 }
