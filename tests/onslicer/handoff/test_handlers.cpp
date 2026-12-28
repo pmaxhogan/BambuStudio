@@ -394,7 +394,11 @@ TEST_CASE("The files of an update that was tried are not removed right after it"
     // The version that the helper took back ran as the installed app, after the trial.
     CHECK(body(install, "std::string report_started(").find("    if (result != \"updated\") write_mark(state, runs_in(state) ? \"begun\" : \"ended\");\n    \n    fs::remove(state / RESULT_FILE, ec);") != std::string::npos);
     // It ends also on a disk that takes no mark.
-    CHECK(tried.find("    if (time_now - *seen <= std::chrono::seconds(60)) return true;\n    seen.reset();\n    return false;") != std::string::npos);
+    CHECK(tried.find("    if (time_now - *own_minute <= std::chrono::seconds(60)) return true;\n    own_minute.reset();\n    return false;") != std::string::npos);
+    // Each trial, and each program that is seen there, begins that minute anew.
+    CHECK(tried.find("    if (write_mark(state, \"ended\")) {\n        own_minute.reset();") != std::string::npos);
+    CHECK(body(install, "bool try_version(").find("    own_minute.reset();\n    const bool good = ") != std::string::npos);
+    CHECK(runs.find("    own_minute.reset();\n    \n    if (first_line(") != std::string::npos);
     CHECK(body(install, "bool try_version(").find("app() && goes_on() && helper();") != std::string::npos);
     CHECK(body(install, "bool try_version(").find("    if (!runs_in(state)) write_mark(state, \"ended\");\n    return good;") != std::string::npos);
 }

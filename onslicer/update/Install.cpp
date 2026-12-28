@@ -477,11 +477,15 @@ static std::vector<ChildProcess> &not_ended()
     return programs;
 }
 
+// Where the disk takes no mark: when this app first saw that nothing runs any more.
+static std::optional<std::chrono::steady_clock::time_point> own_minute;
+
 static bool runs_in(const fs::path &state)
 {
     std::vector<ChildProcess> &tried = not_ended();
     tried.erase(std::remove_if(tried.begin(), tried.end(), [](ChildProcess &program) { return program.poll().has_value(); }), tried.end());
     if (tried.empty() && processes_in(path_to_utf8(state)).empty()) return false;
+    own_minute.reset();
     // It was started again after the trial, so nobody knows its end yet.
     if (first_line(next_in(state) / TRIED).rfind("ended ", 0) == 0) write_mark(state, "begun");
     return true;
@@ -493,22 +497,24 @@ bool was_just_tried(const fs::path &state)
     std::error_code ec;
     const fs::path  tried = next_in(state) / TRIED;
     if (!fs::exists(tried, ec) && !ec) return false; // no program was started
-    std::istringstream in(first_line(tried));
-    std::string        word;
-    long long          time = 0;
-    const long long    now  = now_in_seconds();
-    if (in >> word >> time && word == "ended" && time <= now) return now - time <= 60; // too early when the clock is set forward
+    std::ifstream   file(tried, std::ios::binary);
+    std::string     line, word;
+    const bool      whole = std::getline(file, line) && !file.eof(); // else its number may be cut off
+    long long       time  = 0;
+    const long long now   = now_in_seconds();
+    file.close();
+    std::istringstream in(line);
+    if (whole && in >> word >> time && word == "ended" && time >= 0 && time <= now) return now - time <= 60; // too early when the clock is set forward
     // Nobody has seen the end: the app was ended during the trial, or the clock was set back. A minute from now.
-    static std::optional<std::chrono::steady_clock::time_point> seen;
     if (write_mark(state, "ended")) {
-        seen.reset();
+        own_minute.reset();
         return true;
     }
     // The disk may be full, and only a removal helps. So it does not wait for the mark.
     const auto time_now = std::chrono::steady_clock::now();
-    if (!seen) seen = time_now;
-    if (time_now - *seen <= std::chrono::seconds(60)) return true;
-    seen.reset();
+    if (!own_minute) own_minute = time_now;
+    if (time_now - *own_minute <= std::chrono::seconds(60)) return true;
+    own_minute.reset();
     return false;
 }
 
@@ -520,6 +526,7 @@ bool try_version(const fs::path &state, const std::function<bool()> &goes_on, co
         error = "the disk cannot be written";
         return false;
     }
+    own_minute.reset();
     const bool good = app() && goes_on() && helper();
     // Else, and after an exception, the minute begins when somebody sees that nothing runs any more.
     if (!runs_in(state)) write_mark(state, "ended");

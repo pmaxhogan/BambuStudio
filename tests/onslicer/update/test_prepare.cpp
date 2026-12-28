@@ -809,9 +809,9 @@ TEST_CASE("The next update waits a minute after the end of one that was tried", 
     CHECK_FALSE(was_just_tried(state)); // no program was started
     const auto time = [](int seconds) { return std::to_string(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count() + seconds) + "\n"; };
     // Nobody has seen the end, or the clock was set back: the minute begins now. The time of the file does not count.
-    const std::string mark = GENERATE(as<std::string>{}, "", "a program in this folder was started\n", "begun -600", "ended 86400");
+    const std::string mark = GENERATE(as<std::string>{}, "", "a program in this folder was started\n", "begun -600", "ended 86400", "ended -5\n", "ended -9223372036854775808\n", "ended 17");
     CAPTURE(mark);
-    write_file(tried, mark.find(' ') == 5 ? mark.substr(0, 6) + time(std::stoi(mark.substr(6))) : mark);
+    write_file(tried, mark == "begun -600" || mark == "ended 86400" ? mark.substr(0, 6) + time(std::stoi(mark.substr(6))) : mark);
     fs::last_write_time(tried, fs::file_time_type::clock::now() - std::chrono::hours(1));
     CHECK(was_just_tried(state));
     CHECK(read_file(tried).rfind("ended ", 0) == 0);
