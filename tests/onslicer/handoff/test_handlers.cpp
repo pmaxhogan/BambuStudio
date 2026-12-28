@@ -117,7 +117,7 @@ TEST_CASE("Every handler and every thread runs under the guard", "[handoff][hand
     const std::string handoff = read(HANDOFF), update = read(UPDATE);
     CHECK(outside_of_guards(body(handoff, "bool save_target(")) == "{boolsaved=false;constboolshown=;;returnsaved;}");
     CHECK(update.find("Bind(wxEVT_TIMER, [this](wxTimerEvent &) { on_timer(); });") != std::string::npos);
-    CHECK(outside_of_guards(body(update, "void on_timer()")) == "{conststd::time_tnow=std::time(nullptr);;if(m_lost_result.exchange(false))on_result({{},UNEXPECTED});;;}");
+    CHECK(outside_of_guards(body(update, "void on_timer()")) == "{conststd::time_tnow=std::time(nullptr);;if(m_lost_result.exchange(false))on_result({{},UNEXPECTED});;;;}");
     CHECK(outside_of_guards(body(update, "void on_result(const CheckResult &result) noexcept")) ==
           "{constboolby_user=m_by_user;m_by_user=false;m_checking=false;boolnow=false;;if(now);}");
 }
@@ -149,10 +149,14 @@ TEST_CASE("Functions of the app that open windows stand outside of the guards", 
     CHECK(outside_of_guards(body(update, "void quit_for_update()")) ==
           "{wxGetApp().CallAfter([this]{boolclosing=false,can_close=false;;if(closing||(can_close&&wxGetApp().mainframe->Close()))return;;});}");
     // Close() may still be answered later, and the main window then goes away. So nothing here waits for the user.
-    CHECK(places(body(update, "void quit_for_update()"), "notice(ready());").size() == 1);
+    CHECK(places(body(update, "void quit_for_update()"), "m_notice = true; show_notice();").size() == 1);
     for (const std::string window : { "show_message(", "tell_later(", "window_loop(", "Dialog", "ShowModal(" }) CHECK(places(body(update, "void quit_for_update()"), window).empty());
-    const std::string notice = body(update, "void notice(const wxString &text)");
-    CHECK(notice.find("push_notification(NotificationType::CustomNotification, NotificationManager::NotificationLevel::ImportantNotificationLevel, into_u8(text));") != std::string::npos);
+    const std::string notice = body(update, "void show_notice()");
+    CHECK(notice.find("push_notification(NotificationType::CustomNotification, NotificationManager::NotificationLevel::ImportantNotificationLevel, into_u8(ready()));") != std::string::npos);
+    // Its time also runs while another tab or the assembly view is open, where nobody sees it. So it waits for a view that shows it.
+    CHECK(notice.find("if (!plater || !plater->IsShownOnScreen() || !(plater->is_view3D_shown() || plater->is_preview_shown())) return;") < notice.find("m_notice = false;"));
+    CHECK(notice.find("m_notice = false;") < notice.find("push_notification("));
+    CHECK(body(update, "void on_timer()").find("[this] { show_notice(); }") != std::string::npos);
     for (const std::string window : { "show_message(", "window_loop(", "Dialog", "ShowModal(" }) CHECK(places(notice, window).empty());
     CHECK(places(update, "mainframe->Close()").size() == 1);
     // This one shows its error message only without this flag. So it may stay in the guard.
@@ -189,7 +193,7 @@ TEST_CASE("The files of the last update are gone before the next one is loaded",
     CHECK(loading.find("if (m_removal.joinable()) m_removal.join();") < loading.find("return prepare_update("));
 }
 
-TEST_CASE("The loading of an update stops when the app closes", "[handoff][handlers]")
+TEST_CASE("The download of an update stops when the app closes", "[handoff][handlers]")
 {
     const std::string loading = body(read(UPDATE), "    void update(const Release &release)");
     CHECK(loading.find("while (!work.done()) {\n                    if (wxGetApp().is_closing() || m_exiting) work.stop();\n") != std::string::npos);
@@ -198,7 +202,8 @@ TEST_CASE("The loading of an update stops when the app closes", "[handoff][handl
 TEST_CASE("A message about a failure says only what is known", "[handoff][handlers]")
 {
     const std::string update = read(UPDATE), handoff = read(HANDOFF);
-    CHECK(places(update, "The update did not work. Nothing was changed.").empty());
+    CHECK(places(update, "Nothing was changed.").empty());
+    CHECK(body(update, "void offer_way_back(int before)").find("wxString::Format(_L(\"The version from before could not be put back. You still have build %d.\"), build_number()) + ") != std::string::npos);
     CHECK(places(update, "wxString::Format(_L(\"The update did not work. You still have build %d.\"), build_number())").size() == 1);
     CHECK(places(update, "did_not_work()").size() == 3); // itself, and the two places
     // The kept version can be the one of a copy that was renamed since.

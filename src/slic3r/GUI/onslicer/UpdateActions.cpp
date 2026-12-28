@@ -78,13 +78,6 @@ wxString not_updated() { return with_release_page(_L("The update was not install
 // The build that runs is in its place.
 wxString did_not_work() { return wxString::Format(_L("The update did not work. You still have build %d."), build_number()); }
 
-// Not a window: nothing waits for it. The 3D view and the preview show it for 20 seconds. Later, Help > Check for Update
-// says the same.
-void notice(const wxString &text)
-{
-    wxGetApp().plater()->get_notification_manager()->push_notification(NotificationType::CustomNotification, NotificationManager::NotificationLevel::ImportantNotificationLevel, into_u8(text));
-}
-
 wxString not_checked() { return with_release_page(_L("The check for a new version did not work.")); }
 
 const char UNEXPECTED[] = "an unexpected error"; // the log has the reason
@@ -307,7 +300,7 @@ private:
         std::string error;
         m_plan = prepare_way_back(m_installed, build_number(), error);
         if (!m_plan) {
-            show_message(with_release_page(_L("The version from before could not be put back. Nothing was changed.") + "\n" + from_u8(error)), wxICON_WARNING);
+            show_message(with_release_page(wxString::Format(_L("The version from before could not be put back. You still have build %d."), build_number()) + "\n" + from_u8(error)), wxICON_WARNING);
             return;
         }
         skip_build(build_number());
@@ -318,6 +311,17 @@ private:
     {
         return m_plan && m_plan->way_back ? _L("The version from before is ready. The app tries to put it back when you quit.") :
                                             _L("The update is ready. The app tries to install it when you quit.");
+    }
+
+    // Not a window: nothing waits for it. The 3D view and the preview show it for 20 seconds. The time also runs while neither
+    // is on the screen, so it waits for one of them. Later, Help > Check for Update says the same.
+    void show_notice()
+    {
+        if (!m_notice || wxGetApp().is_closing()) return;
+        Plater *plater = wxGetApp().plater();
+        if (!plater || !plater->IsShownOnScreen() || !(plater->is_view3D_shown() || plater->is_preview_shown())) return;
+        m_notice = false;
+        plater->get_notification_manager()->push_notification(NotificationType::CustomNotification, NotificationManager::NotificationLevel::ImportantNotificationLevel, into_u8(ready()));
     }
 
     // The usual way out, with the question about unsaved changes. That is the app's own window: it opens after the handler
@@ -332,7 +336,7 @@ private:
                 can_close = !closing && !a_dialog_is_open();
             });
             if (closing || (can_close && wxGetApp().mainframe->Close())) return;
-            guarded("the message that the update is ready", [this] { if (!wxGetApp().is_closing()) notice(ready()); });
+            guarded("the message that the update is ready", [this] { m_notice = true; show_notice(); });
         });
     }
 
@@ -351,6 +355,7 @@ private:
             m_offer.reset(); // not again with every timer event
             return m_plan ? ready() : not_updated();
         });
+        guarded("the message that the update is ready", [this] { show_notice(); });
     }
 
     // What the last update left. Not while the helper or another window works with it, also one of the version before.
@@ -492,7 +497,7 @@ private:
     std::thread             m_thread, m_removal;
     std::atomic<bool>       m_exiting{ false };
     std::atomic<bool>       m_lost_result{ false };
-    bool                    m_started{ false }, m_said{ false }, m_not_said{ false }, m_checking{ false }, m_by_user{ false }, m_busy{ false }, m_lasted{ false }, m_not_counted{ false };
+    bool                    m_started{ false }, m_said{ false }, m_not_said{ false }, m_checking{ false }, m_by_user{ false }, m_busy{ false }, m_lasted{ false }, m_not_counted{ false }, m_notice{ false };
     std::time_t             m_start{ 0 }, m_last_check{ 0 };
     std::filesystem::path   m_installed;
     std::optional<Release>  m_offer;
