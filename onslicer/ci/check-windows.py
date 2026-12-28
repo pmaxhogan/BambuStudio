@@ -15,7 +15,8 @@ opened the window. onslicer/process/Guard.hpp has window_loop() for this. The ru
 
 show_error() is in neither list: it opens its window later. Text in comments and strings does not count. Not seen: a call
 through a pointer (&wxDialog::ShowModal, or a function that is kept somewhere for later) or a macro, a progress window that
-is kept in a header, and the lines of the fork in upstream files (onslicer/HOOKS.md). Only the fork's own folders are read.
+is kept in a header, other work in a step of the progress window when it stands in the block of an `if` or in what is handed
+to Update(), and the lines of the fork in upstream files (onslicer/HOOKS.md). Only the fork's own folders are read.
 Can be found although it is right: Close() of a file, and Update() of another window in a file that has a progress window.
 """
 import os
@@ -127,7 +128,8 @@ def places_around(code, at):
             before = code[:i].rstrip()
             name = re.search(r"(\w+)\s*(?:<[^<>;]*>)?$", before)
             if c == "(" and name:
-                out.append(("call", name.group(1), i + 1, comma))
+                kind = re.search(r"\b(%s)\s+\w+$" % "|".join(GUARDS), before)  # an object with a name: BackgroundUpdate work([&] {...});
+                out.append(("call", (kind or name).group(1), i + 1, comma))
             elif c == "{":
                 kept = re.search(r"\b(\w+)\s*=\s*\[[^\[\]]*\]\s*(?:\([^()]*\))?\s*(?:mutable\s*)?(?:->\s*[\w:]+\s*)?$", before)
                 function = None if kept else function_of(before)

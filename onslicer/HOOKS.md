@@ -9,7 +9,8 @@ onslicer/update/README.md.
 The single-instance check needs no change of its own: its name is a hash of the program's path, and its lock file is
 in the settings folder.
 
-What you hand to a function of the fork may run in a guard (onslicer/process/Guard.hpp). Open no window in it.
+What you hand to a function of the fork may run in a guard (onslicer/process/Guard.hpp). Open no window in it, and call no
+function of the app that may open one, such as load_project(), save_project() or Close(). No script checks this.
 
 | File | Function | Change | Why |
 |---|---|---|---|

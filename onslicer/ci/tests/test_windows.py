@@ -163,6 +163,8 @@ class Windows(unittest.TestCase):
             with self.subTest(good):
                 self.assertEqual(finds(good), [])
         for bad in ("window_loop([&] { progress->Update(5); save(); });", "window_loop([&] { return progress->Update(5) && save(); });", "window_loop([&] { save(); progress->Pulse(); });",
+                    "window_loop([&] { return !progress->Update(5) || stop(); });", "window_loop([&] { return a ? progress->Update(5) : save(); });",
+                    "window_loop([&] { progress->Update(5), save(); });",
                     "window_loop([&] { progress.emplace(new ProgressDialog(title, text)); save(); });", "window_loop([&] { save(); progress = std::make_unique<ProgressDialog>(title); });"):
             with self.subTest(bad):
                 self.assertEqual(finds(made + bad), [["a/New.cpp:2", "window_loop() may hold only one step of the progress window. Do the rest before or after it."]])
@@ -201,6 +203,9 @@ class Windows(unittest.TestCase):
         between = "void done()\n{\n    quit_for_update();\n}\n"
         self.assertIn("stands in handled:", finds(quits + between + "void run()\n{\n    handled([&] { done(); });\n}\n", name)[0][1])
         self.assertEqual(finds(quits + "void run()\n{\n    handled([&] { CallAfter([] { quit_for_update(); }); });\n}\n", name), [])
+        named = "void run()\n{\n    BackgroundUpdate work([&](const std::string &file) { quit_for_update(); });\n    work.start();\n}\n"
+        self.assertIn("stands in BackgroundUpdate:", finds(quits + named, name)[0][1])  # an object with a name
+        self.assertEqual(finds(quits + named.replace("BackgroundUpdate", "Other"), name), [])
         self.assertEqual(finds(quits + "void run()\n{\n    run();\n    quit_for_update();\n}\n", name), [])  # it calls itself
 
     def test_a_call_that_stands_in_a_guard_on_purpose(self):
