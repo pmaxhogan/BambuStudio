@@ -746,7 +746,7 @@ PartsReplaced::~PartsReplaced()
     });
     if (!known)
         guarded("the message about the links of replaced parts", [&] {
-            notify(m_plater, _u8L("The app could not check whether the replaced parts are still the ones of their links. Check them before you update linked parts."), true);
+            notify(m_plater, _u8L("The app could not check whether replaced parts are linked. Check linked parts before you update them."), true);
         });
     look_at_plates(m_plater);
 }
