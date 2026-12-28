@@ -381,20 +381,47 @@ TEST_CASE("What a project multiplies has limits", "[onslicer][safety]")
         CHECK_NOTHROW(Project(with(object(9001, part, 90), repeated(item(9001), 1000))));
         CHECK_THROWS_WITH(Project(with(object(9001, part, 101), repeated(item(9001), 1000))), Catch::Contains("the copies have too many parts") && Catch::Contains(root));
     }
+    // How many of `what` the project has already.
+    const auto others = [&project](const std::string &entry, const std::string &what) {
+        const std::string text = ZipReader(project).read(entry);
+        int               out  = 0;
+        for (size_t at = text.find(what); at != std::string::npos; at = text.find(what, at + 1))
+            ++out;
+        return out;
+    };
     SECTION("the objects")
     {
-        CHECK_THROWS_WITH(Project(with(repeated("<object id=\"9001\"/>", 10001), {})), Catch::Contains("too many objects") && Catch::Contains(root));
+        const int free = 10000 - others(root, "<object ");
+        REQUIRE(free < 10000);
+        CHECK_NOTHROW(Project(with(repeated("<object id=\"9001\"/>", free), {})));
+        CHECK_THROWS_WITH(Project(with(repeated("<object id=\"9001\"/>", free + 1), {})), Catch::Contains("too many objects (10001, the limit is 10000)") && Catch::Contains(root));
+    }
+    SECTION("the levels of components")
+    {
+        const auto chain = [&](int levels) {
+            std::string objects = object(9001, part, 1);
+            for (int i = 1; i < levels; ++i)
+                objects += object(9001 + i, "objectid=\"" + std::to_string(9000 + i) + "\"", 1);
+            return with(objects, item(9000 + levels));
+        };
+        CHECK(Project(chain(16)).objects().back().parts.size() == 1);
+        CHECK_THROWS_WITH(Project(chain(17)), Catch::Contains("the components are nested too deeply") && Catch::Contains(root));
     }
     SECTION("the rows of the settings")
     {
-        const auto [row, count, what] = GENERATE(table<std::string, int, std::string>({
-            { "<object id=\"9001\"/>", 10001, "too many objects" },
-            { "<object id=\"9001\"><part id=\"1\"/><part id=\"1\"/></object>", 5001, "too many parts" },
-            { "<plate><model_instance/><model_instance/></plate>", 5001, "too many copies" },
-            { "<assemble><metadata/><metadata/></assemble>", 50001, "too many rows" },
+        const auto [tag, before, after, most, what] = GENERATE(table<std::string, std::string, std::string, int, std::string>({
+            { "<object", "", "", 10000, "too many objects" },
+            { "<part", "<object id=\"9001\">", "</object>", 10000, "too many parts" },
+            { "<model_instance", "<plate>", "</plate>", 10000, "too many copies" },
+            { "<metadata", "<assemble>", "</assemble>", 100000, "too many rows of settings" },
         }));
         INFO(what);
-        CHECK_THROWS_WITH(Project(with({}, {}, repeated(row, count))), Catch::Contains(what) && Catch::Contains(config));
+        const int free = most - others(config, tag);
+        REQUIRE(free < most);
+        const std::string row = tag + " id=\"9001\"/>";
+        CHECK_NOTHROW(Project(with({}, {}, before + repeated(row, free) + after)));
+        CHECK_THROWS_WITH(Project(with({}, {}, before + repeated(row, free + 1) + after)),
+                          Catch::Contains(what + " (" + std::to_string(most + 1) + ", the limit is " + std::to_string(most) + ")") && Catch::Contains(config));
     }
     SECTION("the settings of a part that is used many times")
     {
@@ -404,10 +431,23 @@ TEST_CASE("What a project multiplies has limits", "[onslicer][safety]")
     }
     SECTION("the attributes of a component and of a copy")
     {
-        const std::string matrix = " transform=\"1 0 0 0 1 0 0 0 1 0 0 " + std::string(2000, '0') + "\"";
+        const auto turned = [](size_t length) {
+            const std::string start = "1 0 0 0 1 0 0 0 1 0 0 ";
+            return " transform=\"" + start + std::string(length - start.size(), '0') + "\"";
+        };
+        CHECK_NOTHROW(Project(with(object(9001, part + turned(1024), 1), item(9001, turned(1024)))));
+        const std::string matrix = turned(1025);
         CHECK_THROWS_WITH(Project(with(object(9001, part + matrix, 1), item(9001))), Catch::Contains("transform") && Catch::Contains("too long") && Catch::Contains(root));
         CHECK_THROWS_WITH(Project(with(object(9001, part, 1), item(9001, matrix))), Catch::Contains("transform") && Catch::Contains("too long") && Catch::Contains(root));
-        CHECK_THROWS_WITH(Project(with(object(9001, part + repeated(" a=\"\"", 1000), 1), item(9001))), Catch::Contains("a component is too long") && Catch::Contains(root));
+        const auto of_length = [&](size_t length) { // the whole tag
+            const std::string start = part + " a=\"";
+            return start + std::string(length - std::string("<component " + start + "\"/>").size(), 'x') + "\"";
+        };
+        CHECK_NOTHROW(Project(with(object(9001, of_length(4096), 1), item(9001))));
+        CHECK_THROWS_WITH(Project(with(object(9001, of_length(4097), 1), item(9001))), Catch::Contains("a component is too long (4097, the limit is 4096)") && Catch::Contains(root));
+        const auto path = [](size_t length) { return "p:path=\"/" + std::string(length - 6, 'x') + ".model\" objectid=\"1\""; };
+        CHECK_NOTHROW(Project(with(object(9001, path(1024), 1), item(9001))));
+        CHECK_THROWS_WITH(Project(with(object(9001, path(1025), 1), item(9001))), Catch::Contains("the path of a component is too long") && Catch::Contains(root));
     }
     SECTION("elements that are no components")
     {
