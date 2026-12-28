@@ -14,6 +14,7 @@
 #include "Save.hpp"
 #include "Verify.hpp"
 
+#include "libslic3r/onslicer/RecutLinks.hpp"  // MaxLinks
 #include "libslic3r/onslicer/RecutReload.hpp" // file_name_of()
 
 #include <algorithm>
@@ -152,16 +153,40 @@ struct MeshChange
     bool        changed() const { return write_mesh || write_center || shift != Vec3d::Zero(); }
 };
 
+static LinkData links_of(const ZipReader &project)
+{
+    const std::string text = read_data(project, LinkDataEntry); // its errors name the entry
+    try {
+        return LinkData(text);
+    } catch (const Error &e) {
+        throw Error(std::string("in the project, ") + e.what()); // and not in the file of the call
+    }
+}
+
+// The link data of the call, or else that of the project.
+static LinkData links_to_use(const ZipReader &project, const std::string &given)
+{
+    if (given.empty())
+        return links_of(project);
+    try {
+        return LinkData(given);
+    } catch (const TooManyLinks &) {
+        if (links_of(project).count() == int(Recut::MaxLinks))
+            throw Error("This project already has " + std::to_string(Recut::MaxLinks) + " links, and it cannot have more.");
+        throw;
+    }
+}
+
 class Updater
 {
 public:
     Updater(const std::string &path, const UpdateOptions &options)
         : m_path(path), m_options(options), m_policy(options.policy), m_hash(sha256(read_file(path))), m_project(path), m_findings(m_policy), m_record(read_cut_record(m_project)),
-          m_links(!options.extras.link_data.empty() ? options.extras.link_data : read_data(m_project.zip(), LinkDataEntry))
+          m_links(links_to_use(m_project.zip(), options.extras.link_data))
     {
         // The caller does not have to know where the project keeps its mesh files.
         if (!options.extras.link_data.empty()) {
-            const LinkData before(read_data(m_project.zip(), LinkDataEntry));
+            const LinkData before = links_of(m_project.zip());
             m_inherited = m_links.inherit_source_entries(before);
             m_inherited |= m_links.adopt_source_entries(before, m_project.zip().names());
             m_inherited |= m_links.inherit_binding(before);
@@ -1987,7 +2012,7 @@ private:
             if (n.is.undecided && m_called_links.count(n.is.link) && !is_updated(n.is.link))
                 not_updated.insert(m_links.id(n.is.link));
         if (from_caller && !not_updated.empty()) {
-            const LinkData before(read_data(m_project.zip(), LinkDataEntry));
+            const LinkData before = links_of(m_project.zip());
             for (const std::string &file : not_updated)
                 if (const int link = links.find_key(file); link >= 0 && (!m_left_files.count(file) || !is_updated(link))) {
                     links.restore(link, before);

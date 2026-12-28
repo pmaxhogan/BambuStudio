@@ -174,6 +174,70 @@ TEST_CASE("Link data that is refused", "[onslicer][links]")
     CHECK(LinkData(link_data({ make_link("l_a", "a.stl") })).find(part) == 0);
 }
 
+TEST_CASE("The number of links has a limit", "[onslicer][links]")
+{
+    const auto links = [](size_t count) {
+        std::vector<Json> out;
+        for (size_t i = 0; i < count; ++i)
+            out.push_back(Json{ { "id", "l_" + std::to_string(i) }, { "mesh_file", "part " + std::to_string(i) + ".stl" } });
+        return link_data(out);
+    };
+    const size_t      limit = Slic3r::Recut::MaxLinks;
+    const std::string full = links(limit), more = links(limit + 1), number = std::to_string(limit);
+    const std::string at_most = "a project can have " + number + " of them", too_many = "the link data has " + std::to_string(limit + 1) + " links, and " + at_most;
+    CHECK(LinkData(full).count() == int(limit));
+    CHECK_THROWS_WITH(LinkData(more), Catch::Equals(too_many));
+    CHECK(read_file(std::string(ONSLICER_SAMPLE_DIR) + "/../../../../onslicer/CLI.md").find("and " + number + " links;") != std::string::npos);
+
+    const Folder      folder;
+    const std::string sample = make_project(folder, "sample.3mf", { { "old", { { "old.stl", block({ 0, 0, 0 }, { 20, 30, 10 }) } }, { place({ 50, 50, 5 }) } } });
+    const auto        with   = [&](const std::string &name, const std::string &data) {
+        auto entries                            = contents(sample);
+        entries["Auxiliaries/Onshape/link.json"] = data;
+        const std::string path                  = folder.file(name);
+        write_zip(path, entries);
+        return path;
+    };
+    const auto refused = [](const std::string &project, const std::string &data) {
+        UpdateOptions options;
+        options.extras.link_data = data;
+        const std::string before = read_file(project);
+        std::string       error;
+        try {
+            update(project, options);
+        } catch (const Error &e) {
+            error = e.what();
+        }
+        CHECK((read_file(project) == before)); // not printed
+        return error;
+    };
+
+    // All that are allowed.
+    const std::string project = with("full.3mf", full);
+    UpdateOptions     options;
+    options.extras.link_data = full;
+    options.dry_run          = true;
+    CHECK_NOTHROW(update(project, options));
+
+    // One more.
+    CHECK(refused(project, more) == "This project already has " + number + " links, and it cannot have more.");
+    CHECK(refused(sample, more) == too_many);
+    CreateOptions made;
+    made.template_project = sample;
+    made.parts            = { { folder.stl("part.stl", bracket()), 1 } };
+    made.extras.link_data = more;
+    CHECK_THROWS_WITH(create(folder.file("new.3mf"), made), Catch::Equals(too_many));
+    CHECK_FALSE(boost::filesystem::exists(folder.file("new.3mf")));
+
+    // A project that has too many can be shown, but not updated.
+    const std::string broken = with("broken.3mf", more);
+    const Json        shown  = inspect(broken, {});
+    CHECK(shown["objects"].size() == 1);
+    CHECK((shown["link_data"] == Json(too_many)));
+    CHECK(refused(broken, {}) == "in the project, " + too_many);
+    CHECK(refused(broken, full) == "in the project, " + too_many); // not in the file of the call
+}
+
 TEST_CASE("The name of a source file is not a link", "[onslicer][links]")
 {
     const Folder      folder;

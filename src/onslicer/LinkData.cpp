@@ -4,6 +4,8 @@
 #include "Files.hpp"
 #include "Project.hpp"
 
+#include "libslic3r/onslicer/RecutLinks.hpp" // MaxLinks
+
 #include <algorithm>
 #include <boost/algorithm/string/case_conv.hpp>
 #include <boost/algorithm/string/predicate.hpp>
@@ -62,6 +64,8 @@ LinkData::LinkData(const std::string &text)
         return;
     if (!m_data["links"].is_array())
         throw Error("the links in the link data are not a list");
+    if (const size_t count = m_data["links"].size(); count > Recut::MaxLinks)
+        throw TooManyLinks("the link data has " + std::to_string(count) + " links, and a project can have " + std::to_string(Recut::MaxLinks) + " of them");
     std::set<std::string> ids, files;
     for (const Json &l : m_data["links"]) {
         const std::string id = text_at(l, "id");

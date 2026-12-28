@@ -142,6 +142,8 @@ Json inspect(const std::string &path, const InspectOptions &options)
     LinkData links;
     try {
         links = LinkData(link_text);
+    } catch (const TooManyLinks &e) {
+        out["link_data"] = e.what();
     } catch (const Error &) {
     }
     const std::vector<SameName> same_names = leave_out_others(project, links, options.mesh_tolerance);

@@ -366,8 +366,8 @@ removed data is read, so `strip` also helps with a project whose link data is da
 - `schema`: "onslicer.inspect/1"; `path`; `sha256`; `open` with `open` and `pids[]`; `metadata`
 - `presets`: `printer_settings_id`, `printer_model`, `print_settings_id`, `filament_settings_id[]`, `version`; each only when
   the project has it
-- `link_data`: link.json parsed and printed again, or null. A string when it is no JSON, or when it is too long to be read, and
-  then the string says so; `auxiliaries[]` with `name` and `size`; `has_gcode`
+- `link_data`: link.json parsed and printed again, or null. A string when it is no JSON, too long,
+  or has too many links, and then the string says so; `auxiliaries[]` with `name` and `size`; `has_gcode`
 - `plates[]`: `index`, `name`, `instances[]`; `cut_record`: null, or `readable` and `files[]`
 - `objects[]`: `id`, `position`, `name`, `cut`, `connectors[]`, `settings`, `instances[]`, `parts[]`
 - `objects[].parts[]`: `index`, `id`, `type`, `name`, `guid`, `mesh`, `paint`, `source`, `settings`, `transform`, `world[]`
@@ -456,11 +456,12 @@ The size, the turn and the mirroring that a copy got on the plate do not count. 
   names the entry, and nothing is written. This holds for `update`, `strip` and `create` (the template); `inspect` does it for
   the number of entries, the models and what else it cannot work without (`model_settings.config`, `cut_information.xml`, the
   `.rels`). It shows the project otherwise: without `presets` when `project_settings.config` is too long or nested too deeply, but it
-  does not say why, and with a message in `link_data` when link.json is too long.
+  does not say why, and with a message in `link_data` when link.json is too long or has too many links.
   - XML and JSON can have 64 levels. This counts for the entries below `Metadata/`, the models with their meshes, and the `.rels`.
   - An entry below `Metadata/` and a `.rels` can have 16 MB, all of them together 64 MB, and there can be 1000 of them. Pictures
     and G-code do not count. The archive can have 10000 entries of any kind. What is below `Auxiliaries/` does not count
-    either, but link.json can have 16 MB, too.
+    either, but link.json can have 16 MB, too, and 10000 links; `strip` does not read it, and neither does
+    `create` in the template.
   - A model can have 2 GB, and all models together 4 GB. In each model that is used, 16 MB and 1000000 elements can be
     outside of the meshes. The path of a component has to end in `.model`.
   - XML has to start with `<`, after spaces or one UTF-8 mark. In front of the first element and behind it there can only be
