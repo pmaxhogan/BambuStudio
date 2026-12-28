@@ -355,3 +355,29 @@ TEST_CASE("The text beside the app goes when an app from that place says that it
     CHECK(tell_helper(app, 7)); // also when the app quits before its first check
     CHECK_FALSE(fs::exists(note));
 }
+
+TEST_CASE("After a No the question about the way back comes only after two more early ends", "[update][prepare][sessions]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", state = state_folder(app);
+    std::string    error;
+    REQUIRE(prepare_state_folder(state, error));
+    write_file(state / "new" / "App" / "who", "the version before");
+    REQUIRE(remember_previous(app, 10));
+    for (int i = 0; i < 4; ++i) session_started(app, 11); // the question did not come, for example because of another window
+    CHECK(session_started(app, 11) == 10);
+    session_ended(app, 11); // No
+    session_ended(app, 11);
+    SECTION("this session ends in good order")
+    {
+        session_ended(app, 11);
+        CHECK(session_started(app, 11) == 0);
+        CHECK(session_started(app, 11) == 0);
+        CHECK(session_started(app, 11) == 10);
+    }
+    SECTION("this session ends early, too")
+    {
+        CHECK(session_started(app, 11) == 0);
+        CHECK(session_started(app, 11) == 10);
+    }
+}

@@ -65,7 +65,7 @@ int session_started(const fs::path &installed, int own_build)
     std::optional<Previous> previous = read_previous(installed, own_build);
     if (!previous) return 0;
     const bool offer = previous->ended_early >= 2 && plan_to_go_back(installed, own_build);
-    ++previous->ended_early; // until it lasts, or ends in good order
+    if (previous->ended_early < 3) ++previous->ended_early; // until it lasts, or ends in good order. Not more: a No takes two away.
     write_previous(installed, *previous);
     return offer ? previous->build : 0;
 }
