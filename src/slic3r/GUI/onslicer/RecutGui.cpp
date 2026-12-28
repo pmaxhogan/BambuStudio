@@ -787,17 +787,22 @@ PartsReplaced::~PartsReplaced()
     guarded("the look for replaced parts", [&] { replaced = !m_parts || m_parts->replaced(model); });
     if (!replaced)
         return;
-    bool known = false;
+    bool known = false, kept = true;
     guarded("the look at the links of replaced parts", [&] {
         std::string links, error;
         if (!m_linked || !Recut::read_links(model, links, error))
             return;
-        if (m_linked->carry(model, links, &known))
+        if (m_linked->carry(model, links, &kept))
             store_links(m_plater, links);
+        known = true;
     });
     if (!known)
         guarded("the message about the links of replaced parts", [&] {
             notify(m_plater, _u8L("The app could not check whether replaced parts are linked. Check linked parts before you update them."), true);
+        });
+    else if (!kept)
+        guarded("the message about the links of replaced parts", [&] {
+            notify(m_plater, _u8L("The project could not store that a replaced part is not the linked one, because its link data would get too large. Check linked parts before you update them."), true);
         });
     look_at_plates(m_plater);
 }
