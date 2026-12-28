@@ -120,7 +120,7 @@ class Case(unittest.TestCase):
                 "CFBundleExecutable": name}
         with zipfile.ZipFile(base + "macos-arm64.zip", "w") as package:
             package.writestr("Onslicer.app/Contents/Info.plist", plistlib.dumps(info))
-            package.writestr("Onslicer.app/Contents/Helpers/onslicer-updater", updater)
+            package.writestr("Onslicer.app/Contents/MacOS/onslicer-updater", updater)
             package.writestr("Onslicer.app/Contents/Resources/images/a.svg", "<svg/>")
         with zipfile.ZipFile(base + "windows-x64.zip", "w") as package:
             package.writestr("Onslicer/onslicer.exe", b"".join(
@@ -170,11 +170,12 @@ class UpdaterLine(unittest.TestCase):
 
     LIMIT = 64 << 20
 
-    def check(self, data, version=OLD, number="5"):
+    def check(self, data, version=OLD, number="5", names=("Onslicer.app/Contents/MacOS/onslicer-updater",)):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "onslicer-macos-arm64.zip")
             with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as package:
-                package.writestr("Onslicer.app/Contents/MacOS/onslicer-updater", data)
+                for name in names:
+                    package.writestr(name, data)
             run = subprocess.run([sys.executable, os.path.join(CI, "check-package.py"), "build", version, number, path],
                                  capture_output=True, text=True)
         self.output = run.stdout + run.stderr
@@ -208,9 +209,29 @@ class UpdaterLine(unittest.TestCase):
                 self.assertEqual(self.check(data), 1, self.output)
                 self.assertIn(f"is not {OLD} build 5", self.output)
 
+    def test_the_place_where_an_installed_app_looks(self):
+        mac, windows = "Onslicer.app/Contents/MacOS/onslicer-updater", "Onslicer/onslicer-updater.exe"
+        for name in mac, windows:
+            with self.subTest(name):
+                self.assertEqual(self.check(self.line(), names=[name]), 0, self.output)
+        for name in ("Onslicer.app/Contents/Helpers/onslicer-updater", "Onslicer.app/onslicer-updater", "Onslicer/onslicer-updater",
+                     "Onslicer/bin/onslicer-updater.exe", "more/" + mac, "more/" + windows, mac + ".exe", "onslicer-updater.exe"):
+            with self.subTest(name):
+                self.assertEqual(self.check(self.line(), names=[name]), 1, self.output)
+        self.assertEqual(self.check(self.line(), names=[mac, "Onslicer.app/Contents/Helpers/onslicer-updater"]), 1, self.output)
+
+    def test_the_same_text_of_the_number(self):
+        self.assertEqual(self.check(self.line("005")), 1, self.output)
+        self.assertEqual(self.check(self.line() + b"\0" + self.line("005")), 1, self.output)
+
+    def test_two_numbers_in_one_line(self):
+        self.assertEqual(self.check(self.line("2 build 5")), 1, self.output)
+        self.assertEqual(self.check(self.line("2 build 5"), version=f"{OLD} build 2"), 1, self.output)
+
     def test_a_second_line(self):
         self.assertEqual(self.check(self.line() + b"\0" + self.line("6")), 1, self.output)
         self.assertEqual(self.check(self.line("6") + b"\0" + self.line()), 1, self.output)
+        self.assertEqual(self.check(self.line() + b"\0" + self.line(version=NEW)), 1, self.output)
         # Not read as a line with a number.
         self.assertEqual(self.check(self.line() + b"\0" + self.line("6", end="\0") + b"onslicer-updater \0usage\n"), 0, self.output)
 

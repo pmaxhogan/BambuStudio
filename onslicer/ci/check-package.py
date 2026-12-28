@@ -25,6 +25,8 @@ import pictures
 NAME = "Onslicer"
 BUNDLE_ID = "dev.maxhogan.onslicer"
 WINDOWS_EXE = "onslicer.exe"
+# Where an installed app looks for the updater of a new version, and up to which size it reads its build.
+UPDATER = re.compile(r"[^/]+\.app/Contents/MacOS/onslicer-updater|[^/]+/onslicer-updater\.exe")
 UPDATER_LIMIT = 64 << 20
 
 # Accounts of GitHub's runners, and what build-mac.sh writes over the real one.
@@ -169,13 +171,14 @@ def check_openssl(zips):
 
 
 def updater_lines(data):
-    """The versions and builds that an installed app reads in the file of an updater: "onslicer-updater <version> build
-    <number>" and the end of the line. After the name the line is shorter than 100 characters, and the number has at most
-    9 digits. The rule is the one of onslicer/update: a package that passes here must not be refused there."""
+    """The versions and builds, as bytes, that an installed app reads in the file of an updater: "onslicer-updater
+    <version> build <number>" and the end of the line. After the name the line is shorter than 100 characters, and the
+    number has at most 9 digits. The rule is the one of onslicer/update: a package that passes here must not be refused
+    there."""
     for match in re.finditer(rb"onslicer-updater (?=([^\n]{0,99})\n)", data):
         version, _, number = match.group(1).partition(b" build ")
         if re.fullmatch(rb"[0-9]{1,9}", number):
-            yield version, int(number)
+            yield version, number
 
 
 def check_build(version, number, zips):
@@ -185,9 +188,11 @@ def check_build(version, number, zips):
             helpers = [name for name in package.namelist() if re.search(r"/onslicer-updater(\.exe)?$", name)]
             if len(helpers) != 1:
                 problems.append(f"{path}: {len(helpers)} times onslicer-updater, not once")
+            elif not UPDATER.fullmatch(helpers[0]):
+                problems.append(f"{helpers[0]} is not where an installed app looks for it")
             elif package.getinfo(helpers[0]).file_size > UPDATER_LIMIT:
                 problems.append(f"{helpers[0]} is larger than {UPDATER_LIMIT >> 20} MB. An installed app does not read its build then")
-            elif set(updater_lines(read(package, helpers[0], problems) or b"")) != {(version.encode(), int(number))}:
+            elif set(updater_lines(read(package, helpers[0], problems) or b"")) != {(version.encode(), number.encode())}:
                 problems.append(f"{helpers[0]} is not {version} build {number}, or does not say it in one whole line")
     return problems
 
