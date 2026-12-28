@@ -269,6 +269,27 @@ TEST_CASE("A choice about sharing that cannot be read has a reason of its own", 
     CHECK(sharing_problem().kind == SharingProblem::None);
 }
 
+TEST_CASE("Both readers of settings.json take the same files", "[settings]")
+{
+    TempRoot                             root;
+    const SettingsFolders                folders = folders_in(root);
+    const Slic3r::Onslicer::ForkSettings settings(folders.own);
+    const std::string                    whole = "{\"settings\": {\"share_with_stock\": false}}";
+    // Not read: the default, here to share. Read: the choice in the file.
+    const auto check = [&](const std::string &text, bool is_read) {
+        INFO(text.substr(0, 80));
+        write(settings.file(), text);
+        CHECK((chosen_settings_mode(folders.own, SettingsMode::Shared) == SettingsMode::Own) == is_read);
+        CHECK(settings.flag(share_setting_section(), share_setting_key(), true) == !is_read);
+    };
+    check(whole, true);
+    check(whole + "\r\n\n", true);
+    check(whole + "\n# MD5 checksum 0\n", false); // only the settings of the app have such a line
+    check(whole + " }", false);
+    check(whole + whole, false);
+    check("[" + whole + "]", false);
+}
+
 TEST_CASE("Sharing with an own folder that cannot be made", "[settings]")
 {
     TempRoot              root;
@@ -521,6 +542,11 @@ TEST_CASE("Settings files", "[settings]")
         CHECK_FALSE(fs::exists(folders.own / "BambuStudio.conf"));
         CHECK(stock_preset_folder(folders.stock).empty());
         write(folders.own / "onslicer" / "settings.json", "{\"settings\": {\"share_with_stock\": true, \"new\": " + deep_list() + "}}");
+        CHECK(chosen_settings_mode(folders.own, SettingsMode::Own) == SettingsMode::Own);
+    }
+    SECTION("and one that is too long")
+    {
+        write(folders.own / "onslicer" / "settings.json", "{\"settings\": {\"share_with_stock\": true}}" + std::string(16 * 1024 * 1024, ' '));
         CHECK(chosen_settings_mode(folders.own, SettingsMode::Own) == SettingsMode::Own);
     }
     SECTION("a broken own file is left for the app to report")

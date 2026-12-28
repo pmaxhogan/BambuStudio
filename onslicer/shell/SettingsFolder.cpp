@@ -246,19 +246,23 @@ void import_settings(json &own, const json &stock, std::map<std::string, std::st
         own["app"]["sync_user_preset"] = false;
 }
 
-static bool read_json(const fs::path &file, json &out)
+// Upstream's Windows build writes a line with a checksum after the JSON of its settings.
+enum class AfterJson { Nothing, Checksum };
+
+static bool read_json(const fs::path &file, json &out, AfterJson after)
 {
+    boost::system::error_code ec;
+    if (const auto size = fs::file_size(file, ec); ec || size > Slic3r::Recut::MaxJsonBytes)
+        return false;
     boost::nowide::ifstream in(file.string(), std::ios::binary);
     if (!in.is_open())
         return false;
     std::stringstream text;
     text << in.rdbuf();
-    const std::string all = text.str();
-    // The Windows build writes a checksum line after the JSON.
-    const size_t end = all.find_last_of('}');
-    if (end == std::string::npos)
-        return false;
-    out = Slic3r::Recut::parse_json(all.substr(0, end + 1));
+    std::string all = text.str();
+    if (after == AfterJson::Checksum)
+        all.resize(all.find_last_of('}') + 1); // empty when there is none
+    out = Slic3r::Recut::parse_json(all);
     return out.is_object();
 }
 
@@ -271,13 +275,13 @@ bool import_settings_file(const SettingsFolders &folders)
     const fs::path            seen_file = folders.own / "onslicer" / "stock-settings-seen.json";
 
     json stock, own = json::object(), seen_json;
-    if (!read_json(folders.stock / CONF_NAME, stock))
+    if (!read_json(folders.stock / CONF_NAME, stock, AfterJson::Checksum))
         return false;
-    if (fs::exists(own_file, ec) && !read_json(own_file, own))
+    if (fs::exists(own_file, ec) && !read_json(own_file, own, AfterJson::Checksum))
         return false;
 
     std::map<std::string, std::string> seen;
-    if (!read_json(seen_file, seen_json) && fs::exists(seen_file, ec)) {
+    if (!read_json(seen_file, seen_json, AfterJson::Nothing) && fs::exists(seen_file, ec)) {
         // It is not known which settings are new, and the fork's own values must not be lost. So nothing is taken over, and
         // the next start compares with the settings of today. What was changed in the stock app before is never taken over.
         json not_used = own;
@@ -301,7 +305,7 @@ bool import_settings_file(const SettingsFolders &folders)
 std::string stock_preset_folder(const fs::path &stock)
 {
     json conf;
-    if (!read_json(stock / CONF_NAME, conf) || !conf.contains("app") || !conf["app"].is_object())
+    if (!read_json(stock / CONF_NAME, conf, AfterJson::Checksum) || !conf.contains("app") || !conf["app"].is_object())
         return {};
     std::string name = conf["app"].value("preset_folder", json("")).is_string() ? conf["app"].value("preset_folder", std::string()) : std::string();
     if (name.empty())
@@ -323,7 +327,7 @@ const char *share_setting_key() { return SHARE_KEY; }
 SettingsMode chosen_settings_mode(const fs::path &own, SettingsMode default_mode)
 {
     json all;
-    if (!read_json(own / "onslicer" / "settings.json", all) || !all.contains(SETTINGS_SECTION) || !all[SETTINGS_SECTION].is_object())
+    if (!read_json(own / "onslicer" / "settings.json", all, AfterJson::Nothing) || !all.contains(SETTINGS_SECTION) || !all[SETTINGS_SECTION].is_object())
         return default_mode;
     const json value = all[SETTINGS_SECTION].value(SHARE_KEY, json());
     return !value.is_boolean() ? default_mode : value.get<bool>() ? SettingsMode::Shared : SettingsMode::Own;
@@ -335,7 +339,7 @@ static bool choice_is_unknown(const fs::path &own)
     const fs::path            file = own / "onslicer" / "settings.json";
     boost::system::error_code ec;
     json                      all;
-    return fs::exists(file, ec) && !read_json(file, all);
+    return fs::exists(file, ec) && !read_json(file, all, AfterJson::Nothing);
 }
 
 static SharingProblem s_problem;
