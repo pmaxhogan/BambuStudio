@@ -455,8 +455,38 @@ TEST_CASE("A recorded piece that was changed in the program is not recorded when
     int         op  = -1;
     REQUIRE(p.project.cut(object, call, op).size() == 2);
     CHECK_FALSE(p.project.recorded.can_refresh);
-    INFO("message: " << CR::not_recorded(*keep.objects.front(), { p.project.recorded }));
-    CHECK_FALSE(CR::not_recorded(*keep.objects.front(), { p.project.recorded }).empty());
+    const std::string why = "These pieces are not recorded, because the part was changed after it was cut or split.";
+    CHECK(CR::not_recorded(*keep.objects.front(), { p.project.recorded }) == why);
+    // The same in a split.
+    CR::Recipe next = p.project.recipe;
+    const auto split = CR::record_split(next, *keep.objects.front()->volumes.front(), { keep.objects.front()->volumes.front() }, p.project.files);
+    CHECK(CR::not_recorded({ keep.objects.front()->volumes.front() }, { split }) == why);
+    // What "Reload from disk" does with them later. So the text says no more than that they are not recorded.
+    {
+        std::vector<ModelVolume *> edited;
+        for (ModelObject *o : p.project.model.objects)
+            if (o->name.find("a.stl_A") == 0)
+                edited.push_back(o->volumes.front());
+        REQUIRE(edited.size() == 2);
+        CR::keep_origin(*keep.objects.front(), edited);
+        for (const ModelVolume *e : edited) { // nothing to reload
+            CHECK_FALSE(CR::lacks_file(*e));
+            CHECK(CR::find_pieces(p.project.recipe.journal, { e }).volumes.empty());
+        }
+        for (ModelVolume *e : edited) // as the reader of project files does for a part without a name
+            e->source.input_file = "/somewhere/project.3mf";
+        size_t found = 0;
+        for (const ModelVolume *e : edited) { // the file is asked for, and one of the two is found in it
+            CR::Recipe copy = p.project.recipe;
+            CHECK(CR::lacks_file(*e));
+            const CR::OldPieces old = CR::adopt_old_pieces(p.project.model, copy, { e }, "/somewhere/a.stl", p.mesh['1']);
+            CHECK(old.missing.size() == 1);
+            found += old.found.size();
+        }
+        CHECK(found == 1);
+        for (ModelVolume *e : edited)
+            e->source.input_file.clear();
+    }
     // An update leaves its two pieces as they are.
     const auto pieces = [&p] {
         std::map<std::string, double> out;

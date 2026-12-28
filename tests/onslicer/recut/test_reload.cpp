@@ -305,7 +305,7 @@ TEST_CASE("A cut that is not recorded says so, and why", "[reload][text]")
     SECTION("from a project")
     {
         volume.source.input_file = "/a/old.3mf";
-        expected                 = "These pieces are not recorded, as the project does not know which file the part comes from. \"Reload from disk\" will ask for that file.";
+        expected                 = "These pieces are not recorded, because the project does not know which file the part comes from. \"Reload from disk\" will ask for that file.";
     }
     SECTION("inches")
     {
@@ -570,7 +570,7 @@ TEST_CASE("Pieces without a record can be found in the file that the part had", 
         const ModelObject &piece = *second.add_object(*pieces[0]->get_object());
         app.cut(pieces[0]->get_object(), 1.);
         CHECK(app.recorded.op == -1);
-        CHECK(CR::not_recorded(piece, { app.recorded }) == "These pieces are not recorded, as the project does not know which file the part comes from. \"Reload from disk\" will ask for that file.");
+        CHECK(CR::not_recorded(piece, { app.recorded }) == "These pieces are not recorded, because the project does not know which file the part comes from. \"Reload from disk\" will ask for that file.");
     }
     SECTION("made in the program")
     {

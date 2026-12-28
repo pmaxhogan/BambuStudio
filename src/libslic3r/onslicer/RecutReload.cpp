@@ -227,8 +227,10 @@ std::string not_recorded(const std::vector<const ModelVolume *> &from, const std
                 continue;
             if (any(is_converted))
                 return cannot_reload("the part was converted from another unit.");
-            return "These pieces are not recorded, as the project does not know which file the part comes from. \"Reload from disk\" will ask for that file.";
+            return "These pieces are not recorded, because the project does not know which file the part comes from. \"Reload from disk\" will ask for that file.";
         }
+        if (std::count(r.reasons.begin(), r.reasons.end(), Reason::PieceEdited) != 0)
+            return "These pieces are not recorded, because the part was changed after it was cut or split.";
         for (Reason reason : r.reasons)
             if (default_level(reason) == Level::Refuse) {
                 Finding f;
