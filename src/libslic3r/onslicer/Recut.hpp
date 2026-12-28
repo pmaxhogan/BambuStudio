@@ -509,6 +509,9 @@ struct SolidPlan
     Vec3d                size_old { Vec3d::Zero() }, size_new { Vec3d::Zero() }; // zero when the old solid is missing
     std::optional<Vec3d> moved;                                 // set when the part moved in its file
     Vec3d                follow { Vec3d::Zero() };
+    // The project has this version already, and at least one piece shows it. Only the older pieces are brought to it, without
+    // a question and without a new version.
+    bool                 catch_up { false };
 };
 // A connector volume that a refresh removes. All volumes of a connector go together, in every copy of both
 // pieces. The dowels that are objects of their own stay.

@@ -198,3 +198,177 @@ TEST_CASE("The bodies of a piece that was split without a record are not copies 
     CHECK(volume_of(*object, 0) == Approx(before[0]));
     CHECK(volume_of(*object, 1) == Approx(before[1]));
 }
+
+// ---- The same file again, after an update that a copy did not follow ----------------------------
+
+namespace {
+// What the program or its tool does when somebody says that a part is a copy of a piece.
+void say_copy(Project &project, const ModelVolume &copy, int op, int output) { project.recipe.journal.ops[op].outputs[output].copies.push_back(copy.part_guid()); }
+size_t versions(const Project &project) { return project.recipe.journal.solids.front().versions.size(); }
+CR::Options follow() { CR::Options out; out.moved_part = CR::MovedPart::FollowPart; return out; }
+}
+
+TEST_CASE("A copy gets the version that the project has, without a question and without a new version", "[recut][plan][copies][catch_up]")
+{
+    Halves             h(block(), 25.);
+    ModelObject *      copy  = copy_of(h.project.model, *h.pieces[0], false);
+    const std::string  id    = copy->volumes[0]->part_guid();
+    const auto         fresh = moved(block(40., 21.), Vec3d(12., 0., 0.)); // that the part moved was a question
+    CR::RefreshPlan    first = h.plan(fresh);
+    REQUIRE(first.has(Reason::PartMoved));
+    REQUIRE(first.level == Level::Ask);
+    first = CR::plan_refresh(h.project.model, h.project.recipe, { { "part#0.stl", fresh } }, follow());
+    REQUIRE(first.pieces.size() == 2);
+    REQUIRE(first.left.size() == 1);
+    CHECK(first.left[0].volume_id == copy->volumes[0]->id());
+    REQUIRE(CR::apply_refresh(h.project.model, h.project.recipe, first, follow()).ok);
+    REQUIRE(versions(h.project) == 2);
+    const double      piece  = volume_of(*h.pieces[0]);
+    const std::string record = CR::to_json(h.project.recipe.journal);
+    REQUIRE(volume_of(*copy) < piece - 1.);
+
+    say_copy(h.project, *copy->volumes[0], first.left[0].op, first.left[0].output);
+    const std::string     said = CR::to_json(h.project.recipe.journal);
+    const CR::RefreshPlan plan = h.plan(fresh);
+    INFO(CR::report(plan, h.project.recipe));
+    CHECK(plan.level < Level::Ask);
+    CHECK_FALSE(plan.has(Reason::PartMoved));
+    REQUIRE(plan.pieces.size() == 1);
+    CHECK(plan.pieces[0].volume_id == copy->volumes[0]->id());
+    CHECK(plan.left.empty());
+    REQUIRE(h.apply(plan));
+    CHECK(volume_of(*copy) == Approx(piece));
+    CHECK(copy->volumes[0]->part_guid() == id);
+    CHECK(CR::to_json(h.project.recipe.journal) == said); // no version, no other shape of the piece
+    CHECK(said != record);
+    CHECK(h.plan(fresh).has(Reason::Unchanged));
+    // The next file is for all three.
+    const CR::RefreshPlan next = h.plan(moved(block(40., 22.), Vec3d(12., 0., 0.)));
+    CHECK(next.pieces.size() == 3);
+}
+
+TEST_CASE("When all pieces are old, the same file is asked about again", "[recut][plan][copies][catch_up]")
+{
+    const bool grew = GENERATE(false, true); // then one half has the same shape in both versions
+    Halves     h(plate(60.), 20.);
+    const auto fresh = grew ? plate(66.) : moved(plate(60., 42.), Vec3d(12., 0., 0.));
+    std::vector<TriangleMesh> old;
+    std::vector<Vec3d>        at;
+    for (const ModelObject *o : h.pieces) {
+        old.push_back(o->volumes[0]->mesh());
+        at.push_back(o->volumes[0]->source.mesh_offset);
+    }
+    const CR::RefreshPlan first = h.plan(fresh);
+    REQUIRE(CR::apply_refresh(h.project.model, h.project.recipe, CR::plan_refresh(h.project.model, h.project.recipe, { { "part#0.stl", fresh } }, follow()), follow()).ok);
+    REQUIRE(versions(h.project) == 2);
+    // A program that knows no record undid it.
+    for (size_t i = 0; i < 2; ++i) {
+        h.pieces[i]->volumes[0]->set_mesh(old[i]);
+        h.pieces[i]->volumes[0]->source.mesh_offset = at[i];
+    }
+    const CR::RefreshPlan again = h.plan(fresh);
+    INFO("grew " << grew << ": " << CR::report(again, h.project.recipe));
+    CHECK(again.level == first.level);
+    CHECK(again.has(Reason::PartMoved) == first.has(Reason::PartMoved));
+    CHECK(again.pieces.size() == 2);
+}
+
+TEST_CASE("A copy that comes later loses the connector that no longer fits, and the plan says so", "[recut][plan][copies][catch_up][drop]")
+{
+    Project      project;
+    ModelObject *object = project.import("part", { plate(60.) });
+    CR::CutCall  call;
+    call.C          = plane_at(Vec3d(30., 20., 10.), rotation_to(Vec3d::UnitX()));
+    call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower | Attr::CreateDowels;
+    call.connectors = { connector(CutConnectorType::Plug, Vec3d(30., 10., 10.), 3., 6., 0.1), connector(CutConnectorType::Plug, Vec3d(30., 34., 10.), 3., 6., 0.1) };
+    CR::add_connector_volumes(*object, call.connectors, call.C);
+    int  op   = -1;
+    auto live = project.cut(object, call, op);
+    REQUIRE(project.recorded.can_refresh);
+    ModelObject *copy = project.model.add_object(*live[0]);
+    for (ModelVolume *v : copy->volumes)
+        v->ensure_part_guid(true);
+    const size_t          parts = copy->volumes.size();
+    const CR::SourceFiles files { { "part#0.stl", plate(60., 30.) } };
+    const CR::RefreshPlan first = CR::plan_refresh(project.model, project.recipe, files);
+    REQUIRE(first.left.size() == 1);
+    REQUIRE(CR::apply_refresh(project.model, project.recipe, first).ok);
+    REQUIRE(copy->volumes.size() == parts);
+    REQUIRE(live[0]->volumes.size() == parts - 1);
+    for (const ModelVolume *v : copy->volumes)
+        if (CR::is_solid(*v))
+            say_copy(project, *v, first.left[0].op, first.left[0].output);
+    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, files);
+    INFO(CR::report(plan, project.recipe));
+    CHECK(plan.has(Reason::ConnectorSticksOut));
+    CHECK(plan.dropped.size() == 1);
+    REQUIRE(CR::apply_refresh(project.model, project.recipe, plan).ok);
+    CHECK(copy->volumes.size() == parts - 1);
+    CHECK(live[0]->volumes.size() == parts - 1);
+    CHECK(volume_of(*copy) == Approx(volume_of(*live[0])));
+}
+
+TEST_CASE("A copy of a split part moves on the plate as the part did", "[recut][plan][split][copies][catch_up]")
+{
+    const bool   alone = GENERATE(false, true); // each body in an object of its own
+    const auto   pair  = [](double by) { return together(plate(20.), moved(block(40., 20. + by), Vec3d(60. + 5. * by, 0., 0.))); };
+    Project      project;
+    ModelObject *object = project.import("part", { pair(0.) });
+    auto         parts  = project.split(object);
+    REQUIRE(parts.size() == 2);
+    if (alone) {
+        std::vector<ModelObject *> made = project.split_to_objects(object);
+        REQUIRE(made.size() == 2);
+        parts  = { made[0]->volumes[0], made[1]->volumes[0] };
+        object = made[parts[0]->mesh().bounding_box().size().x() > 30. ? 0 : 1];
+    }
+    ModelObject *copy  = copy_of(project.model, *object, false, Vec3d::Zero());
+    const auto   place = [](const ModelObject &o) {
+        std::vector<Vec3d> out;
+        for (const ModelVolume *v : o.volumes)
+            out.push_back(o.instances.front()->get_matrix() * v->get_matrix() * v->mesh().bounding_box().center());
+        return out;
+    };
+    const CR::SourceFiles files { { "part#0.stl", pair(1.) } };
+    CR::RefreshPlan       plan = CR::plan_refresh(project.model, project.recipe, files, follow());
+    REQUIRE(plan.can_apply());
+    REQUIRE(CR::apply_refresh(project.model, project.recipe, plan, follow()).ok);
+    for (size_t i = 0; i < object->volumes.size(); ++i) {
+        const CR::Match m = CR::match_of(project.recipe.journal, *object->volumes[i]);
+        REQUIRE(m.found());
+        say_copy(project, *copy->volumes[i], m.op, m.output);
+    }
+    const size_t before = versions(project);
+    plan                = CR::plan_refresh(project.model, project.recipe, files);
+    INFO("alone " << alone << ": " << CR::report(plan, project.recipe));
+    CHECK(plan.level < Level::Ask);
+    CHECK(plan.pieces.size() == 1);
+    CHECK(CR::apply_refresh(project.model, project.recipe, plan).ok);
+    CHECK(versions(project) == before);
+    const auto a = place(*object), b = place(*copy);
+    for (size_t i = 0; i < a.size(); ++i)
+        CHECK((a[i] - b[i]).norm() < 1e-3);
+}
+
+TEST_CASE("Copies that nobody noted are named also when no piece is left", "[recut][links][copies]")
+{
+    Parts        p({ "1" }, false);
+    const auto   halves = cut(p, p.object_of('1'));
+    ModelObject *copy   = copy_of(p.project.model, *halves.front(), false);
+    copy->name = copy->volumes.front()->name = "the lid";
+    // Somebody still has an id that the project knows, or the shape alone would count.
+    p.mesh['2'] = plate(21.);
+    p.add('2');
+    for (ModelObject *o : halves)
+        p.project.model.delete_object(o);
+    const CR::RefreshPlan plan = CR::plan_refresh(p.project.model, p.project.recipe, { { "a.stl", block(38., 22.) } });
+    CHECK(plan.pieces.empty());
+    CHECK(plan.without_piece.size() == 1);
+    REQUIRE(plan.left.size() == 1);
+    CHECK(plan.left[0].output == 0);
+    CHECK(plan.left[0].solid == 0);
+    const CR::LinkResult r = p.update('1', block(38., 22.));
+    INFO(r.message);
+    CHECK(r.status == LinkStatus::NotFound);
+    CHECK(r.message.find("the lid") != std::string::npos);
+}

@@ -1394,8 +1394,21 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
                                                 ", choose \"Reload from disk\", and pick the file as it was when the part was split. Then update it again.",
                        SplitNotRecorded);
         }
-    if (found.volumes.empty())
-        return end(LinkStatus::NotFound, "No part of this project comes from " + mesh_file + ".");
+    if (found.volumes.empty()) {
+        std::string message = "No part of this project comes from " + mesh_file + ".";
+        // Copies that nobody noted, of pieces that are gone.
+        RefreshEntry gone { plan.mesh, {} };
+        for (const int solid : parts.solids_of(plan.update.link))
+            if (parts.owners(solid).size() == 1)
+                gone.solids.insert(solid);
+        for (int i = 0; i < int(recipe.journal.solids.size()); ++i)
+            if (recipe.journal.solids[i].file == plan.update.link)
+                gone.solids.insert(i);
+        if (!gone.solids.empty())
+            for (const std::string &line : left_lines(plan_refresh(model, recipe, std::vector<RefreshEntry> { std::move(gone) }, plan.options), recipe))
+                message += " " + line;
+        return end(LinkStatus::NotFound, message);
+    }
     if (!found.shared.empty()) {
         std::string others;
         for (const std::string &file : found.shared)

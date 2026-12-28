@@ -123,9 +123,13 @@ struct Planner
         return entry_of.empty() ? recipe.journal.solids[a].file == recipe.journal.solids[b].file : entry_of[a] >= 0 && entry_of[a] == entry_of[b];
     }
     void plan_file(const std::vector<int> &solids, const indexed_triangle_set &given);
+    bool has_newest(int solid, const indexed_triangle_set &file, const std::string &file_id) const;
+    void move_bodies(const SolidPlan &solid, int version, Pieces &old, Pieces &now);
     void plan_pieces(const SolidPlan &solid);
-    // Names what only looks like a piece of this solid. `now`: the pieces as they are after the refresh.
-    void list_left(int solid, Pieces &now);
+    // Names what only looks like a piece of this solid. `now`: the pieces as they are after the refresh, when that is known.
+    void list_left(int solid, Pieces *now);
+    // The same for a solid without a piece in the project.
+    void list_left(int solid, const indexed_triangle_set &given);
     void plan_splits(const SolidPlan &solid, int version, Pieces &old, Pieces &now);
     // Did a body of a split leave, so that a piece here still shows its last shape? It may be back in the new file, and
     // plan_splits() has to see it then.
@@ -251,6 +255,42 @@ struct Planner
     std::map<std::pair<int, int>, Fit> connector_fit;
 };
 
+// Is `file` the newest version, does a piece show it, and is there an older one? A piece that has the same shape in both
+// says nothing: all of them may have been undone by a program that knows nothing about the record.
+bool Planner::has_newest(int solid, const indexed_triangle_set &file, const std::string &file_id) const
+{
+    const Journal &journal = recipe.journal;
+    const Solid &  record  = journal.solids[solid];
+    const int      newest  = int(record.versions.size()) - 1;
+    if (record.versions.back().id != file_id) {
+        const indexed_triangle_set *mesh = record.whole_file ? nullptr : mesh_of(record.versions.back());
+        if (!mesh || content_id(pick_bodies(*mesh, file, false, options).solid) != record.versions.back().id)
+            return false;
+    }
+    bool shown = false, older = false;
+    for (const Live &l : live) {
+        if (!l.match.found() || root_solid(journal, l.match.op, l.match.output) != solid)
+            continue;
+        const std::vector<Generation> &gens = journal.ops[l.match.op].outputs[l.match.output].gens;
+        const int                      gen  = l.match.generation;
+        if (gens[gen].version == newest) {
+            shown |= gen == 0 || !same_shape(gens[gen].fp, gens[gen - 1].fp);
+            continue;
+        }
+        older = true;
+        // The bodies of a split have to be known in this version.
+        for (int op = l.match.op, output = l.match.output; op >= 0;) {
+            const Output &of = journal.ops[op].outputs[output];
+            if (journal.ops[op].mode == Mode::Split && (of.gens.back().version != newest || of.gens.back().gone))
+                return false;
+            const Input &in = journal.ops[op].inputs[of.input];
+            op              = in.op;
+            output          = in.output;
+        }
+    }
+    return shown && older;
+}
+
 // `solids`: with a piece in the project.
 void Planner::plan_file(const std::vector<int> &solids, const indexed_triangle_set &given)
 {
@@ -314,6 +354,17 @@ void Planner::plan_file(const std::vector<int> &solids, const indexed_triangle_s
 
     for (int i : solids) {
         const Solid &       solid = journal.solids[i];
+        if (has_newest(i, file, file_id)) {
+            SolidPlan next;
+            next.solid    = i;
+            next.mesh     = solid.versions.back().id == file_id ? file : *mesh_of(solid.versions.back());
+            next.follow   = solid.versions.back().follow;
+            next.catch_up = true;
+            next.size_old = next.size_new = used_bounding_box(next.mesh).size();
+            plan_pieces(next);
+            plan.solids.push_back(std::move(next));
+            continue;
+        }
         const int           at    = current_version(i);
         const SolidVersion &last  = solid.versions[at];
         const auto          group = std::find_if(groups.begin(), groups.end(), [i](const Group &g) { return std::count(g.solids.begin(), g.solids.end(), i) > 0; });
@@ -378,7 +429,7 @@ void Planner::plan_file(const std::vector<int> &solids, const indexed_triangle_s
                 find(Reason::Unchanged, i);
                 if (!alike.empty()) {
                     Pieces now(journal, translated(*stored, -last.follow), at, options.plane_snap);
-                    list_left(i, now);
+                    list_left(i, &now);
                 }
                 continue;
             }
@@ -458,8 +509,11 @@ void Planner::plan_pieces(const SolidPlan &solid)
             return nullptr;
         return &olds.try_emplace(version, journal, translated(*mesh_of(v), -v.follow), version, options.plane_snap).first->second;
     };
-    Pieces now(journal, placed, int(record.versions.size()), options.plane_snap);
-    if (Pieces *old = old_pieces(current_version(solid.solid)))
+    const int newest = int(record.versions.size()) - 1;
+    Pieces    now(journal, placed, solid.catch_up ? newest : newest + 1, options.plane_snap);
+    if (solid.catch_up)
+        ;
+    else if (Pieces *old = old_pieces(current_version(solid.solid)))
         plan_splits(solid, current_version(solid.solid), *old, now);
     else
         for (const Live &l : live)
@@ -471,18 +525,21 @@ void Planner::plan_pieces(const SolidPlan &solid)
                 output          = in.output;
             }
 
-    std::set<OutputId>            seen;
-    std::map<OutputId, PiecePlan> computed; // copies of a piece share the mesh
+    std::set<OutputId>                            seen;
+    std::map<std::pair<OutputId, int>, PiecePlan> computed; // copies of a piece share the mesh. Older ones by their version
 
     for (const Live &l : live) {
         if (l.match.op < 0 || root_solid(journal, l.match.op, l.match.output) != solid.solid)
             continue;
         const OutputId id { l.match.op, l.match.output };
         seen.insert(id);
+        const int older = solid.catch_up && l.match.found() ? journal.ops[id.first].outputs[id.second].gens[l.match.generation].version : newest;
+        if (solid.catch_up && older == newest)
+            continue; // as when nothing changed
 
         // What the recorded cuts say about themselves.
         bool damaged = false;
-        for (int op = l.match.op, output = l.match.output; op >= 0;) {
+        for (int op = solid.catch_up ? -1 : l.match.op, output = l.match.output; op >= 0;) {
             const Op &o = journal.ops[op];
             // That a cut was inferred matters once. After the first refresh the user has seen the result.
             const bool seen_before = o.outputs[output].gens.size() > 1;
@@ -518,8 +575,10 @@ void Planner::plan_pieces(const SolidPlan &solid)
         if (!has_view(journal, at, id.second) || solid.mesh.indices.empty())
             continue;
 
-        auto it = computed.find(id);
+        auto it = computed.find({ id, older });
         if (it == computed.end()) {
+            if (Pieces *old = solid.catch_up ? old_pieces(older) : nullptr)
+                move_bodies(solid, older, *old, now);
             PiecePlan  p;
             const View view = derive_view(journal, id.first, id.second);
             p.solid         = solid.solid;
@@ -546,7 +605,7 @@ void Planner::plan_pieces(const SolidPlan &solid)
                 find(Reason::StockCutBroken, solid.solid, p.op, p.output);
             p.signals = piece_signals(was ? *was : translated(l.v->mesh().its, gen.c), p.mesh, journal.ops[p.op], journal.ops[p.op].outputs[p.output].upper, faces_in_out(view));
             judge(p.signals, solid.solid, p.op, p.output, true);
-            it = computed.emplace(id, std::move(p)).first;
+            it = computed.emplace(std::make_pair(id, older), std::move(p)).first;
 
             // The faces and connectors of earlier cuts of the same piece.
             const Input *in = &journal.ops[p.op].inputs[journal.ops[p.op].outputs[p.output].input];
@@ -574,7 +633,9 @@ void Planner::plan_pieces(const SolidPlan &solid)
         plan.pieces.push_back(std::move(p));
     }
     judge_connectors(solid.solid);
-    list_left(solid.solid, now);
+    list_left(solid.solid, &now);
+    if (solid.catch_up)
+        return;
 
     // Undo removes a cut from the project, but not from the journal. So only a cut that something is left of can
     // miss a piece. A piece that was cut again is there as long as one of its own pieces is.
@@ -598,7 +659,7 @@ void Planner::plan_pieces(const SolidPlan &solid)
     }
 }
 
-void Planner::list_left(int solid, Pieces &now)
+void Planner::list_left(int solid, Pieces *now)
 {
     const Journal &journal = recipe.journal;
     for (const Alike &a : alike) {
@@ -610,13 +671,13 @@ void Planner::list_left(int solid, Pieces &now)
         std::vector<std::optional<std::pair<Fingerprint, Vec3d>>> next; // shape and place
         for (const Match &m : of = spoken_for(journal, *a.v, of)) {
             int                         op   = m.op;
-            const indexed_triangle_set *mesh = has_view(journal, op, m.output) ? now.mesh({ m.op, m.output }) : nullptr;
+            const indexed_triangle_set *mesh = now && has_view(journal, op, m.output) ? now->mesh({ m.op, m.output }) : nullptr;
             next.push_back(mesh && !mesh->indices.empty() ? std::make_optional(std::make_pair(fingerprint(translated(*mesh, -used_bounding_box(*mesh).center())), used_bounding_box(*mesh).center())) : std::nullopt);
         }
         if (std::any_of(next.begin(), next.end(), [&is](const auto &n) { return n && same_shape(n->first, is); }))
             continue;
         LeftPart   left { model.objects[a.object]->id(), a.v->id(), part_name(*a.v), solid };
-        const bool clear = next.front() && std::all_of(next.begin(), next.end(), [&next](const auto &n) { return n && same_shape(n->first, next.front()->first) && close_abs(n->second, next.front()->second, 1e-3); });
+        const bool clear = !now ? of.size() == 1 : next.front() && std::all_of(next.begin(), next.end(), [&next](const auto &n) { return n && same_shape(n->first, next.front()->first) && close_abs(n->second, next.front()->second, 1e-3); });
         if (left.name.empty())
             left.name = model.objects[a.object]->name;
         if (clear) {
@@ -624,6 +685,36 @@ void Planner::list_left(int solid, Pieces &now)
             left.output = of.front().output;
         }
         plan.left.push_back(std::move(left));
+    }
+}
+
+void Planner::list_left(int solid, const indexed_triangle_set &given)
+{
+    if (alike.empty())
+        return;
+    const Journal &            journal = recipe.journal;
+    const SolidVersion &       last    = journal.solids[solid].versions.back();
+    const indexed_triangle_set file    = normalized(given);
+    if (content_id(file) != last.id)
+        return list_left(solid, nullptr);
+    Pieces now(journal, translated(file, -last.follow), int(journal.solids[solid].versions.size()) - 1, options.plane_snap);
+    list_left(solid, &now);
+}
+
+// How far the bodies of splits moved from an older version to the newest one, as plan_splits() finds it.
+void Planner::move_bodies(const SolidPlan &solid, int version, Pieces &old, Pieces &now)
+{
+    const Journal &journal = recipe.journal;
+    body_moved.clear();
+    for (int s = 0; s < int(journal.ops.size()); ++s) {
+        if (journal.ops[s].mode != Mode::Split || journal.ops[s].outputs.empty() || root_solid(journal, s, 0) != solid.solid)
+            continue;
+        const ShellLinks links = link_shells(old.shells(s), now.shells(s));
+        for (int o = 0; o < int(journal.ops[s].outputs.size()); ++o) {
+            const std::vector<int> &before = old.chosen({ s, o });
+            if (!before.empty() && std::all_of(before.begin(), before.end(), [&links](int i) { return links.moved[size_t(i)] != Vec3d::Zero(); }))
+                body_moved[{ s, o }] = links.moved[size_t(before.front())];
+        }
     }
 }
 
@@ -1161,7 +1252,10 @@ RefreshPlan plan_refresh(const Model &model, const Recipe &recipe, const std::ve
         std::copy_if(entries[e].solids.begin(), entries[e].solids.end(), std::back_inserter(solids), [&planner](int solid) { return planner.has_live(solid); });
         if (solids.empty())
             planner.plan.without_piece.push_back(e);
-        else
+        for (int solid : entries[e].solids)
+            if (!planner.has_live(solid))
+                planner.list_left(solid, entries[e].mesh);
+        if (!solids.empty())
             planner.plan_file(solids, entries[e].mesh);
     }
     if (!planner.plan.pieces.empty() && origins.lost)
@@ -1309,7 +1403,8 @@ static void apply(Model &model, Recipe &recipe, const RefreshPlan &plan, const O
     for (const SolidPlan &s : plan.solids) {
         const std::string id = content_id(s.mesh);
         next.solids.emplace(id, s.mesh);
-        next.journal.solids[s.solid].versions.push_back({ id, s.follow });
+        if (!s.catch_up)
+            next.journal.solids[s.solid].versions.push_back({ id, s.follow });
     }
     std::set<OutputId> grown;
     for (const PiecePlan &p : plan.pieces) {
@@ -1336,8 +1431,9 @@ static void apply(Model &model, Recipe &recipe, const RefreshPlan &plan, const O
         if (!r.volume->reproject_paint_keep(TriangleMesh(translated(p.mesh, -r.c_old - p.body_moved)), r.is.paint, nullptr, options.cancel))
             return fail(Reason::Canceled);
         set_new_mesh(r.is, translated(p.mesh, -r.c_new));
-        if (grown.insert({ p.op, p.output }).second)
-            out.gens.push_back({ int(next.journal.solids[root_solid(next.journal, p.op, p.output)].versions.size()) - 1, r.c_new, fingerprint(r.is.mesh->its) });
+        // A copy that comes later can have it already.
+        if (const int version = int(next.journal.solids[root_solid(next.journal, p.op, p.output)].versions.size()) - 1; grown.insert({ p.op, p.output }).second && out.gens.back().version < version)
+            out.gens.push_back({ version, r.c_new, fingerprint(r.is.mesh->its) });
         result.changed.emplace_back(oi, vi);
         ready.push_back(std::move(r));
     }
