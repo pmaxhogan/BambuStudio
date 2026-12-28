@@ -62,10 +62,6 @@ struct UpdateOptions
     MeshLooks::Counts       *looks = nullptr; // counts what was done to tell parts apart; for tests
 };
 
-// Puts new meshes into a project. Every CAD point that did not change keeps its place on the plate, and every
-// archive entry that has nothing to do with the changed parts keeps its bytes. The result has a "status":
-// "unchanged", "planned" (dry run), "written", "refused" (see "findings"), "project-open" or "needs-decision" (see
-// "decision"). "level" is the highest level of the findings.
 // There are parts with the name of the mesh file, and the findings say why they are not meant.
 struct NoPartError : Error
 {
@@ -73,6 +69,10 @@ struct NoPartError : Error
     Json findings;
 };
 
+// Puts new meshes into a project. Every CAD point that did not change keeps its place on the plate, and every
+// archive entry that has nothing to do with the changed parts keeps its bytes. The result has a "status":
+// "unchanged", "planned" (dry run), "written", "refused" (see "findings"), "project-open" or "needs-decision" (see
+// "decision"). "level" is the highest level of the findings.
 Json update(const std::string &path, const UpdateOptions &options);
 
 } // namespace Onslicer

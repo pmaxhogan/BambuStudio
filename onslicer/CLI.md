@@ -77,7 +77,7 @@ or "error". Treat an unknown `code` as "error" and an unknown exit code as 1.
 - `cut:<name>`: all pieces of the recorded cut of this file (`cut_record.files` of `inspect`)
 - anything else: the name of the part
 
-`--mesh <file>` takes all parts that have the name of the file. **It is for use by hand only**: it cannot tell two files with
+`--mesh <file>` takes all parts that have the name of the file, but none of another link, see "Which parts belong to a link". **It is for use by hand only**: it cannot tell two files with
 the same name apart.
 
 Take the guids from `inspect` right before the update, not from an older copy of the link data: `links[]` says which parts
@@ -404,8 +404,9 @@ An update with this tool leaves other parts alone, also with `--mesh`, and names
 the new shape already. It asks about undecided ones, see `--same-name`; one that has the new shape already is bound without a question.
 The size, the turn and the mirroring that a copy got on the plate do not count. Pieces of a cut without a record go by the name alone.
 
-A mesh file that has a link is only for the parts of that link: `--mesh` leaves a part alone that belongs to another link and has the name of
-the mesh file, or that source file. A finding `same-name-not-linked` names it, with the id of its link in `linked_to`. When there is no other part
+A mesh file that has a link is only for the parts of that link: `--mesh` leaves a part alone that belongs to another link, or may belong
+to it, although it has the name of the mesh file or of a body of it, was loaded from a file with this name, or was cut from one. All pieces that
+were cut from one file belong together. A finding `same-name-not-linked` names the part, with the id of its link in `linked_to`. When there is no other part
 for the mesh file, the call ends with an error, and the error has these `findings`. A part that the call names with `--part` gets the mesh,
 whatever its link is. A mesh file without a link goes to each part with its name, also to one that belongs to a link: the data of that link then
 speaks of this mesh, with the `mesh_file` that it had.
@@ -532,7 +533,7 @@ speaks of this mesh, with the `mesh_file` that it had.
 | split-part | the part is one body that the app split off from its file, and nobody knows which one; the field `reason` says why, see "Without a record" |
 | cut-inferred-split | (4) the split was not recorded, and the old mesh file has shown which body the part is; once |
 | cut-body-added | a new body is a new part now, see `new_parts`; the text names it and its object |
-| same-name-not-linked | (5) a part has the name of a link of this call, but another shape, or nothing is left to compare it with, and it stays as it is: `object_id`, `part`, `name`, `guid`, `link`; for a part that belongs to another link, and only then, also `linked_to`: the id of that link |
+| same-name-not-linked | (5) a part has the name of a link of this call, but another shape, or nothing is left to compare it with, and it stays as it is: `object_id`, `part`, `name`, `guid`, `link`; for a part that belongs or may belong to another link, and only then, also `linked_to`: the id of that link |
 | same-name-other-shape | (6) nobody has said whether a part with the name of a link of this call is its part: the question (level ask), or it was left as it is (warn); the fields of `same_name[]` without `id`, and `link` |
 | split-part-left | such a part is in the project, its body is not known, and it stays as it is; `reason` as in split-part, or (6) `not-named`: the call named other parts of the same link only. When the link gets the new mesh file, it keeps a note of the part: `bind.left` |
 | cut-part | a piece of a cut that is not known; give the file that was cut with `--old-part` |

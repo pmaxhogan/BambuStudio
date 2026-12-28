@@ -524,6 +524,46 @@ TEST_CASE("A split without a record follows when the old mesh file is given", "[
     CHECK(boxes(project).size() == 3);
 }
 
+TEST_CASE("A body with the name of a mesh file stays with its own link", "[onslicer][split][links]")
+{
+    const Folder             folder;
+    const std::string        project = make_old_split(folder, How::Parts), Src = "Auxiliaries/Onshape/src/";
+    std::vector<std::string> guids;
+    const Project was(project);
+    for (const Part &part : was.objects().at(0).parts)
+        guids.push_back(part.uuid);
+    REQUIRE(guids.size() == 3);
+    // The first body belongs to a.stl.
+    const auto link = [](const std::string &id, const std::string &file, const std::vector<std::string> &bound) {
+        return Json{ { "id", id }, { "mesh_file", file }, { "applied", { { "sig", "e:1" } } }, { "bind", { { "guids", bound }, { "pieces", Json::array() } } } };
+    };
+    Json links{ { "schema", "onslicer.link/1" }, { "links", { link("l_a", "a.stl", { guids[0] }), link("l_b", File, { guids[1], guids[2] }) } } };
+    links["links"][1]["applied"]["src_entry"]  = Src + "l_b.stl";
+    std::map<std::string, std::string> entries = contents(project);
+    entries[LinkDataEntry]                     = links.dump();
+    entries[Src + "l_b.stl"]                   = read_file(folder.stl(File, all_of({ tall(), flat(), small() }), "old"));
+    write_zip(project, entries);
+    const auto before = boxes(project);
+
+    UpdateOptions options;
+    options.replacements = { { folder.stl(File, all_of({ tall(), flat(66.), small() })), {} } };
+    const Json result    = update(project, options);
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    const auto after = boxes(project);
+    REQUIRE(after.size() == 3);
+    CHECK(same_box(after[0], before[0]));
+    CHECK(after[1].size().x() == Approx(36.));
+    CHECK(same_box(after[2], before[2]));
+    CHECK(Json::parse(Project(project).zip().read(LinkDataEntry))["links"][0] == links["links"][0]);
+    const Json *left = finding_at(result, "same-name-not-linked", "warn");
+    REQUIRE(left);
+    CHECK((*left)["guid"] == guids[0]);
+    CHECK((*left)["link"] == "l_b");
+    CHECK(left->value("linked_to", Json()) == "l_a");
+    CHECK((*left)["text"] == "a part has the name of a body of this mesh file, but it belongs to another link, so it was not updated");
+}
+
 TEST_CASE("A split and then a cut, both without a record", "[onslicer][split]")
 {
     using RT::operator+;

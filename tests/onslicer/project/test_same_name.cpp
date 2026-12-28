@@ -771,7 +771,7 @@ TEST_CASE("A mesh file is not for a part of another link that has its name", "[o
         return Json{ { "id", id }, { "mesh_file", file }, { "applied", { { "sig", "e:1" } } }, { "bind", { { "guids", { guid } }, { "pieces", Json::array() } } } };
     };
     // The part "one" belongs to a.stl and was renamed to b.stl, or it only has b.stl as its source file.
-    const auto make_it = [&](const std::vector<Json> &links, bool with_other, bool has_name, std::map<std::string, std::string> files = {}) {
+    const auto make_it = [&](const std::vector<Json> &links, bool with_other, bool has_name, std::map<std::string, std::string> files = {}, const std::string &name = "renamed") {
         std::vector<FixtureObject> objects{ { "one", { { "b.stl", bracket(40) } }, { place({ 40, 40, 5 }) } } };
         if (with_other)
             objects.push_back({ "two", { { "b.stl", bracket(36) } }, { place({ 40, 120, 5 }) } });
@@ -782,7 +782,7 @@ TEST_CASE("A mesh file is not for a part of another link that has its name", "[o
         const std::string was    = "<metadata key=\"name\" value=\"b.stl\"/>";
         std::string       config = Project(path).config_text();
         REQUIRE(config.find(was) != std::string::npos);
-        config.replace(config.find(was), was.size(), "<metadata key=\"name\" value=\"renamed\"/>");
+        config.replace(config.find(was), was.size(), "<metadata key=\"name\" value=\"" + name + "\"/>");
         ZipChanges changes;
         changes.replace[ModelSettingsEntry] = config;
         rewrite_zip(ZipReader(path), path + ".new", changes);
@@ -794,15 +794,14 @@ TEST_CASE("A mesh file is not for a part of another link that has its name", "[o
     UpdateOptions     options;
     options.backup_folder = folder.file("backups");
     options.replacements  = { { mesh, {} } };
-    const auto check_named = [](const Json &result, bool has_name) {
+    const auto check_named = [](const Json &result, bool has_name, const std::string &belongs = "belongs") {
         const Json *left = entry_about(result, "findings", "same-name-not-linked");
         REQUIRE(left);
         CHECK((*left)["level"] == "warn");
         CHECK((*left)["guid"] == "guid-one-0");
         CHECK((*left)["link"] == "l_b");
-        CHECK((*left)["linked_to"] == "l_a");
-        CHECK((*left)["text"] == (has_name ? "another part has the same name as the linked one, but it belongs to another link, so it was not updated" :
-                                             "a part that was loaded from a file with this name belongs to another link, so it was not updated"));
+        CHECK(left->value("linked_to", Json()) == "l_a");
+        CHECK((*left)["text"] == (has_name ? "a part has the name of this mesh file, but it " : "a part that was loaded from a file with this name ") + belongs + " to another link, so it was not updated");
     };
 
     SECTION("only the part of its own link gets it")
@@ -827,6 +826,34 @@ TEST_CASE("A mesh file is not for a part of another link that has its name", "[o
         REQUIRE(named["status"] == "written");
         CHECK(length_of(project, 0) == 48);
         CHECK(length_of(project, 1) == 44);
+    }
+    SECTION("a part that may belong to another link")
+    {
+        // It has the name of a.stl and was loaded from b.stl. Also when it has the new shape of b.stl already.
+        const bool        with_other = GENERATE(true, false);
+        const float       arm        = GENERATE(44.f, 40.f);
+        const std::string project    = make_it({ link("l_a", "a.stl", Gone), link("l_b", "b.stl", "guid-two-0") }, with_other, false, {}, "a.stl");
+        const std::string hash       = sha256(read_file(project)), next = folder.stl("b.stl", bracket(arm), "next");
+        const Json        before     = links_in(project);
+        INFO("arm " << arm << ", with a part of b.stl " << with_other);
+        REQUIRE(inspect(project, {})["links"][0]["undecided"].size() == 1);
+        if (with_other) {
+            options.replacements = { { next, {} } };
+            const Json result    = update(project, options);
+            INFO(result.dump(1));
+            REQUIRE(result["status"] == "written");
+            CHECK(length_of(project, 0) == 40);
+            CHECK(length_of(project, 1) == int(arm));
+            CHECK(links_in(project)[0] == before[0]);
+            check_named(result, false, "may belong");
+        } else {
+            const Run result = run({ "update", project, "--mesh", next }, folder);
+            INFO(result.json.dump(1));
+            REQUIRE(result.code == 1);
+            CHECK(result.json["error"] == "the project has no part for b.stl");
+            check_named(result.json, false, "may belong");
+            CHECK(sha256(read_file(project)) == hash);
+        }
     }
     SECTION("no other part is there")
     {
@@ -868,6 +895,74 @@ TEST_CASE("A mesh file is not for a part of another link that has its name", "[o
         }
         CHECK(inspect(project, {})["links"][0]["state"] == "applied");
     }
+}
+
+// A part of l_a that was cut in the app and a whole part of l_b, which has the name now that the mesh file of l_a had then.
+struct RenamedLink
+{
+    std::vector<std::string> pieces, others; // guids
+    Json                     links;
+    explicit RenamedLink(const std::string &project)
+    {
+        const Project was(project);
+        for (const Object &o : was.objects())
+            (o.name == "other" ? others : pieces).push_back(o.parts.at(0).uuid);
+        REQUIRE(pieces.size() == 2);
+        REQUIRE(others.size() == 1);
+        std::map<std::string, std::string> entries = contents(project);
+        links                                      = Json::parse(entries.at(LinkDataEntry));
+        links["links"][0]["mesh_file"]             = "a.stl";
+        links["links"][0]["bind"]                  = Json{ { "guids", pieces }, { "pieces", Json::array() } };
+        links["links"].push_back(Json{ { "id", "l_b" }, { "mesh_file", File }, { "applied", { { "sig", "e:1" } } }, { "bind", { { "guids", others }, { "pieces", Json::array() } } } });
+        entries[LinkDataEntry] = links.dump();
+        write_zip(project, entries);
+    }
+};
+
+std::map<std::string, Vec3d> sizes_of(const std::string &project) // by guid
+{
+    std::map<std::string, Vec3d> out;
+    const Project                now(project);
+    for (const Object &o : now.objects())
+        out[o.parts.at(0).uuid] = box_of(to_its(now.mesh(o.parts.at(0).mesh))).size();
+    return out;
+}
+
+TEST_CASE("The pieces of a cut stay with their link when another link has the name of their file now", "[onslicer][links][same-name][cuts]")
+{
+    const Folder                   folder;
+    const TempFolder               scratch;
+    set_temporary_dir(scratch.path());
+    std::string                    piece;
+    const std::string              project = make_cut_beside(folder, RT::box({ 0., 0., 0. }, { 15., 12., 40. }), true, piece);
+    const RenamedLink              made(project);
+    const std::vector<std::string> &pieces = made.pieces, &others = made.others;
+    const Json                    &links = made.links;
+    const std::map<std::string, Vec3d> before = sizes_of(project);
+
+    UpdateOptions options;
+    options.replacements  = { { folder.stl(File, RT::box({ 0., 0., 0. }, { 16., 12., 40. }), "new"), {} } };
+    options.backup_folder = folder.file("backups");
+    const Json result     = update(project, options);
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    const std::map<std::string, Vec3d> after = sizes_of(project);
+    for (const std::string &guid : pieces) {
+        REQUIRE(after.count(guid));
+        CHECK((after.at(guid) - before.at(guid)).norm() < 1e-3);
+    }
+    REQUIRE(after.count(others[0]));
+    CHECK(after.at(others[0]).x() == Approx(16.));
+    CHECK(Json::parse(Project(project).zip().read(LinkDataEntry))["links"][0] == links["links"][0]);
+    std::vector<std::string> named;
+    for (const Json &f : result["findings"])
+        if (f["code"] == "same-name-not-linked") {
+            named.push_back(f["guid"]);
+            CHECK(f["text"] == "a part that was cut from a file with this name belongs to another link, so it was not updated");
+            CHECK(f["link"] == "l_b");
+            CHECK(f.value("linked_to", Json()) == links["links"][0]["id"]);
+        }
+    CHECK(named == pieces);
 }
 
 TEST_CASE("A yes for one of two parts that share a mesh is not enough", "[onslicer][links][same-name]")
