@@ -26,6 +26,7 @@
 #include "OnshapePanel.hpp"
 #include "PickerIsOpen.hpp"
 #include "onslicer/handoff/ForkSettings.hpp"
+#include "onslicer/process/Guard.hpp"
 #include "onslicer/shell/NativeDialog.hpp"
 #include "onslicer/shell/SettingsFolder.hpp"
 
@@ -99,8 +100,12 @@ wxSizer *create_sharing_row(wxWindow *parent)
     const boost::filesystem::path own = data_dir();
     box->SetValue(::Onslicer::chosen_settings_mode(own, presets_are_shared() ? ::Onslicer::SettingsMode::Shared : ::Onslicer::SettingsMode::Own) == ::Onslicer::SettingsMode::Shared);
     box->Bind(wxEVT_TOGGLEBUTTON, [box, own](wxCommandEvent &event) {
-        if (!Slic3r::Onslicer::ForkSettings(own).set(::Onslicer::share_setting_section(), ::Onslicer::share_setting_key(), box->GetValue()))
-            box->SetValue(!box->GetValue()); // it was not saved
+        bool saved = false;
+        Slic3r::Onslicer::guarded("saving the choice about sharing", [&] {
+            saved = Slic3r::Onslicer::ForkSettings(own).set(::Onslicer::share_setting_section(), ::Onslicer::share_setting_key(), box->GetValue());
+        });
+        if (!saved)
+            box->SetValue(!box->GetValue());
         event.Skip();
     });
     row->Add(box, wxSizerFlags().CenterVertical().Border(wxRIGHT, parent->FromDIP(24)));

@@ -9,6 +9,8 @@
 #include <boost/filesystem/fstream.hpp>
 #include <boost/filesystem/operations.hpp>
 
+#include "onslicer/process/Guard.hpp"
+
 #ifdef _WIN32
 #include <process.h>
 #else
@@ -70,6 +72,7 @@ void open_plain_log(const fs::path &folder)
             fs::rename(path, folder / "onslicer-app.old.log", ec);
         log.file.open(path, std::ios::app | std::ios::binary);
     }
+    Slic3r::Onslicer::last_words = [](const char *why) { plain_log(std::string("something failed while a window was open: ") + why + ". The app ends."); };
     static const bool at_exit = [] { return std::atexit([] { plain_log("the program ends"); }) == 0; }();
     (void) at_exit;
 }

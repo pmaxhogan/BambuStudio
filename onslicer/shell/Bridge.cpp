@@ -8,9 +8,12 @@
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/filesystem/operations.hpp>
 
+#include "libslic3r/onslicer/Json.hpp"
+
 namespace Onslicer {
 
 using json = nlohmann::json;
+using Slic3r::Recut::parse_json;
 
 static const int    VERSION       = 1;
 static const size_t MAX_TEXT      = 500;
@@ -200,7 +203,7 @@ static void read_payload(const std::string &type, const json &payload, HostMessa
 
 bool parse_update_count(const std::string &text, UpdateCount &count)
 {
-    const json root = json::parse(text, nullptr, false);
+    const json root = parse_json(text);
     if (!root.is_object())
         return false;
     try {
@@ -216,11 +219,56 @@ bool parse_update_count(const std::string &text, UpdateCount &count)
     return true;
 }
 
+namespace {
+
+// Finds "id" at the top level of a text and builds no value, so the text may be as deep and as long as it likes. The parser of
+// nlohmann goes through a text without calling itself.
+class FindId : public nlohmann::json_sax<json>
+{
+public:
+    std::string id;
+
+    bool null() override { return true; }
+    bool boolean(bool) override { return true; }
+    bool number_integer(number_integer_t) override { return true; }
+    bool number_unsigned(number_unsigned_t) override { return true; }
+    bool number_float(number_float_t, const string_t &) override { return true; }
+    bool binary(binary_t &) override { return true; }
+    bool string(string_t &value) override
+    {
+        if (m_depth != 1 || !m_is_id)
+            return true;
+        id = value;
+        return false; // enough
+    }
+    bool key(string_t &name) override { m_is_id = m_depth == 1 && name == "id"; return true; }
+    bool start_object(std::size_t) override { return start(true); }
+    bool start_array(std::size_t) override { return start(false); }
+    bool end_object() override { --m_depth; return true; }
+    bool end_array() override { --m_depth; return true; }
+    bool parse_error(std::size_t, const std::string &, const nlohmann::detail::exception &) override { return false; }
+
+private:
+    bool start(bool object)
+    {
+        m_is_id = false; // the value of this key is no text
+        return ++m_depth > 1 || object;
+    }
+
+    size_t m_depth = 0;
+    bool   m_is_id = false;
+};
+
+} // namespace
+
 HostMessage parse_host_message(const std::string &text)
 {
     HostMessage message;
-    const json  root = json::parse(text, nullptr, false);
+    const json  root = parse_json(text);
     if (!root.is_object()) {
+        FindId find; // the page waits for an answer to a message that is too deep or too long, too
+        json::sax_parse(text, &find);
+        message.id    = find.id;
         message.error = "not a JSON object";
         return message;
     }
@@ -273,14 +321,35 @@ json project_changed_message(const std::string &path, const std::string &project
     return message;
 }
 
+std::vector<LinkOutcome> outcome_for_all(const HostMessage &message, const std::string &status, const std::string &error, const std::string &code)
+{
+    std::vector<LinkOutcome> out;
+    for (const auto &update : message.updates)
+        out.push_back({ update.link_id, status, error, {}, code });
+    for (const auto &part : message.parts)
+        out.push_back({ part.link.value("id", std::string()), status, error, {}, code });
+    return out;
+}
+
+const std::vector<std::string> &link_statuses()
+{
+    static const std::vector<std::string> all = { "updated", "unchanged", "declined", "refused", "notFound", "failed", "left-in-part" };
+    return all;
+}
+
 json apply_result_message(const std::string &project, const std::vector<LinkOutcome> &results)
 {
+    // A page that does not know a status shows the error, and without one the bare word. Only the user's own "no" needs none.
+    const auto error = [](const LinkOutcome &result) {
+        const bool needs_none = result.status == "updated" || result.status == "unchanged" || result.status == "declined";
+        return !result.error.empty() || needs_none ? result.error : "Something went wrong in the Onshape tab, and the last action did not finish.";
+    };
     json list = json::array();
     for (const LinkOutcome &result : results)
         list.push_back({ { "linkId", result.link_id },
                          { "ok", result.status == "updated" || result.status == "unchanged" },
                          { "status", result.status },
-                         { "error", result.error },
+                         { "error", error(result) },
                          { "warnings", result.warnings },
                          { "code", result.code } });
     json message       = host_message("host.applyResult");

@@ -3,18 +3,20 @@
 #include <algorithm>
 #include <random>
 
-#include <nlohmann/json.hpp>
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
 
 #include "ChildProcess.hpp"
 #include "LocalHttp.hpp"
+#include "onslicer/process/Guard.hpp"
+#include "libslic3r/onslicer/Json.hpp"
 
 namespace Onslicer {
 
 using Clock = std::chrono::steady_clock;
 using std::chrono::milliseconds;
 using json = nlohmann::json;
+using Slic3r::Recut::parse_json;
 
 static const int PROTOCOL = 1;
 
@@ -52,7 +54,7 @@ static bool proves_itself(unsigned short port, const std::string &token)
     std::string       reply;
     if (local_http(port, "GET", "/api/health", {}, {}, milliseconds(1000), reply, challenge) != 200)
         return false;
-    const json answer = json::parse(reply, nullptr, false);
+    const json answer = parse_json(reply);
     return !expected.empty() && answer.is_object() && answer.contains("proof") && answer["proof"] == expected;
 }
 
@@ -74,7 +76,21 @@ void EngineHost::start()
     lock.unlock();
     if (old.joinable())
         old.join(); // it has reported Failed or Stopped as its last action
-    m_thread = std::thread([this] { run(); });
+    const auto tell = [this](const std::string &line, const std::string &message) {
+        if (m_config.log)
+            m_config.log(line);
+        EngineStatus failed;
+        failed.state   = EngineStatus::Failed;
+        failed.message = message;
+        set(failed); // the engine itself is gone by now, or was never there
+    };
+    const auto work = [this, tell] {
+        // What is not caught here would end the app.
+        Slic3r::Onslicer::guarded("the thread of the engine", [this] { run(); },
+                                  [&tell](const std::string &why) { tell("engine: its thread failed: " + why, "It stopped because of a problem in the app."); });
+    };
+    Slic3r::Onslicer::guarded("starting the thread of the engine", [&] { m_thread = m_config.make_thread ? m_config.make_thread(work) : std::thread(work); },
+                              [&tell](const std::string &why) { tell("engine: its thread cannot be started: " + why, "It could not be started because of a problem in the app."); });
 }
 
 void EngineHost::stop()
@@ -104,8 +120,8 @@ EngineStatus EngineHost::status() const
 void EngineHost::set_project(const std::string &path, bool dirty, bool active, const std::string &links)
 {
     json message{ { "path", path.empty() ? json() : json(path) }, { "dirty", dirty }, { "active", active } };
-    if (!links.empty())
-        message.update(json::parse(links));
+    if (const json more = parse_json(links); more.is_object())
+        message.update(more);
     const std::string           text = message.dump(-1, ' ', false, json::error_handler_t::replace);
     std::lock_guard<std::mutex> lock(m_mutex);
     if (text == m_project)
@@ -127,7 +143,7 @@ void EngineHost::send_project(const EngineStatus &status)
         m_project_sent = true;
     }
     std::string reply;
-    if (local_http(status.port, "POST", "/api/host/open-project", status.token, project, milliseconds(1000), reply) == 0) {
+    if (local_http(status.port, "POST", "/api/host/open-project", status.token, project, milliseconds(1000), reply) <= 0) {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_project_sent = false; // no answer: again next time
     }
@@ -220,7 +236,7 @@ bool EngineHost::run_once(std::string &problem, bool &was_stable)
         return wait_stop(milliseconds(0));
     }
 
-    const json hello = json::parse(line, nullptr, false);
+    const json hello = parse_json(line);
     if (!hello.is_object() || !hello.contains("port") || !hello["port"].is_number_unsigned() || !hello.contains("protocol") || !hello["protocol"].is_number_integer()) {
         problem = "The engine sent an unexpected answer.";
         return wait_stop(milliseconds(0));

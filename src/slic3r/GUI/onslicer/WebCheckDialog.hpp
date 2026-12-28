@@ -24,6 +24,7 @@ public:
     ~WebCheckDialog() override;
 
 private:
+    void safely(const std::function<void()> &action); // for what wxWidgets calls: when it fails, the check is over
     void begin();
     void on_page();
     void look();
@@ -37,6 +38,7 @@ private:
     wxTimer               m_timer;
     bool                  m_begun   = false;
     bool                  m_loading = false; // the old cookie is gone, so one that is found now is new
+    bool                  m_asking  = false; // the web view is asked for its name, and other work runs meanwhile
     int                   m_waited  = 0;
     int                   m_strayed = 0;
     std::shared_ptr<bool> m_alive = std::make_shared<bool>(true);

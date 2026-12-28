@@ -1,5 +1,6 @@
 #include <catch2/catch.hpp>
 
+#include "deep_text.hpp"
 #include "onslicer/shell/Bridge.hpp"
 #include "onslicer/shell/TestScript.hpp"
 
@@ -13,6 +14,8 @@ TEST_CASE("Messages of a test script", "[testscript]")
     CHECK_FALSE(read_test_log(R"({"v":1,"type":"host.focus"})", text));
     CHECK_FALSE(read_test_log("no json", text));
     CHECK_FALSE(read_test_log("[]", text));
+
+    CHECK_FALSE(read_test_log(R"({"v":1,"type":"test.log","payload":{"text":"hello","x":)" + deep_list() + "}}", text));
 
     std::string id;
     CHECK(read_test_action(R"({"v":1,"id":"test1","type":"test.app","payload":{"action":"undo"}})", id, text));

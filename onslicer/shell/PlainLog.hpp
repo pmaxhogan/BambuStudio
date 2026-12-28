@@ -11,7 +11,7 @@
 namespace Onslicer {
 
 // Opens the log. From 512 KB on it starts over, and the old one is kept as onslicer-app.old.log. Also notes when the
-// program ends normally.
+// program ends normally, and why when window_loop() of onslicer/process/Guard.hpp ends it.
 void open_plain_log(const boost::filesystem::path &folder);
 void plain_log(const std::string &text); // from any thread; does nothing before open_plain_log()
 

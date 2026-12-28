@@ -13,6 +13,7 @@
 
 #include "libslic3r/Model.hpp"
 #include "libslic3r/Utils.hpp"
+#include "libslic3r/onslicer/Json.hpp"
 #include "slic3r/GUI/GLToolbar.hpp"
 #include "slic3r/GUI/GLCanvas3D.hpp"
 #include "slic3r/GUI/Gizmos/GLGizmosManager.hpp"
@@ -32,9 +33,11 @@
 #include "TemplateFile.hpp"
 #include "TestPicker.hpp"
 #include "WebCheckDialog.hpp"
+#include "onslicer/process/Guard.hpp"
 #include "onslicer/shell/LinkFile.hpp"
 #include "onslicer/shell/LocalHttp.hpp"
 #include "onslicer/shell/PlainLog.hpp"
+#include "onslicer/shell/SettingsFolder.hpp"
 #include "onslicer/shell/TestScript.hpp"
 
 namespace Slic3r { namespace GUI { namespace Onslicer {
@@ -42,6 +45,8 @@ namespace Slic3r { namespace GUI { namespace Onslicer {
 namespace fs = boost::filesystem;
 using ::Onslicer::EngineStatus;
 using ::Onslicer::HostMessage;
+using ::Onslicer::Step;
+using ::Onslicer::trouble_text;
 
 const char *const OnshapePanel::TITLE = "Onshape";
 
@@ -62,6 +67,8 @@ static fs::path engine_program()
 }
 
 static const char *const WINDOW_CLOSES = "The window closes.";
+static const char *const NOT_SENT      = "The answer to the check could not be sent. Try again.";
+static const char *const NO_ANSWER     = "It is not known whether the answer to the check arrived. If Onshape still asks for the check, start it again.";
 
 OnshapePanel::OnshapePanel(wxWindow *parent) : wxPanel(parent), m_timer(this)
 {
@@ -69,7 +76,14 @@ OnshapePanel::OnshapePanel(wxWindow *parent) : wxPanel(parent), m_timer(this)
     m_message_panel = new wxPanel(this);
     m_message       = new wxStaticText(m_message_panel, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxALIGN_CENTRE_HORIZONTAL);
     m_retry         = new wxButton(m_message_panel, wxID_ANY, _L("Try again"));
-    m_retry->Bind(wxEVT_BUTTON, [this](wxCommandEvent &) { start_engine(); });
+    m_retry->Bind(wxEVT_BUTTON, [this](wxCommandEvent &) {
+        now("starting the engine", [this] {
+            if (m_engine && m_engine->status().state == EngineStatus::Running)
+                on_engine(m_engine->status()); // only the page is missing
+            else
+                start_engine();
+        });
+    });
     auto *lines = new wxBoxSizer(wxVERTICAL);
     lines->AddStretchSpacer();
     lines->Add(m_message, 0, wxALIGN_CENTRE_HORIZONTAL | wxALL, FromDIP(12));
@@ -85,7 +99,15 @@ OnshapePanel::OnshapePanel(wxWindow *parent) : wxPanel(parent), m_timer(this)
         m_test_script = test_script();
 
     m_dark = wxGetApp().dark_mode();
-    Bind(wxEVT_TIMER, [this](wxTimerEvent &) { on_timer(); });
+    Bind(wxEVT_TIMER, [this](wxTimerEvent &) {
+        std::string why;
+        if (Slic3r::Onslicer::guarded("the look at the project", [this] { on_timer(); }, [&why](const std::string &problem) { why = problem; }))
+            m_tick_trouble.works();
+        else if (m_tick_trouble.is_new(why)) {
+            ::Onslicer::plain_log("the look at the project failed: " + why);
+            tell_trouble(::Onslicer::look_trouble_text());
+        }
+    });
     // The first tick comes when the main window is up. The engine is started there, so it does not slow the start.
     m_timer.Start(1000);
 }
@@ -102,13 +124,58 @@ OnshapePanel::~OnshapePanel()
     ::Onslicer::plain_log("the tab is closed");
 }
 
-void OnshapePanel::later(std::function<void()> action, std::function<void()> dropped)
+static std::function<void()> logged(std::function<void()> dropped)
 {
-    wxGetApp().CallAfter(m_while_open.wrap(std::move(action), [dropped = std::move(dropped)] {
+    return [dropped = std::move(dropped)] {
         ::Onslicer::plain_log("dropped, the window closes");
         if (dropped)
             dropped();
-    }));
+    };
+}
+
+static std::function<void(const std::string &)> logged(std::function<void(const std::string &)> failed)
+{
+    return [failed = std::move(failed)](const std::string &why) {
+        ::Onslicer::plain_log("an action in the tab failed: " + why);
+        failed(why);
+    };
+}
+
+void OnshapePanel::later(std::function<void()> action, std::function<void()> dropped, std::function<void(const std::string &why)> failed)
+{
+    if (!failed)
+        failed = [this](const std::string &) { tell_trouble(trouble_text()); };
+    wxGetApp().CallAfter(m_while_open.wrap(std::move(action), logged(std::move(dropped)), logged(std::move(failed))));
+}
+
+void OnshapePanel::now(const char *what, const std::function<void()> &action, const std::function<void()> &failed, const std::string &text)
+{
+    Slic3r::Onslicer::guarded(what, action, [&](const std::string &why) {
+        ::Onslicer::plain_log(std::string(what) + " failed: " + why);
+        if (failed)
+            failed();
+        tell_trouble(text);
+    });
+}
+
+void OnshapePanel::tell_trouble(const std::string &text) { notify("error", {}, text); }
+
+// The app starts before there is a log or a window that could tell it.
+void OnshapePanel::tell_sharing_problem()
+{
+    using Problem = ::Onslicer::SharingProblem;
+    const Problem &problem = ::Onslicer::sharing_problem();
+    if (problem.kind == Problem::None)
+        return;
+    ::Onslicer::plain_log("sharing with the stock app: " + problem.reason);
+    notify("warning", {}, into_u8(
+        problem.kind == Problem::OnlyPresets ? _L("Your presets are shared with Bambu Studio, but its settings could not be taken over this time.") :
+        problem.kind == Problem::NotShared ? _L("Your presets and settings could not be shared with Bambu Studio this time. This app uses its own for now. Nothing in Bambu Studio was changed.") :
+        problem.kind == Problem::ChoiceUnknown ? _L("This app could not read whether you share your presets and settings with Bambu Studio, so they are not shared this time.") :
+        problem.kind == Problem::ChoiceUnknownLinked ? _L("This app could not read whether you share your presets and settings with Bambu Studio. It still uses Bambu Studio's presets.") :
+        problem.kind == Problem::StillShared ? _L("The sharing of presets and settings with Bambu Studio could not be turned off this time. This app still uses Bambu Studio's presets.") :
+        problem.kind == Problem::StillLinked ? _L("The sharing of your presets and settings with Bambu Studio could not be set up again this time. This app still uses Bambu Studio's presets.") :
+        _L("Your presets and settings could not be shared with Bambu Studio this time. Nothing in Bambu Studio was changed.")));
 }
 
 void OnshapePanel::window_closes()
@@ -143,7 +210,7 @@ void OnshapePanel::start_engine()
         fs::create_directories(config.log_file.parent_path(), ec);
         config.log = ::Onslicer::plain_log;
         m_engine = std::make_unique<::Onslicer::EngineHost>(config, [this](const EngineStatus &status) {
-            later([this, status] { on_engine(status); });
+            later([this, status] { on_engine(status); }, {}, [this](const std::string &) { show_text(_L("The page could not be shown."), true); });
         }, [this](const ::Onslicer::UpdateCount &count) {
             later([this, count] {
                 m_engine_counts = true;
@@ -181,12 +248,13 @@ void OnshapePanel::on_engine(const EngineStatus &status)
             }
             GetSizer()->Add(m_browser, 1, wxEXPAND);
             m_browser->Bind(wxEVT_WEBVIEW_NAVIGATING, &OnshapePanel::on_navigating, this);
-            m_browser->Bind(wxEVT_WEBVIEW_SCRIPT_MESSAGE_RECEIVED, &OnshapePanel::on_message, this);
-            m_browser->Bind(wxEVT_WEBVIEW_NEWWINDOW, [](wxWebViewEvent &event) {
-                const wxString target = event.GetURL();
+            m_browser->Bind(wxEVT_WEBVIEW_SCRIPT_MESSAGE_RECEIVED, [this](wxWebViewEvent &event) { now("reading a message of the page", [&event, this] { on_message(event); }); });
+            m_browser->Bind(wxEVT_WEBVIEW_NEWWINDOW, [this](wxWebViewEvent &event) {
                 event.Veto();
-                if (target.StartsWith("https://"))
-                    wxLaunchDefaultBrowser(target);
+                now("opening a page in the browser", [&event] {
+                    if (const wxString target = event.GetURL(); target.StartsWith("https://"))
+                        wxLaunchDefaultBrowser(target);
+                });
             });
         } else
             WebView::LoadUrl(m_browser, url);
@@ -218,9 +286,10 @@ void OnshapePanel::on_timer()
         ::Onslicer::plain_log("the main window is up");
         // Bound after upstream's handler, so it runs before that one, which may ask about unsaved changes.
         wxGetTopLevelParent(this)->Bind(wxEVT_CLOSE_WINDOW, [](wxCloseEvent &event) {
-            ::Onslicer::plain_log("the main window is asked to close");
             event.Skip();
+            Slic3r::Onslicer::guarded("a line in the log", [] { ::Onslicer::plain_log("the main window is asked to close"); });
         });
+        tell_sharing_problem();
     }
     if (!m_engine && m_status.state == EngineStatus::Stopped)
         start_engine();
@@ -241,8 +310,17 @@ void OnshapePanel::tell_engine()
     if (!m_engine || plater == nullptr)
         return;
     const LinkState state = link_state(*plater);
-    m_engine->set_project(into_u8(plater->get_project_filename(".3mf")), plater->is_project_dirty(), wxGetApp().IsActive(),
-                          state.readable ? ::Onslicer::current_links(state.links, state.without_part) : std::string()); // the engine keeps what it knows
+    const std::string links = state.readable ? ::Onslicer::current_links(state.links, state.without_part) : std::string();
+    const std::string project = into_u8(plater->get_project_filename(".3mf"));
+    m_engine->set_project(project, plater->is_project_dirty(), wxGetApp().IsActive(), links); // no links: the engine keeps what it knows
+    using ::Onslicer::LinkTrouble;
+    const LinkTrouble trouble = ::Onslicer::link_trouble(state.readable, state.links, links);
+    if (trouble == LinkTrouble::None)
+        m_link_trouble.works();
+    else if (m_link_trouble.is_new(::Onslicer::link_trouble_key(trouble, project, state.links)))
+        notify("warning", {}, into_u8(trouble == LinkTrouble::NewerVersion ?
+            _L("This version of the app cannot read the links to Onshape in this project. You can use its parts as always, but they get no updates from Onshape.") :
+            _L("The Onshape tab cannot read this project's links to Onshape, so what it shows may be out of date.")));
 }
 
 void OnshapePanel::report_project(bool always)
@@ -267,12 +345,14 @@ void OnshapePanel::report_project(bool always)
 
 void OnshapePanel::on_navigating(wxWebViewEvent &event)
 {
-    const wxString url = event.GetURL();
-    if (::Onslicer::is_engine_page(into_u8(url), m_status.port) || url.StartsWith("about:"))
-        return;
-    event.Veto();
-    if (url.StartsWith("https://"))
-        wxLaunchDefaultBrowser(url);
+    now("opening a page", [&event, this] {
+        const wxString url = event.GetURL();
+        if (::Onslicer::is_engine_page(into_u8(url), m_status.port) || url.StartsWith("about:"))
+            return;
+        event.Veto();
+        if (url.StartsWith("https://"))
+            wxLaunchDefaultBrowser(url);
+    }, [&event] { event.Veto(); });
 }
 
 void OnshapePanel::on_message(wxWebViewEvent &event)
@@ -290,7 +370,8 @@ void OnshapePanel::on_message(wxWebViewEvent &event)
     test_log("page", raw);
     std::string id;
     if (!m_test_script.empty() && ::Onslicer::read_test_action(raw, id, note)) {
-        later([this, id, note] { test_action(id, note); });
+        // As if the user did it: outside of what later() catches.
+        wxGetApp().CallAfter(m_while_open.wrap_before([] { return true; }, [this, id, note] { test_action(id, note); }));
         return;
     }
     const HostMessage message = ::Onslicer::parse_host_message(raw);
@@ -298,8 +379,21 @@ void OnshapePanel::on_message(wxWebViewEvent &event)
     std::function<void()> dropped;
     if (message.type == HostMessage::AddParts || message.type == HostMessage::ReloadLinked)
         dropped = [this, id = message.id] { answer(id, false, WINDOW_CLOSES); };
+    const std::function<void(const std::string &)> failed = [this, id = message.id, text = trouble_text(message.type, Step::Checks)](const std::string &) {
+        Slic3r::Onslicer::guarded("answering the page", [&] { answer(id, false, text); });
+        tell_trouble(text);
+    };
     // Not from inside the web view's own event: an action may show a dialog or replace the page.
-    later([this, message] { handle(message); }, dropped);
+    if (message.type != HostMessage::OpenProject) {
+        later([this, message] { handle(message); }, dropped, failed);
+        return;
+    }
+    // Now and not in a later step, which could come after the window began to close. The app asks about unsaved changes first.
+    wxGetApp().CallAfter(m_while_open.wrap_before([this, message] {
+        const std::string problem = why_not_open(message.path);
+        answer(message.id, problem.empty(), problem);
+        return problem.empty();
+    }, [path = message.path] { wxGetApp().plater()->load_project(from_u8(path)); }, logged(std::move(dropped)), logged(failed)));
 }
 
 void OnshapePanel::send(const nlohmann::json &message)
@@ -330,38 +424,38 @@ void OnshapePanel::handle(const HostMessage &message)
         report_project(true);
         run_test_script();
         return;
-    case HostMessage::OpenProject:
-        problem = why_not_open(message.path);
-        answer(message.id, problem.empty(), problem);
-        // Now and not in a later step, which could come after the window began to close. Asks about unsaved changes first.
-        if (problem.empty())
-            wxGetApp().plater()->load_project(from_u8(message.path));
-        return;
+    case HostMessage::OpenProject: return; // see on_message()
     case HostMessage::SaveTemplate: problem = save_template(message.path); break;
     case HostMessage::ReloadLinked:
     case HostMessage::AddParts:
         problem = why_not(*wxGetApp().plater(), message, m_status.data_folder);
         if (problem.empty()) {
             const auto refuse = [this, message](const std::string &why) {
-                std::vector<::Onslicer::LinkOutcome> outcomes;
-                for (const auto &update : message.updates)
-                    outcomes.push_back({ update.link_id, "failed", why });
-                for (const auto &part : message.parts)
-                    outcomes.push_back({ part.link["id"].get<std::string>(), "failed", why });
-                send(::Onslicer::apply_result_message(message.path, outcomes));
+                send(::Onslicer::apply_result_message(message.path, ::Onslicer::outcome_for_all(message, "failed", why)));
             };
-            later([this, message, refuse] {
-                Plater           &plater = *wxGetApp().plater();
-                const std::string late   = why_not(plater, message, m_status.data_folder); // it may have changed since
-                if (!late.empty()) {
-                    refuse(late);
+            answer(message.id, true); // first: when this fails, nothing is on its way that could change the project
+            later([this, message] {
+                Plater                   &plater = *wxGetApp().plater();
+                const std::weak_ptr<bool> alive  = m_alive;
+                const auto                change = [&] { return message.type == HostMessage::AddParts ? add_parts(plater, message) : reload_linked(plater, message, m_status.data_folder); };
+                // Asked again: it may have changed since.
+                const ::Onslicer::PartsRun run = ::Onslicer::run_parts(message, [&] { return why_not(plater, message, m_status.data_folder); }, change);
+                if (alive.expired()) // the user may have been asked something
                     return;
-                }
-                const nlohmann::json result = message.type == HostMessage::AddParts ? add_parts(plater, message) : reload_linked(plater, message, m_status.data_folder);
-                tell_engine(); // before the page hears of it and asks the engine
-                send(result);
-                report_project(false);
+                // The parts are in the project now, or not. A failure from here on must not tell the page something else.
+                const std::string text = ::Onslicer::look_trouble_text();
+                now("telling the engine of the project", [this] { tell_engine(); }, {}, text); // before the page hears of it and asks the engine
+                now("telling the page of the parts", [this, &run] { send(run.message); }, {}, text);
+                now("telling the page of the project", [this] { report_project(false); }, {}, text);
+                // Last: the page waits for its answer also when the notification fails.
+                now("telling the user of a failure", [this, &run] {
+                    if (run.trouble.empty())
+                        return;
+                    ::Onslicer::plain_log("an action in the tab failed: " + run.why);
+                    tell_trouble(run.trouble);
+                }, {}, text);
             }, [refuse] { refuse(WINDOW_CLOSES); });
+            return;
         }
         break;
     case HostMessage::Notify: notify(message.level, message.title, message.text); break;
@@ -455,7 +549,7 @@ void OnshapePanel::test_action(const std::string &id, const std::string &action)
     message["value"] = describe(*plater);
     if (action == "links") {
         boost::nowide::ifstream file(::Onslicer::link_file(plater->model().get_auxiliary_file_temp_path()).string(), std::ios::binary);
-        message["value"] = nlohmann::json::parse(file, nullptr, false);
+        message["value"] = Slic3r::Recut::parse_json(std::string(std::istreambuf_iterator<char>(file), {}));
         if (message["value"].is_discarded())
             message["value"] = nullptr;
     }
@@ -543,7 +637,7 @@ void OnshapePanel::tell(const ::Onslicer::UpdateNotice::Notice &notice)
         NotificationType::CustomNotification, NotificationManager::NotificationLevel::ImportantNotificationLevel, into_u8(text), into_u8(_L("Show")),
         [this, alive](wxEvtHandler *) {
             if (!alive.expired())
-                later([this] { select_tab(); });
+                now("showing the tab", [this] { later([this] { select_tab(); }); });
             return true;
         });
 }
@@ -554,7 +648,7 @@ void OnshapePanel::web_check(const HostMessage &message)
         answer(message.id, false, "The check is already open.");
         return;
     }
-    if (*m_sending_cookie) {
+    if (m_sending_cookie) {
         answer(message.id, false, "The answer to the last check is still on its way.");
         return;
     }
@@ -567,26 +661,39 @@ void OnshapePanel::web_check(const HostMessage &message)
             return;
         }
         // From here to the engine directly, so that the page never handles the cookie.
-        const EngineStatus engine = m_status;
-        if (m_cookie_sender.joinable())
-            m_cookie_sender.join(); // it has ended, see above
-        nlohmann::json body = { { "cookie", cookie } };
-        if (!user_agent.empty())
-            body["userAgent"] = user_agent;
-        *m_sending_cookie = true;
-        m_cookie_sender   = std::thread([this, alive = std::weak_ptr<bool>(m_alive), sending = m_sending_cookie, engine, id, text = body.dump()] {
-            std::string reply;
-            const int   code = ::Onslicer::local_http(engine.port, "POST", "/api/host/web-check", engine.token,
-                                                    text, std::chrono::seconds(10), reply);
-            *sending = false;
-            wxGetApp().CallAfter([this, alive, id, code] {
-                if (!alive.expired())
-                    answer(id, code >= 200 && code < 300, code == 409 ? "Onshape did not accept the check." : "The engine did not accept the answer.");
-            });
-        });
+        if (!Slic3r::Onslicer::guarded("sending the answer to the check", [&] { send_cookie(id, cookie, user_agent); })) {
+            m_sending_cookie = false; // no thread was started
+            answer(id, false, NOT_SENT);
+        }
     });
     m_check->Show();
     m_check->Raise();
+}
+
+void OnshapePanel::send_cookie(const std::string &id, const std::string &cookie, const std::string &user_agent)
+{
+    const EngineStatus engine = m_status;
+    if (m_cookie_sender.joinable())
+        m_cookie_sender.join(); // it has ended, see above
+    nlohmann::json body = { { "cookie", cookie } };
+    if (!user_agent.empty())
+        body["userAgent"] = user_agent;
+    // Its end is waited for before this object goes, see the destructor.
+    m_sending_cookie = true;
+    m_cookie_sender  = std::thread([this, engine, id, text = body.dump()] {
+        const auto send_it = [&] {
+            std::string reply;
+            const int   code = ::Onslicer::local_http(engine.port, "POST", "/api/host/web-check", engine.token, text, std::chrono::seconds(10), reply);
+            m_sending_cookie = false; // before the page hears of it and tries again
+            later([this, id, code] {
+                answer(id, code >= 200 && code < 300, code == ::Onslicer::HTTP_NOT_SENT ? NOT_SENT : code == ::Onslicer::HTTP_NO_ANSWER ? NO_ANSWER : code == 409 ? "Onshape did not accept the check." : "The engine did not accept the answer.");
+            });
+        };
+        if (!Slic3r::Onslicer::guarded("sending the answer to the check", send_it)) { // local_http() never throws, so it may be sent
+            m_sending_cookie = false;
+            Slic3r::Onslicer::guarded("telling that something went wrong", [&] { later([this, id] { answer(id, false, NO_ANSWER); }); });
+        }
+    });
 }
 
 }}} // namespace Slic3r::GUI::Onslicer

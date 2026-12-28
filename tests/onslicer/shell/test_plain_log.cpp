@@ -6,6 +6,7 @@
 #include <regex>
 #include <sstream>
 
+#include "onslicer/process/Guard.hpp"
 #include "onslicer/shell/PlainLog.hpp"
 
 using namespace Onslicer;
@@ -36,6 +37,11 @@ TEST_CASE("The plain log has the time of each line and does not grow without end
     plain_log("third");
     CHECK(std::regex_match(read(file), std::regex(time + "third\n")));
     CHECK(fs::file_size(old) > 600 * 1024);
+
+    // Why the app ended while a window was open, see window_loop().
+    REQUIRE(Slic3r::Onslicer::last_words.load() != nullptr);
+    Slic3r::Onslicer::last_words.load()("no memory");
+    CHECK(std::regex_match(read(file), std::regex(time + "third\n" + time + "something failed while a window was open: no memory\\. The app ends\\.\n")));
 
     // Somewhere else, so that this folder can go on Windows too.
     open_plain_log(fs::temp_directory_path() / "onslicer-log-end");

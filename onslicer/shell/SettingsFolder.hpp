@@ -56,7 +56,8 @@ bool       is_link(const boost::filesystem::path &path);
 // until the stock app changes the same one. seen holds one fingerprint per setting and is updated.
 void import_settings(nlohmann::json &own, const nlohmann::json &stock, std::map<std::string, std::string> &seen);
 
-// The above for the files on disk. Returns false and changes nothing when a file cannot be read or written.
+// The above for the files on disk. Returns false and changes no setting when a file cannot be read or written. Limit: when
+// the file with the fingerprints cannot be read, it is made anew, and what was changed in stock before that is never taken over.
 bool import_settings_file(const SettingsFolders &folders);
 
 // Name of the folder below <stock>/user that the stock app uses, or empty.
@@ -67,6 +68,23 @@ std::string prepare_settings_folder(const std::string &upstream_default);
 
 // After prepare_settings_folder(): the folder below user/ with the shared presets, or empty when not shared.
 const std::string &shared_preset_folder();
+
+// Why the user's wish to share, or not to share, did not come true at this start. The reason is for the log.
+struct SharingProblem
+{
+    enum Kind {
+        None,        // it is as the user wants it
+        NotShared,   // the fork uses presets and settings of its own
+        OnlyPresets, // the presets are shared, the settings were not taken over
+        StillLinked, // set up at an earlier start, and that link is still there: the presets are the stock app's
+        OldLink,     // not shared, and an old link to somewhere else could not be taken away
+        StillShared, // the user has turned it off, but the link is still there: the presets are the stock app's
+        ChoiceUnknown,      // the user's choice cannot be read, and nothing is shared
+        ChoiceUnknownLinked // the same, but a link is still there: the presets are the stock app's
+    } kind = None;
+    std::string reason;
+};
+const SharingProblem &sharing_problem();
 
 } // namespace Onslicer
 

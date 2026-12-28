@@ -2,7 +2,9 @@
 #include <catch2/catch.hpp>
 
 #include <condition_variable>
+#include <cstdlib>
 #include <mutex>
+#include <string>
 
 #include <boost/filesystem.hpp>
 #include <boost/nowide/filesystem.hpp>
@@ -40,9 +42,51 @@ TEST_CASE("Folders with letters outside ASCII", "[names]")
     put(link_file(root), R"({"schema":"onslicer.link/1","project_id":"p_1"})");
     CHECK(read_project_id(link_file(root)) == "p_1");
 
-    // The engine: its program, an argument and its log in such a folder.
-    const fs::path program = root / fs::path(ONSLICER_STUB_ENGINE).filename();
-    fs::copy_file(ONSLICER_STUB_ENGINE, program);
+    boost::system::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+// Cases with the tag [new-program] start a program that they make themselves. On a Mac they do that only on GitHub, or when
+// somebody asks for it with this variable.
+static bool may_start_new_programs()
+{
+#ifdef __APPLE__
+    const auto is = [](const char *name, const std::string &wanted) {
+        const char *value = std::getenv(name);
+        return value != nullptr && value == wanted;
+    };
+    return is("GITHUB_ACTIONS", "true") || is("ONSLICER_TEST_OWN_PROGRAMS", "1");
+#else
+    return true;
+#endif
+}
+
+// A copy of the engine in a folder with this name, one for each time that the engine was built. No copy is removed: the
+// system may still look at the file of a new program while it starts.
+static fs::path engine_in(const std::string &folder)
+{
+    const fs::path engine = ONSLICER_STUB_ENGINE;
+    const fs::path copy   = engine.parent_path() / (folder + " " + std::to_string(fs::last_write_time(engine))) / engine.filename();
+    if (!fs::exists(copy)) {
+        const fs::path unfinished = copy.string() + ".new";
+        fs::create_directories(copy.parent_path());
+        fs::copy_file(engine, unfinished, fs::copy_options::overwrite_existing);
+        fs::rename(unfinished, copy); // so a copy that was cut off is never started
+    }
+    return copy;
+}
+
+TEST_CASE("The engine in a folder with letters outside ASCII", "[names][new-program]")
+{
+    if (!may_start_new_programs()) {
+        WARN("Left out: this case starts a program that it makes itself. Set ONSLICER_TEST_OWN_PROGRAMS=1 to run it.");
+        return;
+    }
+    boost::nowide::nowide_filesystem();
+    // Its program, an argument and its log.
+    const fs::path program = engine_in("onslicer J\xC3\xBCrgen \xE5\xB1\xB1");
+    const fs::path root    = fs::temp_directory_path() / fs::unique_path("onslicer J\xC3\xBCrgen \xE5\xB1\xB1 %%%%%%%%");
+    fs::create_directories(root);
     EngineConfig config;
     config.command       = { program.string(), "serve", (root / "data").string() };
     config.log_file      = root / "engine.log";

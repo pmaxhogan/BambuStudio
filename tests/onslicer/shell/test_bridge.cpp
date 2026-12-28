@@ -5,7 +5,9 @@
 
 #include <algorithm>
 #include <fstream>
+#include <set>
 
+#include "deep_text.hpp"
 #include "onslicer/shell/Bridge.hpp"
 
 using namespace Onslicer;
@@ -218,6 +220,9 @@ TEST_CASE("Messages to the page", "[bridge]")
     CHECK(applied["payload"]["results"][2]["error"] == "bad");
     CHECK(applied["payload"]["results"][2]["code"] == "cut-not-recorded");
 
+    const json left = apply_result_message("/p.3mf", { { "l_1", "left-in-part", "bad" } })["payload"]["results"][0];
+    CHECK((left["ok"] == false && left["status"] == "left-in-part" && left["error"] == "bad"));
+
     CHECK_FALSE(applied["payload"].contains("question"));
 
     const json moved = question_message("/p.3mf", std::vector<MovedPart>{ { "l_1", "a.stl", true, "s", "f" } });
@@ -254,6 +259,56 @@ TEST_CASE("The engine tells how many parts have a newer version", "[bridge]")
     CHECK_FALSE(parse_update_count("{}", count));
     CHECK_FALSE(parse_update_count("no json", count));
     CHECK_FALSE(parse_update_count(R"({"updatesAvailable":-1})", count));
+}
+
+TEST_CASE("A message that cannot be read still says whom to answer", "[bridge][deep]")
+{
+    const auto id = [](const std::string &text) {
+        const HostMessage message = parse_host_message(text);
+        CHECK(message.type == HostMessage::Invalid);
+        CHECK(message.error == "not a JSON object");
+        return message.id;
+    };
+    const std::string deep = deep_list();
+    CHECK(id(R"({"v":1,"id":"a","type":"host.addParts","payload":{"x":)" + deep + "}}") == "a");
+    CHECK(id(R"({"payload":{"id":"other","x":)" + deep + R"(},"id":"a"})") == "a"); // only the one at the top
+    CHECK(id(R"({"v":1,"payload":")" + std::string(17 * 1024 * 1024, 'x') + R"(","id":"a"})") == "a");
+    CHECK(id(R"({"id":"a","payload":{"cut)") == "a");
+    CHECK(id(R"({"id":5,"payload":")" + deep + "x") == "");
+    CHECK(id(R"({"id":["a"],"payload":)" + deep) == "");
+    CHECK(id(R"(["id","a",)" + deep + "]") == "");
+    CHECK(id("") == "");
+}
+
+TEST_CASE("A message that is nested too deep is refused", "[bridge][deep]")
+{
+    const auto message = parse_host_message(R"({"v":1,"id":"a","type":"host.focus","payload":{"x":)" + deep_list() + "}}");
+    CHECK(message.type == HostMessage::Invalid);
+    CHECK_FALSE(message.error.empty());
+    UpdateCount count;
+    CHECK_FALSE(parse_update_count(R"({"updatesAvailable":1,"x":)" + deep_list() + "}", count));
+}
+
+TEST_CASE("Each status of the contract is one that an older page can show", "[bridge]")
+{
+    std::ifstream file(ONSLICER_PROTOCOL_FILE);
+    const json    protocol = json::parse(file, nullptr, false);
+    REQUIRE(protocol.is_object());
+    CHECK(protocol["host_to_page"]["host.applyResult"]["statuses"] == json(link_statuses()));
+
+    // Such a page goes by "ok" alone and shows the error as it is.
+    const std::set<std::string> good = { "updated", "unchanged" };
+    for (const std::string &status : link_statuses())
+        for (const std::string &error : { std::string(), std::string("A sentence.") }) {
+            INFO(status << ", error: " << error);
+            const json result = apply_result_message("/p.3mf", { { "l_1", status, error } })["payload"]["results"][0];
+            CHECK(result["status"] == status);
+            CHECK(result["ok"] == (good.count(status) == 1));
+            if (good.count(status) == 0 && status != "declined")
+                CHECK_FALSE(result["error"].get<std::string>().empty());
+            if (!error.empty())
+                CHECK(result["error"] == error);
+        }
 }
 
 TEST_CASE("The contract file is valid and names every message", "[bridge]")

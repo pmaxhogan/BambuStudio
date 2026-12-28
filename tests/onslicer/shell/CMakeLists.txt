@@ -9,6 +9,7 @@ add_executable(onslicer_shell_tests
     test_link_file.cpp
     test_settings_folder.cpp
     test_test_script.cpp
+    test_trouble.cpp
     test_update_notice.cpp
     test_user_agent.cpp
     test_user_names.cpp
@@ -25,11 +26,15 @@ target_compile_definitions(onslicer_shell_tests PRIVATE
     "ONSLICER_SOURCE_DIR=\"${CMAKE_SOURCE_DIR}\""
     "ONSLICER_PROTOCOL_FILE=\"${CMAKE_SOURCE_DIR}/onslicer/bridge/protocol.json\"")
 set_property(TARGET onslicer_shell_tests PROPERTY FOLDER "tests")
-add_test(NAME onslicer_shell_tests COMMAND onslicer_shell_tests ${CATCH_EXTRA_ARGS})
+add_test(NAME onslicer_shell_tests COMMAND onslicer_shell_tests "~[new-program]~[.]" ${CATCH_EXTRA_ARGS})
+# By itself, because ctest does not show the warnings of a test that passed: "Skipped" says that nothing was started.
+add_test(NAME onslicer_new_program COMMAND onslicer_shell_tests "[new-program]")
+set_tests_properties(onslicer_new_program PROPERTIES SKIP_REGULAR_EXPRESSION "Left out:" TIMEOUT 120)
 if (WIN32)
     # By itself, because ctest does not show the warnings of a test that passed: "Skipped" says that no picker was checked.
     add_test(NAME onslicer_file_picker COMMAND onslicer_shell_tests "[github]")
-    # The test closes the picker after about 10 s, but only while the picker handles messages. ctest itself sets no limit.
+    # The test closes the picker after about 10 s, but only while the picker handles messages. Without TIMEOUT it could
+    # wait for 20 minutes.
     set_tests_properties(onslicer_file_picker PROPERTIES SKIP_REGULAR_EXPRESSION "Left out:;Not checked:" TIMEOUT 60)
 endif ()
 add_test(NAME onslicer_one_icon COMMAND ${CMAKE_COMMAND} "-DSOURCE=${CMAKE_SOURCE_DIR}" -P "${CMAKE_CURRENT_SOURCE_DIR}/one_icon.cmake")

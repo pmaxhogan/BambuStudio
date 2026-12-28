@@ -1,19 +1,25 @@
 #include "LinkFile.hpp"
 
 #include <algorithm>
+#include <iterator>
 #include <set>
 
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/filesystem/operations.hpp>
 #include <boost/nowide/fstream.hpp>
 
-#include <nlohmann/json.hpp>
+#include "WholeFile.hpp"
+#include "libslic3r/onslicer/Json.hpp"
 
 namespace Onslicer {
 
 using json = nlohmann::json;
+using Slic3r::Recut::parse_json;
 
 boost::filesystem::path link_file(const boost::filesystem::path &auxiliaries) { return auxiliaries / "Onshape" / "link.json"; }
+
+// Discarded when there is no file or it makes no sense.
+static json parse(std::istream &file) { return parse_json(std::string(std::istreambuf_iterator<char>(file), {})); }
 
 std::string read_project_id(const boost::filesystem::path &link_file, const std::string &last)
 {
@@ -21,7 +27,7 @@ std::string read_project_id(const boost::filesystem::path &link_file, const std:
     boost::system::error_code ec;
     if (boost::filesystem::exists(link_file, ec) && (!file || !boost::filesystem::is_regular_file(link_file, ec)))
         return last;
-    const json data = file ? json::parse(file, nullptr, false) : json();
+    const json data = parse(file);
     if (!data.is_object())
         return {};
     const auto schema = data.find("schema");
@@ -41,12 +47,29 @@ std::string current_links(const std::string &link_data, const std::vector<std::s
 {
     json links = json::array();
     if (!link_data.empty()) {
-        const json data = json::parse(link_data, nullptr, false);
-        if (text_at(data, "schema") != "onslicer.link/1" || !data.contains("links") || !data["links"].is_array())
+        const json data = parse_json(link_data);
+        if (text_at(data, "schema") != "onslicer.link/1" || (data.contains("links") && !data["links"].is_array()))
             return {};
-        links = data["links"];
+        if (data.contains("links")) // libslic3r/onslicer/RecutLinks.cpp takes a file without them too
+            links = data["links"];
     }
     return json{ { "links", links }, { "withoutPart", without_part } }.dump(-1, ' ', false, json::error_handler_t::replace);
+}
+
+LinkTrouble link_trouble(bool readable, const std::string &link_data, const std::string &links)
+{
+    if (readable && !links.empty())
+        return LinkTrouble::None;
+    static const std::string NAME = "onslicer.link/";
+    const std::string        schema  = readable ? text_at(parse_json(link_data), "schema") : std::string();
+    const std::string        version = boost::algorithm::starts_with(schema, NAME) ? schema.substr(NAME.size()) : std::string();
+    const bool               number  = !version.empty() && version[0] != '0' && version.find_first_not_of("0123456789") == std::string::npos;
+    return number && version != "1" ? LinkTrouble::NewerVersion : LinkTrouble::NotReadable;
+}
+
+std::string link_trouble_key(LinkTrouble trouble, const std::string &project, const std::string &link_data)
+{
+    return std::to_string(int(trouble)) + "\n" + project + "\n" + link_data;
 }
 
 // Which parts belong to a link: the program writes these three anew for the parts that it adds.
@@ -79,25 +102,25 @@ static void take_over_bind(json &entry, const json &link)
     }
 }
 
-bool drop_replaced_links(const boost::filesystem::path &link_file, std::vector<std::string> &new_entries, const std::function<bool(const std::string &)> &has_part)
+Dropped drop_replaced_links(const boost::filesystem::path &link_file, std::vector<std::string> &new_entries, const std::function<bool(const std::string &)> &has_part)
 {
     std::set<std::string> keys, ids;
     for (const std::string &text : new_entries) {
-        const json entry = json::parse(text, nullptr, false);
+        const json entry = parse_json(text);
         keys.insert(text_at(entry, "request_key"));
         ids.insert(text_at(entry, "id"));
     }
     keys.erase(std::string());
     if (keys.empty())
-        return false;
+        return Dropped::Nothing;
 
     json data;
     {
         boost::nowide::ifstream file(link_file.string(), std::ios::binary);
-        data = file ? json::parse(file, nullptr, false) : json();
+        data = parse(file);
     }
     if (text_at(data, "schema") != "onslicer.link/1" || !data.contains("links") || !data["links"].is_array())
-        return false;
+        return Dropped::Nothing;
     json &links = data["links"];
     const auto replaced = [&](const json &link) {
         const std::string id = text_at(link, "id");
@@ -109,10 +132,10 @@ bool drop_replaced_links(const boost::filesystem::path &link_file, std::vector<s
         if (!replaced(link))
             kept.push_back(link);
     if (kept.size() == links.size())
-        return false;
+        return Dropped::Nothing;
     std::vector<std::string> entries = new_entries;
     for (std::string &text : entries) {
-        json              entry = json::parse(text, nullptr, false);
+        json              entry = parse_json(text);
         const std::string key   = text_at(entry, "request_key");
         for (const json &link : links)
             if (replaced(link) && text_at(link, "request_key") == key)
@@ -121,12 +144,10 @@ bool drop_replaced_links(const boost::filesystem::path &link_file, std::vector<s
             text = entry.dump(-1, ' ', false, json::error_handler_t::replace);
     }
     links = std::move(kept);
-    boost::nowide::ofstream file(link_file.string(), std::ios::binary | std::ios::trunc);
-    file << data.dump(2, ' ', false, json::error_handler_t::replace) << '\n';
-    if (!file.flush())
-        return false;
+    if (!write_whole_file(link_file, data.dump(2, ' ', false, json::error_handler_t::replace) + "\n"))
+        return Dropped::Failed;
     new_entries = std::move(entries);
-    return true;
+    return Dropped::Done;
 }
 
 } // namespace Onslicer

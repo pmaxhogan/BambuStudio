@@ -8,8 +8,10 @@
 #include <boost/log/trivial.hpp>
 
 #include "libslic3r/Model.hpp"
+#include "libslic3r/onslicer/ProjectLook.hpp"
 #include "onslicer/shell/FreePlace.hpp"
 #include "onslicer/shell/LinkFile.hpp"
+#include "onslicer/shell/Trouble.hpp"
 #include "slic3r/GUI/GLCanvas3D.hpp"
 #include "slic3r/GUI/GUI.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
@@ -187,20 +189,15 @@ static std::vector<size_t> add_objects(Plater &plater, const std::vector<const M
 json add_parts(Plater &plater, const HostMessage &message)
 {
     // All parts or none: read everything before the project changes, and take it all back when a later step fails.
-    std::vector<LinkOutcome> outcomes;
-    for (const auto &part : message.parts)
-        outcomes.push_back({ link_id(part.link), "failed", "Not added because of a problem with another part." });
-    const auto failed = [&](size_t i, const std::string &error) {
-        outcomes[i].error = error.empty() ? "The part could not be added." : error;
-        return ::Onslicer::apply_result_message(message.path, outcomes);
-    };
+    using ::Onslicer::AllOrNothing;
+    const auto failed = [&message](size_t i, const std::string &error) { return ::Onslicer::apply_result_message(message.path, ::Onslicer::not_added(message, AllOrNothing(), i, error)); };
 
     std::vector<Model> models(message.parts.size());
     for (size_t i = 0; i < models.size(); ++i) {
-        // A second entry would take the link away from the part that has it.
-        if (!find_link(plater, link_id(message.parts[i].link)).empty())
-            return failed(i, "This part is already in the project.");
         try {
+            // A second entry would take the link away from the part that has it.
+            if (!find_link(plater, link_id(message.parts[i].link)).empty())
+                return failed(i, "This part is already in the project.");
             models[i] = Model::read_from_file(message.parts[i].file, nullptr, nullptr, LoadStrategy::LoadModel);
         } catch (const std::exception &problem) {
             return failed(i, problem.what());
@@ -209,44 +206,68 @@ json add_parts(Plater &plater, const HostMessage &message)
             return failed(i, "The file does not contain exactly one part.");
     }
 
-    std::string error;
-    size_t      at = 0;
-    if (!close_tool(plater))
-        return failed(0, CLOSE_TOOL);
-    {
-        Plater::TakeSnapshot snapshot(&plater, "Add parts from Onshape");
-        try {
-            // Before the new parts are there: a link without a part would be found again by the name of its file. In the undo step.
-            std::vector<std::string> entries;
-            for (const auto &part : message.parts)
-                entries.push_back(part.link.dump());
-            ::Onslicer::drop_replaced_links(::Onslicer::link_file(plater.model().get_auxiliary_file_temp_path()), entries,
-                                            [&plater](const std::string &id) { return !find_link(plater, id).empty(); });
-            if (message.one_object.empty()) {
-                for (; at < models.size(); ++at)
-                    if (!set_link(plater, entries[at], add_objects(plater, { models[at].objects.front() }, {}, message.parts[at].copies), error))
-                        break;
-            } else {
-                std::vector<const ModelObject *> parts;
-                for (const Model &model : models)
-                    parts.push_back(model.objects.front());
-                const std::vector<size_t> objects = add_objects(plater, parts, message.one_object, message.parts.front().copies);
-                for (; at < models.size(); ++at)
-                    if (!set_link(plater, entries[at], objects, error))
-                        break;
-            }
-        } catch (const std::exception &problem) {
-            error = problem.what();
+    const auto look = [&plater] {
+        bool       readable = false;
+        const auto links    = Recut::read_link_file(plater.model(), &readable);
+        return Slic3r::Onslicer::look_at_project(plater.model(), links, readable);
+    };
+    std::string                   error;
+    Slic3r::Onslicer::ProjectLook before;
+    bool                          links_unreadable = false;
+    size_t                        at               = 0;
+    const auto                    result           = ::Onslicer::all_or_nothing([&](bool &begun) {
+        if (!close_tool(plater)) {
+            error = CLOSE_TOOL;
+            return false;
         }
+        // Taken for "no links yet", such a file would be written over.
+        bool              readable = false;
+        const std::string links    = Recut::read_link_file(plater.model(), &readable).value_or("");
+        if (::Onslicer::link_trouble(readable, links, ::Onslicer::current_links(links, {})) == ::Onslicer::LinkTrouble::NotReadable) {
+            links_unreadable = true;
+            return false;
+        }
+        before = look();
+        Plater::TakeSnapshot snapshot(&plater, "Add parts from Onshape");
+        begun = true;
+        // Before the new parts are there: a link without a part would be found again by the name of its file. In the undo step.
+        std::vector<std::string> entries;
+        for (const auto &part : message.parts)
+            entries.push_back(part.link.dump());
+        if (::Onslicer::drop_replaced_links(::Onslicer::link_file(plater.model().get_auxiliary_file_temp_path()), entries,
+                                            [&plater](const std::string &id) { return !find_link(plater, id).empty(); }) == ::Onslicer::Dropped::Failed) {
+            error = "The links could not be stored in the project."; // the words of set_link()
+            return false;
+        }
+        if (message.one_object.empty()) {
+            for (; at < models.size(); ++at)
+                if (!set_link(plater, entries[at], add_objects(plater, { models[at].objects.front() }, {}, message.parts[at].copies), error))
+                    return false;
+        } else {
+            std::vector<const ModelObject *> parts;
+            for (const Model &model : models)
+                parts.push_back(model.objects.front());
+            const std::vector<size_t> objects = add_objects(plater, parts, message.one_object, message.parts.front().copies);
+            for (; at < models.size(); ++at)
+                if (!set_link(plater, entries[at], objects, error))
+                    return false;
+        }
+        return true;
+    }, [&] {
+        plater.undo(); // does nothing when the stack has no step before this one
+        return Slic3r::Onslicer::is_same_project(look(), before);
+    });
+    if (links_unreadable) {
+        BOOST_LOG_TRIVIAL(error) << "onslicer: no part is added, the link data cannot be read";
+        return ::Onslicer::apply_result_message(message.path, ::Onslicer::not_added_links_unreadable(message));
     }
-    if (at < models.size()) {
+    if (result.state != AllOrNothing::Done) {
+        if (!result.problem.empty())
+            error = result.problem;
         BOOST_LOG_TRIVIAL(error) << "onslicer: cannot add part " << at << ": " << error;
-        plater.undo();
-        return failed(at, error);
+        return ::Onslicer::apply_result_message(message.path, ::Onslicer::not_added(message, result, at, error));
     }
-    for (LinkOutcome &outcome : outcomes)
-        outcome = { outcome.link_id, "updated", {} };
-    return ::Onslicer::apply_result_message(message.path, outcomes);
+    return ::Onslicer::apply_result_message(message.path, ::Onslicer::outcome_for_all(message, "updated", {}));
 }
 
 #else

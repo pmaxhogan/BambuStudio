@@ -16,6 +16,7 @@
 
 #include "onslicer/shell/Bridge.hpp"
 #include "onslicer/shell/EngineHost.hpp"
+#include "onslicer/shell/Trouble.hpp"
 #include "onslicer/shell/UpdateNotice.hpp"
 #include "onslicer/shell/WhileOpen.hpp"
 
@@ -59,6 +60,7 @@ private:
     void        show_updates(const ::Onslicer::UpdateCount &count);
     void        tell(const ::Onslicer::UpdateNotice::Notice &notice);
     void        web_check(const ::Onslicer::HostMessage &message);
+    void        send_cookie(const std::string &id, const std::string &cookie, const std::string &user_agent);
     void        select_tab();
     void        come_to_front();
 
@@ -67,8 +69,13 @@ private:
     void test_action(const std::string &id, const std::string &action);
     void test_log(const char *who, const std::string &text);
 
-    // Runs action on the main thread, or dropped when the window began to close before that.
-    void later(std::function<void()> action, std::function<void()> dropped = {});
+    // Runs action on the main thread, or dropped when the window began to close before that. failed: action threw. It is
+    // logged already; without failed, the user is told that something in the tab went wrong.
+    void later(std::function<void()> action, std::function<void()> dropped = {}, std::function<void(const std::string &why)> failed = {});
+    // For what wxWidgets calls directly.
+    void now(const char *what, const std::function<void()> &action, const std::function<void()> &failed = {}, const std::string &text = ::Onslicer::trouble_text());
+    void tell_trouble(const std::string &text);
+    void tell_sharing_problem();
 
     std::string                              m_test_script; // file name, empty in normal use
     std::shared_ptr<bool>                    m_alive = std::make_shared<bool>(true);
@@ -82,12 +89,14 @@ private:
     wxTimer                                  m_timer;
     WebCheckDialog                          *m_check = nullptr;
     std::thread                              m_cookie_sender;
-    std::shared_ptr<std::atomic<bool>>       m_sending_cookie = std::make_shared<std::atomic<bool>>(false);
+    std::atomic<bool>                        m_sending_cookie{ false };
     std::optional<std::chrono::steady_clock::time_point> m_was_in_front; // when the engine or the page last asked for it
     ::Onslicer::UpdateNotice                 m_updates;
     bool                                     m_engine_counts = false; // the engine tells how many parts have a newer version
     int                                      m_to_front = 0; // what the engine said last
     bool                                     m_page_ready    = false;
+    ::Onslicer::ToldOnce                     m_link_trouble;
+    ::Onslicer::ToldOnce                     m_tick_trouble;
     bool                                     m_window_up     = false; // the first tick of the timer has come
     // What the page was told last.
     std::string m_project_path;

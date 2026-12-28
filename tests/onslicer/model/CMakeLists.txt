@@ -4,6 +4,7 @@ add_executable(onslicer_model_tests
     test_backup_folder.cpp
     test_gcode_output.cpp
     test_gcode_name.cpp
+    test_project_look.cpp
     test_shared_presets.cpp
 )
 target_include_directories(onslicer_model_tests PRIVATE ${CMAKE_SOURCE_DIR}/tests)

@@ -1,17 +1,25 @@
 #include <catch2/catch.hpp>
 
+#include <atomic>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
+#include <stdexcept>
+#include <system_error>
+#include <thread>
 
+#include <boost/asio/io_context.hpp>
+#include <boost/asio/ip/tcp.hpp>
 #include <boost/filesystem.hpp>
 
 #include "onslicer/shell/ChildProcess.hpp"
 #include "onslicer/shell/EngineHost.hpp"
 #include "onslicer/shell/LocalHttp.hpp"
+#include "onslicer/shell/PlainLog.hpp"
 
 #ifndef _WIN32
 #include <csignal>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -78,6 +86,17 @@ int get(const EngineStatus &status, const std::string &target, const std::string
 }
 
 } // namespace
+
+TEST_CASE("A request that nobody got is not one without an answer", "[engine]")
+{
+    boost::asio::io_context        context;
+    boost::asio::ip::tcp::acceptor silent(context, { boost::asio::ip::address_v4::loopback(), 0 });
+    const unsigned short           port = silent.local_endpoint().port();
+    std::string                    reply;
+    CHECK(local_http(port, "POST", "/", {}, "{}", milliseconds(200), reply) == HTTP_NO_ANSWER); // the system takes the connection
+    silent.close();
+    CHECK(local_http(port, "POST", "/", {}, "{}", milliseconds(200), reply) == HTTP_NOT_SENT);
+}
 
 TEST_CASE("Tokens are long and differ", "[engine]")
 {
@@ -391,3 +410,112 @@ TEST_CASE("The engine ends when the app is killed, even with another child of th
     ::close(report[1]);
 }
 #endif
+
+#ifndef _WIN32
+TEST_CASE("The engine goes on when the app has no free file number", "[engine]")
+{
+    Fixture    fixture;
+    EngineHost host(fixture.config("ok"), fixture.callback());
+    host.start();
+    const EngineStatus status = fixture.wait(EngineStatus::Running);
+    REQUIRE(get(status, "/api/health", status.token) == 200);
+
+    rlimit before;
+    REQUIRE(::getrlimit(RLIMIT_NOFILE, &before) == 0);
+    rlimit none = before;
+    none.rlim_cur = 0; // what is open stays open
+    REQUIRE(::setrlimit(RLIMIT_NOFILE, &none) == 0);
+    int  code = -1;
+    bool threw = false;
+    try {
+        code = get(status, "/api/health", status.token);
+    } catch (const std::exception &) {
+        threw = true;
+    }
+    host.set_project("/tmp/p.3mf", false, true, {}); // its thread sends this now
+    std::this_thread::sleep_for(milliseconds(300));
+    const bool restored = ::setrlimit(RLIMIT_NOFILE, &before) == 0;
+    REQUIRE(restored);
+    CHECK_FALSE(threw);
+    CHECK(code == 0);
+    CHECK(host.status().state == EngineStatus::Running);
+    CHECK(get(status, "/api/health", status.token) == 200);
+}
+
+TEST_CASE("Requests that cannot be made fill no log", "[engine]")
+{
+    const fs::path folder = fs::temp_directory_path() / fs::unique_path("onslicer-log-%%%%%%%%");
+    open_plain_log(folder);
+    EngineStatus nobody;
+    nobody.port     = 1;
+    const auto lines = [&folder] {
+        std::ifstream file((folder / "onslicer-app.log").string());
+        int           count = 0;
+        for (std::string line; std::getline(file, line);)
+            count += line.find("no request to the engine") != std::string::npos;
+        return count;
+    };
+    const auto without_numbers = [&nobody](int requests) {
+        rlimit before;
+        REQUIRE(::getrlimit(RLIMIT_NOFILE, &before) == 0);
+        rlimit none   = before;
+        none.rlim_cur = 0;
+        REQUIRE(::setrlimit(RLIMIT_NOFILE, &none) == 0);
+        for (int i = 0; i < requests; ++i)
+            get(nobody, "/", {});
+        const bool restored = ::setrlimit(RLIMIT_NOFILE, &before) == 0;
+        REQUIRE(restored);
+    };
+    get(nobody, "/", {}); // whatever an earlier test was told
+    without_numbers(3);
+    CHECK(lines() == 1);
+    get(nobody, "/", {}); // could be made, although nobody answers
+    without_numbers(2);
+    CHECK(lines() == 2);
+    open_plain_log(fs::temp_directory_path() / "onslicer-log-end"); // see test_plain_log.cpp
+    boost::system::error_code ec;
+    fs::remove_all(folder, ec);
+}
+#endif
+
+TEST_CASE("A thread that cannot be started is reported, and the next try works", "[engine]")
+{
+    Fixture      fixture;
+    EngineConfig config = fixture.config("ok");
+    int          tries  = 0;
+    config.make_thread  = [&tries](const std::function<void()> &work) {
+        if (++tries == 1)
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        return std::thread(work);
+    };
+    EngineHost host(config, fixture.callback());
+    host.start();
+    CHECK(host.status().state == EngineStatus::Failed);
+    CHECK(fixture.wait(EngineStatus::Failed).message == "It could not be started because of a problem in the app.");
+    host.start(); // "Try again"
+    CHECK(tries == 2);
+    fixture.wait(EngineStatus::Running);
+    host.stop();
+}
+
+TEST_CASE("A problem in the thread of the engine is reported and does not end the program", "[engine]")
+{
+    Fixture           fixture;
+    EngineConfig      config = fixture.config("ok");
+    std::atomic<bool> broken{ true };
+    EngineHost        host(config, [&, seen = fixture.callback()](const EngineStatus &status) {
+        seen(status);
+        if (broken && status.state != EngineStatus::Starting)
+            throw std::runtime_error("made up"); // also when it is told that the engine failed
+    });
+    host.start();
+    const EngineStatus running = fixture.wait(EngineStatus::Running);
+    CHECK(fixture.wait(EngineStatus::Failed).message == "It stopped because of a problem in the app.");
+    CHECK(host.status().state == EngineStatus::Failed);
+    CHECK(get(running, "/api/health", running.token) == 0); // the engine is gone too
+
+    broken = false;
+    host.start(); // "Try again"
+    fixture.wait(EngineStatus::Running, 2);
+    host.stop();
+}

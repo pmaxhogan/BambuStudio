@@ -13,6 +13,9 @@
 #include <boost/nowide/cstdlib.hpp>
 #include <boost/nowide/fstream.hpp>
 
+#include "WholeFile.hpp"
+#include "libslic3r/onslicer/Json.hpp"
+
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -243,42 +246,27 @@ void import_settings(json &own, const json &stock, std::map<std::string, std::st
         own["app"]["sync_user_preset"] = false;
 }
 
-static bool read_json(const fs::path &file, json &out)
+// Upstream's Windows build writes a line with a checksum after the JSON of its settings.
+enum class AfterJson { Nothing, Checksum };
+
+static bool read_json(const fs::path &file, json &out, AfterJson after)
 {
+    boost::system::error_code ec;
+    if (const auto size = fs::file_size(file, ec); ec || size > Slic3r::Recut::MaxJsonBytes)
+        return false;
     boost::nowide::ifstream in(file.string(), std::ios::binary);
     if (!in.is_open())
         return false;
     std::stringstream text;
     text << in.rdbuf();
-    const std::string all = text.str();
-    // The Windows build writes a checksum line after the JSON.
-    const size_t end = all.find_last_of('}');
-    if (end == std::string::npos)
-        return false;
-    out = json::parse(all.begin(), all.begin() + end + 1, nullptr, false);
+    std::string all = text.str();
+    if (after == AfterJson::Checksum)
+        all.resize(all.find_last_of('}') + 1); // empty when there is none
+    out = Slic3r::Recut::parse_json(all);
     return out.is_object();
 }
 
-static bool write_json(const fs::path &file, const json &value)
-{
-    const fs::path            temporary = file.string() + ".new";
-    boost::system::error_code ec;
-    {
-        boost::nowide::ofstream out(temporary.string(), std::ios::binary | std::ios::trunc);
-        out << value.dump(4, ' ', false, json::error_handler_t::replace) << "\n";
-        out.flush();
-        if (!out.good())
-            ec = boost::system::errc::make_error_code(boost::system::errc::io_error);
-    }
-    if (!ec)
-        fs::rename(temporary, file, ec);
-    if (ec) {
-        boost::system::error_code ignored;
-        fs::remove(temporary, ignored);
-        return false;
-    }
-    return true;
-}
+static bool write_json(const fs::path &file, const json &value) { return write_whole_file(file, value.dump(4, ' ', false, json::error_handler_t::replace) + "\n"); }
 
 bool import_settings_file(const SettingsFolders &folders)
 {
@@ -287,13 +275,21 @@ bool import_settings_file(const SettingsFolders &folders)
     const fs::path            seen_file = folders.own / "onslicer" / "stock-settings-seen.json";
 
     json stock, own = json::object(), seen_json;
-    if (!read_json(folders.stock / CONF_NAME, stock))
+    if (!read_json(folders.stock / CONF_NAME, stock, AfterJson::Checksum))
         return false;
-    if (fs::exists(own_file, ec) && !read_json(own_file, own))
+    if (fs::exists(own_file, ec) && !read_json(own_file, own, AfterJson::Checksum))
         return false;
 
     std::map<std::string, std::string> seen;
-    if (read_json(seen_file, seen_json))
+    if (!read_json(seen_file, seen_json, AfterJson::Nothing) && fs::exists(seen_file, ec)) {
+        // It is not known which settings are new, and the fork's own values must not be lost. So nothing is taken over, and
+        // the next start compares with the settings of today. What was changed in the stock app before is never taken over.
+        json not_used = own;
+        import_settings(not_used, stock, seen);
+        write_json(seen_file, json(seen));
+        return false;
+    }
+    if (seen_json.is_object())
         for (auto item = seen_json.begin(); item != seen_json.end(); ++item)
             if (item->is_string())
                 seen[item.key()] = item->get<std::string>();
@@ -309,7 +305,7 @@ bool import_settings_file(const SettingsFolders &folders)
 std::string stock_preset_folder(const fs::path &stock)
 {
     json conf;
-    if (!read_json(stock / CONF_NAME, conf) || !conf.contains("app") || !conf["app"].is_object())
+    if (!read_json(stock / CONF_NAME, conf, AfterJson::Checksum) || !conf.contains("app") || !conf["app"].is_object())
         return {};
     std::string name = conf["app"].value("preset_folder", json("")).is_string() ? conf["app"].value("preset_folder", std::string()) : std::string();
     if (name.empty())
@@ -331,34 +327,71 @@ const char *share_setting_key() { return SHARE_KEY; }
 SettingsMode chosen_settings_mode(const fs::path &own, SettingsMode default_mode)
 {
     json all;
-    if (!read_json(own / "onslicer" / "settings.json", all) || !all.contains(SETTINGS_SECTION) || !all[SETTINGS_SECTION].is_object())
+    if (!read_json(own / "onslicer" / "settings.json", all, AfterJson::Nothing) || !all.contains(SETTINGS_SECTION) || !all[SETTINGS_SECTION].is_object())
         return default_mode;
     const json value = all[SETTINGS_SECTION].value(SHARE_KEY, json());
     return !value.is_boolean() ? default_mode : value.get<bool>() ? SettingsMode::Shared : SettingsMode::Own;
+}
+
+// The file is there but makes no sense or cannot be opened, or nobody can say whether it is there.
+static bool choice_is_unknown(const fs::path &own)
+{
+    const fs::path            file = own / "onslicer" / "settings.json";
+    boost::system::error_code ec;
+    json                      all;
+    return fs::status(file, ec).type() != fs::file_not_found && !read_json(file, all, AfterJson::Nothing);
+}
+
+static SharingProblem s_problem;
+
+const SharingProblem &sharing_problem() { return s_problem; }
+
+// Returns what did not work.
+static std::string share(const SettingsFolders &folders)
+{
+    switch (link_presets(folders)) {
+    case LinkResult::NoStockPresets: return "the stock app has no presets here";
+    case LinkResult::Failed: return "the link to the presets could not be made";
+    case LinkResult::Linked: break;
+    }
+    s_shared_preset_folder = stock_preset_folder(folders.stock);
+    if (s_shared_preset_folder.empty())
+        return "it is not known which presets the stock app uses";
+    return import_settings_file(folders) ? std::string() : "the settings could not be read or written";
 }
 
 std::string prepare_settings_folder(const std::string &upstream_default)
 {
     const char           *root    = boost::nowide::getenv("ONSLICER_SETTINGS_ROOT");
     const SettingsFolders folders = settings_folders(upstream_default, root == nullptr ? std::string() : std::string(root));
-    const SettingsMode    chosen  = chosen_settings_mode(folders.own, SettingsMode::ONSLICER_SETTINGS_DEFAULT);
+    const bool            unknown = choice_is_unknown(folders.own);
+    const SettingsMode    chosen  = unknown ? SettingsMode::Own : chosen_settings_mode(folders.own, SettingsMode::ONSLICER_SETTINGS_DEFAULT);
     const SettingsMode    mode    = root == nullptr ? chosen : parse_settings_mode(boost::nowide::getenv("ONSLICER_SETTINGS"), chosen);
 
     s_shared_preset_folder.clear();
+    s_problem = {};
+    // The log is not open yet, so the reason is kept for later. The fork starts with what is in its own folder.
+    std::string reason;
     try {
         fs::create_directories(folders.own);
-        if (mode == SettingsMode::Own)
-            unlink_presets(folders);
-        else if (link_presets(folders) == LinkResult::Linked) {
-            s_shared_preset_folder = stock_preset_folder(folders.stock);
-            if (s_shared_preset_folder.empty())
-                unlink_presets(folders); // not known which presets are his: use the fork's own ones
-            else
-                import_settings_file(folders);
-        }
-    } catch (const std::exception &) {
-        // The log is not open yet. The fork starts with what is in its own folder.
+        if (mode == SettingsMode::Shared)
+            reason = share(folders);
+    } catch (const std::exception &problem) {
+        reason = problem.what();
     }
+    if (s_shared_preset_folder.empty()) // also when it is not known which presets are his: use the fork's own ones
+        unlink_presets(folders);
+    const fs::path            link = folders.own / PRESETS_NAME;
+    boost::system::error_code ec;
+    const bool                is_stock = is_link(link) && fs::equivalent(link, folders.stock / PRESETS_NAME, ec);
+    if (mode == SettingsMode::Shared && !reason.empty())
+        s_problem = { !s_shared_preset_folder.empty() ? SharingProblem::OnlyPresets :
+                      !is_link(link) ? SharingProblem::NotShared :
+                      is_stock ? SharingProblem::StillLinked : SharingProblem::OldLink, reason };
+    else if (mode != SettingsMode::Shared && unknown)
+        s_problem = { is_stock ? SharingProblem::ChoiceUnknownLinked : SharingProblem::ChoiceUnknown, "settings.json cannot be read" };
+    else if (mode != SettingsMode::Shared && is_stock)
+        s_problem = { SharingProblem::StillShared, "the link to the presets could not be taken away" };
     return folders.own.string();
 }
 
