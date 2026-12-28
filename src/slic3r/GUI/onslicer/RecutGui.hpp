@@ -8,6 +8,7 @@
 #include "libslic3r/onslicer/RecutLinks.hpp"
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -65,8 +66,8 @@ public:
     void parts_changed(); // volumes were added or deleted meanwhile: links follow from here
 
 private:
-    Plater &            m_plater;
-    Recut::PartsInPlace m_parts, m_linked; // for the plates, for the links
+    Plater &                           m_plater;
+    std::optional<Recut::PartsInPlace> m_parts, m_linked; // for the plates, for the links; nothing when they could not be listed
 };
 
 // Plater::priv::reload_from_disk(). Cuts the new file again for all pieces that come from the files of the selected

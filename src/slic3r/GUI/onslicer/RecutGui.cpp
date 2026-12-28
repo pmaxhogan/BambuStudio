@@ -34,16 +34,38 @@
 #include <wx/utils.h>
 
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <optional>
 #include <set>
 
 namespace Slic3r { namespace GUI { namespace Onslicer {
 
+static void look_at_plates(Plater &plater);
+
 namespace {
 
 using Slic3r::Onslicer::guarded;
 using Slic3r::Onslicer::window_loop;
+
+// Takes something back at its end, also after an exception, unless keep() was called.
+class TakeBack
+{
+public:
+    TakeBack(const char *what, std::function<void()> take_back) : m_what(what), m_take_back(std::move(take_back)) {}
+    ~TakeBack()
+    {
+        if (!m_keep)
+            guarded(m_what, m_take_back);
+    }
+    TakeBack(const TakeBack &) = delete;
+    void keep() { m_keep = true; }
+
+private:
+    const char *          m_what;
+    std::function<void()> m_take_back;
+    bool                  m_keep { false };
+};
 
 // Every choice about limits, moved parts, connectors and what needs a confirmation is made here.
 Recut::Options refresh_options() { return {}; }
@@ -206,18 +228,38 @@ void close_tools(Plater &plater)
             canvas->get_gizmos_manager().reset_all_states();
 }
 
-// Around a change of meshes: what the assembly view, the bed and the object list need to know.
+// Around a change of meshes: what the assembly view, the bed and the object list need to know. Without finish() the change
+// stopped half way: then the parts that have changed by the end of this are shown as they are.
 class SceneUpdate
 {
 public:
     explicit SceneUpdate(Plater &plater) : m_plater(plater)
     {
         for (const ModelObject *object : plater.model().objects) {
-            m_parts[object->id()] = object->volumes.size();
+            m_parts[object->id()]  = object->volumes.size();
+            m_meshes[object->id()] = meshes_of(*object);
             if (object->bounding_box().min.z() < SINKING_Z_THRESHOLD)
                 m_sinking.insert(object->id());
         }
     }
+    ~SceneUpdate()
+    {
+        if (m_finished)
+            return;
+        bool changed = true; // also when nobody can say
+        guarded("the view after a stop", [&] {
+            std::set<ObjectID> objects;
+            for (const ModelObject *object : m_plater.model().objects)
+                if (const auto was = m_meshes.find(object->id()); was == m_meshes.end() || was->second != meshes_of(*object))
+                    objects.insert(object->id());
+            changed = !objects.empty();
+            if (changed)
+                finish(objects);
+        });
+        if (changed)
+            look_at_plates(m_plater);
+    }
+    SceneUpdate(const SceneUpdate &) = delete;
     // Before the change. As ObjectList::del_subobject_from_object() does it: the assembly view has copies of the parts.
     void drop_connectors(const Recut::RefreshPlan &plan)
     {
@@ -261,12 +303,24 @@ public:
         }
         if (new_rows)
             list.update_selections();
+        m_finished = true;
     }
 
 private:
+    using Meshes = std::vector<std::shared_ptr<const TriangleMesh>>; // they keep the old ones, so no new one has the same address
+    static Meshes meshes_of(const ModelObject &object)
+    {
+        Meshes out;
+        for (const ModelVolume *volume : object.volumes)
+            out.push_back(volume->get_mesh_shared_ptr());
+        return out;
+    }
+
     Plater &           m_plater;
     std::set<ObjectID> m_sinking;
     std::map<ObjectID, size_t> m_parts; // number of volumes before the change
+    std::map<ObjectID, Meshes> m_meshes;
+    bool               m_finished { false };
 };
 
 void save(Plater &plater, const Recut::Recipe &recipe)
@@ -329,8 +383,6 @@ void explain_cut(ImGuiWrapper &imgui)
 
 // Right after a cut or split. Without this the user would find out when the part has changed, weeks later.
 static void tell_not_recorded(Plater &plater, const std::string &text) { notify(plater, text, true); }
-
-static void look_at_plates(Plater &plater);
 
 static void store_links(Plater &plater, const std::string &links)
 {
@@ -493,8 +545,9 @@ static std::optional<Origin> find_origin(Plater &plater, Recut::Recipe &recipe, 
         show_error(&plater, _L("Reload from:") + " " + from_u8(path) + "\n\n" + _L("The file cannot be read."));
         return {};
     }
-    const Recut::OldPieces old = Recut::adopt_old_pieces(plater.model(), recipe, selected, path, *mesh, Recut::known_paths(path_memory(), project, recipe.journal), refresh_options(),
+    const Recut::OldPieces old  = Recut::adopt_old_pieces(plater.model(), recipe, selected, path, *mesh, Recut::known_paths(path_memory(), project, recipe.journal), refresh_options(),
                                                                Recut::read_link_file(plater.model()).value_or(""));
+    TakeBack               ids("taking back the ids of old parts", [&old] { Recut::take_back(old); });
     if (old.found.empty()) {
         wait.reset();
         show_error(&plater, from_u8(Recut::describe(old)));
@@ -503,10 +556,8 @@ static std::optional<Origin> find_origin(Plater &plater, Recut::Recipe &recipe, 
     if (!old.doubt.empty()) {
         wait.reset();
         MessageDialog doubt(&plater, from_u8(old.doubt) + "\n\n" + from_u8(old.question), _L("Reload parts"), wxYES_NO | wxNO_DEFAULT | wxICON_WARNING);
-        if (!is_yes(doubt)) {
-            Recut::take_back(old);
+        if (!is_yes(doubt))
             return {};
-        }
         wait.emplace();
     }
     // One question for each part that fits in several ways.
@@ -517,23 +568,24 @@ static std::optional<Origin> find_origin(Plater &plater, Recut::Recipe &recipe, 
             break;
         wait.reset();
         const std::optional<size_t> reading = ask_reading(plater, choice);
-        if (!reading || !Recut::use_reading(recipe, open, *reading)) {
-            Recut::take_back(old);
+        if (!reading || !Recut::use_reading(recipe, open, *reading))
             return {};
-        }
         wait.emplace();
     }
-    return Origin { old, path };
+    Origin out { old, path };
+    ids.keep(); // from here on it is up to the caller
+    return out;
 }
 
-static void store_origin(Plater &plater, Recut::Recipe &recipe, const Origin &origin, std::shared_ptr<void> &step)
+// False when the record could not be stored; the user knows.
+static bool store_origin(Plater &plater, Recut::Recipe &recipe, const Origin &origin, std::shared_ptr<void> &step)
 {
     const auto &[old, path] = origin;
     ensure_id(recipe.journal);
     begin(plater, step);
     if (!Recut::save_recipe(plater.model(), recipe).ok) {
         tell_not_recorded(plater, Recut::cannot_reload(_u8L("the record could not be written.")));
-        return;
+        return false;
     }
     std::vector<int> solids;
     for (int i = 0; i < int(recipe.journal.solids.size()); ++i)
@@ -542,6 +594,7 @@ static void store_origin(Plater &plater, Recut::Recipe &recipe, const Origin &or
     Recut::remember_path(path_memory(), recipe.journal, solids, path);
     plater.set_plater_dirty(true);
     notify(plater, Recut::describe(old));
+    return true;
 }
 
 static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::PiecesFound &found, std::shared_ptr<void> &step);
@@ -550,7 +603,8 @@ static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::
 static void tell_stopped(Plater &plater, const std::shared_ptr<void> &step, const std::string &why)
 {
     const wxString text = step ? _L("The reload stopped before it was finished. Some parts may have changed already. Use Undo, then check these parts.") : _L("The parts could not be reloaded.");
-    show_error(&plater, text + "\n\n" + from_u8(why));
+    // guarded() has no reason for what is not a std::exception.
+    show_error(&plater, why == "unknown error" ? text : text + "\n\n" + from_u8(why));
 }
 
 // True when nothing is left to do for the normal reload. `pieces` gets those that it must not see.
@@ -560,188 +614,189 @@ static bool reload_pieces(Plater &plater, const Selection &selection, std::vecto
     if (!has_own(model, selection))
         return false;
     std::optional<Origin> origin;
-    try {
-        close_tools(plater);
-        Recut::Recipe recipe;
-        if (Recut::load_recipe(model, recipe) == Recut::LoadStatus::Unreadable)
-            return false;
-        const std::vector<const ModelVolume *> selected = selected_volumes(model, selection);
-        const Recut::PiecesFound               found    = Recut::find_pieces(recipe.journal, selected);
+    close_tools(plater);
+    Recut::Recipe recipe;
+    if (Recut::load_recipe(model, recipe) == Recut::LoadStatus::Unreadable)
+        return false;
+    const std::vector<const ModelVolume *> selected = selected_volumes(model, selection);
+    const Recut::PiecesFound               found    = Recut::find_pieces(recipe.journal, selected);
 
-        pieces = found.volumes;
-        std::vector<const ModelVolume *> old;
-        for (const ModelVolume *volume : selected)
-            if (Recut::lacks_file(*volume) && std::count(found.volumes.begin(), found.volumes.end(), volume) == 0)
-                old.push_back(volume);
-        if (!old.empty()) {
-            pieces.insert(pieces.end(), old.begin(), old.end());
-            origin = find_origin(plater, recipe, old);
-            if (!origin)
-                return true;
-        }
-        // Whoever cancels a later question gets the project as it was.
-        const bool canceled = !found.volumes.empty() && reload_recorded(plater, recipe, found, step);
-        if (origin && canceled)
-            Recut::take_back(origin->old);
-        else if (origin)
-            store_origin(plater, recipe, *origin, step);
-        return canceled;
-    } catch (const std::exception &e) {
-        BOOST_LOG_TRIVIAL(error) << "recut: reload failed: " << e.what();
-        tell_stopped(plater, step, e.what());
-        return true;
+    pieces = found.volumes;
+    std::vector<const ModelVolume *> old;
+    for (const ModelVolume *volume : selected)
+        if (Recut::lacks_file(*volume) && std::count(found.volumes.begin(), found.volumes.end(), volume) == 0)
+            old.push_back(volume);
+    if (!old.empty()) {
+        pieces.insert(pieces.end(), old.begin(), old.end());
+        origin = find_origin(plater, recipe, old);
+        if (!origin)
+            return true;
     }
+    // Whoever cancels a later question gets the project as it was.
+    TakeBack ids("taking back the ids of old parts", [&origin, &step] {
+        if (origin && !step) // else the parts can be others, and an id that no record knows does no harm
+            Recut::take_back(origin->old);
+    });
+    if (!found.volumes.empty() && reload_recorded(plater, recipe, found, step))
+        return true;
+    if (!origin || store_origin(plater, recipe, *origin, step))
+        ids.keep();
+    return false;
 }
 
-// The pieces that the record knows. True when the user canceled, and then nothing was changed, or when it failed.
+// The pieces that the record knows. True when the user canceled, and then nothing was changed, or when it cannot be done.
 static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::PiecesFound &found, std::shared_ptr<void> &step)
 {
     Model &model = plater.model();
-    try {
-        Recut::SourceFiles files;
-        Recut::UsedFiles   paths;
-        for (const auto &[name, solids] : found.solids) {
-            if (name.empty())
-                continue;
-            std::vector<const ModelVolume *> parts;
-            for (const ModelVolume *volume : found.volumes)
-                if (Recut::find_pieces(recipe.journal, { volume }).solids.count(name) > 0)
-                    parts.push_back(volume);
-            const Recut::SourcePath found_file = find_source(plater, recipe.journal, name, solids, parts);
-            const std::string &     path       = found_file.path;
-            if (path.empty())
-                return true;
-            wxBusyCursor                        wait;
-            std::optional<indexed_triangle_set> mesh = Recut::read_source(path, mesh_settings());
-            if (!mesh) {
-                show_error(&plater, _L("Reload from:") + " " + from_u8(path) + "\n\n" + _L("The file cannot be read."));
-                return true;
-            }
-            files[name] = std::move(*mesh);
-            paths[name] = found_file;
-        }
-        if (files.empty()) {
-            notify(plater, _u8L("The selected parts do not come from a file, so they cannot be reloaded."), true);
-            return false;
-        }
-
-        // The user may have picked the files just now, and is asked only once. Not when the reload is given up: it may have
-        // been the wrong file.
-        auto remember = [&] {
-            for (const auto &[name, solids] : found.solids)
-                if (const auto it = paths.find(name); it != paths.end())
-                    Recut::remember_path(path_memory(), recipe.journal, solids, it->second.path);
-        };
-        Recut::Options options = refresh_options();
-        auto           plan_with = [&](const Recut::Options &with) { wxBusyCursor wait; return Recut::plan_refresh(model, recipe, files, with); };
-        const wxString cannot    = _L("The parts cannot be reloaded:");
-        Recut::RefreshPlan plan;
-        // An answer leads to another plan, and that can bring up the next question.
-        for (bool asked = false, ready = false; !ready;) {
-            plan                           = plan_with(options);
-            const Recut::Question question = Recut::question(plan, recipe, paths);
-            switch (question.ask) {
-            case Recut::Ask::Nothing: return false;
-            case Recut::Ask::Unchanged: {
-                if (recipe.journal.id.empty()) { // recorded by a very old build
-                    ensure_id(recipe.journal);
-                    save(plater, recipe);
-                }
-                remember();
-                std::string text = _u8L("The parts are up to date, the file did not change.");
-                for (const auto &[name, file] : paths)
-                    text += "\n" + file.path;
-                notify(plater, text);
-                return false;
-            }
-            case Recut::Ask::Refuse: show_error(&plater, cannot + "\n\n" + from_u8(question.text)); return false;
-            case Recut::Ask::Reading: {
-                const auto reading = ask_reading(plater, Recut::reading_choice(plan, recipe));
-                if (!reading)
-                    return true;
-                if (!Recut::use_reading(recipe, plan, *reading)) {
-                    show_error(&plater, _L("The parts could not be reloaded. Nothing was changed."));
-                    return true;
-                }
-                break;
-            }
-            case Recut::Ask::Replace:
-                if (!ask(plater, _L("One part is gone from the file and another one is new:"), question.text, _L("Is it the same part?")))
-                    return true;
-                options = Recut::overridden(options, plan, Recut::Level::Ask);
-                asked   = true;
-                break;
-            case Recut::Ask::Override:
-                if (!ask(plater, _L("The parts should not be reloaded:"), question.text, _L("Reload them anyway?")))
-                    return true;
-                options = Recut::overridden(options, plan);
-                asked   = true;
-                break;
-            case Recut::Ask::Choose: {
-                Recut::Options keep = options, follow = options;
-                keep.moved_part            = Recut::MovedPart::KeepPlane;
-                follow.moved_part          = Recut::MovedPart::FollowPart;
-                const Recut::Choice choice = Recut::choice(plan_with(keep), plan_with(follow), recipe, paths);
-                if (!choice.possible) {
-                    show_error(&plater, cannot + "\n\n" + from_u8(choice.moved + "\n" + choice.keep + "\n" + choice.follow));
-                    return false;
-                }
-                const auto          stay   = ask_moved(plater, choice);
-                if (!stay)
-                    return true;
-                options = *stay ? keep : follow;
-                // The text of the choice has said what else is in doubt.
-                options = Recut::overridden(options, plan_with(options), Recut::Level::Ask);
-                asked   = true;
-                break;
-            }
-            case Recut::Ask::Confirm:
-                if (!asked && !ask(plater, _L("Please check the parts after this reload:"), question.text, _L("Reload the parts?")))
-                    return true;
-                ready = true;
-                break;
-            case Recut::Ask::Apply: ready = true; break;
-            }
-        }
-
-        const std::string done = Recut::report(plan, recipe, paths);
-        wxBusyCursor      wait;
-        ensure_id(recipe.journal);
-        if (!apply(plater, recipe, plan, options, step)) {
-            show_error(&plater, _L("The parts could not be reloaded. Nothing was changed."));
+    Recut::SourceFiles files;
+    Recut::UsedFiles   paths;
+    for (const auto &[name, solids] : found.solids) {
+        if (name.empty())
+            continue;
+        std::vector<const ModelVolume *> parts;
+        for (const ModelVolume *volume : found.volumes)
+            if (Recut::find_pieces(recipe.journal, { volume }).solids.count(name) > 0)
+                parts.push_back(volume);
+        const Recut::SourcePath found_file = find_source(plater, recipe.journal, name, solids, parts);
+        const std::string &     path       = found_file.path;
+        if (path.empty())
+            return true;
+        wxBusyCursor                        wait;
+        std::optional<indexed_triangle_set> mesh = Recut::read_source(path, mesh_settings());
+        if (!mesh) {
+            show_error(&plater, _L("Reload from:") + " " + from_u8(path) + "\n\n" + _L("The file cannot be read."));
             return true;
         }
-        remember();
-        // Such a path was in a question before, or was accepted earlier, else it would not get here.
-        for (const auto &[name, solids] : found.solids)
-            if (const auto it = paths.find(name); it != paths.end() && !it->second.beside)
-                Recut::accept_path(path_memory(), recipe.journal, solids, it->second.path);
-        notify(plater, done);
+        files[name] = std::move(*mesh);
+        paths[name] = found_file;
+    }
+    if (files.empty()) {
+        notify(plater, _u8L("The selected parts do not come from a file, so they cannot be reloaded."), true);
         return false;
-    } catch (const std::exception &e) {
-        BOOST_LOG_TRIVIAL(error) << "recut: reload failed: " << e.what();
-        tell_stopped(plater, step, e.what());
+    }
+
+    // The user may have picked the files just now, and is asked only once. Not when the reload is given up: it may have
+    // been the wrong file.
+    auto remember = [&] {
+        for (const auto &[name, solids] : found.solids)
+            if (const auto it = paths.find(name); it != paths.end())
+                Recut::remember_path(path_memory(), recipe.journal, solids, it->second.path);
+    };
+    Recut::Options options = refresh_options();
+    auto           plan_with = [&](const Recut::Options &with) { wxBusyCursor wait; return Recut::plan_refresh(model, recipe, files, with); };
+    const wxString cannot    = _L("The parts cannot be reloaded:");
+    Recut::RefreshPlan plan;
+    // An answer leads to another plan, and that can bring up the next question.
+    for (bool asked = false, ready = false; !ready;) {
+        plan                           = plan_with(options);
+        const Recut::Question question = Recut::question(plan, recipe, paths);
+        switch (question.ask) {
+        case Recut::Ask::Nothing: return false;
+        case Recut::Ask::Unchanged: {
+            if (recipe.journal.id.empty()) { // recorded by a very old build
+                ensure_id(recipe.journal);
+                save(plater, recipe);
+            }
+            remember();
+            std::string text = _u8L("The parts are up to date, the file did not change.");
+            for (const auto &[name, file] : paths)
+                text += "\n" + file.path;
+            notify(plater, text);
+            return false;
+        }
+        case Recut::Ask::Refuse: show_error(&plater, cannot + "\n\n" + from_u8(question.text)); return false;
+        case Recut::Ask::Reading: {
+            const auto reading = ask_reading(plater, Recut::reading_choice(plan, recipe));
+            if (!reading)
+                return true;
+            if (!Recut::use_reading(recipe, plan, *reading)) {
+                show_error(&plater, _L("The parts could not be reloaded. Nothing was changed."));
+                return true;
+            }
+            break;
+        }
+        case Recut::Ask::Replace:
+            if (!ask(plater, _L("One part is gone from the file and another one is new:"), question.text, _L("Is it the same part?")))
+                return true;
+            options = Recut::overridden(options, plan, Recut::Level::Ask);
+            asked   = true;
+            break;
+        case Recut::Ask::Override:
+            if (!ask(plater, _L("The parts should not be reloaded:"), question.text, _L("Reload them anyway?")))
+                return true;
+            options = Recut::overridden(options, plan);
+            asked   = true;
+            break;
+        case Recut::Ask::Choose: {
+            Recut::Options keep = options, follow = options;
+            keep.moved_part            = Recut::MovedPart::KeepPlane;
+            follow.moved_part          = Recut::MovedPart::FollowPart;
+            const Recut::Choice choice = Recut::choice(plan_with(keep), plan_with(follow), recipe, paths);
+            if (!choice.possible) {
+                show_error(&plater, cannot + "\n\n" + from_u8(choice.moved + "\n" + choice.keep + "\n" + choice.follow));
+                return false;
+            }
+            const auto          stay   = ask_moved(plater, choice);
+            if (!stay)
+                return true;
+            options = *stay ? keep : follow;
+            // The text of the choice has said what else is in doubt.
+            options = Recut::overridden(options, plan_with(options), Recut::Level::Ask);
+            asked   = true;
+            break;
+        }
+        case Recut::Ask::Confirm:
+            if (!asked && !ask(plater, _L("Please check the parts after this reload:"), question.text, _L("Reload the parts?")))
+                return true;
+            ready = true;
+            break;
+        case Recut::Ask::Apply: ready = true; break;
+        }
+    }
+
+    const std::string done = Recut::report(plan, recipe, paths);
+    wxBusyCursor      wait;
+    ensure_id(recipe.journal);
+    if (!apply(plater, recipe, plan, options, step)) {
+        show_error(&plater, _L("The parts could not be reloaded. Nothing was changed."));
         return true;
     }
+    remember();
+    // Such a path was in a question before, or was accepted earlier, else it would not get here.
+    for (const auto &[name, solids] : found.solids)
+        if (const auto it = paths.find(name); it != paths.end() && !it->second.beside)
+            Recut::accept_path(path_memory(), recipe.journal, solids, it->second.path);
+    notify(plater, done);
+    return false;
 }
 
-PartsReplaced::PartsReplaced(Plater &plater) : m_plater(plater), m_parts(plater.model()), m_linked(m_parts) {}
+PartsReplaced::PartsReplaced(Plater &plater) : m_plater(plater)
+{
+    guarded("the list of parts before a replacement", [&] {
+        m_parts.emplace(plater.model());
+        m_linked = m_parts;
+    });
+}
 
-void PartsReplaced::parts_changed() { m_linked = Recut::PartsInPlace(m_plater.model()); }
+void PartsReplaced::parts_changed()
+{
+    m_linked.reset(); // an old list would give the wrong parts
+    guarded("the list of parts after a change", [&] { m_linked.emplace(m_plater.model()); });
+}
 
 PartsReplaced::~PartsReplaced()
 {
     Model &model    = m_plater.model();
     bool   replaced = true; // also when nobody can say
-    guarded("the look for replaced parts", [&] { replaced = m_parts.replaced(model); });
+    guarded("the look for replaced parts", [&] { replaced = !m_parts || m_parts->replaced(model); });
     if (!replaced)
         return;
     bool known = false;
     guarded("the look at the links of replaced parts", [&] {
         std::string links, error;
-        if (!Recut::read_links(model, links, error))
+        if (!m_linked || !Recut::read_links(model, links, error))
             return;
-        if (m_linked.carry(model, links))
+        if (m_linked->carry(model, links))
             store_links(m_plater, links);
         known = true;
     });
@@ -767,8 +822,10 @@ static std::string file_of_reload(const ModelVolume &volume)
 Reload::Reload(Plater &plater, const Selection &selection) : m_model(plater.model()), m_replaced(plater)
 {
     // The normal reload must not go on then: it would put a whole file in the place of a piece.
-    if (!guarded("reload from disk", [&] { start(plater, selection); }, [&](const std::string &why) { tell_stopped(plater, m_step, why); }))
-        m_done = true;
+    if (guarded("reload from disk", [&] { start(plater, selection); }, [&](const std::string &why) { tell_stopped(plater, m_step, why); }))
+        return;
+    m_done = true;
+    m_replaced.parts_changed(); // connectors can be gone
 }
 
 void Reload::start(Plater &plater, const Selection &selection)
@@ -870,6 +927,10 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
         // Splits of another program. They are only kept when their part is updated.
         const Recut::Recipe              known  = recipe;
         const std::vector<ModelVolume *> marked = Recut::record_link_splits(model, recipe, links, updates, model.get_auxiliary_file_temp_path(), refresh_options());
+        TakeBack                         ids("taking back the ids of split parts", [&marked] {
+            for (ModelVolume *volume : marked)
+                volume->set_part_guid("");
+        });
         auto                         plan   = [&] {
             return Recut::plan_links(model, recipe, links, updates, answers, [](const std::string &path) { return Recut::read_source(path, mesh_settings()); }, model.get_auxiliary_file_temp_path(), refresh_options());
         };
@@ -911,7 +972,7 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
 
         // Without a new mesh there is nothing to undo, at most a newer revision to note down.
         std::optional<Plater::TakeSnapshot> snapshot;
-        std::optional<SceneUpdate>          scene;
+        std::optional<SceneUpdate>          scene; // after the snapshot: after an exception it ends first
         const bool                          cuts = std::any_of(plans.begin(), plans.end(), [](const Recut::LinkPlan &p) { return p.has_refresh; });
         std::vector<std::pair<std::string, std::string>> paths; // source and file, of updated cuts
         if (Recut::changes_model(plans)) {
@@ -931,11 +992,14 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
             for (ModelVolume *volume : marked)
                 volume->set_part_guid("");
         }
+        if (!stores || begun)
+            ids.keep(); // from here on the parts can be others, and an id that no record knows does no harm
         std::set<ObjectID> changed;
         results = Recut::apply_links(model, recipe, links, std::move(plans), changed, model.get_auxiliary_file_temp_path());
         if (stores) {
             ensure_id(recipe.journal);
             save(plater, recipe);
+            ids.keep();
             for (const auto &[source, path] : paths)
                 for (int i = 0; i < int(recipe.journal.solids.size()); ++i)
                     if (recipe.journal.solids[i].file == source)
@@ -998,14 +1062,16 @@ bool set_link(Plater &plater, const std::string &entry, const std::vector<size_t
 
 // ---- Undo ----------------------------------------------------------------------------------
 
+// Made when the program starts, so that it is there when the memory is short.
+static const Recut::ProjectState s_unknown = [] {
+    Recut::ProjectState state;
+    state.known = false;
+    return state;
+}();
+
 std::shared_ptr<const void> record_for_undo(Model &model)
 {
-    static const auto unknown = [] {
-        auto state   = std::make_shared<Recut::ProjectState>();
-        state->known = false;
-        return state;
-    }();
-    std::shared_ptr<const void> out = unknown;
+    std::shared_ptr<const void> out(std::shared_ptr<const void>(), &s_unknown);
     guarded("the copy of the record for undo", [&] { out = Recut::project_state(model); });
     return out;
 }
