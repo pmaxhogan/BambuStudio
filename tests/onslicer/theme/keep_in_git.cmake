@@ -1,0 +1,23 @@
+# cmake -DSOURCE=<folder of the source> -P keep_in_git.cmake
+# Each file that keep.txt names is in git, or the build makes it in one of the two ways that Check.cpp knows. In a tree where
+# the app was built, onslicer_theme_check alone cannot see the difference.
+execute_process(COMMAND git -C "${SOURCE}" ls-files -- src resources OUTPUT_VARIABLE files RESULT_VARIABLE result)
+if (NOT result EQUAL 0)
+    message(FATAL_ERROR "git cannot list the files of ${SOURCE}")
+endif ()
+set(files "\n${files}")
+file(STRINGS "${SOURCE}/onslicer/theme/keep.txt" lines REGEX "^[^#:]+:")
+set(seen 0)
+set(bad "")
+foreach (line IN LISTS lines)
+    string(REGEX REPLACE "^([^:]+):.*" "\\1" path "${line}")
+    math(EXPR seen "${seen} + 1")
+    string(REGEX REPLACE "^resources/web/device_page_html/" "src/slic3r/GUI/DeviceWeb/DeviceWebHtml/web/" source "${path}")
+    string(FIND "${files}" "\n${source}\n" place)
+    if (place EQUAL -1 AND NOT path MATCHES "/dist/")
+        string(APPEND bad "\n  ${path}")
+    endif ()
+endforeach ()
+if (bad OR seen LESS 50)
+    message(FATAL_ERROR "${seen} lines. Not in git, and not known as made by the build:${bad}")
+endif ()

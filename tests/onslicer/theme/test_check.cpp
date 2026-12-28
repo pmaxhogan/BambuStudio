@@ -56,4 +56,13 @@ TEST_CASE("A line of keep.txt that is no longer needed is found", "[theme]")
     CHECK(tree.check(needed + "other/gone.svg: *\ngui/b.cpp: one\ngui/b.cpp: two\n") ==
           Lines{ "other/gone.svg: this file is no longer there. Remove its lines from keep.txt", "gui/b.cpp: this file is no longer there. Remove its lines from keep.txt" });
     CHECK(tree.check(needed + "gui/page/dist/index.js: *\n").empty()); // the build makes it
+
+    // The build copies this one. So its source counts, with and without the copy.
+    const std::string copied = needed + "resources/web/device_page_html/css/a.css: --good\n", copy_gone = "resources/web/device_page_html/css/a.css: this file is no longer there. Remove its lines from keep.txt";
+    tree.write("src/slic3r/GUI/DeviceWeb/DeviceWebHtml/web/css/a.css", "--good: #00AE42");
+    CHECK(tree.check(copied).empty());
+    fs::remove_all(tree.root / "src");
+    CHECK(tree.check(copied) == Lines{ copy_gone });
+    tree.write("resources/web/device_page_html/css/a.css", "--good: #00AE42"); // of an older build
+    CHECK(tree.check(copied) == Lines{ copy_gone });
 }

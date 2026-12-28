@@ -9,3 +9,4 @@ add_test(NAME onslicer_theme_tests COMMAND onslicer_theme_tests ${CATCH_EXTRA_AR
 add_test(NAME onslicer_theme_check
     COMMAND onslicer_recolor check "${CMAKE_SOURCE_DIR}/onslicer/theme/colors.txt" "${CMAKE_SOURCE_DIR}/onslicer/theme/keep.txt"
         "${CMAKE_SOURCE_DIR}" src/slic3r/GUI resources/images resources/web)
+add_test(NAME onslicer_theme_keep COMMAND ${CMAKE_COMMAND} "-DSOURCE=${CMAKE_SOURCE_DIR}" -P "${CMAKE_CURRENT_SOURCE_DIR}/keep_in_git.cmake")

@@ -39,6 +39,14 @@ static bool is_page_source(const fs::path &path)
     return std::set<std::string>{ ".ts", ".tsx" }.count(ending(path)) > 0 && !has_part(path, "tests") && !has_part(path, "dev");
 }
 
+// The build copies this folder, see src/slic3r/GUI/DeviceWeb/CMakeLists.txt. The copy is not in git: it is not there before the
+// build, and after it a file that upstream removed can still be in it.
+static std::string source_of(const std::string &path)
+{
+    static const std::string copy = "resources/web/device_page_html/", source = "src/slic3r/GUI/DeviceWeb/DeviceWebHtml/web/";
+    return path.compare(0, copy.size(), copy) == 0 ? source + path.substr(copy.size()) : path;
+}
+
 // Outside of comments.
 static bool has_green(const std::string &text, const Table &table, const std::vector<Place> &keep)
 {
@@ -73,7 +81,7 @@ std::vector<std::string> check_folders(const fs::path &root, const std::vector<s
         if (end == std::string::npos || line[0] == '#')
             continue;
         const std::string path = line.substr(0, end);
-        if (known.insert(path).second && !has_part(fs::u8path(path), "dist") && !fs::exists(root / fs::u8path(path)))
+        if (known.insert(path).second && !has_part(fs::u8path(path), "dist") && !fs::exists(root / fs::u8path(source_of(path))))
             out.push_back(path + ": this file is no longer there. Remove its lines from keep.txt");
     }
     return out;
