@@ -21,6 +21,9 @@ struct NoStdException {};
 // The clock of the marks in tried.txt, in the same whole seconds.
 long long clock_in_seconds() { return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count(); }
 
+// Each real rename of a test waits until no other program holds the folder.
+const Rename when_free = [](const fs::path &from, const fs::path &to, std::error_code &ec) { rename_when_free(from, to, ec); };
+
 #ifdef _WIN32
 const char HELPER_PLACE[] = "onslicer-updater.exe";
 #elif defined(__APPLE__)
@@ -409,7 +412,7 @@ TEST_CASE("The version from before is offered again when the update was not inst
     int        moves = 0;
     const auto is_back = [&](int own_build) {
         CHECK_FALSE(plan_to_go_back(app, own_build)); // not while something else is in its place
-        REQUIRE(settle_update(app, own_build));
+        REQUIRE(settle_update(app, own_build, when_free));
         const std::optional<SwapPlan> back = plan_to_go_back(app, own_build);
         REQUIRE(back);
         CHECK(back->build == before);
@@ -468,6 +471,20 @@ TEST_CASE("The version from before is offered again when the update was not inst
         CHECK(read_file(state / "old" / "App" / "who") == "the version before");
         fs::remove(state / "previous.new");
         is_back(running);
+    }
+    SECTION("one of the three moves back is refused")
+    {
+        const int refused = GENERATE(1, 2, 3);
+        CAPTURE(refused);
+        REQUIRE(use_update(plan, error));
+        int asked = 0;
+        CHECK_FALSE(settle_update(app, running, [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
+            if (++asked == refused) ec = std::make_error_code(std::errc::permission_denied);
+            else rename_when_free(from, to, ec);
+        }));
+        CHECK(asked == refused); // one try, and nothing after it
+        CHECK(read_file(state / "old" / "App" / "who") == "the version before");
+        is_back(running); // it is not offered before that, and one more call is enough
     }
     SECTION("the way back of the kept version was stopped before its last move")
     {
@@ -577,7 +594,7 @@ TEST_CASE("The next update first gives the version from before its place back", 
         CHECK(read_file(state / "old" / "App" / "who") == "the version before");
         CHECK(read_file(state / "new" / "App" / "who") == "the next version");
         // The same for the way back.
-        REQUIRE(settle_update(app, running));
+        REQUIRE(settle_update(app, running, when_free));
         REQUIRE(plan_to_go_back(app, running));
         error.clear();
         CHECK_FALSE(prepare_way_back(app, running, error));

@@ -385,6 +385,16 @@ TEST_CASE("The files of an update that was tried are not removed right after it"
         CHECK(places(prepare, step).size() == 1);
         at = found;
     }
+    // The clean-up runs in the thread of the window, so the version from before gets its place back with one try for each rename.
+    const std::string settle = body(read(INSTALL), "bool settle_update(");
+    CHECK(settle.find("move = rename ? rename : Rename([](const fs::path &from, const fs::path &to, std::error_code &failed) { fs::rename(from, to, failed); });") != std::string::npos);
+    CHECK(places(settle, "rename(").size() == 1);
+    CHECK(places(settle, " move(").size() == 3);
+    for (const char *again : { "for (", "while (", "do {", "goto ", "sleep" }) {
+        INFO(again);
+        CHECK(settle.find(again) == std::string::npos);
+    }
+    CHECK(prepare.find("    if (!settle_update(installed, build_number())) {") != std::string::npos); // the app hands in no rename
     // Whoever sees a program there, or does not know its end, does not count the minute from the time before.
     const std::string install = read(INSTALL), runs = body(install, "static bool runs_in("), tried = body(install, "bool was_just_tried(");
     CHECK(body(install, "static std::optional<int> try_program(").find("        trial.kill();\n        if (!trial.wait(2.)) not_ended().push_back(std::move(trial));") != std::string::npos);
