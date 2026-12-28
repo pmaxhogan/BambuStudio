@@ -4,7 +4,15 @@
 #include "log_text.hpp"
 
 #include "onslicer/process/Guard.hpp"
+#include "onslicer/process/Process.hpp"
 
+#include <boost/filesystem/fstream.hpp>
+#include <boost/filesystem/operations.hpp>
+
+#include <cstdlib>
+#include <exception>
+#include <iterator>
+#include <memory>
 #include <new>
 #include <stdexcept>
 #include <string>
@@ -31,7 +39,7 @@ TEST_CASE("Work that goes well is not reported", "[guard]")
     CHECK(log.text().empty());
 }
 
-TEST_CASE("Whatever goes wrong is logged and told once", "[guard]")
+TEST_CASE("Every exception is logged and told once", "[guard]")
 {
     LogText                  log;
     std::vector<std::string> told;
@@ -101,4 +109,72 @@ TEST_CASE("The guard is enough for a thread", "[guard]")
     CHECK(told == "no such file");
     CHECK(log.has("the first thread failed: no such file"));
     CHECK(log.has("the second thread failed: unknown error"));
+}
+
+TEST_CASE("A window that is closed gives its answer", "[guard][window_loop]")
+{
+    LogText log;
+    int     calls = 0;
+    CHECK(window_loop([&] { ++calls; return 5; }) == 5);
+    window_loop([&] { ++calls; });
+    CHECK(*window_loop([&] { ++calls; return std::make_unique<int>(7); }) == 7);
+    int &same = window_loop([&]() -> int & { return calls; });
+    CHECK(&same == &calls);
+    CHECK(calls == 3);
+    CHECK(log.text().empty());
+}
+
+// Not a test: the next one starts this program again with it. It reads in its working folder what to do.
+TEST_CASE("The other program of the test for window_loop", "[.][window_loop_child]")
+{
+    const auto file = boost::make_shared<boost::filesystem::ofstream>("log.txt");
+    const auto sink = boost::make_shared<boost::log::sinks::synchronous_sink<boost::log::sinks::text_ostream_backend>>();
+    sink->locked_backend()->add_stream(file);
+    boost::log::core::get()->add_sink(sink);
+    // Ends at once, without a report about a crash. What was not written to the file by then is lost.
+    std::set_terminate([] { std::_Exit(77); });
+    last_words = [](const char *why) { boost::filesystem::ofstream("last.txt", std::ios::app) << why << "\n"; };
+    std::string what;
+    boost::filesystem::ifstream("what.txt") >> what;
+    guarded("the handler around the window", [&] {
+        window_loop([&]() -> int {
+            if (what == "exception") throw std::runtime_error("no such object");
+            if (what == "other") throw NoStdException();
+            return 0;
+        });
+    });
+    boost::log::core::get()->remove_sink(sink);
+}
+
+TEST_CASE("An exception while a window is open ends the app, and the reason is in the log", "[guard][window_loop]")
+{
+    namespace fs = boost::filesystem;
+    std::string log, last;
+    const auto  run = [&](const std::string &what) {
+        const fs::path folder = fs::temp_directory_path() / fs::unique_path("onslicer-test-%%%%%%%%");
+        fs::create_directories(folder);
+        fs::ofstream(folder / "what.txt") << what;
+        ChildProcess child;
+        std::string  error;
+        const bool   started = child.start({ this_program(), "[window_loop_child]" }, error, folder.string(), true);
+        const int    code    = started ? child.wait(60.).value_or(-1) : -2;
+        if (code == -1) child.kill();
+        {
+            fs::ifstream in(folder / "log.txt"), said(folder / "last.txt");
+            log.assign(std::istreambuf_iterator<char>(in), {});
+            last.assign(std::istreambuf_iterator<char>(said), {});
+        }
+        boost::system::error_code ec;
+        fs::remove_all(folder, ec);
+        return code;
+    };
+    CHECK(run("nothing") == 0);
+    CHECK(log.empty());
+    CHECK(last.empty());
+    CHECK(run("exception") == 77);
+    CHECK(log == "onslicer: something failed while a window was open: no such object\n");
+    CHECK(last == "no such object\n");
+    CHECK(run("other") == 77);
+    CHECK(log == "onslicer: something failed while a window was open: unknown error\n");
+    CHECK(last == "unknown error\n");
 }
