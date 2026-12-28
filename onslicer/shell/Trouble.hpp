@@ -56,7 +56,7 @@ AllOrNothing all_or_nothing(const std::function<bool(bool &begun)> &change, cons
 
 // What the page hears of each link when all_or_nothing() did not add the parts of the message. at: the part with the problem.
 std::vector<LinkOutcome> not_added(const HostMessage &message, const AllOrNothing &result, size_t at, const std::string &error);
-// The same before anything was tried, because link.json is there and makes no sense, or cannot be opened.
+// The same before anything was tried, because link.json is there and makes no sense, has too many links, or cannot be opened.
 std::vector<LinkOutcome> not_added_links_unreadable(const HostMessage &message);
 
 // One run of host.reloadLinked or host.addParts. It has its own step, which nothing else can see or leave behind.

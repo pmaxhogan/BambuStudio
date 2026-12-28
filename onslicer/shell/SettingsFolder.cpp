@@ -277,11 +277,15 @@ bool import_settings_file(const SettingsFolders &folders)
     json stock, own = json::object(), seen_json;
     if (!read_json(folders.stock / CONF_NAME, stock, AfterJson::Checksum))
         return false;
-    if (fs::exists(own_file, ec) && !read_json(own_file, own, AfterJson::Checksum))
+    // status() and not exists(), which also says no when the system cannot tell. Then nothing is taken over this time.
+    if (fs::status(own_file, ec).type() != fs::file_not_found && !read_json(own_file, own, AfterJson::Checksum))
         return false;
 
     std::map<std::string, std::string> seen;
-    if (!read_json(seen_file, seen_json, AfterJson::Nothing) && fs::exists(seen_file, ec)) {
+    const fs::file_type                list = fs::status(seen_file, ec).type();
+    if (list == fs::status_error)
+        return false;
+    if (list != fs::file_not_found && !read_json(seen_file, seen_json, AfterJson::Nothing)) {
         // It is not known which settings are new, and the fork's own values must not be lost. So nothing is taken over, and
         // the next start compares with the settings of today. What was changed in the stock app before is never taken over.
         json not_used = own;
@@ -296,10 +300,18 @@ bool import_settings_file(const SettingsFolders &folders)
 
     const json before = own;
     import_settings(own, stock, seen);
-    if (own != before && !write_json(own_file, own))
+    fs::create_directories(seen_file.parent_path(), ec); // also makes the folder of own_file
+    // The list first. Settings that are taken over but not in the list would be taken over again at the next start, over what
+    // the user has changed in the fork since. The other way round only a change in the stock app is missed.
+    if (!write_json(seen_file, json(seen)))
         return false;
-    fs::create_directories(seen_file.parent_path(), ec);
-    return write_json(seen_file, json(seen));
+    if (own == before || write_json(own_file, own))
+        return true;
+    if (seen_json.is_object())
+        write_json(seen_file, seen_json);
+    else
+        fs::remove(seen_file, ec);
+    return false;
 }
 
 std::string stock_preset_folder(const fs::path &stock)

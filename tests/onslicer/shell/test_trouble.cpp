@@ -120,7 +120,7 @@ TEST_CASE("What the page hears when parts were not added", "[trouble]")
     message.parts.resize(2);
     message.parts[0].link = { { "id", "l_1" } };
     message.parts[1].link = { { "id", "l_2" } };
-    const auto heard = [&message](const std::vector<LinkOutcome> &links, size_t i) {
+    const auto heard = [](const std::vector<LinkOutcome> &links, size_t i) {
         REQUIRE(links.size() == 2);
         CHECK(links[i].link_id == "l_" + std::to_string(i + 1));
         return links[i].status + "|" + links[i].code + "|" + links[i].error;

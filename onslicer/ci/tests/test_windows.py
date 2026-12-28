@@ -140,6 +140,19 @@ class Windows(unittest.TestCase):
         self.assertEqual([tag[:len(check.WX)] for tag in built], [check.WX], "wxWidgets has changed: read the lines in NEW_VIEW of "
                          "onslicer/ci/check-windows.py again in the new source, then correct them and WX.")
 
+    def test_what_upstream_does_when_it_makes_a_web_view(self):
+        path = "src/slic3r/GUI/Widgets/WebView.cpp"
+        with open(os.path.join(os.path.dirname(SCRIPT), "../..", path), encoding="utf-8") as file:
+            source = file.read()
+        body = re.search(r"^wxWebView\s*\*\s*WebView::CreateWebView\(.*?^\}", source, flags=re.M | re.S)
+        self.assertIsNotNone(body, path)
+        why = f"{path} has changed: is NEW_VIEW in onslicer/ci/check-windows.py still true?"
+        code = check.without_text(body.group(0))
+        waits = {name for name in check.WAITS if re.search(r"\b%s\s*\(" % name, code)} | set(re.findall(r"(?:\.|->)\s*(RunScript)\s*\(", code))
+        self.assertEqual(waits - {"CreateWebView"}, {"AddScriptMessageHandler"}, why)
+        self.assertRegex(body.group(0), r"#ifndef __WIN32__\n\s*webView->CallAfter\(\[webView, addScriptMessageHandler\]", why)
+        self.assertIn('AddScriptMessageHandler("wx", false)', body.group(0), why)
+
     def test_a_call_below_a_line_of_the_preprocessor(self):
         self.assertEqual([place for place, _ in finds("#ifdef __APPLE__\n    wxYield();\n#endif\n    wxMessageBox(text);")], ["a/New.cpp:2", "a/New.cpp:4"])
         self.assertEqual([place for place, _ in finds("#if A || \\\n    B\n  load_files(paths);")], ["a/New.cpp:3"])

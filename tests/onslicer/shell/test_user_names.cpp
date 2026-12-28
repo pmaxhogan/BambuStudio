@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include <boost/filesystem.hpp>
 #include <boost/nowide/filesystem.hpp>
@@ -68,11 +69,23 @@ static fs::path engine_in(const std::string &folder)
     const fs::path engine = ONSLICER_STUB_ENGINE;
     const fs::path copy   = engine.parent_path() / (folder + " " + std::to_string(fs::last_write_time(engine))) / engine.filename();
     if (!fs::exists(copy)) {
-        const fs::path unfinished = copy.string() + ".new";
+        // A name of its own, so that a copy that was cut off is never started and two runs do not write the same file.
+        const fs::path unfinished = copy.parent_path() / fs::unique_path("%%%%-%%%%.new");
         fs::create_directories(copy.parent_path());
-        fs::copy_file(engine, unfinished, fs::copy_options::overwrite_existing);
-        fs::rename(unfinished, copy); // so a copy that was cut off is never started
+        fs::copy_file(engine, unfinished);
+        boost::system::error_code ec;
+        if (!fs::exists(copy)) // another run may have made it, and started it
+            fs::rename(unfinished, copy, ec);
+        REQUIRE(fs::exists(copy)); // whoever made it
     }
+    // What this run or one that was stopped did not finish. Nothing ever starts these files.
+    std::vector<fs::path> unfinished;
+    for (const auto &entry : fs::directory_iterator(copy.parent_path()))
+        if (entry.path().extension() == ".new")
+            unfinished.push_back(entry.path());
+    boost::system::error_code ec;
+    for (const fs::path &file : unfinished)
+        fs::remove(file, ec);
     return copy;
 }
 
