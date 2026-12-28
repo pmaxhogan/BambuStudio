@@ -289,3 +289,37 @@ TEST_CASE("The sign of life at the end of the app leaves the reason of a failed 
     CHECK(report_started(app, 7) == "a reason");
     CHECK(report_started(app, 7).empty());
 }
+
+TEST_CASE("A folder with a version from before is only used when the updater made it", "[update][prepare]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", state = state_folder(app), kept = state / "new" / "App";
+    std::string    error;
+    fs::create_directories(file_list_in(app).parent_path());
+    write_file(app / HELPER_PLACE, "program");
+    REQUIRE(write_file_list(app, error));
+    REQUIRE(prepare_state_folder(state, error));
+    write_file(kept / "who", "the version before");
+    REQUIRE(remember_previous(app, build_number() + 1));
+    const std::string nobody = "http://127.0.0.1:1/";
+    const auto        prepare = [&] { return prepare_update({ nobody + "m.json", nobody, true }, { build_number() + 2, "1", "t", "", "", "", nobody + "p.zip", 1, "" }, app, {}, error); };
+    SECTION("made by something else")
+    {
+        fs::remove(state / "onslicer-update.txt");
+        write_file(state / "next" / "file", "not ours");
+        CHECK_FALSE(prepare());
+        CHECK(error.find("is in the way") != std::string::npos);
+        CHECK(fs::exists(state / "next" / "file"));
+        drop_update(app, state);
+        CHECK(fs::exists(state / "next" / "file"));
+    }
+#ifndef _WIN32
+    SECTION("others can write in it")
+    {
+        fs::permissions(state, fs::perms::all);
+        CHECK_FALSE(prepare());
+        CHECK((fs::status(state).permissions() == fs::perms::owner_all));
+    }
+#endif
+    CHECK(read_file(kept / "who") == "the version before");
+}

@@ -198,6 +198,17 @@ void remove_state_folder(const fs::path &state)
     if (is_ours(state) && empty_state_folder(state)) fs::remove_all(state, ec);
 }
 
+// Nobody else may change the new version between the check and the exchange.
+static void only_for_owner(const fs::path &state)
+{
+#ifdef _WIN32
+    SetFileAttributesW(state.c_str(), FILE_ATTRIBUTE_HIDDEN);
+#else
+    std::error_code ec;
+    fs::permissions(state, fs::perms::owner_all, ec);
+#endif
+}
+
 bool prepare_state_folder(const fs::path &state, std::string &error)
 {
     std::error_code ec;
@@ -218,12 +229,7 @@ bool prepare_state_folder(const fs::path &state, std::string &error)
         error = "the folder of the app cannot be written";
         return false;
     }
-#ifdef _WIN32
-    SetFileAttributesW(state.c_str(), FILE_ATTRIBUTE_HIDDEN);
-#else
-    // Nobody else may change the new version between the check and the exchange.
-    fs::permissions(state, fs::perms::owner_all, ec);
-#endif
+    only_for_owner(state);
     return true;
 }
 
@@ -386,6 +392,7 @@ static fs::path next_in(const fs::path &state) { return state / "next"; }
 
 static bool clear_next(const fs::path &state)
 {
+    if (!is_ours(state)) return false;
     std::error_code ec, old;
     fs::remove_all(next_in(state), ec);
     fs::remove_all(state / "old", old);
@@ -440,11 +447,12 @@ std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release,
             error = "another copy of the app in the same folder, \"" + other + "\", still keeps its version from before the last update. Use that copy two times for two minutes, or move this copy to another folder.";
         return std::nullopt;
     }
-    if (plan_to_go_back(installed, build_number())) {
+    if (is_ours(state) && plan_to_go_back(installed, build_number())) {
         if (!clear_next(state)) {
             error = path_to_utf8(state) + " cannot be emptied";
             return std::nullopt;
         }
+        only_for_owner(state);
     } else if (!prepare_state_folder(state, error))
         return std::nullopt;
     // On every way out without a plan, also by an exception.
