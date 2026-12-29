@@ -29,6 +29,7 @@ public:
     int link_of(const std::string &file, const LinkData &names) const;
     // The link that may have a say in it: also the one with the name "a.stl" for "a.stl~2", and the first one of several.
     int claimed_by(const std::string &file, const LinkData &names) const;
+    bool has_pieces(const std::string &file) const { return m_files.count(file) > 0; } // in the project now
     // No link knows a piece of this file, and this link knows pieces of others.
     bool is_other_file(const std::string &file, int link) const { return that_know(file).empty() && m_know.count(link) > 0; }
     // The files with pieces in the project that no link knows and that the name of this link stands for. Nobody can tell which

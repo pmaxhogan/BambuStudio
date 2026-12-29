@@ -557,7 +557,7 @@ can replace it, also not with `--part`: the finding `shared-mesh` has level refu
 | cut-body-replaced | (5) the part got a new body that may be another part: `size_before`, `size_after`, `likely`, and `answered`: true when a person has said so with `--same-part` |
 | split-by-number, split-by-place | (5) several bodies of the old file are equal; `matched_by` says what told which one the part is |
 | cut-skipped | (2) see `skipped` |
-| cut-record-shared | (7) parts of more than one link were cut from files that have the same name in the record of the cuts; always refused: `file` (the name in the record) and `links` (the ids) |
+| cut-record-shared | (7) parts of more than one link were cut from files that have the same name in the record of the cuts; always refused: `file` (the name in the record) and `links` (the ids). Also for a piece without a record that is from another file than the recorded pieces with the name of its mesh file, and then with `object_id`, `part` and `name` |
 | cut-link-unclear | (7) parts were cut from different files with the name of the link's mesh file, and no link knows any of them; always refused: `link`, `file` (the mesh file) and `files` (the names in the record) |
 | cut-another-part | like different-part, for a cut whose part is not named by guid |
 | cut-piece-empty | the cut does not meet the new part any more |

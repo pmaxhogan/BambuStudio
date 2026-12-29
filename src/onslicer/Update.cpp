@@ -978,6 +978,25 @@ private:
                            Json{ { "file", file.name }, { "links", links } }, "refuse");
             any = true;
         }
+        // A piece without a record gets the name of its mesh file, and pieces of another file can have this name already.
+        for (const SelectedPiece &s : m_selected_pieces) {
+            const Part &part = object(s.object).parts[s.part];
+            if (m_record.file_of_guid.count(part.uuid) || !cut_links().has_pieces(s.file))
+                continue;
+            const int            of = m_links.find(part), own = of >= 0 ? of : m_links.find_key(s.file);
+            const std::set<int> &known = cut_links().that_know(s.file);
+            if (known.empty() ? !cut_links().is_other_file(s.file, own) : known.count(own) > 0)
+                continue;
+            Json ref    = part_ref(object(s.object), s.part);
+            ref["file"] = s.file;
+            for (const int link : known.empty() ? std::set<int>{ own } : known)
+                ref["links"].push_back(m_links.id(link));
+            m_findings.add("cut-record-shared",
+                           std::string(known.empty() ? "this part and other parts" : "this part and the parts of a link") +
+                               " were cut from files that have the same name in the record of the cuts; nothing was updated",
+                           ref, "refuse");
+            any = true;
+        }
         // The mesh file is for the link, and no link knows which of the recorded files with its name was that of the link.
         std::set<int> unclear;
         for (const CutFile &file : m_cut_files) {

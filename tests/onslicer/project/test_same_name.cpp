@@ -1159,17 +1159,31 @@ void change_links(const std::string &project, const std::function<void(Json &)> 
 struct CutsWithOneName
 {
     enum class Kind {
-        Same,    // both have this name in the record
-        Third,   // and there is a part "c.stl" in one piece, too
-        Numbered // b was cut first, and a is "part.stl~2" in the record
+        Same,           // both have this name in the record
+        Third,          // and there is a part "c.stl" in one piece, too
+        Numbered,       // b was cut first, and a is "part.stl~2" in the record
+        NumberedAndCut, // and an object "c" from part.stl, whose part has another name now, was cut without a record
+        NoRecord        // the cut of b has no record, and its parts have no link
     };
     std::string              path;
     std::vector<std::string> of_a, of_b; // guids
     CutsWithOneName(const Folder &folder, bool a_first, Kind kind = Kind::Same)
     {
-        const std::string          a_recorded = kind == Kind::Numbered ? File + "~2" : File;
+        const std::string          a_recorded = kind == Kind::Numbered || kind == Kind::NumberedAndCut ? File + "~2" : File;
+        const bool                 b_recorded = kind != Kind::NoRecord;
         const indexed_triangle_set a = RT::box({ 0., 0., 0. }, { 60., 20., 12. }), b = RT::box({ 0., 0., 0. }, { 62., 24., 12. });
         RT::Project                project;
+        const auto cut_without_record = [&project](ModelObject *object, const Recut::CutCall &call, const std::string &name) {
+            const Recut::Recipe before = project.recipe;
+            int                 op     = -1;
+            char                side   = 'A';
+            for (ModelObject *piece : project.cut(object, call, op)) {
+                piece->name                               = name + '_' + side++; // as in the app: only this name shows that it was cut
+                piece->volumes.front()->name              = name;
+                piece->volumes.front()->source.input_file = File;
+            }
+            project.recipe = before;
+        };
         for (const bool is_a : { a_first, !a_first }) { // the pieces are in the project in this order
             const indexed_triangle_set &mesh = is_a ? a : b;
             ModelObject *object              = project.import(is_a ? "a" : "b", { mesh });
@@ -1180,10 +1194,21 @@ struct CutsWithOneName
             call.C          = RT::plane_at(object->instance_bounding_box(0, true).center(), RT::rotation_to(Vec3d::UnitX()));
             call.attributes = RT::Attrs(RT::Attr::KeepUpper) | RT::Attr::KeepLower;
             int op          = -1;
-            project.cut(object, call, op);
-            REQUIRE(project.recorded.can_refresh);
+            if (is_a || b_recorded) {
+                project.cut(object, call, op);
+                REQUIRE(project.recorded.can_refresh);
+            } else
+                cut_without_record(object, call, File);
         }
-        REQUIRE(project.recipe.journal.solids.size() == 2);
+        REQUIRE(project.recipe.journal.solids.size() == (b_recorded ? 2 : 1));
+        if (kind == Kind::NumberedAndCut) {
+            ModelObject *object = project.import("c", { a });
+            object->instances.front()->set_offset(Vec3d(220., 100., 6.));
+            Recut::CutCall call;
+            call.C          = RT::plane_at(object->instance_bounding_box(0, true).center(), RT::rotation_to(Vec3d::UnitX()));
+            call.attributes = RT::Attrs(RT::Attr::KeepUpper) | RT::Attr::KeepLower;
+            cut_without_record(object, call, "renamed");
+        }
         if (kind == Kind::Third) {
             ModelObject *object           = project.import("c", { bracket(40) });
             object->volumes.front()->name = "c.stl";
@@ -1193,13 +1218,13 @@ struct CutsWithOneName
         for (const Recut::Solid &solid : project.recipe.journal.solids)
             files.push_back(solid.file);
         REQUIRE(std::count(files.begin(), files.end(), a_recorded) >= 1);
-        REQUIRE(std::count(files.begin(), files.end(), File) == (a_recorded == File ? 2 : 1));
+        REQUIRE(std::count(files.begin(), files.end(), File) == (a_recorded == File && b_recorded ? 2 : 1));
         REQUIRE(Recut::save_recipe(project.model, project.recipe).ok);
         path = save(project.model, folder.file("p.3mf"));
 
         const Project was(path);
         for (const Object &o : was.objects())
-            if (o.name != "c")
+            if (o.name.rfind("c", 0) != 0 && o.name.rfind("renamed", 0) != 0)
                 (box_of(to_its(was.mesh(o.parts.at(0).mesh))).size().y() < 22. ? of_a : of_b).push_back(o.parts.at(0).uuid);
         REQUIRE(of_a.size() == 2);
         REQUIRE(of_b.size() == 2);
@@ -1208,7 +1233,11 @@ struct CutsWithOneName
             return Json{ { "id", id }, { "mesh_file", file }, { "applied", { { "sig", "e:1" } } }, { "bind", { { "guids", guids }, { "pieces", Json::array() } } } };
         };
         std::map<std::string, std::string> entries = contents(path);
-        entries[LinkDataEntry] = Json{ { "schema", "onslicer.link/1" }, { "links", { link("l_a", "a.stl", of_a), link("l_b", File, of_b) } } }.dump();
+        Json links             = Json::array();
+        links.push_back(link("l_a", "a.stl", of_a));
+        if (b_recorded)
+            links.push_back(link("l_b", File, of_b));
+        entries[LinkDataEntry] = Json{ { "schema", "onslicer.link/1" }, { "links", links } }.dump();
         write_zip(path, entries);
     }
 };
@@ -1360,6 +1389,73 @@ TEST_CASE("A link that knows no piece of several files with its name is not upda
         CHECK(unclear->value("file", "") == File);
         CHECK(unclear->value("files", Json()) == Json::array({ File, File + "~2" }));
     }
+}
+
+TEST_CASE("A piece without a record is not updated when the pieces of a link have the name of its file in the record", "[onslicer][links][same-name][cuts][cli]")
+{
+    const Folder     folder;
+    const TempFolder scratch;
+    set_temporary_dir(scratch.path());
+    const bool            a_first = GENERATE(true, false), by_guid = GENERATE(true, false);
+    const CutsWithOneName made(folder, a_first, CutsWithOneName::Kind::NoRecord);
+    const std::string     hash = sha256(read_file(made.path)), mesh = folder.stl(File, RT::box({ 0., 0., 0. }, { 66., 24., 12. }), "new");
+    const Run             result = by_guid ? run({ "update", made.path, "--part", "guid:" + made.of_b[0] + "=" + mesh }, folder) : run({ "update", made.path, "--mesh", mesh }, folder);
+    INFO("l_a first " << a_first << ", by guid " << by_guid << "\n" << result.json.dump(1));
+    CHECK(result.code == 3);
+    CHECK(result.json.value("status", "") == "refused");
+    CHECK(sha256(read_file(made.path)) == hash);
+    const Json *shared = entry_about(result.json, "findings", "cut-record-shared");
+    REQUIRE(shared);
+    CHECK((*shared)["level"] == "refuse");
+    CHECK((*shared)["text"] == "this part and the parts of a link were cut from files that have the same name in the record of the cuts; nothing was updated");
+    CHECK(shared->value("file", "") == File);
+    CHECK(shared->value("links", Json()) == Json::array({ "l_a" }));
+    CHECK(shared->value("name", "") == File);
+
+    // The pieces of the link are updated with their own file as before.
+    UpdateOptions options;
+    options.replacements  = { { folder.stl("a.stl", RT::box({ 0., 0., 0. }, { 64., 20., 12. })), {} } };
+    options.backup_folder = folder.file("backups");
+    const Json updated    = update(made.path, options);
+    INFO(updated.dump(1));
+    REQUIRE(updated["status"] == "written");
+    const std::map<std::string, Vec3d> sizes = sizes_of(made.path);
+    double                             of_a = 0., of_b = 0.;
+    for (const std::string &guid : made.of_b) {
+        REQUIRE(sizes.count(guid));
+        of_b += sizes.at(guid).x();
+    }
+    for (const auto &[guid, size] : sizes)
+        of_a += size.x();
+    CHECK(of_b == Approx(62.));
+    CHECK(of_a - of_b == Approx(64.));
+}
+
+TEST_CASE("A piece without a record does not bring its mesh file to recorded pieces of another file", "[onslicer][links][same-name][cuts]")
+{
+    // The link has part.stl and knows a, which is "part.stl~2" in the record. The pieces of b have "part.stl" there, and no link. The
+    // object "c" was cut without a record, and only the source file of its parts has the name.
+    const Folder     folder;
+    const TempFolder scratch;
+    set_temporary_dir(scratch.path());
+    const CutsWithOneName made(folder, GENERATE(true, false), CutsWithOneName::Kind::NumberedAndCut);
+    change_links(made.path, [&](Json &links) {
+        links.erase(1);
+        links[0]["mesh_file"] = File;
+    });
+    const std::string hash = sha256(read_file(made.path));
+    UpdateOptions     options;
+    options.replacements = { { folder.stl(File, RT::box({ 0., 0., 0. }, { 64., 20., 12. })), {} } };
+    const Json result    = update(made.path, options);
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "refused");
+    CHECK(sha256(read_file(made.path)) == hash);
+    const Json *shared = entry_about(result, "findings", "cut-record-shared");
+    REQUIRE(shared);
+    CHECK((*shared)["text"] == "this part and other parts were cut from files that have the same name in the record of the cuts; nothing was updated");
+    CHECK(shared->value("name", "") == "renamed");
+    CHECK(shared->value("file", "") == File);
+    CHECK(shared->value("links", Json()) == Json::array({ "l_a" }));
 }
 
 TEST_CASE("A yes for one of two parts that share a mesh is not enough", "[onslicer][links][same-name]")
