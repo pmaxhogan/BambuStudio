@@ -197,6 +197,129 @@ static size_t updates_with_room(Project &project, size_t pieces, double z)
     return most;
 }
 
+TEST_CASE("An update of a project whose record is nearly full leaves out old states of pieces", "[recut][full][dropped]")
+{
+    // The part is split, one of its bodies is cut after that, and then it is updated many times.
+    const bool split = GENERATE(false, true);
+    INFO("split first " << split);
+    Project    project;
+    const auto file = [split](int i) {
+        const indexed_triangle_set one = for_room(30. + i);
+        return split ? together(one, moved(box({ 0., 0., 0. }, { 12. + i, 15., 9. }), Vec3d(200., 0., 0.))) : one;
+    };
+    CR::CutCall call = a_cut(15.);
+    call.connectors.clear();
+    ModelObject *object = project.import("part", { file(0) });
+    if (split) {
+        REQUIRE(project.split(object).size() == 2);
+        object = project.split_to_objects(object)[0];
+        if (object->volumes[0]->mesh().bounding_box().size().x() < 50.)
+            object = project.model.objects.back();
+    }
+    int op = -1;
+    REQUIRE(project.cut(object, call, op).size() == 2);
+    REQUIRE(project.recorded.can_refresh);
+    const size_t pieces = split ? 3 : 2;
+    const auto   update = [&](int i) {
+        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", file(i) } });
+        INFO(CR::report(plan, project.recipe));
+        CHECK(plan.pieces.size() == pieces);
+        CR::SaveResult saved;
+        const bool     ok = CR::apply_refresh(project.model, project.recipe, plan, {}, [&](const CR::Recipe &next) { return (saved = CR::save_recipe(project.model, next)).ok; }).ok;
+        CHECK_FALSE(saved.full);
+        return ok;
+    };
+    // The place in the record for it: the output of the cut. Copies of what it showed after the second and the third update.
+    const auto gens = [&] { return project.recipe.journal.ops.back().outputs[0].gens; };
+    const auto size = [&] {
+        size_t out = 0;
+        for (const ModelObject *o : project.model.objects)
+            out += o->volumes[0]->mesh().its.indices.size();
+        return out;
+    };
+    const std::string own = project.recipe.journal.ops.back().outputs[0].guid;
+    const auto        piece = [&]() -> ModelObject * {
+        for (ModelObject *o : project.model.objects)
+            if (o->volumes[0]->part_guid() == own)
+                return o;
+        return nullptr;
+    };
+    Model keep;
+    for (int i = 1; i <= 6; ++i) {
+        REQUIRE(update(i));
+        if (i == 2 || i == 3)
+            keep.add_object(*piece());
+    }
+    REQUIRE(gens().size() == 7);
+    REQUIRE_FALSE(project.recipe.journal.ops.back().outputs[0].dropped);
+    // One part still shows the third state, and nobody noted that it is a copy: it only has the shape.
+    ModelObject *alike = project.model.add_object(*keep.objects[1]);
+    alike->volumes[0]->ensure_part_guid(true);
+    const double third = CR::mesh_volume(alike->volumes[0]->mesh().its);
+
+    almost_full(project.recipe.journal, 200);
+    const std::string before = CR::to_json(project.recipe.journal);
+    REQUIRE(CR::from_json(before));
+    Model             was(project.model); // what Undo puts back, together with the record
+    REQUIRE(update(7));
+    CHECK(size() > 0);
+    const auto read = CR::from_json(CR::to_json(project.recipe.journal));
+    REQUIRE(read);
+    CHECK(CR::to_json(*read) == CR::to_json(project.recipe.journal));
+    CHECK(read->ops.back().outputs[0].dropped);
+    std::vector<int> versions;
+    for (const CR::Generation &g : gens())
+        versions.push_back(g.version);
+    CHECK(versions == std::vector<int> { 0, 3, 7 });
+    CHECK(project.recipe.journal.solids[0].versions.size() + project.recipe.journal.solids.back().versions.size() >= 9);
+    CHECK(CR::mesh_volume(alike->volumes[0]->mesh().its) == Approx(third));
+    CHECK(CR::origins_of(project.model, project.recipe.journal).alike.size() == 1);
+
+    // The next updates go on from there.
+    REQUIRE(update(8));
+    REQUIRE(update(9));
+
+    // A piece comes back with a shape that is no longer in the record: told, left, and nobody waits for it.
+    ModelObject *late = project.model.add_object(*keep.objects[0]);
+    late->name = late->volumes[0]->name = "late";
+    const double second = CR::mesh_volume(late->volumes[0]->mesh().its);
+    CHECK(CR::piece_of(project.recipe.journal, *late->volumes[0]).how == CR::Match::How::Stale);
+    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", file(10) } });
+    CHECK_FALSE(plan.has(Reason::PieceEdited));
+    const auto lines = CR::left_lines(plan, project.recipe);
+    CHECK(std::count(lines.begin(), lines.end(), "late has a shape that the project no longer has a record of, and stays as it is.") == 1);
+    REQUIRE(update(10));
+    CHECK(CR::mesh_volume(late->volumes[0]->mesh().its) == Approx(second));
+
+    // After Undo all states are there again, as the record is a text that Undo keeps.
+    project.recipe.journal = *CR::from_json(before);
+    CHECK(gens().size() == 7);
+    const CR::Origins undone = CR::origins_of(was, project.recipe.journal);
+    CHECK(undone.changed.empty());
+    CHECK(undone.live.size() == pieces);
+}
+
+TEST_CASE("With room for all states an update leaves out none", "[recut][full][dropped]")
+{
+    Project     project;
+    CR::CutCall call = a_cut(15.);
+    call.connectors.clear();
+    int op = -1;
+    project.cut(project.import("part", { for_room(30.) }), call, op);
+    REQUIRE(project.recorded.can_refresh);
+    for (int i = 1; i <= 4; ++i) {
+        if (i == 4)
+            almost_full(project.recipe.journal, 20000);
+        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", for_room(30. + i) } });
+        REQUIRE(CR::apply_refresh(project.model, project.recipe, plan, {}, [&](const CR::Recipe &next) { return CR::save_recipe(project.model, next).ok; }).ok);
+    }
+    for (const CR::Output &out : project.recipe.journal.ops[0].outputs) {
+        CHECK(out.gens.size() == 5);
+        CHECK_FALSE(out.dropped);
+    }
+    CHECK(CR::to_json(project.recipe.journal).find("dropped") == std::string::npos);
+}
+
 TEST_CASE("How many updates the record of a project has room for", "[recut][full][room]")
 {
     Project project;

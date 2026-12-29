@@ -233,6 +233,10 @@ std::string state_of(Journal journal);
 bool within_limits(const Journal &journal);
 // The same, and its text is not too long either.
 bool has_room(const Journal &journal);
+// For a record that has no room: leaves out the generations that nothing needs, and says how many. All that is in `shown` stays,
+// and for each output the first one, the newest one and the last one with a body. The versions stay, as they are counted.
+struct ShownState { OutputId id; int generation; };
+size_t drop_old_states(Journal &journal, const std::vector<ShownState> &shown);
 // Which new bodies the old ones became.
 struct ShellLinks
 {
@@ -330,7 +334,8 @@ struct Alike { size_t object, volume; const ModelVolume *v; std::vector<Match> o
 struct Origins
 {
     std::vector<Live>  live;
-    std::vector<Live>  changed;                    // noted copies that the user changed: Stale. They are no pieces any more
+    // Stale, and no pieces any more: noted copies that the user changed, and parts with an older shape than the record still has.
+    std::vector<Live>  changed;
     std::vector<Alike> alike;                      // no pieces; not those with the name of another file
     bool               lost { false };             // knows_a_part() is false: here the shape tells, one piece for one part
 };

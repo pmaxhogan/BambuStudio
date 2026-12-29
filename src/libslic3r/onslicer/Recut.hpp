@@ -231,6 +231,7 @@ struct Output
     std::string             guid, object_name;
     std::vector<Generation> gens;                                 // appended by each refresh, never edited
     std::vector<std::string> copies {};                           // guids of the copies that the program noted, see keep_copies()
+    bool                    dropped { false };                    // old generations were left out, as the record had no room: see drop_old_states()
     bool                    by_shape { false };                   // the part was found by its shape alone, and nobody has confirmed it
 };
 
@@ -575,6 +576,7 @@ struct LeftPart
     int         solid { -1 };                                   // that it looks like a piece of; one entry for each
     int         op { -1 }, output { -1 };                       // the piece, or -1 when several come into question that will differ
     bool        changed { false };                              // a copy that has none of the recorded shapes
+    bool        dropped { false };                              // the same for a piece or a copy, when the record no longer has all of them
 };
 // A piece that only its shape tells, see Reason::FoundByShape. One for each volume.
 struct ShapeOnly
@@ -681,7 +683,8 @@ void confirm_shapes(Model &model, Journal &journal, const RefreshPlan &plan);
 // All pieces or none: when it fails, model and recipe are as before. Changes in a volume: mesh, matrix, paint,
 // source.mesh_offset, part guid when it had none, ObjectID, convex hull. The volumes in RefreshPlan::dropped
 // are removed, those for RefreshPlan::new_bodies added. Objects, instances, all other volumes and their order stay as they are.
-// `store` gets the recipe as it will be, right before the first change. When it returns false or throws, nothing is changed.
+// `store` gets the recipe as it will be, right before the first change. When it returns false or throws, nothing is changed. It is called a second time when the record
+// has no room and old states could be left out, see drop_old_states().
 // After it nothing can fail and nothing asks for memory: a record that is ahead of its pieces would take one that only
 // moved for up to date.
 ApplyResult apply_refresh(Model &model, Recipe &recipe, const RefreshPlan &plan, const Options &options = {}, const std::function<bool(const Recipe &next)> &store = {});

@@ -240,8 +240,8 @@ static Origins origins_of(const Model &model, const Journal &journal, const Reco
         for (size_t i = 0; i < model.objects[o]->volumes.size(); ++i) {
             const ModelVolume &v = *model.objects[o]->volumes[i];
             if (const Match match = piece_of(journal, ids, v, shapes); match.op >= 0) {
-                // The pieces that it was copied from are not to wait for it.
-                (match.how == Match::How::Stale && match.copy ? out.changed : out.live).push_back({ o, i, &v, match });
+                // The pieces that it was copied from are not to wait for it, nor those beside one from before the record was cut short.
+                (match.how == Match::How::Stale && (match.copy || journal.ops[match.op].outputs[match.output].dropped) ? out.changed : out.live).push_back({ o, i, &v, match });
                 continue;
             }
             if (!links_with(journal, v.part_guid()).empty() || !may_be_piece(journal, v))

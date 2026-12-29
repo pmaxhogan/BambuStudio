@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <set>
 
 #include <nlohmann/json.hpp>
 
@@ -182,6 +183,8 @@ std::string to_json(const Journal &journal)
             outputs.push_back({ { "input", out.input }, { "upper", out.upper }, { "guid", out.guid }, { "object_name", out.object_name }, { "gens", gens } });
             if (!out.copies.empty())
                 outputs.back()["copies"] = out.copies;
+            if (out.dropped)
+                outputs.back()["dropped"] = true;
             if (out.by_shape)
                 outputs.back()["by_shape"] = true;
         }
@@ -260,6 +263,45 @@ bool within_limits(const Journal &journal)
 }
 
 bool has_room(const Journal &journal) { return within_limits(journal) && is_within_json_limits(to_json(journal)); }
+
+size_t drop_old_states(Journal &journal, const std::vector<ShownState> &shown)
+{
+    // By solid: the versions that something shows, and those that a body was last seen in. A split has to know its bodies in them.
+    std::vector<std::set<int>> versions(journal.solids.size());
+    const auto                 with_body = [](const std::vector<Generation> &gens) { return std::find_if(gens.rbegin(), gens.rend(), [](const Generation &g) { return !g.gone; }); };
+    for (const ShownState &s : shown)
+        versions[root_solid(journal, s.id.first, s.id.second)].insert(journal.ops[s.id.first].outputs[s.id.second].gens[s.generation].version);
+    for (int op = 0; op < int(journal.ops.size()); ++op)
+        for (int i = 0; i < int(journal.ops[op].outputs.size()); ++i)
+            if (const std::vector<Generation> &gens = journal.ops[op].outputs[i].gens; with_body(gens) != gens.rend())
+                versions[root_solid(journal, op, i)].insert(with_body(gens)->version);
+    size_t out = 0;
+    for (int op = 0; op < int(journal.ops.size()); ++op)
+        for (int i = 0; i < int(journal.ops[op].outputs.size()); ++i) {
+            Output &                 of   = journal.ops[op].outputs[i];
+            std::vector<Generation> &gens = of.gens;
+            if (gens.size() < 3)
+                continue;
+            std::set<size_t> keep { 0, gens.size() - 1 };
+            if (const auto last = with_body(gens); last != gens.rend())
+                keep.insert(size_t(gens.rend() - last) - 1);
+            for (const ShownState &s : shown)
+                if (s.id == OutputId(op, i))
+                    keep.insert(size_t(s.generation));
+            for (const int version : versions[root_solid(journal, op, i)]) // as Pieces::chosen() finds it
+                if (const auto at = std::find_if(gens.rbegin(), gens.rend(), [version](const Generation &g) { return g.version <= version; }); at != gens.rend())
+                    keep.insert(size_t(gens.rend() - at) - 1);
+            if (keep.size() == gens.size())
+                continue;
+            std::vector<Generation> left;
+            for (const size_t g : keep)
+                left.push_back(std::move(gens[g]));
+            out += gens.size() - left.size();
+            gens       = std::move(left);
+            of.dropped = true;
+        }
+    return out;
+}
 
 static bool can_be_inverted(const Transform3d &t)
 {
@@ -340,6 +382,7 @@ std::optional<Journal> from_json(const std::string &text)
                 out.object_name = o.at("object_name").get<std::string>();
                 out.copies      = o.value("copies", std::vector<std::string>());
                 out.by_shape    = o.value("by_shape", false);
+                out.dropped     = o.value("dropped", false);
                 if (out.input < 0 || out.input >= int(op.inputs.size()) || o.at("gens").empty())
                     return std::nullopt;
                 for (const json &g : o.at("gens")) {

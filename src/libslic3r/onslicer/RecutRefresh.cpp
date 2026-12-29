@@ -3,6 +3,7 @@
 
 #include "../Geometry.hpp"
 
+#include <boost/log/trivial.hpp>
 #include <boost/uuid/random_generator.hpp>
 #include <boost/uuid/uuid_io.hpp>
 
@@ -744,7 +745,7 @@ void Planner::list_changed(int solid)
     for (const Live &l : changed)
         if (root_solid(recipe.journal, l.match.op, l.match.output) == solid) {
             const std::string part = part_name(*l.v);
-            plan.left.push_back({ model.objects[l.object]->id(), l.v->id(), part.empty() ? for_plan(model.objects[l.object]->name) : part, solid, l.match.op, l.match.output, true });
+            plan.left.push_back({ model.objects[l.object]->id(), l.v->id(), part.empty() ? for_plan(model.objects[l.object]->name) : part, solid, l.match.op, l.match.output, true, recipe.journal.ops[l.match.op].outputs[l.match.output].dropped });
         }
 }
 
@@ -1612,8 +1613,24 @@ static void apply(Model &model, Recipe &recipe, const RefreshPlan &plan, const O
     for (const auto &[solid, link] : plan.not_of)
         next.journal.solids[solid].not_of = link;
     keep_copies(next.journal, model);
-
-    if (store && !store(next))
+    // For a record that has no room. Looked at only when it could not be stored, as nothing here may take long or fail for nothing.
+    const auto cut_short = [&] {
+        if (has_room(next.journal))
+            return false;
+        const Origins           now = origins_of(model, recipe.journal);
+        std::vector<ShownState> shown; // after this refresh
+        for (const Live &l : now.live)
+            if (l.match.generation >= 0 && std::none_of(ready.begin(), ready.end(), [&l](const Ready &r) { return r.volume == l.v; }))
+                shown.push_back({ { l.match.op, l.match.output }, l.match.generation });
+        for (const Alike &a : now.alike)
+            for (const Match &m : a.of)
+                shown.push_back({ { m.op, m.output }, m.generation });
+        const size_t n = drop_old_states(next.journal, shown);
+        if (n > 0)
+            BOOST_LOG_TRIVIAL(info) << "onslicer: the record is nearly full, " << n << " old states of pieces were dropped";
+        return n > 0;
+    };
+    if (store && !store(next) && !(cut_short() && store(next)))
         return fail(Reason::RecordNotStored);
     for (const auto &[volume, guid] : ids)
         volume->set_part_guid(guid);
