@@ -16,8 +16,9 @@ namespace Onslicer {
 // link can have another file name now. So a link that knows one of the pieces counts, and the name only when no link does.
 // Different files can have had the same name. The second one is "a.stl~2" in the record then, but the first one can be the one
 // that has nothing to do with the link. So the name does not count for a link that knows pieces of another file in the record.
-// A cut in the app gives new guids, so before its first update a link knows no piece. Then the mesh file that the project keeps
+// A cut in the app gives new guids, so before the next update no link knows its pieces. Then the mesh file that the project keeps
 // for the link is compared with the one that was cut: when it is the same, the link knows the pieces, else they are of another file.
+// A copy of the link's own file can be "a.stl~2", too.
 class CutLinks
 {
 public:

@@ -15,6 +15,7 @@
 #include "Save.hpp"
 #include "Verify.hpp"
 
+#include "libslic3r/onslicer/RecutReload.hpp" // file_name_of()
 #include "libslic3r/onslicer/RecutLinks.hpp" // MaxLinks
 
 #include <algorithm>
@@ -404,14 +405,20 @@ private:
         const int link = link_of_cut(recorded), own = m_links.find_file(source.name);
         if (!cut_links().is_other_file(recorded, own) && (link < 0 || link == own || cut_links().that_know(recorded).count(own) > 0))
             return false;
+        if (const auto pieces = parts_of_cuts().find(recorded); pieces != parts_of_cuts().end())
+            for (const auto &[o, p] : pieces->second)
+                pass_by(source, o, p, By::Cut);
+        return true;
+    }
+    // By the name in the record.
+    const std::map<std::string, std::vector<PartAt>> &parts_of_cuts()
+    {
         if (m_parts_of_cut.empty())
             for (size_t o = 0; o < m_project.objects().size(); ++o)
                 for (size_t p = 0; p < object(o).parts.size(); ++p)
                     if (const auto piece = m_record.file_of_guid.find(object(o).parts[p].uuid); piece != m_record.file_of_guid.end())
                         m_parts_of_cut[piece->second].push_back({ o, p });
-        for (const auto &[o, p] : m_parts_of_cut[recorded])
-            pass_by(source, o, p, By::Cut);
-        return true;
+        return m_parts_of_cut;
     }
 
     void select_parts()
@@ -691,9 +698,10 @@ private:
                 links.emplace(link_of(c), c.source_path);
         for (const CutFile &file : m_cut_files)
             links.emplace(link_of_cut(file.name), file.path);
-        const auto is_updated_part = [this](const PartAt &at) {
-            return std::any_of(m_changes.begin(), m_changes.end(), [&at](const MeshChange &c) { return std::find(c.parts.begin(), c.parts.end(), at) != c.parts.end(); });
-        };
+        std::set<PartAt> updated;
+        for (const MeshChange &c : m_changes)
+            updated.insert(c.parts.begin(), c.parts.end());
+        const auto is_updated_part = [&updated](const PartAt &at) { return updated.count(at) > 0; };
         for (const Named &named : m_same_names) {
             const SameName &other = named.is;
             if (other.undecided || named.taken)
@@ -709,6 +717,18 @@ private:
             ref["link"] = m_links.id(other.link);
             m_findings.add("same-name-not-linked", std::string("another part has the same name as the linked one") +
                            (other.compared ? ", but another shape, so it was not updated" : " and was not updated, because nothing tells whether it is the same part"), ref);
+        }
+        // Pieces of a file with the name of the link that may be another one. A call that names its parts did not come by them.
+        std::set<std::pair<int, PartAt>> passed_by;
+        for (const OfAnotherLink &other : m_of_other_links)
+            passed_by.insert({ m_links.find_file(other.file), { other.object, other.part } });
+        for (const auto &[recorded, pieces] : parts_of_cuts()) {
+            const int link = m_links.find_key(Recut::file_name_of(recorded));
+            if (link < 0 || !links.count(link) || m_called_cuts.count(recorded) || !cut_links().is_other_file(recorded, link))
+                continue;
+            for (const PartAt &at : pieces)
+                if (passed_by.insert({ link, at }).second)
+                    m_of_other_links.push_back({ at.first, at.second, m_links.mesh_file(link), By::Cut });
         }
         for (const OfAnotherLink &other : m_of_other_links)
             if (!is_updated_part({ other.object, other.part })) // else it has the same mesh as one that is, or the call names it, too
@@ -738,6 +758,7 @@ private:
 
     void add_cut_file(const std::string &name, const std::string &path, bool certain)
     {
+        m_called_cuts.insert(name);
         for (CutFile &file : m_cut_files)
             if (file.name == name) {
                 if (file.path != path && !is_shared_cut(name)) // that one is refused, see refuse_shared_cuts()
@@ -2573,7 +2594,8 @@ private:
     std::vector<OfAnotherLink> m_of_other_links; // parts with the name of a mesh file of this call
     std::set<std::pair<PartAt, std::string>> m_passed_by; // the same ones, with the name of the mesh file
     mutable std::optional<CutLinks> m_cut_links;
-    std::map<std::string, std::vector<PartAt>> m_parts_of_cut; // by the name in the record, see pass_by_cut()
+    std::map<std::string, std::vector<PartAt>> m_parts_of_cut; // see parts_of_cuts()
+    std::set<std::string>                      m_called_cuts;  // names in the record that the call is about, also of cuts that it skips
     std::map<int, std::string>   m_called_links;   // links that this call has a new mesh for -> its file
     std::set<int>                m_outdated_names; // links with an answer to another question than the one there is now
     std::map<const XmlElement *, std::string> m_new_guids; // of parts without one

@@ -40,7 +40,7 @@ void CutLinks::compare(const Project &project, const CutRecord &record, const Li
     std::vector<std::pair<int, std::string>> same;
     for (const std::string &file : m_files) {
         const int link = that_know(file).empty() ? links.find_key(Recut::file_name_of(file)) : -1;
-        if (link < 0 || m_know.count(link))
+        if (link < 0)
             continue;
         const SourceMesh *kept = read(links.source_entry(link));
         if (!kept)
