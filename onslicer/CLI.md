@@ -541,8 +541,10 @@ new mesh, the level is info, and `not_linked[]` names the parts without a link: 
     at, and neither is the new paint.
   - To find out which parts with the name of a link belong to it, their meshes are compared. A project where these parts are too many
     or too large for that, or have too many points close to each other, is refused, also by `inspect`.
-  - The same holds for the comparisons that find out where a part was in its mesh file: a project whose meshes are too many, too large or
-    too dense for them is refused with an error (exit code 1), and nothing is written. `inspect` ends with this error, too.
+  - The same holds when `inspect` and `update` look whether a part has the shape of one of its mesh files: a project whose meshes are too
+    many, too large or too dense for that is refused with an error (exit code 1), and nothing is written. Two steps are not counted and
+    have no limit yet: the search for a part among the bodies of a file with several, and finding the place in the new mesh file for a
+    part that gets another shape.
 - `--add` looks at the boxes of the parts only. It does not leave room for a prime tower, or the larger distance that
   printing by object needs. There can be 36 plates at most.
 

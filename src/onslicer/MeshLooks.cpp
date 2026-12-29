@@ -104,12 +104,17 @@ std::optional<Vec3d> MeshLooks::center_of(const MeshKey &mesh, const indexed_tri
 
 bool MeshLooks::is_at(const MeshKey &mesh, const indexed_triangle_set &its, const SourceMesh &file, const Vec3d &by)
 {
+    const auto known = m_at.find({ mesh, &file });
+    if (known != m_at.end() && known->second.first == by)
+        return known->second.second;
     const Look &look = look_of(mesh, its);
     if (!can_be_same(look, look_of(file)))
         return false;
     m_work.text = TooMuchForAll;
     ++m_comparisons;
-    return same_mesh(its, file.its, by, m_tolerance, &m_work);
+    const bool out = same_mesh(its, file.its, by, m_tolerance, &m_work);
+    m_at.insert_or_assign(std::pair(mesh, &file), std::pair(by, out));
+    return out;
 }
 
 bool MeshLooks::is_body_of(const MeshKey &mesh, const SourceMesh &file)

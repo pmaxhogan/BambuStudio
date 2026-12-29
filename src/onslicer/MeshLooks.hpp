@@ -19,8 +19,8 @@ class MeshLooks
 {
 public:
     // 1000 for each comparison, and the vertices, triangles and pairs of near points in it, see same_mesh() and steps_to_sort().
-    // 1 for each pair of meshes that cannot be the same. Each mesh adds to the limit, enough for a comparison with its file, which
-    // are two when the first guess where it is there is wrong, and one with another part.
+    // 1 for each pair of meshes that cannot be the same. Each mesh adds to the limit, about what one comparison takes. An update asks
+    // for more than that, with the old and the new file and more than one place to try. MaxWork is there for the rest.
     static constexpr size_t MaxWork = 1000000000, WorkForEachRow = 12;
     static constexpr const char *TooMuch = "the parts with the name of a link are too many, too large or too dense to compare",
                                 *TooMuchForAll = "the meshes of this project are too many, too large or too dense to compare";
@@ -29,10 +29,10 @@ public:
     MeshLooks(const Project &project, double tolerance, size_t max_work = MaxWork) : m_project(project), m_tolerance(tolerance), m_work{ max_work, TooMuch } {}
 
     bool is_in_file(const MeshKey &mesh, const SourceMesh &file, const char *too_much = TooMuch); // see center_in_file()
-    // center_in_file() for any part, with one answer for a mesh and a file. Only the hint can be another one for each part. `its` is
-    // the mesh, for a caller that has read it already.
+    // center_in_file() for any part, with one answer for a mesh and a file. Only the hint can be another one for each part, see is_at().
+    // `its` is the mesh, for a caller that has read it already.
     std::optional<Slic3r::Vec3d> center_of(const MeshKey &mesh, const indexed_triangle_set &its, const SourceMesh &file, const std::optional<Slic3r::Vec3d> &hint);
-    // same_mesh() at one place.
+    // same_mesh() at one place. The answer for the last place is kept, because copies of a part mostly have the same one.
     bool is_at(const MeshKey &mesh, const indexed_triangle_set &its, const SourceMesh &file, const Slic3r::Vec3d &by);
     bool is_body_of(const MeshKey &mesh, const SourceMesh &file); // see find_bodies()
     // Whether two mesh files have the same shape, also at another place.
@@ -75,6 +75,7 @@ private:
     size_t         m_reads = 0, m_comparisons = 0;
     Work           m_work;
     std::map<std::pair<MeshKey, const SourceMesh *>, std::optional<Slic3r::Vec3d>> m_in_file; // the center, without a hint
+    std::map<std::pair<MeshKey, const SourceMesh *>, std::pair<Slic3r::Vec3d, bool>> m_at; // the last place, see is_at()
     std::map<std::pair<MeshKey, const SourceMesh *>, bool> m_is_body;
     std::map<std::pair<const SourceMesh *, const SourceMesh *>, bool> m_same_shape;
     std::map<std::pair<int, MeshKey>, bool>                m_like_others;

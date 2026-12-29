@@ -752,6 +752,38 @@ TEST_CASE("The size and the number of triangles only save comparisons", "[onslic
     CHECK(in_file < shapes.size() * shapes.size());
 }
 
+TEST_CASE("Copies with one remembered place are compared once with a mesh file", "[onslicer][links][same-name]")
+{
+    const indexed_triangle_set plain = block(Vec3f(0, 0, 0), Vec3f(20, 12, 8));
+    const Folder               folder;
+    const Project              project(make_project(folder, "p.3mf", { { "o", { { File, plain } }, { place({ 50, 50, 5 }) } } }));
+    const MeshKey             &mesh = project.objects().at(0).parts.at(0).mesh;
+    const indexed_triangle_set its  = to_its(project.mesh(mesh));
+    MeshLooks                  looks(project, Policy().mesh_tolerance);
+
+    // Another shape with the same box, so the size does not tell.
+    SourceMesh other;
+    other.its = its;
+    other.its.vertices[0] += Vec3f(box_of(its).center().cast<float>() - other.its.vertices[0]) * 0.25f;
+    REQUIRE((box_of(other.its).size() - box_of(its).size()).norm() < 1e-6);
+    const Vec3d hint(-5, -5, -5);
+    for (int i = 0; i < 50; ++i)
+        CHECK_FALSE(looks.center_of(mesh, its, other, hint));
+    CHECK(looks.counts().comparisons == 2); // without the place, and with it
+    CHECK_FALSE(looks.center_of(mesh, its, other, Vec3d(-6, -5, -5)));
+    CHECK(looks.counts().comparisons == 3);
+
+    // The answer for one place is not the one for another.
+    SourceMesh moved;
+    moved.its = its;
+    for (stl_vertex &v : moved.its.vertices)
+        v += Vec3f(5, 5, 5);
+    for (int i = 0; i < 2; ++i) {
+        CHECK(looks.is_at(mesh, its, moved, Vec3d(5, 5, 5)));
+        CHECK_FALSE(looks.is_at(mesh, its, moved, Vec3d::Zero()));
+    }
+}
+
 TEST_CASE("Small parts are not compared with a large mesh file", "[onslicer][links][same-name]")
 {
     // 40 different parts, and a mesh file with 400 blocks.
