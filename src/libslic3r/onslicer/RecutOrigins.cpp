@@ -141,7 +141,7 @@ static Match piece_of(const Journal &journal, const RecordIds &ids, const ModelV
     const int newest         = generation_of(journal.ops[op].outputs[output], shape_of(volume, shapes), volume.source.mesh_offset);
     const auto piece         = [&ids](const ModelVolume &v) { const auto is = ids.find(v.part_guid()); return is ? std::optional<OutputId>(is->id) : std::nullopt; };
     const int generation     = generation_by_arrangement(journal, piece, volume, known->id, newest, shapes);
-    return { generation < 0 ? Match::How::Stale : known->copy ? Match::How::Copy : Match::How::Guid, op, output, generation, generation != newest };
+    return { generation < 0 ? Match::How::Stale : known->copy ? Match::How::Copy : Match::How::Guid, op, output, generation, generation != newest, known->copy };
 }
 Match piece_of(const Journal &journal, const ModelVolume &volume, Shapes *shapes) { return piece_of(journal, RecordIds(journal), volume, shapes); }
 
@@ -192,7 +192,8 @@ static Origins origins_of(const Model &model, const Journal &journal, const Reco
         for (size_t i = 0; i < model.objects[o]->volumes.size(); ++i) {
             const ModelVolume &v = *model.objects[o]->volumes[i];
             if (const Match match = piece_of(journal, ids, v, shapes); match.op >= 0) {
-                out.live.push_back({ o, i, &v, match });
+                // The pieces that it was copied from are not to wait for it.
+                (match.how == Match::How::Stale && match.copy ? out.changed : out.live).push_back({ o, i, &v, match });
                 continue;
             }
             if (!links_with(journal, v.part_guid()).empty() || !may_be_piece(journal, v))

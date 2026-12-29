@@ -289,6 +289,7 @@ struct Match
     How how { How::None };
     int op { -1 }, output { -1 }, generation { -1 };
     bool by_arrangement { false }; // the place of the part is not known, and the parts of its object stand as in this older generation
+    bool copy { false };           // its guid is that of a noted copy; also when it is Stale
     bool found() const { return how == How::Guid || how == How::Copy || how == How::Lost || how == How::Shape || how == How::MeshOffset || how == How::ObjectName; }
 };
 // `taken` are outputs that other volumes were found for; only a guid can still match those.
@@ -327,6 +328,7 @@ struct Alike { size_t object, volume; const ModelVolume *v; std::vector<Match> o
 struct Origins
 {
     std::vector<Live>  live;
+    std::vector<Live>  changed;                    // noted copies that the user changed: Stale. They are no pieces any more
     std::vector<Alike> alike;                      // no pieces; not those with the name of another file
     bool               lost { false };             // knows_a_part() is false: here the shape tells, one piece for one part
 };

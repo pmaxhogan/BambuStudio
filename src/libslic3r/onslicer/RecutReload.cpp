@@ -386,8 +386,11 @@ OldPieces adopt_old_pieces(Model &model, Recipe &recipe, const std::vector<const
         return it->second && it->second->reproduced ? &*it->second : nullptr;
     };
     auto is_selected = [&selected](const ModelVolume *volume) { return std::find(selected.begin(), selected.end(), volume) != selected.end(); };
-    const std::vector<Live> live = find_live(model, recipe.journal);
-    auto is_old      = [&live](const ModelVolume &volume) { return lacks_file(volume) && std::none_of(live.begin(), live.end(), [&volume](const Live &l) { return l.v == &volume; }); };
+    const Origins origins = origins_of(model, recipe.journal);
+    auto is_old      = [&origins](const ModelVolume &volume) {
+        const auto is_it = [&volume](const Live &l) { return l.v == &volume; };
+        return lacks_file(volume) && std::none_of(origins.live.begin(), origins.live.end(), is_it) && std::none_of(origins.changed.begin(), origins.changed.end(), is_it);
+    };
 
     auto same_cut    = [](const ModelVolume &volume, const auto &others) {
         const ModelObject &object = *volume.get_object();
@@ -592,6 +595,8 @@ Question question(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles
     const std::string elsewhere = from_elsewhere(recipe.journal, files), lines = elsewhere + list(findings_of(plan, recipe, plan.level), 8);
     const bool        where = std::any_of(plan.findings.begin(), plan.findings.end(), [](const Finding &f) { return f.reason == Reason::PartMoved && f.level == Level::Ask; });
     out.text = lines;
+    if (plan.has(Reason::NothingToRefresh) && std::any_of(plan.left.begin(), plan.left.end(), [](const LeftPart &l) { return l.changed; }))
+        return { Ask::Refuse, boost::algorithm::join(left_lines(plan, recipe), "\n") };
     if (plan.level == Level::Refuse) {
         const bool insist = std::all_of(plan.findings.begin(), plan.findings.end(), [](const Finding &f) { return f.level != Level::Refuse || can_override(f.reason); });
         // Until the user answers, the plan is the one that stays. What cannot be done then may be possible along with the part.
@@ -688,9 +693,12 @@ Options overridden(Options options, const RefreshPlan &plan, Level highest)
 std::vector<std::string> left_lines(const RefreshPlan &plan, const Recipe &recipe)
 {
     std::vector<std::string> out;
-    for (const LeftPart &l : plan.left)
-        if (const std::string line = l.name + " has the shape of a piece of " + file_name_of(recipe.journal, recipe.journal.solids[l.solid].file) + " and was not updated."; std::find(out.begin(), out.end(), line) == out.end())
+    for (const LeftPart &l : plan.left) {
+        const std::string file = file_name_of(recipe.journal, recipe.journal.solids[l.solid].file);
+        const std::string line = l.name + (l.changed ? " is a changed copy of a piece of " + file + " and stays as it is." : " has the shape of a piece of " + file + " and was not updated.");
+        if (std::find(out.begin(), out.end(), line) == out.end())
             out.push_back(line);
+    }
     return out;
 }
 

@@ -556,13 +556,15 @@ struct PlanReading
     std::vector<std::string> pieces;                            // the names of their objects
     std::vector<std::pair<int, size_t>> places;                 // op and index in Op::readings, for each volume
 };
-// A part that has the shape of a recorded piece, and nothing says that it is one. It stays as it is and is named.
+// A part that has the shape of a recorded piece, and nothing says that it is one. Or a noted copy that was changed since. It
+// stays as it is and is named.
 struct LeftPart
 {
     ObjectID    object_id, volume_id;
     std::string name;                                           // of the part, or of its object when that has no other
     int         solid { -1 };                                   // that it looks like a piece of; one entry for each
     int         op { -1 }, output { -1 };                       // the piece, or -1 when several come into question that will differ
+    bool        changed { false };                              // a copy that has none of the recorded shapes
 };
 // What a plan took, in triangles. For a mesh with a million of them, 3 cuts in a row and 6 dowels it is less than a tenth of the limits.
 struct PlanWork

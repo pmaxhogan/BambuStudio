@@ -57,6 +57,7 @@ struct Planner
     RefreshPlan        plan;
     std::vector<Live>  live;
     std::vector<Alike> alike {};
+    std::vector<Live>  changed {};                               // copies of pieces that are none any more
     std::vector<int>   entry_of {};                              // by solid: its entry, or -1. Empty: everything belongs together
     WorkCount          work { plan.work, options };
 
@@ -146,6 +147,7 @@ struct Planner
     void plan_pieces(const SolidPlan &solid);
     // Names what only looks like a piece of this solid. `now`: the pieces as they are after the refresh, when that is known.
     void list_left(int solid, Pieces *now);
+    void list_changed(int solid);
     // The same for a solid without a piece in the project.
     void list_left(int solid, const indexed_triangle_set &given);
     void plan_splits(const SolidPlan &solid, int version, Pieces &old, Pieces &now);
@@ -719,6 +721,15 @@ void Planner::list_left(int solid, Pieces *now)
     }
 }
 
+void Planner::list_changed(int solid)
+{
+    for (const Live &l : changed)
+        if (root_solid(recipe.journal, l.match.op, l.match.output) == solid) {
+            const std::string part = part_name(*l.v);
+            plan.left.push_back({ model.objects[l.object]->id(), l.v->id(), part.empty() ? for_plan(model.objects[l.object]->name) : part, solid, l.match.op, l.match.output, true });
+        }
+}
+
 void Planner::list_left(int solid, const indexed_triangle_set &given)
 {
     if (alike.empty())
@@ -1280,6 +1291,7 @@ RefreshPlan plan_refresh(const Model &model, const Recipe &recipe, const std::ve
     Origins origins = origins_of(model, recipe.journal);
     planner.live    = std::move(origins.live);
     planner.alike   = std::move(origins.alike);
+    planner.changed = std::move(origins.changed);
     for (size_t e = 0; e < entries.size(); ++e) {
         std::vector<int> solids;
         std::copy_if(entries[e].solids.begin(), entries[e].solids.end(), std::back_inserter(solids), [&planner](int solid) { return planner.has_live(solid); });
@@ -1290,6 +1302,8 @@ RefreshPlan plan_refresh(const Model &model, const Recipe &recipe, const std::ve
                 planner.list_left(solid, entries[e].mesh);
         if (!solids.empty())
             planner.plan_file(solids, entries[e].mesh);
+        for (int solid : entries[e].solids)
+            planner.list_changed(solid);
     }
     if (!planner.plan.pieces.empty() && origins.lost)
         planner.find(Reason::PartIdsLost, -1);

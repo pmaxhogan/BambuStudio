@@ -389,6 +389,7 @@ public:
         std::string  source;        // of a piece: the name of its solid in the record
         int          solid { -1 };  // the same, its index
         bool         alike { false }; // no piece, but it has the shape of one
+        bool         changed { false }; // a noted copy of a piece that the user changed: no part of a link, whatever its name is
     };
 
     PartsBy(const Model &model, const Journal &journal, const LinksBy &links, Shapes &shapes) : m_origins(origins_of(model, journal, &shapes))
@@ -399,12 +400,15 @@ public:
         std::set<const ModelVolume *> alike;
         for (const Alike &a : m_origins.alike)
             alike.insert(a.v);
+        std::set<const ModelVolume *> changed;
+        for (const Live &l : m_origins.changed)
+            changed.insert(l.v);
         for (size_t o = 0; o < model.objects.size(); ++o)
             for (size_t i = 0; i < model.objects[o]->volumes.size(); ++i) {
                 ModelVolume &v = *model.objects[o]->volumes[i];
                 if (!is_solid(v))
                     continue;
-                Part part { { o, i, false }, &v, "", -1, alike.count(&v) > 0 };
+                Part part { { o, i, false }, &v, "", -1, alike.count(&v) > 0, changed.count(&v) > 0 };
                 if (const auto solid = solids.find(&v); solid != solids.end()) {
                     part.at.piece = true;
                     part.solid    = solid->second;
@@ -693,6 +697,8 @@ static Found find_entry(const Model &model, const Journal &journal, const PartsB
         } else {
             c.bound = std::binary_search(bound_parts.begin(), bound_parts.end(), place);
             c.named = !links.has_other_with_guid(id, c.guid) && has_name(*part.v, mesh_file);
+            if (!c.bound && part.changed)
+                continue;
             // Only the shape and the name of a piece. That can be a copy that nobody noted, or another part.
             if (!c.bound && part.alike && !iequals(part.v->name, mesh_file) && !iequals(source_name(part.v->source.input_file), mesh_file))
                 continue;
@@ -1117,7 +1123,7 @@ static std::vector<ModelVolume *> split_off(const PartsBy &parts, const LinksBy 
         for (; it != places.end() && parts[*it].at.object == at; ++it) {
             count_look();
             ModelVolume *v = parts[*it].v;
-            if (parts[*it].at.piece)
+            if (parts[*it].at.piece || parts[*it].changed)
                 continue;
             if (links.has_other_with_guid(id, v->part_guid()) || links.has_other_for_name(id, *v))
                 continue;
@@ -1473,7 +1479,7 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
                        SplitNotRecorded);
         }
     if (found.volumes.empty()) {
-        std::string message = "No part of this project comes from " + mesh_file + ".";
+        std::string message = "No part of this project is known to come from " + mesh_file + ".";
         // Copies that nobody noted, of pieces that are gone.
         RefreshEntry gone { plan.mesh, {} };
         for (const int solid : parts.solids_of(plan.update.link))

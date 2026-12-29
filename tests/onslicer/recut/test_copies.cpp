@@ -130,6 +130,68 @@ TEST_CASE("A copy that nobody noted is left and named", "[recut][links][copies]"
     CHECK(text.find(name) != std::string::npos);
 }
 
+TEST_CASE("A copy that was changed stays as it is, and the pieces follow", "[recut][links][copies][changed]")
+{
+    const bool saved = GENERATE(false, true), gone = GENERATE(false, true);
+    INFO("saved and opened: " << saved << ", the pieces were deleted: " << gone);
+    Parts                      p({ "1" }, false);
+    Model &                    model  = p.project.model;
+    std::vector<ModelObject *> halves = cut(p, p.object_of('1'));
+    // One that keeps the name of the program for a half, and one with a name of its own.
+    ModelObject *same = copy_of(model, *halves[0]), *lid = copy_of(model, *halves[1], true, { 0., 200., 0. });
+    lid->name         = lid->volumes[0]->name = "lid";
+    for (ModelObject *o : { same, lid })
+        o->volumes[0]->set_mesh(TriangleMesh(box({ -9., -9., -4. }, { 9., 9., 4. })));
+    if (saved) {
+        CR::keep_copies(p.project.recipe.journal, model);
+        const auto read = CR::from_json(CR::to_json(p.project.recipe.journal));
+        REQUIRE(read);
+        for (ModelObject *o : { same, lid })
+            CHECK(CR::piece_of(*read, *o->volumes[0]).copy);
+    }
+    const std::string first = same->name;
+    double            were  = volume_of(*halves[0]) + volume_of(*halves[1]);
+    if (gone)
+        for (ModelObject *o : halves)
+            model.delete_object(o);
+    const CR::LinkResult r = p.update('1', block(44.));
+    INFO(r.message);
+    CHECK(r.status == (gone ? LinkStatus::NotFound : LinkStatus::Updated));
+    CHECK(r.code.empty());
+    std::string said = r.message;
+    for (const std::string &w : r.warnings)
+        said += " " + w;
+    INFO(said);
+    for (const std::string &name : { first, std::string("lid") })
+        CHECK(said.find(name + " is a changed copy of a piece of a.stl and stays as it is.") != std::string::npos);
+    for (ModelObject *o : { same, lid })
+        CHECK(volume_of(*o) == Approx(18. * 18. * 8.));
+    if (!gone)
+        CHECK(volume_of(*halves[0]) + volume_of(*halves[1]) > were + 100.);
+
+    // The same for "Reload from disk".
+    const CR::RefreshPlan plan = CR::plan_refresh(model, p.project.recipe, { { "a.stl", block(48.) } });
+    CHECK_FALSE(plan.has(Reason::PieceEdited));
+    CHECK(std::count_if(plan.left.begin(), plan.left.end(), [](const CR::LeftPart &l) { return l.changed; }) == 2);
+    if (gone) {
+        const CR::Question q = CR::question(plan, p.project.recipe, {});
+        CHECK(q.ask == CR::Ask::Refuse);
+        CHECK(q.text.find("lid is a changed copy of a piece of a.stl and stays as it is.") != std::string::npos);
+    }
+}
+
+TEST_CASE("A piece that was changed still stops the update of its part", "[recut][links][copies][changed]")
+{
+    Parts                      p({ "1" }, false);
+    std::vector<ModelObject *> halves = cut(p, p.object_of('1'));
+    copy_of(p.project.model, *halves[0]);
+    halves[0]->volumes[0]->set_mesh(TriangleMesh(box({ -9., -9., -4. }, { 9., 9., 4. })));
+    const CR::LinkResult r = p.update('1', block(44.));
+    INFO(r.message);
+    CHECK(r.status == LinkStatus::Refused);
+    CHECK(r.code == CR::to_string(Reason::PieceEdited));
+}
+
 TEST_CASE("Copies of a piece in one object follow after a split to objects", "[recut][links][copies]")
 {
     Parts        p({ "1" }, false);
