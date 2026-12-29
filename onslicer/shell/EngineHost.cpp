@@ -213,7 +213,8 @@ bool EngineHost::run_once(std::string &problem, bool &was_stable)
     auto child = ChildProcess::start(m_config.command, m_config.log_file, problem);
     if (!child)
         return wait_stop(milliseconds(0));
-    child->on_stage = m_config.log;
+    child->on_stage  = m_config.log;
+    child->kill_wait = m_config.kill_wait;
 
     EngineStatus status;
     status.token        = random_token();
@@ -229,9 +230,9 @@ bool EngineHost::run_once(std::string &problem, bool &was_stable)
         have_line = Clock::now() < deadline && child->can_read_line() && child->running();
     }
     if (!have_line) {
-        // A program that ends closes its stdout a moment before.
-        for (int i = 0; i < 20 && !child->can_read_line() && child->running(); ++i)
-            wait_stop(milliseconds(10));
+        for (auto left = m_config.end_wait; left > milliseconds(0) && !child->can_read_line() && child->running(); left -= milliseconds(10))
+            if (wait_stop(milliseconds(10)))
+                break;
         problem = !child->running() ? "The engine stopped while starting." : child->can_read_line() ? "The engine did not start in time." : "The engine sent an unexpected answer.";
         return wait_stop(milliseconds(0));
     }

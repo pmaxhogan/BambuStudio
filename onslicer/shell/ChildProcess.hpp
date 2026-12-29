@@ -37,6 +37,8 @@ public:
 
     // Gets one line for each stage of stop(), so that a log shows what took long.
     std::function<void(const std::string &)> on_stage;
+    // So long stop() waits for the end of a program that it has killed.
+    std::chrono::milliseconds kill_wait{ 2000 };
 
 protected:
     void stage(const std::string &text) const

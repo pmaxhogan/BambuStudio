@@ -148,7 +148,7 @@ public:
         }
         stage("engine: did not exit in time, killing it");
         ::TerminateJobObject(job, 1);
-        stage(::WaitForSingleObject(process, 2000) == WAIT_TIMEOUT ? "engine: still there" : "engine: killed");
+        stage(::WaitForSingleObject(process, DWORD(kill_wait.count())) == WAIT_TIMEOUT ? "engine: still there" : "engine: killed");
     }
 
     long id() const override { return long(pid); }
@@ -350,7 +350,7 @@ public:
         stage("engine: did not exit in time, killing it");
         // The process has not been waited for, so its id cannot belong to another program.
         ::kill(pid, SIGKILL);
-        stage(wait_exit(milliseconds(2000)) ? "engine: killed" : "engine: still there");
+        stage(wait_exit(kill_wait) ? "engine: killed" : "engine: still there");
     }
 
     long id() const override { return long(pid); }
