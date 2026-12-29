@@ -123,22 +123,8 @@ std::vector<const ModelVolume *> selected_volumes(const Model &model, const Sele
     return out;
 }
 
-// Parsed once per change: menus ask often.
-const Recut::Journal *journal_of(const Model &model)
-{
-    static std::string                   text;
-    static std::optional<Recut::Journal> journal;
-    if (!model.model_info)
-        return nullptr;
-    const auto it = model.model_info->metadata_items.find(Recut::MetadataKey);
-    if (it == model.model_info->metadata_items.end() || it->second.empty())
-        return nullptr;
-    if (it->second != text) {
-        text    = it->second;
-        journal = Recut::from_json(text);
-    }
-    return journal && !Recut::is_of_another_project(model, *journal) ? &*journal : nullptr;
-}
+// Changes nothing: the folder of the project is only asked for.
+const Recut::Journal *journal_of(const Model &model) { return Recut::journal_of(const_cast<Model &>(model)); }
 
 void notify(Plater &plater, const std::string &text, bool warning = false)
 {
@@ -1217,8 +1203,8 @@ bool set_link(Plater &plater, const std::string &entry, const std::vector<size_t
     try {
         Model &               model   = plater.model();
         const Recut::Journal *journal = journal_of(model);
-        const bool            lost    = journal && Recut::give_ids_back(model, *journal);
-        if (!Recut::store_link(model, journal ? *journal : Recut::Journal(), entry, objects, error))
+        bool                  lost    = false;
+        if (!Recut::store_link(model, journal ? *journal : Recut::Journal(), entry, objects, error, &lost))
             return false;
         plater.set_plater_dirty(true);
         if (lost)

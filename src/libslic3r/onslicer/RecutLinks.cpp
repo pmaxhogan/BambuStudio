@@ -893,9 +893,33 @@ static std::optional<json> parse_entry(const std::string &text, std::string &err
     return {};
 }
 
-bool set_link(Model &model, const Journal &given, std::string &link_data, const std::string &text, const std::vector<size_t> &objects, const std::string &project_id, std::string &error,
-              const std::string &auxiliaries)
+const Journal *journal_of(Model &model)
 {
+    static std::string            text, links, folder;
+    static std::optional<Journal> journal;
+    if (!model.model_info)
+        return nullptr;
+    const auto it = model.model_info->metadata_items.find(MetadataKey);
+    if (it == model.model_info->metadata_items.end() || it->second.empty())
+        return nullptr;
+    const std::string now = read_link_file(model).value_or(""), auxiliaries = model.get_auxiliary_file_temp_path();
+    const bool        fresh = it->second != text;
+    if (fresh) {
+        journal = from_json(it->second);
+        text    = it->second;
+    }
+    if (journal && (fresh || now != links || auxiliaries != folder))
+        name_links(*journal, now, auxiliaries);
+    links  = now;
+    folder = auxiliaries;
+    return journal && !is_of_another_project(model, *journal) ? &*journal : nullptr;
+}
+
+bool set_link(Model &model, const Journal &given, std::string &link_data, const std::string &text, const std::vector<size_t> &objects, const std::string &project_id, std::string &error,
+              const std::string &auxiliaries, bool *ids_lost)
+{
+    if (ids_lost)
+        *ids_lost = false;
     std::optional<json> entry = parse_entry(text, error);
     if (!entry)
         return false;
@@ -935,7 +959,9 @@ bool set_link(Model &model, const Journal &given, std::string &link_data, const 
     }
     // Before the first new id: with one part that is known the shape of the others counts no longer.
     const Journal journal = with_links(given, data ? &*data : nullptr, auxiliaries);
-    give_ids_back(model, journal);
+    const bool lost = give_ids_back(model, journal);
+    if (ids_lost)
+        *ids_lost = lost;
     bind_entry(*entry, model, journal, named);
     const ModelVolume &first = *model.objects[named.front().object]->volumes[named.front().volume];
     set_applied(*entry, first.source.input_file.empty() ? std::nullopt : std::optional<Vec3d>(first.source.mesh_offset), true);
@@ -960,7 +986,7 @@ bool set_link(Model &model, const Journal &given, std::string &link_data, const 
     return true;
 }
 
-bool store_link(Model &model, const Journal &journal, const std::string &entry, const std::vector<size_t> &objects, std::string &error)
+bool store_link(Model &model, const Journal &journal, const std::string &entry, const std::vector<size_t> &objects, std::string &error, bool *ids_lost)
 {
     std::string before;
     if (!read_links(model, before, error))
@@ -978,7 +1004,7 @@ bool store_link(Model &model, const Journal &journal, const std::string &entry, 
                 id += c;
     }
     std::string links = before;
-    if (!set_link(model, journal, links, entry, objects, id, error, model.get_auxiliary_file_temp_path()))
+    if (!set_link(model, journal, links, entry, objects, id, error, model.get_auxiliary_file_temp_path(), ids_lost))
         return false;
     if (!write_link_file(model, links)) {
         error = "The links could not be stored in the project.";

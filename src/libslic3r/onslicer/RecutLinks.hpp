@@ -96,6 +96,10 @@ std::vector<std::string> links_without_part(const Model &model, const Journal &j
 
 // The links of the project as they are now, also after undo and redo. It can be asked again and again: what takes long is
 // remembered, see RecutRemember.hpp. Everything else is looked up each time.
+// The record of a project together with what its links say, as load_recipe() reads it, but without the meshes. Nothing when it
+// has none that can be used. Read again only when one of the two texts has changed, as menus ask often. Until the next call.
+const Journal *journal_of(Model &model);
+
 struct LinkState
 {
     bool                     readable { true }; // false: link.json is there and cannot be read now, is too long, or has too many links. The rest is empty then.
@@ -109,11 +113,12 @@ LinkState link_state(Model &model, const Journal &journal, const Options &option
 // with an error: `link_data` and the files are as before, but parts that had no id may have one now. `auxiliaries`:
 // folder of the project's auxiliary files, where the mesh file is kept; may be empty.
 bool set_link(Model &model, const Journal &journal, std::string &link_data, const std::string &entry, const std::vector<size_t> &objects, const std::string &project_id, std::string &error,
-              const std::string &auxiliaries = {});
+              const std::string &auxiliaries = {}, bool *ids_lost = nullptr);
 
 // The same with the files of the project. A project that has no id gets one with its first link. False with an error:
-// link.json is as before; the caller takes back the rest.
-bool store_link(Model &model, const Journal &journal, const std::string &entry, const std::vector<size_t> &objects, std::string &error);
+// link.json is as before; the caller takes back the rest. `ids_lost`: true when no part of the project had an id that somebody
+// knows, and pieces were found by their shape, see give_ids_back().
+bool store_link(Model &model, const Journal &journal, const std::string &entry, const std::vector<size_t> &objects, std::string &error, bool *ids_lost = nullptr);
 
 // ---- Updates -------------------------------------------------------------------------------
 

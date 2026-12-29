@@ -1419,6 +1419,47 @@ TEST_CASE("Link data that is too long with spaces is written without them", "[re
     CHECK(text == json::parse(text).dump(2) + "\n");
 }
 
+TEST_CASE("A new link gives no recorded id to a part that only looks like a piece while a link knows a part", "[recut][links][store][origins]")
+{
+    // b.stl was cut and its halves are gone. a.stl is linked, in one piece.
+    const bool linked = GENERATE(true, false);
+    INFO((linked ? "the linked part has its id" : "no part has an id that somebody knows"));
+    Stored             s;
+    Model &            model = s.p.project.model;
+    Model              keep;
+    const ModelVolume &half  = *keep.add_object(*model.objects.back())->volumes.front();
+    while (model.objects.size() > 1)
+        model.delete_object(model.objects.size() - 1);
+    ModelObject *object = model.add_object();
+    ModelVolume *alike  = object->add_volume(half);
+    object->add_instance();
+    alike->name = object->name = "thing";
+    const std::string own = alike->ensure_part_guid(true);
+    if (!linked)
+        model.objects.front()->volumes.front()->ensure_part_guid(true);
+
+    // As the program does it. The record is asked for before, and after a change of the links alone.
+    const CR::Journal *journal = CR::journal_of(model);
+    REQUIRE(journal);
+    CHECK(CR::knows_a_part(model, *journal) == linked);
+    const std::string links = CR::read_link_file(model).value();
+    json              none  = json::parse(links);
+    none["links"]           = json::array();
+    REQUIRE(CR::write_link_file(model, none.dump()));
+    REQUIRE(CR::journal_of(model));
+    CHECK(CR::journal_of(model)->bound.empty());
+    REQUIRE(CR::write_link_file(model, links));
+    CHECK_FALSE(CR::journal_of(model)->bound.empty());
+
+    ModelObject *part      = s.p.project.import("c.stl", { block(30.) });
+    part->volumes[0]->name = "c.stl";
+    std::string error;
+    bool        lost       = false;
+    REQUIRE(CR::store_link(model, *CR::journal_of(model), entry("l_c", "c.stl").dump(), { model.objects.size() - 1 }, error, &lost));
+    CHECK(lost == !linked);
+    CHECK((alike->part_guid() == own) == linked);
+}
+
 TEST_CASE("A new mesh file that cannot be read to its end is not kept", "[recut][links][store]")
 {
     Stored            s;
