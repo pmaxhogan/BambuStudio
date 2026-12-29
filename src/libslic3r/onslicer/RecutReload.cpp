@@ -1,5 +1,6 @@
 // Around the plan: files, selections and texts.
 #include "RecutReload.hpp"
+#include "Copies.hpp"
 #include "OpenedFiles.hpp"
 #include "RecutDetail.hpp"
 
@@ -251,9 +252,14 @@ bool may_be_piece(const Journal &journal, const ModelVolume &volume)
 {
     if (!is_solid(volume))
         return false;
+    // Its own id, and those that it is a copy of.
+    std::vector<std::string> ids;
+    for (std::string id = volume.part_guid(); !id.empty() && std::count(ids.begin(), ids.end(), id) == 0; id = original_of(id))
+        ids.push_back(id);
+    const auto is_known = [&ids](const std::string &id) { return std::find(ids.begin(), ids.end(), id) != ids.end(); };
     for (const Op &op : journal.ops)
         for (const Output &out : op.outputs) {
-            if (!volume.part_guid().empty() && volume.part_guid() == out.guid)
+            if (is_known(out.guid) || std::any_of(out.copies.begin(), out.copies.end(), is_known))
                 return true;
             for (const Generation &gen : out.gens)
                 if (gen.fp.facets == volume.mesh().its.indices.size())
@@ -476,7 +482,7 @@ std::string describe(const OldPieces &old)
     const std::string equal = old.equal.empty() ? "" : names_of(old.equal) + (old.equal.size() == 1 ? " is" : " are") + " equal to several parts of " + old.file + ", and nothing tells which. So " + (old.equal.size() == 1 ? "it was" : "they were") +
                                                           " left as before. To use a new version of the file, import it and cut or split it again.";
     if (old.found.empty() && old.missing.empty())
-        return equal;
+        return equal.empty() ? "The project could not find out how these parts were made, so nothing was changed." : equal;
     if (old.found.empty())
         // The file can be the right one, too: of a plain box cut in half nobody can tell where the half was.
         return "How " + names_of(old.missing) + (old.missing.size() == 1 ? " was" : " were") + " made cannot be worked out from " + old.file + ", most likely because the file no longer has the shape that was cut, so nothing was changed.";

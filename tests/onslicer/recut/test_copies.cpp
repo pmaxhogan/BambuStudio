@@ -180,6 +180,36 @@ TEST_CASE("A copy that was changed stays as it is, and the pieces follow", "[rec
     }
 }
 
+TEST_CASE("A changed copy in a project that was opened again is found without asking for its file", "[recut][reload][copies][changed][old]")
+{
+    const bool noted = GENERATE(true, false); // the note about the copy is still there, or only the record has it
+    INFO("noted: " << noted);
+    Halves       h(block(), 25.);
+    ModelObject *copy = copy_of(h.project.model, *h.pieces[0], noted);
+    if (!noted)
+        h.project.recipe.journal.ops[0].outputs[0].copies.push_back(copy->volumes[0]->part_guid());
+    copy->name = "lid";
+    copy->volumes[0]->set_mesh(TriangleMesh(box({ -9., -9., -4. }, { 9., 9., 4. })));
+    copy->volumes[0]->source.input_file = "/x/project.3mf"; // as the program reads a part without a file of its own
+    REQUIRE(CR::lacks_file(*copy->volumes[0]));
+    const CR::PiecesFound found = CR::find_pieces(h.project.recipe.journal, { copy->volumes[0] });
+    CHECK(found.volumes == std::vector<const ModelVolume *> { copy->volumes[0] });
+    CHECK(found.solids.size() == 1);
+
+    // Whoever asks for the file all the same changes nothing, and says so.
+    const std::string   record = CR::to_json(h.project.recipe.journal), id = copy->volumes[0]->part_guid();
+    const double        volume = volume_of(*copy);
+    const CR::OldPieces old    = CR::adopt_old_pieces(h.project.model, h.project.recipe, { copy->volumes[0] }, "/cad/part.stl", block());
+    CHECK(old.found.empty());
+    CHECK(old.missing.empty());
+    CHECK(old.equal.empty());
+    CHECK(old.marked.empty());
+    CHECK(CR::describe(old) == "The project could not find out how these parts were made, so nothing was changed.");
+    CHECK(CR::to_json(h.project.recipe.journal) == record);
+    CHECK(copy->volumes[0]->part_guid() == id);
+    CHECK(volume_of(*copy) == Approx(volume));
+}
+
 TEST_CASE("A piece that was changed still stops the update of its part", "[recut][links][copies][changed]")
 {
     Parts                      p({ "1" }, false);
