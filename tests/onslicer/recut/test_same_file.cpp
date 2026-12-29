@@ -341,8 +341,10 @@ TEST_CASE("A part with another shape stays when the linked one has a new guid an
     const auto           was = p.volumes();
     const CR::LinkResult r   = p.update(block(38., 22.));
     INFO(r.code << " " << r.message);
-    // Somebody said that "B" is none of the link.
-    CHECK(p.changed(was).find("B:0/2") != std::string::npos);
+    // Somebody said that "B" is none of the link. Whether "1" or "C" is its part nobody can tell.
+    CHECK(r.status == LinkStatus::Declined);
+    CHECK(r.code == CR::SameName);
+    CHECK(p.changed(was) == "1:0/1 B:0/2 C:0/1");
 }
 
 TEST_CASE("A copy of a piece is updated when the piece was cut again and is gone", "[recut][links][same_file][copies]")

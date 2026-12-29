@@ -1084,14 +1084,33 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
         bool                  chosen = false, answered = false; // the second one: a Yes or No about parts that only have the shape
         std::set<std::string> left;
         std::map<std::string, Recut::RefreshPlan> refused;      // by link: what the No was about
+        std::multimap<std::string, std::string>   not_linked;   // the same for parts that only have the name: what to say
         const char *const     by_shape = Recut::to_string(Recut::Reason::FoundByShape);
         for (;;) {
             const auto open = std::find_if(plans.begin(), plans.end(), [&](const Recut::LinkPlan &p) {
                 return p.result.status == LinkStatus::Declined && left.count(p.update.link) == 0 &&
-                       (p.result.code == by_shape ? answers.unsure != WhenUnsure::Skip : answers.unsure == WhenUnsure::Apply && (p.result.code == Recut::CutReadingUndecided || p.result.code == Recut::BodyUndecided));
+                       (p.result.code == by_shape || p.result.code == Recut::SameName ? answers.unsure != WhenUnsure::Skip : answers.unsure == WhenUnsure::Apply && (p.result.code == Recut::CutReadingUndecided || p.result.code == Recut::BodyUndecided));
             });
             if (open == plans.end())
                 break;
+            if (open->result.code == Recut::SameName) {
+                const std::string     link  = open->update.link;
+                const Recut::NameOnly parts = open->by_name;
+                wait.reset();
+                MessageDialog dialog(&plater, from_u8(Recut::name_question(parts) + "\n\n" + _u8L("No:") + " " + Recut::name_no(parts)), _L("Update linked parts"), wxYES_NO | wxNO_DEFAULT | wxICON_QUESTION);
+                const bool yes = is_yes(dialog);
+                wait.emplace();
+                if (!Recut::answer_name(model, links, link, parts, yes)) {
+                    left.insert(link);
+                    notify(plater, _u8L("Your answer was not stored. You will be asked again."), true);
+                    continue;
+                }
+                if (!yes)
+                    not_linked.emplace(link, Recut::name_left(parts));
+                answered = true;
+                plans    = plan();
+                continue;
+            }
             if (open->result.code == by_shape) {
                 const std::string        link = open->update.link;
                 const Recut::RefreshPlan look = open->refresh;
@@ -1204,11 +1223,15 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
             if (Recut::write_link_file(model, links))
                 meshes.keep();
             else
-                notify(plater, _u8L("The links of the parts could not be stored in the project.") + " " + _u8L("Update the parts again."), true);
+                notify(plater, _u8L("The links of the parts could not be stored in the project.") + " " + _u8L("Update the parts again.") + (answered ? " " + _u8L("You will be asked again.") : ""), true);
             plater.set_plater_dirty(true);
         }
         if (scene)
             scene->finish(changed);
+        for (LinkResult &r : results)
+            if (r.status != LinkStatus::NeedsDecision && r.status != LinkStatus::Waiting)
+                for (auto [it, end] = not_linked.equal_range(r.link); it != end; ++it)
+                    r.warnings.push_back(it->second);
         for (LinkResult &r : results)
             if (const auto no = refused.find(r.link); no != refused.end() && r.status != LinkStatus::NeedsDecision && r.status != LinkStatus::Waiting)
                 r.warnings.push_back(Recut::shape_left(no->second, recipe, r.status == LinkStatus::Updated));

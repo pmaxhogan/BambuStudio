@@ -158,6 +158,9 @@ enum class LinkStatus {
 constexpr const char *RecordShared = "cut-record-shared";
 // The record names a file that no link has. The question is whether that is the part of the link.
 constexpr const char *RecordOtherFile = "cut-record-other-file";
+// LinkResult::code, Declined: the link knows no part of the project by its id, and nothing tells whether one that has the name
+// of its file is its part. See LinkPlan::by_name.
+constexpr const char *SameName = "same-name";
 // LinkResult::code for a cut that this program did not make, e.g. in the official app. It cannot be made again in the
 // open project; onslicer-cli can do it when the project is closed.
 constexpr const char *CutNotRecorded = "cut-not-recorded";
@@ -195,6 +198,12 @@ struct PartSwap                              // of a part in one piece
     ObjectID object, volume;
     Vec3d    c_old { Vec3d::Zero() };        // the mesh of the volume is around this point of the file
 };
+// Parts of one shape of which only the name of their file says that they are the part of a link.
+struct NameOnly
+{
+    std::vector<ObjectID> volumes;
+    std::string           names, file;       // for the texts
+};
 struct LinkPlan
 {
     LinkResult            result;            // as it will be when it is applied
@@ -202,6 +211,7 @@ struct LinkPlan
     indexed_triangle_set  mesh;
     std::vector<PartSwap> swaps;
     std::set<ObjectID>    others;            // volumes with only the name of the link's part
+    NameOnly              by_name;           // SameName: the parts that the question is about
     bool                  has_refresh { false };
     RefreshPlan           refresh;
     std::vector<RefreshEntry> entries;       // what `refresh` was planned with
@@ -209,6 +219,13 @@ struct LinkPlan
     Options               options;
     std::optional<long long> grows;          // the link data gets at most so many bytes longer; nothing: nobody could read it then
 };
+// The question, and what is said after a No. Before it, a No does what shape_no() says.
+std::string name_question(const NameOnly &parts);
+std::string name_no(const NameOnly &parts);
+std::string name_left(const NameOnly &parts);
+// The answer, for good: written into links[].bind.guids or not_this. Parts without an id get one. False when that cannot be
+// stored: then the text is as before. Plan again after it.
+bool answer_name(Model &model, std::string &link_data, const std::string &link, const NameOnly &parts, bool yes);
 using MeshReader = std::function<std::optional<indexed_triangle_set>(const std::string &path)>;
 // Before plan_links(), with the same updates: writes a split that this program did not make into the recipe, a copy of the
 // caller, when every part that looks split off is a body of the mesh that the project keeps for the link. No question is

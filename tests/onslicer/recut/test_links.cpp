@@ -3013,6 +3013,151 @@ TEST_CASE("Pieces whose record names the link instead of the file", "[recut][lin
     CHECK(CR::file_name_of(p.project.recipe.journal, "l_a") == "a.stl");
 }
 
+TEST_CASE("An update asks when a link has no known part and two parts of its name have different shapes", "[recut][links][names][nothing-bound]")
+{
+    // What the link and the project know: no ids and no old mesh, no ids but the old mesh, or ids that no part has.
+    const std::string knows = GENERATE(as<std::string> {}, "nothing", "the old mesh", "lost ids");
+    // The program gives each part an id when it opens a project.
+    const bool ids = GENERATE(false, true);
+    INFO("known: " << knows << ", the parts have ids: " << ids);
+    const auto   length = [](const ModelObject *o) { return o->volumes.front()->mesh().bounding_box().size().x(); };
+    const auto   folder = test_folder();
+    boost::filesystem::create_directories(folder / "Onshape" / "src");
+    Linked       p;
+    ModelObject *a    = p.add("l_a", "a.stl", block());
+    const double mine = length(a);
+    ModelObject *b    = p.project.model.add_object();
+    b->name           = "other";
+    ModelVolume *v    = b->add_volume(TriangleMesh(CR::translated(block(29.), -CR::used_bounding_box(block(29.)).center())));
+    v->name = v->source.input_file = "a.stl";
+    b->add_instance();
+    for (ModelObject *o : { a, b }) {
+        o->volumes.front()->set_part_guid("");
+        if (ids)
+            o->volumes.front()->ensure_part_guid(true);
+    }
+    auto data = json::parse(p.links);
+    if (knows != "lost ids")
+        data["links"][0]["bind"]["guids"] = json::array();
+    REQUIRE(data["links"][0]["bind"]["guids"].size() == (knows == "lost ids" ? 1u : 0u));
+    if (knows == "the old mesh") {
+        const std::string name = (folder / "Onshape" / "src" / "l_a.stl").string();
+        REQUIRE(its_write_stl_binary(name.c_str(), "a", block()));
+        data["links"][0]["applied"]["src_entry"] = "Auxiliaries/Onshape/src/l_a.stl";
+    }
+    p.links                  = data.dump();
+    const std::string before = p.links;
+
+    const std::string aux   = knows == "the old mesh" ? folder.string() : std::string();
+    const auto        plans = CR::plan_links(p.project.model, p.project.recipe, p.links, { p.update("l_a", "a.stl", block(44.)) }, {}, [&](const std::string &path) { return std::optional<indexed_triangle_set>(p.disk.at(path)); }, aux);
+    const auto        r     = CR::apply_links(p.project.model, p.project.recipe, p.links, plans, p.changed);
+    REQUIRE(r.size() == 1);
+    std::string said = r[0].message;
+    for (const std::string &w : r[0].warnings)
+        said += " | " + w;
+    const json guids = p.link(0)["bind"]["guids"];
+    INFO("status " << int(r[0].status) << ", lengths " << length(a) << " and " << length(b) << ", ids in the link " << guids.size() << ", said: " << said);
+    CHECK(length(b) == Approx(29.)); // never without a question
+    CHECK((v->part_guid().empty() || std::count(guids.begin(), guids.end(), v->part_guid()) == 0));
+    // A part without an id can be the linked one after a change, so the old mesh alone does not decide then.
+    if (knows == "the old mesh" && ids) {
+        CHECK(r[0].status == LinkStatus::Updated);
+        CHECK(length(a) == Approx(44.));
+        const bool named = said.find("Another part named a.stl") != std::string::npos;
+        CHECK(named);
+    } else {
+        CHECK(r[0].status == LinkStatus::Declined);
+        CHECK(r[0].code == CR::SameName);
+        CHECK(length(a) == Approx(mine));
+        CHECK(v->part_guid().empty() == !ids);
+        const bool untouched = p.links == before;
+        CHECK(untouched);
+    }
+}
+
+TEST_CASE("An update asks when all ids of a link are lost and another part has its name", "[recut][links][names][nothing-bound]")
+{
+    const bool   listed = GENERATE(false, true); // else the link never knew a part: the name decides
+    INFO("the link lists an id " << listed);
+    Linked       p;
+    ModelObject *a = p.add("l_a", "a.stl", block());
+    ModelVolume &v = *a->volumes.front();
+    v.set_mesh(TriangleMesh(CR::translated(block(29.), -CR::used_bounding_box(block(29.)).center())));
+    v.ensure_part_guid(true);
+    if (!listed) {
+        auto data = json::parse(p.links);
+        data["links"][0]["bind"]["guids"] = json::array();
+        p.links = data.dump();
+    }
+    const auto r = p.run({ p.update("l_a", "a.stl", block(44.)) });
+    REQUIRE(r.size() == 1);
+    INFO("status " << int(r[0].status) << ", length " << v.mesh().bounding_box().size().x() << ", said: " << r[0].message);
+    CHECK(r[0].status == (listed ? LinkStatus::Declined : LinkStatus::Updated));
+    CHECK(v.mesh().bounding_box().size().x() == Approx(listed ? 29. : 44.));
+}
+
+TEST_CASE("The answer whether a part with the name of a file is the linked one is kept", "[recut][links][names][nothing-bound][not_this]")
+{
+    // Three parts of the name, two of them with one shape. The link never listed an id, and keeps no mesh.
+    Linked       p;
+    Model &      model = p.project.model;
+    ModelObject *a     = p.add("l_a", "a.stl", block());
+    const auto   more  = [&](const indexed_triangle_set &its, const std::string &name) {
+        ModelObject *o = model.add_object();
+        ModelVolume *v = o->add_volume(TriangleMesh(CR::translated(its, -CR::used_bounding_box(its).center())));
+        v->name = v->source.input_file = "a.stl";
+        o->name = name;
+        o->add_instance();
+        v->ensure_part_guid(true);
+        return o;
+    };
+    ModelObject *b = more(block(29.), "one"), *c = more(block(29.), "two");
+    a->name        = "first";
+    json data      = json::parse(p.links);
+    data["links"][0]["bind"]["guids"] = json::array();
+    p.links        = data.dump();
+    const auto length = [](const ModelObject *o) { return o->volumes.front()->mesh().bounding_box().size().x(); };
+    const auto ask    = [&](const std::string &names) {
+        const auto plans = p.plan({ p.update("l_a", "a.stl", block(44.)) });
+        INFO(plans[0].result.message);
+        CHECK(plans[0].result.status == LinkStatus::Declined);
+        CHECK(plans[0].result.code == CR::SameName);
+        CHECK(plans[0].result.message == names + ": this has the name of the file a.stl, but the project does not know whether it is the linked part. Is it? Yes gives it the new shape.");
+        return plans[0].by_name;
+    };
+    const double mine  = length(a);
+    const bool   first = GENERATE(true, false);
+    INFO("the first part is the linked one: " << first);
+    const CR::NameOnly one = ask("first");
+    REQUIRE(CR::answer_name(model, p.links, "l_a", one, first));
+    if (!first) {
+        CHECK(CR::name_left(one) == "first: left as it is.");
+        const CR::NameOnly two = ask("one, two"); // also when only one shape is left: somebody was asked about this name
+        CHECK(two.volumes.size() == 2);
+        CHECK(CR::name_no(two) == "They stay as they are and no longer belong to a.stl. You will not be asked about them again.");
+        REQUIRE(CR::answer_name(model, p.links, "l_a", two, true));
+    }
+    for (double x : { 44., 46. }) {
+        const auto r = p.run({ p.update("l_a", "a.stl", block(x)) }, { CR::WhenMoved::Stay, CR::WhenUnsure::Apply });
+        INFO(r[0].message);
+        CHECK(r[0].status == LinkStatus::Updated);
+        CHECK(length(a) == Approx(first ? x : mine));
+        CHECK(length(b) == Approx(first ? 29. : x));
+        CHECK(length(c) == Approx(first ? 29. : x));
+    }
+}
+
+TEST_CASE("A part that has the new shape already is the linked one without a question", "[recut][links][names][nothing-bound]")
+{
+    Linked       p;
+    ModelObject *a = p.add("l_a", "a.stl", block(44.));
+    a->volumes.front()->ensure_part_guid(true); // the id that the link lists is gone
+    const auto r = p.run({ p.update("l_a", "a.stl", block(44.)) });
+    INFO(r[0].message);
+    CHECK(r[0].status == LinkStatus::Unchanged);
+    CHECK(p.link(0)["bind"]["guids"] == json::array({ a->volumes.front()->part_guid() }));
+}
+
 TEST_CASE("A part of the same name without a guid follows as before", "[recut][links][names]")
 {
     Linked       p;
@@ -3240,6 +3385,10 @@ TEST_CASE("Keys of bind that the app does not know stay", "[recut][links]")
         const CR::PartsInPlace before(model);
         replace_volume(*object, 0, two(20.));
         before.carry(model, p.links);
+        // The new volume has an id of its own, so somebody has to say that it is the linked part.
+        const auto plans = p.plan({ p.update("l_a", "a.stl", two(21.)) });
+        REQUIRE(plans[0].result.code == CR::SameName);
+        REQUIRE(CR::answer_name(model, p.links, "l_a", plans[0].by_name, true));
     }
     check("before the update");
     double x = 24.;
