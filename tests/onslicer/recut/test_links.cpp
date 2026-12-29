@@ -3082,6 +3082,33 @@ TEST_CASE("A part that is read again from its file keeps its id", "[recut][links
     CHECK(beside->part_guid() == other);
 }
 
+TEST_CASE("A part from another file does not get the id of the part whose place it takes", "[recut][links][names]")
+{
+    // What "Reload from disk" can put there: the same file, also from another folder, or another one that the user picked.
+    const std::string file = GENERATE(as<std::string> {}, "/new/A.stl", "C:\\new\\a.stl", "/new/other.stl", "/new/ba.stl", "");
+    INFO("the new file: " << file);
+    const bool   same   = boost::algorithm::iends_with(file, "\\a.stl") || boost::algorithm::iends_with(file, "/a.stl");
+    Linked       p;
+    Model &      model  = p.project.model;
+    ModelObject *object = p.add("l_a", "a.stl", block());
+    object->volumes.front()->source.input_file = "/old/a.stl";
+    const std::string      guid = object->volumes.front()->part_guid();
+    const CR::PartsInPlace before(model);
+    ModelVolume *          now = replace_volume(*object, 0, block(60.));
+    now->source.input_file     = file;
+    now->name                  = file.substr(file.find_last_of("/\\") + 1);
+    before.hand_on_ids(model);
+    CHECK((now->part_guid() == guid) == same);
+    // An update puts the new shape of the link only in the place of its own part.
+    const auto widest  = [&] { return bounding_box(object->volumes.front()->mesh().its).size().x(); };
+    const double was   = widest();
+    const auto results = p.run({ p.update("l_a", "a.stl", block(44.)) }, { CR::WhenMoved::Stay, CR::WhenUnsure::Apply });
+    REQUIRE(results.size() == 1);
+    INFO(results.front().message);
+    CHECK((results.front().status == LinkStatus::Updated) == same);
+    CHECK(widest() == Approx(same ? 44. : was));
+}
+
 TEST_CASE("What a link says about a part follows it when the parts are put in order by type", "[recut][links][names][not_this]")
 {
     // [linked, modifier, other, third], and one of the last two gets a new volume. Then the program sorts by type.

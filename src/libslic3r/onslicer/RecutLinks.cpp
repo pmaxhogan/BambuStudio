@@ -196,12 +196,15 @@ static std::vector<const ModelVolume *> by_type(const ModelObject &object)
     return out;
 }
 
+// Also of a project. Both kinds of separator: a project may come from another system.
+static std::string last_name(const std::string &path) { return path.substr(path.find_last_of("/\\") + 1); }
+
 PartsInPlace::PartsInPlace(const Model &model)
 {
     for (const ModelObject *object : model.objects) {
         const std::vector<const ModelVolume *> volumes = by_type(*object);
         for (size_t i = 0; i < volumes.size(); ++i)
-            m_places.push_back({ object->id(), i, volumes[i]->id(), volumes[i]->part_guid() });
+            m_places.push_back({ object->id(), i, volumes[i]->id(), volumes[i]->part_guid(), last_name(volumes[i]->source.input_file) });
     }
 }
 
@@ -217,8 +220,8 @@ void PartsInPlace::hand_on_ids(Model &model) const
 {
     for (const Place &place : m_places)
         for (const ModelObject *object : model.objects)
-            if (object->id() == place.object && place.index < object->volumes.size() && !place.guid.empty())
-                if (const ModelVolume *now = by_type(*object)[place.index]; std::none_of(m_places.begin(), m_places.end(), [now](const Place &p) { return p.volume == now->id(); }))
+            if (object->id() == place.object && place.index < object->volumes.size() && !place.guid.empty() && !place.file.empty())
+                if (const ModelVolume *now = by_type(*object)[place.index]; iequals(last_name(now->source.input_file), place.file) && std::none_of(m_places.begin(), m_places.end(), [now](const Place &p) { return p.volume == now->id(); }))
                     object->volumes[size_t(std::find(object->volumes.begin(), object->volumes.end(), now) - object->volumes.begin())]->set_part_guid(place.guid);
 }
 

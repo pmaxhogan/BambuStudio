@@ -48,10 +48,12 @@ public:
     explicit PartsInPlace(const Model &model);
     bool replaced(const Model &model) const; // is any other volume in one of the places?
     bool carry(const Model &model, std::string &link_data, bool *kept = nullptr, bool *known = nullptr) const;
-    void hand_on_ids(Model &model) const; // "Reload from disk": the new volume is the same part
+    // "Reload from disk": the new volume is the same part when it comes from a file of the same name. The user can also have
+    // picked another file, and then it is another part.
+    void hand_on_ids(Model &model) const;
 
 private:
-    struct Place { ObjectID object; size_t index; ObjectID volume; std::string guid; };
+    struct Place { ObjectID object; size_t index; ObjectID volume; std::string guid, file; }; // `file`: its name, without a folder
     std::vector<Place> m_places;
 };
 
