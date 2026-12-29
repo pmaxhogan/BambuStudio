@@ -2021,6 +2021,7 @@ void ModelObject::convert_units(ModelObjectPtrs& new_objects, ConversionType con
             TriangleMesh mesh(volume->mesh());
 
             ModelVolume* vol = new_object->add_volume(mesh);
+            vol->set_part_guid(volume->part_guid()); // fork code: it is the same part
             vol->name = volume->name;
             vol->set_type(volume->type());
             // Don't copy the config's ID.

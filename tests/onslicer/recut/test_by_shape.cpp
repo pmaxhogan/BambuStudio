@@ -280,6 +280,26 @@ TEST_CASE("A piece that was cut from one that only its shape tells is asked abou
     CHECK(t.p.update('1', block(38., 22.)).pieces == 3);
 }
 
+TEST_CASE("A part that is converted to another unit and back is still the part of its link", "[recut][links][units]")
+{
+    Parts             p({ "1" }, false);
+    Model &           model = p.project.model;
+    const std::string guid  = p.guid['1'];
+    const auto        convert = [&](ConversionType to) {
+        ModelObjectPtrs made;
+        model.objects.front()->convert_units(made, to, {});
+        REQUIRE(made.size() == 1);
+        model.add_object(*made.front()); // a copy: nobody but a model can delete the first one
+        model.delete_object(size_t(0));
+    };
+    convert(ConversionType::CONV_FROM_INCH);
+    CHECK(model.objects.front()->volumes[0]->part_guid() == guid);
+    CHECK(p.update('1', block(44.)).code == "converted-unit");
+    convert(ConversionType::CONV_TO_INCH);
+    CHECK(model.objects.front()->volumes[0]->part_guid() == guid);
+    CHECK(CR::find_link(model, p.project.recipe.journal, p.links, "l_a").size() == 1);
+}
+
 TEST_CASE("The fields about parts that only their shape tells do not change the rest of the record", "[recut][by_shape][store]")
 {
     Lost              t;
