@@ -719,7 +719,7 @@ TEST_CASE("The size and the number of triangles only save comparisons", "[onslic
     MeshLooks                 looks(project, tolerance);
     const std::vector<Part>  &parts = project.objects().at(0).parts;
     REQUIRE(parts.size() == shapes.size());
-    size_t in_file = 0, alike = 0;
+    size_t in_file = 0, alike = 0, only_by_hint = 0;
     for (size_t b = 0; b < shapes.size(); ++b) {
         SourceMesh file;
         file.its = to_its(project.mesh(parts[b].mesh));
@@ -729,6 +729,14 @@ TEST_CASE("The size and the number of triangles only save comparisons", "[onslic
             const bool                 is_there = center_in_file(its, file, {}, tolerance).has_value();
             MeshLooks                  one(project, tolerance); // the file has the same place in memory each time
             CHECK(one.is_in_file(parts[a].mesh, file) == is_there);
+            // The same with a place that the project remembers. The project has each mesh with the middle of its box at zero, so the block
+            // in `stray` is not in the middle, and only this place is right for it.
+            for (const std::optional<Vec3d> &hint : { std::optional<Vec3d>(), std::optional<Vec3d>(Vec3d(-35, 0, 0)) }) {
+                const std::optional<Vec3d> right = center_in_file(its, file, hint, tolerance), found = one.center_of(parts[a].mesh, its, file, hint);
+                REQUIRE(right.has_value() == found.has_value());
+                CHECK((!right || (*right - *found).norm() < 1e-9));
+                only_by_hint += right.has_value() && !is_there;
+            }
             const bool is_same = a == b || same_mesh(its, file.its, box_of(file.its).center() - box_of(its).center(), tolerance);
             CHECK(looks.is_like_one_of(int(b), parts[a].mesh, { parts[b].mesh }) == is_same);
             in_file += is_there;
@@ -736,6 +744,7 @@ TEST_CASE("The size and the number of triangles only save comparisons", "[onslic
         }
     }
     CHECK(in_file > shapes.size() + 5); // so not only each with itself
+    CHECK(only_by_hint > 0);
     CHECK(alike > shapes.size() + 5);
     CHECK(in_file < shapes.size() * shapes.size());
 }
@@ -826,6 +835,59 @@ TEST_CASE("A single comparison of very many points in one place is stopped at th
     REQUIRE(points * points > MeshLooks::MaxWork);
     Work work{ MeshLooks::MaxWork, MeshLooks::TooMuch };
     CHECK_THROWS_WITH(same_mesh(mesh, mesh, Vec3d::Zero(), Policy().mesh_tolerance, &work), Catch::Equals("the parts with the name of a link are too many, too large or too dense to compare"));
+}
+
+TEST_CASE("The comparison of a part with its own mesh file has a limit", "[onslicer][links][cli]")
+{
+    // There is one part, and the link knows it. All its points but those of a block are in one cell.
+    indexed_triangle_set mesh = block(Vec3f(0, 0, 0), Vec3f(20, 20, 20));
+    const int            base = int(mesh.vertices.size()), points = 32 * 32 * 32;
+    for (int i = 0; i < points; ++i)
+        mesh.vertices.emplace_back(float(i % 32) * 1e-4f, float(i / 32 % 32) * 1e-4f, 0.0005f + float(i / 1024) * 1e-4f);
+    for (int i = 0; i + 40 < points; ++i)
+        mesh.indices.emplace_back(base + i, base + i + 40, 1);
+    REQUIRE(size_t(points) * size_t(points) > MeshLooks::MaxWork + 2 * MeshLooks::WorkForEachRow * (mesh.vertices.size() + mesh.indices.size()));
+    const Folder      folder;
+    const std::string project = make_project(folder, "p.3mf", { FixtureObject{ "o", { { File, mesh } }, { place({ 50, 50, 5 }) } } },
+                                             { { LinkDataEntry, link_json({ "guid-o-0" }, true) }, { Kept, read_file(folder.stl("l_a.stl", mesh, "kept")) } });
+    const std::string hash = sha256(read_file(project)), text = "the meshes of this project are too many, too large or too dense to compare";
+    CHECK_THROWS_WITH(inspect(project, {}), Catch::Equals(text));
+    CHECK_THROWS_WITH(update(project, longer(folder)), Catch::Equals(text));
+    CHECK(sha256(read_file(project)) == hash);
+    Run seen = run({ "inspect", project }, folder);
+    CHECK(seen.code == 1);
+    CHECK(seen.json.erase("contract") == 1);
+    CHECK(seen.json == Json{ { "status", "error" }, { "code", "error" }, { "error", text } });
+}
+
+TEST_CASE("A mesh that many parts share is compared once with an old mesh file", "[onslicer][links]")
+{
+    // None of the parts has a link. The old mesh file is the right one, or it is another one with the same box, and no cut makes the
+    // part out of that one.
+    const bool           is_right = GENERATE(true, false);
+    indexed_triangle_set old      = bracket(40);
+    if (!is_right)
+        old.vertices[0] += Vec3f(box_of(old).center().cast<float>() - old.vertices[0]) * 0.25f;
+    REQUIRE((box_of(old).size() - box_of(bracket(40)).size()).norm() < 1e-6);
+    const auto looks    = [&](int parts) {
+        const Folder  folder;
+        FixtureObject object{ "o", {}, { place({ 50, 50, 5 }) } };
+        for (int i = 0; i < parts; ++i) {
+            object.parts.push_back({ File, bracket(40) });
+            object.parts.back().shares_mesh_of = i == 0 ? -1 : 0;
+        }
+        MeshLooks::Counts out;
+        UpdateOptions     options = longer(folder);
+        options.old_meshes        = { { folder.stl(File, old, "old"), {} } };
+        options.looks             = &out;
+        const Json result         = update(make_project(folder, "p.3mf", { object }), options);
+        CHECK(result["status"] == (is_right ? "written" : "refused"));
+        return out;
+    };
+    const MeshLooks::Counts few = looks(3), many = looks(40);
+    CHECK(few.all_reads > 0);
+    CHECK(many.all_reads == few.all_reads);
+    CHECK(many.comparisons == few.comparisons);
 }
 
 TEST_CASE("A mesh without triangles is not compared", "[onslicer][links][same-name]")

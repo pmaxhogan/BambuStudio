@@ -1,5 +1,7 @@
 #include "Centers.hpp"
 
+#include "MeshLooks.hpp"
+
 #include <boost/algorithm/string/predicate.hpp>
 #include <cstdlib>
 #include <set>
@@ -71,10 +73,10 @@ std::optional<Vec3d> center_in_file(const indexed_triangle_set &stored, const So
     return {};
 }
 
-std::optional<KeptCenter> center_in_project(const Project &project, const LinkData &links, const Part &part, const indexed_triangle_set &stored, const std::optional<Vec3d> &hint, double tolerance)
+std::optional<KeptCenter> center_in_project(const Project &project, const LinkData &links, const Part &part, const indexed_triangle_set &stored, const std::optional<Vec3d> &hint, MeshLooks &looks)
 {
     for (const std::string &entry : kept_entries(project, links, part)) // a file is only loaded when those before it do not have the mesh
-        if (const std::optional<Vec3d> center = center_in_file(stored, project.kept_mesh(entry), hint, tolerance))
+        if (const std::optional<Vec3d> center = looks.center_of(part.mesh, stored, project.kept_mesh(entry), hint))
             return KeptCenter{ entry, *center };
     return {};
 }

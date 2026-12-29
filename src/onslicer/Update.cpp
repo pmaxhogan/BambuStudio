@@ -404,10 +404,13 @@ private:
         const int link = link_of_cut(recorded), own = m_links.find_file(source.name);
         if (!cut_links().is_other_file(recorded, own) && (link < 0 || link == own || cut_links().that_know(recorded).count(own) > 0))
             return false;
-        for (size_t o = 0; o < m_project.objects().size(); ++o)
-            for (size_t p = 0; p < object(o).parts.size(); ++p)
-                if (const auto piece = m_record.file_of_guid.find(object(o).parts[p].uuid); piece != m_record.file_of_guid.end() && piece->second == recorded)
-                    pass_by(source, o, p, By::Cut);
+        if (m_parts_of_cut.empty())
+            for (size_t o = 0; o < m_project.objects().size(); ++o)
+                for (size_t p = 0; p < object(o).parts.size(); ++p)
+                    if (const auto piece = m_record.file_of_guid.find(object(o).parts[p].uuid); piece != m_record.file_of_guid.end())
+                        m_parts_of_cut[piece->second].push_back({ o, p });
+        for (const auto &[o, p] : m_parts_of_cut[recorded])
+            pass_by(source, o, p, By::Cut);
         return true;
     }
 
@@ -510,6 +513,7 @@ private:
     {
         SameName is;
         bool     taken = false; // it belongs to the link from now on: somebody has said so, or it has the new shape
+        mutable std::string question; // see question_of()
     };
     struct OfAnotherLink
     {
@@ -535,7 +539,9 @@ private:
     }
     std::string question_of(const Named &n) const
     {
-        return sha256(m_hash + " " + m_links.id(n.is.link) + " " + std::to_string(object(n.is.object).id) + "/" + std::to_string(n.is.part)).substr(0, 16);
+        if (n.question.empty()) // each answer of the call is compared with all of them
+            n.question = sha256(m_hash + " " + m_links.id(n.is.link) + " " + std::to_string(object(n.is.object).id) + "/" + std::to_string(n.is.part)).substr(0, 16);
+        return n.question;
     }
 
     void decide_same_names()
@@ -915,9 +921,8 @@ private:
             for (size_t i = 0; i < m_old_sources.size() && !old; ++i)
                 if (selects(m_options.old_meshes[i], m_old_sources[i], object(o), p)) {
                     // Without any mark it is a piece only if it is neither the old mesh, nor a whole body of it, nor the new one.
-                    const indexed_triangle_set its = marked ? indexed_triangle_set() : to_its(m_project.mesh(part.mesh));
-                    if (marked || (!center_in_file(its, m_old_sources[i], {}, m_policy.mesh_tolerance) && !center_in_file(its, source, {}, m_policy.mesh_tolerance) &&
-                                   find_bodies(its, m_old_sources[i], m_policy.mesh_tolerance).bodies.empty()))
+                    if (marked || (!m_looks.is_in_file(part.mesh, m_old_sources[i], MeshLooks::TooMuchForAll) && !m_looks.is_in_file(part.mesh, source, MeshLooks::TooMuchForAll) &&
+                                   !m_looks.is_body_of(part.mesh, m_old_sources[i])))
                         old = load_mesh_file(m_options.old_meshes[i].mesh_file).its;
                 }
         if (!marked && !old)
@@ -1276,20 +1281,20 @@ private:
     bool is_split_off(const MeshChange &c, const std::optional<Vec3d> &stored) const
     {
         const Part             &part = part_of(c);
-        std::vector<SourceMesh> olds;
+        std::vector<const SourceMesh *> olds;
         for (size_t i = 0; i < m_old_sources.size(); ++i)
             if (selects(m_options.old_meshes[i], m_old_sources[i], object(c.parts.front().first), c.parts.front().second))
-                olds.push_back(m_old_sources[i]);
+                olds.push_back(&m_old_sources[i]);
         // Not a body of the new file: a part can get a second body next to an unchanged first one.
-        if (center_in_file(c.old_its, *c.source, stored, m_policy.mesh_tolerance))
+        if (m_looks.center_of(c.key, c.old_its, *c.source, stored))
             return false;
-        for (const SourceMesh &file : olds)
-            if (center_in_file(c.old_its, file, stored, m_policy.mesh_tolerance))
+        for (const SourceMesh *file : olds)
+            if (m_looks.center_of(c.key, c.old_its, *file, stored))
                 return false;
-        if (center_in_project(m_project, m_links, part, c.old_its, stored, m_policy.mesh_tolerance))
+        if (center_in_project(m_project, m_links, part, c.old_its, stored, m_looks))
             return false;
-        for (const SourceMesh &file : olds)
-            if (!find_bodies(c.old_its, file, m_policy.mesh_tolerance).bodies.empty())
+        for (const SourceMesh *file : olds)
+            if (!find_bodies(c.old_its, *file, m_policy.mesh_tolerance).bodies.empty())
                 return true;
         for (const std::string &entry : kept_entries(m_project, m_links, part))
             if (!find_bodies(c.old_its, m_project.kept_mesh(entry), m_policy.mesh_tolerance).bodies.empty())
@@ -1319,16 +1324,16 @@ private:
         }
         for (size_t i = 0; i < m_old_sources.size() && !center; ++i)
             if (const SourceMesh &old = m_old_sources[i]; selects(m_options.old_meshes[i], old, object(c.parts.front().first), c.parts.front().second)) {
-                center = center_in_file(c.old_its, old, stored, m_policy.mesh_tolerance);
+                center = m_looks.center_of(c.key, c.old_its, old, stored);
                 // The same update a second time is fine: the project has the new mesh already.
-                if (!center && center_in_file(c.old_its, source, stored, m_policy.mesh_tolerance))
+                if (!center && m_looks.center_of(c.key, c.old_its, source, stored))
                     continue;
                 if (!center)
                     m_findings.add("old-mesh-differs", "the old mesh file is not what this part was made from", ref);
                 c.old_center_from = "old mesh file";
             }
         if (!center && c.old_center_from.empty())
-            if (const std::optional<KeptCenter> kept = center_in_project(m_project, m_links, part, c.old_its, stored, m_policy.mesh_tolerance)) {
+            if (const std::optional<KeptCenter> kept = center_in_project(m_project, m_links, part, c.old_its, stored, m_looks)) {
                 center            = kept->center;
                 c.old_center_from = "mesh file in the project";
             }
@@ -1410,7 +1415,7 @@ private:
         // The same shape keeps its mesh, its paint and its triangle order.
         std::vector<Vec3d> same_places{ c.old_center - source.center, box_of(source.its).center() - box_of(c.old_its).center() };
         for (const Vec3d &by : same_places)
-            if (!c.same_shape && same_mesh(c.old_its, source.its, by, m_policy.mesh_tolerance)) {
+            if (!c.same_shape && m_looks.is_at(c.key, c.old_its, source, by)) {
                 c.same_shape = true;
                 c.new_center = source.center + by;
             }
@@ -2568,6 +2573,7 @@ private:
     std::vector<OfAnotherLink> m_of_other_links; // parts with the name of a mesh file of this call
     std::set<std::pair<PartAt, std::string>> m_passed_by; // the same ones, with the name of the mesh file
     mutable std::optional<CutLinks> m_cut_links;
+    std::map<std::string, std::vector<PartAt>> m_parts_of_cut; // by the name in the record, see pass_by_cut()
     std::map<int, std::string>   m_called_links;   // links that this call has a new mesh for -> its file
     std::set<int>                m_outdated_names; // links with an answer to another question than the one there is now
     std::map<const XmlElement *, std::string> m_new_guids; // of parts without one

@@ -46,6 +46,12 @@ const MeshLooks::Look &MeshLooks::look_of(const MeshKey &mesh)
     return known != m_looks.end() ? known->second : m_looks.emplace(mesh, look_at(read(mesh))).first->second;
 }
 
+const MeshLooks::Look &MeshLooks::look_of(const MeshKey &mesh, const indexed_triangle_set &its)
+{
+    const auto known = m_looks.find(mesh);
+    return known != m_looks.end() ? known->second : m_looks.emplace(mesh, look_at(its)).first->second;
+}
+
 const MeshLooks::Look &MeshLooks::look_of(const SourceMesh &file)
 {
     const auto known = m_file_looks.find(&file);
@@ -64,18 +70,46 @@ bool MeshLooks::can_be_same(const Look &a, const Look &b) const
     return a.triangles > 0 && b.triangles > 0 && b.real <= a.real && within(a.size, b.size) && within(b.real_size, a.size);
 }
 
-bool MeshLooks::is_in_file(const MeshKey &mesh, const SourceMesh &file)
+bool MeshLooks::is_in_file(const MeshKey &mesh, const SourceMesh &file, const char *too_much)
+{
+    const auto known = m_in_file.find({ mesh, &file });
+    if (known != m_in_file.end())
+        return known->second.has_value();
+    m_work.text = too_much;
+    return in_file(mesh, read(mesh), file).has_value();
+}
+
+const std::optional<Vec3d> &MeshLooks::in_file(const MeshKey &mesh, const indexed_triangle_set &its, const SourceMesh &file)
 {
     const auto known = m_in_file.find({ mesh, &file });
     if (known != m_in_file.end())
         return known->second;
-    bool out = can_be_same(look_of(mesh), look_of(file));
-    if (out) {
+    const Look           &look = look_of(mesh, its);
+    std::optional<Vec3d>  out;
+    if (can_be_same(look, look_of(file))) {
         ++m_comparisons;
-        out = center_in_file(read(mesh), file, {}, m_tolerance, &m_work).has_value();
+        out = center_in_file(its, file, {}, m_tolerance, &m_work);
     }
-    m_in_file.emplace(std::pair(mesh, &file), out);
-    return out;
+    return m_in_file.emplace(std::pair(mesh, &file), out).first->second;
+}
+
+std::optional<Vec3d> MeshLooks::center_of(const MeshKey &mesh, const indexed_triangle_set &its, const SourceMesh &file, const std::optional<Vec3d> &hint)
+{
+    m_work.text = TooMuchForAll;
+    const std::optional<Vec3d> &out = in_file(mesh, its, file);
+    if (out || !hint)
+        return out;
+    return is_at(mesh, its, file, *hint - file.center) ? hint : std::nullopt;
+}
+
+bool MeshLooks::is_at(const MeshKey &mesh, const indexed_triangle_set &its, const SourceMesh &file, const Vec3d &by)
+{
+    const Look &look = look_of(mesh, its);
+    if (!can_be_same(look, look_of(file)))
+        return false;
+    m_work.text = TooMuchForAll;
+    ++m_comparisons;
+    return same_mesh(its, file.its, by, m_tolerance, &m_work);
 }
 
 bool MeshLooks::is_body_of(const MeshKey &mesh, const SourceMesh &file)
@@ -94,6 +128,7 @@ bool MeshLooks::is_same_shape(const SourceMesh &a, const SourceMesh &b)
     const auto known = m_same_shape.find({ &a, &b });
     if (known != m_same_shape.end())
         return known->second;
+    m_work.text = TooMuch;
     const Look &of_a = look_of(a), &of_b = look_of(b);
     bool        out  = can_be_same(of_a, of_b);
     if (out) {
@@ -111,6 +146,7 @@ bool MeshLooks::is_like_one_of(int link, const MeshKey &mesh, const std::set<Mes
     const auto known = m_like_others.find({ link, mesh });
     if (known != m_like_others.end())
         return known->second;
+    m_work.text = TooMuch;
     // To find a look by the name of its entry takes longer than to compare two of them.
     const Look                &look = look_of(mesh);
     std::vector<const Look *> &looks = m_looks_of_others[link];

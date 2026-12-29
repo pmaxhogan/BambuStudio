@@ -8,6 +8,8 @@
 
 namespace Onslicer {
 
+class MeshLooks;
+
 // Copies of the mesh files inside of the project. A part with a link has its own under the id of the link, the others
 // go by the name of the mesh file.
 extern const std::string SourcesFolder;
@@ -40,7 +42,7 @@ struct KeptCenter
     std::string   entry;
     Slic3r::Vec3d center;
 };
-std::optional<KeptCenter> center_in_project(const Project &project, const LinkData &links, const Part &part, const indexed_triangle_set &stored, const std::optional<Slic3r::Vec3d> &hint, double tolerance);
+std::optional<KeptCenter> center_in_project(const Project &project, const LinkData &links, const Part &part, const indexed_triangle_set &stored, const std::optional<Slic3r::Vec3d> &hint, MeshLooks &looks);
 
 } // namespace Onslicer
 

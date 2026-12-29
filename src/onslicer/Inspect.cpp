@@ -48,9 +48,9 @@ static Json file_kind(const Setting *source_file)
 class LinkCheck
 {
 public:
-    LinkCheck(const Project &project, const LinkData &links, double tolerance) : m_project(project), m_links(links), m_tolerance(tolerance), m_states(size_t(links.count())) {}
+    LinkCheck(const Project &project, const LinkData &links, MeshLooks &looks) : m_project(project), m_links(links), m_looks(looks), m_states(size_t(links.count())) {}
 
-    void add(int link, const Json &ref, const indexed_triangle_set &its, const std::string &hash)
+    void add(int link, const Json &ref, const MeshKey &mesh, const indexed_triangle_set &its, const std::string &hash)
     {
         State &state = m_states[size_t(link)];
         state.parts.push_back(ref);
@@ -61,7 +61,7 @@ public:
         state.by = "vertices";
         if (const SourceMesh *source = source_of(link, fp); !source)
             state.unverified = true;
-        else if (!center_in_file(its, *source, {}, m_tolerance))
+        else if (!m_looks.center_of(mesh, its, *source, {}))
             state.differs = true;
     }
     void add_piece(int link, const Json &ref) { m_states[size_t(link)].pieces.push_back(ref); }
@@ -104,7 +104,7 @@ private:
 
     const Project                           &m_project;
     const LinkData                          &m_links;
-    const double                             m_tolerance;
+    MeshLooks                               &m_looks;
     std::vector<State>                       m_states;
     std::map<int, Json>                      m_cad; // hashes of the mesh files that the project keeps, by their number in the archive
 };
@@ -148,7 +148,7 @@ Json inspect(const std::string &path, const InspectOptions &options)
     }
     MeshLooks                   looks(project, options.mesh_tolerance);
     const std::vector<SameName> same_names = leave_out_others(project, links, looks);
-    looks.release();
+    looks.release(); // the meshes; the loop over the parts reads them, too
     out["auxiliaries"] = Json::array();
     bool gcode         = false;
     for (const std::string &name : project.zip().names()) {
@@ -170,7 +170,7 @@ Json inspect(const std::string &path, const InspectOptions &options)
     out["cut_record"]    = cuts.present ? Json{ { "readable", cuts.readable }, { "files", cuts.files } } : Json();
 
     const CutLinks          cut_links(project, cuts, links, looks);
-    LinkCheck               link_check(project, links, options.mesh_tolerance);
+    LinkCheck               link_check(project, links, looks);
     const SplitParents      split_parents(project);
     std::map<MeshKey, Mesh> meshes;
     std::map<int, Json>     unclear; // pieces that only the name says something about, by link, see CutLinks::unclear()
@@ -212,12 +212,12 @@ Json inspect(const std::string &path, const InspectOptions &options)
             source["computed_offset"] = Json();
             for (const SourceMesh &s : sources)
                 if (is_source_of(s.name, part))
-                    if (const std::optional<Vec3d> center = center_in_file(its, s, stored, options.mesh_tolerance)) {
+                    if (const std::optional<Vec3d> center = looks.center_of(part.mesh, its, s, stored)) {
                         source["computed_offset"] = to_json(*center);
                         source["computed_from"]   = s.name;
                     }
             if (source["computed_offset"].is_null())
-                if (const std::optional<KeptCenter> kept = center_in_project(project, links, part, its, stored, options.mesh_tolerance)) {
+                if (const std::optional<KeptCenter> kept = center_in_project(project, links, part, its, stored, looks)) {
                     source["computed_offset"] = to_json(kept->center);
                     source["computed_from"]   = kept->entry;
                 }
@@ -257,7 +257,7 @@ Json inspect(const std::string &path, const InspectOptions &options)
                     if (const int of = cut_links.claimed_by(cut_from->second, links); !cut_links.unclear(of, links).empty())
                         unclear[of].push_back(ref);
             } else if (link >= 0 && part.type == "normal_part")
-                link_check.add(link, ref, its, p["mesh"]["hash"].get<std::string>());
+                link_check.add(link, ref, part.mesh, its, p["mesh"]["hash"].get<std::string>());
             p["source"]         = source;
             p["settings"]  = settings_json(part.settings, { "name", "matrix", "source_file", "source_object_id", "source_volume_id", "source_offset_x", "source_offset_y", "source_offset_z" });
             p["transform"] = to_json(part.transform);
