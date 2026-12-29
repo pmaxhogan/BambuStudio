@@ -339,7 +339,7 @@ function clearCookie(name) {
 /*--------Studio WX Message-------*/
 function IsInSlicer()
 {
-	let bMatch=navigator.userAgent.match(  RegExp('Onslicer','i') ); // fork code
+	let bMatch=true; // fork code
 	
 	return bMatch;
 }
