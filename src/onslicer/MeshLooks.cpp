@@ -135,7 +135,7 @@ bool MeshLooks::is_like_one_of(int link, const MeshKey &mesh, const std::set<Mes
 
 MeshLooks::Counts MeshLooks::counts() const
 {
-    return { m_reads, m_comparisons, m_in_file.size() + m_is_body.size() + m_same_shape.size() + m_like_others.size(), m_work.done, m_work.limit };
+    return { m_reads, m_comparisons, m_in_file.size() + m_is_body.size() + m_same_shape.size() + m_like_others.size(), m_work.done, m_work.limit, m_project.mesh_reads() };
 }
 
 } // namespace Onslicer

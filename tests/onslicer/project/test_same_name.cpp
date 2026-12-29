@@ -615,6 +615,7 @@ TEST_CASE("A mesh that many parts with the name of a link share is read once", "
     MeshLooks looks(project, Policy().mesh_tolerance);
     const auto others = leave_out_others(project, links, looks);
     CHECK(looks.counts().reads == 2);
+    CHECK(project.mesh_reads() == 2); // and nobody reads them past it
     CHECK(looks.counts().kept <= 10);
     // The answers are those from before: all are the linked one, or each of the 200 is another part, or nobody can tell.
     CHECK(others.size() == (!differ ? 0 : link == Link::KnowsTheFirst || link == Link::HasTheFile ? 200 : 201));
@@ -690,7 +691,7 @@ TEST_CASE("One answer is kept for each mesh with the name of a link, not one for
 TEST_CASE("The size and the number of triangles only save comparisons", "[onslicer][links][same-name]")
 {
     const indexed_triangle_set plain = block(Vec3f(0, 0, 0), Vec3f(20, 12, 8));
-    indexed_triangle_set       stray = plain, flat = plain, tiny = plain, moved = plain, less = plain;
+    indexed_triangle_set       stray = plain, flat = plain, tiny = plain, moved = plain, less = plain, wide = plain;
     stray.vertices.emplace_back(90.f, 0.f, 0.f); // no triangle uses it
     flat.indices.emplace_back(0, 0, 1);          // these are no real triangles
     flat.indices.emplace_back(1, 2, 2);
@@ -701,7 +702,13 @@ TEST_CASE("The size and the number of triangles only save comparisons", "[onslic
     for (stl_vertex &v : moved.vertices)
         v += Vec3f(5, 5, 5);
     less.indices.pop_back();
-    const std::vector<indexed_triangle_set> shapes{ plain, stray, flat, tiny, moved, less, block(Vec3f(0, 0, 0), Vec3f(20, 12, 9)) };
+    // Each corner is within the tolerance, but the box is larger by nearly two of them. The center stays.
+    const Vec3d middle = box_of(plain).center();
+    for (stl_vertex &v : wide.vertices)
+        for (int axis = 0; axis < 3; ++axis)
+            v[axis] += float((v[axis] > middle[axis] ? 0.9 : -0.9) * Policy().mesh_tolerance);
+    REQUIRE(same_mesh(plain, wide, Vec3d::Zero(), Policy().mesh_tolerance));
+    const std::vector<indexed_triangle_set> shapes{ plain, stray, flat, tiny, moved, less, wide, block(Vec3f(0, 0, 0), Vec3f(20, 12, 9)) };
 
     const Folder  folder;
     FixtureObject object{ "o", {}, { place({ 50, 50, 5 }) } };
@@ -794,6 +801,16 @@ TEST_CASE("Points that are near each other count as work", "[onslicer][links][sa
     CHECK(work.done >= size_t(points * points / 2)); // and not only 3 for each vertex
     Work less{ size_t(points * points / 4), "too much" };
     CHECK_THROWS_WITH(same_mesh(mesh, mesh, Vec3d::Zero(), Policy().mesh_tolerance, &less), Catch::Equals("too much"));
+
+    // Also when a part is compared with the mesh file of its link.
+    const Folder  folder;
+    const Project project(make_project(folder, "p.3mf", { FixtureObject{ "o", { { File, mesh } }, { place({ 50, 50, 5 }) } } }));
+    SourceMesh    file;
+    file.its = mesh;
+    MeshLooks looks(project, Policy().mesh_tolerance);
+    CHECK(looks.is_in_file(project.objects().at(0).parts.at(0).mesh, file));
+    CHECK(looks.counts().comparisons == 1);
+    CHECK(looks.counts().work >= size_t(points * points / 2));
 }
 
 TEST_CASE("A single comparison of very many points in one place is stopped at the limit", "[onslicer][links][same-name]")
@@ -911,6 +928,8 @@ TEST_CASE("An update looks once at a mesh that many parts with the name of a lin
     const MeshLooks::Counts few = looks(3), many = looks(40);
     CHECK(few.reads > 0);
     CHECK(many.reads == few.reads);
+    CHECK(few.all_reads >= few.reads);
+    CHECK(many.all_reads == few.all_reads);
     CHECK(many.comparisons == few.comparisons);
     CHECK(many.kept == few.kept);
 }

@@ -136,6 +136,7 @@ public:
     size_t                         users(const MeshKey &mesh) const; // number of parts that use the mesh
 
     Mesh        mesh(const MeshKey &key) const; // reads it from the archive, each time
+    size_t      mesh_reads() const { return m_mesh_reads; } // for tests
     // Text of the entry, and the place of the object with this mesh in it.
     std::string mesh_entry_text(const MeshKey &key, Span &object, Span &mesh) const;
     // A mesh file that the project keeps. These have the limits of models for their length, see Verify.hpp.
@@ -154,6 +155,7 @@ private:
     std::vector<Object>         m_objects;
     std::vector<Plate>          m_plates;
     std::vector<Setting>        m_metadata;
+    mutable size_t                m_mesh_reads = 0;
     mutable std::set<std::string> m_checked; // entries with meshes that are within the limits
     mutable std::set<int>         m_kept;    // the mesh files that the project keeps and those that were read, by their number in the archive
     mutable unsigned long long    m_kept_bytes = 0;

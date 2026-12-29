@@ -443,6 +443,7 @@ const SourceMesh &Project::kept_mesh(const std::string &entry) const
 
 Mesh Project::mesh(const MeshKey &key) const
 {
+    ++m_mesh_reads;
     Span              object, content;
     const std::string text = mesh_entry_text(key, object, content);
     try {

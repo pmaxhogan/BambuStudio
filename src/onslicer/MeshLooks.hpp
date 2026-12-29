@@ -39,10 +39,11 @@ public:
     // Frees the meshes when there are no more questions. The answers stay.
     void release() { m_meshes.clear(); }
 
-    // For tests: how many meshes were read, how many comparisons were made, and how many answers are there.
+    // For tests: how many meshes were read, how many comparisons were made, and how many answers are there. `all_reads` has those
+    // of the project that did not come from here, too.
     struct Counts
     {
-        size_t reads = 0, comparisons = 0, kept = 0, work = 0, limit = 0;
+        size_t reads = 0, comparisons = 0, kept = 0, work = 0, limit = 0, all_reads = 0;
     };
     Counts counts() const;
 

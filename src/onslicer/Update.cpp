@@ -323,6 +323,7 @@ public:
         if (m_options.looks) {
             const MeshLooks::Counts counts = m_looks.counts();
             m_options.looks->reads += counts.reads;
+            m_options.looks->all_reads += counts.all_reads;
             m_options.looks->comparisons += counts.comparisons;
             m_options.looks->kept += counts.kept;
         }
