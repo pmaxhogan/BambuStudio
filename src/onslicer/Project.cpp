@@ -435,10 +435,21 @@ std::string Project::read_kept(const std::string &entry) const
 
 const SourceMesh &Project::kept_mesh(const std::string &entry) const
 {
-    std::shared_ptr<const SourceMesh> &mesh = m_kept_meshes[m_zip.find(entry)];
-    if (!mesh)
-        mesh = std::make_shared<const SourceMesh>(load_source(entry.substr(entry.rfind('/') + 1), read_kept(entry)));
-    return *mesh;
+    const int index = m_zip.find(entry);
+    if (const auto known = m_kept_meshes.find(index); known != m_kept_meshes.end())
+        return *known->second;
+    if (const auto failed = m_unreadable.find(index); failed != m_unreadable.end())
+        throw Error(failed->second);
+    ++m_kept_loads;
+    try {
+        const std::string content = read_kept(entry);
+        auto              mesh    = std::make_shared<const SourceMesh>(load_source(entry.substr(entry.rfind('/') + 1), content));
+        return *m_kept_meshes.emplace(index, std::move(mesh)).first->second;
+    } catch (const Error &e) {
+        if (index >= 0) // else there is no such entry, and others can be missing, too
+            m_unreadable.emplace(index, e.what());
+        throw;
+    }
 }
 
 Mesh Project::mesh(const MeshKey &key) const

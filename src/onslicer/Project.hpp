@@ -141,8 +141,10 @@ public:
     std::string mesh_entry_text(const MeshKey &key, Span &object, Span &mesh) const;
     // A mesh file that the project keeps. These have the limits of models for their length, see Verify.hpp.
     std::string read_kept(const std::string &entry) const;
-    // The same as a mesh. It is loaded once, as many parts and links can have the same one, and stays as long as the project.
+    // The same as a mesh. It is loaded once, as many parts and links can have the same one, and stays as long as the project. One that
+    // cannot be read is not tried again either: there is the same error each time.
     const SourceMesh &kept_mesh(const std::string &entry) const;
+    size_t            kept_loads() const { return m_kept_loads; } // for tests
 
 private:
     void read_objects();
@@ -160,6 +162,8 @@ private:
     mutable std::set<int>         m_kept;    // the mesh files that the project keeps and those that were read, by their number in the archive
     mutable unsigned long long    m_kept_bytes = 0;
     mutable std::map<int, std::shared_ptr<const SourceMesh>> m_kept_meshes; // by the same number
+    mutable std::map<int, std::string> m_unreadable; // the errors of the others, by the same number
+    mutable size_t                     m_kept_loads = 0;
 };
 
 Mesh parse_mesh(std::string_view mesh_content);

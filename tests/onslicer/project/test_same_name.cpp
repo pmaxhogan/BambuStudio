@@ -1986,6 +1986,39 @@ TEST_CASE("An update of a link names the pieces with its name that it leaves alo
         CHECK((after.at(guid) - before.at(guid)).norm() < 1e-6);
 }
 
+TEST_CASE("A kept mesh file that cannot be read is tried once", "[onslicer][links][same-name][cuts]")
+{
+    // The link is compared with each of the recorded files, and its own mesh file is no STL.
+    const Folder  folder;
+    FixtureObject object{ "o", {}, { place({ 50, 50, 5 }) } };
+    CutRecord     record;
+    record.present = record.readable = true;
+    for (int i = 0; i < 50; ++i) {
+        object.parts.push_back({ File, bracket(40) });
+        object.parts.back().shares_mesh_of = i == 0 ? -1 : 0;
+        const std::string file = File + "~" + std::to_string(i + 2);
+        record.files.insert(file);
+        record.file_of_guid["guid-o-" + std::to_string(i)] = file;
+    }
+    const std::string other = "Auxiliaries/Onshape/src/other.stl";
+    const Project     project(make_project(folder, "p.3mf", { object }, { { Kept, "no mesh" }, { other, read_file(folder.stl("other.stl", bracket(40))) } }));
+    const LinkData    links(link_json({}, true));
+    REQUIRE(links.source_entry(0) == Kept);
+    MeshLooks looks(project, Policy().mesh_tolerance);
+    for (int i = 0; i < 2; ++i) { // a call can make it more than once
+        const CutLinks cut_links(project, record, links, looks);
+        CHECK(cut_links.unclear(0, links).size() == 50); // only the names are left
+    }
+    CHECK(project.kept_loads() == 1);
+
+    // The error stays, and it is not that of another file.
+    CHECK_THROWS_AS(project.kept_mesh(Kept), Error);
+    CHECK(project.kept_loads() == 1);
+    CHECK(project.kept_mesh(other).its.indices.size() == bracket(40).indices.size());
+    CHECK(&project.kept_mesh(other) == &project.kept_mesh(other));
+    CHECK(project.kept_loads() == 2);
+}
+
 TEST_CASE("Many files with one name in the record take no longer for each of them", "[onslicer][links][same-name][cuts]")
 {
     // Each part is a piece of a recorded file of its own, "part.stl~2" and so on. The link knows none of them and keeps no mesh.

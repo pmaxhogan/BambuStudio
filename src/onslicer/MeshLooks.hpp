@@ -19,8 +19,8 @@ class MeshLooks
 {
 public:
     // 1000 for each comparison, and the vertices, triangles and pairs of near points in it, see same_mesh() and steps_to_sort().
-    // 1 for each pair of meshes that cannot be the same. Each mesh adds to the limit, about what one comparison takes. An update asks
-    // for more than that, with the old and the new file and more than one place to try. MaxWork is there for the rest.
+    // 1 for each pair of meshes that cannot be the same. Each mesh adds to the limit, about what three comparisons take. An update can
+    // ask for more than that, with the old and the new file and more than one place to try. MaxWork is there for the rest.
     static constexpr size_t MaxWork = 1000000000, WorkForEachRow = 12;
     static constexpr const char *TooMuch = "the parts with the name of a link are too many, too large or too dense to compare",
                                 *TooMuchForAll = "the meshes of this project are too many, too large or too dense to compare";
