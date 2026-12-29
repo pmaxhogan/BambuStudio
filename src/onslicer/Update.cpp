@@ -1024,10 +1024,10 @@ private:
         // The mesh file is for the link, and no link knows which of the recorded files with its name was that of the link.
         std::set<int> unclear;
         for (const CutFile &file : m_cut_files) {
-            const int                      own   = m_links.find_file(m_source_of.at(file.path)->name);
-            const std::vector<std::string> files = cut_links().unclear(own, m_links);
-            if (std::find(files.begin(), files.end(), file.name) == files.end() || !unclear.insert(own).second)
+            const int own = m_links.find_file(m_source_of.at(file.path)->name);
+            if (!cut_links().is_unclear(file.name, own, m_links) || !unclear.insert(own).second)
                 continue;
+            const std::vector<std::string> files = cut_links().unclear(own, m_links);
             m_findings.add("cut-link-unclear", "parts were cut from different files with the name of this mesh file, and nothing tells which of them belong to its link; nothing was updated",
                            Json{ { "file", m_links.mesh_file(own) }, { "link", m_links.id(own) }, { "files", files } }, "refuse");
             any = true;

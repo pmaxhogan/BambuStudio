@@ -254,7 +254,7 @@ Json inspect(const std::string &path, const InspectOptions &options)
                 if (const int of = link >= 0 || parent.empty() ? link : links.find_key(parent); of >= 0)
                     link_check.add_piece(of, ref);
                 if (recorded && link < 0)
-                    if (const int of = cut_links.claimed_by(cut_from->second, links); !cut_links.unclear(of, links).empty())
+                    if (const int of = cut_links.claimed_by(cut_from->second, links); cut_links.is_unclear(of, links))
                         unclear[of].push_back(ref);
             } else if (link >= 0 && part.type == "normal_part")
                 link_check.add(link, ref, part.mesh, its, p["mesh"]["hash"].get<std::string>());

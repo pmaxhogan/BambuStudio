@@ -42,14 +42,21 @@ public:
     // The files with pieces in the project that no link knows and that the name of this link stands for. Nobody can tell which
     // one of several belongs to it. Empty when there are not several, or when the link knows a piece.
     std::vector<std::string> unclear(int link, const LinkData &names) const;
+    // Whether there are such files, and whether this is one of them. These do not go through the files.
+    bool is_unclear(int link, const LinkData &names) const;
+    bool is_unclear(const std::string &file, int link, const LinkData &names) const;
 
 private:
     void compare(const Project &project, const CutRecord &record, const LinkData &links, MeshLooks &looks);
+    // The names that stand for the link, in lower case: its mesh file, if no other link has it before, and its id.
+    static std::set<std::string> names_of(int link, const LinkData &names);
 
     std::map<std::string, std::set<int>>  m_links;  // by the name in the record
     std::set<std::string>                 m_files;  // with a piece in the project
     std::set<int>                         m_know;   // the links that know a piece
     std::set<std::pair<int, std::string>> m_others; // link and file: they have one name, but the mesh of the link is another one
+    std::map<std::string, std::vector<std::string>> m_unknown; // files that no link knows, by their name without a number, in lower case
+    std::map<std::pair<int, std::string>, size_t>   m_other_count; // of m_others, by link and that name
 };
 
 } // namespace Onslicer

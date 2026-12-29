@@ -1,10 +1,13 @@
 // Parts that only have the name of a linked part: which of them belong to the link, and when somebody has to say it.
 #include <catch2/catch.hpp>
 
+#include <chrono>
+
 #include "app_project.hpp"
 #include "cli.hpp"
 
 #include "onslicer/Centers.hpp"
+#include "onslicer/CutLinks.hpp"
 #include "onslicer/Inspect.hpp"
 #include "onslicer/LinkData.hpp"
 #include "onslicer/SameName.hpp"
@@ -1949,6 +1952,44 @@ TEST_CASE("An update of a link names the pieces with its name that it leaves alo
     CHECK(after.at(linked).z() == Approx(42.));
     for (const std::string &guid : pieces)
         CHECK((after.at(guid) - before.at(guid)).norm() < 1e-6);
+}
+
+TEST_CASE("Many files with one name in the record take no longer for each of them", "[onslicer][links][same-name][cuts]")
+{
+    // Each part is a piece of a recorded file of its own, "part.stl~2" and so on. The link knows none of them and keeps no mesh.
+    const auto seconds = [](int count) {
+        const Folder  folder;
+        FixtureObject object{ "o", {}, { place({ 50, 50, 5 }) } };
+        CutRecord     record;
+        record.present = record.readable = true;
+        std::vector<std::string> files;
+        for (int i = 0; i < count; ++i) {
+            object.parts.push_back({ File, bracket(40) });
+            object.parts.back().shares_mesh_of = i == 0 ? -1 : 0;
+            files.push_back(File + "~" + std::to_string(i + 2));
+            record.files.insert(files.back());
+            record.file_of_guid["guid-o-" + std::to_string(i)] = files.back();
+        }
+        const Project  project(make_project(folder, "p.3mf", { object }));
+        const LinkData links(link_json({}, false));
+        MeshLooks      looks(project, Policy().mesh_tolerance);
+        double         best = 1e9;
+        for (int i = 0; i < 3; ++i) {
+            const auto     start = std::chrono::steady_clock::now();
+            const CutLinks cut_links(project, record, links, looks);
+            size_t         linked = 0;
+            for (int k = 0; k < count; ++k)
+                linked += cut_links.link_of(File, links) >= 0; // nobody can tell
+            const std::chrono::duration<double> time = std::chrono::steady_clock::now() - start;
+            CHECK(linked == 0);
+            CHECK(cut_links.unclear(0, links).size() == files.size());
+            best = std::min(best, time.count());
+        }
+        return best;
+    };
+    const double few = seconds(500), many = seconds(5000);
+    INFO("500 files " << few << " s, 5000 files " << many << " s");
+    CHECK(many < std::max(40. * few, 0.2));
 }
 
 TEST_CASE("The mesh file of a cut stays until its link gets a new one", "[onslicer][links][same-name][cuts]")

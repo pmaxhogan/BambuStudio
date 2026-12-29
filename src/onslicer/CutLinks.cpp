@@ -2,6 +2,8 @@
 
 #include "libslic3r/onslicer/RecutReload.hpp" // file_name_of()
 
+#include <boost/algorithm/string/case_conv.hpp>
+
 namespace Onslicer {
 
 using namespace Slic3r;
@@ -21,6 +23,13 @@ CutLinks::CutLinks(const Project &project, const CutRecord &record, const LinkDa
     for (const auto &[file, known] : m_links)
         m_know.insert(known.begin(), known.end());
     compare(project, record, links, looks);
+    const auto name_of = [](const std::string &file) { return boost::algorithm::to_lower_copy(Recut::file_name_of(file)); };
+    for (const std::string &file : m_files)
+        if (that_know(file).empty())
+            m_unknown[name_of(file)].push_back(file);
+    for (const auto &[link, file] : m_others)
+        if (that_know(file).empty())
+            ++m_other_count[{ link, name_of(file) }];
 }
 
 void CutLinks::compare(const Project &project, const CutRecord &record, const LinkData &links, MeshLooks &looks)
@@ -81,7 +90,7 @@ int CutLinks::link_of(const std::string &file, const LinkData &names) const
     const int link = names.find_key(file);
     if (link < 0 || names.id(link) == file)
         return link;
-    return is_other_file(file, link) || !unclear(link, names).empty() ? -1 : link;
+    return is_other_file(file, link) || is_unclear(link, names) ? -1 : link;
 }
 
 int CutLinks::claimed_by(const std::string &file, const LinkData &names) const
@@ -93,14 +102,43 @@ int CutLinks::claimed_by(const std::string &file, const LinkData &names) const
     return link >= 0 && names.id(link) != file && is_other_file(file, link) ? -1 : link;
 }
 
+std::set<std::string> CutLinks::names_of(int link, const LinkData &names)
+{
+    std::set<std::string> out;
+    for (const std::string &name : { names.mesh_file(link), names.id(link) })
+        if (!name.empty() && names.find_key(name) == link)
+            out.insert(boost::algorithm::to_lower_copy(name));
+    return out;
+}
+
+bool CutLinks::is_unclear(int link, const LinkData &names) const
+{
+    if (link < 0 || m_know.count(link))
+        return false;
+    size_t count = 0;
+    for (const std::string &name : names_of(link, names))
+        if (const auto files = m_unknown.find(name); files != m_unknown.end()) {
+            const auto others = m_other_count.find({ link, name });
+            count += files->second.size() - (others == m_other_count.end() ? 0 : others->second);
+        }
+    return count > 1;
+}
+
+bool CutLinks::is_unclear(const std::string &file, int link, const LinkData &names) const
+{
+    return m_files.count(file) > 0 && that_know(file).empty() && !is_other_file(file, link) && names.find_key(Recut::file_name_of(file)) == link && is_unclear(link, names);
+}
+
 std::vector<std::string> CutLinks::unclear(int link, const LinkData &names) const
 {
     std::vector<std::string> out;
-    if (link >= 0 && !m_know.count(link))
-        for (const std::string &file : m_files)
-            if (that_know(file).empty() && !is_other_file(file, link) && names.find_key(Recut::file_name_of(file)) == link)
-                out.push_back(file);
-    return out.size() > 1 ? out : std::vector<std::string>();
+    if (is_unclear(link, names))
+        for (const std::string &name : names_of(link, names))
+            if (const auto files = m_unknown.find(name); files != m_unknown.end())
+                for (const std::string &file : files->second)
+                    if (!is_other_file(file, link))
+                        out.push_back(file);
+    return out;
 }
 
 int CutLinks::link_of_piece(const std::string &guid, const std::string &file, const LinkData &links) const
