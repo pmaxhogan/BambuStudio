@@ -26,6 +26,8 @@ public:
 
     bool is_in_file(const MeshKey &mesh, const SourceMesh &file); // see center_in_file()
     bool is_body_of(const MeshKey &mesh, const SourceMesh &file); // see find_bodies()
+    // Whether two mesh files have the same shape, also at another place.
+    bool is_same_shape(const SourceMesh &a, const SourceMesh &b);
     // Whether one of the others has the same shape. There is one answer for a link, so they have to be the same ones each time.
     bool is_like_one_of(int link, const MeshKey &mesh, const std::set<MeshKey> &others);
 
@@ -60,6 +62,7 @@ private:
     size_t         m_reads = 0, m_comparisons = 0;
     Work           m_work;
     std::map<std::pair<MeshKey, const SourceMesh *>, bool> m_in_file, m_is_body;
+    std::map<std::pair<const SourceMesh *, const SourceMesh *>, bool> m_same_shape;
     std::map<std::pair<int, MeshKey>, bool>                m_like_others;
     std::map<MeshKey, indexed_triangle_set>                m_meshes; // not more than the archive has
     std::map<MeshKey, Look>                                m_looks;

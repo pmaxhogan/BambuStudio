@@ -21,12 +21,19 @@ struct RecordedPiece
     std::string guid, file;
     int         op = 0, output = 0; // in the record
 };
+// The mesh that was cut: a whole file, or only some of its bodies.
+struct RecordedSolid
+{
+    std::string file, entry; // the entry of the archive that has the present mesh
+    bool        whole_file = true, was_updated = false;
+};
 struct CutRecord
 {
     bool                               present = false, readable = false;
     std::set<std::string>              files;
     std::map<std::string, std::string> file_of_guid;
     std::vector<RecordedPiece>         pieces; // also those that were cut once more
+    std::vector<RecordedSolid>         solids; // of files with a name
 };
 CutRecord parse_cut_record(const std::string &text);
 CutRecord read_cut_record(const Project &project);

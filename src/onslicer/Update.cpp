@@ -383,7 +383,7 @@ private:
     const CutLinks &cut_links() const
     {
         if (!m_cut_links)
-            m_cut_links.emplace(m_project, m_record, m_links);
+            m_cut_links.emplace(m_project, m_record, m_links, m_looks);
         return *m_cut_links;
     }
     bool is_shared_cut(const std::string &file) const { return cut_links().that_know(file).size() > 1; }

@@ -3,6 +3,7 @@
 
 #include "CutRefresh.hpp"
 #include "LinkData.hpp"
+#include "MeshLooks.hpp"
 
 #include <map>
 #include <set>
@@ -15,12 +16,14 @@ namespace Onslicer {
 // link can have another file name now. So a link that knows one of the pieces counts, and the name only when no link does.
 // Different files can have had the same name. The second one is "a.stl~2" in the record then, but the first one can be the one
 // that has nothing to do with the link. So the name does not count for a link that knows pieces of another file in the record.
+// A cut in the app gives new guids, so before its first update a link knows no piece. Then the mesh file that the project keeps
+// for the link is compared with the one that was cut: when it is the same, the link knows the pieces, else they are of another file.
 class CutLinks
 {
 public:
     // Only the guids that are bound now count, and the parts that are in the project. This tool records a file under the id of
     // its link, and such a file is known.
-    CutLinks(const Project &project, const CutRecord &record, const LinkData &links);
+    CutLinks(const Project &project, const CutRecord &record, const LinkData &links, MeshLooks &looks);
 
     // The links that know a piece of this file. Two different files can have one name in the record, and then these can be several.
     const std::set<int> &that_know(const std::string &file) const;
@@ -30,16 +33,19 @@ public:
     // The link that may have a say in it: also the one with the name "a.stl" for "a.stl~2", and the first one of several.
     int claimed_by(const std::string &file, const LinkData &names) const;
     bool has_pieces(const std::string &file) const { return m_files.count(file) > 0; } // in the project now
-    // No link knows a piece of this file, and this link knows pieces of others.
-    bool is_other_file(const std::string &file, int link) const { return that_know(file).empty() && m_know.count(link) > 0; }
+    // No link knows a piece of this file, and this link knows pieces of others, or its mesh file is another one.
+    bool is_other_file(const std::string &file, int link) const { return that_know(file).empty() && (m_know.count(link) > 0 || m_others.count({ link, file }) > 0); }
     // The files with pieces in the project that no link knows and that the name of this link stands for. Nobody can tell which
     // one of several belongs to it. Empty when there are not several, or when the link knows a piece.
     std::vector<std::string> unclear(int link, const LinkData &names) const;
 
 private:
-    std::map<std::string, std::set<int>> m_links; // by the name in the record
-    std::set<std::string>                m_files; // with a piece in the project
-    std::set<int>                        m_know;  // the links that know a piece
+    void compare(const Project &project, const CutRecord &record, const LinkData &links, MeshLooks &looks);
+
+    std::map<std::string, std::set<int>>  m_links;  // by the name in the record
+    std::set<std::string>                 m_files;  // with a piece in the project
+    std::set<int>                         m_know;   // the links that know a piece
+    std::set<std::pair<int, std::string>> m_others; // link and file: they have one name, but the mesh of the link is another one
 };
 
 } // namespace Onslicer

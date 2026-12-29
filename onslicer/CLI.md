@@ -411,9 +411,12 @@ several links know pieces with one name in the record, no call can update any pi
 the ids in `links`. The app can update them when these files had different content; this tool refuses then, too.
 The second of two different files with one name is `a.stl~2` in the record (`cut_from`), and the first one can be the one that has nothing to do
 with the link. So the pieces of a recorded file that no link knows do not belong to a link by its name when that link knows pieces of another
-recorded file. `--mesh` leaves them alone and names them in a finding `same-name-not-linked` without `linked_to`. When the link knows no piece,
-and the project has pieces of several files with its name that no link knows, its mesh file is refused with `cut-link-unclear`, also with
-`--part`. A finding `same-name-not-linked` names the part, with the id of its link in `linked_to`. When there is no other part
+recorded file. `--mesh` leaves them alone and names them in a finding `same-name-not-linked` without `linked_to`. A cut in the app gives new
+guids, so a link can know no piece at all. Then the mesh that the project keeps for the link is compared with the mesh that was cut: pieces of
+the same one belong to the link, and pieces of another one do not. A mesh that differs says nothing when only some bodies of the file were
+cut, or when the pieces were updated since, and there is nothing to compare when the project keeps no mesh for the link. Then one recorded
+file with the name belongs to the link, and with several ones its mesh file is refused with `cut-link-unclear`, also with `--part`.
+A finding `same-name-not-linked` names the part, with the id of its link in `linked_to`. When there is no other part
 for the mesh file, the call ends with an error, and the error has these `findings`. A mesh file
 without a link leaves such a part alone, too, and the `link` of the finding is null then. A part that the call names with `--part` gets the mesh,
 whatever its link is: the data of that link then speaks of this mesh, with the `mesh_file` that it had. When parts of two links share one mesh, no call

@@ -85,6 +85,20 @@ bool MeshLooks::is_body_of(const MeshKey &mesh, const SourceMesh &file)
     return out;
 }
 
+bool MeshLooks::is_same_shape(const SourceMesh &a, const SourceMesh &b)
+{
+    const auto known = m_same_shape.find({ &a, &b });
+    if (known != m_same_shape.end())
+        return known->second;
+    bool out = can_be_same(look_of(a), look_of(b));
+    if (out) {
+        ++m_comparisons;
+        out = same_mesh(a.its, b.its, box_of(b.its).center() - box_of(a.its).center(), m_tolerance, &m_work);
+    }
+    m_same_shape.emplace(std::pair(&a, &b), out);
+    return out;
+}
+
 bool MeshLooks::is_like_one_of(int link, const MeshKey &mesh, const std::set<MeshKey> &others)
 {
     if (others.count(mesh))
@@ -107,7 +121,7 @@ bool MeshLooks::is_like_one_of(int link, const MeshKey &mesh, const std::set<Mes
 
 MeshLooks::Counts MeshLooks::counts() const
 {
-    return { m_reads, m_comparisons, m_in_file.size() + m_is_body.size() + m_like_others.size(), m_work.done, m_work.limit };
+    return { m_reads, m_comparisons, m_in_file.size() + m_is_body.size() + m_same_shape.size() + m_like_others.size(), m_work.done, m_work.limit };
 }
 
 } // namespace Onslicer

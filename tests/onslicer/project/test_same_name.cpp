@@ -1163,14 +1163,15 @@ struct CutsWithOneName
         Third,          // and there is a part "c.stl" in one piece, too
         Numbered,       // b was cut first, and a is "part.stl~2" in the record
         NumberedAndCut, // and an object "c" from part.stl, whose part has another name now, was cut without a record
-        NoRecord        // the cut of b has no record, and its parts have no link
+        NoRecord,       // the cut of b has no record, and its parts have no link
+        Alone           // there is no b
     };
     std::string              path;
     std::vector<std::string> of_a, of_b; // guids
     CutsWithOneName(const Folder &folder, bool a_first, Kind kind = Kind::Same)
     {
         const std::string          a_recorded = kind == Kind::Numbered || kind == Kind::NumberedAndCut ? File + "~2" : File;
-        const bool                 b_recorded = kind != Kind::NoRecord;
+        const bool                 b_recorded = kind != Kind::NoRecord && kind != Kind::Alone;
         const indexed_triangle_set a = RT::box({ 0., 0., 0. }, { 60., 20., 12. }), b = RT::box({ 0., 0., 0. }, { 62., 24., 12. });
         RT::Project                project;
         const auto cut_without_record = [&project](ModelObject *object, const Recut::CutCall &call, const std::string &name) {
@@ -1185,6 +1186,8 @@ struct CutsWithOneName
             project.recipe = before;
         };
         for (const bool is_a : { a_first, !a_first }) { // the pieces are in the project in this order
+            if (!is_a && kind == Kind::Alone)
+                continue;
             const indexed_triangle_set &mesh = is_a ? a : b;
             ModelObject *object              = project.import(is_a ? "a" : "b", { mesh });
             object->volumes.front()->name    = File;
@@ -1227,8 +1230,8 @@ struct CutsWithOneName
             if (o.name.rfind("c", 0) != 0 && o.name.rfind("renamed", 0) != 0)
                 (box_of(to_its(was.mesh(o.parts.at(0).mesh))).size().y() < 22. ? of_a : of_b).push_back(o.parts.at(0).uuid);
         REQUIRE(of_a.size() == 2);
-        REQUIRE(of_b.size() == 2);
-        REQUIRE(was.objects()[0].parts.at(0).uuid == (a_first ? of_a : of_b)[0]);
+        REQUIRE(of_b.size() == (kind == Kind::Alone ? 0 : 2));
+        REQUIRE(was.objects()[0].parts.at(0).uuid == (a_first || of_b.empty() ? of_a : of_b)[0]);
         const auto link = [](const std::string &id, const std::string &file, const std::vector<std::string> &guids) {
             return Json{ { "id", id }, { "mesh_file", file }, { "applied", { { "sig", "e:1" } } }, { "bind", { { "guids", guids }, { "pieces", Json::array() } } } };
         };
@@ -1456,6 +1459,71 @@ TEST_CASE("A piece without a record does not bring its mesh file to recorded pie
     CHECK(shared->value("name", "") == "renamed");
     CHECK(shared->value("file", "") == File);
     CHECK(shared->value("links", Json()) == Json::array({ "l_a" }));
+}
+
+TEST_CASE("The mesh that is kept for a link tells which pieces with its name are its own", "[onslicer][links][same-name][cuts]")
+{
+    // The link has part.stl and knows no piece, as after a cut in the app. Both files have this name, and one is "part.stl~2" in the
+    // record; or there are the pieces of a only.
+    enum class Has { MeshOfA, MeshOfB, Another };
+    const Folder     folder;
+    const TempFolder scratch;
+    set_temporary_dir(scratch.path());
+    const Has             has     = GENERATE(Has::MeshOfA, Has::MeshOfB, Has::Another);
+    const bool            alone   = GENERATE(false, true);
+    const bool            by_part = GENERATE(false, true);
+    const CutsWithOneName made(folder, GENERATE(true, false), alone ? CutsWithOneName::Kind::Alone : CutsWithOneName::Kind::Numbered);
+    const auto            a = RT::box({ 0., 0., 0. }, { 60., 20., 12. }), b = RT::box({ 0., 0., 0. }, { 62., 24., 12. }), c = RT::box({ 0., 0., 0. }, { 60., 20., 13. });
+    change_links(made.path, [](Json &links) {
+        while (links.size() > 1)
+            links.erase(links.size() - 1);
+        links[0]["mesh_file"]            = File;
+        links[0]["bind"]["guids"]        = Json::array();
+        links[0]["applied"]["src_entry"] = Kept;
+    });
+    std::map<std::string, std::string> entries = contents(made.path);
+    entries[Kept] = read_file(folder.stl("l_a.stl", has == Has::MeshOfA ? a : has == Has::MeshOfB ? b : c, "kept"));
+    write_zip(made.path, entries);
+    const auto length = [&](const std::vector<std::string> &guids) {
+        const std::map<std::string, Vec3d> sizes = sizes_of(made.path);
+        double                             out   = 0.;
+        for (const std::string &guid : guids)
+            out += sizes.at(guid).x();
+        return out;
+    };
+    const auto strangers = [](const Json &findings) { return std::count_if(findings.begin(), findings.end(), [](const Json &f) { return f["code"] == "same-name-not-linked"; }); };
+    const bool                     owns_b = has == Has::MeshOfB, has_own = has == Has::MeshOfA || (owns_b && !alone);
+    const std::vector<std::string> &own = owns_b && !alone ? made.of_b : made.of_a, &others = owns_b && !alone ? made.of_a : made.of_b;
+    const std::string               hash = sha256(read_file(made.path));
+    UpdateOptions                   options;
+    options.backup_folder = folder.file("backups");
+    // A part that the call names is updated, also when it is from another file.
+    options.replacements = { { folder.stl(File, RT::box({ 0., 0., 0. }, { 64., 22., 12. })), by_part ? "guid:" + own[0] : std::string() } };
+    INFO("has " << int(has) << ", alone " << alone << ", by part " << by_part);
+    if (!has_own && !by_part) {
+        try {
+            update(made.path, options);
+            FAIL("there was a part for it");
+        } catch (const NoPartError &e) {
+            CHECK(std::string(e.what()) == "the project has no part for " + File);
+            CHECK(strangers(e.findings) == (alone ? 2 : 4));
+        }
+        CHECK(sha256(read_file(made.path)) == hash);
+        return;
+    }
+    const double before = length(others);
+    const Json   result = update(made.path, options);
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    CHECK(strangers(result["findings"]) == (by_part ? 0 : long(others.size())));
+    CHECK(length(own) == Approx(64.));
+    CHECK(length(others) == Approx(before));
+    if (!has_own)
+        return;
+    const Json bind = Json::parse(Project(made.path).zip().read(LinkDataEntry))["links"][0]["bind"];
+    REQUIRE(bind["pieces"].size() == 2);
+    for (const Json &piece : bind["pieces"])
+        CHECK(std::count(own.begin(), own.end(), piece["guid"].get<std::string>()) == 1);
 }
 
 TEST_CASE("A yes for one of two parts that share a mesh is not enough", "[onslicer][links][same-name]")

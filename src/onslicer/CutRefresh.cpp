@@ -67,8 +67,10 @@ CutRecord parse_cut_record(const std::string &text)
     out.readable = true;
     check_record(*journal);
     for (const Recut::Solid &solid : journal->solids)
-        if (!solid.file.empty())
+        if (!solid.file.empty()) {
             out.files.insert(solid.file);
+            out.solids.push_back({ solid.file, solid.versions.empty() ? std::string() : std::string("Auxiliaries/") + Recut::SidecarFolder + "/src-" + solid.versions.back().id + ".stl", solid.whole_file, solid.versions.size() > 1 });
+        }
     for (size_t op = 0; op < journal->ops.size(); ++op)
         for (size_t i = 0; i < journal->ops[op].outputs.size(); ++i)
             if (const std::string &guid = journal->ops[op].outputs[i].guid; !guid.empty()) {
