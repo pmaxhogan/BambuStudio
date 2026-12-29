@@ -56,11 +56,11 @@ struct Boxes
 };
 // Two boxes, and two equal ones after them. The first two share an edge when `gap` is 0.
 constexpr double FirstEqual = 54., SecondEqual = 84.; // x of the middle
-indexed_triangle_set two_and_two(int gap, bool mixed)
+indexed_triangle_set two_and_two(int gap, bool mixed, int height = 20)
 {
     Boxes out;
-    out.add({ 0, 0, 0 }, { 20, 20, 20 });
-    out.add({ 20 + gap, 20, 0 }, { 20, 20, 20 });
+    out.add({ 0, 0, 0 }, { 20, 20, height });
+    out.add({ 20 + gap, 20, 0 }, { 20, 20, height });
     REQUIRE(out.its.indices.size() % 7919 != 0);
     if (mixed)
         out.mix();
@@ -162,6 +162,33 @@ TEST_CASE("Shape and place tell which body a part is, also when bodies of the fi
         CHECK(r.found == s.parts);
         CHECK(r.by == std::vector<CR::MatchedBy> { CR::MatchedBy::Shape });
     }
+}
+
+// Two bodies that share an edge can be one part in the project.
+TEST_CASE("A part made of two bodies that share an edge follows the file", "[recut][split][bodies]")
+{
+    const bool        mixed = GENERATE(true, false);
+    const std::string name  = GENERATE("part.stl_1", "clip");
+    INFO("mixed " << mixed << ", " << name);
+    const indexed_triangle_set file = two_and_two(0, mixed);
+    CR::FileBodies             in_file = CR::bodies_of(file);
+    REQUIRE(in_file.bodies.size() == 4);
+    indexed_triangle_set both = in_file.bodies[0];
+    its_merge(both, in_file.bodies[1]);
+    Project      project;
+    ModelVolume *part = project.import("part", { both })->volumes.front();
+    part->name        = name;
+    part->source      = ModelVolume::Source();
+    part->set_part_guid("");
+
+    const CR::SplitParts r = CR::adopt_split(project.recipe, { part }, file, "part.stl");
+    REQUIRE(r.found == std::vector<ModelVolume *> { part });
+    CHECK(project.recipe.journal.ops.front().outputs.front().gens.front().bodies.size() == 2);
+    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, CR::SourceFiles { { "part.stl", two_and_two(0, mixed, 24) } });
+    REQUIRE(plan.can_apply());
+    REQUIRE(CR::apply_refresh(project.model, project.recipe, plan).ok);
+    CHECK(part->mesh().bounding_box().size().z() == Approx(12.));
+    CHECK(CR::mesh_volume(part->mesh().its) == Approx(2. * 10. * 10. * 12.));
 }
 
 TEST_CASE("The bodies of a file, in the order of their first triangles", "[recut][bodies]")
