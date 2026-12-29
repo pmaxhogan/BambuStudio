@@ -34,16 +34,16 @@ const ClientName &client_name()
 
 static wxSizer *create_row(wxWindow *parent, const wxString &text, const char *key, const char *fallback)
 {
-    // The measures of the other rows, see the top of Preferences.cpp.
-    auto *row = new wxBoxSizer(wxHORIZONTAL);
-    row->AddSpacer(parent->FromDIP(64));
-    row->SetMinSize(wxSize(-1, parent->FromDIP(24)));
+    // The left edge of the other rows, see the top of Preferences.cpp. The field stands under its label and is as wide as the
+    // note below: a user agent is too long for the place beside a label.
+    const int width = parent->FromDIP(640 - 64 - 24);
+    auto     *row = new wxBoxSizer(wxVERTICAL);
     auto *title = new ::Label(parent, ::Label::Body_14, text);
     title->SetForegroundColour(ThemeColor::TextPrimary);
-    title->Wrap(parent->FromDIP(228));
-    row->Add(title, wxSizerFlags().CenterVertical().Proportion(1).Border(wxRIGHT, parent->FromDIP(20)));
+    title->Wrap(width);
+    row->Add(title, wxSizerFlags().Border(wxLEFT, parent->FromDIP(64)));
 
-    auto *input = new ::TextInput(parent, wxEmptyString, wxEmptyString, wxEmptyString, wxDefaultPosition, wxSize(parent->FromDIP(280), parent->FromDIP(24)), wxTE_PROCESS_ENTER);
+    auto *input = new ::TextInput(parent, wxEmptyString, wxEmptyString, wxEmptyString, wxDefaultPosition, wxSize(width, parent->FromDIP(24)), wxTE_PROCESS_ENTER);
     wxTextCtrl *field = input->GetTextCtrl();
     field->SetValidator(wxTextValidator(wxFILTER_ASCII));
     field->SetHint(from_u8(fallback));
@@ -64,7 +64,8 @@ static wxSizer *create_row(wxWindow *parent, const wxString &text, const char *k
     field->Bind(wxEVT_KILL_FOCUS, [save](wxFocusEvent &event) { save(); event.Skip(); });
     // The field may still have the focus when the preferences are closed.
     wxGetTopLevelParent(parent)->Bind(wxEVT_CLOSE_WINDOW, [save](wxCloseEvent &event) { save(); event.Skip(); });
-    row->Add(input, wxSizerFlags().CenterVertical().Border(wxRIGHT, parent->FromDIP(24)));
+    row->AddSpacer(parent->FromDIP(4));
+    row->Add(input, wxSizerFlags().Border(wxLEFT, parent->FromDIP(64)));
     return row;
 }
 
@@ -77,7 +78,7 @@ wxSizer *create_client_name_rows(wxWindow *parent)
     const auto add_note = [&](const wxFont &font, const wxColour &color, const wxString &text) {
         auto *note = new ::Label(parent, font, text);
         note->SetForegroundColour(color);
-        note->Wrap(parent->FromDIP(640 - 64 - 24));
+        note->Wrap(parent->FromDIP(640 - 64 - 24)); // the fields have this width
         rows->Add(note, wxSizerFlags().Border(wxLEFT, parent->FromDIP(64)));
     };
     add_note(::Label::Head_12, ThemeColor::Warning,
