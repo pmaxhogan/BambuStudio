@@ -20,6 +20,7 @@ function of the app that may open one, such as load_project(), save_project() or
 
 | File | Function | Change | Why |
 |---|---|---|---|
+| src/slic3r/GUI/AboutDialog.cpp | AboutDialog::AboutDialog | first line of the text: "Onslicer, a fork of Bambu Studio. Not made or supported by Bambu Lab." | The window says what this app is. Upstream's credits, copyright and links stay. |
 | CMakeLists.txt | end of file | `include(onslicer/shell/identity.cmake)` | Bundle id, names, icons and the Windows exe name. Needs the targets, so it comes last. |
 | deps/CMakeLists.txt | - | `CMAKE_OSX_DEPLOYMENT_TARGET` is only set when it is not given | `BuildMac.sh -t 11.0` must reach the deps: Xcode 27 rejects the 10.15 that upstream forces. Drop it when upstream fixes this. |
 | deps/FREETYPE/FREETYPE.cmake | - | passes the deployment target to the script below | Same reason. |
