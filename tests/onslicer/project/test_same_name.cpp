@@ -749,7 +749,7 @@ TEST_CASE("Small parts are not compared with a large mesh file", "[onslicer][lin
     CHECK(leave_out_others(project, links, looks).size() == 40);
     CHECK(looks.counts().reads == 40);
     CHECK(looks.counts().comparisons == 0);
-    CHECK(looks.counts().work == 0);
+    CHECK(looks.counts().work == 1); // two of the parts have another size, and that says enough about all
 }
 
 TEST_CASE("The work to tell parts with the name of a link apart has a limit", "[onslicer][links][same-name]")
@@ -776,7 +776,7 @@ TEST_CASE("The work to tell parts with the name of a link apart has a limit", "[
     REQUIRE(all.work > more);
     LinkData  again(project.zip().read(LinkDataEntry));
     MeshLooks few(project, Policy().mesh_tolerance, all.work - more - 1);
-    CHECK_THROWS_WITH(leave_out_others(project, again, few), Catch::Equals("the parts with the name of a link are too many or too large to compare"));
+    CHECK_THROWS_WITH(leave_out_others(project, again, few), Catch::Equals("the parts with the name of a link are too many, too large or too dense to compare"));
 }
 
 TEST_CASE("Points that are near each other count as work", "[onslicer][links][same-name]")
@@ -794,6 +794,94 @@ TEST_CASE("Points that are near each other count as work", "[onslicer][links][sa
     CHECK(work.done >= size_t(points * points / 2)); // and not only 3 for each vertex
     Work less{ size_t(points * points / 4), "too much" };
     CHECK_THROWS_WITH(same_mesh(mesh, mesh, Vec3d::Zero(), Policy().mesh_tolerance, &less), Catch::Equals("too much"));
+}
+
+TEST_CASE("A single comparison of very many points in one place is stopped at the limit", "[onslicer][links][same-name]")
+{
+    // All of these points are in one cell, so each one is compared with each.
+    indexed_triangle_set mesh = block(Vec3f(0, 0, 0), Vec3f(20, 20, 20));
+    const int            base = int(mesh.vertices.size());
+    for (int i = 0; i < 32 * 32 * 31; ++i)
+        mesh.vertices.emplace_back(float(i % 32) * 1e-4f, float(i / 32 % 32) * 1e-4f, 0.0005f + float(i / 1024) * 1e-4f);
+    for (int i = 0; i + 40 < 32 * 32 * 31; ++i)
+        mesh.indices.emplace_back(base + i, base + i + 40, 1);
+    const size_t points = mesh.vertices.size();
+    REQUIRE(points * points > MeshLooks::MaxWork);
+    Work work{ MeshLooks::MaxWork, MeshLooks::TooMuch };
+    CHECK_THROWS_WITH(same_mesh(mesh, mesh, Vec3d::Zero(), Policy().mesh_tolerance, &work), Catch::Equals("the parts with the name of a link are too many, too large or too dense to compare"));
+}
+
+TEST_CASE("A mesh without triangles is not compared", "[onslicer][links][same-name]")
+{
+    const Folder  folder;
+    FixtureObject object{ "o", {}, { place({ 50, 50, 5 }) } };
+    for (int i = 0; i < 21; ++i)
+        object.parts.push_back({ File, notched(i) });
+    const std::string                  path    = make_project(folder, "p.3mf", { object });
+    std::map<std::string, std::string> entries = contents(path);
+    std::string                       &model   = entries.at("3D/Objects/object_1.model");
+    const size_t                       begin   = model.find("<triangles>") + 11, end = model.find("</triangles>");
+    REQUIRE(begin < end);
+    REQUIRE(end != std::string::npos);
+    model.erase(begin, end - begin);
+    write_zip(path, entries);
+    const Project            project(path);
+    const std::vector<Part> &parts = project.objects().at(0).parts;
+    REQUIRE(parts.size() == 21);
+    size_t empty = 0;
+    while (empty < parts.size() && !project.mesh(parts[empty].mesh).triangles.empty())
+        ++empty;
+    REQUIRE(empty < parts.size());
+    REQUIRE(!project.mesh(parts[empty].mesh).vertices.empty());
+    SourceMesh file;
+    file.its = notched(0);
+    file.its.indices.clear();
+    MeshLooks looks(project, Policy().mesh_tolerance);
+    for (size_t i = 0; i < parts.size(); ++i) {
+        CHECK_FALSE(looks.is_in_file(parts[i].mesh, file));
+        if (i != empty)
+            CHECK_FALSE(looks.is_like_one_of(0, parts[i].mesh, { parts[empty].mesh }));
+    }
+    CHECK(looks.counts().comparisons == 0);
+    CHECK(looks.counts().work == 20); // one for each pair
+}
+
+TEST_CASE("Each mesh adds enough to the limit for the comparisons that it needs", "[onslicer][links][same-name]")
+{
+    // Flat sheets of 14400 points with a bump. It is at another place in each, near the end of the list, so that nearly all points are
+    // found and each part is compared with its file from two places, and with another part.
+    const auto sheet = [](int bump) {
+        const int            points = 120;
+        indexed_triangle_set out;
+        for (int i = 0; i < points * points; ++i)
+            out.vertices.emplace_back(float(i / points) + 0.002f, float(i % points) + 0.002f, i == points * points - 1 - bump ? 0.502f : 0.002f);
+        for (int i = 0; i + 1 < points; ++i)
+            for (int k = 0; k + 1 < points; ++k) {
+                const int a = i * points + k;
+                out.indices.emplace_back(a, a + points, a + points + 1);
+                out.indices.emplace_back(a, a + points + 1, a + 1);
+            }
+        return out;
+    };
+    const Folder  folder;
+    FixtureObject object{ "o", {}, { place({ 100, 100, 5 }) } };
+    const int     others = 6;
+    for (int i = 0; i <= others; ++i)
+        object.parts.push_back({ File, sheet(5 + i) });
+    const Project            project(make_project(folder, "p.3mf", { object }));
+    const std::vector<Part> &parts = project.objects().at(0).parts;
+    SourceMesh               file, own;
+    file.its = sheet(20);
+    MeshLooks looks(project, Policy().mesh_tolerance, 0);
+    for (int i = 1; i <= others; ++i) {
+        CHECK_FALSE(looks.is_in_file(parts[size_t(i)].mesh, file));
+        CHECK_FALSE(looks.is_like_one_of(0, parts[size_t(i)].mesh, { parts[0].mesh }));
+    }
+    CHECK(looks.counts().comparisons == size_t(2 * others));
+    // And one part with its own file.
+    own.its = to_its(project.mesh(parts[1].mesh));
+    MeshLooks one(project, Policy().mesh_tolerance, 0);
+    CHECK(one.is_in_file(parts[1].mesh, own));
 }
 
 TEST_CASE("An update looks once at a mesh that many parts with the name of a link share", "[onslicer][links][same-name]")

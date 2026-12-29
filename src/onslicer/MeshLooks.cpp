@@ -31,8 +31,12 @@ MeshLooks::Look MeshLooks::look_at(const indexed_triangle_set &its)
     }
     if (out.real > 0)
         out.real_size = box.size();
-    if (!its.vertices.empty())
-        out.size = box_of(its).size();
+    out.triangles = its.indices.size();
+    if (!its.vertices.empty()) {
+        const BoundingBoxf3 all = box_of(its);
+        out.size                = all.size();
+        out.center              = all.center();
+    }
     return out;
 }
 
@@ -52,12 +56,12 @@ Vec3d MeshLooks::size_of(const MeshKey &mesh) { return look_of(mesh).size; }
 Vec3d MeshLooks::size_of(const SourceMesh &file) { return look_of(file).size; }
 
 // same_mesh() needs a vertex of b within the tolerance of each vertex of a. The real triangles of b are then those of a, and a
-// real triangle of a can only be lost when its corners come to one place in b.
+// real triangle of a can only be lost when its corners come to one place in b. Without any triangle nothing is the same.
 bool MeshLooks::can_be_same(const Look &a, const Look &b) const
 {
     const double play   = 2. * m_tolerance + 1e-6;
     const auto   within = [play](const Vec3d &small, const Vec3d &large) { return (small - large).maxCoeff() <= play; };
-    return b.real <= a.real && within(a.size, b.size) && within(b.real_size, a.size);
+    return a.triangles > 0 && b.triangles > 0 && b.real <= a.real && within(a.size, b.size) && within(b.real_size, a.size);
 }
 
 bool MeshLooks::is_in_file(const MeshKey &mesh, const SourceMesh &file)
@@ -90,10 +94,11 @@ bool MeshLooks::is_same_shape(const SourceMesh &a, const SourceMesh &b)
     const auto known = m_same_shape.find({ &a, &b });
     if (known != m_same_shape.end())
         return known->second;
-    bool out = can_be_same(look_of(a), look_of(b));
+    const Look &of_a = look_of(a), &of_b = look_of(b);
+    bool        out  = can_be_same(of_a, of_b);
     if (out) {
         ++m_comparisons;
-        out = same_mesh(a.its, b.its, box_of(b.its).center() - box_of(a.its).center(), m_tolerance, &m_work);
+        out = same_mesh(a.its, b.its, of_b.center - of_a.center, m_tolerance, &m_work);
     }
     m_same_shape.emplace(std::pair(&a, &b), out);
     return out;
@@ -106,13 +111,22 @@ bool MeshLooks::is_like_one_of(int link, const MeshKey &mesh, const std::set<Mes
     const auto known = m_like_others.find({ link, mesh });
     if (known != m_like_others.end())
         return known->second;
-    bool out = false;
+    // To find a look by the name of its entry takes longer than to compare two of them.
+    const Look                &look = look_of(mesh);
+    std::vector<const Look *> &looks = m_looks_of_others[link];
+    looks.resize(others.size());
+    bool   out = false;
+    size_t at  = 0;
     for (const MeshKey &other : others) {
-        if (!can_be_same(look_of(mesh), look_of(other)))
+        const Look *&other_look = looks[at++];
+        if (!other_look)
+            other_look = &look_of(other);
+        m_work.add(1);
+        if (!can_be_same(look, *other_look))
             continue;
         ++m_comparisons;
         const indexed_triangle_set &a = read(mesh), &b = read(other);
-        if ((out = same_mesh(a, b, box_of(b).center() - box_of(a).center(), m_tolerance, &m_work)))
+        if ((out = same_mesh(a, b, other_look->center - look.center, m_tolerance, &m_work)))
             break;
     }
     m_like_others.emplace(std::pair(link, mesh), out);

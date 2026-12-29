@@ -9,10 +9,13 @@
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/filesystem/operations.hpp>
 #include <boost/filesystem/path.hpp>
+#include <cmath>
 #include <cstdio>
-#include <map>
+#include <cstring>
+#include <limits>
 #include <numeric>
 #include <random>
+#include <tuple>
 #include <unordered_map>
 
 using namespace Slic3r;
@@ -125,55 +128,6 @@ bool same(const Fingerprint &a, const Fingerprint &b, double tolerance)
 
 namespace {
 
-// Finds the nearest vertex to a place, within a tolerance. Of several that are equally near the first one in the list: the order
-// inside the table is not the same with every standard library.
-class VertexGrid
-{
-public:
-    VertexGrid(const std::vector<stl_vertex> &points, double tolerance, Work *work = nullptr) : m_points(points), m_tolerance(tolerance), m_cell(std::max(4. * tolerance, 1e-6)), m_work(work)
-    {
-        m_grid.reserve(points.size());
-        for (size_t i = 0; i < points.size(); ++i)
-            m_grid.emplace(key(points[i].cast<double>()), int(i));
-    }
-    int find(const Vec3d &p) const
-    {
-        int    best = -1;
-        double limit = m_tolerance;
-        // The cell is four tolerances wide, so the match is in the cell of one of these corners.
-        std::array<Key, 8> seen;
-        size_t             count = 0;
-        for (int corner = 0; corner < 8; ++corner) {
-            const Key k = key(p + m_tolerance * Vec3d(corner & 1 ? 1 : -1, corner & 2 ? 1 : -1, corner & 4 ? 1 : -1));
-            if (std::find(seen.begin(), seen.begin() + count, k) != seen.begin() + count)
-                continue;
-            seen[count++] = k;
-            for (auto [it, end] = m_grid.equal_range(k); it != end; ++it) {
-                if (m_work)
-                    m_work->add(1);
-                if (const double d = (m_points[size_t(it->second)].cast<double>() - p).cwiseAbs().maxCoeff(); d < limit || (d == limit && (best < 0 || it->second < best))) {
-                    best  = it->second;
-                    limit = d;
-                }
-            }
-        }
-        return best;
-    }
-
-private:
-    using Key = std::array<long long, 3>;
-    struct Hash
-    {
-        size_t operator()(const Key &k) const { return size_t(k[0]) * 73856093u ^ size_t(k[1]) * 19349663u ^ size_t(k[2]) * 83492791u; }
-    };
-    Key key(const Vec3d &p) const { return { std::llround(std::floor(p.x() / m_cell)), std::llround(std::floor(p.y() / m_cell)), std::llround(std::floor(p.z() / m_cell)) }; }
-
-    const std::vector<stl_vertex>          &m_points;
-    double                                  m_tolerance, m_cell;
-    Work                                   *m_work;
-    std::unordered_multimap<Key, int, Hash> m_grid;
-};
-
 // Random points on the surface, the same ones in every run and on every system. So no distributions of the standard library,
 // which differ. The engine is the same everywhere.
 template<class Use> void sample_surface(const indexed_triangle_set &its, size_t count, Use use)
@@ -204,25 +158,92 @@ std::array<int, 3> sorted_by_first(int a, int b, int c)
 
 } // namespace
 
+// 16 up to 65535, and one more each time that the number doubles.
+static size_t steps_to_find(size_t count)
+{
+    size_t bits = 0;
+    for (; count > 0; count /= 2)
+        ++bits;
+    return std::max<size_t>(bits, 16);
+}
+
+size_t steps_to_sort(size_t count) { return count * steps_to_find(count) / 16; }
+
+VertexGrid::VertexGrid(const std::vector<stl_vertex> &points, double tolerance, Work *work)
+    : m_points(points), m_tolerance(tolerance), m_cell(std::max(4. * tolerance, 1e-6)), m_work(work), m_first(points.size())
+{
+    m_sorted.reserve(points.size());
+    for (size_t i = 0; i < points.size(); ++i) {
+        // Without a number for the cell find() does not come here. The bits have an order also when the coordinates have none.
+        constexpr double Nowhere = std::numeric_limits<double>::infinity();
+        Entry            entry{ { Nowhere, Nowhere, Nowhere }, {}, int(i) };
+        for (int axis = 0; axis < 3; ++axis) {
+            const float at = points[i][axis] == 0.f ? 0.f : points[i][axis]; // -0 is the same place
+            std::memcpy(&entry.place[size_t(axis)], &at, sizeof(at));
+        }
+        if (const Vec3d p = points[i].cast<double>(); is_finite(p))
+            entry.cell = { cell(p.x()), cell(p.y()), cell(p.z()) };
+        m_sorted.push_back(entry);
+    }
+    std::sort(m_sorted.begin(), m_sorted.end(), [](const Entry &l, const Entry &r) { return std::tie(l.cell, l.place, l.index) < std::tie(r.cell, r.place, r.index); });
+    // One of each place stays.
+    size_t kept = 0;
+    for (size_t i = 0; i < m_sorted.size(); ++i) {
+        const Entry entry = m_sorted[i];
+        if (kept == 0 || m_sorted[kept - 1].place != entry.place)
+            m_sorted[kept++] = entry;
+        m_first[size_t(entry.index)] = m_sorted[kept - 1].index;
+    }
+    m_sorted.resize(kept);
+    m_search = (steps_to_find(kept) + 15) / 16;
+}
+
+bool VertexGrid::is_finite(const Vec3d &p) { return std::isfinite(p.x()) && std::isfinite(p.y()) && std::isfinite(p.z()); }
+
+double VertexGrid::cell(double at) const { return std::floor(at / m_cell); }
+
+int VertexGrid::find(const Vec3d &p) const
+{
+    if (!is_finite(p))
+        return -1;
+    int    best  = -1;
+    double limit = m_tolerance;
+    // A cell is four tolerances wide, so in each direction there are one or two to look at. Two above each other in z are next to
+    // each other in the list.
+    const Cell low{ cell(p.x() - m_tolerance), cell(p.y() - m_tolerance), cell(p.z() - m_tolerance) }, high{ cell(p.x() + m_tolerance), cell(p.y() + m_tolerance), cell(p.z() + m_tolerance) };
+    for (int column = 0; column < 4; ++column) {
+        const bool next_x = column & 1, next_y = column & 2;
+        if ((next_x && high[0] == low[0]) || (next_y && high[1] == low[1]))
+            continue;
+        const double x = next_x ? high[0] : low[0], y = next_y ? high[1] : low[1];
+        const Cell   first{ x, y, low[2] }, last{ x, y, high[2] };
+        if (m_work)
+            m_work->add(m_search);
+        for (auto it = std::lower_bound(m_sorted.begin(), m_sorted.end(), first, [](const Entry &entry, const Cell &at) { return entry.cell < at; }); it != m_sorted.end() && it->cell <= last; ++it) {
+            if (m_work)
+                m_work->add(1);
+            const double d = (m_points[size_t(it->index)].cast<double>() - p).cwiseAbs().maxCoeff();
+            if (d < limit || (d == limit && (best < 0 || it->index < best))) {
+                best  = it->index;
+                limit = d;
+            }
+        }
+    }
+    return best;
+}
+
 bool same_mesh(const indexed_triangle_set &a, const indexed_triangle_set &b, const Vec3d &shift, double tolerance, Work *work)
 {
+    if (work)
+        // Also a small one takes a while. The points of b and all triangles are put in order.
+        work->add(1000 + a.vertices.size() + steps_to_sort(b.vertices.size()) + steps_to_sort(a.indices.size()) + steps_to_sort(b.indices.size()));
     if (a.indices.empty() || b.indices.empty())
         return false;
-    if (work)
-        work->add(1000 + a.vertices.size() + a.indices.size() + b.vertices.size() + b.indices.size()); // also a small one takes a while
     // One vertex of b stands for all that are at the same place.
-    std::map<std::array<float, 3>, int> places;
-    std::vector<stl_vertex>             unique;
-    std::vector<int>                    of_b(b.vertices.size());
-    for (size_t i = 0; i < b.vertices.size(); ++i) {
-        const stl_vertex &v            = b.vertices[i];
-        const auto [it, inserted]      = places.emplace(std::array<float, 3>{ v.x(), v.y(), v.z() }, int(unique.size()));
-        if (inserted)
-            unique.push_back(v);
-        of_b[i] = it->second;
-    }
-    const VertexGrid  grid(unique, tolerance, work);
-    std::vector<int>  of_a(a.vertices.size());
+    const VertexGrid grid(b.vertices, tolerance, work);
+    std::vector<int> of_a(a.vertices.size()), of_b(b.vertices.size());
+    for (size_t i = 0; i < b.vertices.size(); ++i)
+        of_b[i] = grid.first_at(i);
     for (size_t i = 0; i < a.vertices.size(); ++i)
         if ((of_a[i] = grid.find(a.vertices[i].cast<double>() + shift)) < 0)
             return false;

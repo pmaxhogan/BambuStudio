@@ -3,6 +3,8 @@
 
 #include "Project.hpp"
 
+#include <array>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
@@ -40,7 +42,8 @@ struct Fingerprint
 Fingerprint fingerprint(const indexed_triangle_set &its);
 bool        same(const Fingerprint &a, const Fingerprint &b, double tolerance = 1e-3);
 
-// How much there was to look at: vertices, triangles, and pairs of points that are near each other. Throws `text` above the limit.
+// How much there was to look at: vertices, triangles, and pairs of points that are near each other. A sort or a search among very
+// many counts for more, see steps_to_sort(). Throws `text` above the limit.
 struct Work
 {
     size_t      limit = 0;
@@ -51,6 +54,41 @@ struct Work
         if ((done += more) > limit)
             throw Error(text);
     }
+};
+
+// What it counts to put this many in order: each one once for 16 comparisons, and at least once. So it is more than their number
+// from 65536 on.
+size_t steps_to_sort(size_t count);
+
+// Finds the nearest point to a place, within a tolerance in each direction. Of several that are equally near the first one in
+// the list. All points can be in one cell, so the cells are a sorted list and no hash table. A point with a coordinate that is
+// no number, or infinite, is near nothing.
+class VertexGrid
+{
+public:
+    // The points have to stay as long as this. The caller counts the work to put them in order, see steps_to_sort(). find()
+    // counts its searches and each point that it looks at: many can be near each other.
+    VertexGrid(const std::vector<stl_vertex> &points, double tolerance, Work *work = nullptr);
+    int find(const Slic3r::Vec3d &p) const;               // -1 for none
+    int first_at(size_t i) const { return m_first[i]; } // the first one in the list at the place of this one
+
+private:
+    using Cell = std::array<double, 3>; // whole numbers, which can be too large for an integer
+    struct Entry
+    {
+        Cell                         cell;
+        std::array<std::uint32_t, 3> place; // the bits of the coordinates
+        int                          index;
+    };
+    static bool is_finite(const Slic3r::Vec3d &p);
+    double      cell(double at) const;
+
+    const std::vector<stl_vertex> &m_points;
+    double                         m_tolerance, m_cell;
+    Work                          *m_work;
+    size_t                         m_search = 1; // what one search in the list counts
+    std::vector<Entry>             m_sorted;     // one for each place
+    std::vector<int>               m_first;
 };
 
 // b = a + shift, triangle by triangle, in any order. Vertices at the same place count as one.

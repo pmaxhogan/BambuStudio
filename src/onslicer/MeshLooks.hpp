@@ -6,6 +6,7 @@
 
 #include <map>
 #include <set>
+#include <vector>
 
 namespace Onslicer {
 
@@ -16,10 +17,11 @@ namespace Onslicer {
 class MeshLooks
 {
 public:
-    // 1000 for each comparison, and the vertices, triangles and pairs of near points in it, see same_mesh().
-    // Each mesh adds to the limit, enough for a comparison with its file and one with another part.
-    static constexpr size_t MaxWork = 1000000000, WorkForEachRow = 4;
-    static constexpr const char *TooMuch = "the parts with the name of a link are too many or too large to compare";
+    // 1000 for each comparison, and the vertices, triangles and pairs of near points in it, see same_mesh() and steps_to_sort().
+    // 1 for each pair of meshes that cannot be the same. Each mesh adds to the limit, enough for a comparison with its file, which
+    // are two when the first guess where it is there is wrong, and one with another part.
+    static constexpr size_t MaxWork = 1000000000, WorkForEachRow = 12;
+    static constexpr const char *TooMuch = "the parts with the name of a link are too many, too large or too dense to compare";
 
     // The project has to stay as long as this, and so do the mesh files. Throws above the limit.
     MeshLooks(const Project &project, double tolerance, size_t max_work = MaxWork) : m_project(project), m_tolerance(tolerance), m_work{ max_work, TooMuch } {}
@@ -49,7 +51,8 @@ private:
     struct Look
     {
         Slic3r::Vec3d size = Slic3r::Vec3d::Zero(), real_size = Slic3r::Vec3d::Zero(); // of all vertices, and of those that real triangles use
-        size_t        real = 0;
+        Slic3r::Vec3d center = Slic3r::Vec3d::Zero();                                  // of the box of all vertices
+        size_t        triangles = 0, real = 0;
     };
     Look        look_at(const indexed_triangle_set &its); // once for each mesh
     const Look &look_of(const SourceMesh &file);
@@ -67,6 +70,7 @@ private:
     std::map<MeshKey, indexed_triangle_set>                m_meshes; // not more than the archive has
     std::map<MeshKey, Look>                                m_looks;
     std::map<const SourceMesh *, Look>                     m_file_looks;
+    std::map<int, std::vector<const Look *>>               m_looks_of_others; // by link, in the order of the others; null until needed
 };
 
 } // namespace Onslicer

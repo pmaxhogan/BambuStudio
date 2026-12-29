@@ -9,6 +9,8 @@
 #include "onslicer/Xml.hpp"
 
 #include <chrono>
+#include <limits>
+#include <random>
 
 using namespace Fixtures;
 
@@ -107,6 +109,169 @@ TEST_CASE("Comparing meshes", "[onslicer][geometry]")
     const auto found = displacements(a, bracket(60, 10, { 4.123f, 5, 7 }), {}, 1e-3);
     REQUIRE_FALSE(found.empty());
     CHECK(found.front().by.x() == Approx(1.123).margin(1e-4));
+}
+
+TEST_CASE("The nearest point is found, and the first one of several that are equally near", "[onslicer][geometry]")
+{
+    // All numbers are multiples of a power of two, so nothing is rounded and many points are on the border of a cell.
+    const double tolerance = GENERATE(1. / 1024., 1. / 64.);
+    std::mt19937 random(7);
+    const auto   place = [&random](int steps, double step) { // from -steps to steps
+        Vec3d out;
+        for (int axis = 0; axis < 3; ++axis)
+            out[axis] = (double(random() % unsigned(2 * steps + 1)) - steps) * step;
+        return out;
+    };
+    std::vector<stl_vertex> points;
+    for (int i = 0; i < 1000; ++i)
+        points.push_back(place(10, tolerance / 2.).cast<float>());
+    const VertexGrid grid(points, tolerance);
+    int              none = 0, at_the_limit = 0, several = 0, equal = 0;
+    for (int i = 0; i < 2000; ++i) {
+        const Vec3d         p        = place(24, tolerance / 4.);
+        const auto          distance = [&](size_t k) { return (points[k].cast<double>() - p).cwiseAbs().maxCoeff(); };
+        std::vector<size_t> nearest;
+        for (size_t k = 0; k < points.size(); ++k)
+            if (const double d = distance(k); d <= tolerance) {
+                if (!nearest.empty() && d < distance(nearest.front()))
+                    nearest.clear();
+                if (nearest.empty() || d == distance(nearest.front()))
+                    nearest.push_back(k);
+            }
+        REQUIRE(grid.find(p) == (nearest.empty() ? -1 : int(nearest.front())));
+        none += nearest.empty();
+        at_the_limit += !nearest.empty() && distance(nearest.front()) == tolerance;
+        several += nearest.size() > 1;
+        equal += nearest.size() > 1 && points[nearest[0]] == points[nearest[1]];
+    }
+    for (size_t i = 0; i < points.size(); ++i)
+        REQUIRE(grid.first_at(i) == int(std::find(points.begin(), points.end(), points[i]) - points.begin()));
+    // There was some of everything.
+    CHECK(none > 0);
+    CHECK(at_the_limit > 0);
+    CHECK(several > equal);
+    CHECK(equal > 0);
+}
+
+TEST_CASE("Points that are no numbers or very far away have a place in the list", "[onslicer][geometry]")
+{
+    const float Nan = std::numeric_limits<float>::quiet_NaN(), Infinite = std::numeric_limits<float>::infinity(), Far = std::numeric_limits<float>::max();
+    std::vector<stl_vertex> points{ { Nan, 0.f, 0.f }, { 0.f, 0.f, 0.f }, { Far, Far, Far }, { 0.f, Infinite, 0.f }, { -Far, 1e30f, 0.f }, { -0.f, 0.f, -0.f }, { 1.f, Nan, Nan }, { Far, Far, Far }, { Nan, 0.f, 0.f } };
+    const std::vector<int>  first{ 0, 1, 2, 3, 4, 1, 6, 2, 0 };
+    if (GENERATE(false, true))
+        for (int i = 0; i < 100; ++i) // others among them
+            points.emplace_back(float(i % 7), i % 3 == 0 ? Nan : float(i), i % 5 == 0 ? -Infinite : 2.f);
+    const VertexGrid grid(points, 0.001);
+    for (size_t i = 0; i < first.size(); ++i) {
+        INFO("point " << i);
+        CHECK(grid.first_at(i) == first[i]);
+        const bool is_number = i != 0 && i != 3 && i != 6 && i != 8;
+        CHECK(grid.find(points[i].cast<double>()) == (is_number ? first[i] : -1));
+    }
+    CHECK(grid.find(Vec3d(0.0005, -0.0005, 0.)) == 1);
+    CHECK(grid.find(Vec3d(1e300, 0., 0.)) == -1);
+
+    // Such a mesh is not the same as any, also not as itself.
+    indexed_triangle_set mesh = bracket();
+    CHECK(same_mesh(mesh, mesh, Vec3d::Zero(), 0.001));
+    mesh.vertices.front().x() = GENERATE_COPY(Nan, Infinite);
+    CHECK_FALSE(same_mesh(mesh, mesh, Vec3d::Zero(), 0.001));
+}
+
+TEST_CASE("Of two points that are equally near the first one in the list stands for a corner", "[onslicer][geometry]")
+{
+    // The numbers are powers of two, so nothing is rounded. The corner of a is in the middle between the one of b and a point that no
+    // triangle of b uses.
+    const double               tolerance = 1. / 1024.;
+    const float                half      = 1.f / 2048.f;
+    const indexed_triangle_set a         = bracket();
+    const stl_vertex           corner    = a.vertices.front(), by(half, 0.f, 0.f); // whole numbers
+    indexed_triangle_set last = a;
+    last.vertices.front() = corner + by;
+    last.vertices.push_back(corner - by);
+    CHECK(same_mesh(a, last, Vec3d::Zero(), tolerance));
+    indexed_triangle_set first = a; // the same points in another order
+    first.vertices.front() = corner + by;
+    first.vertices.insert(first.vertices.begin(), corner - by);
+    for (stl_triangle_vertex_indices &t : first.indices)
+        t += stl_triangle_vertex_indices(1, 1, 1);
+    CHECK_FALSE(same_mesh(a, first, Vec3d::Zero(), tolerance));
+    // Several vertices of b at one place are one, in each order.
+    indexed_triangle_set twice = a;
+    twice.vertices.insert(twice.vertices.end(), a.vertices.begin(), a.vertices.end());
+    const int count = int(twice.vertices.size());
+    for (size_t i = 0; i < twice.indices.size(); i += 2)
+        for (int k = 0; k < 3; ++k)
+            twice.indices[i][k] += count / 2;
+    for (int order = 0; order < 2; ++order) {
+        if (order == 1) {
+            std::reverse(twice.vertices.begin(), twice.vertices.end());
+            for (stl_triangle_vertex_indices &t : twice.indices)
+                t = stl_triangle_vertex_indices(count - 1, count - 1, count - 1) - t;
+        }
+        CHECK(same_mesh(a, twice, Vec3d::Zero(), tolerance));
+        CHECK(same_mesh(twice, a, Vec3d::Zero(), tolerance));
+    }
+}
+
+TEST_CASE("Points that are close together take no longer to put in order than others", "[onslicer][geometry]")
+{
+    // 30000 different points, all in one cell of 0.004 mm or 1 mm apart.
+    const auto points = [](double step) {
+        std::vector<stl_vertex> out;
+        for (int i = 0; i < 30000; ++i)
+            out.emplace_back(float(i % 32 * step), float(i / 32 % 32 * step), float(i / 1024 * step));
+        return out;
+    };
+    const double tolerance = 0.001;
+    const auto   seconds   = [tolerance](const std::vector<stl_vertex> &all) { // the best of three, as another program can come between
+        double best = 1e9;
+        for (int run = 0; run < 3; ++run) {
+            const auto       began = std::chrono::steady_clock::now();
+            const VertexGrid grid(all, tolerance);
+            best = std::min(best, std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count());
+            CHECK(grid.find(all.front().cast<double>()) == 0);
+        }
+        return best;
+    };
+    const double close = seconds(points(0.0001)), apart = seconds(points(1.));
+    INFO(close << " s and " << apart << " s");
+    CHECK(close < std::max(20. * apart, 0.2));
+}
+
+TEST_CASE("Large meshes count for more than their points and triangles", "[onslicer][geometry]")
+{
+    const auto sheet = [](int points) { // 1 mm apart and in the middle of its cell, so there is one cell to look at with one point
+        indexed_triangle_set out;
+        for (int i = 0; i < points * points; ++i)
+            out.vertices.emplace_back(float(i / points) + 0.002f, float(i % points) + 0.002f, 0.002f);
+        for (int i = 0; i + 1 < points; ++i)
+            for (int k = 0; k + 1 < points; ++k) {
+                const int a = i * points + k;
+                out.indices.emplace_back(a, a + points, a + points + 1);
+                out.indices.emplace_back(a, a + points + 1, a + 1);
+            }
+        return out;
+    };
+    const indexed_triangle_set small = sheet(30), large = sheet(300);
+    REQUIRE(large.vertices.size() == 90000);  // 17 bits
+    REQUIRE(large.indices.size() == 178802); // 18 bits
+    CHECK(steps_to_sort(65535) == 65535);
+    CHECK(steps_to_sort(65536) == 65536 / 16 * 17);
+    const size_t rows = 1000 + 2 * large.vertices.size() + 2 * large.indices.size();
+    Work                       some{ size_t(-1), "" }, more{ size_t(-1), "" };
+    CHECK(same_mesh(small, small, Vec3d::Zero(), 0.001, &some));
+    CHECK(some.done == 1000 + 4 * small.vertices.size() + 2 * small.indices.size()); // a search and a point for each vertex
+    CHECK(same_mesh(large, large, Vec3d::Zero(), 0.001, &more));
+    CHECK(more.done == 1000 + 90000 + 90000 * 17 / 16 + 2 * (178802 * 18 / 16) + 90000 * (2 + 1));
+    // Nothing is put in order above the limit, also when the first point is not there.
+    Work less{ rows, "too much" };
+    CHECK_THROWS_WITH(same_mesh(large, large, Vec3d(0., 0., 50.), 0.001, &less), Catch::Equals("too much"));
+    // Also a mesh without triangles has to be looked at.
+    indexed_triangle_set points = small;
+    points.indices.clear();
+    Work none{ 1000, "too much" };
+    CHECK_THROWS_WITH(same_mesh(points, small, Vec3d::Zero(), 0.001, &none), Catch::Equals("too much"));
 }
 
 TEST_CASE("Every reason of the cuts has a level", "[onslicer][policy]")
