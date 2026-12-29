@@ -442,6 +442,45 @@ TEST_CASE("A copy of a split part moves on the plate as the part did", "[recut][
         CHECK((a[i] - b[i]).norm() < 1e-3);
 }
 
+TEST_CASE("Each piece moves by what its body moved since the version that it shows", "[recut][plan][split][copies][versions]")
+{
+    // The second body moves with each version. Its part has the second one, and a copy from before that is put back.
+    const auto   pair   = [](double by) { return together(plate(60.), box({ 80. + 5. * by, 3., 0. }, { 92. + 5. * by, 17., 35. })); };
+    Project      project;
+    ModelObject *object = project.import("part", { pair(0.) });
+    REQUIRE(project.split(object).size() == 2);
+    std::vector<ModelObject *> made = project.split_to_objects(object);
+    REQUIRE(made.size() == 2);
+    ModelObject *body  = made[made[0]->volumes[0]->mesh().bounding_box().size().x() < 30. ? 0 : 1];
+    Model        keep;
+    ModelObject *early = keep.add_object(*body);
+    copied(*body->volumes[0], *early->volumes[0]);
+    const CR::Match piece = CR::piece_of(project.recipe.journal, *body->volumes[0]);
+    REQUIRE(piece.found());
+    // As a project keeps it. That tells later which version the copy shows.
+    const auto states = [&] { return project.recipe.journal.ops[size_t(piece.op)].outputs[size_t(piece.output)].gens; };
+    early->volumes[0]->source.mesh_offset = states().front().c;
+    const auto reload = [&](double by) {
+        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", pair(by) } });
+        INFO(CR::report(plan, project.recipe));
+        for (const CR::Finding &f : plan.findings)
+            UNSCOPED_INFO(CR::to_string(f.reason));
+        REQUIRE(CR::apply_refresh(project.model, project.recipe, plan).ok);
+        return plan.pieces.size();
+    };
+    reload(1.);
+    ModelObject *copy  = project.model.add_object(*early);
+    const auto   place = [](const ModelObject &o) { return Vec3d(o.instances.front()->get_matrix() * o.volumes[0]->get_matrix() * o.volumes[0]->mesh().bounding_box().center()); };
+    const Vec3d  was = place(*body), old = place(*copy);
+    REQUIRE(CR::piece_of(project.recipe.journal, *body->volumes[0]).generation == 1);
+    REQUIRE(CR::piece_of(project.recipe.journal, *copy->volumes[0]).generation == 0);
+    CHECK(reload(2.) == 3);
+    CHECK(volume_of(*copy) == Approx(volume_of(*body)));
+    // An object of its own stays on the plate where the user put it, and only grows.
+    CHECK(place(*body).x() == Approx(was.x()));
+    CHECK(place(*copy).x() == Approx(old.x()));
+}
+
 TEST_CASE("Copies that nobody noted are named also when no piece is left", "[recut][links][copies]")
 {
     Parts        p({ "1" }, false);

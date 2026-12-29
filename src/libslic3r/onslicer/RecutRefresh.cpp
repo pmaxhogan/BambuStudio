@@ -546,15 +546,19 @@ void Planner::plan_pieces(const SolidPlan &solid)
                 output          = in.output;
             }
 
+    // plan_splits() has looked at the oldest version that a piece shows.
+    const int                                     base      = current_version(solid.solid);
+    const std::map<OutputId, Vec3d>               from_base = body_moved;
     std::set<OutputId>                            seen;
-    std::map<std::pair<OutputId, int>, PiecePlan> computed; // copies of a piece share the mesh. Older ones by their version
+    std::map<std::pair<OutputId, int>, PiecePlan> computed; // copies of a piece share the mesh. By the version that they show
 
     for (const Live &l : live) {
         if (l.match.op < 0 || root_solid(journal, l.match.op, l.match.output) != solid.solid)
             continue;
         const OutputId id { l.match.op, l.match.output };
         seen.insert(id);
-        const int older = solid.catch_up && l.match.found() ? journal.ops[id.first].outputs[id.second].gens[l.match.generation].version : newest;
+        // The version that it shows. Another piece can show another one, and how far its body moved goes by that.
+        const int older = l.match.found() ? journal.ops[id.first].outputs[id.second].gens[l.match.generation].version : newest;
         if (solid.catch_up && older == newest)
             continue; // as when nothing changed
 
@@ -609,8 +613,10 @@ void Planner::plan_pieces(const SolidPlan &solid)
 
         auto it = computed.find({ id, older });
         if (it == computed.end()) {
-            if (Pieces *old = solid.catch_up ? old_pieces(older) : nullptr)
+            if (Pieces *old = solid.catch_up || older != base ? old_pieces(older) : nullptr)
                 move_bodies(solid, older, *old, now);
+            else if (!solid.catch_up)
+                body_moved = from_base;
             PiecePlan  p;
             const View view = derive_view(journal, id.first, id.second);
             p.solid         = solid.solid;
