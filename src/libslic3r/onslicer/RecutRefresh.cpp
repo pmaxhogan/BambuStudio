@@ -58,6 +58,24 @@ struct Planner
     std::vector<Live>  live;
     std::vector<Alike> alike {};
     std::vector<int>   entry_of {};                              // by solid: its entry, or -1. Empty: everything belongs together
+    WorkCount          work { plan.work, options };
+
+    // Refuses the solid when that takes more than the options allow, and leaves none of its pieces in the plan.
+    template<typename Step> void within_limits_of_work(int solid, Step &&step)
+    {
+        try {
+            step();
+        } catch (const TooMuchWork &) {
+            const auto of_solid = [&](const auto &p) { return root_solid(recipe.journal, p.op, p.output) == solid; };
+            for (const PiecePlan &p : plan.pieces)
+                if (of_solid(p))
+                    work.let_go(double(p.mesh.indices.size()));
+            plan.pieces.erase(std::remove_if(plan.pieces.begin(), plan.pieces.end(), of_solid), plan.pieces.end());
+            plan.splits.erase(std::remove_if(plan.splits.begin(), plan.splits.end(), of_solid), plan.splits.end());
+            connector_fit.clear();
+            find(Reason::TooLarge, solid);
+        }
+    }
 
     void find(Reason reason, int solid, int op = -1, int output = -1, double value = 0., double limit = 0., std::optional<Level> policy = {}, int connector = -1)
     {
@@ -361,7 +379,7 @@ void Planner::plan_file(const std::vector<int> &solids, const indexed_triangle_s
             next.follow   = solid.versions.back().follow;
             next.catch_up = true;
             next.size_old = next.size_new = used_bounding_box(next.mesh).size();
-            plan_pieces(next);
+            within_limits_of_work(i, [&] { plan_pieces(next); });
             plan.solids.push_back(std::move(next));
             continue;
         }
@@ -427,10 +445,11 @@ void Planner::plan_file(const std::vector<int> &solids, const indexed_triangle_s
                               });
             if (same) {
                 find(Reason::Unchanged, i);
-                if (!alike.empty()) {
-                    Pieces now(journal, translated(*stored, -last.follow), at, options.plane_snap);
-                    list_left(i, &now);
-                }
+                if (!alike.empty())
+                    within_limits_of_work(i, [&] {
+                        Pieces now(journal, translated(*stored, -last.follow), at, options.plane_snap, &work);
+                        list_left(i, &now);
+                    });
                 continue;
             }
             if (moved)
@@ -448,7 +467,7 @@ void Planner::plan_file(const std::vector<int> &solids, const indexed_triangle_s
                 next.fit = 0.;
         }
         bodies_found = 0.;
-        plan_pieces(next);
+        within_limits_of_work(i, [&] { plan_pieces(next); });
         // Bodies come and go in a file with several. With some of them in place it is no other part.
         const bool by_body = bodies_found >= 0.3;
         if (by_body)
@@ -507,10 +526,10 @@ void Planner::plan_pieces(const SolidPlan &solid)
         const SolidVersion &v = record.versions[version];
         if (!mesh_of(v))
             return nullptr;
-        return &olds.try_emplace(version, journal, translated(*mesh_of(v), -v.follow), version, options.plane_snap).first->second;
+        return &olds.try_emplace(version, journal, translated(*mesh_of(v), -v.follow), version, options.plane_snap, &work).first->second;
     };
     const int newest = int(record.versions.size()) - 1;
-    Pieces    now(journal, placed, solid.catch_up ? newest : newest + 1, options.plane_snap);
+    Pieces    now(journal, placed, solid.catch_up ? newest : newest + 1, options.plane_snap, &work);
     if (solid.catch_up)
         ;
     else if (Pieces *old = old_pieces(current_version(solid.solid)))
@@ -614,7 +633,7 @@ void Planner::plan_pieces(const SolidPlan &solid)
             }
             if (damaged && (!was || !same_piece(translated(l.v->mesh().its, gen.c), *was, view)))
                 find(Reason::StockCutBroken, solid.solid, p.op, p.output);
-            p.signals = piece_signals(was ? *was : translated(l.v->mesh().its, gen.c), p.mesh, journal.ops[p.op], journal.ops[p.op].outputs[p.output].upper, faces_in_out(view));
+            p.signals = piece_signals(was ? *was : translated(l.v->mesh().its, gen.c), p.mesh, journal.ops[p.op], journal.ops[p.op].outputs[p.output].upper, faces_in_out(view), &work);
             judge(p.signals, solid.solid, p.op, p.output, true);
             it = computed.emplace(std::make_pair(id, older), std::move(p)).first;
 
@@ -624,12 +643,13 @@ void Planner::plan_pieces(const SolidPlan &solid)
                 const OutputId parent { in->op, in->output };
                 const Op &     o = journal.ops[parent.first];
                 if (seen.insert(parent).second && old && o.mode != Mode::Split && old->mesh(parent) && now.mesh(parent))
-                    judge(piece_signals(*old->mesh(parent), *now.mesh(parent), o, o.outputs[parent.second].upper, faces_in_out(derive_view(journal, parent.first, parent.second))), solid.solid, parent.first, parent.second, false);
+                    judge(piece_signals(*old->mesh(parent), *now.mesh(parent), o, o.outputs[parent.second].upper, faces_in_out(derive_view(journal, parent.first, parent.second)), &work), solid.solid, parent.first, parent.second, false);
                 in = &journal.ops[in->op].inputs[journal.ops[in->op].outputs[in->output].input];
             }
         }
         if (it->second.mesh.indices.empty())
             continue; // judge() has refused it
+        work.keep(it->second.mesh.indices.size());
         PiecePlan p   = it->second;
         p.object_id   = model.objects[l.object]->id();
         p.volume_id   = l.v->id();
@@ -708,8 +728,10 @@ void Planner::list_left(int solid, const indexed_triangle_set &given)
     const indexed_triangle_set file    = normalized(given);
     if (content_id(file) != last.id)
         return list_left(solid, nullptr);
-    Pieces now(journal, translated(file, -last.follow), int(journal.solids[solid].versions.size()) - 1, options.plane_snap);
-    list_left(solid, &now);
+    within_limits_of_work(solid, [&] {
+        Pieces now(journal, translated(file, -last.follow), int(journal.solids[solid].versions.size()) - 1, options.plane_snap, &work);
+        list_left(solid, &now);
+    });
 }
 
 // How far the bodies of splits moved from an older version to the newest one, as plan_splits() finds it.
@@ -834,7 +856,7 @@ void Planner::plan_splits(const SolidPlan &solid, int version, Pieces &old, Piec
         std::map<int, std::vector<indexed_triangle_set>> lost_by; // by output
         for (const auto &[since, outputs] : gone_since) {
             const SolidVersion &v = journal.solids[solid.solid].versions[since];
-            Pieces              past(journal, translated(*mesh_of(v), -v.follow), since, options.plane_snap);
+            Pieces              past(journal, translated(*mesh_of(v), -v.follow), since, options.plane_snap, &work);
             for (int o : outputs)
                 for (int i : past.chosen({ s, o }))
                     lost_by[o].push_back(past.shells(s)[size_t(i)]);

@@ -61,6 +61,9 @@ const std::vector<indexed_triangle_set> &Pieces::shells(int split)
     const indexed_triangle_set *      parent = in.op < 0 ? &m_placed : mesh({ in.op, in.output });
     std::vector<indexed_triangle_set> out;
     if (parent) {
+        if (m_work)
+            m_work->split(parent->indices.size());
+        keep(parent->indices.size());
         count_taken_apart();
         indexed_triangle_set in_out = *parent;
         if (const Transform3d t = m_journal.ops[split].I0 * in.X; t.matrix() != Transform3d::Identity().matrix()) {
@@ -151,8 +154,10 @@ const indexed_triangle_set *Pieces::mesh(OutputId id)
                 break;
             }
         if (const indexed_triangle_set *base = from.first < 0 ? &m_placed : mesh(from))
-            out = apply_view(derive_view(m_journal, id.first, id.second, from), *base, m_snap);
+            out = apply_view(derive_view(m_journal, id.first, id.second, from), *base, m_snap, m_work);
     }
+    if (out)
+        keep(out->indices.size());
     const auto &stored = m_meshes[id] = std::move(out);
     return stored ? &*stored : nullptr;
 }

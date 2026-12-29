@@ -131,6 +131,7 @@ std::string describe(const Finding &f, const RefreshPlan &plan)
     case Reason::BodyMissing: return text("Bodies that are no longer in the file: %.0f.", f.value);
     case Reason::BodyNotFound: return "It cannot be told which body of the new file this part is.";
     case Reason::SourceNotClosed: return text("The new part is not closed. Open edges: %.0f.", f.value);
+    case Reason::TooLarge: return "Repeating the cuts and splits of this part would take too much work. A file with fewer triangles may help.";
     case Reason::OldSourceMissing: return "The project lost its copy of the old part, so the change could only be judged by the pieces.";
     case Reason::PieceEdited: return "The piece was changed after the cut. A refresh would lose that change.";
     case Reason::OlderPlace: {

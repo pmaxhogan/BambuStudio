@@ -21,6 +21,7 @@ add_executable(onslicer_recut_tests
     test_bodies.cpp
     test_split.cpp
     test_uncut.cpp
+    test_work_limit.cpp
     test_finer.cpp
     test_corpus.cpp
     test_pairs.cpp

@@ -42,6 +42,7 @@ const char *to_string(Reason reason)
     case Reason::BodyMissing: return "body-missing";
     case Reason::BodyNotFound: return "body-not-found";
     case Reason::SourceNotClosed: return "source-not-closed";
+    case Reason::TooLarge: return "too-large";
     case Reason::OldSourceMissing: return "old-source-missing";
     case Reason::PieceEdited: return "piece-edited";
     case Reason::PieceAmbiguous: return "piece-ambiguous";

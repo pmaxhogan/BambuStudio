@@ -66,6 +66,7 @@ enum class Reason {
     BodyMissing,          // a body of the old solid is gone
     BodyNotFound,         // none of the bodies of the file can be taken for the old solid, or several can
     SourceNotClosed,      // the new solid has open edges
+    TooLarge,             // to repeat its cuts and splits takes more than Options::max_work or max_kept
     OldSourceMissing,     // the recipe lost the old solid; the live pieces are compared instead
     // About one piece
     PieceEdited,          // the live mesh is not the recorded one
@@ -121,6 +122,9 @@ struct Options
     double moved_distance { 0.05 };          // "on" for the two above
     double moved_max_stayed { 0.02 };        // more than this of the faces across the move is where it was: it only grew
     double stayed_distance { 0.01 };         // "where it was" for the above
+    // Of one plan, counted in triangles and not in seconds, so that each computer gives the same answer. See PlanWork.
+    double max_work { 600e6 };
+    double max_kept { 80e6 };
     // Of the faces that look along the move, and of those that look against it, this share has to arrive:
     double moved_min_landed { 0.1 };         // when both ends of the part went the same way
     // When they did not. A part that got thicker on both sides looks like one that moved and got longer at one end, so
@@ -560,6 +564,12 @@ struct LeftPart
     int         solid { -1 };                                   // that it looks like a piece of; one entry for each
     int         op { -1 }, output { -1 };                       // the piece, or -1 when several come into question that will differ
 };
+// What a plan took, in triangles. For a mesh with a million of them, 3 cuts in a row and 6 dowels it is less than a tenth of the limits.
+struct PlanWork
+{
+    double done { 0. };                                         // 1 for each that a plane cut looks at, 1/3 in a section of a piece, 3 in a split
+    double kept { 0. }, most_kept { 0. };                       // in the meshes of the pieces and bodies, at one time
+};
 struct RefreshPlan
 {
     Level                  level { Level::Silent };             // highest level of all findings
@@ -577,6 +587,7 @@ struct RefreshPlan
     std::vector<size_t>    without_piece;                       // indexes of entries of which no piece is in the project
     std::map<int, std::string> files;                           // new names for solids, by the caller: apply_refresh() writes them
     std::string            journal;                             // the journal this was planned with
+    PlanWork               work;
     bool has(Reason reason) const;
     bool can_apply() const { return level < Level::Ask && !pieces.empty(); }
 };

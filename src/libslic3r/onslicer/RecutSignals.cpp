@@ -61,7 +61,7 @@ namespace {
 class Sections
 {
 public:
-    Sections(const indexed_triangle_set &piece, const Transform3d &C) : m_piece(piece) { m_params.trafo = C.inverse(); }
+    Sections(const indexed_triangle_set &piece, const Transform3d &C, WorkCount *work = nullptr) : m_piece(piece), m_work(work) { m_params.trafo = C.inverse(); }
     // Until the next call.
     const ExPolygons &at(double depth)
     {
@@ -70,12 +70,15 @@ public:
             return it->second;
         if (m_kept.size() == 32) // each connector has a size of its own
             m_kept.clear();
+        if (m_work)
+            m_work->section(m_piece.indices.size());
         count_section();
         return m_kept[z] = slice_mesh_ex(m_piece, { z }, m_params).front();
     }
 
 private:
     const indexed_triangle_set &m_piece;
+    WorkCount *                 m_work;
     MeshSlicingParamsEx         m_params;
     std::map<float, ExPolygons> m_kept;
 };
@@ -86,7 +89,7 @@ static ConnectorCheck check_connector(const ConnectorDef &c, const Op &op, bool 
 
 static double unscaled_area(const ExPolygons &p) { return area(p) * SCALING_FACTOR * SCALING_FACTOR; }
 
-PieceSignals piece_signals(const indexed_triangle_set &old_piece, const indexed_triangle_set &new_piece, const Op &op, bool upper, const Cell &faces)
+PieceSignals piece_signals(const indexed_triangle_set &old_piece, const indexed_triangle_set &new_piece, const Op &op, bool upper, const Cell &faces, WorkCount *work)
 {
     PieceSignals s;
     s.empty      = new_piece.indices.empty();
@@ -103,7 +106,7 @@ PieceSignals piece_signals(const indexed_triangle_set &old_piece, const indexed_
     if (op.mode == Mode::Groove)
         levels.push_back(0.5 * double(op.groove.depth) + SectionOffset);
     auto holes = [](const ExPolygons &p) { int n = 0; for (const ExPolygon &e : p) n += int(e.holes.size()); return n; };
-    Sections old_sections(old_piece, op.C), new_sections(new_piece, op.C);
+    Sections old_sections(old_piece, op.C, work), new_sections(new_piece, op.C, work);
     for (double level : levels) {
         const ExPolygons &so = old_sections.at(upper ? level : -level), &sn = new_sections.at(upper ? level : -level);
         s.section_old += unscaled_area(so);

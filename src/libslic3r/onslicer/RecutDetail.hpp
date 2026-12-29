@@ -59,6 +59,38 @@ private:
     std::unordered_map<Key, std::vector<Vec3d>, Hash> m_map;
 };
 
+// ---- Work ----------------------------------------------------------------------------------
+
+// Counts what a plan does and keeps, and ends it by an exception before it takes more than the options allow. Without one of
+// these nothing is counted.
+struct TooMuchWork {};
+class WorkCount
+{
+public:
+    WorkCount(PlanWork &work, const Options &options) : m_work(work), m_max_work(options.max_work), m_max_kept(options.max_kept) {}
+    void cut(size_t triangles) { take(double(triangles)); }
+    void section(size_t triangles) { take(double(triangles) / 3.); }
+    void split(size_t triangles) { take(3. * double(triangles)); }
+    void keep(size_t triangles)
+    {
+        if (m_work.kept + double(triangles) > m_max_kept)
+            throw TooMuchWork();
+        m_work.kept += double(triangles);
+        m_work.most_kept = std::max(m_work.most_kept, m_work.kept);
+    }
+    void let_go(double triangles) { m_work.kept -= triangles; }
+
+private:
+    void take(double triangles)
+    {
+        if (m_work.done + triangles > m_max_work)
+            throw TooMuchWork();
+        m_work.done += triangles;
+    }
+    PlanWork &m_work;
+    double    m_max_work, m_max_kept;
+};
+
 // ---- View ----------------------------------------------------------------------------------
 
 // The longest way from a cut down to a solid. Everything follows it by recursion, and each dovetail cut can make three
@@ -75,9 +107,9 @@ View                 derive_view(const Journal &journal, int op, int output, Out
 // View::M alone, without the planes: a piece can have many cells.
 Transform3d          to_out(const Journal &journal, int op, int output);
 // Bodies that touch are clipped one by one when their common outline cannot be capped.
-indexed_triangle_set clip(const indexed_triangle_set &mesh, const Cell &cell, double snap = Options().plane_snap);
+indexed_triangle_set clip(const indexed_triangle_set &mesh, const Cell &cell, double snap = Options().plane_snap, WorkCount *work = nullptr);
 // The piece in its OUT frame, not centered. `solid` is in the CAD frame.
-indexed_triangle_set apply_view(const View &view, const indexed_triangle_set &solid, double snap = Options().plane_snap);
+indexed_triangle_set apply_view(const View &view, const indexed_triangle_set &solid, double snap = Options().plane_snap, WorkCount *work = nullptr);
 Transform3d          plane_frame(const HalfSpace &h); // CAD -> frame with the plane at z = 0
 bool                 same_planes(const Cell &a, const Cell &b); // whichever side is kept
 Cell                 faces_in_out(const View &view);  // the planes of a view in its OUT frame
@@ -141,7 +173,13 @@ class Pieces
 {
 public:
     // `placed` is the solid in the CAD frame, without SolidVersion::follow.
-    Pieces(const Journal &journal, indexed_triangle_set placed, int version, double snap) : m_journal(journal), m_placed(std::move(placed)), m_version(version), m_snap(snap) {}
+    Pieces(const Journal &journal, indexed_triangle_set placed, int version, double snap, WorkCount *work = nullptr) : m_journal(journal), m_placed(std::move(placed)), m_version(version), m_snap(snap), m_work(work) {}
+    Pieces(const Pieces &) = delete;
+    ~Pieces()
+    {
+        if (m_work)
+            m_work->let_go(m_kept);
+    }
     // OUT frame, not centered. Nothing when its body is gone or cannot be found; empty when the cut left nothing.
     const indexed_triangle_set *             mesh(OutputId id);
     // The bodies and voids that went into a split.
@@ -156,6 +194,15 @@ private:
     indexed_triangle_set                               m_placed;
     int                                                m_version;
     double                                             m_snap;
+    WorkCount *                                        m_work;
+    double                                             m_kept { 0. }; // triangles in the meshes and bodies below
+    void                                               keep(size_t triangles)
+    {
+        if (!m_work)
+            return;
+        m_work->keep(triangles);
+        m_kept += double(triangles);
+    }
     std::map<OutputId, std::optional<indexed_triangle_set>> m_meshes;
     std::map<int, std::vector<indexed_triangle_set>>   m_shells;
     std::map<int, std::vector<BodyMark>>               m_marks;
@@ -315,7 +362,7 @@ struct MoveEvidence
 };
 MoveEvidence         move_evidence(const indexed_triangle_set &old_solid, const indexed_triangle_set &new_file, const Vec3d &shift, const Options &options = {}, const std::optional<BoundingBoxf3> &new_box = {});
 // Both meshes in the OUT frame of `op`. `faces` are the cut planes that bound the piece, in that frame.
-PieceSignals         piece_signals(const indexed_triangle_set &old_piece, const indexed_triangle_set &new_piece, const Op &op, bool upper, const Cell &faces);
+PieceSignals         piece_signals(const indexed_triangle_set &old_piece, const indexed_triangle_set &new_piece, const Op &op, bool upper, const Cell &faces, WorkCount *work = nullptr);
 ConnectorCheck       check_connector(const ConnectorDef &connector, const Op &op, bool upper, const indexed_triangle_set &piece_out);
 
 }} // namespace Slic3r::Recut

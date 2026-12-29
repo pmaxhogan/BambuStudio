@@ -294,12 +294,14 @@ Transform3d plane_frame(const HalfSpace &h)
     return t;
 }
 
-static indexed_triangle_set clip_together(const indexed_triangle_set &mesh, const Cell &cell, double snap)
+static indexed_triangle_set clip_together(const indexed_triangle_set &mesh, const Cell &cell, double snap, WorkCount *work)
 {
     indexed_triangle_set current = mesh;
     for (const HalfSpace &h : cell) {
         if (current.indices.empty())
             break;
+        if (work)
+            work->cut(current.indices.size());
         const Transform3d frame = plane_frame(h);
         its_transform(current, frame);
         // cut_mesh() returns doubled or missing caps when a face lies next to the plane but not on it
@@ -315,9 +317,9 @@ static indexed_triangle_set clip_together(const indexed_triangle_set &mesh, cons
     return current;
 }
 
-indexed_triangle_set clip(const indexed_triangle_set &mesh, const Cell &cell, double snap)
+indexed_triangle_set clip(const indexed_triangle_set &mesh, const Cell &cell, double snap, WorkCount *work)
 {
-    indexed_triangle_set piece = clip_together(mesh, cell, snap);
+    indexed_triangle_set piece = clip_together(mesh, cell, snap, work);
     if (its_num_open_edges(piece) == 0 || its_num_open_edges(mesh) > 0)
         return piece;
     // The outlines of touching bodies are triangulated together, which can leave edges with three faces.
@@ -326,7 +328,7 @@ indexed_triangle_set clip(const indexed_triangle_set &mesh, const Cell &cell, do
         return piece;
     indexed_triangle_set merged;
     for (const indexed_triangle_set &body : bodies) {
-        const indexed_triangle_set part = clip_together(body, cell, snap);
+        const indexed_triangle_set part = clip_together(body, cell, snap, work);
         if (its_num_open_edges(part) > 0)
             return piece;
         its_merge(merged, part);
@@ -334,11 +336,11 @@ indexed_triangle_set clip(const indexed_triangle_set &mesh, const Cell &cell, do
     return merged;
 }
 
-indexed_triangle_set apply_view(const View &view, const indexed_triangle_set &solid, double snap)
+indexed_triangle_set apply_view(const View &view, const indexed_triangle_set &solid, double snap, WorkCount *work)
 {
     indexed_triangle_set out;
     for (const Cell &cell : view.cells)
-        its_merge(out, clip(solid, cell, snap));
+        its_merge(out, clip(solid, cell, snap, work));
     its_transform(out, view.M);
     if (view.M.linear().determinant() < 0.)
         its_flip_triangles(out);
