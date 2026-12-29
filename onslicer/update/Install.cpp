@@ -559,23 +559,24 @@ bool is_half_used(const fs::path &state, int own_build)
     return std::atoi(kept.c_str()) > 0 && std::atoi(next.c_str()) != own_build && fs::is_directory(state / "old", ec);
 }
 
-bool settle_update(const fs::path &installed, int own_build)
+bool settle_update(const fs::path &installed, int own_build, const Rename &rename)
 {
     const fs::path  state = state_folder(installed), place = state / "new", next = next_in(state), written = state / "previous.new";
+    const Rename    move = rename ? rename : Rename([](const fs::path &from, const fs::path &to, std::error_code &failed) { fs::rename(from, to, failed); });
     std::error_code ec, none;
     if (installed.empty() || !is_ours(state) || !other_owner(installed).empty() || !is_half_used(state, own_build)) return true;
     // In this order, so that it can be done again after a stop at any place.
     if (fs::exists(fs::symlink_status(place, none))) {
         fs::remove_all(next, ec);
-        if (!ec) fs::rename(place, next, ec);
+        if (!ec) move(place, next, ec);
         if (ec) return false;
     }
     if (counted_build(state / PREVIOUS_FILE) != counted_build(state / OLD_COUNT)) {
         if (!write_line(written, first_line(state / OLD_COUNT))) return false;
-        fs::rename(written, state / PREVIOUS_FILE, ec);
+        move(written, state / PREVIOUS_FILE, ec);
         if (ec) return false;
     }
-    fs::rename(state / "old", place, ec);
+    move(state / "old", place, ec);
     return !ec;
 }
 
