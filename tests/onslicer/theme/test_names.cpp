@@ -3,12 +3,17 @@
 #include "onslicer/theme/Names.hpp"
 
 #include <algorithm>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <regex>
+#include <set>
 #include <sstream>
 #include <stdexcept>
+#include <vector>
 
 using namespace Onslicer::Theme;
+namespace Theme = Onslicer::Theme;
 
 static std::string read(const std::string &path)
 {
@@ -53,47 +58,140 @@ TEST_CASE("Listed calls in C++ code are wrapped, and nothing else", "[names]")
 {
     const std::string code = "a(_L(\"Bambu Studio one\"), _L(\"Bambu Studio one, and more\"), L(\"Bambu Studio one\"));\n"
                              "b(_u8L(\"Bambu Studio \\\"two\\\" (\"\n  \"three)\"), wxString(NAME) + x);\n";
-    CHECK(wrap_texts(code, { "\"Bambu Studio one\"", "\"Bambu Studio \\\"two\\\" (\"", "wxString(NAME)" }) ==
+    CHECK(wrap_texts(code, { "1 \"Bambu Studio one\"", "1 \"Bambu Studio \\\"two\\\" (\"", "1 wxString(NAME)" }) ==
           "a(::Onslicer::ours(_L(\"Bambu Studio one\")), _L(\"Bambu Studio one, and more\"), L(\"Bambu Studio one\"));\n"
           "b(::Onslicer::ours(_u8L(\"Bambu Studio \\\"two\\\" (\"\n  \"three)\")), ::Onslicer::ours(wxString(NAME)) + x);\n");
     CHECK(wrap_texts(code, {}) == code);
-    CHECK_THROWS_WITH(wrap_texts(code, { "\"gone\"" }), Catch::Contains("gone"));
-    CHECK_THROWS_AS(wrap_texts("L(\"x\")", { "\"x\"" }), std::runtime_error);
-    CHECK_THROWS_AS(wrap_texts("_L(\"x\" MACRO)", { "\"x\"" }), std::runtime_error);
+    CHECK_THROWS_WITH(wrap_texts(code, { "1 \"gone\"" }), Catch::Contains("gone"));
+    CHECK_THROWS_AS(wrap_texts("L(\"x\")", { "1 \"x\"" }), std::runtime_error);
+    CHECK_THROWS_AS(wrap_texts("_L(\"x\" MACRO)", { "1 \"x\"" }), std::runtime_error);
+
+    // Comments do not count, and the number of places is part of the entry.
+    const std::string more = "// wxString(NAME)\n/* wxString(NAME) */ f('\"', 1'0, wxString(NAME)); // \"wxString(NAME)\n";
+    CHECK(wrap_texts(more, { "1 wxString(NAME)" }) ==
+          "// wxString(NAME)\n/* wxString(NAME) */ f('\"', 1'0, ::Onslicer::ours(wxString(NAME))); // \"wxString(NAME)\n");
+    CHECK_THROWS_WITH(wrap_texts(more, { "2 wxString(NAME)" }), Catch::Contains("1 times, not 2"));
+    CHECK_THROWS_WITH(wrap_texts("// _L(\"x\")\n", { "1 \"x\"" }), Catch::Contains("0 times"));
+    CHECK_THROWS_WITH(wrap_texts("a(NAME, NAME)", { "1 NAME" }), Catch::Contains("2 times, not 1"));
+}
+
+TEST_CASE("The fork's name in a translated text", "[names]")
+{
+    CHECK(Onslicer::ours("BambuStudio - Settings") == "Onslicer - Settings");
+    CHECK(Onslicer::ours(std::string("Studio Bambu, Bambu Lab")) == "Onslicer, Bambu Lab");
+    CHECK(Onslicer::ours("Bambu Studi\xC3\xB3" "ba") == "Onslicerba");
+    for (const char *name : Theme::THEIR_NAMES)
+        CHECK(Onslicer::ours(name) == "Onslicer");
+}
+
+// The entries of names.txt for C++ files: the file, and "<count> <what>".
+static std::vector<std::pair<std::string, std::string>> code_entries()
+{
+    std::istringstream                               lines(read("onslicer/theme/names.txt"));
+    std::string                                      line;
+    std::vector<std::pair<std::string, std::string>> out;
+    while (std::getline(lines, line)) {
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        const size_t colon = line.find(": ");
+        if (line.rfind("src/", 0) == 0)
+            out.emplace_back(line.substr(0, colon), line.substr(colon + 2));
+    }
+    return out;
+}
+
+// The literals of one piece of text, joined and still with their escapes: what a .po file has too.
+static std::string literals(const std::string &code, size_t at)
+{
+    std::string out;
+    while (at < code.size() && code[at] != ')') {
+        if (code.compare(at, 2, "//") == 0)
+            at = code.find('\n', at);
+        else if (code[at] == '"') {
+            for (++at; at < code.size() && code[at] != '"'; ++at) {
+                if (code[at] == '\\')
+                    out += code[at++];
+                out += code[at];
+            }
+            ++at;
+        } else
+            ++at;
+    }
+    return out;
 }
 
 // Two calls can start with the same literal, and only one of them name the app: one call for each line has to.
 TEST_CASE("Every listed text of the C++ files is there and has upstream's name", "[names]")
 {
-    std::istringstream lines(read("onslicer/theme/names.txt"));
-    std::string        line;
-    size_t             count = 0;
-    while (std::getline(lines, line)) {
-        if (line.rfind("src/", 0) != 0)
-            continue;
-        INFO(line);
-        const std::string at    = line.substr(0, line.find(": "));
-        std::string       entry = line.substr(at.size() + 2), wrapped;
-        if (!entry.empty() && entry.back() == '\r')
-            entry.pop_back();
-        REQUIRE_NOTHROW(wrapped = wrap_texts(read(at), { entry }));
+    size_t count = 0;
+    for (const auto &[file, entry] : code_entries()) {
+        INFO(file << ": " << entry);
+        std::string wrapped;
+        REQUIRE_NOTHROW(wrapped = wrap_texts(read(file), { entry }));
         const std::string open  = "::Onslicer::ours(";
         bool              named = false;
         for (size_t begin = wrapped.find(open); begin != std::string::npos; begin = wrapped.find(open, begin + 1)) {
-            size_t end = begin + open.size();
-            for (int depth = 1; end < wrapped.size() && depth > 0; ++end)
-                if (wrapped[end] == '"') {
-                    for (++end; end < wrapped.size() && wrapped[end] != '"'; ++end)
-                        if (wrapped[end] == '\\')
-                            ++end;
-                } else
-                    depth += wrapped[end] == '(' ? 1 : wrapped[end] == ')' ? -1 : 0;
-            const std::string call = wrapped.substr(begin, end - begin);
-            for (const char *name : { "SLIC3R_APP_NAME", "Bambu Studio", "BambuStudio" })
-                named = named || call.find(name) != std::string::npos;
+            const std::string text = literals(wrapped, begin + open.size());
+            const std::string call = wrapped.substr(begin, 200);
+            named = named || text.find("Bambu Studio") != std::string::npos || text.find("BambuStudio") != std::string::npos ||
+                    call.find("SLIC3R_APP_NAME") != std::string::npos;
         }
         CHECK(named);
         ++count;
     }
     CHECK(count > 30);
+}
+
+TEST_CASE("No translation of a listed text keeps upstream's name", "[names]")
+{
+    std::set<std::string> messages;
+    for (const auto &[file, entry] : code_entries()) {
+        const std::string wanted = entry.substr(entry.find(' ') + 1);
+        if (wanted.front() != '"')
+            continue;
+        const std::string code = read(file);
+        for (size_t at = code.find(wanted); at != std::string::npos; at = code.find(wanted, at + 1))
+            messages.insert(literals(code, at));
+    }
+    // Upstream's name in any form, so that a spelling that THEIR_NAMES lacks is seen: the Latin word (but not the
+    // company, "Bambu Lab"), and how Korean, Japanese, Russian and Chinese write it.
+    const std::regex theirs("Bambu(?! Lab)|Bamboo|\xEB\xB1\x80\xEB\xB6\x80|\xE3\x83\x90\xE3\x83\xB3\xE3\x83\x96\xE3\x83\xBC|"
+                            "\xD0\x91\xD0\xB0\xD0\xBC\xD0\xB1\xD1\x83|\xE6\x8B\x93\xE7\xAB\xB9");
+    size_t           languages = 0, translations = 0;
+    for (const auto &folder : std::filesystem::directory_iterator(std::string(ONSLICER_SOURCE_DIR) + "/bbl/i18n")) {
+        if (!folder.is_directory())
+            continue;
+        const std::string  name = folder.path().filename().u8string();
+        std::istringstream lines(read("bbl/i18n/" + name + "/BambuStudio_" + name + ".po"));
+        std::string        line, id, text, *part = nullptr;
+        const auto         check = [&] {
+            if (messages.count(id) && !text.empty()) {
+                INFO(name << ": " << text);
+                CHECK_FALSE(std::regex_search(Onslicer::ours(text), theirs));
+                ++translations;
+            }
+        };
+        while (std::getline(lines, line)) {
+            if (!line.empty() && line.back() == '\r')
+                line.pop_back();
+            if (line.rfind("msgid \"", 0) == 0) {
+                check();
+                id = line.substr(7, line.size() - 8);
+                text.clear();
+                part = &id;
+            } else if (line.rfind("msgstr \"", 0) == 0 || line.rfind("msgstr[0] \"", 0) == 0) {
+                const size_t quote = line.find('"');
+                text = line.substr(quote + 1, line.size() - quote - 2);
+                part = &text;
+            } else if (part && line.size() > 1 && line.front() == '"')
+                *part += line.substr(1, line.size() - 2);
+            else
+                part = nullptr;
+        }
+        check();
+        ++languages;
+    }
+    CHECK(messages.size() > 25);
+    CHECK(languages > 20);
+    CHECK(translations > 500);
 }

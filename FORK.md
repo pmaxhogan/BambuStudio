@@ -231,7 +231,7 @@ gh workflow run onslicer-sync-upstream.yml -f target=sync-test -f tag=v02.09.02.
 
 Where a text of upstream means this app, "Onslicer" is shown. The upstream files stay as they are:
 `onslicer/theme/names.txt` lists the texts, and the step that recolors pages and C++ files puts the name into its
-copies. A line that no longer finds its text fails the build. The pages get the name only in a package: an app that runs
+copies. A line that no longer finds its text fails the build or a test. The pages get the name only in a package: an app that runs
 from the build folder shows upstream's name there.
 
 ## Main color

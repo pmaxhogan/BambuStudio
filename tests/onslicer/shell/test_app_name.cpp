@@ -63,10 +63,9 @@ TEST_CASE("No code of the app reads the display name", "[app_name]")
     CHECK(files > 500);
 }
 
-TEST_CASE("A listed text shows the fork's name, also in a translation that changes upstream's", "[app_name]")
+// The replacement itself is tested on every system, in tests/onslicer/theme. Here: the way through wxString.
+TEST_CASE("A text of wxWidgets shows the fork's name", "[app_name]")
 {
     CHECK(Onslicer::ours(wxString("Keep only one Bambu Studio instance")) == "Keep only one Onslicer instance");
-    CHECK(Onslicer::ours("BambuStudio - Settings") == "Onslicer - Settings");
-    CHECK(Onslicer::ours(wxString::FromUTF8("Bambu St\xC3\xBC" "dyo")) == "Onslicer");
-    CHECK(Onslicer::ours(std::string("Studio Bambu, Bambu Lab")) == "Onslicer, Bambu Lab");
+    CHECK(Onslicer::ours(wxString::FromUTF8("\xC3\xA9 Bambu Est\xC3\xBA" "dio")) == wxString::FromUTF8("\xC3\xA9 Onslicer"));
 }

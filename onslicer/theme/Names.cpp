@@ -1,5 +1,6 @@
 #include "Names.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <sstream>
 #include <stdexcept>
@@ -22,12 +23,9 @@ std::vector<std::string> keys_of(const std::string &names_file, const std::strin
 
 static bool rename_line(std::string &line)
 {
-    bool found = false;
-    for (const std::string name : THEIR_NAMES)
-        for (size_t at = line.find(name); at != std::string::npos; at = line.find(name, at)) {
-            line.replace(at, name.size(), OUR_NAME);
-            found = true;
-        }
+    const std::string renamed = ::Onslicer::ours(line);
+    const bool        found   = renamed != line;
+    line                      = renamed;
     return found;
 }
 
@@ -75,14 +73,57 @@ static size_t end_of_call(const std::string &code, size_t at)
     return 0;
 }
 
+// Which letters are in a comment or inside of a literal: code does not start there.
+static std::vector<bool> not_code(const std::string &code)
+{
+    std::vector<bool> out(code.size(), false);
+    const auto        mark = [&](size_t from, size_t to) {
+        for (size_t i = from; i < std::min(to, code.size()); ++i)
+            out[i] = true;
+    };
+    for (size_t at = 0; at < code.size();) {
+        size_t end = at + 1;
+        if (code.compare(at, 2, "//") == 0) {
+            end = std::min(code.find('\n', at), code.size());
+            mark(at, end);
+        } else if (code.compare(at, 2, "/*") == 0) {
+            const size_t close = code.find("*/", at + 2);
+            end                = close == std::string::npos ? code.size() : close + 2;
+            mark(at, end);
+        } else if (code.compare(at, 2, "R\"") == 0 && code.find('(', at) != std::string::npos) {
+            const std::string last  = ")" + code.substr(at + 2, code.find('(', at) - at - 2) + "\"";
+            const size_t      close = code.find(last, at + 2);
+            end                     = close == std::string::npos ? code.size() : close + last.size();
+            mark(at + 1, end);
+        } else if (code[at] == '"' || (code[at] == '\'' && (at == 0 || !std::isalnum(static_cast<unsigned char>(code[at - 1]))))) {
+            while (end < code.size() && code[end] != code[at] && code[end] != '\n')
+                end += code[end] == '\\' ? 2 : 1;
+            ++end;
+            mark(at + 1, end);
+        }
+        at = end;
+    }
+    return out;
+}
+
 std::string wrap_texts(const std::string &code, const std::vector<std::string> &entries)
 {
     const std::string before = "::Onslicer::ours(";
     std::string       out    = code;
-    for (const std::string &entry : entries) {
-        const bool text  = !entry.empty() && entry.front() == '"';
-        size_t     found = 0;
+    for (const std::string &line : entries) {
+        const size_t space = line.find(' ');
+        if (space == 0 || space == std::string::npos || line.find_first_not_of("0123456789") != space)
+            throw std::runtime_error("no number in front: " + line);
+        const size_t      count = std::stoul(line.substr(0, space));
+        const std::string entry = line.substr(space + 1);
+        const bool        text  = !entry.empty() && entry.front() == '"';
+        std::vector<bool> skip  = not_code(out);
+        size_t            found = 0;
         for (size_t at = out.find(entry); at != std::string::npos; at = out.find(entry, at)) {
+            if (skip[at]) {
+                at += entry.size();
+                continue;
+            }
             size_t begin = at, end = at + entry.size();
             if (text) {
                 // Back to "_L(" or "_u8L(".
@@ -103,9 +144,10 @@ std::string wrap_texts(const std::string &code, const std::vector<std::string> &
             out.insert(begin, before);
             at = end + before.size() + 1;
             ++found;
+            skip = not_code(out);
         }
-        if (found == 0)
-            throw std::runtime_error("this is no longer there: " + entry);
+        if (found != count)
+            throw std::runtime_error("there " + std::to_string(found) + " times, not " + std::to_string(count) + ": " + entry);
     }
     return out;
 }
