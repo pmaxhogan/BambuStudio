@@ -453,23 +453,17 @@ bool is_from_other_file(const ModelVolume &v, const std::string &file)
 
 std::vector<BodyMatch> match_bodies(const std::vector<const ModelVolume *> &volumes, const indexed_triangle_set &file, const std::string &name)
 {
-    const std::vector<indexed_triangle_set> shells = split_shells(normalized(file));
-    std::vector<BodyMark>                   marks;
+    const FileBodies                         in_file = bodies_of(file);
+    const std::vector<indexed_triangle_set> &shells  = in_file.bodies;
+    std::vector<BodyMark>                    marks;
     for (const indexed_triangle_set &s : shells)
         marks.push_back(mark_of(s));
-    // The program counts the bodies in the order of its_split().
+    // The bodies by their number, from 1, without the smallest ones. None when two bodies share an edge: a number does not count
+    // then.
     std::vector<int> counted;
-    for (const indexed_triangle_set &s : its_split(file)) {
-        // TriangleMesh::split() leaves out the smallest ones.
-        if (std::abs(mesh_volume(s)) < 0.01)
-            continue;
-        const BodyMark m    = mark_of(s);
-        int            best = -1;
-        for (size_t i = 0; i < marks.size() && best < 0; ++i)
-            if (std::find(counted.begin(), counted.end(), int(i)) == counted.end() && same_mark(marks[i], m))
-                best = int(i);
-        counted.push_back(best);
-    }
+    for (size_t i = 0; i < shells.size() && !in_file.any_touch(); ++i)
+        if (std::abs(mesh_volume(shells[i])) >= 0.01)
+            counted.push_back(int(i));
 
     struct Way { std::vector<int> bodies; Vec3d shift; };
     struct Part { const ModelVolume *v; std::vector<Way> ways; int number; int way; MatchedBy by; };

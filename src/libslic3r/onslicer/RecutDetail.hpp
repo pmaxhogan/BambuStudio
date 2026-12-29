@@ -90,8 +90,8 @@ bool                 same_piece(const indexed_triangle_set &is, const indexed_tr
 
 // ---- Sources and solids --------------------------------------------------------------------
 
-// Connected surfaces. Unlike its_split() it keeps bodies apart that share edges or faces.
-std::vector<indexed_triangle_set> split_shells(const indexed_triangle_set &its);
+// Connected surfaces. Unlike its_split() it keeps bodies apart that share edges or faces. `touching`: as in FileBodies.
+std::vector<indexed_triangle_set> split_shells(const indexed_triangle_set &its, std::vector<int> *touching = nullptr);
 // Closed bodies, each with the voids inside it.
 std::vector<indexed_triangle_set> split_solid(const indexed_triangle_set &its);
 

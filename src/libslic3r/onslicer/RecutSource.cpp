@@ -26,7 +26,27 @@ indexed_triangle_set normalized(indexed_triangle_set its)
     return its;
 }
 
-std::vector<indexed_triangle_set> split_shells(const indexed_triangle_set &its)
+namespace {
+// Faces that belong together. A set is named by its first face.
+struct FaceSets
+{
+    std::vector<int> parent;
+    explicit FaceSets(int faces) : parent(size_t(faces)) { std::iota(parent.begin(), parent.end(), 0); }
+    int root(int f)
+    {
+        while (parent[f] != f)
+            f = parent[f] = parent[parent[f]];
+        return f;
+    }
+    void join(int f, int g)
+    {
+        const int l = root(f), r = root(g);
+        parent[std::max(l, r)] = std::min(l, r);
+    }
+};
+}
+
+std::vector<indexed_triangle_set> split_shells(const indexed_triangle_set &its, std::vector<int> *touching)
 {
     struct Edge { int a, b, face, corner; bool forward; };
     const int         faces = int(its.indices.size());
@@ -39,22 +59,14 @@ std::vector<indexed_triangle_set> split_shells(const indexed_triangle_set &its)
         }
     std::sort(edges.begin(), edges.end(), [](const Edge &l, const Edge &r) { return std::tie(l.a, l.b, l.face, l.corner) < std::tie(r.a, r.b, r.face, r.corner); });
 
-    std::vector<int> parent(faces);
-    std::iota(parent.begin(), parent.end(), 0);
-    auto root = [&parent](int f) {
-        while (parent[f] != f)
-            f = parent[f] = parent[parent[f]];
-        return f;
-    };
-    auto join = [&](int f, int g) {
-        const int l = root(f), r = root(g);
-        parent[std::max(l, r)] = std::min(l, r);
-    };
+    FaceSets sets(faces), groups(touching ? faces : 0); // the shells, and those that share edges
     for (size_t begin = 0, end = 0; begin < edges.size(); begin = end) {
         while (end < edges.size() && edges[end].a == edges[begin].a && edges[end].b == edges[begin].b)
             ++end;
+        for (size_t e = begin + 1; touching && e < end; ++e)
+            groups.join(edges[begin].face, edges[e].face);
         if (end - begin == 2)
-            join(edges[begin].face, edges[begin + 1].face);
+            sets.join(edges[begin].face, edges[begin + 1].face);
         if (end - begin <= 2)
             continue;
         // Several bodies meet here. A face belongs with the first one that is met when turning around the edge through
@@ -80,7 +92,7 @@ std::vector<indexed_triangle_set> split_shells(const indexed_triangle_set &its)
         for (const Pair &pair : pairs)
             if (!used[pair.f - begin] && !used[pair.g - begin]) {
                 used[pair.f - begin] = used[pair.g - begin] = 1;
-                join(edges[pair.f].face, edges[pair.g].face);
+                sets.join(edges[pair.f].face, edges[pair.g].face);
             }
     }
 
@@ -88,9 +100,11 @@ std::vector<indexed_triangle_set> split_shells(const indexed_triangle_set &its)
     std::vector<indexed_triangle_set>        shells;
     std::vector<std::unordered_map<int, int>> vertices;
     for (int f = 0; f < faces; ++f) {
-        const int r = root(f);
+        const int r = sets.root(f);
         if (shell_of[r] < 0) {
             shell_of[r] = int(shells.size());
+            if (touching) // the first face of the group has its shell already
+                touching->push_back(shell_of[sets.root(groups.root(f))]);
             shells.emplace_back();
             vertices.emplace_back();
         }
@@ -105,6 +119,20 @@ std::vector<indexed_triangle_set> split_shells(const indexed_triangle_set &its)
         shell.indices.push_back(face);
     }
     return shells;
+}
+
+FileBodies bodies_of(const indexed_triangle_set &mesh)
+{
+    FileBodies out;
+    out.bodies = split_shells(normalized(mesh), &out.touching);
+    return out;
+}
+bool FileBodies::any_touch() const
+{
+    for (size_t i = 0; i < touching.size(); ++i)
+        if (touching[i] != int(i))
+            return true;
+    return false;
 }
 
 namespace {

@@ -414,8 +414,20 @@ std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const inde
 // InferredSplit, as a warning until the first refresh.
 RecordResult            adopt_piece(Recipe &recipe, ModelVolume &volume, const Inferred &inferred, const std::string &file);
 
+// The bodies of a file, in the order of their first triangles. Points at the same place count as one. Each triangle is in
+// one of the bodies, also one without an area. The surface of a hollow is a body of its own.
+struct FileBodies
+{
+    std::vector<indexed_triangle_set> bodies;
+    // For each body the first one of those that share edges with it, and with each other. Its own index when none does.
+    std::vector<int>                  touching;
+    bool                              any_touch() const;
+};
+FileBodies              bodies_of(const indexed_triangle_set &mesh);
+
 // Parts that were split off without a record. Bodies can be equal, so all parts of the split belong into one call: their
 // places to each other in an object tell which is which, then the number in the name, then the places of the objects.
+// The number counts only when no two bodies of the file share an edge.
 enum class MatchedBy { Recorded, Shape, Place, Number, ObjectPlace };
 struct SplitParts
 {
