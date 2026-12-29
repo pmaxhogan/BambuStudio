@@ -117,6 +117,24 @@ cmd_mirror() {
   fi
 }
 
+# The branch on which somebody tests commits for onslicer, or nothing. A sync that lands before
+# them would make their push fail, and all their tests would start again. updates.py waits for the same.
+staged_commits() {
+  local name list ahead
+  [ "$TARGET" = "$DEFAULT_TARGET" ] || return 0
+  list=$(git ls-remote origin refs/heads/merge-staging refs/heads/merge-staging-wip) || return 1
+  git fetch --quiet --no-tags origin "+refs/heads/$TARGET:refs/remotes/origin/$TARGET" || return 1
+  while read -r _ name; do
+    [ -n "$name" ] || continue
+    git fetch --quiet --no-tags origin "$name" || return 1
+    ahead=$(git rev-list --count "refs/remotes/origin/$TARGET..FETCH_HEAD") || return 1
+    if [ "$ahead" != 0 ]; then
+      echo "${name#refs/heads/}"
+      return 0
+    fi
+  done <<< "$list"
+}
+
 # --- prepare: find the tag, build the merge commit, open or reuse the PR --------------
 finish_prepare() {
   output state "$1"
@@ -166,6 +184,14 @@ cmd_prepare() {
   if git merge-base --is-ancestor "$tag_sha" "$target" || [[ ! $tag > $current ]]; then
     echo "$TARGET is on $current; $tag is not newer."
     finish_prepare up-to-date
+  fi
+
+  local staged
+  staged=$(staged_commits)
+  if [ -n "$staged" ]; then
+    echo "::notice::$tag waits: $staged has commits that are not on $TARGET yet."
+    output reason "$((($(date +%s) - $(git log -1 --format=%ct "$tag_sha")) / 86400))"
+    finish_prepare waits
   fi
 
   branch="$BRANCH_PREFIX$tag"
@@ -290,6 +316,14 @@ cmd_land() {
     echo "::error::PR #$PR is '$facts', expected '$want'. Not landing it."
     exit 1
   fi
+  # Asked again, because the build took hours. The next run merges and builds again.
+  local staged
+  staged=$(staged_commits)
+  if [ -n "$staged" ]; then
+    echo "::notice::Not landed: $staged has commits that are not on $TARGET yet."
+    output result waits
+    exit 0
+  fi
   set_status "$SHA" success "Build and tests passed"
 
   # No force: this fails if the target moved while the build ran, so what lands is
@@ -378,6 +412,14 @@ git fetch upstream && git push origin upstream/master:refs/heads/master
 
   case "$STATE" in
     up-to-date) ;;
+    waits)
+      # REASON: how many days old the version is.
+      if [ "$REASON" -lt 7 ]; then
+        echo "Leaving the tracking issue as it is."
+        output needs_person false
+        exit 0
+      fi
+      add "waits-$TAG" "$TAG waits for merge-staging" "\`merge-staging\` or \`merge-staging-wip\` has commits that are not on \`$TARGET\` yet, and the version is more than a week old. Merge them, or delete the branch. The next sync goes on by itself." ;;
     conflict) add "conflict-$TAG" "$TAG conflicts with the fork's changes" "$(local_merge_steps)" ;;
     known-red) add "red-$TAG" "$TAG does not build with the fork's changes" "The same commit failed before, so it was not built again. Fix it on \`$TARGET\` or on \`$BRANCH\`; to retry unchanged, run the sync workflow with \`force\`." ;;
     blocked)
@@ -411,7 +453,7 @@ $(local_merge_steps)" ;;
               if [ "$TARGET" = "$DEFAULT_TARGET" ] && [ "$RELEASE" != success ]; then
                 add "release-$TAG" "$TAG landed but was not released" "Run \`gh workflow run onslicer-ci.yml --ref $TARGET\` to build and publish it again."
               fi ;;
-            moved) ;;
+            moved | waits) ;;
             workflows) add "land-$TAG" "$TAG is tested but has to be landed by hand" "$token_note
 
 \`\`\`

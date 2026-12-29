@@ -1026,6 +1026,37 @@ class Sync(Case):
         self.code = self.run_script("sync-upstream.sh", "prepare", TAG="v" + NEW)
         return self.git("ls-remote", "origin", "refs/heads/onslicer-sync/*")
 
+    def staged(self, name="merge-staging"):
+        self.commit({"src/fork.cpp": "staged\n"}, "feat: staged")
+        self.push("HEAD:refs/heads/" + name)
+        self.git("reset", "-q", "--hard", "HEAD^")
+
+    def test_a_sync_waits_for_staged_commits(self):
+        for name in ("merge-staging", "merge-staging-wip"):
+            with self.subTest(name):
+                self.setUp()
+                self.staged(name)
+                self.assertEqual(self.prepare({"onslicer/a.json": "{}\n"}), "", self.output)
+                self.assertEqual((self.code, self.result["state"], self.result["reason"]), (0, "waits", "0"), self.output)
+
+    def test_a_sync_does_not_wait_for_a_staging_branch_that_is_merged(self):
+        self.push("HEAD:refs/heads/merge-staging")
+        self.assertNotEqual(self.prepare({"onslicer/a.json": "{}\n"}), "", self.output)
+
+    def test_commits_that_are_staged_during_the_build_stop_the_landing(self):
+        self.staged()
+        self.assertEqual(self.land("build_all.yml", token="t"), 0, self.output)
+        self.assertEqual((self.result["result"], self.state["statuses"]), ("waits", []), self.output)
+        self.assertNotEqual(self.git("ls-remote", "origin", "refs/heads/onslicer").split()[0], self.sha)
+        self.report("success", LAND="waits")
+        self.assertEqual(self.state["issues"], [])
+
+    def test_a_week_of_waiting_is_reported(self):
+        self.assertEqual(self.report("skipped", STATE="waits", REASON="6"), 0, self.output)
+        self.assertEqual(self.state["issues"], [])
+        self.assertEqual(self.report("skipped", STATE="waits", REASON="7"), 0, self.output)
+        self.assertIn("waits-v" + NEW, self.state["issues"][0]["body"])
+
     def test_a_merge_without_conflict_markers_is_pushed(self):
         self.assertNotEqual(self.prepare({"onslicer/a.json": "<<<<<<<\n"}), "", self.output)
         self.assertNotIn("onflict marker", self.output)
