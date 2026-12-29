@@ -406,7 +406,14 @@ The size, the turn and the mirroring that a copy got on the plate do not count. 
 
 A mesh file that has a link is only for the parts of that link: `--mesh` leaves a part alone that belongs to another link, or may belong
 to it, although it has the name of the mesh file or of a body of it, was loaded from a file with this name, or was cut from one. All pieces that
-were cut from one file belong together, and to the link that knows one of them, also when the mesh file of the link had another name then. A finding `same-name-not-linked` names the part, with the id of its link in `linked_to`. When there is no other part
+were cut from one file belong together, and to the link that knows one of them, also when the mesh file of the link had another name then. When
+several links know pieces with one name in the record, no call can update any piece with this name: the finding `cut-record-shared` has level refuse and
+the ids in `links`. The app can update them when these files had different content; this tool refuses then, too.
+The second of two different files with one name is `a.stl~2` in the record (`cut_from`), and the first one can be the one that has nothing to do
+with the link. So the pieces of a recorded file that no link knows do not belong to a link by its name when that link knows pieces of another
+recorded file. `--mesh` leaves them alone and names them in a finding `same-name-not-linked` without `linked_to`. When the link knows no piece,
+and the project has pieces of several files with its name that no link knows, its mesh file is refused with `cut-link-unclear`, also with
+`--part`. A finding `same-name-not-linked` names the part, with the id of its link in `linked_to`. When there is no other part
 for the mesh file, the call ends with an error, and the error has these `findings`. A mesh file
 without a link leaves such a part alone, too, and the `link` of the finding is null then. A part that the call names with `--part` gets the mesh,
 whatever its link is: the data of that link then speaks of this mesh, with the `mesh_file` that it had. When parts of two links share one mesh, no call
@@ -550,6 +557,8 @@ can replace it, also not with `--part`: the finding `shared-mesh` has level refu
 | cut-body-replaced | (5) the part got a new body that may be another part: `size_before`, `size_after`, `likely`, and `answered`: true when a person has said so with `--same-part` |
 | split-by-number, split-by-place | (5) several bodies of the old file are equal; `matched_by` says what told which one the part is |
 | cut-skipped | (2) see `skipped` |
+| cut-record-shared | (7) parts of more than one link were cut from files that have the same name in the record of the cuts; always refused: `file` (the name in the record) and `links` (the ids) |
+| cut-link-unclear | (7) parts were cut from different files with the name of the link's mesh file, and no link knows any of them; always refused: `link`, `file` (the mesh file) and `files` (the names in the record) |
 | cut-another-part | like different-part, for a cut whose part is not named by guid |
 | cut-piece-empty | the cut does not meet the new part any more |
 | cut-body-not-found | (2) the new file has several bodies, and it cannot be told which one is the part |
