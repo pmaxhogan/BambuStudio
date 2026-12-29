@@ -3683,6 +3683,7 @@ TEST_CASE("The links are right after an update, undo and redo", "[recut][links][
 TEST_CASE("Neither an update nor a reload takes a part for a piece that only has its shape", "[recut][links][reload][origins]")
 {
     struct Row { std::string how, shape; bool linked; };
+    // "turned" and "mirrored" are controls: shapes are compared as they stand, so these two are other shapes.
     const Row row = GENERATE(Row { "parts", "same", true }, Row { "objects", "same", true }, Row { "cut", "same", true }, Row { "parts", "same", false }, Row { "objects", "same", false }, Row { "cut", "same", false },
                              Row { "parts", "elsewhere", true }, Row { "parts", "turned", true }, Row { "parts", "mirrored", true });
     INFO("c.stl: " << row.how << ", its body: " << row.shape << (row.linked ? ", with a link" : ", without a link"));

@@ -333,6 +333,7 @@ TEST_CASE("The shape of a linked part does not make a part of the program one of
     p.project.files = { { "a.stl", p.mesh['1'] } };
     int        op   = -1;
     REQUIRE(p.project.cut(object, call, op).size() == 2);
+    CHECK(p.project.recorded.can_refresh);
     // The two pieces of a part, by the place that it has in the object.
     const auto volumes_of = [&](bool second) {
         std::vector<double> out;
@@ -349,6 +350,10 @@ TEST_CASE("The shape of a linked part does not make a part of the program one of
     REQUIRE(before.size() == 2);
     REQUIRE(before[0] + before[1] == Approx(CR::mesh_volume(block())));
     const CR::LinkResult r = p.update('1', block(38., 22.));
+    CHECK(r.status == LinkStatus::Updated); // the control: the linked part follows
+    const std::vector<double> linked = volumes_of(first);
+    REQUIRE(linked.size() == 2);
+    CHECK(linked[0] + linked[1] == Approx(CR::mesh_volume(block(38., 22.))));
     INFO("the shape of the program is " << (first ? "first" : "second") << ", status " << int(r.status) << " " << r.message);
     const std::vector<double> now = volumes_of(!first);
     REQUIRE(now.size() == 2);
@@ -580,8 +585,7 @@ TEST_CASE("A part that is recorded with the file of another link belongs to the 
             INFO("part of " << Parts::file_of(d));
             CHECK(CR::mesh_volume(p.find(d)->mesh().its) == Approx(CR::mesh_volume(d == c && r.status == LinkStatus::Updated ? fresh : block())));
         }
-        if (c == '1')
-            CHECK(r.status == LinkStatus::Updated);
+        CHECK(r.status == LinkStatus::Updated);
     }
     SECTION("a cut")
     {
