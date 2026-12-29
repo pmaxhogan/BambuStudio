@@ -1121,6 +1121,62 @@ TEST_CASE("An exchange says why the other version did not get its usual name bac
     CHECK(facts.still_aside == (kind == 0 ? "" : kind == 1 ? std::make_error_code(std::errc::permission_denied).message() : "it ended in an exception"));
 }
 
+TEST_CASE("The version from before keeps its other name after an update, and the user can still go back to it", "[update][swap]")
+{
+    Apps apps("");
+    apps.make(apps.app, "old", apps.up(1));
+    apps.make(apps.fresh, "new", apps.up(2));
+    REQUIRE(remember_previous(apps.app, 1));
+    int calls        = 0;
+    apps.plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
+        if (++calls == 3) ec = std::make_error_code(std::errc::permission_denied); // it gives the old version its usual name
+        else rename_when_free(from, to, ec);
+    };
+    apps.plan.lock_timeout = 0.;
+    apps.plan.pid          = apps.quitting("0.1");
+    // The update is done all the same.
+    CHECK(apps.exchange());
+    CHECK(calls == 3);
+    CHECK(apps.result() == "updated\n");
+    CHECK(apps.told.empty());
+    CHECK(read_file(apps.state / LOG_FILE).find("the version that made way may still have the name App.old: ") != std::string::npos);
+    CHECK(apps.installed() == "new");
+    CHECK(read_file(apps.aside / "who") == "old");
+    CHECK_FALSE(fs::exists(apps.fresh));
+    // It wrote its first line before it came up. Its folder is moved now, so it has to have ended.
+    REQUIRE(comes_true([&] { return apps.all_have_ended(); }));
+
+    const std::optional<SwapPlan> back = plan_to_go_back(apps.app, 2);
+    REQUIRE(back);
+    CHECK(back->build == 1);
+    CHECK(back->way_back);
+    REQUIRE(back->fresh == apps.aside);
+    apps.plan.build        = back->build;
+    apps.plan.way_back     = true;
+    apps.plan.fresh        = back->fresh;
+    apps.plan.lock_timeout = 20.; // on Windows the list of processes may still have the one that has ended
+    CHECK(apps.exchange());
+    CHECK(calls == 6);
+    CHECK(apps.result() == "updated\n");
+    CHECK(apps.told.empty());
+    CHECK(apps.starts("new argument\nold argument\n") == "new argument\nold argument\n");
+    CHECK(apps.installed() == "old");
+    REQUIRE(comes_true([&] { return apps.all_have_ended(); }));
+    // The other one has the same name now, and nobody offers it. The next update empties the folder first.
+    CHECK(read_file(apps.aside / "who") == "new");
+    CHECK(files_in(apps.aside.parent_path()) == 1);
+    CHECK_FALSE(plan_to_go_back(apps.app, 1));
+    const fs::path kept = apps.aside.parent_path(), moved = apps.state / "moved";
+    rename_when_free(kept, moved); // so nobody holds it any more: it is removed in one try
+    rename_when_free(moved, kept);
+    std::string error;
+    const bool  emptied = prepare_state_folder(apps.state, error);
+    INFO(error);
+    REQUIRE(emptied);
+    CHECK_FALSE(fs::exists(kept));
+    CHECK(apps.installed() == "old");
+}
+
 TEST_CASE("The new version does not come up, and the old one is still in the folder where it was put aside", "[update][swap][trouble]")
 {
     Apps apps("exit|3\n");
@@ -1173,6 +1229,9 @@ TEST_CASE("Something unexpected before anybody looked whether the new version is
     Apps apps(WAITS + std::string("exit|3\n"));
     if (comes_up) apps.make(apps.fresh, "new", WAITS + apps.up(2));
     apps.plan.pid = apps.quitting("0.1");
+#ifdef _WIN32
+    apps.plan.rename = PLAIN; // three renames as without it, but the last one waits longer until the folder is free
+#endif
     bool thrown   = false;
     apps.step     = [&] {
         if (thrown || read_file(apps.log) != "new argument\n") return; // it runs
@@ -1196,6 +1255,33 @@ TEST_CASE("Something unexpected before anybody looked whether the new version is
         CHECK(has_line(apps.told[0], path_to_utf8(apps.fresh)));
         CHECK(read_file(apps.fresh / "who") == "old");
     }
+}
+
+TEST_CASE("After something unexpected the new version comes up and ends between the two looks at it", "[update][swap][trouble]")
+{
+    Apps apps("");
+    apps.make(apps.fresh, "new", WAITS + apps.up(2));
+    apps.plan.pid = apps.quitting("0.1");
+    bool thrown = false, between = false;
+    apps.step = [&] {
+        if (thrown && !between) {
+            // The first look, whether it has ended, is over: it still ran. The second one is for its sign of life.
+            between = true;
+            CHECK_FALSE(fs::exists(apps.state / STARTED_FILE));
+            write_file(apps.go, "now\n");
+            if (!comes_true([&] { return apps.all_have_ended(); })) apps.leave("the new version did not end");
+            CHECK(fs::exists(apps.state / STARTED_FILE));
+        }
+        if (thrown || read_file(apps.log) != "new argument\n") return; // it runs, and waits for the test
+        thrown = true;
+        throw std::runtime_error("trouble");
+    };
+    CHECK(apps.exchange()); // with the looks in the other order it would be taken for one that did not come up
+    CHECK(between);
+    INFO(read_file(apps.state / LOG_FILE));
+    CHECK(apps.installed() == "new");
+    CHECK(apps.result() == "updated\n");
+    CHECK(apps.told.empty());
 }
 
 TEST_CASE("A message that was not shown is not taken for one that was", "[update][swap][trouble]")

@@ -194,13 +194,17 @@ TEST_CASE("News about the other app that cannot be told is logged", "[handoff]")
 {
     const System mac   = this_computer();
     const auto   asked = std::make_shared<std::atomic<int>>(0);
+    LogText      log;
     std::string  error;
     CHECK(mac.run({ "/bin/sh", { "-c", "exit 3" } }, [asked](const std::string &) { ++*asked; throw std::runtime_error("no window"); }, error));
     CHECK(mac.run({ "/bin/sh", { "-c", "exit 3" } }, [asked](const std::string &) { ++*asked; throw 1; }, error));
     CHECK(error.empty());
     INFO("30 seconds for the end of both threads");
-    REQUIRE(threads_have_ended(asked));
+    REQUIRE(threads_have_ended(asked)); // a thread lets go of it after it has written its line
     CHECK(*asked == 2);
+    INFO(log.text());
+    CHECK(log.has("waiting for open failed: no window"));
+    CHECK(log.has("waiting for open failed: unknown error"));
 }
 #endif
 
