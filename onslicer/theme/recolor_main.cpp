@@ -2,11 +2,13 @@
 //
 //   onslicer_recolor source <colors.txt> <keep.txt> <root> <path below root> <copy>   one C++ file
 //   onslicer_recolor names  <colors.txt> <keep.txt> <root> <header>                   the colors by name, for headers
-//   onslicer_recolor folder <colors.txt> <keep.txt> <root> <path below root> <copy>   pictures or web pages: only those that change
+//   onslicer_recolor folder <colors.txt> <keep.txt> <root> <path below root> <copy> [<names.txt>]
+//                                    pictures or web pages: only those that change, in color or by name (Names.hpp)
 //   onslicer_recolor check  <colors.txt> <keep.txt> <root> <path below root> ...      lists greens that would stay
 //
 // A copy is only written when its content is new, so that nothing is compiled again without need.
 #include "Check.hpp"
+#include "Names.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -58,14 +60,16 @@ try {
         write(fs::u8path(args[4]), names_header(table));
         return 0;
     }
-    if (what == "folder" && args.size() == 6) {
+    if (what == "folder" && (args.size() == 6 || args.size() == 7)) {
         const fs::path     from = root / fs::u8path(args[4]), to = fs::u8path(args[5]);
+        const std::string  names = args.size() == 7 ? read_file(fs::u8path(args[6])) : std::string();
         std::set<fs::path> known;
         for (const fs::directory_entry &entry : fs::recursive_directory_iterator(from)) {
             if (!entry.is_regular_file() || !is_page(entry.path()) || is_tool(entry.path()))
                 continue;
             const fs::path    copy = to / entry.path().lexically_relative(from);
-            const std::string text = read_file(entry.path()), other = recolor(text, table, places(keep, name(entry.path()), table));
+            const std::string text = read_file(entry.path());
+            const std::string other = rename_keys(recolor(text, table, places(keep, name(entry.path()), table)), keys_of(names, name(entry.path())));
             if (other == text)
                 continue;
             known.insert(copy);

@@ -1,0 +1,7 @@
+# Texts of upstream's pages that mean this app: "<path>: <key>". The package shows the fork's name there, in every
+# language. Texts that mean the official app or Bambu's service keep their name and have no line here.
+# A key that no longer has upstream's name fails the build.
+
+# The setup wizard: the welcome page
+resources/web/data/text.js: t1
+resources/web/data/text.js: t2

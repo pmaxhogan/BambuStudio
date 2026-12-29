@@ -227,6 +227,12 @@ git push origin v02.09.02.62^{commit}:refs/heads/sync-test
 gh workflow run onslicer-sync-upstream.yml -f target=sync-test -f tag=v02.09.02.65 -f checks=pretend-pass
 ```
 
+## Name in upstream's pages
+
+Where a text of a bundled page means this app, the package shows "Onslicer". The upstream file stays as it is:
+`onslicer/theme/names.txt` lists the text keys, and the step that recolors the pages puts the name into its copy. A key
+that no longer has upstream's name fails the build. An app that runs from the build folder shows upstream's name.
+
 ## Main color
 
 The fork's main color is one line in `onslicer/theme/colors.txt`. No upstream `.cpp` file is changed for it:
