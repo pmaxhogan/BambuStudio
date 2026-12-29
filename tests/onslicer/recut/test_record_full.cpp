@@ -1,5 +1,6 @@
 // A record of cuts and splits is stored only when it can be read again.
 #include "libslic3r/onslicer/RecutReload.hpp"
+#include "libslic3r/onslicer/RecutStore.hpp"
 #include "recut_utils.hpp"
 
 #include <array>
@@ -135,6 +136,30 @@ TEST_CASE("A cut or split that the record has no room for is told and leaves the
     const bool as_before = CR::to_json(project.recipe.journal) == before && project.recipe.solids.size() == solids;
     CHECK(as_before);
     CHECK(CR::not_recorded(part, { project.recorded }) == std::string("\"Reload from disk\" will not work for these pieces: ") + Full);
+}
+
+TEST_CASE("Saving a project with copies leaves a record that can be read", "[recut][full][copies]")
+{
+    const bool room = GENERATE(true, false);
+    INFO("room " << room);
+    Project    project;
+    int        op     = -1;
+    const auto halves = project.cut(project.import("part", { bracket() }), a_cut(7.), op);
+    REQUIRE(op == 0);
+    almost_full(project.recipe.journal, room ? 1000 : 10);
+    REQUIRE(CR::save_recipe(project.model, project.recipe).ok);
+    const std::string &stored = project.model.model_info->metadata_items.at(CR::MetadataKey), before = stored;
+    ModelVolume &      copy   = *project.model.add_object(*halves.front())->volumes.front();
+    copied(*halves.front()->volumes.front(), copy);
+    CR::remove_unneeded_files(project.model); // the program does this when it saves
+    const bool as_before = stored == before;
+    CHECK(as_before != room); // without room the note is lost
+    const auto read = CR::from_json(stored);
+    REQUIRE(read);
+    size_t noted = 0;
+    for (const CR::Output &out : read->ops[0].outputs)
+        noted += out.guid == halves.front()->volumes.front()->part_guid() ? std::count(out.copies.begin(), out.copies.end(), copy.part_guid()) : 0;
+    CHECK(noted == size_t(room));
 }
 
 // No number is a round one, as those are shorter.

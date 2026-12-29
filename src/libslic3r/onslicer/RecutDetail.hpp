@@ -72,6 +72,8 @@ bool                 has_view(const Journal &journal, int &op, int output);
 // All cuts of a chain, seen from the CAD file. A split adds nothing to it, so for a piece of a split that is not the
 // whole answer: see Pieces. With `from`, a piece of the same chain, only the cuts after it, and its OUT frame for CAD.
 View                 derive_view(const Journal &journal, int op, int output, OutputId from = { -1, -1 });
+// View::M alone, without the planes: a piece can have many cells.
+Transform3d          to_out(const Journal &journal, int op, int output);
 // Bodies that touch are clipped one by one when their common outline cannot be capped.
 indexed_triangle_set clip(const indexed_triangle_set &mesh, const Cell &cell, double snap = Options().plane_snap);
 // The piece in its OUT frame, not centered. `solid` is in the CAD frame.

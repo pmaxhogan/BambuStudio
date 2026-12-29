@@ -94,13 +94,16 @@ static int generation_by_arrangement(const Journal &journal, const std::function
     const auto                     other = [&](const Generation &g) { return same_shape(g.fp, fp) && !close_abs(g.c, gens[newest].c, 1e-3); };
     if (volume.source.mesh_offset != Vec3d::Zero() || !volume.get_object() || std::none_of(gens.begin(), gens.begin() + newest, other))
         return newest;
+    const auto can_be_repeated = [&journal](OutputId of) { return has_view(journal, of.first, of.second); };
+    if (!can_be_repeated(id))
+        return newest;
     // Where the file would be, in the frame of the object.
-    const auto file_at = [&journal](const ModelVolume &v, const OutputId &of, int g) { return Transform3d(v.get_matrix() * Geometry::translation_transform(-journal.ops[of.first].outputs[of.second].gens[g].c) * derive_view(journal, of.first, of.second).M); };
+    const auto file_at = [&journal](const ModelVolume &v, const OutputId &of, int g) { return Transform3d(v.get_matrix() * Geometry::translation_transform(-journal.ops[of.first].outputs[of.second].gens[g].c) * to_out(journal, of.first, of.second)); };
     struct Beside { const ModelVolume *v; OutputId id; Fingerprint fp; };
     std::vector<Beside> others;
     const int           root = root_solid(journal, id.first, id.second);
     for (const ModelVolume *v : volume.get_object()->volumes)
-        if (const std::optional<OutputId> of = v != &volume && is_solid(*v) ? piece(*v) : std::nullopt; of && *of != id && root_solid(journal, of->first, of->second) == root)
+        if (const std::optional<OutputId> of = v != &volume && is_solid(*v) ? piece(*v) : std::nullopt; of && *of != id && root_solid(journal, of->first, of->second) == root && can_be_repeated(*of))
             others.push_back({ v, *of, shape_of(*v, shapes) });
     int    best = newest;
     size_t most = 0;

@@ -273,6 +273,18 @@ View derive_view(const Journal &journal, int op_idx, int output, OutputId from)
     return view;
 }
 
+Transform3d to_out(const Journal &journal, int op, int output)
+{
+    Transform3d out = Transform3d::Identity();
+    while (op >= 0) {
+        const Input &input = journal.ops[op].inputs[journal.ops[op].outputs[output].input];
+        out                = out * journal.ops[op].I0 * input.X;
+        op                 = input.op;
+        output             = input.output;
+    }
+    return out;
+}
+
 Transform3d plane_frame(const HalfSpace &h)
 {
     // Maps CAD to a frame where the plane is z = 0 and its normal is +z.

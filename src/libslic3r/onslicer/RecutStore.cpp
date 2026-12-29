@@ -368,7 +368,7 @@ size_t remove_unneeded_files(Model &model)
         return removed;
     name_links(*journal, links.value_or(""));
     // What was copied is only known until the program is closed.
-    if (keep_copies(*journal, model) && within_limits(*journal))
+    if (keep_copies(*journal, model) && has_room(*journal))
         model.model_info->metadata_items[MetadataKey] = to_json(*journal);
     std::set<std::string> keep;
     bool                  older = false;

@@ -576,7 +576,7 @@ void Planner::plan_pieces(const SolidPlan &solid)
             find(Reason::OlderPlace, solid.solid, id.first, id.second);
             if (plan.findings.size() > known) {
                 const std::vector<Generation> &gens  = journal.ops[id.first].outputs[id.second].gens;
-                const Transform3d              back  = derive_view(journal, id.first, id.second).M.inverse();
+                const Transform3d              back  = to_out(journal, id.first, id.second).inverse();
                 const auto                     place = [&](const Generation &g) { return Vec3d(back * g.c + journal.solids[solid.solid].versions[g.version].follow); };
                 plan.findings.back().from = place(gens[l.match.generation]);
                 plan.findings.back().to   = place(gens.back());

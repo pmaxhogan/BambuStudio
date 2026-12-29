@@ -2,6 +2,7 @@
 #include "equal_parts.hpp"
 
 #include "libslic3r/onslicer/Copies.hpp"
+#include "libslic3r/onslicer/RecutRemember.hpp"
 
 using namespace RecutTest;
 using How = CR::Match::How;
@@ -157,4 +158,48 @@ TEST_CASE("The record keeps the noted copies of its pieces, and nothing else", "
     CHECK(t.journal().ops[0].outputs[1].copies == std::vector<std::string> { copy.part_guid() });
     CHECK_FALSE(CR::keep_copies(t.journal(), t.model()));
     CHECK(CR::to_json(*CR::from_json(CR::to_json(t.journal()))) == CR::to_json(t.journal()));
+}
+
+TEST_CASE("The place of a part is not looked for along steps that cannot be repeated", "[recut][identity][origins]")
+{
+    // Few steps, so that this ends in any case. No plane is worked out for them, so more would not matter.
+    const int steps = GENERATE(1, 6);
+    INFO(steps << " steps");
+    CR::Journal journal;
+    journal.solids.push_back({ "part.stl", true, { { "01", Vec3d::Zero() }, { "02", Vec3d::Zero() } } });
+    Model        model;
+    ModelVolume *part = model.add_object()->add_volume(TriangleMesh(box({ 0., 0., 0. }, { 30., 20., 10. })));
+    ModelVolume *next = part->get_object()->add_volume(TriangleMesh(box({ 40., 0., 0. }, { 50., 20., 10. })));
+    for (ModelVolume *v : { part, next }) {
+        v->source = ModelVolume::Source(); // the place is not known
+        v->ensure_part_guid();
+    }
+    for (int k = 0; k < steps; ++k) {
+        CR::Op op;
+        op.mode = CR::Mode::Unsupported;
+        op.inputs.push_back(k == 0 ? CR::Input { 0, -1, -1, Transform3d::Identity() } : CR::Input { 0, k - 1, 0, Transform3d::Identity() });
+        // The shape of the part at two places: it only moved.
+        const auto gens = [](const ModelVolume &v) {
+            std::vector<CR::Generation> out(2);
+            for (int g = 0; g < 2; ++g) {
+                out[g].version = g;
+                out[g].c       = Vec3d(15. + 5. * g, 10., 5.);
+                out[g].fp      = CR::fingerprint(v.mesh().its);
+            }
+            return out;
+        };
+        const bool last = k == steps - 1;
+        op.outputs.push_back({ 0, false, last ? part->part_guid() : "step-" + std::to_string(k), "part", gens(*part) });
+        if (last)
+            op.outputs.push_back({ 0, false, next->part_guid(), "next", gens(*next) });
+        journal.ops.push_back(std::move(op));
+    }
+    const auto read = CR::from_json(CR::to_json(journal));
+    REQUIRE(read);
+    const size_t    before = CR::views_made();
+    const CR::Match match  = CR::piece_of(*read, *part);
+    CHECK(CR::views_made() == before);
+    CHECK(match.how == How::Guid);
+    CHECK(match.generation == 1);
+    CHECK_FALSE(match.by_arrangement);
 }
