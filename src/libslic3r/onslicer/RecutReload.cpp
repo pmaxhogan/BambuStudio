@@ -163,6 +163,8 @@ static std::string remembered_for(const PathMemory &memory, const Journal &journ
                                                                                                                                                                        std::string();
 }
 
+std::string remembered_path(const PathMemory &memory, const Journal &journal, int solid) { return remembered_for(memory, journal, solid); }
+
 void remember_path(const PathMemory &memory, const Journal &journal, const std::vector<int> &solids, const std::string &path)
 {
     if (is_full_path_of_file(path))

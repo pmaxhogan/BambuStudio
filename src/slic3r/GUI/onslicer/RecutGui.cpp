@@ -760,12 +760,33 @@ static bool reload_pieces(Plater &plater, const Selection &selection, std::vecto
 static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::PiecesFound &found, std::shared_ptr<void> &step)
 {
     Model &model = plater.model();
-    Recut::SourceFiles files;
-    Recut::UsedFiles   paths;
-    for (const auto &[name, solids] : found.solids) {
-        if (name.empty())
+    std::vector<Recut::RefreshEntry> files;
+    Recut::UsedFiles                 paths;
+    // Two recorded parts can have files of one name. When nothing tells whether it is one file, the user does.
+    std::vector<Recut::ReloadFile>   sources = Recut::files_of_reload(model, recipe.journal, path_memory(), found);
+    bool                             apart   = false; // a No that the record has to keep
+    for (Recut::ReloadFile &source : sources) {
+        if (source.name.empty() || source.unsure.empty())
             continue;
-        const Recut::SourcePath found_file = find_source(plater, recipe.journal, name, solids, found.parts.at(name));
+        MessageDialog dialog(&plater, from_u8(Recut::same_file_question(model, recipe.journal, source)), _L("Reload parts"), wxYES_NO | wxNO_DEFAULT | wxICON_QUESTION);
+        if (is_yes(dialog))
+            source.solids.insert(source.solids.end(), source.unsure.begin(), source.unsure.end());
+        else {
+            std::map<int, std::string> known; // under the old name
+            for (const int solid : source.unsure)
+                known[solid] = Recut::remembered_path(path_memory(), recipe.journal, solid);
+            Recut::name_apart(recipe.journal, source.unsure);
+            for (const auto &[solid, path] : known)
+                Recut::remember_path(path_memory(), recipe.journal, { solid }, path);
+            apart = true;
+        }
+    }
+    for (const Recut::ReloadFile &source : sources) {
+        const std::string &     name   = source.key;
+        const std::vector<int> &solids = source.solids;
+        if (source.name.empty())
+            continue;
+        const Recut::SourcePath found_file = find_source(plater, recipe.journal, source.name, solids, source.parts);
         const std::string &     path       = found_file.path;
         if (path.empty())
             return true;
@@ -775,7 +796,7 @@ static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::
             show_error(&plater, _L("Reload from:") + " " + from_u8(path) + "\n\n" + _L("The file cannot be read."));
             return true;
         }
-        files[name] = std::move(*mesh);
+        files.push_back({ std::move(*mesh), { solids.begin(), solids.end() } });
         paths[name] = found_file;
     }
     if (files.empty()) {
@@ -786,9 +807,9 @@ static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::
     // The user may have picked the files just now, and is asked only once. Not when the reload is given up: it may have
     // been the wrong file.
     auto remember = [&] {
-        for (const auto &[name, solids] : found.solids)
-            if (const auto it = paths.find(name); it != paths.end())
-                Recut::remember_path(path_memory(), recipe.journal, solids, it->second.path);
+        for (const Recut::ReloadFile &source : sources)
+            if (const auto it = paths.find(source.key); it != paths.end())
+                Recut::remember_path(path_memory(), recipe.journal, source.solids, it->second.path);
     };
     Recut::Options options = refresh_options();
     auto           plan_with = [&](const Recut::Options &with) { wxBusyCursor wait; return Recut::plan_refresh(model, recipe, files, with); };
@@ -801,7 +822,9 @@ static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::
         switch (question.ask) {
         case Recut::Ask::Nothing: return false;
         case Recut::Ask::Unchanged: {
-            if (recipe.journal.id.empty()) { // recorded by a very old build
+            if (recipe.journal.id.empty() || apart) { // recorded by a very old build, or with an answer
+                if (apart)
+                    begin(plater, step);
                 ensure_id(recipe.journal);
                 save(plater, recipe, not_stored()); // other selected parts may still be reloaded
             }
@@ -894,9 +917,9 @@ static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::
     }
     remember();
     // Such a path was in a question before, or was accepted earlier, else it would not get here.
-    for (const auto &[name, solids] : found.solids)
-        if (const auto it = paths.find(name); it != paths.end() && !it->second.beside)
-            Recut::accept_path(path_memory(), recipe.journal, solids, it->second.path);
+    for (const Recut::ReloadFile &source : sources)
+        if (const auto it = paths.find(source.key); it != paths.end() && !it->second.beside)
+            Recut::accept_path(path_memory(), recipe.journal, source.solids, it->second.path);
     notify(plater, done);
     return false;
 }

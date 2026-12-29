@@ -59,6 +59,8 @@ void remember_path(const PathMemory &memory, const Journal &journal, const std::
 // only: nothing in a project can say that a path was accepted.
 void accept_path(const PathMemory &memory, const Journal &journal, const std::vector<int> &solids, const std::string &path);
 bool is_accepted(const PathMemory &memory, const Journal &journal, const std::vector<int> &solids, const std::string &path);
+// The one that is remembered for a solid, or nothing.
+std::string remembered_path(const PathMemory &memory, const Journal &journal, int solid);
 // find_source_file() with the path that is remembered for these solids. When it finds nothing, the user has to be asked.
 SourcePath find_source_file(const PathMemory &memory, const std::string &project_file, const Journal &journal, const std::string &source, const std::vector<int> &solids);
 // All sources of the recipe that can be found without asking, by name. For sources_at_cut() and file_of_part().

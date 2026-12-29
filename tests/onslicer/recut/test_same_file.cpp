@@ -412,6 +412,92 @@ TEST_CASE("Equal files from two folders are each remembered for their own part",
     CHECK(CR::find_source_file(p.memory, p.project(), p.recipe.journal, p.recipe.journal.solids[1].file, { 1 }).path == p.file(second));
 }
 
+TEST_CASE("A reload takes other recorded parts along only when they come from the same file", "[recut][reload][same_file][two_files]")
+{
+    // Two parts whose files had one name are cut one by one. Their files are gone, so the record has both as a.stl.
+    SameFile     p;
+    const auto   first = block(40.), second = block(45., 18.);
+    p.write("cad/a.stl", first);
+    p.write("other/a.stl", second);
+    ModelObject *a = p.add('1', "cad/a.stl", first), *b = p.add('X', "other/a.stl", second);
+    for (const ModelObject *o : { a, b })
+        o->volumes.front()->source.mesh_offset = CR::used_bounding_box(o == a ? first : second).center();
+    boost::filesystem::remove(p.file("cad/a.stl"));
+    boost::filesystem::remove(p.file("other/a.stl"));
+    const auto mine = p.cut(a);
+    REQUIRE(p.recorded);
+    const auto theirs = p.cut(b);
+    REQUIRE(p.recorded);
+    REQUIRE(p.recipe.journal.solids.size() == 2);
+    REQUIRE(p.recipe.journal.solids[0].file == p.recipe.journal.solids[1].file);
+    p.model.set_backup_path(p.file("backup"));
+    const auto look = [&] { return CR::files_of_reload(p.model, p.recipe.journal, p.memory, CR::find_pieces(p.recipe.journal, { mine.front()->volumes.front() })); };
+    using Solids    = std::vector<int>;
+
+    auto files = look();
+    REQUIRE(files.size() == 1);
+    CHECK(files[0].solids == Solids { 0 });
+    CHECK(files[0].unsure == Solids { 1 });
+    CHECK(files[0].parts.size() == 1);
+    const std::string asked = CR::same_file_question(p.model, p.recipe.journal, files[0]);
+    INFO(asked);
+    CHECK(asked.find("also come") != std::string::npos);
+    CHECK(asked.find(" from a file named a.stl. Is it the same file? If it is, ") != std::string::npos);
+
+    SECTION("a No is kept in the record")
+    {
+        CR::name_apart(p.recipe.journal, files[0].unsure);
+        const auto read = CR::from_json(CR::to_json(p.recipe.journal));
+        REQUIRE(read);
+        CHECK(read->solids[0].file == "a.stl");
+        CHECK(read->solids[1].file == "a.stl~2");
+        files = look();
+        CHECK(files[0].solids == Solids { 0 });
+        CHECK(files[0].unsure.empty());
+        // Only the selected part gets the new shape.
+        const auto length = [](const std::vector<ModelObject *> &of) { double out = 0.; for (const ModelObject *o : of) out += CR::mesh_volume(o->volumes.front()->mesh().its); return out; };
+        const double was = length(theirs);
+        const CR::RefreshPlan plan = CR::plan_refresh(p.model, p.recipe, std::vector<CR::RefreshEntry> { { block(42.), { 0 } } });
+        REQUIRE(CR::apply_refresh(p.model, p.recipe, plan).ok);
+        CHECK(length(mine) == Approx(CR::mesh_volume(block(42.))));
+        CHECK(length(theirs) == Approx(was));
+    }
+    SECTION("the same path for both, after a Yes")
+    {
+        p.write("cad/a.stl", first);
+        CR::remember_path(p.memory, p.recipe.journal, { 0, 1 }, p.file("cad/a.stl"));
+        files = look();
+        CHECK(files[0].solids == Solids { 0, 1 });
+        CHECK(files[0].unsure.empty());
+    }
+    SECTION("two paths")
+    {
+        p.write("cad/a.stl", first);
+        p.write("other/a.stl", second);
+        CR::remember_path(p.memory, p.recipe.journal, { 0 }, p.file("cad/a.stl"));
+        CR::remember_path(p.memory, p.recipe.journal, { 1 }, p.file("other/a.stl"));
+        files = look();
+        CHECK(files[0].solids == Solids { 0 });
+        CHECK(files[0].unsure.empty());
+        // Both selected: two files, each with its own.
+        files = CR::files_of_reload(p.model, p.recipe.journal, p.memory, CR::find_pieces(p.recipe.journal, { mine.front()->volumes.front(), theirs.front()->volumes.front() }));
+        REQUIRE(files.size() == 2);
+        CHECK(files[0].key != files[1].key);
+        CHECK(CR::file_name_of(files[1].key) == "a.stl");
+        CHECK(files[1].solids == Solids { 1 });
+    }
+    SECTION("two links")
+    {
+        const auto guid = [&](int op) { return p.recipe.journal.ops[size_t(op)].outputs[0].guid; };
+        const json data = { { "schema", "onslicer.link/1" }, { "project_id", "p_1" }, { "links", { { { "id", "l_a" }, { "mesh_file", "a.stl" }, { "bind", { { "guids", json::array() }, { "pieces", { { { "guid", guid(0) } } } } } } },
+                                                                                               { { "id", "l_b" }, { "mesh_file", "b.stl" }, { "bind", { { "guids", json::array() }, { "pieces", { { { "guid", guid(1) } } } } } } } } } };
+        REQUIRE(CR::write_link_file(p.model, data.dump()));
+        files = look();
+        CHECK(files[0].solids == Solids { 0 });
+        CHECK(files[0].unsure.empty());
+    }
+}
+
 TEST_CASE("A path that an older version remembered is still found", "[recut][reload][same_file]")
 {
     SameFile p;

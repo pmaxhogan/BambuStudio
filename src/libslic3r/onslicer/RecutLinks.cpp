@@ -12,6 +12,7 @@
 #include "../Geometry.hpp"
 
 #include <boost/algorithm/string/case_conv.hpp>
+#include <boost/algorithm/string/join.hpp>
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/filesystem.hpp>
 #include <boost/log/trivial.hpp>
@@ -1304,6 +1305,84 @@ static std::string name_of(const ModelVolume &v)
 {
     const ModelObject &object = *v.get_object();
     return std::count_if(object.volumes.begin(), object.volumes.end(), [](const ModelVolume *w) { return is_solid(*w); }) == 1 ? object.name : v.name;
+}
+
+std::vector<ReloadFile> files_of_reload(Model &model, const Journal &given, const PathMemory &memory, const PiecesFound &found)
+{
+    const std::optional<json> data    = parse_links(read_link_file(model).value_or(""));
+    const Journal             journal = with_links(given, data ? &*data : nullptr, model.get_auxiliary_file_temp_path());
+    const LinksBy             links(data ? *data : json());
+    Shapes                    shapes;
+    const PartsBy             parts(model, journal, links, shapes);
+    enum class Is { Same, Other, Unknown };
+    const auto compare = [&](int a, int b) {
+        const Solid &s = journal.solids[a], &o = journal.solids[b];
+        if (s.not_of != o.not_of)
+            return Is::Other;
+        const std::set<std::string> &of = parts.owners(a), &to = parts.owners(b);
+        if (!of.empty() && !to.empty())
+            return std::any_of(of.begin(), of.end(), [&to](const std::string &id) { return to.count(id) > 0; }) ? Is::Same : Is::Other;
+        const std::string path = remembered_path(memory, journal, a), other = remembered_path(memory, journal, b);
+        if (!path.empty() && !other.empty())
+            return path == other ? Is::Same : Is::Other;
+        return !s.versions.empty() && !o.versions.empty() && s.versions.back().id == o.versions.back().id ? Is::Same : Is::Unknown;
+    };
+    std::vector<ReloadFile> out;
+    for (const auto &[name, selected] : found.solids) {
+        const size_t first = out.size();
+        for (const int solid : selected) {
+            const auto to = std::find_if(out.begin() + long(first), out.end(), [&](const ReloadFile &f) { return compare(f.solids.front(), solid) != Is::Other; }); // the user selected both
+            if (to != out.end())
+                to->solids.push_back(solid);
+            else
+                out.push_back({ out.size() == first ? name : name + "~" + std::to_string(1000 + out.size() - first), name, { solid }, {}, {} });
+        }
+        for (size_t i = first; i < out.size(); ++i) {
+            ReloadFile &file = out[i];
+            for (const ModelVolume *v : found.parts.at(name))
+                if (const Match m = match_of(journal, *v); m.op >= 0 && std::count(file.solids.begin(), file.solids.end(), root_solid(journal, m.op, m.output)) != 0)
+                    file.parts.push_back(v);
+            const std::vector<int> mine = file.solids;
+            for (int s = 0; s < int(journal.solids.size()) && !name.empty(); ++s) {
+                if (journal.solids[s].file != name || parts.live_of(s).empty() || std::count(selected.begin(), selected.end(), s) != 0)
+                    continue;
+                bool same = false, other = false;
+                for (const int m : mine) {
+                    const Is is = compare(m, s);
+                    same |= is == Is::Same;
+                    other |= is == Is::Other;
+                }
+                if (same)
+                    file.solids.push_back(s);
+                else if (!other)
+                    file.unsure.push_back(s);
+            }
+        }
+    }
+    return out;
+}
+
+std::string same_file_question(const Model &model, const Journal &journal, const ReloadFile &file)
+{
+    std::set<std::string> names;
+    for (const Live &l : find_live(model, journal))
+        if (l.match.op >= 0 && std::count(file.unsure.begin(), file.unsure.end(), root_solid(journal, l.match.op, l.match.output)) != 0)
+            names.insert(name_of(*l.v));
+    return boost::algorithm::join(names, ", ") + (names.size() == 1 ? " also comes from a file named " : " also come from a file named ") + file_name_of(journal, file.name) + ". Is it the same file? If it is, " +
+           (names.size() == 1 ? "this part changes" : "these parts change") + ", too.";
+}
+
+void name_apart(Journal &journal, const std::vector<int> &solids)
+{
+    if (solids.empty())
+        return;
+    const std::string whole = file_name_of(journal.solids[solids.front()].file);
+    std::string       name;
+    for (int n = 2; name.empty(); ++n)
+        if (const std::string next = whole + "~" + std::to_string(n); std::none_of(journal.solids.begin(), journal.solids.end(), [&next](const Solid &s) { return s.file == next; }))
+            name = next;
+    for (const int s : solids)
+        journal.solids[s].file = name;
 }
 
 // The links that have the name of a file. The parts are looked at once, and only when there is such a link.
