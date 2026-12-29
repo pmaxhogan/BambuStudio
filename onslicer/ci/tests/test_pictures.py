@@ -382,6 +382,15 @@ class Pictures(unittest.TestCase):
                 with self.subTest(name, size=picture[2][0]):
                     self.assertEqual(max(counts, key=counts.get)[:3], wanted)
 
+    def test_the_globe_of_the_setup_wizard_has_the_main_color(self):
+        main = re.search(rb"^main = #([0-9A-F]{6})$", read("onslicer/theme/colors.txt"), re.M)[1].decode()
+        data = read("onslicer/shell/branding/web/guide/11/earth.png")
+        pixels = next(iter(pictures.pictures_in("earth.png", data)))[2][2]
+        solid = [tuple(p[:3]) for p in pixels if p[3] == 255]
+        land = solid.count(tuple(bytes.fromhex(main))) / len(solid)
+        self.assertGreater(land, 0.35, "the land is not in the main color: run make_branding.py")
+        self.assertFalse([p for p in set(solid) if p[1] > p[2] + 20], "a green is left in the globe")
+
     def test_every_picture_of_this_source(self):
         """What the packages will hold: resources/, and the fork's own files over it."""
         own = os.path.join(ROOT, "onslicer/shell/branding")

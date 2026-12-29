@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Draw the fork's own mark, layers that make a ring, in every file that shows the app's mark.
+"""Draw the fork's own mark, layers that make a ring, in every file that shows the app's mark, and give the setup
+wizard's globe the main color.
 
 Writes onslicer/shell/branding/ with the file names of resources/. The package lays that folder over its
 resources; the files in resources/ stay as they are. Run it again after a change here or of the main color
@@ -9,6 +10,7 @@ in onslicer/theme/colors.txt. The same input gives the same bytes:
 
 The vector files consist of plain paths, because the app's reader of SVG knows no text, masks or clip paths.
 """
+import colorsys
 import io
 import re
 import shutil
@@ -22,6 +24,8 @@ ROOT = Path(__file__).resolve().parents[2]
 TARGET = ROOT / "onslicer" / "shell" / "branding"
 MAIN = re.search(r"^main = (#[0-9A-F]{6})$", (ROOT / "onslicer/theme/colors.txt").read_text(), re.M)[1]
 GRAY = "#434343"
+GLOBE = "web/guide/11/earth.png"  # the setup wizard's region page
+GLOBE_FILL = (23, 142, 59)  # the green of its land, which becomes the main color
 
 
 def number(v):
@@ -129,6 +133,26 @@ def plain(size):
     return pixels(svg(size, size, fitted(PLAIN_SMALL, size, size, MAIN)), size)
 
 
+def globe():
+    """Upstream's globe with the hues of the main color: its land gets just that color, the lines a darker one."""
+    def hsv(color):
+        return colorsys.rgb_to_hsv(*(v / 255 for v in color))
+
+    hue, saturation, value = hsv(bytes.fromhex(MAIN[1:]))
+    _, fill_saturation, fill_value = hsv(GLOBE_FILL)
+    image = Image.open(ROOT / "resources" / GLOBE).convert("RGBA")
+    at, shades = image.load(), {}
+    for y in range(image.height):
+        for x in range(image.width):
+            color = at[x, y]
+            if color not in shades:
+                _, s, v = hsv(color[:3])
+                new = colorsys.hsv_to_rgb(hue, min(1, s * saturation / fill_saturation), min(1, v * value / fill_value))
+                shades[color] = (*(round(part * 255) for part in new), color[3])
+            at[x, y] = shades[color]
+    return image
+
+
 def framed(size, small):
     """In the Dock an icon has a margin: the tile takes 824 of 1024 pixels."""
     out = Image.new("RGBA", (size, size))
@@ -204,6 +228,7 @@ def files():
         "images/thermal_preconditioning_title.svg": svg(16, 16, fitted(PLAIN_SMALL, 16, 16, MAIN)),
         "web/image/logo.png": png(picture(154)),
         "web/image/logo2.png": png(on_white),
+        GLOBE: png(globe()),
         "web/filament_create/img/logo.svg": svg(14, 22, fitted(PLAIN_SMALL, 14, 22, MAIN)),
         # Not the mark: it would say nothing about the print.
         "images/monitor_placeholder.svg": nothing_yet(),
