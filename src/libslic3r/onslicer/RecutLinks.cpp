@@ -1787,6 +1787,8 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
     end(LinkStatus::Updated, text);
 }
 
+static const char *const TooManyAtOnce = "Repeating the cuts and splits of all these parts at once would take too much work. Update the project again to go on with the rest.";
+
 std::vector<LinkPlan> plan_links(const Model &model, const Recipe &given, const std::string &link_data, const std::vector<LinkUpdate> &updates, const UpdateAnswers &answers, const MeshReader &read,
                                  const std::string &auxiliaries, const Options &options)
 {
@@ -1800,6 +1802,7 @@ std::vector<LinkPlan> plan_links(const Model &model, const Recipe &given, const 
     std::optional<size_t>     size; // of the link data
     std::optional<LookedAt>   looked_at;
     bool                      moved = false, unsure = false;
+    PlanWork                  all; // of the links so far
     for (const LinkUpdate &update : updates) {
         LinkPlan plan;
         plan.update            = update;
@@ -1816,7 +1819,14 @@ std::vector<LinkPlan> plan_links(const Model &model, const Recipe &given, const 
             plan.result.message = "The new file cannot be read: " + update.file;
         else {
             plan.mesh = std::move(*mesh);
+            plan.options.max_work = std::min(options.max_work, options.max_work_of_call - all.done);
+            plan.options.max_kept = std::min(options.max_kept, options.max_kept_of_call - all.kept);
             plan_link(plan, model, recipe, *data, looked_at, answers, auxiliaries, doubt);
+            all.done += plan.refresh.work.done;
+            all.kept += plan.refresh.work.kept;
+            // It is not this part that is too large when it would have been taken alone.
+            if (plan.result.code == to_string(Reason::TooLarge) && (plan.options.max_work < options.max_work || plan.options.max_kept < options.max_kept))
+                plan.result.message = TooManyAtOnce;
             // Before anybody is asked a question about it. The app asks about these two that were left, too.
             const LinkResult &r = plan.result;
             if (r.status == LinkStatus::Updated || r.status == LinkStatus::NeedsDecision || (r.status == LinkStatus::Declined && (r.code == CutReadingUndecided || r.code == BodyUndecided || r.code == to_string(Reason::FoundByShape)))) {

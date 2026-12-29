@@ -517,6 +517,52 @@ TEST_CASE("A recorded piece that was changed in the program is not recorded when
     CHECK(text.find("no longer in the project") == std::string::npos);
 }
 
+TEST_CASE("The links of one call have a limit together, and the rest can be updated after that", "[recut][links][work]")
+{
+    Parts p({ "1", "2" }, block(), block(55.));
+    cut(p, p.object_of('1'));
+    cut(p, p.object_of('2'));
+    const std::vector<CR::LinkUpdate> both { { "l_a", "/new/a.stl", "" }, { "l_b", "/new/b.stl", "" } };
+    const auto read = [](const std::string &path) { return std::optional<indexed_triangle_set>(path.find("a.stl") != std::string::npos ? block(42.) : block(57.)); };
+    const auto plan = [&](const std::vector<CR::LinkUpdate> &updates, const CR::Options &options) { return CR::plan_links(p.project.model, p.project.recipe, p.links, updates, {}, read, {}, options); };
+    CR::Options options;
+    const auto  free = plan(both, options);
+    REQUIRE(free.size() == 2);
+    for (const CR::LinkPlan &one : free) {
+        INFO(one.result.message);
+        REQUIRE(one.result.status == LinkStatus::Updated);
+        REQUIRE(one.refresh.work.done > 0.);
+        REQUIRE(one.refresh.work.kept > 0.);
+    }
+    // One that is too large alone has the text of its own.
+    CR::Options small;
+    small.max_work = 1.;
+    CHECK(plan({ both[1] }, small).front().result.message.find("A file with fewer triangles may help.") != std::string::npos);
+    // Exactly what both take is enough, less is not.
+    options.max_work_of_call = free[0].refresh.work.done + free[1].refresh.work.done;
+    options.max_kept_of_call = free[0].refresh.work.kept + free[1].refresh.work.most_kept;
+    for (const CR::LinkPlan &one : plan(both, options))
+        CHECK(one.result.status == LinkStatus::Updated);
+    const bool by_work = GENERATE(true, false);
+    INFO("by work: " << by_work);
+    (by_work ? options.max_work_of_call : options.max_kept_of_call) -= 1.;
+    auto plans = plan(both, options);
+    CHECK(plans[0].result.status == LinkStatus::Updated);
+    CHECK(plans[1].result.status == LinkStatus::Refused);
+    CHECK(plans[1].result.code == CR::to_string(CR::Reason::TooLarge));
+    CHECK(plans[1].result.message == "Repeating the cuts and splits of all these parts at once would take too much work. Update the project again to go on with the rest.");
+    std::set<ObjectID> changed;
+    const auto done = CR::apply_links(p.project.model, p.project.recipe, p.links, std::move(plans), changed);
+    CHECK(done[0].status == LinkStatus::Updated);
+    CHECK(done[1].status == LinkStatus::Refused);
+    // The way out that the text names: the next call has only the rest.
+    auto rest = plan({ both[1] }, options);
+    CHECK(rest.front().result.status == LinkStatus::Updated);
+    CHECK(CR::apply_links(p.project.model, p.project.recipe, p.links, std::move(rest), changed).front().status == LinkStatus::Updated);
+    CHECK(CR::Options().max_work_of_call == 10. * CR::Options().max_work);
+    CHECK(CR::Options().max_kept_of_call == 4. * CR::Options().max_kept);
+}
+
 TEST_CASE("In a cut that cannot be repeated each piece hangs on the part that it came from", "[recut][links][equal][contour]")
 {
     const std::string names  = GENERATE(as<std::string>(), "1Y", "Y1", "12", "21");

@@ -127,6 +127,9 @@ struct Options
     // Of one plan, counted in triangles and not in seconds, so that each computer gives the same answer. See PlanWork.
     double max_work { 600e6 };
     double max_kept { 80e6 };
+    // Of all plans of one plan_links() together: what they do, and what the finished ones keep.
+    double max_work_of_call { 6e9 };
+    double max_kept_of_call { 320e6 };
     // Of the faces that look along the move, and of those that look against it, this share has to arrive:
     double moved_min_landed { 0.1 };         // when both ends of the part went the same way
     // When they did not. A part that got thicker on both sides looks like one that moved and got longer at one end, so
