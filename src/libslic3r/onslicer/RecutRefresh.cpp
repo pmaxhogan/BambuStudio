@@ -86,6 +86,8 @@ struct Planner
         if (const auto it = options.levels.find(reason); it != options.levels.end() && can_override(reason))
             level = it->second;
         level = policy.value_or(level);
+        if (reason == Reason::FoundByShape)
+            level = Level::Ask; // only confirm_shapes() answers it, and no level that a caller has set for all parts
         Finding f { reason, level, solid, op, output, connector, value, limit, {} };
         if (op >= 0 && output >= 0) {
             const auto [it, first] = names.try_emplace({ op, output });
@@ -596,6 +598,11 @@ void Planner::plan_pieces(const SolidPlan &solid)
             find(l.match.how == Match::How::Stale ? Reason::PieceEdited : Reason::PieceAmbiguous, solid.solid, id.first, id.second);
             continue;
         }
+        if (l.match.by_shape) {
+            find(Reason::FoundByShape, solid.solid, id.first, id.second);
+            const std::string part = part_name(*l.v);
+            plan.by_shape.push_back({ model.objects[l.object]->id(), l.v->id(), part.empty() ? for_plan(model.objects[l.object]->name) : part, solid.solid, id.first, id.second });
+        }
         if (l.match.by_arrangement) {
             const size_t known = plan.findings.size(); // once for all copies of a part: their place in the file is the same
             find(Reason::OlderPlace, solid.solid, id.first, id.second);
@@ -692,7 +699,8 @@ void Planner::plan_pieces(const SolidPlan &solid)
         for (int i = 0; i < n; ++i)
             any |= left(i);
         for (int i = 0; i < n; ++i)
-            if (any && !left(i) && journal.ops[o].mode != Mode::Unsupported && root_solid(journal, o, i) == solid.solid)
+            // Without an id it is one of which somebody said that the part is not this piece.
+            if (any && !left(i) && !journal.ops[o].outputs[i].guid.empty() && journal.ops[o].mode != Mode::Unsupported && root_solid(journal, o, i) == solid.solid)
                 // After a split it is usual to delete what is not needed.
                 find(Reason::PieceMissing, solid.solid, o, i, 0., 0., journal.ops[o].mode == Mode::Split ? std::optional<Level>(Level::Silent) : std::nullopt);
     }
@@ -1311,8 +1319,6 @@ RefreshPlan plan_refresh(const Model &model, const Recipe &recipe, const std::ve
         for (int solid : entries[e].solids)
             planner.list_changed(solid);
     }
-    if (!planner.plan.pieces.empty() && origins.lost)
-        planner.find(Reason::PartIdsLost, -1);
     if (planner.plan.solids.empty() && planner.plan.findings.empty())
         planner.find(Reason::NothingToRefresh, -1);
     return std::move(planner.plan);
@@ -1599,6 +1605,8 @@ static void apply(Model &model, Recipe &recipe, const RefreshPlan &plan, const O
     }
     for (const auto &[solid, file] : plan.files)
         next.journal.solids[solid].file = file;
+    for (const auto &[solid, link] : plan.not_of)
+        next.journal.solids[solid].not_of = link;
     keep_copies(next.journal, model);
 
     if (store && !store(next))

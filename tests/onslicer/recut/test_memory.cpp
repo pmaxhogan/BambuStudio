@@ -84,7 +84,7 @@ struct Case
             files["part#0.stl"] = box({ 0., 0., 0. }, { 60., 30., 20. });
         }
         REQUIRE(project.recorded.can_refresh);
-        // All ids are lost, so the pieces are found by their shape. They get the ids of the record with the new shape.
+        // All ids are lost, and somebody has said that the pieces are what they look like.
         for (ModelObject *o : project.model.objects)
             for (ModelVolume *v : o->volumes)
                 if (CR::is_solid(*v))
@@ -98,6 +98,7 @@ struct Case
                         v->mmu_segmentation_facets.set_triangle_from_string(int(f), "4");
                         v->fuzzy_skin_facets.set_triangle_from_string(int(f), "4");
                     }
+        CR::confirm_shapes(project.model, project.recipe.journal, plan());
         REQUIRE(CR::save_recipe(project.model, project.recipe).ok);
     }
     ~Case() { boost::system::error_code ec; boost::filesystem::remove_all(folder, ec); }
@@ -180,7 +181,7 @@ TEST_CASE("A reload that runs out of memory changes nothing, and the next one do
         REQUIRE(plan.can_apply());
         CHECK(plan.new_bodies.size() == size_t(kind == Kind::NewPart));
         CHECK(plan.dropped.size() == size_t(kind == Kind::NewPart ? 0 : 2));
-        CHECK(plan.has(CR::Reason::PartIdsLost));
+        CHECK_FALSE(plan.has(CR::Reason::FoundByShape));
         REQUIRE(c.try_reload(plan, 0, false));
         all      = Memory::so_far();
         prepared = c.prepared;

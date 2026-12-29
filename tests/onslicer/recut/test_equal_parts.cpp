@@ -708,6 +708,13 @@ TEST_CASE("A part without an id is not the piece of an output without an id", "[
     CHECK_FALSE(CR::is_recorded(project.recipe.journal, between));
 }
 
+// Somebody says that the parts are the pieces that they look like.
+static void say_yes(Parts &p)
+{
+    CHECK(p.update('1', block(38., 22.)).code == CR::to_string(CR::Reason::FoundByShape));
+    CR::confirm_shapes(p.project.model, p.project.recipe.journal, CR::plan_refresh(p.project.model, p.project.recipe, { { "a.stl", block(38., 22.) } }));
+}
+
 TEST_CASE("Pieces that all got new ids are found by their shape", "[recut][links][equal]")
 {
     Parts      p({ "1", "Y" }, false);
@@ -720,6 +727,7 @@ TEST_CASE("Pieces that all got new ids are found by their shape", "[recut][links
     std::vector<std::string> were, are;
     for (const ModelObject *o : halves)
         were.push_back(o->volumes.front()->part_guid());
+    say_yes(p);
     const CR::LinkResult r = p.update('1', block(38., 22.));
     INFO(r.message);
     CHECK(r.status == LinkStatus::Updated);
@@ -769,6 +777,7 @@ TEST_CASE("A piece that is cut again after all ids were lost is still a piece of
     CHECK(recorded.can_refresh);
     CHECK_FALSE(CR::follow_ids(p.project.model, before, pieces, p.project.recipe.journal));
 
+    say_yes(p);
     const CR::LinkResult r = p.update('1', block(38., 22.));
     INFO(r.message);
     CHECK(r.status == LinkStatus::Updated);
@@ -786,6 +795,7 @@ TEST_CASE("A part that is added after all ids were lost does not make the pieces
     lose_ids(p.project.model);
     p.mesh['2'] = box({ 0., 0., 0. }, { 21., 12., 9. });
     p.add('2');
+    say_yes(p);
     const CR::LinkResult r = p.update('1', block(38., 22.));
     INFO(r.message);
     CHECK(r.status == LinkStatus::Updated);

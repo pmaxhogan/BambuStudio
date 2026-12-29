@@ -112,6 +112,7 @@ Other reasons still stop the update of a part that is named by guid:
 |---|---|---|
 | moved-in-file, cut-part-moved | 4 | it was moved inside its file, see `--when-moved` |
 | cut-inferred-ambiguous | 4 | an old cut can be read in several ways, see `--when-unsure` |
+| cut-found-by-shape | see `decision`, "unsure": only its shape says that the part is this piece, as in a project that lost the ids of its parts. Nobody has confirmed it, so neither "apply" nor "skip" changes anything from this file |
 | cut-body-replaced | 4 | (5) in a split, a body is gone and another one is new: is it the same part after a large change? See `--when-unsure`. Exit 3 in version 4 |
 | split-part | 3 | a body that the app split off, without a record of it, and no old mesh file shows which body it is (before 4: always) |
 | cut-body-added | 3 | only in version 3: the new file has a new body. From 4 on it is a warning, and the body is added |

@@ -79,7 +79,7 @@ CutRecord parse_cut_record(const std::string &text)
 }
 
 // See Policy::unsure.
-static constexpr Recut::Reason Doubts[] = { Recut::Reason::LargeChange, Recut::Reason::InferredAmbiguous, Recut::Reason::BodyReplaced, Recut::Reason::OlderPlace };
+static constexpr Recut::Reason Doubts[] = { Recut::Reason::LargeChange, Recut::Reason::InferredAmbiguous, Recut::Reason::BodyReplaced, Recut::Reason::OlderPlace, Recut::Reason::FoundByShape };
 
 static bool is_doubt(const Recut::Finding &f) { return f.level >= Recut::Level::Warn && std::find(std::begin(Doubts), std::end(Doubts), f.reason) != std::end(Doubts); }
 
@@ -421,7 +421,9 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
             const bool answered = answer && !outdated;
             const bool other    = replaced && !outdated && (answered ? !answer->same : only_likely && !has_likely_bodies(recipe.journal, plan, f.solid));
             const bool skip     = policy.unsure == "skip" && !outdated && is_doubt(f) && f.level == Recut::Level::Ask;
-            if (!skip && !(unclear && policy.unsure == "apply") && !other)
+            // Nor whether a part is a piece that it only looks like.
+            const bool by_shape = policy.unsure != "ask" && f.reason == Recut::Reason::FoundByShape;
+            if (!skip && !by_shape && !(unclear && policy.unsure == "apply") && !other)
                 continue;
             const std::string &file = recipe.journal.solids.at(size_t(f.solid)).file;
             SkippedCut         skipped{ unclear ? "cut-reading-undecided" : cut_code(is_lost(plan, f.solid) ? Recut::Reason::BodyNotFound : f.reason) };
@@ -433,7 +435,8 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
             if (!out.skipped.emplace(file, skipped).second)
                 continue;
             given.erase(file);
-            findings.add("cut-skipped", unclear ? "the old cut can be read in several ways, and nothing says which one is right, so this part stays as it is" :
+            findings.add("cut-skipped", by_shape ? "parts have the shape of pieces of this file, but the project does not know them as such, so nothing from this file is changed" :
+                                        unclear ? "the old cut can be read in several ways, and nothing says which one is right, so this part stays as it is" :
                                         answered ? "a body of the split is gone and another one is new, and somebody has said that they are different parts, so nothing from this file is changed" :
                                         replaced ? "a part changed so much that nobody knows whether it is still the same one, so nothing from this file is changed" : "the cut could end up in the wrong place, so this part stays as it is",
                          Json{ { "file", file }, { "reason", skipped.reason } });

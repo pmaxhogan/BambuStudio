@@ -74,6 +74,7 @@ public:
     bool has_bodies();                                            // more than one
     bool is_whole(const ModelVolume &v);                          // the mesh of the volume is the whole file, apart from a shift
     bool has_body(const ModelVolume &v, const Options &options);  // it is one of several bodies, or some of them
+    bool is_solid_of(const Solid &solid);                         // one version of the recorded solid is this file, or one body of it
 
 private:
     const indexed_triangle_set *mesh();

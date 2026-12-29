@@ -131,16 +131,16 @@ static bool caps_are_sound(const indexed_triangle_set &source, double scale, con
 }
 
 // Index of the solid in the journal, which is extended when it is not there yet.
-static int add_solid(Recipe &recipe, const std::string &file, bool whole_file, indexed_triangle_set mesh)
+static int add_solid(Recipe &recipe, const std::string &file, bool whole_file, indexed_triangle_set mesh, const std::string &not_of = {})
 {
     const std::string id = content_id(mesh);
     for (size_t i = 0; i < recipe.journal.solids.size(); ++i) {
         const Solid &s = recipe.journal.solids[i];
-        if (s.file == file && s.whole_file == whole_file && s.versions.back().id == id && s.versions.back().follow == Vec3d::Zero())
+        if (s.file == file && s.not_of == not_of && s.whole_file == whole_file && s.versions.back().id == id && s.versions.back().follow == Vec3d::Zero())
             return int(i);
     }
     recipe.solids.emplace(id, std::move(mesh));
-    recipe.journal.solids.push_back({ file, whole_file, { { id, Vec3d::Zero() } } });
+    recipe.journal.solids.push_back({ file, whole_file, { { id, Vec3d::Zero() } }, not_of });
     return int(recipe.journal.solids.size()) - 1;
 }
 
@@ -148,6 +148,26 @@ static void add_reason(std::vector<Reason> &reasons, Reason reason)
 {
     if (std::find(reasons.begin(), reasons.end(), reason) == reasons.end())
         reasons.push_back(reason);
+}
+
+std::string link_that_it_is_not(const Journal &journal, const std::string &guid, const std::string &file)
+{
+    const auto said = guid.empty() ? journal.not_this.end() : journal.not_this.find(boost::algorithm::to_lower_copy(guid));
+    if (said != journal.not_this.end())
+        for (const std::string &link : said->second)
+            if (const auto it = journal.links.find(link); file == link || (it != journal.links.end() && iequals(file_name_of(journal, file), it->second.file)))
+                return link;
+    return {};
+}
+
+std::string name_beside(const Journal &journal, const std::string &file, const std::string &not_of)
+{
+    const std::string whole = file_name_of(journal, file);
+    for (int n = 2;; ++n) {
+        const std::string name = whole + "~" + std::to_string(n);
+        if (std::none_of(journal.solids.begin(), journal.solids.end(), [&](const Solid &s) { return s.file == name && s.not_of != not_of; }))
+            return name;
+    }
 }
 
 CutInput input_of(Recipe &recipe, const ModelVolume &volume, const CutSources &sources, const Options &options)
@@ -170,7 +190,8 @@ CutInput input_of(Recipe &recipe, const ModelVolume &volume, const CutSources &s
         const std::optional<Located> at = file ? locate_in_file(mesh, *file, volume.source.mesh_offset, options.same_vertex) : Located { Vec3d::Zero(), normalized(mesh), true };
         if (!at)
             return false;
-        out.input.solid = add_solid(recipe, name, at->whole_file, at->solid);
+        const std::string not_of = name.empty() ? std::string() : link_that_it_is_not(journal, volume.part_guid(), name);
+        out.input.solid = add_solid(recipe, not_of.empty() ? name : name_beside(journal, name, not_of), at->whole_file, at->solid, not_of);
         out.version     = int(recipe.journal.solids[out.input.solid].versions.size()) - 1;
         out.known       = !name.empty();
         done(at->shift);
@@ -194,8 +215,7 @@ CutInput input_of(Recipe &recipe, const ModelVolume &volume, const CutSources &s
         if (!match.found())
             return refuse(Reason::PieceEdited);
         // Its id says that it is a piece. Whose piece says the link, when the two do not agree.
-        const std::string &recorded = journal.solids[root_solid(journal, match.op, match.output)].file;
-        auto               is_link  = [&](const std::string &id) { return recorded == id || iequals(file_name_of(journal, recorded), journal.links.at(id).file); };
+        auto               is_link  = [&](const std::string &id) { return is_named_for(journal, root_solid(journal, match.op, match.output), id, journal.links.at(id).file); };
         if (links.size() != 1 || is_link(*links.begin())) {
             const Generation &gen = journal.ops[match.op].outputs[match.output].gens[match.generation];
             out.input.op          = match.op;

@@ -261,6 +261,7 @@ TEST_CASE("Pieces loaded from a project file are found and refreshed in place", 
                     }
         std::set<int>   seen;
         CR::RefreshPlan planned;
+        CR::Journal     said = *journal;
         for (ModelObject *o : out.objects)
             for (size_t vi = 0; vi < o->volumes.size(); ++vi) {
                 ModelVolume &v = *o->volumes[vi];
@@ -288,11 +289,14 @@ TEST_CASE("Pieces loaded from a project file are found and refreshed in place", 
                 const Transform3d world = o->instances.front()->get_matrix() * v.get_matrix() * Geometry::translation_transform(-recorded);
                 const CR::View    view  = CR::derive_view(*journal, 0, m.output);
                 const PointSet    before(world_points(*o, v));
-if (seen.size() == 1) // the first of two; both are put in at once
-                    planned = CR::plan_refresh(out, { *journal, project.recipe.solids }, { { "part#0.stl", new_mesh } });
+                if (seen.size() == 1) { // the first of two; both are put in at once
+                    // Without ids somebody has to say that they are the pieces.
+                    CR::confirm_shapes(out, said, CR::plan_refresh(out, { said, project.recipe.solids }, { { "part#0.stl", new_mesh } }));
+                    planned = CR::plan_refresh(out, { said, project.recipe.solids }, { { "part#0.stl", new_mesh } });
+                }
                 CR::RefreshPlan one = planned;
                 one.pieces.erase(std::remove_if(one.pieces.begin(), one.pieces.end(), [&v](const CR::PiecePlan &q) { return q.volume_id != v.id(); }), one.pieces.end());
-                CR::Recipe recipe { *journal, project.recipe.solids };
+                CR::Recipe recipe { said, project.recipe.solids };
                 REQUIRE(CR::apply_refresh(out, recipe, one).ok);
                 const PointSet after(world_points(*o, v)), old_cad(mapped_vertices(old_mesh, Transform3d::Identity()));
                 const Transform3d inv    = journal->ops[0].C.inverse();
@@ -355,6 +359,8 @@ TEST_CASE("Parts from an older project file follow when one of them only moved",
             if (!same_id)
                 v->ensure_part_guid(true);
 
+    if (!same_id)
+        CR::confirm_shapes(project.model, project.recipe.journal, plan(66.));
     const CR::RefreshPlan late = plan(66.);
     CHECK_FALSE(late.has(CR::Reason::Unchanged));
     CHECK(late.can_apply());

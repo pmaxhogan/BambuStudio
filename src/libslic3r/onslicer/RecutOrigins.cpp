@@ -129,19 +129,54 @@ static int generation_by_arrangement(const Journal &journal, const std::function
     return best;
 }
 
+bool is_by_shape(const Journal &journal, int op, int output)
+{
+    while (op >= 0) {
+        const Output &of = journal.ops[op].outputs[output];
+        if (of.by_shape)
+            return true;
+        const Input &in = journal.ops[op].inputs[of.input];
+        op              = in.op;
+        output          = in.output;
+    }
+    return false;
+}
+
+bool is_named_for(const Journal &journal, int solid, const std::string &link, const std::string &mesh_file)
+{
+    const Solid &s = journal.solids[solid];
+    return s.not_of != link && (s.file == link || iequals(file_name_of(journal, s.file), mesh_file));
+}
+
+bool is_not_from(const Journal &journal, const std::string &guid, int solid)
+{
+    const auto said = guid.empty() ? journal.not_this.end() : journal.not_this.find(to_lower_copy(guid));
+    if (said == journal.not_this.end())
+        return false;
+    for (const std::string &link : said->second) {
+        if (const auto it = journal.links.find(link); is_named_for(journal, solid, link, it == journal.links.end() ? std::string() : it->second.file))
+            return true;
+        for (const Op &op : journal.ops)
+            for (const Input &in : op.inputs)
+                if (in.op < 0 && in.solid == solid && journal.solids[solid].not_of != link && links_with(journal, in.guid).count(link) > 0)
+                    return true;
+    }
+    return false;
+}
+
 static Match piece_of(const Journal &journal, const RecordIds &ids, const ModelVolume &volume, Shapes *shapes)
 {
     count_look();
     if (!is_solid(volume) || journal.ops.empty())
         return {};
     const std::optional<Known> known = ids.find(volume.part_guid());
-    if (!known)
+    if (!known || is_not_from(journal, volume.part_guid(), root_solid(journal, known->id.first, known->id.second)))
         return {};
     const auto &[op, output] = known->id;
     const int newest         = generation_of(journal.ops[op].outputs[output], shape_of(volume, shapes), volume.source.mesh_offset);
     const auto piece         = [&ids](const ModelVolume &v) { const auto is = ids.find(v.part_guid()); return is ? std::optional<OutputId>(is->id) : std::nullopt; };
     const int generation     = generation_by_arrangement(journal, piece, volume, known->id, newest, shapes);
-    return { generation < 0 ? Match::How::Stale : known->copy ? Match::How::Copy : Match::How::Guid, op, output, generation, generation != newest, known->copy };
+    return { generation < 0 ? Match::How::Stale : known->copy ? Match::How::Copy : Match::How::Guid, op, output, generation, generation != newest, is_by_shape(journal, op, output), known->copy };
 }
 Match piece_of(const Journal &journal, const ModelVolume &volume, Shapes *shapes) { return piece_of(journal, RecordIds(journal), volume, shapes); }
 
@@ -202,8 +237,9 @@ static Origins origins_of(const Model &model, const Journal &journal, const Reco
             Alike             alike { o, i, &v, {} };
             for (int op = 0; op < int(journal.ops.size()); ++op)
                 for (int output = 0; output < int(journal.ops[op].outputs.size()); ++output)
-                    if (const int g = generation_of(journal.ops[op].outputs[output], fp, v.source.mesh_offset); g >= 0 && !(out.lost && ids.is_used({ op, output })) && !names_another(journal, v, op, output, out.lost))
-                        alike.of.push_back({ Match::How::Lost, op, output, g });
+                    if (const int g = generation_of(journal.ops[op].outputs[output], fp, v.source.mesh_offset); g >= 0 && !(out.lost && ids.is_used({ op, output })) && !names_another(journal, v, op, output, out.lost) &&
+                                                                                                                                             !is_not_from(journal, v.part_guid(), root_solid(journal, op, output)))
+                        alike.of.push_back({ Match::How::Lost, op, output, g, false, true });
             if (!alike.of.empty())
                 out.alike.push_back(std::move(alike));
         }
@@ -282,7 +318,8 @@ void take_over_id(Journal &journal, const OutputId &id, const std::string &guid)
     // A link can still have the old one in its list of pieces, and a part can come back with it.
     if (!of.guid.empty() && std::count(of.copies.begin(), of.copies.end(), of.guid) == 0)
         of.copies.push_back(of.guid);
-    of.guid = guid;
+    of.guid     = guid;
+    of.by_shape = true;
 }
 bool follow_ids(Model &model, Journal &journal)
 {
@@ -290,6 +327,19 @@ bool follow_ids(Model &model, Journal &journal)
     for (const LostId &l : lost)
         take_over_id(journal, l.id, l.volume->ensure_part_guid());
     return !lost.empty();
+}
+
+void confirm_shapes(Model &model, Journal &journal, const RefreshPlan &plan)
+{
+    follow_ids(model, journal);
+    for (const ShapeOnly &s : plan.by_shape)
+        for (int op = s.op, output = s.output; op >= 0;) {
+            Output &of      = journal.ops[op].outputs[output];
+            of.by_shape     = false;
+            const Input &in = journal.ops[op].inputs[of.input];
+            op              = in.op;
+            output          = in.output;
+        }
 }
 
 bool follow_ids(Model &model, ModelObject &before, const std::vector<ModelVolume *> &pieces, Journal &journal)

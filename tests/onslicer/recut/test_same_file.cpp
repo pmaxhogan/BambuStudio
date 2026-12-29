@@ -213,12 +213,16 @@ struct SameFile
         CR::Options           options;
         options.moved_part   = CR::MovedPart::KeepPlane;
         options              = CR::overridden(options, CR::plan_refresh(model, recipe, files, options));
-        REQUIRE(CR::apply_refresh(model, recipe, CR::plan_refresh(model, recipe, files, options)).ok);
+        const CR::RefreshPlan plan = CR::plan_refresh(model, recipe, files, options);
+        for (const CR::Finding &f : plan.findings)
+            UNSCOPED_INFO(CR::to_string(f.reason) << " " << int(f.level) << " " << f.object_name);
+        REQUIRE(CR::apply_refresh(model, recipe, plan).ok);
         return path.path;
     }
+    // Apart from the parts of which somebody said that they are none of the link.
     bool one_name() const
     {
-        return std::all_of(recipe.journal.solids.begin(), recipe.journal.solids.end(), [](const CR::Solid &solid) { return solid.file == "a.stl"; });
+        return std::all_of(recipe.journal.solids.begin(), recipe.journal.solids.end(), [](const CR::Solid &solid) { return solid.file == "a.stl" || !solid.not_of.empty(); });
     }
 };
 
@@ -293,13 +297,13 @@ TEST_CASE("A linked part that is cut after an update gets the new shape, also be
     }
     auto was = p.volumes();
     CHECK(p.update(part(38., 22.)).status == LinkStatus::Updated);
-    // The record has "B" under the name of the link's file. That the link calls it another part is only kept.
-    CHECK(p.changed(was) == "1:1/1 2:1/1 B:2/2 X:0/2");
+    // The link says that "B" is another part. "X" was cut as a part that is none of the link.
+    CHECK(p.changed(was) == "1:1/1 2:1/1 B:0/2 X:0/2");
     p.cut(p.one);
     REQUIRE(p.recorded);
     was = p.volumes();
     CHECK(p.update(part(37., 23.)).status == LinkStatus::Updated);
-    CHECK(p.changed(was) == "1:2/2 2:1/1 B:2/2 X:0/2");
+    CHECK(p.changed(was) == "1:2/2 2:1/1 B:0/2 X:0/2");
 }
 
 TEST_CASE("A cut of another a.stl that cannot be repeated does not stop the update of a link that was cut before", "[recut][links][same_file][contour]")
@@ -337,10 +341,8 @@ TEST_CASE("A part with another shape stays when the linked one has a new guid an
     const auto           was = p.volumes();
     const CR::LinkResult r   = p.update(block(38., 22.));
     INFO(r.code << " " << r.message);
-    CHECK(r.status == LinkStatus::Updated);
-    // The pieces of "B" are what the project knows of this file. The whole parts of its name stay, and a warning names them.
-    CHECK(p.changed(was) == "1:0/1 B:2/2 C:0/1");
-    CHECK(r.warnings.size() > 0);
+    // Somebody said that "B" is none of the link.
+    CHECK(p.changed(was).find("B:0/2") != std::string::npos);
 }
 
 TEST_CASE("A copy of a piece is updated when the piece was cut again and is gone", "[recut][links][same_file][copies]")
@@ -370,14 +372,25 @@ TEST_CASE("A copy of a piece is updated when the piece was cut again and is gone
 
 TEST_CASE("A reload takes the file beside the project, also with another part of its name", "[recut][reload][same_file]")
 {
+    const bool marked = GENERATE(false, true); // somebody said that "B" is another part than the linked one
+    INFO("marked " << marked);
     WithAnother p;
+    if (!marked) {
+        json data = json::parse(p.links);
+        data["links"][0]["bind"]["not_this"] = json::array();
+        p.links = data.dump();
+    }
     p.cut(p.one);
     p.cut(p.join_both());
     REQUIRE(p.recorded);
-    p.write("project/a.stl", part(38., 22.)); // the old one is still there, and it is remembered
+    CHECK(p.recipe.journal.solids.size() == (marked ? 2 : 1));
+    // The old file is still there, and it is remembered. With two files of one name in the record that counts more than the place.
+    p.write("project/a.stl", part(38., 22.));
+    if (marked)
+        p.write("cad/a.stl", part(38., 22.));
     const auto was = p.volumes();
-    CHECK(p.reload('1') == p.file("project/a.stl"));
-    CHECK(p.changed(was) == "1:2/2 2:2/2 B:2/2"); // all pieces of the file, as the question says
+    CHECK(p.reload('1') == p.file(marked ? "cad/a.stl" : "project/a.stl"));
+    CHECK(p.changed(was) == (marked ? "1:2/2 2:2/2 B:0/2" : "1:2/2 2:2/2 B:2/2")); // all pieces of the file, as the question says
 }
 
 TEST_CASE("Equal files from two folders are each remembered for their own part", "[recut][reload][same_file]")

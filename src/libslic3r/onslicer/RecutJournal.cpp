@@ -49,6 +49,7 @@ const char *to_string(Reason reason)
     case Reason::PieceMissing: return "piece-missing";
     case Reason::OlderPlace: return "older-place";
     case Reason::PartIdsLost: return "part-ids-lost";
+    case Reason::FoundByShape: return "found-by-shape";
     case Reason::PieceEmpty: return "piece-empty";
     case Reason::PieceNotClosed: return "piece-not-closed";
     case Reason::SectionOutline: return "section-outline";
@@ -102,6 +103,7 @@ Level default_level(Reason reason)
     case Reason::InferredAmbiguous:
     case Reason::BodyReplaced:
     case Reason::OlderPlace:
+    case Reason::FoundByShape:
     case Reason::LargeChange: return Level::Ask;
     default: return Level::Refuse;
     }
@@ -180,6 +182,8 @@ std::string to_json(const Journal &journal)
             outputs.push_back({ { "input", out.input }, { "upper", out.upper }, { "guid", out.guid }, { "object_name", out.object_name }, { "gens", gens } });
             if (!out.copies.empty())
                 outputs.back()["copies"] = out.copies;
+            if (out.by_shape)
+                outputs.back()["by_shape"] = true;
         }
         for (const ConnectorDef &c : op.connectors)
             connectors.push_back({ { "type", c.type }, { "style", c.style }, { "shape", c.shape }, { "pos", to_j(c.pos) }, { "radius", c.radius }, { "height", c.height },
@@ -211,6 +215,8 @@ std::string to_json(const Journal &journal)
         for (const SolidVersion &v : solid.versions)
             versions.push_back({ { "id", v.id }, { "follow", to_j(v.follow) } });
         solids.push_back({ { "file", solid.file }, { "whole_file", solid.whole_file }, { "versions", versions } });
+        if (!solid.not_of.empty())
+            solids.back()["not_of"] = solid.not_of;
     }
     // These three can only occur inside JSON strings, where the \u form means the same.
     std::string out;
@@ -239,7 +245,7 @@ bool within_limits(const Journal &journal)
     constexpr size_t Most = 10000, MostBytes = 1024;
     size_t           outputs = 0, inputs = 0, connectors = 0, readings = 0;
     for (const Solid &solid : journal.solids)
-        if (solid.file.size() > MostBytes)
+        if (solid.file.size() > MostBytes || solid.not_of.size() > MostBytes)
             return false;
     for (const Op &op : journal.ops) {
         outputs += op.outputs.size();
@@ -274,6 +280,7 @@ std::optional<Journal> from_json(const std::string &text)
             Solid solid { j.at("file").get<std::string>(), j.value("whole_file", true), {} };
             for (const json &v : j.at("versions"))
                 solid.versions.push_back({ v.at("id").get<std::string>(), v.contains("follow") ? vec_from(v["follow"]) : Vec3d(Vec3d::Zero()) });
+            solid.not_of = j.value("not_of", "");
             // Names and ids become paths, and the text may come from somebody else.
             if (!is_file_name(solid.file))
                 return std::nullopt;
@@ -332,6 +339,7 @@ std::optional<Journal> from_json(const std::string &text)
                 out.guid        = o.at("guid").get<std::string>();
                 out.object_name = o.at("object_name").get<std::string>();
                 out.copies      = o.value("copies", std::vector<std::string>());
+                out.by_shape    = o.value("by_shape", false);
                 if (out.input < 0 || out.input >= int(op.inputs.size()) || o.at("gens").empty())
                     return std::nullopt;
                 for (const json &g : o.at("gens")) {

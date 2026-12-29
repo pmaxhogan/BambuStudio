@@ -189,7 +189,7 @@ const std::map<std::string, std::string> &Findings::default_levels()
         }
         out[cut_code(Recut::Reason::PartMoved)] = "info"; // like moved-in-file
         // See Policy::unsure; somebody has decided.
-        for (const Recut::Reason reason : { Recut::Reason::LargeChange, Recut::Reason::InferredAmbiguous, Recut::Reason::BodyReplaced, Recut::Reason::OlderPlace })
+        for (const Recut::Reason reason : { Recut::Reason::LargeChange, Recut::Reason::InferredAmbiguous, Recut::Reason::BodyReplaced, Recut::Reason::OlderPlace, Recut::Reason::FoundByShape })
             out[cut_code(reason)] = "warn";
         return out;
     }();
@@ -203,7 +203,7 @@ const std::vector<Recut::Reason> &cut_reasons()
                                          R::PartMoved,       R::PartGrew,        R::NewBodies,       R::BodyMissing,        R::BodyNotFound,    R::SourceNotClosed, R::OldSourceMissing, R::PieceEdited,      R::PieceAmbiguous,  R::PieceMissing,   R::PartIdsLost,
                                          R::PieceEmpty,      R::PieceNotClosed,  R::SectionOutline,     R::SectionChanged,  R::ShellCount,      R::VolumeChanged,     R::ConnectorSticksOut, R::ConnectorNearEdge,
                                          R::InferredSplit,   R::BodyGone,        R::BodyDivided,     R::BodiesMerged,       R::BodyAmbiguous,   R::BodyMoved,       R::BodyAdded,         R::BodyLeftOut,
-                                         R::BodyReplaced,    R::OlderPlace,       R::TooLarge };
+                                         R::BodyReplaced,    R::OlderPlace,       R::TooLarge,          R::FoundByShape };
     return reasons;
 }
 

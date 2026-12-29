@@ -355,6 +355,8 @@ TEST_CASE("A copy from before a reload follows with the next one, also when a pa
     s.object = s.project.model.add_object(*copied);
     for (ModelVolume *v : s.object->volumes)
         v->ensure_part_guid(true);
+    CHECK(s.plan(all_of(want)).has(Reason::FoundByShape));
+    CR::confirm_shapes(s.project.model, s.project.recipe.journal, s.plan(all_of(want)));
     const CR::RefreshPlan plan = s.plan(all_of(want));
     CHECK_FALSE(plan.has(Reason::Unchanged));
     CHECK(plan.can_apply());
@@ -377,6 +379,7 @@ TEST_CASE("A copy from after a reload is up to date and follows with the next on
         v->ensure_part_guid(true);
     CHECK(s.plan(all_of(want)).has(Reason::Unchanged));
     check_places(*s.object, want);
+    CR::confirm_shapes(s.project.model, s.project.recipe.journal, s.plan(all_of(later)));
     CHECK(s.apply(s.plan(all_of(later))).ok);
     check_places(*s.object, later);
 }
@@ -420,6 +423,11 @@ TEST_CASE("Parts that are arranged as in an older version of the file are asked 
         return;
     }
     CHECK_FALSE(plan.has(Reason::Unchanged));
+    if (ids == "all lost") { // that they are pieces is asked first
+        CHECK(CR::question(plan, s.project.recipe).ask == CR::Ask::Shape);
+        CR::confirm_shapes(s.project.model, s.project.recipe.journal, plan);
+        plan = s.plan(all_of(want));
+    }
     REQUIRE(plan.has(Reason::OlderPlace));
     CHECK(plan.level == Level::Ask);
     CHECK_FALSE(plan.can_apply());

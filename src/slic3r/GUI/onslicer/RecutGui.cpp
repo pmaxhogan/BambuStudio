@@ -831,6 +831,16 @@ static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::
             options = Recut::overridden(options, plan, Recut::Level::Ask);
             asked   = true;
             break;
+        case Recut::Ask::Shape: {
+            const std::string text = (question.text.empty() ? "" : question.text + "\n") + question.question + "\n\n" + _u8L("No:") + " " + _u8L(plan.by_shape.size() == 1 ? "It stays as it is." : "They stay as they are.");
+            MessageDialog     dialog(&plater, from_u8(text), _L("Reload parts"), wxYES_NO | wxNO_DEFAULT | wxICON_QUESTION);
+            if (!is_yes(dialog)) {
+                notify(plater, Recut::shape_left(plan, recipe, false));
+                return true;
+            }
+            Recut::confirm_shapes(model, recipe.journal, plan);
+            break;
+        }
         case Recut::Ask::Arrange: {
             MessageDialog dialog(&plater, from_u8(question.text) + "\n\n" + from_u8(question.question), _L("Reload parts"), wxYES_NO | wxNO_DEFAULT | wxICON_QUESTION);
             if (!is_yes(dialog)) {
@@ -1071,14 +1081,40 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
         // The user wants the update, but nobody can say yet how an old cut was made, or whether a new body is the old
         // part. The answer about the cut stays in the project. Who gives none leaves that part as it is, and the others
         // are updated.
-        bool                  chosen = false;
+        bool                  chosen = false, answered = false; // the second one: a Yes or No about parts that only have the shape
         std::set<std::string> left;
-        while (answers.unsure == WhenUnsure::Apply) {
-            const auto open = std::find_if(plans.begin(), plans.end(), [&left](const Recut::LinkPlan &p) {
-                return p.result.status == LinkStatus::Declined && (p.result.code == Recut::CutReadingUndecided || p.result.code == Recut::BodyUndecided) && left.count(p.update.link) == 0;
+        std::map<std::string, Recut::RefreshPlan> refused;      // by link: what the No was about
+        const char *const     by_shape = Recut::to_string(Recut::Reason::FoundByShape);
+        for (;;) {
+            const auto open = std::find_if(plans.begin(), plans.end(), [&](const Recut::LinkPlan &p) {
+                return p.result.status == LinkStatus::Declined && left.count(p.update.link) == 0 &&
+                       (p.result.code == by_shape ? answers.unsure != WhenUnsure::Skip : answers.unsure == WhenUnsure::Apply && (p.result.code == Recut::CutReadingUndecided || p.result.code == Recut::BodyUndecided));
             });
             if (open == plans.end())
                 break;
+            if (open->result.code == by_shape) {
+                const std::string        link = open->update.link;
+                const Recut::RefreshPlan look = open->refresh;
+                const bool others = std::any_of(look.pieces.begin(), look.pieces.end(), [&look](const Recut::PiecePlan &p) {
+                    return std::none_of(look.by_shape.begin(), look.by_shape.end(), [&p](const Recut::ShapeOnly &s) { return s.volume_id == p.volume_id; });
+                });
+                wait.reset();
+                MessageDialog dialog(&plater, from_u8(Recut::shape_question(look, recipe) + "\n\n" + _u8L("No:") + " " + Recut::shape_no(look, recipe, others)), _L("Update linked parts"), wxYES_NO | wxNO_DEFAULT | wxICON_QUESTION);
+                const bool yes = is_yes(dialog);
+                wait.emplace();
+                if (yes)
+                    Recut::confirm_shapes(model, recipe.journal, look);
+                else if (Recut::leave_by_shape(model, recipe.journal, links, link, look, model.get_auxiliary_file_temp_path()))
+                    refused.emplace(link, look);
+                else {
+                    left.insert(link);
+                    notify(plater, _u8L("Your answer was not stored. You will be asked again."), true);
+                    continue;
+                }
+                chosen = answered = true;
+                plans  = plan();
+                continue;
+            }
             if (open->result.code == Recut::BodyUndecided) {
                 const std::string link = open->update.link;
                 wait.reset();
@@ -1133,6 +1169,11 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
             if (!Recut::restore_kept_meshes(model, kept.get()))
                 BOOST_LOG_TRIVIAL(error) << "onslicer: not all meshes of the links could be put back";
         });
+        // An answer is stored also when nothing else changes. Undo takes it back.
+        if (answered && !Recut::changes_model(plans)) {
+            snapshot.emplace(&plater, "Update linked parts");
+            begun = true;
+        }
         results = Recut::apply_links(model, recipe, links, std::move(plans), changed, model.get_auxiliary_file_temp_path(), [&](const Recut::LinkPlan &plan) {
             if (!begun) {
                 snapshot.emplace(&plater, "Update linked parts");
@@ -1147,7 +1188,9 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
         if (stores || Recut::to_json(recipe.journal) != Recut::to_json(known.journal)) {
             // For what belongs to no changed part. The record of those that changed is stored already.
             if (!Recut::is_stored(model, recipe.journal))
-                save(plater, recipe, begun ? _u8L("Not all of the record of cuts and splits could be stored in the project.") : not_stored() + " " + _u8L("No part was changed."));
+                save(plater, recipe, (begun ? _u8L("Not all of the record of cuts and splits could be stored in the project.") : not_stored() + " " + _u8L("No part was changed.")) + (answered ? " " + _u8L("You will be asked again.") : ""));
+            if (answered)
+                plater.set_plater_dirty(true);
             ids.keep();
             for (const Path &path : paths) {
                 const auto is_done = [&path](const LinkResult &r) { return r.link == path.link && r.status == LinkStatus::Updated; };
@@ -1166,6 +1209,9 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
         }
         if (scene)
             scene->finish(changed);
+        for (LinkResult &r : results)
+            if (const auto no = refused.find(r.link); no != refused.end() && r.status != LinkStatus::NeedsDecision && r.status != LinkStatus::Waiting)
+                r.warnings.push_back(Recut::shape_left(no->second, recipe, r.status == LinkStatus::Updated));
         for (const LinkResult &r : results)
             BOOST_LOG_TRIVIAL(info) << "onslicer: update of link " << r.link << ": status " << int(r.status) << ", " << r.parts << " parts, " << r.pieces << " pieces. " << r.message;
         return results;

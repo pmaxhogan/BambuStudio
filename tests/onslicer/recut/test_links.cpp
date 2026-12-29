@@ -2944,7 +2944,7 @@ TEST_CASE("A part that only has the name of a linked one follows only with the s
     int named = 0;
     for (const std::string &w : r[0].warnings) {
         INFO(w);
-        named += w == (known ? "Another part named a.stl has a different shape and was not updated." : "Another part named a.stl was not updated, because nothing tells whether it is the same part.");
+        named += w.rfind(known ? "Another part named a.stl has a different shape and was not updated: " : "Another part named a.stl was not updated, because nothing tells whether it is the same part: ", 0) == 0;
         CHECK(w.find("newer") == std::string::npos);
     }
     CHECK(named == 1); // one sentence, however many there are
@@ -3435,7 +3435,7 @@ TEST_CASE("A linked part with paint of too many levels is not updated", "[recut]
     CHECK(same(v->mesh().its, moved(block(44.), -CR::used_bounding_box(block(44.)).center())));
 }
 
-TEST_CASE("Pieces of the linked part are not left out when a cut with another part cannot be repeated", "[recut][links][names][not_this][contour]")
+TEST_CASE("Pieces of the linked part in a cut that cannot be repeated stop the update, or stay and are named, which was a refusal before", "[recut][links][names][not_this][contour]")
 {
     // The linked part is there twice. One is cut by a plane. The other one is in an object with a part that is another one,
     // and this object gets a cut that cannot be repeated. The file has the shape of the first part in the object.
@@ -3452,9 +3452,12 @@ TEST_CASE("Pieces of the linked part are not left out when a cut with another pa
         v->ensure_part_guid(true);
         v->name = v->source.input_file = "a.stl";
     }
+    both->volumes[linked_first ? 0 : 1]->name = "copy";
+    both->volumes[linked_first ? 1 : 0]->name = "marked";
     json data = json::parse(p.links);
     data["links"][0]["bind"]["not_this"] = json::array({ both->volumes[linked_first ? 1 : 0]->part_guid() });
     p.links                              = data.dump();
+    CR::name_links(p.project.recipe.journal, p.links); // as load_recipe() does it
     p.project.files["a.stl"]             = block();
     p.cut(first);
     REQUIRE(p.project.recorded.can_refresh);
@@ -3477,11 +3480,47 @@ TEST_CASE("Pieces of the linked part are not left out when a cut with another pa
 
     const double before = p.volume();
     CHECK(before == Approx(2. * CR::mesh_volume(block()) + CR::mesh_volume(block(41.))));
-    const auto r = p.run({ p.update("l_a", "a.stl", block(38.)) }, { WhenMoved::Stay, WhenUnsure::Apply });
+    // The mesh that the link keeps tells that the part in the object is the linked one, too.
+    const auto folder = test_folder();
+    boost::filesystem::create_directories(folder / "Onshape" / "src");
+    REQUIRE(CR::write_solid((folder / "Onshape" / "src" / "l_a.stl").string(), block()));
+    data = json::parse(p.links);
+    data["links"][0]["applied"]["src_entry"] = "Auxiliaries/Onshape/src/l_a.stl";
+    p.links                                  = data.dump();
+    const auto plans = CR::plan_links(model, p.project.recipe, p.links, { p.update("l_a", "a.stl", block(38.)) }, { WhenMoved::Stay, WhenUnsure::Apply }, [&](const std::string &path) { return std::optional<indexed_triangle_set>(p.disk.at(path)); }, folder.string());
+    const auto r     = CR::apply_links(model, p.project.recipe, p.links, plans, p.changed);
     REQUIRE(r.size() == 1);
-    INFO("status " << int(r[0].status) << " parts " << r[0].parts << " pieces " << r[0].pieces << " " << r[0].code << " " << r[0].message);
-    CHECK(r[0].status == LinkStatus::Refused);
-    CHECK(p.volume() == Approx(before));
+    INFO("the linked part first " << linked_first << ", by contour " << by_contour << ", status " << int(r[0].status) << " parts " << r[0].parts << " pieces " << r[0].pieces << " " << r[0].code << " " << r[0].message);
+    for (const std::string &w : r[0].warnings)
+        UNSCOPED_INFO(w);
+    if (linked_first) {
+        CHECK(r[0].status == LinkStatus::Refused);
+        CHECK(p.volume() == Approx(before));
+        return;
+    }
+    // The file that the cut was recorded with is that of the part which is none of the link. So the record does not say where the
+    // other one is from, and its id is none of the link. It stays, and that is said.
+    CHECK(r[0].status == LinkStatus::Updated);
+    CHECK(r[0].pieces == 2);
+    std::string said;
+    for (const std::string &w : r[0].warnings)
+        said += w + " | ";
+    CHECK(said.find("Another part named a.stl was not updated, because nothing tells whether it is the same part: copy") != std::string::npos);
+    CHECK(said.find("marked") == std::string::npos);
+    CHECK(p.volume() == Approx(before - CR::mesh_volume(block()) + CR::mesh_volume(block(38.))));
+    // Again at the next update, when the project keeps the new mesh or none. The record has a note, which is about the text only.
+    const auto read = CR::from_json(CR::to_json(p.project.recipe.journal));
+    REQUIRE(read);
+    p.project.recipe.journal = *read;
+    const auto next = p.run({ p.update("l_a", "a.stl", block(39.)) }, { WhenMoved::Stay, WhenUnsure::Apply });
+    said.clear();
+    for (const std::string &w : next[0].warnings)
+        said += w + " | ";
+    INFO(said);
+    CHECK(next[0].status == LinkStatus::Updated);
+    CHECK(next[0].pieces == 2);
+    CHECK(said.find("is the same part: copy") != std::string::npos);
+    CHECK(said.find("marked") == std::string::npos);
 }
 
 // ---- What is remembered between two looks at the links ---------------------------------------

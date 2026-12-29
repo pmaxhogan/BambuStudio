@@ -141,6 +141,7 @@ std::string describe(const Finding &f, const RefreshPlan &plan)
         return f.level >= Level::Ask ? arranged : arranged + " Its place in the file was " + at(f.from) + " then and is " + at(f.to) + " in the newest version loaded into this project.";
     }
     case Reason::PartIdsLost: return "The parts of this project had no ids any more (saved by an older program?). They were matched by their shape: look at the result.";
+    case Reason::FoundByShape: return "It has the shape of this piece, but the project does not know it as one.";
     case Reason::PieceAmbiguous: return "Several recorded pieces look like this one.";
     case Reason::PieceMissing: return "It was deleted, or it was changed and then cut again. Nothing is updated for it.";
     case Reason::PieceEmpty: return "Nothing of the new part is left on this side of the cut.";

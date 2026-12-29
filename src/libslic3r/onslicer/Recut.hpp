@@ -74,7 +74,8 @@ enum class Reason {
     PieceAmbiguous,       // several recorded pieces look like this volume
     PieceMissing,         // a recorded piece is no longer in the project
     OlderPlace,           // its own place is not known, and it stands to the others as in an older version of the file
-    PartIdsLost,          // no part of the project has an id that somebody knows; the pieces were found by their shape
+    PartIdsLost,          // no part of the project has an id that somebody knows; the record took over those of the parts with the shape of a piece
+    FoundByShape,         // only its shape says that it is this piece. Nobody has confirmed it, so nothing is updated without that
     PieceEmpty,           // nothing of the new solid is left on this side
     PieceNotClosed,       // the new piece has open edges although its solid is closed
     SectionOutline,       // the cut face has another number of outlines or holes
@@ -183,6 +184,10 @@ struct Solid
     std::string               file;          // key in SourceFiles; empty when it came from no known file
     bool                      whole_file { true }; // false: some bodies of the file; the others were not cut
     std::vector<SolidVersion> versions;      // the last one is current
+    // The id of a link with a file of this name that it does not belong to: somebody said so about the part. It only ever keeps
+    // the solid out of that link. The answer itself is in links[].bind.not_this. Without a file name: it has the shape of the part
+    // of this link, and nothing says that it is that part. Then its pieces are named at each update of the link.
+    std::string               not_of {};
 };
 
 struct ConnectorDef
@@ -226,6 +231,7 @@ struct Output
     std::string             guid, object_name;
     std::vector<Generation> gens;                                 // appended by each refresh, never edited
     std::vector<std::string> copies {};                           // guids of the copies that the program noted, see keep_copies()
+    bool                    by_shape { false };                   // the part was found by its shape alone, and nobody has confirmed it
 };
 
 enum class Mode {
@@ -289,6 +295,7 @@ struct Journal
     };
     std::map<std::string, Link>                  links;           // by id
     std::map<std::string, std::set<std::string>> bound;           // links by the guid of a part, in lower case
+    std::map<std::string, std::set<std::string>> not_this;        // the same for links[].bind.not_this: the part is none of the link
 };
 // Everything a project stores. `solids` holds the exact meshes that were cut, in CAD coordinates, by content id.
 struct Recipe
@@ -568,6 +575,13 @@ struct LeftPart
     int         op { -1 }, output { -1 };                       // the piece, or -1 when several come into question that will differ
     bool        changed { false };                              // a copy that has none of the recorded shapes
 };
+// A piece that only its shape tells, see Reason::FoundByShape. One for each volume.
+struct ShapeOnly
+{
+    ObjectID    object_id, volume_id;
+    std::string name;                                           // as in LeftPart
+    int         solid { -1 }, op { -1 }, output { -1 };
+};
 // What a plan took, in triangles. For a mesh with a million of them, 3 cuts in a row and 6 dowels it is less than a tenth of the limits.
 struct PlanWork
 {
@@ -588,8 +602,10 @@ struct RefreshPlan
     std::vector<std::array<int, 3>> kept;                       // op, output, generation of pieces whose body is gone
     std::vector<PlanReading>      readings;                     // the most likely one of each solid first
     std::vector<LeftPart>  left;                                // not those that have the new shape already
+    std::vector<ShapeOnly> by_shape;
     std::vector<size_t>    without_piece;                       // indexes of entries of which no piece is in the project
     std::map<int, std::string> files;                           // new names for solids, by the caller: apply_refresh() writes them
+    std::map<int, std::string> not_of;                          // the same for Solid::not_of
     std::string            journal;                             // the journal this was planned with
     PlanWork               work;
     bool has(Reason reason) const;
@@ -656,6 +672,10 @@ std::string describe(const Finding &finding, const RefreshPlan &plan);
 // changed, when the reading cannot be chosen or the plan is of another journal.
 bool use_reading(Recipe &recipe, const RefreshPlan &plan, size_t reading);
 std::string describe(const Reading &reading);                  // "cut at x = 18.00 mm, part turned by 180 degrees"
+
+// Reason::FoundByShape, a Yes: the parts are the pieces that they look like, for good. Plan again after it. Parts without an
+// id get one.
+void confirm_shapes(Model &model, Journal &journal, const RefreshPlan &plan);
 
 // All pieces or none: when it fails, model and recipe are as before. Changes in a volume: mesh, matrix, paint,
 // source.mesh_offset, part guid when it had none, ObjectID, convex hull. The volumes in RefreshPlan::dropped

@@ -164,6 +164,18 @@ static bool has_guid(const json &list, const std::string &guid)
 }
 static bool is_not_this(const json &entry, const std::string &guid) { return has_guid(child(child(entry, "bind"), "not_this"), guid); }
 
+static bool drop_not_this(json &entry, const std::string &guid)
+{
+    if (guid.empty() || !is_not_this(entry, guid))
+        return false;
+    json &list = entry["bind"]["not_this"];
+    json  left = json::array();
+    for (const json &one : list)
+        if (!one.is_string() || !iequals(one.get<std::string>(), guid))
+            left.push_back(one);
+    list = std::move(left);
+    return true;
+}
 static bool add_not_this(json &entry, const std::string &guid)
 {
     if (guid.empty() || is_not_this(entry, guid))
@@ -604,7 +616,7 @@ static std::set<std::string> sharing(const Journal &journal, const PartsBy &part
 static bool is_of_no_link(const Journal &journal, int solid)
 {
     const std::string &file = journal.solids[solid].file;
-    return !file.empty() && std::none_of(journal.links.begin(), journal.links.end(), [&](const auto &link) { return file == link.first || iequals(file_name_of(journal, file), link.second.file); });
+    return !file.empty() && std::none_of(journal.links.begin(), journal.links.end(), [&](const auto &link) { return is_named_for(journal, solid, link.first, link.second.file); });
 }
 
 struct Found
@@ -647,12 +659,20 @@ static void name_link(Journal &journal, const json &before, const json &entry, c
         }
     for (const std::string &guid : guids(entry))
         journal.bound[guid].insert(id);
+    for (auto it = journal.not_this.begin(); it != journal.not_this.end();) {
+        it->second.erase(id);
+        it = it->second.empty() ? journal.not_this.erase(it) : std::next(it);
+    }
+    for (const json &guid : child(child(entry, "bind"), "not_this"))
+        if (guid.is_string() && !guid.get<std::string>().empty())
+            journal.not_this[boost::algorithm::to_lower_copy(guid.get<std::string>())].insert(id);
 }
 static void name_links(Journal &journal, const json *data, const std::string &auxiliaries)
 {
     journal.link_files.clear();
     journal.links.clear();
     journal.bound.clear();
+    journal.not_this.clear();
     if (data)
         for (const json &entry : child(*data, "links"))
             name_link(journal, {}, entry, auxiliaries);
@@ -671,6 +691,11 @@ static Journal with_links(const Journal &journal, const json *data, const std::s
     return out;
 }
 
+static bool cut_part_has_id(const Journal &journal, int solid)
+{
+    return std::any_of(journal.ops.begin(), journal.ops.end(), [solid](const Op &op) { return std::any_of(op.inputs.begin(), op.inputs.end(), [solid](const Input &in) { return in.op < 0 && in.solid == solid && !in.guid.empty(); }); });
+}
+
 // `sure`: beside a bound part, one that has no guid, or was cut, needs more than the name, too.
 static Found find_entry(const Model &model, const Journal &journal, const PartsBy &parts, const LinksBy &links, const json &entry, const std::string &auxiliaries, Shapes &shapes, bool sure = false)
 {
@@ -685,6 +710,9 @@ static Found find_entry(const Model &model, const Journal &journal, const PartsB
     for (const size_t place : PartsBy::in_order(std::move(places))) {
         count_look();
         const PartsBy::Part &part = parts[place];
+        // Whatever its name or its shape says.
+        if (is_not_this(entry, part.v->part_guid()) && (!part.at.piece || is_not_from(journal, part.v->part_guid(), part.solid) || is_named_for(journal, part.solid, id, mesh_file)))
+            continue;
         Candidate            c { part.at, part.v->part_guid(), part.source, false, false, part.solid };
         // Also a piece that was edited since: it is no part in one piece.
         if (part.at.piece) {
@@ -692,8 +720,9 @@ static Found find_entry(const Model &model, const Journal &journal, const PartsB
             c.bound                                = of.count(id) > 0;
             const bool                   elsewhere = !of.empty() && !c.bound;
             // The id is as good as a guid, and stays when a piece is cut again.
-            c.bound |= !elsewhere && !id.empty() && c.source == id;
-            c.named = !elsewhere && iequals(file_name_of(c.source), mesh_file);
+            const bool of_link                     = !elsewhere && is_named_for(journal, c.solid, id, mesh_file);
+            c.bound |= of_link && !id.empty() && c.source == id;
+            c.named = of_link && iequals(file_name_of(c.source), mesh_file);
         } else {
             c.bound = std::binary_search(bound_parts.begin(), bound_parts.end(), place);
             c.named = !links.has_other_with_guid(id, c.guid) && has_name(*part.v, mesh_file);
@@ -713,6 +742,12 @@ static Found find_entry(const Model &model, const Journal &journal, const PartsB
         auto                    stays  = [&](const Candidate &c) {
             if (sure && !c.bound && c.at.piece)
                 return std::none_of(all.begin(), all.end(), [](const Candidate &b) { return b.bound; });
+            // The record says which part was cut. When that was none of the link, only the mesh that the link keeps can still tell.
+            if (!c.bound && c.at.piece && cut_part_has_id(journal, c.solid) && std::any_of(all.begin(), all.end(), [](const Candidate &b) { return b.bound; })) {
+                if (!kept)
+                    kept.emplace(shapes, kept_path(entry, auxiliaries));
+                return kept->is_solid_of(journal.solids[c.solid]);
+            }
             if (c.bound || c.at.piece || (c.guid.empty() && !sure) || is_cut_elsewhere(*model.objects[c.at.object], volume(c), mesh_file))
                 return true;
             if (std::any_of(all.begin(), all.end(), [&](const Candidate &b) { return b.bound && !b.at.piece && shapes.same(volume(c), volume(b)); }))
@@ -981,6 +1016,9 @@ bool set_link(Model &model, const Journal &given, std::string &link_data, const 
         keep_binding(*entry, *place);
         *place = *entry;
     }
+    // Sent again as the part of this link.
+    for (const LinkedVolume &at : named)
+        drop_not_this(*place, model.objects[at.object]->volumes[at.volume]->part_guid());
     std::optional<std::string> stored = store_entry(*data, *place, source);
     if (!stored) {
         error = "This link was not stored. With it, the app could no longer read the link data of this project.";
@@ -989,6 +1027,39 @@ bool set_link(Model &model, const Journal &given, std::string &link_data, const 
     link_data = std::move(*stored);
     if (lost && followed)
         *followed = std::move(journal);
+    return true;
+}
+
+bool leave_by_shape(Model &model, Journal &journal, std::string &link_data, const std::string &link, const RefreshPlan &plan, const std::string &auxiliaries)
+{
+    std::optional<json> data = parse_links(link_data);
+    if (!data || !data->contains("links"))
+        return false;
+    Journal next = journal;
+    follow_ids(model, next); // all of them, as the others are known by their id from then on
+    bool found = false;
+    for (json &entry : (*data)["links"])
+        if (text_at(entry, "id") == link) {
+            found = true;
+            for (const ShapeOnly &s : plan.by_shape)
+                for (const ModelObject *object : model.objects)
+                    for (const ModelVolume *v : object->volumes)
+                        if (object->id() == s.object_id && v->id() == s.volume_id) {
+                            add_not_this(entry, v->ensure_part_guid());
+                            Output &of = next.ops[s.op].outputs[s.output];
+                            if (iequals(of.guid, v->part_guid())) {
+                                of.guid.clear();
+                                of.by_shape = false;
+                            }
+                            of.copies.erase(std::remove(of.copies.begin(), of.copies.end(), v->part_guid()), of.copies.end());
+                        }
+        }
+    std::optional<std::string> text = found ? file_text(*data) : std::nullopt;
+    if (!text || !has_room(next))
+        return false;
+    link_data = std::move(*text);
+    journal   = std::move(next);
+    name_links(journal, &*data, auxiliaries);
     return true;
 }
 
@@ -1141,7 +1212,7 @@ static std::vector<ModelVolume *> split_off(const PartsBy &parts, const LinksBy 
             ModelVolume *v = parts[*it].v;
             if (parts[*it].at.piece || parts[*it].changed)
                 continue;
-            if (links.has_other_with_guid(id, v->part_guid()) || links.has_other_for_name(id, *v))
+            if (is_not_this(entry, v->part_guid()) || links.has_other_with_guid(id, v->part_guid()) || links.has_other_for_name(id, *v))
                 continue;
             // Before 1.10 the program gave the number only to the object.
             const bool split = is_split_name(v->name, mesh_file, true) || (iequals(v->name, mesh_file) && (is_split_name(object->name, mesh_file, true) || (is_body && is_body(*v))));
@@ -1502,7 +1573,7 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
             if (parts.owners(solid).size() == 1)
                 gone.solids.insert(solid);
         for (int i = 0; i < int(recipe.journal.solids.size()); ++i)
-            if (recipe.journal.solids[i].file == plan.update.link)
+            if (recipe.journal.solids[i].file == plan.update.link && recipe.journal.solids[i].not_of != plan.update.link)
                 gone.solids.insert(i);
         if (!gone.solids.empty())
             for (const std::string &line : left_lines(plan_refresh(model, recipe, std::vector<RefreshEntry> { std::move(gone) }, plan.options), recipe))
@@ -1516,11 +1587,29 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
         return end(LinkStatus::Refused, "This project has one record for the parts of " + mesh_file + " and " + others + ", so an update would change all of them. Delete the part of " + others +
                                             ", send it to this project again, and then update both.", RecordShared);
     }
-    bool another = false;
+    std::set<std::string> other_shape, not_told; // names of the parts that stay
+    // Pieces of a part that the record has no file for. When it had the shape of the linked part they are named, now and later.
+    std::set<int>              alike;
+    std::optional<Fingerprint> shape;
+    if (kept)
+        shape = fingerprint(translated(*kept, -used_bounding_box(*kept).center()));
+    for (const Live &l : parts.live()) {
+        const int solid = l.match.op < 0 ? -1 : root_solid(recipe.journal, l.match.op, l.match.output);
+        if (solid < 0 || !recipe.journal.solids[solid].file.empty())
+            continue;
+        const auto mesh = recipe.solids.find(recipe.journal.solids[solid].versions.back().id);
+        if (recipe.journal.solids[solid].not_of == plan.update.link ||
+            (recipe.journal.solids[solid].not_of.empty() && shape && mesh != recipe.solids.end() && same_shape(*shape, fingerprint(translated(mesh->second, -used_bounding_box(mesh->second).center())))))
+            alike.insert(solid);
+    }
+    for (const Live &l : parts.live())
+        if (l.match.op >= 0 && alike.count(root_solid(recipe.journal, l.match.op, l.match.output)) != 0)
+            not_told.insert(name_of(*l.v));
     for (const LinkedVolume &at : found.others) {
         const ModelVolume &v = *model.objects[at.object]->volumes[at.volume];
         plan.others.insert(v.id());
-        another |= !is_same_mesh(v, plan.mesh); // else somebody has updated it already
+        if (!is_same_mesh(v, plan.mesh)) // else somebody has updated it already
+            (found.compared && !at.piece ? other_shape : not_told).insert(name_of(v));
     }
     const Options &options = plan.options;
 
@@ -1572,6 +1661,14 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
             plan.options.levels[Reason::BodyReplaced] = Level::Warn;
         plan.refresh            = plan_refresh(model, recipe, plan.entries, plan.options);
         plan.grows              = growth(model, *entry, plan, found.volumes);
+        // Before every other question: those are about parts that are pieces of the file. When it is refused, nobody is asked.
+        if (plan.refresh.level < Level::Refuse && !plan.refresh.by_shape.empty()) {
+            plan.swaps.clear();
+            r.parts = 0;
+            r.warnings.clear();
+            plan.grows = growth(model, *entry, plan, found.volumes);
+            return end(LinkStatus::Declined, shape_question(plan.refresh, recipe), to_string(Reason::FoundByShape));
+        }
         const bool undecided    = std::any_of(plan.refresh.findings.begin(), plan.refresh.findings.end(), [](const Finding &f) { return f.reason == Reason::InferredAmbiguous && f.level == Level::Ask; });
         if (undecided && answers.unsure != WhenUnsure::Ask) {
             std::string message = "The part was left as it is.";
@@ -1675,8 +1772,12 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
         r.decision = "unsure";
         return end(LinkStatus::NeedsDecision, text, unsure_code);
     }
-    if (another)
-        r.warnings.push_back("Another part named " + mesh_file + (found.compared ? " has a different shape and was not updated." : " was not updated, because nothing tells whether it is the same part."));
+    for (const int solid : alike)
+        plan.refresh.not_of[solid] = plan.update.link; // after the plans: each of them starts anew
+    if (!other_shape.empty())
+        r.warnings.push_back("Another part named " + mesh_file + " has a different shape and was not updated: " + boost::algorithm::join(other_shape, ", ") + ".");
+    if (!not_told.empty())
+        r.warnings.push_back("Another part named " + mesh_file + " was not updated, because nothing tells whether it is the same part: " + boost::algorithm::join(not_told, ", ") + ".");
     if (plan.swaps.empty() && !plan.has_refresh)
         return end(LinkStatus::Unchanged, "The part is up to date.");
     if (plan.has_refresh)
@@ -1691,7 +1792,7 @@ std::vector<LinkPlan> plan_links(const Model &model, const Recipe &given, const 
 {
     const std::optional<json> data = parse_links(link_data);
     const Journal named     = with_links(given.journal, data ? &*data : nullptr, auxiliaries);
-    const bool    same      = named.link_files == given.journal.link_files && named.links == given.journal.links && named.bound == given.journal.bound;
+    const bool    same      = named.link_files == given.journal.link_files && named.links == given.journal.links && named.bound == given.journal.bound && named.not_this == given.journal.not_this;
     const Recipe with_names = same ? Recipe() : Recipe { named, given.solids };
     const Recipe &recipe    = same ? given : with_names;
     std::vector<LinkPlan>     out;
@@ -1718,7 +1819,7 @@ std::vector<LinkPlan> plan_links(const Model &model, const Recipe &given, const 
             plan_link(plan, model, recipe, *data, looked_at, answers, auxiliaries, doubt);
             // Before anybody is asked a question about it. The app asks about these two that were left, too.
             const LinkResult &r = plan.result;
-            if (r.status == LinkStatus::Updated || r.status == LinkStatus::NeedsDecision || (r.status == LinkStatus::Declined && (r.code == CutReadingUndecided || r.code == BodyUndecided))) {
+            if (r.status == LinkStatus::Updated || r.status == LinkStatus::NeedsDecision || (r.status == LinkStatus::Declined && (r.code == CutReadingUndecided || r.code == BodyUndecided || r.code == to_string(Reason::FoundByShape)))) {
                 if (!size)
                     size = shortest(*data).size();
                 is_without_room(plan, *size);
@@ -1816,8 +1917,11 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
         LinkPlan &  plan = *next;
         LinkResult &r    = plan.result;
         if (r.status == LinkStatus::Updated && !is_without_room(plan, size)) {
-            if (plan.has_refresh && state_of(recipe.journal) != plan.refresh.journal) // another link of this call was updated
-                plan.refresh = plan_refresh(model, recipe, plan.entries, plan.options);
+            if (plan.has_refresh && state_of(recipe.journal) != plan.refresh.journal) { // another link of this call was updated
+                const auto not_of   = plan.refresh.not_of;
+                plan.refresh        = plan_refresh(model, recipe, plan.entries, plan.options);
+                plan.refresh.not_of = not_of;
+            }
             const auto start = [&starts, &plan] {
                 if (starts)
                     starts(plan);
@@ -1872,6 +1976,8 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
                         links.emplace(*data);
                     // Before the first new id: with one part that is known the shape of the others counts no longer.
                     follow_ids(model, recipe.journal);
+                    for (const auto &[solid, of] : plan.refresh.not_of)
+                        recipe.journal.solids[solid].not_of = of;
                     std::vector<LinkedVolume> volumes = find_entry(model, recipe.journal, PartsBy(model, recipe.journal, *links, shapes), *links, entry, auxiliaries, shapes).volumes;
                     // Somebody said that they are its pieces.
                     for (int solid : r.status == LinkStatus::Updated ? plan.adopted : std::set<int>())

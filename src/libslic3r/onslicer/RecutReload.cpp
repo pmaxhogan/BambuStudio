@@ -369,16 +369,30 @@ OldPieces adopt_old_pieces(Model &model, Recipe &recipe, const std::vector<const
     const std::string id = content_id(normalized(file));
     out.file             = source_name(path);
     const std::string linked = linked_mesh_file(model, recipe.journal, link_data, selected, file, options), &name = linked.empty() ? out.file : linked;
+    const auto refused_link = [&](const std::string &of) {
+        for (const ModelVolume *volume : selected)
+            if (std::string link = link_that_it_is_not(recipe.journal, volume->part_guid(), of); !link.empty())
+                return link;
+        return std::string();
+    };
     // Another file of the same name gets a number.
     for (int n = 1; ; ++n) {
         out.source       = n == 1 ? name : name + "~" + std::to_string(n);
         const auto at    = known.find(out.source);
         bool       taken = at != known.end(), same = taken && at->second == path;
+        // Somebody said that a selected part is none of the link with this file: then not under a name that the link has.
+        const std::string not_of = refused_link(out.source);
         for (const Solid &solid : recipe.journal.solids)
             if (solid.file == out.source) {
                 taken = true;
-                same  = same || (at == known.end() && solid.versions.back().id == id);
+                same  = (same || (at == known.end() && solid.versions.back().id == id)) && solid.not_of == not_of;
+                if (!same && solid.not_of != not_of)
+                    break;
             }
+        if (!not_of.empty() && n == 1) {
+            taken = true;
+            same  = false;
+        }
         if (!taken || same)
             break;
     }
@@ -444,6 +458,10 @@ OldPieces adopt_old_pieces(Model &model, Recipe &recipe, const std::vector<const
     }
     out.full = std::any_of(out.found.begin(), out.found.end(), is_selected) && !has_room(next.journal);
     if (std::any_of(out.found.begin(), out.found.end(), is_selected) && !out.full) {
+        const std::string not_of = refused_link(out.source);
+        for (size_t i = recipe.journal.solids.size(); i < next.journal.solids.size(); ++i)
+            if (next.journal.solids[i].file == out.source)
+                next.journal.solids[i].not_of = not_of;
         recipe = std::move(next);
         // The pieces of a part belong together, so the user has to know which ones will not follow.
         for (const ModelVolume *volume : unknown)
@@ -584,6 +602,39 @@ static OlderParts older_parts(const RefreshPlan &plan, const Recipe *recipe)
 }
 static std::string arranged(const OlderParts &older) { return "The parts of " + boost::algorithm::join(older.objects, ", ") + " are arranged as in an older version" + (older.files.empty() ? "" : " of " + boost::algorithm::join(older.files, ", ")) + "."; }
 
+// The names of the parts, each once, and the files that they look like pieces of.
+struct ShapeNames { std::set<std::string> parts, files; bool one; };
+static ShapeNames shape_names(const RefreshPlan &plan, const Recipe &recipe)
+{
+    ShapeNames out;
+    for (const ShapeOnly &s : plan.by_shape) {
+        out.parts.insert(s.name);
+        out.files.insert(file_name_of(recipe.journal, recipe.journal.solids[s.solid].file));
+    }
+    out.one = out.parts.size() == 1 && plan.by_shape.size() == 1;
+    return out;
+}
+std::string shape_question(const RefreshPlan &plan, const Recipe &recipe)
+{
+    const ShapeNames  n    = shape_names(plan, recipe);
+    const std::string file = boost::algorithm::join(n.files, ", "), parts = boost::algorithm::join(n.parts, ", ");
+    return n.one ? parts + " has the shape of a piece of " + file + ", but the project does not know it as one. Is it a piece of it? Yes gives it the new shape." :
+                   parts + " have the shape of pieces of " + file + ", but the project does not know them as such. Are they pieces of it? Yes gives them the new shape.";
+}
+std::string shape_no(const RefreshPlan &plan, const Recipe &recipe, bool others)
+{
+    const ShapeNames  n    = shape_names(plan, recipe);
+    const std::string file = boost::algorithm::join(n.files, ", ");
+    return (n.one ? "It stays as it is and no longer belongs to " + file + ". You will not be asked about it again." : "They stay as they are and no longer belong to " + file + ". You will not be asked about them again.") +
+           (others ? " Other parts of " + file + " are updated. If these are the other half of a cut, the halves may no longer fit." : "");
+}
+std::string shape_left(const RefreshPlan &plan, const Recipe &recipe, bool others)
+{
+    const ShapeNames  n    = shape_names(plan, recipe);
+    return boost::algorithm::join(n.parts, ", ") + ": left as " + (n.one ? "it is." : "they are.") +
+           (others ? " Other parts of " + boost::algorithm::join(n.files, ", ") + " were updated, so " + (n.one ? "this" : "these") + " may no longer fit them." : "");
+}
+
 std::string may_be_moved(const RefreshPlan &plan)
 {
     const OlderParts older = older_parts(plan, nullptr);
@@ -607,6 +658,11 @@ Question question(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles
         const bool insist = std::all_of(plan.findings.begin(), plan.findings.end(), [](const Finding &f) { return f.level != Level::Refuse || can_override(f.reason); });
         // Until the user answers, the plan is the one that stays. What cannot be done then may be possible along with the part.
         out.ask = plan.has(Reason::NothingToRefresh) ? Ask::Nothing : insist ? Ask::Override : where ? Ask::Choose : Ask::Refuse;
+    } else if (!plan.by_shape.empty()) {
+        // Before all others, which are about pieces of the file.
+        out.ask      = Ask::Shape;
+        out.text     = elsewhere;
+        out.question = shape_question(plan, recipe);
     } else if (!reading_choice(plan, recipe).readings.empty()) {
         // First of all: how far a plane is from an edge, or what moved, depends on the reading.
         out.ask = Ask::Reading;
@@ -691,7 +747,7 @@ Choice choice(const RefreshPlan &keep, const RefreshPlan &follow, const Recipe &
 Options overridden(Options options, const RefreshPlan &plan, Level highest)
 {
     for (const Finding &f : plan.findings)
-        if (f.level >= Level::Ask && f.level <= highest && f.reason != Reason::PartMoved && can_override(f.reason))
+        if (f.level >= Level::Ask && f.level <= highest && f.reason != Reason::PartMoved && f.reason != Reason::FoundByShape && can_override(f.reason))
             options.levels[f.reason] = Level::Warn;
     return options;
 }
@@ -701,7 +757,7 @@ std::vector<std::string> left_lines(const RefreshPlan &plan, const Recipe &recip
     std::vector<std::string> out;
     for (const LeftPart &l : plan.left) {
         const std::string file = file_name_of(recipe.journal, recipe.journal.solids[l.solid].file);
-        const std::string line = l.name + (l.changed ? " is a changed copy of a piece of " + file + " and stays as it is." : " has the shape of a piece of " + file + " and was not updated.");
+        const std::string line = l.name + (l.changed ? " is a changed copy of a piece of " + file + " and stays as it is." : " has the shape of a piece of " + file + ", but the project does not know it as one. It stays as it is.");
         if (std::find(out.begin(), out.end(), line) == out.end())
             out.push_back(line);
     }

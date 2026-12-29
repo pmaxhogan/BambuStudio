@@ -140,6 +140,17 @@ bool Shapes::same(const ModelVolume &a, const ModelVolume &b)
 }
 
 KeptFile::KeptFile(Shapes &shapes, const std::string &path) : m_shapes(shapes), m_path(path), m_key(path.empty() ? std::string() : file_key(path)) {}
+bool KeptFile::is_solid_of(const Solid &solid)
+{
+    if (!mesh())
+        return false;
+    const indexed_triangle_set file = normalized(*mesh());
+    std::set<std::string>      ids { content_id(file) };
+    if (!solid.whole_file)
+        for (const indexed_triangle_set &body : split_solid(file))
+            ids.insert(content_id(normalized(body)));
+    return std::any_of(solid.versions.begin(), solid.versions.end(), [&ids](const SolidVersion &v) { return ids.count(v.id) > 0; });
+}
 const indexed_triangle_set *KeptFile::mesh()
 {
     if (!m_read && !m_key.empty()) {

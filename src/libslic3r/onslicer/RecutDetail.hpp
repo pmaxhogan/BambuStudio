@@ -289,6 +289,7 @@ struct Match
     How how { How::None };
     int op { -1 }, output { -1 }, generation { -1 };
     bool by_arrangement { false }; // the place of the part is not known, and the parts of its object stand as in this older generation
+    bool by_shape { false };       // nobody has confirmed that it is this piece, or the one that it was made from
     bool copy { false };           // its guid is that of a noted copy; also when it is Stale
     bool found() const { return how == How::Guid || how == How::Copy || how == How::Lost || how == How::Shape || how == How::MeshOffset || how == How::ObjectName; }
 };
@@ -340,6 +341,17 @@ struct LostId { ModelVolume *volume; OutputId id; };
 std::vector<LostId> lost_ids(Model &model, const Journal &journal);
 // The piece has this guid from now on. The one before counts as that of a copy.
 void take_over_id(Journal &journal, const OutputId &id, const std::string &guid);
+// Was a piece on the way from the file to this one found by its shape alone?
+bool is_by_shape(const Journal &journal, int op, int output);
+// Is the solid recorded with the file of this link? A part of which somebody said that it is not from there can be recorded
+// with a file of the same name, see Solid::not_of.
+bool is_named_for(const Journal &journal, int solid, const std::string &link, const std::string &mesh_file);
+// The link with a file of this name that somebody said the part is none of, or nothing. And the name for the solid of such a
+// part in the record: "a.stl~2".
+std::string link_that_it_is_not(const Journal &journal, const std::string &guid, const std::string &file);
+std::string name_beside(const Journal &journal, const std::string &file, const std::string &not_of);
+// Did somebody say that the part with this guid is none of the links that the solid belongs to?
+bool is_not_from(const Journal &journal, const std::string &guid, int solid);
 // Writes the noted copies of recorded pieces that are in the project into the journal. True when it changed.
 bool    keep_copies(Journal &journal, const Model &model);
 std::vector<Live> find_live(const Model &model, const Journal &journal, Shapes *shapes = nullptr);

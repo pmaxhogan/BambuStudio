@@ -147,6 +147,7 @@ enum class Ask {
     Choose,        // the part moved in its file: plan with KeepPlane and with FollowPart, show choice(), and ask which
     Reading,       // an old cut can be read in several ways: show reading_choice(), then use_reading(), and plan again
     Replace,       // a new body may be a piece whose body is gone: show the text and ask whether it is the same part
+    Shape,         // only the shape says that parts are pieces: show the text and ask. After a Yes confirm_shapes(), and plan again
     Arrange,       // parts stand as in an older version of the file: show the text and question, and tell left_where_it_is() after a No
     Override,      // refused or in doubt, but the user may insist
     Refuse         // show the text
@@ -163,6 +164,11 @@ using UsedFiles = std::map<std::string, SourcePath>;
 Question    question(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles &files = {});
 // Is Reason::OlderPlace all that the plan asks about?
 bool        asks_for_place(const RefreshPlan &plan);
+// Reason::FoundByShape. The question; what a No does when the parts have a link, before the user answers; and what is said after
+// it. `others`: other parts of the file are updated.
+std::string shape_question(const RefreshPlan &plan, const Recipe &recipe);
+std::string shape_no(const RefreshPlan &plan, const Recipe &recipe, bool others);
+std::string shape_left(const RefreshPlan &plan, const Recipe &recipe, bool others);
 // For the page, and after a No.
 std::string may_be_moved(const RefreshPlan &plan);
 std::string left_where_it_is(const RefreshPlan &plan, const Recipe &recipe);

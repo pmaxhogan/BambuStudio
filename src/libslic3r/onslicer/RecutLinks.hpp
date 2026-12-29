@@ -37,8 +37,8 @@ bool read_links(Model &model, std::string &link_data, std::string &error);
 bool                       write_link_file(Model &model, const std::optional<std::string> &text);
 
 // links[].bind.not_this has the guids of parts of which somebody said that they are not the part of the link, though they
-// have its name. Nothing is decided by it here, the list is only kept: also when a new entry takes the place of the old
-// one, and when "Reload from disk" or "Replace with STL" puts a new volume without a guid in the place of such a part. Make
+// have its name or the shape of a piece. Such a part is none of the link, whatever else speaks for it. The list is kept when a new entry takes the place of the old
+// one (but for the parts that it is bound to), and when "Reload from disk" or "Replace with STL" puts a new volume without a guid in the place of such a part. Make
 // one of these before, after everything that adds or deletes other volumes, and call carry() after it. True when
 // `link_data` changed. `kept`: false when it had to change and could not, see set_link(). `known`: false when there is link
 // data that cannot be read, so nobody can say whether it had to change.
@@ -115,6 +115,11 @@ LinkState link_state(Model &model, const Journal &journal, const Options &option
 // it, when it had to take over the ids of the parts, see follow_ids().
 bool set_link(Model &model, const Journal &journal, std::string &link_data, const std::string &entry, const std::vector<size_t> &objects, const std::string &project_id, std::string &error,
               const std::string &auxiliaries = {}, std::optional<Journal> *followed = nullptr);
+
+// Reason::FoundByShape, a No: these parts are no pieces of the file of the link, and nobody is asked about them again. Written
+// into links[].bind.not_this, and the record knows no part for these pieces any more. False when that cannot be stored: then
+// both are as before, but parts that had no id may have one. Plan again after it.
+bool leave_by_shape(Model &model, Journal &journal, std::string &link_data, const std::string &link, const RefreshPlan &plan, const std::string &auxiliaries = {});
 
 // The same with the files of the project. A project that has no id gets one with its first link. False with an error:
 // link.json is as before; the caller takes back the rest. `ids_lost`: true when no part of the project had an id that somebody

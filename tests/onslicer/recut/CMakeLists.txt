@@ -13,6 +13,7 @@ add_executable(onslicer_recut_tests
     equal_parts.hpp
     test_equal_parts.cpp
     test_copies.cpp
+    test_by_shape.cpp
     test_origins.cpp
     test_links.cpp
     test_mixed_up.cpp
