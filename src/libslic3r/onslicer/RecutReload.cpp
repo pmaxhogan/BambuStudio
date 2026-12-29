@@ -81,6 +81,7 @@ CutSources sources_at_cut(const ModelObject &before, const std::function<std::st
 
     CutSources                         out;
     std::map<std::string, std::string> used = known;
+    std::set<std::string>              given; // to a file of this object
     for (const auto &[input_file, volumes] : by_file) {
         std::string path;
         if (find_file)
@@ -89,11 +90,13 @@ CutSources sources_at_cut(const ModelObject &before, const std::function<std::st
         std::string name = source_name(input_file);
         for (int n = 2; ; ++n) {
             const auto it = used.find(name);
-            if (it == used.end() || path.empty() || it->second == path)
+            // Two parts that name two files are two files, also when none of them can be found.
+            if (given.count(name) == 0 && (it == used.end() || path.empty() || it->second == path))
                 break;
             name = source_name(input_file) + "~" + std::to_string(n);
         }
 
+        given.insert(name);
         std::optional<indexed_triangle_set> mesh;
         if (!path.empty()) {
             used[name] = out.paths[name] = path;

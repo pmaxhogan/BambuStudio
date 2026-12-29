@@ -447,6 +447,32 @@ static void cut_two_files(const indexed_triangle_set &first, const indexed_trian
     }
 }
 
+TEST_CASE("Two parts that name two files of one name are recorded apart, also when the files are gone", "[recut][reload][same_file][gone]")
+{
+    const bool one_left = GENERATE(false, true);
+    INFO("one of the files is still there: " << one_left);
+    SameFile     p;
+    const auto   first = block(40.), second = block(45., 18.);
+    p.write("cad/a.stl", first);
+    p.write("other/a.stl", second);
+    ModelObject *a = p.add('1', "cad/a.stl", first), *b = p.add('X', "other/a.stl", second);
+    for (const ModelObject *o : { a, b })
+        o->volumes.front()->source.mesh_offset = CR::used_bounding_box(o == a ? first : second).center();
+    if (!one_left)
+        boost::filesystem::remove(p.file("cad/a.stl"));
+    boost::filesystem::remove(p.file("other/a.stl"));
+    p.cut(p.join(a, b));
+    REQUIRE(p.recorded);
+    const CR::Journal &journal = p.recipe.journal;
+    const auto &       inputs  = journal.ops.back().inputs;
+    REQUIRE(inputs.size() == 2);
+    const CR::Solid &one = journal.solids.at(size_t(inputs[0].solid)), &two = journal.solids.at(size_t(inputs[1].solid));
+    CHECK(one.file != two.file);
+    CHECK(CR::file_name_of(one.file) == "a.stl");
+    CHECK(CR::file_name_of(two.file) == "a.stl");
+    CHECK(one.versions.back().id != two.versions.back().id);
+}
+
 TEST_CASE("Two files of one name in one object are each recorded for their own part", "[recut][reload][same_file]") { cut_two_files(block(40.), block(45., 18.), GENERATE(false, true)); }
 
 TEST_CASE("Two files of one name and one shape in one object are each recorded for their own part", "[recut][reload][same_file]")
