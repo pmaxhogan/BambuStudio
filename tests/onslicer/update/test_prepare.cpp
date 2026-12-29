@@ -8,6 +8,7 @@
 
 #include <boost/asio.hpp>
 
+#include <chrono>
 #include <stdexcept>
 
 using namespace Slic3r::Onslicer;
@@ -16,6 +17,9 @@ namespace fs = std::filesystem;
 namespace {
 
 struct NoStdException {};
+
+// The clock of the marks in tried.txt, in the same whole seconds.
+long long clock_in_seconds() { return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count(); }
 
 #ifdef _WIN32
 const char HELPER_PLACE[] = "onslicer-updater.exe";
@@ -212,7 +216,7 @@ TEST_CASE("The version from before is replaced in the last step only", "[update]
         int tries   = 0;
         plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
             if (++tries % 3) ec = std::make_error_code(std::errc::permission_denied);
-            else fs::rename(from, to, ec);
+            else rename_when_free(from, to, ec);
         };
         REQUIRE(use_update(plan, error));
         CHECK(tries == 6); // two moves
@@ -222,7 +226,7 @@ TEST_CASE("The version from before is replaced in the last step only", "[update]
     {
         plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
             if (from == next.parent_path()) ec = std::make_error_code(std::errc::permission_denied);
-            else fs::rename(from, to, ec);
+            else rename_when_free(from, to, ec);
         };
         CHECK_FALSE(use_update(plan, error));
         CHECK(error.find(std::make_error_code(std::errc::permission_denied).message()) != std::string::npos); // for the log
@@ -269,7 +273,7 @@ TEST_CASE("The name of the copy that uses the folder is changed in one step", "[
     claim_state_folder(app);
     write_file(state / "new" / "App" / "who", "the version before");
     REQUIRE(remember_previous(app, 1));
-    fs::rename(app, temp.path / "App3"); // so the other copy may use the folder
+    rename_when_free(app, temp.path / "App3"); // so the other copy may use the folder
     fs::create_directory(state / "app.new"); // like a full disk: the name cannot be written
     CHECK_FALSE(prepare_way_back(other, 2, error));
     CHECK_FALSE(error.empty());
@@ -429,13 +433,13 @@ TEST_CASE("The version from before is offered again when the update was not inst
     }
     SECTION("stopped after the first move")
     {
-        plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) { fs::rename(from, to, ec); throw Killed(); };
+        plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) { rename_when_free(from, to, ec); throw Killed(); };
         CHECK_THROWS_AS(use_update(plan, error), Killed);
         is_back(running);
     }
     SECTION("stopped after the second move")
     {
-        plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) { fs::rename(from, to, ec); if (++moves == 2) throw Killed(); };
+        plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) { rename_when_free(from, to, ec); if (++moves == 2) throw Killed(); };
         CHECK_THROWS_AS(use_update(plan, error), Killed);
         CHECK(session_started(app, running) == 0); // it would offer the next version under the number of the one before
         count = std::to_string(before) + " 3 1\n";
@@ -446,7 +450,7 @@ TEST_CASE("The version from before is offered again when the update was not inst
     {
         plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
             if (++moves > 1) ec = std::make_error_code(std::errc::permission_denied);
-            else fs::rename(from, to, ec);
+            else rename_when_free(from, to, ec);
         };
         CHECK_FALSE(use_update(plan, error));
         is_back(running);
@@ -469,7 +473,7 @@ TEST_CASE("The version from before is offered again when the update was not inst
     {
         REQUIRE(use_update(plan, error));
         fs::remove_all(state / "next");
-        fs::rename(state / "new", state / "next");
+        rename_when_free(state / "new", state / "next");
         write_file(state / "previous.txt", count);
         is_back(running);
     }
@@ -768,7 +772,7 @@ TEST_CASE("The minute after a trial begins at its end", "[update][prepare]")
     const auto app   = [&] {
         during = read_file(tried);
         begun  = stamp();
-        sleep_seconds(2.1);
+        CHECK(comes_true([&] { return clock_in_seconds() >= begun + 2; }));
         return true;
     };
     const auto yes = [] { return true; };
@@ -829,15 +833,19 @@ TEST_CASE("The next update waits a minute after the end of one that was tried", 
     CHECK_FALSE(was_just_tried(state)); // nothing is there
     write_file(who, "the next version");
     CHECK_FALSE(was_just_tried(state)); // no program was started
-    const auto time = [](int seconds) { return std::to_string(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count() + seconds) + "\n"; };
+    const auto time = [](int seconds) { return std::to_string(clock_in_seconds() + seconds) + "\n"; };
     // Nobody has seen the end, or the clock was set back: the minute begins now. The time of the file does not count.
     const std::string mark = GENERATE(as<std::string>{}, "", "a program in this folder was started\n", "begun -600", "ended 86400", "ended -5\n", "ended -9223372036854775808\n", "ended 17");
     CAPTURE(mark);
     write_file(tried, mark == "begun -600" || mark == "ended 86400" ? mark.substr(0, 6) + time(std::stoi(mark.substr(6))) : mark);
     fs::last_write_time(tried, fs::file_time_type::clock::now() - std::chrono::hours(1));
+    const long long before = clock_in_seconds();
     CHECK(was_just_tried(state));
-    CHECK(read_file(tried).rfind("ended ", 0) == 0);
-    CHECK(std::abs(std::stoll(read_file(tried).substr(6)) - std::stoll(time(0))) < 30);
+    const long long after = clock_in_seconds();
+    REQUIRE(read_file(tried).rfind("ended ", 0) == 0);
+    const long long ended = std::stoll(read_file(tried).substr(6));
+    CHECK(ended >= before);
+    CHECK(ended <= after);
     const auto prepare = [&] {
         return prepare_update({ nobody + "m.json", nobody, true }, { build_number() + 1, "1", "t", "", "", "", nobody + "p.zip", 1, "" }, app, [&](uint64_t, uint64_t) { return ++asked < 3; }, error);
     };
@@ -845,10 +853,21 @@ TEST_CASE("The next update waits a minute after the end of one that was tried", 
     CHECK_FALSE(prepare());
     CHECK(asked == 3);
     CHECK(read_file(who) == "the next version");
-    const std::string recent = "ended " + time(-50);
-    write_file(tried, recent);
-    CHECK(was_just_tried(state));
-    CHECK(read_file(tried) == recent); // it does not begin again
+    // After 50 seconds it still waits, and the minute does not begin again. When the minute was over by the end of a round,
+    // that round says nothing, and there is another one.
+    bool counts = false;
+    for (int round = 0; round < 10 && !counts; ++round) {
+        const long long   begin  = clock_in_seconds() - 50;
+        const std::string recent = "ended " + std::to_string(begin) + "\n";
+        write_file(tried, recent);
+        const bool        waits = was_just_tried(state);
+        const std::string kept  = read_file(tried);
+        counts                  = clock_in_seconds() - begin <= 60;
+        if (!counts) continue;
+        CHECK(waits);
+        CHECK(kept == recent);
+    }
+    CHECK(counts); // else each of the ten rounds took more than 10 seconds
     // After that it is removed at once, whatever clock the disk has.
     write_file(tried, "ended " + time(-120));
     fs::last_write_time(tried, fs::file_time_type::clock::now() + std::chrono::hours(1));

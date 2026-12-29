@@ -92,10 +92,14 @@ TEST_CASE("A folder for updates that somebody holds is emptied, used again, and 
     write_file(state / "new" / "App" / "old.txt", "old version");
     write_file(state / "previous.txt", "1 0 2");
 #ifdef _WIN32
-    // Somebody has it as working folder.
-    ChildProcess holder;
-    REQUIRE(holder.start({ ONSLICER_TEST_APP, "--sleep", "20" }, error, path_to_utf8(state)));
-    sleep_seconds(1.);
+    // Somebody has it as working folder. It holds the folder before its own first line, which writes the file.
+    struct Holder : ChildProcess
+    {
+        ~Holder() { kill(); wait(5.); } // also after a check that failed: else the folder could not be removed
+    } holder;
+    const fs::path runs = temp.path / "runs";
+    REQUIRE(holder.start({ ONSLICER_TEST_APP, "--runs", path_to_utf8(runs) }, error, path_to_utf8(state)));
+    REQUIRE(comes_true([&] { return fs::exists(runs); }));
 #else
     fs::permissions(temp.path, fs::perms::owner_read | fs::perms::owner_exec);
 #endif
@@ -357,7 +361,7 @@ TEST_CASE("A text that says where the app is goes when the app is there", "[upda
     const int after = GENERATE(1, 3); // no rename yet, or only the last one is missing
     const auto exchange = [&] { return swap_folders(app, fresh, error, 0., [&](const fs::path &from, const fs::path &to, std::error_code &ec) {
         if (++last == after) throw Killed();
-        fs::rename(from, to, ec);
+        rename_when_free(from, to, ec);
     }); };
     if (after == 1) CHECK_THROWS_AS(exchange(), Killed);
     else {
@@ -482,7 +486,7 @@ TEST_CASE("After another copy took the version that a renamed copy kept, the ren
     make_app(kept);
     REQUIRE(write_file_list(other, error));
     remember_previous(app, 10);
-    fs::rename(app, renamed);
+    rename_when_free(app, renamed);
 
     CHECK(session_started(other, 11) == 0);
     CHECK(session_started(other, 11) == 0);
@@ -493,7 +497,9 @@ TEST_CASE("After another copy took the version that a renamed copy kept, the ren
         const std::optional<SwapPlan> back = prepare_way_back(other, 11, error);
         INFO(error);
         REQUIRE(back);
-        REQUIRE(swap_folders(other, back->fresh, error, 1.));
+        const bool done = swap_when_free(other, back->fresh, error);
+        INFO(error);
+        REQUIRE(done);
         REQUIRE(read_file(kept / "who") == "the other copy"); // no longer build 10
         for (int i = 0; i < 4; ++i) CHECK(session_started(renamed, 12) == 0);
         CHECK_FALSE(plan_to_go_back(renamed, 12));
@@ -520,7 +526,7 @@ TEST_CASE("Who may use the folder for updates", "[update][install]")
 
     SECTION("the app was renamed or deleted")
     {
-        fs::rename(app, temp.path / "App3");
+        rename_when_free(app, temp.path / "App3");
         CHECK(other_owner(temp.path / "App3").empty());
         CHECK(other_owner(other).empty());
         CHECK(session_lasted(temp.path / "App3", 1));
@@ -529,7 +535,7 @@ TEST_CASE("Who may use the folder for updates", "[update][install]")
     {
         make_app(other);
         fs::create_directories(state / "new" / "App");
-        fs::rename(app, state / "new" / "App.old");
+        rename_when_free(app, state / "new" / "App.old");
         CHECK(other_owner(other) == "App");
         CHECK_FALSE(session_lasted(other, 1));
         CHECK_FALSE(prepare_update({ "http://127.0.0.1:1/m.json", "http://127.0.0.1:1/", true }, { 12, "1", "t", "", "", "", "http://127.0.0.1:1/p.zip", 1, "" }, other, {}, error));

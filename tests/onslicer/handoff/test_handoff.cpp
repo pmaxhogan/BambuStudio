@@ -15,8 +15,8 @@
 #include <atomic>
 #include <iterator>
 #include <chrono>
-#include <condition_variable>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
@@ -146,51 +146,61 @@ TEST_CASE("Opening runs one command, and none for a file that is not there", "[h
 }
 
 #ifdef __APPLE__
-// /bin/sh in the place of /usr/bin/open.
+// /bin/sh in the place of /usr/bin/open. The thread that waits for the program has a copy of what the test gives it, and with
+// it an owner of `news`, until it ends. So nothing that it uses goes away before, and the test knows when all of them ended.
+template<class News> bool threads_have_ended(const std::shared_ptr<News> &news)
+{
+    for (int i = 0; i < 600 && news.use_count() > 1; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    return news.use_count() == 1;
+}
+
 TEST_CASE("Nobody waits for the other app, and a failure is still told", "[handoff]")
 {
-    const System            mac = this_computer();
-    std::mutex              mutex;
-    std::condition_variable changed;
-    std::vector<std::string> late;
-    const LateFailure        tell = [&](const std::string &why) {
-        std::lock_guard<std::mutex> lock(mutex);
-        late.push_back(why);
-        changed.notify_all();
+    struct News
+    {
+        std::mutex               mutex;
+        std::vector<std::string> told;
     };
-    auto run = [&](const char *script) {
-        std::string error;
-        const auto  start = std::chrono::steady_clock::now();
-        CHECK(mac.run({ "/bin/sh", { "-c", script } }, tell, error));
-        CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(2));
+    const System     mac  = this_computer();
+    const auto       news = std::make_shared<News>();
+    const TempFolder temp;
+    // The program ends with its code when the test has written the file, and that is after run(). If run() waited for the
+    // program, the file would not come, and the program would give up with code 4.
+    const auto run = [&](const std::string &code) {
+        const fs::path    file   = temp.path / code;
+        const std::string script = "n=0; until [ -e \"$0\" ]; do n=$((n+1)); [ $n -gt 300 ] && exit 4; sleep 0.1; done; exit " + code;
+        std::string       error;
+        CHECK(mac.run({ "/bin/sh", { "-c", script, file.string() } }, [news](const std::string &why) {
+            std::lock_guard<std::mutex> lock(news->mutex);
+            news->told.push_back(why);
+        }, error));
         CHECK(error.empty());
+        fs::ofstream(file) << "go on";
+        INFO("30 seconds for the end of the program with code " << code);
+        REQUIRE(threads_have_ended(news));
+        std::lock_guard<std::mutex> lock(news->mutex);
+        return news->told;
     };
-    std::unique_lock<std::mutex> lock(mutex, std::defer_lock);
-    run("sleep 3; exit 0"); // ends before the other one: no news from it
-    run("sleep 4; exit 3");
-    lock.lock();
-    REQUIRE(changed.wait_for(lock, std::chrono::seconds(30), [&] { return !late.empty(); }));
-    CHECK(late == std::vector<std::string>{ "open failed with code 3" });
-    lock.unlock();
+    CHECK(run("0").empty());
+    CHECK(run("3") == std::vector<std::string>{ "open failed with code 3" });
     // What cannot be started at all is told at once.
     std::string error;
-    CHECK_FALSE(mac.run({ "/no/such/program", {} }, tell, error));
+    CHECK_FALSE(mac.run({ "/no/such/program", {} }, [news](const std::string &why) { news->told.push_back(why); }, error));
     CHECK_FALSE(error.empty());
+    CHECK(news.use_count() == 1); // nobody waits for it
 }
 
 TEST_CASE("News about the other app that cannot be told is logged", "[handoff]")
 {
-    const System      mac = this_computer();
-    std::atomic<int>  asked{ 0 };
-    std::string       error;
-    const LateFailure standard = [&](const std::string &) { ++asked; throw std::runtime_error("no window"); };
-    const LateFailure other    = [&](const std::string &) { ++asked; throw 1; };
-    CHECK(mac.run({ "/bin/sh", { "-c", "exit 3" } }, standard, error));
-    CHECK(mac.run({ "/bin/sh", { "-c", "exit 3" } }, other, error));
+    const System mac   = this_computer();
+    const auto   asked = std::make_shared<std::atomic<int>>(0);
+    std::string  error;
+    CHECK(mac.run({ "/bin/sh", { "-c", "exit 3" } }, [asked](const std::string &) { ++*asked; throw std::runtime_error("no window"); }, error));
+    CHECK(mac.run({ "/bin/sh", { "-c", "exit 3" } }, [asked](const std::string &) { ++*asked; throw 1; }, error));
     CHECK(error.empty());
-    for (int i = 0; i < 300 && asked < 2; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    CHECK(asked == 2);
-    std::this_thread::sleep_for(std::chrono::milliseconds(500)); // the threads end after that
+    INFO("30 seconds for the end of both threads");
+    REQUIRE(threads_have_ended(asked));
+    CHECK(*asked == 2);
 }
 #endif
 
