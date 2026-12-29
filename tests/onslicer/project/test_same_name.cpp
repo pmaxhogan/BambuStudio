@@ -1033,6 +1033,55 @@ TEST_CASE("A mesh that parts of two links share is not replaced for one of them"
     }
 }
 
+TEST_CASE("A mesh that a part of a link has is not replaced for a part without a link", "[onslicer][links][same-name][cli]")
+{
+    const Folder folder;
+    const bool   swapped = GENERATE(false, true), by_guid = GENERATE(false, true);
+    enum class About { NotLinked, Linked, Both };
+    const About about = GENERATE(About::NotLinked, About::Linked, About::Both);
+    INFO("swapped " << swapped << ", by guid " << by_guid << ", about " << int(about));
+    const std::string linked = swapped ? "guid-o-1" : "guid-o-0", other = swapped ? "guid-o-0" : "guid-o-1";
+    FixtureObject     object{ "o", { { swapped ? "b.stl" : "a.stl", bracket(40) }, { swapped ? "a.stl" : "b.stl", bracket(40), place({ 0, 60, 0 }) } }, { place({ 50, 50, 5 }) } };
+    object.parts[1].shares_mesh_of = 0;
+    const Json        link{ { "id", "l_a" }, { "mesh_file", "a.stl" }, { "applied", { { "sig", "e:1" } } }, { "bind", { { "guids", std::vector<std::string>{ linked } }, { "pieces", Json::array() } } } };
+    Json              links   = Json::array();
+    links.push_back(link);
+    const std::string project = make_project(folder, "p.3mf", { object }, { { LinkDataEntry, Json{ { "schema", "onslicer.link/1" }, { "links", links } }.dump() } });
+    REQUIRE(Project(project).users(Project(project).objects().at(0).parts.at(0).mesh) == 2);
+    const std::string        hash = sha256(read_file(project)), mesh = folder.stl(about == About::NotLinked ? "b.stl" : "a.stl", bracket(44));
+    std::vector<std::string> args{ "update", project };
+    if (about != About::Linked && (by_guid || about == About::Both))
+        args.insert(args.end(), { "--part", "guid:" + other + "=" + mesh });
+    if (about != About::NotLinked && by_guid)
+        args.insert(args.end(), { "--part", "guid:" + linked + "=" + mesh });
+    if (!by_guid)
+        args.insert(args.end(), { "--mesh", mesh });
+    const Run result = run(args, folder);
+    INFO(result.json.dump(1));
+    const Json *shared = entry_about(result.json, "findings", "shared-mesh");
+    REQUIRE(shared);
+    CHECK((*shared)["count"] == 2);
+    if (about == About::NotLinked) {
+        CHECK(result.code == 3);
+        CHECK(result.json["status"] == "refused");
+        CHECK((*shared)["level"] == "refuse");
+        CHECK((*shared)["text"] == "a part without a link shares this mesh with a part of a link, so it cannot be replaced for one of them alone");
+        CHECK(shared->value("links", Json()) == Json::array({ "l_a" }));
+        CHECK_FALSE(shared->contains("not_linked"));
+        CHECK(sha256(read_file(project)) == hash);
+        return;
+    }
+    CHECK(result.json["status"] == "written");
+    CHECK((*shared)["level"] == "info");
+    CHECK_FALSE(shared->contains("links"));
+    const Json named = shared->value("not_linked", Json::array());
+    REQUIRE(named.size() == 1);
+    CHECK(named[0].value("guid", "") == other);
+    CHECK(named[0].value("name", "") == "b.stl");
+    CHECK(named[0].value("part", -1) == (swapped ? 0 : 1));
+    CHECK(length_of(project, 0) == 44);
+}
+
 // A part of l_a that was cut in the app and a whole part of l_b, which has the name now that the mesh file of l_a had then.
 struct RenamedLink
 {
