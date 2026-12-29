@@ -225,8 +225,8 @@ public:
                 find_center(change);
 
         name_others();
-        m_looks.release(); // the answers to a question make plans of their own
         note_left_pieces();
+        m_looks.release(); // the answers to a question make plans of their own
         load_additions();
 
         const bool changed = !m_new.empty() || std::any_of(m_changes.begin(), m_changes.end(), [](const MeshChange &c) { return c.changed(); });
@@ -2372,7 +2372,7 @@ private:
         for (const auto &given : m_options.extras.auxiliaries)
             need("Auxiliaries/" + given.first);
         for (const RecordedPiece &piece : m_record.pieces)
-            if (link_of_record(piece.file, links) < 0)
+            if (const int link = link_of_record(piece.file, links); link < 0 || !replaced.count(link)) // the link can have no file yet
                 need(SourcesFolder + piece.file);
         for (const Object &o : m_project.objects())
             for (const Part &part : o.parts)

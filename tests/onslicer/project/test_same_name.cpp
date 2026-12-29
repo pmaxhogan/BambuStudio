@@ -1789,6 +1789,33 @@ TEST_CASE("The mesh that is kept for a link tells which pieces with its name are
         CHECK(std::count(own.begin(), own.end(), piece["guid"].get<std::string>()) == 1);
 }
 
+TEST_CASE("The mesh file of a cut stays until its link gets a new one", "[onslicer][links][same-name][cuts]")
+{
+    // The link of b was renamed and has no mesh file of its own. No part has the name of the file any more, only the record has it.
+    const Folder     folder;
+    const TempFolder scratch;
+    set_temporary_dir(scratch.path());
+    const CutsWithOneName made(folder, true, CutsWithOneName::Kind::Numbered);
+    change_links(made.path, [](Json &links) { links[1]["mesh_file"] = "b.stl"; });
+    const std::string                  file    = "Auxiliaries/Onshape/src/" + File, name = "value=\"" + File + "\"";
+    std::map<std::string, std::string> entries = contents(made.path);
+    entries[file]                              = read_file(folder.stl(File, RT::box({ 0., 0., 0. }, { 62., 24., 12. }), "kept"));
+    std::string &config                        = entries.at(ModelSettingsEntry);
+    REQUIRE(config.find(name) != std::string::npos);
+    for (size_t at = config.find(name); at != std::string::npos; at = config.find(name, at))
+        config.replace(at, name.size(), "value=\"renamed\"");
+    write_zip(made.path, entries);
+
+    UpdateOptions options;
+    options.backup_folder = folder.file("backups");
+    options.replacements  = { { folder.stl("a.stl", RT::box({ 0., 0., 0. }, { 64., 20., 12. })), {} } };
+    REQUIRE(update(made.path, options)["status"] == "written");
+    CHECK(Project(made.path).zip().read(file) == entries.at(file));
+    options.replacements = { { folder.stl("b.stl", RT::box({ 0., 0., 0. }, { 66., 24., 12. })), {} } };
+    REQUIRE(update(made.path, options)["status"] == "written");
+    CHECK_FALSE(Project(made.path).zip().has(file));
+}
+
 TEST_CASE("A yes for one of two parts that share a mesh is not enough", "[onslicer][links][same-name]")
 {
     const Folder folder;
