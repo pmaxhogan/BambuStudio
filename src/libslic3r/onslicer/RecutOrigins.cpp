@@ -84,15 +84,20 @@ std::set<std::string> links_with(const Journal &journal, const std::string &guid
 
 // A part of a project from before its place was saved, with a shape that the record has at several places. Then the parts of
 // its object tell: in which version do most of them stand to it as in the file? The newest one when nothing speaks for another.
+// Also for a part with a place that is none of the record. A refresh writes the place into the part, so that is one from before
+// the first refresh of a piece that was read off an old cut. When the arrangement tells nothing about it, `unplaced` is set.
 // `piece`: which piece another part of the object is.
-static int generation_by_arrangement(const Journal &journal, const std::function<std::optional<OutputId>(const ModelVolume &)> &piece, const ModelVolume &volume, const OutputId &id, int newest, Shapes *shapes)
+static int generation_by_arrangement(const Journal &journal, const std::function<std::optional<OutputId>(const ModelVolume &)> &piece, const ModelVolume &volume, const OutputId &id, int newest, Shapes *shapes, bool &unplaced)
 {
+    unplaced = false;
     if (newest <= 0)
         return newest;
     const Fingerprint              fp    = shape_of(volume, shapes);
     const std::vector<Generation> &gens  = journal.ops[id.first].outputs[id.second].gens;
     const auto                     other = [&](const Generation &g) { return same_shape(g.fp, fp) && !close_abs(g.c, gens[newest].c, 1e-3); };
-    if (volume.source.mesh_offset != Vec3d::Zero() || !volume.get_object() || std::none_of(gens.begin(), gens.begin() + newest, other))
+    const Vec3d                   &place  = volume.source.mesh_offset;
+    const bool                     placed = place != Vec3d::Zero();
+    if ((placed && std::any_of(gens.begin(), gens.end(), [&](const Generation &g) { return same_shape(g.fp, fp) && close_abs(g.c, place, 1e-3); })) || !volume.get_object() || std::none_of(gens.begin(), gens.begin() + newest, other))
         return newest;
     const auto can_be_repeated = [&journal](OutputId of) { return has_view(journal, of.first, of.second); };
     if (!can_be_repeated(id))
@@ -107,6 +112,7 @@ static int generation_by_arrangement(const Journal &journal, const std::function
             others.push_back({ v, *of, shape_of(*v, shapes) });
     int    best = newest;
     size_t most = 0;
+    bool   tie  = false; // as many stand to it as in a version in which it was at another place: the whole part has moved
     for (int g = newest; g >= 0; --g) {
         if (!same_shape(gens[g].fp, fp))
             continue;
@@ -124,7 +130,13 @@ static int generation_by_arrangement(const Journal &journal, const std::function
         if (const size_t n = std::count_if(others.begin(), others.end(), agrees); n > most) {
             best = g;
             most = n;
-        }
+            tie  = false;
+        } else if (n == most && n > 0)
+            tie |= !close_abs(gens[g].c, gens[best].c, 1e-3);
+    }
+    if (placed && (most == 0 || tie)) {
+        unplaced = true;
+        return int(std::find_if(gens.begin(), gens.end(), [&fp](const Generation &g) { return same_shape(g.fp, fp); }) - gens.begin());
     }
     return best;
 }
@@ -175,8 +187,9 @@ static Match piece_of(const Journal &journal, const RecordIds &ids, const ModelV
     const auto &[op, output] = known->id;
     const int newest         = generation_of(journal.ops[op].outputs[output], shape_of(volume, shapes), volume.source.mesh_offset);
     const auto piece         = [&ids](const ModelVolume &v) { const auto is = ids.find(v.part_guid()); return is ? std::optional<OutputId>(is->id) : std::nullopt; };
-    const int generation     = generation_by_arrangement(journal, piece, volume, known->id, newest, shapes);
-    return { generation < 0 ? Match::How::Stale : known->copy ? Match::How::Copy : Match::How::Guid, op, output, generation, generation != newest, is_by_shape(journal, op, output), known->copy };
+    bool      unplaced       = false;
+    const int generation     = generation_by_arrangement(journal, piece, volume, known->id, newest, shapes, unplaced);
+    return { generation < 0 ? Match::How::Stale : known->copy ? Match::How::Copy : Match::How::Guid, op, output, generation, generation != newest, unplaced, is_by_shape(journal, op, output), known->copy };
 }
 Match piece_of(const Journal &journal, const ModelVolume &volume, Shapes *shapes) { return piece_of(journal, RecordIds(journal), volume, shapes); }
 
@@ -239,7 +252,7 @@ static Origins origins_of(const Model &model, const Journal &journal, const Reco
                 for (int output = 0; output < int(journal.ops[op].outputs.size()); ++output)
                     if (const int g = generation_of(journal.ops[op].outputs[output], fp, v.source.mesh_offset); g >= 0 && !(out.lost && ids.is_used({ op, output })) && !names_another(journal, v, op, output, out.lost) &&
                                                                                                                                              !is_not_from(journal, v.part_guid(), root_solid(journal, op, output)))
-                        alike.of.push_back({ Match::How::Lost, op, output, g, false, true });
+                        alike.of.push_back({ Match::How::Lost, op, output, g, false, false, true });
             if (!alike.of.empty())
                 out.alike.push_back(std::move(alike));
         }
@@ -268,7 +281,7 @@ static Origins origins_of(const Model &model, const Journal &journal, const Reco
     for (Live &l : out.live)
         if (l.match.found()) {
             const int newest       = l.match.generation;
-            l.match.generation     = generation_by_arrangement(journal, piece, *l.v, { l.match.op, l.match.output }, newest, shapes);
+            l.match.generation     = generation_by_arrangement(journal, piece, *l.v, { l.match.op, l.match.output }, newest, shapes, l.match.unplaced);
             l.match.by_arrangement = l.match.generation != newest;
         }
     std::sort(out.live.begin(), out.live.end(), [](const Live &a, const Live &b) { return std::tie(a.object, a.volume) < std::tie(b.object, b.volume); });

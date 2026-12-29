@@ -587,7 +587,7 @@ bool asks_for_place(const RefreshPlan &plan)
 }
 
 // Names of the parts that stand as in an older version, of their objects, and of the files.
-struct OlderParts { std::set<std::string> parts, objects, files; };
+struct OlderParts { std::set<std::string> parts, objects, files; bool unplaced { true }; }; // `unplaced`: all of them
 static OlderParts older_parts(const RefreshPlan &plan, const Recipe *recipe)
 {
     OlderParts out;
@@ -595,6 +595,7 @@ static OlderParts older_parts(const RefreshPlan &plan, const Recipe *recipe)
         if (f.reason == Reason::OlderPlace) {
             out.parts.insert(f.part_name.empty() ? f.object_name : f.part_name);
             out.objects.insert(f.object_name);
+            out.unplaced &= f.unplaced;
             if (recipe && f.solid >= 0)
                 out.files.insert(file_name_of(recipe->journal, recipe->journal.solids[f.solid].file));
         }
@@ -638,12 +639,13 @@ std::string shape_left(const RefreshPlan &plan, const Recipe &recipe, bool other
 std::string may_be_moved(const RefreshPlan &plan)
 {
     const OlderParts older = older_parts(plan, nullptr);
-    return arranged(older) + " " + boost::algorithm::join(older.parts, ", ") + " can be moved to " + (older.parts.size() == 1 ? "its place" : "their places") + " in the newest version, or stay.";
+    return (older.unplaced ? "The project does not know which version the place of " + boost::algorithm::join(older.parts, ", ") + " is from." : arranged(older)) + " " + boost::algorithm::join(older.parts, ", ") + " can be moved to " + (older.parts.size() == 1 ? "its place" : "their places") + " in the newest version, or stay.";
 }
 std::string left_where_it_is(const RefreshPlan &plan, const Recipe &recipe)
 {
     const OlderParts older = older_parts(plan, &recipe);
-    return boost::algorithm::join(older.parts, ", ") + (older.parts.size() == 1 ? " was left where it is. " : " were left where they are. ") + arranged(older);
+    return boost::algorithm::join(older.parts, ", ") + (older.parts.size() == 1 ? " was left where it is. " : " were left where they are. ") +
+           (older.unplaced ? "The project does not know which version " + std::string(older.parts.size() == 1 ? "its place is" : "their places are") + " from." : arranged(older));
 }
 
 Question question(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles &files)
@@ -670,7 +672,8 @@ Question question(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles
         const OlderParts older = older_parts(plan, &recipe);
         const std::string more = elsewhere + list(findings_of(plan, recipe, Level::Warn), 5);
         out.ask      = Ask::Arrange;
-        out.text     = arranged(older) + (more.empty() ? "" : "\n\n" + more);
+        out.text     = (older.unplaced ? "The project does not know which version of " + boost::algorithm::join(older.files, ", ") + " the place of " + boost::algorithm::join(older.parts, ", ") + " is from. It may be an older one." : arranged(older)) +
+                       (more.empty() ? "" : "\n\n" + more);
         out.question = "Move " + boost::algorithm::join(older.parts, ", ") + " to " + (older.parts.size() == 1 ? "its place" : "their places") + " in the newest version?";
     } else if (plan.level == Level::Ask) {
         const bool same  = std::all_of(plan.findings.begin(), plan.findings.end(), [](const Finding &f) { return f.reason == Reason::BodyReplaced || f.level != Level::Ask; });

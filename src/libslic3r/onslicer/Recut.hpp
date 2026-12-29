@@ -490,6 +490,7 @@ struct Finding
     std::string object_name;
     std::string part_name;                                      // when the object holds several pieces, else empty
     Vec3d       from { Vec3d::Zero() }, to { Vec3d::Zero() };   // OlderPlace: middle of the part in the file, in that older version and in the newest recorded one
+    bool        unplaced { false };                             // OlderPlace: its own place is none that the record has, and the parts beside it tell nothing
 };
 // One live volume. A copied piece has one entry per copy.
 struct PiecePlan

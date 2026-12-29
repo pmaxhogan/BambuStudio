@@ -135,6 +135,8 @@ std::string describe(const Finding &f, const RefreshPlan &plan)
     case Reason::OldSourceMissing: return "The project lost its copy of the old part, so the change could only be judged by the pieces.";
     case Reason::PieceEdited: return "The piece was changed after the cut. A refresh would lose that change.";
     case Reason::OlderPlace: {
+        if (f.unplaced)
+            return "The project does not know which version its place is from.";
         const std::string arranged = "The parts of its object are arranged as in an older version of the file.";
         // Somebody has said that it goes to its new place.
         const auto        at       = [](const Vec3d &p) { return text("%.2f, %.2f, %.2f mm", no_negative_zero(p.x(), 0.01), no_negative_zero(p.y(), 0.01), no_negative_zero(p.z(), 0.01)); };

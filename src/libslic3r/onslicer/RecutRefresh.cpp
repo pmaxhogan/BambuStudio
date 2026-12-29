@@ -610,6 +610,10 @@ void Planner::plan_pieces(const SolidPlan &solid)
                 const std::vector<Generation> &gens  = journal.ops[id.first].outputs[id.second].gens;
                 const Transform3d              back  = to_out(journal, id.first, id.second).inverse();
                 const auto                     place = [&](const Generation &g) { return Vec3d(back * g.c + journal.solids[solid.solid].versions[g.version].follow); };
+                plan.findings.back().unplaced = l.match.unplaced;
+                // Copies of a piece have one name otherwise, that of the first.
+                plan.findings.back().object_name = for_plan(model.objects[l.object]->name);
+                plan.findings.back().part_name   = part_name(*l.v);
                 plan.findings.back().from = place(gens[l.match.generation]);
                 plan.findings.back().to   = place(gens.back());
             }

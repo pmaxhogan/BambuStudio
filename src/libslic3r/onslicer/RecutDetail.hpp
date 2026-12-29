@@ -288,7 +288,8 @@ struct Match
     };
     How how { How::None };
     int op { -1 }, output { -1 }, generation { -1 };
-    bool by_arrangement { false }; // the place of the part is not known, and the parts of its object stand as in this older generation
+    bool by_arrangement { false }; // the place of the part is not known, and the parts of its object stand as in this older generation. Or see `unplaced`
+    bool unplaced { false };       // the part has a place that fits none of its generations, and nothing tells which one it is: the oldest one
     bool by_shape { false };       // nobody has confirmed that it is this piece, or the one that it was made from
     bool copy { false };           // its guid is that of a noted copy; also when it is Stale
     bool found() const { return how == How::Guid || how == How::Copy || how == How::Lost || how == How::Shape || how == How::MeshOffset || how == How::ObjectName; }

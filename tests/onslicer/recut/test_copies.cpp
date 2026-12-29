@@ -442,6 +442,66 @@ TEST_CASE("A copy of a split part moves on the plate as the part did", "[recut][
         CHECK((a[i] - b[i]).norm() < 1e-3);
 }
 
+TEST_CASE("A copy from before the first reload of an old cut is asked about when the part only moved", "[recut][reload][copies][place][unplaced]")
+{
+    const bool beside = GENERATE(false, true); // the copy brings the part along that was next to it
+    INFO("beside another piece: " << beside);
+    // Both halves have enough corners to be read off the file.
+    Halves       h(bracket(), 40.);
+    Project &    project = h.project;
+    // Nobody recorded the cut. Its pieces were read off the file later, so their first place in the record is not the one that they have.
+    project.recipe = {};
+    std::vector<const ModelVolume *> selected;
+    for (ModelObject *o : h.pieces) {
+        o->volumes[0]->source.input_file = "/x/project.3mf";
+        REQUIRE(o->volumes[0]->source.mesh_offset != Vec3d::Zero());
+        selected.push_back(o->volumes[0]);
+    }
+    REQUIRE(CR::adopt_old_pieces(project.model, project.recipe, selected, "/cad/part.stl", bracket()).found.size() == 2);
+    if (beside) {
+        h.pieces[0]->add_volume(*h.pieces[1]->volumes[0])->set_part_guid(h.pieces[1]->volumes[0]->part_guid());
+        project.model.delete_object(h.pieces[1]);
+    }
+    Model        keep;
+    ModelObject *early = keep.add_object(*h.pieces[0]);
+    for (size_t i = 0; i < early->volumes.size(); ++i)
+        copied(*h.pieces[0]->volumes[i], *early->volumes[i]);
+    CR::Options stay;
+    stay.moved_part    = CR::MovedPart::KeepPlane;
+    const auto   to    = [&](const CR::Options &options, double y) { return CR::plan_refresh(project.model, project.recipe, { { "part.stl", moved(bracket(), Vec3d(0., y, 0.)) } }, options); };
+    const CR::RefreshPlan first = to(stay, 7.);
+    CHECK_FALSE(first.has(Reason::OlderPlace)); // the pieces themselves are not asked about
+    REQUIRE(CR::apply_refresh(project.model, project.recipe, first, stay).ok);
+    CHECK(to(stay, 7.).has(Reason::Unchanged));
+    CHECK_FALSE(to(stay, 7.).has(Reason::OlderPlace));
+
+    ModelObject *copy = project.model.add_object(*early);
+    copy->name        = "lid";
+    const auto place  = [](const ModelObject &o) { return Vec3d(o.instances.front()->get_matrix() * o.volumes[0]->get_matrix() * o.volumes[0]->mesh().bounding_box().center()); };
+    CHECK_FALSE((place(*copy) - place(*h.pieces[0])).norm() < 1.);
+    for (double y : { 7., 9. }) { // the same file again, and a newer one
+        const CR::RefreshPlan plan = to(stay, y);
+        INFO("moved by " << y);
+        CHECK(plan.has(Reason::OlderPlace));
+        CHECK(plan.level == Level::Ask);
+        const CR::Question q = CR::question(plan, project.recipe);
+        CHECK(q.ask == CR::Ask::Arrange);
+        INFO(q.text);
+        if (!beside) {
+            CHECK(q.text.find("The project does not know which version of part.stl the place of lid is from. It may be an older one.") == 0);
+            CHECK(q.question == "Move lid to its place in the newest version?");
+            CHECK(CR::may_be_moved(plan) == "The project does not know which version the place of lid is from. lid can be moved to its place in the newest version, or stay.");
+            CHECK(CR::left_where_it_is(plan, project.recipe) == "lid was left where it is. The project does not know which version its place is from.");
+        } else // both moved together, so the piece next to it tells nothing
+            CHECK(q.text.find("The project does not know which version of part.stl the place of ") == 0);
+    }
+    const CR::Options     yes  = CR::overridden(stay, to(stay, 9.));
+    const CR::RefreshPlan plan = to(yes, 9.);
+    REQUIRE(CR::apply_refresh(project.model, project.recipe, plan, yes).ok);
+    CHECK((place(*copy) - place(*h.pieces[0])).norm() == Approx(0.).margin(0.01));
+    CHECK_FALSE(to(stay, 9.).has(Reason::OlderPlace));
+}
+
 TEST_CASE("Each piece moves by what its body moved since the version that it shows", "[recut][plan][split][copies][versions]")
 {
     // The second body moves with each version. Its part has the second one, and a copy from before that is put back.
