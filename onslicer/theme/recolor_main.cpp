@@ -1,6 +1,7 @@
 // Build tool, see theme.cmake.
 //
-//   onslicer_recolor source <colors.txt> <keep.txt> <root> <path below root> <copy>   one C++ file
+//   onslicer_recolor source <colors.txt> <keep.txt> <root> <path below root> <copy> [<names.txt>]
+//                                    one C++ file, with the fork's name where names.txt asks for it
 //   onslicer_recolor names  <colors.txt> <keep.txt> <root> <header>                   the colors by name, for headers
 //   onslicer_recolor folder <colors.txt> <keep.txt> <root> <path below root> <copy> [<names.txt>]
 //                                    pictures or web pages: only those that change, in color or by name (Names.hpp)
@@ -51,9 +52,13 @@ try {
     const fs::path root = fs::u8path(args[3]);
     const auto     name = [&root](const fs::path &path) { return path.lexically_relative(root).generic_u8string(); };
 
-    if (what == "source" && args.size() == 6) {
-        const fs::path path = root / fs::u8path(args[4]);
-        write(fs::u8path(args[5]), source_copy(read_file(path), path.generic_u8string(), table, places(keep, name(path), table)));
+    if (what == "source" && (args.size() == 6 || args.size() == 7)) {
+        const fs::path                 path  = root / fs::u8path(args[4]);
+        const std::vector<std::string> texts = args.size() == 7 ? keys_of(read_file(fs::u8path(args[6])), name(path)) : std::vector<std::string>();
+        std::string                    copy  = source_copy(wrap_texts(read_file(path), texts), path.generic_u8string(), table, places(keep, name(path), table));
+        if (!texts.empty())
+            copy.insert(copy.find("#line "), "#include \"onslicer/theme/Ours.hpp\"\n");
+        write(fs::u8path(args[5]), copy);
         return 0;
     }
     if (what == "names" && args.size() == 5) {

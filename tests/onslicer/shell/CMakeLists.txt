@@ -55,6 +55,7 @@ if (SLIC3R_GUI AND APPLE)
     endforeach ()
     add_executable(onslicer_app_name_tests ../../libslic3r/cut_mesh_catch_main.cpp test_app_name.cpp)
     target_link_libraries(onslicer_app_name_tests test_common boost_libs ${wx_LIBRARIES})
+    target_include_directories(onslicer_app_name_tests PRIVATE ${CMAKE_SOURCE_DIR})
     target_include_directories(onslicer_app_name_tests SYSTEM PRIVATE ${wx_INCLUDE_DIRS})
     target_compile_definitions(onslicer_app_name_tests PRIVATE ${wx_DEFINITIONS} $<$<BOOL:${SLIC3R_STATIC}>:wxDEBUG_LEVEL=0>
         "ONSLICER_SOURCE_DIR=\"${CMAKE_SOURCE_DIR}\"")

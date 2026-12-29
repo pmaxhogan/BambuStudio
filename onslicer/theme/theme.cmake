@@ -44,8 +44,8 @@ function(onslicer_recolor_sources target)
         # A copy that the app has too is made once, by the app's target, also when both are built at the same time.
         if (NOT "${_copy}" IN_LIST _made)
             add_custom_command(OUTPUT "${_copy}"
-                COMMAND onslicer_recolor source "${_theme}/colors.txt" "${_theme}/keep.txt" "${CMAKE_SOURCE_DIR}" "${_name}" "${_copy}"
-                DEPENDS onslicer_recolor "${_path}" "${_theme}/colors.txt" "${_theme}/keep.txt"
+                COMMAND onslicer_recolor source "${_theme}/colors.txt" "${_theme}/keep.txt" "${CMAKE_SOURCE_DIR}" "${_name}" "${_copy}" "${_theme}/names.txt"
+                DEPENDS onslicer_recolor "${_path}" "${_theme}/colors.txt" "${_theme}/keep.txt" "${_theme}/names.txt"
                 COMMENT "Color of the theme: ${_name}" VERBATIM)
             list(APPEND _copies "${_copy}")
         endif ()

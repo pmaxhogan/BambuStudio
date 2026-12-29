@@ -2,6 +2,8 @@
 // app go by the other name, which stays.
 #include <catch2/catch.hpp>
 
+#include "onslicer/theme/Ours.hpp"
+
 #include <wx/app.h>
 #include <wx/stdpaths.h>
 
@@ -59,4 +61,12 @@ TEST_CASE("No code of the app reads the display name", "[app_name]")
             ++files;
         }
     CHECK(files > 500);
+}
+
+TEST_CASE("A listed text shows the fork's name, also in a translation that changes upstream's", "[app_name]")
+{
+    CHECK(Onslicer::ours(wxString("Keep only one Bambu Studio instance")) == "Keep only one Onslicer instance");
+    CHECK(Onslicer::ours("BambuStudio - Settings") == "Onslicer - Settings");
+    CHECK(Onslicer::ours(wxString::FromUTF8("Bambu St\xC3\xBC" "dyo")) == "Onslicer");
+    CHECK(Onslicer::ours(std::string("Studio Bambu, Bambu Lab")) == "Onslicer, Bambu Lab");
 }

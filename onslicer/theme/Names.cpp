@@ -1,13 +1,10 @@
 #include "Names.hpp"
 
+#include <cctype>
 #include <sstream>
 #include <stdexcept>
 
 namespace Onslicer { namespace Theme {
-
-static const char *const OUR_NAME = "Onslicer";
-// Upstream's name, and how the translations that change it write it.
-static const char *const THEIR_NAMES[] = { "Bambu Studio", "Studio Bambu", "Bambu St\xC3\xBA" "di\xC3\xB3", "Bambu St\xC3\xBC" "dyo" };
 
 std::vector<std::string> keys_of(const std::string &names_file, const std::string &path)
 {
@@ -53,6 +50,62 @@ std::string rename_keys(const std::string &text, const std::vector<std::string> 
         if (!found)
             throw std::runtime_error("no line of the key " + key + " has upstream's name any more");
         out = std::move(next);
+    }
+    return out;
+}
+
+// Behind the closing bracket of a call whose arguments are only text: literals, spaces and comments. 0: it is not such a call.
+static size_t end_of_call(const std::string &code, size_t at)
+{
+    while (at < code.size()) {
+        if (code[at] == ')')
+            return at + 1;
+        if (std::isspace(static_cast<unsigned char>(code[at])))
+            ++at;
+        else if (code.compare(at, 2, "//") == 0)
+            at = code.find('\n', at);
+        else if (code[at] == '"') {
+            for (++at; at < code.size() && code[at] != '"'; ++at)
+                if (code[at] == '\\')
+                    ++at;
+            ++at;
+        } else
+            return 0;
+    }
+    return 0;
+}
+
+std::string wrap_texts(const std::string &code, const std::vector<std::string> &entries)
+{
+    const std::string before = "::Onslicer::ours(";
+    std::string       out    = code;
+    for (const std::string &entry : entries) {
+        const bool text  = !entry.empty() && entry.front() == '"';
+        size_t     found = 0;
+        for (size_t at = out.find(entry); at != std::string::npos; at = out.find(entry, at)) {
+            size_t begin = at, end = at + entry.size();
+            if (text) {
+                // Back to "_L(" or "_u8L(".
+                size_t open = at;
+                while (open > 0 && std::isspace(static_cast<unsigned char>(out[open - 1])))
+                    --open;
+                begin = std::string::npos;
+                for (const std::string call : { "_L(", "_u8L(" })
+                    if (open >= call.size() && out.compare(open - call.size(), call.size(), call) == 0)
+                        begin = open - call.size();
+                end = begin == std::string::npos ? 0 : end_of_call(out, at);
+                if (end == 0) {
+                    at += entry.size();
+                    continue;
+                }
+            }
+            out.insert(end, ")");
+            out.insert(begin, before);
+            at = end + before.size() + 1;
+            ++found;
+        }
+        if (found == 0)
+            throw std::runtime_error("this is no longer there: " + entry);
     }
     return out;
 }
