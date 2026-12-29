@@ -84,7 +84,7 @@ wxSizer *create_client_name_rows(wxWindow *parent)
              _L("Not recommended: a change here is not tested. The defaults name this app honestly. With other names, signing in, online features or web pages may stop working."));
     add_note(::Label::Body_12, ThemeColor::TextSecondary,
              _L("Leave a field empty to use the default. A change counts from the next start on. Plain letters, digits and signs only, up to 200. "
-                "The update check and the connection to Onshape keep names of their own."));
+                "The update check and most requests to Onshape keep names of their own."));
     return rows;
 }
 

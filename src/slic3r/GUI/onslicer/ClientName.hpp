@@ -4,7 +4,7 @@
 // How this app names itself in web requests and in its web views. It is a fork and says so, unless the user has chosen
 // another name in the preferences. The app never changes the name by itself. The name of the client is one value: it is in
 // the headers of GUI_App::get_extra_header(), which the app's own requests and the network plugin get. The update check
-// and the connection to Onshape have names of their own.
+// and most requests to Onshape have names of their own.
 //
 // WARNING: a change is NOT TESTED and NOT RECOMMENDED. The defaults name this app honestly. With another name, signing in,
 // online features or web pages may stop working. The settings are there so that forks of this fork can decide how they
