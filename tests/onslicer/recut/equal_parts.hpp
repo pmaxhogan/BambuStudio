@@ -64,9 +64,12 @@ struct Parts
         if (c == '1' || c == '2') {
             const json  entry = { { "id", link_of(c) }, { "mesh_file", file_of(c) }, { "applied", { { "mid", "m1" } } } };
             std::string error;
-            const bool  ok = CR::set_link(project.model, project.recipe.journal, links, entry.dump(), { project.model.objects.size() - 1 }, "p_1", error);
+            std::optional<CR::Journal> followed;
+            const bool  ok = CR::set_link(project.model, project.recipe.journal, links, entry.dump(), { project.model.objects.size() - 1 }, "p_1", error, {}, &followed);
             INFO(error);
             REQUIRE(ok);
+            if (followed)
+                project.recipe.journal = *followed;
             name_links();
         }
         return object;

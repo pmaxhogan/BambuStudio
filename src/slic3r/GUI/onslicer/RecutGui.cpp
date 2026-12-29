@@ -475,7 +475,7 @@ template<class Record> static bool record_step(Plater &plater, const char *what,
     std::vector<ModelVolume *> pieces;
     for (const Made &m : made)
         pieces.insert(pieces.end(), m.pieces.begin(), m.pieces.end());
-    if (Recut::give_ids_back(model, before, pieces, recipe.journal))
+    if (Recut::follow_ids(model, before, pieces, recipe.journal))
         tell_ids_lost(plater);
     const std::string                        project = project_file(plater);
     const std::map<std::string, std::string> known   = Recut::known_paths(path_memory(), project, recipe.journal);
@@ -1143,7 +1143,8 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
             if (plan.has_refresh)
                 scene->drop_connectors(plan.refresh);
         });
-        if (stores) {
+        // The record can have taken over the ids of parts when a link was noted.
+        if (stores || Recut::to_json(recipe.journal) != Recut::to_json(known.journal)) {
             // For what belongs to no changed part. The record of those that changed is stored already.
             if (!Recut::is_stored(model, recipe.journal))
                 save(plater, recipe, begun ? _u8L("Not all of the record of cuts and splits could be stored in the project.") : not_stored() + " " + _u8L("No part was changed."));

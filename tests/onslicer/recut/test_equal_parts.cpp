@@ -717,10 +717,18 @@ TEST_CASE("Pieces that all got new ids are found by their shape", "[recut][links
             v->ensure_part_guid(true);
             v->source.mesh_offset = Vec3d::Zero();
         }
+    std::vector<std::string> were, are;
+    for (const ModelObject *o : halves)
+        were.push_back(o->volumes.front()->part_guid());
     const CR::LinkResult r = p.update('1', block(38., 22.));
     INFO(r.message);
     CHECK(r.status == LinkStatus::Updated);
     CHECK(r.pieces == 2);
+    for (const ModelObject *o : halves)
+        are.push_back(o->volumes.front()->part_guid());
+    CHECK(are == were); // the record follows the parts, and not the other way round
+    for (size_t i : { 0, 1 })
+        CHECK(p.project.recipe.journal.ops[0].outputs[i].guid == were[i]);
     double volume = 0.;
     for (const ModelObject *o : halves)
         volume += CR::mesh_volume(o->volumes.front()->mesh().its);
@@ -753,11 +761,13 @@ TEST_CASE("A piece that is cut again after all ids were lost is still a piece of
     REQUIRE(made.size() == 2);
     p.project.model.delete_object(halves[0]);
     std::vector<ModelVolume *> pieces { made[0]->volumes.front(), made[1]->volumes.front() };
-    CHECK(CR::give_ids_back(p.project.model, before, pieces, p.project.recipe.journal));
+    const std::string own = halves[1]->volumes.front()->part_guid();
+    CHECK(CR::follow_ids(p.project.model, before, pieces, p.project.recipe.journal));
+    CHECK(halves[1]->volumes.front()->part_guid() == own);
     CHECK(halves[1]->volumes.front()->part_guid() == p.project.recipe.journal.ops[0].outputs[1].guid);
     const CR::RecordResult recorded = CR::record_cut(p.project.recipe, before, call, made, CR::CutSources({ { "a.stl", block() } }));
     CHECK(recorded.can_refresh);
-    CHECK_FALSE(CR::give_ids_back(p.project.model, before, pieces, p.project.recipe.journal));
+    CHECK_FALSE(CR::follow_ids(p.project.model, before, pieces, p.project.recipe.journal));
 
     const CR::LinkResult r = p.update('1', block(38., 22.));
     INFO(r.message);

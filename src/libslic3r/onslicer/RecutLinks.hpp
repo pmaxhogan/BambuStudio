@@ -111,13 +111,14 @@ LinkState link_state(Model &model, const Journal &journal, const Options &option
 // Puts the entry, the JSON text for links[], in place of the one with the same id or adds it, and binds it to the parts
 // of these objects that come from its mesh file. `link_data` may be empty; the project gets `project_id` then. False
 // with an error: `link_data` and the files are as before, but parts that had no id may have one now. `auxiliaries`:
-// folder of the project's auxiliary files, where the mesh file is kept; may be empty.
+// folder of the project's auxiliary files, where the mesh file is kept; may be empty. `followed`: the record to store with
+// it, when it had to take over the ids of the parts, see follow_ids().
 bool set_link(Model &model, const Journal &journal, std::string &link_data, const std::string &entry, const std::vector<size_t> &objects, const std::string &project_id, std::string &error,
-              const std::string &auxiliaries = {}, bool *ids_lost = nullptr);
+              const std::string &auxiliaries = {}, std::optional<Journal> *followed = nullptr);
 
 // The same with the files of the project. A project that has no id gets one with its first link. False with an error:
 // link.json is as before; the caller takes back the rest. `ids_lost`: true when no part of the project had an id that somebody
-// knows, and pieces were found by their shape, see give_ids_back().
+// knows, and pieces were found by their shape. The record has their ids then.
 bool store_link(Model &model, const Journal &journal, const std::string &entry, const std::vector<size_t> &objects, std::string &error, bool *ids_lost = nullptr);
 
 // ---- Updates -------------------------------------------------------------------------------

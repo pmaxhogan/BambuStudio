@@ -265,24 +265,34 @@ std::vector<Match> matches_of(const Journal &journal, const std::vector<const Mo
 }
 Match match_of(const Journal &journal, const ModelVolume &volume) { return matches_of(journal, { &volume }).front(); }
 
-std::vector<std::pair<ModelVolume *, std::string>> lost_ids(Model &model, const Journal &journal)
+std::vector<LostId> lost_ids(Model &model, const Journal &journal)
 {
-    std::vector<std::pair<ModelVolume *, std::string>> out;
+    std::vector<LostId> out;
     for (const Live &l : origins_of(model, journal).live)
-        if (l.match.how == Match::How::Lost)
-            if (const std::string &guid = journal.ops[l.match.op].outputs[l.match.output].guid; !guid.empty())
-                out.emplace_back(model.objects[l.object]->volumes[l.volume], guid);
+        if (l.match.how == Match::How::Lost && !journal.ops[l.match.op].outputs[l.match.output].guid.empty())
+            out.push_back({ model.objects[l.object]->volumes[l.volume], { l.match.op, l.match.output } });
     return out;
 }
-bool give_ids_back(Model &model, const Journal &journal)
+void take_over_id(Journal &journal, const OutputId &id, const std::string &guid)
 {
-    const auto lost = lost_ids(model, journal);
-    for (const auto &[volume, guid] : lost)
-        volume->set_part_guid(guid);
+    Output &of = journal.ops[id.first].outputs[id.second];
+    if (guid.empty() || of.guid == guid)
+        return;
+    of.copies.erase(std::remove(of.copies.begin(), of.copies.end(), guid), of.copies.end());
+    // A link can still have the old one in its list of pieces, and a part can come back with it.
+    if (!of.guid.empty() && std::count(of.copies.begin(), of.copies.end(), of.guid) == 0)
+        of.copies.push_back(of.guid);
+    of.guid = guid;
+}
+bool follow_ids(Model &model, Journal &journal)
+{
+    const std::vector<LostId> lost = lost_ids(model, journal);
+    for (const LostId &l : lost)
+        take_over_id(journal, l.id, l.volume->ensure_part_guid());
     return !lost.empty();
 }
 
-bool give_ids_back(Model &model, ModelObject &before, const std::vector<ModelVolume *> &pieces, const Journal &journal)
+bool follow_ids(Model &model, ModelObject &before, const std::vector<ModelVolume *> &pieces, Journal &journal)
 {
     if (journal.ops.empty())
         return false;
@@ -298,24 +308,26 @@ bool give_ids_back(Model &model, ModelObject &before, const std::vector<ModelVol
     Model was;
     for (const ModelObject *o : objects)
         was.add_object(*o);
-    if (!give_ids_back(was, journal))
-        return false;
-    for (size_t o = 0; o < objects.size(); ++o)
-        for (size_t i = 0; i < objects[o]->volumes.size(); ++i)
-            if (known(was.objects[o]->volumes[i]))
-                objects[o]->volumes[i]->set_part_guid(was.objects[o]->volumes[i]->part_guid());
-    // Parts that only went along, in the object of the pieces or as an object of their own.
-    std::set<ModelObject *> made;
-    for (const ModelVolume *v : pieces)
-        made.insert(const_cast<ModelObject *>(v->get_object()));
-    for (const ModelVolume *v : before.volumes) {
-        const Fingerprint fp = known(v) ? fingerprint(v->mesh().its) : Fingerprint();
-        for (ModelObject *o : made)
-            for (ModelVolume *w : o->volumes)
-                if (o != &before && known(v) && !known(w) && is_solid(*w) && w->name == v->name && same_shape(fingerprint(w->mesh().its), fp))
-                    w->set_part_guid(v->part_guid());
+    const std::vector<LostId> lost = lost_ids(was, journal);
+    for (const LostId &l : lost) {
+        const size_t o  = size_t(std::find(was.objects.begin(), was.objects.end(), l.volume->get_object()) - was.objects.begin());
+        const auto & in = l.volume->get_object()->volumes;
+        ModelVolume &v  = *objects[o]->volumes[size_t(std::find(in.begin(), in.end(), l.volume) - in.begin())];
+        const bool   none = v.part_guid().empty();
+        take_over_id(journal, l.id, v.ensure_part_guid());
+        if (!none || o != 0)
+            continue;
+        // A part that only went along has no id either, in the object of the pieces or as an object of its own.
+        const Fingerprint       fp = fingerprint(v.mesh().its);
+        std::set<ModelObject *> made;
+        for (const ModelVolume *piece : pieces)
+            made.insert(const_cast<ModelObject *>(piece->get_object()));
+        for (ModelObject *object : made)
+            for (ModelVolume *w : object->volumes)
+                if (object != &before && w->part_guid().empty() && is_solid(*w) && w->name == v.name && same_shape(fingerprint(w->mesh().its), fp))
+                    w->set_part_guid(v.part_guid());
     }
-    return true;
+    return !lost.empty();
 }
 
 bool keep_copies(Journal &journal, const Model &model)

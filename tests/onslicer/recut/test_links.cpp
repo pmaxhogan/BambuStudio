@@ -1457,7 +1457,10 @@ TEST_CASE("A new link gives no recorded id to a part that only looks like a piec
     bool        lost       = false;
     REQUIRE(CR::store_link(model, *CR::journal_of(model), entry("l_c", "c.stl").dump(), { model.objects.size() - 1 }, error, &lost));
     CHECK(lost == !linked);
-    CHECK((alike->part_guid() == own) == linked);
+    CHECK(alike->part_guid() == own);
+    // Without any known part the record takes over the id, and has done so together with the link.
+    REQUIRE(CR::journal_of(model));
+    CHECK(CR::piece_of(*CR::journal_of(model), *alike).found() == !linked);
 }
 
 TEST_CASE("A new mesh file that cannot be read to its end is not kept", "[recut][links][store]")

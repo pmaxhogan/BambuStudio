@@ -22,6 +22,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <array>
 #include <set>
 #include <vector>
@@ -372,11 +373,12 @@ RecordResult record_cut(Recipe &recipe, const ModelObject &before, const CutCall
 RecordResult record_split(Recipe &recipe, const ModelVolume &before, const std::vector<ModelVolume *> &pieces, const CutSources &sources, const Options &options = {});
 
 // An older version of the program saves a project without the ids of the parts. When no part has one that the record or a
-// link knows, the pieces are found by their shape. This gives them the recorded ids again; true when there was one. To be
-// called before any part gets a new id. Second form: right before a cut or a split is recorded. `before` is the object as
-// it was, in the project or a copy, and `pieces` are what it became.
-bool give_ids_back(Model &model, const Journal &journal);
-bool give_ids_back(Model &model, ModelObject &before, const std::vector<ModelVolume *> &pieces, const Journal &journal);
+// link knows, the pieces are found by their shape. The record takes over the ids that they have now; true when there was one.
+// No part changes its id, as the assembly view goes by the ids, but one that has none gets one. To be called before any part
+// gets a new id. Second form: right before a cut or a split is recorded. `before` is the object as it was, in the project or a
+// copy, and `pieces` are what it became.
+bool follow_ids(Model &model, Journal &journal);
+bool follow_ids(Model &model, ModelObject &before, const std::vector<ModelVolume *> &pieces, Journal &journal);
 
 // The connectors of an object that is about to be cut, in the form CutCall wants. Call it before
 // add_connector_volumes() and before the gizmo prepares them.
@@ -642,6 +644,10 @@ struct ApplyResult
     std::optional<Reason> error;
     std::vector<std::pair<size_t, size_t>> changed;             // (object index, volume index), as they were when planned
     std::set<size_t>                       extended;            // objects that got new parts, at their end
+    // The project had lost its ids, see follow_ids(): the parts that the record knows by the ids that they have now, also those
+    // that stayed as they are. (object index, volume index), as they were when planned, and the id. Whoever writes the project
+    // file himself has to write these ids, too.
+    std::vector<std::tuple<size_t, size_t, std::string>> followed;
 };
 // One or two plain sentences for a dialog or a terminal, in English.
 std::string describe(const Finding &finding, const RefreshPlan &plan);
@@ -652,7 +658,7 @@ bool use_reading(Recipe &recipe, const RefreshPlan &plan, size_t reading);
 std::string describe(const Reading &reading);                  // "cut at x = 18.00 mm, part turned by 180 degrees"
 
 // All pieces or none: when it fails, model and recipe are as before. Changes in a volume: mesh, matrix, paint,
-// source.mesh_offset, part guid when it had another one, ObjectID, convex hull. The volumes in RefreshPlan::dropped
+// source.mesh_offset, part guid when it had none, ObjectID, convex hull. The volumes in RefreshPlan::dropped
 // are removed, those for RefreshPlan::new_bodies added. Objects, instances, all other volumes and their order stay as they are.
 // `store` gets the recipe as it will be, right before the first change. When it returns false or throws, nothing is changed.
 // After it nothing can fail and nothing asks for memory: a record that is ahead of its pieces would take one that only

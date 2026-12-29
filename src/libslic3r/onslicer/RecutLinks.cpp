@@ -922,10 +922,10 @@ const Journal *journal_of(Model &model)
 }
 
 bool set_link(Model &model, const Journal &given, std::string &link_data, const std::string &text, const std::vector<size_t> &objects, const std::string &project_id, std::string &error,
-              const std::string &auxiliaries, bool *ids_lost)
+              const std::string &auxiliaries, std::optional<Journal> *followed)
 {
-    if (ids_lost)
-        *ids_lost = false;
+    if (followed)
+        followed->reset();
     std::optional<json> entry = parse_entry(text, error);
     if (!entry)
         return false;
@@ -964,10 +964,8 @@ bool set_link(Model &model, const Journal &given, std::string &link_data, const 
         return false;
     }
     // Before the first new id: with one part that is known the shape of the others counts no longer.
-    const Journal journal = with_links(given, data ? &*data : nullptr, auxiliaries);
-    const bool lost = give_ids_back(model, journal);
-    if (ids_lost)
-        *ids_lost = lost;
+    Journal    journal = with_links(given, data ? &*data : nullptr, auxiliaries);
+    const bool lost    = follow_ids(model, journal);
     bind_entry(*entry, model, journal, named);
     const ModelVolume &first = *model.objects[named.front().object]->volumes[named.front().volume];
     set_applied(*entry, first.source.input_file.empty() ? std::nullopt : std::optional<Vec3d>(first.source.mesh_offset), true);
@@ -989,6 +987,8 @@ bool set_link(Model &model, const Journal &given, std::string &link_data, const 
         return false;
     }
     link_data = std::move(*stored);
+    if (lost && followed)
+        *followed = std::move(journal);
     return true;
 }
 
@@ -1009,18 +1009,34 @@ bool store_link(Model &model, const Journal &journal, const std::string &entry, 
             if (c != '-' && id.size() < 18)
                 id += c;
     }
-    std::string links = before;
-    if (!set_link(model, journal, links, entry, objects, id, error, model.get_auxiliary_file_temp_path(), ids_lost))
+    std::string            links = before, record;
+    std::optional<Journal> followed;
+    if (ids_lost)
+        *ids_lost = false;
+    if (!set_link(model, journal, links, entry, objects, id, error, model.get_auxiliary_file_temp_path(), &followed))
         return false;
+    // With this link a part of the project is known, and then nobody finds the pieces by their shape any more.
+    if (followed) {
+        if (!has_room(*followed)) {
+            error = describe(Finding { Reason::RecordFull }, {});
+            return false;
+        }
+        record = to_json(*followed);
+    }
     if (!write_link_file(model, links)) {
         error = "The links could not be stored in the project.";
         return false;
     }
-    if (before.empty()) {
+    if (before.empty() || followed) {
         if (!model.model_info)
             model.model_info = std::make_shared<ModelInfo>();
-        model.model_info->metadata_items[IdKey] = id;
+        if (before.empty())
+            model.model_info->metadata_items[IdKey] = id;
+        if (followed)
+            model.model_info->metadata_items[MetadataKey] = record;
     }
+    if (ids_lost)
+        *ids_lost = followed.has_value();
     return true;
 }
 
@@ -1855,7 +1871,7 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
                     if (!links)
                         links.emplace(*data);
                     // Before the first new id: with one part that is known the shape of the others counts no longer.
-                    give_ids_back(model, recipe.journal);
+                    follow_ids(model, recipe.journal);
                     std::vector<LinkedVolume> volumes = find_entry(model, recipe.journal, PartsBy(model, recipe.journal, *links, shapes), *links, entry, auxiliaries, shapes).volumes;
                     // Somebody said that they are its pieces.
                     for (int solid : r.status == LinkStatus::Updated ? plan.adopted : std::set<int>())

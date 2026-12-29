@@ -102,25 +102,37 @@ TEST_CASE("A part with only the shape of a piece is listed apart from the pieces
     CHECK(CR::origins_of(t.model(), t.journal()).alike.empty());
 }
 
-TEST_CASE("In a project that lost all ids the pieces are found by their shape and get their ids back", "[recut][identity][origins]")
+TEST_CASE("In a project that lost all ids the pieces are found by their shape, and the record takes over their ids", "[recut][identity][origins]")
 {
     Pieces                   t;
-    std::vector<std::string> were;
+    std::vector<std::string> were, are;
     for (size_t i : { 0, 1 }) {
         were.push_back(t.half(i).part_guid());
-        t.half(i).ensure_part_guid(true);
+        are.push_back(t.half(i).ensure_part_guid(true));
     }
     SECTION("all of them")
     {
+        const bool        nameless = GENERATE(false, true); // one has no id at all
         const CR::Origins all = CR::origins_of(t.model(), t.journal());
         CHECK(all.lost);
         CHECK(all.live.size() == 2);
         CHECK(all.alike.empty());
         CHECK(CR::match_of(t.journal(), t.half(1)).how == How::Lost);
-        CHECK(CR::give_ids_back(t.model(), t.journal()));
-        for (size_t i : { 0, 1 })
-            CHECK(t.half(i).part_guid() == were[i]);
-        CHECK_FALSE(CR::give_ids_back(t.model(), t.journal()));
+        if (nameless)
+            t.half(0).set_part_guid("");
+        CHECK(CR::follow_ids(t.model(), t.journal()));
+        for (size_t i : { 0, 1 }) {
+            CHECK((t.half(i).part_guid() == are[i]) == !(nameless && i == 0)); // the assembly view goes by the ids
+            CHECK_FALSE(t.half(i).part_guid().empty());
+            CHECK(t.journal().ops[0].outputs[i].guid == t.half(i).part_guid());
+            CHECK(t.journal().ops[0].outputs[i].copies == std::vector<std::string> { were[i] });
+            CHECK(CR::match_of(t.journal(), t.half(i)).how == How::Guid);
+        }
+        CHECK_FALSE(CR::follow_ids(t.model(), t.journal()));
+        // A part that comes back with the old id is a copy of the piece.
+        t.half(1).set_part_guid(were[1]);
+        CHECK(CR::match_of(t.journal(), t.half(1)).how == How::Copy);
+        CHECK(CR::to_json(*CR::from_json(CR::to_json(t.journal()))) == CR::to_json(t.journal()));
     }
     SECTION("two parts for one piece")
     {

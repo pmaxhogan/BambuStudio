@@ -335,8 +335,11 @@ struct Origins
 Origins origins_of(const Model &model, const Journal &journal, Shapes *shapes = nullptr);
 // The outputs among these that the place, the name of the object or the name of the part speaks for; all when nothing does.
 std::vector<Match> spoken_for(const Journal &journal, const ModelVolume &v, const std::vector<Match> &all);
-// The pieces of such a project, and the guids of the record for them. The second one gives them, true when there was one.
-std::vector<std::pair<ModelVolume *, std::string>> lost_ids(Model &model, const Journal &journal);
+// The pieces of such a project. See follow_ids().
+struct LostId { ModelVolume *volume; OutputId id; };
+std::vector<LostId> lost_ids(Model &model, const Journal &journal);
+// The piece has this guid from now on. The one before counts as that of a copy.
+void take_over_id(Journal &journal, const OutputId &id, const std::string &guid);
 // Writes the noted copies of recorded pieces that are in the project into the journal. True when it changed.
 bool    keep_copies(Journal &journal, const Model &model);
 std::vector<Live> find_live(const Model &model, const Journal &journal, Shapes *shapes = nullptr);

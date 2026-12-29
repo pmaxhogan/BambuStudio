@@ -1575,13 +1575,21 @@ static void apply(Model &model, Recipe &recipe, const RefreshPlan &plan, const O
         drop[i].settings = object->config.get();
         drop[i].settings.apply(drop[i].last->config.get());
     }
-    // All pieces of the project, also those that stay as they are. A copy keeps the id of its own.
-    // A string keeps its room, so the id goes in later without asking for more.
-    const std::vector<std::pair<ModelVolume *, std::string>> lost = lost_ids(model, recipe.journal);
-    for (const auto &[volume, guid] : lost) {
-        const std::string was = volume->part_guid();
-        volume->set_part_guid(guid);
-        volume->set_part_guid(was);
+    // All pieces of the project, also those that stay as they are.
+    // A string keeps its room, so the id of a part that has none goes in later without asking for more.
+    std::vector<std::pair<ModelVolume *, std::string>> ids;
+    for (const LostId &l : lost_ids(model, recipe.journal)) {
+        std::string guid = l.volume->part_guid();
+        if (guid.empty()) {
+            guid = boost::uuids::to_string(boost::uuids::random_generator()());
+            l.volume->set_part_guid(guid);
+            l.volume->set_part_guid("");
+            ids.emplace_back(l.volume, guid);
+        }
+        take_over_id(next.journal, l.id, guid);
+        const ModelObject *object = l.volume->get_object();
+        result.followed.emplace_back(size_t(std::find(model.objects.begin(), model.objects.end(), object) - model.objects.begin()),
+                                     size_t(std::find(object->volumes.begin(), object->volumes.end(), l.volume) - object->volumes.begin()), guid);
     }
     for (const auto &[solid, file] : plan.files)
         next.journal.solids[solid].file = file;
@@ -1589,7 +1597,7 @@ static void apply(Model &model, Recipe &recipe, const RefreshPlan &plan, const O
 
     if (store && !store(next))
         return fail(Reason::RecordNotStored);
-    for (const auto &[volume, guid] : lost)
+    for (const auto &[volume, guid] : ids)
         volume->set_part_guid(guid);
     for (Ready &r : ready)
         put_mesh(*r.volume, r.is, r.by, r.c_new);
