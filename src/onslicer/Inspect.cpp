@@ -1,6 +1,7 @@
 #include "Inspect.hpp"
 
 #include "Centers.hpp"
+#include "CutLinks.hpp"
 #include "CutRefresh.hpp"
 #include "Files.hpp"
 #include "Geometry.hpp"
@@ -168,9 +169,11 @@ Json inspect(const std::string &path, const InspectOptions &options)
     const CutRecord cuts = read_cut_record(project);
     out["cut_record"]    = cuts.present ? Json{ { "readable", cuts.readable }, { "files", cuts.files } } : Json();
 
+    const CutLinks          cut_links(project, cuts, links, looks);
     LinkCheck               link_check(project, links, options.mesh_tolerance);
     const SplitParents      split_parents(project);
     std::map<MeshKey, Mesh> meshes;
+    std::map<int, Json>     unclear; // pieces that only the name says something about, by link, see CutLinks::unclear()
     out["objects"] = Json::array();
     for (size_t position = 0; position < project.objects().size(); ++position) {
         const Object &object = project.objects()[position];
@@ -219,8 +222,9 @@ Json inspect(const std::string &path, const InspectOptions &options)
                     source["computed_from"]   = kept->entry;
                 }
             const auto cut_from = cuts.file_of_guid.find(part.uuid);
-            source["cut_from"]  = cut_from == cuts.file_of_guid.end() ? Json() : Json(cut_from->second);
-            const int link      = links.find(part);
+            const bool recorded = cut_from != cuts.file_of_guid.end();
+            source["cut_from"]  = recorded ? Json(cut_from->second) : Json();
+            const int link      = recorded ? cut_links.link_of_piece(part.uuid, cut_from->second, links) : links.find(part);
             source["link"]      = link < 0 ? Json() : Json(links.id(link));
             source["split_from"] = Json();
             if (source["computed_offset"].is_null() && part.type == "normal_part" && !has_source_file(part)) {
@@ -243,12 +247,15 @@ Json inspect(const std::string &path, const InspectOptions &options)
             }
             // A piece of a cut or a split belongs to a link, but its mesh is not the one of the link.
             const Json ref{ { "object_id", object.id }, { "part", index } };
-            const std::string parent = cut_from != cuts.file_of_guid.end() ? cut_from->second : source["split_from"].is_null() ? std::string() : source["split_from"]["mesh"].get<std::string>();
+            const std::string parent = recorded || source["split_from"].is_null() ? std::string() : source["split_from"]["mesh"].get<std::string>();
             if (links.is_left_out(part)) {
                 // see same_names
-            } else if (!parent.empty() || object.is_cut()) {
-                if (const int of = parent.empty() ? link : links.find_key(parent); of >= 0)
+            } else if (recorded || !parent.empty() || object.is_cut()) {
+                if (const int of = link >= 0 || parent.empty() ? link : links.find_key(parent); of >= 0)
                     link_check.add_piece(of, ref);
+                if (recorded && link < 0)
+                    if (const int of = cut_links.claimed_by(cut_from->second, links); !cut_links.unclear(of, links).empty())
+                        unclear[of].push_back(ref);
             } else if (link >= 0 && part.type == "normal_part")
                 link_check.add(link, ref, its, p["mesh"]["hash"].get<std::string>());
             p["source"]         = source;
@@ -277,6 +284,12 @@ Json inspect(const std::string &path, const InspectOptions &options)
                 if (const auto parts = parts_of_guid.find(guid.get<std::string>()); parts != parts_of_guid.end() && named.insert(parts->first).second)
                     for (const Json &part : parts->second)
                         out["links"][size_t(i)]["left"].push_back(part);
+    }
+    for (const auto &[link, pieces] : unclear) {
+        Json &l        = out["links"][size_t(link)];
+        l["undecided"] = pieces;
+        if (l["state"] == "no-part")
+            l["state"] = "undecided";
     }
     for (const SameName &other : same_names) {
         Json &l = out["links"][size_t(other.link)];

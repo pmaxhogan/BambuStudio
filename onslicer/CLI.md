@@ -381,9 +381,12 @@ removed data is read, so `strip` also helps with a project whose link data is da
   A renamed part that belongs to a link by its source file has the id of this link in `link`, and it is in `links[].parts[]`
 - `links[]`: `id`, `mesh_file`, `state`, `by` (hash, vertices, null), `parts[]` and `pieces[]` with `object_id` and `part`, and
   `same_name[]` (5) with the same fields: parts that have the name `mesh_file` and do not belong to the link; `undecided[]` (6), the same for
-  parts of which only a person can say it. An update of the link asks about them. `left[]` (6), the same for pieces with an older shape, see `bind.left`
+  parts of which only a person can say it. An update of the link asks about them, or it is refused when they are pieces of a cut (`cut-link-unclear`). `left[]` (6), the same for pieces with an older shape, see `bind.left`
 
-Which parts belong to a link: those whose guid is in its `bind`, and recorded pieces of `mesh_file`. The app gives a new guid to a pasted copy
+Which parts belong to a link: those whose guid is in its `bind`, and all recorded pieces that have the same name in the record (`cut_from`)
+as one of those, also when the mesh file of the link had another name then. When no link knows a piece with this name, they belong to the link
+with this `mesh_file` or `id`, but not when that link knows pieces with another name. When several links know some, `pieces[]` has the ones that
+the link knows, and one that no link knows is in no list. The app gives a new guid to a pasted copy
 and to a part that is loaded again, so a part in one piece that has the name `mesh_file`, or that source file, can belong to it, too. But names
 repeat. The first line that fits counts (6):
 
@@ -405,8 +408,7 @@ the new shape already. It asks about undecided ones, see `--same-name`; one that
 The size, the turn and the mirroring that a copy got on the plate do not count. Pieces of a cut without a record go by the name alone.
 
 A mesh file that has a link is only for the parts of that link: `--mesh` leaves a part alone that belongs to another link, or may belong
-to it, although it has the name of the mesh file or of a body of it, was loaded from a file with this name, or was cut from one. All pieces that
-were cut from one file belong together, and to the link that knows one of them, also when the mesh file of the link had another name then. When
+to it, although it has the name of the mesh file or of a body of it, was loaded from a file with this name, or was cut from one. When
 several links know pieces with one name in the record, no call can update any piece with this name: the finding `cut-record-shared` has level refuse and
 the ids in `links`. The app can update them when these files had different content; this tool refuses then, too.
 The second of two different files with one name is `a.stl~2` in the record (`cut_from`), and the first one can be the one that has nothing to do

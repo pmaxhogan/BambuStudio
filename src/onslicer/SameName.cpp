@@ -1,10 +1,9 @@
 #include "SameName.hpp"
 
 #include "Centers.hpp"
-#include "CutRefresh.hpp"
+#include "CutLinks.hpp"
 
 #include "libslic3r/onslicer/RecutDetail.hpp" // is_piece_name()
-#include "libslic3r/onslicer/RecutReload.hpp" // file_name_of()
 
 #include <algorithm>
 #include <map>
@@ -20,6 +19,7 @@ std::vector<SameName> leave_out_others(const Project &project, LinkData &links, 
     if (links.count() == 0)
         return out;
     const CutRecord record = read_cut_record(project);
+    const CutLinks  cut_links(project, record, links, looks);
     std::map<int, std::set<MeshKey>> bound; // link -> the meshes of the parts in one piece that it knows; empty when there are only pieces
     std::vector<SameName>            named;
     for (size_t o = 0; o < project.objects().size(); ++o)
@@ -37,8 +37,8 @@ std::vector<SameName> leave_out_others(const Project &project, LinkData &links, 
                 continue;
             }
             if (is_piece) {
-                // A cut in the app gives new guids.
-                if (const int link = links.find_key(Recut::file_name_of(recorded->second)); link >= 0)
+                // A cut in the app gives new guids. The link can know other pieces of the file.
+                if (const int link = cut_links.claimed_by(recorded->second, links); link >= 0)
                     bound[link];
                 continue;
             }

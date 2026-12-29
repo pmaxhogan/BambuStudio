@@ -371,11 +371,6 @@ private:
         const int bound = m_links.find_bound(part.uuid); // two links can know pieces of files with one name
         return bound >= 0 ? bound : link_of_cut(recorded->second);
     }
-    int link_of_piece(const RecordedPiece &piece) const
-    {
-        const int bound = m_links.find_bound(piece.guid);
-        return bound >= 0 ? bound : link_of_record(piece.file);
-    }
     // See CutLinks for the difference between these two.
     int link_of_cut(const std::string &file) const { return cut_links().claimed_by(file, m_links); }
     int link_of_record(const std::string &file) const { return link_of_record(file, m_links); }
@@ -2322,7 +2317,7 @@ private:
             links.bind(link, parts);
             Json pieces = Json::array();
             for (const RecordedPiece &piece : journal.pieces)
-                if (guids.count(piece.guid) && link_of_piece(piece) == link)
+                if (guids.count(piece.guid) && cut_links().link_of_piece(piece.guid, piece.file, m_links) == link)
                     pieces.push_back(Json{ { "guid", piece.guid }, { "journal_op", piece.op }, { "output", piece.output } });
             links.bind_pieces(link, pieces);
             Json left = Json::array();

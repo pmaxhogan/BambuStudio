@@ -103,4 +103,10 @@ std::vector<std::string> CutLinks::unclear(int link, const LinkData &names) cons
     return out.size() > 1 ? out : std::vector<std::string>();
 }
 
+int CutLinks::link_of_piece(const std::string &guid, const std::string &file, const LinkData &links) const
+{
+    const int bound = links.find_bound(guid);
+    return bound >= 0 ? bound : link_of(file, links);
+}
+
 } // namespace Onslicer

@@ -30,8 +30,11 @@ public:
     // The link whose data is about this file. The link with the name "a.stl" is not about "a.stl~2". -1 = none, or nobody can
     // tell, see unclear(). `names` can have more links.
     int link_of(const std::string &file, const LinkData &names) const;
-    // The link that may have a say in it: also the one with the name "a.stl" for "a.stl~2", and the first one of several.
+    // The link that may have a say in it: also the one with the name "a.stl" for "a.stl~2", the first one of several, and the one of
+    // unclear() files.
     int claimed_by(const std::string &file, const LinkData &names) const;
+    // For one recorded piece: the link that knows it, or else link_of() its file.
+    int link_of_piece(const std::string &guid, const std::string &file, const LinkData &links) const;
     bool has_pieces(const std::string &file) const { return m_files.count(file) > 0; } // in the project now
     // No link knows a piece of this file, and this link knows pieces of others, or its mesh file is another one.
     bool is_other_file(const std::string &file, int link) const { return that_know(file).empty() && (m_know.count(link) > 0 || m_others.count({ link, file }) > 0); }
