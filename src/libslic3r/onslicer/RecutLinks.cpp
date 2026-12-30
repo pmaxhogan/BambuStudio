@@ -1362,7 +1362,10 @@ static std::vector<std::string> without_part(const Model &model, const Journal &
     if (data)
         for (const json &entry : child(*data, "links")) {
             const std::string id = text_at(entry, "id");
-            if (id.empty() || !find_entry(model, journal, parts, links, entry, auxiliaries, shapes).volumes.empty())
+            if (id.empty())
+                continue;
+            const Found found = find_entry(model, journal, parts, links, entry, auxiliaries, shapes);
+            if (!found.volumes.empty() || !found.twins.empty())
                 continue;
             KeptFile     kept(shapes, kept_path(entry, auxiliaries));
             const IsBody is_body = kept.can_be_read() ? IsBody([&](const ModelVolume &v) { return kept.has_body(v, options); }) : IsBody();

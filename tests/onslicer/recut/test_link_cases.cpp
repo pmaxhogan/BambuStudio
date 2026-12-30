@@ -160,3 +160,14 @@ TEST_CASE("One answer settles whose pieces with the kept mesh and another name i
     plans = plan();
     CHECK(said(p, CR::all_parts(p.model, plans[0])) == (yes ? "1: written" : "1: left not-this"));
 }
+
+TEST_CASE("A link is not without a part while pieces with its mesh are in doubt", "[recut][links][cases][gone]")
+{
+    const bool  kept = GENERATE(true, false);
+    INFO("they have the kept mesh " << kept);
+    CaseProject p;
+    p.guids = { "gone" };
+    p.keeps_mesh(kept ? 40. : 44.);
+    p.cut(p.whole('1'), CaseProject::Record::Full, "a.stl~2");
+    CHECK(CR::links_without_part(p.model, p.recipe.journal, p.links(), p.aux) == (kept ? std::vector<std::string>() : std::vector<std::string> { "l_a" }));
+}
