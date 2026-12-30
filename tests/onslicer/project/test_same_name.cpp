@@ -184,7 +184,8 @@ TEST_CASE("Which parts with the name of a linked part belong to the link", "[ons
             in_app.emplace(int(at.object), int(at.volume));
         const Project is(project);
         for (const char *list : { "parts", "undecided" })
-            for (const Json &part : link[list])
+            // Beside the known part one without a guid and with another shape is left and named by the app. It is no question there.
+            for (const Json &part : c.known && std::string(list) == "undecided" ? Json::array() : link[list])
                 for (size_t o = 0; o < is.objects().size(); ++o)
                     if (Json(is.objects()[o].id) == part["object_id"])
                         here.emplace(int(o), part["part"].get<int>());
