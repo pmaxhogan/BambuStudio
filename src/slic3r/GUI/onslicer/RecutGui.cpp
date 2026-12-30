@@ -145,11 +145,12 @@ std::optional<bool> yes_or_no(MessageDialog &dialog)
 }
 bool is_yes(MessageDialog &dialog) { return yes_or_no(dialog).value_or(false); }
 
-bool ask(Plater &plater, const wxString &intro, const std::string &text, const wxString &question)
+std::optional<bool> answer_of(Plater &plater, const wxString &intro, const std::string &text, const wxString &question)
 {
     MessageDialog dialog(&plater, intro + "\n\n" + from_u8(text) + "\n" + shape_is_kept() + "\n\n" + question, _L("Reload parts"), wxYES_NO | wxNO_DEFAULT | wxICON_WARNING);
-    return is_yes(dialog);
+    return yes_or_no(dialog);
 }
+bool ask(Plater &plater, const wxString &intro, const std::string &text, const wxString &question) { return answer_of(plater, intro, text, question).value_or(false); }
 
 // Where the part is after the reload: true to stay where the cut was in CAD, false to follow the part, nothing when
 // the user gives up.
@@ -1207,9 +1208,11 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
             if (open->result.code == Recut::BodyUndecided) {
                 const std::string link = open->update.link;
                 wait.reset();
-                const bool same = ask(plater, _L("One part is gone from the file and another one is new:"), Recut::question(open->refresh, recipe, {}).text, _L("Is it the same part?"));
+                const std::optional<bool> same = answer_of(plater, _L("One part is gone from the file and another one is new:"), Recut::question(open->refresh, recipe, {}).text, _L("Is it the same part?"));
                 wait.emplace();
-                if (same) {
+                if (!same)
+                    return canceled();
+                if (*same) {
                     for (LinkUpdate &update : updates)
                         update.body_is_same |= update.link == link;
                     plans = plan();
@@ -1221,6 +1224,8 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
             wait.reset();
             const std::optional<size_t> reading = choice.readings.empty() ? std::nullopt : ask_reading(plater, choice);
             wait.emplace();
+            if (!reading && !choice.readings.empty())
+                return canceled();
             if (reading && Recut::use_reading(recipe, open->refresh, *reading)) {
                 chosen = true;
                 plans  = plan();
@@ -1258,6 +1263,29 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
             if (!Recut::restore_kept_meshes(model, kept.get()))
                 BOOST_LOG_TRIVIAL(error) << "onslicer: not all meshes of the links could be put back";
         });
+        // An answer is stored also when no part changes, and Undo takes it back. When it cannot be stored, all is as before. Before
+        // the links are written, as that can bring new mesh files into the project.
+        bool       not_kept      = false; // the answers
+        const auto store_answers = [&] {
+            const Recut::AnswerStored done = Recut::store_answer(model, recipe, links, [&] {
+                snapshot.emplace(&plater, "Update linked parts");
+                begun = true;
+            });
+            if (done.ok) {
+                ids.keep();
+                if (begun)
+                    plater.set_plater_dirty(true);
+                before = links;
+            } else {
+                notify(plater, (done.links ? _u8L("The links of the parts could not be stored in the project.") : done.full ? record_is_full() : not_stored()) + " " + _u8L("No part was changed.") + " " + _u8L("You will be asked again."), true);
+                links    = before;
+                recipe   = known;
+                not_kept = true;
+            }
+        };
+        const bool answers_first = answered && !Recut::changes_model(plans);
+        if (answers_first)
+            store_answers();
         results = Recut::apply_links(model, recipe, links, std::move(plans), changed, model.get_auxiliary_file_temp_path(), [&](const Recut::LinkPlan &plan) {
             if (!begun) {
                 snapshot.emplace(&plater, "Update linked parts");
@@ -1268,23 +1296,12 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
             if (plan.has_refresh)
                 scene->drop_connectors(plan.refresh);
         });
-        // An answer is stored also when no part has changed, and Undo takes it back. When it cannot be stored, all is as before.
-        if (answered && !begun) {
-            const Recut::AnswerStored done = Recut::store_answer(model, recipe, links, [&] {
-                snapshot.emplace(&plater, "Update linked parts");
-                begun = true;
-            });
-            if (done.ok) {
-                ids.keep();
-                meshes.keep();
-                if (begun)
-                    plater.set_plater_dirty(true);
-            } else
-                notify(plater, (done.links ? _u8L("The links of the parts could not be stored in the project.") : done.full ? record_is_full() : not_stored()) + " " + _u8L("No part was changed.") + " " + _u8L("You will be asked again."), true);
-            links = before; // stored, or not to be stored
+        if (answered && !answers_first && !begun) { // all of the updates were refused after all
+            store_answers();
+            meshes.keep();
         }
         // The record can have taken over the ids of parts when a link was noted.
-        else if (stores || Recut::to_json(recipe.journal) != Recut::to_json(known.journal)) {
+        else if (!not_kept && (stores || Recut::to_json(recipe.journal) != Recut::to_json(known.journal))) {
             // For what belongs to no changed part. The record of those that changed is stored already.
             if (!Recut::is_stored(model, recipe.journal))
                 save(plater, recipe, (begun ? _u8L("Not all of the record of cuts and splits could be stored in the project.") : not_stored() + " " + _u8L("No part was changed.")) + (answered ? " " + _u8L("You will be asked again.") : ""));
