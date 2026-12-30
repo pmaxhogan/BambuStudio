@@ -3227,16 +3227,33 @@ TEST_CASE("A part that has the new shape already is the linked one without a que
     CHECK(p.link(0)["bind"]["guids"] == json::array({ a->volumes.front()->part_guid() }));
 }
 
-TEST_CASE("A part of the same name without a guid follows as before", "[recut][links][names]")
+TEST_CASE("A part of the same name without a guid follows only when the link knows no part", "[recut][links][names]")
 {
+    const bool   known = GENERATE(true, false);
+    INFO("the link knows a part " << known);
     Linked       p;
     p.add("l_a", "a.stl", block());
+    if (!known) {
+        p.project.model.delete_object(size_t(0));
+        json data = json::parse(p.links);
+        data["links"][0]["bind"]["guids"] = json::array();
+        p.links = data.dump();
+    }
     ModelObject *o = p.project.model.add_object();
     ModelVolume *v = o->add_volume(TriangleMesh(block(29.)));
     v->name        = "a.stl";
+    o->name        = "other";
     o->add_instance();
     REQUIRE(v->part_guid().empty());
-    CHECK(CR::find_link(p.project.model, p.project.recipe.journal, p.links, "l_a").size() == 2);
+    const auto found = CR::find_link(p.project.model, p.project.recipe.journal, p.links, "l_a");
+    CHECK(found.size() == 1);
+    if (!known)
+        return;
+    const auto r = p.run({ p.update("l_a", "a.stl", block(44.)) });
+    CHECK(r[0].status == LinkStatus::Updated);
+    CHECK(r[0].parts == 1);
+    CHECK(v->mesh().bounding_box().size().x() == Approx(29.));
+    CHECK(std::count(r[0].warnings.begin(), r[0].warnings.end(), "Another part named a.stl has a different shape and was not updated: other.") == 1);
 }
 
 namespace {

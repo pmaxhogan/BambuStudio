@@ -111,6 +111,12 @@ struct CaseProject
                         o.copies.push_back(now);
         return out;
     }
+    // As "Reload from disk" of the program leaves a part, or an older version. Only one part of a project can have none here.
+    void loses_id(ModelObject *object)
+    {
+        who[""] = who.at(object->volumes.front()->part_guid());
+        object->volumes.front()->set_part_guid("");
+    }
     void rename(ModelObject *object, const std::string &name) { object->name = object->volumes.front()->name = name; }
     void lists(const ModelObject *object) { guids.push_back(object->volumes.front()->part_guid()); }
     void lists(const std::vector<ModelObject *> &objects)
@@ -167,6 +173,11 @@ inline const std::vector<LinkCase> &link_cases()
         { "a part that is up to date", "1: up to date", [](P &p) { ModelObject *o = p.whole('1'); p.lists(o); o->volumes.front()->set_mesh(TriangleMesh(Slic3r::Recut::translated(P::new_mesh(), -Slic3r::Recut::used_bounding_box(P::new_mesh()).center()))); o->volumes.front()->source.mesh_offset = Slic3r::Recut::used_bounding_box(P::new_mesh()).center(); } },
         // Another part of the same name beside a known one: left and named.
         { "a whole part beside the known one", "1: written, X: left same-name", [](P &p) { p.lists(p.whole('1')); p.whole('X'); } },
+        { "a part without an id and with another shape beside the known one", "1: written, X: left same-name", [](P &p) { p.keeps_mesh(); p.lists(p.whole('1')); p.loses_id(p.whole('X')); } },
+        { "a part without an id that has the kept mesh beside the known one", "1: written, S: written", [](P &p) { p.keeps_mesh(); p.lists(p.whole('1')); p.loses_id(p.whole('S', "a.stl", 40.)); } },
+        { "a part without an id beside the known one, and no mesh is kept", "1: written, X: left same-name", [](P &p) { p.lists(p.whole('1')); p.loses_id(p.whole('X')); } },
+        { "a part without an id beside known pieces, and no mesh is kept", "1: written, X: left same-name", [](P &p) { ModelObject *o = p.whole('1'); p.lists(o); p.cut(o); p.loses_id(p.whole('X')); } },
+        { "a part without an id, and no part is known", "X: asked same-name", [](P &p) { p.loses_id(p.whole('X')); } },
         { "pieces of another part beside the known one", "1: written, X: left same-name", [](P &p) { p.lists(p.whole('1')); p.cut(p.whole('X')); } },
         { "two recorded parts of one name, one is of the link", "1: written, X: left same-name", [](P &p) { ModelObject *o = p.whole('1'); p.lists(o); p.cut(o); p.cut(p.whole('X')); } },
         { "pieces of nobody knows whom beside the known part", "1: written, X: left same-name", [](P &p) { p.lists(p.whole('1')); p.cut(p.whole('X'), R::NoId); } },

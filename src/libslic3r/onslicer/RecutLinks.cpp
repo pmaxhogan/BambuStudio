@@ -824,7 +824,7 @@ static Found find_entry(const Model &model, const Journal &journal, const PartsB
         auto                    stays  = [&](const Candidate &c) {
             if (c.at.piece)
                 return c.bound || (c.kept && !(sure && std::any_of(all.begin(), all.end(), [](const Candidate &b) { return b.bound; })));
-            if (c.bound || (c.guid.empty() && !sure) || is_cut_elsewhere(*model.objects[c.at.object], volume(c), mesh_file))
+            if (c.bound || is_cut_elsewhere(*model.objects[c.at.object], volume(c), mesh_file))
                 return true;
             if (std::any_of(all.begin(), all.end(), [&](const Candidate &b) { return b.bound && !b.at.piece && shapes.same(volume(c), volume(b)); }))
                 return true;
