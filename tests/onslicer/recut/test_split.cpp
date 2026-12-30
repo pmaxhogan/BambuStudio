@@ -608,7 +608,7 @@ TEST_CASE("What happens when the bodies change", "[recut][split][bodies]")
 
 TEST_CASE("Each body of a split is measured once for each version", "[recut][split][count]")
 {
-    constexpr int Bodies = 24;
+    static constexpr int Bodies = 24; // static: used in lambdas without a capture
     // `gone`: that many of the first ones are left out.
     const auto file = [](double z, int gone) {
         indexed_triangle_set out;
@@ -643,7 +643,7 @@ TEST_CASE("Each body of a split is measured once for each version", "[recut][spl
 
 TEST_CASE("A long name is short in a plan and stays as it is in the project", "[recut][split][names]")
 {
-    constexpr int Parts = 100;
+    static constexpr int Parts = 100;
     const auto file = [](double z) {
         indexed_triangle_set out;
         for (int i = 0; i < Parts; ++i)

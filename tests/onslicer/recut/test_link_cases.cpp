@@ -2,7 +2,6 @@
 #include "link_cases.hpp"
 
 #include <boost/algorithm/string/join.hpp>
-#include <boost/algorithm/string/regex.hpp>
 #include <boost/algorithm/string/replace.hpp>
 
 #include <algorithm>
@@ -32,9 +31,13 @@ std::string said(const CaseProject &p, const std::vector<CR::LinkPart> &parts)
 }
 std::string sorted(const std::string &text)
 {
-    std::vector<std::string> parts;
-    boost::algorithm::split_regex(parts, text, boost::regex(", "));
-    return boost::algorithm::join(std::set<std::string>(parts.begin(), parts.end()), ", ");
+    std::set<std::string> parts;
+    for (size_t at = 0; at <= text.size();) {
+        const size_t end = std::min(text.find(", ", at), text.size());
+        parts.insert(text.substr(at, end - at));
+        at = end + 2;
+    }
+    return boost::algorithm::join(parts, ", ");
 }
 } // namespace
 
