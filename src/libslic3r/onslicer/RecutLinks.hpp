@@ -15,7 +15,6 @@
 #include "RecutReload.hpp"
 
 #include <functional>
-#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -239,6 +238,30 @@ struct NameOnly
     std::string           names, file;       // for the texts
     bool                  other_shape { false }; // than the mesh that the project keeps for the link
 };
+// What an update does with one part or recorded piece of the project.
+enum class Verdict
+{
+    Written,  // it gets the new mesh
+    UpToDate, // it is the link's and has the new mesh already
+    Asked,    // the question is about it
+    Waits,    // it is the link's, and gets nothing before a question about another part is answered, or as there is no new mesh
+    Left,     // another part: it stays as it is, and can be named
+    Refused,  // it cannot be updated, or not together with another part of the link
+    None      // it has nothing to do with the link
+};
+// LinkPart::code of parts that stay, beside SameName and SplitNotRecorded.
+constexpr const char *NotThis     = "not-this";     // somebody said that it is not the part of the link
+constexpr const char *ChangedCopy = "changed-copy"; // of a piece: it has none of the recorded shapes any more
+constexpr const char *SameShape   = "same-shape";   // it only has the shape of a piece
+struct LinkPart
+{
+    std::string  link;
+    LinkedVolume at;
+    int          solid { -1 };                // of a recorded piece
+    Verdict      verdict { Verdict::None };
+    std::string  code;                        // Asked, Waits, Refused: that of the result, or its decision. Left: why
+    bool         known { false };             // the link lists it or a piece of the same part, or it is of the mesh that the project keeps for it
+};
 struct LinkPlan
 {
     LinkResult            result;            // as it will be when it is applied
@@ -252,35 +275,9 @@ struct LinkPlan
     std::vector<RefreshEntry> entries;       // what `refresh` was planned with
     std::set<int>         adopted;           // solids recorded with a file that no link has: they belong to this link from now on
     Options               options;
+    std::vector<LinkPart> parts;             // of this link alone, see all_parts(). As if there were no question about another link
     std::optional<long long> grows;          // the link data gets at most so many bytes longer; nothing: nobody could read it then
 };
-// Whose are the parts and the recorded pieces that a link could mean? The answer of plan_links(), for a caller that plans by itself.
-enum class Whose
-{
-    Bound,    // the link lists it, or a piece of the same part
-    KeptMesh, // it is, or is a piece of, the mesh that the project keeps for the link
-    NewMesh,  // it has the new mesh already
-    Name,     // taken without that: a new link and nothing else has the name, or what plan_links() takes beside a known part or refuses later
-    Asked,    // only the name speaks for it, so it belongs to the link after a Yes. Until then nothing of the link is updated
-    Other     // another part of the same name: it stays as it is and is named
-};
-struct LinkPart
-{
-    LinkedVolume at;
-    int          solid { -1 }; // of a piece. RefreshEntry::solids takes those of the first four kinds
-    Whose        whose { Whose::Other };
-};
-struct LinkParts
-{
-    std::string           link;
-    std::vector<LinkPart> parts;
-    std::set<std::string> shared;                 // the files of other links that have pieces of the same solids: RecordShared
-    bool                  compared { true };      // false: nothing is left of the old shape to tell the others from
-    bool                  other_shape { false };  // the parts in doubt have not the shape that the project keeps: SameNameOtherShape
-};
-// One for each link of the text, in its order. `new_meshes` by the id of the link; those that are not known may be missing.
-// `auxiliaries` as in plan_links(). Parts that were split without a record are in no list, see record_link_splits().
-std::vector<LinkParts> parts_of_links(const Model &model, const Journal &journal, const std::string &link_data, const std::map<std::string, const indexed_triangle_set *> &new_meshes = {}, const std::string &auxiliaries = {});
 // The question, and what is said after a No. Before it, a No does what shape_no() says.
 std::string name_question(const NameOnly &parts);
 std::string name_no(const NameOnly &parts);
@@ -310,8 +307,12 @@ std::vector<ModelVolume *> record_link_splits(Model &model, Recipe &recipe, cons
 // Changes nothing. One plan per update, in their order. When one needs a decision, no other is Updated. An update that the
 // link data may have no room for is Failed: without its entry nobody would know later where the new mesh was in its file.
 // Here each update is looked at as if it were the only one.
+// An update without a file asks what is known without a new mesh: LinkPlan::parts, and the questions and refusals that need none.
+// Its result is Waiting then, and apply_links() does nothing with it.
 std::vector<LinkPlan> plan_links(const Model &model, const Recipe &recipe, const std::string &link_data, const std::vector<LinkUpdate> &updates, const UpdateAnswers &answers, const MeshReader &read,
                                  const std::string &auxiliaries = {}, const Options &options = {});
+// Each solid part of the project once, in its order: those of LinkPlan::parts, and None for all others.
+std::vector<LinkPart> all_parts(const Model &model, const LinkPlan &plan);
 bool                  changes_model(const std::vector<LinkPlan> &plans);
 // Whether apply_links() needs the recipe in the project: for new meshes of pieces, or because a new entry names the parts
 // of a split that record_link_splits() has just found. `before`: the journal without that.

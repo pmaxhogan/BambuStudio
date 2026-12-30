@@ -1234,32 +1234,28 @@ TEST_CASE("Whose the parts of a link are is told as an update decides it", "[rec
         p.remove('X');
 
     const indexed_triangle_set now   = block(38., 22.);
-    const auto                 whose = CR::parts_of_links(p.model, p.recipe.journal, p.links, { { "l_a", &now } }, p.aux);
-    REQUIRE(whose.size() == 1);
-    CHECK(whose[0].link == "l_a");
+    const CR::MeshReader       read  = [&now](const std::string &) { return std::optional<indexed_triangle_set>(now); };
+    const auto                 plans = CR::plan_links(p.model, p.recipe, p.links, { { "l_a", p.file("new/a.stl"), "" } }, { CR::WhenMoved::Stay, CR::WhenUnsure::Apply }, read, p.aux);
     std::set<ObjectID>    own, asked, other;
     std::set<int>         solids;
     std::set<std::string> own_guids;
-    for (const CR::LinkPart &part : whose[0].parts) {
+    for (const CR::LinkPart &part : plans[0].parts) {
         const ModelVolume *v = p.model.objects[part.at.object]->volumes[part.at.volume];
-        (part.whose == CR::Whose::Asked ? asked : part.whose == CR::Whose::Other ? other : own).insert(v->id());
+        (part.verdict == CR::Verdict::Asked ? asked : part.verdict == CR::Verdict::Left ? other : own).insert(v->id());
         CHECK((part.solid >= 0) == part.at.piece);
-        if (part.whose != CR::Whose::Asked && part.whose != CR::Whose::Other) {
+        if (part.verdict != CR::Verdict::Asked && part.verdict != CR::Verdict::Left) {
             own_guids.insert(v->part_guid());
             if (part.solid >= 0)
                 solids.insert(part.solid);
         }
     }
-    CHECK(own.size() + asked.size() + other.size() == whose[0].parts.size());
+    CHECK(own.size() + asked.size() + other.size() == plans[0].parts.size());
 
-    const CR::MeshReader read  = [&now](const std::string &) { return std::optional<indexed_triangle_set>(now); };
-    const auto           plans = CR::plan_links(p.model, p.recipe, p.links, { { "l_a", p.file("new/a.stl"), "" } }, { CR::WhenMoved::Stay, CR::WhenUnsure::Apply }, read, p.aux);
     const CR::LinkResult &r    = plans[0].result;
     INFO("status " << int(r.status) << " " << r.code << " " << r.message << "; own " << own.size() << ", asked " << asked.size() << ", other " << other.size());
     const bool by_name = r.code == CR::SameName || r.code == CR::SameNameOtherShape;
     CHECK(by_name == !asked.empty());
     if (by_name) {
-        CHECK(whose[0].other_shape == (r.code == CR::SameNameOtherShape));
         for (const ObjectID &id : plans[0].by_name.volumes)
             CHECK(asked.count(id) == 1);
         return;
@@ -1268,7 +1264,8 @@ TEST_CASE("Whose the parts of a link are is told as an update decides it", "[rec
     if (own.empty())
         return;
     REQUIRE(r.status == LinkStatus::Updated);
-    CHECK(plans[0].others == other);
+    for (const ObjectID &id : plans[0].others)
+        CHECK(other.count(id) == 1);
     std::set<int> planned;
     for (const CR::RefreshEntry &entry : plans[0].entries)
         planned.insert(entry.solids.begin(), entry.solids.end());
