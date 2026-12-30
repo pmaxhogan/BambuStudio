@@ -800,3 +800,63 @@ TEST_CASE("A part that only has the name does not follow a link whose pieces are
     CHECK(r.code == CR::SameNameOtherShape);
     CHECK(r.message == "a.stl: this has the name of the file a.stl, but not the shape that the project kept for the linked part. Is it the linked part? Yes gives it the new shape.");
 }
+
+TEST_CASE("Two selected parts whose files only have one name are asked about, too", "[recut][reload][same_file][selected]")
+{
+    SameFile     p;
+    ModelObject *a = p.add('1', "cad/a.stl", block(40.)), *b = p.add('X', "other/a.stl", block(45., 18.));
+    for (ModelObject *o : { a, b })
+        o->volumes.front()->source.mesh_offset = CR::used_bounding_box(o == a ? block(40.) : block(45., 18.)).center();
+    const auto mine = p.cut(a), theirs = p.cut(b);
+    REQUIRE(p.recorded);
+    REQUIRE(p.recipe.journal.solids.size() == 2);
+    p.recipe.journal.solids[1].file = p.recipe.journal.solids[0].file; // as an older version recorded them
+    p.settings.clear();
+    p.model.set_backup_path(p.file("backup"));
+    const auto files = CR::files_of_reload(p.model, p.recipe.journal, p.memory, CR::find_pieces(p.recipe.journal, { mine.front()->volumes.front(), theirs.front()->volumes.front() }));
+    REQUIRE(files.size() == 1);
+    CHECK(files[0].solids == std::vector<int> { 0 });
+    CHECK(files[0].unsure == std::vector<int> { 1 });
+}
+
+TEST_CASE("Each recorded part goes to one file of a reload, whatever the user answers", "[recut][reload][same_file][selected][answers]")
+{
+    // The second part is known to come from another file than the first one. Nobody knows about the third.
+    const bool   yes = GENERATE(true, false);
+    INFO("the first answer: " << yes);
+    SameFile     p;
+    ModelObject *parts[] = { p.add('1', "cad/a.stl", block(40.)), p.add('2', "other/a.stl", block(45., 18.)), p.add('3', "project/a.stl", block(50., 16.)) };
+    std::vector<const ModelVolume *> selected;
+    for (ModelObject *o : parts) {
+        o->volumes.front()->source.mesh_offset = CR::used_bounding_box(o->volumes.front()->mesh().its).center();
+        const auto pieces = p.cut(o);
+        REQUIRE(p.recorded);
+        if (o != parts[2])
+            selected.push_back(pieces.front()->volumes.front());
+    }
+    CR::Journal &journal = p.recipe.journal;
+    REQUIRE(journal.solids.size() == 3);
+    for (CR::Solid &solid : journal.solids)
+        solid.file = "a.stl";
+    p.settings.clear();
+    p.write("cad/a.stl", block(40.));
+    p.write("other/a.stl", block(45., 18.));
+    CR::remember_path(p.memory, journal, { 0 }, p.file("cad/a.stl"));
+    CR::remember_path(p.memory, journal, { 1 }, p.file("other/a.stl"));
+    p.model.set_backup_path(p.file("backup"));
+    std::vector<std::set<int>> same;
+    auto files = CR::files_of_reload(p.model, journal, p.memory, CR::find_pieces(journal, selected), same);
+    REQUIRE(files.size() == 2);
+    CHECK(files[0].unsure == std::vector<int> { 2 });
+    CHECK(files[1].unsure.empty()); // asked about once at a time
+    if (yes)
+        same.push_back({ 0, 2 });
+    else
+        CR::name_apart(journal, files[0].unsure);
+    files = CR::files_of_reload(p.model, journal, p.memory, CR::find_pieces(journal, selected), same);
+    REQUIRE(files.size() == 2);
+    CHECK(files[0].solids == (yes ? std::vector<int> { 0, 2 } : std::vector<int> { 0 }));
+    CHECK(files[1].solids == std::vector<int> { 1 });
+    CHECK(files[0].unsure.empty());
+    CHECK(files[1].unsure.empty());
+}

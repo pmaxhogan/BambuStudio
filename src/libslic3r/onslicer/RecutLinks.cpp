@@ -1352,7 +1352,7 @@ static std::string name_of(const ModelVolume &v)
     return std::count_if(object.volumes.begin(), object.volumes.end(), [](const ModelVolume *w) { return is_solid(*w); }) == 1 ? object.name : v.name;
 }
 
-std::vector<ReloadFile> files_of_reload(Model &model, const Journal &given, const PathMemory &memory, const PiecesFound &found)
+std::vector<ReloadFile> files_of_reload(Model &model, const Journal &given, const PathMemory &memory, const PiecesFound &found, const std::vector<std::set<int>> &same_file)
 {
     const std::optional<json> data    = parse_links(read_link_file(model).value_or(""));
     const Journal             journal = with_links(given, data ? &*data : nullptr, model.get_auxiliary_file_temp_path());
@@ -1361,6 +1361,8 @@ std::vector<ReloadFile> files_of_reload(Model &model, const Journal &given, cons
     const PartsBy             parts(model, journal, links, shapes);
     enum class Is { Same, Other, Unknown };
     const auto compare = [&](int a, int b) {
+        if (std::any_of(same_file.begin(), same_file.end(), [a, b](const std::set<int> &of) { return of.count(a) > 0 && of.count(b) > 0; }))
+            return Is::Same;
         const Solid &s = journal.solids[a], &o = journal.solids[b];
         if (s.not_of != o.not_of)
             return Is::Other;
@@ -1372,37 +1374,52 @@ std::vector<ReloadFile> files_of_reload(Model &model, const Journal &given, cons
             return path == other ? Is::Same : Is::Other;
         return !s.versions.empty() && !o.versions.empty() && s.versions.back().id == o.versions.back().id ? Is::Same : Is::Unknown;
     };
+    // One that is of the same file as a part of it is of that file, and one of another file is not.
+    const auto belongs = [&](const ReloadFile &file, int solid) {
+        bool other = false;
+        for (const int of : file.solids) {
+            const Is is = compare(of, solid);
+            if (is == Is::Same)
+                return is;
+            other |= is == Is::Other;
+        }
+        return other ? Is::Other : Is::Unknown;
+    };
     std::vector<ReloadFile> out;
     for (const auto &[name, selected] : found.solids) {
         const size_t first = out.size();
+        std::vector<int> others; // with a file of this name, and nothing told yet whether it is one of these
         for (const int solid : selected) {
-            const auto to = std::find_if(out.begin() + long(first), out.end(), [&](const ReloadFile &f) { return compare(f.solids.front(), solid) != Is::Other; }); // the user selected both
-            if (to != out.end())
+            const auto to = std::find_if(out.begin() + long(first), out.end(), [&](const ReloadFile &f) { return belongs(f, solid) != Is::Other; });
+            if (to == out.end())
+                out.push_back({ out.size() == first ? name : name + "~" + std::to_string(1000 + out.size() - first), name, { solid }, {}, {} });
+            else if (belongs(*to, solid) == Is::Same || name.empty())
                 to->solids.push_back(solid);
             else
-                out.push_back({ out.size() == first ? name : name + "~" + std::to_string(1000 + out.size() - first), name, { solid }, {}, {} });
+                others.push_back(solid); // also when the user selected both
         }
-        for (size_t i = first; i < out.size(); ++i) {
-            ReloadFile &file = out[i];
+        for (int s = 0; s < int(journal.solids.size()) && !name.empty(); ++s)
+            if (journal.solids[s].file == name && !parts.live_of(s).empty() && std::count(selected.begin(), selected.end(), s) == 0)
+                others.push_back(s);
+        // Each solid gets one file: what is known first, and as long as that brings in more.
+        for (bool more = true; more;) {
+            more = false;
+            for (size_t i = first; i < out.size(); ++i)
+                for (auto it = others.begin(); it != others.end();)
+                    if (belongs(out[i], *it) == Is::Same) {
+                        out[i].solids.push_back(*it);
+                        it   = others.erase(it);
+                        more = true;
+                    } else
+                        ++it;
+        }
+        for (const int solid : others)
+            if (const auto to = std::find_if(out.begin() + long(first), out.end(), [&](const ReloadFile &f) { return belongs(f, solid) == Is::Unknown; }); to != out.end())
+                to->unsure.push_back(solid);
+        for (size_t i = first; i < out.size(); ++i)
             for (const ModelVolume *v : found.parts.at(name))
-                if (const Match m = match_of(journal, *v); m.op >= 0 && std::count(file.solids.begin(), file.solids.end(), root_solid(journal, m.op, m.output)) != 0)
-                    file.parts.push_back(v);
-            const std::vector<int> mine = file.solids;
-            for (int s = 0; s < int(journal.solids.size()) && !name.empty(); ++s) {
-                if (journal.solids[s].file != name || parts.live_of(s).empty() || std::count(selected.begin(), selected.end(), s) != 0)
-                    continue;
-                bool same = false, other = false;
-                for (const int m : mine) {
-                    const Is is = compare(m, s);
-                    same |= is == Is::Same;
-                    other |= is == Is::Other;
-                }
-                if (same)
-                    file.solids.push_back(s);
-                else if (!other)
-                    file.unsure.push_back(s);
-            }
-        }
+                if (const Match m = match_of(journal, *v); m.op >= 0 && std::count(out[i].solids.begin(), out[i].solids.end(), root_solid(journal, m.op, m.output)) != 0)
+                    out[i].parts.push_back(v);
     }
     return out;
 }

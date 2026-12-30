@@ -64,13 +64,15 @@ struct ReloadFile
     std::string                      key;    // for UsedFiles: the name of the solids, with a number when there are two files of it
     std::string                      name;   // Solid::file
     std::vector<int>                 solids; // of the selected pieces, and those that are known to be of the same file
-    std::vector<int>                 unsure; // others with a file of this name. Nothing tells whether it is the same file: ask
+    std::vector<int>                 unsure; // others with a file of this name, selected or not. Nothing tells whether it is the same file: ask
     std::vector<const ModelVolume *> parts;  // the selected pieces
 };
 // Two solids with a file of one name are bodies of one file, or come from two. Two links, or two paths that this computer
-// remembers, tell them apart. The same link, the same path or the same mesh tell that it is one.
-std::vector<ReloadFile> files_of_reload(Model &model, const Journal &journal, const PathMemory &memory, const PiecesFound &found);
-// The question about `unsure`. After a Yes they go into `solids`; the path is remembered for all of them after the reload.
+// remembers, tell them apart. The same link, the same path or the same mesh tell that it is one. Each solid is in one place of
+// the result. `same_file`: solids of which the user said that they are of one file.
+std::vector<ReloadFile> files_of_reload(Model &model, const Journal &journal, const PathMemory &memory, const PiecesFound &found, const std::vector<std::set<int>> &same_file = {});
+// The question about `unsure`. After an answer files_of_reload() is called again: after a Yes with all of them in `same_file`,
+// after a No with the pieces of the record as name_apart() left it. The path is remembered for all of a file after the reload.
 std::string             same_file_question(const Model &model, const Journal &journal, const ReloadFile &file);
 // After a No: these solids come from another file of the same name. That is kept in the record: "a.stl~2".
 void                    name_apart(Journal &journal, const std::vector<int> &solids);

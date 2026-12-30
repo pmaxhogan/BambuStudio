@@ -764,15 +764,20 @@ static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::
     std::vector<Recut::RefreshEntry> files;
     Recut::UsedFiles                 paths;
     // Two recorded parts can have files of one name. When nothing tells whether it is one file, the user does.
-    std::vector<Recut::ReloadFile>   sources = Recut::files_of_reload(model, recipe.journal, path_memory(), found);
+    std::vector<Recut::ReloadFile>   sources;
+    std::vector<std::set<int>>       same_file;       // what the user said Yes to
     bool                             apart   = false; // a No that the record has to keep
-    for (Recut::ReloadFile &source : sources) {
-        if (source.name.empty() || source.unsure.empty())
-            continue;
+    for (;;) {
+        sources       = Recut::files_of_reload(model, recipe.journal, path_memory(), apart ? Recut::find_pieces(recipe.journal, found.volumes) : found, same_file);
+        const auto at = std::find_if(sources.begin(), sources.end(), [](const Recut::ReloadFile &s) { return !s.name.empty() && !s.unsure.empty(); });
+        if (at == sources.end())
+            break;
+        const Recut::ReloadFile &source = *at;
         MessageDialog dialog(&plater, from_u8(Recut::same_file_question(model, recipe.journal, source)), _L("Reload parts"), wxYES_NO | wxNO_DEFAULT | wxICON_QUESTION);
-        if (is_yes(dialog))
-            source.solids.insert(source.solids.end(), source.unsure.begin(), source.unsure.end());
-        else {
+        if (is_yes(dialog)) {
+            same_file.emplace_back(source.solids.begin(), source.solids.end());
+            same_file.back().insert(source.unsure.begin(), source.unsure.end());
+        } else {
             std::map<int, std::string> known; // under the old name
             for (const int solid : source.unsure)
                 known[solid] = Recut::remembered_path(path_memory(), recipe.journal, solid);
