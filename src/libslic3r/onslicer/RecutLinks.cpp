@@ -724,7 +724,8 @@ static Found find_entry(const Model &model, const Journal &journal, const PartsB
             // The id is as good as a guid, and stays when a piece is cut again.
             const bool of_link                     = !elsewhere && is_named_for(journal, c.solid, id, mesh_file);
             c.bound |= of_link && !id.empty() && c.source == id;
-            c.named = of_link && iequals(file_name_of(c.source), mesh_file);
+            // "a.stl~2" is another file of that name.
+            c.named = of_link && iequals(c.source, mesh_file);
         } else {
             c.bound = std::binary_search(bound_parts.begin(), bound_parts.end(), place);
             c.named = !links.has_other_with_guid(id, c.guid) && has_name(*part.v, mesh_file);
@@ -737,12 +738,25 @@ static Found find_entry(const Model &model, const Journal &journal, const PartsB
         if (c.bound || c.named)
             all.push_back(std::move(c));
     }
-    out.known = std::any_of(all.begin(), all.end(), [](const Candidate &c) { return c.bound || c.at.piece; });
     std::optional<KeptFile> kept;
+    // The record says which part was cut. When that was none of the link, only the mesh that the link keeps can still tell.
+    const auto              is_other = [&](const Candidate &c) {
+        if (c.bound || !c.at.piece || !cut_part_has_id(journal, c.solid))
+            return false;
+        if (!kept)
+            kept.emplace(shapes, kept_path(entry, auxiliaries));
+        return !kept->is_solid_of(journal.solids[c.solid]);
+    };
+    const auto              theirs   = std::stable_partition(all.begin(), all.end(), [&](const Candidate &c) { return !is_other(c); });
+    for (auto it = theirs; it != all.end(); ++it)
+        out.others.push_back(it->at);
+    all.erase(theirs, all.end());
+    out.known = std::any_of(all.begin(), all.end(), [](const Candidate &c) { return c.bound || c.at.piece; });
     // A file beside the project: is it that of one of these parts? The mesh that the link keeps tells, when one of them has it.
     bool                    by_mesh = false;
     if (sure && !out.known && all.size() > 1) {
-        kept.emplace(shapes, kept_path(entry, auxiliaries));
+        if (!kept)
+            kept.emplace(shapes, kept_path(entry, auxiliaries));
         by_mesh = std::any_of(all.begin(), all.end(), [&](const Candidate &c) { return kept->is_whole(*model.objects[c.at.object]->volumes[c.at.volume]); });
     }
     // While something is bound, a part that was given a guid and has another shape is another part of the same name.
@@ -751,12 +765,6 @@ static Found find_entry(const Model &model, const Journal &journal, const PartsB
         auto                    stays  = [&](const Candidate &c) {
             if (sure && !c.bound && c.at.piece)
                 return std::none_of(all.begin(), all.end(), [](const Candidate &b) { return b.bound; });
-            // The record says which part was cut. When that was none of the link, only the mesh that the link keeps can still tell.
-            if (!c.bound && c.at.piece && cut_part_has_id(journal, c.solid) && std::any_of(all.begin(), all.end(), [](const Candidate &b) { return b.bound; })) {
-                if (!kept)
-                    kept.emplace(shapes, kept_path(entry, auxiliaries));
-                return kept->is_solid_of(journal.solids[c.solid]);
-            }
             if (c.bound || c.at.piece || (c.guid.empty() && !sure) || is_cut_elsewhere(*model.objects[c.at.object], volume(c), mesh_file))
                 return true;
             if (std::any_of(all.begin(), all.end(), [&](const Candidate &b) { return b.bound && !b.at.piece && shapes.same(volume(c), volume(b)); }))

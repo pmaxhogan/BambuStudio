@@ -757,3 +757,23 @@ TEST_CASE("A linked part without a stored shift is cut and updated at the right 
         CHECK((places[0][i].max - places[1][i].max).norm() < 1e-3);
     }
 }
+
+TEST_CASE("Pieces of another part do not get the shape of a link whose own part is gone", "[recut][links][same_file][gone][another]")
+{
+    const bool said_no = GENERATE(false, true), older = GENERATE(false, true);
+    INFO("the record has a name of its own for the other file: " << said_no << ", the link was updated before: " << older);
+    Kept p(block(40.), block(42.));
+    if (older)
+        REQUIRE(p.update(block(41.)).status == LinkStatus::Updated);
+    p.cut(p.x);
+    REQUIRE(p.recorded);
+    if (said_no)
+        p.recipe.journal.solids[0].file = "a.stl~2";
+    p.remove('1');
+    const auto           was = p.volumes();
+    const CR::LinkResult r   = p.update(block(38.));
+    INFO("status " << int(r.status) << " " << r.code << " " << r.message);
+    CHECK(p.changed(was) == "X:0/2");
+    CHECK(r.status != LinkStatus::Updated);
+    CHECK(json::parse(p.links)["links"][0]["bind"].value("pieces", json::array()).empty());
+}
