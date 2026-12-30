@@ -441,3 +441,23 @@ TEST_CASE("Bodies of a recorded split are never offered as whole parts of the fi
         CHECK((of.solid >= 0) == !equal);
     }
 }
+
+TEST_CASE("When a link has no part, those that only have its name are named", "[recut][links][cases][gone]")
+{
+    CaseProject p;
+    p.guids = { "gone" };
+    const std::string    what  = GENERATE(as<std::string> {}, "the shape of a recorded body", "pieces of another part", "nothing");
+    if (what == "the shape of a recorded body") {
+        p.another_known();
+        p.had_two_bodies();
+        p.whole('1');
+    } else if (what == "pieces of another part")
+        p.cut(p.whole('X'));
+    INFO(what);
+    const CR::MeshReader read  = [&p](const std::string &) { return std::optional<indexed_triangle_set>(p.fresh); };
+    const auto           plans = CR::plan_links(p.model, p.recipe, p.links(), { { "l_a", "/new/a.stl", "" } }, {}, read, p.aux);
+    CHECK(plans[0].result.status == LinkStatus::NotFound);
+    const std::string names = what == "nothing" ? "" : what == "pieces of another part" ? "a.stl_A, a.stl_B" : "a.stl";
+    CHECK(plans[0].result.message == "No part of this project is known to come from a.stl." +
+                                         (names.empty() ? "" : " Another part named a.stl was not updated, because nothing tells whether it is the same part: " + names + "."));
+}

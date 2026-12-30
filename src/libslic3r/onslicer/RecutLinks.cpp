@@ -1875,6 +1875,11 @@ static NameOnly first_question(const std::vector<LinkedVolume> &doubt, const Mod
 // What plan_link() found out about the parts, also when it ends early.
 namespace { struct Whose { bool found { false }; std::vector<LinkedVolume> own, doubt, others; std::vector<ModelVolume *> split; }; }
 
+static std::string left_untold(const std::string &mesh_file, const std::set<std::string> &names)
+{
+    return "Another part named " + mesh_file + " was not updated, because nothing tells whether it is the same part: " + boost::algorithm::join(names, ", ") + ".";
+}
+
 static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, const json &data, std::optional<LookedAt> &looked_at, const UpdateAnswers &answers, const std::string &auxiliaries, Doubt &doubt, Whose &whose)
 {
     LinkResult &r     = plan.result;
@@ -1948,6 +1953,11 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
         if (!gone.solids.empty() && !no_mesh)
             for (const std::string &line : left_lines(plan_refresh(model, recipe, std::vector<RefreshEntry> { std::move(gone) }, plan.options), recipe))
                 message += " " + line;
+        std::set<std::string> names;
+        for (const LinkedVolume &at : found.others)
+            names.insert(name_of(*model.objects[at.object]->volumes[at.volume]));
+        if (!names.empty())
+            message += " " + left_untold(mesh_file, names);
         return end(LinkStatus::NotFound, message);
     }
     if (const std::vector<LinkedVolume> doubt = in_doubt(found, model, recipe.journal, parts, links, *entry, auxiliaries, shapes, plan.mesh); !doubt.empty()) {
@@ -2177,7 +2187,7 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
     if (!other_shape.empty())
         r.warnings.push_back("Another part named " + mesh_file + " has a different shape and was not updated: " + boost::algorithm::join(other_shape, ", ") + ".");
     if (!not_told.empty())
-        r.warnings.push_back("Another part named " + mesh_file + " was not updated, because nothing tells whether it is the same part: " + boost::algorithm::join(not_told, ", ") + ".");
+        r.warnings.push_back(left_untold(mesh_file, not_told));
     if (plan.swaps.empty() && !plan.has_refresh)
         return end(LinkStatus::Unchanged, "The part is up to date.");
     if (plan.has_refresh)
