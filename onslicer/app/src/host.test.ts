@@ -1,5 +1,10 @@
+import { readFileSync } from "node:fs";
+import process from "node:process";
 import { describe, expect, it, vi } from "vitest";
-import { Host } from "./host";
+import { Host, STATUSES } from "./host";
+
+// The contract is in the repo of the program around the page: ci/test.sh, which runs there, names it.
+const contract = process.env.ONSLICER_PROTOCOL;
 
 function host(handlers = {}) {
   const sent: { v: number; id: string; type: string; payload: unknown }[] = [];
@@ -8,6 +13,14 @@ function host(handlers = {}) {
 }
 
 describe("Host", () => {
+  it.skipIf(!contract)("knows each status of the contract, and no other", () => {
+    const file = JSON.parse(readFileSync(String(contract), "utf8")) as {
+      host_to_page: { "host.applyResult": { statuses: string[] } };
+    };
+    const { statuses } = file.host_to_page["host.applyResult"];
+    expect([...statuses].sort()).toEqual([...STATUSES].sort());
+  });
+
   it("matches each answer to its message", async () => {
     const { h, sent } = host();
     const a = h.send("host.openProject", { path: "/a.3mf" });
@@ -61,6 +74,25 @@ describe("Host", () => {
     const add = h.apply("host.addParts", { projectPath: "/a.3mf", parts: [], oneObject: null });
     h.receive({ type: "host.result", id: "2", ok: false, error: "not open" });
     await expect(add).rejects.toBe("not open");
+  });
+
+  it("takes no status that it does not know for done", async () => {
+    const { h } = host();
+    const add = h.apply("host.addParts", { projectPath: "/a.3mf", parts: [], oneObject: null });
+    h.receive({ type: "host.result", id: "1", ok: true });
+    const results = [
+      { linkId: "l_1", ok: true, status: "half-done" },
+      { linkId: "l_2", ok: false, status: "of a later app" },
+      { linkId: "l_3", ok: true, status: "unchanged" },
+    ];
+    h.receive({ type: "host.applyResult", payload: { projectPath: "/a.3mf", results } });
+    await expect(add).resolves.toEqual({
+      results: [
+        { linkId: "l_1", ok: false, status: "failed", unclear: true },
+        { linkId: "l_2", ok: false, status: "failed" },
+        { linkId: "l_3", ok: true, status: "unchanged" },
+      ],
+    });
   });
 
   it("hands on what the user has to decide first", async () => {

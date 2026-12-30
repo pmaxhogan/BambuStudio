@@ -14,12 +14,15 @@ only prints its usage.
   reads a 64-digit hex token as the first line of stdin, prints `{"port": ...}`, ends when stdin ends; its page is
   `http://127.0.0.1:<port>/?embedded=1#token=<token>`). `--help` and `--version` exit 0, anything else exits 2
 - `npm run build:web` - typecheck + Vite build into `dist/` (Rust builds need `dist/` to exist)
+- `src/main.test.ts` runs the page itself in jsdom with a made-up engine. It has no layout: whether something moves or is in
+  view can only be measured in a browser
 - `npm test` / `npm run lint` / `npm run format:check` / `npm run check:ascii`
 - `cd src-tauri && cargo fmt|clippy|test` - on the Windows desktop use the rustup toolchain in
   `~/.cargo/bin`: the Chocolatey cargo on PATH has no rustfmt/clippy and mixing the two in one
   target dir needs a `cargo clean`. On the Mac the cargo on PATH is rustup's
 - `npx tauri build --debug --no-bundle` then `src-tauri/target/debug/onslicer` - the real app
-  with the built frontend; a debug build never updates itself
+  with the built frontend; a debug build never updates itself. `cargo test` puts another one in its place (for
+  `tests/pictures.rs`), which reads its page from `dist/` as that is at the time: build again before keeping a copy
 - `gh workflow run ci.yml --ref <branch>` - tests a pushed branch on Windows and macOS without
   releasing (clippy for Windows cannot run on a Mac: ring needs the Windows C headers)
 - Live end-to-end check: run the app with `ONSLICER_SELFTEST=1` (headless, prints one JSON
@@ -39,8 +42,8 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
 - `scripts/counting-engine.mjs serve --port 0` - the real engine on a made-up Onshape server that logs each request (see its
   head); takes the place of the engine like the stand-in, but needs a debug build
 - `ONSLICER_FAKE_ONSHAPE=http://127.0.0.1:<port>` - a debug build asks a made-up Onshape there instead, to count requests
-  (use `--data-dir` and a made-up session, never a real sign-in); `ONSLICER_MADE_UP=1` - never asks Onshape, reads only
-  the caches (what the stand-in sets)
+  (use `--data-dir` and a made-up session, never a real sign-in), with `ONSLICER_CHECK_SECS=1` one check a second;
+  `ONSLICER_MADE_UP=1` - never asks Onshape, reads only the caches (what the stand-in sets)
 - `ci/build-helper.sh`, `ci/test.sh` - for the CI of the program around the engine
 
 ## Layout
@@ -55,14 +58,15 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
   `commands.rs` Tauri commands, `selftest.rs`, `settings.rs`
 - For v2, in `src-tauri/src/`: `embedded.rs` arguments, start and state of the engine, `server.rs` its HTTP side (token,
   own origin only), `bridge.rs` command name -> command (a test keeps it equal to `api.ts` and `lib.rs`),
-  `receiver.rs` Onshape's menu item (port 47631) and pasted links, `configs.rs` configuration inputs and their encoding,
+  `receiver.rs` Onshape's menu item (port 47631) and pasted links, `configs.rs` configuration inputs and their encoding, `pictures.rs` when Onshape is asked for a picture,
   `names.rs` cleaning of every name from Onshape (a new field that holds one is read with it), `source.rs` / `pinned.rs` which part an export is of, and exports of one revision, `mesh.rs` STL fingerprint,
   `link.rs` the link data in a project, `library.rs` the projects and their states, `project.rs` making and changing
   them, `checks.rs` when to look for changes and what the page and the host are told of it, auto-save and "automatic"
   updates, `updates.rs` finding changed parts, `tool.rs` the program `onslicer-cli`, which alone writes `.3mf` files
 - For v2, in `src/`: `api.ts` is the only place that knows whether Tauri or HTTP is behind it, `engine.ts` HTTP,
   `host.ts` messages to the program around the page, `config.ts` the configuration form, `send.ts` / `projects.ts` /
-  `updates.ts` / `pick.ts` the pure halves of sending, the list, updating and picks
+  `updates.ts` / `pick.ts` the pure halves of sending, the list, updating and picks, `picture.ts` pictures of parts,
+  `memo.ts` pictures that were loaded, `line.ts` few requests at a time, the window in front first, `offer.ts` pictures that wait for a click with API keys, `notes.ts` warnings that stay, `press.ts` what waits while a mouse button is held
 - `.github/workflows/` - `ci.yml` (js, rust on Windows and macOS, coverage jobs on PRs and main), `build.yml`
   (release after green ci on main, Windows first, then macOS into the same release), Dependabot auto-merge
 
@@ -95,6 +99,8 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
 - Onshape's AWS WAF challenges the export endpoints (`/stl`, `/translations`) for any
   non-browser client without API keys. `waf.rs` passes the check in a hidden webview window
   (shown after 3 s or for a CAPTCHA) and sends its `aws-waf-token` cookie, memory only.
+- macOS: the engine must show no icon in the Dock and take no focus. Both are decided before the event loop starts (`at_start`
+  in `lib.rs`): in tauri's `setup` it is too late, the icon is there and the program in front has lost the focus.
 - macOS: start a slicer with `open -a <bundle>`, never the binary inside (a second copy each
   time). keyring needs its `apple-native` feature, or it silently keeps secrets in memory only.
   wry's `cookies_for_url` matches the exact host only. Bundles are ad-hoc signed, not notarized:
@@ -123,19 +129,18 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
   only for the project they were listed for (`Answers::project_state`). Without a user it is `Answers::careful`.
   A body of a split part may be another part now (`Unsure::replaced`): `--same-part` goes out only after the user said yes
   to that very question (`replaced_id`), never by itself.
-- A part can have the name of a linked one and another shape ("undecided" in `inspect`): the user says whether it is that part
-  (`Unsure::same_name`), and without a yes it stays as it is in this update. When the linked part is gone, each update asks.
-  While it is there, the next one asks again only until a slicer has saved the project: that gives the part a guid, and then
-  the tool leaves it and only a warning says so. Only closed projects: the program around the page does not ask. A list
-  `bind.not_this` in a link is passed on and read by nobody.
-- `--when-unsure skip` leaves only cuts and split parts alone, and holds for the whole call. A yes about a name is
+- Which parts belong to a link is what the tool says since its contract 7 (`onslicer/CLI.md` there). Beside a part that the link
+  knows, another one that only has its name is another part: it is left, and a warning names it. When the link knows none
+  ("undecided" in `inspect`), the user says whether it is that part (`Unsure::same_name`), and until then each update
+  asks. The tool takes no "no"; the program around an open project does, and writes it to `bind.not_this`. A part that is sent
+  again takes that list over from its old link (`project::take_over_binds`; for an open project that program does it).
+- Doubts that only the tool can put into words (`tool::SAID`) are shown in its own ones (`Unsure::said`), and so are codes that this
+  version does not know. A part that only has the shape of a piece ("cut-found-by-shape") is updated by no answer.
+- `--when-unsure skip` holds for the whole call and leaves all of a link that anything is in doubt about, also a part of it
+  that is not: never say that "the rest" of a file is updated. A yes about a name is
   kept with it, and no part of a link gets a new shape while its cut is left. A yes beside split parts that are left is not
   sent (`yesBesideSplit` in `updates.ts`): with that part, `project::target` no longer names the split ones, so nobody would
   be asked about them again. `leave` sends nothing of the link (`toSend`).
-- "Not now" for a part that only has the name (`Unsure::not_now`) is `--when-unsure skip` too, so it is offered only when the
-  linked part is there and nothing else in the whole update is in doubt, whatever calls it takes (`tool::say_what_can_wait`).
-  One choice for all such parts of a file (`yesBesideNotNow`): parts that share a mesh cannot get different answers. Where
-  the linked part is gone, the tool never asks again about a part with a guid that was skipped beside a yes.
 - `--when-moved` holds for the whole call of the tool, so an update with both answers takes two calls (`update_by_move`), each
   with a backup of its own. Without a user only the moved parts wait (`Answers::alone`). An open project takes one answer for
   all of them (`oneAnswer` in `updates.ts`).
@@ -168,7 +173,52 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
   (`project::revision_of`).
 - After an update that was refused or declined, the old mesh is put back beside the project: never advise "Reload from
   disk" there.
+- "left-in-part" from the host (`mayBeThere` in `updates.ts`): the parts went in only in part, and the project could not be put
+  back. Then their mesh files stay beside it. They also stay after `ok` with a status that is not in `STATUSES`, which never
+  counts as done (`unclear`, set in `host.ts`). After anything else that is not `ok` they are taken back.
+- What the host said is kept as a note before the engine is told of it (`finishOpen` in `main.ts`): that call can fail.
 - What the host can do is what it lists in `methods`; never call `host.reloadLinked` or `host.addParts` without that.
+- A picture stands beside a sentence, never instead of it: without a mesh, its place in a question stays empty and all else is
+  the same. All room for pictures is there when the question opens, so that no answer moves under the pointer. The
+  engine only hands over meshes it has (`get_kept_mesh`, `get_new_mesh`), never asking Onshape for one, and a question opens
+  before its pictures are drawn. They show the part in Onshape, not what an update will write, and the page says so.
+- A part with an update has its old and its new version beside each other in the list of projects, before anything is
+  updated (`besidePictures`): one side, scale and place for both, or they could not be compared. The colours say where
+  a part has material, so a mesh with a gap or a body inside out gets none, and a line says so (`marked`). A question
+  lays them over each other (`comparePicture`). Without both meshes the row is as without pictures; when drawing is too much
+  work, a line says so: of a mesh over the limit the engine sends only the head (`isTooLarge`).
+- Beside a warning about a cut in the note after an update (`Updated::cuts`, `shownParts`): the mesh that the project keeps
+  since then, by its revision, so a later update cannot put another part under the words. Only for a cut that is one flat
+  plane: the tool says the planes of all pieces together, and with two of them a picture could show a cut where none is, so a line says that there is none.
+  Not for a part that was only split: the tool lists it without a plane. Picture and line belong to the words that they came
+  with (`Shown::lines`): said again about a newer cut, those words go to the new note.
+  Beside a refusal (`Updated::refused_parts`) stands the part as the project has it by now (`solved`), and goes with the refusal.
+  What has no picture is tried again with the next list (`tryNotesAgain`), but a slow part only twice, and once more after a Refresh.
+- The pictures on the create page: first what is on this computer (`get_item_thumb` without `mayAsk`, or drawn from an
+  export of the same version, `get_part_mesh`), else one request per part, for rows in view only. With API keys only after a
+  click on a button that says how many calls it can cost (`offer.ts`). `cache/thumbs/parts` keeps the last 3 versions of each.
+- Every picture from Onshape goes through `pictures::kept_or_asked`: after a 402 none is asked for, in any mode, until
+  another call has succeeded or the sign-in is changed (`Onshape::used_up`, which the page gets with the call counts), and
+  after a 429 none for as long as Onshape wants (5 s to 1 h). The open create page goes on by itself after two pauses, then
+  only after a click. With keys they are asked for one after another. An instance in an assembly has the picture of its part only when the part
+  studio has no configurations (`Part::one_shape`): the id that Onshape gives for the one of a picture cannot be compared
+  with an instance's.
+- In the page, every picture from Onshape goes through one `Line` (`line.ts`, used in `api.ts`): a web view has six
+  connections to the engine, two are taken for good, and a click must not wait behind forty pictures. So at most
+  three at a time (two with keys, where more gain nothing), and one less for each other request that is out. With a sign-in
+  those that are out already are not called back: next to a slow request the first click can wait for one picture, and from
+  the second one on a connection is free. All requests of the page go through `invoke` there, which counts them. A window
+  that wants what another one waits for joins it (`Line.join`), so that what is in front comes first. What is on this
+  computer does not go through it.
+- An update by the tool leaves the slicer's picture of the project as it was. That it is old is only in the times inside the
+  file: the slicer writes `_rels/.rels` last, the tool never (`link::has_old_picture`).
+- Why a part was refused stays as a note only until an update of that project (by path: two can have one name) ends without
+  it. That advice says to delete pieces, and later the same names can be good ones.
+- What the page changes by itself (a list, an error line) goes through `press.whenReleased`: a button that is made again or
+  moved while it is pressed gets no click.
+- As long as nothing of any sign-in is stored (`neverSignedIn`), the documents view is a first page with one button, and
+  the settings do not open by themselves; a pick or a pasted link opens them and reads nothing. Half of a sign-in, or one
+  that ran out, is not "never". A debug build with `ONSLICER_FAKE_ONSHAPE` has no sign-in stored either: it shows the page.
 - The menu item's address can be opened by any web page: it only fills in the send screen, one at a time (the page ends
   it with `pick_closed`), and with API keys nothing is read from Onshape before a click. Never log its user or company
   id.
@@ -177,6 +227,8 @@ the_real_tool` - projects made, extended and updated by the real tool (`ONSLICER
 - The engine's token is taken out of the page's address at once and kept in `sessionStorage` for a reload.
 - `exports/<doc>/<tab>-<id>/`: before v2 there was no id. Exports from then stay where they are and are not written any more.
 - A library can be a shared folder: write there with `files::write`, read what gets copied with `files::read_real`.
+- A project file can be only in the cloud (iCloud Drive, OneDrive): reading a byte of it downloads it, for as long as that
+  takes. So what reads by itself, the list and its pictures, asks `files::is_only_in_cloud` first (`link::must_be_here`).
 - No settings or cache migration code: change the stored shape and move existing data by hand.
 - Secrets: never in `settings.json`; keyring service `com.pmaxhogan.onslicer`, long values
   chunked (see `auth.rs`).

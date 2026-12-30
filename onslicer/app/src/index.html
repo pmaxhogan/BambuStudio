@@ -12,8 +12,12 @@
         --border: #333845;
         --text: #e8eaf0;
         --muted: #9aa1b0;
-        --accent: #00ae42;
-        --accent-2: #00c94d;
+        /* What can be clicked or is chosen. Lines and text are lighter than what
+           white text stands on. */
+        --accent: #598cf1;
+        --accent-fill: #2f6fed;
+        --accent-over: #2a64d5;
+        --accent-down: #2659be;
       }
       * {
         box-sizing: border-box;
@@ -69,13 +73,16 @@
         border-color: var(--muted);
       }
       button.primary {
-        background: var(--accent);
-        border-color: var(--accent);
+        background: var(--accent-fill);
+        border-color: var(--accent-fill);
         color: #fff;
         font-weight: 600;
       }
       button.primary:hover {
-        background: var(--accent-2);
+        background: var(--accent-over);
+      }
+      button.primary:active {
+        background: var(--accent-down);
       }
       button:disabled {
         opacity: 0.5;
@@ -115,15 +122,15 @@
         transition: transform 0.12s;
       }
       #autosave input:checked {
-        background: var(--accent);
-        border-color: var(--accent);
+        background: var(--accent-fill);
+        border-color: var(--accent-fill);
       }
       #autosave input:checked::after {
         background: #fff;
         transform: translateX(13px);
       }
       #autosave input:focus-visible {
-        outline: 2px solid var(--accent-2);
+        outline: 2px solid var(--accent);
         outline-offset: 2px;
       }
       #autosave:has(input:checked) {
@@ -278,9 +285,14 @@
         font-weight: 600;
       }
       .project .date,
+      .project .folder,
       .project .hint {
         color: var(--muted);
         font-size: 12.5px;
+      }
+      .project .folder {
+        overflow-wrap: anywhere;
+        user-select: text;
       }
       .project .error {
         color: #e74c3c;
@@ -317,7 +329,7 @@
         color: #e74c3c;
         font-size: 13px;
       }
-      #notes div {
+      #notes > div {
         display: flex;
         gap: 16px;
         align-items: flex-start;
@@ -326,6 +338,28 @@
         border-bottom: 1px solid var(--border);
         font-size: 13px;
         white-space: pre-line;
+      }
+      /* Two rows; the list below has the buttons. */
+      #notes .shown {
+        max-height: 250px;
+        overflow-y: auto;
+      }
+      #notes .shown div {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px;
+        margin-top: 8px;
+        color: var(--muted);
+        font-size: 12.5px;
+      }
+      #notes figure {
+        width: 160px;
+        margin: 0;
+        text-align: center;
+      }
+      #notes .shown span {
+        flex: 1 0 130px;
       }
       #project-problems {
         margin-bottom: 12px;
@@ -338,7 +372,13 @@
       }
       /* The buttons stay in view; only the list scrolls. */
       #question .dlg-body {
-        max-height: 76vh;
+        max-height: 84vh;
+      }
+      /* Room for three choices with pictures beside each other, or for both sides of a part
+         beside the answers. */
+      #question:has(.choice label canvas),
+      #question:has(label):has(.choice > canvas) {
+        width: min(860px, 94vw);
       }
       #question-parts {
         min-height: 120px;
@@ -363,6 +403,105 @@
         margin: 6px 0;
         color: var(--text);
         cursor: pointer;
+      }
+      /* Its place is kept from the start, so that the list does not move. */
+      .links .change {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-basis: 100%;
+        height: 116px;
+        margin: 4px 0 8px;
+        color: var(--muted);
+        font-size: 12.5px;
+      }
+      .links .change.unpictured {
+        height: auto;
+      }
+      /* In a narrow window all get smaller, so that old and new stay in one scale. */
+      .links .change figure {
+        flex: 0 1 160px;
+        min-width: 0;
+        margin: 0;
+        text-align: center;
+      }
+      .links .change span {
+        flex: 1 0 130px;
+      }
+      .links .change canvas,
+      #notes canvas {
+        display: block;
+        box-sizing: border-box;
+        width: 100%;
+        background: var(--panel-2);
+        border: 1px solid var(--border);
+        border-radius: 7px;
+      }
+      #question-parts dl {
+        margin: 0 0 12px;
+      }
+      /* Two choices beside each other, each with its picture. */
+      #question-parts .pictured {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+        gap: 4px 12px;
+      }
+      #question-parts .pictured > :not(.choice) {
+        grid-column: 1 / -1;
+      }
+      /* Answers without pictures of their own stand beside the one of the part. */
+      #question-parts .pictured:has(label):not(:has(label canvas)) {
+        grid-template-columns: 240px 240px 1fr;
+        grid-auto-flow: dense;
+      }
+      #question-parts .pictured:has(label):not(:has(label canvas)) > .choice {
+        grid-column: 3;
+      }
+      #question-parts .pictured:has(label):not(:has(label canvas)) > .choice:has(> canvas) {
+        grid-column: 1;
+        grid-row: span 3;
+      }
+      #question-parts .pictured > .choice:has(> canvas) + .choice:has(> canvas) {
+        grid-column: 2 !important;
+      }
+      @media (max-width: 760px) {
+        #question-parts .pictured:has(label):not(:has(label canvas)) {
+          grid-template-columns: 200px 1fr;
+        }
+        #question-parts .pictured:has(label):not(:has(label canvas)) > .choice {
+          grid-column: 2;
+        }
+        #question-parts .pictured > .choice:has(> canvas) + .choice:has(> canvas) {
+          grid-column: 1 !important;
+        }
+      }
+      /* To be seen without scrolling, the places come before what is said of them, but not
+         before a caution. */
+      #question-parts .pictured:has(label canvas) > .line {
+        order: 1;
+      }
+      #question-parts .pictured label {
+        flex-wrap: wrap;
+      }
+      #question-parts .pictured label span {
+        flex: 1;
+      }
+      #question-parts canvas {
+        flex: none;
+        width: 100%;
+        background: var(--panel-2);
+        border: 1px solid var(--border);
+        border-radius: 7px;
+      }
+      #question-parts .unpictured .legend {
+        visibility: hidden;
+      }
+      #question-pictures {
+        color: var(--muted);
+        font-size: 13px;
+      }
+      #question-parts input:checked ~ canvas {
+        border-color: var(--accent);
       }
       #question-parts input {
         flex: none;
@@ -394,7 +533,7 @@
         padding: 0;
         border: 0;
         background: none;
-        color: var(--accent-2);
+        color: var(--accent);
         font-size: 12px;
         text-decoration: underline;
       }
@@ -496,6 +635,8 @@
       #dlg .dlg-body {
         max-height: 76vh;
         padding-top: 16px;
+        /* Room for the line about missing pictures. */
+        padding-bottom: 54px;
       }
       .dgrid {
         display: grid;
@@ -639,7 +780,7 @@
         white-space: nowrap;
       }
       .card .configure.on {
-        color: var(--accent-2);
+        color: var(--accent);
       }
       .config {
         grid-column: 1 / -1;
@@ -712,7 +853,13 @@
         flex-direction: column;
         gap: 12px;
       }
+      /* Room for the list and, below it, the buttons. */
+      #send .dlg-body {
+        max-height: 84vh;
+      }
+      /* Shrinks in a low window, so that the buttons stay in view. */
       #send-parts {
+        min-height: 52px;
         max-height: 34vh;
         overflow-y: auto;
         border: 1px solid var(--border);
@@ -730,9 +877,70 @@
         color: var(--text);
         overflow-wrap: anywhere;
       }
+      #send-parts .noimg,
+      #send-parts img {
+        flex: none;
+        width: 60px;
+        height: 34px;
+        object-fit: contain;
+        border-radius: 5px;
+        background: var(--panel-2);
+      }
       #send-all-row input,
       #send-parts input {
         width: auto;
+      }
+      .send-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+      .send-top:not(.pictured):not(:has(> :not([hidden]))) {
+        display: none;
+      }
+      .send-top.pictured {
+        min-height: 36px;
+      }
+      #send-pictures {
+        margin-left: auto;
+      }
+      /* Keeps its room: else the list below grows without it, and has another row in view, for
+         which it comes back, and so on. */
+      #send-pictures[hidden] {
+        display: block !important;
+        visibility: hidden;
+      }
+      /* In its place, as high as it is: the list below must not move under the pointer. */
+      #send-pictures-note {
+        margin-left: auto;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: var(--muted);
+        font-size: 13px;
+      }
+      #send-pictures:has(+ #send-pictures-note:not([hidden])) {
+        display: none !important;
+      }
+      /* At the lower edge, over what is there: it comes and goes, and nothing moves. */
+      .no-pictures {
+        position: sticky;
+        bottom: 0;
+        padding: 8px 22px;
+        border-top: 1px solid var(--border);
+        background: var(--panel);
+        color: var(--muted);
+        font-size: 13px;
+      }
+      #dlg .no-pictures {
+        position: absolute;
+        left: 0;
+        right: 0;
+      }
+      /* Only documents have pictures from Onshape, projects do not. */
+      #grid[hidden] + .no-pictures {
+        display: none;
       }
       .send-actions {
         display: flex;
@@ -851,8 +1059,9 @@
       }
       #toast {
         position: fixed;
-        bottom: 22px;
-        left: 50%;
+        inset: auto auto 22px 50%;
+        margin: 0;
+        color: var(--text);
         transform: translateX(-50%);
         background: var(--panel-2);
         border: 1px solid var(--border);
@@ -884,6 +1093,38 @@
         to {
           transform: rotate(360deg);
         }
+      }
+      #welcome:not([hidden]) {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 22px;
+        max-width: 1000px;
+        margin: 0 auto;
+        padding: 32px 22px;
+        text-align: center;
+      }
+      #welcome h2 {
+        margin: 0;
+        font-size: 20px;
+      }
+      #welcome .steps {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 18px;
+        width: 100%;
+      }
+      #welcome figure {
+        margin: 0;
+      }
+      #welcome canvas {
+        display: block;
+        box-sizing: border-box;
+        width: 100%;
+        margin-bottom: 10px;
+        background: var(--panel-2);
+        border: 1px solid var(--border);
+        border-radius: 10px;
       }
       #empty {
         color: var(--muted);
@@ -964,7 +1205,29 @@
       </div>
     </div>
 
+    <!-- As long as nobody has signed in. The lines say all that the pictures show. -->
+    <section id="welcome" hidden>
+      <h2>From Onshape to the plate, and kept up to date</h2>
+      <div class="steps">
+        <figure>
+          <canvas width="400" height="260" aria-hidden="true"></canvas>
+          <figcaption>Choose a part from your Onshape documents.</figcaption>
+        </figure>
+        <figure>
+          <canvas width="400" height="260" aria-hidden="true"></canvas>
+          <figcaption>Put it into a project, and arrange the plate as you like.</figcaption>
+        </figure>
+        <figure>
+          <canvas width="400" height="260" aria-hidden="true"></canvas>
+          <figcaption>
+            When the part changes in Onshape, update the project instead of starting again.
+          </figcaption>
+        </figure>
+      </div>
+      <button class="primary">Sign in to Onshape</button>
+    </section>
     <div id="grid"></div>
+    <div class="no-pictures hint" hidden></div>
     <div id="projects" hidden>
       <div id="doc-filter" hidden>
         <span></span>
@@ -974,7 +1237,7 @@
       <div id="project-list"></div>
       <div id="no-projects" hidden></div>
     </div>
-    <div id="empty" hidden>No documents. Hit &#x27F3; Refresh to fetch from Onshape.</div>
+    <div id="empty" hidden></div>
 
     <dialog id="dlg">
       <div class="dlg-head">
@@ -997,6 +1260,7 @@
         <button id="dlg-close">&#x2715;</button>
       </div>
       <div class="dlg-body" id="dlg-body"></div>
+      <div class="no-pictures hint" hidden></div>
     </dialog>
 
     <dialog id="send" class="form">
@@ -1005,7 +1269,11 @@
         <button id="send-close" aria-label="Close">&#x2715;</button>
       </div>
       <form class="dlg-body" id="send-form">
-        <label id="send-all-row"><input id="send-all" type="checkbox" /> All parts</label>
+        <div class="send-top">
+          <label id="send-all-row"><input id="send-all" type="checkbox" /> All parts</label>
+          <button id="send-pictures" type="button" hidden></button>
+          <span id="send-pictures-note" hidden></span>
+        </div>
         <div id="send-parts"></div>
         <label>
           Project
@@ -1058,6 +1326,7 @@
       <div class="dlg-body">
         <div id="question-text"></div>
         <div id="question-parts"></div>
+        <div id="question-pictures" class="hint" hidden></div>
         <div id="question-problem" class="error" role="alert" hidden></div>
         <div class="send-actions">
           <button id="question-0" class="primary"></button>
@@ -1193,6 +1462,17 @@
             <option value="oneObject">One object with several parts</option>
           </select>
         </label>
+        <label
+          >Pictures on the create page
+          <select id="set-send-pictures">
+            <option value="on">On</option>
+            <option value="off">Off</option>
+          </select>
+        </label>
+        <div class="hint">
+          Each picture is read from Onshape once. With API keys, only after a click on "Show
+          pictures".
+        </div>
         <div id="projects-error" class="error" hidden></div>
 
         <h3>Tracked exports</h3>
@@ -1209,7 +1489,7 @@
       </div>
     </dialog>
 
-    <div id="toast"></div>
+    <div id="toast" popover="manual"></div>
     <script type="module" src="./main.ts"></script>
   </body>
 </html>

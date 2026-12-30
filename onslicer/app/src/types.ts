@@ -152,6 +152,10 @@ export interface CallStats {
   since: string | null;
   keys: KeyUsage;
   requests: RequestLog;
+  // Why Onshape refuses every request (402), as long as it does.
+  usedUp: string | null;
+  // For how long it wants no more requests (429).
+  pausedSecs: number | null;
 }
 
 // Requests to Onshape by UTC hour ("2026-12-24T17"): all, and those that looked
@@ -216,6 +220,8 @@ export interface LinkView {
   // Parts that stayed old when the rest was updated.
   left: { name: string }[];
   state: LinkState;
+  // The revision that the project has, or the open one when that is ahead of its file.
+  sig?: string | null;
   // The newest state known of the source, to tell one update from the next.
   newest: string | null;
 }
@@ -232,6 +238,8 @@ export interface ProjectView {
   error: string | null;
   // Made or opened on this computer; the others wait for that (library.rs).
   known: boolean;
+  // It was updated after the slicer made its picture.
+  pictureOld: boolean;
 }
 
 // invoke("list_projects")
@@ -306,6 +314,13 @@ export interface MovedPart {
   follow: string;
 }
 
+// All points p with normal * p = offset, in mm where the part has it in Onshape.
+// The normal points out of the piece.
+export interface Plane {
+  normal: [number, number, number];
+  offset: number;
+}
+
 // A cut part that changed a lot. Sizes in mm; `stayed` 0 to 1.
 export interface UnsurePart {
   link: string;
@@ -313,7 +328,7 @@ export interface UnsurePart {
   // First of all it has to be said where the old cut was: one of `readings`.
   // Only for closed projects; the program around the page does not send these.
   unclear: boolean;
-  readings: { n: number; text: string; likely: boolean; pieces: string[] }[];
+  readings: { n: number; text: string; likely: boolean; pieces: string[]; planes?: Plane[] }[];
   // Why there are none.
   stuck: string | null;
   // Or whether these are the same parts after a large change. Also only for
@@ -330,8 +345,10 @@ export interface UnsurePart {
     sizeLinked: number[];
     bound: boolean;
   }[];
-  // All of `sameName` can wait while the rest is updated.
-  notNow?: boolean;
+  // All that is in doubt, in the tool's codes, and what it says about those that
+  // nothing else here describes. Only for closed projects.
+  reasons?: string[];
+  said?: string[];
   // How many of the projects from before an update are kept.
   backups?: number | null;
   sizeBefore: number[];
@@ -403,6 +420,15 @@ export interface CheckStatus {
 }
 
 // invoke("update_project")
+// A part to draw beside what is said about it, in the revision `sig` of its mesh.
+export interface PartShown {
+  link: string;
+  sig: string;
+  plane: Plane | null;
+  // Those of the warnings that are about this cut.
+  lines: string[];
+}
+
 export interface ProjectUpdate {
   updated: number;
   // Left as they were, as the user answered.
@@ -410,6 +436,12 @@ export interface ProjectUpdate {
   outcome: Outcome;
   // Also of what was written before a question.
   warnings: string[];
+  // Why parts were not updated. After a question it is said again.
+  refused: string[];
+  // Those parts, as the project has them.
+  refusedParts?: PartShown[];
+  // Where the cuts are that `warnings` are about; null when that cannot be shown.
+  cuts?: PartShown[];
   // Which parts are new and which are not, when it was stopped halfway.
   lastStep?: string | null;
   problems: string[];

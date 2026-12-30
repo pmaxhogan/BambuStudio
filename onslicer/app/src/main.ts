@@ -2,22 +2,50 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { check } from "@tauri-apps/plugin-updater";
 import * as api from "./api";
 import { configFormHtml, picksFrom } from "./config";
+import { NOT_RUNNING } from "./engine";
 import { Host, type ApplyResult } from "./host";
+import { Line, type Place } from "./line";
+import { firstOf, noPictures, Offer } from "./offer";
 import { ifFree, isLink, pickTarget, readsAtOnce } from "./pick";
 import { problem, sendRows, sendTargets, sentText, type SendRow } from "./send";
+import {
+  addNote,
+  label,
+  type Note,
+  partName,
+  readNotes,
+  refusals,
+  type Shown,
+  solved,
+  unsaid,
+  writeNotes,
+} from "./notes";
+import {
+  besidePictures,
+  comparePicture,
+  type Comparison,
+  cutPictures,
+  firstPictures,
+  isTooLarge,
+  readStl,
+  TooSlow,
+} from "./picture";
+import { Press } from "./press";
 import { emptyText, filterProjects, projectHtml, updatable, usesDocument } from "./projects";
 import {
   addAnswers,
-  addNote,
   appliedText,
-  linkWarnings,
-  type Note,
-  readNotes,
-  refusals,
-  writeNotes,
+  mayBeThere,
+  toKeep,
   closedText,
+  CUT_LEGEND,
+  REFUSED_LEGEND,
+  notPictured,
+  besideLegend,
+  compareLegend,
   nextAnswers,
   notKept,
+  partHtml,
   toSend,
   skippedYes,
   type Picked,
@@ -38,12 +66,14 @@ import type {
   DocsResult,
   Element,
   Part,
+  PartShown,
   Pending,
   Pick,
   Picks,
   LibraryView,
   ProjectSettings,
   ProjectTool,
+  ProjectUpdate,
   ProjectView,
   Refresh,
   ReloadLinked,
@@ -66,6 +96,7 @@ import {
   fmtWhen,
   keyUsageSummary,
   listWord,
+  neverSignedIn,
   parseCallLimit,
   plural,
   refreshSummary,
@@ -213,6 +244,7 @@ async function showPicked(pick: Pick): Promise<boolean> {
     async () => authSettings ?? (await api.getAuthSettings().catch(() => null)),
   );
   if (auth === undefined) return notOpened();
+  if (asksToSignIn(auth)) return false;
   if (!readsAtOnce(auth) && !(await confirmPicked(pick))) return true;
   const opened = await openPick(pick);
   // Then the send screen comes later, from the same dialog, or not at all.
@@ -249,6 +281,7 @@ async function confirmPicked(pick: Pick): Promise<boolean> {
 }
 
 async function openLink(text: string): Promise<void> {
+  if (asksToSignIn(authSettings)) return;
   try {
     await openPick(await api.readLink(text));
   } catch (e) {
@@ -326,6 +359,7 @@ interface Sending {
 }
 
 let sending: Sending | null = null;
+let sendView: IntersectionObserver | null = null;
 let projectTool: ProjectTool | null = null;
 
 const OTHER_FILE = "";
@@ -372,11 +406,17 @@ async function openSend(entry: Entry, part: Part | null): Promise<boolean> {
   const gen = dlgGen;
   // The whole list, so that a single part can still become more.
   if (!entry.parts && !(await loadParts(entry))) {
-    if (gen === dlgGen) toast("Cannot list the parts of this tab", true, 6000);
+    const why = entry.unlisted ? `: ${entry.unlisted}` : "";
+    if (gen === dlgGen) toast(`Cannot list the parts of this tab${why}`, true, 6000);
     return false;
   }
+  let pictures: boolean;
   try {
-    [projectTool] = await Promise.all([api.getProjectTool(), loadProjects()]);
+    [projectTool, pictures] = await Promise.all([
+      api.getProjectTool(),
+      api.getSendPictures().catch(() => false),
+      loadProjects(),
+    ]);
   } catch (e) {
     toast(errMsg(e), true, 6000);
     return false;
@@ -391,18 +431,27 @@ async function openSend(entry: Entry, part: Part | null): Promise<boolean> {
   const label = sending.configuration?.label;
   $("#send-title").textContent = `Send ${entry.el.name}${label ? ` (${label})` : ""} to a project`;
   $("#send-all-row").hidden = rows.length < 2;
+  const pictured = pictures && rows.some(({ parts: [p] }) => p.thumbHref || p.source);
   $("#send-parts").innerHTML = rows
     .map((r, i) => {
       const on = !part || r.parts.some((p) => p.partId === part.partId);
       const count = r.parts.length > 1 ? `${r.parts.length}x ` : "";
       const note = r.note ? ` <span class="hint">${esc(r.note)}</span>` : "";
-      return `<label><input type="checkbox" value="${i}"${on ? " checked" : ""} /><span>${esc(count + r.name)}${note}</span></label>`;
+      return `<label><input type="checkbox" value="${i}"${on ? " checked" : ""} />${pictured ? '<span class="noimg"></span>' : ""}<span>${esc(count + r.name)}${note}</span></label>`;
     })
     .join("");
+  sendView?.disconnect();
+  $("#send-pictures").hidden = true;
+  $("#send-pictures-note").hidden = true;
+  $("#send .send-top").classList.toggle("pictured", pictured);
+  if (pictured) showSendPictures(sending);
+  updateMeta().catch(() => {});
   fillSendTargets(doc);
   sendError(projectTool.missing);
   updateSendForm();
   $<HTMLDialogElement>("#send").showModal();
+  // It would stay where the list before it was left.
+  $("#send-parts").scrollTop = 0;
   return true;
 }
 
@@ -460,9 +509,8 @@ async function chosenTemplate(): Promise<string> {
   return select.value;
 }
 
-// The host answered for some links, or for none at all: files of the ones it
-// did not take go away again. Null: a question was left open, and nothing
-// changed.
+// What the host says became of each link. Null: a question was left open, and nothing
+// changed. Then, and when there is no answer, all files go away again.
 async function applyToOpen(
   type: "host.addParts" | "host.reloadLinked",
   payload: AddParts | ReloadLinked,
@@ -487,12 +535,25 @@ async function applyToOpen(
       }
       answers = { ...answers, ...toSend(answer) };
     }
-    const of = (ok: boolean) => results.filter((r) => r.ok === ok).map((r) => r.linkId);
-    await api.finishStaged(path, of(true), of(false));
     return results;
   } catch (e) {
     await api.finishStaged(path, [], ids);
     throw e;
+  }
+}
+
+// The files of links that the host did not take go away again, but not of those that may
+// be in the project. What it said is shown in any case, so an error is only one more line.
+async function finishOpen(path: string, results: ApplyResult[]): Promise<string[]> {
+  const of = (there: boolean) =>
+    results.filter((r) => mayBeThere(r) === there).map((r) => r.linkId);
+  const tell = () => api.finishStaged(path, of(true), of(false));
+  try {
+    // The same again does no harm: what the engine has done is off its list.
+    await tell().catch((e: unknown) => (e === NOT_RUNNING ? tell() : Promise.reject(e)));
+    return [];
+  } catch (e) {
+    return [errMsg(e)];
   }
 }
 
@@ -504,14 +565,19 @@ async function addToOpen(sent: Sent, staged: AddParts): Promise<void> {
     staged.parts.map((p) => [String(p.link.id), fileName(p.file).replace(/\.stl$/i, "")]),
   );
   const to = fileName(staged.projectPath).replace(/\.3mf$/i, "");
-  const results = (await applyToOpen("host.addParts", staged, [...names.keys()], to)) ?? [];
-  keepWarnings(to, linkWarnings(results, names));
+  const answer = await applyToOpen("host.addParts", staged, [...names.keys()], to);
+  const results = answer ?? [];
+  const lines = toKeep(results, names, "added");
+  // Before anything else that can fail.
+  keepWarnings({ path: staged.projectPath, project: to, lines });
+  const problems = answer ? await finishOpen(staged.projectPath, answer) : [];
   const { text, bad } = appliedText(results, names, "added");
   const rest = [
     ...sent.present.map((p) => `${p}: already there. ${SAVE_IF_DELETED}`),
     ...sent.failed.map((f) => `Not exported: ${f}`),
+    ...problems,
   ];
-  toast([text, ...rest].join("\n"), bad || sent.failed.length > 0, 8000);
+  toast([text, ...rest].join("\n"), bad || sent.failed.length + problems.length > 0, 8000);
 }
 
 const openProject = (path: string): Promise<void> =>
@@ -558,7 +624,8 @@ async function send(thenOpen: boolean): Promise<void> {
       return;
     }
     const name = fileName(sent.path).replace(/\.3mf$/i, "");
-    if (sent.outcome.kind === "done") keepWarnings(name, sent.outcome.warnings);
+    if (sent.outcome.kind === "done")
+      keepWarnings({ path: sent.path, project: name, lines: sent.outcome.warnings });
     const text = sentText(sent, name);
     toast(text, sent.failed.length > 0, text.includes("\n") ? 12000 : 5000);
     await loadProjects();
@@ -593,39 +660,66 @@ $("#send-pick").onclick = () =>
     .catch((e: unknown) => sendError(errMsg(e)));
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
-function toast(msg: string, isErr = false, ms = 3500): void {
+// `toRead`: the part of it that stands nowhere else, for which it stays longer.
+function toast(msg: string, isErr = false, ms = 3500, toRead = msg): void {
   const t = $("#toast");
   t.textContent = msg;
   t.className = "show" + (isErr ? " err" : "");
+  // Above an open window, too: what is shown last is on top.
+  if ("showPopover" in t) {
+    if (t.matches(":popover-open")) t.hidePopover();
+    t.showPopover();
+  }
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (t.className = ""), noticeTime(msg, ms));
+  toastTimer = setTimeout(() => (t.className = ""), noticeTime(toRead, ms));
+}
+
+// Behind all windows, and not drawn again when they are closed.
+const START_PAGE: Place = { front: 0, isOpen: () => true };
+
+// Whether the documents were asked for, or cannot be yet. Before, nothing is said about them.
+let answered = false;
+let signInUnread = false;
+
+function showEmpty(): void {
+  const line = $("#empty");
+  line.textContent = signInUnread
+    ? "The saved sign-in could not be read, so your documents are not shown. " +
+      "Hit \u27F3 Refresh to try again, or sign in again in Settings."
+    : "No documents. Hit \u27F3 Refresh to fetch from Onshape.";
+  const hasSome = $("#grid").childElementCount > 0;
+  line.hidden = view !== "docs" || hasSome || !answered || isFirst();
 }
 
 function render(): void {
   const shown = filterDocs(docs, $<HTMLInputElement>("#search").value);
   const grid = $("#grid");
   grid.innerHTML = "";
-  $("#empty").hidden = shown.length > 0;
   for (const d of shown) {
     const card = document.createElement("div");
     card.className = "card";
     card.innerHTML = `
       <div class="noimg">\u2026</div>
       <div class="info"><div class="name">${esc(d.name)}</div><div class="date">${fmtDate(d.modifiedAt)}</div></div>`;
-    fillThumb(card, () => api.getThumb(d));
+    fillThumb(card, () => api.getThumb(d, START_PAGE));
     card.onclick = () => void openDoc(d);
     const btn = projectsButton(d);
     if (btn) card.querySelector(".info")?.appendChild(btn);
     grid.appendChild(card);
   }
+  showEmpty();
 }
 
 // Swaps the card's `.noimg` placeholder for the loaded image, or says there
 // is none.
-function fillThumb(card: HTMLElement, load: () => Promise<string | null>): void {
+function fillThumb(
+  card: HTMLElement,
+  load: () => Promise<string | null>,
+  none = "no preview",
+): void {
   const placeholder = card.querySelector<HTMLElement>(".noimg");
   if (!placeholder) return;
-  const noPreview = () => (placeholder.textContent = "no preview");
+  const noPreview = () => (placeholder.textContent = none);
   load()
     .then((url) => {
       if (!url) return noPreview();
@@ -634,10 +728,22 @@ function fillThumb(card: HTMLElement, load: () => Promise<string | null>): void 
       img.alt = "";
       placeholder.replaceWith(img);
     })
-    .catch(noPreview);
+    .catch(() => {
+      noPreview();
+      metaSoon();
+    });
 }
 
 let docsMeta = "";
+let metaTimer: ReturnType<typeof setTimeout> | undefined;
+// Many pictures can fail together.
+function metaSoon(): void {
+  clearTimeout(metaTimer);
+  metaTimer = setTimeout(() => void updateMeta().catch(() => {}), 200);
+}
+
+// The line about a pause must not outlast it.
+let pauseTimer: ReturnType<typeof setTimeout> | undefined;
 
 async function updateMeta(): Promise<void> {
   const c = await api.getCallStats();
@@ -647,6 +753,18 @@ async function updateMeta(): Promise<void> {
   meta.title =
     `${c.total} API calls counted by onslicer${since}. ` +
     "Authoritative count: cad.onshape.com/user/developer";
+  clearTimeout(pauseTimer);
+  if (c.pausedSecs)
+    pauseTimer = setTimeout(() => void updateMeta().catch(() => {}), 1000 * c.pausedSecs + 100);
+  // Once for all pictures of a page, for as long as Onshape is asked for none. It covers
+  // what is at the lower edge.
+  press.whenReleased("no pictures", () => {
+    const refusal = noPictures(c);
+    for (const line of document.querySelectorAll<HTMLElement>(".no-pictures")) {
+      line.hidden = !refusal;
+      setText(line, refusal?.text ?? "");
+    }
+  });
 }
 
 function showDocs(data: DocsResult): void {
@@ -657,14 +775,16 @@ function showDocs(data: DocsResult): void {
   if (open) currentDoc = docs.find((d) => d.id === open.id) ?? open;
   const v = appVersion ? `v${appVersion} \u00b7 ` : "";
   docsMeta = `${v}${plural(docs.length, "doc")} \u00b7 ${data.fromCache ? "cached" : "fresh"} ${fmtWhen(data.fetchedAt)}`;
-  renderView();
+  press.whenReleased("list", renderView);
 }
 
 async function refreshProjects(): Promise<void> {
   const btn = $<HTMLButtonElement>("#refresh");
   btn.disabled = true;
   try {
-    showLibrary(await api.checkProjects());
+    const checked = await api.checkProjects();
+    tryGivenUpAgain();
+    showLibrary(checked);
     const count = updateKeys(library?.projects ?? []).length;
     // Those go in now, and that is said when it is done.
     if (count && projectSettings?.updates === "automatic") return;
@@ -682,10 +802,13 @@ async function loadDocs(refresh: Refresh = "none"): Promise<void> {
   btn.disabled = true;
   try {
     const data = await api.getDocs(refresh);
+    [answered, signInUnread] = [true, false];
     showDocs(data);
     if (refresh !== "none") toast(refreshSummary(data.changed, data.newCalls));
   } catch (e) {
     toast("Failed to load documents: " + errMsg(e), true, 6000);
+    answered = true;
+    showEmpty();
   } finally {
     btn.disabled = false;
     updateMeta().catch(() => {});
@@ -732,7 +855,6 @@ function showView(next: "docs" | "projects"): void {
   $("#view-docs").classList.toggle("on", !projects);
   $("#view-projects").classList.toggle("on", projects);
   $("#grid").hidden = projects;
-  showNote();
   $("#projects").hidden = !projects;
   $<HTMLInputElement>("#search").placeholder = projects
     ? "Search projects and sources..."
@@ -743,9 +865,38 @@ function showView(next: "docs" | "projects"): void {
   api.lookAtProjects().catch(() => {});
 }
 
+// Nobody has signed in here yet, so there is nothing to show of Onshape.
+const isFirst = (): boolean =>
+  view === "docs" && !docs.length && authSettings !== null && neverSignedIn(authSettings);
+
+function showWelcome(): void {
+  const box = $("#welcome");
+  const wasHidden = box.hidden;
+  box.hidden = !isFirst();
+  showNote();
+  showEmpty();
+  if (box.hidden || !wasHidden) return;
+  const canvases = [...box.querySelectorAll("canvas")];
+  try {
+    const { width, height } = canvases[0] ?? { width: 0, height: 0 };
+    firstPictures(width, height)?.forEach((p, i) => putPicture(canvases[i], p));
+  } catch {
+    // The lines below them say the same.
+    canvases.forEach((c) => c.remove());
+  }
+}
+
+// True when it asked for a sign-in, as nothing can be read from Onshape without one.
+function asksToSignIn(auth: AuthSettings | null): boolean {
+  if (!auth || !neverSignedIn(auth)) return false;
+  toast("Sign in to Onshape first, then try again.", true, 8000);
+  void openSettings();
+  return true;
+}
+
 function renderView(): void {
+  showWelcome();
   if (view === "docs") return render();
-  $("#empty").hidden = true;
   renderProjects();
 }
 
@@ -765,7 +916,19 @@ function showLibrary(next: LibraryView): void {
   badge.hidden = count === 0;
   badge.textContent = String(count);
   badge.title = `${plural(count, "project")} with updates`;
-  renderView();
+  press.whenReleased("list", renderView);
+  showInProjects();
+  const left = solved(notes, library.projects);
+  if (left !== notes) showNotes(left);
+  tryNotesAgain();
+}
+
+// In the window of a document: how many projects were made from it.
+function showInProjects(): void {
+  const using = currentDoc ? projectsUsing(currentDoc) : 0;
+  const button = $("#dlg-projects");
+  setText(button, `In ${plural(using, "project")}`);
+  button.hidden = using === 0;
 }
 
 // ---------- updating projects ----------
@@ -789,24 +952,114 @@ let notes: Note[] = [];
 function showNotes(next: Note[]): void {
   notes = next;
   writeNotes(sessionStorage, notes);
+  press.whenReleased("notes", drawNotes);
+}
+
+function drawNotes(): void {
   const box = $("#notes");
   box.hidden = !notes.length;
   box.replaceChildren(
     ...notes.map((note) => {
       const row = document.createElement("div");
+      const said = document.createElement("div");
       const text = document.createElement("span");
-      text.textContent = [`${note.project}:`, ...note.lines].join("\n");
+      text.textContent = [`${note.project}:`, ...note.lines, ...(note.refused ?? [])].join("\n");
+      said.append(text);
+      const shown = document.createElement("div");
+      shown.className = "shown";
+      const { pictures: cuts = [], refusedPictures: refused } = note;
+      const flat = cuts.filter((c) => c.plane);
+      if (flat.length) shown.append(shownParts(note.path, flat, CUT_LEGEND));
+      if (flat.length < cuts.length) {
+        const why = document.createElement("div");
+        why.textContent = notPictured(cuts.filter((c) => !c.plane));
+        shown.append(why);
+      }
+      if (refused?.length) shown.append(shownParts(note.path, refused, REFUSED_LEGEND));
+      if (shown.hasChildNodes()) said.append(shown);
       const close = document.createElement("button");
       close.textContent = "Dismiss";
       close.onclick = () => showNotes(notes.filter((n) => n !== note));
-      row.append(text, close);
+      row.append(said, close);
       return row;
     }),
   );
 }
 
-function keepWarnings(project: string, lines: string[]): void {
-  if (lines.length) showNotes(addNote(notes, project, lines));
+// What was drawn for the notes, or the words in its place: they are made again whenever
+// one is added or dismissed.
+const partsDrawn = new Map<string, Promise<Uint8ClampedArray<ArrayBuffer> | string>>();
+
+function drawShown(path: string, { link, sig, plane }: Shown) {
+  const key = [path, link, sig, JSON.stringify(plane)].join("\n");
+  const draw = async () => {
+    const mesh = await api.getKeptMesh(path, link, sig);
+    // An open project can have it before its file does.
+    if (!mesh.byteLength) throw new Error("not the version in the file");
+    const cut = { planes: plane ? [plane] : [], sides: true };
+    if (isTooLarge(mesh)) return TOO_LONG;
+    const pictures = await timed(key, () => cutPictures(mesh, [cut], CHANGE.width, CHANGE.height));
+    // The page moves before the next one.
+    await new Promise((r) => setTimeout(r));
+    return pictures?.[0] ?? (readStl(mesh) ? TOO_LONG : NO_PREVIEW);
+  };
+  const failed = (e: unknown) => {
+    // It may work the next time.
+    partsDrawn.delete(key);
+    return e instanceof TooSlow ? TOO_LONG : NO_PREVIEW;
+  };
+  if (givenUp(key)) return Promise.resolve(TOO_LONG);
+  // Remembered when the note is gone, too.
+  const place: Place = { front: 1, isOpen: () => true };
+  const drawn = partsDrawn.get(key) ?? changes.ask(place, draw).catch(failed);
+  partsDrawn.set(key, drawn);
+  for (const old of partsDrawn.keys()) if (partsDrawn.size > 60) partsDrawn.delete(old);
+  return drawn;
+}
+
+// Places in the notes without a picture, to be looked at again with the next list.
+const unpictured = new Set<() => void>();
+
+function tryNotesAgain(): void {
+  const again = [...unpictured];
+  unpictured.clear();
+  again.forEach((draw) => draw());
+}
+
+// The parts of a note, above `text`. Their places are there at once and stay, also when
+// nothing can be drawn: the buttons of the list below must not move.
+function shownParts(path: string, parts: Shown[], text: string): HTMLElement {
+  const box = document.createElement("div");
+  const legend = document.createElement("span");
+  legend.textContent = text;
+  const without = new Set<Shown>();
+  for (const part of parts) {
+    const figure = document.createElement("figure");
+    figure.innerHTML = `${canvasHtml(CHANGE)}<figcaption>${esc(part.name)}</figcaption>`;
+    box.append(figure);
+    const canvas = figure.querySelector("canvas") as HTMLCanvasElement;
+    const draw = async () => {
+      const picture = await drawShown(path, part);
+      if (typeof picture !== "string") {
+        putPicture(canvas, picture);
+        without.delete(part);
+      } else {
+        sayNoPreview(canvas, picture);
+        without.add(part);
+        unpictured.add(() => canvas.isConnected && void draw());
+      }
+      // It speaks of pictures, and keeps its place without any.
+      legend.style.visibility = without.size === parts.length ? "hidden" : "";
+    };
+    void draw();
+  }
+  box.append(legend);
+  return box;
+}
+
+function keepWarnings(note: Note): void {
+  const next = addNote(notes, note);
+  if (next !== notes) showNotes(next);
 }
 
 async function updateProject(p: ProjectView): Promise<void> {
@@ -815,15 +1068,27 @@ async function updateProject(p: ProjectView): Promise<void> {
   renderView();
   // What is refused is said again after each answer.
   const warnings = new Set<string>();
+  let refused: string[] | undefined;
+  let refusedPictures: Shown[] | undefined;
+  const cuts = new Map<string, Shown>();
+  const named = (part: PartShown): Shown => ({ ...part, ...partName(p.links, part.link) });
+  const look = ({ warnings: said, cuts: made = [] }: ProjectUpdate) => {
+    said.forEach((w) => warnings.add(w));
+    for (const cut of made) {
+      const key = JSON.stringify([cut.link, cut.sig, cut.plane]);
+      const lines = [...(cuts.get(key)?.lines ?? []), ...cut.lines];
+      cuts.set(key, { ...named(cut), lines });
+    }
+  };
   try {
     if (openInHost(p.path)) return await updateOpen(p);
     let answers: Answers = {};
     let done = await api.updateProject(p.path, answers);
     // There can be more questions; the tool wants all answers together.
-    done.warnings.forEach((w) => warnings.add(w));
+    look(done);
     let { updated } = done;
     for (let asked; (asked = question(done.outcome));) {
-      const answer = await askQuestion(p.name, asked);
+      const answer = await askQuestion(p.name, asked, meshesOf(p.path));
       if (!answer) {
         const text = closedText(updated, p.name, answers);
         if (text) toast(text, false, 8000);
@@ -833,14 +1098,20 @@ async function updateProject(p: ProjectView): Promise<void> {
       if (again) warnings.add(again);
       answers = { ...nextAnswers(answers, answer), projectState: done.projectState };
       done = await api.updateProject(p.path, answers);
-      done.warnings.forEach((w) => warnings.add(w));
+      look(done);
       updated += done.updated;
     }
-    refusals(done.outcome).forEach((w) => warnings.add(w));
+    refused = refusals(done);
+    refusedPictures = done.refusedParts?.map(named);
+    refused?.forEach((w) => warnings.delete(w));
     const { text, bad } = updatedText({ ...done, updated }, p.name);
-    toast(text, bad, text.includes("\n") ? 12000 : 5000);
+    const rest = unsaid(text, [...warnings, ...(refused ?? [])]);
+    toast(text, bad, text.includes("\n") ? 12000 : 5000, rest);
   } finally {
-    keepWarnings(p.name, [...warnings]);
+    const project = label(p, library?.projects ?? []);
+    const pictures = cuts.size ? [...cuts.values()] : undefined;
+    const lines = [...warnings];
+    keepWarnings({ path: p.path, project, lines, refused, pictures, refusedPictures });
     updating.delete(p.path);
     await loadProjects();
   }
@@ -854,28 +1125,106 @@ async function updateOpen(p: ProjectView): Promise<void> {
   const results = await applyToOpen("host.reloadLinked", staged, ids, p.name);
   if (!results) return;
   const names = new Map(p.links.map((l) => [l.id, l.source.part_name]));
-  keepWarnings(p.name, linkWarnings(results, names));
+  const isDone = results.every((r) => r.ok);
+  const name = label(p, library?.projects ?? []);
+  const refused = isDone ? [] : undefined;
+  const lines = toKeep(results, names, "updated");
+  // Before anything else that can fail.
+  keepWarnings({ path: p.path, project: name, lines, refused });
+  const problems = await finishOpen(p.path, results);
   const { text, bad } = appliedText(results, names, "updated");
-  toast(text, bad, 8000);
+  toast([text, ...problems].join("\n"), bad || problems.length > 0, 8000);
 }
 
-// Null when the user closes it without an answer.
-async function askQuestion(name: string, asked: Question): Promise<Picked | null> {
+// In view as long as any picture is there, also when the list is scrolled.
+function showAbout(asked: Question): void {
+  const line = $("#question-pictures");
+  line.textContent = asked.pictures ?? "";
+  line.hidden = !asked.pictures || !document.querySelector("#question-parts canvas");
+  // It keeps its place, as the buttons are below it.
+  const none = !document.querySelector("#question-parts dl.pictured:not(.unpictured)");
+  line.style.visibility = none ? "hidden" : "";
+}
+
+const PICTURE = { width: 400, height: 208 };
+
+const canvasHtml = ({ width, height }: { width: number; height: number }) =>
+  `<canvas width="${width}" height="${height}" aria-hidden="true"></canvas>`;
+
+function putPicture(canvas: HTMLCanvasElement, pixels: Uint8ClampedArray<ArrayBuffer>): void {
+  const pen = canvas.getContext("2d");
+  if (!pen) throw new Error("nothing to draw with");
+  pen.putImageData(new ImageData(pixels, canvas.width, canvas.height), 0, 0);
+}
+
+const NO_PREVIEW = "no preview";
+const TOO_LONG = "too long to draw";
+
+function sayNoPreview(canvas: HTMLCanvasElement, why = NO_PREVIEW): void {
+  const pen = canvas.getContext("2d");
+  if (!pen) return;
+  pen.clearRect(0, 0, canvas.width, canvas.height);
+  const { color, fontFamily } = getComputedStyle(canvas);
+  Object.assign(pen, { fillStyle: color, font: `22px ${fontFamily}`, textAlign: "center" });
+  pen.fillText(why, canvas.width / 2, canvas.height / 2);
+}
+
+// The meshes of the links of one project: as it has them, and as they would be.
+interface Meshes {
+  kept: (link: string) => Promise<ArrayBuffer>;
+  next: (link: string) => Promise<ArrayBuffer>;
+}
+
+const meshesOf = (path: string): Meshes => ({
+  kept: (link) => api.getKeptMesh(path, link),
+  next: (link) => api.getNewMesh(path, link),
+});
+
+// Puts the pictures of a question into the places that are kept for them. Without
+// the meshes these stay empty: nothing in the question moves under the pointer.
+async function drawPart(
+  box: HTMLElement,
+  part: Question["parts"][number],
+  meshes: Meshes,
+): Promise<void> {
+  const canvases = [...box.querySelectorAll("canvas")];
+  const { width, height } = PICTURE;
+  const link = part.link ?? "";
+  try {
+    if (part.compare) {
+      const [kept, next] = await Promise.all([meshes.kept(link), meshes.next(link)]);
+      const seen = comparePicture(kept, next, width, height);
+      if (!seen) throw new Error("nothing to draw");
+      seen.pictures.forEach((p, i) => putPicture(canvases[i], p));
+      const legend = box.querySelector<HTMLElement>(".legend");
+      if (!legend) return;
+      legend.style.minHeight = `${legend.getBoundingClientRect().height}px`;
+      legend.textContent = compareLegend(seen.changed);
+      return;
+    }
+    const cuts = (part.options ?? []).flatMap((o) => (o.cut ? [o.cut] : []));
+    const pictures = cutPictures(await meshes.kept(link), cuts, width, height);
+    if (!pictures) throw new Error("nothing to draw");
+    pictures.forEach((p, i) => putPicture(canvases[i], p));
+  } catch {
+    box.classList.add("unpictured");
+    canvases.forEach((c) => sayNoPreview(c));
+  }
+}
+
+// Null when the user closes it without an answer. `meshes`: for pictures.
+async function askQuestion(name: string, asked: Question, meshes?: Meshes): Promise<Picked | null> {
   const dlg = $<HTMLDialogElement>("#question");
   $("#question-title").textContent = `Update ${name}`;
   $("#question-text").textContent = asked.text;
-  $("#question-parts").innerHTML = `<dl>${asked.parts
-    .map(
-      (part, i) =>
-        `<dt>${esc(part.name)}</dt>${part.lines.map((l) => `<dd>${esc(l)}</dd>`).join("")}` +
-        (part.options ?? [])
-          .map(
-            (o, j) =>
-              `<dd><label><input type="radio" name="question-part-${i}" value="${j}"${o.first ? " checked" : ""} /> ${esc(o.label)}</label></dd>`,
-          )
-          .join(""),
-    )
-    .join("")}</dl>`;
+  const drawn = (part: Question["parts"][number]) =>
+    Boolean(meshes && (part.legend || part.compare));
+  // The label says the same as the picture.
+  const canvas = canvasHtml(PICTURE);
+  $("#question-parts").innerHTML = asked.parts
+    .map((part, n) => partHtml(part, n, drawn(part) ? canvas : ""))
+    .join("");
+  showAbout(asked);
   let answer: Picked | null = null;
   const problem = $("#question-problem");
   problem.hidden = true;
@@ -900,13 +1249,278 @@ async function askQuestion(name: string, asked: Question): Promise<Picked | null
   // Something else may have been opened during a slow update.
   await closed($<HTMLDialogElement>("#settings"));
   dlg.showModal();
+  // Only now: the question does not wait for them.
+  const boxes = [...dlg.querySelectorAll<HTMLElement>("#question-parts dl")];
+  asked.parts.forEach((part, i) => {
+    if (meshes && drawn(part))
+      void drawPart(boxes[i], part, meshes).then(() => boxes[i].isConnected && showAbout(asked));
+  });
   await closed(dlg);
   return answer;
+}
+
+let openings = 0;
+// How often the page goes on by itself after a pause that Onshape wanted: with a sign-in it
+// would ask again after each one for as long as it is open.
+const GOES_ON = 2;
+
+// The pictures of the parts that can be sent, for the rows in view: what is on this
+// computer, else from Onshape. Where its calls are limited, only after a click. `wentOn`:
+// how often it was called again for the same opening.
+function showSendPictures(opened: Sending, wentOn = 0): void {
+  const { doc, el, configuration, rows } = opened;
+  const list = $("#send-parts");
+  const button = $<HTMLButtonElement>("#send-pictures");
+  const note = $("#send-pictures-note");
+  const parts = new Map(
+    [...list.querySelectorAll<HTMLElement>("label")].map((row, i) => [row, rows[i].parts[0]]),
+  );
+  const atOnce = readsAtOnce(authSettings);
+  const offer = new Offer<HTMLElement>(async () => noPictures(await api.getCallStats()));
+  const checked = offer.check();
+  const looked = new Set<HTMLElement>();
+  let asking = 0;
+  const page: Place = {
+    front: 2,
+    isOpen: () => sending === opened && $<HTMLDialogElement>("#send").open,
+  };
+  const askNow = async (part: Part) => {
+    // Nobody sees it any more.
+    if (!page.isOpen()) return null;
+    asking++;
+    try {
+      return await api.getItemThumb(doc, el, part, page);
+    } finally {
+      if (!--asking) updateMeta().catch(() => {});
+    }
+  };
+  const ask = async (part: Part) => {
+    try {
+      return await offer.unlessRefused(() => askNow(part));
+    } finally {
+      if (offer.refusal) showOffer();
+    }
+  };
+  // By opening: the last change of one must not take the place of the next one's while a
+  // button of the mouse is held.
+  const opening = ++openings;
+  const change = `send pictures ${opening}`;
+  let pause: ReturnType<typeof setTimeout> | undefined;
+  // The pause is over, and the user has to say that it goes on.
+  let waits = false;
+  // As if the page was opened again; rows with a picture keep it.
+  const again = () => {
+    if (sending !== opened || opening !== openings) return;
+    sendView?.disconnect();
+    showSendPictures(opened, wentOn + 1);
+  };
+  const pauseOver = () => {
+    // With keys nothing is asked for without a click anyway.
+    if (!atOnce || wentOn < GOES_ON) return again();
+    waits = true;
+    showOffer();
+  };
+  // Label and click are changed together: a click costs what the button says.
+  const showOffer = () =>
+    press.whenReleased(change, () => {
+      // A slow look for a picture can end after the page was opened for something else.
+      if (sending !== opened || opening !== openings) return;
+      const now = offer.now();
+      button.hidden = !now && !waits;
+      note.hidden = !offer.refusal || waits;
+      setText(note, offer.refusal?.short ?? "");
+      note.title = offer.refusal?.text ?? "";
+      if (offer.refusal?.overIn) pause ??= setTimeout(pauseOver, offer.refusal.overIn);
+      if (waits) {
+        setText(button, "Show pictures (Onshape had too many requests)");
+        button.onclick = again;
+      }
+      if (!now) return;
+      setText(button, now.label);
+      button.onclick = () => {
+        offer.taken(now.rows);
+        for (const row of now.rows) {
+          const part = parts.get(row);
+          if (part) fillThumb(row, () => ask(part), "");
+        }
+        showOffer();
+      };
+    });
+  const look = (row: HTMLElement, part: Part) =>
+    fillThumb(
+      row,
+      async () => {
+        const chosen = configuration ?? { value: "", label: "" };
+        const here = await firstOf([
+          () => api.getThumbHere(doc, el, part),
+          () => api.getDrawnPart(doc, el, chosen, part, drawMesh),
+        ]);
+        if (here) return here;
+        await checked;
+        if (atOnce) return ask(part);
+        if (!part.thumbHref) return null;
+        offer.missing(row, api.partPicture(doc, el, part));
+        showOffer();
+        return null;
+      },
+      "",
+    );
+  sendView = new IntersectionObserver(
+    (seen) => {
+      for (const { target, isIntersecting } of seen) {
+        const row = target as HTMLElement;
+        const part = parts.get(row);
+        offer.view(row, isIntersecting);
+        if (!part || !isIntersecting || looked.has(row)) continue;
+        looked.add(row);
+        look(row, part);
+      }
+      showOffer();
+    },
+    // One row more on both sides; not where the user has to be told what is in view.
+    { root: list, rootMargin: atOnce ? "40px 0px" : "0px" },
+  );
+  for (const row of parts.keys()) sendView.observe(row);
+}
+
+// A picture of a mesh as a file; empty when it cannot be drawn.
+async function drawMesh(mesh: ArrayBuffer): Promise<ArrayBuffer> {
+  const { width, height } = PICTURE;
+  const pictures = cutPictures(mesh, [{ planes: [], sides: false }], width, height);
+  if (!pictures) return new ArrayBuffer(0);
+  const canvas = document.createElement("canvas");
+  Object.assign(canvas, { width, height });
+  putPicture(canvas, pictures[0]);
+  const png = await new Promise<Blob | null>((done) => canvas.toBlob(done));
+  return png ? png.arrayBuffer() : new ArrayBuffer(0);
+}
+
+// How often a drawing took too long. That can have been the moment, so it is tried again,
+// but only once, as the page stands still meanwhile, and once more after each Refresh.
+const slow = new Map<string, number>();
+const givenUp = (key: string) => (slow.get(key) ?? 0) > 1;
+
+function tryGivenUpAgain(): void {
+  for (const key of slow.keys()) if (givenUp(key)) slow.set(key, 1);
+}
+
+async function timed<T>(key: string, draw: () => T | Promise<T>): Promise<T> {
+  try {
+    return await draw();
+  } catch (e) {
+    if (e instanceof TooSlow) slow.set(key, (slow.get(key) ?? 0) + 1);
+    throw e;
+  }
+}
+
+// Parts that cannot be drawn at all, by the key of `drawFirst`. A new try would end the same.
+const undrawable = new Set<string>();
+
+// A project that the slicer has not saved yet has no picture of its own: its first
+// part then. Empty when there is none that can be drawn; fails when the next try may
+// end another way.
+async function drawFirst(p: ProjectView): Promise<ArrayBuffer> {
+  let failed: unknown = null;
+  for (const link of p.links.slice(0, 3)) {
+    const key = ["first", p.path, p.modifiedMs, link.id].join("\n");
+    if (undrawable.has(key)) continue;
+    if (givenUp(key)) {
+      failed ??= new TooSlow();
+      continue;
+    }
+    const mesh = await api.getKeptMesh(p.path, link.id).catch((e: unknown) => {
+      failed = e;
+      return null;
+    });
+    if (!mesh) continue;
+    const picture = await timed(key, () => drawMesh(mesh)).catch((e: unknown) => {
+      failed = e;
+      return null;
+    });
+    if (picture?.byteLength) return picture;
+    if (picture) undrawable.add(key);
+  }
+  if (failed) throw failed;
+  return new ArrayBuffer(0);
+}
+
+const CHANGE = { width: 320, height: 192 };
+// Null without both meshes. That is no reason to say anything: they were never here.
+type Seen = Comparison | "tooLong" | null;
+// What was drawn already, as the list is made again often; the newest last.
+const changesDrawn = new Map<string, Seen>();
+// One after the other, and none for a list that is gone by then.
+const changes = new Line(() => 1);
+// A large part takes a moment to draw, so the project list only draws what is in view.
+const comesIntoView = new WeakMap<globalThis.Element, () => void>();
+const projectsInView = new IntersectionObserver((seen, observer) => {
+  for (const { target, isIntersecting } of seen) {
+    if (!isIntersecting) continue;
+    observer.unobserve(target);
+    comesIntoView.get(target)?.();
+  }
+});
+
+const inView = (e: HTMLElement): Promise<void> =>
+  new Promise((come) => {
+    comesIntoView.set(e, come);
+    projectsInView.observe(e);
+  });
+
+// What an update of a part would change, below its line in the list: the part as the project
+// has it, and the version that waits.
+function showChange(box: HTMLElement, p: ProjectView): void {
+  const link = p.links.find((l) => l.id === box.dataset.change);
+  if (!link) return;
+  const key = [p.path, p.modifiedMs, link.id, link.sig, link.newest].join("\n");
+  const show = (seen: Seen) => {
+    if (!seen) return press.whenReleased(`change ${key}`, () => box.remove());
+    if (seen === "tooLong") {
+      return press.whenReleased(`change ${key}`, () => {
+        box.classList.add("unpictured");
+        box.textContent = "No pictures: drawing this part would take too long.";
+      });
+    }
+    const legend = besideLegend(seen.changed, seen.pictures.length, seen.marked);
+    const figure = (_: unknown, i: number) =>
+      `<figure>${canvasHtml(CHANGE)}<figcaption>${i % 2 ? "New" : "Old"}</figcaption></figure>`;
+    box.innerHTML = `${seen.pictures.map(figure).join("")}<span>${esc(legend)}</span>`;
+    box.querySelectorAll("canvas").forEach((c, i) => putPicture(c, seen.pictures[i]));
+  };
+  const drawn = changesDrawn.get(key);
+  if (drawn !== undefined) return show(drawn);
+  const draw = async () => {
+    const meanwhile = changesDrawn.get(key);
+    if (meanwhile !== undefined) return show(meanwhile);
+    if (givenUp(key)) return show("tooLong");
+    const { kept, next } = meshesOf(p.path);
+    const meshes = await Promise.all([kept(link.id), next(link.id)]).catch(() => null);
+    // Read again when the list is made the next time.
+    if (!meshes) return show(null);
+    const none = () => (meshes.every((m) => isTooLarge(m) || readStl(m)) ? "tooLong" : null);
+    const pictures = () => besidePictures(...meshes, CHANGE.width, CHANGE.height);
+    let seen: Seen;
+    try {
+      seen = (await timed(key, pictures)) ?? none();
+      changesDrawn.set(key, seen);
+    } catch (e) {
+      // Not remembered, as it can have been the moment.
+      seen = e instanceof TooSlow ? "tooLong" : null;
+    }
+    for (const old of changesDrawn.keys()) if (changesDrawn.size > 60) changesDrawn.delete(old);
+    show(seen);
+    await new Promise((r) => setTimeout(r));
+  };
+  const list: Place = { front: 0, isOpen: () => box.isConnected };
+  void inView(box)
+    .then(() => changes.ask(list, draw))
+    .catch(() => {});
 }
 
 function renderProjects(): void {
   const list = $("#project-list");
   list.innerHTML = "";
+  projectsInView.disconnect();
   $("#doc-filter").hidden = !projectsOf;
   $("#doc-filter span").textContent = projectsOf ? `Projects made from ${projectsOf.name}` : "";
   if (!library) return;
@@ -919,7 +1533,15 @@ function renderProjects(): void {
     const row = document.createElement("div");
     row.className = "project";
     row.innerHTML = projectHtml(p, REVEAL, updating.has(p.path));
-    fillThumb(row, () => api.getProjectThumb(p.path, p.modifiedMs));
+    fillThumb(row, async () => {
+      const saved = await api.getProjectThumb(p.path, p.modifiedMs);
+      if (saved) return saved;
+      await inView(row);
+      const url = await api.getDrawnThumb(p.path, p.modifiedMs, () => drawFirst(p));
+      if (url) row.title = "The project has no picture that can be shown: this is one of its parts";
+      return url;
+    });
+    row.querySelectorAll<HTMLElement>("[data-change]").forEach((e) => showChange(e, p));
     const act = (selector: string, run: () => Promise<void>) => {
       const btn = row.querySelector<HTMLButtonElement>(selector);
       if (btn) btn.onclick = () => void run().catch((e) => toast(errMsg(e), true, 6000));
@@ -948,15 +1570,34 @@ function showProjectSettings(s: ProjectSettings): void {
 }
 
 async function changeProjectSettings(change: () => Promise<ProjectSettings>): Promise<void> {
-  const errBox = $("#projects-error");
-  errBox.hidden = true;
+  // The press that leaves a field also starts this, so nothing moves under it.
+  const show = (error: string) =>
+    press.whenReleased("settings", () => {
+      const box = $("#projects-error");
+      box.textContent = error;
+      box.hidden = !error;
+    });
   try {
     showProjectSettings(await change());
+    show("");
     await loadProjects();
   } catch (e) {
-    errBox.textContent = errMsg(e);
-    errBox.hidden = false;
+    show(errMsg(e));
   }
+}
+
+async function changeSendPictures(on: boolean): Promise<void> {
+  try {
+    await api.setSendPictures(on);
+  } catch (e) {
+    toast("Cannot save the setting: " + errMsg(e), true, 6000);
+    await showPictureSetting();
+  }
+}
+
+async function showPictureSetting(): Promise<void> {
+  const on = await api.getSendPictures();
+  $<HTMLSelectElement>("#set-send-pictures").value = on ? "on" : "off";
 }
 
 async function saveProjectSettings(changed: Partial<ProjectSettings>): Promise<void> {
@@ -1016,9 +1657,11 @@ function showChecks(now: CheckStatus): void {
   checks = now;
   staleKeys = new Set(now.stale);
   applyStale();
-  const box = $("#project-problems");
-  box.hidden = !now.error;
-  box.textContent = now.error ?? "";
+  press.whenReleased("problems", () => {
+    const box = $("#project-problems");
+    box.hidden = !now.error;
+    box.textContent = now.error ?? "";
+  });
   // What was there when the page came is no news.
   if (before && now.done && now.done !== before.done) toast(now.done, false, 6000);
   void loadProjects().then(tellNews);
@@ -1050,6 +1693,14 @@ async function setAutoSave(on: boolean): Promise<void> {
     toast("Cannot save the auto-save setting: " + errMsg(e), true, 6000);
   }
 }
+
+const press = new Press();
+addEventListener("pointerdown", () => press.down(), true);
+for (const over of ["pointerup", "pointercancel"] as const)
+  addEventListener(over, () => press.up(), true);
+// Released outside of the page. Not `true`: a field that is left is no reason.
+addEventListener("blur", () => press.up());
+addEventListener("pointermove", (e) => e.buttons || press.up(), true);
 
 // Native window focus; without it, the webview's own focus events.
 api.onFocus((focused) => {
@@ -1138,6 +1789,8 @@ async function rescanSlicers(): Promise<void> {
 // when a part name matches, and is cleared by the user's next toggle or
 // filter edit.
 interface Entry {
+  // Why its parts could not be listed the last time.
+  unlisted?: string;
   el: Element;
   row: HTMLElement;
   box: HTMLElement | null;
@@ -1179,6 +1832,11 @@ let dlgEntries: Entry[] = [];
 let dlgFolders: Folder[] = [];
 let dlgNote: HTMLElement | null = null;
 let dlgGen = 0;
+
+const dlgPlace = (d: Doc): Place => ({
+  front: 1,
+  isOpen: () => $<HTMLDialogElement>("#dlg").open && currentDoc?.id === d.id,
+});
 
 // Thumbnails in the dialog load when their card scrolls into view (or is
 // unhidden by the filter or an expand), so a big part studio costs API calls
@@ -1237,10 +1895,7 @@ async function openDoc(d: Doc, refresh: Refresh = "none"): Promise<void> {
   dlgFolders = [];
   dlgNote = null;
   $("#dlg-title").textContent = d.name;
-  const inProjects = $("#dlg-projects");
-  const using = projectsUsing(d);
-  inProjects.hidden = using === 0;
-  inProjects.textContent = `In ${plural(using, "project")}`;
+  showInProjects();
   resetThumbObserver();
   $("#dlg-body").innerHTML =
     '<div style="padding:20px;text-align:center"><span class="spin"></span></div>';
@@ -1365,7 +2020,7 @@ function renderTabs(d: Doc, grid: HTMLElement, nodes: TabLayout[], folders: Fold
       actions.appendChild(entry.tabActions);
       renderTabActions(entry);
     }
-    lazyThumb(card, () => api.getItemThumb(d, el, null));
+    lazyThumb(card, () => api.getItemThumb(d, el, null, dlgPlace(d)));
     grid.appendChild(card);
     if (word) addConfig(entry, grid);
     if (entry.box) grid.appendChild(entry.box);
@@ -1399,7 +2054,7 @@ function renderParts(entry: Entry, items: Part[]): void {
     spacer.className = "grow";
     actions.appendChild(spacer);
     addActions(actions, entry, p, "Print");
-    lazyThumb(card, () => api.getItemThumb(doc, entry.el, p));
+    lazyThumb(card, () => api.getItemThumb(doc, entry.el, p, dlgPlace(doc)));
     grid.appendChild(card);
     entry.partRows.push({ p, row: card });
   }
@@ -1410,6 +2065,7 @@ async function loadParts(entry: Entry): Promise<boolean> {
   const box = entry.box;
   if (!box || !currentDoc) return false;
   box.innerHTML = '<div style="padding:8px 12px"><span class="spin"></span></div>';
+  entry.unlisted = "";
   try {
     const chosen = entry.config?.chosen ?? null;
     const data = chosen?.value
@@ -1423,7 +2079,8 @@ async function loadParts(entry: Entry): Promise<boolean> {
     return true;
   } catch (e) {
     if (gen !== dlgGen) return false;
-    box.innerHTML = `<div style="padding:8px 12px;color:#e74c3c">${esc(errMsg(e))}</div>`;
+    entry.unlisted = errMsg(e);
+    box.innerHTML = `<div style="padding:8px 12px;color:#e74c3c">${esc(entry.unlisted)}</div>`;
     return false;
   }
 }
@@ -1737,8 +2394,15 @@ function showModeFields(): void {
   }
 }
 
-function fillAuthForm(s: AuthSettings): void {
+function signedInWith(s: AuthSettings): void {
   authSettings = s;
+  signInUnread = false;
+  api.setSignedIn(readsAtOnce(s));
+  showWelcome();
+}
+
+function fillAuthForm(s: AuthSettings): void {
+  signedInWith(s);
   $<HTMLSelectElement>("#set-mode").value = s.mode;
   $<HTMLInputElement>("#set-username").value = s.username;
   const secrets: [string, boolean, string][] = [
@@ -1771,6 +2435,7 @@ async function openSettings(): Promise<void> {
     renderKeyUsage(),
     renderChecks().catch(() => {}),
     changeProjectSettings(api.getProjectSettings),
+    showPictureSetting().catch(() => {}),
     api
       .getProjectTool()
       .then((tool) => ($("#set-objects-row").hidden = !tool.canGroup))
@@ -1853,7 +2518,8 @@ const NOTE_HIDDEN = "noteHidden";
 
 // The note is about the document list.
 function showNote(): void {
-  $("#note").hidden = view !== "docs" || localStorage.getItem(NOTE_HIDDEN) === "1";
+  const hidden = view !== "docs" || isFirst() || localStorage.getItem(NOTE_HIDDEN) === "1";
+  $("#note").hidden = hidden;
 }
 
 function hideNote(): void {
@@ -1946,10 +2612,15 @@ $("#set-updates").onchange = (e) =>
   void saveProjectSettings({
     updates: (e.target as HTMLSelectElement).value as ProjectSettings["updates"],
   });
+$("#set-send-pictures").onchange = (e) => {
+  const box = e.target as HTMLSelectElement;
+  void changeSendPictures(box.value === "on");
+};
 $("#set-objects").onchange = (e) =>
   void saveProjectSettings({
     objects: (e.target as HTMLSelectElement).value as ProjectSettings["objects"],
   });
+$("#welcome button").onclick = () => void openSettings();
 $("#open-settings").onclick = () => void openSettings();
 $("#slicer-banner-settings").onclick = () => void openSettings();
 $("#settings-close").onclick = () => $<HTMLDialogElement>("#settings").close();
@@ -2003,11 +2674,16 @@ void (async () => {
     auth = await api.getAuthSettings();
   } catch (e) {
     toast("Cannot read the sign-in settings: " + errMsg(e), true, 6000);
+    [answered, signInUnread] = [true, true];
+    showEmpty();
     return;
   }
-  authSettings = auth;
+  signedInWith(auth);
   if (!authConfigured(auth)) {
-    await openSettings();
+    answered = true;
+    showEmpty();
+    // Only the first time does the sign-in wait for a click.
+    if (!isFirst()) await openSettings();
     return;
   }
   await loadDocs();

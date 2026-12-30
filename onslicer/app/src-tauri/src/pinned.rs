@@ -22,7 +22,7 @@ use crate::model::{check_id, Doc};
 use crate::onshape::api_url;
 use crate::settings::now_iso;
 use crate::source::{is_gone, mesh_signature, request_key, sig16, signature, Route, Source};
-use crate::updates::{found_source, FoundParts};
+use crate::updates::{self, found_source, FoundParts};
 
 /// Exports of one part that are kept: the one in use and what it can go back to.
 const KEEP: usize = 3;
@@ -103,7 +103,8 @@ pub async fn known(
         read_at: snapshots
             .get(&source.document_id)
             .map(|s| s.read_at.clone()),
-        fp_cad: hit.map(|p| p.export.fp.cad),
+        fp_cad: hit.as_ref().map(|p| p.export.fp.cad.clone()),
+        mesh: hit.map(|p| p.file),
     }
 }
 
@@ -113,6 +114,16 @@ async fn unchanged(dir: &Path, doc: &Doc) -> Result<Option<Snapshot>, String> {
     let same = |s: &Snapshot| s.modified_at == doc.modified_at && s.workspace_id == ws;
     let known = cached_snapshot(dir, &doc.id).await;
     Ok(known.filter(|s| doc.modified_at.is_some() && same(s)))
+}
+
+/// The mesh of `source` that was exported before, if it is the newest revision as
+/// far as `doc` says. No call: None when it is not on this computer.
+pub async fn kept(dir: &Path, doc: &Doc, source: &Source) -> Option<PathBuf> {
+    let snapshot = unchanged(dir, doc).await.ok()??;
+    let snapshots = [(doc.id.clone(), snapshot)].into();
+    known(dir, source, &snapshots, &FoundParts::default())
+        .await
+        .mesh
 }
 
 /// The current state of a document: 2 calls when it changed since the last
@@ -171,7 +182,9 @@ pub async fn snapshot_for_send(
     check_id("document", &doc.id)?;
     let url = api_url(&format!("/api/v6/documents/{}", doc.id))?;
     let now = data::read_doc(remote.json(url, "document").await?)?;
-    snapshot(remote, dir, &now).await
+    let read = snapshot(remote, dir, &now).await?;
+    updates::read_document(&doc.id);
+    Ok(read)
 }
 
 /// The revision `source` is at in `snapshots`, by document id.
@@ -487,6 +500,29 @@ pub mod tests {
         assert_ne!(b.export.fp.cad, a.export.fp.cad);
         assert_eq!(b.export.request_key, a.export.request_key);
         assert!(a.file.is_file(), "the project still uses the old one");
+    }
+
+    #[tokio::test]
+    async fn a_mesh_that_is_here_is_found_without_a_call() {
+        let (fake, dir) = (Fake::new(), TempDir::new());
+        let source = &sources("e1", &["JHD"])[0];
+        assert_eq!(kept(&dir.0, &at("1"), source).await, None);
+        let now = state(&fake, &dir.0, "1").await;
+        assert_eq!(kept(&dir.0, &at("1"), source).await, None);
+        let export = self::export(&fake, &dir.0, source, &now).await.unwrap();
+        let calls = fake.calls();
+        assert_eq!(kept(&dir.0, &at("1"), source).await, Some(export.file));
+        // The document changed since, or may have: then it can be an old one.
+        assert_eq!(kept(&dir.0, &at("2"), source).await, None);
+        assert_eq!(kept(&dir.0, &doc_without_time(), source).await, None);
+        assert_eq!(fake.calls(), calls);
+    }
+
+    fn doc_without_time() -> Doc {
+        Doc {
+            modified_at: None,
+            ..doc()
+        }
     }
 
     #[tokio::test]

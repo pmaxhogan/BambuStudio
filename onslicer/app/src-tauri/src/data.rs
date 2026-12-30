@@ -27,12 +27,14 @@ use serde_json::{json, Value};
 use tauri::async_runtime::Mutex as AsyncMutex;
 use tauri::{AppHandle, Manager};
 
+use crate::auth::{self, AuthMode};
 use crate::configs::Configuration;
 use crate::embedded;
 use crate::files;
 use crate::model::*;
 use crate::names::{self, cleaned};
 use crate::onshape::{api_url, error_chain, Onshape, ANY, JSON_ACCEPT};
+use crate::pictures;
 use crate::selftest;
 use crate::settings::now_iso;
 use crate::updates;
@@ -100,6 +102,34 @@ pub async fn remove_matching(dir: &Path, matches: impl Fn(&str) -> bool) -> Resu
         }
     }
     Ok(())
+}
+
+/// Deletes the pictures `<prefix>-<stamp>.png` in `dir` except the `keep` that
+/// were written last. A stamp has no '-' (`thumb_key`).
+async fn drop_older(dir: &Path, prefix: &str, keep: usize) -> Result<(), String> {
+    let is_one = |name: &str| {
+        let stamp = name
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.strip_prefix('-')?.strip_suffix(".png"));
+        stamp.is_some_and(|stamp| !stamp.contains('-'))
+    };
+    let fail = |e: std::io::Error| format!("cannot clean {}: {e}", dir.display());
+    let mut entries = match tokio::fs::read_dir(dir).await {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(fail(e)),
+    };
+    let mut pictures = vec![];
+    while let Some(entry) = entries.next_entry().await.map_err(fail)? {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if is_one(&name) {
+            let written = entry.metadata().await.and_then(|m| m.modified());
+            pictures.push((written.map_err(fail)?, name));
+        }
+    }
+    pictures.sort_by(|a, b| b.cmp(a));
+    let old: Vec<_> = pictures.into_iter().skip(keep).map(|p| p.1).collect();
+    remove_matching(dir, |name| old.iter().any(|o| o == name)).await
 }
 
 // ---------- Onshape responses ----------
@@ -250,8 +280,20 @@ fn left_out<'a>(docs: &[Doc], ids: &'a BTreeSet<String>) -> Vec<&'a String> {
     ids.iter().filter(|id| !listed(id)).collect()
 }
 
-/// How `followed` documents are now, and why some of them are not known. One
-/// request for the list if any of them is in it, and one for each of `now`
+/// Whether `newest_docs` asks Onshape for anything. A document that is not in the
+/// list is only asked for when it is in `now`.
+fn asks(docs: &[Doc], followed: &BTreeSet<String>, now: &BTreeSet<String>) -> bool {
+    list_helps(docs, followed) || !left_out(docs, now).is_empty()
+}
+
+/// How `followed` documents are now, and why some of them are not known.
+pub struct Newest {
+    pub docs: Vec<Doc>,
+    pub problems: Vec<String>,
+    pub asked: bool,
+}
+
+/// One request for the list if any of them is in it, and one for each of `now`
 /// that is not (one that somebody shared, say). So never more than there are
 /// documents, as long as nothing changed.
 pub async fn newest_docs(
@@ -259,16 +301,17 @@ pub async fn newest_docs(
     followed: &BTreeSet<String>,
     now: &BTreeSet<String>,
     patient: bool,
-) -> Result<(Vec<Doc>, Vec<String>), String> {
+) -> Result<Newest, String> {
     let mut docs = listed_docs(app).await?;
+    let asked = asks(&docs, followed, now);
     if list_helps(&docs, followed) {
         docs = get_docs(app, Refresh::Normal).await?.data.items;
     }
     let mut problems = vec![];
     let mut found = 0;
-    let left_out = left_out(&docs, now);
-    found += now.len() - left_out.len();
-    for id in left_out {
+    let unlisted = left_out(&docs, now);
+    found += now.len() - unlisted.len();
+    for id in unlisted {
         let key = format!("document:{id}");
         let doc = match updates::held_back(&key, "").filter(|_| patient) {
             Some(why) => Err(why),
@@ -289,7 +332,17 @@ pub async fn newest_docs(
     if found == 0 && !problems.is_empty() {
         return Err(problems.join("\n"));
     }
-    Ok((docs, problems))
+    // What was wrong with the others is not solved because nobody asks this time.
+    let later: BTreeSet<String> = followed.difference(now).cloned().collect();
+    for id in left_out(&docs, &later) {
+        let why = updates::last_failure(&format!("document:{id}"));
+        problems.extend(why.filter(|why| !problems.contains(why)));
+    }
+    Ok(Newest {
+        docs,
+        problems,
+        asked,
+    })
 }
 
 /// One document. It does not go into the cached list: `get_docs` stops at the
@@ -551,6 +604,8 @@ struct RawPart {
     body_type: Option<String>,
     is_mesh: Option<bool>,
     thumbnail_info: Option<RawThumbnail>,
+    /// Empty when the part studio has no configurations.
+    configuration_id: Option<String>,
 }
 
 pub fn parts_path(app: &AppHandle, doc_id: &str, element_id: &str) -> Result<PathBuf, String> {
@@ -561,9 +616,11 @@ pub fn parts_path(app: &AppHandle, doc_id: &str, element_id: &str) -> Result<Pat
 
 /// A cached part list, unless it predates thumbnails (then it is refetched).
 async fn read_parts(path: &Path) -> Option<PartsCache> {
-    read_json::<PartsCache>(path)
+    let mut parts = read_json::<PartsCache>(path)
         .await
-        .filter(|p| p.with_thumbs)
+        .filter(|p| p.with_thumbs)?;
+    pictures::only_of_the_same_shape(&mut parts.items);
+    Some(parts)
 }
 
 /// Disk-cached part list or None. Never hits the API, so the dialog filter can
@@ -626,6 +683,7 @@ async fn fetch_parts(
                 body_type: p.body_type.unwrap_or_default(),
                 is_mesh: p.is_mesh.unwrap_or(false),
                 thumb_href: pick_thumb(p.thumbnail_info),
+                one_shape: p.configuration_id.is_some_and(|c| c.is_empty()),
             })
             .collect(),
     })
@@ -685,7 +743,8 @@ pub async fn get_configured_parts(
         let cached = read_json::<ConfiguredParts>(&path).await.filter(|c| {
             c.configuration == configuration && Some(&c.microversion) == el.microversion_id.as_ref()
         });
-        if let Some(c) = cached {
+        if let Some(mut c) = cached {
+            pictures::only_of_the_same_shape(&mut c.parts.items);
             return Ok(PartsResult {
                 data: c.parts,
                 from_cache: true,
@@ -718,17 +777,26 @@ pub async fn get_configured_parts(
 /// or changed docs.
 pub async fn get_thumb(app: &AppHandle, doc: &Doc) -> Result<Option<Vec<u8>>, String> {
     check_id("document", &doc.id)?;
-    cached_thumb(app, "cache/thumbs", &doc.id, doc.thumb_href.as_deref()).await
+    cached_thumb(
+        app,
+        "cache/thumbs",
+        &doc.id,
+        doc.thumb_href.as_deref(),
+        true,
+    )
+    .await
 }
 
 /// PNG bytes of a tab's thumbnail (`part` None) or of one part's, or None when
 /// it has none. Cached like document thumbnails, in their own directories so a
-/// document thumbnail's cleanup never touches them.
+/// document thumbnail's cleanup never touches them. Without `may_ask` only from
+/// there, never from Onshape.
 pub async fn get_item_thumb(
     app: &AppHandle,
     doc: &Doc,
     el: &Element,
     part: Option<&Part>,
+    may_ask: bool,
 ) -> Result<Option<Vec<u8>>, String> {
     check_id("document", &doc.id)?;
     check_id("element", &el.id)?;
@@ -740,48 +808,66 @@ pub async fn get_item_thumb(
                 "cache/thumbs/elements",
                 &prefix,
                 el.thumb_href.as_deref(),
+                may_ask,
             )
             .await
         }
         Some(p) => {
-            let prefix = format!("{}-{}-{}", doc.id, el.id, part_file_id(&p.part_id));
-            cached_thumb(app, "cache/thumbs/parts", &prefix, p.thumb_href.as_deref()).await
+            let (tab, part) = pictures::shown(&el.id, p);
+            check_id("element", tab)?;
+            let prefix = format!("{}-{tab}-{}", doc.id, part_file_id(part));
+            let href = p.thumb_href.as_deref();
+            cached_thumb(app, PART_THUMBS, &prefix, href, may_ask).await
         }
     }
 }
 
+/// Pictures of parts, also of the versions before: a part can be back at one, by
+/// an undo in Onshape, and must not cost a call again.
+const PART_THUMBS: &str = "cache/thumbs/parts";
+const PART_THUMBS_KEPT: usize = 3;
+
 /// `<dir>/<prefix>-<stamp>.png`, downloaded from `href` on a miss. A download
-/// replaces the older stamps of the same prefix; the trailing '-' keeps that
-/// cleanup from matching another item whose prefix extends this one.
+/// replaces the older stamps of the same prefix (for parts, all but the last few);
+/// the trailing '-' keeps that cleanup from matching another item whose prefix extends this one.
 async fn cached_thumb(
     app: &AppHandle,
     dir: &str,
     prefix: &str,
     href: Option<&str>,
+    may_ask: bool,
 ) -> Result<Option<Vec<u8>>, String> {
     let Some(href) = href else {
         return Ok(None);
     };
     let key = thumb_key(prefix, Some(href));
     let path = data_path(app, &format!("{dir}/{key}.png"))?;
-    match tokio::fs::read(&path).await {
-        Ok(bytes) => return Ok(Some(bytes)),
-        Err(e) if e.kind() == ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
-    }
-    // The page says where it is.
-    if !crate::onshape::is_onshape(&crate::onshape::api_url(href)?) {
-        return Err("that picture is not at Onshape".into());
-    }
-    let res = fetch(app, href, "image/png").await?;
-    if !res.status().is_success() {
-        return Ok(None);
-    }
-    let bytes = body_bytes(res).await?;
-    let old = format!("{prefix}-");
-    remove_matching(&data_path(app, dir)?, |name| name.starts_with(&old)).await?;
-    files::write(&path, bytes.clone()).await?;
-    Ok(Some(bytes))
+    let folder = data_path(app, dir)?;
+    let ask = async {
+        // The page says where it is.
+        if !crate::onshape::is_onshape(&crate::onshape::api_url(href)?) {
+            return Err("that picture is not at Onshape".into());
+        }
+        let res = fetch(app, href, "image/png").await?;
+        if !res.status().is_success() {
+            return Ok(None);
+        }
+        body_bytes(res).await.map(Some)
+    };
+    let store = |bytes| async {
+        files::write(&path, bytes).await?;
+        let keep = if dir == PART_THUMBS {
+            PART_THUMBS_KEPT
+        } else {
+            1
+        };
+        drop_older(&folder, prefix, keep).await
+    };
+    let onshape = app.state::<Onshape>();
+    // Only calls with API keys are limited; the others can go out together.
+    let turns = (auth::mode(app)? == AuthMode::ApiKey).then_some(&onshape.picture_turns);
+    let refused = || onshape.no_pictures();
+    pictures::kept_or_asked(&path, may_ask, turns, refused, ask, store).await
 }
 
 // ---------- export ----------
@@ -1046,21 +1132,22 @@ async fn fetch_asm_items(
         .filter(|s| s.document_id == doc.id && s.wvm == "w")
         .map(|s| s.element_id.clone())
         .collect();
-    let mut thumbs: HashMap<(String, String), Option<String>> = HashMap::new();
+    let mut thumbs = HashMap::new();
     for studio in studios {
         // A part list that fails only costs the thumbnails.
         if let Ok(parts) = get_parts(app, doc, &studio, false).await {
             for p in parts.data.items {
-                thumbs.insert((studio.clone(), p.part_id), p.thumb_href);
+                thumbs.insert((studio.clone(), p.part_id), (p.thumb_href, p.one_shape));
             }
         }
     }
     for item in &mut items {
         if let Some(s) = &item.source {
             let key = (s.element_id.clone(), s.part_id.clone());
-            item.thumb_href = thumbs.get(&key).cloned().flatten();
+            (item.thumb_href, item.one_shape) = thumbs.get(&key).cloned().unwrap_or_default();
         }
     }
+    pictures::only_of_the_same_shape(&mut items);
     Ok(PartsCache {
         fetched_at: now_iso(),
         with_thumbs: true,
@@ -1461,6 +1548,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_the_newest_pictures_of_a_part_stay() {
+        let t = TempDir::new();
+        drop_older(&t.0.join("missing"), "d-e-J", 3).await.unwrap();
+        let hour = std::time::Duration::from_secs(3600);
+        let start = std::time::SystemTime::now() - 10 * hour;
+        // Of another part, whose id only begins the same, and of one that is
+        // called like a version.
+        let others = ["d-e-JK-a.png", "d-e-J-x-a.png", "d-e-J-1.tmp"];
+        let mine = ["d-e-J-5.png", "d-e-J-1.png", "d-e-J-4.png", "d-e-J-2.png"];
+        for (i, name) in others.iter().chain(&mine).enumerate() {
+            let file = std::fs::File::create(t.0.join(name)).unwrap();
+            file.set_modified(start + hour * i as u32).unwrap();
+        }
+        drop_older(&t.0, "d-e-J", 3).await.unwrap();
+        let left = std::fs::read_dir(&t.0).unwrap();
+        let mut left: Vec<_> = left
+            .map(|f| f.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        let mut want = [&others[..], &mine[1..]].concat();
+        want.sort();
+        assert_eq!(left, want);
+    }
+
+    #[tokio::test]
     async fn records_survive_a_damaged_file() {
         let t = TempDir::new();
         let path = t.0.join("exported.json");
@@ -1491,6 +1603,18 @@ mod tests {
             let followed = ids(followed);
             usize::from(list_helps(&docs, &followed)) + left_out(&docs, &followed).len()
         };
+        let asks = |listed: &str, followed: &str, now: &str| {
+            let docs: Vec<Doc> = ids(listed)
+                .iter()
+                .map(|id| serde_json::from_value(json!({ "id": id, "name": "n" })).unwrap())
+                .collect();
+            asks(&docs, &ids(followed), &ids(now))
+        };
+        assert!(asks("a b", "a x", ""));
+        assert!(asks("a b", "x", "x"));
+        assert!(asks("", "x", ""), "the list was not read yet");
+        assert!(!asks("a b", "x", ""), "x is not in the list");
+        assert!(!asks("a b", "", ""));
         assert_eq!(requests("a b c d", "a b c"), 1);
         assert_eq!(requests("a b", "a x y"), 3);
         assert_eq!(requests("a b", "x y"), 2, "no use reading the list");
