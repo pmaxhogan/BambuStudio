@@ -1776,11 +1776,15 @@ static std::vector<LinkedVolume> in_doubt(Found &found, const Model &model, cons
     others.insert(others.end(), found.twins.begin(), found.twins.end());
     if (others.empty())
         return {};
-    // Without an id it can be the linked part after somebody changed it.
+    // Whatever the link has listed, also as a part that is not its own.
+    const json &bind   = child(entry, "bind");
+    const bool  listed = !child(bind, "guids").empty() || !child(bind, "pieces").empty() || !child(bind, "not_this").empty();
+    // Without an id it can be the linked part after somebody changed it, so it is asked about first, also beside one with the kept mesh.
     const auto nameless = std::find_if(others.begin(), others.end(), [&](const LinkedVolume &at) { return volume(at).part_guid().empty(); });
     if (nameless != others.end()) {
         std::rotate(others.begin(), nameless, others.end());
-        return others;
+        if (listed || kept.can_be_read() || !mine.empty())
+            return others;
     }
     if (old) {
         found.volumes = std::move(mine);
@@ -1788,9 +1792,6 @@ static std::vector<LinkedVolume> in_doubt(Found &found, const Model &model, cons
         found.others.insert(found.others.end(), others.begin(), others.end());
         return {};
     }
-    // Whatever the link has listed, also as a part that is not its own.
-    const json &bind   = child(entry, "bind");
-    const bool  listed = !child(bind, "guids").empty() || !child(bind, "pieces").empty() || !child(bind, "not_this").empty();
     if (listed || kept.can_be_read() || !mine.empty())
         return others;
     // All that has the name in the project, whether find_entry() took it or not. Better one too many: that is only a question.
