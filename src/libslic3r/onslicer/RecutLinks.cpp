@@ -1915,6 +1915,13 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
     }
     if (const std::vector<LinkedVolume> doubt = in_doubt(found, model, recipe.journal, parts, links, *entry, auxiliaries, shapes, plan.mesh); !doubt.empty()) {
         whose.doubt = doubt;
+        // Nobody can say which of them is which, so an answer whose they are would not help.
+        std::set<std::string> alike_names;
+        for (const LinkedVolume &at : doubt)
+            if (std::any_of(parts.live().begin(), parts.live().end(), [&at](const Live &l) { return l.object == at.object && l.volume == at.volume && l.match.how == Match::How::Ambiguous; }))
+                alike_names.insert(name_of(*model.objects[at.object]->volumes[at.volume]));
+        if (!alike_names.empty())
+            return end(LinkStatus::Refused, boost::algorithm::join(alike_names, ", ") + ": " + describe(Finding { Reason::PieceAmbiguous }, {}), to_string(Reason::PieceAmbiguous));
         plan.by_name = first_question(doubt, model, recipe.journal, parts, *entry, auxiliaries, shapes);
         plan.grows = growth(model, *entry, plan, found.volumes);
         return end(LinkStatus::Declined, name_question(plan.by_name), plan.by_name.other_shape ? SameNameOtherShape : SameName);
@@ -2391,6 +2398,11 @@ bool answer_name(Model &model, std::string &link_data, const std::string &link, 
         for (const ModelVolume *v : object->volumes)
             if (std::count(parts.volumes.begin(), parts.volumes.end(), v->id()) != 0)
                 asked.push_back(v);
+    if (yes) {
+        const std::vector<Match> matches = matches_of(journal, asked);
+        if (std::any_of(matches.begin(), matches.end(), [](const Match &m) { return m.how == Match::How::Ambiguous; }))
+            return false; // see plan_link(): it does not ask about these
+    }
     // Before the first new id: with one part that is known the shape of the others counts no longer. After a Yes the record has the
     // ids of its pieces, so that they stay pieces, and the link lists them as such.
     std::map<const ModelVolume *, OutputId> pieces;
@@ -2400,9 +2412,9 @@ bool answer_name(Model &model, std::string &link_data, const std::string &link, 
         const std::vector<Match> matches = matches_of(*next, asked);
         follow_ids(model, *next);
         for (size_t i = 0; i < asked.size(); ++i)
-            if (const Match &match = matches[i]; match.op >= 0 && match.output >= 0) {
+            if (const Match &match = matches[i]; match.found()) {
                 pieces[asked[i]] = { match.op, match.output };
-                if (next->ops[match.op].outputs[match.output].guid.empty())
+                if (match.how == Match::How::Lost && next->ops[match.op].outputs[match.output].guid.empty())
                     take_over_id(*next, { match.op, match.output }, asked[i]->ensure_part_guid());
             }
     }

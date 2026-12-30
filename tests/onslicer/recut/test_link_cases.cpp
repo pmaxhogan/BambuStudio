@@ -279,3 +279,63 @@ TEST_CASE("After a yes about pieces the record and the link agree, and the next 
     CHECK(bind["guids"].empty());
     CHECK(plan()[0].result.status == LinkStatus::Unchanged);
 }
+
+TEST_CASE("Equal pieces that nothing tells apart are refused before anybody is asked whose they are", "[recut][links][cases][two_plans]")
+{
+    const bool emptied = GENERATE(false, true), one_object = GENERATE(true, false);
+    INFO("the record has no id for the pieces " << emptied << ", they are in one object " << one_object);
+    CaseProject          p;
+    ModelObject *        part = p.whole('1');
+    indexed_triangle_set both = case_block(20.);
+    its_merge(both, CR::translated(case_block(20.), Vec3d(60., 0., 0.)));
+    const Vec3d c = CR::used_bounding_box(both).center();
+    part->volumes.front()->set_mesh(TriangleMesh(CR::translated(both, -c)));
+    part->volumes.front()->source.mesh_offset = c;
+    p.fresh = case_block(20., 21.);
+    its_merge(p.fresh, CR::translated(case_block(24., 21.), Vec3d(60., 0., 0.)));
+    ModelVolume *volume = part->volumes.front();
+    Model              copy;
+    const ModelObject &before = *copy.add_object(*part);
+    volume->split(1);
+    REQUIRE(part->volumes.size() == 2);
+    REQUIRE(CR::record_split(p.recipe, *before.volumes.front(), { part->volumes[0], part->volumes[1] }, CR::SourceFiles { { "a.stl", both } }).can_refresh);
+    p.recipe.journal.ops[0].inputs[0].guid.clear();
+    p.other_link("a.stl");
+    std::vector<ModelVolume *> pieces { part->volumes[0], part->volumes[1] };
+    if (!one_object) {
+        ModelObject *second = p.model.add_object();
+        second->name        = "a.stl";
+        second->add_volume(*pieces[1]);
+        second->add_instance();
+        part->delete_volume(1);
+        pieces = { part->volumes[0], second->volumes[0] };
+    }
+    // As from a file of an older version.
+    for (ModelVolume *v : pieces) {
+        v->set_part_guid("");
+        v->name = "a.stl";
+        v->source.mesh_offset.setZero();
+    }
+    if (emptied)
+        for (CR::Output &o : p.recipe.journal.ops[0].outputs)
+            o.guid.clear();
+    const std::string    links = p.links(), record = CR::to_json(p.recipe.journal);
+    const CR::MeshReader read  = [&p](const std::string &) { return std::optional<indexed_triangle_set>(p.fresh); };
+    const auto           plan  = CR::plan_links(p.model, p.recipe, links, { { "l_a", "/new/a.stl", "" } }, {}, read, p.aux)[0];
+    INFO(int(plan.result.status) << " " << plan.result.code << " " << plan.result.message);
+    CHECK(plan.result.status == LinkStatus::Refused);
+    CHECK(plan.result.code == CR::to_string(CR::Reason::PieceAmbiguous));
+    for (const CR::LinkPart &part_of : plan.parts)
+        CHECK(part_of.verdict == Verdict::Refused);
+    // Who asks all the same gets no answer stored.
+    CR::NameOnly about;
+    about.file = "a.stl";
+    for (const ModelVolume *v : pieces)
+        about.volumes.push_back(v->id());
+    std::string text = links;
+    CHECK_FALSE(CR::answer_name(p.model, text, "l_a", about, true, p.recipe.journal));
+    CHECK(text == links);
+    CHECK(CR::to_json(p.recipe.journal) == record);
+    for (const ModelVolume *v : pieces)
+        CHECK(v->part_guid().empty());
+}
