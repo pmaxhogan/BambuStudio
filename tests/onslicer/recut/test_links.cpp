@@ -3116,7 +3116,7 @@ TEST_CASE("An update asks when a link has no known part and two parts of its nam
         CHECK(named);
     } else {
         CHECK(r[0].status == LinkStatus::Declined);
-        CHECK(r[0].code == CR::SameName);
+        CHECK(r[0].code == (knows == "the old mesh" ? CR::SameNameOtherShape : CR::SameName));
         CHECK(length(a) == Approx(mine));
         CHECK(v->part_guid().empty() == !ids);
         const bool untouched = p.links == before;

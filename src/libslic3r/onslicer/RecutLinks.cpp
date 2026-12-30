@@ -1646,8 +1646,8 @@ std::vector<LinkedVolume> recorded_elsewhere(const Model &model, const Journal &
 }
 
 // The link knows no part by its id. Those with the mesh that the link keeps, or with the new one, are its part. The others are
-// named when there is such a one. Else nothing tells, unless it is a single part, or several copies of it, and the link never
-// listed an id. True: ask.
+// named when there is such a one. Else nothing tells, unless it is a single part, or several copies of it, the link never listed
+// an id or a piece, and it keeps no mesh that says something else. True: ask.
 static bool is_name_in_doubt(LinkPlan &plan, Found &found, const Model &model, const json &entry, const std::string &auxiliaries, Shapes &shapes)
 {
     const auto volume = [&model](const LinkedVolume &at) -> const ModelVolume & { return *model.objects[at.object]->volumes[at.volume]; };
@@ -1670,6 +1670,7 @@ static bool is_name_in_doubt(LinkPlan &plan, Found &found, const Model &model, c
             }
         plan.by_name.names = boost::algorithm::join(names, ", ");
         plan.by_name.file  = text_at(entry, "mesh_file");
+        plan.by_name.other_shape = kept.can_be_read();
         return true;
     };
     // Without an id it can be the linked part after somebody changed it.
@@ -1681,15 +1682,15 @@ static bool is_name_in_doubt(LinkPlan &plan, Found &found, const Model &model, c
         found.others.insert(found.others.end(), others.begin(), others.end());
         return false;
     }
-    const json &guids  = child(child(entry, "bind"), "guids"), &refused = child(child(entry, "bind"), "not_this");
-    const bool  listed = guids.is_array() && !guids.empty(), one_shape = mine.empty() && std::all_of(others.begin(), others.end(), [&](const LinkedVolume &at) { return shapes.same(volume(at), volume(others.front())); });
+    const json &guids  = child(child(entry, "bind"), "guids"), &pieces = child(child(entry, "bind"), "pieces"), &refused = child(child(entry, "bind"), "not_this");
+    const bool  listed = (guids.is_array() && !guids.empty()) || (pieces.is_array() && !pieces.empty()), one_shape = mine.empty() && std::all_of(others.begin(), others.end(), [&](const LinkedVolume &at) { return shapes.same(volume(at), volume(others.front())); });
     // Somebody said about another part of this name that it is not the one.
     bool        asked  = false;
     if (refused.is_array())
         for (const ModelObject *object : model.objects)
             for (const ModelVolume *v : object->volumes)
                 asked |= is_not_this(entry, v->part_guid()) && has_name(*v, plan.by_name.file.empty() ? text_at(entry, "mesh_file") : plan.by_name.file);
-    return !(one_shape && !listed && !asked) && ask(others.front());
+    return !(one_shape && !listed && !asked && !kept.can_be_read()) && ask(others.front());
 }
 
 static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, const json &data, std::optional<LookedAt> &looked_at, const UpdateAnswers &answers, const std::string &auxiliaries, Doubt &doubt)
@@ -1767,7 +1768,7 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
     const auto cannot = [&](const LinkedVolume &at) { const ModelVolume &v = *model.objects[at.object]->volumes[at.volume]; return is_cut_elsewhere(*model.objects[at.object], v, mesh_file) || v.source.is_converted_from_inches || v.source.is_converted_from_meters; };
     if (!found.known && std::none_of(found.volumes.begin(), found.volumes.end(), cannot) && is_name_in_doubt(plan, found, model, *entry, auxiliaries, shapes)) {
         plan.grows = growth(model, *entry, plan, found.volumes);
-        return end(LinkStatus::Declined, name_question(plan.by_name), SameName);
+        return end(LinkStatus::Declined, name_question(plan.by_name), plan.by_name.other_shape ? SameNameOtherShape : SameName);
     }
     if (!found.shared.empty()) {
         std::string others;
@@ -2029,7 +2030,7 @@ std::vector<LinkPlan> plan_links(const Model &model, const Recipe &given, const 
                 plan.result.message = TooManyAtOnce;
             // Before anybody is asked a question about it. The app asks about these two that were left, too.
             const LinkResult &r = plan.result;
-            if (r.status == LinkStatus::Updated || r.status == LinkStatus::NeedsDecision || (r.status == LinkStatus::Declined && (r.code == CutReadingUndecided || r.code == BodyUndecided || r.code == to_string(Reason::FoundByShape) || r.code == SameName))) {
+            if (r.status == LinkStatus::Updated || r.status == LinkStatus::NeedsDecision || (r.status == LinkStatus::Declined && (r.code == CutReadingUndecided || r.code == BodyUndecided || r.code == to_string(Reason::FoundByShape) || r.code == SameName || r.code == SameNameOtherShape))) {
                 if (!size)
                     size = shortest(*data).size();
                 is_without_room(plan, *size);
@@ -2072,6 +2073,8 @@ bool stores_recipe(const std::vector<LinkPlan> &plans, const Journal &before, co
 
 std::string name_question(const NameOnly &parts)
 {
+    if (parts.other_shape)
+        return parts.names + ": this has the name of the file " + parts.file + ", but not the shape that the project kept for the linked part. Is it the linked part? Yes gives it the new shape.";
     return parts.names + ": this has the name of the file " + parts.file + ", but the project does not know whether it is the linked part. Is it? Yes gives it the new shape.";
 }
 std::string name_no(const NameOnly &parts)

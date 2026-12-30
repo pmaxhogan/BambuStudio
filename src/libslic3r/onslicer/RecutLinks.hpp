@@ -189,6 +189,8 @@ constexpr const char *RecordOtherFile = "cut-record-other-file";
 // LinkResult::code, Declined: the link knows no part of the project by its id, and nothing tells whether one that has the name
 // of its file is its part. See LinkPlan::by_name.
 constexpr const char *SameName = "same-name";
+// The same, and the part has not the shape that the project keeps for the link.
+constexpr const char *SameNameOtherShape = "same-name-other-shape";
 // LinkResult::code for a cut that this program did not make, e.g. in the official app. It cannot be made again in the
 // open project; onslicer-cli can do it when the project is closed.
 constexpr const char *CutNotRecorded = "cut-not-recorded";
@@ -231,6 +233,7 @@ struct NameOnly
 {
     std::vector<ObjectID> volumes;
     std::string           names, file;       // for the texts
+    bool                  other_shape { false }; // than the mesh that the project keeps for the link
 };
 struct LinkPlan
 {
@@ -239,7 +242,7 @@ struct LinkPlan
     indexed_triangle_set  mesh;
     std::vector<PartSwap> swaps;
     std::set<ObjectID>    others;            // volumes with only the name of the link's part
-    NameOnly              by_name;           // SameName: the parts that the question is about
+    NameOnly              by_name;           // SameName, SameNameOtherShape: the parts that the question is about
     bool                  has_refresh { false };
     RefreshPlan           refresh;
     std::vector<RefreshEntry> entries;       // what `refresh` was planned with

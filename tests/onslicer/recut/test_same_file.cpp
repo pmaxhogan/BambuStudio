@@ -777,3 +777,26 @@ TEST_CASE("Pieces of another part do not get the shape of a link whose own part 
     CHECK(r.status != LinkStatus::Updated);
     CHECK(json::parse(p.links)["links"][0]["bind"].value("pieces", json::array()).empty());
 }
+
+TEST_CASE("A part that only has the name does not follow a link whose pieces are gone", "[recut][links][same_file][gone][listed]")
+{
+    const bool cut = GENERATE(true, false); // else the link never listed an id, and only the mesh that it keeps says who it was
+    INFO("the linked part was cut " << cut);
+    Kept p(block(40.), block(29.));
+    if (cut)
+        p.cut(p.one);
+    REQUIRE(p.update(block(41.)).status == LinkStatus::Updated);
+    p.remove('1');
+    if (!cut) {
+        json data = json::parse(p.links);
+        data["links"][0]["bind"]["guids"] = json::array();
+        p.links = data.dump();
+    }
+    const auto           was = p.volumes();
+    const CR::LinkResult r   = p.update(block(44.));
+    INFO("status " << int(r.status) << " " << r.code << " " << r.message);
+    CHECK(p.changed(was) == "X:0/1");
+    CHECK(r.status == LinkStatus::Declined);
+    CHECK(r.code == CR::SameNameOtherShape);
+    CHECK(r.message == "a.stl: this has the name of the file a.stl, but not the shape that the project kept for the linked part. Is it the linked part? Yes gives it the new shape.");
+}

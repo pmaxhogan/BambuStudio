@@ -1117,11 +1117,11 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
         for (;;) {
             const auto open = std::find_if(plans.begin(), plans.end(), [&](const Recut::LinkPlan &p) {
                 return p.result.status == LinkStatus::Declined && left.count(p.update.link) == 0 &&
-                       (p.result.code == by_shape || p.result.code == Recut::SameName ? answers.unsure != WhenUnsure::Skip : answers.unsure == WhenUnsure::Apply && (p.result.code == Recut::CutReadingUndecided || p.result.code == Recut::BodyUndecided));
+                       (p.result.code == by_shape || p.result.code == Recut::SameName || p.result.code == Recut::SameNameOtherShape ? answers.unsure != WhenUnsure::Skip : answers.unsure == WhenUnsure::Apply && (p.result.code == Recut::CutReadingUndecided || p.result.code == Recut::BodyUndecided));
             });
             if (open == plans.end())
                 break;
-            if (open->result.code == Recut::SameName) {
+            if (open->result.code == Recut::SameName || open->result.code == Recut::SameNameOtherShape) {
                 const std::string     link  = open->update.link;
                 const Recut::NameOnly parts = open->by_name;
                 wait.reset();
