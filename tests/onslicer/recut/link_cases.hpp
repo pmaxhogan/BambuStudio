@@ -279,6 +279,9 @@ inline const std::vector<LinkCase> &link_cases()
         { "known pieces that are recorded with another file", "1: asked cut-record-other-file", [](P &p) { ModelObject *o = p.whole('1'); p.lists(o); p.cut(o, R::Full, "c.stl"); }, "1: written", "1: left skipped" },
         // What only the kept mesh or the shape tells.
         { "pieces of a part with another id that have the kept mesh", "1: written", [](P &p) { p.guids = { "gone" }; p.keeps_mesh(); p.cut(p.whole('1')); } },
+        { "pieces of a.stl~2 that have the kept mesh", "1: asked same-name", [](P &p) { p.guids = { "gone" }; p.keeps_mesh(); p.cut(p.whole('1'), R::Full, "a.stl~2"); } },
+        { "the same beside a known part", "1: written, S: left same-name", [](P &p) { p.keeps_mesh(); p.lists(p.whole('1')); p.cut(p.whole('S', "a.stl", 40.), R::Full, "a.stl~2"); } },
+        { "the same beside a whole part that has the kept mesh", "1: written, S: left same-name", [](P &p) { p.guids = { "gone" }; p.keeps_mesh(); p.whole('1'); p.cut(p.whole('S', "a.stl", 40.), R::Full, "a.stl~2"); } },
         { "a no, and a whole part that has the kept mesh", "1: written, X: left not-this", [](P &p) { p.keeps_mesh(); p.whole('1'); p.refuses(p.whole('X')); } },
         { "a part with the shape of a deleted piece, and nothing is known", "C: asked found-by-shape", [](P &p) {
              ModelObject *o = p.whole('1');

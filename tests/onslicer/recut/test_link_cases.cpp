@@ -140,3 +140,23 @@ TEST_CASE("What is said about the parts of a link holds for the whole call", "[r
         CHECK(said(p, CR::all_parts(p.model, of)) == "1: refused update-failed, 2: none, X: left same-name");
     }
 }
+
+TEST_CASE("One answer settles whose pieces with the kept mesh and another name in the record are", "[recut][links][cases]")
+{
+    const bool  yes = GENERATE(true, false);
+    INFO("yes " << yes);
+    CaseProject p;
+    p.guids = { "gone" };
+    p.keeps_mesh();
+    p.cut(p.whole('1'), CaseProject::Record::Full, "a.stl~2");
+    std::string          links = p.links();
+    const CR::MeshReader read  = [&p](const std::string &) { return std::optional<indexed_triangle_set>(p.fresh); };
+    const auto           plan  = [&] { return CR::plan_links(p.model, p.recipe, links, { { "l_a", "/new/a.stl", "" } }, {}, read, p.aux); };
+    auto                 plans = plan();
+    REQUIRE(plans[0].result.code == CR::SameName);
+    CHECK(plans[0].result.message.find(": this has the name of the file a.stl, but the project does not know whether it is the linked part. Is it? Yes gives it the new shape.") != std::string::npos);
+    CHECK(plans[0].by_name.volumes.size() == 2);
+    REQUIRE(CR::answer_name(p.model, links, "l_a", plans[0].by_name, yes, &p.recipe.journal));
+    plans = plan();
+    CHECK(said(p, CR::all_parts(p.model, plans[0])) == (yes ? "1: written" : "1: left not-this"));
+}

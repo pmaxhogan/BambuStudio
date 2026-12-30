@@ -684,6 +684,7 @@ struct Found
     std::set<int>             solids;        // that the pieces come from
     std::set<std::string>     shared;        // files of the links that have pieces of these solids, too
     std::vector<LinkedVolume> others;        // that only have the name
+    std::vector<LinkedVolume> twins;         // recorded with another file of this name, but they have the kept mesh, and no part is known: see in_doubt()
     bool                      known { false };   // one of them has an id that the link lists, or is a recorded piece
     bool                      compared { true }; // false: nothing is left of the old shape, so nobody knows about the others
 };
@@ -762,7 +763,7 @@ static Found find_entry(const Model &model, const Journal &journal, const PartsB
 {
     const std::string mesh_file = text_at(entry, "mesh_file"), id = text_at(entry, "id");
     Found             out;
-    struct Candidate { LinkedVolume at; std::string guid, source; bool bound, named; int solid; bool kept { false }; }; // `kept`: a piece of the mesh that the link keeps
+    struct Candidate { LinkedVolume at; std::string guid, source; bool bound, named; int solid; bool kept { false }, twin { false }; }; // `kept`: a piece of the mesh that the link keeps
     std::vector<Candidate> all;
     const std::vector<size_t> bound_parts = parts.bound_to(entry);
     std::vector<size_t>       places      = parts.with_name(mesh_file);
@@ -785,6 +786,7 @@ static Found find_entry(const Model &model, const Journal &journal, const PartsB
             c.bound |= of_link && !id.empty() && c.source == id;
             // "a.stl~2" is another file of that name.
             c.named = of_link && iequals(c.source, mesh_file);
+            c.twin  = of_link && !c.bound && !c.named;
         } else {
             c.bound = std::binary_search(bound_parts.begin(), bound_parts.end(), place);
             c.named = !links.has_other_with_guid(id, c.guid) && has_name(*part.v, mesh_file);
@@ -794,7 +796,7 @@ static Found find_entry(const Model &model, const Journal &journal, const PartsB
             if (!c.bound && part.alike && !iequals(part.v->name, mesh_file) && !iequals(source_name(part.v->source.input_file), mesh_file))
                 continue;
         }
-        if (c.bound || c.named)
+        if (c.bound || c.named || c.twin)
             all.push_back(std::move(c));
     }
     std::optional<KeptFile> kept;
@@ -806,11 +808,20 @@ static Found find_entry(const Model &model, const Journal &journal, const PartsB
                 kept.emplace(shapes, kept_path(entry, auxiliaries));
             c.kept = kept->is_solid_of(journal.solids[c.solid]);
         }
+    // Pieces of "a.stl~2" that have the kept mesh: the mesh says that they are of the link, and the name that they are not. They are in
+    // doubt when the link knows no part. All others of this name are of another file.
+    std::vector<Candidate>  twins;
+    for (const Candidate &c : all)
+        if (c.twin && c.kept)
+            twins.push_back(c);
+    all.erase(std::remove_if(all.begin(), all.end(), [](const Candidate &c) { return c.twin; }), all.end());
     const auto              theirs   = std::stable_partition(all.begin(), all.end(), [&](const Candidate &c) { return c.bound || !c.at.piece || c.kept || !cut_part_has_id(journal, c.solid); });
     for (auto it = theirs; it != all.end(); ++it)
         out.others.push_back(it->at);
     all.erase(theirs, all.end());
     out.known = std::any_of(all.begin(), all.end(), [](const Candidate &c) { return c.bound || c.kept; });
+    for (const Candidate &c : twins)
+        (out.known ? out.others : out.twins).push_back(c.at);
     // A file beside the project: is it that of one of these parts? The mesh that the link keeps tells, when one of them has it.
     bool                    by_mesh = false;
     if (sure && !out.known && all.size() > 1) {
@@ -1762,6 +1773,7 @@ static std::vector<LinkedVolume> in_doubt(Found &found, const Model &model, cons
         old |= was;
         (was || (!fresh.indices.empty() && is_same_mesh(volume(at), fresh)) ? mine : others).push_back(at);
     }
+    others.insert(others.end(), found.twins.begin(), found.twins.end());
     if (others.empty())
         return {};
     // Without an id it can be the linked part after somebody changed it.
@@ -1795,7 +1807,7 @@ static std::vector<LinkedVolume> in_doubt(Found &found, const Model &model, cons
 }
 
 // One question is about parts of one shape, or about the pieces of one solid.
-static NameOnly first_question(const std::vector<LinkedVolume> &doubt, const Model &model, const PartsBy &parts, const json &entry, const std::string &auxiliaries, Shapes &shapes)
+static NameOnly first_question(const std::vector<LinkedVolume> &doubt, const Model &model, const Journal &journal, const PartsBy &parts, const json &entry, const std::string &auxiliaries, Shapes &shapes)
 {
     const auto volume = [&model](const LinkedVolume &at) { return model.objects[at.object]->volumes[at.volume]; };
     const LinkedVolume &  first = doubt.front();
@@ -1809,7 +1821,8 @@ static NameOnly first_question(const std::vector<LinkedVolume> &doubt, const Mod
         }
     out.names       = boost::algorithm::join(names, ", ");
     out.file        = text_at(entry, "mesh_file");
-    out.other_shape = KeptFile(shapes, kept_path(entry, auxiliaries)).can_be_read();
+    KeptFile kept(shapes, kept_path(entry, auxiliaries));
+    out.other_shape = kept.can_be_read() && !(solid >= 0 && kept.is_solid_of(journal.solids[solid]));
     return out;
 }
 
@@ -1876,7 +1889,7 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
                                                 ", choose \"Reload from disk\", and pick the file as it was when the part was split. Then update it again.",
                        SplitNotRecorded);
         }
-    if (found.volumes.empty()) {
+    if (found.volumes.empty() && found.twins.empty()) {
         std::string message = "No part of this project is known to come from " + mesh_file + ".";
         // Copies that nobody noted, of pieces that are gone.
         RefreshEntry gone { plan.mesh, {} };
@@ -1893,7 +1906,7 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
     }
     if (const std::vector<LinkedVolume> doubt = in_doubt(found, model, recipe.journal, parts, *entry, auxiliaries, shapes, plan.mesh); !doubt.empty()) {
         whose.doubt = doubt;
-        plan.by_name = first_question(doubt, model, parts, *entry, auxiliaries, shapes);
+        plan.by_name = first_question(doubt, model, recipe.journal, parts, *entry, auxiliaries, shapes);
         plan.grows = growth(model, *entry, plan, found.volumes);
         return end(LinkStatus::Declined, name_question(plan.by_name), plan.by_name.other_shape ? SameNameOtherShape : SameName);
     }
