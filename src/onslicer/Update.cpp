@@ -335,6 +335,7 @@ public:
             m_options.looks->all_reads += counts.all_reads;
             m_options.looks->comparisons += counts.comparisons;
             m_options.looks->kept += counts.kept;
+            m_options.looks->old_loads += m_project.kept_loads() + m_old_loads;
         }
         return sorted;
     }
@@ -912,7 +913,7 @@ private:
                 whole.parts.push_back({ o, p });
                 continue;
             }
-            const std::optional<Recut::Inferred> is = Recut::infer_view(to_its(m_project.mesh(object(o).parts[p].mesh)), split.old_mesh, options_of(m_policy));
+            const std::optional<Recut::Inferred> is = Recut::infer_view(to_its(m_project.mesh(object(o).parts[p].mesh)), *split.old_mesh, options_of(m_policy));
             if (is && is->reproduced && is->equal_bodies > 0)
                 equal.insert({ o, p });
             else if (is && is->reproduced && !is->whole_file)
@@ -926,6 +927,17 @@ private:
             if (!out.count(at))
                 m_split_why[at] = is.unsure.count(at) || equal.count(at) ? "equal-bodies" : "not-in-old-file";
         return out;
+    }
+
+    // A file of the call. It is loaded once, as many pieces can be from one.
+    std::shared_ptr<const indexed_triangle_set> old_as_exported(const std::string &path)
+    {
+        std::shared_ptr<const indexed_triangle_set> &old = m_old_as_exported[path];
+        if (!old) {
+            ++m_old_loads;
+            old = std::make_shared<const indexed_triangle_set>(load_mesh_file(path).its);
+        }
+        return old;
     }
 
     // A body that the app split off without a record of it, perhaps cut afterwards. The old mesh file shows which body it is,
@@ -953,7 +965,7 @@ private:
             const int other = link_of_part(i, j);
             return other >= 0 && other != link;
         };
-        const auto       is_from = [&](const std::string &path) {
+        const auto       is_from = [&](std::shared_ptr<const indexed_triangle_set> old_mesh) {
             split.parts.clear(); // only a mesh file makes a look at all parts necessary
             for (size_t i = 0; i < m_project.objects().size(); ++i)
                 for (size_t j = 0; j < object(i).parts.size(); ++j) {
@@ -966,20 +978,17 @@ private:
                     if ((i == o && j == p) || (!parent.empty() && other.type == "normal_part" && m_split_parents.of(other) == parent && !m_record.file_of_guid.count(other.uuid) && !is_selected_split(i, j) && !is_of_other(i, j)))
                         split.parts.push_back({ i, j });
                 }
-            split.old_mesh = load_mesh_file(path).its;
+            split.old_mesh = std::move(old_mesh);
             found          = parts_from(split);
             return found.count({ o, p }) > 0;
         };
         bool known = false;
         for (size_t i = 0; i < m_old_sources.size() && !known; ++i)
             if (selects(m_options.old_meshes[i], m_old_sources[i], object(o), p) || (m_options.old_meshes[i].part.empty() && !parent.empty() && boost::algorithm::iequals(parent, m_old_sources[i].name)))
-                known = is_from(m_options.old_meshes[i].mesh_file);
+                known = is_from(old_as_exported(m_options.old_meshes[i].mesh_file));
         if (!known && !parent.empty())
-            if (const std::optional<EmbeddedSource> embedded = embedded_source_file(m_project, m_links, parent)) {
-                const TempFolder folder;
-                write_file(folder.path() + "/old.stl", m_project.read_kept(embedded->entry));
-                known = is_from(folder.path() + "/old.stl");
-            }
+            if (const std::string entry = embedded_entry_of_file(m_project, m_links, parent); !entry.empty())
+                known = is_from(m_project.kept_as_exported(entry));
         if (!known)
             return false;
         UnrecordedSplit whole{ split.file, split.old_mesh, {} };
@@ -1011,14 +1020,14 @@ private:
         const bool  known = recorded != m_record.file_of_guid.end(), marked = known || is_piece(o, p);
         if (!known && select_split(r, o, p))
             return true;
-        std::optional<indexed_triangle_set> old;
+        std::shared_ptr<const indexed_triangle_set> old;
         if (!known)
             for (size_t i = 0; i < m_old_sources.size() && !old; ++i)
                 if (selects(m_options.old_meshes[i], m_old_sources[i], object(o), p)) {
                     // Without any mark it is a piece only if it is neither the old mesh, nor a whole body of it, nor the new one.
                     if (marked || (!m_looks.is_in_file(part.mesh, m_old_sources[i], MeshLooks::TooMuchForAll) && !m_looks.is_in_file(part.mesh, source, MeshLooks::TooMuchForAll) &&
                                    !m_looks.is_body_of(part.mesh, m_old_sources[i])))
-                        old = load_mesh_file(m_options.old_meshes[i].mesh_file).its;
+                        old = old_as_exported(m_options.old_meshes[i].mesh_file);
                 }
         if (!marked && !old)
             return false;
@@ -1027,13 +1036,10 @@ private:
         m_selected_pieces.push_back({ o, p, marked, !r.part.empty(), file, r.mesh_file, is_certain(r) });
         if (!known) {
             if (!old)
-                if (const std::optional<EmbeddedSource> embedded = embedded_source(m_project, m_links, part)) {
-                    const TempFolder folder;
-                    write_file(folder.path() + "/old.stl", m_project.read_kept(embedded->entry));
-                    old = load_mesh_file(folder.path() + "/old.stl").its;
-                }
+                if (const std::vector<std::string> entries = kept_entries(m_project, m_links, part); !entries.empty())
+                    old = m_project.kept_as_exported(entries.front());
             if (old)
-                m_unrecorded.push_back({ o, p, file, std::move(*old) });
+                m_unrecorded.push_back({ o, p, file, old });
             else if (!m_record.files.count(file))
                 return true; // nothing to go by, see refresh_pieces()
         }
@@ -2849,6 +2855,8 @@ private:
     std::set<std::pair<size_t, size_t>>              m_split_undecided; // others of the same split were found
     std::set<std::pair<size_t, size_t>>              m_split_left;      // it was reported
     std::vector<UnrecordedPiece> m_unrecorded;
+    std::map<std::string, std::shared_ptr<const indexed_triangle_set>> m_old_as_exported; // by the path
+    size_t                       m_old_loads = 0; // for tests
     std::vector<UnrecordedSplit> m_unrecorded_splits;
     std::set<int>                m_left_links; // see leave_links_with_shared_mesh()
     std::vector<std::string>     m_left_alone; // the same for parts without a link: their new mesh files

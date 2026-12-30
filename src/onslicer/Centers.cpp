@@ -33,12 +33,18 @@ static EmbeddedSource read_embedded(const Project &project, const std::string &e
     return EmbeddedSource{ entry, project.kept_mesh(entry) };
 }
 
-std::optional<EmbeddedSource> embedded_source_file(const Project &project, const LinkData &links, const std::string &file_name)
+std::string embedded_entry_of_file(const Project &project, const LinkData &links, const std::string &file_name)
 {
     if (const std::string linked = links.source_entry(links.find_file(file_name)); !linked.empty() && project.zip().has(linked))
-        return read_embedded(project, linked);
+        return linked;
     const int entry = project.zip().find_any_case(SourcesFolder + file_name);
-    return entry < 0 ? std::nullopt : std::optional<EmbeddedSource>(read_embedded(project, project.zip().names()[size_t(entry)]));
+    return entry < 0 ? std::string() : project.zip().names()[size_t(entry)];
+}
+
+std::optional<EmbeddedSource> embedded_source_file(const Project &project, const LinkData &links, const std::string &file_name)
+{
+    const std::string entry = embedded_entry_of_file(project, links, file_name);
+    return entry.empty() ? std::nullopt : std::optional<EmbeddedSource>(read_embedded(project, entry));
 }
 
 std::vector<std::string> kept_entries(const Project &project, const LinkData &links, const Part &part)
@@ -53,12 +59,6 @@ std::vector<std::string> kept_entries(const Project &project, const LinkData &li
         if (entry >= 0 && (out.empty() || project.zip().find(out.front()) != entry))
             out.push_back(project.zip().names()[size_t(entry)]);
     return out;
-}
-
-std::optional<EmbeddedSource> embedded_source(const Project &project, const LinkData &links, const Part &part)
-{
-    const std::vector<std::string> entries = kept_entries(project, links, part);
-    return entries.empty() ? std::nullopt : std::optional<EmbeddedSource>(read_embedded(project, entries.front()));
 }
 
 std::optional<Vec3d> center_in_file(const indexed_triangle_set &stored, const SourceMesh &file, const std::optional<Vec3d> &hint, double tolerance, Work *work)

@@ -51,6 +51,7 @@ public:
     struct Counts
     {
         size_t reads = 0, comparisons = 0, kept = 0, work = 0, limit = 0, all_reads = 0;
+        size_t old_loads = 0; // of the mesh files that the project keeps, and of old ones to look for a cut; only an update says it
     };
     Counts counts() const;
 

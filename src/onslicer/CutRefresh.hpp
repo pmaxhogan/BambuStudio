@@ -51,7 +51,7 @@ struct UnrecordedPiece
 {
     size_t               object = 0, part = 0;
     std::string          file; // name for the record
-    indexed_triangle_set old_mesh; // as exported
+    std::shared_ptr<const indexed_triangle_set> old_mesh; // as exported; many pieces can have one
 };
 
 // Parts that the app split off from one mesh file, without a record of it. Bodies can be equal, so it takes all of these
@@ -59,7 +59,7 @@ struct UnrecordedPiece
 struct UnrecordedSplit
 {
     std::string                            file;     // name for the record
-    indexed_triangle_set                   old_mesh; // as exported
+    std::shared_ptr<const indexed_triangle_set> old_mesh; // as exported
     std::vector<std::pair<size_t, size_t>> parts;    // object, part; no pieces of a cut
 };
 struct SplitSearch

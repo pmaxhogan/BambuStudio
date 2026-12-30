@@ -28,7 +28,7 @@ struct EmbeddedSource
     const SourceMesh &mesh; // stays as long as the project
 };
 std::optional<EmbeddedSource> embedded_source_file(const Project &project, const LinkData &links, const std::string &file_name);
-std::optional<EmbeddedSource> embedded_source(const Project &project, const LinkData &links, const Part &part);
+std::string                   embedded_entry_of_file(const Project &project, const LinkData &links, const std::string &file_name); // empty for none
 // Every mesh file in the project that the part can be from, the one of its link first. That one is not always the present
 // shape: a part that was updated before it had a link has its file under its own name.
 std::vector<std::string> kept_entries(const Project &project, const LinkData &links, const Part &part);

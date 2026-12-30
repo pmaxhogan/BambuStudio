@@ -1507,6 +1507,60 @@ TEST_CASE("The number of a second file in the record is not the name of a link",
     CHECK(seen["links"][0]["same_name"].size() == 1);
 }
 
+TEST_CASE("An old mesh file is loaded once for all pieces that were cut from it without a record", "[onslicer][links][cuts]")
+{
+    const bool kept  = GENERATE(true, false); // by the project, or the call has it
+    const auto loads = [kept](int parts) {
+        const Folder     folder;
+        const TempFolder scratch;
+        set_temporary_dir(scratch.path());
+        using RT::operator-;
+        const auto part = [](double length) { return RT::box({ 0., 0., 0. }, { length, 20., 12. }) - RT::box({ 45., 12., -1. }, { 70., 21., 13. }) - RT::box({ -1., -1., 7. }, { 8., 5., 13. }); };
+        const auto  mesh = part(60.);
+        RT::Project project;
+        for (int i = 0; i < parts; ++i) {
+            ModelObject *object           = project.import(File, { mesh });
+            object->volumes.front()->name = File;
+            object->instances.front()->set_offset(Vec3d(60., 40. + 40. * i, 6.));
+            Recut::CutCall call;
+            call.C          = RT::plane_at(object->instance_bounding_box(0, true).center() - Vec3d(10., 0., 0.), RT::rotation_to(Vec3d::UnitX()));
+            call.attributes = RT::Attrs(RT::Attr::KeepUpper) | RT::Attr::KeepLower;
+            int  op         = -1;
+            char side       = 'A';
+            for (ModelObject *piece : project.cut(object, call, op)) {
+                piece->name                  = File + '_' + side++; // as in the app
+                piece->volumes.front()->name = File;
+            }
+        }
+        const std::string                  path    = save(project.model, folder.file("p.3mf"));
+        std::map<std::string, std::string> entries = contents(path);
+        MeshLooks::Counts out;
+        UpdateOptions     options;
+        if (kept) {
+            entries["Auxiliaries/Onshape/src/" + File] = read_file(folder.stl(File, mesh, "kept"));
+            write_zip(path, entries);
+        } else
+            options.old_meshes = { { folder.stl(File, mesh, "old"), {} } };
+        options.backup_folder = folder.file("backups");
+        options.looks         = &out;
+        options.replacements  = { { folder.stl(File, part(64.)), {} } };
+        const Json result     = update(path, options);
+        INFO(result.dump(1));
+        REQUIRE(result["status"] == "written");
+        const std::map<std::string, Vec3d> sizes = sizes_of(path);
+        CHECK(sizes.size() == size_t(2 * parts));
+        double length = 0.;
+        for (const auto &[guid, size] : sizes)
+            length += size.x();
+        CHECK(length == Approx(64. * parts));
+        return out.old_loads;
+    };
+    const size_t one = loads(1);
+    CHECK(one > 0);
+    CHECK(one <= 2); // as it is in the file, and moved to the center
+    CHECK(loads(4) == one);
+}
+
 TEST_CASE("Parts that only have the shape of pieces are asked about and never updated", "[onslicer][links][same-name][cuts][cli]")
 {
     // The part of the link was cut with a record, and then the pieces got other ids. The project keeps the mesh file of the link.

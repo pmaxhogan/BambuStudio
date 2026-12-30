@@ -144,9 +144,12 @@ public:
     // The same as a mesh. It is loaded once, as many parts and links can have the same one, and stays as long as the project. One that
     // cannot be read is not tried again either: there is the same error each time.
     const SourceMesh &kept_mesh(const std::string &entry) const;
+    // The same, at its place in the file and not moved to the center, for the search for a cut.
+    std::shared_ptr<const indexed_triangle_set> kept_as_exported(const std::string &entry) const;
     size_t            kept_loads() const { return m_kept_loads; } // for tests
 
 private:
+    template<class Loaded, class Load> const std::shared_ptr<const Loaded> &load_once(std::map<int, std::shared_ptr<const Loaded>> &known, const std::string &entry, Load load) const;
     void read_objects();
     void read_config();
     void read_cuts();
@@ -162,6 +165,7 @@ private:
     mutable std::set<int>         m_kept;    // the mesh files that the project keeps and those that were read, by their number in the archive
     mutable unsigned long long    m_kept_bytes = 0;
     mutable std::map<int, std::shared_ptr<const SourceMesh>> m_kept_meshes; // by the same number
+    mutable std::map<int, std::shared_ptr<const indexed_triangle_set>> m_kept_as_exported;
     mutable std::map<int, std::string> m_unreadable; // the errors of the others, by the same number
     mutable size_t                     m_kept_loads = 0;
 };

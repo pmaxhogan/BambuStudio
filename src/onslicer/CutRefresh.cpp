@@ -327,7 +327,7 @@ static Recut::SplitParts adopt(Recut::Recipe &recipe, Model &model, const Unreco
     std::vector<ModelVolume *> volumes;
     for (const auto &[o, p] : split.parts)
         volumes.push_back(model.objects.at(o)->volumes.at(p));
-    return Recut::adopt_split(recipe, volumes, split.old_mesh, split.file, options_of(policy));
+    return Recut::adopt_split(recipe, volumes, *split.old_mesh, split.file, options_of(policy));
 }
 
 SplitSearch find_split(Model &model, const UnrecordedSplit &split, const Policy &policy)
@@ -394,7 +394,7 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
     }
     for (const UnrecordedPiece &piece : unrecorded) {
         ModelVolume                         &volume   = *model.objects[piece.object]->volumes[piece.part];
-        const std::optional<Recut::Inferred> inferred = Recut::infer_view(volume.mesh().its, piece.old_mesh, options);
+        const std::optional<Recut::Inferred> inferred = Recut::infer_view(volume.mesh().its, *piece.old_mesh, options);
         if (inferred && inferred->reproduced && inferred->equal_bodies > 0) {
             out.equal_bodies.insert({ piece.object, piece.part });
             continue;

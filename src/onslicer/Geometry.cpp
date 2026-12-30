@@ -69,6 +69,14 @@ SourceMesh load_source(const std::string &name, const std::string &content)
     return out;
 }
 
+indexed_triangle_set load_as_exported(const std::string &content)
+{
+    const TempFolder folder;
+    const std::string path = folder.path() + "/mesh.stl";
+    write_file(path, content);
+    return load_mesh_file(path).its;
+}
+
 std::string mesh_to_xml(const indexed_triangle_set &its)
 {
     std::string out = "\n    <vertices>\n";

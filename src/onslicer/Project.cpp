@@ -430,26 +430,34 @@ std::string Project::read_kept(const std::string &entry) const
     if (m_kept.insert(index).second) // a link can name one in another folder
         m_kept_bytes += m_zip.size(size_t(index));
     limit(m_kept_bytes, MaxAllModelBytes, Together, SourcesFolder);
+    ++m_kept_loads;
     return m_zip.read(size_t(index));
 }
 
-const SourceMesh &Project::kept_mesh(const std::string &entry) const
+template<class Loaded, class Load> const std::shared_ptr<const Loaded> &Project::load_once(std::map<int, std::shared_ptr<const Loaded>> &known, const std::string &entry, Load load) const
 {
     const int index = m_zip.find(entry);
-    if (const auto known = m_kept_meshes.find(index); known != m_kept_meshes.end())
-        return *known->second;
+    if (const auto at = known.find(index); at != known.end())
+        return at->second;
     if (const auto failed = m_unreadable.find(index); failed != m_unreadable.end())
         throw Error(failed->second);
-    ++m_kept_loads;
     try {
-        const std::string content = read_kept(entry);
-        auto              mesh    = std::make_shared<const SourceMesh>(load_source(entry.substr(entry.rfind('/') + 1), content));
-        return *m_kept_meshes.emplace(index, std::move(mesh)).first->second;
+        return known.emplace(index, std::make_shared<const Loaded>(load(read_kept(entry)))).first->second;
     } catch (const Error &e) {
         if (index >= 0) // else there is no such entry, and others can be missing, too
             m_unreadable.emplace(index, e.what());
         throw;
     }
+}
+
+const SourceMesh &Project::kept_mesh(const std::string &entry) const
+{
+    return *load_once(m_kept_meshes, entry, [&entry](const std::string &content) { return load_source(entry.substr(entry.rfind('/') + 1), content); });
+}
+
+std::shared_ptr<const indexed_triangle_set> Project::kept_as_exported(const std::string &entry) const
+{
+    return load_once(m_kept_as_exported, entry, [](const std::string &content) { return load_as_exported(content); });
 }
 
 Mesh Project::mesh(const MeshKey &key) const

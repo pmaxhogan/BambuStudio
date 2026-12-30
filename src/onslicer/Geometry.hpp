@@ -24,7 +24,8 @@ struct SourceMesh
 Slic3r::TriangleMesh load_mesh_file(const std::string &path); // as exported, STL only
 SourceMesh           load_source(const std::string &path);
 // The bytes of an STL file, for example one that is embedded in a project.
-SourceMesh load_source(const std::string &name, const std::string &content);
+SourceMesh           load_source(const std::string &name, const std::string &content);
+indexed_triangle_set load_as_exported(const std::string &content);
 
 Slic3r::BoundingBoxf3 box_of(const indexed_triangle_set &its, const Slic3r::Transform3d &transform = Slic3r::Transform3d::Identity());
 
