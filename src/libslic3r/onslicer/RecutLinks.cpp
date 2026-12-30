@@ -2149,7 +2149,7 @@ std::string name_no(const NameOnly &parts)
 }
 std::string name_left(const NameOnly &parts) { return parts.names + ": left as " + (parts.volumes.size() == 1 ? "it is." : "they are."); }
 
-bool answer_name(Model &model, std::string &link_data, const std::string &link, const NameOnly &parts, bool yes)
+bool answer_name(Model &model, std::string &link_data, const std::string &link, const NameOnly &parts, bool yes, Journal *journal)
 {
     std::optional<json> data = parse_links(link_data);
     if (!data || !data->contains("links"))
@@ -2173,9 +2173,21 @@ bool answer_name(Model &model, std::string &link_data, const std::string &link, 
                             guids.push_back(v->part_guid());
                     }
     std::optional<std::string> text = found ? file_text(*data) : std::nullopt;
-    if (text)
-        link_data = std::move(*text);
-    return text.has_value();
+    if (!text)
+        return false;
+    if (journal && !yes) {
+        std::vector<const ModelVolume *> volumes;
+        for (const ModelObject *object : model.objects)
+            for (const ModelVolume *v : object->volumes)
+                if (std::count(parts.volumes.begin(), parts.volumes.end(), v->id()) != 0)
+                    volumes.push_back(v);
+        for (const Match &match : matches_of(*journal, volumes)) // all pieces of a solid are in one question
+            if (match.op >= 0)
+                if (Solid &solid = journal->solids[root_solid(*journal, match.op, match.output)]; solid.not_of.empty())
+                    solid.not_of = link;
+    }
+    link_data = std::move(*text);
+    return true;
 }
 
 bool AskedOnce::is_new(const std::string &link, const std::string &what, const std::vector<ObjectID> &volumes)

@@ -258,8 +258,9 @@ std::string name_question(const NameOnly &parts);
 std::string name_no(const NameOnly &parts);
 std::string name_left(const NameOnly &parts);
 // The answer, for good: written into links[].bind.guids or not_this. Parts without an id get one. False when that cannot be
-// stored: then the text is as before. Plan again after it.
-bool answer_name(Model &model, std::string &link_data, const std::string &link, const NameOnly &parts, bool yes);
+// stored: then the text is as before. Plan again after it. `journal`: gets a No about recorded pieces, which stay pieces of their
+// own file then. Without it the record knows them no more.
+bool answer_name(Model &model, std::string &link_data, const std::string &link, const NameOnly &parts, bool yes, Journal *journal = nullptr);
 // What was asked in one command. An answer that could not be kept must not bring the same question again and again.
 class AskedOnce
 {

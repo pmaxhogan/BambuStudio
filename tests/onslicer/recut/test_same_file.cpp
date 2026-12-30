@@ -1080,3 +1080,22 @@ TEST_CASE("A selected part is in one of the files of a reload, also when nothing
     std::sort(all.begin(), all.end());
     CHECK(all == std::vector<int> { 0, 1, 2 });
 }
+
+TEST_CASE("After a no about pieces the record still knows them", "[recut][links][same_file][no_id][not_this][reload]")
+{
+    Kept p(block(40.), block(42.));
+    const auto pieces = p.cut(p.x);
+    REQUIRE(p.recorded);
+    p.recipe.journal.ops[0].inputs[0].guid = "";
+    p.remove('1');
+    const CR::MeshReader read  = [](const std::string &) { return std::optional<indexed_triangle_set>(block(38.)); };
+    const auto           plans = CR::plan_links(p.model, p.recipe, p.links, { { "l_a", p.file("new/a.stl"), "" } }, {}, read, p.aux);
+    REQUIRE(plans[0].by_name.volumes.size() == 2);
+    REQUIRE(CR::answer_name(p.model, p.links, "l_a", plans[0].by_name, false, &p.recipe.journal));
+    CR::name_links(p.recipe.journal, p.links, p.aux);
+    CHECK(CR::is_recorded(p.recipe.journal, *pieces[0]->volumes[0]));
+    CHECK(p.update(block(38.)).status == LinkStatus::NotFound); // and it is none of the link
+    // A reload gives them the new shape of their own file.
+    const CR::RefreshPlan plan = CR::plan_refresh(p.model, p.recipe, { { "a.stl", block(43.) } });
+    CHECK(plan.pieces.size() == 2);
+}

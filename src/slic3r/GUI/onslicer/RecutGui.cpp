@@ -1169,13 +1169,14 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
                 wait.emplace();
                 if (!yes) // nothing is stored yet, and what is changed here are copies
                     return canceled();
-                if (!Recut::answer_name(model, links, link, parts, *yes)) {
+                if (!Recut::answer_name(model, links, link, parts, *yes, &recipe.journal)) {
                     left.insert(link);
                     notify(plater, _u8L("Your answer was not stored. You will be asked again."), true);
                     continue;
                 }
                 if (!*yes)
                     not_linked.emplace(link, Recut::name_left(parts));
+                chosen |= Recut::to_json(recipe.journal) != Recut::to_json(known.journal); // the record has a No, too
                 answered = true;
                 plans    = plan();
                 continue;
