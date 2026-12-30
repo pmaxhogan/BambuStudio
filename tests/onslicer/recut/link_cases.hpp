@@ -98,6 +98,25 @@ struct CaseProject
             who[piece->ensure_part_guid()] = piece->mesh().bounding_box().size().x() > 30. ? letter : 'G';
         return object;
     }
+    // The part "2" of the link "l_b", so that the project knows a part.
+    void another_known()
+    {
+        const ModelObject *other = whole('2', "b.stl", 50.);
+        more.push_back({ { "id", "l_b" }, { "mesh_file", "b.stl" }, { "applied", { { "mid", "m1" } } }, { "bind", { { "guids", { other->volumes.front()->part_guid() } }, { "pieces", nlohmann::json::array() } } } });
+    }
+    // A part of two bodies was split and recorded, and both are gone. One of them had the length 40, as the part of the link has.
+    void had_two_bodies(const std::string &file = "a.stl")
+    {
+        ModelObject *        o    = whole('Z');
+        indexed_triangle_set both = case_block(40.);
+        its_merge(both, second_body());
+        const Vec3d c = Slic3r::Recut::used_bounding_box(both).center();
+        o->volumes.front()->set_mesh(TriangleMesh(Slic3r::Recut::translated(both, -c)));
+        o->volumes.front()->source.mesh_offset = c;
+        split(o);
+        recipe.journal.solids.back().file = file;
+        model.delete_object(o);
+    }
     static indexed_triangle_set second_body(double z = 20.) { return box({ 80., 5., 0. }, { 95., 20., z }); }
     ModelObject *copy(ModelObject *object, bool noted = true)
     {
@@ -318,6 +337,16 @@ inline const std::vector<LinkCase> &link_cases()
                  p.model.delete_object(piece);
              const ModelObject *other = p.whole('2', "b.stl", 50.);
              p.more.push_back({ { "id", "l_b" }, { "mesh_file", "b.stl" }, { "applied", { { "mid", "m1" } } }, { "bind", { { "guids", { other->volumes.front()->part_guid() } }, { "pieces", nlohmann::json::array() } } } });
+         } },
+        // The whole file has the shape of one body of an older version now.
+        { "a part with the kept mesh, which has the shape of a recorded body", "1: written, 2: none", [](P &p) { p.another_known(); p.guids = { "gone" }; p.keeps_mesh(); p.had_two_bodies(); p.whole('1'); } },
+        { "the same, and the body is recorded as a.stl~2", "1: written, 2: none", [](P &p) { p.another_known(); p.guids = { "gone" }; p.keeps_mesh(); p.had_two_bodies("a.stl~2"); p.whole('1'); } },
+        { "the same, and no mesh is kept", "1: left same-name, 2: none", [](P &p) { p.another_known(); p.guids = { "gone" }; p.had_two_bodies(); p.whole('1'); } },
+        { "a copy of the known part, which has the shape of a recorded body", "1: written, C: written", [](P &p) {
+             p.had_two_bodies();
+             ModelObject *o = p.whole('1');
+             p.lists(o);
+             p.who[p.copy(o, false)->volumes.front()->part_guid()] = 'C';
          } },
         // What the new file does.
         { "one body of a split part is gone from the new file", "1: written, G: left body-gone", [](P &p) {

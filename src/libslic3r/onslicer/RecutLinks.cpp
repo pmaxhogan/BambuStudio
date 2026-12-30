@@ -760,14 +760,18 @@ static bool cut_part_has_id(const Journal &journal, int solid)
     return std::any_of(journal.ops.begin(), journal.ops.end(), [solid](const Op &op) { return std::any_of(op.inputs.begin(), op.inputs.end(), [solid](const Input &in) { return in.op < 0 && in.solid == solid && !in.guid.empty(); }); });
 }
 
-// Of a file of this name, and not all of it.
+// Of a file of this name, and not all of it. The app asks each second, so the shape comes last.
 static bool has_shape_of_piece(const Journal &journal, const ModelVolume &v, const std::string &mesh_file, Shapes &shapes)
 {
+    std::optional<Fingerprint> shape;
     for (int op = 0; op < int(journal.ops.size()); ++op)
         for (int output = 0; output < int(journal.ops[op].outputs.size()); ++output) {
+            if (!iequals(file_name_of(journal, journal.solids[root_solid(journal, op, output)].file), mesh_file))
+                continue;
+            if (!shape)
+                shape = shapes.fingerprint(v);
             const std::vector<Generation> &gens = journal.ops[op].outputs[output].gens;
-            if (std::any_of(gens.begin(), gens.end(), [&](const Generation &g) { return !g.all && same_shape(g.fp, shapes.fingerprint(v)); }) &&
-                iequals(file_name_of(journal, journal.solids[root_solid(journal, op, output)].file), mesh_file))
+            if (std::any_of(gens.begin(), gens.end(), [&shape](const Generation &g) { return !g.all && same_shape(g.fp, *shape); }))
                 return true;
         }
     return false;
@@ -778,7 +782,7 @@ static Found find_entry(const Model &model, const Journal &journal, const PartsB
 {
     const std::string mesh_file = text_at(entry, "mesh_file"), id = text_at(entry, "id");
     Found             out;
-    struct Candidate { LinkedVolume at; std::string guid, source; bool bound, named; int solid; bool kept { false }, twin { false }; }; // `kept`: a piece of the mesh that the link keeps
+    struct Candidate { LinkedVolume at; std::string guid, source; bool bound, named; int solid; bool kept { false }, twin { false }, body { false }; }; // `kept`: a piece of the mesh that the link keeps
     std::vector<Candidate> all;
     const std::vector<size_t> bound_parts = parts.bound_to(entry);
     std::vector<size_t>       places      = parts.with_name(mesh_file);
@@ -810,16 +814,31 @@ static Found find_entry(const Model &model, const Journal &journal, const PartsB
             // Only the shape and the name of a piece. That can be a copy that nobody noted, or another part.
             if (!c.bound && part.alike && !iequals(part.v->name, mesh_file) && !iequals(source_name(part.v->source.input_file), mesh_file))
                 continue;
-            // Never as the whole part, whatever its name is: a Yes would give the whole file to one body or one half of it.
-            if (!c.bound && c.named && has_shape_of_piece(journal, *part.v, mesh_file, shapes)) {
-                out.others.push_back(c.at);
-                continue;
-            }
+            c.body = !c.bound && c.named && has_shape_of_piece(journal, *part.v, mesh_file, shapes);
         }
         if (c.bound || c.named || c.twin)
             all.push_back(std::move(c));
     }
     std::optional<KeptFile> kept;
+    // Never as the whole part, whatever its name is: a Yes would give the whole file to one body or one half of it. But a file can have
+    // got the shape of one: then the known part has it, too, or the mesh that the link keeps.
+    const auto              is_body = [&](const Candidate &c) {
+        if (!c.body)
+            return false;
+        const ModelVolume &v = *model.objects[c.at.object]->volumes[c.at.volume];
+        if (std::any_of(all.begin(), all.end(), [&](const Candidate &b) { return b.bound && !b.at.piece && shapes.same(v, *model.objects[b.at.object]->volumes[b.at.volume]); }))
+            return false;
+        if (!kept)
+            kept.emplace(shapes, kept_path(entry, auxiliaries));
+        return !kept->is_whole(v);
+    };
+    std::vector<Candidate>  whole_ones;
+    for (const Candidate &c : all)
+        if (is_body(c))
+            out.others.push_back(c.at);
+        else
+            whole_ones.push_back(c);
+    all = std::move(whole_ones);
     // The record says which part was cut. When that was none of the link, or nobody knows, only the mesh that the link keeps can
     // still tell. Without it the first ones are of another part, and the others are in doubt, see in_doubt().
     for (Candidate &c : all)
