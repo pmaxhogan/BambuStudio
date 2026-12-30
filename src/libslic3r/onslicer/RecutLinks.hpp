@@ -53,7 +53,7 @@ public:
     void hand_on_ids(Model &model) const;
 
 private:
-    struct Place { ObjectID object; size_t index; ObjectID volume; std::string guid, file; }; // `file`: its name, without a folder
+    struct Place { ObjectID object; size_t index; ObjectID volume; std::string guid, file; }; // `file`: its name, without a folder; the name of the part when it names no file
     std::vector<Place> m_places;
 };
 

@@ -217,7 +217,7 @@ PartsInPlace::PartsInPlace(const Model &model)
     for (const ModelObject *object : model.objects) {
         const std::vector<const ModelVolume *> volumes = by_type(*object);
         for (size_t i = 0; i < volumes.size(); ++i)
-            m_places.push_back({ object->id(), i, volumes[i]->id(), volumes[i]->part_guid(), last_name(volumes[i]->source.input_file) });
+            m_places.push_back({ object->id(), i, volumes[i]->id(), volumes[i]->part_guid(), last_name(volumes[i]->source.input_file.empty() ? volumes[i]->name : volumes[i]->source.input_file) });
     }
 }
 

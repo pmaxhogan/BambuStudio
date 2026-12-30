@@ -3320,6 +3320,20 @@ TEST_CASE("A part that is read again from its file keeps its id", "[recut][links
     CHECK(beside->part_guid() == other);
 }
 
+TEST_CASE("A part that names no file keeps its id when the file of its name is read again", "[recut][links][names]")
+{
+    const bool        same = GENERATE(true, false);
+    Linked            p;
+    ModelObject *     object = p.add("l_a", "a.stl", block());
+    const std::string guid   = object->volumes.front()->part_guid();
+    object->volumes.front()->source.input_file.clear();
+    const CR::PartsInPlace before(p.project.model);
+    ModelVolume *          now = replace_volume(*object, 0, block(41.));
+    now->source.input_file     = same ? "/new/a.stl" : "/new/other.stl";
+    before.hand_on_ids(p.project.model);
+    CHECK((now->part_guid() == guid) == same);
+}
+
 TEST_CASE("A part from another file does not get the id of the part whose place it takes", "[recut][links][names]")
 {
     // What "Reload from disk" can put there: the same file, also from another folder, or another one that the user picked.
