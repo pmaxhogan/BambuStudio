@@ -2676,6 +2676,17 @@ TEST_CASE("The mesh from before the change is used when the project keeps none",
     const auto        give = [&s](const indexed_triangle_set &mesh) { s.old_file = s.write("before", mesh); };
     SECTION("the right one")
     {
+        const bool ids = GENERATE(false, true), taken = GENERATE(false, true); // the parts have one already; another part has the name in the record
+        INFO("ids " << ids << ", name taken " << taken);
+        for (ModelVolume *v : s.parts)
+            if (ids)
+                v->ensure_part_guid();
+        if (taken) {
+            CR::Solid other;
+            other.file = "c.stl";
+            other.versions.push_back({ "0123456789abcdef", Vec3d::Zero() });
+            s.p.project.recipe.journal.solids.push_back(other);
+        }
         give(SplitElsewhere::three(20.));
         const CR::LinkResult r = s.update(SplitElsewhere::three(24.), none);
         INFO(r.message);

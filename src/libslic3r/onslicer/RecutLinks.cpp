@@ -1573,9 +1573,9 @@ std::vector<ModelVolume *> record_link_splits(Model &model, Recipe &recipe, cons
             for (const json &guid : child(child(*entry, "bind"), "guids"))
                 if (part.empty() && guid.is_string())
                     part = guid.get<std::string>();
-            const auto is_marked = [&done](const Output &o) { return std::any_of(done.marked.begin(), done.marked.end(), [&o](const ModelVolume *v) { return iequals(v->part_guid(), o.guid); }); };
+            const auto is_found = [&done](const Output &o) { return std::any_of(done.found.begin(), done.found.end(), [&o](const ModelVolume *v) { return iequals(v->part_guid(), o.guid); }); };
             for (Op &op : next.journal.ops)
-                if (op.mode == Mode::Split && std::any_of(op.outputs.begin(), op.outputs.end(), is_marked))
+                if (op.mode == Mode::Split && std::any_of(op.outputs.begin(), op.outputs.end(), is_found))
                     for (Input &in : op.inputs)
                         if (in.op < 0 && in.guid.empty())
                             in.guid = part;
