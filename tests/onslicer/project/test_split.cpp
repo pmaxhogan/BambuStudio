@@ -789,6 +789,91 @@ TEST_CASE("A mesh file with very many triangles on one edge is refused wherever 
     CHECK(sha256(read_file(project)) == hash);
 }
 
+TEST_CASE("An update that the record of the cuts has no room for is refused, and says why", "[onslicer][split][cuts]")
+{
+    // The record can have 10000 pieces. These are of another file, and none of them is in the project.
+    const auto fill = [](const std::string &project, size_t pieces) {
+        const std::string key  = "OnslicerRecut", before = Project(project).metadata(key), row = "<metadata name=\"" + key + "\">", end = "</metadata>";
+        Recut::Journal    journal = before.empty() ? Recut::Journal() : *Recut::from_json(before);
+        size_t            count   = 0;
+        for (const Recut::Op &op : journal.ops)
+            count += op.outputs.size();
+        journal.solids.emplace_back();
+        journal.solids.back().file = "another.stl";
+        // Without its mesh this would be the record of another project, or not complete.
+        const Folder         scratch;
+        const auto           mesh = RT::box({ 0., 0., 0. }, { 11., 12., 13. });
+        const std::string    path = scratch.stl("another.stl", mesh), text = read_file(path), id = Recut::content_id(load_mesh_file(path).its);
+        journal.solids.back().versions.push_back({ id });
+        journal.ops.emplace_back();
+        journal.ops.back().inputs.push_back({ int(journal.solids.size()) - 1 });
+        while (count++ < pieces)
+            journal.ops.back().outputs.push_back({ 0, true, "", "gone", { {} } });
+        std::map<std::string, std::string> entries = contents(project);
+        entries["Auxiliaries/.recut/src-" + id + ".stl"] = text;
+        std::string                       &root    = entries.at("3D/3dmodel.model");
+        if (const size_t at = root.find(row); at != std::string::npos)
+            root.erase(at, root.find(end, at) + end.size() - at);
+        root.insert(root.find("<resources>"), row + boost::algorithm::replace_all_copy(Recut::to_json(journal), "\"", "&quot;") + end);
+        write_zip(project, entries);
+        REQUIRE(read_cut_record(Project(project)).readable);
+    };
+    const Folder  folder;
+    std::string   project;
+    size_t        needs = 0; // so many more pieces
+    UpdateOptions options;
+    options.backup_folder = folder.file("backups");
+    SECTION("for a new body")
+    {
+        project              = make_split_project(folder, How::Parts);
+        needs                = 1;
+        options.replacements = by_guid(project, folder.stl(File, all_of({ tall(24.), flat(), small(), post() }))).replacements;
+    }
+    SECTION("for the parts of a split that it does not have yet")
+    {
+        project              = make_old_split(folder, How::Parts);
+        needs                = 3;
+        options.old_meshes   = { { folder.stl(File, all_of({ tall(), flat(), small() }), "old"), {} } };
+        options.replacements = { { folder.stl(File, all_of({ tall(24.), flat(), small() })), {} } };
+    }
+    SECTION("for the pieces of a cut that it does not have yet")
+    {
+        using RT::operator-;
+        const TempFolder scratch;
+        set_temporary_dir(scratch.path());
+        const auto   part = [](double length) { return RT::box({ 0., 0., 0. }, { length, 20., 12. }) - RT::box({ 45., 12., -1. }, { 70., 21., 13. }) - RT::box({ -1., -1., 7. }, { 8., 5., 13. }); };
+        RT::Project  model;
+        ModelObject *object           = model.import(File, { part(60.) });
+        object->volumes.front()->name = File;
+        Recut::CutCall call;
+        call.C          = RT::plane_at(object->instance_bounding_box(0, true).center() - Vec3d(10., 0., 0.), RT::rotation_to(Vec3d::UnitX()));
+        call.attributes = RT::Attrs(RT::Attr::KeepUpper) | RT::Attr::KeepLower;
+        int  op         = -1;
+        char side       = 'A';
+        for (ModelObject *piece : model.cut(object, call, op)) {
+            piece->name                  = File + '_' + side++; // as in the app
+            piece->volumes.front()->name = File;
+        }
+        project              = save(model.model, folder.file("cut.3mf"));
+        needs                = 2;
+        options.old_meshes   = { { folder.stl(File, part(60.), "old"), {} } };
+        options.replacements = { { folder.stl(File, part(64.)), {} } };
+    }
+    const std::string saved = read_file(project);
+    fill(project, 10000 - needs);
+    CHECK(update(project, options)["status"] == "written"); // just enough
+    write_file(project, saved);
+    fill(project, 10001 - needs);
+    const std::string hash   = sha256(read_file(project));
+    const Json        result = update(project, options);
+    INFO(result.dump(1).substr(0, 4000));
+    CHECK(result["status"] == "refused");
+    const Json *why = finding_at(result, "cut-record-full", "refuse");
+    REQUIRE(why);
+    CHECK((*why)["text"] == "The record of cuts and splits in this project is full.");
+    CHECK(sha256(read_file(project)) == hash);
+}
+
 TEST_CASE("A body of a split that somebody has said is none of the link stays as it is", "[onslicer][split][links]")
 {
     const Folder             folder;

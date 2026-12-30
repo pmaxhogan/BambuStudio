@@ -391,6 +391,12 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
         out.refused = true;
         return out;
     };
+    // It could not be read again with more in it. What was planned until then does not count.
+    const auto is_full = [&] {
+        findings.add(cut_code(Recut::Reason::RecordFull), Recut::describe(Recut::Finding{ Recut::Reason::RecordFull }, {}), Json::object(), "refuse");
+        out         = {};
+        out.refused = true;
+    };
     for (const UnrecordedSplit &split : splits) {
         std::vector<ModelVolume *> found;
         try {
@@ -415,6 +421,10 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
             continue;
         }
         const Recut::RecordResult            adopted  = inferred && inferred->reproduced ? Recut::adopt_piece(recipe, volume, *inferred, piece.file) : Recut::RecordResult();
+        if (std::count(adopted.reasons.begin(), adopted.reasons.end(), Recut::Reason::RecordFull) > 0) {
+            is_full();
+            return out;
+        }
         if (!adopted)
             out.not_reproduced.insert({ piece.object, piece.part });
     }
@@ -703,6 +713,10 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
         }
     }
     const Recut::SaveResult saved = Recut::save_recipe(model, recipe);
+    if (saved.full) {
+        is_full();
+        return out;
+    }
     if (!saved.ok)
         throw Error("cannot write the record of the cuts");
     out.metadata[saved.metadata_key] = model.model_info->metadata_items.at(saved.metadata_key);
