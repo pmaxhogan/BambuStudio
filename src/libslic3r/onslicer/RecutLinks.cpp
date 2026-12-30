@@ -2384,6 +2384,26 @@ bool answer_name(Model &model, std::string &link_data, const std::string &link, 
     std::optional<json> data = parse_links(link_data);
     if (!data || !data->contains("links"))
         return false;
+    std::vector<const ModelVolume *> asked;
+    for (const ModelObject *object : model.objects)
+        for (const ModelVolume *v : object->volumes)
+            if (std::count(parts.volumes.begin(), parts.volumes.end(), v->id()) != 0)
+                asked.push_back(v);
+    // Before the first new id: with one part that is known the shape of the others counts no longer. After a Yes the record has the
+    // ids of its pieces, so that they stay pieces, and the link lists them as such.
+    std::map<const ModelVolume *, OutputId> pieces;
+    std::optional<Journal>                  next;
+    if (journal && yes) {
+        next.emplace(*journal);
+        const std::vector<Match> matches = matches_of(*next, asked);
+        follow_ids(model, *next);
+        for (size_t i = 0; i < asked.size(); ++i)
+            if (const Match &match = matches[i]; match.op >= 0 && match.output >= 0) {
+                pieces[asked[i]] = { match.op, match.output };
+                if (next->ops[match.op].outputs[match.output].guid.empty())
+                    take_over_id(*next, { match.op, match.output }, asked[i]->ensure_part_guid());
+            }
+    }
     bool found = false;
     for (json &entry : (*data)["links"])
         if (text_at(entry, "id") == link)
@@ -2396,6 +2416,13 @@ bool answer_name(Model &model, std::string &link_data, const std::string &link, 
                             continue;
                         }
                         drop_not_this(entry, v->ensure_part_guid());
+                        if (const auto piece = pieces.find(v); piece != pieces.end()) {
+                            json &list = object_at(entry, "bind")["pieces"];
+                            if (!list.is_array())
+                                list = json::array();
+                            list.push_back({ { "guid", v->part_guid() }, { "journal_op", piece->second.first }, { "output", piece->second.second } });
+                            continue;
+                        }
                         json &guids = object_at(entry, "bind")["guids"];
                         if (!guids.is_array())
                             guids = json::array();
@@ -2405,13 +2432,10 @@ bool answer_name(Model &model, std::string &link_data, const std::string &link, 
     std::optional<std::string> text = found ? file_text(*data) : std::nullopt;
     if (!text)
         return false;
-    if (journal && !yes) {
-        std::vector<const ModelVolume *> volumes;
-        for (const ModelObject *object : model.objects)
-            for (const ModelVolume *v : object->volumes)
-                if (std::count(parts.volumes.begin(), parts.volumes.end(), v->id()) != 0)
-                    volumes.push_back(v);
-        for (const Match &match : matches_of(*journal, volumes)) // all pieces of a solid are in one question
+    if (next)
+        *journal = std::move(*next);
+    else if (journal) {
+        for (const Match &match : matches_of(*journal, asked)) // all pieces of a solid are in one question
             if (match.op >= 0)
                 if (Solid &solid = journal->solids[root_solid(*journal, match.op, match.output)]; solid.not_of.empty())
                     solid.not_of = link;

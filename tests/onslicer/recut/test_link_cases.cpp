@@ -197,9 +197,85 @@ TEST_CASE("A part that cannot be compared stops no other link", "[recut][links][
     REQUIRE_NOTHROW(plans = CR::plan_links(p.model, p.recipe, p.links(), { { "l_a", "/new/a.stl", "" }, { "l_b", "/new/b.stl", "" } }, { CR::WhenMoved::Stay, CR::WhenUnsure::Apply }, read, p.aux));
     REQUIRE(plans.size() == 2);
     INFO(plans[0].result.message);
+    CHECK(plans[0].result.status == LinkStatus::Updated);
     CHECK(plans[1].result.status == LinkStatus::Updated);
     // What cannot be compared is not the same: it stays as it is and is named.
     const std::string parts = said(p, CR::all_parts(p.model, plans[0]));
-    CHECK(parts.find("X: left same-name") != std::string::npos);
+    CHECK(parts == "1: written, 2: none, X: left same-name");
     CHECK(CR::links_without_part(p.model, p.recipe.journal, p.links(), p.aux).empty());
+}
+
+TEST_CASE("After a yes about pieces the record and the link agree, and the next plan goes on", "[recut][links][cases][two_plans]")
+{
+    // `lost`: no part has an id that somebody knows, as after an older version saved the project.
+    const bool split = GENERATE(true, false), lost = GENERATE(true, false), emptied = GENERATE(false, true);
+    INFO("split " << split << ", the ids are lost " << lost << ", the record has no id for the pieces " << emptied);
+    if (emptied && !lost)
+        return;
+    CaseProject  p;
+    ModelObject *part = p.whole('1');
+    std::vector<ModelVolume *> pieces;
+    if (split) {
+        indexed_triangle_set both = case_block(40.);
+        its_merge(both, CaseProject::second_body());
+        const Vec3d c = CR::used_bounding_box(both).center();
+        part->volumes.front()->set_mesh(TriangleMesh(CR::translated(both, -c)));
+        part->volumes.front()->source.mesh_offset = c;
+        p.fresh = CaseProject::new_mesh();
+        its_merge(p.fresh, CaseProject::second_body(21.));
+        p.split(part);
+        pieces = { part->volumes[0], part->volumes[1] };
+    } else
+        for (ModelObject *o : p.cut(part, CaseProject::Record::NoId))
+            pieces.push_back(o->volumes.front());
+    p.recipe.journal.ops[0].inputs[0].guid.clear();
+    p.other_link("a.stl");
+    if (lost)
+        for (ModelVolume *v : pieces)
+            v->set_part_guid("");
+    if (emptied)
+        for (CR::Output &o : p.recipe.journal.ops[0].outputs)
+            o.guid.clear();
+    double was = 0.;
+    for (const ModelVolume *v : pieces)
+        was += CR::mesh_volume(v->mesh().its);
+
+    std::string          links = p.links();
+    const CR::MeshReader read  = [&p](const std::string &) { return std::optional<indexed_triangle_set>(p.fresh); };
+    boost::filesystem::create_directories(p.dir / "new");
+    const std::string    file  = (p.dir / "new" / "a.stl").string();
+    REQUIRE(CR::write_solid(file, p.fresh));
+    const auto plan = [&] { return CR::plan_links(p.model, p.recipe, links, { { "l_a", file, "" } }, {}, read, p.aux); };
+    auto       plans = plan();
+    REQUIRE(plans[0].result.code == CR::SameName);
+    CHECK(plans[0].by_name.volumes.size() == 2);
+    REQUIRE(CR::answer_name(p.model, links, "l_a", plans[0].by_name, true, &p.recipe.journal));
+    const auto again = CR::from_json(CR::to_json(p.recipe.journal));
+    REQUIRE(again);
+    p.recipe.journal = *again;
+    CHECK(CR::find_pieces(p.recipe.journal, { pieces[0], pieces[1] }).volumes.size() == 2);
+
+    // They are pieces still. Of parts that were found by their shape that is asked, and then they are updated.
+    plans = plan();
+    INFO("then " << int(plans[0].result.status) << " " << plans[0].result.code << " " << plans[0].result.message);
+    CHECK(plans[0].swaps.empty());
+    if (lost) {
+        REQUIRE(plans[0].result.code == CR::to_string(CR::Reason::FoundByShape));
+        CHECK(plans[0].refresh.by_shape.size() == 2);
+        CR::confirm_shapes(p.model, p.recipe.journal, plans[0].refresh);
+        plans = plan();
+    }
+    REQUIRE(plans[0].result.status == LinkStatus::Updated);
+    CHECK(plans[0].refresh.pieces.size() == 2);
+    std::set<ObjectID> changed;
+    REQUIRE(CR::apply_links(p.model, p.recipe, links, std::move(plans), changed, p.aux)[0].status == LinkStatus::Updated);
+    double now = 0.;
+    for (const ModelVolume *v : pieces)
+        now += CR::mesh_volume(v->mesh().its);
+    CHECK(now == Approx(CR::mesh_volume(p.fresh)).epsilon(1e-4)); // each its own part of the file, not the whole one
+    CHECK(now != Approx(was).epsilon(1e-4));
+    const nlohmann::json bind = nlohmann::json::parse(links)["links"][0]["bind"];
+    CHECK(bind["pieces"].size() == 2);
+    CHECK(bind["guids"].empty());
+    CHECK(plan()[0].result.status == LinkStatus::Unchanged);
 }
