@@ -246,12 +246,15 @@ void Project::read_objects()
                 for (const XmlElement *c : components->all("component")) {
                     if (places + queue.size() > MaxPlaces)
                         break; // see above
-                    const int         id    = to_int(c->value("objectid"));
-                    const std::string entry = c->attribute("p:path") ? without_slash(c->value("p:path")) : m_root_entry;
+                    const int   id    = to_int(c->value("objectid"));
+                    std::string entry = c->attribute("p:path") ? without_slash(c->value("p:path")) : m_root_entry;
                     if (entry.size() > MaxModelPath)
                         throw Error("the path of a component is too long: " + m_root_entry);
                     if (entry != m_root_entry && !boost::algorithm::iends_with(entry, ".model"))
                         throw Error("the entry of a part is not a model: " + entry);
+                    // An entry is found in upper and lower case. All parts with a mesh of it have to give it one name, see MeshKey.
+                    if (const int known = entry == m_root_entry ? -1 : m_zip.find(entry); known >= 0)
+                        entry = known == m_zip.find(m_root_entry) ? m_root_entry : m_zip.names()[size_t(known)];
                     const Transform3d local = todo.transform * transform_of(*c, m_root_entry);
                     limit(c->start_tag.size(), MaxComponent, "a component is too long", m_root_entry);
                     if (entry == m_root_entry) {
@@ -427,19 +430,39 @@ std::string Project::read_kept(const std::string &entry) const
     if (m_kept.insert(index).second) // a link can name one in another folder
         m_kept_bytes += m_zip.size(size_t(index));
     limit(m_kept_bytes, MaxAllModelBytes, Together, SourcesFolder);
+    ++m_kept_loads;
     return m_zip.read(size_t(index));
+}
+
+template<class Loaded, class Load> const std::shared_ptr<const Loaded> &Project::load_once(std::map<int, std::shared_ptr<const Loaded>> &known, const std::string &entry, Load load) const
+{
+    const int index = m_zip.find(entry);
+    if (const auto at = known.find(index); at != known.end())
+        return at->second;
+    if (const auto failed = m_unreadable.find(index); failed != m_unreadable.end())
+        throw Error(failed->second);
+    try {
+        return known.emplace(index, std::make_shared<const Loaded>(load(read_kept(entry)))).first->second;
+    } catch (const Error &e) {
+        if (index >= 0) // else there is no such entry, and others can be missing, too
+            m_unreadable.emplace(index, e.what());
+        throw;
+    }
 }
 
 const SourceMesh &Project::kept_mesh(const std::string &entry) const
 {
-    std::shared_ptr<const SourceMesh> &mesh = m_kept_meshes[m_zip.find(entry)];
-    if (!mesh)
-        mesh = std::make_shared<const SourceMesh>(load_source(entry.substr(entry.rfind('/') + 1), read_kept(entry)));
-    return *mesh;
+    return *load_once(m_kept_meshes, entry, [&entry](const std::string &content) { return load_source(entry.substr(entry.rfind('/') + 1), content); });
+}
+
+std::shared_ptr<const indexed_triangle_set> Project::kept_as_exported(const std::string &entry) const
+{
+    return load_once(m_kept_as_exported, entry, [](const std::string &content) { return load_as_exported(content); });
 }
 
 Mesh Project::mesh(const MeshKey &key) const
 {
+    ++m_mesh_reads;
     Span              object, content;
     const std::string text = mesh_entry_text(key, object, content);
     try {

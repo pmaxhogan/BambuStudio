@@ -52,13 +52,16 @@ public:
     // -1 = none.
     int         find(const Part &part) const;
     int         find_bound(const std::string &guid) const; // only by guid
+    // Somebody has said that this part is none of the link, see Recut::Journal::not_this. Then neither its name nor its cut counts.
+    bool        is_not_this(int link, const std::string &guid) const;
     // For a part of the project, which must stay where it is in memory. leave_out(): it has the name by chance, so find()
     // does not go by the name for it. assign(): it belongs to this link.
     void        leave_out(const Part &part);
     bool        is_left_out(const Part &part) const;
     void        assign(const Part &part, int link);
     void        add_guid(int link, const std::string &guid); // of its part
-    bool        has_known_a_part(int link) const; // also one that is gone
+    void        add_piece(int link, const Json &piece);
+    bool        lists_a_part(int link) const; // also one that is gone
     int         find_file(const std::string &mesh_file) const;
     int         find_key(const std::string &id_or_mesh_file) const; // as in the record of a cut
     int         count() const { return m_managed && m_data.contains("links") ? int(m_data.at("links").size()) : 0; }
@@ -89,6 +92,7 @@ private:
     Json &link(int i)
     {
         m_guids.reset();
+        m_not_this.reset();
         return m_data["links"][size_t(i)];
     }
     using Names = std::set<std::pair<std::string, int>>; // of links. Only restore() can bring one twice, and then the first link counts.
@@ -96,6 +100,7 @@ private:
 
     Names                                             m_ids, m_files; // files and guids in lower case
     mutable std::optional<std::map<std::string, int>> m_guids;        // made when somebody asks
+    mutable std::optional<std::set<std::pair<int, std::string>>> m_not_this; // link and guid, made in the same way
 
     Json m_data;
     bool m_managed = false;

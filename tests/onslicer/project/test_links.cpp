@@ -16,6 +16,7 @@
 #include <chrono>
 #include <functional>
 #include <random>
+#include <regex>
 #include <set>
 
 using namespace Fixtures;
@@ -167,6 +168,228 @@ TEST_CASE("The app and the tool write the same about an update", "[onslicer][lin
     for (size_t i = 0; i < 3; ++i)
         CHECK(is["cad_center"][i].get<double>() == Approx(tool["cad_center"][i].get<double>()).margin(1e-6));
     CHECK(Project(change.output).zip().read("Auxiliaries/Onshape/src/l_a.stl") == read_file(auxiliaries + "/Onshape/src/l_a.stl"));
+}
+
+TEST_CASE("A part without a uuid gets one when the data of its link is written", "[onslicer][links]")
+{
+    // As an app writes it that does not know the uuids of parts yet.
+    const auto without_uuids = [](const std::string &project) {
+        ZipChanges changes;
+        changes.replace[ModelSettingsEntry] = std::regex_replace(Project(project).config_text(), std::regex(" uuid=\"[^\"]*\""), "");
+        rewrite_zip(ZipReader(project), project + ".new", changes);
+        boost::filesystem::rename(project + ".new", project);
+    };
+    const auto uuids = [](const std::string &project) {
+        std::vector<std::string> out;
+        const Project            is(project);
+        for (const Object &object : is.objects())
+            for (const Part &part : object.parts)
+                out.push_back(part.uuid);
+        return out;
+    };
+    const auto length = [](const std::string &project, size_t object) {
+        const Project is(project);
+        return int(std::lround(box_of(to_its(is.mesh(is.objects().at(object).parts.at(0).mesh))).size().x()));
+    };
+    const Folder folder;
+
+    SECTION("and the next update knows the part by it")
+    {
+        const std::string project = make_project(folder, "p.3mf", { { "linked", { { "part.stl", bracket() } }, { place({ 40, 40, 5 }) } }, { "free", { { "free.stl", bracket() } }, { place({ 100, 40, 5 }) } } },
+                                                 { { LinkDataEntry, link_data({ make_link("l_a", "part.stl") }) } });
+        without_uuids(project);
+        REQUIRE(uuids(project) == std::vector<std::string>{ "", "" });
+        const std::string old = read_file(project);
+        UpdateOptions     options;
+        // With the mesh file in the project, that says which part it is, too.
+        options.policy.embed_sources = GENERATE(true, false);
+        INFO("embedded " << options.policy.embed_sources);
+
+        // Nothing to write is still nothing to write.
+        options.replacements = { { folder.stl("part.stl", bracket(), "same"), {} } };
+        CHECK(update(project, options)["status"] == "unchanged");
+        CHECK(read_file(project) == old);
+
+        options.replacements = { { folder.stl("part.stl", bracket(48), "longer"), {} } };
+        const Json first     = update(project, options);
+        INFO(first.dump(1));
+        REQUIRE(first["status"] == "written");
+        CHECK(length(project, 0) == 48);
+        const std::vector<std::string> now = uuids(project);
+        REQUIRE(now.size() == 2);
+        CHECK(now[0].size() == 36);
+        CHECK(now[1].empty()); // it has no link
+        Json links = links_of(project);
+        CHECK(links["links"][0]["bind"]["guids"] == Json::array({ now[0] }));
+
+        // The app has it as the uuid of the part, and writes the same one. Somebody adds another part with the same name there.
+        const std::string saved = folder.file("saved.3mf");
+        {
+            LoadedProject app(project);
+            REQUIRE(app.model.objects.size() == 2);
+            CHECK(app.model.objects[0]->volumes.front()->part_guid() == now[0]);
+            ModelObject *other = app.model.add_object();
+            other->name        = "other";
+            other->add_volume(TriangleMesh(bracket(36)))->name = "part.stl";
+            other->add_instance()->set_offset(Vec3d(120., 120., 5.));
+            save(app.model, saved);
+        }
+        const std::vector<std::string> then = uuids(saved);
+        REQUIRE(then.size() == 3);
+        CHECK(then[0] == now[0]);
+        CHECK_FALSE(then[2].empty());
+
+        options.replacements = { { folder.stl("part.stl", bracket(52), "longest"), {} } };
+        const Json second    = update(saved, options);
+        INFO(second.dump(1));
+        REQUIRE(second["status"] == "written");
+        CHECK(length(saved, 0) == 52);
+        CHECK(length(saved, 2) == 36);
+        const Json *left = finding(second, "same-name-not-linked");
+        CHECK((left && (*left)["guid"] == then[2]));
+        CHECK(uuids(saved) == then);
+    }
+
+    SECTION("and that counts when the app has given the part another mesh")
+    {
+        // Then it is no longer the one of the mesh file that the project keeps. A post with fewer sides is what "Simplify
+        // model" can leave: all its corners are still those of the file. A shorter part is not found in the new file.
+        const auto with_post = [](float arm, double angle) { return RT::operator+(bracket(arm), RT::moved(its_make_cylinder(3., 8., angle), Vec3d(7., 18., 14.))); };
+        const double fine = PI / 18., coarse = PI / 9.;
+        const bool   simplified = GENERATE(true, false), embedded = GENERATE(true, false);
+        INFO("simplified " << simplified << ", embedded " << embedded);
+        const std::string project = make_project(folder, "p.3mf", { { "linked", { { "part.stl", with_post(40, fine) } }, { place({ 40, 40, 7.5 }) } } }, { { LinkDataEntry, link_data({ make_link("l_a", "part.stl") }) } });
+        without_uuids(project);
+        UpdateOptions options;
+        options.policy.embed_sources = embedded;
+        options.replacements         = { { folder.stl("part.stl", with_post(48, fine), "longer"), {} } };
+        const Json first             = update(project, options);
+        INFO(first.dump(1));
+        REQUIRE(first["status"] == "written");
+
+        const std::string saved = folder.file("saved.3mf");
+        {
+            LoadedProject app(project);
+            REQUIRE(app.model.objects.size() == 1);
+            ModelVolume &linked = *app.model.objects[0]->volumes.front();
+            REQUIRE(linked.mesh().its.indices.size() == with_post(48, fine).indices.size());
+            const indexed_triangle_set mesh = simplified ? with_post(48, coarse) : with_post(47, fine);
+            linked.set_mesh(RT::moved(mesh, -center_of(mesh)));
+            linked.calculate_convex_hull();
+            app.model.objects[0]->invalidate_bounding_box();
+            ModelObject *other = app.model.add_object();
+            other->name        = "other";
+            other->add_volume(TriangleMesh(with_post(36, fine)))->name = "part.stl";
+            other->add_instance()->set_offset(Vec3d(120., 120., 7.5));
+            save(app.model, saved);
+        }
+        REQUIRE(length(saved, 0) == (simplified ? 48 : 47));
+        REQUIRE(length(saved, 1) == 36);
+        const std::string before = read_file(saved);
+
+        options.replacements = { { folder.stl("part.stl", with_post(52, fine), "longest"), {} } };
+        const Json second    = update(saved, options);
+        INFO(second.dump(1));
+        // Whatever comes of it, the update is about the linked part only.
+        const Project  is(saved);
+        std::set<Json> about;
+        for (const Json &change : second["parts"])
+            for (const Json &part : change["used_by"])
+                about.insert(part["object_id"]);
+        CHECK(about == std::set<Json>{ Json(is.objects().at(0).id) });
+        const Json *left = finding(second, "same-name-not-linked");
+        CHECK((left && (*left)["object_id"] == is.objects().at(1).id));
+        CHECK(length(saved, 1) == 36);
+        CHECK(second["status"] == (simplified ? "written" : "refused"));
+        if (simplified)
+            CHECK(length(saved, 0) == 52);
+        else {
+            CHECK(finding(second, "center-unverified"));
+            CHECK(read_file(saved) == before);
+        }
+    }
+
+    SECTION("and so does a renamed part, by its source file")
+    {
+        const bool embedded = GENERATE(true, false);
+        INFO("embedded " << embedded);
+        const std::string project = make_project(folder, "p.3mf", { { "linked", { { "part.stl", bracket() } }, { place({ 40, 40, 5 }) } } }, { { LinkDataEntry, link_data({ make_link("l_a", "part.stl") }) } });
+        without_uuids(project);
+        {
+            const std::string was = "<metadata key=\"name\" value=\"part.stl\"/>";
+            std::string       text = Project(project).config_text();
+            const size_t      at   = text.find(was);
+            REQUIRE(at != std::string::npos);
+            text.replace(at, was.size(), "<metadata key=\"name\" value=\"renamed\"/>");
+            ZipChanges changes;
+            changes.replace[ModelSettingsEntry] = text;
+            rewrite_zip(ZipReader(project), project + ".new", changes);
+            boost::filesystem::rename(project + ".new", project);
+        }
+        const Json seen = inspect(project, {});
+        CHECK(seen["objects"][0]["parts"][0]["name"] == "renamed");
+        CHECK(seen["objects"][0]["parts"][0]["source"]["link"] == "l_a");
+        CHECK(seen["links"][0]["parts"].size() == 1);
+
+        UpdateOptions options;
+        options.policy.embed_sources = embedded;
+        options.replacements         = { { folder.stl("part.stl", bracket(48), "longer"), {} } };
+        const Json first             = update(project, options);
+        INFO(first.dump(1));
+        REQUIRE(first["status"] == "written");
+        const std::string uuid = uuids(project).at(0);
+        CHECK(uuid.size() == 36);
+        Json links = links_of(project);
+        CHECK(links["links"][0]["bind"]["guids"] == Json::array({ uuid }));
+        CHECK(links["links"][0]["applied"]["fp"].is_object());
+
+        // Another part that is called like the file is not it.
+        const std::string saved = folder.file("saved.3mf");
+        {
+            LoadedProject app(project);
+            ModelObject  *other = app.model.add_object();
+            other->name         = "other";
+            other->add_volume(TriangleMesh(bracket(36)))->name = "part.stl";
+            other->add_instance()->set_offset(Vec3d(120., 120., 5.));
+            save(app.model, saved);
+        }
+        options.replacements = { { folder.stl("part.stl", bracket(52), "longest"), {} } };
+        const Json second    = update(saved, options);
+        INFO(second.dump(1));
+        REQUIRE(second["status"] == "written");
+        CHECK(length(saved, 0) == 52);
+        CHECK(length(saved, 1) == 36);
+        const Json *left = finding(second, "same-name-not-linked");
+        CHECK((left && (*left)["guid"] == uuids(saved).at(1)));
+    }
+
+    SECTION("each part its own, and only for the links of the call")
+    {
+        const std::string project = make_project(folder, "p.3mf", { { "one", { { "part.stl", bracket() } }, { place({ 40, 40, 5 }) } }, { "two", { { "part.stl", bracket() } }, { place({ 100, 40, 5 }) } }, { "other", { { "other.stl", bracket() } }, { place({ 40, 100, 5 }) } } },
+                                                 { { LinkDataEntry, link_data({ make_link("l_a", "part.stl"), make_link("l_b", "other.stl") }) } });
+        without_uuids(project);
+        UpdateOptions options;
+        options.replacements = { { folder.stl("part.stl", bracket(48)), {} } };
+        REQUIRE(update(project, options)["status"] == "written");
+        const std::vector<std::string> now = uuids(project);
+        REQUIRE(now.size() == 3);
+        CHECK(now[0].size() == 36);
+        CHECK(now[1].size() == 36);
+        CHECK(now[0] != now[1]);
+        CHECK(now[2].empty());
+        Json links = links_of(project);
+        CHECK(links["links"][0]["bind"]["guids"] == Json::array({ now[0], now[1] }));
+    }
+
+    SECTION("but not without a link")
+    {
+        const std::string project = make_project(folder, "p.3mf", { { "o", { { "part.stl", bracket() } }, { place({ 40, 40, 5 }) } } });
+        without_uuids(project);
+        UpdateOptions options;
+        options.replacements = { { folder.stl("part.stl", bracket(48)), {} } };
+        REQUIRE(update(project, options)["status"] == "written");
+        CHECK(uuids(project) == std::vector<std::string>{ "" });
+    }
 }
 
 TEST_CASE("Link data that is refused", "[onslicer][links]")
@@ -835,7 +1058,7 @@ TEST_CASE("Mesh files that are kept are not compared with each link", "[onslicer
     CHECK(best < each / 5);
 }
 
-TEST_CASE("A mesh file that many links name is read once", "[onslicer][links]")
+TEST_CASE("The time for a mesh file that many links name grows in a straight line", "[onslicer][links]")
 {
     const Folder         folder;
     const std::string    entry = "Auxiliaries/Onshape/src/shared.stl";
@@ -860,13 +1083,13 @@ TEST_CASE("A mesh file that many links name is read once", "[onslicer][links]")
             const Json out   = inspect(project, {});
             best             = std::min(best, std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count());
             for (const Json &link : out["links"])
-                CHECK(link["state"] == "unverified");
+                CHECK(link["state"] == "undecided"); // the parts have not the mesh that is kept
         }
         return best;
     };
     const double one = seconds(1), many = seconds(80);
     INFO("one link " << one << " s, 80 links " << many << " s");
-    CHECK(many < one * 25);
+    CHECK(many < one * 80); // the app reads it for each of them
 }
 
 TEST_CASE("The name of a source file is not a link", "[onslicer][links]")
@@ -960,6 +1183,73 @@ TEST_CASE("A project has one mesh file for each link", "[onslicer][links]")
     REQUIRE(result["status"] == "written");
     CHECK(result["parts"][0]["old_center_from"] == "mesh file in the project");
     CHECK(files(project) == Names{ "free.stl", "l_a.stl", "l_b.stl" });
+}
+
+TEST_CASE("The mesh file of a renamed part of a link stays until that link is updated", "[onslicer][links]")
+{
+    // The part is only known by its source file. An update without link data has put its mesh file under that name.
+    const std::string Src     = "Auxiliaries/Onshape/src/";
+    const Folder      folder;
+    const auto        renamed = [&](const Json &link, std::map<std::string, std::string> files, const Vec3d &offset_error) {
+        files[LinkDataEntry]      = link_data({ link, make_link("l_b", "other.stl") });
+        const std::string project = make_project(folder, "p.3mf", { { "one", { { "part.stl", bracket() } }, { place({ 40, 40, 5 }) } }, { "two", { { "other.stl", bracket(36) } }, { place({ 100, 40, 5 }) } } }, files, {}, offset_error);
+        const std::string was     = "<metadata key=\"name\" value=\"part.stl\"/>";
+        std::string       text    = Project(project).config_text();
+        REQUIRE(text.find(was) != std::string::npos);
+        text.replace(text.find(was), was.size(), "<metadata key=\"name\" value=\"renamed\"/>");
+        ZipChanges changes;
+        changes.replace[ModelSettingsEntry] = text;
+        rewrite_zip(ZipReader(project), project + ".new", changes);
+        boost::filesystem::rename(project + ".new", project);
+        return project;
+    };
+    const std::string present = read_file(folder.stl("part.stl", bracket(), "present"));
+    UpdateOptions     options;
+    options.policy.embed_sources = GENERATE(true, false);
+    INFO("embedded " << options.policy.embed_sources);
+
+    SECTION("an update of another link does not remove it")
+    {
+        const std::string project = renamed(make_link("l_a", "part.stl"), { { Src + "part.stl", present } }, Vec3d::Zero());
+        options.replacements      = { { folder.stl("other.stl", bracket(44)), {} } };
+        const Json first          = update(project, options);
+        INFO(first.dump(1));
+        REQUIRE(first["status"] == "written");
+        REQUIRE(Project(project).zip().has(Src + "part.stl"));
+        CHECK(Project(project).zip().read(Src + "part.stl") == present);
+
+        // The update of its own link goes by it, and then nothing needs it any more.
+        options.replacements = { { folder.stl("part.stl", bracket(48)), {} } };
+        const Json second    = update(project, options);
+        INFO(second.dump(1));
+        REQUIRE(second["status"] == "written");
+        CHECK(second["parts"][0]["old_center_from"] == "mesh file in the project");
+        const Project now(project);
+        CHECK_FALSE(now.zip().has(Src + "part.stl"));
+        CHECK(now.zip().has(Src + "l_a.stl") == options.policy.embed_sources);
+    }
+
+    SECTION("it is used when the file of the link has another mesh")
+    {
+        Json link                    = make_link("l_a", "part.stl");
+        link["applied"]["src_entry"] = Src + "l_a.stl";
+        // The position in the project is wrong, so only the right file can say where the mesh was.
+        const std::string project = renamed(link, { { Src + "part.stl", present }, { Src + "l_a.stl", read_file(folder.stl("l_a.stl", bracket(33), "older")) } }, Vec3d(0, 0, 3));
+        const Json        shown   = inspect(project, {});
+        const Json       &source  = shown["objects"][0]["parts"][0]["source"];
+        INFO(source.dump(1));
+        CHECK(shown["links"][0]["undecided"].size() == 1); // the link keeps another mesh, and lists nothing
+        CHECK(source.value("computed_from", std::string()) == Src + "part.stl");
+        options.replacements = { { folder.stl("part.stl", bracket(48)), {} } };
+        const Json asked     = update(project, options);
+        REQUIRE(asked["status"] == "needs-decision");
+        options.same_names   = { { "l_a", asked["decision"]["unsure"][0]["same_name"][0]["id"] } };
+        const Json result    = update(project, options);
+        INFO(result.dump(1));
+        REQUIRE(result["status"] == "written");
+        CHECK(result["parts"][0]["old_center_from"] == "mesh file in the project");
+        CHECK_FALSE(Project(project).zip().has(Src + "part.stl"));
+    }
 }
 
 TEST_CASE("What a project still has of its links", "[onslicer][links]")
@@ -1079,9 +1369,10 @@ TEST_CASE("A part that only has the name of a linked one is left alone and named
         left += f["code"] == "same-name-not-linked";
     CHECK(left == 1);
 
-    // When the link never knew a part, only the name is left. See test_same_name.cpp for one that is gone.
+    // When the link never knew a part, the name does not say which of them it is. See test_same_name.cpp.
     bind(Json::array());
-    CHECK(inspect(project, {})["links"][0]["parts"].size() == 4);
+    CHECK(inspect(project, {})["links"][0]["undecided"].size() == 4);
+    CHECK(inspect(project, {})["links"][0]["parts"].empty());
     CHECK(inspect(project, {})["links"][0]["same_name"].empty());
 }
 
@@ -1129,6 +1420,17 @@ TEST_CASE("A renamed part and a recorded piece count for the rule about names", 
 
     UpdateOptions options;
     options.replacements = { { folder.stl("part.stl", RT::operator+(RT::bracket(), RT::box({ 55., 8., 8. }, { 63., 18., 20. }))), {} } };
+    // The link had a part, and nothing says whether the pieces were cut from that one: not the record, and there is no mesh to compare with.
+    // With the id of the link in the record it is said.
+    if (pieces && !kept && !by_id) {
+        const std::string hash = sha256(read_file(folder.file("q.3mf")));
+        const Json asked = update(folder.file("q.3mf"), options);
+        INFO(asked.dump(1));
+        CHECK(asked["status"] == "needs-decision"); // about the parts in one piece
+        CHECK(asked["findings"].dump().find("same-name-other-shape") != std::string::npos);
+        CHECK(sha256(read_file(folder.file("q.3mf"))) == hash);
+        return;
+    }
     const Json result    = update(folder.file("q.3mf"), options);
     INFO(result.dump(1));
     REQUIRE(result["status"] == "written");

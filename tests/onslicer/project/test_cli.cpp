@@ -93,6 +93,33 @@ TEST_CASE("Any character can be in a path", "[onslicer][cli]")
     }
 }
 
+TEST_CASE("A part without settings cannot get a new mesh, and nothing is written", "[onslicer][cli]")
+{
+    const Folder      folder;
+    const std::string made = make_project(folder, "made.3mf", { { "both", { { "a.stl", bracket() }, { "b.stl", block({ 60, 0, 0 }, { 80, 30, 10 }) } }, { place({ 60, 60, 5 }) } } }), project = folder.file("p.3mf");
+    std::string       config = Project(made).config_text();
+    const std::string end    = "</part>";
+    const size_t      from   = config.find("<part "), to = config.find(end);
+    REQUIRE((from != std::string::npos && to != std::string::npos && from < to));
+    config.erase(from, to + end.size() - from);
+    ZipChanges changes;
+    changes.replace[ModelSettingsEntry] = config;
+    rewrite_zip(ZipReader(made), project, changes);
+    const std::string hash = sha256(read_file(project)), part = "part:" + std::to_string(Project(project).objects()[0].id) + "/0=" + folder.stl("a.stl", bracket(48));
+    for (const bool dry_run : { false, true }) {
+        std::vector<std::string> args{ "update", project, "--part", part, "--backup-dir", folder.file("backups") };
+        if (dry_run)
+            args.push_back("--dry-run");
+        const Run result = run(args, folder);
+        INFO(result.json.dump(1));
+        CHECK(result.code == 1);
+        CHECK(result.json["status"] == "error");
+        CHECK(result.json["error"] == "a part has no settings: both");
+        CHECK(sha256(read_file(project)) == hash);
+        CHECK_FALSE(boost::filesystem::exists(folder.file("backups")));
+    }
+}
+
 TEST_CASE("Other programs can ask what this version can do", "[onslicer][cli]")
 {
     const Run version = run_exactly({ "--version" });

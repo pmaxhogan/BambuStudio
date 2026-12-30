@@ -10,9 +10,11 @@
 #include "onslicer/Update.hpp"
 #include "onslicer/Zip.hpp"
 
+#include "libslic3r/QuadricEdgeCollapse.hpp"
 #include "libslic3r/onslicer/RecutLinks.hpp"
 
 #include <chrono>
+#include <regex>
 
 using namespace Fixtures;
 
@@ -551,6 +553,118 @@ TEST_CASE("Pieces without a record need the mesh that was cut", "[onslicer][cuts
     CHECK(result["status"] == "written");
     CHECK((*finding(result, "cut-inferred-cut"))["level"] == "info"); // said once
     CHECK((finding(result, "connectors-unchecked") != nullptr) == (how.lost > 0));
+}
+
+TEST_CASE("A piece of a cut gets no uuid with the whole part of its link", "[onslicer][cuts][links]")
+{
+    const Folder folder;
+    Cut2         how;
+    how.recorded = how.dowel  = false;
+    how.whole                 = true;
+    const std::string project = make_cut_project(folder, "p.3mf", RT::bracket(), how);
+    add_link(project, File, folder.stl(File, RT::bracket(), "old"));
+    ZipChanges changes; // as an app writes it that does not know the uuids of parts yet
+    changes.replace[ModelSettingsEntry] = std::regex_replace(Project(project).config_text(), std::regex(" uuid=\"[^\"]*\""), "");
+    const std::string ready             = folder.file("q.3mf");
+    rewrite_zip(ZipReader(project), ready, changes);
+    const Project was(ready);
+    std::string   whole;
+    for (const Object &o : was.objects())
+        if (o.name == File)
+            whole = "part:" + std::to_string(o.id) + "/0";
+    REQUIRE_FALSE(whole.empty());
+
+    const Json result = update(ready, replace(folder.stl(File, changed_part()), whole));
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    const Project now(ready);
+    Json          guids = Json::array();
+    for (const Object &o : now.objects()) {
+        INFO(o.name);
+        CHECK(o.parts.at(0).uuid.empty() == (o.name != File));
+        if (o.name == File)
+            guids.push_back(o.parts.at(0).uuid);
+    }
+    Json links = Json::parse(now.zip().read(LinkDataEntry));
+    CHECK(links["links"][0]["bind"]["guids"] == guids);
+}
+
+TEST_CASE("A simplified or converted half of a cut without a record is refused, and nothing is written", "[onslicer][cuts][links]")
+{
+    const Folder     folder;
+    const TempFolder scratch;
+    set_temporary_dir(scratch.path());
+    // As "Simplify model" does it, to a quarter of the triangles.
+    const auto simplify = [](ModelVolume &volume) {
+        indexed_triangle_set its       = volume.mesh().its;
+        const size_t         triangles = its.indices.size();
+        const double         size      = fingerprint(its).volume;
+        its_quadric_edge_collapse(its, uint32_t(triangles / 4));
+        REQUIRE(its.indices.size() < triangles / 2);
+        REQUIRE(std::abs(fingerprint(its).volume - size) > 1.); // mm3
+        volume.set_mesh(std::move(its));
+        volume.calculate_convex_hull();
+        volume.get_object()->invalidate_bounding_box();
+    };
+    // The cut goes through the axis of the post, so that both halves have a part of it.
+    const auto post = [](double height) { return RT::operator+(RT::box({ 0., 0., 0. }, { 60., 40., 10. }), RT::moved(its_make_cylinder(12., height, PI / 36.), Vec3d(20., 18., 5.))); };
+    const auto mesh = post(40.);
+
+    RT::Project  project;
+    ModelObject *object           = project.import(File, { mesh });
+    object->volumes.front()->name = File;
+    object->instances.front()->set_offset(Vec3d(100., 90., 30.));
+    const std::string what = GENERATE(as<std::string>(), "nothing", "half", "part", "inches", "meters"); // the last three before the cut
+    INFO("changed: " << what);
+    if (what == "part")
+        simplify(*object->volumes.front());
+    if (what == "inches" || what == "meters") {
+        if (what == "inches")
+            object->volumes.front()->convert_from_imperial_units();
+        else
+            object->volumes.front()->convert_from_meters();
+        object->invalidate_bounding_box();
+    }
+    Recut::CutCall call;
+    call.C          = RT::plane_at(object->instance_bounding_box(0, true).center() - Vec3d(10., 0., 0.), RT::rotation_to(Vec3d::UnitX()));
+    call.attributes = RT::Attrs(RT::Attr::KeepUpper) | RT::Attr::KeepLower;
+    int        op     = -1;
+    const auto halves = project.cut(object, call, op);
+    REQUIRE(halves.size() == 2);
+    const size_t half = GENERATE(0, 1);
+    if (what == "half")
+        simplify(*halves[half]->volumes.front());
+    const std::string path = save(project.model, folder.file("p.3mf"));
+    add_link(path, File, folder.stl(File, mesh, "old"));
+
+    // By the simplified half alone, by both, and by name.
+    const std::string now = folder.stl(File, post(44.));
+    const Project     was(path);
+    REQUIRE(was.objects().size() == 2);
+    const std::string simplified = "guid:" + was.objects()[half].parts.at(0).uuid, other = "guid:" + was.objects()[1 - half].parts.at(0).uuid;
+    UpdateOptions     options    = replace(now);
+    const int         named      = GENERATE(0, 1, 2);
+    INFO("half " << half << ", named " << named);
+    if (named > 0)
+        options.replacements = { { now, simplified } };
+    if (named > 1)
+        options.replacements.push_back({ now, other });
+    options.policy.apply("unsure", GENERATE("ask", "skip", "apply"));
+    options.backup_folder = folder.file("backups");
+    const auto before = contents(path);
+    const Json result = update(path, options);
+    INFO(result.dump(1));
+    const Json *reason = finding(result, "cut-part");
+    if (what == "nothing") {
+        CHECK_FALSE(reason);
+        CHECK(result["status"] == "written");
+        return;
+    }
+    CHECK(result["status"] == "refused");
+    REQUIRE(reason);
+    CHECK((*reason)["level"] == "refuse");
+    CHECK(contents(path) == before);
+    CHECK_FALSE(boost::filesystem::exists(options.backup_folder));
 }
 
 TEST_CASE("Links know the pieces that were cut from their mesh", "[onslicer][cuts]")

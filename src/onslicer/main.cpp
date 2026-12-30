@@ -73,7 +73,7 @@ nothing was written: 1 error; 2 wrong usage; 3 refused, see "findings"; 4 needs 
 namespace {
 
 // See onslicer/CLI.md. A new feature gets a new number, unless no version with the present one was given to anybody.
-constexpr int     Contract   = 6;
+constexpr int     Contract   = 7;
 const char *const Features[] = { "add", "new-bodies", "old-splits", "one-object", "parent-pid", "reading", "same-name", "same-part", "split", "strip", "when-unsure" };
 
 struct UsageError : Error
@@ -344,6 +344,9 @@ int main(int argc, char **argv)
         boost::nowide::cerr << e.what() << "\nonslicer-cli --help prints the options\n";
         print({ { "status", "error" }, { "code", e.code() }, { "error", e.what() } });
         return 2;
+    } catch (const NoPartError &e) {
+        print({ { "status", "error" }, { "code", e.code() }, { "error", e.what() }, { "findings", e.findings } });
+        return 1;
     } catch (const Error &e) {
         print({ { "status", "error" }, { "code", e.code() }, { "error", e.what() } });
         return std::string(e.code()) == "project-open" ? 5 : 1;

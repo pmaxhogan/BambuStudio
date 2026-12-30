@@ -54,6 +54,20 @@ inline indexed_triangle_set block(const Vec3f &low, const Vec3f &high)
     return prism({ { low.x(), low.y() }, { high.x(), low.y() }, { high.x(), high.y() }, { low.x(), high.y() } }, { { 0, 1, 2 }, { 0, 2, 3 } }, low.z(), high.z());
 }
 
+// All of the triangles share one edge, and every second one is wound the other way.
+inline indexed_triangle_set fan(int faces)
+{
+    indexed_triangle_set out;
+    out.vertices = { Vec3f(0, 0, 0), Vec3f(0, 0, 10) };
+    for (int i = 0; i < faces; ++i) {
+        const double at = 2. * PI * i / faces;
+        out.vertices.emplace_back(float(20. * std::cos(at)), float(20. * std::sin(at)), 5.f);
+        out.indices.emplace_back(i % 2, 1 - i % 2, i + 2);
+    }
+    return out;
+}
+constexpr int TooMany = 8000; // 16 million pairs
+
 inline Vec3d center_of(const indexed_triangle_set &its) { return box_of(its).center(); }
 
 inline Transform3d place(const Vec3d &offset, const Vec3d &degrees = Vec3d::Zero(), const Vec3d &scale = Vec3d::Ones())

@@ -21,6 +21,7 @@ add_executable(onslicer_project_tests
     test_splits.cpp
     test_strip.cpp
     test_update.cpp
+    test_whose.cpp
     )
 target_include_directories(onslicer_project_tests PRIVATE ${CMAKE_SOURCE_DIR}/tests)
 target_link_libraries(onslicer_project_tests PRIVATE test_common onslicer_project)
