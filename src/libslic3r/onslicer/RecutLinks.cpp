@@ -1730,23 +1730,24 @@ static bool is_name_in_doubt(LinkPlan &plan, Found &found, const Model &model, c
         found.others.insert(found.others.end(), others.begin(), others.end());
         return false;
     }
-    const json &guids  = child(child(entry, "bind"), "guids"), &pieces = child(child(entry, "bind"), "pieces"), &refused = child(child(entry, "bind"), "not_this");
-    const bool  listed = (guids.is_array() && !guids.empty()) || (pieces.is_array() && !pieces.empty());
-    // Pieces of another part, that are known as such, have the name, too.
-    std::set<int> files;
-    for (const std::vector<LinkedVolume> *of : { &others, &found.others })
-        for (const LinkedVolume &at : *of)
-            if (at.piece)
-                files.insert(solid_of(at));
-    const bool  one_shape = mine.empty() && (!files.empty() ? files.size() == 1 && std::all_of(others.begin(), others.end(), [](const LinkedVolume &at) { return at.piece; }) :
-                                                                            std::all_of(others.begin(), others.end(), [&](const LinkedVolume &at) { return shapes.same(volume(at), volume(others.front())); }));
-    // Somebody said about another part of this name that it is not the one.
-    bool        asked  = false;
-    if (refused.is_array())
-        for (const ModelObject *object : model.objects)
-            for (const ModelVolume *v : object->volumes)
-                asked |= is_not_this(entry, v->part_guid()) && has_name(*v, plan.by_name.file.empty() ? text_at(entry, "mesh_file") : plan.by_name.file);
-    return !(one_shape && !listed && !asked && !kept.can_be_read()) && ask(others.front());
+    // Whatever the link has listed, also as a part that is not its own.
+    const json &bind   = child(entry, "bind");
+    const bool  listed = !child(bind, "guids").empty() || !child(bind, "pieces").empty() || !child(bind, "not_this").empty();
+    if (listed || kept.can_be_read() || !mine.empty())
+        return ask(others.front());
+    // All that has the name in the project, whether find_entry() took it or not. Better one too many: that is only a question.
+    const std::string                file = text_at(entry, "mesh_file");
+    const auto                       is   = [&file](const std::string &name) { return iequals(file_name_of(name), file) || is_piece_name(name, file) || is_split_name(name, file, true); };
+    std::set<int>                    files;
+    std::vector<const ModelVolume *> whole;
+    for (const size_t place : parts.all()) {
+        const PartsBy::Part &part = parts[place];
+        const bool           named = is(part.v->name) || is(part.v->get_object()->name) || is(source_name(part.v->source.input_file));
+        if (part.at.piece ? named || iequals(file_name_of(journal, part.source), file) : named)
+            part.at.piece ? void(files.insert(part.solid)) : whole.push_back(part.v);
+    }
+    const bool one = files.empty() ? std::all_of(whole.begin(), whole.end(), [&](const ModelVolume *v) { return has_name(*v, file) && shapes.same(*v, *whole.front()); }) : files.size() == 1 && whole.empty();
+    return !one && ask(others.front());
 }
 
 static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, const json &data, std::optional<LookedAt> &looked_at, const UpdateAnswers &answers, const std::string &auxiliaries, Doubt &doubt)

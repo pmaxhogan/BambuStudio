@@ -979,7 +979,7 @@ TEST_CASE("Pieces of a part without an id do not follow a link by the name of it
 TEST_CASE("A new link takes pieces of a part without an id by the name when nothing else has it", "[recut][links][same_file][no_id][new_link]")
 {
     // The link never listed an id and keeps no mesh. Its part was cut before.
-    const std::string beside = GENERATE(as<std::string> {}, "nothing", "a whole part", "pieces of another part", "it was linked before", "it keeps a mesh");
+    const std::string beside = GENERATE(as<std::string> {}, "nothing", "a whole part", "pieces of another part", "pieces of a.stl~2", "pieces of A.STL", "a part a.stl_1", "a renamed part with a no", "it was linked before", "it keeps a mesh");
     INFO("beside them: " << beside);
     Kept p(block(40.), block(42.));
     if (beside == "it keeps a mesh")
@@ -987,12 +987,23 @@ TEST_CASE("A new link takes pieces of a part without an id by the name when noth
     p.cut(p.x);
     REQUIRE(p.recorded);
     p.recipe.journal.ops[0].inputs[0].guid = "";
-    if (beside == "pieces of another part") {
+    if (beside == "a part a.stl_1") {
+        ModelObject *split = p.add('2', "other/b.stl", block(45., 18.));
+        split->name = split->volumes.front()->name = "a.stl_1";
+        split->volumes.front()->source.input_file.clear();
+    }
+    if (beside == "a renamed part with a no") {
+        ModelObject *other = p.add('2', "other/b.stl", block(45., 18.));
+        json         data  = json::parse(p.links);
+        data["links"][0]["bind"]["not_this"] = json::array({ other->volumes.front()->part_guid() });
+        p.links = data.dump();
+    }
+    if (beside.find("pieces of") == 0) {
         p.cut(p.add('2', "other/a.stl", block(45., 18.)));
         REQUIRE(p.recorded);
         REQUIRE(p.recipe.journal.solids.size() == 2);
         p.recipe.journal.ops[1].inputs[0].guid = "";
-        p.recipe.journal.solids[1].file        = "a.stl";
+        p.recipe.journal.solids[1].file        = beside == "pieces of another part" ? "a.stl" : beside.substr(10);
     }
     if (beside != "a whole part")
         p.remove('1');
