@@ -1264,45 +1264,34 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
             if (!Recut::restore_kept_meshes(model, kept.get()))
                 BOOST_LOG_TRIVIAL(error) << "onslicer: not all meshes of the links could be put back";
         });
-        // An answer is stored also when no part changes, and Undo takes it back. When it cannot be stored, all is as before. Before
-        // the links are written, as that can bring new mesh files into the project.
-        bool       not_kept      = false; // the answers
-        const auto store_answers = [&] {
-            const Recut::AnswerStored done = Recut::store_answer(model, recipe, links, [&] {
-                snapshot.emplace(&plater, "Update linked parts");
-                begun = true;
-            });
-            if (done.ok) {
-                ids.keep();
-                if (begun)
-                    plater.set_plater_dirty(true);
-                before = links;
-            } else {
-                notify(plater, (done.links ? _u8L("The links of the parts could not be stored in the project.") : done.full ? record_is_full() : not_stored()) + " " + _u8L("No part was changed.") + " " + _u8L("You will be asked again."), true);
-                links    = before;
-                recipe   = known;
-                not_kept = true;
-            }
+        const auto begins = [&] {
+            snapshot.emplace(&plater, "Update linked parts");
+            begun = true;
+            ids.keep();    // from here on the parts can be others, and an id that no record knows does no harm
+            meshes.keep(); // the changed parts are made from the new ones, and Undo takes back both
         };
-        const bool answers_first = answered && !Recut::changes_model(plans);
-        if (answers_first)
-            store_answers();
-        results = Recut::apply_links(model, recipe, links, std::move(plans), changed, model.get_auxiliary_file_temp_path(), [&](const Recut::LinkPlan &plan) {
-            if (!begun) {
-                snapshot.emplace(&plater, "Update linked parts");
-                begun = true;
-                ids.keep();    // from here on the parts can be others, and an id that no record knows does no harm
-                meshes.keep(); // the changed parts are made from the new ones, and Undo takes back both
-            }
+        const auto starts = [&](const Recut::LinkPlan &plan) {
+            if (!begun)
+                begins();
             if (plan.has_refresh)
                 scene->drop_connectors(plan.refresh);
-        });
-        if (answered && !answers_first && !begun) { // all of the updates were refused after all
-            store_answers();
-            meshes.keep();
-        }
+        };
+        if (answered) {
+            // An answer is stored also when no part changes, and Undo takes it back.
+            Recut::AnswersApplied done = Recut::apply_answered(model, recipe, links, known, before, std::move(plans), changed, model.get_auxiliary_file_temp_path(), begins, starts);
+            results                    = std::move(done.results);
+            if (done.refused) {
+                notify(plater, (done.stored.links ? _u8L("The links of the parts could not be stored in the project.") : done.stored.full ? record_is_full() : not_stored()) + " " + _u8L("No part was changed.") + " " + _u8L("You will be asked again."), true);
+                if (scene)
+                    scene->finish(changed);
+                return results;
+            }
+            if (begun)
+                plater.set_plater_dirty(true);
+        } else
+            results = Recut::apply_links(model, recipe, links, std::move(plans), changed, model.get_auxiliary_file_temp_path(), starts);
         // The record can have taken over the ids of parts when a link was noted.
-        else if (!not_kept && (stores || Recut::to_json(recipe.journal) != Recut::to_json(known.journal))) {
+        if (stores || Recut::to_json(recipe.journal) != Recut::to_json(known.journal)) {
             // For what belongs to no changed part. The record of those that changed is stored already.
             if (!Recut::is_stored(model, recipe.journal))
                 save(plater, recipe, (begun ? _u8L("Not all of the record of cuts and splits could be stored in the project.") : not_stored() + " " + _u8L("No part was changed.")) + (answered ? " " + _u8L("You will be asked again.") : ""));
@@ -1315,7 +1304,7 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
                     Recut::remember_path(path_memory(), recipe.journal, path.solids, path.file);
             }
         }
-        if (links == before)
+        if (links == Recut::read_link_file(model).value_or(""))
             meshes.keep();
         else {
             if (Recut::write_link_file(model, links))

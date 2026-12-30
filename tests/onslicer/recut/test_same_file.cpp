@@ -1099,3 +1099,93 @@ TEST_CASE("After a no about pieces the record still knows them", "[recut][links]
     const CR::RefreshPlan plan = CR::plan_refresh(p.model, p.recipe, { { "a.stl", block(43.) } });
     CHECK(plan.pieces.size() == 2);
 }
+
+TEST_CASE("After answers that could not be stored nothing is applied", "[recut][links][same_file][answers][store]")
+{
+    // The first part has the new shape already, the second one only has the name of the file. The link knows neither.
+    const bool fails = GENERATE(true, false);
+    INFO("the links cannot be written: " << fails);
+    Kept p(block(38.), block(42.));
+    json data = json::parse(p.links);
+    data["links"][0]["bind"]["guids"]        = json::array();
+    data["links"][0]["applied"]["src_entry"] = nullptr;
+    const std::string before = data.dump(), entry = json { { "id", "l_a" }, { "mesh_file", "a.stl" }, { "applied", { { "mid", "m2" } } } }.dump();
+    REQUIRE(CR::write_link_file(p.model, before));
+    const CR::Recipe     known = p.recipe;
+    std::string          links = before;
+    const CR::MeshReader read  = [](const std::string &) { return std::optional<indexed_triangle_set>(block(38.)); };
+    const auto           plan  = [&] { return CR::plan_links(p.model, p.recipe, links, { { "l_a", p.file("new/a.stl"), entry } }, {}, read, p.aux); };
+    p.write("new/a.stl", block(38.));
+    auto plans = plan();
+    REQUIRE(plans[0].result.code == CR::SameName);
+    REQUIRE(CR::answer_name(p.model, links, "l_a", plans[0].by_name, false, &p.recipe.journal));
+    plans = plan();
+    REQUIRE(plans[0].result.status == LinkStatus::Unchanged);
+    const fs::path file = fs::path(p.aux) / "Onshape" / "link.json", kept = fs::path(p.aux) / "Onshape" / "src" / "l_a.stl";
+    const auto     size = [&kept] { return fs::exists(kept) ? fs::last_write_time(kept) : std::time_t(0); };
+    const auto     was  = size();
+    if (fails)
+        fs::create_directories(file.string() + ".part/x");
+    int                      begun = 0;
+    std::set<ObjectID>       changed;
+    const CR::AnswersApplied done = CR::apply_answered(p.model, p.recipe, links, known, before, std::move(plans), changed, p.aux, [&] {
+        ++begun;
+        CHECK(CR::read_link_file(p.model).value() == before); // an undo step keeps the project as it was
+        CHECK(size() == was);
+    });
+    REQUIRE(done.results.size() == 1);
+    INFO(done.results[0].message);
+    CHECK(done.refused == fails);
+    CHECK(begun == int(!fails));
+    CHECK(changed.empty());
+    const std::string guid = p.x->volumes.front()->part_guid();
+    if (fails) {
+        CHECK(links == before);
+        CHECK(CR::read_link_file(p.model).value() == before);
+        CHECK(CR::to_json(p.recipe.journal) == CR::to_json(known.journal));
+        CHECK(done.results[0].link == "l_a");
+        CHECK(done.results[0].status == LinkStatus::Failed);
+        CHECK(done.results[0].message == "The links of the parts could not be stored in the project. No part was changed. You will be asked again.");
+    } else {
+        CHECK(done.results[0].status == LinkStatus::Unchanged);
+        const json bind = json::parse(links)["links"][0]["bind"];
+        CHECK(bind["not_this"] == json::array({ guid }));
+        CHECK(bind["guids"] == json::array({ p.one->volumes.front()->part_guid() }));
+    }
+}
+
+TEST_CASE("Answers are stored with the first update that changes a part", "[recut][links][same_file][answers]")
+{
+    // Two links. One is updated, and a No is about a part that only has the name of the other one.
+    Kept p(block(40.), block(42.));
+    ModelObject *b = p.add('2', "other/b.stl", block(50.));
+    p.links        = p.with_link("l_b", b, "b.stl");
+    json data = json::parse(p.links);
+    data["links"][0]["bind"]["guids"] = json::array();
+    data["links"][0]["applied"]["src_entry"] = nullptr;
+    p.links = data.dump();
+    REQUIRE(CR::write_link_file(p.model, p.links));
+    p.remove('1');
+    const std::string    before = p.links;
+    const CR::Recipe     known  = p.recipe;
+    const CR::MeshReader read   = [](const std::string &path) { return std::optional<indexed_triangle_set>(path.find("a.stl") != std::string::npos ? block(44.) : block(55.)); };
+    data["links"][0]["bind"]["not_this"] = json::array({ p.x->volumes.front()->part_guid() });
+    std::string links = data.dump();
+    auto        plans = CR::plan_links(p.model, p.recipe, links, { { "l_a", p.file("new/a.stl"), "" }, { "l_b", p.file("new/b.stl"), "" } }, {}, read, p.aux);
+    REQUIRE(plans[0].result.status == LinkStatus::NotFound);
+    REQUIRE(plans[1].result.status == LinkStatus::Updated);
+    p.write("new/b.stl", block(55.));
+    int                      begun = 0, started = 0;
+    std::set<ObjectID>       changed;
+    const CR::AnswersApplied done = CR::apply_answered(p.model, p.recipe, links, known, before, std::move(plans), changed, p.aux, [&] { ++begun; }, [&](const CR::LinkPlan &) { ++started; });
+    REQUIRE(done.results.size() == 2);
+    CHECK_FALSE(done.refused);
+    CHECK(done.results[0].link == "l_a");
+    CHECK(done.results[0].status == LinkStatus::NotFound);
+    CHECK(done.results[1].link == "l_b");
+    CHECK(done.results[1].status == LinkStatus::Updated);
+    CHECK(begun == 1);
+    CHECK(started == 1);
+    CHECK(changed.size() == 1);
+    CHECK(links.find(p.x->volumes.front()->part_guid()) != std::string::npos); // the caller stores it with the rest
+}

@@ -2364,4 +2364,57 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
     return out;
 }
 
+AnswersApplied apply_answered(Model &model, Recipe &recipe, std::string &link_data, const Recipe &before, const std::string &links_before, std::vector<LinkPlan> plans, std::set<ObjectID> &changed,
+                              const std::string &auxiliaries, const std::function<void()> &begins, const std::function<void(const LinkPlan &)> &starts)
+{
+    AnswersApplied out;
+    out.results.resize(plans.size());
+    bool       begun = false;
+    const auto begin = [&] {
+        if (!begun && begins)
+            begins();
+        begun = true;
+    };
+    // Those that change parts first. Noting one that is up to date can bring its mesh file into the project.
+    const auto apply = [&](bool changes) {
+        std::vector<size_t>   places;
+        std::vector<LinkPlan> some;
+        for (size_t i = 0; i < plans.size(); ++i)
+            if ((plans[i].result.status == LinkStatus::Updated) == changes) {
+                places.push_back(i);
+                some.push_back(std::move(plans[i]));
+                plans[i].result.status = some.back().result.status; // for the second round
+            }
+        if (some.empty())
+            return;
+        std::vector<LinkResult> done = apply_links(model, recipe, link_data, std::move(some), changed, auxiliaries, [&](const LinkPlan &plan) {
+            begin();
+            if (starts)
+                starts(plan);
+        });
+        for (size_t n = 0; n < places.size(); ++n)
+            out.results[places[n]] = std::move(done[n]);
+    };
+    apply(true);
+    if (!begun) {
+        out.stored  = store_answer(model, recipe, link_data, begin);
+        out.refused = !out.stored.ok;
+    }
+    if (!out.refused) {
+        apply(false);
+        return out;
+    }
+    recipe    = before;
+    link_data = links_before;
+    for (size_t i = 0; i < plans.size(); ++i) {
+        if (plans[i].result.status == LinkStatus::Updated)
+            continue; // it has failed, and says why
+        LinkResult &r = out.results[i];
+        r             = {};
+        r.link        = plans[i].update.link;
+        r.message     = (out.stored.links ? "The links of the parts could not be stored in the project." : describe(Finding { out.stored.full ? Reason::RecordFull : Reason::RecordNotStored }, {})) + " No part was changed. You will be asked again.";
+    }
+    return out;
+}
+
 }} // namespace Slic3r::Recut

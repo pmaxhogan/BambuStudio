@@ -299,6 +299,19 @@ bool                  stores_recipe(const std::vector<LinkPlan> &plans, const Jo
 std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &link_data, std::vector<LinkPlan> plans, std::set<ObjectID> &changed, const std::string &auxiliaries = {},
                                     const std::function<void(const LinkPlan &)> &starts = {});
 
+// The answers of the user, then the plans that were made with them: `recipe` and `link_data` hold the answers, `before` and
+// `links_before` the project without them. When no planned update changes a part, the answers are stored first, by themselves. When
+// that fails nothing is applied: the results say so, and `recipe` and `link_data` are as before. `begins` is called once, right
+// before the first change of the project, whatever it is.
+struct AnswersApplied
+{
+    std::vector<LinkResult> results;
+    AnswerStored            stored;            // of answers that were stored by themselves
+    bool                    refused { false }; // they could not be stored
+};
+AnswersApplied apply_answered(Model &model, Recipe &recipe, std::string &link_data, const Recipe &before, const std::string &links_before, std::vector<LinkPlan> plans, std::set<ObjectID> &changed,
+                              const std::string &auxiliaries = {}, const std::function<void()> &begins = {}, const std::function<void(const LinkPlan &)> &starts = {});
+
 }} // namespace Slic3r::Recut
 
 #endif // slic3r_onslicer_RecutLinks_hpp_
