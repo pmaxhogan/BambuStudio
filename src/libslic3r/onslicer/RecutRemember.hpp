@@ -78,6 +78,7 @@ public:
 
 private:
     const indexed_triangle_set *mesh();
+    bool                        has_version_of(const Solid &solid);
     Shapes &                            m_shapes;
     std::string                         m_path, m_key;            // no key: there is no file
     std::optional<indexed_triangle_set> m_mesh;

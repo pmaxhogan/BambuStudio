@@ -375,6 +375,10 @@ TEST_CASE("An old cut that can be read in several ways is left alone until someb
     const std::vector<CR::LinkUpdate> updates { p.update("l_a", "a.stl", block(42.)), p.update("l_b", "b.stl", bar(23.)) };
     const indexed_triangle_set        before = pieces[0]->volumes[0]->mesh().its;
 
+    // Only the name says that these pieces are of the link. That is asked first.
+    const auto named = p.plan(updates);
+    REQUIRE(named[1].result.code == CR::SameName);
+    REQUIRE(CR::answer_name(p.project.model, p.links, "l_b", named[1].by_name, true));
     const auto asked = p.run(updates);
     CHECK(asked[1].status == LinkStatus::NeedsDecision);
     CHECK(asked[1].decision == "unsure");
@@ -2651,6 +2655,11 @@ TEST_CASE("After the user picked the old file under another name, the link still
     CHECK(found.source == "c.stl");
     CHECK(CR::describe(found).find("Found in from last week.stl: ") == 0);
     CHECK(CR::find_link(s.model, s.p.project.recipe.journal, s.p.links, "l_c").size() == 3);
+    // Nothing but the name says that they are of the link, so the user does.
+    const auto plans = CR::plan_links(s.model, s.p.project.recipe, s.p.links, { { "l_c", "/new/c.stl", "" } }, {}, [](const std::string &) { return std::optional<indexed_triangle_set>(SplitElsewhere::three(24.)); }, none);
+    REQUIRE(plans[0].result.code == CR::SameName);
+    CHECK(plans[0].by_name.volumes.size() == 3);
+    REQUIRE(CR::answer_name(s.model, s.p.links, "l_c", plans[0].by_name, true));
     const CR::LinkResult r = s.update(SplitElsewhere::three(24.), none);
     INFO(r.message);
     CHECK(r.status == LinkStatus::Updated);

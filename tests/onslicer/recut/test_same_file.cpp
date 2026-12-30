@@ -947,3 +947,84 @@ TEST_CASE("A file beside the project does not make one file of two that parts na
     REQUIRE(journal.solids.size() == 2);
     CHECK(journal.solids[0].file != journal.solids[1].file);
 }
+
+TEST_CASE("Pieces of a part without an id do not follow a link by the name of its file", "[recut][links][same_file][no_id]")
+{
+    // "Reload from disk" records old pieces like this: nobody knows which part was cut.
+    const bool mine_is_there = GENERATE(true, false);
+    INFO("the linked part is there: " << mine_is_there);
+    Kept p(block(40.), block(42.));
+    p.cut(p.x);
+    REQUIRE(p.recorded);
+    p.recipe.journal.ops[0].inputs[0].guid = "";
+    if (!mine_is_there)
+        p.remove('1');
+    const auto           was = p.volumes();
+    const CR::LinkResult r   = p.update(block(38.));
+    INFO("status " << int(r.status) << " " << r.code << " " << r.message);
+    CHECK(p.changed(was) == (mine_is_there ? "1:1/1 X:0/2" : "X:0/2"));
+    CHECK(json::parse(p.links)["links"][0]["bind"].value("pieces", json::array()).empty());
+    if (mine_is_there) {
+        CHECK(r.status == LinkStatus::Updated);
+        const std::string said = boost::algorithm::join(r.warnings, " | ");
+        INFO(said);
+        CHECK(said.find("Another part named a.stl was not updated") != std::string::npos);
+    } else {
+        CHECK(r.status == LinkStatus::Declined);
+        CHECK(r.code == CR::SameNameOtherShape); // the link keeps its mesh
+    }
+}
+
+TEST_CASE("A new link takes pieces of a part without an id by the name when nothing else has it", "[recut][links][same_file][no_id][new_link]")
+{
+    // The link never listed an id and keeps no mesh. Its part was cut before.
+    const std::string beside = GENERATE(as<std::string> {}, "nothing", "a whole part", "pieces of another part", "it was linked before", "it keeps a mesh");
+    INFO("beside them: " << beside);
+    Kept p(block(40.), block(42.));
+    if (beside == "it keeps a mesh")
+        REQUIRE(p.update(block(41.)).status == LinkStatus::Updated);
+    p.cut(p.x);
+    REQUIRE(p.recorded);
+    p.recipe.journal.ops[0].inputs[0].guid = "";
+    if (beside == "pieces of another part") {
+        p.cut(p.add('2', "other/a.stl", block(45., 18.)));
+        REQUIRE(p.recorded);
+        REQUIRE(p.recipe.journal.solids.size() == 2);
+        p.recipe.journal.ops[1].inputs[0].guid = "";
+        p.recipe.journal.solids[1].file        = "a.stl";
+    }
+    if (beside != "a whole part")
+        p.remove('1');
+    json data = json::parse(p.links);
+    if (beside != "it was linked before")
+        data["links"][0]["bind"]["guids"] = json::array();
+    if (beside != "it keeps a mesh")
+        data["links"][0]["applied"]["src_entry"] = nullptr;
+    p.links = data.dump();
+    const auto           was = p.volumes();
+    const CR::LinkResult r   = p.update(block(38.));
+    INFO("status " << int(r.status) << " " << r.code << " " << r.message);
+    if (beside == "nothing") {
+        CHECK(r.status == LinkStatus::Updated);
+        CHECK(p.changed(was) != "X:0/2");
+        CHECK(json::parse(p.links)["links"][0]["bind"]["pieces"].size() == 2);
+        return;
+    }
+    CHECK(r.status == LinkStatus::Declined);
+    CHECK(r.code == (beside == "it keeps a mesh" ? CR::SameNameOtherShape : CR::SameName));
+    CHECK(p.changed(was).find("1/") == std::string::npos);
+    if (beside != "it was linked before")
+        return;
+    // A Yes is about all pieces of this part, and is kept.
+    CHECK(r.message.find("a.stl") != std::string::npos);
+    const CR::MeshReader read  = [](const std::string &) { return std::optional<indexed_triangle_set>(block(38.)); };
+    const auto           plans = CR::plan_links(p.model, p.recipe, p.links, { { "l_a", p.file("new/a.stl"), "" } }, {}, read, p.aux);
+    CHECK(plans[0].by_name.volumes.size() == 2);
+    const bool yes = GENERATE(true, false);
+    INFO("the answer: " << yes);
+    REQUIRE(CR::answer_name(p.model, p.links, "l_a", plans[0].by_name, yes));
+    const CR::LinkResult after = p.update(block(38.));
+    INFO("then status " << int(after.status) << " " << after.code << " " << after.message);
+    CHECK(after.status == (yes ? LinkStatus::Updated : LinkStatus::NotFound));
+    CHECK(after.pieces == (yes ? 2 : 0));
+}

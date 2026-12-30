@@ -140,10 +140,32 @@ bool Shapes::same(const ModelVolume &a, const ModelVolume &b)
 }
 
 KeptFile::KeptFile(Shapes &shapes, const std::string &path) : m_shapes(shapes), m_path(path), m_key(path.empty() ? std::string() : file_key(path)) {}
+// A file that cannot be read now can be readable a moment later, so only what was read is remembered.
+namespace { struct NotRead {}; }
+static Answers<std::string, bool>                                 s_bodies;
+static Answers<std::pair<std::string, MeshKey>, bool>             s_whole;
+static Answers<std::tuple<std::string, MeshKey, double>, bool>    s_body;
+static Answers<std::pair<std::string, std::string>, bool>         s_solid;
+
 bool KeptFile::is_solid_of(const Solid &solid)
 {
-    if (!mesh())
+    if (!can_be_read())
         return false;
+    std::string versions = solid.whole_file ? "whole" : "";
+    for (const SolidVersion &v : solid.versions)
+        versions += " " + v.id;
+    try {
+        return s_solid.get({ m_key, versions }, [&] {
+            if (!mesh())
+                throw NotRead();
+            return has_version_of(solid);
+        });
+    } catch (const NotRead &) {
+        return false;
+    }
+}
+bool KeptFile::has_version_of(const Solid &solid)
+{
     const indexed_triangle_set file = normalized(*mesh());
     std::set<std::string>      ids { content_id(file) };
     if (!solid.whole_file)
@@ -163,12 +185,6 @@ const indexed_triangle_set *KeptFile::mesh()
     m_read = true;
     return m_mesh ? &*m_mesh : nullptr;
 }
-
-// A file that cannot be read now can be readable a moment later, so only what was read is remembered.
-namespace { struct NotRead {}; }
-static Answers<std::string, bool>                                 s_bodies;
-static Answers<std::pair<std::string, MeshKey>, bool>             s_whole;
-static Answers<std::tuple<std::string, MeshKey, double>, bool>    s_body;
 
 bool KeptFile::has_bodies()
 {
