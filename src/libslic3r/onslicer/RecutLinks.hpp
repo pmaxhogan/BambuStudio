@@ -279,9 +279,12 @@ struct LinkPlan
     std::set<int>         adopted;           // solids recorded with a file that no link has: they belong to this link from now on
     Options               options;
     // What happens to each part when this and the other plans of the call are applied, in the order of the project; see all_parts() for
-    // those that have nothing to do with the link. Written is said only when no link of the call has an open question. Applying can still
-    // fail, for example without room for the record: apply_links() says so in its result. New bodies and connectors that go are in
-    // `refresh`. Parts that another program has split are Refused unless record_link_splits() was called before.
+    // those that have nothing to do with the link.
+    // An open question of another link holds this one back only when that one is NeedsDecision (a part has moved, or something is
+    // unsure): no part of the call is Written then. A link that is Declined (SameName, Reason::FoundByShape and the others) waits
+    // alone, and what is Written elsewhere is applied. So look at the results of all links to know whether something is open.
+    // Applying can still fail, for example without room for the record: apply_links() says so in its result. New bodies and connectors
+    // that go are in `refresh`. Parts that another program has split are Refused unless record_link_splits() was called before.
     std::vector<LinkPart> parts;
     std::optional<long long> grows;          // the link data gets at most so many bytes longer; nothing: nobody could read it then
 };
