@@ -925,12 +925,13 @@ TEST_CASE("One file that two parts of an object spell in two ways is recorded on
 
 TEST_CASE("A file beside the project does not make one file of two that parts name", "[recut][reload][same_file][beside]")
 {
-    // "1" has a bare name, or a full path that is gone, too. The file of its name beside the project stands in for both.
-    const bool bare = GENERATE(true, false), together = GENERATE(true, false);
-    INFO("the first one has a bare name: " << bare << ", one cut: " << together);
+    // "1" has a bare name, names the file beside the project, or a full path that is gone, too. That file stands in for "X".
+    const std::string first = GENERATE(as<std::string> {}, "a.stl", "project/a.stl", "cad/a.stl");
+    const bool        bare = first == "a.stl", together = GENERATE(true, false);
+    INFO("the first one names " << first << ", one cut: " << together);
     SameFile p;
     p.write("project/a.stl", block(40.));
-    ModelObject *a = p.add('1', bare ? "project/a.stl" : "cad/a.stl", block(40.)), *x = p.add('X', "other/a.stl", block(42.));
+    ModelObject *a = p.add('1', bare ? "project/a.stl" : first, block(40.)), *x = p.add('X', "other/a.stl", block(42.));
     if (bare)
         a->volumes.front()->source.input_file = "a.stl";
     for (ModelObject *o : { a, x })

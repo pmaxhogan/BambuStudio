@@ -77,7 +77,9 @@ CutSources sources_at_cut(const ModelObject &before, const std::function<std::st
     struct Paths { std::string named, path; };
     const auto one_file = [](const Paths &a, const Paths &b) {
         const auto is = [](const std::string &x, const std::string &y) { return !x.empty() && x == y; };
-        return is(a.named, b.named) || is(a.named, b.path) || is(b.named, a.path) || (a.named.empty() && b.named.empty() && is(a.path, b.path));
+        if (!a.named.empty() && !b.named.empty())
+            return a.named == b.named;
+        return is(a.named, b.path) || is(b.named, a.path) || (a.named.empty() && b.named.empty() && is(a.path, b.path));
     };
     const auto normal   = [](const std::string &path) { return boost::filesystem::path(path).lexically_normal().string(); };
     // Volumes of the same file belong together, however they spell it.
