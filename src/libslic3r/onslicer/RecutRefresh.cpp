@@ -370,6 +370,8 @@ void Planner::plan_file(const std::vector<int> &solids, const indexed_triangle_s
         }
         add(to, i, stored(i));
     }
+    if (groups.size() > by_whole)
+        work.split(file.indices.size());
     const std::vector<indexed_triangle_set> bodies = groups.size() > by_whole ? split_solid(file) : std::vector<indexed_triangle_set>();
     for (Group &g : groups)
         if (!g.there)
@@ -413,12 +415,14 @@ void Planner::plan_file(const std::vector<int> &solids, const indexed_triangle_s
                 next.mesh = file;
             else {
                 const bool all    = solid.whole_file && options.new_bodies != NewBodyPolicy::Drop;
+                work.split(old.indices.size() + file.indices.size());
                 Picked     picked = pick_bodies(old, file, all, options);
                 next.fit          = source_fit(old, picked.solid, options.fit_distance);
                 // Of a part that was only split, plan_splits() looks at each body. Also when a body is gone: a new one may be
                 // the same, and that is a question.
                 const bool may_pair = options.pair_bodies && picked.missing_bodies > 0 && was_split_first(i);
                 if (cut && all && !may_pair && !waits_for_body(i) && options.new_bodies == NewBodyPolicy::Auto && picked.new_bodies > 0 && next.fit < options.min_fit) {
+                    work.split(old.indices.size() + file.indices.size());
                     Picked       without = pick_bodies(old, file, false, options);
                     const double fit     = source_fit(old, without.solid, options.fit_distance);
                     if (fit >= options.min_fit) {
@@ -772,6 +776,7 @@ void Planner::move_bodies(const SolidPlan &solid, int version, Pieces &old, Piec
     for (int s = 0; s < int(journal.ops.size()); ++s) {
         if (journal.ops[s].mode != Mode::Split || journal.ops[s].outputs.empty() || root_solid(journal, s, 0) != solid.solid)
             continue;
+        work.match(old.shells(s).size(), now.shells(s).size());
         const ShellLinks links = link_shells(old.shells(s), now.shells(s));
         for (int o = 0; o < int(journal.ops[s].outputs.size()); ++o) {
             const std::vector<int> &before = old.chosen({ s, o });
@@ -828,6 +833,7 @@ void Planner::plan_splits(const SolidPlan &solid, int version, Pieces &old, Piec
         for (int o = 0; o < n; ++o)
             for (int i : old.chosen({ s, o }))
                 owner[size_t(i)] = first[size_t(o)];
+        work.match(was.size(), is.size());
         const ShellLinks links = link_shells(was, is);
         double           area = 0., found = 0.;
         for (size_t i = 0; i < was.size(); ++i)
@@ -902,6 +908,7 @@ void Planner::plan_splits(const SolidPlan &solid, int version, Pieces &old, Piec
                 index.push_back(int(j));
             }
         if (!fresh.empty()) {
+            work.match(lost.size(), fresh.size());
             const ShellLinks  back = link_shells(lost, fresh);
             std::vector<char> is_back(size_t(n), 0);
             // First the bodies, then the cavities of those that are back.

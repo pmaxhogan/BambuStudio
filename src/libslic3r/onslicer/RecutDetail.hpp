@@ -70,6 +70,7 @@ public:
     void cut(size_t triangles) { take(double(triangles)); }
     void section(size_t triangles) { take(double(triangles) / 3.); }
     void split(size_t triangles) { take(3. * double(triangles)); }
+    void match(size_t bodies, size_t others) { take(double(bodies) * double(others)); } // each with each
     void keep(size_t triangles)
     {
         if (m_work.kept + double(triangles) > m_max_kept)

@@ -323,6 +323,8 @@ indexed_triangle_set clip(const indexed_triangle_set &mesh, const Cell &cell, do
     if (its_num_open_edges(piece) == 0 || its_num_open_edges(mesh) > 0)
         return piece;
     // The outlines of touching bodies are triangulated together, which can leave edges with three faces.
+    if (work)
+        work->split(mesh.indices.size());
     const std::vector<indexed_triangle_set> bodies = split_solid(mesh);
     if (bodies.size() < 2)
         return piece;

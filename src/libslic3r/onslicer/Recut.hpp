@@ -601,7 +601,7 @@ struct ShapeOnly
     std::string name;                                           // as in LeftPart
     int         solid { -1 }, op { -1 }, output { -1 };
 };
-// What a plan took, in triangles. For a mesh with a million of them, 3 cuts in a row and 6 dowels it is less than a tenth of the limits.
+// What a plan took, in triangles. For a mesh with a million of them, 3 cuts in a row and 6 dowels it is about a tenth of the limits.
 struct PlanWork
 {
     double done { 0. };                                         // 1 for each that a plane cut looks at, 1/3 in a section of a piece, 3 in a split

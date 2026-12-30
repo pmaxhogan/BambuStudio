@@ -1122,3 +1122,19 @@ TEST_CASE("A link that is too large alone does not stop the links after it", "[r
     CHECK(plans[0].result.message.find("A file with fewer triangles may help.") != std::string::npos);
     CHECK(plans[1].result.status == LinkStatus::Updated);
 }
+
+TEST_CASE("Comparing the bodies of two versions counts as work", "[recut][work][bodies]")
+{
+    const int  n    = 400;
+    const auto file = [n](double z) {
+        indexed_triangle_set out;
+        for (int i = 0; i < n; ++i)
+            its_merge(out, box({ 3. * (i % 20), 3. * (i / 20), 0. }, { 3. * (i % 20) + 2., 3. * (i / 20) + 2., z + 0.01 * i }));
+        return out;
+    };
+    Project project;
+    REQUIRE(project.split(project.import("part", { file(4.) })).size() == size_t(n));
+    REQUIRE(project.recorded.can_refresh);
+    const indexed_triangle_set now = file(5.);
+    CHECK(CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", now } }).work.done > double(n) * n);
+}

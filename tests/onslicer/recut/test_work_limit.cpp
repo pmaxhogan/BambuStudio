@@ -92,9 +92,10 @@ TEST_CASE("A plan counts what it does and keeps", "[recut][work]")
         REQUIRE(plan.pieces.size() == 1);
         // For the old and the new file: each piece of the chain is cut from the whole part, the k-th one with k planes. Each
         // is compared at its cut face: one section of the old piece and one of the new one.
-        const double cuts = 2. * n * (n + 1) / 2., sections = 2. * n / 3.;
+        // Before that the old and the new file are taken apart once, for the bodies of the part.
+        const double files = 2. * 3., cuts = 2. * n * (n + 1) / 2., sections = 2. * n / 3.;
         INFO(n << " cuts, " << s.triangles << " triangles, " << plan.work.done << " done, " << plan.work.most_kept << " kept");
-        CHECK(plan.work.done / s.triangles == Approx(cuts + sections).epsilon(0.02));
+        CHECK(plan.work.done / s.triangles == Approx(files + cuts + sections).epsilon(0.02));
         CHECK(plan.work.most_kept / s.triangles == Approx(2. * n + 1.).epsilon(0.02));
         CHECK(plan.work.kept / s.triangles == Approx(1.).epsilon(0.02)); // the piece in the plan
     }
@@ -105,7 +106,7 @@ TEST_CASE("A plan counts what it does and keeps", "[recut][work]")
         const CR::RefreshPlan plan = s.plan();
         REQUIRE(plan.pieces.size() == 1);
         INFO(n << " splits, " << s.triangles << " triangles, " << plan.work.done << " done, " << plan.work.most_kept << " kept");
-        CHECK(plan.work.done / s.triangles == Approx(2. * 3. * n).epsilon(0.02));
+        CHECK(plan.work.done / s.triangles == Approx(2. * 3. * (n + 1)).epsilon(0.02));
         CHECK(plan.work.most_kept / s.triangles == Approx(2. * 2. * n + 1.).epsilon(0.02)); // the bodies and the piece of each
         CHECK(plan.work.kept / s.triangles == Approx(1.).epsilon(0.02));
     }
