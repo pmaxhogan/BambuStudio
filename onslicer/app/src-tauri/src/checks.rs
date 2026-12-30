@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use futures_util::{stream, StreamExt};
@@ -25,13 +25,20 @@ use crate::data;
 use crate::embedded;
 use crate::library::{self, LibraryView, UpdatePolicy};
 use crate::link::{InOpen, Link, Unsaved};
-use crate::onshape::Onshape;
+use crate::onshape::{self, Onshape};
 use crate::pinned;
 use crate::settings::{iso, now_iso};
 use crate::tool::{Answers, Outcome as Updated};
 use crate::updates;
 
 const LIST: Duration = Duration::from_secs(60);
+/// `LIST`, or what a test of the whole program with a made-up Onshape wants.
+static EVERY: LazyLock<Duration> = LazyLock::new(|| {
+    let secs = std::env::var("ONSLICER_CHECK_SECS").ok();
+    let secs = secs.filter(|_| onshape::stand_in().is_some());
+    let secs = secs.and_then(|s| s.parse().ok());
+    secs.map_or(LIST, Duration::from_secs)
+});
 /// The same once the user has been in other programs for `AWAY`.
 const LIST_AWAY: Duration = Duration::from_secs(5 * 60);
 const AWAY: Duration = Duration::from_secs(10 * 60);
@@ -78,7 +85,7 @@ impl Schedule {
             return Some(now);
         };
         let wait = |every: Duration| (every * 2u32.pow(self.failures.min(10))).min(LONGEST);
-        let near = last + wait(LIST);
+        let near = last + wait(*EVERY);
         let far = last + wait(LIST_AWAY);
         Some(match self.away_since {
             // The first check that comes after `AWAY` is the first late one.
@@ -95,7 +102,7 @@ impl Schedule {
     /// followed up, which is worth a request even right after the last check.
     fn look(&mut self, changed: bool, now: Instant) {
         self.last_all = None;
-        if changed || self.last.is_none_or(|t| now >= t + LIST) {
+        if changed || self.last.is_none_or(|t| now >= t + *EVERY) {
             self.last = None;
         }
     }
@@ -522,18 +529,19 @@ pub async fn check(app: &AppHandle, all: bool, background: bool) -> Result<Libra
     let checks = app.state::<Checks>();
     let _one = checks.running.lock().await;
     let onshape = app.state::<Onshape>();
-    let pause = onshape.pause_end();
+    let pauses = onshape.pauses();
     let result = CHECK
         .scope(background, find_changes(app, all, background))
         .await;
-    let refused = onshape.refused() || app.state::<Auth>().refused();
+    let refused = onshape.used_up().is_some() || app.state::<Auth>().refused();
     let outcome = match &result {
         _ if refused => Outcome::Refused,
         // Parts that failed are in `problems`; they do not hold up the rest.
-        Ok(_) if onshape.pause_end() == pause => Outcome::Fine,
+        Ok(_) if onshape.pauses() == pauses => Outcome::Fine,
         _ => Outcome::Failed,
     };
-    if outcome == Outcome::Fine && !background {
+    let answered = result.as_ref().is_ok_and(|found| found.asked);
+    if outcome == Outcome::Fine && answered && !background {
         onshape.end_pause();
     }
     checks.state().schedule.done(all, outcome, Instant::now());
@@ -645,6 +653,7 @@ fn not_done(all: &crate::project::Updated) -> Option<String> {
 }
 
 struct FoundChanges {
+    /// Whether a request went to Onshape.
     asked: bool,
     problems: Vec<String>,
     stale: Vec<String>,
@@ -660,7 +669,7 @@ async fn find_changes(
     let mut now = data::tracked_docs(app).await?;
     let mut followed = now.clone();
     let checks = app.state::<Checks>();
-    let mut near = vec![];
+    let (mut near, mut far) = (vec![], vec![]);
     for (path, link) in links {
         let docs = updates::documents(&link).map(String::from);
         if all || checks.is_open(&path) {
@@ -669,14 +678,25 @@ async fn find_changes(
             near.push(link);
         } else {
             followed.extend(docs);
+            far.push(link);
         }
     }
-    let (docs, mut problems) = data::newest_docs(app, &followed, &now, background).await?;
+    let data::Newest {
+        docs,
+        mut problems,
+        asked,
+    } = data::newest_docs(app, &followed, &now, background).await?;
     let exports = data::check_exports(app, &docs, background).await?;
     let dir = pinned::cache_dir(app)?;
-    problems.extend(updates::fetch(&pinned::Live(app), &dir, &near, &docs, background).await);
+    let onshape = pinned::Live(app);
+    problems.extend(updates::fetch(&onshape, &dir, &near, &docs, background).await);
+    for why in updates::still_wrong(&onshape, &dir, &far).await {
+        if !problems.contains(&why) {
+            problems.push(why);
+        }
+    }
     Ok(FoundChanges {
-        asked: !followed.is_empty(),
+        asked,
         problems,
         stale: exports.stale,
         due: exports.due,
@@ -922,6 +942,9 @@ mod tests {
                 skipped,
                 left: vec!["lid.stl: its name".into(), "pin.stl: its cut".into()],
                 outcome: Updated::Done { warnings: vec![] },
+                refused: vec![],
+                cuts: vec![],
+                refused_parts: vec![],
                 project_state: None,
                 warnings: vec![],
                 last_step: None,

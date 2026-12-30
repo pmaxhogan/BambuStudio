@@ -10,6 +10,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::files::is_only_in_cloud;
 use crate::names::{clean_link, cleaned};
 use crate::source::Source;
 
@@ -18,7 +19,17 @@ pub const LINK_ENTRY: &str = "Auxiliaries/Onshape/link.json";
 const SCHEMA_NAME: &str = "onslicer.link/";
 const PARTS_ENTRY: &str = "Metadata/model_settings.config";
 const MAX_LINK_DATA: u64 = 32 << 20;
-const MAX_THUMB: u64 = 8 << 20;
+/// 500,000 triangles. A larger part gets no picture.
+pub const MAX_PICTURED: u64 = 25 << 20;
+/// Of a larger one the page gets only this much, the head of an STL file: that is no
+/// mesh, but tells it from none at all.
+pub const MESH_HEAD: usize = 84;
+/// The slicer's pictures are 512 x 512: 1 MB even without any compression.
+const MAX_THUMB: u64 = 2 << 20;
+/// In pixels, each way: a small file can hold a picture that takes gigabytes.
+const MAX_THUMB_SIDE: u32 = 2048;
+/// The slicer makes no more.
+const MAX_PLATES: usize = 36;
 const MAX_PARTS: u64 = 64 << 20;
 
 /// What the library needs to know about a project.
@@ -29,6 +40,8 @@ pub struct LinkedProject {
     pub links: Vec<Link>,
     /// Links that could not be read.
     pub unreadable: usize,
+    /// See [`has_old_picture`].
+    pub picture_old: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -55,7 +68,6 @@ pub struct Link {
     pub no_part: bool,
     /// Parts that stayed old when the rest of the link was updated, since
     /// nothing says which body of the new mesh they are.
-    #[serde(default)]
     pub left: Vec<Left>,
 }
 
@@ -222,11 +234,34 @@ pub fn parse(data: &Value) -> Result<LinkedProject, String> {
         project_id: text(&data["project_id"]).unwrap_or_default(),
         unreadable: raw.len() - links.len(),
         links,
+        picture_old: false,
     })
 }
 
 /// One entry of a zip file; None when there is none of that name.
 fn read_entry(file: &Path, name: &str, max: u64) -> Result<Option<Vec<u8>>, String> {
+    // The size in the file's directory is only a claim.
+    let bytes = read_start(file, name, max + 1)?;
+    if bytes.as_ref().is_some_and(|b| b.len() as u64 > max) {
+        return Err(format!("cannot read the project file: {name} is too large"));
+    }
+    Ok(bytes)
+}
+
+/// Of a project file whose bytes are not on this computer.
+pub const ONLY_IN_CLOUD: &str = "This file is only in the cloud, not on this computer. \
+                                 Download it, or open it once, to see its parts here.";
+
+/// Before anything is read that no user asked for: the list, and its pictures.
+fn must_be_here(file: &Path) -> Result<(), String> {
+    if is_only_in_cloud(file) {
+        return Err(ONLY_IN_CLOUD.into());
+    }
+    Ok(())
+}
+
+/// No more than `most` bytes of it.
+fn read_start(file: &Path, name: &str, most: u64) -> Result<Option<Vec<u8>>, String> {
     let bad = |e: &dyn std::fmt::Display| format!("cannot read the project file: {e}");
     let reader = BufReader::new(File::open(file).map_err(|e| bad(&e))?);
     let mut zip = zip::ZipArchive::new(reader).map_err(|e| bad(&e))?;
@@ -235,16 +270,35 @@ fn read_entry(file: &Path, name: &str, max: u64) -> Result<Option<Vec<u8>>, Stri
         Err(zip::result::ZipError::FileNotFound) => return Ok(None),
         Err(e) => return Err(bad(&e)),
     };
-    // The size in the file's directory is only a claim.
     let mut bytes = vec![];
     entry
-        .take(max + 1)
+        .take(most)
         .read_to_end(&mut bytes)
         .map_err(|e| bad(&e))?;
-    if bytes.len() as u64 > max {
-        return Err(bad(&format!("{name} is too large")));
-    }
     Ok(Some(bytes))
+}
+
+/// The number of the plate that an entry is the picture of.
+fn plate_of(name: &str) -> Option<u32> {
+    let name = name.strip_prefix("Metadata/plate_")?;
+    name.strip_suffix(".png")?.parse().ok()
+}
+
+/// Whether the parts were changed after the slicer made the picture of them:
+/// `onslicer-cli` cannot draw a new one. The slicer writes "_rels/.rels" as the
+/// last entry of all, however long a save takes, and the tool leaves it alone.
+/// So a newer model is from the tool. None when the file does not say.
+fn has_old_picture(file: &Path) -> Option<bool> {
+    let mut zip = zip::ZipArchive::new(BufReader::new(File::open(file).ok()?)).ok()?;
+    let saved = zip.by_name("_rels/.rels").ok()?.last_modified()?;
+    let mut newest = None;
+    for i in 0..zip.len() {
+        let entry = zip.by_index_raw(i).ok()?;
+        if entry.name().ok()?.ends_with(".model") {
+            newest = newest.max(entry.last_modified());
+        }
+    }
+    Some(newest? > saved)
 }
 
 /// The raw link data of a project file; None for a project without any.
@@ -259,10 +313,14 @@ pub fn read_data(file: &Path) -> Result<Option<Value>, String> {
 
 /// What the library needs of a project file; None for one without links.
 pub fn read(file: &Path) -> Result<Option<LinkedProject>, String> {
+    must_be_here(file)?;
     let Some(data) = read_data(file)? else {
         return Ok(None);
     };
     let mut project = parse(&data)?;
+    // Of the one that the page shows: without any it draws a part, as that is now.
+    project.picture_old = has_old_picture(file).unwrap_or_default()
+        && read_thumb(file).is_ok_and(|shown| shown.is_some());
     if project.links.iter().any(|l| !l.left.is_empty()) {
         // Without that list a part too many is the safe answer.
         let parts = read_entry(file, PARTS_ENTRY, MAX_PARTS).ok().flatten();
@@ -307,9 +365,89 @@ fn unescape(text: &str) -> String {
     .fold(text.to_string(), |text, (from, to)| text.replace(from, to))
 }
 
-/// The picture of the first plate, which the slicer writes when it saves.
+/// The mesh that a project keeps for a link: the part as the project has it, where
+/// it is in Onshape, or its head ([`MESH_HEAD`]) when it is too large for a picture.
+/// None without one, or when the file has another revision than `sig`: the open
+/// project can be ahead of it.
+pub fn read_kept_mesh(
+    file: &Path,
+    link: &str,
+    sig: Option<&str>,
+) -> Result<Option<Vec<u8>>, String> {
+    must_be_here(file)?;
+    let data = read_data(file)?.unwrap_or_default();
+    let links = data["links"].as_array().into_iter().flatten();
+    let mut kept = links
+        .filter(|l| l["id"] == link && l["applied"]["sig"].as_str() == sig)
+        .filter_map(|l| l["applied"]["src_entry"].as_str());
+    // The name is out of a file that can be from anywhere.
+    let Some(name) = kept.next().filter(|name| name.ends_with(".stl")) else {
+        return Ok(None);
+    };
+    let mut mesh = read_start(file, name, MAX_PICTURED + 1).ok().flatten();
+    if let Some(mesh) = mesh.as_mut().filter(|m| m.len() as u64 > MAX_PICTURED) {
+        mesh.truncate(MESH_HEAD);
+    }
+    Ok(mesh)
+}
+
+/// The numbers of the plates that a project has a picture of.
+fn pictured_plates(file: &Path) -> Result<Vec<u32>, String> {
+    let bad = |e: &dyn std::fmt::Display| format!("cannot read the project file: {e}");
+    let reader = BufReader::new(File::open(file).map_err(|e| bad(&e))?);
+    let zip = zip::ZipArchive::new(reader).map_err(|e| bad(&e))?;
+    let mut plates: Vec<u32> = zip
+        .file_names()
+        .filter_map(|name| plate_of(&name.ok()?))
+        .collect();
+    plates.sort_unstable();
+    Ok(plates)
+}
+
+/// The numbers of the plates with something on them, as far as the file says.
+fn full_plates(file: &Path) -> Vec<u32> {
+    let settings = read_entry(file, PARTS_ENTRY, MAX_PARTS).ok().flatten();
+    let settings = settings.unwrap_or_default();
+    let settings = String::from_utf8_lossy(&settings);
+    let plate = |text: &str| {
+        let text = text.split("</plate>").next()?;
+        let (_, id) = text.split_once("key=\"plater_id\"")?;
+        let id = values(id, "value").first()?.parse().ok()?;
+        text.contains("<model_instance").then_some(id)
+    };
+    settings
+        .split("<plate>")
+        .skip(1)
+        .filter_map(plate)
+        .collect()
+}
+
+/// Whether this is a PNG file of a size that the page can show.
+fn is_picture(bytes: &[u8]) -> bool {
+    let side = |at: usize| {
+        let side = bytes.get(at..at + 4)?.try_into().ok()?;
+        Some(u32::from_be_bytes(side))
+    };
+    let fits = |side: Option<u32>| side.is_some_and(|s| (1..=MAX_THUMB_SIDE).contains(&s));
+    bytes.starts_with(b"\x89PNG\r\n\x1a\n") && fits(side(16)) && fits(side(20))
+}
+
+/// The picture of the first plate with something on it that has one. The slicer
+/// writes them when it saves, also of empty plates.
 pub fn read_thumb(file: &Path) -> Result<Option<Vec<u8>>, String> {
-    read_entry(file, "Metadata/plate_1.png", MAX_THUMB)
+    must_be_here(file)?;
+    let mut plates = pictured_plates(file)?;
+    if plates.len() > 1 {
+        let full = full_plates(file);
+        plates.sort_by_key(|n| !full.contains(n));
+        plates.truncate(MAX_PLATES);
+    }
+    let names = plates.iter().flat_map(|n| {
+        let name = format!("Metadata/plate_{n}");
+        [format!("{name}.png"), format!("{name}_small.png")]
+    });
+    let mut pictures = names.filter_map(|name| read_entry(file, &name, MAX_THUMB).ok().flatten());
+    Ok(pictures.find(|bytes| is_picture(bytes)))
 }
 
 #[cfg(test)]
@@ -466,22 +604,219 @@ pub mod tests {
         assert!(parse(&json!({ "schema": SCHEMA })).is_err());
     }
 
+    /// A project of entries that were written at these minutes, without any links. Plate
+    /// 3 has a picture that cannot be shown.
+    pub fn write_with_times(file: &Path, entries: &[(&str, u8)]) {
+        write_linked(file, entries, &json!([]), "");
+    }
+
+    /// The same with these links, and this list of parts.
+    pub fn write_linked(file: &Path, entries: &[(&str, u8)], links: &Value, parts: &str) {
+        let links = json!({ "schema": SCHEMA, "project_id": "p_1", "links": links }).to_string();
+        let mut zip = zip::ZipWriter::new(File::create(file).unwrap());
+        for (name, minute) in entries.iter().chain(&[(PARTS_ENTRY, 0), (LINK_ENTRY, 59)]) {
+            let at = zip::DateTime::from_date_and_time(2026, 12, 1, 9, *minute, 0).unwrap();
+            let options = zip::write::SimpleFileOptions::default().last_modified_time(at);
+            zip.start_file(*name, options).unwrap();
+            let picture = png(if name.contains("plate_3") { 0 } else { 512 }, 512, 100);
+            let bytes = match *name {
+                PARTS_ENTRY => parts.as_bytes(),
+                name if name.ends_with(".png") => &picture,
+                _ => links.as_bytes(),
+            };
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn a_picture_from_before_an_update() {
+        let dir = TempDir::new();
+        let file = dir.0.join("a.3mf");
+        let picture = "Metadata/plate_1.png";
+        let (model, last) = ("3D/Objects/object_1.model", "_rels/.rels");
+        let is_old = |entries: &[(&str, u8)]| {
+            write_with_times(&file, entries);
+            read(&file).unwrap().unwrap().picture_old
+        };
+        assert!(is_old(&[(picture, 1), (model, 5), (last, 1)]));
+        // A save that took minutes: the slicer writes that entry last.
+        assert!(!is_old(&[(picture, 1), (model, 5), (last, 6)]));
+        assert!(!is_old(&[(picture, 1), (model, 1), (last, 1)]));
+        // Only the link data is newer: the parts are as they were.
+        assert!(!is_old(&[(picture, 1), (last, 1)]));
+        assert!(!is_old(&[(model, 5), (last, 1)]));
+        assert!(!is_old(&[(picture, 1), (model, 5)]));
+        // The list shows the picture of any plate.
+        let second = "Metadata/plate_2.png";
+        assert!(is_old(&[(second, 1), (model, 5), (last, 1)]));
+        // Not shown, so nothing is to be said of it: a part is drawn in its place.
+        let broken = "Metadata/plate_3.png";
+        assert!(!is_old(&[(broken, 1), (model, 5), (last, 1)]));
+        assert!(is_old(&[(broken, 1), (second, 1), (model, 5), (last, 1)]));
+    }
+
     #[test]
     fn files_without_links_or_that_are_no_projects() {
         let dir = TempDir::new();
         let plain = dir.0.join("plain.3mf");
-        write_zip(
-            &plain,
-            &[("3D/3dmodel.model", b"x"), ("Metadata/plate_1.png", b"png")],
-        );
+        write_zip(&plain, &[("3D/3dmodel.model", b"x")]);
         assert_eq!(read_data(&plain).unwrap(), None);
-        assert_eq!(read_thumb(&plain).unwrap().as_deref(), Some(&b"png"[..]));
         let broken = dir.0.join("broken.3mf");
         std::fs::write(&broken, b"not a zip").unwrap();
         assert!(read_data(&broken).is_err());
         let garbled = dir.0.join("garbled.3mf");
         write_zip(&garbled, &[(LINK_ENTRY, b"{")]);
         assert!(read_data(&garbled).is_err());
+    }
+
+    /// The head of a PNG file, and `len` bytes in all.
+    fn png(width: u32, height: u32, len: usize) -> Vec<u8> {
+        let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        bytes.extend(width.to_be_bytes());
+        bytes.extend(height.to_be_bytes());
+        bytes.resize(len, 7);
+        bytes
+    }
+
+    /// The picture of a project with these entries.
+    fn thumb(entries: &[(&str, &[u8])]) -> Option<Vec<u8>> {
+        let dir = TempDir::new();
+        let file = dir.0.join("a.3mf");
+        write_zip(&file, entries);
+        read_thumb(&file).unwrap()
+    }
+
+    #[test]
+    fn a_project_shows_the_first_plate_that_has_a_picture() {
+        let [one, two, ten] = [100, 101, 102].map(|len| png(512, 512, len));
+        let of = |n: u32| format!("Metadata/plate_{n}.png");
+        let all = [(of(10), &ten), (of(2), &two), (of(1), &one)];
+        let all: Vec<_> = all.iter().map(|(n, b)| (n.as_str(), &b[..])).collect();
+        assert_eq!(thumb(&all).as_ref(), Some(&one));
+        assert_eq!(thumb(&all[..2]).as_ref(), Some(&two));
+        // It does not look for one without end.
+        let mut many: Vec<_> = (1..=MAX_PLATES as u32).map(of).collect();
+        many.push(of(99));
+        let mut many: Vec<_> = many.iter().map(|n| (n.as_str(), &b"none"[..])).collect();
+        many[MAX_PLATES].1 = &two;
+        assert_eq!(thumb(&many), None);
+        assert_eq!(thumb(&many[1..]).as_ref(), Some(&two));
+        // Made by the project tool, or only other pictures of a plate.
+        assert_eq!(thumb(&[("3D/3dmodel.model", b"x")]), None);
+        let others = ["plate_no_light_1", "plate_1_small", "top_1", "pick_1"];
+        let others = others.map(|n| format!("Metadata/{n}.png"));
+        let others = others.each_ref().map(|n| (n.as_str(), &one[..]));
+        assert_eq!(thumb(&others), None);
+    }
+
+    /// The slicer makes a picture of a plate with nothing on it, too.
+    #[test]
+    fn a_project_does_not_show_an_empty_plate_beside_a_full_one() {
+        let (one, two) = (png(512, 512, 100), png(512, 512, 101));
+        let plate = |n: u32, on_it: &str| {
+            format!("<plate>\n<metadata key=\"plater_id\" value=\"{n}\"/>\n{on_it}</plate>\n")
+        };
+        let part = "<model_instance><metadata key=\"object_id\" value=\"2\"/></model_instance>";
+        for (plates, shown) in [
+            (plate(1, "") + &plate(2, part), &two),
+            (plate(1, part) + &plate(2, part), &one),
+            (plate(1, "") + &plate(2, ""), &one),
+            ("nobody can read this".into(), &one),
+        ] {
+            let seen = thumb(&[
+                ("Metadata/plate_1.png", &one),
+                ("Metadata/plate_2.png", &two),
+                (PARTS_ENTRY, plates.as_bytes()),
+            ]);
+            assert_eq!(seen.as_ref(), Some(shown), "{plates}");
+        }
+    }
+
+    /// A project can be from anybody. The slicer's own pictures are 512 x 512.
+    #[test]
+    fn a_very_large_picture_is_not_sent() {
+        let max = usize::try_from(MAX_THUMB).unwrap();
+        let (good, small) = (png(512, 512, max), png(128, 128, 100));
+        let first = "Metadata/plate_1.png";
+        let (its_small, second) = ("Metadata/plate_1_small.png", "Metadata/plate_2.png");
+        assert_eq!(thumb(&[(first, &good)]).as_ref(), Some(&good));
+        let largest = png(MAX_THUMB_SIDE, MAX_THUMB_SIDE, 100);
+        assert_eq!(thumb(&[(first, &largest)]).as_ref(), Some(&largest));
+        for bad in [
+            png(512, 512, max + 1),
+            png(100_000, 100_000, 100),
+            png(MAX_THUMB_SIDE + 1, 512, 100),
+            png(512, MAX_THUMB_SIDE + 1, 100),
+            png(512, 0, 100),
+            b"no picture".to_vec(),
+            vec![],
+        ] {
+            assert_eq!(thumb(&[(first, &bad)]), None);
+            let with_small = thumb(&[(first, &bad), (its_small, &small), (second, &good)]);
+            assert_eq!(with_small.as_ref(), Some(&small));
+            let with_next = thumb(&[(first, &bad), (second, &small)]);
+            assert_eq!(with_next.as_ref(), Some(&small));
+        }
+    }
+
+    #[test]
+    fn a_file_that_is_missing_or_broken_has_no_picture() {
+        let dir = TempDir::new();
+        let file = dir.0.join("a.3mf");
+        assert!(read_thumb(&file).is_err());
+        std::fs::write(&file, b"not a zip").unwrap();
+        assert!(read_thumb(&file).is_err());
+    }
+
+    #[test]
+    fn the_mesh_that_a_project_keeps_is_the_one_of_the_link() {
+        let dir = TempDir::new();
+        let file = dir.0.join("p.3mf");
+        let entry = |id: &str, kept: Value| json!({ "id": id, "applied": { "src_entry": kept, "sig": "e:1" } });
+        let links = json!({ "schema": SCHEMA, "links": [
+            entry("l_1", json!("Auxiliaries/Onshape/src/l_1.stl")),
+            entry("l_2", json!("Auxiliaries/Onshape/src/l_2.stl")),
+            entry("l_3", json!("Auxiliaries/Onshape/src/gone.stl")),
+            entry("l_4", json!(null)),
+            entry("l_5", json!("Metadata/plate_1.png")),
+        ] });
+        let links = links.to_string();
+        write_zip(
+            &file,
+            &[
+                (LINK_ENTRY, links.as_bytes()),
+                ("Auxiliaries/Onshape/src/l_1.stl", b"one"),
+                ("Auxiliaries/Onshape/src/l_2.stl", b"two"),
+                ("Metadata/plate_1.png", b"png"),
+            ],
+        );
+        let kept = |link: &str| read_kept_mesh(&file, link, Some("e:1")).unwrap();
+        assert_eq!(read_kept_mesh(&file, "l_1", Some("e:2")).unwrap(), None);
+        assert_eq!(kept("l_1").unwrap(), b"one");
+        assert_eq!(kept("l_2").unwrap(), b"two");
+        for none in ["l_3", "l_4", "l_5", "l_6"] {
+            assert_eq!(kept(none), None, "{none}");
+        }
+        write_zip(&file, &[("x", b"")]);
+        assert_eq!(read_kept_mesh(&file, "l_1", None).unwrap(), None);
+        assert!(read_kept_mesh(&dir.0.join("none.3mf"), "l_1", None).is_err());
+    }
+
+    #[test]
+    fn of_a_very_large_mesh_that_a_project_keeps_only_the_head_is_sent() {
+        let dir = TempDir::new();
+        let file = dir.0.join("p.3mf");
+        let applied = json!({ "src_entry": "a.stl", "sig": "e:1" });
+        let links = json!({ "schema": SCHEMA, "links": [{ "id": "l_1", "applied": applied }] });
+        let links = links.to_string();
+        let most = usize::try_from(MAX_PICTURED).unwrap();
+        for (len, sent) in [(most, most), (most + 1, MESH_HEAD)] {
+            let mesh = vec![7; len];
+            write_zip(&file, &[(LINK_ENTRY, links.as_bytes()), ("a.stl", &mesh)]);
+            let kept = read_kept_mesh(&file, "l_1", Some("e:1")).unwrap();
+            assert!(kept.unwrap() == vec![7; sent], "{len}");
+        }
     }
 
     #[test]

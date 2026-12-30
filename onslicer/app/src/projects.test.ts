@@ -41,6 +41,7 @@ function project(name: string, links: LinkView[], extra: Partial<ProjectView> = 
     links,
     unreadable: 0,
     known: true,
+    pictureOld: false,
     error: null,
     ...extra,
   };
@@ -75,6 +76,13 @@ describe("filterProjects", () => {
   });
 });
 
+it("says when the picture is from before an update", () => {
+  expect(projectHtml(box, "x")).not.toContain("picture");
+  expect(projectHtml({ ...box, pictureOld: true }, "x")).toContain(
+    "The picture is from before the last update.",
+  );
+});
+
 it("counts states and projects with updates", () => {
   expect(countState(box, "updateAvailable")).toBe(1);
   expect(updatable(all)).toBe(1);
@@ -98,6 +106,12 @@ describe("projectHtml", () => {
     expect(projectHtml(box, "x")).not.toContain("was not updated");
   });
 
+  it("has a line for each of two parts of one name that were left", () => {
+    const left = [{ name: "shell.stl" }, { name: "shell.stl" }];
+    const html = projectHtml(project("x", [{ ...link({}), left }]), "x");
+    expect(html.match(/shell\.stl was not updated/g)).toHaveLength(2);
+  });
+
   it("shows how many an assembly has and opens the assembly's document", () => {
     const html = projectHtml(lamp, "x");
     expect(html).toContain("4x pin");
@@ -107,10 +121,26 @@ describe("projectHtml", () => {
 
   it("escapes names, and tells about configurations and folders", () => {
     const l = link({ part_name: "<b>", configuration_label: "Wall 3 mm" }, "sourceMissing");
-    const html = projectHtml(project("x", [l], { folder: "my/x" }), "x");
+    const html = projectHtml(project("x", [l], { path: "/lib/<my>/x/x.3mf" }), "x");
     expect(html).toContain("&lt;b&gt; (Wall 3 mm)");
     expect(html).toContain("1 source missing");
-    expect(html).toContain("my/x");
+    expect(html).toContain("/lib/&lt;my&gt;/x<");
+  });
+
+  // Where a project was saved is asked more often than anything else about it.
+  it("says in which folder a project is, and when it was changed", () => {
+    const html = projectHtml(box, "x");
+    const [name, date, folder] = [">box</span>", 'class="date"', 'class="folder"'].map((s) =>
+      html.indexOf(s),
+    );
+    expect(name).toBeGreaterThan(-1);
+    expect(date).toBeGreaterThan(name);
+    expect(folder).toBeGreaterThan(name);
+    expect(html).toContain(">/lib/box</div>");
+    const path = "C:\\Users\\me\\projects\\lamp\\lamp 2.3mf";
+    expect(projectHtml({ ...lamp, path }, "x")).toContain(">C:\\Users\\me\\projects\\lamp</div>");
+    const unreadable = project("x", [], { error: "bad file" });
+    expect(projectHtml(unreadable, "x")).toContain(">/lib/x</div>");
   });
 
   it("says what it cannot read", () => {

@@ -8,6 +8,7 @@ use serde_json::Value;
 use tauri::ipc::Response;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
+use tokio::io::AsyncReadExt;
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::checks::{self, Checks};
@@ -507,8 +508,9 @@ pub async fn get_item_thumb(
     doc: Doc,
     el: Element,
     part: Option<Part>,
+    may_ask: bool,
 ) -> Result<Response, String> {
-    let bytes = data::get_item_thumb(&app, &doc, &el, part.as_ref()).await?;
+    let bytes = data::get_item_thumb(&app, &doc, &el, part.as_ref(), may_ask).await?;
     Ok(Response::new(bytes.unwrap_or_default()))
 }
 
@@ -635,6 +637,112 @@ pub async fn get_project_thumb(app: AppHandle, path: PathBuf) -> Result<Response
     Ok(Response::new(bytes.unwrap_or_default()))
 }
 
+/// A link of a project of the library.
+async fn link_of(app: &AppHandle, path: &Path, id: &str) -> Result<(PathBuf, link::Link), String> {
+    let path = library::known_project(app, path).await?;
+    let links = library::links(app, Some(&path)).await?;
+    let found = links.into_iter().find(|(_, l)| l.id == id);
+    Ok((path, found.ok_or("no such part in the project")?.1))
+}
+
+/// The mesh that a project keeps for one of its links, to draw it. Nothing when
+/// there is none, or not the one of the revision `sig` when that is asked for.
+#[tauri::command]
+pub async fn get_kept_mesh(
+    app: AppHandle,
+    path: PathBuf,
+    link: String,
+    sig: Option<String>,
+) -> Result<Response, String> {
+    let (path, link) = link_of(&app, &path, &link).await?;
+    let sig = sig.or(link.sig);
+    let read = move || link::read_kept_mesh(&path, &link.id, sig.as_deref());
+    let bytes = tauri::async_runtime::spawn_blocking(read)
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(Response::new(bytes.unwrap_or_default()))
+}
+
+/// The mesh that an update of a link would put in, to draw it. Nothing when it is
+/// not on this computer: a picture is no reason to ask Onshape.
+#[tauri::command]
+pub async fn get_new_mesh(app: AppHandle, path: PathBuf, link: String) -> Result<Response, String> {
+    let (_, link) = link_of(&app, &path, &link).await?;
+    let bytes = match updates::new_mesh(&pinned::cache_dir(&app)?, &link).await {
+        Some(file) => mesh_up_to(&file, link::MAX_PICTURED).await?,
+        None => vec![],
+    };
+    Ok(Response::new(bytes))
+}
+
+/// Only its head ([`link::MESH_HEAD`]) when it is larger than `most`: it would take
+/// too long to draw.
+async fn mesh_up_to(file: &Path, most: u64) -> Result<Vec<u8>, String> {
+    let read = async {
+        let file = tokio::fs::File::open(file).await?;
+        let is_large = file.metadata().await?.len() > most;
+        let read = if is_large {
+            link::MESH_HEAD as u64
+        } else {
+            most
+        };
+        let mut bytes = vec![];
+        file.take(read).read_to_end(&mut bytes).await?;
+        Ok(bytes)
+    };
+    read.await.map_err(|e: std::io::Error| e.to_string())
+}
+
+/// The mesh of a part as it was exported for a project before, to draw it.
+/// Nothing when Onshape would have to be asked, or for a very large one: a list
+/// of parts has many pictures.
+#[tauri::command]
+pub async fn get_part_mesh(
+    app: AppHandle,
+    doc: Doc,
+    el: Element,
+    configuration: configs::Configuration,
+    part: Part,
+) -> Result<Response, String> {
+    let nothing = || Ok(Response::new(vec![]));
+    let configuration = if configuration.value.is_empty() {
+        match configs::known_defaults(&app, &doc, &el).await {
+            Some(defaults) => defaults,
+            None => return nothing(),
+        }
+    } else {
+        configuration
+    };
+    let part = [part];
+    let sources = source::part_sources(&doc, &el, &configuration, &part, &part)?;
+    let Some(source) = sources.first() else {
+        return nothing();
+    };
+    let Some(file) = pinned::kept(&pinned::cache_dir(&app)?, &doc, source).await else {
+        return nothing();
+    };
+    Ok(Response::new(mesh_up_to(&file, MAX_LISTED).await?))
+}
+
+/// 100,000 triangles.
+const MAX_LISTED: u64 = 5 << 20;
+
+/// Whether the parts have pictures when a project is made. Each one that is not
+/// on this computer is a request to Onshape.
+#[tauri::command]
+pub fn get_send_pictures(app: AppHandle) -> Result<bool, String> {
+    Ok(settings::store(&app)?
+        .get(settings::SEND_PICTURES)
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true))
+}
+
+#[tauri::command]
+pub fn set_send_pictures(app: AppHandle, on: bool) -> Result<(), String> {
+    settings::store(&app)?.set(settings::SEND_PICTURES, on);
+    settings::flush(&app)
+}
+
 #[tauri::command]
 pub fn get_auto_save(app: AppHandle) -> Result<bool, String> {
     Ok(settings::store(&app)?
@@ -667,4 +775,20 @@ pub fn set_call_limit(app: AppHandle, limit: u32) -> Result<(), String> {
     }
     settings::store(&app)?.set(settings::API_CALL_LIMIT, limit);
     settings::flush(&app)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::tests::TempDir;
+
+    #[tokio::test]
+    async fn of_a_mesh_over_the_limit_only_the_head_is_read() {
+        let dir = TempDir::new();
+        let file = dir.0.join("a.stl");
+        std::fs::write(&file, [7; 100]).unwrap();
+        assert_eq!(mesh_up_to(&file, 100).await.unwrap(), [7; 100]);
+        assert_eq!(mesh_up_to(&file, 99).await.unwrap(), [7; link::MESH_HEAD]);
+        assert!(mesh_up_to(&dir.0.join("none.stl"), 99).await.is_err());
+    }
 }

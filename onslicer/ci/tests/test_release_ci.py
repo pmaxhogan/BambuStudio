@@ -1839,7 +1839,7 @@ class Engine(Case):
         self.assertIn("::error::", self.output)
 
     def test_the_number_only_goes_up(self):
-        self.assertGreaterEqual(self.LEAST, 22, "fewer tests on purpose? Then change it here too")
+        self.assertGreaterEqual(self.LEAST, 26, "fewer tests on purpose? Then change it here too")
 
     def test_too_few_tests_are_red(self):
         fewer = self.LEAST - 1

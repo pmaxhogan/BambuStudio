@@ -60,7 +60,8 @@ pub async fn call(app: &AppHandle, command: &str, args: Value) -> Result<Answer,
         ),
         "get_thumb" => done(commands::get_thumb(h, a.get("doc")?).await),
         "get_item_thumb" => {
-            done(commands::get_item_thumb(h, a.get("doc")?, a.get("el")?, a.get("part")?).await)
+            let (doc, el, part) = (a.get("doc")?, a.get("el")?, a.get("part")?);
+            done(commands::get_item_thumb(h, doc, el, part, a.get("mayAsk")?).await)
         }
         "save_export" => done(commands::save_export(h, a.get("target")?).await),
 
@@ -68,6 +69,8 @@ pub async fn call(app: &AppHandle, command: &str, args: Value) -> Result<Answer,
         "untrack_export" => done(commands::untrack_export(h, a.get("key")?).await),
         "open_exports" => done(commands::open_exports(h).await),
         "get_auto_save" => done(commands::get_auto_save(h)),
+        "get_send_pictures" => done(commands::get_send_pictures(h)),
+        "set_send_pictures" => done(commands::set_send_pictures(h, a.get("on")?)),
         "set_auto_save" => done(commands::set_auto_save(h, a.get("on")?)),
         "get_call_stats" => done(Ok(commands::get_call_stats(h, app.state()))),
         "set_call_limit" => done(commands::set_call_limit(h, a.get("limit")?)),
@@ -111,6 +114,15 @@ pub async fn call(app: &AppHandle, command: &str, args: Value) -> Result<Answer,
         }
         "reveal_project" => done(commands::reveal_project(h, a.get("path")?).await),
         "get_project_thumb" => done(commands::get_project_thumb(h, a.get("path")?).await),
+        "get_kept_mesh" => {
+            let (path, link, sig) = (a.get("path")?, a.get("link")?, a.get("sig")?);
+            done(commands::get_kept_mesh(h, path, link, sig).await)
+        }
+        "get_part_mesh" => {
+            let (doc, el, part) = (a.get("doc")?, a.get("el")?, a.get("part")?);
+            done(commands::get_part_mesh(h, doc, el, a.get("configuration")?, part).await)
+        }
+        "get_new_mesh" => done(commands::get_new_mesh(h, a.get("path")?, a.get("link")?).await),
         "get_project_settings" => done(commands::get_project_settings(h)),
         "set_project_settings" => done(commands::set_project_settings(h, a.get("settings")?)),
         "cancel_web_check" => {
@@ -138,7 +150,7 @@ pub async fn call(app: &AppHandle, command: &str, args: Value) -> Result<Answer,
 
 async fn web_check_here(app: &AppHandle) -> Result<(), String> {
     let url = reqwest::Url::parse(crate::onshape::BASE).map_err(|e| e.to_string())?;
-    let cookie = waf::solve(app, &url, true, None).await?;
+    let cookie = waf::solve(app, &url, true, None, true).await?;
     app.state::<Embedded>().web_check_passed(Passed {
         cookie,
         user_agent: None,

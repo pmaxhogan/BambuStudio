@@ -1,7 +1,7 @@
 // The Projects view's pure half: what is shown for a project, and which
 // projects a search or a document selects. No DOM, no Tauri.
 import type { LibraryView, LinkState, LinkView, ProjectView } from "./types";
-import { esc, fmtWhen, plural } from "./ui";
+import { esc, fmtWhen, folderName, plural } from "./ui";
 
 const STATES: Record<LinkState, { text: string; title: string }> = {
   current: { text: "up to date", title: "The project has the part as it is in Onshape" },
@@ -92,7 +92,9 @@ function linkHtml(l: LinkView): string {
   const doc = s.assembly?.document_id ?? s.document_id;
   return `<li><span class="part">${esc(count + s.part_name + label)}</span>${pieces}
     <button class="link" data-doc="${esc(doc)}">${esc(from.filter(Boolean).join(" / ") || "Onshape")}</button>
-    ${chip(l.state)}${l.left.map((part) => `<div class="left">${esc(leftText(part.name))}</div>`).join("")}</li>`;
+    ${chip(l.state)}${l.left.map((part) => `<div class="left">${esc(leftText(part.name))}</div>`).join("")}${
+      l.state === "updateAvailable" ? `<div class="change" data-change="${esc(l.id)}"></div>` : ""
+    }</li>`;
 }
 
 // What the project needs, worst first; nothing when all is well.
@@ -120,11 +122,14 @@ export function projectHtml(p: ProjectView, revealLabel: string, busy = false): 
   const body = p.error
     ? `<div class="error">${esc(p.error)}</div>`
     : `<ul class="links">${p.links.map(linkHtml).join("")}</ul>${unreadable}`;
-  const folder = p.folder && p.folder !== p.name ? ` &middot; ${esc(p.folder)}` : "";
+  const old = p.pictureOld
+    ? '<div class="hint">The picture is from before the last update.</div>'
+    : "";
   return `<div class="noimg">...</div>
     <div class="project-main">
       <div class="project-head"><span class="name">${esc(p.name)}</span>${projectChips(p)}</div>
-      <div class="date">${esc(fmtWhen(new Date(p.modifiedMs).toISOString()))}${folder}</div>
+      <div class="date">${esc(fmtWhen(new Date(p.modifiedMs).toISOString()))}</div>
+      <div class="folder">${esc(folderName(p.path))}</div>${old}
       ${body}
     </div>
     <div class="project-actions">

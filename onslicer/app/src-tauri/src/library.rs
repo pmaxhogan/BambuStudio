@@ -92,10 +92,16 @@ pub fn library_dir(app: &AppHandle) -> Result<PathBuf, String> {
 
 // ---------- index ----------
 
+/// Goes up whenever [`link::read`] finds more in a file, or something else: what
+/// another version of the program read is read again, though the file is the same.
+const READ_AS: u32 = 2;
+
 /// One `.3mf` file as it was when last read.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct Row {
+    /// See [`READ_AS`].
+    read_as: u32,
     size: u64,
     modified_ms: u64,
     /// None: not one of ours.
@@ -144,6 +150,7 @@ fn read_row(path: &Path, size: u64, modified_ms: u64) -> Row {
         Err(e) => (None, Some(e)),
     };
     Row {
+        read_as: READ_AS,
         size,
         modified_ms,
         project,
@@ -151,7 +158,7 @@ fn read_row(path: &Path, size: u64, modified_ms: u64) -> Row {
     }
 }
 
-/// The current rows; files that `old` knows at the same size and time are not
+/// The current rows; files that `old` could read at the same size and time are not
 /// opened. A library that does not exist yet is empty.
 fn scan(root: &Path, old: &Index) -> Result<Index, String> {
     let files = match project_files(root) {
@@ -171,7 +178,9 @@ fn scan(root: &Path, old: &Index) -> Result<Index, String> {
             .map_or(0, |d| d.as_millis() as u64);
         let known = old
             .get(&path)
-            .filter(|r| (r.size, r.modified_ms) == (meta.len(), modified_ms));
+            .filter(|r| (r.read_as, r.size, r.modified_ms) == (READ_AS, meta.len(), modified_ms))
+            // The reason can be gone without a change of the file.
+            .filter(|r| r.error.is_none());
         let row = match known {
             Some(row) => row.clone(),
             None => read_row(&path, meta.len(), modified_ms),
@@ -258,6 +267,8 @@ pub struct Known {
     pub gone: bool,
     /// The mesh hash of the cached export of that revision.
     pub fp_cad: Option<String>,
+    /// That export.
+    pub mesh: Option<PathBuf>,
 }
 
 pub fn link_state(link: &Link, known: &Known) -> LinkState {
@@ -326,6 +337,7 @@ pub struct ProjectView {
     error: Option<String>,
     /// Made or opened on this computer, see [`know`].
     known: bool,
+    picture_old: bool,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -418,9 +430,9 @@ async fn view(
     let mut projects = vec![];
     for (path, row) in index {
         // Without links and readable: some other project in the folder.
-        let (links, unreadable) = match row.project {
-            Some(p) => (p.links, p.unreadable),
-            None if row.error.is_some() => (vec![], 0),
+        let (links, unreadable, picture_old) = match row.project {
+            Some(p) => (p.links, p.unreadable, p.picture_old),
+            None if row.error.is_some() => (vec![], 0, false),
             None => continue,
         };
         let loose = loose.as_ref().filter(|(open, _)| *open == path);
@@ -461,6 +473,7 @@ async fn view(
             unreadable,
             error: row.error,
             known: ours.contains(&path),
+            picture_old,
             path,
         });
     }
@@ -558,11 +571,11 @@ pub fn check_template(path: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::Value;
+    use serde_json::{json, Value};
 
     use super::*;
     use crate::files::tests::TempDir;
-    use crate::link::tests::{link_json, write_project, write_zip};
+    use crate::link::tests::{link_json, write_linked, write_project, write_with_times, write_zip};
     use crate::pinned::tests::{sources, state, Fake};
     use crate::source::Source;
 
@@ -604,6 +617,152 @@ mod tests {
         write_project(&file, &[]);
         let new = scan(&dir.0, &old).unwrap();
         assert_eq!(new[&file].project.as_ref().unwrap().project_id, "p_1");
+    }
+
+    /// It may have been locked, or not have been on this computer yet.
+    #[test]
+    fn a_project_that_could_not_be_opened_is_tried_again() {
+        let dir = TempDir::new();
+        let file = dir.0.join("box.3mf");
+        write_project(&file, &[link_json("l_1", &part(), "e:t1", "abc")]);
+        let read = rescan(&dir.0);
+        let mut old = read.clone();
+        let row = old.get_mut(&file).unwrap();
+        (row.project, row.error) = (None, Some("cannot read the project file".into()));
+        assert_eq!(scan(&dir.0, &old).unwrap(), read);
+    }
+
+    /// Reading it would download it, and all other looks would wait for that.
+    #[test]
+    fn a_project_that_is_only_in_the_cloud_is_not_read() {
+        let dir = TempDir::new();
+        let file = dir.0.join("box.3mf");
+        write_linked(&file, &[("Metadata/plate_1.png", 1)], &json!([]), "");
+        let mark = dir.0.join("box.only-in-cloud");
+        let here = rescan(&dir.0);
+        std::fs::write(&mark, "").unwrap();
+        let away = rescan(&dir.0);
+        assert_eq!(away[&file].project, None);
+        let said = away[&file].error.as_deref();
+        assert_eq!(said, Some(link::ONLY_IN_CLOUD));
+        // What was read of it while it was here still holds.
+        assert_eq!(scan(&dir.0, &here).unwrap(), here);
+        // Nor for a picture.
+        assert_eq!(link::read_thumb(&file), Err(link::ONLY_IN_CLOUD.into()));
+        let mesh = link::read_kept_mesh(&file, "l_1", None);
+        assert_eq!(mesh, Err(link::ONLY_IN_CLOUD.into()));
+        std::fs::remove_file(mark).unwrap();
+        assert_eq!(scan(&dir.0, &away).unwrap(), here);
+        assert!(link::read_thumb(&file).unwrap().is_some());
+    }
+
+    /// It did not look for all that this one looks for, and the file has not changed.
+    #[tokio::test]
+    async fn what_another_version_of_the_program_read_is_read_again() {
+        let dir = TempDir::new();
+        let file = dir.0.join("box.3mf");
+        let old_picture = [
+            ("Metadata/plate_1.png", 1),
+            ("3D/Objects/object_1.model", 5),
+            ("_rels/.rels", 1),
+        ];
+        write_with_times(&file, &old_picture);
+        let is_old = |index: &Index| index[&file].project.as_ref().unwrap().picture_old;
+        let ours = rescan(&dir.0);
+        assert!(is_old(&ours));
+        let stored = dir.0.join("projects.json");
+        let row = |change: &dyn Fn(&mut Value)| {
+            let mut index = serde_json::to_value(&ours).unwrap();
+            change(&mut index[file.to_str().unwrap()]);
+            std::fs::write(&stored, index.to_string()).unwrap();
+        };
+        let without = |row: &mut Value| {
+            row.as_object_mut().unwrap().remove("readAs");
+            row["project"].as_object_mut().unwrap().remove("pictureOld");
+        };
+        let other = |row: &mut Value| {
+            row["readAs"] = 0.into();
+            row["project"]["pictureOld"] = false.into();
+        };
+        for change in [&without as &dyn Fn(&mut Value), &other] {
+            row(change);
+            let old: Index = data::read_json(&stored).await.unwrap_or_default();
+            assert!(is_old(&scan(&dir.0, &old).unwrap()));
+        }
+    }
+
+    /// When this fails, raise [`READ_AS`] together with what is expected here: else
+    /// the rows of the version before are shown as they are, until each file changes.
+    #[test]
+    fn what_is_read_from_a_project_goes_with_its_version() {
+        let dir = TempDir::new();
+        let file = dir.0.join("box.3mf");
+        let mut link = link_json("l_1", &part(), "e:t1", "abc");
+        link["request_key"] = "key".into();
+        link["applied"]["doc_modified_at"] = "2026-11-30T00:00:00.000Z".into();
+        link["bind"]["pieces"] = json!([{ "guid": "g3" }]);
+        link["bind"]["left"] = json!([
+            { "guid": "g1", "name": "a.stl", "reason": "unanswered", "by": "shape" },
+            { "guid": "gone", "name": "b.stl" },
+        ]);
+        let entries = [
+            ("Metadata/plate_1.png", 1),
+            ("3D/Objects/object_1.model", 5),
+            ("_rels/.rels", 1),
+        ];
+        let parts = "<object id=\"1\"><metadata key=\"name\" value=\"box\"/>\
+                     <part id=\"1\" uuid=\"g1\"></part></object>";
+        write_linked(&file, &entries, &json!([link, {}]), parts);
+        let mut row = serde_json::to_value(&rescan(&dir.0)[&file]).unwrap();
+        for of_the_file in ["size", "modifiedMs"] {
+            assert!(row[of_the_file].take().is_u64());
+        }
+        let source = json!({
+            "kind": "part",
+            "document_id": "doc1", "document_name": "sample",
+            "wvm": "w", "wvm_id": "ws1",
+            "element_id": "e1", "element_name": "tab e1", "element_type": "PARTSTUDIO",
+            "part_id": "JHD", "part_name": "JHD",
+            "name_default": false, "name_unique": true,
+            "body_type": "solid", "assembly": null,
+            "configuration": "", "configuration_from": "picked", "configuration_label": "",
+        });
+        let link = json!({
+            "id": "l_1",
+            "source": source,
+            "requestKey": "key",
+            "meshFile": "JHD.stl",
+            "sig": "e:t1",
+            "fpCad": "abc",
+            "modifiedAt": "2026-11-30T00:00:00.000Z",
+            "exportedAt": "2026-12-01T00:00:00.000Z",
+            "pieces": 1,
+            "detached": false,
+            "noPart": false,
+            "left": [{ "guid": "g1", "name": "a.stl" }],
+        });
+        let expected = json!({
+            "readAs": 2,
+            "size": null,
+            "modifiedMs": null,
+            "project": {
+                "projectId": "p_1", "links": [link], "unreadable": 1, "pictureOld": true,
+            },
+            "error": null,
+        });
+        assert_eq!(row, expected);
+
+        // A picture that cannot be shown is not an old one.
+        let entries = entries.map(|(name, at)| match at {
+            1 if name.contains("plate_1") => ("Metadata/plate_3.png", at),
+            _ => (name, at),
+        });
+        write_linked(&file, &entries, &json!([]), parts);
+        let row = serde_json::to_value(&rescan(&dir.0)[&file]).unwrap();
+        let project = json!({
+            "projectId": "p_1", "links": [], "unreadable": 0, "pictureOld": false,
+        });
+        assert_eq!(row["project"], project);
     }
 
     #[test]
@@ -859,6 +1018,7 @@ mod tests {
             modified_at: Some("2026-11-01T00:00:00.000Z".into()),
             read_at: Some("2026-12-01T09:00:00.000Z".into()),
             fp_cad: Some("other".into()),
+            mesh: None,
         };
         assert_eq!(
             link_state(&link, &old),
@@ -901,6 +1061,7 @@ mod tests {
             read_at: Some(read_at.into()),
             gone: false,
             fp_cad: Some("other".into()),
+            mesh: None,
         };
         // Links from before `doc_modified_at` have no time. An edit within the
         // minute before a send gives the new revision the time of the old one.

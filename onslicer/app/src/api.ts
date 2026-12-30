@@ -6,6 +6,8 @@ import { getVersion } from "@tauri-apps/api/app";
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { embeddedToken, httpEngine, watch } from "./engine";
+import { Line, type Place, whileOpen } from "./line";
+import { memo } from "./memo";
 import type {
   Answers,
   AuthInput,
@@ -49,8 +51,32 @@ const engine = token === null ? null : httpEngine(token, (url, init) => fetch(ur
 
 export const embedded = engine !== null;
 
-const invoke = <T>(command: string, args?: Record<string, unknown>): Promise<T> =>
+const request = <T>(command: string, args?: Record<string, unknown>): Promise<T> =>
   engine ? engine.invoke<T>(command, args) : tauriInvoke<T>(command, args);
+
+// How many requests are out that are neither for a picture from Onshape nor held all the
+// time.
+let others = 0;
+// With API keys the engine asks Onshape for one picture after another: more only wait.
+let mostPictures = 2;
+// A web view has six connections to the engine. News and the state of the checks each hold
+// one all the time, and one stays free for what the user does next.
+const fromOnshape = new Line(() => Math.min(mostPictures, 3 - others));
+
+async function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  others++;
+  try {
+    return await request<T>(command, args);
+  } finally {
+    others--;
+    fromOnshape.next();
+  }
+}
+
+export function setSignedIn(signedIn: boolean): void {
+  mostPictures = signedIn ? 3 : 2;
+  fromOnshape.next();
+}
 
 export const version = () => (engine ? engine.version() : getVersion());
 
@@ -79,7 +105,7 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 // How the checks for changes stand, now and whenever that changes.
 export function onChecks(show: (s: CheckStatus) => void): void {
   const read = (after?: number) =>
-    invoke<CheckStatus>("get_check_status", { after: after ?? null });
+    request<CheckStatus>("get_check_status", { after: after ?? null });
   void watch(read, show, sleep);
 }
 
@@ -197,6 +223,10 @@ export const listTracked = () => invoke<Tracked[]>("list_tracked");
 export const untrackExport = (key: string) => invoke<void>("untrack_export", { key });
 export const openExports = () => invoke<void>("open_exports");
 
+// Whether the parts have pictures when a project is made.
+export const getSendPictures = () => invoke<boolean>("get_send_pictures");
+export const setSendPictures = (on: boolean) => invoke<void>("set_send_pictures", { on });
+
 export const getAutoSave = () => invoke<boolean>("get_auto_save");
 export const setAutoSave = (on: boolean) => invoke<void>("set_auto_save", { on });
 
@@ -212,39 +242,89 @@ export const selectSlicer = (path: string) => invoke<SlicerState>("select_slicer
 
 // Thumbnails arrive as raw PNG bytes and become object URLs, memoized per
 // item until its thumbnail href (and so the image) changes.
-const thumbUrls = new Map<string, { href: string; url: string | null }>();
+const thumbs = memo(
+  (bytes) => URL.createObjectURL(new Blob([bytes], { type: "image/png" })),
+  (url) => URL.revokeObjectURL(url),
+);
 
-async function memoThumb(
+// For all pictures that Onshape may be asked for.
+const picture = (
+  place: Place,
   key: string,
-  href: string | null | undefined,
+  href: string | null,
   load: () => Promise<ArrayBuffer>,
-): Promise<string | null> {
-  if (!href) return null;
-  const mem = thumbUrls.get(key);
-  if (mem?.href === href) return mem.url;
-  const bytes = await load();
-  const url = bytes.byteLength
-    ? URL.createObjectURL(new Blob([bytes], { type: "image/png" }))
-    : null;
-  const prev = thumbUrls.get(key);
-  if (prev?.url && prev.url !== url) URL.revokeObjectURL(prev.url);
-  thumbUrls.set(key, { href, url });
-  return url;
-}
+) => {
+  // Another window can wait for the same picture.
+  const name = `${key}\n${href}`;
+  return whileOpen(place, () => {
+    fromOnshape.join(name, place);
+    return thumbs.get(key, href, () => fromOnshape.ask(place, load, name));
+  });
+};
 
-export const getThumb = (doc: Doc) =>
-  memoThumb(`doc:${doc.id}`, doc.thumbHref, () => invoke<ArrayBuffer>("get_thumb", { doc }));
+export const getThumb = (doc: Doc, place: Place) =>
+  picture(place, `doc:${doc.id}`, doc.thumbHref, () => request<ArrayBuffer>("get_thumb", { doc }));
 
 // The picture the slicer saved in a project.
 export const getProjectThumb = (path: string, modifiedMs: number) =>
-  memoThumb(`project:${path}`, String(modifiedMs), () =>
+  thumbs.get(`project:${path}`, String(modifiedMs), () =>
     invoke<ArrayBuffer>("get_project_thumb", { path }),
   );
 
+// The one that the page draws for a project without.
+export const getDrawnThumb = (path: string, modifiedMs: number, draw: () => Promise<ArrayBuffer>) =>
+  thumbs.get(`drawn:${path}`, String(modifiedMs), draw);
+
+// The mesh that a project keeps for one of its links; empty when it has none, or not the
+// one of the revision `sig`.
+export const getKeptMesh = (path: string, link: string, sig?: string) =>
+  invoke<ArrayBuffer>("get_kept_mesh", { path, link, sig });
+
+// The one that an update would put in; empty when it is not here yet.
+export const getNewMesh = (path: string, link: string) =>
+  invoke<ArrayBuffer>("get_new_mesh", { path, link });
+
+// The picture of a part: an instance in an assembly shows that of its source, so all
+// instances of a part share one.
+export const partPicture = (doc: Doc, el: Element, part: Part) =>
+  `part:${doc.id}:${part.source?.elementId ?? el.id}:${part.source?.partId ?? part.partId}`;
+
+// The mesh of a part that was exported before; empty when Onshape would have to be asked.
+const getPartMesh = (doc: Doc, el: Element, configuration: Configuration, part: Part) =>
+  invoke<ArrayBuffer>("get_part_mesh", { doc, el, configuration, part });
+
 // A tab's thumbnail (part null) or one part's.
-export const getItemThumb = (doc: Doc, el: Element, part: Part | null) =>
-  memoThumb(
-    part ? `part:${doc.id}:${el.id}:${part.partId}` : `el:${doc.id}:${el.id}`,
+export const getItemThumb = (doc: Doc, el: Element, part: Part | null, place: Place) =>
+  picture(
+    place,
+    part ? partPicture(doc, el, part) : `el:${doc.id}:${el.id}`,
     part ? part.thumbHref : el.thumbHref,
-    () => invoke<ArrayBuffer>("get_item_thumb", { doc, el, part }),
+    () => request<ArrayBuffer>("get_item_thumb", { doc, el, part, mayAsk: true }),
+  );
+
+// Fails without a picture, so that "not here yet" is not kept as "there is none".
+function here(bytes: ArrayBuffer): ArrayBuffer {
+  if (!bytes.byteLength) throw new Error("not on this computer");
+  return bytes;
+}
+
+// The one of a part if it is on this computer. Onshape is not asked.
+export const getThumbHere = (doc: Doc, el: Element, part: Part) =>
+  // By a name of its own: another row may be asking Onshape for the same picture.
+  thumbs.get(`here ${partPicture(doc, el, part)}`, part.thumbHref, async () =>
+    here(await invoke<ArrayBuffer>("get_item_thumb", { doc, el, part, mayAsk: false })),
+  );
+
+// One that the page draws of a part whose mesh is on this computer.
+export const getDrawnPart = (
+  doc: Doc,
+  el: Element,
+  configuration: Configuration,
+  part: Part,
+  draw: (mesh: ArrayBuffer) => Promise<ArrayBuffer>,
+) =>
+  thumbs.get(
+    `drawn part:${doc.id}:${el.id}:${part.partId}`,
+    `${doc.modifiedAt} ${configuration.value}`,
+    async () => here(await draw(here(await getPartMesh(doc, el, configuration, part)))),
   );
