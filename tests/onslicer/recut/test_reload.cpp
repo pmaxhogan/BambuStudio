@@ -155,6 +155,11 @@ TEST_CASE("The user is asked once for a file, not once per session", "[reload][f
     const std::string      name   = app.recipe.journal.solids[0].file;
     const std::vector<int> solids = { 0 };
     CHECK(CR::find_source_file(memory, project, app.recipe.journal, name, solids).path.empty());
+    // That the part names it does not make it a file that may be read.
+    CR::remember_named(memory, app.recipe.journal, solids, path);
+    CHECK(CR::file_of_part(path, project, CR::known_paths(memory, project, app.recipe.journal)).empty());
+    CHECK(CR::known_paths(memory, project, app.recipe.journal).empty()); // the user may pick the file from another folder
+    settings.clear();
     CHECK(CR::question(app.plan(name, path), app.recipe).ask == Ask::Unchanged);
     CR::remember_path(memory, app.recipe.journal, solids, path);
     CHECK(settings.size() == 1);

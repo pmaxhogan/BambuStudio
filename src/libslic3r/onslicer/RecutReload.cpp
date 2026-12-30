@@ -70,12 +70,19 @@ std::string file_name_of(const Journal &journal, const std::string &source)
     return it == journal.link_files.end() ? file_name_of(source) : it->second;
 }
 
-CutSources sources_at_cut(const ModelObject &before, const std::function<std::string(const std::string &)> &find_file, const std::map<std::string, std::string> &known, const MeshSettings &settings, const Journal *journal)
+CutSources sources_at_cut(const ModelObject &before, const std::function<std::string(const std::string &)> &find_file, const std::map<std::string, std::string> &known, const MeshSettings &settings, const Journal *journal, const std::map<std::string, std::string> &named_before)
 {
+    // The full path that a part names says which file it is, and only without one the file that was found: that can be another
+    // one of the same name, beside the project.
+    struct Paths { std::string named, path; };
+    const auto one_file = [](const Paths &a, const Paths &b) {
+        const auto is = [](const std::string &x, const std::string &y) { return !x.empty() && x == y; };
+        return is(a.named, b.named) || is(a.named, b.path) || is(b.named, a.path) || (a.named.empty() && b.named.empty() && is(a.path, b.path));
+    };
+    const auto normal   = [](const std::string &path) { return boost::filesystem::path(path).lexically_normal().string(); };
     // Volumes of the same file belong together, however they spell it.
-    struct File
+    struct File : Paths
     {
-        std::string                      named, path; // the full path that they name, and the file that was found
         std::vector<const ModelVolume *> volumes;
         std::set<std::string>            inputs;      // ModelVolume::source::input_file
     };
@@ -97,43 +104,52 @@ CutSources sources_at_cut(const ModelObject &before, const std::function<std::st
         File &file = entry.second;
         if (find_file)
             file.path = find_file(*file.inputs.begin());
-        // A name without a folder is that of the file that was found for it.
-        const auto same = std::find_if(files.begin(), files.end(), [&file](const File &f) { return !f.path.empty() && f.path == file.path && (f.named.empty() || file.named.empty()); });
+        const Paths of { file.named, normal(file.path) };
+        const auto  same = std::find_if(files.begin(), files.end(), [&](const File &f) { return one_file({ f.named, normal(f.path) }, of); });
         if (same == files.end()) {
             files.push_back(std::move(file));
             continue;
         }
         if (same->named.empty())
             same->named = file.named;
+        if (same->path.empty() || normal(file.path) == same->named) // the file itself before one that stands in for it
+            same->path = file.path;
         same->volumes.insert(same->volumes.end(), file.volumes.begin(), file.volumes.end());
         same->inputs.insert(file.inputs.begin(), file.inputs.end());
     }
 
     CutSources                         out;
-    std::map<std::string, std::string> used = known;
+    std::map<std::string, Paths>       used;
+    for (const auto &[name, path] : known)
+        used[name].path = normal(path);
+    for (const auto &[name, path] : named_before)
+        used[name].named = path;
     std::set<std::string>              given; // to a file of this object
     for (const File &file : files) {
         const std::string  whole = source_name(*file.inputs.begin());
-        const std::string &is    = file.path.empty() ? file.named : file.path;
+        const Paths        is { file.named, normal(file.path) };
         std::string        name  = whole;
         for (int n = 2;; ++n) {
             const auto it = used.find(name);
             // Two parts that name two files are two files, also when none of them can be found.
-            if (given.count(name) == 0 && (it == used.end() || is.empty() || it->second == is))
+            if (given.count(name) == 0 && (it == used.end() || (is.named.empty() && is.path.empty()) || one_file(it->second, is)))
                 break;
             name = whole + "~" + std::to_string(n);
         }
         given.insert(name);
-        if (!is.empty())
+        if (!is.named.empty() || !is.path.empty())
             used[name] = is;
         std::optional<indexed_triangle_set> mesh;
         if (!file.path.empty()) {
             out.paths[name] = file.path;
             mesh            = read_source(file.path, settings);
-        } else if (!file.named.empty())
+        }
+        if (!file.named.empty())
             out.named[name] = file.named;
         if (mesh && std::any_of(file.volumes.begin(), file.volumes.end(), [&](const ModelVolume *v) { return !locate_in_file(v->mesh().its, *mesh, v->source.mesh_offset, Options().same_vertex); }))
             mesh.reset();
+        if (!mesh && !is.named.empty() && is.path != is.named) // it does not hold this part, and the part names another one
+            out.paths.erase(name);
         if (!mesh) {
             mesh.emplace();
             for (const ModelVolume *v : file.volumes)
@@ -225,6 +241,14 @@ void remember_named(const PathMemory &memory, const Journal &journal, const std:
                 memory.set(key + Named, path);
 }
 
+std::map<std::string, std::string> named_paths(const PathMemory &memory, const Journal &journal)
+{
+    std::map<std::string, std::string> out;
+    for (size_t i = 0; i < journal.solids.size(); ++i)
+        if (const std::string named = remembered_for(memory, journal, int(i), Named); !named.empty())
+            out.emplace(journal.solids[i].file, named);
+    return out;
+}
 
 void accept_path(const PathMemory &memory, const Journal &journal, const std::vector<int> &solids, const std::string &path)
 {
@@ -245,8 +269,6 @@ std::map<std::string, std::string> known_paths(const PathMemory &memory, const s
     for (size_t i = 0; i < journal.solids.size(); ++i)
         if (const SourcePath found = find_source_file(memory, project_file, journal, journal.solids[i].file, { int(i) }); !found.path.empty())
             out[journal.solids[i].file] = found.path;
-        else if (const std::string named = remembered_for(memory, journal, int(i), Named); !named.empty())
-            out.emplace(journal.solids[i].file, named);
     return out;
 }
 

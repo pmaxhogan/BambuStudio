@@ -7,6 +7,7 @@
 #include "libslic3r/onslicer/RecutReload.hpp"
 #include "libslic3r/Utils.hpp"
 
+#include <boost/algorithm/string/join.hpp>
 #include <boost/filesystem.hpp>
 #include <nlohmann/json.hpp>
 
@@ -94,18 +95,19 @@ struct SameFile
     CR::CutSources sources(const ModelObject &before) const
     {
         const auto known = CR::known_paths(memory, project(), recipe.journal);
-        return CR::sources_at_cut(before, [&](const std::string &path) { return CR::file_of_part(path, project(), known); }, known, {}, &recipe.journal);
+        return CR::sources_at_cut(before, [&](const std::string &path) { return CR::file_of_part(path, project(), known); }, known, {}, &recipe.journal, CR::named_paths(memory, recipe.journal));
     }
     void store(const CR::CutSources &used, const CR::RecordResult &result, size_t first)
     {
         recorded = result.can_refresh;
         for (size_t op = first; op < recipe.journal.ops.size(); ++op)
             for (const CR::Input &input : recipe.journal.ops[op].inputs)
-                if (input.solid >= 0)
+                if (input.solid >= 0) {
                     if (const auto it = used.paths.find(recipe.journal.solids[input.solid].file); it != used.paths.end())
                         CR::remember_path(memory, recipe.journal, { input.solid }, it->second);
-                    else if (const auto named = used.named.find(recipe.journal.solids[input.solid].file); named != used.named.end())
+                    if (const auto named = used.named.find(recipe.journal.solids[input.solid].file); named != used.named.end())
                         CR::remember_named(memory, recipe.journal, { input.solid }, named->second);
+                }
     }
     // How a cut is recorded: so that it can be repeated, or not.
     enum class Record { Full, Contour, Different };
@@ -919,4 +921,29 @@ TEST_CASE("One file that two parts of an object spell in two ways is recorded on
     REQUIRE(p.recorded);
     for (const CR::Solid &solid : p.recipe.journal.solids)
         CHECK(solid.file == "a.stl");
+}
+
+TEST_CASE("A file beside the project does not make one file of two that parts name", "[recut][reload][same_file][beside]")
+{
+    // "1" has a bare name, or a full path that is gone, too. The file of its name beside the project stands in for both.
+    const bool bare = GENERATE(true, false), together = GENERATE(true, false);
+    INFO("the first one has a bare name: " << bare << ", one cut: " << together);
+    SameFile p;
+    p.write("project/a.stl", block(40.));
+    ModelObject *a = p.add('1', bare ? "project/a.stl" : "cad/a.stl", block(40.)), *x = p.add('X', "other/a.stl", block(42.));
+    if (bare)
+        a->volumes.front()->source.input_file = "a.stl";
+    for (ModelObject *o : { a, x })
+        o->volumes.front()->source.mesh_offset = CR::used_bounding_box(o == a ? block(40.) : block(42.)).center();
+    if (together)
+        p.cut(p.join(a, x));
+    else {
+        p.cut(a);
+        REQUIRE(p.recorded);
+        p.cut(x);
+    }
+    REQUIRE(p.recorded);
+    const CR::Journal &journal = p.recipe.journal;
+    REQUIRE(journal.solids.size() == 2);
+    CHECK(journal.solids[0].file != journal.solids[1].file);
 }
