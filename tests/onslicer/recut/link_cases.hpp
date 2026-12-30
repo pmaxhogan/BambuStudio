@@ -124,6 +124,11 @@ struct CaseProject
         for (const ModelObject *o : objects)
             pieces.push_back(o->volumes.front()->part_guid());
     }
+    // "l_b", which lists a part that is gone.
+    void other_link(const std::string &file)
+    {
+        more.push_back({ { "id", "l_b" }, { "mesh_file", file }, { "applied", { { "mid", "m1" } } }, { "bind", { { "guids", { "gone too" } }, { "pieces", nlohmann::json::array() } } } });
+    }
     void refuses(const ModelObject *object) { not_this.push_back(object->volumes.front()->part_guid()); }
     void keeps_mesh(double length = 40.)
     {
@@ -202,6 +207,9 @@ inline const std::vector<LinkCase> &link_cases()
         { "a new link and one whole part without an id", "1: written", [](P &p) { p.loses_id(p.whole('1')); } },
         { "a new link, a whole part and one without an id", "1: asked same-name, X: asked same-name", [](P &p) { p.whole('1'); p.loses_id(p.whole('X')); } },
         { "a new link that keeps another mesh, and one whole part without an id", "X: asked same-name-other-shape", [](P &p) { p.keeps_mesh(); p.loses_id(p.whole('X')); } },
+        { "a new link, one whole part without an id, and another link to a file of this name", "X: asked same-name", [](P &p) { p.loses_id(p.whole('X')); p.other_link("a.stl"); } },
+        { "a new link, one whole part with an id, and another link to a file of this name", "1: written", [](P &p) { p.whole('1'); p.other_link("a.stl"); } },
+        { "a new link, pieces of nobody knows whom, and another link to a file of this name", "X: asked same-name", [](P &p) { p.cut(p.whole('X'), R::NoId); p.other_link("a.stl"); } },
         { "a new link and pieces of nobody knows whom", "1: written", [](P &p) { p.cut(p.whole('1'), R::NoId); } },
         { "a new link and pieces of another part", "X: left same-name", [](P &p) { p.cut(p.whole('X')); } },
         { "a new link that keeps another mesh", "X: asked same-name-other-shape", [](P &p) { p.keeps_mesh(); p.whole('X'); } },

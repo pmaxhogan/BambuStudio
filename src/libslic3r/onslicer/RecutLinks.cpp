@@ -1757,7 +1757,7 @@ std::vector<LinkedVolume> recorded_elsewhere(const Model &model, const Journal &
 // an id or a piece, and it keeps no mesh that says something else. Pieces of one recorded file count as one part, and then
 // nothing else may have the name.
 // The parts in doubt, the first one to be asked about in front; none: do not ask. `fresh`: the new mesh of the link; empty when nobody has one.
-static std::vector<LinkedVolume> in_doubt(Found &found, const Model &model, const Journal &journal, const PartsBy &parts, const json &entry, const std::string &auxiliaries, Shapes &shapes, const indexed_triangle_set &fresh)
+static std::vector<LinkedVolume> in_doubt(Found &found, const Model &model, const Journal &journal, const PartsBy &parts, const LinksBy &links, const json &entry, const std::string &auxiliaries, Shapes &shapes, const indexed_triangle_set &fresh)
 {
     const std::string file   = text_at(entry, "mesh_file");
     const auto        volume = [&model](const LinkedVolume &at) -> const ModelVolume & { return *model.objects[at.object]->volumes[at.volume]; };
@@ -1793,6 +1793,9 @@ static std::vector<LinkedVolume> in_doubt(Found &found, const Model &model, cons
         return {};
     }
     if (listed || kept.can_be_read() || !mine.empty())
+        return others;
+    // Without an id nothing keeps the part of another link to a file of this name out.
+    if (links.has_other_with_file(text_at(entry, "id"), file) && std::any_of(others.begin(), others.end(), [&](const LinkedVolume &at) { return at.piece || volume(at).part_guid().empty(); }))
         return others;
     // All that has the name in the project, whether find_entry() took it or not. Better one too many: that is only a question.
     std::set<int>                    files;
@@ -1905,7 +1908,7 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
                 message += " " + line;
         return end(LinkStatus::NotFound, message);
     }
-    if (const std::vector<LinkedVolume> doubt = in_doubt(found, model, recipe.journal, parts, *entry, auxiliaries, shapes, plan.mesh); !doubt.empty()) {
+    if (const std::vector<LinkedVolume> doubt = in_doubt(found, model, recipe.journal, parts, links, *entry, auxiliaries, shapes, plan.mesh); !doubt.empty()) {
         whose.doubt = doubt;
         plan.by_name = first_question(doubt, model, recipe.journal, parts, *entry, auxiliaries, shapes);
         plan.grows = growth(model, *entry, plan, found.volumes);
@@ -2316,7 +2319,7 @@ std::vector<LinkPlan> plan_links(const Model &model, const Recipe &given, const 
             auto &[shapes, links, parts] = *looked_at;
             if (!whose.found) { // it has failed before that
                 Found found  = find_entry(model, recipe.journal, parts, links, *entry, auxiliaries, shapes);
-                whose.doubt  = in_doubt(found, model, recipe.journal, parts, *entry, auxiliaries, shapes, {});
+                whose.doubt  = in_doubt(found, model, recipe.journal, parts, links, *entry, auxiliaries, shapes, {});
                 whose.own    = found.volumes;
                 whose.others = found.others;
             }
