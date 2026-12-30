@@ -564,6 +564,76 @@ TEST_CASE("A body with the name of a mesh file stays with its own link", "[onsli
     CHECK((*left)["text"] == "a part has the name of a body of this mesh file, but it belongs to another link, so it was not updated");
 }
 
+TEST_CASE("A body of a split that somebody has said is none of the link stays as it is", "[onslicer][split][links]")
+{
+    const Folder             folder;
+    const How                how     = GENERATE(How::Parts, How::Objects);
+    const std::string        project = make_old_split(folder, how), Src = "Auxiliaries/Onshape/src/";
+    std::vector<std::string> guids;
+    {
+        const Project was(project);
+        for (const Object &object : was.objects())
+            for (const Part &part : object.parts)
+                guids.push_back(part.uuid);
+    }
+    REQUIRE(guids.size() == 3);
+    enum class Call { File, Brother, Itself, All, NoOldFile }; // All: somebody has said it about each of them
+    const Call call = GENERATE(Call::File, Call::Brother, Call::Itself, Call::All, Call::NoOldFile);
+    Json       link{ { "id", "l_b" }, { "mesh_file", File }, { "applied", { { "sig", "e:1" } } },
+                     { "bind", { { "guids", Json::array() }, { "pieces", Json::array() }, { "not_this", call == Call::All ? Json(guids) : Json::array({ guids[0] }) } } } };
+    std::map<std::string, std::string> entries = contents(project);
+    if (call != Call::NoOldFile) {
+        link["applied"]["src_entry"] = Src + "l_b.stl";
+        entries[Src + "l_b.stl"]     = read_file(folder.stl(File, all_of({ tall(), flat(), small() }), "old"));
+    }
+    entries[LinkDataEntry] = Json{ { "schema", "onslicer.link/1" }, { "links", { link } } }.dump();
+    write_zip(project, entries);
+    const auto        before = boxes(project);
+    const std::string hash   = sha256(read_file(project)), stl = folder.stl(File, all_of({ tall(24.), flat(66.), small() }));
+    INFO("call " << int(call));
+    CHECK(inspect(project, {})["links"][0]["pieces"].size() == (call == Call::All ? 0 : 2));
+
+    const auto is_told = [&](const Json &findings) {
+        for (const Json &finding : findings)
+            if (finding["code"] == "same-name-not-linked" && finding["guid"] == guids[0])
+                return finding["text"].get<std::string>().find(" was not updated: it was answered before that it is not the part from " + File + ".") != std::string::npos;
+        return false;
+    };
+    UpdateOptions options;
+    options.replacements = { { stl, call == Call::Brother ? "guid:" + guids[1] : call == Call::Itself ? "guid:" + guids[0] : std::string() } };
+    if (call == Call::Itself || call == Call::All) {
+        try {
+            update(project, options);
+            CHECK(false);
+        } catch (const NoPartError &e) {
+            CHECK(is_told(e.findings));
+        }
+        CHECK(sha256(read_file(project)) == hash);
+        return;
+    }
+    const Json result = update(project, options);
+    INFO(result.dump(1));
+    CHECK(is_told(result["findings"]));
+    for (const Json &finding : result["findings"])
+        if (const std::string code = finding["code"]; code.rfind("split-part", 0) == 0 && finding.contains("name"))
+            CHECK_FALSE((finding["object_id"] == Project(project).objects()[0].id && finding["part"] == 0));
+    const auto after = boxes(project);
+    REQUIRE(after.size() == 3);
+    CHECK(same_box(after[0], before[0]));
+    if (call == Call::NoOldFile) {
+        CHECK(result["status"] == "refused"); // about the two others
+        CHECK(sha256(read_file(project)) == hash);
+        return;
+    }
+    REQUIRE(result["status"] == "written");
+    CHECK(after[1].size().x() == Approx(36.));
+    CHECK(Project(project).objects()[0].parts[0].uuid == guids[0]);
+    const Json bind = Json::parse(Project(project).zip().read(LinkDataEntry))["links"][0]["bind"];
+    CHECK(bind["not_this"] == Json::array({ guids[0] }));
+    CHECK(bind["pieces"].dump().find(guids[0]) == std::string::npos);
+    CHECK(bind.value("left", Json()).dump().find(guids[0]) == std::string::npos);
+}
+
 TEST_CASE("A split and then a cut, both without a record", "[onslicer][split]")
 {
     using RT::operator+;

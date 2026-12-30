@@ -461,9 +461,9 @@ TEST_CASE("A linked part that was converted from another unit is refused, and no
     CHECK(backups_in(folder) == 0);
 }
 
-TEST_CASE("The link keeps fields of its binding that are not known here", "[onslicer][links][same-name]")
+TEST_CASE("The link keeps what its binding says about other parts, and fields that are not known here", "[onslicer][links][same-name]")
 {
-    // `not_this` was read once. The part on that list is updated like any other.
+    // Somebody has said that the second part is none of the link, although it has its name and its mesh.
     const Json                     not_this = Json::array({ "guid-other0-0", "GUID-of-another-part" }), more = { { "x", 1 } };
     const Folder                   folder;
     const std::string              path = make(folder, true, { { Shape::Stored, true } }, true, { "guid-linked-0" });
@@ -474,7 +474,7 @@ TEST_CASE("The link keeps fields of its binding that are not known here", "[onsl
     changes.replace[LinkDataEntry] = data.dump();
     const std::string project      = folder.file("q.3mf");
     rewrite_zip(ZipReader(path), project, changes);
-    CHECK(inspect(project, {})["links"][0]["parts"].size() == 2);
+    CHECK(inspect(project, {})["links"][0]["parts"].size() == 1);
 
     const int     given   = GENERATE(0, 1, 2); // no link data, some with `bind`, some without
     INFO("given " << given);
@@ -489,9 +489,13 @@ TEST_CASE("The link keeps fields of its binding that are not known here", "[onsl
     INFO(result.dump(1));
     CHECK(result["status"] == "written");
     CHECK(length_of(project, 0) == 48);
-    CHECK(length_of(project, 1) == 48);
+    CHECK(length_of(project, 1) == 40);
+    const Json *left = entry_about(result, "findings", "same-name-not-linked");
+    REQUIRE(left);
+    CHECK((*left)["guid"] == "guid-other0-0");
+    CHECK((*left)["text"] == File + " was not updated: it was answered before that it is not the part from " + File + ".");
     const Json bind = link_of(project)["bind"];
-    CHECK(bind["guids"].size() == 2);
+    CHECK(bind["guids"] == Json::array({ "guid-linked-0" }));
     CHECK(bind.value("not_this", Json()) == not_this);
     CHECK(bind.value("more", Json()) == more);
 }
@@ -505,7 +509,7 @@ TEST_CASE("The parts of a link that the caller passes are not mixed with those i
     CHECK(Json::parse(passed.dump())["links"][0]["bind"] == Json{ { "more", 1 } });
 }
 
-TEST_CASE("Pieces that somebody has said are none of the link stay as they are", "[onslicer][links][same-name][cuts]")
+TEST_CASE("Pieces that somebody has said are none of the link stay as they are", "[onslicer][links][same-name][cuts][cli]")
 {
     const Folder     folder;
     const TempFolder scratch;
@@ -515,27 +519,56 @@ TEST_CASE("Pieces that somebody has said are none of the link stay as they are",
     Json              list = Json::array(), data = Json::parse(Project(made).zip().read(LinkDataEntry));
     const Project     was(made);
     for (const Object &o : was.objects())
-        if (o.name != "other")
-            list.push_back(o.parts[0].uuid);
-    REQUIRE(list.size() == 2);
+        list.push_back(o.parts[0].uuid); // of the pieces, and of the other part with this name
+    REQUIRE(list.size() == 3);
     data["links"][0]["bind"] = { { "guids", Json::array() }, { "pieces", Json::array() }, { "not_this", list } };
     ZipChanges changes;
     changes.replace[LinkDataEntry] = data.dump();
     const std::string path         = folder.file("listed.3mf");
     rewrite_zip(ZipReader(made), path, changes);
-    CHECK(inspect(path, {})["links"][0]["pieces"].size() == 2);
+    CHECK(inspect(path, {})["links"][0]["pieces"].empty());
 
-    UpdateOptions options; // by the name of the file, or by the guid of a piece
-    options.replacements = { { folder.stl(File, RT::box({ 0., 0., 0. }, { 60., 20., 13. })), GENERATE(true, false) ? std::string() : "guid:" + piece } };
-    const std::string hash = sha256(read_file(path));
-    std::string       status;
-    try {
-        status = update(path, options)["status"];
-    } catch (const Error &) { // nothing else is left for this call
-        status = "refused";
-    }
-    CHECK(status == "refused");
+    const std::string hash = sha256(read_file(path)), mesh = folder.stl(File, RT::box({ 0., 0., 0. }, { 60., 20., 13. }));
+    const bool        by_name = GENERATE(true, false); // of the file, or by the guid of a piece
+    const Run         refused = by_name ? run({ "update", path, "--mesh", mesh }, folder) : run({ "update", path, "--part", "guid:" + piece + "=" + mesh }, folder);
+    INFO(refused.json.dump(1));
     CHECK(sha256(read_file(path)) == hash);
+    CHECK(refused.code == 1);
+    size_t told = 0;
+    for (const Json &finding : refused.json["findings"])
+        if (finding["code"] == "same-name-not-linked" && std::count(list.begin(), list.end(), finding["guid"]) > 0) {
+            ++told;
+            CHECK(finding["level"] == "warn");
+            CHECK(finding["text"] == File + " was not updated: it was answered before that it is not the part from " + File + ".");
+        }
+    CHECK(told == (by_name ? 3 : 1));
+}
+
+TEST_CASE("Only the pieces of a link are updated when somebody has said that another one is none of it", "[onslicer][links][same-name][cuts]")
+{
+    const Folder     folder;
+    const TempFolder scratch;
+    set_temporary_dir(scratch.path());
+    std::string       piece;
+    const std::string made = make_cut_beside(folder, RT::box({ 0., 0., 0. }, { 15., 12., 40. }), true, piece);
+    Json              data = Json::parse(Project(made).zip().read(LinkDataEntry));
+    data["links"][0]["bind"] = { { "guids", Json::array() }, { "pieces", Json::array() }, { "not_this", Json::array({ piece }) } };
+    ZipChanges changes;
+    changes.replace[LinkDataEntry] = data.dump();
+    const std::string path         = folder.file("listed.3mf");
+    rewrite_zip(ZipReader(made), path, changes);
+    CHECK(inspect(path, {})["links"][0]["pieces"].size() == 1);
+
+    UpdateOptions options;
+    options.replacements = { { folder.stl(File, RT::box({ 0., 0., 0. }, { 60., 20., 13. })), {} } };
+    const Json result    = update(path, options);
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    const Project now(path);
+    for (const Object &o : now.objects())
+        CHECK(box_of(to_its(now.mesh(o.parts[0].mesh))).size().z() == Approx(o.name == "other" ? 40. : o.parts[0].uuid == piece ? 12. : 13.));
+    CHECK(link_of(path)["bind"]["pieces"].size() == 1);
+    CHECK(link_of(path)["bind"]["not_this"] == Json::array({ piece }));
 }
 
 TEST_CASE("A part that has the new shape already is bound without a question", "[onslicer][links][same-name]")
@@ -1472,6 +1505,36 @@ TEST_CASE("The number of a second file in the record is not the name of a link",
     CHECK(seen["links"][0]["pieces"].empty());
     CHECK(seen["links"][0]["parts"].empty());
     CHECK(seen["links"][0]["same_name"].size() == 1);
+}
+
+TEST_CASE("A call for a whole cut leaves pieces that are none of the link, and says so", "[onslicer][links][same-name][cuts]")
+{
+    const Folder     folder;
+    const TempFolder scratch;
+    set_temporary_dir(scratch.path());
+    std::string       first;
+    const std::string project = make_cut_beside(folder, RT::box({ 0., 0., 0. }, { 15., 12., 40. }), true, first);
+    Json              list    = Json::array();
+    {
+        const Project was(project);
+        for (const Object &o : was.objects())
+            if (o.name != "other")
+                list.push_back(o.parts[0].uuid);
+    }
+    change_links(project, [&list](Json &links) { links[0]["bind"] = { { "guids", Json::array() }, { "pieces", Json::array() }, { "not_this", list } }; });
+    const std::string hash = sha256(read_file(project));
+    UpdateOptions     options;
+    options.replacements = { { folder.stl(File, RT::box({ 0., 0., 0. }, { 64., 20., 12. })), "cut:" + File } };
+    size_t told = 0;
+    try {
+        update(project, options);
+        CHECK(false);
+    } catch (const NoPartError &e) {
+        for (const Json &finding : e.findings)
+            told += finding["code"] == "same-name-not-linked" && finding["text"].get<std::string>().find("it was answered before") != std::string::npos;
+    }
+    CHECK(told == 2);
+    CHECK(sha256(read_file(project)) == hash);
 }
 
 // Two different mesh files that were both called "part.stl" when a part from each was cut in the app. Now they are a.stl of l_a and

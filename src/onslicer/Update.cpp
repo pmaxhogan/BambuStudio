@@ -371,7 +371,10 @@ private:
         if (recorded == m_record.file_of_guid.end())
             return m_links.find(part);
         const int bound = m_links.find_bound(part.uuid); // two links can know pieces of files with one name
-        return bound >= 0 ? bound : link_of_cut(recorded->second);
+        if (bound >= 0)
+            return bound;
+        const int link = link_of_cut(recorded->second);
+        return m_links.is_not_this(link, part.uuid) ? -1 : link;
     }
     // See CutLinks for the difference between these two.
     int link_of_cut(const std::string &file) const { return cut_links().claimed_by(file, m_links); }
@@ -387,7 +390,7 @@ private:
 
     using PartAt = std::pair<size_t, size_t>; // object, part
 
-    enum class By { Name, SourceFile, Body, Cut };
+    enum class By { Name, SourceFile, Body, Cut, Answered }; // Answered: somebody has said that it is another part
     void pass_by(const SourceMesh &source, size_t o, size_t p, By by)
     {
         if (m_passed_by.emplace(PartAt(o, p), source.name).second)
@@ -410,6 +413,21 @@ private:
                 pass_by(source, o, p, By::Cut);
         return true;
     }
+    bool is_answered_no(const SourceMesh &source, size_t o, size_t p) const { return m_links.is_not_this(m_links.find_file(source.name), object(o).parts[p].uuid); }
+    // The pieces of a file of which somebody has said that they are none of the link. True when that is so for all of them.
+    bool pass_by_answered(const SourceMesh &source, const std::string &recorded)
+    {
+        const auto pieces = parts_of_cuts().find(recorded);
+        if (pieces == parts_of_cuts().end())
+            return false;
+        size_t count = 0;
+        for (const auto &[o, p] : pieces->second)
+            if (is_answered_no(source, o, p)) {
+                pass_by(source, o, p, By::Answered);
+                ++count;
+            }
+        return count == pieces->second.size();
+    }
     // By the name in the record.
     const std::map<std::string, std::vector<PartAt>> &parts_of_cuts()
     {
@@ -419,6 +437,17 @@ private:
                     if (const auto piece = m_record.file_of_guid.find(object(o).parts[p].uuid); piece != m_record.file_of_guid.end())
                         m_parts_of_cut[piece->second].push_back({ o, p });
         return m_parts_of_cut;
+    }
+
+    // `passed_by`: how many parts of other links the calls before this one came by.
+    [[noreturn]] void throw_no_part(const Replacement &r, const SourceMesh &source, size_t passed_by)
+    {
+        const std::string text = "the project has no part for " + (r.part.empty() ? source.name : r.part);
+        if (m_of_other_links.size() == passed_by)
+            throw Error(text);
+        for (size_t i = passed_by; i < m_of_other_links.size(); ++i)
+            name_part_of(m_of_other_links[i]);
+        throw NoPartError(text, m_findings.json());
     }
 
     void select_parts()
@@ -439,12 +468,15 @@ private:
             if (r.part.rfind("cut:", 0) == 0) {
                 if (!m_record.files.count(r.part.substr(4)))
                     throw Error("the project has no recorded cut of " + r.part.substr(4));
-                add_cut_file(r.part.substr(4), r.mesh_file, false);
-                continue;
+                if (!pass_by_answered(source, r.part.substr(4))) {
+                    add_cut_file(r.part.substr(4), r.mesh_file, false);
+                    continue;
+                }
+                throw_no_part(r, source, passed_by);
             }
             if (r.part.empty())
                 for (const std::string &recorded : m_record.files)
-                    if ((boost::algorithm::iequals(recorded, source.name) || is_cut_of(source, recorded)) && !pass_by_cut(source, recorded)) {
+                    if ((boost::algorithm::iequals(recorded, source.name) || is_cut_of(source, recorded)) && !pass_by_answered(source, recorded) && !pass_by_cut(source, recorded)) {
                         add_cut_file(recorded, r.mesh_file, false);
                         ++found;
                     }
@@ -452,6 +484,10 @@ private:
                 for (size_t p = 0; p < object(o).parts.size(); ++p) {
                     if (!names(r, source, object(o), p))
                         continue;
+                    if (is_answered_no(source, o, p)) {
+                        pass_by(source, o, p, By::Answered);
+                        continue;
+                    }
                     if (is_of_another_link(r, source, o, p)) {
                         pass_by(source, o, p, boost::algorithm::iequals(object(o).parts[p].name, source.name) ? By::Name : By::SourceFile);
                         continue;
@@ -486,6 +522,10 @@ private:
                 for (size_t o = 0; o < m_project.objects().size(); ++o)
                     for (size_t p = 0; p < object(o).parts.size(); ++p)
                         if (boost::algorithm::iequals(m_split_parents.of(object(o).parts[p]), source.name) && !m_record.file_of_guid.count(object(o).parts[p].uuid)) {
+                            if (is_answered_no(source, o, p)) {
+                                pass_by(source, o, p, By::Answered);
+                                continue;
+                            }
                             if (is_of_another_link(r, source, o, p)) {
                                 pass_by(source, o, p, By::Body);
                                 continue;
@@ -501,14 +541,8 @@ private:
                     m_findings.add("split-part", split_text(split_ref(o, p)) + ask_for_file(split_ref(o, p)), split_ref(o, p));
                 else
                     leave_split(o, p);
-            if (found == 0 && !any_split) {
-                const std::string text = "the project has no part for " + (r.part.empty() ? source.name : r.part);
-                if (m_of_other_links.size() == passed_by)
-                    throw Error(text);
-                for (size_t i = passed_by; i < m_of_other_links.size(); ++i)
-                    name_part_of(m_of_other_links[i]);
-                throw NoPartError(text, m_findings.json());
-            }
+            if (found == 0 && !any_split)
+                throw_no_part(r, source, passed_by);
         }
         take_same_names();
         m_loaded.reset();
@@ -744,6 +778,10 @@ private:
         const int   of   = link_of_part(other.object, other.part);
         if (of >= 0)
             ref["linked_to"] = m_links.id(of);
+        if (other.by == By::Answered) {
+            m_findings.add("same-name-not-linked", part.name + " was not updated: it was answered before that it is not the part from " + other.file + ".", ref);
+            return;
+        }
         const char *which = other.by == By::Name ? "a part has the name of this mesh file, but it" :
                             other.by == By::Body ? "a part has the name of a body of this mesh file, but it" :
                             other.by == By::Cut  ? "a part that was cut from a file with this name" :
@@ -812,6 +850,8 @@ private:
                 int link = m_links.find(part);
                 if (link < 0 && !parent.empty())
                     link = m_links.find_file(parent);
+                if (m_links.is_not_this(link, part.uuid))
+                    continue;
                 const std::string file = file_of(link);
                 if (file.empty() || m_looks.is_body_of(part.mesh, *m_source_of.at(file)))
                     continue; // it may have the new shape, too
@@ -878,6 +918,8 @@ private:
         int link = m_links.find(part);
         if (link < 0 && !parent.empty())
             link = m_links.find_file(parent);
+        if (m_links.is_not_this(link, part.uuid))
+            return false;
         UnrecordedSplit split{ link >= 0 ? m_links.id(link) : parent.empty() ? boost::filesystem::path(r.mesh_file).filename().string() : parent, {}, {} };
         std::set<PartAt> found;
         const auto       is_of_other = [&](size_t i, size_t j) {
@@ -889,6 +931,11 @@ private:
             for (size_t i = 0; i < m_project.objects().size(); ++i)
                 for (size_t j = 0; j < object(i).parts.size(); ++j) {
                     const Part &other = object(i).parts[j];
+                    if (m_links.is_not_this(link, other.uuid)) {
+                        if (!parent.empty() && m_split_parents.of(other) == parent)
+                            pass_by(*m_source_of.at(r.mesh_file), i, j, By::Answered);
+                        continue;
+                    }
                     if ((i == o && j == p) || (!parent.empty() && other.type == "normal_part" && m_split_parents.of(other) == parent && !m_record.file_of_guid.count(other.uuid) && !is_selected_split(i, j) && !is_of_other(i, j)))
                         split.parts.push_back({ i, j });
                 }

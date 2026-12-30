@@ -545,6 +545,8 @@ new mesh, the level is info, and `not_linked[]` names the parts without a link: 
     many, too large or too dense for that is refused with an error (exit code 1), and nothing is written. Two steps are not counted and
     have no limit yet: the search for a part among the bodies of a file with several, and finding the place in the new mesh file for
     each part that an update has a new mesh for.
+- When somebody has said in the app that a part is not the one of a link (`bind.not_this`), an update leaves it as it is and says so in
+  `same-name-not-linked`. The tool cannot take this answer back yet.
 - `--add` looks at the boxes of the parts only. It does not leave room for a prime tower, or the larger distance that
   printing by object needs. There can be 36 plates at most.
 
@@ -555,7 +557,7 @@ new mesh, the level is info, and `not_linked[]` names the parts without a link: 
 | split-part | the part is one body that the app split off from its file, and nobody knows which one; the field `reason` says why, see "Without a record" |
 | cut-inferred-split | (4) the split was not recorded, and the old mesh file has shown which body the part is; once |
 | cut-body-added | a new body is a new part now, see `new_parts`; the text names it and its object |
-| same-name-not-linked | (5) a part has the name of a link of this call, but another shape, or nothing is left to compare it with, and it stays as it is: `object_id`, `part`, `name`, `guid`, `link`; for a part that belongs or may belong to another link, and only then, also `linked_to`: the id of that link; `link` is null when the mesh file has none |
+| same-name-not-linked | (7) also: it was answered before that a part, a body or a piece is not the one from this mesh file (`bind.not_this`), whatever its name and shape are. (5) A part has the name of a link of this call, but another shape, or nothing is left to compare it with, and it stays as it is: `object_id`, `part`, `name`, `guid`, `link`; for a part that belongs or may belong to another link, and only then, also `linked_to`: the id of that link; `link` is null when the mesh file has none |
 | same-name-other-shape | (6) nobody has said whether a part with the name of a link of this call is its part: the question (level ask), or it was left as it is (warn); the fields of `same_name[]` without `id`, and `link` |
 | split-part-left | such a part is in the project, its body is not known, and it stays as it is; `reason` as in split-part, or (6) `not-named`: the call named other parts of the same link only. When the link gets the new mesh file, it keeps a note of the part: `bind.left` |
 | cut-part | a piece of a cut that is not known; give the file that was cut with `--old-part` |

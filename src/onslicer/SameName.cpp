@@ -37,6 +37,8 @@ std::vector<SameName> leave_out_others(const Project &project, LinkData &links, 
                 continue;
             }
             if (is_piece) {
+                if (links.is_not_this(cut_links.claimed_by(recorded->second, links), part.uuid))
+                    continue;
                 // A cut in the app gives new guids. The link can know other pieces of the file.
                 if (const int link = cut_links.claimed_by(recorded->second, links); link >= 0)
                     bound[link];
@@ -46,7 +48,7 @@ std::vector<SameName> leave_out_others(const Project &project, LinkData &links, 
             int            link   = links.find_file(part.name);
             if (link < 0 && source)
                 link = links.find_file(source->value);
-            if (link < 0)
+            if (link < 0 || links.is_not_this(link, part.uuid))
                 continue;
             const std::string file = links.mesh_file(link);
             if (!object.is_cut() && !Recut::is_piece_name(object.name, part.name) && !Recut::is_piece_name(object.name, file))

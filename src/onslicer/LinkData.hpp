@@ -52,6 +52,8 @@ public:
     // -1 = none.
     int         find(const Part &part) const;
     int         find_bound(const std::string &guid) const; // only by guid
+    // Somebody has said that this part is none of the link, see Recut::Journal::not_this. Then neither its name nor its cut counts.
+    bool        is_not_this(int link, const std::string &guid) const;
     // For a part of the project, which must stay where it is in memory. leave_out(): it has the name by chance, so find()
     // does not go by the name for it. assign(): it belongs to this link.
     void        leave_out(const Part &part);
@@ -89,6 +91,7 @@ private:
     Json &link(int i)
     {
         m_guids.reset();
+        m_not_this.reset();
         return m_data["links"][size_t(i)];
     }
     using Names = std::set<std::pair<std::string, int>>; // of links. Only restore() can bring one twice, and then the first link counts.
@@ -96,6 +99,7 @@ private:
 
     Names                                             m_ids, m_files; // files and guids in lower case
     mutable std::optional<std::map<std::string, int>> m_guids;        // made when somebody asks
+    mutable std::optional<std::set<std::pair<int, std::string>>> m_not_this; // link and guid, made in the same way
 
     Json m_data;
     bool m_managed = false;

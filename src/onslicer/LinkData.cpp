@@ -151,13 +151,29 @@ int LinkData::find_bound(const std::string &guid) const
     return bound == m_guids->end() ? -1 : bound->second;
 }
 
+bool LinkData::is_not_this(int link, const std::string &guid) const
+{
+    if (!m_managed || link < 0 || guid.empty())
+        return false;
+    if (!m_not_this) {
+        m_not_this.emplace();
+        const Json &links = child(m_data, "links");
+        for (size_t i = 0; i < links.size(); ++i)
+            for (const Json &part : child(child(links[i], "bind"), "not_this"))
+                if (part.is_string())
+                    m_not_this->emplace(int(i), boost::algorithm::to_lower_copy(part.get<std::string>()));
+    }
+    return !m_not_this->empty() && m_not_this->count({ link, boost::algorithm::to_lower_copy(guid) }) > 0;
+}
+
 int LinkData::find(const Part &part) const
 {
     if (const auto assigned = m_assigned.find(&part); assigned != m_assigned.end())
         return assigned->second;
     if (const int bound = find_bound(part.uuid); bound >= 0)
         return bound;
-    return is_left_out(part) ? -1 : find_file(part.name);
+    const int named = is_left_out(part) ? -1 : find_file(part.name);
+    return is_not_this(named, part.uuid) ? -1 : named;
 }
 
 void LinkData::leave_out(const Part &part) { m_left_out.insert(&part); }

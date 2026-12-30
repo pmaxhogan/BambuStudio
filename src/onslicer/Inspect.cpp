@@ -251,7 +251,7 @@ Json inspect(const std::string &path, const InspectOptions &options)
             if (links.is_left_out(part)) {
                 // see same_names
             } else if (recorded || !parent.empty() || object.is_cut()) {
-                if (const int of = link >= 0 || parent.empty() ? link : links.find_key(parent); of >= 0)
+                if (const int of = link >= 0 || parent.empty() ? link : links.find_key(parent); of >= 0 && !links.is_not_this(of, part.uuid))
                     link_check.add_piece(of, ref);
                 if (recorded && link < 0)
                     if (const int of = cut_links.claimed_by(cut_from->second, links); cut_links.is_unclear(of, links))
