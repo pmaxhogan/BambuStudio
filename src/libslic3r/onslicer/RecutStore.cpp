@@ -330,28 +330,31 @@ bool is_as_sliced(const Model &sliced, const std::set<ObjectID> &printed, const 
 }
 
 // onslicer-cli stores the mesh file of a part without a link too, under its own name.
-static std::set<std::string> names_without_link(const Model &model, const Journal &journal, const std::string &links)
+static std::set<std::string> names_without_link(const Model &model, Journal journal, const std::string &links)
 {
+    name_links(journal, links);
     std::set<const ModelVolume *> linked;
     for (const LinkedVolume &v : find_all_links(model, journal, links))
         linked.insert(model.objects[v.object]->volumes[v.volume]);
-    std::set<std::string> out;
+    std::vector<const ModelVolume *> all;
     for (const ModelObject *object : model.objects)
         for (const ModelVolume *volume : object->volumes)
-            if (linked.count(volume) == 0) {
-                // A piece of a cut may know neither name. The record of cuts has the file.
-                const Match piece = may_be_piece(journal, *volume) ? resolve(journal, *volume) : Match();
-                for (const std::string &name : { volume->name, source_name(volume->source.input_file), piece.op < 0 ? std::string() : file_name_of(journal.solids[root_solid(journal, piece.op, piece.output)].file) })
-                    if (!name.empty())
-                        out.insert(boost::algorithm::to_lower_copy(name));
-            }
+            if (linked.count(volume) == 0)
+                all.push_back(volume);
+    // A piece of a cut may know neither name. The record of cuts has the file.
+    const std::vector<Match> pieces = matches_of(journal, all);
+    std::set<std::string>    out;
+    for (size_t i = 0; i < all.size(); ++i)
+        for (const std::string &name : { all[i]->name, source_name(all[i]->source.input_file), pieces[i].op < 0 ? std::string() : file_name_of(journal.solids[root_solid(journal, pieces[i].op, pieces[i].output)].file) })
+            if (!name.empty())
+                out.insert(boost::algorithm::to_lower_copy(name));
     return out;
 }
 
 size_t remove_unneeded_files(Model &model)
 {
     const std::optional<std::string>           record  = record_of(model), links = read_link_file(model);
-    const std::optional<Journal>               journal = record ? from_json(*record) : std::optional<Journal>(Journal());
+    std::optional<Journal>                     journal = record ? from_json(*record) : std::optional<Journal>(Journal());
     const std::optional<std::set<std::string>> named   = named_by(links);
     size_t                                     removed = 0;
     // What cannot be read may come from a newer version, which knows what it needs.
@@ -363,6 +366,10 @@ size_t remove_unneeded_files(Model &model)
     }
     if (!journal)
         return removed;
+    name_links(*journal, links.value_or(""));
+    // What was copied is only known until the program is closed.
+    if (keep_copies(*journal, model) && has_room(*journal))
+        model.model_info->metadata_items[MetadataKey] = to_json(*journal);
     std::set<std::string> keep;
     bool                  older = false;
     for (const Solid &solid : journal->solids) {
@@ -371,23 +378,30 @@ size_t remove_unneeded_files(Model &model)
             older = older || (version.id != solid.versions.back().id && fs::exists(in_project(model, solid_file(version.id))));
     }
     // A piece may still have the shape of an older version. To look at all meshes takes time, so only when it matters.
-    if (older)
-        for (const ModelObject *object : model.objects)
-            for (const ModelVolume *volume : object->volumes)
-                if (const Match m = resolve(*journal, *volume); m.op >= 0 && m.generation >= 0) {
-                    const Solid &solid = journal->solids[root_solid(*journal, m.op, m.output)];
-                    keep.insert(fs::path(solid_file(solid.versions[journal->ops[m.op].outputs[m.output].gens[m.generation].version].id)).filename().string());
-                    // A body of a split that is gone can come back. The last shape that it had tells which one it is.
-                    for (int op = m.op, output = m.output; op >= 0;) {
-                        const Output &                 of   = journal->ops[op].outputs[output];
-                        const auto                     last = std::find_if(of.gens.rbegin(), of.gens.rend(), [](const Generation &g) { return !g.gone; });
-                        if (last != of.gens.rend() && last != of.gens.rbegin())
-                            keep.insert(fs::path(solid_file(solid.versions[last->version].id)).filename().string());
-                        const Input &in = journal->ops[op].inputs[of.input];
-                        op              = in.op;
-                        output          = in.output;
-                    }
+    if (older) {
+        // Also what only looks like a piece: it can be one that lost its id.
+        const Origins      all = origins_of(model, *journal);
+        std::vector<Match> shown;
+        for (const Live &l : all.live)
+            shown.push_back(l.match);
+        for (const Alike &a : all.alike)
+            shown.insert(shown.end(), a.of.begin(), a.of.end());
+        for (const Match &m : shown)
+            if (m.generation >= 0) {
+                const Solid &solid = journal->solids[root_solid(*journal, m.op, m.output)];
+                keep.insert(fs::path(solid_file(solid.versions[journal->ops[m.op].outputs[m.output].gens[m.generation].version].id)).filename().string());
+                // A body of a split that is gone can come back. The last shape that it had tells which one it is.
+                for (int op = m.op, output = m.output; op >= 0;) {
+                    const Output &                 of   = journal->ops[op].outputs[output];
+                    const auto                     last = std::find_if(of.gens.rbegin(), of.gens.rend(), [](const Generation &g) { return !g.gone; });
+                    if (last != of.gens.rend() && last != of.gens.rbegin())
+                        keep.insert(fs::path(solid_file(solid.versions[last->version].id)).filename().string());
+                    const Input &in = journal->ops[op].inputs[of.input];
+                    op              = in.op;
+                    output          = in.output;
                 }
+            }
+    }
     return removed + remove_others(model, SidecarFolder, [&keep](const std::string &name) { return keep.count(name) != 0; });
 }
 

@@ -2,8 +2,10 @@
 #include "recut_utils.hpp"
 
 #include "libslic3r/onslicer/RecutReload.hpp"
+#include "libslic3r/onslicer/RecutRemember.hpp"
 
 #include <cstdio>
+#include <sstream>
 
 using namespace RecutTest;
 namespace CR = Slic3r::Recut;
@@ -190,7 +192,7 @@ TEST_CASE("A connector that no longer fits is removed from both pieces, the othe
             const size_t                     n_objects = project.model.objects.size();
             REQUIRE(before.size() == 6);
 
-            const CR::SourceFiles files { { "part#0", narrow } };
+            const CR::SourceFiles files { { "part#0.stl", narrow } };
             const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, files);
             CHECK(plan.level == CR::Level::Warn);
             REQUIRE(plan.dropped.size() == 3);
@@ -227,7 +229,7 @@ TEST_CASE("A connector that no longer fits is removed from both pieces, the othe
                 for (ModelVolume *v : o->volumes)
                     if (is_solid(*v))
                         v->config.set("extruder", 3);
-            const CR::SourceFiles none { { "part#0", box({ 0., 14., 0. }, { 60., 30., 20. }) } };
+            const CR::SourceFiles none { { "part#0.stl", box({ 0., 14., 0. }, { 60., 30., 20. }) } };
             CR::Options           bold;
             bold.moved_part                      = CR::MovedPart::KeepPlane;
             bold.levels[CR::Reason::AnotherPart] = CR::Level::Warn;
@@ -280,7 +282,7 @@ TEST_CASE("Connectors of a cut that was never recorded are found on the pieces",
             REQUIRE(project.recorded.can_refresh);
             CR::Options bold;
             bold.levels[CR::Reason::AnotherPart] = CR::Level::Warn;
-            const CR::SourceFiles files { { "part#0", *now } };
+            const CR::SourceFiles files { { "part#0.stl", *now } };
             auto                  gone = [&](const CR::RefreshPlan &plan) { std::set<std::pair<size_t, size_t>> out; for (const auto &d : plan.dropped) out.insert({ d.object, d.volume }); return out; };
             const auto            want = gone(CR::plan_refresh(project.model, project.recipe, files, bold));
             REQUIRE(want.size() == 2);
@@ -295,10 +297,10 @@ TEST_CASE("Connectors of a cut that was never recorded are found on the pieces",
                     const auto inferred = CR::infer_view(v->mesh().its, old_mesh);
                     REQUIRE(inferred);
                     REQUIRE(inferred->poses == 1);
-                    REQUIRE(CR::adopt_piece(project.recipe, *v, *inferred, "part#0").can_refresh);
+                    REQUIRE(CR::adopt_piece(project.recipe, *v, *inferred, "part#0.stl").can_refresh);
                     CHECK(project.recipe.journal.ops.back().connectors.size() == 2);
                 }
-            const CR::RefreshPlan same = CR::plan_refresh(project.model, project.recipe, { { "part#0", old_mesh } }, bold);
+            const CR::RefreshPlan same = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", old_mesh } }, bold);
             CHECK(same.has(CR::Reason::Unchanged));
             const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, files, bold);
             CHECK(gone(plan) == want);
@@ -312,8 +314,102 @@ TEST_CASE("Connectors of a cut that was never recorded are found on the pieces",
             CHECK(live[1]->volumes.size() == 2);
 
             // The warning about the inferred cut comes once.
-            const CR::RefreshPlan next = CR::plan_refresh(project.model, project.recipe, { { "part#0", *now + box({ 1., 20., 15. }, { 4., 24., 22. }) } }, bold);
+            const CR::RefreshPlan next = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", *now + box({ 1., 20., 15. }, { 4., 24., 22. }) } }, bold);
             CHECK(next.can_apply());
             CHECK(std::none_of(next.findings.begin(), next.findings.end(), [](const CR::Finding &f) { return f.reason == CR::Reason::InferredCut && f.level != CR::Level::Silent; }));
         }
+}
+
+TEST_CASE("The connectors of a cut without a record are noted in the order of the object", "[recut][connectors][infer]")
+{
+    constexpr int              Count = 10; // more than a question lists
+    const indexed_triangle_set file  = box({ 0., 0., 0. }, { 60., 60., 20. }) + box({ 5., 5., 15. }, { 12., 16., 27. }) + box({ 48., 7., 15. }, { 57., 13., 31. });
+    // Where the program put the volumes in memory is chance. So the volumes are put in an order that goes with it and against it.
+    for (bool against : { false, true }) {
+        INFO((against ? "against" : "with") << " the order in memory");
+        Project      project;
+        ModelObject *object = project.import("part", { file });
+        const Vec3d  put    = object->instances.front()->get_offset();
+        CR::CutCall  call;
+        call.C          = plane_at({ 30. - put.x(), 30. - put.y(), 10. }, rotation_to(Vec3d::UnitX()));
+        call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+        const Vec3d  off    = Vec3d(30., 30., 10.) - Vec3d(call.C.translation());
+        for (int i = 0; i < Count; ++i)
+            call.connectors.push_back(connector(CutConnectorType::Plug, Vec3d(30., 4. + 5.7 * i, 3.5) - off, 2., 5., 0.1));
+        CR::add_connector_volumes(*object, call.connectors, call.C);
+        int        op   = -1;
+        const auto live = project.cut(object, call, op);
+        REQUIRE(project.recorded.can_refresh);
+        REQUIRE(live.size() == 2);
+        project.recipe = CR::Recipe(); // as in a project from before
+        for (ModelObject *o : live) {
+            const auto first = std::stable_partition(o->volumes.begin(), o->volumes.end(), [](const ModelVolume *v) { return !v->cut_info.is_connector; });
+            REQUIRE(o->volumes.end() - first == Count);
+            std::sort(first, o->volumes.end(), [against](const ModelVolume *a, const ModelVolume *b) { return against ? std::less<const ModelVolume *>()(b, a) : std::less<const ModelVolume *>()(a, b); });
+            ModelVolume *piece = o->volumes.front();
+            REQUIRE(is_solid(*piece));
+            piece->set_part_guid("");
+            const auto inferred = CR::infer_view(piece->mesh().its, file);
+            REQUIRE(inferred);
+            REQUIRE(CR::adopt_piece(project.recipe, *piece, *inferred, "part#0.stl").can_refresh);
+            const auto &noted = project.recipe.journal.ops.back().connectors;
+            REQUIRE(noted.size() == size_t(Count));
+            for (size_t i = 0; i < noted.size(); ++i) {
+                const ModelVolume *v  = o->volumes[i + 1];
+                const Vec3d        at = v->get_matrix() * v->mesh().bounding_box().center();
+                INFO("connector " << i << " noted at y " << (piece->get_matrix() * noted[i].pos).y() << ", volume at y " << at.y());
+                CHECK(std::abs((piece->get_matrix() * noted[i].pos).y() - at.y()) < 1.);
+            }
+        }
+        // All of them are near the new edge. The question names the first ones of the object and counts the others.
+        CR::Options bold;
+        bold.levels[CR::Reason::AnotherPart] = CR::Level::Warn;
+        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", file - box({ -1., -1., -1. }, { 61., 61., 1.2 }) } }, bold);
+        CHECK(std::count_if(plan.findings.begin(), plan.findings.end(), [](const CR::Finding &f) { return f.reason == CR::Reason::ConnectorNearEdge; }) == Count);
+        const std::string        text = CR::question(plan, project.recipe).text;
+        std::vector<std::string> named, first;
+        std::istringstream       lines(text);
+        for (std::string line; std::getline(lines, line);)
+            if (const size_t end = line.find(" is only "); end != std::string::npos)
+                if (const size_t begin = line.find("Connector-"); begin < end)
+                    named.push_back(line.substr(begin, end - begin));
+        for (size_t i = 0; i < named.size(); ++i)
+            first.push_back(live.front()->volumes[i + 1]->name);
+        INFO(text);
+        CHECK(named.size() >= 3);
+        CHECK(named.size() < size_t(Count));
+        CHECK(named == first);
+        CHECK(text.find(" more\n") != std::string::npos);
+    }
+}
+
+TEST_CASE("Many connectors of one size need no more sections and views than one", "[recut][connectors][count]")
+{
+    struct Counts { size_t sections, views; };
+    const auto run = [](int count, bool one_size) {
+        Project      project;
+        ModelObject *object = project.import("part", { box({ 0., 0., 0. }, { 200., 120., 40. }) });
+        CR::CutCall  call;
+        call.C          = plane_at({ 100., 60., 20. }, Transform3d::Identity());
+        call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+        for (int i = 0; i < count; ++i)
+            call.connectors.push_back(connector(CutConnectorType::Plug, { 12. + 18. * (i % 10), 15. + 18. * (i / 10), 20. }, 3., one_size ? 6. : 6. + 0.1 * i, 0.1));
+        CR::add_connector_volumes(*object, call.connectors, call.C);
+        int op = -1;
+        project.cut(object, call, op);
+        REQUIRE(op == 0);
+        REQUIRE(project.recorded.can_refresh);
+        const Counts          before { CR::sections_made(), CR::views_made() };
+        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", box({ 0., 0., 0. }, { 200., 121., 41. }) } });
+        const Counts          out { CR::sections_made() - before.sections, CR::views_made() - before.views };
+        std::printf("%d connectors, one size %d: %zu sections, %zu views\n", count, int(one_size), out.sections, out.views);
+        CHECK(plan.connectors.size() == size_t(count));
+        CHECK(std::none_of(plan.connectors.begin(), plan.connectors.end(), [](const CR::ConnectorPlan &c) { return c.dropped; }));
+        return out;
+    };
+    const Counts one = run(1, true), many = run(50, true);
+    CHECK(many.sections == one.sections);
+    CHECK(many.views == one.views);
+    // Each in its own depths: more than are kept at a time.
+    CHECK(run(50, false).sections > many.sections);
 }

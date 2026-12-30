@@ -304,7 +304,7 @@ TEST_CASE("Time of the steps on a dense mesh", "[recut][timing]")
     CR::ApplyResult  applied;
     const double record = seconds([&] { recorded = CR::record_cut(project.recipe, *object, call, live, project.files); });
     REQUIRE(recorded);
-    const double planning = seconds([&] { plan = CR::plan_refresh(project.model, project.recipe, { { "dense#0", edited } }); });
+    const double planning = seconds([&] { plan = CR::plan_refresh(project.model, project.recipe, { { "dense#0.stl", edited } }); });
     REQUIRE(plan.can_apply());
     const double shift = seconds([&] { CR::frame_shift(dense, edited); });
     const double apply = seconds([&] { applied = CR::apply_refresh(project.model, project.recipe, plan); });

@@ -78,6 +78,7 @@ struct Note
 };
 std::optional<Note> s_note;
 ObjectID            s_not_noted; // the object of a note that failed
+ObjectID            s_told;      // the object with the last split part whose record failed: the user knows
 
 // ---- Where the files are. Full paths stay on this computer. They are only used when the folder of the project does
 // not hold the file, see find_source_file().
@@ -122,22 +123,8 @@ std::vector<const ModelVolume *> selected_volumes(const Model &model, const Sele
     return out;
 }
 
-// Parsed once per change: menus ask often.
-const Recut::Journal *journal_of(const Model &model)
-{
-    static std::string                   text;
-    static std::optional<Recut::Journal> journal;
-    if (!model.model_info)
-        return nullptr;
-    const auto it = model.model_info->metadata_items.find(Recut::MetadataKey);
-    if (it == model.model_info->metadata_items.end() || it->second.empty())
-        return nullptr;
-    if (it->second != text) {
-        text    = it->second;
-        journal = Recut::from_json(text);
-    }
-    return journal ? &*journal : nullptr;
-}
+// Changes nothing: the folder of the project is only asked for.
+const Recut::Journal *journal_of(const Model &model) { return Recut::journal_of(const_cast<Model &>(model)); }
 
 void notify(Plater &plater, const std::string &text, bool warning = false)
 {
@@ -149,17 +136,21 @@ void notify(Plater &plater, const std::string &text, bool warning = false)
 wxString shape_is_kept() { return _L("The project file keeps the original shape of the whole part, so that it can be cut or split again."); }
 
 // wxNO_DEFAULT alone takes the focus from "Yes" and gives it to no button. Return takes the one that has it.
-bool is_yes(MessageDialog &dialog)
+// Nothing when the dialog was closed without an answer.
+std::optional<bool> yes_or_no(MessageDialog &dialog)
 {
     dialog.SetButtonLabel(wxID_NO, _L("No"), true);
-    return window_loop([&] { return dialog.ShowModal(); }) == wxID_YES;
+    const int button = window_loop([&] { return dialog.ShowModal(); });
+    return button == wxID_YES || button == wxID_NO ? std::optional<bool>(button == wxID_YES) : std::nullopt;
 }
+bool is_yes(MessageDialog &dialog) { return yes_or_no(dialog).value_or(false); }
 
-bool ask(Plater &plater, const wxString &intro, const std::string &text, const wxString &question)
+std::optional<bool> answer_of(Plater &plater, const wxString &intro, const std::string &text, const wxString &question)
 {
     MessageDialog dialog(&plater, intro + "\n\n" + from_u8(text) + "\n" + shape_is_kept() + "\n\n" + question, _L("Reload parts"), wxYES_NO | wxNO_DEFAULT | wxICON_WARNING);
-    return is_yes(dialog);
+    return yes_or_no(dialog);
 }
+bool ask(Plater &plater, const wxString &intro, const std::string &text, const wxString &question) { return answer_of(plater, intro, text, question).value_or(false); }
 
 // Where the part is after the reload: true to stay where the cut was in CAD, false to follow the part, nothing when
 // the user gives up.
@@ -361,15 +352,15 @@ private:
     bool               m_finished { false };
 };
 
-// `then`: what that means for the parts. False when the record could not be stored.
-bool save(Plater &plater, const Recut::Recipe &recipe, const std::string &then)
+std::string not_stored() { return _u8L("The record of cuts and splits could not be stored in the project."); }
+std::string record_is_full() { return Recut::describe(Recut::Finding { Recut::Reason::RecordFull }, {}); }
+
+// `failed`: the notice when it could not be stored.
+void save(Plater &plater, const Recut::Recipe &recipe, const std::string &failed)
 {
-    const bool stored = Recut::save_recipe(plater.model(), recipe).ok;
-    if (!stored)
-        notify(plater, _u8L("The record of cuts and splits could not be stored in the project.") + then, true);
-    return stored;
+    if (!Recut::save_recipe(plater.model(), recipe).ok)
+        notify(plater, failed, true);
 }
-std::string changes_not_recorded() { return " " + _u8L("The project has no record of how its cut and split parts were just changed. Use Undo, then try again."); }
 
 // All changes of one reload are one undo step. It ends with `step`.
 void begin(Plater &plater, std::shared_ptr<void> &step)
@@ -378,27 +369,32 @@ void begin(Plater &plater, std::shared_ptr<void> &step)
         step = std::make_shared<Plater::TakeSnapshot>(&plater, "Reload from disk");
 }
 
-// Puts the plan into the project and brings the scene up to date. `stored`: whether the record is in the project, too.
-bool apply(Plater &plater, Recut::Recipe &recipe, const Recut::RefreshPlan &plan, const Recut::Options &options, std::shared_ptr<void> &step, bool &stored)
+// Puts the plan and its record into the project and brings the scene up to date. Returns why it was not done, or nothing.
+std::optional<Recut::Reason> apply(Plater &plater, Recut::Recipe &recipe, const Recut::RefreshPlan &plan, const Recut::Options &options, std::shared_ptr<void> &step)
 {
     Model &     model = plater.model();
     SceneUpdate scene(plater);
-    const Recut::ApplyResult result = Recut::apply_refresh(model, recipe, plan, options, [&] {
-        begin(plater, step);
-        scene.drop_connectors(plan);
+    Recut::SaveResult        saved;
+    const Recut::ApplyResult result = Recut::apply_refresh(model, recipe, plan, options, [&](const Recut::Recipe &next) {
+        // The undo step keeps the record as it was.
+        saved = Recut::save_recipe(model, next, [&] {
+            begin(plater, step);
+            scene.drop_connectors(plan);
+        });
+        return saved.ok;
     });
     if (!result.ok) {
-        BOOST_LOG_TRIVIAL(error) << "recut: refresh failed: " << (result.error ? Recut::to_string(*result.error) : "unknown");
-        return false;
+        const Recut::Reason why = saved.full ? Recut::Reason::RecordFull : result.error.value_or(Recut::Reason::PlanOutdated);
+        BOOST_LOG_TRIVIAL(error) << "recut: refresh failed: " << Recut::to_string(why);
+        return why;
     }
-    stored = save(plater, recipe, changes_not_recorded());
     std::set<ObjectID> changed;
     for (const auto &[object, volume] : result.changed)
         changed.insert(model.objects[object]->id());
     for (size_t object : result.extended)
         changed.insert(model.objects[object]->id());
     scene.finish(changed);
-    return true;
+    return {};
 }
 
 } // namespace
@@ -448,67 +444,111 @@ static void store_links(Plater &plater, const std::string &links)
     plater.set_plater_dirty(true);
 }
 
-// Finds the files behind `before` and stores what `record` adds to the recipe.
-template<class Record> static void record_step(Plater &plater, const char *what, const ModelObject &before, const std::vector<ModelVolume *> &pieces, Record record)
+static void tell_ids_lost(Plater &plater)
+{
+    Recut::Finding f;
+    f.reason = Recut::Reason::PartIdsLost;
+    notify(plater, Recut::describe(f, {}), true);
+}
+
+struct Made
+{
+    std::vector<const ModelVolume *> from;
+    std::vector<ModelVolume *>       pieces;
+};
+
+// Finds the files behind `before` and stores what `record` adds to the recipe for each of `made`. That is nothing when it
+// needs no record. Returns whether all is recorded.
+template<class Record> static bool record_step(Plater &plater, const char *what, ModelObject &before, const std::vector<Made> &made, Record record)
 {
     wxBusyCursor  wait;
     Model &       model = plater.model();
+    // So that "Reload from disk" asks for the file, or says it again, however this ends without a record.
+    TakeBack      names("the names of pieces without a record", [&] {
+        for (const Made &m : made)
+            Recut::keep_origin(m.from, m.pieces);
+    });
     Recut::Recipe recipe;
     if (Recut::load_recipe(model, recipe) == Recut::LoadStatus::Unreadable) {
         BOOST_LOG_TRIVIAL(warning) << "recut: the record of the project cannot be read, this " << what << " is not recorded";
         tell_not_recorded(plater, Recut::cannot_reload(Recut::has_newer_record(model) ?
                                                            _u8L("the cuts and splits in this project were recorded by a newer version of the app. Update the app before you cut or split parts here.") :
                                                            _u8L("the record of cuts and splits in this project cannot be read.")));
-        Recut::keep_origin(before, pieces); // so that "Reload from disk" can say it again
-        return;
+        return false;
     }
     ensure_id(recipe.journal);
+    std::vector<ModelVolume *> pieces;
+    for (const Made &m : made)
+        pieces.insert(pieces.end(), m.pieces.begin(), m.pieces.end());
+    if (Recut::follow_ids(model, before, pieces, recipe.journal))
+        tell_ids_lost(plater);
     const std::string                        project = project_file(plater);
     const std::map<std::string, std::string> known   = Recut::known_paths(path_memory(), project, recipe.journal);
     auto find_file = [&](const std::string &path) { return Recut::file_of_part(path, project, known); };
 
-    Recut::CutSources sources = Recut::sources_at_cut(before, find_file, known, mesh_settings());
+    Recut::CutSources sources = Recut::sources_at_cut(before, find_file, known, mesh_settings(), &recipe.journal, Recut::named_paths(path_memory(), recipe.journal));
     const size_t      first   = recipe.journal.ops.size();
-    const std::vector<Recut::RecordResult> results = record(recipe, sources.files);
-    for (const Recut::RecordResult &result : results)
-        for (Recut::Reason reason : result.reasons)
+    std::string       why; // the first one is told
+    bool              all   = true;
+    for (const Made &m : made) {
+        const std::optional<Recut::RecordResult> result = record(recipe, sources, m);
+        if (!result)
+            continue;
+        for (Recut::Reason reason : result->reasons)
             BOOST_LOG_TRIVIAL(info) << "recut: recording the " << what << ": " << Recut::to_string(reason);
-    if (const std::string why = Recut::not_recorded(before, results); !why.empty()) {
-        Recut::keep_origin(before, pieces);
-        tell_not_recorded(plater, why);
+        const std::string text = Recut::not_recorded(m.from, { *result });
+        if (text.empty())
+            continue;
+        all = false;
+        // "Split to Objects" splits a part first. When that was not recorded, the user has just read why.
+        if (why.empty() && !(before.id() == s_told && std::all_of(m.from.begin(), m.from.end(), [](const ModelVolume *v) { return Recut::lacks_file(*v); })))
+            why = text;
     }
-    if (recipe.journal.ops.size() == first)
-        return;
+    if (!why.empty())
+        tell_not_recorded(plater, why);
+    if (recipe.journal.ops.size() == first) {
+        if (all)
+            names.keep();
+        return all;
+    }
     for (size_t op = first; op < recipe.journal.ops.size(); ++op)
         for (const Recut::Input &input : recipe.journal.ops[op].inputs)
-            if (input.solid >= 0)
+            if (input.solid >= 0) {
                 if (const auto it = sources.paths.find(recipe.journal.solids[input.solid].file); it != sources.paths.end())
                     Recut::remember_path(path_memory(), recipe.journal, { input.solid }, it->second);
+                if (const auto named = sources.named.find(recipe.journal.solids[input.solid].file); named != sources.named.end())
+                    Recut::remember_named(path_memory(), recipe.journal, { input.solid }, named->second);
+            }
     const bool saved = Recut::save_recipe(model, recipe).ok;
     BOOST_LOG_TRIVIAL(info) << "recut: " << what << " recorded as " << first << ", saved: " << saved;
+    if (saved && all)
+        names.keep();
     if (!saved)
         tell_not_recorded(plater, _u8L("The cut or split is done, but its record could not be stored in the project. Undo the cut or split, then try again."));
+    return saved && all;
 }
 
 void record_cut(Plater &plater, size_t object, const ModelObjectPtrs &pieces)
 {
     recording(plater, "the record of a cut", [&] {
-        const Model &model = plater.model();
+        Model &model = plater.model();
         if (object >= model.objects.size())
             return;
         const ObjectID id = model.objects[object]->id();
+        ModelObject &before = *model.objects[object];
+        std::vector<ModelVolume *> volumes;
+        for (ModelObject *piece : pieces)
+            volumes.insert(volumes.end(), piece->volumes.begin(), piece->volumes.end());
         if (s_not_noted.valid() && s_not_noted == id) {
             s_not_noted = ObjectID();
+            Recut::keep_origin(before, volumes);
             return tell_failed(plater);
         }
         if (!s_note || id != s_note->object)
             return;
-        const ModelObject &before = *model.objects[object];
-        std::vector<ModelVolume *> volumes;
-        for (ModelObject *piece : pieces)
-            volumes.insert(volumes.end(), piece->volumes.begin(), piece->volumes.end());
-        record_step(plater, "cut", before, volumes, [&](Recut::Recipe &recipe, const Recut::SourceFiles &files) {
-            return std::vector<Recut::RecordResult> { Recut::record_cut(recipe, before, s_note->call, pieces, files, refresh_options()) };
+        const std::vector<Made> made { { { before.volumes.begin(), before.volumes.end() }, volumes } };
+        record_step(plater, "cut", before, made, [&](Recut::Recipe &recipe, const Recut::CutSources &files, const Made &) {
+            return std::make_optional(Recut::record_cut(recipe, before, s_note->call, pieces, files, refresh_options()));
         });
         s_note.reset();
     });
@@ -526,22 +566,24 @@ SplitRecorder::SplitRecorder(Plater &plater, const ModelVolume &volume) : m_plat
 
 SplitRecorder::~SplitRecorder()
 {
+    s_told        = ObjectID();
+    bool recorded = true;
     recording(m_plater, "the record of a split", [&] {
         if (m_index >= m_count || m_object->volumes.size() <= m_count)
             return; // it was not split
+        recorded = false;
         if (!m_before)
             return tell_failed(m_plater); // there is no copy
-        const ModelObject &before = *m_before->objects.front();
+        ModelObject &before = *m_before->objects.front();
         const auto                       first = m_object->volumes.begin() + long(m_index);
         const std::vector<ModelVolume *> pieces(first, first + long(m_object->volumes.size() - m_count + 1));
-        record_step(m_plater, "split", before, pieces, [&](Recut::Recipe &recipe, const Recut::SourceFiles &files) {
-            return std::vector<Recut::RecordResult> { Recut::record_split(recipe, *before.volumes[m_index], pieces, files, refresh_options()) };
+        recorded = record_step(m_plater, "split", before, { { { before.volumes[m_index] }, pieces } }, [&](Recut::Recipe &recipe, const Recut::CutSources &files, const Made &m) {
+            return std::make_optional(Recut::record_split(recipe, *m.from.front(), m.pieces, files, refresh_options()));
         });
     });
+    if (!recorded)
+        s_told = m_object->id();
 }
-
-// Known to the record, also when it was changed or cannot be told from another one.
-static bool is_piece(const Recut::Journal &journal, const ModelVolume &volume) { return !Recut::find_pieces(journal, { &volume }).volumes.empty(); }
 
 void record_split_objects(Plater &plater, const ModelObject &before, const ModelObjectPtrs &pieces)
 {
@@ -555,19 +597,18 @@ void record_split_objects(Plater &plater, const ModelObject &before, const Model
             volumes.push_back(object->volumes.empty() ? nullptr : object->volumes.front());
         if (parts.empty() || (parts.size() != 1 && parts.size() != volumes.size()) || std::count(volumes.begin(), volumes.end(), nullptr) != 0)
             return;
-        // A recorded piece keeps its guid, so there is nothing to add for it.
-        const Recut::Journal *journal = journal_of(plater.model());
-        if (journal && std::all_of(volumes.begin(), volumes.end(), [&](const ModelVolume *v) { return is_piece(*journal, *v); }))
-            return;
-        record_step(plater, "split", before, volumes, [&](Recut::Recipe &recipe, const Recut::SourceFiles &files) {
-            std::vector<Recut::RecordResult> out;
-            if (parts.size() == 1)
-                out.push_back(Recut::record_split(recipe, *parts.front(), volumes, files, refresh_options()));
-            else
-                for (size_t i = 0; i < parts.size(); ++i)
-                    if (!is_piece(recipe.journal, *volumes[i]))
-                        out.push_back(Recut::record_split(recipe, *parts[i], { volumes[i] }, files, refresh_options()));
-            return out;
+        std::vector<Made> made;
+        if (parts.size() == 1)
+            made.push_back({ parts, volumes });
+        else
+            for (size_t i = 0; i < parts.size(); ++i)
+                made.push_back({ { parts[i] }, { volumes[i] } });
+        // `before` is still in the project, which is about to delete it.
+        record_step(plater, "split", const_cast<ModelObject &>(before), made, [&](Recut::Recipe &recipe, const Recut::CutSources &files, const Made &m) -> std::optional<Recut::RecordResult> {
+            // A recorded piece keeps its guid, so there is nothing to add for it.
+            if (std::all_of(m.pieces.begin(), m.pieces.end(), [&](const ModelVolume *v) { return Recut::is_recorded(recipe.journal, *v); }))
+                return {};
+            return Recut::record_split(recipe, *m.from.front(), m.pieces, files, refresh_options());
         });
     });
 }
@@ -576,7 +617,7 @@ static bool has_own(const Model &model, const Selection &selection)
 {
     const Recut::Journal *journal = journal_of(model);
     for (const ModelVolume *volume : selected_volumes(model, selection))
-        if ((journal && Recut::may_be_piece(*journal, *volume)) || Recut::lacks_file(*volume))
+        if ((journal && Recut::may_be_piece(*journal, *volume) && Recut::is_recorded(*journal, *volume)) || Recut::lacks_file(*volume))
             return true;
     return false;
 }
@@ -644,15 +685,13 @@ static std::optional<Origin> find_origin(Plater &plater, Recut::Recipe &recipe, 
     return out;
 }
 
-// Tells the user when the record could not be stored, if not `quiet`. The ids of the parts stay then: one that no record knows does no harm.
-static void store_origin(Plater &plater, Recut::Recipe &recipe, const Origin &origin, std::shared_ptr<void> &step, bool quiet)
+// Tells the user when the record could not be stored. The ids of the parts stay then: one that no record knows does no harm.
+static void store_origin(Plater &plater, Recut::Recipe &recipe, const Origin &origin, std::shared_ptr<void> &step)
 {
     const auto &[old, path] = origin;
     ensure_id(recipe.journal);
-    begin(plater, step);
-    if (!Recut::save_recipe(plater.model(), recipe).ok) {
-        if (!quiet)
-            tell_not_recorded(plater, _u8L("How these parts were made could not be stored in the project. Choose \"Reload from disk\" again."));
+    if (!Recut::save_recipe(plater.model(), recipe, [&] { begin(plater, step); }).ok) {
+        tell_not_recorded(plater, _u8L("How these parts were made could not be stored in the project. Choose \"Reload from disk\" again."));
         return;
     }
     std::vector<int> solids;
@@ -664,7 +703,7 @@ static void store_origin(Plater &plater, Recut::Recipe &recipe, const Origin &or
     notify(plater, Recut::describe(old));
 }
 
-static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::PiecesFound &found, std::shared_ptr<void> &step, bool &stored);
+static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::PiecesFound &found, std::shared_ptr<void> &step);
 
 // `step`: from begin(), so there is something to undo.
 static void tell_stopped(Plater &plater, const std::shared_ptr<void> &step, const std::string &why)
@@ -717,25 +756,59 @@ static bool reload_pieces(Plater &plater, const Selection &selection, std::vecto
         if (origin && !step) // else the parts can be others, and an id that no record knows does no harm
             Recut::take_back(origin->old);
     });
-    bool stored = true;
-    if (!found.volumes.empty() && reload_recorded(plater, recipe, found, step, stored))
+    if (!found.volumes.empty() && reload_recorded(plater, recipe, found, step))
         return true;
     if (origin)
-        store_origin(plater, recipe, *origin, step, !stored); // the user knows by then, and has to use Undo first
+        store_origin(plater, recipe, *origin, step);
     ids.keep();
     return false;
 }
 
 // The pieces that the record knows. True when the user canceled, and then nothing was changed, or when it cannot be done.
-static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::PiecesFound &found, std::shared_ptr<void> &step, bool &stored)
+static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::PiecesFound &found, std::shared_ptr<void> &step)
 {
     Model &model = plater.model();
-    Recut::SourceFiles files;
-    Recut::UsedFiles   paths;
-    for (const auto &[name, solids] : found.solids) {
-        if (name.empty())
+    // An answer can give ids to parts. Who cancels a later question, or gets no undo step, has given none.
+    const Recut::NewIds new_ids(model);
+    TakeBack            ids("taking back the ids of parts", [&new_ids, &step] {
+        if (!step)
+            new_ids.take_back();
+    });
+    std::vector<Recut::RefreshEntry> files;
+    Recut::UsedFiles                 paths;
+    // Two recorded parts can have files of one name. When nothing tells whether it is one file, the user does.
+    std::vector<Recut::ReloadFile>   sources;
+    std::vector<std::set<int>>       same_file;       // what the user said Yes to
+    bool                             apart   = false; // a No that the record has to keep
+    for (;;) {
+        sources       = Recut::files_of_reload(model, recipe.journal, path_memory(), apart ? Recut::find_pieces(recipe.journal, found.volumes) : found, same_file);
+        const auto at = std::find_if(sources.begin(), sources.end(), [](const Recut::ReloadFile &s) { return !s.name.empty() && !s.unsure.empty(); });
+        if (at == sources.end())
+            break;
+        const Recut::ReloadFile &source = *at;
+        MessageDialog dialog(&plater, from_u8(Recut::same_file_question(model, recipe.journal, source)), _L("Reload parts"), wxYES_NO | wxNO_DEFAULT | wxICON_QUESTION);
+        const std::optional<bool> yes = yes_or_no(dialog);
+        if (!yes)
+            return true;
+        if (*yes) {
+            same_file.emplace_back(source.solids.begin(), source.solids.end());
+            same_file.back().insert(source.unsure.begin(), source.unsure.end());
+        } else {
+            std::map<int, std::string> known; // under the old name
+            for (const int solid : source.unsure)
+                known[solid] = Recut::remembered_path(path_memory(), recipe.journal, solid);
+            Recut::name_apart(recipe.journal, source.unsure);
+            for (const auto &[solid, path] : known)
+                Recut::remember_path(path_memory(), recipe.journal, { solid }, path);
+            apart = true;
+        }
+    }
+    for (const Recut::ReloadFile &source : sources) {
+        const std::string &     name   = source.key;
+        const std::vector<int> &solids = source.solids;
+        if (source.name.empty())
             continue;
-        const Recut::SourcePath found_file = find_source(plater, recipe.journal, name, solids, found.parts.at(name));
+        const Recut::SourcePath found_file = find_source(plater, recipe.journal, source.name, solids, source.parts);
         const std::string &     path       = found_file.path;
         if (path.empty())
             return true;
@@ -745,7 +818,7 @@ static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::
             show_error(&plater, _L("Reload from:") + " " + from_u8(path) + "\n\n" + _L("The file cannot be read."));
             return true;
         }
-        files[name] = std::move(*mesh);
+        files.push_back({ std::move(*mesh), { solids.begin(), solids.end() } });
         paths[name] = found_file;
     }
     if (files.empty()) {
@@ -756,29 +829,40 @@ static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::
     // The user may have picked the files just now, and is asked only once. Not when the reload is given up: it may have
     // been the wrong file.
     auto remember = [&] {
-        for (const auto &[name, solids] : found.solids)
-            if (const auto it = paths.find(name); it != paths.end())
-                Recut::remember_path(path_memory(), recipe.journal, solids, it->second.path);
+        for (const Recut::ReloadFile &source : sources)
+            if (const auto it = paths.find(source.key); it != paths.end())
+                Recut::remember_path(path_memory(), recipe.journal, source.solids, it->second.path);
     };
     Recut::Options options = refresh_options();
     auto           plan_with = [&](const Recut::Options &with) { wxBusyCursor wait; return Recut::plan_refresh(model, recipe, files, with); };
     const wxString cannot    = _L("The parts cannot be reloaded:");
     Recut::RefreshPlan plan;
     // An answer leads to another plan, and that can bring up the next question.
+    Recut::AskedOnce shapes;
     for (bool asked = false, ready = false; !ready;) {
         plan                           = plan_with(options);
         const Recut::Question question = Recut::question(plan, recipe, paths);
         switch (question.ask) {
         case Recut::Ask::Nothing: return false;
         case Recut::Ask::Unchanged: {
-            if (recipe.journal.id.empty()) { // recorded by a very old build
+            if (recipe.journal.id.empty() || apart) { // recorded by a very old build, or with an answer
                 ensure_id(recipe.journal);
-                save(plater, recipe, ""); // other selected parts may still be reloaded
+                // The undo step begins when nothing can fail any more. Other selected parts may still be reloaded.
+                const Recut::SaveResult saved = Recut::save_recipe(model, recipe, [&] {
+                    if (apart)
+                        begin(plater, step);
+                });
+                if (saved.ok)
+                    ids.keep(); // the record can have them
+                else
+                    notify(plater, (saved.full ? record_is_full() : not_stored()) + (apart ? " " + _u8L("You will be asked again.") : ""), true);
             }
             remember();
             std::string text = _u8L("The parts are up to date, the file did not change.");
             for (const auto &[name, file] : paths)
                 text += "\n" + file.path;
+            if (!question.text.empty())
+                text += "\n" + question.text;
             notify(plater, text);
             return false;
         }
@@ -799,6 +883,33 @@ static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::
             options = Recut::overridden(options, plan, Recut::Level::Ask);
             asked   = true;
             break;
+        case Recut::Ask::Shape: {
+            std::vector<ObjectID> about;
+            for (const Recut::ShapeOnly &s : plan.by_shape)
+                about.push_back(s.volume_id);
+            if (!shapes.is_new({}, Recut::to_string(Recut::Reason::FoundByShape), about)) {
+                show_error(&plater, _L("The parts could not be reloaded."));
+                return true;
+            }
+            const std::string text = (question.text.empty() ? "" : question.text + "\n") + question.question + "\n\n" + _u8L("No:") + " " + _u8L(plan.by_shape.size() == 1 ? "It stays as it is." : "They stay as they are.");
+            MessageDialog     dialog(&plater, from_u8(text), _L("Reload parts"), wxYES_NO | wxNO_DEFAULT | wxICON_QUESTION);
+            if (!is_yes(dialog)) {
+                notify(plater, Recut::shape_left(plan, recipe, false) + " " + _u8L("No part was reloaded."));
+                return true;
+            }
+            Recut::confirm_shapes(model, recipe.journal, plan);
+            break;
+        }
+        case Recut::Ask::Arrange: {
+            MessageDialog dialog(&plater, from_u8(question.text) + "\n\n" + from_u8(question.question), _L("Reload parts"), wxYES_NO | wxNO_DEFAULT | wxICON_QUESTION);
+            if (!is_yes(dialog)) {
+                notify(plater, Recut::left_where_it_is(plan, recipe));
+                return true;
+            }
+            options = Recut::overridden(options, plan, Recut::Level::Ask);
+            asked   = true;
+            break;
+        }
         case Recut::Ask::Override:
             if (!ask(plater, _L("The parts should not be reloaded:"), question.text, _L("Reload them anyway?")))
                 return true;
@@ -835,20 +946,21 @@ static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::
     const std::string done = Recut::report(plan, recipe, paths);
     wxBusyCursor      wait;
     ensure_id(recipe.journal);
-    if (!apply(plater, recipe, plan, options, step, stored)) {
-        show_error(&plater, _L("The parts could not be reloaded."));
+    if (const auto why = apply(plater, recipe, plan, options, step)) {
+        const wxString text = _L("The parts could not be reloaded.");
+        show_error(&plater, *why == Recut::Reason::RecordNotStored || *why == Recut::Reason::RecordFull ? text + "\n\n" + from_u8(Recut::describe(Recut::Finding { *why }, plan)) : text);
         return true;
     }
     remember();
     // Such a path was in a question before, or was accepted earlier, else it would not get here.
-    for (const auto &[name, solids] : found.solids)
-        if (const auto it = paths.find(name); it != paths.end() && !it->second.beside)
-            Recut::accept_path(path_memory(), recipe.journal, solids, it->second.path);
+    for (const Recut::ReloadFile &source : sources)
+        if (const auto it = paths.find(source.key); it != paths.end() && !it->second.beside)
+            Recut::accept_path(path_memory(), recipe.journal, source.solids, it->second.path);
     notify(plater, done);
     return false;
 }
 
-PartsReplaced::PartsReplaced(Plater &plater) : m_plater(plater)
+PartsReplaced::PartsReplaced(Plater &plater, bool same) : m_plater(plater), m_same(same)
 {
     guarded("the list of parts before a replacement", [&] {
         m_parts.emplace(plater.model());
@@ -869,6 +981,8 @@ PartsReplaced::~PartsReplaced()
     guarded("the look for replaced parts", [&] { replaced = !m_parts || m_parts->replaced(model); });
     if (!replaced)
         return;
+    if (m_same && m_linked)
+        guarded("the ids of parts that were read again", [&] { m_linked->hand_on_ids(model); });
     bool known = false, kept = true;
     guarded("the look at the links of replaced parts", [&] {
         std::string links, error;
@@ -902,7 +1016,7 @@ static std::string file_of_reload(const ModelVolume &volume)
     return object.has_parent_path() && fs::exists(beside, ec) ? beside.string() : std::string();
 }
 
-Reload::Reload(Plater &plater, const Selection &selection) : m_model(plater.model()), m_replaced(plater)
+Reload::Reload(Plater &plater, const Selection &selection) : m_model(plater.model()), m_replaced(plater, true)
 {
     // The normal reload must not go on then: it would put a whole file in the place of a piece.
     if (guarded("reload from disk", [&] { start(plater, selection); }, [&](const std::string &why) { tell_stopped(plater, m_step, why); }))
@@ -997,6 +1111,12 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
         }
         return results;
     };
+    const auto canceled = [&] {
+        all_failed("The update was canceled. No part was changed.");
+        for (LinkResult &r : results)
+            r.status = LinkStatus::Declined;
+        return results;
+    };
     bool begun = false; // there is something to undo
     try {
         close_tools(plater);
@@ -1007,17 +1127,16 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
             return all_failed(Recut::has_newer_record(model) ?
                                   "The cuts and splits in this project were recorded by a newer version of the app. No part was updated. Update the app, then try again." :
                                   "The record of cuts and splits in this project cannot be read. No part was updated.");
+        ensure_id(recipe.journal); // it is stored with the first change
         std::string                  before, unreadable;
         if (!Recut::read_links(model, before, unreadable))
             return all_failed(unreadable + " No part was updated.");
         std::string                  links  = before;
+        const Recut::NewIds          new_ids(model); // before the first answer
         // Splits of another program. They are only kept when their part is updated.
         const Recut::Recipe              known  = recipe;
         const std::vector<ModelVolume *> marked = Recut::record_link_splits(model, recipe, links, updates, model.get_auxiliary_file_temp_path(), refresh_options());
-        TakeBack                         ids("taking back the ids of split parts", [&marked] {
-            for (ModelVolume *volume : marked)
-                volume->set_part_guid("");
-        });
+        TakeBack                         ids("taking back the ids of parts", [&new_ids] { new_ids.take_back(); }); // of split ones, and those of answers
         auto                         plan   = [&] {
             return Recut::plan_links(model, recipe, links, updates, answers, [](const std::string &path) { return Recut::read_source(path, mesh_settings()); }, model.get_auxiliary_file_temp_path(), refresh_options());
         };
@@ -1025,20 +1144,82 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
         // The user wants the update, but nobody can say yet how an old cut was made, or whether a new body is the old
         // part. The answer about the cut stays in the project. Who gives none leaves that part as it is, and the others
         // are updated.
-        bool                  chosen = false;
+        bool                  chosen = false, answered = false; // the second one: a Yes or No about parts that only have the shape
         std::set<std::string> left;
-        while (answers.unsure == WhenUnsure::Apply) {
-            const auto open = std::find_if(plans.begin(), plans.end(), [&left](const Recut::LinkPlan &p) {
-                return p.result.status == LinkStatus::Declined && (p.result.code == Recut::CutReadingUndecided || p.result.code == Recut::BodyUndecided) && left.count(p.update.link) == 0;
+        std::map<std::string, Recut::RefreshPlan> refused;      // by link: what the No was about
+        std::multimap<std::string, std::string>   not_linked;   // the same for parts that only have the name: what to say
+        const char *const     by_shape = Recut::to_string(Recut::Reason::FoundByShape);
+        Recut::AskedOnce      asked;
+        for (;;) {
+            const auto open = std::find_if(plans.begin(), plans.end(), [&](const Recut::LinkPlan &p) {
+                return p.result.status == LinkStatus::Declined && left.count(p.update.link) == 0 &&
+                       (p.result.code == by_shape || p.result.code == Recut::SameName || p.result.code == Recut::SameNameOtherShape ? answers.unsure != WhenUnsure::Skip : answers.unsure == WhenUnsure::Apply && (p.result.code == Recut::CutReadingUndecided || p.result.code == Recut::BodyUndecided));
             });
             if (open == plans.end())
                 break;
+            std::vector<ObjectID> about = open->by_name.volumes;
+            if (open->result.code == by_shape)
+                for (const Recut::ShapeOnly &s : open->refresh.by_shape)
+                    about.push_back(s.volume_id);
+            if (!asked.is_new(open->update.link, open->result.code, about)) {
+                left.insert(open->update.link);
+                notify(plater, _u8L("Your answer was not stored. You will be asked again."), true);
+                continue;
+            }
+            if (open->result.code == Recut::SameName || open->result.code == Recut::SameNameOtherShape) {
+                const std::string     link  = open->update.link;
+                const Recut::NameOnly parts = open->by_name;
+                wait.reset();
+                MessageDialog dialog(&plater, from_u8(Recut::name_question(parts) + "\n\n" + _u8L("No:") + " " + Recut::name_no(parts)), _L("Update linked parts"), wxYES_NO | wxNO_DEFAULT | wxICON_QUESTION);
+                const std::optional<bool> yes = yes_or_no(dialog);
+                wait.emplace();
+                if (!yes) // nothing is stored yet, and what is changed here are copies
+                    return canceled();
+                if (bool full = false; !Recut::answer_name(model, links, link, parts, *yes, recipe.journal, &full)) {
+                    left.insert(link);
+                    notify(plater, (full ? record_is_full() + " " : std::string()) + _u8L("Your answer was not stored. You will be asked again."), true);
+                    continue;
+                }
+                if (!*yes)
+                    not_linked.emplace(link, Recut::name_left(parts));
+                chosen |= Recut::to_json(recipe.journal) != Recut::to_json(known.journal); // the record has a No, too
+                answered = true;
+                plans    = plan();
+                continue;
+            }
+            if (open->result.code == by_shape) {
+                const std::string        link = open->update.link;
+                const Recut::RefreshPlan look = open->refresh;
+                const bool others = std::any_of(look.pieces.begin(), look.pieces.end(), [&look](const Recut::PiecePlan &p) {
+                    return std::none_of(look.by_shape.begin(), look.by_shape.end(), [&p](const Recut::ShapeOnly &s) { return s.volume_id == p.volume_id; });
+                });
+                wait.reset();
+                MessageDialog dialog(&plater, from_u8(Recut::shape_question(look, recipe) + "\n\n" + _u8L("No:") + " " + Recut::shape_no(look, recipe, others)), _L("Update linked parts"), wxYES_NO | wxNO_DEFAULT | wxICON_QUESTION);
+                const std::optional<bool> yes = yes_or_no(dialog);
+                wait.emplace();
+                if (!yes) // nothing is stored yet, and what is changed here are copies
+                    return canceled();
+                if (*yes)
+                    Recut::confirm_shapes(model, recipe.journal, look);
+                else if (bool full = false; Recut::leave_by_shape(model, recipe.journal, links, link, look, model.get_auxiliary_file_temp_path(), &full))
+                    refused.emplace(link, look);
+                else {
+                    left.insert(link);
+                    notify(plater, (full ? record_is_full() + " " : std::string()) + _u8L("Your answer was not stored. You will be asked again."), true);
+                    continue;
+                }
+                chosen = answered = true;
+                plans  = plan();
+                continue;
+            }
             if (open->result.code == Recut::BodyUndecided) {
                 const std::string link = open->update.link;
                 wait.reset();
-                const bool same = ask(plater, _L("One part is gone from the file and another one is new:"), Recut::question(open->refresh, recipe, {}).text, _L("Is it the same part?"));
+                const std::optional<bool> same = answer_of(plater, _L("One part is gone from the file and another one is new:"), Recut::question(open->refresh, recipe, {}).text, _L("Is it the same part?"));
                 wait.emplace();
-                if (same) {
+                if (!same)
+                    return canceled();
+                if (*same) {
                     for (LinkUpdate &update : updates)
                         update.body_is_same |= update.link == link;
                     plans = plan();
@@ -1050,6 +1231,8 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
             wait.reset();
             const std::optional<size_t> reading = choice.readings.empty() ? std::nullopt : ask_reading(plater, choice);
             wait.emplace();
+            if (!reading && !choice.readings.empty())
+                return canceled();
             if (reading && Recut::use_reading(recipe, open->refresh, *reading)) {
                 chosen = true;
                 plans  = plan();
@@ -1057,63 +1240,95 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
                 left.insert(open->update.link);
         }
 
-        // Without a new mesh there is nothing to undo, at most a newer revision to note down.
+        // Without a new mesh there is nothing to undo, at most a newer revision to note down. The undo step begins with the
+        // first change, as each update can still be refused.
         std::optional<Plater::TakeSnapshot> snapshot;
         std::optional<SceneUpdate>          scene; // after the snapshot: after an exception it ends first
-        std::vector<std::pair<std::string, std::string>> paths; // source and file, of updated cuts
-        bool                                             pieces = false; // a cut or split part was updated
-        bool                                             stored = true;  // the record, if there is something new in it
-        if (Recut::changes_model(plans)) {
+        struct Path
+        {
+            std::string      link, file;
+            std::vector<int> solids;
+        };
+        std::vector<Path> paths; // of cuts. Made now, as nothing may fail once the undo step has begun.
+        for (const Recut::LinkPlan &plan : plans)
+            if (plan.has_refresh)
+                for (const Recut::RefreshEntry &entry : plan.entries)
+                    paths.push_back({ plan.update.link, plan.update.file, { entry.solids.begin(), entry.solids.end() } });
+        if (Recut::changes_model(plans))
             scene.emplace(plater);
-            snapshot.emplace(&plater, "Update linked parts");
-            begun = true;
-        }
         const bool stores = chosen || Recut::stores_recipe(plans, known.journal, recipe.journal);
         if (!stores) {
             recipe = known;
             for (ModelVolume *volume : marked)
                 volume->set_part_guid("");
         }
-        if (!stores || begun)
-            ids.keep(); // from here on the parts can be others, and an id that no record knows does no harm
+        if (!stores && !answered) // an answer can be in the links alone
+            ids.keep(); // nothing is left to take back
         std::set<ObjectID> changed;
         const auto         kept = Recut::project_state(model);
         TakeBack           meshes("putting back the meshes of the links", [&model, &kept] {
             if (!Recut::restore_kept_meshes(model, kept.get()))
                 BOOST_LOG_TRIVIAL(error) << "onslicer: not all meshes of the links could be put back";
         });
-        if (begun)
-            meshes.keep(); // the changed parts were made from the new ones, and Undo takes back both
-        results = Recut::apply_links(model, recipe, links, std::move(plans), changed, model.get_auxiliary_file_temp_path(), [&](const Recut::LinkPlan &plan) {
-            if (!plan.has_refresh)
-                return;
-            pieces = true;
-            scene->drop_connectors(plan.refresh);
-            for (const auto &[source, mesh] : plan.files)
-                paths.emplace_back(source, plan.update.file);
-        });
-        if (stores) {
-            ensure_id(recipe.journal);
-            stored = save(plater, recipe, pieces ? changes_not_recorded() : begun ? "" : " " + _u8L("No part was changed."));
+        const auto begins = [&] {
+            snapshot.emplace(&plater, "Update linked parts");
+            begun = true;
+            ids.keep();    // from here on the parts can be others, and an id that no record knows does no harm
+            meshes.keep(); // the changed parts are made from the new ones, and Undo takes back both
+        };
+        const auto starts = [&](const Recut::LinkPlan &plan) {
+            if (!begun)
+                begins();
+            if (plan.has_refresh)
+                scene->drop_connectors(plan.refresh);
+        };
+        if (answered) {
+            // An answer is stored also when no part changes, and Undo takes it back.
+            Recut::AnswersApplied done = Recut::apply_answered(model, recipe, links, known, before, new_ids, std::move(plans), changed, model.get_auxiliary_file_temp_path(), begins, starts);
+            results                    = std::move(done.results);
+            if (done.refused) {
+                notify(plater, (done.stored.links ? _u8L("The links of the parts could not be stored in the project.") : done.stored.full ? record_is_full() : not_stored()) + " " + _u8L("No part was changed.") + " " + _u8L("You will be asked again."), true);
+                if (scene)
+                    scene->finish(changed);
+                return results;
+            }
+            if (begun)
+                plater.set_plater_dirty(true);
+        } else
+            results = Recut::apply_links(model, recipe, links, std::move(plans), changed, model.get_auxiliary_file_temp_path(), starts);
+        // The record can have taken over the ids of parts when a link was noted.
+        if (stores || Recut::to_json(recipe.journal) != Recut::to_json(known.journal)) {
+            // For what belongs to no changed part. The record of those that changed is stored already.
+            if (!Recut::is_stored(model, recipe.journal))
+                save(plater, recipe, (begun ? _u8L("Not all of the record of cuts and splits could be stored in the project.") : not_stored() + " " + _u8L("No part was changed.")) + (answered ? " " + _u8L("You will be asked again.") : ""));
+            if (answered)
+                plater.set_plater_dirty(true);
             ids.keep();
-            for (const auto &[source, path] : paths)
-                for (int i = 0; i < int(recipe.journal.solids.size()); ++i)
-                    if (recipe.journal.solids[i].file == source)
-                        Recut::remember_path(path_memory(), recipe.journal, { i }, path);
+            for (const Path &path : paths) {
+                const auto is_done = [&path](const LinkResult &r) { return r.link == path.link && r.status == LinkStatus::Updated; };
+                if (std::any_of(results.begin(), results.end(), is_done))
+                    Recut::remember_path(path_memory(), recipe.journal, path.solids, path.file);
+            }
         }
-        if (links == before)
+        if (links == Recut::read_link_file(model).value_or(""))
             meshes.keep();
         else {
-            if (Recut::write_link_file(model, links))
+            if (Recut::write_link_file(model, links)) {
                 meshes.keep();
-            else
-                notify(plater, _u8L("The links of the parts could not be stored in the project.") +
-                                   // Without the record cut and split parts are refused then, until Undo.
-                                   (pieces && !stored ? "" : " " + _u8L("Update the parts again.")), true);
+                ids.keep(); // the links list them
+            } else
+                notify(plater, _u8L("The links of the parts could not be stored in the project.") + " " + _u8L("Update the parts again.") + (answered ? " " + _u8L("You will be asked again.") : ""), true);
             plater.set_plater_dirty(true);
         }
         if (scene)
             scene->finish(changed);
+        for (LinkResult &r : results)
+            if (r.status != LinkStatus::NeedsDecision && r.status != LinkStatus::Waiting)
+                for (auto [it, end] = not_linked.equal_range(r.link); it != end; ++it)
+                    r.warnings.push_back(it->second);
+        for (LinkResult &r : results)
+            if (const auto no = refused.find(r.link); no != refused.end() && r.status != LinkStatus::NeedsDecision && r.status != LinkStatus::Waiting)
+                r.warnings.push_back(Recut::shape_left(no->second, recipe, r.status == LinkStatus::Updated));
         for (const LinkResult &r : results)
             BOOST_LOG_TRIVIAL(info) << "onslicer: update of link " << r.link << ": status " << int(r.status) << ", " << r.parts << " parts, " << r.pieces << " pieces. " << r.message;
         return results;
@@ -1152,9 +1367,12 @@ bool set_link(Plater &plater, const std::string &entry, const std::vector<size_t
     try {
         Model &               model   = plater.model();
         const Recut::Journal *journal = journal_of(model);
-        if (!Recut::store_link(model, journal ? *journal : Recut::Journal(), entry, objects, error))
+        bool                  lost    = false;
+        if (!Recut::store_link(model, journal ? *journal : Recut::Journal(), entry, objects, error, &lost))
             return false;
         plater.set_plater_dirty(true);
+        if (lost)
+            tell_ids_lost(plater);
         return true;
     } catch (const std::exception &e) {
         error = e.what();

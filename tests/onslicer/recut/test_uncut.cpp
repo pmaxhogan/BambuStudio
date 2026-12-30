@@ -1,5 +1,5 @@
 // A part that was not cut: when does an update ask whether it moved, and by how much?
-#include "recut_utils.hpp"
+#include "equal_parts.hpp"
 
 #include <functional>
 #include <map>
@@ -30,7 +30,7 @@ CR::CutCall cut_at(const ModelObject &object, const Vec3d &point, const Vec3d &n
 
 // A base from `from` to `to` along x with nine towers on it, that went by `by`. In one body, as a CAD file has it.
 struct Towers { double side, thick, first, pitch, width, height; };
-constexpr Towers Large { 90., 6., 8., 30., 14., 25. }, Close { 40., 5., 2., 13., 10., 20. };
+constexpr Towers Large { 90., 6., 8., 30., 14., 25. }, Close { 40., 5., 2., 13., 10., 20. }, Narrow { 40., 6., 4., 13., 6., 10. };
 indexed_triangle_set towers(const Towers &t, double by, double from, double to, double more = 0.)
 {
     indexed_triangle_set out = box({ from, 0., 0. }, { to, t.side, t.thick + more });
@@ -265,13 +265,13 @@ TEST_CASE("A split part beside a cut one of its file goes the same way", "[recut
     indexed_triangle_set pair   = tile(70., 0.);
     its_merge(pair, tile(140., 0.));
     ModelObject *two = project.import("part", { pair });
-    two->volumes.front()->name = single->volumes.front()->name = "part#0";
-    project.files = { { "part#0", file(0.) } };
+    two->volumes.front()->name = single->volumes.front()->name = "part#0.stl";
+    project.files = { { "part#0.stl", file(0.) } };
     REQUIRE(project.split(two).size() == 2);
     REQUIRE(project.recorded.can_refresh);
     const auto shifts = [&](const CR::Options &options) {
         std::vector<double> out;
-        for (const CR::SolidPlan &s : CR::plan_refresh(project.model, project.recipe, { { "part#0", file(1.) } }, options).solids)
+        for (const CR::SolidPlan &s : CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", file(1.) } }, options).solids)
             out.push_back(s.follow.norm());
         return out;
     };
@@ -300,7 +300,7 @@ TEST_CASE("A split part is compared where it went and not where it was", "[recut
     REQUIRE(project.split(project.import("part", { old })).size() == 2);
     REQUIRE(project.recorded.can_refresh);
     const CR::Options     options;
-    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", now } }, options);
+    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", now } }, options);
     REQUIRE(plan.solids.size() == 1);
     REQUIRE(plan.solids[0].moved);
     CHECK((*plan.solids[0].moved - Vec3d(4., 0., 0.)).norm() < 0.03);
@@ -308,3 +308,37 @@ TEST_CASE("A split part is compared where it went and not where it was", "[recut
     CHECK(CR::source_fit(old, now, options.fit_distance) > there + 0.01);
     CHECK(plan.solids[0].fit == Approx(there).margin(1e-3));
 }
+
+// A linked part in one piece that went along x by `by` and got longer by `more` at the near end. Is there a question?
+static void moved_and_longer(const std::string &kind, double by, double more)
+{
+    const auto part = [&kind](double at, double from, double to) {
+        return kind == "narrow" ? towers(Narrow, at, from, to) : kind == "close" ? towers(Close, at, from, to) : kind == "large" ? towers(Large, at, from, to) : box({ from, 0., 0. }, { to, 20., 5. });
+    };
+    const double         size = kind == "large" ? 90. : kind == "box" ? 30. : 40.;
+    Parts                p({ "1" }, part(0., 0., size), part(0., 0., size));
+    const BoundingBoxf3  was = p.place('1');
+    const CR::LinkResult r   = p.update('1', part(by, by - more, by + size));
+    const BoundingBoxf3  is  = p.place('1');
+    INFO(kind << " " << by << " / " << more << ", status " << int(r.status) << " " << r.decision << " " << r.message << ", the near end from " << was.min.x() << " to " << is.min.x());
+    CHECK(r.status == LinkStatus::NeedsDecision);
+    CHECK(r.decision == "moved");
+    CHECK((is.min - was.min).norm() < 1e-3); // nothing is done before the answer
+}
+
+// Not yet: waits for the rule that tells a move from growth for parts in one piece, too.
+TEST_CASE("A linked part that moved and got longer at the near end is asked about", "[recut][links][moved][uncut][longer][!shouldfail]")
+{
+    const std::string kind = GENERATE(as<std::string>(), "narrow", "box");
+    const auto        size = GENERATE(std::pair(4., 2.2), std::pair(7., 3.8), std::pair(10., 5.4));
+    moved_and_longer(kind, size.first, size.second);
+}
+
+TEST_CASE("A linked part with much of its surface inside is asked about when it moved and got longer", "[recut][links][moved][uncut][longer]")
+{
+    const std::string kind = GENERATE(as<std::string>(), "close", "large");
+    const auto        size = GENERATE(std::pair(4., 2.2), std::pair(7., 3.8), std::pair(10., 5.4));
+    moved_and_longer(kind, size.first, size.second);
+}
+
+TEST_CASE("A linked part that only moved is asked about", "[recut][links][moved][uncut][longer]") { moved_and_longer(GENERATE(as<std::string>(), "narrow", "box", "close", "large"), 7., 0.); }

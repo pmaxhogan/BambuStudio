@@ -112,6 +112,7 @@ Other reasons still stop the update of a part that is named by guid:
 |---|---|---|
 | moved-in-file, cut-part-moved | 4 | it was moved inside its file, see `--when-moved` |
 | cut-inferred-ambiguous | 4 | an old cut can be read in several ways, see `--when-unsure` |
+| cut-found-by-shape | see `decision`, "unsure": only its shape says that the part is this piece, as in a project that lost the ids of its parts. Nobody has confirmed it, so neither "apply" nor "skip" changes anything from this file |
 | cut-body-replaced | 4 | (5) in a split, a body is gone and another one is new: is it the same part after a large change? See `--when-unsure`. Exit 3 in version 4 |
 | split-part | 3 | a body that the app split off, without a record of it, and no old mesh file shows which body it is (before 4: always) |
 | cut-body-added | 3 | only in version 3: the new file has a new body. From 4 on it is a warning, and the body is added |
@@ -493,11 +494,14 @@ The size, the turn and the mirroring that a copy got on the plate do not count. 
     said again for each connector of its cut. An object or a part with a longer name can be renamed in the app. The same limit
     holds for the `uuid` of a part, which `new_parts[].next_to` has for each new part next to it, and for the `id`, the
     `mesh_file` and the `src_entry` of a link. In the record of the cuts it holds for the names of mesh files and objects and
-    for the uuids of parts, and all cuts together can have 10000 connectors there. For a link or the record the message names
-    the link data or the record, not the entry. `update` looks at the names again in the loaded project, and for one that is too
+    for the uuids of parts, and all cuts together can have 10000 connectors there. (7) A record above these limits is one
+    that cannot be read: `update` is refused with `cut-record-unreadable`, and `inspect` says `readable` false. Only for the name
+    of an object it is an error as for the others. For a link or the record the message names the link data or the record, not the
+    entry. `update` looks at the names again in the loaded project, and for one that is too
     long only there, the message names no entry. `strip` and `create` do not read these two. `inspect` shows a project with a
-    longer name in a link, but with an empty `links[]` and the message in `link_data`. A call that would write a longer name,
-    with `--one-object` or for a new part, is refused in the same way, and nothing is written.
+    longer name in a link, but with an empty `links[]` and the message in `link_data`. A call that would write a longer name
+    with `--one-object` is refused in the same way, and nothing is written. (7) A new part from a split gets the beginning of a
+    long name.
   - Paint can split a triangle into 64 levels. This is looked at when paint is kept on a part or on a piece of a cut that
     changes; with `--set paint=drop` it gets its new mesh without it. Paint on parts that an update does not change is not looked
     at, and neither is the new paint.
@@ -521,6 +525,7 @@ The size, the turn and the mirroring that a copy got on the plate do not count. 
 | moved-in-file, cut-part-moved | see `decision` |
 | cut-reading-chosen | (3) somebody has said how the old cut is to be read, now or in an earlier update |
 | cut-large-change, cut-inferred-ambiguous | (2) see `decision`, "unsure" |
+| cut-older-place | (7) see `decision`, "unsure": the project does not say where the part was in its file, and the parts of its object are arranged as in an older version of the file. `from`: where the middle of the part was in the file then, in mm. `to`: where it is in the newest version loaded into this project; the new file of this update may move it again. "apply" moves the part, "skip" leaves it. Once for all copies of a part |
 | cut-body-replaced | (5) the part got a new body that may be another part: `size_before`, `size_after`, `likely`, and `answered`: true when a person has said so with `--same-part` |
 | split-by-number, split-by-place | (5) several bodies of the old file are equal; `matched_by` says what told which one the part is |
 | cut-skipped | (2) see `skipped` |

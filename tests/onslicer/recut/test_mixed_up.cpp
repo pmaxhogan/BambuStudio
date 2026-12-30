@@ -111,7 +111,7 @@ TEST_CASE("A move of one of two solids from one file name is asked about", "[rec
     REQUIRE(project.recipe.journal.solids.size() == 2);
     REQUIRE(project.recipe.journal.solids[0].file == project.recipe.journal.solids[1].file);
     auto moves = [&](const indexed_triangle_set &now) {
-        const CR::RefreshPlan   plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", now } });
+        const CR::RefreshPlan   plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", now } });
         std::map<int, double> out;
         for (const CR::Finding &f : plan.findings)
             if (f.reason == Reason::PartMoved)
@@ -140,13 +140,13 @@ TEST_CASE("Some bodies of a file that all moved are asked about", "[recut][moved
     const auto add = [&](double x) {
         ModelObject *object = project.import("part", { moved(first, { x, 0., 0. }), moved(second, { x, 0., 0. }) });
         for (ModelVolume *v : object->volumes)
-            v->name = "part#0";
-        project.files = { { "part#0", file(x) } };
+            v->name = v->source.input_file = "part#0.stl";
+        project.files = { { "part#0.stl", file(x) } };
         project.cut(object, cut_at(*object, { 50. + x, 40., 10. }, Vec3d::UnitX()), op);
         REQUIRE(project.recorded.can_refresh);
     };
     const auto moves = [&](const indexed_triangle_set &now) {
-        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", now } });
+        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", now } });
         UNSCOPED_INFO(reasons(plan));
         std::map<int, double> out;
         for (const CR::Finding &f : plan.findings)
@@ -179,13 +179,13 @@ TEST_CASE("A flat body that moved is asked about next to a body that is not in t
     const auto plate = box({ 0., 0., 0. }, { 200., 200., 2. }), clip = box({ -30., 0., 0. }, { -20., 20., 2. });
     Project    project;
     ModelObject *object = project.import("part", { plate });
-    object->volumes.front()->name = "part#0";
-    project.files = { { "part#0", all_of({ plate, clip }) } };
+    object->volumes.front()->name = "part#0.stl";
+    project.files = { { "part#0.stl", all_of({ plate, clip }) } };
     int op = -1;
     project.cut(object, cut_at(*object, { 100., 100., 1. }, Vec3d::UnitX()), op);
     REQUIRE(project.recorded.can_refresh);
     REQUIRE_FALSE(project.recipe.journal.solids[0].whole_file);
-    const auto plan_with = [&](const indexed_triangle_set &now) { return CR::plan_refresh(project.model, project.recipe, { { "part#0", now } }); };
+    const auto plan_with = [&](const indexed_triangle_set &now) { return CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", now } }); };
     const CR::RefreshPlan plan = plan_with(moved(all_of({ plate, clip }), { 5., 0., 0. }));
     INFO(reasons(plan));
     CHECK(plan.level == Level::Ask);
@@ -219,14 +219,14 @@ TEST_CASE("A part of a file that moved is asked about whatever else is in the fi
     Project      project;
     ModelObject *object = project.import("part", one.parts);
     for (ModelVolume *v : object->volumes)
-        v->name = "part#0";
-    project.files = { { "part#0", all_of(all) } };
+        v->name = "part#0.stl";
+    project.files = { { "part#0.stl", all_of(all) } };
     int op = -1;
     project.cut(object, cut_at(*object, one.at, Vec3d::UnitX()), op);
     REQUIRE(project.recorded.can_refresh);
     REQUIRE_FALSE(project.recipe.journal.solids[0].whole_file);
     const auto finding = [&](const indexed_triangle_set &now, const CR::Options &options = {}) -> std::optional<double> {
-        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", now } }, options);
+        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", now } }, options);
         UNSCOPED_INFO(reasons(plan));
         for (const CR::Finding &f : plan.findings)
             if (f.reason == Reason::PartMoved && f.solid == 0 && f.level == Level::Ask)
@@ -271,17 +271,17 @@ TEST_CASE("A file of several bodies that moved is never taken without a question
         INFO("case " << n << ", " << all.size() << " bodies, by " << by);
         Project      project;
         ModelObject *object = project.import("part", { part });
-        object->volumes.front()->name = "part#0";
-        project.files = { { "part#0", all_of(all) } };
+        object->volumes.front()->name = "part#0.stl";
+        project.files = { { "part#0.stl", all_of(all) } };
         int op = -1;
         project.cut(object, cut_at(*object, { x / 2. + 0.123, y / 2., z / 2. }, Vec3d::UnitX()), op);
         REQUIRE(project.recorded.can_refresh);
-        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", moved(all_of(all), { by, 0., 0. }) } });
+        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", moved(all_of(all), { by, 0., 0. }) } });
         INFO(reasons(plan));
         CHECK(plan.level >= Level::Ask);
         asked += plan.has(Reason::PartMoved);
         // Nothing moved.
-        CHECK(CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of(all) } }).level < Level::Ask);
+        CHECK(CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", all_of(all) } }).level < Level::Ask);
     }
     INFO("asked about the move " << asked);
     CHECK(asked >= 55);
@@ -293,13 +293,13 @@ TEST_CASE("One of several equal bodies did not move to the place of the next", "
     const auto row  = [&](double height) { return all_of({ post(0., height), post(50., height), post(100., height) }); };
     Project    project;
     ModelObject *object = project.import("part", { post(0., 40.) });
-    object->volumes.front()->name = "part#0";
-    project.files = { { "part#0", row(40.) } };
+    object->volumes.front()->name = "part#0.stl";
+    project.files = { { "part#0.stl", row(40.) } };
     int op = -1;
     project.cut(object, cut_at(*object, { 10., 10., 15. }, Vec3d::UnitZ()), op);
     REQUIRE(project.recorded.can_refresh);
     for (const double height : { 40., 46., 60. }) {
-        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", row(height) } });
+        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", row(height) } });
         INFO(height << " " << reasons(plan));
         CHECK_FALSE(plan.has(Reason::PartMoved));
     }
@@ -344,7 +344,7 @@ TEST_CASE("A flat part that got thicker on both sides is asked about and not tak
         int          op = -1;
         project.cut(object, cut_at(*object, { size.x() / 2., 0., 0. }, Vec3d::UnitX()), op);
         REQUIRE(project.recorded.can_refresh);
-        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", plate(1.) } });
+        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", plate(1.) } });
         INFO(reasons(plan));
         CHECK(plan.has(Reason::PartMoved));
         CHECK(plan.level == Level::Ask);
@@ -365,7 +365,7 @@ TEST_CASE("A plane that follows the part is exactly where it was in the part", "
     REQUIRE(project.recorded.can_refresh);
     CR::Options follow;
     follow.moved_part          = CR::MovedPart::FollowPart;
-    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", moved(part, { 0., 0., by }) } }, follow);
+    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", moved(part, { 0., 0., by }) } }, follow);
     INFO(reasons(plan));
     REQUIRE(plan.solids.size() == 1);
     REQUIRE(plan.solids[0].moved);
@@ -402,7 +402,7 @@ TEST_CASE("Two different bodies with the same middle and the same area stay apar
         for (ModelObject *o : project.split_to_objects(object))
             parts.push_back(o->volumes.front());
     }
-    std::string name = "part#0";
+    std::string name = "part#0.stl";
     if (!recorded) {
         forget(project);
         name = "part.stl";
@@ -631,7 +631,7 @@ TEST_CASE("A body of another shape is never taken without a question, however mu
         Project               project;
         const auto            parts = project.split(project.import("part", { all_of({ plate, post }) }));
         REQUIRE(parts.size() == 2);
-        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ plate, now }) } });
+        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", all_of({ plate, now }) } });
         INFO("share " << CR::box_overlap(CR::used_bounding_box(post), CR::used_bounding_box(now)) << " " << reasons(plan));
         CHECK_FALSE(bool(links.sure[0]));
         CHECK(plan.level == Level::Ask);
@@ -647,16 +647,16 @@ TEST_CASE("A part whose body was deleted earlier does not take a new one at its 
     Project    project;
     const std::vector<ModelVolume *> parts = project.split(project.import("part", { all_of({ plate, post }) }));
     REQUIRE(parts.size() == 2);
-    const CR::RefreshPlan gone = CR::plan_refresh(project.model, project.recipe, { { "part#0", plate } });
+    const CR::RefreshPlan gone = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", plate } });
     REQUIRE(gone.has(Reason::BodyGone));
     REQUIRE(CR::apply_refresh(project.model, project.recipe, gone).ok);
-    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ plate, other }) } });
+    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", all_of({ plate, other }) } });
     INFO(reasons(plan));
     for (const CR::PiecePlan &p : plan.pieces)
         CHECK((p.volume_id != parts[1]->id() || plan.level >= Level::Ask));
     // The old one still comes back, also in another size.
     for (const auto &back : { post, box({ -11., -11., 10. }, { 11., 11., 34. }) }) {
-        const CR::RefreshPlan again = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ plate, back }) } });
+        const CR::RefreshPlan again = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", all_of({ plate, back }) } });
         INFO(reasons(again));
         CHECK(std::any_of(again.pieces.begin(), again.pieces.end(), [&](const CR::PiecePlan &p) { return p.volume_id == parts[1]->id(); }));
     }
@@ -668,21 +668,21 @@ TEST_CASE("Of two parts whose bodies were deleted earlier, none takes a new body
     Project    project;
     const auto parts = project.split(project.import("part", { all_of({ plate, box({ 0., 0., 0. }, { 20., 20., 20. }), box({ 21., 0., 0. }, { 41., 20., 20. }) }) }));
     REQUIRE(parts.size() == 3);
-    const CR::RefreshPlan gone = CR::plan_refresh(project.model, project.recipe, { { "part#0", plate } });
+    const CR::RefreshPlan gone = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", plate } });
     REQUIRE(CR::apply_refresh(project.model, project.recipe, gone).ok);
-    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ plate, box({ 8., 1., 1. }, { 36., 19., 17. }) }) } });
+    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", all_of({ plate, box({ 8., 1., 1. }, { 36., 19., 17. }) }) } });
     INFO(reasons(plan));
     for (const CR::PiecePlan &p : plan.pieces)
         CHECK(p.volume_id == parts[0]->id());
     CHECK(plan.has(Reason::BodyAdded));
     // One that lies on both by half.
-    const CR::RefreshPlan bar = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ plate, box({ 0., 0., 0. }, { 41., 20., 20. }) }) } });
+    const CR::RefreshPlan bar = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", all_of({ plate, box({ 0., 0., 0. }, { 41., 20., 20. }) }) } });
     INFO(reasons(bar));
     for (const CR::PiecePlan &p : bar.pieces)
         CHECK(p.volume_id == parts[0]->id());
     CHECK(bar.has(Reason::BodyAdded));
     // Both come back as they were.
-    const CR::RefreshPlan back = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ plate, box({ 0., 0., 0. }, { 20., 20., 20. }), box({ 21., 0., 0. }, { 41., 20., 20. }) }) } });
+    const CR::RefreshPlan back = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", all_of({ plate, box({ 0., 0., 0. }, { 20., 20., 20. }), box({ 21., 0., 0. }, { 41., 20., 20. }) }) } });
     INFO(reasons(back));
     for (size_t i : { 1, 2 })
         CHECK(std::any_of(back.pieces.begin(), back.pieces.end(), [&](const CR::PiecePlan &p) { return p.volume_id == parts[i]->id(); }));
@@ -696,38 +696,38 @@ TEST_CASE("A cavity does not tell which body a part has", "[recut][split][overla
     Project    project;
     const auto parts = project.split(project.import("part", { all_of({ plate, post }) }));
     REQUIRE(parts.size() == 2);
-    const CR::RefreshPlan with = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ plate, post - pocket(0.) }) } });
+    const CR::RefreshPlan with = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", all_of({ plate, post - pocket(0.) }) } });
     INFO(reasons(with));
     REQUIRE(CR::apply_refresh(project.model, project.recipe, with).ok);
     REQUIRE(CR::mesh_volume(parts[1]->mesh().its) == Approx(8000. - 512.));
 
     SECTION("another body with a pocket at the same place")
     {
-        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ plate, other - pocket(1.) }) } });
+        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", all_of({ plate, other - pocket(1.) }) } });
         INFO(reasons(plan));
         CHECK(plan.level == Level::Ask);
         CHECK(plan.has(Reason::BodyReplaced));
         // It comes with its pocket when the user says that it is the same part.
         CR::Options yes;
         yes.levels[Reason::BodyReplaced] = Level::Warn;
-        REQUIRE(CR::apply_refresh(project.model, project.recipe, CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ plate, other - pocket(1.) }) } }, yes)).ok);
+        REQUIRE(CR::apply_refresh(project.model, project.recipe, CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", all_of({ plate, other - pocket(1.) }) } }, yes)).ok);
         CHECK(CR::mesh_volume(parts[1]->mesh().its) == Approx(CR::mesh_volume(other) - 512.));
-        CHECK(CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ plate, other - pocket(1.) }) } }).level == Level::Silent);
+        CHECK(CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", all_of({ plate, other - pocket(1.) }) } }).level == Level::Silent);
     }
     SECTION("a new body has its pocket")
     {
         const auto            far_off = moved(other - pocket(1.), Vec3d(60., 0., 0.));
-        const CR::RefreshPlan plan    = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ plate, post - pocket(0.), far_off }) } });
+        const CR::RefreshPlan plan    = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", all_of({ plate, post - pocket(0.), far_off }) } });
         INFO(reasons(plan));
         REQUIRE(plan.new_bodies.size() == 1);
         CHECK(CR::mesh_volume(plan.new_bodies[0].mesh) == Approx(CR::mesh_volume(other) - 512.));
         REQUIRE(CR::apply_refresh(project.model, project.recipe, plan).ok);
-        CHECK(CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ plate, post - pocket(0.), far_off }) } }).level == Level::Silent);
-        CHECK(CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ plate, post - pocket(0.), far_off }) } }).pieces.empty());
+        CHECK(CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", all_of({ plate, post - pocket(0.), far_off }) } }).level == Level::Silent);
+        CHECK(CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", all_of({ plate, post - pocket(0.), far_off }) } }).pieces.empty());
     }
     SECTION("a much larger body around the same pocket")
     {
-        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ plate, box({ -30., -30., 10. }, { 30., 30., 30. }) - pocket(0.) }) } });
+        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", all_of({ plate, box({ -30., -30., 10. }, { 30., 30., 30. }) - pocket(0.) }) } });
         INFO(reasons(plan));
         CHECK(plan.level >= Level::Ask);
         for (const CR::PiecePlan &p : plan.pieces)
@@ -735,12 +735,12 @@ TEST_CASE("A cavity does not tell which body a part has", "[recut][split][overla
     }
     SECTION("the same after the body was gone")
     {
-        REQUIRE(CR::apply_refresh(project.model, project.recipe, CR::plan_refresh(project.model, project.recipe, { { "part#0", plate } })).ok);
-        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ plate, other - pocket(1.) }) } });
+        REQUIRE(CR::apply_refresh(project.model, project.recipe, CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", plate } })).ok);
+        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", all_of({ plate, other - pocket(1.) }) } });
         INFO(reasons(plan));
         for (const CR::PiecePlan &p : plan.pieces)
             CHECK(p.volume_id != parts[1]->id());
-        const CR::RefreshPlan back = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ plate, post - pocket(0.) }) } });
+        const CR::RefreshPlan back = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", all_of({ plate, post - pocket(0.) }) } });
         INFO(reasons(back));
         REQUIRE(std::any_of(back.pieces.begin(), back.pieces.end(), [&](const CR::PiecePlan &p) { return p.volume_id == parts[1]->id() && std::abs(CR::mesh_volume(p.mesh) - (8000. - 512.)) < 1.; }));
     }
@@ -759,7 +759,7 @@ TEST_CASE("A part whose body was deleted does not take the body of its neighbour
     ModelObject *                    object = project.import("part", { all_of({ plate, sleeve, pin }) });
     const std::vector<ModelVolume *> parts  = project.split(object);
     REQUIRE(parts.size() == 3);
-    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ plate, thick }) } });
+    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", all_of({ plate, thick }) } });
     INFO(reasons(plan));
     for (const CR::PiecePlan &p : plan.pieces)
         if (p.volume_id == parts[1]->id())
@@ -768,13 +768,13 @@ TEST_CASE("A part whose body was deleted does not take the body of its neighbour
     // Something else in the place of the sleeve, or of both: nobody can know, so it is a question.
     const auto wedge = box({ -9., -3., 10. }, { 4., 12., 24. }) + box({ -9., -3., 10. }, { 12., 2., 14. });
     for (const auto &now : { all_of({ plate, wedge, pin }), all_of({ plate, wedge }) }) {
-        const CR::RefreshPlan other = CR::plan_refresh(project.model, project.recipe, { { "part#0", now } });
+        const CR::RefreshPlan other = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", now } });
         INFO(reasons(other));
         CHECK(other.level == Level::Ask);
         CHECK(other.has(Reason::BodyReplaced));
         CR::Options both;
         both.pair_bodies = false;
-        const CR::RefreshPlan kept = CR::plan_refresh(project.model, project.recipe, { { "part#0", now } }, both);
+        const CR::RefreshPlan kept = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", now } }, both);
         for (const CR::PiecePlan &p : kept.pieces)
             CHECK(p.volume_id != parts[1]->id());
     }
@@ -818,7 +818,7 @@ TEST_CASE("A flat part that took the place of a deleted one is still itself", "[
     const auto base  = box({ 0., 0., -10. }, { 120., 80., -5. });
     const auto parts = project.split(project.import("part", { all_of({ base, flat_frame(0.), flat_angle(70.) }) }));
     REQUIRE(parts.size() == 3);
-    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ base, flat_angle(0.) }) } });
+    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", all_of({ base, flat_angle(0.) }) } });
     INFO(reasons(plan));
     CHECK(plan.has(Reason::BodyGone));
     CHECK(plan.has(Reason::BodyMoved));
@@ -860,7 +860,7 @@ TEST_CASE("An inlay that became one with its plate is refused", "[recut][split][
     const auto plate = box({ 0., 0., 0. }, { 100., 100., 3. }), inlay = box({ 30., 30., 0. }, { 70., 70., 3. });
     const auto parts = project.split(project.import("part", { all_of({ plate - box({ 30., 30., -1. }, { 70., 70., 4. }), inlay }) }));
     REQUIRE(parts.size() == 2);
-    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", plate } });
+    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", plate } });
     INFO(reasons(plan));
     CHECK(plan.level == Level::Refuse);
     CHECK(plan.has(Reason::BodiesMerged));
@@ -890,14 +890,14 @@ TEST_CASE("Another flat part in the place of a deleted one is a question", "[rec
     Project    project;
     const auto parts = project.split(project.import("part", { all_of({ base, flat_frame(0.) }) }));
     REQUIRE(parts.size() == 2);
-    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ base, other }) } });
+    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", all_of({ base, other }) } });
     INFO(reasons(plan));
     CHECK(plan.level == Level::Ask);
     CHECK(plan.has(Reason::BodyReplaced));
     // An edit leaves some of the outline: another hole, a longer end, a corner that is cut off.
     for (const auto &now : { box({ 0., 0., 0. }, { 60., 60., 3. }) - box({ 20., 10., -1. }, { 50., 50., 4. }), box({ 0., 0., 0. }, { 75., 60., 3. }) - box({ 15., 15., -1. }, { 45., 45., 4. }),
                              flat_frame(0.) - box({ 50., 50., -1. }, { 61., 61., 4. }) }) {
-        const CR::RefreshPlan edit = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ base, now }) } });
+        const CR::RefreshPlan edit = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", all_of({ base, now }) } });
         INFO(reasons(edit));
         CHECK(edit.level < Level::Ask);
         CHECK(edit.pieces.size() == 2);
@@ -937,7 +937,7 @@ TEST_CASE("A body in another size is a question when a body of another shape is 
     Project    project;
     const auto parts = project.split(project.import("part", { all_of({ plate, block }) }));
     REQUIRE(parts.size() == 2);
-    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ plate, housing, battery }) } });
+    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", all_of({ plate, housing, battery }) } });
     INFO(reasons(plan));
     CHECK(plan.level == Level::Ask);
     CHECK(plan.has(Reason::BodyReplaced));
@@ -1069,7 +1069,7 @@ TEST_CASE("A record that gets its id after the plan was made is not another reco
     project.cut(object, cut_at(*object, { 20., 15., 10. }, Vec3d::UnitZ()), op);
     REQUIRE(op == 0);
     project.recipe.journal.id.clear();
-    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", box({ 0., 0., 0. }, { 40., 30., 24. }) } });
+    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", box({ 0., 0., 0. }, { 40., 30., 24. }) } });
     project.recipe.journal.id  = "11111111-2222-3333-4444-555555555555";
     CHECK(CR::apply_refresh(project.model, project.recipe, plan).ok);
     CHECK(project.recipe.journal.id == "11111111-2222-3333-4444-555555555555");
@@ -1220,7 +1220,7 @@ TEST_CASE("Bodies that the program drops are not counted", "[recut][split][names
     const auto file = all_of({ box({ -20., 0., 0. }, { -19.9, 0.1, 0.1 }), peg(0.), peg(20.), peg(40.) });
     Moved      s(file);
     REQUIRE(s.parts.size() == 3);
-    REQUIRE(s.parts[0]->name == "part#0_1");
+    REQUIRE(s.parts[0]->name == "part#0.stl_1");
     for (size_t i = 0; i < s.parts.size(); ++i)
         s.parts[i]->name = "part.stl_" + std::to_string(i + 1);
     const CR::SplitParts r = CR::adopt_split(s.project.recipe, s.parts, file, "part.stl");
@@ -1238,7 +1238,7 @@ TEST_CASE("A body that is gone is told also when nothing else is left", "[recut]
     project.split(object);
     object->delete_volume(1);
     object->delete_volume(0);
-    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", all_of({ box({ 0., 0., 0. }, { 20., 30., 20. }), box({ 40., 0., 0. }, { 70., 10., 15. }) }) } });
+    const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", all_of({ box({ 0., 0., 0. }, { 20., 30., 20. }), box({ 40., 0., 0. }, { 70., 10., 15. }) }) } });
     INFO(reasons(plan));
     REQUIRE(plan.has(Reason::BodyGone));
     const CR::Question q = CR::question(plan, project.recipe);
@@ -1264,7 +1264,7 @@ TEST_CASE("A support blocker in the hole of a connector stays when the connector
     const ModelVolumeType type = GENERATE(ModelVolumeType::SUPPORT_BLOCKER, ModelVolumeType::SUPPORT_ENFORCER, ModelVolumeType::PARAMETER_MODIFIER, ModelVolumeType::NEGATIVE_VOLUME);
     INFO("type " << int(type));
     std::set<ObjectID>    mine;
-    const CR::SourceFiles files { { "part#0", narrow } };
+    const CR::SourceFiles files { { "part#0.stl", narrow } };
     CR::RefreshPlan       plan = CR::plan_refresh(project.model, project.recipe, files);
     INFO(reasons(plan));
     REQUIRE(plan.dropped.size() == 2);

@@ -2,6 +2,7 @@
 #include "recut_utils.hpp"
 
 #include "libslic3r/Format/bbs_3mf.hpp"
+#include "libslic3r/onslicer/OpenedFiles.hpp"
 #include "libslic3r/onslicer/RecutLinks.hpp"
 #include "libslic3r/onslicer/RecutReload.hpp"
 #include "libslic3r/onslicer/RecutStore.hpp"
@@ -133,22 +134,38 @@ TEST_CASE("A sidecar below Auxiliaries survives two saves", "[recut_3mf][sidecar
         }
 }
 
-TEST_CASE("The centering shift is saved only for volumes with an input file", "[recut_3mf][frames]")
+TEST_CASE("The centering shift is saved, with an input file and without one", "[recut_3mf][frames]")
 {
     const bool   from_file = GENERATE(true, false);
     TempDir      dir;
     Project      project;
     Model        out;
     ModelVolume &v = *project.import("part", { bracket() })->volumes.front();
-    if (from_file)
-        v.source.input_file = "/some/folder/part.stl";
+    v.source.input_file = from_file ? "/some/folder/part.stl" : "";
     REQUIRE(v.source.mesh_offset.norm() > 1.);
     REQUIRE(round_trip(dir, project.model, out));
     const ModelVolume &loaded = *out.objects.front()->volumes.front();
-    if (from_file)
-        CHECK((loaded.source.mesh_offset - v.source.mesh_offset).norm() < 1e-6);
-    else
-        CHECK(loaded.source.mesh_offset == Vec3d::Zero());
+    CHECK((loaded.source.mesh_offset - v.source.mesh_offset).norm() < 1e-6);
+}
+
+TEST_CASE("Parts of a split without a record lack their file, at the latest when the project is opened again", "[recut_3mf][old][split]")
+{
+    const bool   named = GENERATE(false, true);
+    TempDir      dir;
+    Project      project;
+    Model        before, out;
+    ModelObject *object = project.import("part", { box({ 0., 0., 0. }, { 20., 30., 10. }) + box({ 40., 0., 0. }, { 55., 12., 25. }) });
+    object->volumes[0]->source.input_file = "/some/folder/part.stl";
+    before.add_object(*object);
+    REQUIRE(object->volumes[0]->split(16, 1.f) == 2);
+    if (named)
+        CR::keep_origin(*before.objects[0], object->volumes);
+    for (const ModelVolume *v : object->volumes)
+        CHECK(CR::lacks_file(*v) == named);
+    REQUIRE(round_trip(dir, project.model, out));
+    REQUIRE(out.objects.front()->volumes.size() == 2);
+    for (const ModelVolume *v : out.objects.front()->volumes)
+        CHECK(CR::lacks_file(*v));
 }
 
 TEST_CASE("Pieces loaded from a project file are found and refreshed in place", "[recut_3mf][identity]")
@@ -165,7 +182,7 @@ TEST_CASE("Pieces loaded from a project file are found and refreshed in place", 
     const indexed_triangle_set new_mesh = old_mesh + box({ 12., 8., 5. }, { 18., 14., 40. });
     ModelObject *              object   = project.import("part", { old_mesh });
     if (from_file)
-        object->volumes.front()->source.input_file = "/some/folder/part.stl";
+        object->volumes.front()->source.input_file = "/some/folder/part#0.stl";
     Transform3d                pose     = turn ? Rng(7).rotation() : Transform3d(Transform3d::Identity());
     pose.translation()                  = Vec3d(120., 110., 15.);
     object->instances.front()->set_transformation(Geometry::Transformation(pose));
@@ -217,10 +234,9 @@ TEST_CASE("Pieces loaded from a project file are found and refreshed in place", 
         CHECK(guids == volumes);
         CHECK(world < 1e-3);
         CHECK(mesh < 1e-3);
-        // Cut gives its pieces no input file, and the writer stores the shift only next to one. So the shift of a
-        // piece is lost on save and has to be read from the journal.
+        // Cut gives its pieces no input file. Their shift is saved all the same.
         CHECK(project.model.objects.front()->volumes.front()->source.input_file.empty());
-        CHECK(shift > 1.);
+        CHECK(shift < 1e-6);
     }
 
     enum Tier { WithGuid, NoGuid, NoGuidRenamed };
@@ -232,21 +248,28 @@ TEST_CASE("Pieces loaded from a project file are found and refreshed in place", 
         REQUIRE(journal);
         CHECK(CR::to_json(*journal) == CR::to_json(project.recipe.journal));
         REQUIRE(out.objects.size() == project.model.objects.size());
+        // Which piece it is, before the ids are gone. An older program writes none, so then all of them are gone at once.
+        std::map<const ModelVolume *, int> truths;
+        for (ModelObject *o : out.objects)
+            for (ModelVolume *v : o->volumes)
+                for (int i = 0; i < 2 && is_solid(*v); ++i)
+                    if (journal->ops[0].outputs[i].guid == v->part_guid()) {
+                        truths[v] = i;
+                        if (tier != WithGuid)
+                            v->set_part_guid("");
+                        break;
+                    }
         std::set<int>   seen;
         CR::RefreshPlan planned;
+        CR::Journal     said = *journal;
         for (ModelObject *o : out.objects)
             for (size_t vi = 0; vi < o->volumes.size(); ++vi) {
                 ModelVolume &v = *o->volumes[vi];
                 if (!is_solid(v))
                     continue;
-                int truth = -1; // from the guid, before it is removed
-                for (int i = 0; i < 2; ++i)
-                    if (journal->ops[0].outputs[i].guid == v.part_guid())
-                        truth = i;
-                REQUIRE(truth >= 0);
+                REQUIRE(truths.count(&v) == 1);
+                const int   truth    = truths.at(&v);
                 const Vec3d recorded = journal->ops[0].outputs[truth].gens.back().c;
-                if (tier != WithGuid)
-                    v.set_part_guid("");
                 if (tier == NoGuidRenamed) {
                     o->name = "renamed";
                     v.source.mesh_offset = Vec3d::Zero();
@@ -266,11 +289,14 @@ TEST_CASE("Pieces loaded from a project file are found and refreshed in place", 
                 const Transform3d world = o->instances.front()->get_matrix() * v.get_matrix() * Geometry::translation_transform(-recorded);
                 const CR::View    view  = CR::derive_view(*journal, 0, m.output);
                 const PointSet    before(world_points(*o, v));
-if (seen.size() == 1) // the first of two; both are put in at once
-                    planned = CR::plan_refresh(out, { *journal, project.recipe.solids }, { { "part#0", new_mesh } });
+                if (seen.size() == 1) { // the first of two; both are put in at once
+                    // Without ids somebody has to say that they are the pieces.
+                    CR::confirm_shapes(out, said, CR::plan_refresh(out, { said, project.recipe.solids }, { { "part#0.stl", new_mesh } }));
+                    planned = CR::plan_refresh(out, { said, project.recipe.solids }, { { "part#0.stl", new_mesh } });
+                }
                 CR::RefreshPlan one = planned;
                 one.pieces.erase(std::remove_if(one.pieces.begin(), one.pieces.end(), [&v](const CR::PiecePlan &q) { return q.volume_id != v.id(); }), one.pieces.end());
-                CR::Recipe recipe { *journal, project.recipe.solids };
+                CR::Recipe recipe { said, project.recipe.solids };
                 REQUIRE(CR::apply_refresh(out, recipe, one).ok);
                 const PointSet after(world_points(*o, v)), old_cad(mapped_vertices(old_mesh, Transform3d::Identity()));
                 const Transform3d inv    = journal->ops[0].C.inverse();
@@ -291,6 +317,61 @@ if (seen.size() == 1) // the first of two; both are put in at once
     }
 }
 
+// Import keeps the ids of the parts, so only the place tells that they are the older ones.
+TEST_CASE("Parts from an older project file follow when one of them only moved", "[recut_3mf][recipe][copies]")
+{
+    const bool same_id = GENERATE(true, false);
+    const bool cut     = GENERATE(false, true);
+    INFO("same id " << same_id << ", cut " << cut);
+    const indexed_triangle_set plate = box({ 0., 0., 0. }, { 40., 30., 10. });
+    const auto                 post  = [&](double x) { return plate + box({ x, 0., 0. }, { x + 12., 12., 25. }); };
+    TempDir                    dir;
+    Project                    project;
+    ModelObject *              object = project.import("part", { post(60.) });
+    if (cut) {
+        CR::CutCall call;
+        call.C          = plane_at(Vec3d(50., 10., 5.), rotation_to(Vec3d::UnitX()));
+        call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+        int op = -1;
+        project.cut(object, call, op);
+        REQUIRE(op == 0);
+    } else
+        project.split(object);
+    const auto stored = [&] { set_metadata(project.model, Key, CR::to_json(project.recipe.journal)); };
+    const auto plan   = [&](double x) { return CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", post(x) } }); };
+    stored();
+    Model older;
+    REQUIRE(round_trip(dir, project.model, older));
+
+    REQUIRE(CR::apply_refresh(project.model, project.recipe, plan(66.)).ok);
+    CHECK(plan(66.).has(CR::Reason::Unchanged));
+    const auto places = [](const Model &model) {
+        std::vector<Vec3d> out;
+        for (const ModelObject *o : model.objects)
+            for (const ModelVolume *v : o->volumes)
+                out.push_back(v->mesh().bounding_box().center() + v->get_offset());
+        return out;
+    };
+    const std::vector<Vec3d> want = places(project.model);
+    project.model.clear_objects();
+    for (const ModelObject *o : older.objects)
+        for (ModelVolume *v : project.model.add_object(*o)->volumes)
+            if (!same_id)
+                v->ensure_part_guid(true);
+
+    if (!same_id)
+        CR::confirm_shapes(project.model, project.recipe.journal, plan(66.));
+    const CR::RefreshPlan late = plan(66.);
+    CHECK_FALSE(late.has(CR::Reason::Unchanged));
+    CHECK(late.can_apply());
+    CHECK(CR::apply_refresh(project.model, project.recipe, late).ok);
+    CHECK(plan(66.).has(CR::Reason::Unchanged));
+    const std::vector<Vec3d> is = places(project.model);
+    REQUIRE(is.size() == want.size());
+    for (size_t i = 0; i < is.size() && !cut; ++i) // each half of a cut is an object of its own, which stays where it is
+        CHECK((is[i] - want[i]).norm() < 1e-3);
+}
+
 TEST_CASE("Cut, save, load, refresh, save, load, refresh", "[recut_3mf][recipe]")
 {
     TempDir                    dir;
@@ -299,6 +380,7 @@ TEST_CASE("Cut, save, load, refresh, save, load, refresh", "[recut_3mf][recipe]"
     auto cut = [&](Project &project, const indexed_triangle_set &mesh) {
         ModelObject *object = project.import("part", { mesh });
         project.files       = { { file, mesh } };
+        object->volumes.front()->source.input_file = file;
         Transform3d pose    = Rng(7).rotation();
         pose.translation()  = Vec3d(120., 110., 15.);
         object->instances.front()->set_transformation(Geometry::Transformation(pose));
@@ -611,4 +693,154 @@ TEST_CASE("Sample projects for tests by hand", "[recut_3mf][samples]")
         write(name + "/bar-changed.stl", knob);
         save(project.model, name + "/" + name + ".3mf");
     }
+}
+
+TEST_CASE("A clone of a linked part is updated with it, whole and when each was cut", "[recut_3mf][links][clone]")
+{
+    const std::string run = GENERATE(as<std::string>(), "whole", "cut", "cut, saved and opened again");
+    const bool        whole_run = run == "whole";
+    INFO(run);
+    TempDir           dir;
+    const auto        part = [](double x, double z) { return box({ 5., 5., 0. }, { 5. + x, 35., z }) - moved(its_make_cylinder(3., 60., PI / 16.), Vec3d(15., 22., -10.)); };
+    const std::string file = (dir.path / "part.stl").string(), saved = (dir.path / "project.3mf").string(); // beside each other
+    const auto        write = [&](const indexed_triangle_set &mesh) { REQUIRE(CR::write_solid(file, mesh)); CR::note_opened(file); };
+    CR::Recipe        recipe;
+    std::string       links;
+    std::vector<std::unique_ptr<Model>> models;
+    const auto        next = [&]() -> Model & { models.push_back(std::make_unique<Model>()); return *models.back(); };
+    const auto        save_and_open = [&](Model &model) -> Model & {
+        if (!recipe.journal.ops.empty())
+            REQUIRE(CR::save_recipe(model, recipe).ok);
+        REQUIRE(CR::write_link_file(model, links));
+        set_metadata(model, "OnslicerProjectId", "p_0123456789abcdef");
+        Model &out = next();
+        REQUIRE(round_trip(dir, model, out));
+        links = CR::read_link_file(out).value_or("");
+        REQUIRE_FALSE(links.empty());
+        if (!recipe.journal.ops.empty()) {
+            recipe = CR::Recipe();
+            REQUIRE(CR::load_recipe(out, recipe) == CR::LoadStatus::Loaded);
+        }
+        return out;
+    };
+
+    Model &first = next();
+    write(part(40., 20.));
+    ModelObject *whole = first.add_object();
+    ModelVolume *v     = whole->add_volume(TriangleMesh(part(40., 20.)));
+    whole->name = v->name = "part.stl";
+    v->source.input_file  = file;
+    v->ensure_part_guid();
+    whole->add_instance();
+    std::string error;
+    const bool  linked = CR::set_link(first, recipe.journal, links, "{\"id\":\"l_a\",\"mesh_file\":\"part.stl\"}", { 0 }, "p_0123456789abcdef", error, first.get_auxiliary_file_temp_path());
+    INFO(error);
+    REQUIRE(linked);
+    // As Selection::paste_objects_from_clipboard() does it: the mesh is shared, the id is a new one.
+    ModelObject *clone = first.add_object(*whole);
+    copied(*whole->volumes[0], *clone->volumes[0]);
+    clone->instances[0]->set_offset(Vec3d(0., 60., 0.));
+    REQUIRE(clone->volumes[0]->mesh_ptr() == whole->volumes[0]->mesh_ptr());
+
+    Model *model = &save_and_open(first);
+    REQUIRE(model->objects.size() == 2);
+    {
+        const ModelVolume &a = *model->objects[0]->volumes[0], &b = *model->objects[1]->volumes[0];
+        REQUIRE(a.mesh_ptr() == b.mesh_ptr()); // the reader does this only when the file has the mesh once
+        REQUIRE_FALSE(a.part_guid().empty());
+        REQUIRE_FALSE(b.part_guid().empty());
+        REQUIRE(a.part_guid() != b.part_guid());
+        REQUIRE(b.source.input_file == "part.stl"); // the default setting: no folder
+    }
+
+    for (ModelObject *object : whole_run ? ModelObjectPtrs() : ModelObjectPtrs(model->objects)) {
+        CR::CutCall call;
+        call.C          = plane_at(object->volumes[0]->get_offset() + Vec3d(2., 0., 0.), rotation_to(Vec3d::UnitX()));
+        call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+        Cut             tool(object, 0, call.C, call.attributes);
+        tool.set_offset_for_two_part = true;
+        ModelObjectPtrs live;
+        for (const ModelObject *r : tool.perform_with_plane())
+            live.push_back(model->add_object(*r));
+        REQUIRE(live.size() == 2);
+        const CR::CutSources sources = CR::sources_at_cut(*object, [&](const std::string &name) { return CR::file_of_part(name, saved); });
+        REQUIRE(CR::record_cut(recipe, *object, call, live, sources).can_refresh);
+        model->delete_object(object);
+    }
+    if (run == "cut, saved and opened again")
+        model = &save_and_open(*model);
+
+    for (const auto &[x, z] : { std::pair(38., 22.), std::pair(37., 23.) }) {
+        const indexed_triangle_set fresh = part(x, z);
+        write(fresh);
+        const std::string  aux = model->get_auxiliary_file_temp_path();
+        std::set<ObjectID> changed;
+        const auto r = CR::apply_links(*model, recipe, links, CR::plan_links(*model, recipe, links, { { "l_a", file, "" } }, {}, [](const std::string &path) { return CR::read_source(path); }, aux), changed, aux);
+        REQUIRE(r.size() == 1);
+        INFO("size " << x << ", status " << int(r[0].status) << " " << r[0].message);
+        CHECK(r[0].status == CR::LinkStatus::Updated);
+        CHECK(r[0].parts == (whole_run ? 2 : 0));
+        CHECK(r[0].pieces == (whole_run ? 0 : 4));
+        std::vector<double> volumes; // the two halves, each of them twice
+        for (const ModelObject *o : model->objects)
+            for (const ModelVolume *piece : o->volumes)
+                volumes.push_back(CR::mesh_volume(piece->mesh().its));
+        std::printf("clone, %s, %.0f x %.0f: status %d, %d whole, %d pieces, %d warnings, volumes", run.c_str(), x, z, int(r[0].status), r[0].parts, r[0].pieces, int(r[0].warnings.size()));
+        for (double volume : volumes)
+            std::printf(" %.1f", volume);
+        std::printf(", the new file %.1f\n", CR::mesh_volume(fresh));
+        if (whole_run) {
+            REQUIRE(volumes.size() == 2);
+            for (double volume : volumes)
+                CHECK(volume == Approx(CR::mesh_volume(fresh)));
+            continue;
+        }
+        REQUIRE(volumes.size() == 4);
+        std::sort(volumes.begin(), volumes.end());
+        CHECK(volumes[0] == Approx(volumes[1]));
+        CHECK(volumes[2] == Approx(volumes[3]));
+        CHECK(volumes[0] + volumes[2] == Approx(CR::mesh_volume(fresh)));
+    }
+}
+
+TEST_CASE("A copy of a cut half follows after the project was saved and opened", "[recut_3mf][recipe][copies]")
+{
+    const int  times = GENERATE(1, 2);
+    INFO("saved " << times << " times");
+    TempDir    dir;
+    const auto part = [](double x, double z) { return box({ 5., 5., 0. }, { 5. + x, 35., z }) - moved(its_make_cylinder(3., 60., PI / 16.), Vec3d(15., 22., -10.)); };
+    Project    project;
+    CR::CutCall call;
+    call.C          = plane_at(Vec3d(25., 20., 10.), rotation_to(Vec3d::UnitX()));
+    call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+    int          op     = -1;
+    const auto   pieces = project.cut(project.import("part", { part(40., 20.) }), call, op);
+    REQUIRE(project.recorded.can_refresh);
+    // As copy and paste does it.
+    ModelObject *copy = project.model.add_object(*pieces[0]);
+    copied(*pieces[0]->volumes[0], *copy->volumes[0]);
+    copy->instances[0]->set_offset(Vec3d(0., 200., 0.));
+
+    std::vector<std::unique_ptr<Model>> models;
+    Model *     model  = &project.model;
+    CR::Recipe  recipe = project.recipe;
+    for (int i = 0; i < times; ++i) {
+        REQUIRE(CR::save_recipe(*model, recipe).ok);
+        CR::remove_unneeded_files(*model); // as before every save
+        models.push_back(std::make_unique<Model>());
+        REQUIRE(round_trip(dir, *model, *models.back()));
+        model  = models.back().get();
+        recipe = CR::Recipe();
+        REQUIRE(CR::load_recipe(*model, recipe) == CR::LoadStatus::Loaded);
+    }
+    REQUIRE(model->objects.size() == 3);
+    // The next start of the program knows it, too.
+    const auto &outputs = recipe.journal.ops.front().outputs;
+    CHECK(std::count_if(outputs.begin(), outputs.end(), [&](const CR::Output &o) { return o.copies == std::vector<std::string> { model->objects[2]->volumes[0]->part_guid() }; }) == 1);
+    const CR::RefreshPlan plan = CR::plan_refresh(*model, recipe, { { "part#0.stl", part(40., 21.) } });
+    const double          before = CR::mesh_volume(model->objects[2]->volumes[0]->mesh().its);
+    CHECK(plan.pieces.size() == 3);
+    REQUIRE(CR::apply_refresh(*model, recipe, plan).ok);
+    REQUIRE(CR::mesh_volume(model->objects[0]->volumes[0]->mesh().its) > before + 1.);
+    CHECK(CR::mesh_volume(model->objects[2]->volumes[0]->mesh().its) == Approx(CR::mesh_volume(model->objects[0]->volumes[0]->mesh().its)));
 }

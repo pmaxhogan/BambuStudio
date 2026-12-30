@@ -544,9 +544,9 @@ TEST_CASE("A corner of a shallow face next to the plane does not stop the record
     project.cut(project.import("part", { mesh }), call, op);
     REQUIRE(project.recorded.can_refresh);
     CHECK(project.recorded.reasons.empty());
-    CHECK(CR::plan_refresh(project.model, project.recipe, { { "part#0", mesh } }).has(CR::Reason::Unchanged));
+    CHECK(CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", mesh } }).has(CR::Reason::Unchanged));
     for (double right : { 42., 45. }) {
-        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", part(right) } });
+        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", part(right) } });
         CHECK_FALSE(plan.has(CR::Reason::PieceEdited));
         REQUIRE(plan.can_apply());
         CHECK(plan.pieces.size() == 2);

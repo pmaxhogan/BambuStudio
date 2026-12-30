@@ -25,8 +25,9 @@ std::string source_name(const std::string &path);
 // Two files with the same name in one project get "part.stl" and "part.stl~2".
 std::string file_name_of(const std::string &source); // back to "part.stl"
 std::string file_name_of(const Journal &journal, const std::string &source); // also when `source` is the id of a link
-// Fills Journal::link_files from link.json, for solids that have the id of a link as their file. load_recipe() calls it.
-void name_links(Journal &journal, const std::string &link_data);
+// Fills Journal::link_files from link.json, for solids that have the id of a link as their file, and what it says about
+// whole parts. load_recipe() calls it. `auxiliaries`: folder of the project's auxiliary files; may be empty.
+void name_links(Journal &journal, const std::string &link_data, const std::string &auxiliaries = {});
 
 struct SourcePath
 {
@@ -58,29 +59,36 @@ void remember_path(const PathMemory &memory, const Journal &journal, const std::
 // only: nothing in a project can say that a path was accepted.
 void accept_path(const PathMemory &memory, const Journal &journal, const std::vector<int> &solids, const std::string &path);
 bool is_accepted(const PathMemory &memory, const Journal &journal, const std::vector<int> &solids, const std::string &path);
+// The one that is remembered for a solid, or nothing.
+std::string remembered_path(const PathMemory &memory, const Journal &journal, int solid);
 // find_source_file() with the path that is remembered for these solids. When it finds nothing, the user has to be asked.
 SourcePath find_source_file(const PathMemory &memory, const std::string &project_file, const Journal &journal, const std::string &source, const std::vector<int> &solids);
+// For CutSources::named. This path only tells a file from another one of the same name, for sources_at_cut(). It comes from the
+// project, so nobody may read it, and known_paths() does not have it.
+void remember_named(const PathMemory &memory, const Journal &journal, const std::vector<int> &solids, const std::string &path);
+std::map<std::string, std::string> named_paths(const PathMemory &memory, const Journal &journal); // by the name of the source
 // All sources of the recipe that can be found without asking, by name. For sources_at_cut() and file_of_part().
 std::map<std::string, std::string> known_paths(const PathMemory &memory, const std::string &project_file, const Journal &journal);
 bool       is_beside(const std::string &project_file, const std::string &path);
 bool       is_full_path_of_file(const std::string &path);
 
-struct CutSources
-{
-    SourceFiles                        files;
-    std::map<std::string, std::string> paths; // of the files that exist, by the same names
-};
 // For record_cut(). When a file is gone, or no longer holds the mesh that is about to be cut, the mesh itself is
 // taken, moved back to where the file had it.
 //   find_file  gives the full path for ModelVolume::source::input_file, or nothing, see file_of_part(). Without it no file is read.
-//   known      full paths of sources that the recipe has already, by name
+//   known      full paths of sources that the recipe has already, by name: see known_paths()
+//   journal    what name_links() put there tells which parts are linked
+//   named      see named_paths()
+// Parts that name one full path come from one file, however they spell it. Two full paths are two files, also when none is found
+// or one file beside the project stands in for both.
 CutSources sources_at_cut(const ModelObject &before, const std::function<std::string(const std::string &)> &find_file = {},
-                          const std::map<std::string, std::string> &known = {}, const MeshSettings &settings = {});
+                          const std::map<std::string, std::string> &known = {}, const MeshSettings &settings = {}, const Journal *journal = nullptr,
+                          const std::map<std::string, std::string> &named = {});
 
 // For a message right after a cut or split that was not recorded: what "Reload from disk" will do with the pieces, and
-// why. Empty when it was recorded, and for a part that was made in the program, as nobody expects it there. `before` as
-// it was given to record_cut().
+// why. Empty when it was recorded, and for a part that was made in the program, as nobody expects it there. `from`: the
+// parts that were cut or split, or the object as it was given to record_cut().
 std::string cannot_reload(const std::string &why);
+std::string not_recorded(const std::vector<const ModelVolume *> &from, const std::vector<RecordResult> &results);
 std::string not_recorded(const ModelObject &before, const std::vector<RecordResult> &results);
 
 // ---- Pieces --------------------------------------------------------------------------------
@@ -96,6 +104,9 @@ struct PiecesFound
 };
 // Measures each volume once.
 PiecesFound find_pieces(const Journal &journal, const std::vector<const ModelVolume *> &volumes);
+// Known to the record, also when it was changed or cannot be told from another one. After "split to objects" only the
+// parts without this need record_split().
+bool        is_recorded(const Journal &journal, const ModelVolume &volume);
 
 // ---- Pieces without a record ---------------------------------------------------------------
 
@@ -104,8 +115,11 @@ PiecesFound find_pieces(const Journal &journal, const std::vector<const ModelVol
 // Quick enough for a menu. A part that was opened with a project, and has the name of the project instead of its own file.
 // That says nothing about how it was made: only adopt_old_pieces() finds that out.
 bool lacks_file(const ModelVolume &volume);
-// After a cut or split that was not recorded, the pieces have no file at all. This gives the solid ones the project that
-// the part came from, as saving and opening would do.
+// After a cut or split that was not recorded, the pieces have no file at all. This gives the solid ones a name with which
+// lacks_file() is true: the project that the part came from, as saving and opening would do, or a name made from that of
+// its own file. `from`: the parts that were cut or split. A cut names its pieces after them. Nothing for the pieces of a
+// part that was made in the program, and of one converted from another unit, as they do not fit into its file.
+void keep_origin(const std::vector<const ModelVolume *> &from, const std::vector<ModelVolume *> &pieces);
 void keep_origin(const ModelObject &before, const std::vector<ModelVolume *> &pieces);
 
 struct OldPieces
@@ -120,6 +134,7 @@ struct OldPieces
     std::string                      doubt;
     std::string                      question; // the last line of that: Yes is right, No changes nothing
     std::vector<ModelVolume *>       marked;  // that got a guid
+    bool                             full { false }; // the record has no room for them, so nothing was found
 };
 // Works out how the selected parts were made from this file, and the other parts of the project that lack a file, too:
 // the pieces of a part change together. Changes nothing when none of the selected ones is from the file.
@@ -137,12 +152,14 @@ std::string describe(const OldPieces &old);
 
 enum class Ask {
     Nothing,       // no piece comes from these files
-    Unchanged,     // tell that nothing changed
+    Unchanged,     // tell that nothing changed; the text names copies that are still old
     Apply,         // go ahead
     Confirm,       // show the text and ask
     Choose,        // the part moved in its file: plan with KeepPlane and with FollowPart, show choice(), and ask which
     Reading,       // an old cut can be read in several ways: show reading_choice(), then use_reading(), and plan again
     Replace,       // a new body may be a piece whose body is gone: show the text and ask whether it is the same part
+    Shape,         // only the shape says that parts are pieces: show the text and ask. After a Yes confirm_shapes(), and plan again
+    Arrange,       // parts stand as in an older version of the file: show the text and question, and tell left_where_it_is() after a No
     Override,      // refused or in doubt, but the user may insist
     Refuse         // show the text
 };
@@ -150,11 +167,22 @@ struct Question
 {
     Ask         ask { Ask::Nothing };
     std::string text;                        // plain English, several lines
+    std::string question;                    // Arrange: what to ask below it
 };
 // With `files`, by source name, a file from outside of the project's folder is named with its path and never applied
 // without a question.
 using UsedFiles = std::map<std::string, SourcePath>;
 Question    question(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles &files = {});
+// Is Reason::OlderPlace all that the plan asks about?
+bool        asks_for_place(const RefreshPlan &plan);
+// Reason::FoundByShape. The question; what a No does when the parts have a link, before the user answers; and what is said after
+// it. `others`: other parts of the file are updated.
+std::string shape_question(const RefreshPlan &plan, const Recipe &recipe);
+std::string shape_no(const RefreshPlan &plan, const Recipe &recipe, bool others);
+std::string shape_left(const RefreshPlan &plan, const Recipe &recipe, bool others);
+// For the page, and after a No.
+std::string may_be_moved(const RefreshPlan &plan);
+std::string left_where_it_is(const RefreshPlan &plan, const Recipe &recipe);
 // What both alternatives of Ask::Choose lead to.
 struct Choice
 {
@@ -179,7 +207,10 @@ Options     overridden(Options options, const RefreshPlan &plan, Level highest =
 // The findings of one level, each line once.
 std::vector<std::string> lines_of(const RefreshPlan &plan, const Recipe &recipe, Level level);
 // "Reloaded bracket.stl: 2 pieces updated."
-std::string report(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles &files = {});
+// What stays as it is, although it looks like a piece: one line for each part.
+std::vector<std::string> left_lines(const RefreshPlan &plan, const Recipe &recipe);
+// With the lines of left_lines() when `left` is set.
+std::string report(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles &files = {}, bool left = true);
 
 }} // namespace Slic3r::Recut
 

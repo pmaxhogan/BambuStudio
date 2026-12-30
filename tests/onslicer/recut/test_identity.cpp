@@ -2,6 +2,8 @@
 #include "recut_utils.hpp"
 
 #include "libslic3r/onslicer/Random.hpp"
+#include "libslic3r/onslicer/RecutReload.hpp"
+#include "libslic3r/onslicer/RecutRemember.hpp"
 
 #include <cstdio>
 
@@ -112,6 +114,25 @@ TEST_CASE("A copied piece is found and shares the guid of its original", "[recut
     CHECK(a.how == How::Guid);
     CHECK(b.how == How::Guid);
     CHECK(a.output == b.output);
+}
+
+TEST_CASE("The record is gone through once for all parts of a project", "[recut][identity][count]")
+{
+    Project    project;
+    const auto pieces = cut_box(project);
+    for (int i = 0; i < 20; ++i)
+        project.model.add_object(*pieces.front());
+    std::vector<const ModelVolume *> all;
+    for (const ModelObject *o : project.model.objects)
+        for (const ModelVolume *v : o->volumes)
+            all.push_back(v);
+    REQUIRE(all.size() == 22);
+    size_t before = CR::used_up_made();
+    CHECK(CR::find_live(project.model, project.recipe.journal).size() == 22);
+    CHECK(CR::used_up_made() - before == 1);
+    before = CR::used_up_made();
+    CHECK(CR::find_pieces(project.recipe.journal, all).volumes.size() == 22);
+    CHECK(CR::used_up_made() - before == 1);
 }
 
 TEST_CASE("The journal survives text and refuses what it cannot read", "[recut][json]")

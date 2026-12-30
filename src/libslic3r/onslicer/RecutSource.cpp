@@ -26,7 +26,27 @@ indexed_triangle_set normalized(indexed_triangle_set its)
     return its;
 }
 
-std::vector<indexed_triangle_set> split_shells(const indexed_triangle_set &its)
+namespace {
+// Faces that belong together. A set is named by its first face.
+struct FaceSets
+{
+    std::vector<int> parent;
+    explicit FaceSets(int faces) : parent(size_t(faces)) { std::iota(parent.begin(), parent.end(), 0); }
+    int root(int f)
+    {
+        while (parent[f] != f)
+            f = parent[f] = parent[parent[f]];
+        return f;
+    }
+    void join(int f, int g)
+    {
+        const int l = root(f), r = root(g);
+        parent[std::max(l, r)] = std::min(l, r);
+    }
+};
+}
+
+std::vector<indexed_triangle_set> split_shells(const indexed_triangle_set &its, std::vector<int> *touching)
 {
     struct Edge { int a, b, face, corner; bool forward; };
     const int         faces = int(its.indices.size());
@@ -39,22 +59,24 @@ std::vector<indexed_triangle_set> split_shells(const indexed_triangle_set &its)
         }
     std::sort(edges.begin(), edges.end(), [](const Edge &l, const Edge &r) { return std::tie(l.a, l.b, l.face, l.corner) < std::tie(r.a, r.b, r.face, r.corner); });
 
-    std::vector<int> parent(faces);
-    std::iota(parent.begin(), parent.end(), 0);
-    auto root = [&parent](int f) {
-        while (parent[f] != f)
-            f = parent[f] = parent[parent[f]];
-        return f;
-    };
-    auto join = [&](int f, int g) {
-        const int l = root(f), r = root(g);
-        parent[std::max(l, r)] = std::min(l, r);
-    };
+    // Counted before any of them is written down.
+    double pairs_in_all = 0.;
+    for (size_t begin = 0, end = 0; begin < edges.size(); begin = end) {
+        double forward = 0.;
+        for (; end < edges.size() && edges[end].a == edges[begin].a && edges[end].b == edges[begin].b; ++end)
+            forward += edges[end].forward;
+        if (end - begin > 2 && (pairs_in_all += forward * (double(end - begin) - forward)) > MaxEdgePairs)
+            throw TooManyAtOneEdge();
+    }
+
+    FaceSets sets(faces), groups(touching ? faces : 0); // the shells, and those that share edges
     for (size_t begin = 0, end = 0; begin < edges.size(); begin = end) {
         while (end < edges.size() && edges[end].a == edges[begin].a && edges[end].b == edges[begin].b)
             ++end;
+        for (size_t e = begin + 1; touching && e < end; ++e)
+            groups.join(edges[begin].face, edges[e].face);
         if (end - begin == 2)
-            join(edges[begin].face, edges[begin + 1].face);
+            sets.join(edges[begin].face, edges[begin + 1].face);
         if (end - begin <= 2)
             continue;
         // Several bodies meet here. A face belongs with the first one that is met when turning around the edge through
@@ -67,6 +89,8 @@ std::vector<indexed_triangle_set> split_shells(const indexed_triangle_set &its)
         };
         struct Pair { double turn; size_t f, g; };
         std::vector<Pair> pairs;
+        const size_t      forward = size_t(std::count_if(edges.begin() + long(begin), edges.begin() + long(end), [](const Edge &e) { return e.forward; }));
+        pairs.reserve(forward * (end - begin - forward)); // growing would take twice as much
         for (size_t f = begin; f < end; ++f)
             for (size_t g = begin; g < end; ++g)
                 if (edges[f].forward && !edges[g].forward) {
@@ -80,7 +104,7 @@ std::vector<indexed_triangle_set> split_shells(const indexed_triangle_set &its)
         for (const Pair &pair : pairs)
             if (!used[pair.f - begin] && !used[pair.g - begin]) {
                 used[pair.f - begin] = used[pair.g - begin] = 1;
-                join(edges[pair.f].face, edges[pair.g].face);
+                sets.join(edges[pair.f].face, edges[pair.g].face);
             }
     }
 
@@ -88,9 +112,11 @@ std::vector<indexed_triangle_set> split_shells(const indexed_triangle_set &its)
     std::vector<indexed_triangle_set>        shells;
     std::vector<std::unordered_map<int, int>> vertices;
     for (int f = 0; f < faces; ++f) {
-        const int r = root(f);
+        const int r = sets.root(f);
         if (shell_of[r] < 0) {
             shell_of[r] = int(shells.size());
+            if (touching) // the first face of the group has its shell already
+                touching->push_back(shell_of[sets.root(groups.root(f))]);
             shells.emplace_back();
             vertices.emplace_back();
         }
@@ -105,6 +131,20 @@ std::vector<indexed_triangle_set> split_shells(const indexed_triangle_set &its)
         shell.indices.push_back(face);
     }
     return shells;
+}
+
+FileBodies bodies_of(const indexed_triangle_set &mesh)
+{
+    FileBodies out;
+    out.bodies = split_shells(normalized(mesh), &out.touching);
+    return out;
+}
+bool FileBodies::any_touch() const
+{
+    for (size_t i = 0; i < touching.size(); ++i)
+        if (touching[i] != int(i))
+            return true;
+    return false;
 }
 
 namespace {
@@ -319,10 +359,11 @@ std::optional<indexed_triangle_set> read_solid(const std::string &path)
 
 static boost::filesystem::path sidecar(Model &model) { return boost::filesystem::path(model.get_auxiliary_file_temp_path()) / SidecarFolder; }
 
-SaveResult save_recipe(Model &model, const Recipe &recipe)
+SaveResult save_recipe(Model &model, const Recipe &recipe, const std::function<void()> &ready)
 {
     SaveResult result;
     result.metadata_key = MetadataKey;
+    std::map<std::string, std::string> record; // as an entry of its own, it can be moved without asking for memory
     try {
         const boost::filesystem::path folder = sidecar(model);
         for (const Solid &solid : recipe.journal.solids)
@@ -339,15 +380,34 @@ SaveResult save_recipe(Model &model, const Recipe &recipe)
                     return result;
                 result.files.push_back(std::string(SidecarFolder) + "/" + name);
             }
+        record[MetadataKey] = to_json(recipe.journal);
+        if (!within_limits(recipe.journal) || !is_within_json_limits(record.begin()->second)) {
+            result.full = true;
+            return result;
+        }
         if (!model.model_info)
             model.model_info = std::make_shared<ModelInfo>();
-        // Last, so that the journal never names a file that could not be written.
-        model.model_info->metadata_items[MetadataKey] = to_json(recipe.journal);
-        result.ok = true;
     } catch (const std::exception &) {
-        result.ok = false;
+        return result;
     }
+    if (ready)
+        ready();
+    // Last, so that the journal never names a file that could not be written.
+    std::map<std::string, std::string> &items = model.model_info->metadata_items;
+    if (const auto it = items.find(MetadataKey); it != items.end())
+        it->second.swap(record.begin()->second);
+    else
+        items.insert(record.extract(record.begin()));
+    result.ok = true;
     return result;
+}
+
+bool is_stored(const Model &model, const Journal &journal)
+{
+    if (!model.model_info)
+        return false;
+    const auto it = model.model_info->metadata_items.find(MetadataKey);
+    return it != model.model_info->metadata_items.end() && it->second == to_json(journal);
 }
 
 bool has_newer_record(const std::string &record)
@@ -364,6 +424,19 @@ bool has_newer_record(const Model &model)
     return it != model.model_info->metadata_items.end() && has_newer_record(it->second);
 }
 
+bool is_of_another_project(const Model &model, const Journal &journal)
+{
+    if (journal.solids.empty() || journal.ops.empty())
+        return false;
+    const boost::filesystem::path folder = sidecar(const_cast<Model &>(model)); // only asks for the path
+    boost::system::error_code     ec;
+    for (const Solid &solid : journal.solids)
+        for (const SolidVersion &version : solid.versions)
+            if (boost::filesystem::exists(folder / ("src-" + version.id + ".stl"), ec))
+                return false;
+    return !knows_a_part(model, journal);
+}
+
 LoadStatus load_recipe(Model &model, Recipe &out)
 {
     out = Recipe();
@@ -376,7 +449,11 @@ LoadStatus load_recipe(Model &model, Recipe &out)
     if (!journal)
         return LoadStatus::Unreadable;
     out.journal = std::move(*journal);
-    name_links(out.journal, read_link_file(model).value_or(""));
+    name_links(out.journal, read_link_file(model).value_or(""), model.get_auxiliary_file_temp_path());
+    if (is_of_another_project(model, out.journal)) {
+        out = Recipe();
+        return LoadStatus::NoRecipe;
+    }
     bool missing = false;
     const boost::filesystem::path folder = sidecar(model);
     for (const Solid &solid : out.journal.solids)

@@ -18,6 +18,7 @@
 #if ENABLE_ENHANCED_PRINT_VOLUME_FIT
 #include "libslic3r/BuildVolume.hpp"
 #endif // ENABLE_ENHANCED_PRINT_VOLUME_FIT
+#include "libslic3r/onslicer/Copies.hpp"
 
 #include <GL/glew.h>
 
@@ -2381,6 +2382,7 @@ void Selection::copy_to_clipboard()
                     // New identity for prepare<->assembly sync; shared part_guid would make
                     // sync_assemble_model_on_enter treat the paste as already mapped.
                     dst_volume->ensure_part_guid(true);
+                    Recut::note_copy(*src_volume, *dst_volume); // fork code
                 } else {
                     assert(false);
                 }
@@ -3456,6 +3458,7 @@ void Selection::paste_volumes_from_clipboard()
             ModelVolume* dst_volume = dst_object->add_volume(*src_volume);
             dst_volume->set_new_unique_id();
             dst_volume->ensure_part_guid(true);
+            Recut::note_copy(*src_volume, *dst_volume); // fork code
             if (from_same_object)
             {
                 int step = m_clipboard.copy_volume_step();
@@ -3538,6 +3541,7 @@ void Selection::paste_objects_from_clipboard()
         for (ModelVolume *mv : dst_object->volumes)
             if (mv->is_model_part())
                 mv->ensure_part_guid(true);
+        Recut::note_copies(*src_object, *dst_object); // fork code
         normalize_pasted_object_filament_config(*dst_object, filaments_count);
 
         // BBS: find an empty cell to put the copied object

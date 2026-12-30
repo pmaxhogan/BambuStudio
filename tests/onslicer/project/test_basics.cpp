@@ -2,6 +2,7 @@
 
 #include "cli.hpp"
 
+#include "onslicer/CutRefresh.hpp"
 #include "onslicer/Policy.hpp"
 #include "onslicer/Project.hpp"
 #include "onslicer/Verify.hpp"
@@ -112,7 +113,7 @@ TEST_CASE("Every reason of the cuts has a level", "[onslicer][policy]")
 {
     // These are about a call and not about a project. A new reason has to go here or into cut_reasons().
     using R = Recut::Reason;
-    const std::set<R> about_the_call{ R::SourceNotFound, R::PlaneNotRigid, R::NothingToRefresh, R::Unchanged, R::PlanOutdated, R::PlanRefused, R::Canceled };
+    const std::set<R> about_the_call{ R::SourceNotFound, R::PlaneNotRigid, R::NothingToRefresh, R::Unchanged, R::PlanOutdated, R::PlanRefused, R::Canceled, R::RecordNotStored, R::RecordFull };
     const Json        levels = Policy().to_json()["levels"];
     int               known  = 0;
     for (int i = 0; std::string(Recut::to_string(R(i))) != "unknown"; ++i, ++known) {
@@ -120,6 +121,19 @@ TEST_CASE("Every reason of the cuts has a level", "[onslicer][policy]")
         CHECK(levels.contains(cut_code(R(i))) == (about_the_call.count(R(i)) == 0));
     }
     CHECK(known == int(cut_reasons().size() + about_the_call.size()));
+}
+
+// "apply" moves the part. Only a caller that says so gets that.
+TEST_CASE("A part of an older arrangement is a question unless somebody answers it", "[onslicer][policy]")
+{
+    const auto level = [](const Policy &policy) { return options_of(policy).levels.at(Recut::Reason::OlderPlace); };
+    Policy     policy;
+    CHECK(policy.unsure == "ask");
+    CHECK(level(policy) == Recut::Level::Ask);
+    policy.apply("unsure", "skip");
+    CHECK(level(policy) == Recut::Level::Ask);
+    policy.apply("unsure", "apply");
+    CHECK(level(policy) == Recut::Level::Warn);
 }
 
 TEST_CASE("Policies are checked", "[onslicer][policy]")

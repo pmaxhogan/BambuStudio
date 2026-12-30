@@ -1,5 +1,6 @@
 // Measuring and comparing meshes, and the view: clip a solid by the cut planes and map it.
 #include "RecutDetail.hpp"
+#include "RecutRemember.hpp"
 
 #include "../Geometry.hpp"
 #include "../TriangleMeshSlicer.hpp"
@@ -248,6 +249,7 @@ static HalfSpace to_half_space(const PlaneStep &step, const Transform3d &M)
 
 View derive_view(const Journal &journal, int op_idx, int output, OutputId from)
 {
+    count_view();
     const Op &   op    = journal.ops[op_idx];
     const Input &input = op.inputs[op.outputs[output].input];
     View         view;
@@ -271,6 +273,18 @@ View derive_view(const Journal &journal, int op_idx, int output, OutputId from)
     return view;
 }
 
+Transform3d to_out(const Journal &journal, int op, int output)
+{
+    Transform3d out = Transform3d::Identity();
+    while (op >= 0) {
+        const Input &input = journal.ops[op].inputs[journal.ops[op].outputs[output].input];
+        out                = out * journal.ops[op].I0 * input.X;
+        op                 = input.op;
+        output             = input.output;
+    }
+    return out;
+}
+
 Transform3d plane_frame(const HalfSpace &h)
 {
     // Maps CAD to a frame where the plane is z = 0 and its normal is +z.
@@ -280,12 +294,14 @@ Transform3d plane_frame(const HalfSpace &h)
     return t;
 }
 
-static indexed_triangle_set clip_together(const indexed_triangle_set &mesh, const Cell &cell, double snap)
+static indexed_triangle_set clip_together(const indexed_triangle_set &mesh, const Cell &cell, double snap, WorkCount *work)
 {
     indexed_triangle_set current = mesh;
     for (const HalfSpace &h : cell) {
         if (current.indices.empty())
             break;
+        if (work)
+            work->cut(current.indices.size());
         const Transform3d frame = plane_frame(h);
         its_transform(current, frame);
         // cut_mesh() returns doubled or missing caps when a face lies next to the plane but not on it
@@ -301,18 +317,20 @@ static indexed_triangle_set clip_together(const indexed_triangle_set &mesh, cons
     return current;
 }
 
-indexed_triangle_set clip(const indexed_triangle_set &mesh, const Cell &cell, double snap)
+indexed_triangle_set clip(const indexed_triangle_set &mesh, const Cell &cell, double snap, WorkCount *work)
 {
-    indexed_triangle_set piece = clip_together(mesh, cell, snap);
+    indexed_triangle_set piece = clip_together(mesh, cell, snap, work);
     if (its_num_open_edges(piece) == 0 || its_num_open_edges(mesh) > 0)
         return piece;
     // The outlines of touching bodies are triangulated together, which can leave edges with three faces.
+    if (work)
+        work->split(mesh.indices.size());
     const std::vector<indexed_triangle_set> bodies = split_solid(mesh);
     if (bodies.size() < 2)
         return piece;
     indexed_triangle_set merged;
     for (const indexed_triangle_set &body : bodies) {
-        const indexed_triangle_set part = clip_together(body, cell, snap);
+        const indexed_triangle_set part = clip_together(body, cell, snap, work);
         if (its_num_open_edges(part) > 0)
             return piece;
         its_merge(merged, part);
@@ -320,11 +338,11 @@ indexed_triangle_set clip(const indexed_triangle_set &mesh, const Cell &cell, do
     return merged;
 }
 
-indexed_triangle_set apply_view(const View &view, const indexed_triangle_set &solid, double snap)
+indexed_triangle_set apply_view(const View &view, const indexed_triangle_set &solid, double snap, WorkCount *work)
 {
     indexed_triangle_set out;
     for (const Cell &cell : view.cells)
-        its_merge(out, clip(solid, cell, snap));
+        its_merge(out, clip(solid, cell, snap, work));
     its_transform(out, view.M);
     if (view.M.linear().determinant() < 0.)
         its_flip_triangles(out);

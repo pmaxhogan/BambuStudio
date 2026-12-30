@@ -4,6 +4,11 @@
 #include "libslic3r/Print.hpp"
 #include "libslic3r/TriangleSelector.hpp"
 
+#include <boost/nowide/fstream.hpp>
+
+#include <iterator>
+#include <optional>
+
 using namespace RecutTest;
 namespace CR = Slic3r::Recut;
 
@@ -259,4 +264,42 @@ TEST_CASE("Nothing that the user can set makes a plate look changed right after 
     CHECK_FALSE(same());
     print.apply(model, DynamicPrintConfig::full_print_config());
     CHECK(same());
+}
+
+namespace {
+// The source files of the program, or nothing where only the test program is.
+std::optional<std::string> source_text(const std::string &name)
+{
+    boost::nowide::ifstream file((boost::filesystem::path(__FILE__).parent_path() / "../../../src/slic3r/GUI" / name).string());
+    return file ? std::optional<std::string>(std::string(std::istreambuf_iterator<char>(file), {})) : std::nullopt;
+}
+// The body of a function that starts at the beginning of a line.
+std::string body_of(const std::string &text, const std::string &head)
+{
+    const size_t from = text.find("\n" + head), open = from == std::string::npos ? from : text.find("\n{", from), to = open == std::string::npos ? open : text.find("\n}", open);
+    return to == std::string::npos ? std::string() : text.substr(open + 2, to - open - 2);
+}
+std::string first_line(const std::string &body)
+{
+    const size_t from = body.find_first_not_of(" \r\n");
+    return from == std::string::npos ? std::string() : body.substr(from, body.find_first_of("\r\n", from) - from);
+}
+}
+
+// The plates themselves need a window. This only says that each way of the program that puts a file in the place of a part
+// looks at the plates when it ends.
+TEST_CASE("Plates are looked at after a reload and after a replaced part", "[recut][undo][hooks]")
+{
+    const auto plater = source_text("Plater.cpp"), recut = source_text("onslicer/RecutGui.cpp"), header = source_text("onslicer/RecutGui.hpp");
+    if (!plater || !recut || !header) {
+        std::printf("skipped: the source files of the program are not here\n");
+        return;
+    }
+    CHECK(first_line(body_of(*plater, "bool Plater::priv::replace_volume_with_stl(")).find("Onslicer::PartsReplaced replaced(*q);") == 0);
+    CHECK(first_line(body_of(*plater, "void Plater::priv::reload_from_disk()")).find("Onslicer::Reload cut_parts(*q, get_selection());") == 0);
+    CHECK(body_of(*header, "class Reload").find("m_replaced;") != std::string::npos);
+    CHECK(body_of(*recut, "PartsReplaced::~PartsReplaced()").find("look_at_plates(m_plater);") != std::string::npos);
+    CHECK(body_of(*recut, "static void look_at_plates(Plater &plater)\n{").find("check_sliced_plates(plater.model());") != std::string::npos);
+    CHECK(body_of(*recut, "Reload::Reload(").find("start(plater, selection);") != std::string::npos);
+    CHECK(body_of(*recut, "void Reload::start(").find("reload_pieces(") != std::string::npos);
 }

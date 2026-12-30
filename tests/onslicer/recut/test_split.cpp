@@ -2,10 +2,13 @@
 #include "recut_utils.hpp"
 
 #include "libslic3r/onslicer/RecutReload.hpp"
+#include "libslic3r/onslicer/RecutRemember.hpp"
 #include "libslic3r/onslicer/RecutStore.hpp"
 #include "libslic3r/Utils.hpp"
 
 #include <boost/filesystem.hpp>
+
+#include <cstdio>
 
 using namespace RecutTest;
 namespace CR = Slic3r::Recut;
@@ -45,7 +48,7 @@ struct Split
         object->instances.front()->set_transformation(Geometry::Transformation(pose));
         parts = project.split(object);
     }
-    CR::RefreshPlan plan(const indexed_triangle_set &now, const CR::Options &options = {}) const { return CR::plan_refresh(project.model, project.recipe, { { "part#0", now } }, options); }
+    CR::RefreshPlan plan(const indexed_triangle_set &now, const CR::Options &options = {}) const { return CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", now } }, options); }
     CR::ApplyResult apply(const CR::RefreshPlan &plan, const CR::Options &options = {})
     {
         const CR::ApplyResult out = CR::apply_refresh(project.model, project.recipe, plan, options);
@@ -237,13 +240,256 @@ TEST_CASE("Cut, then split a half", "[recut][split][chain]")
     REQUIRE(parts.size() == 2);
     REQUIRE(project.recorded.can_refresh);
     CHECK(project.recipe.journal.ops[1].inputs[0].op == 0);
-    const auto plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", u(33., 44.) } });
+    const auto plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", u(33., 44.) } });
     REQUIRE(plan.pieces.size() == 3);
     REQUIRE(CR::apply_refresh(project.model, project.recipe, plan).ok);
     std::multiset<int> volumes;
     for (const ModelVolume *v : upper->volumes)
         volumes.insert(int(std::lround(CR::mesh_volume(v->mesh().its))));
     CHECK(volumes == std::multiset<int> { 15 * 20 * 18, 20 * 20 * 29 });
+}
+
+TEST_CASE("A reload changes nothing when the folder of the project cannot be made", "[recut][split][store]")
+{
+    const boost::filesystem::path folder = test_folder(), file = folder / "file";
+    boost::filesystem::create_directories(folder);
+    REQUIRE(CR::write_solid(file.string(), block(24.)));
+    Split  s;
+    Model &model = s.project.model;
+    model.set_backup_path((file / "project").string()); // a file is no folder
+    const auto look = [&] {
+        std::string out = CR::to_json(s.project.recipe.journal);
+        for (const ModelObject *o : model.objects)
+            for (const ModelVolume *v : o->volumes)
+                out += "\n" + v->name + " " + v->part_guid() + " " + CR::content_id(v->mesh().its) + " " + std::to_string(v->id().id);
+        return out;
+    };
+    const std::string     before = look();
+    const CR::RefreshPlan plan   = s.plan(all_of({ block(24.), ell(), post() }));
+    REQUIRE(plan.can_apply());
+    bool                  ready  = false;
+    const CR::ApplyResult failed = CR::apply_refresh(model, s.project.recipe, plan, {}, [&](const CR::Recipe &next) { return CR::save_recipe(model, next, [&] { ready = true; }).ok; });
+    CHECK_FALSE(failed.ok);
+    CHECK((failed.error && *failed.error == Reason::RecordNotStored));
+    CHECK_FALSE(ready); // no undo step
+    const bool untouched = look() == before;
+    CHECK(untouched);
+    CHECK((!model.model_info || model.model_info->metadata_items.count(CR::MetadataKey) == 0));
+}
+
+TEST_CASE("The record of a reload is stored before a part changes, or nothing is changed", "[recut][split][store]")
+{
+    struct Folder {
+        boost::filesystem::path path { test_folder() };
+        ~Folder() { boost::system::error_code ec; boost::filesystem::remove_all(path, ec); }
+    } folder;
+    Split  s;
+    Model &model = s.project.model;
+    model.set_backup_path((folder.path / "project").string());
+    s.project.recipe.journal.id = "p_1";
+    // Two files in one reload. Only the mesh of the second cannot be stored.
+    const auto two = [](double x) { return all_of({ box({ 0., 0., 0. }, { x, 11., 13. }), box({ 0., 50., 0. }, { x + 5., 61., 17. }) }); };
+    REQUIRE(s.project.split(s.project.import("other", { two(31.) })).size() == 2);
+    REQUIRE(CR::save_recipe(model, s.project.recipe).ok);
+    const auto look = [&] {
+        std::string out = model.model_info->metadata_items.at(CR::MetadataKey) + CR::to_json(s.project.recipe.journal);
+        for (const ModelObject *o : model.objects)
+            for (const ModelVolume *v : o->volumes)
+                out += "\n" + v->name + " " + v->part_guid() + " " + CR::content_id(v->mesh().its) + " " + std::to_string(v->id().id);
+        return out;
+    };
+    const std::string     before = look();
+    // With a new part in the first one.
+    const CR::RefreshPlan plan = CR::plan_refresh(model, s.project.recipe, { { "part#0.stl", all_of({ block(24.), ell(), post(), box({ 200., 0., 0. }, { 212., 9., 14. }) }) }, { "other#0.stl", two(35.) } });
+    REQUIRE(plan.solids.size() == 2);
+    REQUIRE(plan.can_apply());
+    REQUIRE(plan.new_bodies.size() == 1);
+    int        asked = 0, ready = 0;
+    bool       same  = false;
+    const auto store = [&](const CR::Recipe &next) {
+        ++asked;
+        // The undo step begins in the inner one.
+        return CR::save_recipe(model, next, [&] { ++ready; same = look() == before; }).ok;
+    };
+    const boost::filesystem::path blocked = boost::filesystem::path(model.get_auxiliary_file_temp_path()) / CR::SidecarFolder / ("src-" + CR::content_id(plan.solids.at(1).mesh) + ".stl.part");
+    boost::filesystem::create_directories(blocked / "x");
+    const CR::ApplyResult failed = CR::apply_refresh(model, s.project.recipe, plan, {}, store);
+    CHECK_FALSE(failed.ok);
+    CHECK((failed.error && std::string(CR::to_string(*failed.error)) == "record-not-stored"));
+    CHECK(asked == 1);
+    CHECK(ready == 0);
+    const bool untouched = look() == before;
+    CHECK(untouched);
+
+    // "You can try again."
+    boost::filesystem::remove_all(blocked);
+    REQUIRE(CR::apply_refresh(model, s.project.recipe, plan, {}, store).ok);
+    CHECK(asked == 2);
+    CHECK(ready == 1);
+    CHECK(same);
+    CHECK(s.object->volumes.size() == 4);
+    // It knows the new part, too.
+    const std::string now    = CR::to_json(s.project.recipe.journal);
+    const bool        stored = model.model_info->metadata_items.at(CR::MetadataKey) == now;
+    CHECK(stored);
+    CHECK_FALSE(s.object->volumes.back()->part_guid().empty());
+    CHECK(now.find(s.object->volumes.back()->part_guid()) != std::string::npos);
+}
+
+// Copied, then the file is reloaded, then the original is deleted and the copy pasted. It has the parts as they were, under
+// new ids, and is all that the project has of them.
+TEST_CASE("A copy from before a reload follows with the next one, also when a part only moved", "[recut][split][copies]")
+{
+    const bool grows = GENERATE(false, true); // one of the others gets a new shape, too
+    INFO("grows " << grows);
+    Split                                   s;
+    const double                            height = grows ? 24. : 20.;
+    const std::vector<indexed_triangle_set> want { block(height), ell(), moved(post(), Vec3d(0., 5., 0.)) };
+    Model                                   clipboard;
+    ModelObject *                           copied = clipboard.add_object(*s.object);
+    REQUIRE(s.apply(s.plan(all_of(want))).ok);
+    check_places(*s.object, want);
+    CHECK(s.plan(all_of(want)).has(Reason::Unchanged));
+
+    s.project.model.delete_object(s.object);
+    s.object = s.project.model.add_object(*copied);
+    for (ModelVolume *v : s.object->volumes)
+        v->ensure_part_guid(true);
+    CHECK(s.plan(all_of(want)).has(Reason::FoundByShape));
+    CR::confirm_shapes(s.project.model, s.project.recipe.journal, s.plan(all_of(want)));
+    const CR::RefreshPlan plan = s.plan(all_of(want));
+    CHECK_FALSE(plan.has(Reason::Unchanged));
+    CHECK(plan.can_apply());
+    CHECK(s.apply(plan).ok);
+    check_places(*s.object, want);
+    CHECK(s.plan(all_of(want)).has(Reason::Unchanged));
+}
+
+// The control: with this one the advice "copy again after the update" is true.
+TEST_CASE("A copy from after a reload is up to date and follows with the next one", "[recut][split][copies]")
+{
+    Split                                   s;
+    const std::vector<indexed_triangle_set> want { block(), ell(), moved(post(), Vec3d(0., 5., 0.)) }, later { block(), ell(), moved(post(), Vec3d(0., 8., 0.)) };
+    REQUIRE(s.apply(s.plan(all_of(want))).ok);
+    Model        clipboard;
+    ModelObject *copied = clipboard.add_object(*s.object);
+    s.project.model.delete_object(s.object);
+    s.object = s.project.model.add_object(*copied);
+    for (ModelVolume *v : s.object->volumes)
+        v->ensure_part_guid(true);
+    CHECK(s.plan(all_of(want)).has(Reason::Unchanged));
+    check_places(*s.object, want);
+    CR::confirm_shapes(s.project.model, s.project.recipe.journal, s.plan(all_of(later)));
+    CHECK(s.apply(s.plan(all_of(later))).ok);
+    check_places(*s.object, later);
+}
+
+// "Replace with STL" moves the new part by the difference of the two places.
+TEST_CASE("The parts of a recorded split know their place in the file", "[recut][split]")
+{
+    Split                                   s;
+    const std::vector<indexed_triangle_set> want { block(), ell(), post() };
+    REQUIRE(s.parts.size() == want.size());
+    for (size_t i = 0; i < want.size(); ++i)
+        CHECK(same(CR::translated(s.parts[i]->mesh().its, s.parts[i]->source.mesh_offset), want[i]));
+}
+
+// A project from before the places were saved. Its parts stand to each other as in one of the versions of the file.
+TEST_CASE("Parts that are arranged as in an older version of the file are asked about", "[recut][split][copies]")
+{
+    const std::string ids  = GENERATE("the same", "all lost");
+    const bool        done = GENERATE(false, true); // the parts are those from after the reload
+    INFO("ids " << ids << ", from after the reload " << done);
+    Split                                   s;
+    const std::vector<indexed_triangle_set> old { block(), ell(), post() }, want { block(), ell(), moved(post(), Vec3d(0., 5., 0.)) };
+    Model                                   stored;
+    if (!done)
+        stored.add_object(*s.object);
+    REQUIRE(s.apply(s.plan(all_of(want))).ok);
+    if (done)
+        stored.add_object(*s.object);
+    s.project.model.delete_object(s.object);
+    s.object = s.project.model.add_object(*stored.objects.front());
+    for (ModelVolume *v : s.object->volumes) {
+        v->source = ModelVolume::Source();
+        if (ids == "all lost")
+            v->ensure_part_guid(true);
+    }
+    CR::RefreshPlan plan = s.plan(all_of(want));
+    if (done) {
+        CHECK_FALSE(plan.has(Reason::OlderPlace));
+        CHECK(plan.has(Reason::Unchanged));
+        check_places(*s.object, want);
+        return;
+    }
+    CHECK_FALSE(plan.has(Reason::Unchanged));
+    if (ids == "all lost") { // that they are pieces is asked first
+        CHECK(CR::question(plan, s.project.recipe).ask == CR::Ask::Shape);
+        CR::confirm_shapes(s.project.model, s.project.recipe.journal, plan);
+        plan = s.plan(all_of(want));
+    }
+    REQUIRE(plan.has(Reason::OlderPlace));
+    CHECK(plan.level == Level::Ask);
+    CHECK_FALSE(plan.can_apply());
+    const std::string part = s.object->volumes[2]->name, file = CR::file_name_of(s.project.recipe.journal, s.project.recipe.journal.solids[0].file);
+    const std::string arranged = "The parts of " + s.object->name + " are arranged as in an older version of " + file + ".";
+    CR::Question      question = CR::question(plan, s.project.recipe);
+    INFO(question.text << " / " << question.question);
+    CHECK(question.ask == CR::Ask::Arrange);
+    CHECK(question.text.rfind(arranged, 0) == 0);
+    CHECK(question.text.find("- " + part + ": The body of this piece moved by 5.00 mm within the part.") != std::string::npos);
+    CHECK(question.question == "Move " + part + " to its place in the newest version?");
+    CHECK(CR::left_where_it_is(plan, s.project.recipe) == part + " was left where it is. " + arranged);
+    check_places(*s.object, old);
+
+    // Yes.
+    const CR::Options yes = CR::overridden({}, plan, Level::Ask);
+    plan                  = s.plan(all_of(want), yes);
+    question              = CR::question(plan, s.project.recipe);
+    CHECK(question.ask != CR::Ask::Arrange);
+    bool told = false; // both places, whoever said yes
+    for (const std::string &line : CR::lines_of(plan, s.project.recipe, Level::Warn))
+        told = told || line == part + ": The parts of its object are arranged as in an older version of the file. Its place in the file was 80.00, 12.00, 17.50 mm then and is 80.00, 17.00, 17.50 mm in the newest version loaded into this project.";
+    CHECK(told);
+    REQUIRE(s.apply(plan, yes).ok);
+    check_places(*s.object, want);
+    CHECK(s.plan(all_of(want)).has(Reason::Unchanged));
+}
+
+// Known limit: nothing tells where a part belongs that is alone in its object.
+TEST_CASE("A part of an older project that is alone in its object is not asked about", "[recut][split][copies]")
+{
+    Split                                   s;
+    const std::vector<indexed_triangle_set> want { block(), ell(), moved(post(), Vec3d(0., 5., 0.)) };
+    REQUIRE(s.apply(s.plan(all_of(want))).ok);
+    ModelObject *alone = s.project.model.add_object(*s.object);
+    s.project.model.delete_object(s.object);
+    alone->delete_volume(1);
+    alone->delete_volume(0);
+    alone->volumes.front()->source = ModelVolume::Source();
+    CHECK_FALSE(s.plan(all_of(want)).has(Reason::OlderPlace));
+}
+
+TEST_CASE("A part that was cut out during a reload and pasted after it follows with the next one", "[recut][split][copies]")
+{
+    // Known limit: when an older version of the program pasted it, nothing tells that it is that part. It is left where it is.
+    const bool noted = GENERATE(true, false);
+    INFO("noted " << noted);
+    Split                                   s;
+    const std::vector<indexed_triangle_set> old { block(), ell(), post() }, want { block(24.), ell(), moved(post(), Vec3d(0., 5., 0.)) };
+    Model                                   clipboard;
+    ModelObject *                           before = clipboard.add_object(*s.object);
+    s.object->delete_volume(2);
+    REQUIRE(s.apply(s.plan(all_of(want))).ok);
+    ModelVolume *pasted = s.object->add_volume(*before->volumes[2]);
+    copied(*before->volumes[2], *pasted, noted);
+    const CR::RefreshPlan plan = s.plan(all_of(want));
+    CHECK(plan.has(Reason::Unchanged) != noted);
+    if (noted) {
+        CHECK(plan.can_apply());
+        CHECK(s.apply(plan).ok);
+    }
+    check_places(*s.object, { want[0], want[1], noted ? want[2] : old[2] });
 }
 
 TEST_CASE("What happens when the bodies change", "[recut][split][bodies]")
@@ -270,11 +516,6 @@ TEST_CASE("What happens when the bodies change", "[recut][split][bodies]")
         CHECK(text.find("- body 2: The body of this piece is no longer in the part.") != std::string::npos);
     }
     SECTION("one is gone and back, saved and opened after each step") {
-        struct Folder {
-            boost::filesystem::path path { test_folder() };
-            Folder() { boost::filesystem::create_directories(path); set_temporary_dir(path.string()); }
-            ~Folder() { boost::system::error_code ec; boost::filesystem::remove_all(path, ec); }
-        } folder;
         Split      s;
         const bool cut_too = GENERATE(false, true); // then the pieces of the cut wait for the body
         INFO("cut too " << cut_too);
@@ -363,6 +604,85 @@ TEST_CASE("What happens when the bodies change", "[recut][split][bodies]")
         REQUIRE(s.apply(plan).ok);
         CHECK(s.object->volumes.size() == 3);
     }
+}
+
+TEST_CASE("Each body of a split is measured once for each version", "[recut][split][count]")
+{
+    static constexpr int Bodies = 24; // static: used in lambdas without a capture
+    // `gone`: that many of the first ones are left out.
+    const auto file = [](double z, int gone) {
+        indexed_triangle_set out;
+        for (int i = gone; i < Bodies; ++i)
+            its_merge(out, box({ 20. * i, 0., 0. }, { 20. * i + 5. + 0.3 * i, 10. + 0.2 * i, z + 0.4 * i }));
+        return out;
+    };
+    Split s(file(10., 0));
+    REQUIRE(s.parts.size() == Bodies);
+    size_t     marks = CR::marks_made(), apart = CR::taken_apart();
+    const auto count = [&](const char *what) {
+        const std::pair<size_t, size_t> out { CR::marks_made() - marks, CR::taken_apart() - apart };
+        std::printf("%d bodies, %s: %zu measured, %zu times taken apart\n", Bodies, what, out.first, out.second);
+        marks = CR::marks_made();
+        apart = CR::taken_apart();
+        return out;
+    };
+    const CR::RefreshPlan less = s.plan(file(11., 8));
+    CHECK(count("8 of them leave") == std::make_pair(size_t(Bodies + Bodies - 8), size_t(2)));
+    REQUIRE(s.apply(less).ok);
+    count("applied");
+    // All eight were there in the same version, which is taken apart once.
+    const CR::RefreshPlan back = s.plan(file(12., 0));
+    CHECK(count("they are back") == std::make_pair(size_t(Bodies - 8 + Bodies + Bodies), size_t(3)));
+    CHECK(!back.has(Reason::BodyAdded));
+    REQUIRE(s.apply(back).ok);
+    std::vector<indexed_triangle_set> want;
+    for (int i = 0; i < Bodies; ++i)
+        want.push_back(box({ 20. * i, 0., 0. }, { 20. * i + 5. + 0.3 * i, 10. + 0.2 * i, 12. + 0.4 * i }));
+    check_places(*s.object, want);
+}
+
+TEST_CASE("A long name is short in a plan and stays as it is in the project", "[recut][split][names]")
+{
+    static constexpr int Parts = 100;
+    const auto file = [](double z) {
+        indexed_triangle_set out;
+        for (int i = 0; i < Parts; ++i)
+            its_merge(out, box({ 20. * i, 0., 0. }, { 20. * i + 5. + 0.1 * i, 10. + 0.1 * i, z + 0.1 * i }));
+        return out;
+    };
+    Split s(file(10.));
+    REQUIRE(s.parts.size() == Parts);
+    std::string name = "a";
+    while (name.size() < 1000000)
+        name += "\xC3\xA9"; // two bytes, so one begins at byte 199
+    const std::string in_plan = name.substr(0, 199);
+    for (ModelVolume *part : s.parts)
+        part->name = name;
+    s.object->name             = name;
+    const CR::RefreshPlan plan = s.plan(file(30.));
+    size_t                bytes = 0;
+    for (const CR::Finding &f : plan.findings)
+        bytes += f.object_name.size() + f.part_name.size();
+    for (const CR::PiecePlan &p : plan.pieces) {
+        const bool cut = p.object_name == in_plan && p.part_name == in_plan;
+        CHECK(cut);
+        bytes += p.object_name.size() + p.part_name.size();
+    }
+    CHECK(plan.pieces.size() == Parts);
+    std::printf("%d parts with a name of %zu bytes: %zu bytes of names in the plan, %zu findings\n", Parts, name.size(), bytes, plan.findings.size());
+    CHECK(bytes <= 400 * (plan.findings.size() + plan.pieces.size()));
+    CR::Options all_of_it;
+    all_of_it.same_part = true;
+    CHECK(CR::question(plan, s.project.recipe, {}).text.size() < 10000);
+    REQUIRE(s.apply(s.plan(file(10.5), all_of_it), all_of_it).ok);
+    const bool kept = s.object->name == name && std::all_of(s.object->volumes.begin(), s.object->volumes.end(), [&](const ModelVolume *v) { return v->name == name; });
+    CHECK(kept);
+
+    // Two new bodies: the short name is the same, and their numbers tell them apart.
+    const CR::RefreshPlan more = s.plan(file(10.5) + box({ 0., 100., 0. }, { 9., 109., 9. }) + box({ 40., 100., 0. }, { 47., 111., 8. }));
+    REQUIRE(more.new_bodies.size() == 2);
+    const bool numbered = more.new_bodies[0].name == in_plan + "_1" && more.new_bodies[1].name == in_plan + "_2";
+    CHECK(numbered);
 }
 
 TEST_CASE("One body is gone and another one is new: is it the same part?", "[recut][split][replaced]")
@@ -492,7 +812,7 @@ TEST_CASE("A body is replaced in other plans", "[recut][split][replaced]")
             UNSCOPED_INFO(CR::to_string(f.reason) << " op " << f.op << " output " << f.output << " value " << f.value);
         CHECK(plan.level == Level::Ask);
         REQUIRE(plan.replaced.size() == 1);
-        CHECK(CR::question(plan, s.project.recipe, {}).text.find("- part#0_3: The new file has no body like this one") != std::string::npos);
+        CHECK(CR::question(plan, s.project.recipe, {}).text.find("- part#0.stl_3: The new file has no body like this one") != std::string::npos);
         options = CR::overridden(options, plan, Level::Ask);
         REQUIRE(s.apply(s.plan(now(), options), options).ok);
         double volume = 0.;
@@ -656,7 +976,7 @@ TEST_CASE("Objects of a file with several parts follow after split to objects", 
         CHECK(op.mode == CR::Mode::Split);
         CHECK(op.outputs[0].gens[0].all);
     }
-    const auto plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", block(24.) }, { "part#1", ell(18.) } });
+    const auto plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", block(24.) }, { "part#1.stl", ell(18.) } });
     REQUIRE(plan.pieces.size() == 2);
     REQUIRE(CR::apply_refresh(project.model, project.recipe, plan).ok);
     CHECK(same(in_world(*made[0]->volumes[0]), block(24.)));
@@ -685,7 +1005,7 @@ TEST_CASE("Splits of old projects are read off the parts, and end where recorded
             REQUIRE(inferred->reproduced);
             CHECK(inferred->view.cells.front().empty());
             CHECK_FALSE(inferred->whole_file);
-            REQUIRE(CR::adopt_piece(old.project.recipe, *v, *inferred, "part#0").can_refresh);
+            REQUIRE(CR::adopt_piece(old.project.recipe, *v, *inferred, "part#0.stl").can_refresh);
         }
         const CR::RefreshPlan plan = old.plan(all_of(changes[c]));
         for (const CR::Finding &f : plan.findings)
@@ -708,7 +1028,7 @@ TEST_CASE("Equal bodies of an old split cannot be told apart", "[recut][split][i
     const auto inferred = CR::infer_view(s.parts[1]->mesh().its, two);
     REQUIRE(inferred);
     CHECK(inferred->poses > 1);
-    const CR::RecordResult adopted = CR::adopt_piece(s.project.recipe, *s.parts[1], *inferred, "part#0");
+    const CR::RecordResult adopted = CR::adopt_piece(s.project.recipe, *s.parts[1], *inferred, "part#0.stl");
     CHECK((!adopted.can_refresh || s.plan(box({ 0., 0., 0. }, { 10., 10., 14. }) + box({ 50., 0., 0. }, { 60., 10., 12. })).has(Reason::InferredAmbiguous)));
 }
 
@@ -746,8 +1066,13 @@ struct Unrecorded : Split
     CR::Recipe recipe; // knows nothing
     explicit Unrecorded(const Transform3d &pose = Transform3d::Identity()) : Split(pegs(), pose)
     {
-        for (ModelVolume *v : parts)
+        for (ModelVolume *v : parts) {
             v->set_part_guid("");
+            // The names of a part of the file that it is looked for in.
+            v->name = "part.stl" + v->name.substr(std::string("part#0.stl").size());
+            if (!v->source.input_file.empty())
+                v->source.input_file = "part.stl";
+        }
     }
     CR::SplitParts adopt() { return CR::adopt_split(recipe, parts, pegs(), "part.stl"); }
     // The x of the body in the file that each part was taken for.

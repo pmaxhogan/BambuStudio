@@ -3,7 +3,10 @@
 
 #include <catch2/catch.hpp>
 
+#include "libslic3r/onslicer/Json.hpp"
+#include "libslic3r/onslicer/Copies.hpp"
 #include "libslic3r/onslicer/RecutDetail.hpp"
+#include "libslic3r/onslicer/RecutReload.hpp"
 #include "libslic3r/Geometry.hpp"
 #include "libslic3r/MeshBoolean.hpp"
 #include "libslic3r/Model.hpp"
@@ -175,6 +178,16 @@ inline double vertex_set_deviation(const indexed_triangle_set &a, const indexed_
     return dev;
 }
 
+// What the program does to a part that it copied: the copy gets an id of its own, and the program notes what it is a copy
+// of. Not `noted`: an older version made the copy, so only its shape says what it is.
+inline std::string copied(const ModelVolume &from, ModelVolume &copy, bool noted = true)
+{
+    copy.ensure_part_guid(true);
+    if (noted)
+        Recut::note_copy(from, copy);
+    return copy.part_guid();
+}
+
 // ---- A project: live objects, the journal, and the source files.
 struct Project
 {
@@ -190,11 +203,23 @@ struct Project
         object->name = name;
         for (size_t i = 0; i < solids.size(); ++i) {
             ModelVolume *v = object->add_volume(TriangleMesh(solids[i]));
-            v->name        = name + "#" + std::to_string(i);
+            // Each part has a file of its own, also when several are in one object.
+            v->name        = name + "#" + std::to_string(i) + ".stl";
+            v->source.input_file = v->name;
             files[v->name] = solids[i];
         }
         object->add_instance();
         return object;
+    }
+
+    // What sources_at_cut() would give. With one file in `files` the parts come from it, whatever name they have.
+    Recut::CutSources sources_of(const ModelObject &object) const
+    {
+        Recut::CutSources out(files);
+        for (const ModelVolume *v : object.volumes)
+            if (const std::string &file = v->source.input_file; files.size() == 1 && !file.empty())
+                out.names[file] = files.begin()->first;
+        return out;
     }
 
     // Runs the upstream cut and replaces the object with the results, as
@@ -207,7 +232,7 @@ struct Project
         ModelObjectPtrs live;
         for (const ModelObject *r : results)
             live.push_back(model.add_object(*r));
-        recorded = Recut::record_cut(recipe, *object, call, live, files);
+        recorded = Recut::record_cut(recipe, *object, call, live, sources_of(*object));
         op       = recorded.op;
         model.delete_object(object);
         return live;
@@ -221,7 +246,7 @@ struct Project
         const size_t n      = object->volumes.size();
         object->volumes[volume]->split(16, 1.f);
         std::vector<ModelVolume *> out(object->volumes.begin() + volume, object->volumes.begin() + volume + 1 + (object->volumes.size() - n));
-        recorded = Recut::record_split(recipe, *before->volumes[volume], out, files);
+        recorded = Recut::record_split(recipe, *before->volumes[volume], out, sources_of(*before));
         return out;
     }
 
@@ -232,11 +257,16 @@ struct Project
         Model           copy = model;
         ModelObjectPtrs made;
         copy.objects[size_t(std::find(model.objects.begin(), model.objects.end(), object) - model.objects.begin())]->split(&made);
+        // Only the files of the parts in this object, as sources_at_cut() gives them.
+        Recut::SourceFiles own;
+        for (const ModelVolume *v : object->volumes)
+            if (const auto it = files.find(v->source.input_file); it != files.end())
+                own.insert(*it);
         std::vector<ModelObject *> out;
         for (size_t i = 0; i < made.size(); ++i) {
             out.push_back(model.add_object(*made[i]));
-            if (!Recut::resolve(recipe.journal, *out.back()->volumes.front()).found())
-                recorded = Recut::record_split(recipe, *object->volumes[i], { out.back()->volumes.front() }, files);
+            if (!Recut::is_recorded(recipe.journal, *out.back()->volumes.front()))
+                recorded = Recut::record_split(recipe, *object->volumes[i], { out.back()->volumes.front() }, own);
         }
         model.delete_object(object);
         return out;
@@ -281,6 +311,13 @@ inline std::vector<LivePiece> live_pieces(const Project &project)
                         if (project.recipe.journal.ops[k].outputs[i].guid == v->part_guid())
                             out.push_back({ o, v, k, i });
     return out;
+}
+
+// Makes the text of a record so long that `room` more bytes can still be read.
+inline void almost_full(Recut::Journal &journal, size_t room)
+{
+    journal.ops.at(0).outputs.at(0).object_name.clear();
+    journal.ops.at(0).outputs.at(0).object_name.assign(Recut::MaxJsonBytes - room - Recut::to_json(journal).size(), 'x');
 }
 
 } // namespace RecutTest

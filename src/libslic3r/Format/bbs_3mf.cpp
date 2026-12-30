@@ -8783,6 +8783,9 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
                                     stream << prefix << SOURCE_OFFSET_Y_KEY  << "\" " << VALUE_ATTR << "=\"" << volume->source.mesh_offset(1) << "\"/>\n";
                                     stream << prefix << SOURCE_OFFSET_Z_KEY  << "\" " << VALUE_ATTR << "=\"" << volume->source.mesh_offset(2) << "\"/>\n";
                                 }
+                                else if (volume->source.mesh_offset != Vec3d::Zero()) // fork code: pieces of a cut or split have a place, but no file
+                                    for (int axis = 0; axis < 3; ++axis)
+                                        stream << prefix << "source_offset_" << "xyz"[axis] << "\" " << VALUE_ATTR << "=\"" << volume->source.mesh_offset(axis) << "\"/>\n";
                                 assert(! volume->source.is_converted_from_inches || ! volume->source.is_converted_from_meters);
                                 if (volume->source.is_converted_from_inches)
                                     stream << prefix << SOURCE_IN_INCHES << "\" " << VALUE_ATTR << "=\"1\"/>\n";

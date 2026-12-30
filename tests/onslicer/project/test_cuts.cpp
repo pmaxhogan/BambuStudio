@@ -1362,14 +1362,16 @@ TEST_CASE("The names and the record that the findings of a cut use have the limi
         INFO(longest["findings"].dump(1).substr(0, 4000));
         CHECK(longest["status"] == before["status"]);
         if (element == object) // that of a part is only said when its object has more of them
-            CHECK(longest["findings"].dump().find(std::string(1024, 'x')) != std::string::npos);
+            CHECK(longest["findings"].dump().find(std::string(100, 'x')) != std::string::npos); // a plan says the beginning of it
         const std::string path = named(element, 1025), what = std::string("the name of ") + (element == "<part " ? "a part" : "an object") + " is too long (1025, the limit is 1024)";
         CHECK_THROWS_WITH(update(path, options), Catch::Contains(what));
         // An update can load the project before it looks at the cuts, to find the parts of a split.
         CHECK_THROWS_WITH(load_checked(path, Project(path)), Catch::Contains(what));
     }
     CHECK(update(recorded(10000), options)["status"] == before["status"]);
-    CHECK_THROWS_WITH(update(recorded(10001), options), Catch::Contains("the record of the cuts has too many connectors (10001, the limit is 10000)"));
+    const Json many = update(recorded(10001), options);
+    CHECK(many["status"] == "refused");
+    CHECK(finding(many, "cut-record-unreadable"));
 }
 
 TEST_CASE("Connectors that no longer fit are removed", "[onslicer][cuts]")

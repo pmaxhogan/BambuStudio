@@ -52,17 +52,18 @@ struct App
         object->ensure_on_bed();
         return object;
     }
-    ModelObjectPtrs cut(ModelObject *object, double z, const std::map<std::string, std::string> &known = {})
+    ModelObjectPtrs cut(ModelObject *object, double z, const std::map<std::string, std::string> &known = {}) { return cut(object, plane_at(Vec3d(0., 0., z), Rng(3).rotation()), known); }
+    ModelObjectPtrs cut(ModelObject *object, const Transform3d &plane, const std::map<std::string, std::string> &known = {})
     {
         CR::CutCall call;
-        call.C          = plane_at(Vec3d(0., 0., z), Rng(3).rotation());
+        call.C          = plane;
         call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
         sources         = CR::sources_at_cut(*object, [&known](const std::string &file) { return CR::file_of_part(file, "", known); }, known);
         Cut             tool(object, 0, call.C, call.attributes);
         ModelObjectPtrs live;
         for (const ModelObject *r : tool.perform_with_plane())
             live.push_back(model.add_object(*r));
-        recorded = CR::record_cut(recipe, *object, call, live, sources.files);
+        recorded = CR::record_cut(recipe, *object, call, live, sources);
         model.delete_object(object);
         return live;
     }
@@ -154,6 +155,11 @@ TEST_CASE("The user is asked once for a file, not once per session", "[reload][f
     const std::string      name   = app.recipe.journal.solids[0].file;
     const std::vector<int> solids = { 0 };
     CHECK(CR::find_source_file(memory, project, app.recipe.journal, name, solids).path.empty());
+    // That the part names it does not make it a file that may be read.
+    CR::remember_named(memory, app.recipe.journal, solids, path);
+    CHECK(CR::file_of_part(path, project, CR::known_paths(memory, project, app.recipe.journal)).empty());
+    CHECK(CR::known_paths(memory, project, app.recipe.journal).empty()); // the user may pick the file from another folder
+    settings.clear();
     CHECK(CR::question(app.plan(name, path), app.recipe).ask == Ask::Unchanged);
     CR::remember_path(memory, app.recipe.journal, solids, path);
     CHECK(settings.size() == 1);
@@ -304,7 +310,7 @@ TEST_CASE("A cut that is not recorded says so, and why", "[reload][text]")
     SECTION("from a project")
     {
         volume.source.input_file = "/a/old.3mf";
-        expected                 = "These pieces are not recorded, as the project does not know which file the part comes from. \"Reload from disk\" will ask for that file.";
+        expected                 = "These pieces are not recorded, because the project does not know which file the part comes from. \"Reload from disk\" will ask for that file.";
     }
     SECTION("inches")
     {
@@ -522,6 +528,215 @@ TEST_CASE("The pieces of a cut that was not recorded can still be found in their
         CHECK(CR::adopt_old_pieces(app.model, app.recipe, { pieces[0] }, path, *CR::read_source(path)).found.size() == 2);
 }
 
+TEST_CASE("Pieces without a record can be found in the file that the part had", "[reload][old][split]")
+{
+    const bool        split = GENERATE(false, true);
+    Folder            dir;
+    App               app;
+    const std::string path   = dir.write("part.stl", split ? block(40.) + box({ 80., 0., 0. }, { 95., 15., 25. }) + box({ 80., 30., 0. }, { 90., 38., 9. }) : stand(40.));
+    ModelObject *     object = app.import(path);
+    Model             copy;
+    ModelObject &     before = *copy.add_object(*object);
+    if (split)
+        object->volumes[0]->split(16, 1.f);
+    else
+        app.cut(object, 2.);
+    app.recipe = CR::Recipe(); // it could not be stored
+    std::vector<ModelVolume *> pieces;
+    for (ModelObject *o : app.model.objects)
+        for (ModelVolume *v : o->volumes) {
+            v->set_part_guid("");
+            pieces.push_back(v);
+        }
+    REQUIRE(pieces.size() == (split ? 3 : 2));
+    for (const ModelVolume *v : pieces)
+        REQUIRE(v->source.input_file.empty());
+    SECTION("found")
+    {
+        CR::keep_origin(before, pieces);
+        for (const ModelVolume *v : pieces)
+            CHECK(CR::lacks_file(*v));
+        CHECK(CR::adopt_old_pieces(app.model, app.recipe, { pieces[0] }, path, *CR::read_source(path)).found.size() == pieces.size());
+    }
+    SECTION("there was no copy to take the name from: once the project was opened again")
+    {
+        for (ModelVolume *v : pieces) {
+            CHECK_FALSE(CR::lacks_file(*v));
+            v->source.input_file = dir.file("project.3mf"); // as the reader of project files does for a part without a name
+        }
+        const CR::OldPieces old = CR::adopt_old_pieces(app.model, app.recipe, { pieces[0] }, path, *CR::read_source(path));
+        CHECK(old.found.size() == pieces.size());
+        CHECK(old.source == "part.stl");
+    }
+    SECTION("cut again: the user hears that this is not recorded")
+    {
+        CR::keep_origin(before, pieces);
+        Model              second;
+        const ModelObject &piece = *second.add_object(*pieces[0]->get_object());
+        app.cut(pieces[0]->get_object(), 1.);
+        CHECK(app.recorded.op == -1);
+        CHECK(CR::not_recorded(piece, { app.recorded }) == "These pieces are not recorded, because the project does not know which file the part comes from. \"Reload from disk\" will ask for that file.");
+    }
+    SECTION("made in the program")
+    {
+        before.volumes[0]->source.is_from_builtin_objects = true;
+        CR::keep_origin(before, pieces);
+        for (const ModelVolume *v : pieces)
+            CHECK(v->source.input_file.empty());
+    }
+}
+
+// Has corners of its own in each quarter.
+static indexed_triangle_set bar(double z)
+{
+    return box({ -30., 0., 0. }, { 30., 20., 12. }) - box({ -31., 7., 8. }, { 31., 13., 13. }) + box({ -34., 8., 1. }, { -29., 12., 4. }) + box({ 29., 6., 1. }, { 36., 12., 3. }) + box({ 10., 1., 11. }, { 20., 5., z }) +
+           box({ -24., 15., 11. }, { -18., 19., 15. });
+}
+
+TEST_CASE("A recorded piece that is cut again without a record can be found once the project was opened again", "[reload][old]")
+{
+    const bool halves = GENERATE(true, false); // or most of the piece, and a small rest that says too little about the file
+    INFO("halves " << halves);
+    Folder            dir;
+    App               app;
+    const auto        shape  = [halves](double by) { return halves ? bar(16. + by) : stand(40. + by); };
+    const std::string path   = dir.write("part.stl", shape(0.));
+    const Transform3d tilted = Rng(3).rotation();
+    ModelObject *     part   = app.import(path);
+    app.cut(part, halves ? plane_at(part->instance_bounding_box(0, true).center() - Vec3d(0., 0., 2.), Transform3d::Identity()) : plane_at(Vec3d(0., 0., 2.), tilted));
+    REQUIRE(app.recorded.can_refresh);
+    const CR::Recipe   recorded = app.recipe;
+    ModelObject *      piece    = app.model.objects.back();
+    Model              copy;
+    const ModelObject &before = *copy.add_object(*piece);
+    const size_t       others = app.model.objects.size() - 1;
+    const Vec3d        center   = piece->instance_bounding_box(0, true).center();
+    app.cut(piece, halves ? plane_at(center, rotation_to(Vec3d::UnitX())) : plane_at(Vec3d(0., 0., center.z()), tilted));
+    app.recipe = recorded; // the second cut could not be stored
+    std::vector<ModelVolume *> pieces;
+    for (size_t o = others; o < app.model.objects.size(); ++o)
+        for (ModelVolume *v : app.model.objects[o]->volumes) {
+            v->set_part_guid("");
+            pieces.push_back(v);
+        }
+    REQUIRE(pieces.size() == 2);
+    CR::keep_origin(before, pieces);
+    // A recorded piece has no file name, so these get none. They are no pieces of the record either.
+    for (const ModelVolume *v : pieces)
+        CHECK_FALSE(CR::lacks_file(*v));
+    CHECK(CR::find_pieces(app.recipe.journal, { pieces[0], pieces[1] }).volumes.empty());
+    // The reader of project files gives its file's name to a part without a name.
+    for (ModelVolume *v : pieces)
+        v->source.input_file = dir.file("project.3mf");
+    const std::string   stored = CR::to_json(app.recipe.journal);
+    const CR::OldPieces old    = CR::adopt_old_pieces(app.model, app.recipe, { pieces[0] }, path, *CR::read_source(path), { { "part.stl", path } });
+    if (!halves) {
+        // The user hears which one is not found, and nothing is changed.
+        CHECK(old.found.empty());
+        CHECK(old.missing == std::vector<const ModelVolume *> { pieces[0] });
+        CHECK(CR::to_json(app.recipe.journal) == stored);
+        return;
+    }
+    CHECK(old.found.size() == 2);
+    CHECK(old.source == "part.stl");
+    dir.write("part.stl", shape(3.));
+    const CR::RefreshPlan plan = app.plan("part.stl", path);
+    CHECK(plan.pieces.size() == 3);
+    CHECK(CR::apply_refresh(app.model, app.recipe, plan).ok);
+    double volume = 0.;
+    for (const ModelObject *o : app.model.objects)
+        volume += CR::mesh_volume(o->volumes.front()->mesh().its);
+    CHECK(volume == Approx(CR::mesh_volume(shape(3.))).epsilon(1e-4));
+}
+
+TEST_CASE("Only the pieces of a part from a file take over its name", "[reload][old]")
+{
+    Folder            dir;
+    App               app;
+    const std::string path   = dir.write("part.stl", stand(40.));
+    ModelObject *     object = app.import(path);
+    ModelVolume *     cube   = object->add_volume(TriangleMesh(box({ 0., 0., 0. }, { 9., 9., 9. })));
+    cube->name                              = "Cube";
+    cube->source.is_from_builtin_objects    = true;
+    const bool converted                    = GENERATE(false, true);
+    INFO("converted " << converted);
+    object->volumes[0]->source.is_converted_from_inches = converted;
+    Model                      copy;
+    const ModelObject &        before = *copy.add_object(*object);
+    const CR::RecordResult     no_file { -1, false, { CR::Reason::SourceNotFound } };
+    std::vector<ModelVolume *> pieces;
+    SECTION("split to objects")
+    {
+        ModelObjectPtrs made;
+        object->split(&made);
+        REQUIRE(made.size() == 2);
+        for (size_t i = 0; i < 2; ++i) {
+            pieces.push_back(made[i]->volumes.front());
+            CR::keep_origin({ before.volumes[i] }, { pieces.back() });
+        }
+        CHECK(CR::not_recorded({ before.volumes[1] }, { no_file }).empty()); // nobody expects it of a cube
+        CHECK((CR::not_recorded({ before.volumes[0] }, { no_file }).find("another unit") != std::string::npos) == converted);
+    }
+    SECTION("cut")
+    {
+        app.cut(object, 2.); // the names of the pieces do not depend on whether this was recorded
+        for (ModelObject *o : app.model.objects)
+            pieces.insert(pieces.end(), o->volumes.begin(), o->volumes.end());
+        REQUIRE(pieces.size() == 4);
+        CR::keep_origin(before, pieces);
+    }
+    for (const ModelVolume *v : pieces) {
+        INFO(v->name);
+        // One that gets no file name does not stop the reload of the parts selected with it.
+        CHECK(v->source.input_file == (converted || v->name.compare(0, 4, "Cube") == 0 ? "" : "part.stl.3mf"));
+    }
+}
+
+TEST_CASE("Old pieces that the record has no room for are told and stay as they are", "[reload][old][full]")
+{
+    const bool        room = GENERATE(false, true);
+    Folder            dir;
+    App               app;
+    const std::string path = dir.write("part.stl", stand(40.)), other = dir.write("other.stl", block(30.));
+    app.cut(app.import(other), 2.);
+    REQUIRE(app.recorded.op == 0);
+    almost_full(app.recipe.journal, room ? 100000 : 300);
+    ModelObject *object = app.import(path);
+    Model        copy;
+    ModelObject &before = *copy.add_object(*object);
+    const size_t first  = app.model.objects.size() - 1;
+    app.cut(object, 2.);
+    std::vector<ModelVolume *> pieces;
+    for (size_t o = first; o < app.model.objects.size(); ++o)
+        for (ModelVolume *v : app.model.objects[o]->volumes)
+            pieces.push_back(v);
+    REQUIRE(pieces.size() == 2);
+    if (room) {
+        CHECK(app.recorded.can_refresh);
+        return;
+    }
+    CHECK(app.recorded.op == -1);
+    // What the notice says after the cut is true: the reload asks for the file, and then changes nothing.
+    CR::keep_origin(before, pieces);
+    for (const ModelVolume *v : pieces)
+        CHECK(v->source.input_file == "part.stl.3mf");
+    CHECK(CR::lacks_file(*pieces[0]));
+    CHECK(CR::find_pieces(app.recipe.journal, { pieces[0], pieces[1] }).volumes.empty());
+    std::vector<std::string> ids;
+    for (const ModelVolume *v : pieces)
+        ids.push_back(v->part_guid() + CR::content_id(v->mesh().its));
+    const std::string   record = CR::to_json(app.recipe.journal);
+    const CR::OldPieces old    = CR::adopt_old_pieces(app.model, app.recipe, { pieces[0] }, path, *CR::read_source(path));
+    CHECK(old.full);
+    CHECK(old.found.empty());
+    CHECK(old.marked.empty());
+    CHECK(CR::describe(old) == "The parts could not be reloaded.\n\nThe record of cuts and splits in this project is full.");
+    const bool as_before = CR::to_json(app.recipe.journal) == record;
+    CHECK(as_before);
+    for (size_t i = 0; i < pieces.size(); ++i)
+        CHECK(pieces[i]->part_guid() + CR::content_id(pieces[i]->mesh().its) == ids[i]);
+}
+
 TEST_CASE("Only solid parts take over the file name of the project", "[reload][old]")
 {
     Folder            dir;
@@ -529,12 +744,12 @@ TEST_CASE("Only solid parts take over the file name of the project", "[reload][o
     const std::string path   = dir.write("part.stl", block(40.));
     ModelObject *     object = app.import(path);
     object->volumes[0]->source.input_file = "/somewhere/plate.3mf";
+    Model              copy;
+    const ModelObject &before = *copy.add_object(*object); // one part, and all below are made from it
     for (const ModelVolumeType type : { ModelVolumeType::MODEL_PART, ModelVolumeType::PARAMETER_MODIFIER, ModelVolumeType::NEGATIVE_VOLUME, ModelVolumeType::SUPPORT_BLOCKER, ModelVolumeType::SUPPORT_ENFORCER }) {
         ModelVolume *v = object->add_volume(TriangleMesh(box({ 0., 0., 0. }, { 5., 5., 5. })), type);
         v->source      = {};
     }
-    Model              copy;
-    const ModelObject &before = *copy.add_object(*object);
     CR::keep_origin(before, object->volumes);
     for (const ModelVolume *v : object->volumes) {
         INFO("type " << int(v->type()));
@@ -995,7 +1210,7 @@ TEST_CASE("The table of changed parts that is shared with onslicer-cli", "[recut
             int op          = -1;
             project.cut(object, call, op);
             REQUIRE(project.recorded.can_refresh);
-            const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0", c.after } }, linked);
+            const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", c.after } }, linked);
             std::string           why;
             for (const CR::Finding &f : plan.findings)
                 why += std::string(CR::to_string(f.reason)) + " " + std::to_string(int(f.level)) + " " + std::to_string(f.value) + "\n";
@@ -1006,7 +1221,7 @@ TEST_CASE("The table of changed parts that is shared with onslicer-cli", "[recut
                 continue;
             // "Apply anyway" makes the cut.
             const CR::Options     insist = CR::overridden(linked, plan, Level::Ask);
-            const CR::RefreshPlan again  = CR::plan_refresh(project.model, project.recipe, { { "part#0", c.after } }, insist);
+            const CR::RefreshPlan again  = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", c.after } }, insist);
             CHECK(again.pieces.size() == 2);
             CHECK(again.level == Level::Warn);
             CHECK(CR::apply_refresh(project.model, project.recipe, again, insist).ok);
@@ -1030,7 +1245,7 @@ TEST_CASE("A body that is found by its shape when it has another size", "[recut]
     };
     Project      project;
     ModelObject *object = project.import("part", { mine });
-    project.files["part#0"] = file({ other, mine });
+    project.files["part#0.stl"] = file({ other, mine });
     CR::CutCall call;
     call.C          = plane_at({ 42., 25., 6. }, rotation_to(Vec3d::UnitX()));
     call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
@@ -1041,7 +1256,7 @@ TEST_CASE("A body that is found by its shape when it has another size", "[recut]
     CR::Options linked;
     linked.same_part  = true;
     linked.moved_part = CR::MovedPart::KeepPlane;
-    auto plan = [&](const indexed_triangle_set &now, const CR::Options &options) { return CR::plan_refresh(project.model, project.recipe, { { "part#0", now } }, options); };
+    auto plan = [&](const indexed_triangle_set &now, const CR::Options &options) { return CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", now } }, options); };
 
     for (double by : { 1.45, 1.6, 2. }) {
         INFO("scaled by " << by);

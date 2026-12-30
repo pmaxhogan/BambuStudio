@@ -208,8 +208,11 @@ TEST_CASE("The names in a link and in a record of cuts have a limit", "[onslicer
     const CutRecord read = parse_cut_record(record(longest));
     REQUIRE(read.readable);
     CHECK(read.files.count(longest) == 1);
-    const std::string file = "the name of a mesh file in the record of the cuts is too long (1025, the limit is 1024)";
-    CHECK_THROWS_WITH(parse_cut_record(record(longer)), Catch::Contains(file));
+    const auto is_unreadable = [](const std::string &text) { // a record that is there
+        const CutRecord is = parse_cut_record(text);
+        return is.present && !is.readable && is.files.empty() && is.file_of_guid.empty();
+    };
+    CHECK(is_unreadable(record(longer)));
     CHECK(parse_cut_record(record("a.stl", longest)).readable);
     const std::string object = "the name of an object in the record of the cuts is too long (1025, the limit is 1024)";
     CHECK_THROWS_WITH(parse_cut_record(record("a.stl", longer)), Catch::Contains(object));
@@ -219,8 +222,7 @@ TEST_CASE("The names in a link and in a record of cuts have a limit", "[onslicer
         return Slic3r::Recut::to_json(journal);
     };
     CHECK(parse_cut_record(with_uuid(longest)).file_of_guid.count(longest) == 1);
-    const std::string uuid = "the uuid of a part in the record of the cuts is too long (1025, the limit is 1024)";
-    CHECK_THROWS_WITH(parse_cut_record(with_uuid(longer)), Catch::Contains(uuid));
+    CHECK(is_unreadable(with_uuid(longer)));
     // Those of all cuts count.
     const auto with_connectors = [&record](size_t count) {
         Slic3r::Recut::Journal journal = *Slic3r::Recut::from_json(record("a.stl"));
@@ -230,8 +232,7 @@ TEST_CASE("The names in a link and in a record of cuts have a limit", "[onslicer
         return Slic3r::Recut::to_json(journal);
     };
     CHECK(parse_cut_record(with_connectors(10000)).readable);
-    const std::string connectors = "the record of the cuts has too many connectors (10001, the limit is 10000)";
-    CHECK_THROWS_WITH(parse_cut_record(with_connectors(10001)), Catch::Contains(connectors));
+    CHECK(is_unreadable(with_connectors(10001)));
 
     // Nothing is written then.
     const Folder      folder;
@@ -247,15 +248,20 @@ TEST_CASE("The names in a link and in a record of cuts have a limit", "[onslicer
         rewrite_zip(ZipReader(sample), folder.file(name), cut);
     }
     // The others do not read it, or do without it.
-    const std::map<std::string, std::string> refused{ { "update named", id }, { "update cut", file }, { "inspect cut", file }, { "update half", object }, { "inspect half", object },
-                                                              { "update uuid", uuid }, { "inspect uuid", uuid }, { "update many", connectors }, { "inspect many", connectors } };
+    const std::map<std::string, std::string> refused{ { "update named", id }, { "update half", object }, { "inspect half", object } };
+    const std::set<std::string>              unreadable{ "cut", "uuid", "many" };
     for (const std::string which : { "named", "cut", "half", "uuid", "many" }) {
         const std::string project = folder.file(which + ".3mf"), hash = sha256(read_file(project)), made = folder.file("new of " + which + ".3mf");
         for (const std::vector<std::string> &args : { std::vector<std::string>{ "inspect", project }, { "update", project, "--add", mesh }, { "create", made, "--template", project, "--mesh", mesh }, { "strip", project, "--dry-run" } }) {
             const Run  result = run(args, folder);
             const auto words  = refused.find(args.front() + " " + which);
             INFO(args.front() << " " << which << " " << result.json.dump());
-            CHECK(result.code == (words == refused.end() ? 0 : 1));
+            const bool no_record = unreadable.count(which) > 0 && args.front() == "update";
+            CHECK(result.code == (words != refused.end() ? 1 : no_record ? 3 : 0));
+            if (no_record)
+                CHECK(result.json["findings"][0]["code"] == "cut-record-unreadable");
+            if (unreadable.count(which) > 0 && args.front() == "inspect")
+                CHECK(result.json["cut_record"]["readable"] == false);
             CHECK((words == refused.end() || result.json.value("error", "").find(words->second) != std::string::npos));
             if (args.front() == "inspect" && which == "named")
                 CHECK((result.json["links"].empty() && result.json["link_data"] == id && result.json["objects"].size() == 1)); // it says why

@@ -184,7 +184,8 @@ TEST_CASE("Which parts with the name of a linked part belong to the link", "[ons
             in_app.emplace(int(at.object), int(at.volume));
         const Project is(project);
         for (const char *list : { "parts", "undecided" })
-            for (const Json &part : link[list])
+            // Beside the known part one without a guid and with another shape is left and named by the app. It is no question there.
+            for (const Json &part : c.known && std::string(list) == "undecided" ? Json::array() : link[list])
                 for (size_t o = 0; o < is.objects().size(); ++o)
                     if (Json(is.objects()[o].id) == part["object_id"])
                         here.emplace(int(o), part["part"].get<int>());
@@ -346,7 +347,7 @@ TEST_CASE("The parts of a link that the caller passes are not mixed with those i
     CHECK(Json::parse(passed.dump())["links"][0]["bind"] == Json{ { "more", 1 } });
 }
 
-TEST_CASE("Pieces of a cut are updated also when an older version kept a list with them", "[onslicer][links][same-name][cuts]")
+TEST_CASE("Pieces that somebody has said are none of the link stay as they are", "[onslicer][links][same-name][cuts]")
 {
     const Folder     folder;
     const TempFolder scratch;
@@ -368,14 +369,15 @@ TEST_CASE("Pieces of a cut are updated also when an older version kept a list wi
 
     UpdateOptions options; // by the name of the file, or by the guid of a piece
     options.replacements = { { folder.stl(File, RT::box({ 0., 0., 0. }, { 60., 20., 13. })), GENERATE(true, false) ? std::string() : "guid:" + piece } };
-    const Json result    = update(path, options);
-    INFO(result.dump(1));
-    REQUIRE(result["status"] == "written");
-    const Project now(path);
-    for (const Object &o : now.objects())
-        CHECK(box_of(to_its(now.mesh(o.parts[0].mesh))).size().z() == Approx(o.name == "other" ? 40. : 13.));
-    CHECK(link_of(path)["bind"]["pieces"].size() == 2);
-    CHECK(link_of(path)["bind"]["not_this"] == list);
+    const std::string hash = sha256(read_file(path));
+    std::string       status;
+    try {
+        status = update(path, options)["status"];
+    } catch (const Error &) { // nothing else is left for this call
+        status = "refused";
+    }
+    CHECK(status == "refused");
+    CHECK(sha256(read_file(path)) == hash);
 }
 
 TEST_CASE("A part that has the new shape already is bound without a question", "[onslicer][links][same-name]")

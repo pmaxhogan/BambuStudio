@@ -22,9 +22,31 @@ static std::atomic<size_t> s_looks { 0 };
 void   count_look() { ++s_looks; }
 size_t looked_at() { return s_looks; }
 
+static std::atomic<size_t> s_used_up { 0 };
+void   count_used_up() { ++s_used_up; }
+size_t used_up_made() { return s_used_up; }
+
+static std::atomic<size_t> s_taken_apart { 0 }, s_marks { 0 };
+void   count_taken_apart() { ++s_taken_apart; }
+size_t taken_apart() { return s_taken_apart; }
+void   count_marks(size_t bodies) { s_marks += bodies; }
+size_t marks_made() { return s_marks; }
+
+static std::atomic<size_t> s_sections { 0 };
+void   count_section() { ++s_sections; }
+size_t sections_made() { return s_sections; }
+
+static std::atomic<size_t> s_views { 0 };
+void   count_view() { ++s_views; }
+size_t views_made() { return s_views; }
+
 static std::atomic<size_t> s_links_read { 0 };
 void   count_links_read() { ++s_links_read; }
 size_t links_read() { return s_links_read; }
+
+static std::atomic<size_t> s_links_known { 0 };
+void   count_link_known() { ++s_links_known; }
+size_t links_known() { return s_links_known; }
 
 static std::atomic<size_t> s_link_text { 0 };
 void   count_link_text(size_t bytes) { s_link_text += bytes; }
@@ -108,6 +130,9 @@ Fingerprint Shapes::fingerprint(const ModelVolume &v)
 }
 static bool is_whole_file(const indexed_triangle_set &mesh, const indexed_triangle_set &file)
 {
+    // Only for some bodies of a file it would take them apart, and that can be too much work.
+    if (mesh.indices.size() != file.indices.size())
+        return false;
     const std::optional<Located> at = locate_in_file(mesh, file, Vec3d::Zero());
     return at && at->whole_file;
 }
@@ -118,6 +143,42 @@ bool Shapes::same(const ModelVolume &a, const ModelVolume &b)
 }
 
 KeptFile::KeptFile(Shapes &shapes, const std::string &path) : m_shapes(shapes), m_path(path), m_key(path.empty() ? std::string() : file_key(path)) {}
+// A file that cannot be read now can be readable a moment later, so only what was read is remembered.
+namespace { struct NotRead {}; }
+static Answers<std::string, bool>                                 s_bodies;
+static Answers<std::pair<std::string, MeshKey>, bool>             s_whole;
+static Answers<std::tuple<std::string, MeshKey, double>, bool>    s_body;
+static Answers<std::pair<std::string, std::string>, bool>         s_solid;
+
+bool KeptFile::is_solid_of(const Solid &solid)
+{
+    if (!can_be_read())
+        return false;
+    std::string versions = solid.whole_file ? "whole" : "";
+    for (const SolidVersion &v : solid.versions)
+        versions += " " + v.id;
+    try {
+        return s_solid.get({ m_key, versions }, [&] {
+            if (!mesh())
+                throw NotRead();
+            return has_version_of(solid);
+        });
+    } catch (const NotRead &) {
+        return false;
+    }
+}
+bool KeptFile::has_version_of(const Solid &solid)
+{
+    const indexed_triangle_set file = normalized(*mesh());
+    std::set<std::string>      ids { content_id(file) };
+    if (!solid.whole_file)
+        try {
+            for (const indexed_triangle_set &body : split_solid(file))
+                ids.insert(content_id(normalized(body)));
+        } catch (const TooMuchWork &) {
+        }
+    return std::any_of(solid.versions.begin(), solid.versions.end(), [&ids](const SolidVersion &v) { return ids.count(v.id) > 0; });
+}
 const indexed_triangle_set *KeptFile::mesh()
 {
     if (!m_read && !m_key.empty()) {
@@ -128,12 +189,6 @@ const indexed_triangle_set *KeptFile::mesh()
     return m_mesh ? &*m_mesh : nullptr;
 }
 
-// A file that cannot be read now can be readable a moment later, so only what was read is remembered.
-namespace { struct NotRead {}; }
-static Answers<std::string, bool>                                 s_bodies;
-static Answers<std::pair<std::string, MeshKey>, bool>             s_whole;
-static Answers<std::tuple<std::string, MeshKey, double>, bool>    s_body;
-
 bool KeptFile::has_bodies()
 {
     if (m_key.empty())
@@ -142,7 +197,11 @@ bool KeptFile::has_bodies()
         return s_bodies.get(m_key, [this] {
             if (!mesh())
                 throw NotRead();
-            return split_shells(normalized(*mesh())).size() > 1;
+            try {
+                return split_shells(normalized(*mesh())).size() > 1;
+            } catch (const TooMuchWork &) {
+                return false; // looked at each second: not again for the same file
+            }
         });
     } catch (const NotRead &) {
         return false;
@@ -177,7 +236,11 @@ bool KeptFile::has_body(const ModelVolume &v, const Options &options)
         return s_body.get({ m_key, m_shapes.key(v), options.same_vertex }, [&] {
             if (!mesh())
                 throw NotRead();
-            return is_body_of(v, *mesh(), options);
+            try {
+                return is_body_of(v, *mesh(), options);
+            } catch (const TooMuchWork &) {
+                return false;
+            }
         });
     } catch (const NotRead &) {
         return false;

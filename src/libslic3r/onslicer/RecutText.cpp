@@ -96,6 +96,8 @@ static std::string readings_of(const Finding &f, const RefreshPlan &plan)
     return out.empty() ? out : out + ".";
 }
 
+TooMuchWork::TooMuchWork() : std::runtime_error(describe(Finding { Reason::TooLarge }, {})) {}
+
 std::string describe(const Finding &f, const RefreshPlan &plan)
 {
     const double percent = 100. * f.value;
@@ -111,6 +113,8 @@ std::string describe(const Finding &f, const RefreshPlan &plan)
     case Reason::PlanOutdated: return "The project changed in the meantime.";
     case Reason::PlanRefused: return "The refresh was refused.";
     case Reason::Canceled: return "Canceled. Nothing was changed.";
+    case Reason::RecordNotStored: return "The record of cuts and splits could not be stored in the project. You can try again.";
+    case Reason::RecordFull: return "The record of cuts and splits in this project is full.";
     case Reason::ContourCut: return "This was cut by its contours, with parts moved to the other side. Such a cut cannot be repeated.";
     case Reason::SelfCheckFailed: return "The cut could not be reproduced when it was made, so it cannot be repeated.";
     case Reason::AnchorNotSupported: return "The cut plane is set to move with the size of the part. That is not supported yet.";
@@ -129,10 +133,21 @@ std::string describe(const Finding &f, const RefreshPlan &plan)
     case Reason::BodyMissing: return text("Bodies that are no longer in the file: %.0f.", f.value);
     case Reason::BodyNotFound: return "It cannot be told which body of the new file this part is.";
     case Reason::SourceNotClosed: return text("The new part is not closed. Open edges: %.0f.", f.value);
+    case Reason::TooLarge: return "Repeating the cuts and splits of this part would take too much work. A file with fewer triangles may help.";
     case Reason::OldSourceMissing: return "The project lost its copy of the old part, so the change could only be judged by the pieces.";
     case Reason::PieceEdited: return "The piece was changed after the cut. A refresh would lose that change.";
+    case Reason::OlderPlace: {
+        if (f.unplaced)
+            return "The project does not know which version its place is from.";
+        const std::string arranged = "The parts of its object are arranged as in an older version of the file.";
+        // Somebody has said that it goes to its new place.
+        const auto        at       = [](const Vec3d &p) { return text("%.2f, %.2f, %.2f mm", no_negative_zero(p.x(), 0.01), no_negative_zero(p.y(), 0.01), no_negative_zero(p.z(), 0.01)); };
+        return f.level >= Level::Ask ? arranged : arranged + " Its place in the file was " + at(f.from) + " then and is " + at(f.to) + " in the newest version loaded into this project.";
+    }
+    case Reason::PartIdsLost: return "The parts of this project had no ids any more (saved by an older program?). They were matched by their shape: look at the result.";
+    case Reason::FoundByShape: return "It has the shape of this piece, but the project does not know it as one.";
     case Reason::PieceAmbiguous: return "Several recorded pieces look like this one.";
-    case Reason::PieceMissing: return "The piece is no longer in the project.";
+    case Reason::PieceMissing: return "It was deleted, or it was changed and then cut again. Nothing is updated for it.";
     case Reason::PieceEmpty: return "Nothing of the new part is left on this side of the cut.";
     case Reason::PieceNotClosed: return text("The new piece is not closed. Open edges: %.0f.", f.value);
     case Reason::SectionOutline: return text("The cut face has another number of outlines or holes: %.0f before, %.0f now.", f.limit, f.value);

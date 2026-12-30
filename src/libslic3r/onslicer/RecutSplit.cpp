@@ -1,6 +1,7 @@
 // Parts that were split into their bodies: which body is which, and recording a split.
 #include "Random.hpp"
 #include "RecutDetail.hpp"
+#include "RecutRemember.hpp"
 
 #include "../Geometry.hpp"
 
@@ -60,6 +61,10 @@ const std::vector<indexed_triangle_set> &Pieces::shells(int split)
     const indexed_triangle_set *      parent = in.op < 0 ? &m_placed : mesh({ in.op, in.output });
     std::vector<indexed_triangle_set> out;
     if (parent) {
+        if (m_work)
+            m_work->split(parent->indices.size());
+        keep(parent->indices.size());
+        count_taken_apart();
         indexed_triangle_set in_out = *parent;
         if (const Transform3d t = m_journal.ops[split].I0 * in.X; t.matrix() != Transform3d::Identity().matrix()) {
             its_transform(in_out, t);
@@ -69,6 +74,17 @@ const std::vector<indexed_triangle_set> &Pieces::shells(int split)
         out = split_shells(normalized(std::move(in_out)));
     }
     return m_shells[split] = std::move(out);
+}
+
+const std::vector<BodyMark> &Pieces::marks(int split)
+{
+    if (const auto it = m_marks.find(split); it != m_marks.end())
+        return it->second;
+    std::vector<BodyMark> out;
+    for (const indexed_triangle_set &shell : shells(split))
+        out.push_back(mark_of(shell));
+    count_marks(out.size());
+    return m_marks[split] = std::move(out);
 }
 
 const std::vector<int> &Pieces::chosen(OutputId id)
@@ -89,7 +105,7 @@ const std::vector<int> &Pieces::chosen(OutputId id)
             struct Fit { int shell; double center, form; };
             std::vector<Fit> fits;
             for (size_t i = 0; i < all.size(); ++i) {
-                const BodyMark n = mark_of(all[i]);
+                const BodyMark &n = marks(id.first)[i];
                 // The same mesh gives the same bodies, apart from rounding.
                 if (const double d = (n.center - m.center).norm(); d < 0.02 && (n.area < 0.) == (m.area < 0.) && close_rel(n.area, m.area, 1e-3) && std::find(out.begin(), out.end(), int(i)) == out.end())
                     fits.push_back({ int(i), d, m.form ? std::abs(*n.form - *m.form) : 0. });
@@ -138,8 +154,10 @@ const indexed_triangle_set *Pieces::mesh(OutputId id)
                 break;
             }
         if (const indexed_triangle_set *base = from.first < 0 ? &m_placed : mesh(from))
-            out = apply_view(derive_view(m_journal, id.first, id.second, from), *base, m_snap);
+            out = apply_view(derive_view(m_journal, id.first, id.second, from), *base, m_snap, m_work);
     }
+    if (out)
+        keep(out->indices.size());
     const auto &stored = m_meshes[id] = std::move(out);
     return stored ? &*stored : nullptr;
 }
@@ -261,26 +279,29 @@ ShellLinks link_shells(const std::vector<indexed_triangle_set> &old_shells, cons
     // Two things tell more. First: an old shape that is there unchanged at another place has moved there. But a post can
     // also get the old size of its neighbour, which grew as well. So whatever is where the old one was has to have moved there, too.
     std::vector<char> left(old.size(), 0); // is at another place
-    auto              arrived = [&](size_t j) {
-        bool any = false;
-        for (size_t i = 0; i < old.size(); ++i) {
-            if (twin[i][j] && !left[i])
-                return false;
-            any |= bool(twin[i][j]);
+    // Counted by new body, and kept up to date: a file can have thousands of equal bodies.
+    std::vector<std::vector<size_t>> on_it(now.size()); // the old bodies that are where this one is
+    std::vector<size_t>              twins_of(now.size(), 0), twins_left(now.size(), 0);
+    for (size_t i = 0; i < old.size(); ++i)
+        for (size_t j = 0; j < now.size(); ++j) {
+            twins_of[j] += size_t(twin[i][j] != 0);
+            if (on[i][j])
+                on_it[j].push_back(i);
         }
-        return any;
-    };
+    auto              arrived = [&](size_t j) { return twins_of[j] > 0 && twins_left[j] == twins_of[j]; };
     for (size_t i = 0; i < old.size(); ++i) {
         const auto j = std::find(twin[i].begin(), twin[i].end(), 1);
-        left[i]      = j != twin[i].end() && std::count(twin[i].begin(), twin[i].end(), 1) == std::count_if(twin.begin(), twin.end(), [&](const auto &t) { return t[size_t(j - twin[i].begin())] != 0; });
+        left[i]      = j != twin[i].end() && size_t(std::count(twin[i].begin(), twin[i].end(), 1)) == twins_of[size_t(j - twin[i].begin())];
+        for (size_t k = 0; k < now.size() && left[i]; ++k)
+            twins_left[k] += size_t(twin[i][k] != 0);
     }
     // Two that changed places and one was edited: the other one lies on the edited one, too, but does not look like it.
     auto swapped = [&](size_t i, size_t j) {
         if (twin[i][j])
             return false;
         for (size_t t = 0; t < now.size(); ++t)
-            for (size_t k = 0; k < old.size() && twin[i][t]; ++k)
-                if (k != i && on[k][t] && !twin[k][t] && stretched_fit(old_shells[k], new_shells[t], Options().fit_distance) < Alike)
+            for (size_t n = 0; n < on_it[t].size() && twin[i][t]; ++n)
+                if (const size_t k = on_it[t][n]; k != i && !twin[k][t] && stretched_fit(old_shells[k], new_shells[t], Options().fit_distance) < Alike)
                     return stretched_fit(old_shells[i], new_shells[j], Options().fit_distance) < Alike;
         return false;
     };
@@ -290,11 +311,13 @@ ShellLinks link_shells(const std::vector<indexed_triangle_set> &old_shells, cons
             for (size_t j = 0; j < now.size() && left[i]; ++j) {
                 bool stays = (on[i][j] || twin[i][j]) && !arrived(j) && !swapped(i, j);
                 // The body that was there can have got this size, and then it is this one that is gone.
-                for (size_t k = 0; k < old.size() && twin[i][j] && !stays; ++k)
-                    stays = !left[k] && on[k][j] && stretched_fit(old_shells[k], new_shells[j], Options().fit_distance) >= Alike;
+                for (size_t n = 0; n < on_it[j].size() && twin[i][j] && !stays; ++n)
+                    stays = !left[on_it[j][n]] && stretched_fit(old_shells[on_it[j][n]], new_shells[j], Options().fit_distance) >= Alike;
                 if (stays) {
                     left[i] = 0;
                     changed = true;
+                    for (size_t k = 0; k < now.size(); ++k)
+                        twins_left[k] -= size_t(twin[i][k] != 0);
                 }
             }
     }
@@ -440,23 +463,17 @@ bool is_from_other_file(const ModelVolume &v, const std::string &file)
 
 std::vector<BodyMatch> match_bodies(const std::vector<const ModelVolume *> &volumes, const indexed_triangle_set &file, const std::string &name)
 {
-    const std::vector<indexed_triangle_set> shells = split_shells(normalized(file));
-    std::vector<BodyMark>                   marks;
+    const FileBodies                         in_file = bodies_of(file);
+    const std::vector<indexed_triangle_set> &shells  = in_file.bodies;
+    std::vector<BodyMark>                    marks;
     for (const indexed_triangle_set &s : shells)
         marks.push_back(mark_of(s));
-    // The program counts the bodies in the order of its_split().
+    // The bodies by their number, from 1, without the smallest ones. None when two bodies share an edge: a number does not count
+    // then.
     std::vector<int> counted;
-    for (const indexed_triangle_set &s : its_split(file)) {
-        // TriangleMesh::split() leaves out the smallest ones.
-        if (std::abs(mesh_volume(s)) < 0.01)
-            continue;
-        const BodyMark m    = mark_of(s);
-        int            best = -1;
-        for (size_t i = 0; i < marks.size() && best < 0; ++i)
-            if (std::find(counted.begin(), counted.end(), int(i)) == counted.end() && same_mark(marks[i], m))
-                best = int(i);
-        counted.push_back(best);
-    }
+    for (size_t i = 0; i < shells.size() && !in_file.any_touch(); ++i)
+        if (std::abs(mesh_volume(shells[i])) >= 0.01)
+            counted.push_back(int(i));
 
     struct Way { std::vector<int> bodies; Vec3d shift; };
     struct Part { const ModelVolume *v; std::vector<Way> ways; int number; int way; MatchedBy by; };
@@ -575,19 +592,20 @@ std::vector<BodyMatch> match_bodies(const std::vector<const ModelVolume *> &volu
 
 // ---- Recording -----------------------------------------------------------------------------
 
-RecordResult record_split(Recipe &recipe, const ModelVolume &before, const std::vector<ModelVolume *> &pieces, const SourceFiles &files, const Options &options)
+RecordResult record_split(Recipe &recipe, const ModelVolume &before, const std::vector<ModelVolume *> &pieces, const CutSources &sources, const Options &options)
 {
     if (!is_solid(before) || pieces.empty())
         return { -1, false, { Reason::SourceNotFound } };
-    Recipe next  = recipe;
-    Vec3d  shift = Vec3d::Zero(); // OUT = mesh of `before` + shift
-    bool   known = false;
-    Op     op;
-    op.mode    = Mode::Split;
-    Input in   = input_of(next, before, files, options, known, &shift);
-    in.X       = Transform3d::Identity();
-    if (!known)
-        return { -1, false, { Reason::SourceNotFound } };
+    Recipe         next = recipe;
+    Op             op;
+    const CutInput from = input_of(next, before, sources, options);
+    if (from.refused || !from.known)
+        return { -1, false, { from.refused.value_or(Reason::SourceNotFound) } };
+    const Vec3d    shift   = from.shift; // OUT = mesh of `before` + shift
+    const int      version = from.version;
+    Input          in      = from.input;
+    in.X    = Transform3d::Identity();
+    op.mode = Mode::Split;
     if (Op with = op; true) {
         with.inputs.push_back(in);
         if (chain_of(with, next.journal).cuts > MaxChain)
@@ -598,12 +616,6 @@ RecordResult record_split(Recipe &recipe, const ModelVolume &before, const std::
     // The bodies as a refresh will see them.
     Journal &   journal = next.journal;
     const int   index   = int(journal.ops.size());
-    int         version = 0;
-    if (in.op >= 0) {
-        const Match match = resolve(journal, before);
-        version           = journal.ops[in.op].outputs[in.output].gens[match.generation].version;
-    } else
-        version = int(journal.solids[in.solid].versions.size()) - 1;
     journal.ops.push_back(op);
     int               at = index;
     Reason            why = Reason::SelfCheckFailed;
@@ -669,6 +681,11 @@ RecordResult record_split(Recipe &recipe, const ModelVolume &before, const std::
         op.outputs[i].guid = pieces[i]->part_guid();
     }
     journal.ops.back() = op;
+    if (!has_room(journal))
+        return { -1, false, { Reason::RecordFull } };
+    // Upstream leaves this empty for the parts of a split. A cut and a refresh write it.
+    for (size_t i = 0; i < pieces.size() && op.mode == Mode::Split; ++i)
+        pieces[i]->source.mesh_offset = op.outputs[i].gens.front().c;
     recipe             = std::move(next);
     return { index, op.mode != Mode::Unsupported, op.notes };
 }

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <set>
 
 #include <nlohmann/json.hpp>
 
@@ -22,6 +23,8 @@ const char *to_string(Reason reason)
     case Reason::PlanOutdated: return "plan-outdated";
     case Reason::PlanRefused: return "plan-refused";
     case Reason::Canceled: return "canceled";
+    case Reason::RecordNotStored: return "record-not-stored";
+    case Reason::RecordFull: return "record-full";
     case Reason::ContourCut: return "contour-cut";
     case Reason::SelfCheckFailed: return "self-check-failed";
     case Reason::AnchorNotSupported: return "anchor-not-supported";
@@ -40,10 +43,14 @@ const char *to_string(Reason reason)
     case Reason::BodyMissing: return "body-missing";
     case Reason::BodyNotFound: return "body-not-found";
     case Reason::SourceNotClosed: return "source-not-closed";
+    case Reason::TooLarge: return "too-large";
     case Reason::OldSourceMissing: return "old-source-missing";
     case Reason::PieceEdited: return "piece-edited";
     case Reason::PieceAmbiguous: return "piece-ambiguous";
     case Reason::PieceMissing: return "piece-missing";
+    case Reason::OlderPlace: return "older-place";
+    case Reason::PartIdsLost: return "part-ids-lost";
+    case Reason::FoundByShape: return "found-by-shape";
     case Reason::PieceEmpty: return "piece-empty";
     case Reason::PieceNotClosed: return "piece-not-closed";
     case Reason::SectionOutline: return "section-outline";
@@ -81,6 +88,7 @@ Level default_level(Reason reason)
     case Reason::SourceNotClosed:
     case Reason::OldSourceMissing:
     case Reason::PieceMissing:
+    case Reason::PartIdsLost:
     case Reason::PieceNotClosed:
     case Reason::SectionOutline:
     case Reason::SectionChanged:
@@ -95,6 +103,8 @@ Level default_level(Reason reason)
     case Reason::ConnectorNearEdge: return Level::Warn;
     case Reason::InferredAmbiguous:
     case Reason::BodyReplaced:
+    case Reason::OlderPlace:
+    case Reason::FoundByShape:
     case Reason::LargeChange: return Level::Ask;
     default: return Level::Refuse;
     }
@@ -148,8 +158,11 @@ std::string to_json(const Journal &journal)
             if (set.has(a))
                 attributes.push_back(int(a));
         }
-        for (const Input &in : op.inputs)
+        for (const Input &in : op.inputs) {
             inputs.push_back({ { "solid", in.solid }, { "op", in.op }, { "output", in.output }, { "X", to_j(in.X) } });
+            if (!in.guid.empty())
+                inputs.back()["guid"] = in.guid;
+        }
         for (const Output &out : op.outputs) {
             json gens = json::array();
             for (const Generation &g : out.gens) {
@@ -168,6 +181,12 @@ std::string to_json(const Journal &journal)
                 gens.back()["gone"]   = g.gone;
             }
             outputs.push_back({ { "input", out.input }, { "upper", out.upper }, { "guid", out.guid }, { "object_name", out.object_name }, { "gens", gens } });
+            if (!out.copies.empty())
+                outputs.back()["copies"] = out.copies;
+            if (out.dropped)
+                outputs.back()["dropped"] = true;
+            if (out.by_shape)
+                outputs.back()["by_shape"] = true;
         }
         for (const ConnectorDef &c : op.connectors)
             connectors.push_back({ { "type", c.type }, { "style", c.style }, { "shape", c.shape }, { "pos", to_j(c.pos) }, { "radius", c.radius }, { "height", c.height },
@@ -199,6 +218,8 @@ std::string to_json(const Journal &journal)
         for (const SolidVersion &v : solid.versions)
             versions.push_back({ { "id", v.id }, { "follow", to_j(v.follow) } });
         solids.push_back({ { "file", solid.file }, { "whole_file", solid.whole_file }, { "versions", versions } });
+        if (!solid.not_of.empty())
+            solids.back()["not_of"] = solid.not_of;
     }
     // These three can only occur inside JSON strings, where the \u form means the same.
     std::string out;
@@ -222,6 +243,66 @@ std::string state_of(Journal journal)
     return to_json(journal);
 }
 
+bool within_limits(const Journal &journal)
+{
+    constexpr size_t Most = 10000, MostBytes = 1024;
+    size_t           outputs = 0, inputs = 0, connectors = 0, readings = 0;
+    for (const Solid &solid : journal.solids)
+        if (solid.file.size() > MostBytes || solid.not_of.size() > MostBytes)
+            return false;
+    for (const Op &op : journal.ops) {
+        outputs += op.outputs.size();
+        inputs += op.inputs.size();
+        connectors += op.connectors.size();
+        readings += op.readings.size();
+        for (const Output &out : op.outputs)
+            if (out.guid.size() > MostBytes)
+                return false;
+    }
+    return std::max({ journal.solids.size(), outputs, inputs, connectors, readings }) <= Most;
+}
+
+bool has_room(const Journal &journal) { return within_limits(journal) && is_within_json_limits(to_json(journal)); }
+
+size_t drop_old_states(Journal &journal, const std::vector<ShownState> &shown)
+{
+    // By solid: the versions that something shows, and those that a body was last seen in. A split has to know its bodies in them.
+    std::vector<std::set<int>> versions(journal.solids.size());
+    const auto                 with_body = [](const std::vector<Generation> &gens) { return std::find_if(gens.rbegin(), gens.rend(), [](const Generation &g) { return !g.gone; }); };
+    for (const ShownState &s : shown)
+        versions[root_solid(journal, s.id.first, s.id.second)].insert(journal.ops[s.id.first].outputs[s.id.second].gens[s.generation].version);
+    for (int op = 0; op < int(journal.ops.size()); ++op)
+        for (int i = 0; i < int(journal.ops[op].outputs.size()); ++i)
+            if (const std::vector<Generation> &gens = journal.ops[op].outputs[i].gens; with_body(gens) != gens.rend())
+                versions[root_solid(journal, op, i)].insert(with_body(gens)->version);
+    size_t out = 0;
+    for (int op = 0; op < int(journal.ops.size()); ++op)
+        for (int i = 0; i < int(journal.ops[op].outputs.size()); ++i) {
+            Output &                 of   = journal.ops[op].outputs[i];
+            std::vector<Generation> &gens = of.gens;
+            if (gens.size() < 3)
+                continue;
+            std::set<size_t> keep { 0, gens.size() - 1 };
+            if (const auto last = with_body(gens); last != gens.rend())
+                keep.insert(size_t(gens.rend() - last) - 1);
+            for (const ShownState &s : shown)
+                if (s.id == OutputId(op, i))
+                    keep.insert(size_t(s.generation));
+            for (const int version : versions[root_solid(journal, op, i)]) // as Pieces::chosen() finds it
+                if (const auto at = std::find_if(gens.rbegin(), gens.rend(), [version](const Generation &g) { return g.version <= version; }); at != gens.rend())
+                    keep.insert(size_t(gens.rend() - at) - 1);
+            if (keep.size() == gens.size())
+                continue;
+            std::vector<Generation> left;
+            for (const size_t g : keep)
+                left.push_back(std::move(gens[g]));
+            out += gens.size() - left.size();
+            gens       = std::move(left);
+            of.dropped = true;
+        }
+    return out;
+}
+
 static bool can_be_inverted(const Transform3d &t)
 {
     // Relative to its size, as a part can be scaled to a thousandth.
@@ -241,6 +322,7 @@ std::optional<Journal> from_json(const std::string &text)
             Solid solid { j.at("file").get<std::string>(), j.value("whole_file", true), {} };
             for (const json &v : j.at("versions"))
                 solid.versions.push_back({ v.at("id").get<std::string>(), v.contains("follow") ? vec_from(v["follow"]) : Vec3d(Vec3d::Zero()) });
+            solid.not_of = j.value("not_of", "");
             // Names and ids become paths, and the text may come from somebody else.
             if (!is_file_name(solid.file))
                 return std::nullopt;
@@ -260,7 +342,7 @@ std::optional<Journal> from_json(const std::string &text)
             op.anchor = anchor == "absolute" ? Anchor::Absolute : anchor == "ask" ? Anchor::Ask : Anchor::Proportional;
             for (const json &n : j.value("notes", json::array()))
                 for (int reason = 0; reason <= int(Reason::ConnectorNearEdge); ++reason)
-                    if (n.get<std::string>() == to_string(Reason(reason)))
+                    if (n.get<std::string>() == to_string(Reason(reason)) && std::find(op.notes.begin(), op.notes.end(), Reason(reason)) == op.notes.end())
                         op.notes.push_back(Reason(reason));
             for (const json &r : j.value("readings", json::array())) {
                 Reading reading { {}, r.at("ways").get<int>(), r.at("turn").get<double>(), r.at("matched").get<double>() };
@@ -284,7 +366,7 @@ std::optional<Journal> from_json(const std::string &text)
                 return std::nullopt;
             const int op_idx = int(journal.ops.size());
             for (const json &i : j.at("inputs")) {
-                Input in { i.at("solid").get<int>(), i.at("op").get<int>(), i.at("output").get<int>(), trafo_from(i.at("X")) };
+                Input in { i.at("solid").get<int>(), i.at("op").get<int>(), i.at("output").get<int>(), trafo_from(i.at("X")), i.value("guid", "") };
                 // An input may only refer to an output of an earlier op, or to a solid.
                 if (in.op < 0 && (in.solid < 0 || in.solid >= int(journal.solids.size())))
                     return std::nullopt;
@@ -298,6 +380,9 @@ std::optional<Journal> from_json(const std::string &text)
                 out.upper       = o.at("upper").get<bool>();
                 out.guid        = o.at("guid").get<std::string>();
                 out.object_name = o.at("object_name").get<std::string>();
+                out.copies      = o.value("copies", std::vector<std::string>());
+                out.by_shape    = o.value("by_shape", false);
+                out.dropped     = o.value("dropped", false);
                 if (out.input < 0 || out.input >= int(op.inputs.size()) || o.at("gens").empty())
                     return std::nullopt;
                 for (const json &g : o.at("gens")) {
@@ -353,6 +438,8 @@ std::optional<Journal> from_json(const std::string &text)
                 return std::nullopt;
             journal.ops.push_back(std::move(op));
         }
+        if (!within_limits(journal))
+            return std::nullopt;
         for (int o = 0; o < int(journal.ops.size()); ++o)
             for (int i = 0; i < int(journal.ops[o].outputs.size()); ++i) {
                 const int solid = root_solid(journal, o, i);

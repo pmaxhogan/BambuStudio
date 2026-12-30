@@ -26,10 +26,28 @@ size_t worked_out();
 // How often a part was looked at, to find its place in the record of cuts or whether it belongs to a link. For tests.
 void   count_look();
 size_t looked_at();
+// How often a record was gone through for the ids of its pieces. For tests.
+void   count_used_up();
+size_t used_up_made();
+// How often the pieces of a version were taken apart for a split, and how many of these bodies were measured. For tests.
+void   count_taken_apart();
+size_t taken_apart();
+void   count_marks(size_t bodies);
+size_t marks_made();
+// How many sections of pieces were made. For tests.
+void   count_section();
+size_t sections_made();
+// How often the place of a piece in its cuts was worked out. For tests.
+void   count_view();
+size_t views_made();
 // How often link data was read from its text. For tests.
 void   count_links_read();
 size_t links_read();
-// How many bytes of link data were written as text, also where only the length was wanted. For tests.
+// How many links were looked through for the guids and files that they know. For tests.
+void   count_link_known();
+size_t links_known();
+// How many bytes of link data were written as text, also where only the length was wanted. When json_file_text() writes a
+// second, shorter text, only that one counts. For tests.
 void   count_link_text(size_t bytes);
 size_t link_text_written();
 
@@ -56,9 +74,11 @@ public:
     bool has_bodies();                                            // more than one
     bool is_whole(const ModelVolume &v);                          // the mesh of the volume is the whole file, apart from a shift
     bool has_body(const ModelVolume &v, const Options &options);  // it is one of several bodies, or some of them
+    bool is_solid_of(const Solid &solid);                         // one version of the recorded solid is this file, or one body of it
 
 private:
     const indexed_triangle_set *mesh();
+    bool                        has_version_of(const Solid &solid);
     Shapes &                            m_shapes;
     std::string                         m_path, m_key;            // no key: there is no file
     std::optional<indexed_triangle_set> m_mesh;

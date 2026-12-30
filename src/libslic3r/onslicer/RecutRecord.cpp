@@ -5,6 +5,8 @@
 
 #include "../Geometry.hpp"
 
+#include <boost/algorithm/string/predicate.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -12,6 +14,7 @@
 
 namespace Slic3r { namespace Recut {
 
+using boost::algorithm::iequals;
 using Geometry::Transformation;
 using Geometry::translation_transform;
 
@@ -21,7 +24,20 @@ int root_solid(const Journal &journal, int op, int output)
     return input.op < 0 ? input.solid : root_solid(journal, input.op, input.output);
 }
 
-Match resolve(const Journal &journal, const ModelVolume &volume, const std::set<OutputId> &taken, Shapes *shapes)
+std::set<OutputId> used_up(const Journal &journal)
+{
+    count_used_up();
+    std::set<OutputId> out;
+    for (const Op &op : journal.ops)
+        for (const Input &in : op.inputs)
+            if (in.op >= 0)
+                out.insert({ in.op, in.output });
+    return out;
+}
+
+Match resolve(const Journal &journal, const ModelVolume &volume) { return resolve(journal, volume, used_up(journal)); }
+
+Match resolve(const Journal &journal, const ModelVolume &volume, const std::set<OutputId> &used, Shapes *shapes)
 {
     count_look();
     if (!is_solid(volume) || journal.ops.empty())
@@ -35,12 +51,6 @@ Match resolve(const Journal &journal, const ModelVolume &volume, const std::set<
         return -1;
     };
 
-    std::set<OutputId> consumed = taken;
-    for (const Op &op : journal.ops)
-        for (const Input &in : op.inputs)
-            if (in.op >= 0)
-                consumed.insert({ in.op, in.output });
-
     std::vector<Match> candidates;
     for (int o = 0; o < int(journal.ops.size()); ++o)
         for (int i = 0; i < int(journal.ops[o].outputs.size()); ++i) {
@@ -48,7 +58,7 @@ Match resolve(const Journal &journal, const ModelVolume &volume, const std::set<
             const int     gen = shape_of(out);
             if (!volume.part_guid().empty() && volume.part_guid() == out.guid)
                 return { gen >= 0 ? Match::How::Guid : Match::How::Stale, o, i, gen };
-            if (gen >= 0 && consumed.count({ o, i }) == 0)
+            if (gen >= 0 && used.count({ o, i }) == 0)
                 candidates.push_back({ Match::How::Shape, o, i, gen });
         }
     if (candidates.size() <= 1)
@@ -65,7 +75,7 @@ Match resolve(const Journal &journal, const ModelVolume &volume, const std::set<
             }
         return found;
     };
-    // A volume read from a 3mf has no shift, and a zero shift must not be mistaken for a real one.
+    // A volume without a file name comes back from a 3mf without its shift. Zero must not be mistaken for a real one.
     if (volume.source.mesh_offset != Vec3d::Zero())
         if (Match m = unique(Match::How::MeshOffset, [&](const Match &m) { return close_abs(journal.ops[m.op].outputs[m.output].gens[m.generation].c, volume.source.mesh_offset, 1e-3); }); m.found())
             return m;
@@ -121,16 +131,16 @@ static bool caps_are_sound(const indexed_triangle_set &source, double scale, con
 }
 
 // Index of the solid in the journal, which is extended when it is not there yet.
-static int add_solid(Recipe &recipe, const std::string &file, bool whole_file, indexed_triangle_set mesh)
+static int add_solid(Recipe &recipe, const std::string &file, bool whole_file, indexed_triangle_set mesh, const std::string &not_of = {})
 {
     const std::string id = content_id(mesh);
     for (size_t i = 0; i < recipe.journal.solids.size(); ++i) {
         const Solid &s = recipe.journal.solids[i];
-        if (s.file == file && s.whole_file == whole_file && s.versions.back().id == id && s.versions.back().follow == Vec3d::Zero())
+        if (s.file == file && s.not_of == not_of && s.whole_file == whole_file && s.versions.back().id == id && s.versions.back().follow == Vec3d::Zero())
             return int(i);
     }
     recipe.solids.emplace(id, std::move(mesh));
-    recipe.journal.solids.push_back({ file, whole_file, { { id, Vec3d::Zero() } } });
+    recipe.journal.solids.push_back({ file, whole_file, { { id, Vec3d::Zero() } }, not_of });
     return int(recipe.journal.solids.size()) - 1;
 }
 
@@ -140,33 +150,103 @@ static void add_reason(std::vector<Reason> &reasons, Reason reason)
         reasons.push_back(reason);
 }
 
-Input input_of(Recipe &recipe, const ModelVolume &volume, const SourceFiles &files, const Options &options, bool &known, Vec3d *shift)
+std::string link_that_it_is_not(const Journal &journal, const std::string &guid, const std::string &file)
 {
-    Input input;
-    Vec3d c = Vec3d::Zero();
-    if (const Match match = resolve(recipe.journal, volume); match.found()) {
-        input.op     = match.op;
-        input.output = match.output;
-        c            = recipe.journal.ops[match.op].outputs[match.output].gens[match.generation].c;
-        known        = true;
-    } else {
-        std::optional<Located> located;
-        std::string            name;
-        for (const auto &[key, file] : files)
-            if ((located = locate_in_file(volume.mesh().its, file, volume.source.mesh_offset, options.same_vertex))) {
-                name  = key;
-                known = true;
-                break;
-            }
-        if (!located)
-            located = Located { Vec3d::Zero(), normalized(volume.mesh().its), true };
-        c           = located->shift;
-        input.solid = add_solid(recipe, name, located->whole_file, std::move(located->solid));
+    const auto said = guid.empty() ? journal.not_this.end() : journal.not_this.find(boost::algorithm::to_lower_copy(guid));
+    if (said != journal.not_this.end())
+        for (const std::string &link : said->second)
+            if (const auto it = journal.links.find(link); file == link || (it != journal.links.end() && iequals(file_name_of(journal, file), it->second.file)))
+                return link;
+    return {};
+}
+
+std::string name_beside(const Journal &journal, const std::string &file, const std::string &not_of)
+{
+    const std::string whole = file_name_of(journal, file);
+    for (int n = 2;; ++n) {
+        const std::string name = whole + "~" + std::to_string(n);
+        if (std::none_of(journal.solids.begin(), journal.solids.end(), [&](const Solid &s) { return s.file == name && s.not_of != not_of; }))
+            return name;
     }
-    input.X = volume.get_matrix() * translation_transform(-c);
-    if (shift)
-        *shift = c;
-    return input;
+}
+
+CutInput input_of(Recipe &recipe, const ModelVolume &volume, const CutSources &sources, const Options &options)
+{
+    const Journal &             journal = recipe.journal;
+    const indexed_triangle_set &mesh    = volume.mesh().its;
+    CutInput                    out;
+    auto                        done    = [&](const Vec3d &shift) {
+        out.shift      = shift;
+        out.input.guid = volume.part_guid();
+        out.input.X    = volume.get_matrix() * translation_transform(-shift);
+        return out;
+    };
+    auto                        refuse  = [&](Reason reason) {
+        out.refused = reason;
+        return out;
+    };
+    // `name`: empty for something that comes from no file.
+    auto                        is_from = [&](const std::string &name, const indexed_triangle_set *file) {
+        const std::optional<Located> at = file ? locate_in_file(mesh, *file, volume.source.mesh_offset, options.same_vertex) : Located { Vec3d::Zero(), normalized(mesh), true };
+        if (!at)
+            return false;
+        const std::string not_of = name.empty() ? std::string() : link_that_it_is_not(journal, volume.part_guid(), name);
+        out.input.solid = add_solid(recipe, not_of.empty() ? name : name_beside(journal, name, not_of), at->whole_file, at->solid, not_of);
+        out.version     = int(recipe.journal.solids[out.input.solid].versions.size()) - 1;
+        out.known       = !name.empty();
+        done(at->shift);
+        return true;
+    };
+    auto                        listed  = [&](const std::string &name) {
+        const auto it = sources.files.find(name);
+        return it == sources.files.end() ? nullptr : &it->second;
+    };
+
+    // The file that it names itself, and what the recipe calls that one.
+    const std::string file = source_name(volume.source.input_file);
+    std::string       name = file.empty() ? volume.name : volume.source.input_file;
+    if (const auto it = sources.names.find(name); it != sources.names.end())
+        name = it->second;
+    else if (!listed(name))
+        name = source_name(name);
+
+    std::set<std::string> links = links_with(journal, volume.part_guid());
+    if (const Match match = piece_of(journal, volume); match.op >= 0) {
+        if (!match.found())
+            return refuse(Reason::PieceEdited);
+        // Its id says that it is a piece. Whose piece says the link, when the two do not agree.
+        auto               is_link  = [&](const std::string &id) { return is_named_for(journal, root_solid(journal, match.op, match.output), id, journal.links.at(id).file); };
+        if (links.size() != 1 || is_link(*links.begin())) {
+            const Generation &gen = journal.ops[match.op].outputs[match.output].gens[match.generation];
+            out.input.op          = match.op;
+            out.input.output      = match.output;
+            out.version           = gen.version;
+            out.known             = true;
+            return done(gen.c);
+        }
+        if (std::none_of(journal.links.begin(), journal.links.end(), [&is_link](const auto &link) { return is_link(link.first); }))
+            return refuse(Reason::SourceNotFound);
+    }
+    if (volume.source.is_converted_from_inches || volume.source.is_converted_from_meters)
+        // Its file would have to be scaled at every reload.
+        return file.empty() && links.empty() ? (is_from("", nullptr), out) : refuse(Reason::SourceNotFound);
+    if (links.size() > 1) {
+        for (auto it = links.begin(); it != links.end();)
+            it = !file.empty() && iequals(file, journal.links.at(*it).file) ? std::next(it) : links.erase(it);
+        if (links.size() != 1)
+            return refuse(Reason::SourceNotFound);
+    }
+    if (!links.empty()) {
+        const Journal::Link &link = journal.links.at(*links.begin());
+        const bool           same = iequals(file_name_of(name), link.file);
+        // It was made from the mesh that the project keeps. The file on the disk can be another one by now.
+        const std::optional<indexed_triangle_set> kept = link.kept.empty() ? std::nullopt : read_source(link.kept);
+        return (kept && is_from(same ? name : link.file, &*kept)) || (listed(same ? name : link.file) && is_from(same ? name : link.file, listed(same ? name : link.file))) ? out : refuse(Reason::SourceNotFound);
+    }
+    if (!name.empty() && listed(name) && is_from(name, listed(name)))
+        return out;
+    is_from("", nullptr);
+    return out;
 }
 
 static double scale_of(const View &view) { return std::max(1., view.M.linear().colwise().norm().maxCoeff()); }
@@ -179,7 +259,7 @@ bool same_piece(const indexed_triangle_set &is, const indexed_triangle_set &want
     return dev.within(1.5e-3 * scale, 1e-4) || (dev.within(0.05 * scale, 1e-4) && deviation_off_planes(is, want, faces_in_out(view), AtPlane * scale) < 1.5e-3 * scale);
 }
 
-RecordResult record_cut(Recipe &recipe, const ModelObject &before, const CutCall &call, const ModelObjectPtrs &pieces, const SourceFiles &files, const Options &options)
+RecordResult record_cut(Recipe &recipe, const ModelObject &before, const CutCall &call, const ModelObjectPtrs &pieces, const CutSources &sources, const Options &options)
 {
     if (!is_rigid(call.C))
         return { -1, false, { Reason::PlaneNotRigid } };
@@ -197,20 +277,26 @@ RecordResult record_cut(Recipe &recipe, const ModelObject &before, const CutCall
         op.groove = *call.groove;
     op.connectors = call.connectors;
 
-    struct Live { const ModelObject *object; ModelVolume *volume; Fingerprint fp; bool claimed; };
+    struct Live { const ModelObject *object; ModelVolume *volume; Fingerprint fp; bool claimed; int input; };
     std::vector<Live> live;
     for (ModelObject *object : pieces)
         for (ModelVolume *v : object->volumes)
             if (is_solid(*v))
-                live.push_back({ object, v, fingerprint(v->mesh().its), false });
+                live.push_back({ object, v, fingerprint(v->mesh().its), false, 0 });
 
     // What went in: pieces of earlier cuts, bodies of a file, or something made in the program.
     std::vector<const ModelVolume *> solids;
+    std::vector<int>                 versions; // that they show
     bool                             known = false;
     for (const ModelVolume *v : before.volumes) {
         if (!is_solid(*v))
             continue;
-        op.inputs.push_back(input_of(next, *v, files, options, known));
+        const CutInput in = input_of(next, *v, sources, options);
+        if (in.refused)
+            return { -1, false, { *in.refused } };
+        known |= in.known;
+        op.inputs.push_back(in.input);
+        versions.push_back(in.version);
         solids.push_back(v);
     }
     if (!known || live.empty())
@@ -231,20 +317,34 @@ RecordResult record_cut(Recipe &recipe, const ModelObject &before, const CutCall
             if (it == live.end())
                 continue;
             it->claimed = true;
-            // Version 0 of a new solid; an input that is a piece already may show a later one.
-            const int version = op.inputs[i].op < 0 ? int(journal.solids[op.inputs[i].solid].versions.size()) - 1 :
-                                                      resolve(journal, *solids[i]).generation;
-            op.outputs.push_back({ int(i), piece.upper, "", it->object->name, { { op.inputs[i].op < 0 ? version : journal.ops[op.inputs[i].op].outputs[op.inputs[i].output].gens[version].version, piece.c, fp } } });
+            it->input   = int(i);
+            op.outputs.push_back({ int(i), piece.upper, "", it->object->name, { { versions[i], piece.c, fp } } });
             it->fp.facets = op.outputs.size() - 1; // from here on the index of the output
         }
     }
+    // The part that most of a piece lies on. The frame is the one of replay(): mesh + shift.
+    auto come_from = [&](const ModelVolume &piece) {
+        int    best = 0;
+        double most = -1.;
+        for (size_t i = 0; i < solids.size() && solids.size() > 1; ++i) {
+            indexed_triangle_set whole = solids[i]->mesh().its;
+            its_transform(whole, op.I0 * solids[i]->get_matrix());
+            if (const double on = surface_agreement(translated(piece.mesh().its, piece.source.mesh_offset), whole, options.surface_distance); on > most) {
+                best = int(i);
+                most = on;
+            }
+        }
+        return best;
+    };
     auto unsupported = [&](Reason reason) {
         op.mode = Mode::Unsupported;
         add_reason(op.notes, reason);
         op.outputs.clear();
         for (Live &l : live) {
             l.fp.facets = op.outputs.size();
-            op.outputs.push_back({ 0, true, "", l.object->name, { { 0, l.volume->source.mesh_offset, fingerprint(l.volume->mesh().its) } } });
+            if (!l.claimed)
+                l.input = come_from(*l.volume);
+            op.outputs.push_back({ l.input, true, "", l.object->name, { { versions[l.input], l.volume->source.mesh_offset, fingerprint(l.volume->mesh().its) } } });
         }
     };
     if (std::any_of(live.begin(), live.end(), [](const Live &l) { return !l.claimed; }))
@@ -298,6 +398,8 @@ RecordResult record_cut(Recipe &recipe, const ModelObject &before, const CutCall
         op.outputs[l.fp.facets].guid = l.volume->part_guid();
     }
     journal.ops.back() = op;
+    if (!has_room(journal))
+        return { -1, false, { Reason::RecordFull } };
     recipe             = std::move(next);
     return { index, op.mode != Mode::Unsupported, op.notes };
 }
@@ -342,7 +444,7 @@ RecordResult adopt_piece(Recipe &recipe, ModelVolume &volume, const Inferred &in
 {
     if (!is_solid(volume) || !inferred.reproduced || inferred.view.cells.size() != 1 || !is_rigid(inferred.view.M))
         return { -1, false, { Reason::SelfCheckFailed } };
-    if (const Match match = resolve(recipe.journal, volume); match.how != Match::How::None)
+    if (const Match match = piece_of(recipe.journal, volume); match.how != Match::How::None)
         return { match.op, match.found(), {} };
     // Taking the first one would give the piece the shape of another part one day.
     if (inferred.equal_bodies > 0)
@@ -395,11 +497,14 @@ RecordResult adopt_piece(Recipe &recipe, ModelVolume &volume, const Inferred &in
     for (HalfSpace h : inferred.view.cells.front()) {
         Op   op;
         bool plug = false;
-        for (const auto &[w, found] : faces[face]) {
-            const bool best = std::none_of(faces.begin(), faces.end(), [&, w = w, off = found.first](const auto &other) { const auto it = other.find(w); return it != other.end() && it->second.first < off; });
+        for (const ModelVolume *w : volume.get_object() ? volume.get_object()->volumes : ModelVolumePtrs()) { // the order of a map of pointers is chance
+            const auto found = faces[face].find(w);
+            if (found == faces[face].end())
+                continue;
+            const bool best = std::none_of(faces.begin(), faces.end(), [w, off = found->second.first](const auto &other) { const auto it = other.find(w); return it != other.end() && it->second.first < off; });
             if (!best)
                 continue;
-            op.connectors.push_back(found.second);
+            op.connectors.push_back(found->second.second);
             plug |= w->is_model_part();
         }
         ++face;
@@ -433,8 +538,7 @@ SplitParts adopt_split(Recipe &recipe, const std::vector<ModelVolume *> &volumes
     std::vector<ModelVolume *> todo;
     for (ModelVolume *v : volumes)
         if (is_solid(*v)) {
-            const Match match = resolve(recipe.journal, *v);
-            (match.how == Match::How::Guid ? out.found : todo).push_back(v);
+            (piece_of(recipe.journal, *v).found() ? out.found : todo).push_back(v);
         } else
             out.other.push_back(v);
     out.by.assign(out.found.size(), MatchedBy::Recorded);
