@@ -4,6 +4,9 @@
 #include "libslic3r/onslicer/RecutStore.hpp"
 #include "libslic3r/QuadricEdgeCollapse.hpp"
 
+#include <chrono>
+#include <cstdlib>
+
 using namespace RecutTest;
 
 TEST_CASE("An update after a split to objects changes the part of its own link", "[recut][links][equal]")

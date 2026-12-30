@@ -28,6 +28,7 @@ struct CaseProject
     std::map<std::string, char>      who;    // which part a volume comes from, by guid
     std::vector<std::string>         guids, pieces, not_this; // what the link lists
     nlohmann::json                   more = nlohmann::json::array(); // other links
+    indexed_triangle_set             fresh { new_mesh() }; // what the update brings
 
     CaseProject()
     {
@@ -82,6 +83,22 @@ struct CaseProject
         model.delete_object(object);
         return out;
     }
+    // A part of two bodies that is split in its object. The second body is "G".
+    ModelObject *split(ModelObject *object)
+    {
+        ModelVolume *              v  = object->volumes.front();
+        const indexed_triangle_set in = Slic3r::Recut::translated(v->mesh().its, v->source.mesh_offset);
+        Model                      copy;
+        const ModelObject &        before = *copy.add_object(*object);
+        const char                 letter = who.at(v->part_guid());
+        v->split(1);
+        REQUIRE(object->volumes.size() == 2);
+        REQUIRE(Slic3r::Recut::record_split(recipe, *before.volumes.front(), { object->volumes[0], object->volumes[1] }, Slic3r::Recut::SourceFiles { { "a.stl", in } }).can_refresh);
+        for (ModelVolume *piece : object->volumes)
+            who[piece->ensure_part_guid()] = piece->mesh().bounding_box().size().x() > 30. ? letter : 'G';
+        return object;
+    }
+    static indexed_triangle_set second_body(double z = 20.) { return box({ 80., 5., 0. }, { 95., 20., z }); }
     ModelObject *copy(ModelObject *object, bool noted = true)
     {
         ModelObject *out      = model.add_object(*object);
@@ -132,6 +149,9 @@ struct LinkCase
     const char *name;
     const char *want; // for each letter: what happens to all that comes from it, and the code
     std::function<void(CaseProject &)> make;
+    // The same when somebody has said before that all that is unsure shall be applied, or left. Else it is no other than `want`: an
+    // answer in advance is never a Yes to the question whose a part is.
+    const char *apply { nullptr }, *skip { nullptr };
 };
 
 inline const std::vector<LinkCase> &link_cases()
@@ -245,7 +265,46 @@ inline const std::vector<LinkCase> &link_cases()
              const auto pieces = p.cut(o);
              p.more.push_back({ { "id", "l_b" }, { "mesh_file", "b.stl" }, { "applied", { { "mid", "m1" } } }, { "bind", { { "guids", nlohmann::json::array() }, { "pieces", { { { "guid", pieces[0]->volumes.front()->part_guid() }, { "journal_op", 0 }, { "output", 0 } } } } } } });
          } },
-        { "known pieces that are recorded with another file", "1: asked cut-record-other-file", [](P &p) { ModelObject *o = p.whole('1'); p.lists(o); p.cut(o, R::Full, "c.stl"); } },
+        { "known pieces that are recorded with another file", "1: asked cut-record-other-file", [](P &p) { ModelObject *o = p.whole('1'); p.lists(o); p.cut(o, R::Full, "c.stl"); }, "1: written", "1: left skipped" },
+        // What only the kept mesh or the shape tells.
+        { "pieces of a part with another id that have the kept mesh", "1: written", [](P &p) { p.guids = { "gone" }; p.keeps_mesh(); p.cut(p.whole('1')); } },
+        { "a no, and a whole part that has the kept mesh", "1: written, X: left not-this", [](P &p) { p.keeps_mesh(); p.whole('1'); p.refuses(p.whole('X')); } },
+        { "a part with the shape of a deleted piece, and nothing is known", "C: asked found-by-shape", [](P &p) {
+             ModelObject *o = p.whole('1');
+             p.lists(o);
+             const auto   pieces = p.cut(o);
+             ModelObject *thing  = p.copy(pieces[0], false);
+             p.rename(thing, "thing");
+             thing->volumes.front()->source.input_file.clear();
+             p.who[thing->volumes.front()->part_guid()] = 'C';
+             for (ModelObject *piece : pieces)
+                 p.model.delete_object(piece);
+         } },
+        { "the same, and another link knows its part", "2: none, C: left same-shape", [](P &p) {
+             ModelObject *o = p.whole('1');
+             p.lists(o);
+             const auto   pieces = p.cut(o);
+             ModelObject *thing  = p.copy(pieces[0], false);
+             p.rename(thing, "thing");
+             thing->volumes.front()->source.input_file.clear();
+             p.who[thing->volumes.front()->part_guid()] = 'C';
+             for (ModelObject *piece : pieces)
+                 p.model.delete_object(piece);
+             const ModelObject *other = p.whole('2', "b.stl", 50.);
+             p.more.push_back({ { "id", "l_b" }, { "mesh_file", "b.stl" }, { "applied", { { "mid", "m1" } } }, { "bind", { { "guids", { other->volumes.front()->part_guid() } }, { "pieces", nlohmann::json::array() } } } });
+         } },
+        // What the new file does.
+        { "one body of a split part is gone from the new file", "1: written, G: left body-gone", [](P &p) {
+             ModelObject *o = p.whole('1');
+             indexed_triangle_set both = case_block(40.);
+             its_merge(both, P::second_body());
+             const Vec3d c = Slic3r::Recut::used_bounding_box(both).center();
+             o->volumes.front()->set_mesh(TriangleMesh(Slic3r::Recut::translated(both, -c)));
+             o->volumes.front()->source.mesh_offset = c;
+             p.lists(o);
+             p.split(o);
+         } },
+        { "the part has moved in its file", "1: asked moved", [](P &p) { p.lists(p.whole('1')); p.fresh = Slic3r::Recut::translated(P::new_mesh(), Vec3d(9., 0., 0.)); } },
     };
     return all;
 }

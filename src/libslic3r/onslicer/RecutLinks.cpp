@@ -22,6 +22,8 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <tuple>
+#include <array>
 #include <atomic>
 #include <cstdio>
 #include <ctime>
@@ -1812,7 +1814,7 @@ static NameOnly first_question(const std::vector<LinkedVolume> &doubt, const Mod
 }
 
 // What plan_link() found out about the parts, also when it ends early.
-namespace { struct Whose { std::vector<LinkedVolume> own, doubt, others; std::vector<ModelVolume *> split; }; }
+namespace { struct Whose { bool found { false }; std::vector<LinkedVolume> own, doubt, others; std::vector<ModelVolume *> split; }; }
 
 static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, const json &data, std::optional<LookedAt> &looked_at, const UpdateAnswers &answers, const std::string &auxiliaries, Doubt &doubt, Whose &whose)
 {
@@ -1841,6 +1843,7 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
         looked_at.emplace(model, recipe.journal, data);
     auto &[shapes, links, parts] = *looked_at;
     Found                                     found = find_entry(model, recipe.journal, parts, links, *entry, auxiliaries, shapes);
+    whose.found  = true;
     whose.own    = found.volumes;
     whose.others = found.others;
     const OldMesh                             old   = old_mesh(*entry, plan.update, auxiliaries);
@@ -2122,7 +2125,8 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
 static void note_parts(LinkPlan &plan, const Model &model, const Journal &journal, const PartsBy &parts, const json &entry, const Whose &whose, const std::string &auxiliaries, Shapes &shapes)
 {
     const LinkResult &r         = plan.result;
-    const std::string id        = plan.update.link, mesh_file = text_at(entry, "mesh_file"), code = !r.code.empty() ? r.code : r.decision;
+    const std::string id        = plan.update.link, mesh_file = text_at(entry, "mesh_file"),
+                      code     = !r.code.empty() ? r.code : !r.decision.empty() ? r.decision : r.status == LinkStatus::Failed ? UpdateFailed : r.status == LinkStatus::Declined ? Skipped : "";
     const bool        by_name   = r.code == SameName || r.code == SameNameOtherShape, by_shape = r.code == to_string(Reason::FoundByShape);
     std::set<const ModelVolume *> told;
     const std::vector<size_t>     bound = parts.bound_to(entry);
@@ -2144,6 +2148,11 @@ static void note_parts(LinkPlan &plan, const Model &model, const Journal &journa
     for (const LinkedVolume &at : whose.doubt)
         add(at.object, at.volume, by_name ? Verdict::Asked : Verdict::Refused, code);
     const bool refused = r.status == LinkStatus::Refused || r.status == LinkStatus::Failed || r.status == LinkStatus::NotFound;
+    // Pieces whose body is no longer in the file.
+    std::set<const ModelVolume *> gone;
+    for (const Live &l : parts.live())
+        if (std::any_of(plan.refresh.kept.begin(), plan.refresh.kept.end(), [&l](const std::array<int, 3> &k) { return k[0] == l.match.op && k[1] == l.match.output; }))
+            gone.insert(l.v);
     for (const LinkedVolume &at : whose.own) {
         const ObjectID volume = model.objects[at.object]->volumes[at.volume]->id();
         Verdict        verdict = Verdict::Refused;
@@ -2157,8 +2166,11 @@ static void note_parts(LinkPlan &plan, const Model &model, const Journal &journa
         else if (r.status == LinkStatus::Waiting || by_name || (by_shape && std::none_of(plan.refresh.by_shape.begin(), plan.refresh.by_shape.end(), [&](const ShapeOnly &s) { return s.volume_id == volume; })))
             verdict = Verdict::Waits;
         else if (!refused)
-            verdict = Verdict::Asked;
-        add(at.object, at.volume, verdict, verdict == Verdict::Written || verdict == Verdict::UpToDate ? std::string() : code, true);
+            verdict = code == Skipped ? Verdict::Left : Verdict::Asked;
+        if (verdict == Verdict::UpToDate && gone.count(model.objects[at.object]->volumes[at.volume]) != 0)
+            add(at.object, at.volume, Verdict::Left, to_string(Reason::BodyGone), true);
+        else
+            add(at.object, at.volume, verdict, verdict == Verdict::Written || verdict == Verdict::UpToDate ? std::string() : code, true);
     }
     // The rest stays as it is, and can be named.
     std::set<int> solids; // of the link
@@ -2192,6 +2204,8 @@ static void note_parts(LinkPlan &plan, const Model &model, const Journal &journa
         if (may_be_named(*parts[place].v, mesh_file) || (parts[place].at.piece && iequals(file_name_of(journal, parts[place].source), mesh_file)))
             add(parts[place].at.object, parts[place].at.volume, Verdict::Left, SameName);
     rest(alike, Verdict::Left, SameShape);
+    // The sets above are in the order of the memory.
+    std::sort(plan.parts.begin(), plan.parts.end(), [](const LinkPart &a, const LinkPart &b) { return std::tie(a.at.object, a.at.volume) < std::tie(b.at.object, b.at.volume); });
 }
 
 std::vector<LinkPart> all_parts(const Model &model, const LinkPlan &plan)
@@ -2237,6 +2251,7 @@ std::vector<LinkPlan> plan_links(const Model &model, const Recipe &given, const 
         plan.options           = options;
         plan.options.same_part = true;
         Doubt doubt;
+        Whose whose;
         if (!data) {
             plan.result.status  = LinkStatus::NotFound;
             plan.result.message = link_data.empty() || is_newer_version(link_data) ? "This project has no links that this version can read." : CannotBeRead + std::string(" No part was updated.");
@@ -2247,7 +2262,6 @@ std::vector<LinkPlan> plan_links(const Model &model, const Recipe &given, const 
         else {
             plan.mesh = std::move(*mesh);
             bool  edge = false; // it cannot be taken apart
-            Whose whose;
             plan.options.max_work = std::min(options.max_work, options.max_work_of_call - all.done);
             plan.options.max_kept = std::min(options.max_kept, options.max_kept_of_call - all.kept);
             try {
@@ -2281,8 +2295,18 @@ std::vector<LinkPlan> plan_links(const Model &model, const Recipe &given, const 
                     size = shortest(*data).size();
                 is_without_room(plan, *size);
             }
-            if (const json *entry = entry_of(*data, update.link); entry && looked_at)
-                note_parts(plan, model, recipe.journal, looked_at->parts, *entry, whose, auxiliaries, looked_at->shapes);
+        }
+        if (const json *entry = data ? entry_of(*data, update.link) : nullptr) {
+            if (!looked_at)
+                looked_at.emplace(model, recipe.journal, *data);
+            auto &[shapes, links, parts] = *looked_at;
+            if (!whose.found) { // it has failed before that
+                Found found  = find_entry(model, recipe.journal, parts, links, *entry, auxiliaries, shapes);
+                whose.doubt  = in_doubt(found, model, recipe.journal, parts, *entry, auxiliaries, shapes, {});
+                whose.own    = found.volumes;
+                whose.others = found.others;
+            }
+            note_parts(plan, model, recipe.journal, parts, *entry, whose, auxiliaries, shapes);
         }
         moved |= plan.result.decision == "moved";
         unsure |= plan.result.decision == "unsure";
@@ -2304,6 +2328,9 @@ std::vector<LinkPlan> plan_links(const Model &model, const Recipe &given, const 
             }
             plan.swaps.clear();
             plan.has_refresh = false;
+            for (LinkPart &part : plan.parts)
+                if (part.verdict == Verdict::Written)
+                    part.verdict = Verdict::Waits;
         }
     return out;
 }

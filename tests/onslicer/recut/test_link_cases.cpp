@@ -5,6 +5,9 @@
 #include <boost/algorithm/string/regex.hpp>
 #include <boost/algorithm/string/replace.hpp>
 
+#include <algorithm>
+#include <tuple>
+
 using namespace RecutTest;
 namespace CR = Slic3r::Recut;
 using CR::LinkStatus;
@@ -39,19 +42,25 @@ TEST_CASE("An update does with each part of a project what the rules say", "[rec
 {
     const std::vector<LinkCase> &all = link_cases();
     REQUIRE(all.size() > 40);
+    const CR::WhenUnsure unsure = GENERATE(CR::WhenUnsure::Ask, CR::WhenUnsure::Apply, CR::WhenUnsure::Skip);
+    INFO("when unsure " << int(unsure));
     for (const LinkCase &one : all) {
         INFO(one.name);
+        const char *const by_answer = unsure == CR::WhenUnsure::Apply ? one.apply : unsure == CR::WhenUnsure::Skip ? one.skip : nullptr;
+        const std::string want      = sorted(by_answer ? by_answer : one.want);
         CaseProject p;
         one.make(p);
         std::string          links = p.links();
-        const CR::MeshReader read  = [](const std::string &) { return std::optional<indexed_triangle_set>(CaseProject::new_mesh()); };
-        const auto           plan  = [&](const std::string &file) { return CR::plan_links(p.model, p.recipe, links, { { "l_a", file, "" } }, {}, read, p.aux); };
+        const CR::MeshReader read  = [&p](const std::string &) { return std::optional<indexed_triangle_set>(p.fresh); };
+        const auto           plan  = [&](const std::string &file) { return CR::plan_links(p.model, p.recipe, links, { { "l_a", file, "" } }, { CR::WhenMoved::Ask, unsure }, read, p.aux); };
         const std::string    file  = (p.dir / "new" / "a.stl").string();
         auto                 plans = plan(file);
         REQUIRE(plans.size() == 1);
         INFO("status " << int(plans[0].result.status) << " " << plans[0].result.code << " " << plans[0].result.message);
         const auto parts = CR::all_parts(p.model, plans[0]);
-        CHECK(said(p, parts) == sorted(one.want));
+        CHECK(said(p, parts) == want);
+        const auto by_place = [](const CR::LinkPart &a, const CR::LinkPart &b) { return std::tie(a.at.object, a.at.volume) < std::tie(b.at.object, b.at.volume); };
+        CHECK(std::is_sorted(plans[0].parts.begin(), plans[0].parts.end(), by_place)); // the same in every run
         size_t solid = 0;
         for (const ModelObject *o : p.model.objects)
             solid += std::count_if(o->volumes.begin(), o->volumes.end(), [](const ModelVolume *v) { return v->is_model_part(); });
@@ -64,6 +73,8 @@ TEST_CASE("An update does with each part of a project what the rules say", "[rec
         boost::algorithm::replace_all(waits, "written", "waits");
         boost::algorithm::replace_all(waits, "up to date", "waits");
         boost::algorithm::replace_all(waits, "asked cut-record-other-file", "waits cut-record-other-file");
+        boost::algorithm::replace_all(waits, "asked moved", "waits");
+        boost::algorithm::replace_all(waits, "left body-gone", "waits");
         const auto without = plan("");
         CHECK(said(p, CR::all_parts(p.model, without[0])) == waits);
         CHECK(without[0].result.status != LinkStatus::Updated);
@@ -74,13 +85,58 @@ TEST_CASE("An update does with each part of a project what the rules say", "[rec
             for (const ModelVolume *v : o->volumes)
                 was[v] = CR::mesh_volume(v->mesh().its);
         boost::filesystem::create_directories(p.dir / "new");
-        REQUIRE(CR::write_solid(file, CaseProject::new_mesh()));
+        REQUIRE(CR::write_solid(file, p.fresh));
         std::vector<const ModelVolume *> volumes;
         for (const CR::LinkPart &part : parts)
             volumes.push_back(p.model.objects[part.at.object]->volumes[part.at.volume]);
         std::set<ObjectID> changed;
+        const bool updated = plans[0].result.status == LinkStatus::Updated;
         CR::apply_links(p.model, p.recipe, links, std::move(plans), changed, p.aux);
         for (size_t i = 0; i < parts.size(); ++i)
             CHECK((std::abs(CR::mesh_volume(volumes[i]->mesh().its) - was.at(volumes[i])) > 0.5) == (parts[i].verdict == Verdict::Written));
+        // The link lists what is its own, and forgets no No.
+        const nlohmann::json  bind = nlohmann::json::parse(links)["links"][0]["bind"];
+        std::set<std::string> listed;
+        for (const auto &guid : bind["guids"])
+            listed.insert(guid.get<std::string>());
+        for (const auto &piece : bind["pieces"])
+            listed.insert(piece["guid"].get<std::string>());
+        CHECK(bind["not_this"] == nlohmann::json(p.not_this));
+        for (size_t i = 0; i < parts.size() && updated; ++i) {
+            const bool own = parts[i].verdict == Verdict::Written || parts[i].verdict == Verdict::UpToDate || parts[i].code == CR::to_string(CR::Reason::BodyGone);
+            CHECK((listed.count(volumes[i]->part_guid()) == 1) == own);
+        }
+    }
+}
+
+TEST_CASE("What is said about the parts of a link holds for the whole call", "[recut][links][cases]")
+{
+    CaseProject        p;
+    const ModelObject *one = p.whole('1'), *x = p.whole('X'), *two = p.whole('2', "b.stl", 50.);
+    p.lists(one);
+    p.more.push_back({ { "id", "l_b" }, { "mesh_file", "b.stl" }, { "applied", { { "mid", "m1" } } }, { "bind", { { "guids", { two->volumes.front()->part_guid() } }, { "pieces", nlohmann::json::array() } } } });
+    const CR::MeshReader read = [](const std::string &path) {
+        return path.find("none") != std::string::npos ? std::nullopt : std::optional<indexed_triangle_set>(path.find("a.stl") != std::string::npos ? CaseProject::new_mesh() : CR::translated(case_block(50., 21.), Vec3d(9., 0., 0.)));
+    };
+    const auto plan = [&](const std::vector<CR::LinkUpdate> &updates) { return CR::plan_links(p.model, p.recipe, p.links(), updates, {}, read, p.aux); };
+    SECTION("another link has a question, so nothing is written")
+    {
+        const auto plans = plan({ { "l_a", "/new/a.stl", "" }, { "l_b", "/new/b.stl", "" } });
+        REQUIRE(plans[0].result.status == LinkStatus::Waiting);
+        CHECK(said(p, CR::all_parts(p.model, plans[0])) == "1: waits, 2: none, X: left same-name");
+        CHECK(said(p, CR::all_parts(p.model, plans[1])) == "1: none, 2: asked moved, X: none");
+    }
+    SECTION("an update that fails before the parts are looked at")
+    {
+        const std::string why = GENERATE(as<std::string> {}, "a file of another name", "a file that cannot be read", "an entry of another link");
+        const bool        first = GENERATE(true, false);
+        INFO(why << ", it is the first link " << first);
+        const CR::LinkUpdate bad { "l_a", why == "a file of another name" ? "/new/c.stl" : why == "a file that cannot be read" ? "/none/a.stl" : "/new/a.stl",
+                                   why == "an entry of another link" ? nlohmann::json { { "id", "l_z" }, { "mesh_file", "a.stl" } }.dump() : "" };
+        const CR::LinkUpdate good { "l_b", "", "" };
+        const auto           plans = plan(first ? std::vector<CR::LinkUpdate> { bad, good } : std::vector<CR::LinkUpdate> { good, bad });
+        const CR::LinkPlan & of    = plans[first ? 0 : 1];
+        REQUIRE(of.result.status == LinkStatus::Failed);
+        CHECK(said(p, CR::all_parts(p.model, of)) == "1: refused update-failed, 2: none, X: left same-name");
     }
 }

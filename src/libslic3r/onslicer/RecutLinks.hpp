@@ -244,7 +244,7 @@ enum class Verdict
     Written,  // it gets the new mesh
     UpToDate, // it is the link's and has the new mesh already
     Asked,    // the question is about it
-    Waits,    // it is the link's, and gets nothing before a question about another part is answered, or as there is no new mesh
+    Waits,    // it is the link's, and gets nothing before a question about another part or another link is answered, or as there is no new mesh
     Left,     // another part: it stays as it is, and can be named
     Refused,  // it cannot be updated, or not together with another part of the link
     None      // it has nothing to do with the link
@@ -253,13 +253,16 @@ enum class Verdict
 constexpr const char *NotThis     = "not-this";     // somebody said that it is not the part of the link
 constexpr const char *ChangedCopy = "changed-copy"; // of a piece: it has none of the recorded shapes any more
 constexpr const char *SameShape   = "same-shape";   // it only has the shape of a piece
+constexpr const char *Skipped     = "skipped";      // it is unsure, and WhenUnsure::Skip has answered that
+// Of parts that are Refused because the whole update has failed, for example without a file that can be read.
+constexpr const char *UpdateFailed = "update-failed";
 struct LinkPart
 {
     std::string  link;
     LinkedVolume at;
     int          solid { -1 };                // of a recorded piece
     Verdict      verdict { Verdict::None };
-    std::string  code;                        // Asked, Waits, Refused: that of the result, or its decision. Left: why
+    std::string  code;                        // Asked, Waits, Refused: that of the result, or its decision. Left: why, also Reason::BodyGone
     bool         known { false };             // the link lists it or a piece of the same part, or it is of the mesh that the project keeps for it
 };
 struct LinkPlan
@@ -275,7 +278,11 @@ struct LinkPlan
     std::vector<RefreshEntry> entries;       // what `refresh` was planned with
     std::set<int>         adopted;           // solids recorded with a file that no link has: they belong to this link from now on
     Options               options;
-    std::vector<LinkPart> parts;             // of this link alone, see all_parts(). As if there were no question about another link
+    // What happens to each part when this and the other plans of the call are applied, in the order of the project; see all_parts() for
+    // those that have nothing to do with the link. Written is said only when no link of the call has an open question. Applying can still
+    // fail, for example without room for the record: apply_links() says so in its result. New bodies and connectors that go are in
+    // `refresh`. Parts that another program has split are Refused unless record_link_splits() was called before.
+    std::vector<LinkPart> parts;
     std::optional<long long> grows;          // the link data gets at most so many bytes longer; nothing: nobody could read it then
 };
 // The question, and what is said after a No. Before it, a No does what shape_no() says.
