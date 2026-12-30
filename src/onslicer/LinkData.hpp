@@ -59,6 +59,7 @@ public:
     void        leave_out(const Part &part);
     bool        is_left_out(const Part &part) const;
     void        assign(const Part &part, int link);
+    bool        is_assigned(const Part &part) const { return m_assigned.count(&part) > 0; } // else find() can go by the name alone
     void        add_guid(int link, const std::string &guid); // of its part
     void        add_piece(int link, const Json &piece);
     bool        lists_a_part(int link) const; // also one that is gone

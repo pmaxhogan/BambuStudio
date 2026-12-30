@@ -398,12 +398,124 @@ TEST_CASE("The tool does with each part what the rules say, written by hand", "[
         if (wanted.find("asked") != std::string::npos || wanted.find("refused") != std::string::npos)
             if (sha256(read_file(path)) != hash)
                 differ += std::string(one.name) + "\n   the file changed " + said + "\n";
+        if (wanted.find("asked") == std::string::npos && said.find("needs-decision") == 0)
+            differ += std::string(one.name) + "\n   a question " + said + "\n";
         const bool asks_whose = wanted.find("asked same-name") != std::string::npos;
         if (unsure == "ask" ? wanted.find("asked") != std::string::npos && said.find("needs-decision") != 0 : asks_whose && said.find(unsure == "apply" ? "needs-decision" : "unchanged") != 0)
             differ += std::string(one.name) + "\n   no question " + said + "\n";
     }
     INFO(differ);
     CHECK(differ.empty());
+}
+
+TEST_CASE("A name gives the new mesh to every part and piece that has it, and none of them to the link", "[onslicer][links][whose]")
+{
+    // The link knows no part. "1" has the mesh that it keeps, "X" has no id, and nobody knows whose the pieces of "Y" are.
+    const Folder     folder;
+    const TempFolder scratch;
+    set_temporary_dir(scratch.path());
+    RT::CaseProject  p;
+    p.guids = { "gone" };
+    p.keeps_mesh();
+    p.whole('1');
+    p.cut(p.whole('Y'), RT::CaseProject::Record::NoId);
+    const std::string lost = p.whole('X')->volumes.front()->part_guid();
+    REQUIRE(Recut::save_recipe(p.model, p.recipe).ok);
+    REQUIRE(Recut::write_link_file(p.model, p.links()));
+    const std::string                  path    = save(p.model, folder.file("p.3mf")), uuid = " uuid=\"" + lost + "\"";
+    std::map<std::string, std::string> entries = contents(path);
+    std::string                       &config  = entries.at(ModelSettingsEntry);
+    REQUIRE(config.find(uuid) != std::string::npos);
+    config.erase(config.find(uuid), uuid.size());
+    write_zip(path, entries);
+    const std::map<std::string, Vec3d> before = sizes(path);
+    std::set<std::string>              names;
+    const Project                      is(path);
+    for (const Object &o : is.objects())
+        for (const Part &part : o.parts)
+            if (!part.uuid.empty() && p.who.at(part.uuid) == 'Y')
+                names.insert(part.name);
+    REQUIRE_FALSE(names.empty());
+    UpdateOptions options;
+    options.backup_folder = folder.file("backups");
+    const std::string mesh = folder.stl("a.stl", p.fresh);
+    names.insert("a.stl");
+    for (const std::string &name : names)
+        options.replacements.push_back({ mesh, name });
+    const Json done = update(path, options);
+    INFO(done.dump(1));
+    CHECK(done["status"] == "written");
+    const Outcome now = outcome(before, path);
+    CHECK(now.changed.size() == 4); // both parts and both pieces
+    REQUIRE(now.bound.size() == 1);
+    CHECK(p.who.at(*now.bound.begin()) == '1');
+}
+
+TEST_CASE("Pieces that are left are named also when they have no id, and a name stands for them, too", "[onslicer][links][whose]")
+{
+    // "1" has the mesh that the link keeps, and nobody knows whose the halves are.
+    const std::string how    = GENERATE(as<std::string>{}, "name", "cut", "mesh");
+    const bool        listed = GENERATE(false, true);
+    const int         ids    = GENERATE(2, 1, 0); // so many halves have one
+    INFO("by " << how << ", the link lists its part " << listed << ", halves with an id: " << ids);
+    if ((how == "cut" && ids < 2) || (how == "mesh" && ids == 0)) // it can be a question about their shape
+        return;
+    const Folder     folder;
+    const TempFolder scratch;
+    set_temporary_dir(scratch.path());
+    RT::CaseProject  p;
+    ModelObject *    one = p.whole('1');
+    if (listed)
+        p.lists(one);
+    else
+        p.guids = { "gone" };
+    p.keeps_mesh();
+    p.cut(p.whole('Y'), RT::CaseProject::Record::NoId);
+    REQUIRE(Recut::save_recipe(p.model, p.recipe).ok);
+    REQUIRE(Recut::write_link_file(p.model, p.links()));
+    const std::string                  path    = save(p.model, folder.file("p.3mf"));
+    std::map<std::string, std::string> entries = contents(path);
+    std::string                       &config  = entries.at(ModelSettingsEntry);
+    const std::vector<Placed>          was     = placed(path);
+    if (ids < 2) {
+        int with = 0;
+        for (const Placed &part : was)
+            if (p.who.at(part.guid) == 'Y' && ++with > ids) {
+                const std::string uuid = " uuid=\"" + part.guid + "\"";
+                REQUIRE(config.find(uuid) != std::string::npos);
+                config.erase(config.find(uuid), uuid.size());
+            }
+        write_zip(path, entries);
+    }
+    if (const char *const keep = std::getenv("ONSLICER_KEEP"))
+        write_file(std::string(keep) + "/halves" + (ids == 2 ? "-ids" : ids == 1 ? "-one" : "") + (listed ? "-listed" : "") + ".3mf", read_file(path));
+    UpdateOptions options;
+    options.backup_folder = folder.file("backups");
+    options.replacements  = { { folder.stl("a.stl", p.fresh), how == "cut" ? "cut:a.stl" : how == "mesh" ? "" : "a.stl" } };
+    const Json done       = update(path, options);
+    INFO(done["status"].dump() << "\n" << done["findings"].dump(1));
+    const std::vector<Placed> now = placed(path);
+    REQUIRE(now.size() == 3);
+    // By the name the halves that have an id get the mesh, too. The others are only known by their shape: a question when the link knows no part.
+    const bool asks = how == "name" && ids == 0 && !listed;
+    CHECK(done["status"] == (asks ? "needs-decision" : "written"));
+    int pieces = 0;
+    for (size_t i = 0; i < 3; ++i) {
+        const bool is_piece = p.who.at(was[i].guid) == 'Y';
+        const bool changes  = asks ? false : is_piece ? how == "cut" || (how == "name" && ++pieces <= ids) : how != "cut";
+        CHECK(((now[i].size - was[i].size).norm() > 1e-3) == changes);
+    }
+    if (how != "cut" && !asks) {
+        size_t named = 0;
+        for (const Json &f : done["findings"])
+            if (f["code"] == "same-name-not-linked" && f["level"] == "warn") {
+                ++named;
+                CHECK(f["link"] == "l_a");
+                CHECK_FALSE(f.contains("linked_to")); // they belong to no link
+                CHECK(f["text"].get<std::string>().find("belongs to") == std::string::npos);
+            }
+        CHECK(named == (how == "name" ? size_t(2 - ids) : size_t(2)));
+    }
 }
 
 TEST_CASE("A question about one link holds back the other links of the call", "[onslicer][links][whose]")
@@ -627,19 +739,23 @@ TEST_CASE("The answer that pieces with another name in the record get this mesh 
 
 TEST_CASE("What is known is not updated either while another part of the link is a question", "[onslicer][links][whose]")
 {
-    // The link lists a part that is gone. One part has the mesh that the project keeps, and another one lost its id and has another shape:
-    // that can be the linked one after somebody changed it.
+    // The link lists the first part, whose paint has too many levels for the app: it refuses the link, and the tool goes on without the
+    // paint. No mesh is kept, and nobody has said whose the other part is, which has no id.
     const Folder     folder;
     const TempFolder scratch;
     set_temporary_dir(scratch.path());
-    const std::vector<FixtureObject> objects{ { "same", { { "a.stl", bracket(40) } }, { place({ 40, 40, 5 }) } }, { "changed", { { "a.stl", bracket(36) } }, { place({ 40, 120, 5 }) } } };
-    const Json        link{ { "id", "l_a" }, { "mesh_file", "a.stl" }, { "applied", { { "src_entry", "Auxiliaries/Onshape/src/l_a.stl" } } }, { "bind", { { "guids", { Gone } }, { "pieces", Json::array() } } } };
-    const std::string path = make_project(folder, "p.3mf", objects, { { LinkDataEntry, Json{ { "schema", "onslicer.link/1" }, { "links", { link } } }.dump() }, { "Auxiliaries/Onshape/src/l_a.stl", read_file(folder.stl("a.stl", bracket(40), "kept")) } });
+    const std::vector<FixtureObject> objects{ { "same", { { "a.stl", bracket(40) } }, { place({ 40, 40, 5 }) } }, { "other", { { "a.stl", bracket(40) } }, { place({ 40, 120, 5 }) } } };
+    const Json        link{ { "id", "l_a" }, { "mesh_file", "a.stl" }, { "applied", { { "sig", "e:1" } } }, { "bind", { { "guids", { "guid-same-0" } }, { "pieces", Json::array() } } } };
+    const std::string path = make_project(folder, "p.3mf", objects, { { LinkDataEntry, Json{ { "schema", "onslicer.link/1" }, { "links", { link } } }.dump() } });
     std::map<std::string, std::string> entries = contents(path);
     std::string                       &config  = entries.at(ModelSettingsEntry);
-    const std::string                  uuid    = " uuid=\"guid-changed-0\"";
+    const std::string                  uuid    = " uuid=\"guid-other-0\"";
     REQUIRE(config.find(uuid) != std::string::npos);
     config.erase(config.find(uuid), uuid.size());
+    std::string      &model    = entries.at("3D/Objects/object_1.model");
+    const std::string triangle = "<triangle ";
+    REQUIRE(model.find(triangle) != std::string::npos);
+    model.insert(model.find(triangle) + triangle.size(), "paint_supports=\"" + std::string(66, '4') + std::string(65, '1') + "\" ");
     write_zip(path, entries);
     const std::string hash = sha256(read_file(path));
     UpdateOptions     options;
@@ -650,7 +766,8 @@ TEST_CASE("What is known is not updated either while another part of the link is
         options.policy.apply("unsure", unsure);
         asked = update(path, options);
         INFO(unsure << "\n" << asked.dump(1));
-        CHECK(asked["status"] == "needs-decision");
+        REQUIRE(asked["status"] == "needs-decision");
+        CHECK(asked["decision"]["unsure"][0]["bound"] == true);
         CHECK(sha256(read_file(path)) == hash);
     }
     options.policy.apply("unsure", "skip");

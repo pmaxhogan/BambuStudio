@@ -72,7 +72,7 @@ TEST_CASE("An update does with each part of a project what the rules say", "[rec
             CHECK(part.link == "l_a");
 
         // Without a new mesh the same is said, only that nothing is written.
-        std::string waits = sorted(one.want);
+        std::string waits = sorted(one.before ? one.before : one.want);
         boost::algorithm::replace_all(waits, "written", "waits");
         boost::algorithm::replace_all(waits, "up to date", "waits");
         boost::algorithm::replace_all(waits, "asked cut-record-other-file", "waits cut-record-other-file");
@@ -162,6 +162,25 @@ TEST_CASE("One answer settles whose pieces with the kept mesh and another name i
     REQUIRE(CR::answer_name(p.model, links, "l_a", plans[0].by_name, yes, p.recipe.journal));
     plans = plan();
     CHECK(said(p, CR::all_parts(p.model, plans[0])) == (yes ? "1: written" : "1: left not-this"));
+}
+
+TEST_CASE("The kept mesh does not decide when only a piece has it and no piece has an id", "[recut][links][cases]")
+{
+    CaseProject p;
+    p.guids           = { "gone" };
+    const auto pieces = p.cut(p.whole('1'), CaseProject::Record::NoId);
+    p.keeps_mesh(CR::translated(pieces[0]->volumes.front()->mesh().its, Vec3d(15., 20., 10.)));
+    for (ModelObject *piece : pieces)
+        p.loses_id(piece);
+    const CR::MeshReader read = [&p](const std::string &) { return std::optional<indexed_triangle_set>(p.fresh); };
+    for (const std::string file : { "/new/a.stl", "" }) {
+        INFO("the file " << file);
+        const auto plans = CR::plan_links(p.model, p.recipe, p.links(), { { "l_a", file, "" } }, {}, read, p.aux);
+        INFO(plans[0].result.message);
+        CHECK(plans[0].result.status == LinkStatus::Declined);
+        CHECK(plans[0].result.code == CR::SameNameOtherShape);
+        CHECK(plans[0].swaps.empty());
+    }
 }
 
 TEST_CASE("A link is not without a part while pieces with its mesh are in doubt", "[recut][links][cases][gone]")

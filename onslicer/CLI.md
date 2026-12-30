@@ -37,6 +37,9 @@ What came with version 2 is marked (2), what came with version 3 is marked (3).
 | 7 | which parts and pieces belong to a link is what the app says, see "Which parts belong to a link". Pieces of a cut can be a question, too, exit 4 about "unsure" with `same-name-other-shape` | - |
 | 7 | the finding `cut-record-shared`, exit 3: two links know the pieces of one cut | - |
 | 7 | CHANGED: `--when-unsure apply` is no answer to `same-name-other-shape` any more. Before, it left such parts alone and updated the others, exit 6; now exit 4, and nothing is written. "skip" leaves the whole link | - |
+| 7 | CHANGED: a part without a guid and with another shape, beside one that has the kept mesh, is no question any more. Before, exit 4 with `same-name-other-shape`; now the one with the kept mesh is updated and the other one is left, exit 6 with `same-name-not-linked`. When only a piece of a cut has the kept mesh, it is still a question | - |
+| 7 | CHANGED with the line above: a call by name, `--part <name>`, no longer gets the question when one part has the kept mesh: every part of the name gets the mesh; use `--mesh` to update a link | - |
+| 7 | CHANGED: a part that only has the name of a link, or is in `not_this`, gets no new mesh through another part that shares its mesh: exit 3 with `shared-mesh`. Before, it got the mesh when nothing was in question | - |
 | 7 | CHANGED: `--mesh` leaves modifiers and negative parts alone | - |
 | 7 | an update that the app refuses for parts that a link only takes by their name is refused with the reason of the app, exit 3 | - |
 | 7 | the finding `converted-unit`, exit 3, and the question `cut-record-other-file`, exit 4 about "unsure" | - |
@@ -348,8 +351,8 @@ cut may end up in the wrong place; or (5) a body of a split is gone and another 
   is none). `bound` says whether another part that belongs to the link for sure is in the project as well; that one gets the new mesh together with
   those that have a "yes". It stays as it is, too, when a cut of the link is left alone, or when "skip" puts the question off. Without `--when-unsure` all parts of the list need a "yes" in the same call, or nothing is written and the question comes
   again. So it does for an `id` that is not in the question, also with `--when-unsure`. To name such a part with `--part` is not an answer. "yes" gives
-  the part the new mesh, and it is known by its guid from now on. A part with another shape beside the one that has the kept mesh is written only
-  with a "yes" for its own `id`. There is no "no": it is wrong usage (exit code 2). A "no" can only be given in the app: open the project there,
+  the part the new mesh, and it is known by its guid from now on. (7) A part with another shape beside one that has the kept mesh is no question, whether
+  that part has an id of its own in the project (`guid`) or none: it is another part, stays as it is and is named in `same-name-not-linked`. There is no "no": it is wrong usage (exit code 2). A "no" can only be given in the app: open the project there,
   update the link, and answer the question.
   When a cut of the same link is left alone, a part with a "yes" stays as it is, too, but the project keeps the answer.
   (7) No answer in advance says whose a part is: with `--when-unsure apply` the question comes as without it, exit 4, and nothing is written. "skip" puts it
@@ -416,13 +419,15 @@ mesh that the project keeps for it, and by the name last. A copy that was pasted
 | only the name fits, in all other cases | undecided: somebody has to say it |
 | `not_this` lists it | is none of the link, whatever its name and mesh are |
 
-The name fits when the part or its source file has the name `mesh_file`, or when the record has the pieces under this name. Upper and lower case are
+The kept mesh does not decide when only a piece of a cut has it and another part or piece has no id. The name fits when the part or its source file has the name `mesh_file`, or when the record has the pieces under this name. Upper and lower case are
 the same. Several whole parts of one shape count as one candidate, and so do all pieces of one cut. A part from a split that has this name with a
 number counts as something else that has the name. The second of two different files with one name is `a.stl~2` in the record (`cut_from`). Its pieces
-do not belong to the link of `a.stl` by the name; when they have the kept mesh, they are undecided.
+do not belong to the link of `a.stl` by the name; when they have the kept mesh, they are undecided, but left and named when the link has its part or when a whole part has the kept mesh, too.
 
-An update leaves other parts alone, also with `--mesh`, and names each one in a finding `same-name-not-linked`. It asks about undecided ones, see
-`--same-name`. One that has the new mesh already is noted in `bind` without a question. The size, the turn and the mirroring that a copy got on the
+An update leaves other parts alone, also with `--mesh`, and names each one in a finding `same-name-not-linked`. A part that only has the name gets a new
+mesh only when the call names it: with `--part guid:<guid>` or `--part part:<object id>/<position>`, for a recorded cut also with `cut:<name>`, or with `--part <name>`, which stands for
+every part that has this name. A part in `not_this` never gets the mesh file of this link itself. When the call is about another part that shares its mesh, the call is refused, see `shared-mesh` below. An update asks about undecided ones, see
+`--same-name`. When no other part is in question, one that has the new mesh already is noted in `bind` without a question, if the link has listed a part before. The size, the turn and the mirroring that a copy got on the
 plate do not count. A body or a piece without a record needs the old mesh file, see "Without a record".
 
 `--part guid:<guid>` says which part to update, and not whose it is. An undecided part is a question then, too. Another part gets the new mesh, and the
@@ -447,7 +452,7 @@ for the mesh file, the call ends with an error, and the error has these `finding
 without a link leaves such a part alone, too, and the `link` of the finding is null then. A part that the call names with `--part` gets the mesh,
 whatever its link is: the data of that link then speaks of this mesh, with the `mesh_file` that it had. When parts of two links share one mesh, no call
 can replace it, also not with `--part`: the finding `shared-mesh` has level refuse then, and the ids in `links`. The same happens when a part without
-a link shares its mesh with a part of a link, and the call is only about the part without a link. When it is about the part of the link, both get the
+a link shares its mesh with a part of a link, and the call is only about the part without a link, and also when a part that only has the name of a link has this mesh, and the call does not name that part. The way out is to name that part as well, or to give it a mesh of its own in the app. A modifier with the name of the mesh file counts as a part of the link here, but not as the linked part itself. When it is about the part of the link, both get the
 new mesh, the level is info, and `not_linked[]` names the parts without a link: `object_id`, `part`, `name` and `guid`. The level is info otherwise.
 
 | `links[].state` | Meaning |
