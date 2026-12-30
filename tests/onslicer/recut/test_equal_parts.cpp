@@ -1138,3 +1138,18 @@ TEST_CASE("Comparing the bodies of two versions counts as work", "[recut][work][
     const indexed_triangle_set now = file(5.);
     CHECK(CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", now } }).work.done > double(n) * n);
 }
+
+// By hand, with LINK_BODIES = how many: the time for equal bodies that all moved.
+TEST_CASE("How long the comparison of equal bodies takes", "[.][measure][bodies]")
+{
+    const char *n = std::getenv("LINK_BODIES");
+    std::vector<indexed_triangle_set> old, now;
+    for (int i = 0; i < (n ? std::atoi(n) : 100); ++i) {
+        old.push_back(box({ 3. * (i % 100), 3. * (i / 100), 0. }, { 3. * (i % 100) + 2., 3. * (i / 100) + 2., 2. }));
+        now.push_back(moved(old.back(), Vec3d(1000., 0., 0.)));
+    }
+    const auto           start = std::chrono::steady_clock::now();
+    const CR::ShellLinks links = CR::link_shells(old, now);
+    WARN("LINK " << old.size() << " bodies: " << std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() << " s");
+    CHECK(links.ambiguous.size() == old.size());
+}

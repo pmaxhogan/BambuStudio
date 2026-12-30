@@ -279,26 +279,29 @@ ShellLinks link_shells(const std::vector<indexed_triangle_set> &old_shells, cons
     // Two things tell more. First: an old shape that is there unchanged at another place has moved there. But a post can
     // also get the old size of its neighbour, which grew as well. So whatever is where the old one was has to have moved there, too.
     std::vector<char> left(old.size(), 0); // is at another place
-    auto              arrived = [&](size_t j) {
-        bool any = false;
-        for (size_t i = 0; i < old.size(); ++i) {
-            if (twin[i][j] && !left[i])
-                return false;
-            any |= bool(twin[i][j]);
+    // Counted by new body, and kept up to date: a file can have thousands of equal bodies.
+    std::vector<std::vector<size_t>> on_it(now.size()); // the old bodies that are where this one is
+    std::vector<size_t>              twins_of(now.size(), 0), twins_left(now.size(), 0);
+    for (size_t i = 0; i < old.size(); ++i)
+        for (size_t j = 0; j < now.size(); ++j) {
+            twins_of[j] += size_t(twin[i][j] != 0);
+            if (on[i][j])
+                on_it[j].push_back(i);
         }
-        return any;
-    };
+    auto              arrived = [&](size_t j) { return twins_of[j] > 0 && twins_left[j] == twins_of[j]; };
     for (size_t i = 0; i < old.size(); ++i) {
         const auto j = std::find(twin[i].begin(), twin[i].end(), 1);
-        left[i]      = j != twin[i].end() && std::count(twin[i].begin(), twin[i].end(), 1) == std::count_if(twin.begin(), twin.end(), [&](const auto &t) { return t[size_t(j - twin[i].begin())] != 0; });
+        left[i]      = j != twin[i].end() && size_t(std::count(twin[i].begin(), twin[i].end(), 1)) == twins_of[size_t(j - twin[i].begin())];
+        for (size_t k = 0; k < now.size() && left[i]; ++k)
+            twins_left[k] += size_t(twin[i][k] != 0);
     }
     // Two that changed places and one was edited: the other one lies on the edited one, too, but does not look like it.
     auto swapped = [&](size_t i, size_t j) {
         if (twin[i][j])
             return false;
         for (size_t t = 0; t < now.size(); ++t)
-            for (size_t k = 0; k < old.size() && twin[i][t]; ++k)
-                if (k != i && on[k][t] && !twin[k][t] && stretched_fit(old_shells[k], new_shells[t], Options().fit_distance) < Alike)
+            for (size_t n = 0; n < on_it[t].size() && twin[i][t]; ++n)
+                if (const size_t k = on_it[t][n]; k != i && !twin[k][t] && stretched_fit(old_shells[k], new_shells[t], Options().fit_distance) < Alike)
                     return stretched_fit(old_shells[i], new_shells[j], Options().fit_distance) < Alike;
         return false;
     };
@@ -308,11 +311,13 @@ ShellLinks link_shells(const std::vector<indexed_triangle_set> &old_shells, cons
             for (size_t j = 0; j < now.size() && left[i]; ++j) {
                 bool stays = (on[i][j] || twin[i][j]) && !arrived(j) && !swapped(i, j);
                 // The body that was there can have got this size, and then it is this one that is gone.
-                for (size_t k = 0; k < old.size() && twin[i][j] && !stays; ++k)
-                    stays = !left[k] && on[k][j] && stretched_fit(old_shells[k], new_shells[j], Options().fit_distance) >= Alike;
+                for (size_t n = 0; n < on_it[j].size() && twin[i][j] && !stays; ++n)
+                    stays = !left[on_it[j][n]] && stretched_fit(old_shells[on_it[j][n]], new_shells[j], Options().fit_distance) >= Alike;
                 if (stays) {
                     left[i] = 0;
                     changed = true;
+                    for (size_t k = 0; k < now.size(); ++k)
+                        twins_left[k] -= size_t(twin[i][k] != 0);
                 }
             }
     }
