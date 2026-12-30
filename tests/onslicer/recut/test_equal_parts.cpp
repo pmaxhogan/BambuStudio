@@ -1096,3 +1096,29 @@ TEST_CASE("The place of a recorded piece is no news after an answer about a move
         CHECK(said(r) == 0);
     }
 }
+
+TEST_CASE("A link that is too large alone does not stop the links after it", "[recut][links][work][alone]")
+{
+    Parts      p({ "1", "2" }, block(), block(55.));
+    const auto halves = cut(p, p.object_of('1'));
+    cut(p, p.object_of('2'));
+    CR::CutCall call;
+    call.C          = plane_at(Vec3d(0., 0., 14.), rotation_to(Vec3d::UnitZ()));
+    call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+    int op          = -1;
+    p.project.cut(halves[0], call, op);
+    REQUIRE(p.project.recorded.can_refresh);
+    const auto read = [](const std::string &path) { return std::optional<indexed_triangle_set>(path.find("a.stl") != std::string::npos ? block(42.) : block(57.)); };
+    const auto plan = [&](const CR::Options &options) { return CR::plan_links(p.project.model, p.project.recipe, p.links, { { "l_a", "/new/a.stl", "" }, { "l_b", "/new/b.stl", "" } }, {}, read, {}, options); };
+    CR::Options options;
+    const auto  free = plan(options);
+    REQUIRE(free.size() == 2);
+    REQUIRE(free[0].refresh.work.done > free[1].refresh.work.done);
+    options.max_work         = free[1].refresh.work.done;
+    options.max_work_of_call = options.max_work * 1.1;
+    const auto plans = plan(options);
+    INFO(plans[0].result.message << " / " << plans[1].result.message);
+    CHECK(plans[0].result.status == LinkStatus::Refused);
+    CHECK(plans[0].result.message.find("A file with fewer triangles may help.") != std::string::npos);
+    CHECK(plans[1].result.status == LinkStatus::Updated);
+}

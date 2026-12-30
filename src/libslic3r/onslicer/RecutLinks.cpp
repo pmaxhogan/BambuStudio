@@ -2040,8 +2040,11 @@ std::vector<LinkPlan> plan_links(const Model &model, const Recipe &given, const 
                 plan.has_refresh = false;
                 doubt            = {};
             }
-            all.done += plan.refresh.work.done;
-            all.kept += plan.refresh.work.kept;
+            // One that is refused for its size does not take the room of those after it: it would do so again in the next call.
+            if (plan.result.code != to_string(Reason::TooLarge)) {
+                all.done += plan.refresh.work.done;
+                all.kept += plan.refresh.work.kept;
+            }
             // It is not this part that is too large when it would have been taken alone.
             if (plan.result.code == to_string(Reason::TooLarge) && (plan.options.max_work < options.max_work || plan.options.max_kept < options.max_kept))
                 plan.result.message = TooManyAtOnce;
