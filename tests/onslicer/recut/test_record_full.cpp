@@ -287,7 +287,7 @@ TEST_CASE("An update of a project whose record is nearly full leaves out old sta
     const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", file(10) } });
     CHECK_FALSE(plan.has(Reason::PieceEdited));
     const auto lines = CR::left_lines(plan, project.recipe);
-    CHECK(std::count(lines.begin(), lines.end(), "late has a shape that the project no longer has a record of, and stays as it is.") == 1);
+    CHECK(std::count(lines.begin(), lines.end(), "late is from a version that the project no longer has a record of, and stays as it is.") == 1);
     REQUIRE(update(10));
     CHECK(CR::mesh_volume(late->volumes[0]->mesh().its) == Approx(second));
 

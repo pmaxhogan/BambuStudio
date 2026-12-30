@@ -807,7 +807,7 @@ std::vector<std::string> left_lines(const RefreshPlan &plan, const Recipe &recip
     std::vector<std::string> out;
     for (const LeftPart &l : plan.left) {
         const std::string file = file_name_of(recipe.journal, recipe.journal.solids[l.solid].file);
-        const std::string line = l.name + (l.dropped ? " has a shape that the project no longer has a record of, and stays as it is." : l.changed ? " is a changed copy of a piece of " + file + " and stays as it is." : " has the shape of a piece of " + file + ", but the project does not know it as one. It stays as it is.");
+        const std::string line = l.name + (l.dropped ? " is from a version that the project no longer has a record of, and stays as it is." : l.changed ? " is a changed copy of a piece of " + file + " and stays as it is." : " has the shape of a piece of " + file + ", but the project does not know it as one. It stays as it is.");
         if (std::find(out.begin(), out.end(), line) == out.end())
             out.push_back(line);
     }
