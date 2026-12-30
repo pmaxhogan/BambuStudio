@@ -353,3 +353,52 @@ TEST_CASE("How many updates the record of a project has room for", "[recut][full
         CHECK(updates_with_room(project, 100, 30.) > 200);
     }
 }
+
+TEST_CASE("A piece at a place of a state that was left out does not pass for the newest one", "[recut][full][dropped][place]")
+{
+    // One body of a split part only moves from update to update, so its shape is the same in all states.
+    const bool dropped = GENERATE(true, false);
+    INFO("a state was left out: " << dropped);
+    const auto file = [](double x) { return together(box({ 0., 0., 0. }, { 40., 30., 10. }), moved(box({ 0., 0., 0. }, { 12., 15., 9. }), Vec3d(200. + x, 0., 0.))); };
+    Project    project;
+    REQUIRE(project.split(project.import("part", { file(0.) })).size() == 2);
+    REQUIRE(project.recorded.can_refresh);
+    CR::Options options;
+    options.levels[Reason::BodyMissing] = CR::Level::Warn;
+    const auto small = [&]() -> const ModelVolume * {
+        for (const ModelObject *o : project.model.objects)
+            for (const ModelVolume *v : o->volumes)
+                if (v->mesh().bounding_box().size().x() < 20.)
+                    return v;
+        return nullptr;
+    };
+    Model keep;
+    for (double x : { 4., 8. }) {
+        const CR::RefreshPlan plan = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", file(x) } });
+        INFO(CR::report(plan, project.recipe));
+        REQUIRE(CR::apply_refresh(project.model, project.recipe, plan).ok);
+        if (x == 4.) {
+            ModelObject *o = keep.add_object();
+            o->add_volume(*small());
+            o->add_instance();
+        }
+    }
+    CR::Output *of = nullptr;
+    for (CR::Output &out : project.recipe.journal.ops[0].outputs)
+        if (out.guid == small()->part_guid())
+            of = &out;
+    REQUIRE(of);
+    REQUIRE(of->gens.size() == 3);
+    REQUIRE_FALSE(CR::close_abs(of->gens[1].c, of->gens[2].c, 1.));
+    ModelObject *back = project.model.add_object(*keep.objects[0]);
+    back->volumes[0]->ensure_part_guid(true);
+    of->copies.push_back(back->volumes[0]->part_guid());
+    if (dropped) {
+        of->gens.erase(of->gens.begin() + 1);
+        of->dropped = true;
+    }
+    const CR::Match match = CR::piece_of(project.recipe.journal, *back->volumes[0]);
+    CHECK(match.how == (dropped ? CR::Match::How::Stale : CR::Match::How::Copy));
+    CHECK(match.generation == (dropped ? -1 : 1));
+    CHECK(CR::piece_of(project.recipe.journal, *small()).generation == (dropped ? 1 : 2)); // those that are up to date are not touched by this
+}

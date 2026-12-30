@@ -22,6 +22,7 @@ using boost::algorithm::to_lower_copy;
 static Fingerprint shape_of(const ModelVolume &v, Shapes *shapes) { return shapes ? shapes->fingerprint(v) : fingerprint(v.mesh().its); }
 // Newest first: after undo the older generation is the one that fits. A piece that only moved in the file has the same shape in
 // several, and a part from before that is at the older place. Zero: the place is not known, as in a project from before it was saved.
+// When states were left out of the record, a place that is none of it is that of such a state.
 static int generation_of(const Output &out, const Fingerprint &fp, const Vec3d &place)
 {
     int newest = -1;
@@ -31,7 +32,7 @@ static int generation_of(const Output &out, const Fingerprint &fp, const Vec3d &
                 return g;
             newest = std::max(newest, g);
         }
-    return newest;
+    return out.dropped && place != Vec3d::Zero() ? -1 : newest;
 }
 struct Known { OutputId id; bool copy; };
 // The ids that a record knows, listed once for a look at many parts.
