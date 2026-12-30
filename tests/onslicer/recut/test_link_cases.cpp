@@ -171,3 +171,35 @@ TEST_CASE("A link is not without a part while pieces with its mesh are in doubt"
     p.cut(p.whole('1'), CaseProject::Record::Full, "a.stl~2");
     CHECK(CR::links_without_part(p.model, p.recipe.journal, p.links(), p.aux) == (kept ? std::vector<std::string>() : std::vector<std::string> { "l_a" }));
 }
+
+TEST_CASE("A part that cannot be compared stops no other link", "[recut][links][cases][untrusted]")
+{
+    // The part of the link is a fan around one edge with 16 million pairs. One with only the name has the same box and fewer
+    // triangles, so both would have to be taken apart to compare them.
+    const auto fan = [](int n) {
+        indexed_triangle_set out;
+        out.vertices = { Vec3f(0.f, 0.f, -5.f), Vec3f(0.f, 0.f, 5.f) };
+        for (int i = 0; i < n; ++i) {
+            out.vertices.emplace_back(Vec3d(20. * std::cos(2. * PI * i / n), 20. * std::sin(2. * PI * i / n), 0.).cast<float>());
+            out.indices.emplace_back(i % 2, 1 - i % 2, i + 2);
+        }
+        return out;
+    };
+    CaseProject  p;
+    ModelObject *one = p.whole('1'), *x = p.whole('X');
+    p.lists(one);
+    one->volumes.front()->set_mesh(TriangleMesh(fan(8000)));
+    x->volumes.front()->set_mesh(TriangleMesh(fan(4000)));
+    const ModelObject *two = p.whole('2', "b.stl", 50.);
+    p.more.push_back({ { "id", "l_b" }, { "mesh_file", "b.stl" }, { "applied", { { "mid", "m1" } } }, { "bind", { { "guids", { two->volumes.front()->part_guid() } }, { "pieces", nlohmann::json::array() } } } });
+    const CR::MeshReader read = [](const std::string &path) { return std::optional<indexed_triangle_set>(path.find("a.stl") != std::string::npos ? CaseProject::new_mesh() : case_block(50., 21.)); };
+    std::vector<CR::LinkPlan> plans;
+    REQUIRE_NOTHROW(plans = CR::plan_links(p.model, p.recipe, p.links(), { { "l_a", "/new/a.stl", "" }, { "l_b", "/new/b.stl", "" } }, { CR::WhenMoved::Stay, CR::WhenUnsure::Apply }, read, p.aux));
+    REQUIRE(plans.size() == 2);
+    INFO(plans[0].result.message);
+    CHECK(plans[1].result.status == LinkStatus::Updated);
+    // What cannot be compared is not the same: it stays as it is and is named.
+    const std::string parts = said(p, CR::all_parts(p.model, plans[0]));
+    CHECK(parts.find("X: left same-name") != std::string::npos);
+    CHECK(CR::links_without_part(p.model, p.recipe.journal, p.links(), p.aux).empty());
+}
