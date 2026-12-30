@@ -1189,3 +1189,92 @@ TEST_CASE("Answers are stored with the first update that changes a part", "[recu
     CHECK(changed.size() == 1);
     CHECK(links.find(p.x->volumes.front()->part_guid()) != std::string::npos); // the caller stores it with the rest
 }
+
+TEST_CASE("Whose the parts of a link are is told as an update decides it", "[recut][links][same_file][whose]")
+{
+    // All ways in which a link can know its part "1", beside another a.stl.
+    const std::string mine = GENERATE(as<std::string> {}, "whole", "cut", "gone"), another = GENERATE(as<std::string> {}, "none", "whole", "cut", "cut, no id", "cut, no id, a.stl~2");
+    const std::string lists = GENERATE(as<std::string> {}, "its id", "nothing", "a no");
+    const bool        keeps = GENERATE(true, false);
+    INFO("the part: " << mine << ", another one: " << another << ", the link lists " << lists << " and keeps a mesh: " << keeps);
+    Kept p(block(40.), block(42.));
+    if (mine == "cut")
+        p.cut(p.one);
+    if (another.find("cut") == 0) {
+        p.cut(p.x);
+        CR::Journal &journal = p.recipe.journal;
+        if (another != "cut")
+            journal.ops.back().inputs[0].guid = "";
+        if (another == "cut, no id, a.stl~2")
+            journal.solids[size_t(journal.ops.back().inputs[0].solid)].file = "a.stl~2";
+        else
+            journal.solids[size_t(journal.ops.back().inputs[0].solid)].file = "a.stl";
+    }
+    REQUIRE(p.recorded);
+    json  data = json::parse(p.links);
+    json &bind = data["links"][0]["bind"];
+    if (lists != "its id")
+        bind["guids"] = json::array();
+    if (lists == "a no" && !p.guids('X').empty())
+        bind["not_this"] = p.guids('X');
+    if (!keeps)
+        data["links"][0]["applied"]["src_entry"] = nullptr;
+    p.links = data.dump();
+    if (mine == "gone")
+        p.remove('1');
+    if (another == "none")
+        p.remove('X');
+
+    const indexed_triangle_set now   = block(38., 22.);
+    const auto                 whose = CR::parts_of_links(p.model, p.recipe.journal, p.links, { { "l_a", &now } }, p.aux);
+    REQUIRE(whose.size() == 1);
+    CHECK(whose[0].link == "l_a");
+    std::set<ObjectID>    own, asked, other;
+    std::set<int>         solids;
+    std::set<std::string> own_guids;
+    for (const CR::LinkPart &part : whose[0].parts) {
+        const ModelVolume *v = p.model.objects[part.at.object]->volumes[part.at.volume];
+        (part.whose == CR::Whose::Asked ? asked : part.whose == CR::Whose::Other ? other : own).insert(v->id());
+        CHECK((part.solid >= 0) == part.at.piece);
+        if (part.whose != CR::Whose::Asked && part.whose != CR::Whose::Other) {
+            own_guids.insert(v->part_guid());
+            if (part.solid >= 0)
+                solids.insert(part.solid);
+        }
+    }
+    CHECK(own.size() + asked.size() + other.size() == whose[0].parts.size());
+
+    const CR::MeshReader read  = [&now](const std::string &) { return std::optional<indexed_triangle_set>(now); };
+    const auto           plans = CR::plan_links(p.model, p.recipe, p.links, { { "l_a", p.file("new/a.stl"), "" } }, { CR::WhenMoved::Stay, CR::WhenUnsure::Apply }, read, p.aux);
+    const CR::LinkResult &r    = plans[0].result;
+    INFO("status " << int(r.status) << " " << r.code << " " << r.message << "; own " << own.size() << ", asked " << asked.size() << ", other " << other.size());
+    const bool by_name = r.code == CR::SameName || r.code == CR::SameNameOtherShape;
+    CHECK(by_name == !asked.empty());
+    if (by_name) {
+        CHECK(whose[0].other_shape == (r.code == CR::SameNameOtherShape));
+        for (const ObjectID &id : plans[0].by_name.volumes)
+            CHECK(asked.count(id) == 1);
+        return;
+    }
+    CHECK((r.status == LinkStatus::NotFound) == own.empty());
+    if (own.empty())
+        return;
+    REQUIRE(r.status == LinkStatus::Updated);
+    CHECK(plans[0].others == other);
+    std::set<int> planned;
+    for (const CR::RefreshEntry &entry : plans[0].entries)
+        planned.insert(entry.solids.begin(), entry.solids.end());
+    CHECK(planned == solids);
+    // What the update changes is what was told.
+    const auto was = p.volumes();
+    p.write("new/a.stl", now);
+    std::set<ObjectID> changed;
+    REQUIRE(CR::apply_links(p.model, p.recipe, p.links, plans, changed, p.aux)[0].status == LinkStatus::Updated);
+    std::set<std::string> different;
+    for (const auto &[guid, volume] : p.volumes())
+        if (std::abs(volume - was.at(guid)) > 0.5)
+            different.insert(guid);
+    for (const std::string &guid : different)
+        CHECK(own_guids.count(guid) == 1);
+    CHECK_FALSE(different.empty());
+}

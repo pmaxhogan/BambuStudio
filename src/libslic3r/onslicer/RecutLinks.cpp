@@ -407,7 +407,7 @@ public:
 
     PartsBy(const Model &model, const Journal &journal, const LinksBy &links, Shapes &shapes) : m_origins(origins_of(model, journal, &shapes))
     {
-        std::map<const ModelVolume *, int> solids;
+        std::map<const ModelVolume *, int> &solids = m_solids;
         for (const Live &l : m_origins.live)
             solids[l.v] = root_solid(journal, l.match.op, l.match.output);
         std::set<const ModelVolume *> alike;
@@ -461,6 +461,12 @@ public:
     }
 
     const Part &operator[](size_t index) const { return m_parts[index]; }
+    // Of a recorded piece, or -1.
+    int solid_of(const ModelVolume *v) const
+    {
+        const auto it = m_solids.find(v);
+        return it == m_solids.end() ? -1 : it->second;
+    }
     // Those that find_live() finds.
     const std::vector<Live> &live() const { return m_origins.live; }
     // Places in live().
@@ -543,6 +549,7 @@ private:
     }
 
     const Origins                               m_origins;
+    std::map<const ModelVolume *, int>          m_solids;
     std::vector<Part>                           m_parts;
     std::vector<std::pair<std::string, size_t>> m_names; // in capitals, sorted
     Places                                      m_guids; // in capitals
@@ -741,7 +748,7 @@ static Found find_entry(const Model &model, const Journal &journal, const PartsB
     }
     std::optional<KeptFile> kept;
     // The record says which part was cut. When that was none of the link, or nobody knows, only the mesh that the link keeps can
-    // still tell. Without it the first ones are of another part, and the others are in doubt, see is_name_in_doubt().
+    // still tell. Without it the first ones are of another part, and the others are in doubt, see in_doubt().
     for (Candidate &c : all)
         if (!c.bound && c.at.piece) {
             if (!kept)
@@ -1686,57 +1693,44 @@ std::vector<LinkedVolume> recorded_elsewhere(const Model &model, const Journal &
 // The link knows no part by its id. Those with the mesh that the link keeps, or with the new one, are its part. The others are
 // named when there is such a one. Else nothing tells, unless it is a single part, or several copies of it, the link never listed
 // an id or a piece, and it keeps no mesh that says something else. Pieces of one recorded file count as one part, and then
-// nothing else may have the name. True: ask.
-static bool is_name_in_doubt(LinkPlan &plan, Found &found, const Model &model, const Journal &journal, const PartsBy &parts, const json &entry, const std::string &auxiliaries, Shapes &shapes)
+// nothing else may have the name.
+// The parts in doubt, the first one to be asked about in front; none: do not ask. `fresh`: the new mesh of the link, when there is one.
+static std::vector<LinkedVolume> in_doubt(Found &found, const Model &model, const Journal &journal, const PartsBy &parts, const json &entry, const std::string &auxiliaries, Shapes &shapes, const indexed_triangle_set *fresh)
 {
-    std::map<const ModelVolume *, int> solids;
-    for (const Live &l : parts.live())
-        if (l.match.op >= 0)
-            solids[l.v] = root_solid(journal, l.match.op, l.match.output);
-    const auto solid_of = [&](const LinkedVolume &at) {
-        const auto it = solids.find(model.objects[at.object]->volumes[at.volume]);
-        return it == solids.end() ? -1 : it->second;
-    };
-    const auto volume = [&model](const LinkedVolume &at) -> const ModelVolume & { return *model.objects[at.object]->volumes[at.volume]; };
+    const std::string file   = text_at(entry, "mesh_file");
+    const auto        volume = [&model](const LinkedVolume &at) -> const ModelVolume & { return *model.objects[at.object]->volumes[at.volume]; };
+    // A cut or a converted one is refused later, whoever it is.
+    const auto        cannot = [&](const LinkedVolume &at) { const ModelVolume &v = volume(at); return !at.piece && (is_cut_elsewhere(*v.get_object(), v, file) || v.source.is_converted_from_inches || v.source.is_converted_from_meters); };
+    if (found.known || std::any_of(found.volumes.begin(), found.volumes.end(), cannot))
+        return {};
     KeptFile   kept(shapes, kept_path(entry, auxiliaries));
     std::vector<LinkedVolume> mine, others;
     bool                      old = false; // one has the mesh that the link keeps
     for (const LinkedVolume &at : found.volumes) {
         const bool was = kept.is_whole(volume(at));
         old |= was;
-        (was || is_same_mesh(volume(at), plan.mesh) ? mine : others).push_back(at);
+        (was || (fresh && is_same_mesh(volume(at), *fresh)) ? mine : others).push_back(at);
     }
     if (others.empty())
-        return false;
-    const auto ask = [&](const LinkedVolume &first) {
-        std::set<std::string> names;
-        for (const LinkedVolume &at : others)
-            if (at.piece == first.piece && (at.piece ? solid_of(at) == solid_of(first) : shapes.same(volume(at), volume(first)))) {
-                plan.by_name.volumes.push_back(volume(at).id());
-                names.insert(name_of(volume(at)));
-            }
-        plan.by_name.names = boost::algorithm::join(names, ", ");
-        plan.by_name.file  = text_at(entry, "mesh_file");
-        plan.by_name.other_shape = kept.can_be_read();
-        return true;
-    };
+        return {};
     // Without an id it can be the linked part after somebody changed it.
-    for (const LinkedVolume &at : others)
-        if (volume(at).part_guid().empty())
-            return ask(at);
+    const auto nameless = std::find_if(others.begin(), others.end(), [&](const LinkedVolume &at) { return volume(at).part_guid().empty(); });
+    if (nameless != others.end()) {
+        std::rotate(others.begin(), nameless, others.end());
+        return others;
+    }
     if (old) {
         found.volumes = std::move(mine);
         found.solids.clear();
         found.others.insert(found.others.end(), others.begin(), others.end());
-        return false;
+        return {};
     }
     // Whatever the link has listed, also as a part that is not its own.
     const json &bind   = child(entry, "bind");
     const bool  listed = !child(bind, "guids").empty() || !child(bind, "pieces").empty() || !child(bind, "not_this").empty();
     if (listed || kept.can_be_read() || !mine.empty())
-        return ask(others.front());
+        return others;
     // All that has the name in the project, whether find_entry() took it or not. Better one too many: that is only a question.
-    const std::string                file = text_at(entry, "mesh_file");
     const auto                       is   = [&file](const std::string &name) { return iequals(file_name_of(name), file) || is_piece_name(name, file) || is_split_name(name, file, true); };
     std::set<int>                    files;
     std::vector<const ModelVolume *> whole;
@@ -1747,7 +1741,69 @@ static bool is_name_in_doubt(LinkPlan &plan, Found &found, const Model &model, c
             part.at.piece ? void(files.insert(part.solid)) : whole.push_back(part.v);
     }
     const bool one = files.empty() ? std::all_of(whole.begin(), whole.end(), [&](const ModelVolume *v) { return has_name(*v, file) && shapes.same(*v, *whole.front()); }) : files.size() == 1 && whole.empty();
-    return !one && ask(others.front());
+    return one ? std::vector<LinkedVolume>() : others;
+}
+
+// One question is about parts of one shape, or about the pieces of one solid.
+static NameOnly first_question(const std::vector<LinkedVolume> &doubt, const Model &model, const PartsBy &parts, const json &entry, const std::string &auxiliaries, Shapes &shapes)
+{
+    const auto volume = [&model](const LinkedVolume &at) { return model.objects[at.object]->volumes[at.volume]; };
+    const LinkedVolume &  first = doubt.front();
+    const int             solid = first.piece ? parts.solid_of(volume(first)) : -1;
+    NameOnly              out;
+    std::set<std::string> names;
+    for (const LinkedVolume &at : doubt)
+        if (at.piece == first.piece && (at.piece ? parts.solid_of(volume(at)) == solid : shapes.same(*volume(at), *volume(first)))) {
+            out.volumes.push_back(volume(at)->id());
+            names.insert(name_of(*volume(at)));
+        }
+    out.names       = boost::algorithm::join(names, ", ");
+    out.file        = text_at(entry, "mesh_file");
+    out.other_shape = KeptFile(shapes, kept_path(entry, auxiliaries)).can_be_read();
+    return out;
+}
+
+std::vector<LinkParts> parts_of_links(const Model &model, const Journal &given, const std::string &link_data, const std::map<std::string, const indexed_triangle_set *> &new_meshes, const std::string &auxiliaries)
+{
+    const std::optional<json> data = parse_links(link_data);
+    std::vector<LinkParts>    out;
+    if (!data)
+        return out;
+    const Journal journal = with_links(given, &*data, auxiliaries);
+    const LinksBy links(*data);
+    Shapes        shapes;
+    const PartsBy parts(model, journal, links, shapes);
+    for (const json &entry : child(*data, "links")) {
+        const std::string id = text_at(entry, "id");
+        if (id.empty())
+            continue;
+        const auto                      mesh  = new_meshes.find(id);
+        const indexed_triangle_set *    fresh = mesh == new_meshes.end() ? nullptr : mesh->second;
+        Found                           found = find_entry(model, journal, parts, links, entry, auxiliaries, shapes);
+        const std::vector<LinkedVolume> doubt = in_doubt(found, model, journal, parts, entry, auxiliaries, shapes, fresh);
+        KeptFile                        kept(shapes, kept_path(entry, auxiliaries));
+        const std::vector<size_t>       bound = parts.bound_to(entry);
+        LinkParts                       of;
+        of.link        = id;
+        of.shared      = found.shared;
+        of.compared    = found.compared;
+        of.other_shape = !doubt.empty() && kept.can_be_read();
+        const auto add = [&](const LinkedVolume &at, std::optional<Whose> whose) {
+            const ModelVolume *v     = model.objects[at.object]->volumes[at.volume];
+            const int          solid = at.piece ? parts.solid_of(v) : -1;
+            if (!whose) { // it is taken: why
+                const bool known = at.piece ? parts.owners(solid).count(id) > 0 || journal.solids[solid].file == id : std::any_of(bound.begin(), bound.end(), [&](size_t place) { return parts[place].v == v; });
+                whose = known ? Whose::Bound : (at.piece ? kept.is_solid_of(journal.solids[solid]) : kept.is_whole(*v)) ? Whose::KeptMesh : !at.piece && fresh && is_same_mesh(*v, *fresh) ? Whose::NewMesh : Whose::Name;
+            }
+            of.parts.push_back({ at, solid, *whose });
+        };
+        for (const LinkedVolume &at : found.volumes)
+            add(at, std::any_of(doubt.begin(), doubt.end(), [&at](const LinkedVolume &d) { return d.object == at.object && d.volume == at.volume; }) ? std::optional<Whose>(Whose::Asked) : std::nullopt);
+        for (const LinkedVolume &at : found.others)
+            add(at, Whose::Other);
+        out.push_back(std::move(of));
+    }
+    return out;
 }
 
 static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, const json &data, std::optional<LookedAt> &looked_at, const UpdateAnswers &answers, const std::string &auxiliaries, Doubt &doubt)
@@ -1821,9 +1877,8 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
                 message += " " + line;
         return end(LinkStatus::NotFound, message);
     }
-    // A cut or a converted one is refused below, whoever it is.
-    const auto cannot = [&](const LinkedVolume &at) { const ModelVolume &v = *model.objects[at.object]->volumes[at.volume]; return !at.piece && (is_cut_elsewhere(*model.objects[at.object], v, mesh_file) || v.source.is_converted_from_inches || v.source.is_converted_from_meters); };
-    if (!found.known && std::none_of(found.volumes.begin(), found.volumes.end(), cannot) && is_name_in_doubt(plan, found, model, recipe.journal, parts, *entry, auxiliaries, shapes)) {
+    if (const std::vector<LinkedVolume> doubt = in_doubt(found, model, recipe.journal, parts, *entry, auxiliaries, shapes, &plan.mesh); !doubt.empty()) {
+        plan.by_name = first_question(doubt, model, parts, *entry, auxiliaries, shapes);
         plan.grows = growth(model, *entry, plan, found.volumes);
         return end(LinkStatus::Declined, name_question(plan.by_name), plan.by_name.other_shape ? SameNameOtherShape : SameName);
     }

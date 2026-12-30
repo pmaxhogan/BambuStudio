@@ -15,6 +15,7 @@
 #include "RecutReload.hpp"
 
 #include <functional>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -253,6 +254,33 @@ struct LinkPlan
     Options               options;
     std::optional<long long> grows;          // the link data gets at most so many bytes longer; nothing: nobody could read it then
 };
+// Whose are the parts and the recorded pieces that a link could mean? The answer of plan_links(), for a caller that plans by itself.
+enum class Whose
+{
+    Bound,    // the link lists it, or a piece of the same part
+    KeptMesh, // it is, or is a piece of, the mesh that the project keeps for the link
+    NewMesh,  // it has the new mesh already
+    Name,     // taken without that: a new link and nothing else has the name, or what plan_links() takes beside a known part or refuses later
+    Asked,    // only the name speaks for it, so it belongs to the link after a Yes. Until then nothing of the link is updated
+    Other     // another part of the same name: it stays as it is and is named
+};
+struct LinkPart
+{
+    LinkedVolume at;
+    int          solid { -1 }; // of a piece. RefreshEntry::solids takes those of the first four kinds
+    Whose        whose { Whose::Other };
+};
+struct LinkParts
+{
+    std::string           link;
+    std::vector<LinkPart> parts;
+    std::set<std::string> shared;                 // the files of other links that have pieces of the same solids: RecordShared
+    bool                  compared { true };      // false: nothing is left of the old shape to tell the others from
+    bool                  other_shape { false };  // the parts in doubt have not the shape that the project keeps: SameNameOtherShape
+};
+// One for each link of the text, in its order. `new_meshes` by the id of the link; those that are not known may be missing.
+// `auxiliaries` as in plan_links(). Parts that were split without a record are in no list, see record_link_splits().
+std::vector<LinkParts> parts_of_links(const Model &model, const Journal &journal, const std::string &link_data, const std::map<std::string, const indexed_triangle_set *> &new_meshes = {}, const std::string &auxiliaries = {});
 // The question, and what is said after a No. Before it, a No does what shape_no() says.
 std::string name_question(const NameOnly &parts);
 std::string name_no(const NameOnly &parts);
