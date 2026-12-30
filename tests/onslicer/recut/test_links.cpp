@@ -378,7 +378,7 @@ TEST_CASE("An old cut that can be read in several ways is left alone until someb
     // Only the name says that these pieces are of the link. That is asked first.
     const auto named = p.plan(updates);
     REQUIRE(named[1].result.code == CR::SameName);
-    REQUIRE(CR::answer_name(p.project.model, p.links, "l_b", named[1].by_name, true));
+    REQUIRE(CR::answer_name(p.project.model, p.links, "l_b", named[1].by_name, true, p.project.recipe.journal));
     const auto asked = p.run(updates);
     CHECK(asked[1].status == LinkStatus::NeedsDecision);
     CHECK(asked[1].decision == "unsure");
@@ -2659,7 +2659,7 @@ TEST_CASE("After the user picked the old file under another name, the link still
     const auto plans = CR::plan_links(s.model, s.p.project.recipe, s.p.links, { { "l_c", "/new/c.stl", "" } }, {}, [](const std::string &) { return std::optional<indexed_triangle_set>(SplitElsewhere::three(24.)); }, none);
     REQUIRE(plans[0].result.code == CR::SameName);
     CHECK(plans[0].by_name.volumes.size() == 3);
-    REQUIRE(CR::answer_name(s.model, s.p.links, "l_c", plans[0].by_name, true));
+    REQUIRE(CR::answer_name(s.model, s.p.links, "l_c", plans[0].by_name, true, s.p.project.recipe.journal));
     const CR::LinkResult r = s.update(SplitElsewhere::three(24.), none);
     INFO(r.message);
     CHECK(r.status == LinkStatus::Updated);
@@ -3198,13 +3198,13 @@ TEST_CASE("The answer whether a part with the name of a file is the linked one i
     const bool   first = GENERATE(true, false);
     INFO("the first part is the linked one: " << first);
     const CR::NameOnly one = ask("first");
-    REQUIRE(CR::answer_name(model, p.links, "l_a", one, first));
+    REQUIRE(CR::answer_name(model, p.links, "l_a", one, first, p.project.recipe.journal));
     if (!first) {
         CHECK(CR::name_left(one) == "first: left as it is.");
         const CR::NameOnly two = ask("one, two"); // also when only one shape is left: somebody was asked about this name
         CHECK(two.volumes.size() == 2);
         CHECK(CR::name_no(two) == "They stay as they are and no longer belong to a.stl. You will not be asked about them again.");
-        REQUIRE(CR::answer_name(model, p.links, "l_a", two, true));
+        REQUIRE(CR::answer_name(model, p.links, "l_a", two, true, p.project.recipe.journal));
     }
     for (double x : { 44., 46. }) {
         const auto r = p.run({ p.update("l_a", "a.stl", block(x)) }, { CR::WhenMoved::Stay, CR::WhenUnsure::Apply });
@@ -3488,7 +3488,7 @@ TEST_CASE("Keys of bind that the app does not know stay", "[recut][links]")
         // The new volume has an id of its own, so somebody has to say that it is the linked part.
         const auto plans = p.plan({ p.update("l_a", "a.stl", two(21.)) });
         REQUIRE(plans[0].result.code == CR::SameName);
-        REQUIRE(CR::answer_name(model, p.links, "l_a", plans[0].by_name, true));
+        REQUIRE(CR::answer_name(model, p.links, "l_a", plans[0].by_name, true, p.project.recipe.journal));
     }
     check("before the update");
     double x = 24.;

@@ -156,7 +156,7 @@ TEST_CASE("One answer settles whose pieces with the kept mesh and another name i
     REQUIRE(plans[0].result.code == CR::SameName);
     CHECK(plans[0].result.message.find(": this has the name of the file a.stl, but the project does not know whether it is the linked part. Is it? Yes gives it the new shape.") != std::string::npos);
     CHECK(plans[0].by_name.volumes.size() == 2);
-    REQUIRE(CR::answer_name(p.model, links, "l_a", plans[0].by_name, yes, &p.recipe.journal));
+    REQUIRE(CR::answer_name(p.model, links, "l_a", plans[0].by_name, yes, p.recipe.journal));
     plans = plan();
     CHECK(said(p, CR::all_parts(p.model, plans[0])) == (yes ? "1: written" : "1: left not-this"));
 }
@@ -249,7 +249,7 @@ TEST_CASE("After a yes about pieces the record and the link agree, and the next 
     auto       plans = plan();
     REQUIRE(plans[0].result.code == CR::SameName);
     CHECK(plans[0].by_name.volumes.size() == 2);
-    REQUIRE(CR::answer_name(p.model, links, "l_a", plans[0].by_name, true, &p.recipe.journal));
+    REQUIRE(CR::answer_name(p.model, links, "l_a", plans[0].by_name, true, p.recipe.journal));
     const auto again = CR::from_json(CR::to_json(p.recipe.journal));
     REQUIRE(again);
     p.recipe.journal = *again;

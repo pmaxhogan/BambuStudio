@@ -2381,7 +2381,7 @@ std::string name_no(const NameOnly &parts)
 }
 std::string name_left(const NameOnly &parts) { return parts.names + ": left as " + (parts.volumes.size() == 1 ? "it is." : "they are."); }
 
-bool answer_name(Model &model, std::string &link_data, const std::string &link, const NameOnly &parts, bool yes, Journal *journal)
+bool answer_name(Model &model, std::string &link_data, const std::string &link, const NameOnly &parts, bool yes, Journal &journal)
 {
     std::optional<json> data = parse_links(link_data);
     if (!data || !data->contains("links"))
@@ -2395,8 +2395,8 @@ bool answer_name(Model &model, std::string &link_data, const std::string &link, 
     // ids of its pieces, so that they stay pieces, and the link lists them as such.
     std::map<const ModelVolume *, OutputId> pieces;
     std::optional<Journal>                  next;
-    if (journal && yes) {
-        next.emplace(*journal);
+    if (yes) {
+        next.emplace(journal);
         const std::vector<Match> matches = matches_of(*next, asked);
         follow_ids(model, *next);
         for (size_t i = 0; i < asked.size(); ++i)
@@ -2435,11 +2435,11 @@ bool answer_name(Model &model, std::string &link_data, const std::string &link, 
     if (!text)
         return false;
     if (next)
-        *journal = std::move(*next);
-    else if (journal) {
-        for (const Match &match : matches_of(*journal, asked)) // all pieces of a solid are in one question
+        journal = std::move(*next);
+    else {
+        for (const Match &match : matches_of(journal, asked)) // all pieces of a solid are in one question
             if (match.op >= 0)
-                if (Solid &solid = journal->solids[root_solid(*journal, match.op, match.output)]; solid.not_of.empty())
+                if (Solid &solid = journal.solids[root_solid(journal, match.op, match.output)]; solid.not_of.empty())
                     solid.not_of = link;
     }
     link_data = std::move(*text);

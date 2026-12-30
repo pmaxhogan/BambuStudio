@@ -1039,7 +1039,7 @@ TEST_CASE("A new link takes pieces of a part without an id by the name when noth
     CHECK(plans[0].by_name.volumes.size() == 2);
     const bool yes = GENERATE(true, false);
     INFO("the answer: " << yes);
-    REQUIRE(CR::answer_name(p.model, p.links, "l_a", plans[0].by_name, yes));
+    REQUIRE(CR::answer_name(p.model, p.links, "l_a", plans[0].by_name, yes, p.recipe.journal));
     const CR::LinkResult after = p.update(block(38.));
     INFO("then status " << int(after.status) << " " << after.code << " " << after.message);
     CHECK(after.status == (yes ? LinkStatus::Updated : LinkStatus::NotFound));
@@ -1096,7 +1096,7 @@ TEST_CASE("After a no about pieces the record still knows them", "[recut][links]
     const CR::MeshReader read  = [](const std::string &) { return std::optional<indexed_triangle_set>(block(38.)); };
     const auto           plans = CR::plan_links(p.model, p.recipe, p.links, { { "l_a", p.file("new/a.stl"), "" } }, {}, read, p.aux);
     REQUIRE(plans[0].by_name.volumes.size() == 2);
-    REQUIRE(CR::answer_name(p.model, p.links, "l_a", plans[0].by_name, false, &p.recipe.journal));
+    REQUIRE(CR::answer_name(p.model, p.links, "l_a", plans[0].by_name, false, p.recipe.journal));
     CR::name_links(p.recipe.journal, p.links, p.aux);
     CHECK(CR::is_recorded(p.recipe.journal, *pieces[0]->volumes[0]));
     CHECK(p.update(block(38.)).status == LinkStatus::NotFound); // and it is none of the link
@@ -1123,7 +1123,7 @@ TEST_CASE("After answers that could not be stored nothing is applied", "[recut][
     p.write("new/a.stl", block(38.));
     auto plans = plan();
     REQUIRE(plans[0].result.code == CR::SameName);
-    REQUIRE(CR::answer_name(p.model, links, "l_a", plans[0].by_name, false, &p.recipe.journal));
+    REQUIRE(CR::answer_name(p.model, links, "l_a", plans[0].by_name, false, p.recipe.journal));
     plans = plan();
     REQUIRE(plans[0].result.status == LinkStatus::Unchanged);
     const fs::path file = fs::path(p.aux) / "Onshape" / "link.json", kept = fs::path(p.aux) / "Onshape" / "src" / "l_a.stl";
