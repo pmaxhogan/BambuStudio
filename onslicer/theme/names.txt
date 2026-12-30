@@ -1,0 +1,51 @@
+# Texts of upstream that mean this app. The fork's name is shown there, in every language. Texts that mean the official
+# app or Bambu's service, a license or a credit, the hand-off, or anything sent over the network keep their name and
+# have no line here. A line that no longer finds its text fails the build.
+#
+# A page: "<path>: <text key>". A C++ file: "<path>: <count> <the first literal of a _L() or _u8L() call>", or
+# "<path>: <count> <an expression>", where <count> is how often that stands in the code (see wrap_texts in Names.hpp).
+
+# The setup wizard: the welcome page
+resources/web/data/text.js: t1
+resources/web/data/text.js: t2
+
+# Messages, settings and window titles
+src/slic3r/GUI/Preferences.cpp: 1 "Keep only one Bambu Studio instance"
+src/slic3r/GUI/Preferences.cpp: 1 "If this is enabled, when starting Bambu Studio and another instance of the same Bambu Studio is already running, that "
+src/slic3r/GUI/Preferences.cpp: 1 "If enabled, auto sync user presets with cloud after Bambu Studio startup or presets modified."
+src/slic3r/GUI/Preferences.cpp: 1 "If enabled, auto check whether there are system presets updates after Bambu Studio startup."
+src/slic3r/GUI/Preferences.cpp: 1 "When enabled, the camera full screen view opens only on the monitor that contains Bambu Studio."
+src/slic3r/GUI/Preferences.cpp: 2 "Associate Files To Bambu Studio"
+src/slic3r/GUI/Preferences.cpp: 1 "Associate .3mf files to Bambu Studio"
+src/slic3r/GUI/Preferences.cpp: 1 "If enabled, sets Bambu Studio as default application to open .3mf files"
+src/slic3r/GUI/Preferences.cpp: 1 "Associate .stl files to Bambu Studio"
+src/slic3r/GUI/Preferences.cpp: 1 "If enabled, sets Bambu Studio as default application to open .stl files"
+src/slic3r/GUI/Preferences.cpp: 1 "Associate .step/.stp files to Bambu Studio"
+src/slic3r/GUI/Preferences.cpp: 1 "If enabled, sets Bambu Studio as default application to open .step files"
+src/slic3r/GUI/WipeTowerDialog.cpp: 1 "Studio would re-calculate your flushing volumes everytime the filaments color changed or filaments changed. You could disable the auto-calculate in Bambu Studio > Preferences"
+src/slic3r/GUI/ReleaseNote.cpp: 1 "1. Please confirm Bambu Studio and your printer are in the same LAN."
+src/slic3r/GUI/SendToPrinter.cpp: 1 "The printer is required to be in the same LAN as Bambu Studio."
+src/slic3r/GUI/BindDialog.cpp: 1 "Login failed. Please check the following items:\n"
+src/slic3r/GUI/Plater.cpp: 1 "Bambu Studio does not support sending .gcode files to print directly. You can send it to the printer and then start printing from the printer."
+src/slic3r/GUI/Plater.cpp: 1 "Importing to Bambu Studio failed. Please download the file and manually import it."
+src/slic3r/GUI/Plater.cpp: 1 "To repair the model, please use a third-party tool before importing it into Bambu Studio, such as "
+src/slic3r/GUI/UIHelpers/MeshBooleanUI.cpp: 1 "To repair the model, please use a third-party tool before importing it into Bambu Studio, such as "
+src/slic3r/GUI/GUI_Init.cpp: 2 "Bambu Studio GUI initialization failed"
+src/slic3r/GUI/GUI_App.cpp: 1 "BambuStudio will terminate because of running out of memory."
+src/slic3r/GUI/GUI_App.cpp: 1 "BambuStudio will terminate because of a localization error. "
+src/slic3r/GUI/GUI_App.cpp: 1 "BambuStudio got an unhandled exception: %1%"
+src/slic3r/GUI/GUI_App.cpp: 1 "BambuStudio configuration file read failed. Please manually backup and delete it, and then restart BambuStudio software."
+src/slic3r/GUI/GUI_App.cpp: 1 "Failed to install preset files to %s.\nPlease make sure Bambu Studio has permission to delete and write in this directory,\nand it is not being occupied by the system or other applications."
+src/slic3r/GUI/MediaPlayCtrl.cpp: 1 "Another virtual camera is running.\nBambu Studio supports only a single virtual camera.\nDo you want to stop this virtual camera?"
+src/slic3r/GUI/MediaPlayCtrl.cpp: 1 "The live streaming feature relies on Bambu Studio to run,and the stream will end some time after the app is closed."
+src/slic3r/GUI/wxMediaCtrl2.cpp: 1 "Your system is missing H.264 codecs for GStreamer, which are required to play video.  (Try installing the gstreamer1.0-plugins-bad or gstreamer1.0-libav packages, then restart Bambu Studio?)"
+src/slic3r/GUI/MediaFilePanel.cpp: 1 "The .gcode.3mf file contains no G-code data. Please slice it with Bambu Studio and export a new .gcode.3mf file."
+src/slic3r/GUI/GUI_ObjectList.cpp: 2 "BambuStudio warning"
+src/slic3r/GUI/SysInfoDialog.cpp: 1 "Blacklisted libraries loaded into BambuStudio process:"
+src/slic3r/GUI/Widgets/WebView.cpp: 2 "Failed to start the embedded browser. Pages such as the home page, the device "
+src/slic3r/GUI/MainFrame.cpp: 1 wxString::Format(_L("Quit %s"), SLIC3R_APP_NAME)
+src/slic3r/GUI/MainFrame.cpp: 1 wxString(SLIC3R_APP_NAME)
+src/slic3r/GUI/GUI_App.cpp: 1 wxString(SLIC3R_APP_NAME)
+src/slic3r/GUI/AMSSetting.cpp: 3 SLIC3R_APP_NAME + _L("Info")
+src/slic3r/GUI/AMSMaterialsSetting.cpp: 1 SLIC3R_APP_NAME + _L("Info")
+src/slic3r/GUI/PhysicalPrinterDialog.cpp: 1 SLIC3R_APP_NAME

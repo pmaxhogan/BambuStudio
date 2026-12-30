@@ -47,3 +47,21 @@ add_test(NAME onslicer_laid_over COMMAND ${CMAKE_COMMAND} "-DSOURCE=${CMAKE_SOUR
     "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/laid_over" "-DGENERATOR=${CMAKE_GENERATOR}"
     ${_make_program} -P "${CMAKE_CURRENT_SOURCE_DIR}/laid_over.cmake")
 set_tests_properties(onslicer_laid_over PROPERTIES TIMEOUT 120)
+# The display name of the app, with wx itself. Built only on macOS, where the app sets the name that the menus show.
+if (SLIC3R_GUI AND APPLE)
+    # wxWidgets is found in src/, and only known there.
+    foreach (var LIBRARIES INCLUDE_DIRS DEFINITIONS CXX_FLAGS)
+        get_directory_property(wx_${var} DIRECTORY ${CMAKE_SOURCE_DIR}/src DEFINITION wxWidgets_${var})
+    endforeach ()
+    add_executable(onslicer_app_name_tests ../../libslic3r/cut_mesh_catch_main.cpp test_app_name.cpp)
+    target_link_libraries(onslicer_app_name_tests test_common boost_libs ${wx_LIBRARIES})
+    target_include_directories(onslicer_app_name_tests PRIVATE ${CMAKE_SOURCE_DIR})
+    target_include_directories(onslicer_app_name_tests SYSTEM PRIVATE ${wx_INCLUDE_DIRS})
+    target_compile_definitions(onslicer_app_name_tests PRIVATE ${wx_DEFINITIONS} $<$<BOOL:${SLIC3R_STATIC}>:wxDEBUG_LEVEL=0>
+        "ONSLICER_SOURCE_DIR=\"${CMAKE_SOURCE_DIR}\"")
+    separate_arguments(wx_CXX_FLAGS)
+    target_compile_options(onslicer_app_name_tests PRIVATE ${wx_CXX_FLAGS})
+    set_target_properties(onslicer_app_name_tests PROPERTIES MACOSX_BUNDLE OFF)
+    set_property(TARGET onslicer_app_name_tests PROPERTY FOLDER "tests")
+    add_test(NAME onslicer_app_name_tests COMMAND onslicer_app_name_tests ${CATCH_EXTRA_ARGS})
+endif ()

@@ -44,8 +44,8 @@ function(onslicer_recolor_sources target)
         # A copy that the app has too is made once, by the app's target, also when both are built at the same time.
         if (NOT "${_copy}" IN_LIST _made)
             add_custom_command(OUTPUT "${_copy}"
-                COMMAND onslicer_recolor source "${_theme}/colors.txt" "${_theme}/keep.txt" "${CMAKE_SOURCE_DIR}" "${_name}" "${_copy}"
-                DEPENDS onslicer_recolor "${_path}" "${_theme}/colors.txt" "${_theme}/keep.txt"
+                COMMAND onslicer_recolor source "${_theme}/colors.txt" "${_theme}/keep.txt" "${CMAKE_SOURCE_DIR}" "${_name}" "${_copy}" "${_theme}/names.txt"
+                DEPENDS onslicer_recolor "${_path}" "${_theme}/colors.txt" "${_theme}/keep.txt" "${_theme}/names.txt"
                 COMMENT "Color of the theme: ${_name}" VERBATIM)
             list(APPEND _copies "${_copy}")
         endif ()
@@ -87,7 +87,7 @@ foreach (_target onslicer_side_button_tests)
     endif ()
 endforeach ()
 
-# The pictures and web pages with a green, recolored. Only those files, to be laid over resources/ in the package. An app
+# The pictures and web pages with a green, recolored, and the pages in which names.txt puts the fork's name. Only those files, to be laid over resources/ in the package. An app
 # that runs from the build folder uses resources/ itself, so its pictures and pages stay green.
 # This runs at every build (it takes about a second), because the build itself makes some of the pages: see below.
 set(ONSLICER_THEMED_RESOURCES "${CMAKE_BINARY_DIR}/onslicer/themed-resources")
@@ -97,7 +97,7 @@ if (APPLE AND CMAKE_MACOSX_BUNDLE AND TARGET BambuStudio)
 endif ()
 add_custom_target(onslicer_themed_resources ALL
     COMMAND onslicer_recolor folder "${_theme}/colors.txt" "${_theme}/keep.txt" "${CMAKE_SOURCE_DIR}" resources/images "${ONSLICER_THEMED_RESOURCES}/images"
-    COMMAND onslicer_recolor folder "${_theme}/colors.txt" "${_theme}/keep.txt" "${CMAKE_SOURCE_DIR}" resources/web "${ONSLICER_THEMED_RESOURCES}/web"
+    COMMAND onslicer_recolor folder "${_theme}/colors.txt" "${_theme}/keep.txt" "${CMAKE_SOURCE_DIR}" resources/web "${ONSLICER_THEMED_RESOURCES}/web" "${_theme}/names.txt"
     COMMENT "Color of the theme: pictures and web pages" VERBATIM)
 # These put pages into resources/web.
 foreach (_target device_page_build device_page_html_build)
