@@ -18,6 +18,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace Slic3r { namespace Recut {
@@ -257,6 +258,16 @@ std::string name_left(const NameOnly &parts);
 // The answer, for good: written into links[].bind.guids or not_this. Parts without an id get one. False when that cannot be
 // stored: then the text is as before. Plan again after it.
 bool answer_name(Model &model, std::string &link_data, const std::string &link, const NameOnly &parts, bool yes);
+// What was asked in one command. An answer that could not be kept must not bring the same question again and again.
+class AskedOnce
+{
+public:
+    // False when one of the parts was in a question of this kind for this link before. `what`: LinkResult::code
+    bool is_new(const std::string &link, const std::string &what, const std::vector<ObjectID> &volumes);
+
+private:
+    std::set<std::tuple<std::string, std::string, ObjectID>> m_asked;
+};
 using MeshReader = std::function<std::optional<indexed_triangle_set>(const std::string &path)>;
 // Before plan_links(), with the same updates: writes a split that this program did not make into the recipe, a copy of the
 // caller, when every part that looks split off is a body of the mesh that the project keeps for the link. No question is

@@ -2113,6 +2113,15 @@ bool answer_name(Model &model, std::string &link_data, const std::string &link, 
     return text.has_value();
 }
 
+bool AskedOnce::is_new(const std::string &link, const std::string &what, const std::vector<ObjectID> &volumes)
+{
+    if (std::any_of(volumes.begin(), volumes.end(), [&](const ObjectID &id) { return m_asked.count({ link, what, id }) > 0; }))
+        return false;
+    for (const ObjectID &id : volumes)
+        m_asked.insert({ link, what, id });
+    return true;
+}
+
 static ModelVolume *find_volume(Model &model, const PartSwap &swap)
 {
     for (ModelObject *object : model.objects)

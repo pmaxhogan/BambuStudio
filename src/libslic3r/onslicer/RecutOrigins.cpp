@@ -345,7 +345,17 @@ bool follow_ids(Model &model, Journal &journal)
 void confirm_shapes(Model &model, Journal &journal, const RefreshPlan &plan)
 {
     follow_ids(model, journal);
-    for (const ShapeOnly &s : plan.by_shape)
+    for (const ShapeOnly &s : plan.by_shape) {
+        // After a No for another part the piece has no id, and nothing follows then.
+        for (ModelObject *object : model.objects)
+            for (ModelVolume *v : object->volumes)
+                if (object->id() == s.object_id && v->id() == s.volume_id) {
+                    Output &of = journal.ops[s.op].outputs[s.output];
+                    if (of.guid.empty())
+                        take_over_id(journal, { s.op, s.output }, v->ensure_part_guid());
+                    else if (const std::string &guid = v->ensure_part_guid(); !iequals(of.guid, guid) && std::none_of(of.copies.begin(), of.copies.end(), [&guid](const std::string &c) { return iequals(c, guid); }))
+                        of.copies.push_back(guid);
+                }
         for (int op = s.op, output = s.output; op >= 0;) {
             Output &of      = journal.ops[op].outputs[output];
             of.by_shape     = false;
@@ -353,6 +363,7 @@ void confirm_shapes(Model &model, Journal &journal, const RefreshPlan &plan)
             op              = in.op;
             output          = in.output;
         }
+    }
 }
 
 bool follow_ids(Model &model, ModelObject &before, const std::vector<ModelVolume *> &pieces, Journal &journal)

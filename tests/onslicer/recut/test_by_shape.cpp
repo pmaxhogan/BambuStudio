@@ -341,3 +341,39 @@ TEST_CASE("The fields about parts that only their shape tells do not change the 
     CHECK(text["solids"][0].erase("not_of") == 1);
     CHECK(text == json::parse(before));
 }
+
+TEST_CASE("A yes for a copy is kept after a no for the piece itself", "[recut][links][by_shape][not_this][yes_after_no]")
+{
+    Lost t;
+    CR::RefreshPlan first = plan_of(t.p, '1', block(38., 22.));
+    REQUIRE(first.by_shape.size() == 2);
+    REQUIRE(no(t.p, '1', first));
+    t.p.name_links();
+    ModelObject *copy = t.p.project.model.add_object(*t.halves[0]);
+    copy->volumes[0]->ensure_part_guid(true);
+    const CR::RefreshPlan second = plan_of(t.p, '1', block(38., 22.));
+    REQUIRE(second.by_shape.size() == 1);
+    const double was = volume_of(*t.halves[0]);
+    yes(t.p, second);
+    CHECK(plan_of(t.p, '1', block(38., 22.)).by_shape.empty());
+    const CR::LinkResult r = t.p.update('1', block(38., 22.));
+    INFO(all_of(r));
+    CHECK(r.status == LinkStatus::Updated);
+    CHECK(r.pieces == 1);
+    CHECK(volume_of(*t.halves[0]) == Approx(was));
+    CHECK(std::abs(volume_of(*copy) - was) > 10.);
+}
+
+TEST_CASE("A question about one part of a link is asked once in a command", "[recut][links][by_shape][once]")
+{
+    Parts          p({ "1", "2" }, false);
+    const ObjectID a = p.object_of('1')->volumes[0]->id(), b = p.object_of('2')->volumes[0]->id();
+    CR::AskedOnce  asked;
+    CHECK(asked.is_new("l_a", "found-by-shape", { a }));
+    CHECK(asked.is_new("l_a", "found-by-shape", { b }));
+    CHECK(asked.is_new("l_b", "found-by-shape", { a }));  // another link
+    CHECK(asked.is_new("l_a", "same-name", { a }));       // another question
+    CHECK_FALSE(asked.is_new("l_a", "found-by-shape", { b, a }));
+    CHECK_FALSE(asked.is_new("l_a", "same-name", { a, b }));
+    CHECK(asked.is_new("l_a", "same-name", { b }));       // it was not shown the last time
+}

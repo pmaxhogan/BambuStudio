@@ -817,6 +817,7 @@ static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::
     const wxString cannot    = _L("The parts cannot be reloaded:");
     Recut::RefreshPlan plan;
     // An answer leads to another plan, and that can bring up the next question.
+    Recut::AskedOnce shapes;
     for (bool asked = false, ready = false; !ready;) {
         plan                           = plan_with(options);
         const Recut::Question question = Recut::question(plan, recipe, paths);
@@ -860,6 +861,13 @@ static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::
             asked   = true;
             break;
         case Recut::Ask::Shape: {
+            std::vector<ObjectID> about;
+            for (const Recut::ShapeOnly &s : plan.by_shape)
+                about.push_back(s.volume_id);
+            if (!shapes.is_new({}, Recut::to_string(Recut::Reason::FoundByShape), about)) {
+                show_error(&plater, _L("The parts could not be reloaded."));
+                return true;
+            }
             const std::string text = (question.text.empty() ? "" : question.text + "\n") + question.question + "\n\n" + _u8L("No:") + " " + _u8L(plan.by_shape.size() == 1 ? "It stays as it is." : "They stay as they are.");
             MessageDialog     dialog(&plater, from_u8(text), _L("Reload parts"), wxYES_NO | wxNO_DEFAULT | wxICON_QUESTION);
             if (!is_yes(dialog)) {
@@ -1114,6 +1122,7 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
         std::map<std::string, Recut::RefreshPlan> refused;      // by link: what the No was about
         std::multimap<std::string, std::string>   not_linked;   // the same for parts that only have the name: what to say
         const char *const     by_shape = Recut::to_string(Recut::Reason::FoundByShape);
+        Recut::AskedOnce      asked;
         for (;;) {
             const auto open = std::find_if(plans.begin(), plans.end(), [&](const Recut::LinkPlan &p) {
                 return p.result.status == LinkStatus::Declined && left.count(p.update.link) == 0 &&
@@ -1121,6 +1130,15 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
             });
             if (open == plans.end())
                 break;
+            std::vector<ObjectID> about = open->by_name.volumes;
+            if (open->result.code == by_shape)
+                for (const Recut::ShapeOnly &s : open->refresh.by_shape)
+                    about.push_back(s.volume_id);
+            if (!asked.is_new(open->update.link, open->result.code, about)) {
+                left.insert(open->update.link);
+                notify(plater, _u8L("Your answer was not stored. You will be asked again."), true);
+                continue;
+            }
             if (open->result.code == Recut::SameName || open->result.code == Recut::SameNameOtherShape) {
                 const std::string     link  = open->update.link;
                 const Recut::NameOnly parts = open->by_name;
