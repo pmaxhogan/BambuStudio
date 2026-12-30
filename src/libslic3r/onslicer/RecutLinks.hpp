@@ -133,10 +133,21 @@ LinkState link_state(Model &model, const Journal &journal, const Options &option
 bool set_link(Model &model, const Journal &journal, std::string &link_data, const std::string &entry, const std::vector<size_t> &objects, const std::string &project_id, std::string &error,
               const std::string &auxiliaries = {}, std::optional<Journal> *followed = nullptr);
 
+// An answer that changes no part: the record and link.json, both or none. `ready` is called right before the first of them
+// changes, when nothing is expected to fail any more, and not at all when nothing has to be stored or when it fails. So an undo
+// step that begins there is never empty.
+struct AnswerStored
+{
+    bool ok { false };
+    bool full { false };  // not stored, as the record would not be read any more: Reason::RecordFull
+    bool links { false }; // not stored, as link.json cannot be written
+};
+AnswerStored store_answer(Model &model, const Recipe &recipe, const std::string &link_data, const std::function<void()> &ready = {});
+
 // Reason::FoundByShape, a No: these parts are no pieces of the file of the link, and nobody is asked about them again. Written
 // into links[].bind.not_this, and the record knows no part for these pieces any more. False when that cannot be stored: then
-// both are as before, but parts that had no id may have one. Plan again after it.
-bool leave_by_shape(Model &model, Journal &journal, std::string &link_data, const std::string &link, const RefreshPlan &plan, const std::string &auxiliaries = {});
+// both are as before, but parts that had no id may have one. `full`: true when the record has no room. Plan again after it.
+bool leave_by_shape(Model &model, Journal &journal, std::string &link_data, const std::string &link, const RefreshPlan &plan, const std::string &auxiliaries = {}, bool *full = nullptr);
 
 // The same with the files of the project. A project that has no id gets one with its first link. False with an error:
 // link.json is as before; the caller takes back the rest. `ids_lost`: true when no part of the project had an id that somebody

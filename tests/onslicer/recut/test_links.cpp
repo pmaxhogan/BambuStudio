@@ -1463,6 +1463,55 @@ TEST_CASE("A new link gives no recorded id to a part that only looks like a piec
     CHECK(CR::piece_of(*CR::journal_of(model), *alike).found() == !linked);
 }
 
+TEST_CASE("An answer that changes no part is stored in the record and in the links, or in none of them", "[recut][links][store][answer]")
+{
+    const std::string fails = GENERATE(as<std::string> {}, "", "the record is full", "the record", "the links");
+    const bool        both  = GENERATE(true, false); // else only the links change
+    INFO("cannot be stored: " << fails << ", the record changes " << both);
+    Stored      s;
+    Model &     model  = s.p.project.model;
+    CR::Recipe  recipe = s.p.project.recipe;
+    json        data   = json::parse(CR::read_link_file(model).value());
+    data["links"][0]["bind"]["not_this"] = json::array({ "guid-of-another" });
+    const std::string text = data.dump(2) + "\n", links = CR::read_link_file(model).value();
+    const std::string record = model.model_info->metadata_items.at(CR::MetadataKey);
+    if (both) {
+        recipe.journal.ops[0].outputs[0].by_shape = true;
+        if (fails == "the record is full")
+            almost_full(recipe.journal, 0), recipe.journal.ops[0].outputs[0].object_name += "xx";
+        if (fails == "the record") { // a mesh that is new, and no place for it
+            const indexed_triangle_set mesh = CR::normalized(block(77.));
+            recipe.solids[CR::content_id(mesh)] = mesh;
+            recipe.journal.solids[0].versions.push_back({ CR::content_id(mesh), Vec3d::Zero() });
+            boost::filesystem::create_directories(boost::filesystem::path(s.aux) / CR::SidecarFolder / ("src-" + CR::content_id(mesh) + ".stl.part") / "x");
+        }
+    }
+    const boost::filesystem::path file = boost::filesystem::path(s.aux) / "Onshape" / "link.json";
+    REQUIRE(boost::filesystem::exists(file));
+    if (fails == "the links")
+        boost::filesystem::create_directories(file.string() + ".part/x");
+    int        begun = 0;
+    const bool ok    = fails.empty() || (!both && fails != "the links");
+    const CR::AnswerStored done = CR::store_answer(model, recipe, text, [&] {
+        ++begun;
+        // What an undo step keeps is the project as it was.
+        CHECK(CR::read_link_file(model).value() == links);
+        CHECK(model.model_info->metadata_items.at(CR::MetadataKey) == record);
+    });
+    CHECK(done.ok == ok);
+    CHECK(begun == int(ok));
+    CHECK(done.full == (both && fails == "the record is full"));
+    CHECK(done.links == (fails == "the links"));
+    CHECK(CR::read_link_file(model).value() == (ok ? text : links));
+    const bool new_record = model.model_info->metadata_items.at(CR::MetadataKey) == CR::to_json(recipe.journal); // can be too long to print
+    CHECK(new_record == (ok || !both));
+    // The same again: nothing is left to do, so no step begins.
+    if (ok) {
+        CHECK(CR::store_answer(model, recipe, text, [&] { ++begun; }).ok);
+        CHECK(begun == 1);
+    }
+}
+
 TEST_CASE("A new mesh file that cannot be read to its end is not kept", "[recut][links][store]")
 {
     Stored            s;

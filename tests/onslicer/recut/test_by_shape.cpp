@@ -162,6 +162,28 @@ TEST_CASE("After a no the parts stay as they are and are not asked about again",
     CHECK(plan_of(t.p, '1', block(38., 22.)).by_shape.size() >= 1);
 }
 
+TEST_CASE("A no that the record has no room for changes nothing, and says why", "[recut][links][by_shape][full]")
+{
+    Lost t;
+    CR::follow_ids(t.p.project.model, t.p.project.recipe.journal);
+    const CR::RefreshPlan plan = plan_of(t.p, '1', block(38., 22.));
+    REQUIRE(plan.by_shape.size() == 2);
+    CR::Journal full = t.p.project.recipe.journal;
+    full.ops[0].outputs[0].object_name.assign(CR::MaxJsonBytes, 'x');
+    const std::string links = t.p.links;
+    const std::string guid  = full.ops[0].outputs[0].guid;
+    bool              said  = false;
+    CHECK_FALSE(CR::leave_by_shape(t.p.project.model, full, t.p.links, "l_a", plan, {}, &said));
+    CHECK(said);
+    CHECK(t.p.links == links);
+    CHECK(full.ops[0].outputs[0].guid == guid);
+    // Another cause is not called full.
+    CHECK_FALSE(CR::leave_by_shape(t.p.project.model, t.p.project.recipe.journal, t.p.links, "no such link", plan, {}, &said));
+    CHECK_FALSE(said);
+    CHECK(CR::leave_by_shape(t.p.project.model, t.p.project.recipe.journal, t.p.links, "l_a", plan, {}, &said));
+    CHECK_FALSE(said);
+}
+
 TEST_CASE("A no is about one link and one part", "[recut][links][by_shape][not_this]")
 {
     // Another link says that it is not its part.

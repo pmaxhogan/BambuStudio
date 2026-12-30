@@ -349,6 +349,7 @@ private:
 };
 
 std::string not_stored() { return _u8L("The record of cuts and splits could not be stored in the project."); }
+std::string record_is_full() { return Recut::describe(Recut::Finding { Recut::Reason::RecordFull }, {}); }
 
 // `failed`: the notice when it could not be stored.
 void save(Plater &plater, const Recut::Recipe &recipe, const std::string &failed)
@@ -823,10 +824,14 @@ static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::
         case Recut::Ask::Nothing: return false;
         case Recut::Ask::Unchanged: {
             if (recipe.journal.id.empty() || apart) { // recorded by a very old build, or with an answer
-                if (apart)
-                    begin(plater, step);
                 ensure_id(recipe.journal);
-                save(plater, recipe, not_stored()); // other selected parts may still be reloaded
+                // The undo step begins when nothing can fail any more. Other selected parts may still be reloaded.
+                const Recut::SaveResult saved = Recut::save_recipe(model, recipe, [&] {
+                    if (apart)
+                        begin(plater, step);
+                });
+                if (!saved.ok)
+                    notify(plater, (saved.full ? record_is_full() : not_stored()) + (apart ? " " + _u8L("You will be asked again.") : ""), true);
             }
             remember();
             std::string text = _u8L("The parts are up to date, the file did not change.");
@@ -1146,11 +1151,11 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
                 wait.emplace();
                 if (yes)
                     Recut::confirm_shapes(model, recipe.journal, look);
-                else if (Recut::leave_by_shape(model, recipe.journal, links, link, look, model.get_auxiliary_file_temp_path()))
+                else if (bool full = false; Recut::leave_by_shape(model, recipe.journal, links, link, look, model.get_auxiliary_file_temp_path(), &full))
                     refused.emplace(link, look);
                 else {
                     left.insert(link);
-                    notify(plater, _u8L("Your answer was not stored. You will be asked again."), true);
+                    notify(plater, (full ? record_is_full() + " " : std::string()) + _u8L("Your answer was not stored. You will be asked again."), true);
                     continue;
                 }
                 chosen = answered = true;
@@ -1211,11 +1216,6 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
             if (!Recut::restore_kept_meshes(model, kept.get()))
                 BOOST_LOG_TRIVIAL(error) << "onslicer: not all meshes of the links could be put back";
         });
-        // An answer is stored also when nothing else changes. Undo takes it back.
-        if (answered && !Recut::changes_model(plans)) {
-            snapshot.emplace(&plater, "Update linked parts");
-            begun = true;
-        }
         results = Recut::apply_links(model, recipe, links, std::move(plans), changed, model.get_auxiliary_file_temp_path(), [&](const Recut::LinkPlan &plan) {
             if (!begun) {
                 snapshot.emplace(&plater, "Update linked parts");
@@ -1226,8 +1226,23 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
             if (plan.has_refresh)
                 scene->drop_connectors(plan.refresh);
         });
+        // An answer is stored also when no part has changed, and Undo takes it back. When it cannot be stored, all is as before.
+        if (answered && !begun) {
+            const Recut::AnswerStored done = Recut::store_answer(model, recipe, links, [&] {
+                snapshot.emplace(&plater, "Update linked parts");
+                begun = true;
+            });
+            if (done.ok) {
+                ids.keep();
+                meshes.keep();
+                if (begun)
+                    plater.set_plater_dirty(true);
+            } else
+                notify(plater, (done.links ? _u8L("The links of the parts could not be stored in the project.") : done.full ? record_is_full() : not_stored()) + " " + _u8L("No part was changed.") + " " + _u8L("You will be asked again."), true);
+            links = before; // stored, or not to be stored
+        }
         // The record can have taken over the ids of parts when a link was noted.
-        if (stores || Recut::to_json(recipe.journal) != Recut::to_json(known.journal)) {
+        else if (stores || Recut::to_json(recipe.journal) != Recut::to_json(known.journal)) {
             // For what belongs to no changed part. The record of those that changed is stored already.
             if (!Recut::is_stored(model, recipe.journal))
                 save(plater, recipe, (begun ? _u8L("Not all of the record of cuts and splits could be stored in the project.") : not_stored() + " " + _u8L("No part was changed.")) + (answered ? " " + _u8L("You will be asked again.") : ""));

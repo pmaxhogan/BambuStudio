@@ -1039,8 +1039,40 @@ bool set_link(Model &model, const Journal &given, std::string &link_data, const 
     return true;
 }
 
-bool leave_by_shape(Model &model, Journal &journal, std::string &link_data, const std::string &link, const RefreshPlan &plan, const std::string &auxiliaries)
+AnswerStored store_answer(Model &model, const Recipe &recipe, const std::string &link_data, const std::function<void()> &ready)
 {
+    AnswerStored                     out;
+    const std::optional<std::string> before = read_link_file(model);
+    const bool                       links  = link_data != before.value_or(""), record = !is_stored(model, recipe.journal);
+    // Tried once and put back: an undo step has to begin before the file changes.
+    if (links) {
+        out.links = !write_link_file(model, link_data);
+        write_link_file(model, before);
+        if (out.links)
+            return out;
+    }
+    const auto begin = [&] {
+        if (ready)
+            ready();
+        if (links)
+            out.links = !write_link_file(model, link_data);
+    };
+    if (record) {
+        const SaveResult saved = save_recipe(model, recipe, begin);
+        out.full = saved.full;
+        out.ok   = saved.ok && !out.links;
+    } else {
+        if (links)
+            begin();
+        out.ok = !out.links;
+    }
+    return out;
+}
+
+bool leave_by_shape(Model &model, Journal &journal, std::string &link_data, const std::string &link, const RefreshPlan &plan, const std::string &auxiliaries, bool *full)
+{
+    if (full)
+        *full = false;
     std::optional<json> data = parse_links(link_data);
     if (!data || !data->contains("links"))
         return false;
@@ -1064,8 +1096,13 @@ bool leave_by_shape(Model &model, Journal &journal, std::string &link_data, cons
                         }
         }
     std::optional<std::string> text = found ? file_text(*data) : std::nullopt;
-    if (!text || !has_room(next))
+    if (!text)
         return false;
+    if (!has_room(next)) {
+        if (full)
+            *full = true;
+        return false;
+    }
     link_data = std::move(*text);
     journal   = std::move(next);
     name_links(journal, &*data, auxiliaries);
