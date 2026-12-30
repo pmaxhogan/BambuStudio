@@ -1262,7 +1262,7 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
             for (ModelVolume *volume : marked)
                 volume->set_part_guid("");
         }
-        if (!stores)
+        if (!stores && !answered) // an answer can be in the links alone
             ids.keep(); // nothing is left to take back
         std::set<ObjectID> changed;
         const auto         kept = Recut::project_state(model);
@@ -1313,9 +1313,10 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
         if (links == Recut::read_link_file(model).value_or(""))
             meshes.keep();
         else {
-            if (Recut::write_link_file(model, links))
+            if (Recut::write_link_file(model, links)) {
                 meshes.keep();
-            else
+                ids.keep(); // the links list them
+            } else
                 notify(plater, _u8L("The links of the parts could not be stored in the project.") + " " + _u8L("Update the parts again.") + (answered ? " " + _u8L("You will be asked again.") : ""), true);
             plater.set_plater_dirty(true);
         }
