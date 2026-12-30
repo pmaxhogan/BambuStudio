@@ -1,7 +1,8 @@
 #include "MeshLooks.hpp"
 
 #include "Centers.hpp"
-#include "Splits.hpp"
+
+#include <algorithm>
 
 using namespace Slic3r;
 
@@ -117,15 +118,47 @@ bool MeshLooks::is_at(const MeshKey &mesh, const indexed_triangle_set &its, cons
     return out;
 }
 
-bool MeshLooks::is_body_of(const MeshKey &mesh, const SourceMesh &file)
+const SplitBodies &MeshLooks::bodies_in(const MeshKey &mesh, const indexed_triangle_set &its, const SourceMesh &file)
 {
-    const auto known = m_is_body.find({ mesh, &file });
-    if (known != m_is_body.end())
+    const auto known = m_bodies.find({ mesh, &file });
+    if (known != m_bodies.end())
         return known->second;
-    ++m_comparisons;
-    const bool out = !find_bodies(read(mesh), file, m_tolerance).bodies.empty();
-    m_is_body.emplace(std::pair(mesh, &file), out);
-    return out;
+    m_work.text   = TooMuchForAll;
+    auto parts    = m_parts.find(&file);
+    if (parts == m_parts.end())
+        parts = m_parts.emplace(&file, parts_of_file(file, m_work)).first;
+    const Look &look = look_of(mesh, its);
+    SplitBodies out;
+    out.count        = int(parts->second.bodies.size());
+    size_t found     = 0;
+    for (const std::vector<FileParts::Part> *list : { &parts->second.bodies, &parts->second.joined }) {
+        if (found > 0 || out.count < 2)
+            break;
+        for (const FileParts::Part &part : *list) {
+            m_work.add(1);
+            if (part.mesh.its.indices.size() != its.indices.size() || !can_be_same(look, look_of(part.mesh)))
+                continue;
+            ++m_comparisons;
+            if (const std::optional<Vec3d> center = center_in_file(its, part.mesh, {}, m_tolerance, &m_work)) {
+                out.bodies.insert(out.bodies.end(), part.bodies.begin(), part.bodies.end());
+                if (++found == 1)
+                    out.center = center;
+            }
+        }
+    }
+    if (found > 1)
+        out.center.reset(); // it could be any of them
+    return m_bodies.emplace(std::pair(mesh, &file), std::move(out)).first->second;
+}
+
+Work &MeshLooks::count_change(const indexed_triangle_set &its, const SourceMesh &file)
+{
+    const auto   rows  = [](const indexed_triangle_set &mesh) { return mesh.vertices.size() + mesh.indices.size(); };
+    const size_t place = 2 * steps_to_sort(file.its.vertices.size()) + std::min<size_t>(600 * file.its.vertices.size(), 6000000);
+    const size_t more  = ChangeForEachRow * (rows(its) > rows(file.its) ? rows(its) - rows(file.its) : 0);
+    m_work.text        = TooMuchForAll;
+    m_work.add(m_changes.insert(&file).second ? more : place + ChangeForEachRow * (rows(its) + rows(file.its)));
+    return m_work;
 }
 
 bool MeshLooks::is_same_shape(const SourceMesh &a, const SourceMesh &b)
@@ -176,7 +209,7 @@ bool MeshLooks::is_like_one_of(int link, const MeshKey &mesh, const std::set<Mes
 
 MeshLooks::Counts MeshLooks::counts() const
 {
-    return { m_reads, m_comparisons, m_in_file.size() + m_is_body.size() + m_same_shape.size() + m_like_others.size(), m_work.done, m_work.limit, m_project.mesh_reads() };
+    return { m_reads, m_comparisons, m_in_file.size() + m_bodies.size() + m_same_shape.size() + m_like_others.size(), m_work.done, m_work.limit, m_project.mesh_reads() };
 }
 
 } // namespace Onslicer

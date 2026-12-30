@@ -268,7 +268,7 @@ bool same_mesh(const indexed_triangle_set &a, const indexed_triangle_set &b, con
     return triangles(a, of_a) == triangles(b, of_b);
 }
 
-std::vector<Displacement> displacements(const indexed_triangle_set &a, const indexed_triangle_set &b, const std::vector<Vec3d> &guesses, double tolerance)
+std::vector<Displacement> displacements(const indexed_triangle_set &a, const indexed_triangle_set &b, const std::vector<Vec3d> &guesses, double tolerance, Work *work)
 {
     constexpr double Cell = 0.02; // mm
     std::vector<int> drawn;       // with repetition: that is the weight
@@ -302,7 +302,7 @@ std::vector<Displacement> displacements(const indexed_triangle_set &a, const ind
             candidates.push_back(Vec3d(ranked[i].second[0], ranked[i].second[1], ranked[i].second[2]) * Cell);
     }
 
-    const VertexGrid          coarse(b.vertices, Cell), fine(b.vertices, tolerance);
+    const VertexGrid          coarse(b.vertices, Cell, work), fine(b.vertices, tolerance, work);
     std::vector<Displacement> out;
     for (Vec3d by : candidates) {
         // The vote is only good to the size of a cell. Take the median of what it stands for.

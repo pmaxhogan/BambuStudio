@@ -119,6 +119,7 @@ Other reasons still stop the update of a part that is named by guid:
 | cut-body-ambiguous, cut-bodies-merged | 3 | (3) equal bodies moved and cannot be told apart, or the bodies of two parts are one now |
 | cut-part, cut-record-unreadable | 3 | it is a piece, and nobody knows of which cut; for the first one give the old file with `--old-part` |
 | center-unverified, old-mesh-differs | 3 | cannot prove where the old mesh was in its file, or the given old file is not the one in the project |
+| cut-too-large | 3 | (7) to repeat the cuts and splits of the part takes too much work, because the mesh has very many triangles or there are very many cuts |
 | nested-part | 3 | components inside of components |
 | cut-piece-edited, cut-piece-ambiguous | 3 | a piece was changed in the app after the cut, or two pieces cannot be told apart |
 | cut-contour-cut, cut-self-check-failed, cut-anchor-not-supported | 3 | a kind of cut that cannot be made again |
@@ -380,7 +381,8 @@ removed data is read, so `strip` also helps with a project whose link data is da
 - `parts[].mesh`: `entry`, `id`, `users`, `vertices`, `triangles`, `hash`, `volume`, `size`, `box_center`
 - `parts[].source`: `file` (the stored name, only a hint), `file_kind` (mesh, project, other, null), `stored_offset` (can be
   wrong), `computed_offset` and `computed_from` (proved with a mesh file), `link` (id or null), `cut_from`, `split_from`
-  (null, or `mesh`, `by` (mesh or name), `bodies[]` from 1, `of`)
+  (null, or `mesh`, `by` (mesh or name), `bodies[]` from 1, `of`). (7) When a part is two or more bodies that share an edge, `bodies[]` has all
+  of them and `computed_offset` is known; with several equal bodies it is null
   A renamed part that belongs to a link by its source file has the id of this link in `link`, and it is in `links[].parts[]`
 - `links[]`: `id`, `mesh_file`, `state`, `by` (hash, vertices, null), `parts[]` and `pieces[]` with `object_id` and `part`, and
   `same_name[]` (5) with the same fields: parts that have the name `mesh_file` and do not belong to the link; `undecided[]` (6), the same for
@@ -545,9 +547,9 @@ new mesh, the level is info, and `not_linked[]` names the parts without a link: 
   - To find out which parts with the name of a link belong to it, their meshes are compared. A project where these parts are too many
     or too large for that, or have too many points close to each other, is refused, also by `inspect`.
   - The same holds when `inspect` and `update` look whether a part has the shape of one of its mesh files: a project whose meshes are too
-    many, too large or too dense for that is refused with an error (exit code 1), and nothing is written. Two steps are not counted and
-    have no limit yet: the search for a part among the bodies of a file with several, and finding the place in the new mesh file for
-    each part that an update has a new mesh for.
+    many, too large or too dense for that is refused with an error (exit code 1), and nothing is written. The search for a part
+    among the bodies of a file with several counts, too, and so does finding the place in the new mesh file for each part that an
+    update has a new mesh for.
 - When somebody has said in the app that a part is not the one of a link (`bind.not_this`), an update leaves it as it is and says so in
   `same-name-not-linked`. The tool cannot take this answer back yet.
 - A part that is found only by its shape is not updated yet, and the tool says so (`cut-found-by-shape`). The app asks about it.
@@ -573,6 +575,7 @@ new mesh, the level is info, and `not_linked[]` names the parts without a link: 
 | cut-large-change, cut-inferred-ambiguous | (2) see `decision`, "unsure" |
 | shared-mesh | several parts have one mesh, see "Which parts belong to a link". (7) A warning with `link` (or null) and `other`: `other` is a part of which it was answered before that it is not the one of the link, or of which only the shape says that it is a piece. It must not get the new mesh, so the link is left, with all of its parts |
 | cut-found-by-shape | (7) a part has the shape of a piece of `file`, but the project does not know it as one, and it stays as it is; one for each part, `piece` is the name of its object and `part` its own when the object has several. A question (level ask), see `decision`, "unsure", when no part of the project is known to a link or to the record. Else a warning: the other parts of the call are updated, and the link is in `skipped[]` when it has no other part. No answer and no level of the policy updates such a part |
+| cut-too-large | (7) to repeat the cuts and splits of the part takes too much work, or a mesh file has too many triangles at one edge; always refused |
 | cut-older-place | (7) see `decision`, "unsure": the project does not say where the part was in its file, and the parts of its object are arranged as in an older version of the file. `from`: where the middle of the part was in the file then, in mm. `to`: where it is in the newest version loaded into this project; the new file of this update may move it again. "apply" moves the part, "skip" leaves it. Once for all copies of a part |
 | cut-body-replaced | (5) the part got a new body that may be another part: `size_before`, `size_after`, `likely`, and `answered`: true when a person has said so with `--same-part` |
 | split-by-number, split-by-place | (5) several bodies of the old file are equal; `matched_by` says what told which one the part is |

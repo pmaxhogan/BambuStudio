@@ -335,6 +335,7 @@ public:
             m_options.looks->all_reads += counts.all_reads;
             m_options.looks->comparisons += counts.comparisons;
             m_options.looks->kept += counts.kept;
+            m_options.looks->work += counts.work;
             m_options.looks->old_loads += m_project.kept_loads() + m_old_loads;
         }
         return sorted;
@@ -898,6 +899,16 @@ private:
 
     // Which of these parts are bodies of the file, or cut from one, and which one is certain. For the others it keeps why not.
     std::set<PartAt> parts_from(const UnrecordedSplit &split)
+    {
+        try {
+            return parts_from_file(split);
+        } catch (const Recut::TooMuchWork &e) {
+            if (m_too_large.insert(split.file).second)
+                m_findings.add("cut-too-large", e.what(), Json{ { "file", split.file } }, "refuse");
+            return {};
+        }
+    }
+    std::set<PartAt> parts_from_file(const UnrecordedSplit &split)
     {
         if (!m_loaded)
             m_loaded = load_checked(m_path, m_project);
@@ -1602,10 +1613,10 @@ private:
         if (center_in_project(m_project, m_links, part, c.old_its, stored, m_looks))
             return false;
         for (const SourceMesh *file : olds)
-            if (!find_bodies(c.old_its, *file, m_policy.mesh_tolerance).bodies.empty())
+            if (!m_looks.bodies_in(c.key, c.old_its, *file).bodies.empty())
                 return true;
         for (const std::string &entry : kept_entries(m_project, m_links, part))
-            if (!find_bodies(c.old_its, m_project.kept_mesh(entry), m_policy.mesh_tolerance).bodies.empty())
+            if (!m_looks.bodies_in(c.key, c.old_its, m_project.kept_mesh(entry)).bodies.empty())
                 return true;
         return !m_split_parents.of(part).empty();
     }
@@ -1652,7 +1663,7 @@ private:
             guesses.push_back(*stored - source.center);
         if (center)
             guesses.push_back(*center - source.center);
-        const std::vector<Displacement> places = displacements(c.old_its, source.its, guesses, m_policy.mesh_tolerance);
+        const std::vector<Displacement> places = displacements(c.old_its, source.its, guesses, m_policy.mesh_tolerance, &m_looks.count_change(c.old_its, source));
         const auto share_at = [&places](const Vec3d &by) {
             for (const Displacement &d : places)
                 if ((d.by - by).cwiseAbs().maxCoeff() < 0.02)
@@ -2855,6 +2866,7 @@ private:
     std::set<std::pair<size_t, size_t>>              m_split_undecided; // others of the same split were found
     std::set<std::pair<size_t, size_t>>              m_split_left;      // it was reported
     std::vector<UnrecordedPiece> m_unrecorded;
+    std::set<std::string>        m_too_large; // files in the record for which that was said
     std::map<std::string, std::shared_ptr<const indexed_triangle_set>> m_old_as_exported; // by the path
     size_t                       m_old_loads = 0; // for tests
     std::vector<UnrecordedSplit> m_unrecorded_splits;

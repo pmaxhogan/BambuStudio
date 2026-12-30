@@ -3,6 +3,7 @@
 
 #include "Geometry.hpp"
 #include "Project.hpp"
+#include "Splits.hpp"
 
 #include <map>
 #include <optional>
@@ -22,6 +23,8 @@ public:
     // 1 for each pair of meshes that cannot be the same. Each mesh adds to the limit, about what three comparisons take. An update can
     // ask for more than that, with the old and the new file and more than one place to try. MaxWork is there for the rest.
     static constexpr size_t MaxWork = 1000000000, WorkForEachRow = 12;
+    // What Recut::compare_source() takes for each row of its two meshes when the triangles are in a tangle.
+    static constexpr size_t ChangeForEachRow = 48;
     static constexpr const char *TooMuch = "the parts with the name of a link are too many, too large or too dense to compare",
                                 *TooMuchForAll = "the meshes of this project are too many, too large or too dense to compare";
 
@@ -34,7 +37,12 @@ public:
     std::optional<Slic3r::Vec3d> center_of(const MeshKey &mesh, const indexed_triangle_set &its, const SourceMesh &file, const std::optional<Slic3r::Vec3d> &hint);
     // same_mesh() at one place. The answer for the last place is kept, because copies of a part mostly have the same one.
     bool is_at(const MeshKey &mesh, const indexed_triangle_set &its, const SourceMesh &file, const Slic3r::Vec3d &by);
-    bool is_body_of(const MeshKey &mesh, const SourceMesh &file); // see find_bodies()
+    // Which bodies of the file it is, with one answer for a mesh and a file. The file is taken apart once.
+    const SplitBodies &bodies_in(const MeshKey &mesh, const indexed_triangle_set &its, const SourceMesh &file);
+    bool is_body_of(const MeshKey &mesh, const SourceMesh &file) { return !bodies_in(mesh, read(mesh), file).bodies.empty(); }
+    // Counts the search for the place of a mesh in the new file of an update, see displacements() and Recut::compare_source(). One mesh
+    // for each file is in the nature of the call. So the first one only counts for what it has more than the file.
+    Work &count_change(const indexed_triangle_set &its, const SourceMesh &file);
     // Whether two mesh files have the same shape, also at another place.
     bool is_same_shape(const SourceMesh &a, const SourceMesh &b);
     // Whether one of the others has the same shape. There is one answer for a link, so they have to be the same ones each time.
@@ -44,7 +52,15 @@ public:
     Slic3r::Vec3d size_of(const SourceMesh &file);
 
     // Frees the meshes when there are no more questions. The answers stay.
-    void release() { m_meshes.clear(); }
+    void release()
+    {
+        m_meshes.clear();
+        for (const auto &[file, parts] : m_parts)
+            for (const std::vector<FileParts::Part> *list : { &parts.bodies, &parts.joined })
+                for (const FileParts::Part &part : *list)
+                    m_file_looks.erase(&part.mesh); // the place in memory can be another mesh later
+        m_parts.clear();
+    }
 
     // For tests: how many meshes were read, how many comparisons were made, and how many answers are there. `all_reads` has those
     // of the project that did not come from here, too.
@@ -77,7 +93,9 @@ private:
     Work           m_work;
     std::map<std::pair<MeshKey, const SourceMesh *>, std::optional<Slic3r::Vec3d>> m_in_file; // the center, without a hint
     std::map<std::pair<MeshKey, const SourceMesh *>, std::pair<Slic3r::Vec3d, bool>> m_at; // the last place, see is_at()
-    std::map<std::pair<MeshKey, const SourceMesh *>, bool> m_is_body;
+    std::map<std::pair<MeshKey, const SourceMesh *>, SplitBodies> m_bodies;
+    std::map<const SourceMesh *, FileParts>                       m_parts;   // of the files with a question about bodies
+    std::set<const SourceMesh *>                                  m_changes; // files that a mesh was changed to, see count_change()
     std::map<std::pair<const SourceMesh *, const SourceMesh *>, bool> m_same_shape;
     std::map<std::pair<int, MeshKey>, bool>                m_like_others;
     std::map<MeshKey, indexed_triangle_set>                m_meshes; // not more than the archive has

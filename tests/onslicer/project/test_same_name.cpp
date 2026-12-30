@@ -958,6 +958,48 @@ TEST_CASE("A mesh that many parts share is compared once with an old mesh file",
     CHECK(many.comparisons == few.comparisons);
 }
 
+TEST_CASE("Each mesh that a file is put into counts, but the first one", "[onslicer][links]")
+{
+    const Folder  folder;
+    const Project project(make_project(folder, "p.3mf", { { "o", { { File, bracket(40) } }, { place({ 50, 50, 5 }) } } }));
+    SourceMesh    file;
+    file.its = bracket(48);
+    const size_t rows = file.its.vertices.size() + file.its.indices.size();
+    indexed_triangle_set large = file.its; // twice as many rows as the file
+    its_merge(large, file.its);
+    {
+        MeshLooks looks(project, Policy().mesh_tolerance);
+        looks.count_change(bracket(40), file);
+        CHECK(looks.counts().work == 0);
+        looks.count_change(bracket(41), file);
+        CHECK(looks.counts().work >= 2 * rows * MeshLooks::ChangeForEachRow);
+    }
+    {
+        MeshLooks looks(project, Policy().mesh_tolerance);
+        looks.count_change(large, file);
+        CHECK(looks.counts().work == rows * MeshLooks::ChangeForEachRow);
+    }
+
+    // An update asks for it: three meshes of one link, or only one of them.
+    const auto work = [&](int parts) {
+        FixtureObject            object{ "o", {}, { place({ 50, 50, 5 }) } };
+        std::vector<std::string> guids;
+        for (int i = 0; i < parts; ++i) {
+            object.parts.push_back({ File, bracket(40.f + float(i)) });
+            guids.push_back("guid-o-" + std::to_string(i));
+        }
+        MeshLooks::Counts out;
+        UpdateOptions     options = longer(folder);
+        options.looks             = &out;
+        const Json result         = update(make_project(folder, "q" + std::to_string(parts) + ".3mf", { object }, { { LinkDataEntry, link_json(guids, false) } }), options);
+        INFO(result.dump(1));
+        CHECK(result["status"] == "written");
+        return out.work;
+    };
+    const size_t one = work(1), three = work(3);
+    CHECK(three > one + 2 * 2 * rows * MeshLooks::ChangeForEachRow);
+}
+
 TEST_CASE("A mesh without triangles is not compared", "[onslicer][links][same-name]")
 {
     const Folder  folder;

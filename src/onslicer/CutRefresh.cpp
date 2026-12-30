@@ -386,15 +386,30 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
     check_record(recipe.journal);
     Recut::Options options = options_of(policy);
     options.same_part      = std::all_of(files.begin(), files.end(), [](const CutFile &file) { return file.certain; });
+    const auto refuse = [&](const std::string &file, const Recut::TooMuchWork &why) {
+        findings.add(cut_code(Recut::Reason::TooLarge), why.what(), Json{ { "file", file } }, "refuse");
+        out.refused = true;
+        return out;
+    };
     for (const UnrecordedSplit &split : splits) {
-        const std::vector<ModelVolume *> found = adopt(recipe, model, split, policy).found;
+        std::vector<ModelVolume *> found;
+        try {
+            found = adopt(recipe, model, split, policy).found;
+        } catch (const Recut::TooMuchWork &e) {
+            return refuse(split.file, e);
+        }
         for (const auto &[o, p] : split.parts)
             if (std::find(found.begin(), found.end(), model.objects[o]->volumes[p]) == found.end())
                 out.not_reproduced.insert({ o, p });
     }
     for (const UnrecordedPiece &piece : unrecorded) {
-        ModelVolume                         &volume   = *model.objects[piece.object]->volumes[piece.part];
-        const std::optional<Recut::Inferred> inferred = Recut::infer_view(volume.mesh().its, *piece.old_mesh, options);
+        ModelVolume                   &volume = *model.objects[piece.object]->volumes[piece.part];
+        std::optional<Recut::Inferred> inferred;
+        try {
+            inferred = Recut::infer_view(volume.mesh().its, *piece.old_mesh, options);
+        } catch (const Recut::TooMuchWork &e) {
+            return refuse(piece.file, e);
+        }
         if (inferred && inferred->reproduced && inferred->equal_bodies > 0) {
             out.equal_bodies.insert({ piece.object, piece.part });
             continue;

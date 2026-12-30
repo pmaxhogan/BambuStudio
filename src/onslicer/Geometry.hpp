@@ -97,12 +97,13 @@ bool same_mesh(const indexed_triangle_set &a, const indexed_triangle_set &b, con
 
 // Displacements that put vertices of a on vertices of b, best first. The share counts vertices of a, weighted by
 // the surface around them, so that a finely divided hole does not outvote the rest of the part.
+// `work` counts the look-ups, and the caller the rest, see MeshLooks::count_change().
 struct Displacement
 {
     Slic3r::Vec3d by = Slic3r::Vec3d::Zero();
     double        share = 0;
 };
-std::vector<Displacement> displacements(const indexed_triangle_set &a, const indexed_triangle_set &b, const std::vector<Slic3r::Vec3d> &guesses, double tolerance);
+std::vector<Displacement> displacements(const indexed_triangle_set &a, const indexed_triangle_set &b, const std::vector<Slic3r::Vec3d> &guesses, double tolerance, Work *work = nullptr);
 
 } // namespace Onslicer
 

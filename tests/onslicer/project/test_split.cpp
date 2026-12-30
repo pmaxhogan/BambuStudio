@@ -5,6 +5,7 @@
 
 #include "onslicer/CutRefresh.hpp"
 #include "onslicer/Inspect.hpp"
+#include "onslicer/MeshLooks.hpp"
 #include "onslicer/Strip.hpp"
 #include "onslicer/Update.hpp"
 #include "onslicer/Verify.hpp"
@@ -12,6 +13,10 @@
 #include "libslic3r/onslicer/RecutStore.hpp"
 
 #include <regex>
+
+#ifndef _WIN32
+#include <sys/resource.h>
+#endif
 
 using namespace Fixtures;
 
@@ -562,6 +567,226 @@ TEST_CASE("A body with the name of a mesh file stays with its own link", "[onsli
     CHECK((*left)["link"] == "l_b");
     CHECK(left->value("linked_to", Json()) == "l_a");
     CHECK((*left)["text"] == "a part has the name of a body of this mesh file, but it belongs to another link, so it was not updated");
+}
+
+TEST_CASE("A part that is one body of its mesh file does not get all of it, whatever its name", "[onslicer][split][links]")
+{
+    // Two boxes that share an edge, and one beside them. In the file the two stand one after the other, or their triangles take
+    // turns. The part is the large box, or both that touch.
+    const bool                 in_turns = GENERATE(false, true), both = GENERATE(false, true), linked = GENERATE(false, true);
+    const indexed_triangle_set large = tall(), thin = RT::box({ 20., 30., 0. }, { 21., 31., 20. });
+    indexed_triangle_set       touching = all_of({ large, thin });
+    REQUIRE(large.indices.size() == thin.indices.size());
+    if (in_turns)
+        for (size_t i = 0; i < large.indices.size(); ++i) {
+            const stl_triangle_vertex_indices &t = thin.indices[i];
+            const int                          first = int(large.vertices.size());
+            touching.indices[2 * i]     = large.indices[i];
+            touching.indices[2 * i + 1] = stl_triangle_vertex_indices(t[0] + first, t[1] + first, t[2] + first);
+        }
+    const Folder      folder;
+    const std::string kept = std::string("Auxiliaries/Onshape/src/") + (linked ? "l_a.stl" : File);
+    FixturePart       part{ linked ? "lid" : File, both ? touching : large };
+    part.has_source = false; // so it is after a split
+    std::map<std::string, std::string> extra{ { kept, read_file(folder.stl(File, all_of({ touching, small() }), "old")) } };
+    if (linked)
+        extra[LinkDataEntry] = Json{ { "schema", "onslicer.link/1" },
+                                     { "links", { Json{ { "id", "l_a" },
+                                                        { "mesh_file", File },
+                                                        { "applied", { { "sig", "e:1" }, { "src_entry", kept } } },
+                                                        { "bind", { { "guids", Json::array({ "guid-one-0" }) }, { "pieces", Json::array() } } } } } } }
+                                   .dump();
+    const std::string project = make_project(folder, "p.3mf", { { "one", { part }, { place({ 50., 60., 10. }) } } }, extra), hash = sha256(read_file(project));
+
+    // Only the box beside them has changed.
+    UpdateOptions options;
+    options.replacements = { { folder.stl(File, all_of({ touching, small(90.) })), "guid:guid-one-0" } };
+    const Json result    = update(project, options);
+    INFO("in turns " << in_turns << ", both " << both << ", linked " << linked << "\n" << result.dump(1));
+    CHECK(result["status"] == "refused");
+    CHECK(finding_at(result, "split-part", "refuse"));
+    CHECK(sha256(read_file(project)) == hash);
+}
+
+TEST_CASE("Inspect says which bodies of a file a part is, also when they share an edge", "[onslicer][split][links]")
+{
+    // In the file are two boxes that share an edge, a small one, and another small one that is equal to it. All of a file is no body.
+    enum class Is { One, Joined, OneOfTwo, All };
+    const Is                   is       = GENERATE(Is::One, Is::Joined, Is::OneOfTwo, Is::All);
+    const indexed_triangle_set large    = tall(), thin = RT::box({ 20., 30., 0. }, { 21., 31., 20. }), all = all_of({ large, thin, small(), small(100.) });
+    const Folder               folder;
+    FixturePart                part{ "x.stl_1", is == Is::One ? thin : is == Is::Joined ? all_of({ large, thin }) : is == Is::OneOfTwo ? small() : all };
+    part.has_source = false;
+    const std::string project = make_project(folder, "p.3mf", { { "one", { part }, { place({ 50., 60., 10. }) } } });
+    InspectOptions    options;
+    options.sources   = { folder.stl("x.stl", all) };
+    const Json source = inspect(project, options)["objects"][0]["parts"][0]["source"];
+    INFO(source.dump(1));
+    if (is == Is::All) {
+        CHECK(source["split_from"]["by"] == "name"); // it is all of the file
+        CHECK(source["split_from"]["bodies"].empty());
+        return;
+    }
+    CHECK(source["split_from"]["by"] == "mesh");
+    CHECK(source["split_from"]["of"] == 4);
+    CHECK(source["split_from"]["bodies"] == (is == Is::One ? Json::array({ 2 }) : is == Is::Joined ? Json::array({ 1, 2 }) : Json::array({ 3, 4 })));
+    CHECK(source["computed_offset"].is_null() == (is == Is::OneOfTwo));
+    if (is != Is::OneOfTwo) {
+        const Vec3d center = center_of(part.its);
+        for (int axis = 0; axis < 3; ++axis)
+            CHECK(source["computed_offset"][size_t(axis)].get<double>() == Approx(center[axis]).margin(1e-3));
+    }
+}
+
+TEST_CASE("The search for a part among the bodies of a file has a limit", "[onslicer][split]")
+{
+    // 40 different parts, and a file with 400 bodies. Two of the parts are in it.
+    indexed_triangle_set many;
+    for (int i = 0; i < 400; ++i)
+        its_merge(many, block(Vec3f(float(i % 20) * 3.f, float(i / 20) * 3.f, 0.f), Vec3f(float(i % 20) * 3.f + 2.f, float(i / 20) * 3.f + 2.f, 5.f + float(i) * 0.01f)));
+    const Folder  folder;
+    FixtureObject object{ "o", {}, { place({ 50, 50, 5 }) } };
+    for (int i = 0; i < 40; ++i)
+        object.parts.push_back({ File, block(Vec3f(0, 0, 0), Vec3f(2.f, 2.f, i < 2 ? 5.f + float(i) : 20.f + float(i))) });
+    const Project           project(make_project(folder, "p.3mf", { object }));
+    const std::vector<Part> &parts = project.objects().at(0).parts;
+    SourceMesh              file;
+    file.its = many;
+    const auto search = [&](MeshLooks &looks) {
+        size_t found = 0;
+        for (int twice = 0; twice < 2; ++twice)
+            for (const Part &part : parts) {
+                const SplitBodies &is = looks.bodies_in(part.mesh, to_its(project.mesh(part.mesh)), file);
+                CHECK(is.count == 400);
+                found += is.bodies.size();
+            }
+        return found;
+    };
+    MeshLooks looks(project, Policy().mesh_tolerance);
+    CHECK(search(looks) == 4); // each of the two twice
+    const MeshLooks::Counts counts = looks.counts();
+    CHECK(counts.comparisons == 2);
+    // The file is taken apart once: its 3200 points and three edges for each of the 4800 triangles, and each part is held against 400 bodies.
+    CHECK(counts.work > 40 * 400 + 3200 + 3 * 4800);
+    CHECK(counts.work < 40 * 400 + 2 * (3200 + 3 * 4800) + 10000);
+    MeshLooks few(project, Policy().mesh_tolerance, 10000);
+    CHECK_THROWS_WITH(few.bodies_in(parts[0].mesh, to_its(project.mesh(parts[0].mesh)), file), Catch::Equals("the meshes of this project are too many, too large or too dense to compare"));
+}
+
+namespace {
+
+// All of the triangles share one edge, and every second one is wound the other way.
+indexed_triangle_set fan(int faces)
+{
+    indexed_triangle_set out;
+    out.vertices = { Vec3f(0, 0, 0), Vec3f(0, 0, 10) };
+    for (int i = 0; i < faces; ++i) {
+        const double at = 2. * PI * i / faces;
+        out.vertices.emplace_back(float(20. * std::cos(at)), float(20. * std::sin(at)), 5.f);
+        out.indices.emplace_back(i % 2, 1 - i % 2, i + 2);
+    }
+    return out;
+}
+constexpr int TooMany = 8000; // 16 million pairs
+
+} // namespace
+
+TEST_CASE("Many triangles on one edge count for each two of them", "[onslicer][split]")
+{
+    const auto work = [](int faces, size_t limit) {
+        Work out{ limit, "too much" };
+        SourceMesh file;
+        file.its = fan(faces);
+        parts_of_file(file, out);
+        return out.done;
+    };
+    const size_t some = work(400, size_t(-1)), more = work(800, size_t(-1));
+    CHECK(some >= 200 * 200);
+    CHECK(more > 3 * some);
+    CHECK_THROWS_WITH(work(2000, 500000), Catch::Equals("too much")); // 1000 * 1000 pairs, and the rest is far below
+    // This many are refused before anything is made for each two of them, whatever the limit of the work is.
+#ifndef _WIN32
+    const auto peak = [] {
+        rusage used;
+        getrusage(RUSAGE_SELF, &used);
+#ifdef __APPLE__
+        return used.ru_maxrss / 1024. / 1024.;
+#else
+        return used.ru_maxrss / 1024.;
+#endif
+    };
+    const double before = peak();
+#endif
+    CHECK_THROWS_WITH(work(63000, size_t(-1)), Catch::Equals("too much"));
+    CHECK_THROWS_WITH(work(6400, size_t(-1)), Catch::Equals("too much")); // 10.24 million pairs
+    CHECK_NOTHROW(work(2000, size_t(-1)));
+#ifndef _WIN32
+    CHECK(peak() - before < 100.); // MB. The pairs of the 2000 take 24, and more while their list grows.
+#endif
+    // Two bodies that share an edge are no matter.
+    Work two{ size_t(-1), "" };
+    SourceMesh boxes;
+    boxes.its = all_of({ tall(), RT::box({ 20., 30., 0. }, { 21., 31., 20. }) });
+    CHECK(parts_of_file(boxes, two).bodies.size() == 2);
+    CHECK(two.done < 2000);
+}
+
+TEST_CASE("A mesh file with very many triangles on one edge is refused wherever it is taken apart", "[onslicer][split][cuts]")
+{
+    const Folder      folder;
+    const std::string stl = folder.stl(File, fan(TooMany), "fan");
+    REQUIRE(load_source(stl).its.indices.size() == size_t(TooMany)); // the loader keeps them
+    UpdateOptions options;
+    std::string   project, words = "The file has too many triangles at one edge to be taken apart.";
+    SECTION("the old mesh file of a split without a record")
+    {
+        project              = make_old_split(folder, GENERATE(How::Parts, How::Objects));
+        options.old_meshes   = { { stl, {} } };
+        options.replacements = { { folder.stl(File, all_of({ tall(24.), flat(), small() })), {} } };
+    }
+    SECTION("the old mesh file of a cut without a record")
+    {
+        const TempFolder scratch;
+        set_temporary_dir(scratch.path());
+        RT::Project  model;
+        ModelObject *object           = model.import(File, { all_of({ tall(), flat() }) });
+        object->volumes.front()->name = File;
+        Recut::CutCall call;
+        call.C          = RT::plane_at(object->instance_bounding_box(0, true).center(), RT::rotation_to(Vec3d::UnitX()));
+        call.attributes = RT::Attrs(RT::Attr::KeepUpper) | RT::Attr::KeepLower;
+        int  op         = -1;
+        char side       = 'A';
+        for (ModelObject *piece : model.cut(object, call, op)) {
+            piece->name                  = File + '_' + side++; // as in the app
+            piece->volumes.front()->name = File;
+        }
+        project              = save(model.model, folder.file("cut.3mf"));
+        options.old_meshes   = { { stl, {} } };
+        options.replacements = { { folder.stl(File, all_of({ tall(24.), flat() })), {} } };
+    }
+    SECTION("the new mesh file of a split with a record")
+    {
+        project              = make_split_project(folder, How::Parts);
+        options.replacements = by_guid(project, stl).replacements;
+        words                = "Repeating the cuts and splits of this part would take too much work. A file with fewer triangles may help."; // of the plan
+    }
+    SECTION("the mesh file that the project keeps")
+    {
+        project                                    = make_old_split(folder, How::Parts);
+        std::map<std::string, std::string> entries = contents(project);
+        entries["Auxiliaries/Onshape/src/" + File] = read_file(stl);
+        write_zip(project, entries);
+        options.replacements = { { folder.stl(File, all_of({ tall(24.), flat(), small() })), {} } };
+    }
+    const std::string hash   = sha256(read_file(project));
+    const Json        result = update(project, options);
+    INFO(result.dump(1));
+    CHECK(result["status"] == "refused");
+    const Json *why = finding_at(result, "cut-too-large", "refuse");
+    REQUIRE(why);
+    CHECK((*why)["text"] == words);
+    CHECK((*why)["file"] == File);
+    CHECK(sha256(read_file(project)) == hash);
 }
 
 TEST_CASE("A body of a split that somebody has said is none of the link stays as it is", "[onslicer][split][links]")

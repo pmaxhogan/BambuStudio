@@ -230,7 +230,7 @@ Json inspect(const std::string &path, const InspectOptions &options)
             if (source["computed_offset"].is_null() && part.type == "normal_part" && !has_source_file(part)) {
                 const std::string parent = split_parents.of(part);
                 const auto        look   = [&](const SourceMesh &file, const std::string &from) {
-                    const SplitBodies found = find_bodies(its, file, options.mesh_tolerance);
+                    const SplitBodies &found = looks.bodies_in(part.mesh, its, file);
                     if (found.bodies.empty() || !source["split_from"].is_null())
                         return;
                     source["split_from"]      = Json{ { "mesh", parent.empty() ? file.name : parent }, { "by", "mesh" }, { "bodies", found.bodies }, { "of", found.count } };
