@@ -485,7 +485,7 @@ template<class Record> static bool record_step(Plater &plater, const char *what,
     const std::map<std::string, std::string> known   = Recut::known_paths(path_memory(), project, recipe.journal);
     auto find_file = [&](const std::string &path) { return Recut::file_of_part(path, project, known); };
 
-    Recut::CutSources sources = Recut::sources_at_cut(before, find_file, known, mesh_settings());
+    Recut::CutSources sources = Recut::sources_at_cut(before, find_file, known, mesh_settings(), &recipe.journal);
     const size_t      first   = recipe.journal.ops.size();
     std::string       why; // the first one is told
     bool              all   = true;
@@ -515,6 +515,8 @@ template<class Record> static bool record_step(Plater &plater, const char *what,
             if (input.solid >= 0)
                 if (const auto it = sources.paths.find(recipe.journal.solids[input.solid].file); it != sources.paths.end())
                     Recut::remember_path(path_memory(), recipe.journal, { input.solid }, it->second);
+                else if (const auto named = sources.named.find(recipe.journal.solids[input.solid].file); named != sources.named.end())
+                    Recut::remember_named(path_memory(), recipe.journal, { input.solid }, named->second);
     const bool saved = Recut::save_recipe(model, recipe).ok;
     BOOST_LOG_TRIVIAL(info) << "recut: " << what << " recorded as " << first << ", saved: " << saved;
     if (saved && all)

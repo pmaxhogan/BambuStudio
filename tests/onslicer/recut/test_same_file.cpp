@@ -94,7 +94,7 @@ struct SameFile
     CR::CutSources sources(const ModelObject &before) const
     {
         const auto known = CR::known_paths(memory, project(), recipe.journal);
-        return CR::sources_at_cut(before, [&](const std::string &path) { return CR::file_of_part(path, project(), known); }, known);
+        return CR::sources_at_cut(before, [&](const std::string &path) { return CR::file_of_part(path, project(), known); }, known, {}, &recipe.journal);
     }
     void store(const CR::CutSources &used, const CR::RecordResult &result, size_t first)
     {
@@ -104,6 +104,8 @@ struct SameFile
                 if (input.solid >= 0)
                     if (const auto it = used.paths.find(recipe.journal.solids[input.solid].file); it != used.paths.end())
                         CR::remember_path(memory, recipe.journal, { input.solid }, it->second);
+                    else if (const auto named = used.named.find(recipe.journal.solids[input.solid].file); named != used.named.end())
+                        CR::remember_named(memory, recipe.journal, { input.solid }, named->second);
     }
     // How a cut is recorded: so that it can be repeated, or not.
     enum class Record { Full, Contour, Different };
@@ -426,8 +428,10 @@ TEST_CASE("A reload takes other recorded parts along only when they come from th
     boost::filesystem::remove(p.file("other/a.stl"));
     const auto mine = p.cut(a);
     REQUIRE(p.recorded);
+    p.settings.clear(); // as on another computer: it does not know the paths
     const auto theirs = p.cut(b);
     REQUIRE(p.recorded);
+    p.settings.clear();
     REQUIRE(p.recipe.journal.solids.size() == 2);
     REQUIRE(p.recipe.journal.solids[0].file == p.recipe.journal.solids[1].file);
     p.model.set_backup_path(p.file("backup"));
@@ -881,4 +885,38 @@ TEST_CASE("The refusal of a file with very many triangles at one edge says nothi
     CHECK(r.status == LinkStatus::Refused);
     CHECK(r.message == "a.stl has too many triangles at one edge to be taken apart.");
     CHECK(p.changed(was) == "1:0/1 X:0/1");
+}
+
+TEST_CASE("Two parts that name two files of one name are recorded apart in two cuts, also when the files are gone", "[recut][reload][same_file][gone][two_cuts]")
+{
+    const bool   equal = GENERATE(false, true);
+    SameFile     p;
+    const auto   first = block(40.), second = equal ? block(40.) : block(45., 18.);
+    ModelObject *a = p.add('1', "cad/a.stl", first), *b = p.add('X', "other/a.stl", second);
+    for (ModelObject *o : { a, b })
+        o->volumes.front()->source.mesh_offset = CR::used_bounding_box(o == a ? first : second).center();
+    p.cut(a);
+    REQUIRE(p.recorded);
+    p.cut(b);
+    REQUIRE(p.recorded);
+    const CR::Journal &journal = p.recipe.journal;
+    CHECK(journal.solids.at(size_t(journal.ops[0].inputs[0].solid)).file == "a.stl");
+    CHECK(journal.solids.at(size_t(journal.ops[1].inputs[0].solid)).file == "a.stl~2");
+}
+
+TEST_CASE("One file that two parts of an object spell in two ways is recorded once", "[recut][reload][same_file][spelled]")
+{
+    // The bare name is that of a part from a saved project, whose file is found beside it. The other part was added later.
+    const bool bare = GENERATE(true, false);
+    INFO("the name alone: " << bare);
+    SameFile p;
+    p.write("project/a.stl", block(40.));
+    ModelObject *a = p.add('1', "project/a.stl", block(40.)), *b = p.add('2', "project/a.stl", block(40.));
+    b->volumes.front()->source.input_file = bare ? "a.stl" : (p.dir / "cad" / ".." / "project" / "a.stl").string();
+    for (ModelObject *o : { a, b })
+        o->volumes.front()->source.mesh_offset = CR::used_bounding_box(block(40.)).center();
+    p.cut(p.join(a, b));
+    REQUIRE(p.recorded);
+    for (const CR::Solid &solid : p.recipe.journal.solids)
+        CHECK(solid.file == "a.stl");
 }

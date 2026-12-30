@@ -367,6 +367,7 @@ struct CutSources
 {
     SourceFiles                        files;
     std::map<std::string, std::string> paths;     // of the files that exist, by the same names
+    std::map<std::string, std::string> named;     // of the others: the full path that a part names
     std::map<std::string, std::string> names;     // those names, by ModelVolume::source::input_file
     CutSources() = default;
     CutSources(SourceFiles files) : files(std::move(files)) {}

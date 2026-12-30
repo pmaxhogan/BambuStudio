@@ -63,7 +63,10 @@ bool is_accepted(const PathMemory &memory, const Journal &journal, const std::ve
 std::string remembered_path(const PathMemory &memory, const Journal &journal, int solid);
 // find_source_file() with the path that is remembered for these solids. When it finds nothing, the user has to be asked.
 SourcePath find_source_file(const PathMemory &memory, const std::string &project_file, const Journal &journal, const std::string &source, const std::vector<int> &solids);
-// All sources of the recipe that can be found without asking, by name. For sources_at_cut() and file_of_part().
+// For CutSources::named: the file was not found at the cut, and this path only tells it from another one of the same name.
+void remember_named(const PathMemory &memory, const Journal &journal, const std::vector<int> &solids, const std::string &path);
+// All sources of the recipe that can be found without asking, by name, and what remember_named() has of the others. For
+// sources_at_cut() and file_of_part().
 std::map<std::string, std::string> known_paths(const PathMemory &memory, const std::string &project_file, const Journal &journal);
 bool       is_beside(const std::string &project_file, const std::string &path);
 bool       is_full_path_of_file(const std::string &path);
@@ -71,9 +74,11 @@ bool       is_full_path_of_file(const std::string &path);
 // For record_cut(). When a file is gone, or no longer holds the mesh that is about to be cut, the mesh itself is
 // taken, moved back to where the file had it.
 //   find_file  gives the full path for ModelVolume::source::input_file, or nothing, see file_of_part(). Without it no file is read.
-//   known      full paths of sources that the recipe has already, by name
+//   known      full paths of sources that the recipe has already, by name, also of files that are gone: see known_paths()
+//   journal    what name_links() put there tells which parts are linked
+// Parts that name one full path come from one file, however they spell it. Two full paths are two files, also when none is found.
 CutSources sources_at_cut(const ModelObject &before, const std::function<std::string(const std::string &)> &find_file = {},
-                          const std::map<std::string, std::string> &known = {}, const MeshSettings &settings = {});
+                          const std::map<std::string, std::string> &known = {}, const MeshSettings &settings = {}, const Journal *journal = nullptr);
 
 // For a message right after a cut or split that was not recorded: what "Reload from disk" will do with the pieces, and
 // why. Empty when it was recorded, and for a part that was made in the program, as nobody expects it there. `from`: the
