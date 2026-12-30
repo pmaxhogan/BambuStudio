@@ -147,8 +147,11 @@ bool KeptFile::is_solid_of(const Solid &solid)
     const indexed_triangle_set file = normalized(*mesh());
     std::set<std::string>      ids { content_id(file) };
     if (!solid.whole_file)
-        for (const indexed_triangle_set &body : split_solid(file))
-            ids.insert(content_id(normalized(body)));
+        try {
+            for (const indexed_triangle_set &body : split_solid(file))
+                ids.insert(content_id(normalized(body)));
+        } catch (const TooMuchWork &) {
+        }
     return std::any_of(solid.versions.begin(), solid.versions.end(), [&ids](const SolidVersion &v) { return ids.count(v.id) > 0; });
 }
 const indexed_triangle_set *KeptFile::mesh()
@@ -175,7 +178,11 @@ bool KeptFile::has_bodies()
         return s_bodies.get(m_key, [this] {
             if (!mesh())
                 throw NotRead();
-            return split_shells(normalized(*mesh())).size() > 1;
+            try {
+                return split_shells(normalized(*mesh())).size() > 1;
+            } catch (const TooMuchWork &) {
+                return false; // looked at each second: not again for the same file
+            }
         });
     } catch (const NotRead &) {
         return false;
@@ -210,7 +217,11 @@ bool KeptFile::has_body(const ModelVolume &v, const Options &options)
         return s_body.get({ m_key, m_shapes.key(v), options.same_vertex }, [&] {
             if (!mesh())
                 throw NotRead();
-            return is_body_of(v, *mesh(), options);
+            try {
+                return is_body_of(v, *mesh(), options);
+            } catch (const TooMuchWork &) {
+                return false;
+            }
         });
     } catch (const NotRead &) {
         return false;

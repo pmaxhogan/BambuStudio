@@ -96,6 +96,8 @@ static std::string readings_of(const Finding &f, const RefreshPlan &plan)
     return out.empty() ? out : out + ".";
 }
 
+TooMuchWork::TooMuchWork() : std::runtime_error(describe(Finding { Reason::TooLarge }, {})) {}
+
 std::string describe(const Finding &f, const RefreshPlan &plan)
 {
     const double percent = 100. * f.value;

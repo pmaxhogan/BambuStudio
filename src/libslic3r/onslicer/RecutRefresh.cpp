@@ -1320,7 +1320,12 @@ RefreshPlan plan_refresh(const Model &model, const Recipe &recipe, const std::ve
             if (!planner.has_live(solid))
                 planner.list_left(solid, entries[e].mesh);
         if (!solids.empty())
-            planner.plan_file(solids, entries[e].mesh);
+            try {
+                planner.plan_file(solids, entries[e].mesh);
+            } catch (const TooMuchWork &) { // outside of one solid: taking the file apart
+                for (int solid : solids)
+                    planner.within_limits_of_work(solid, [] { throw TooMuchWork(); });
+            }
         for (int solid : entries[e].solids)
             planner.list_changed(solid);
     }

@@ -63,7 +63,6 @@ private:
 
 // Counts what a plan does and keeps, and ends it by an exception before it takes more than the options allow. Without one of
 // these nothing is counted.
-struct TooMuchWork {};
 class WorkCount
 {
 public:

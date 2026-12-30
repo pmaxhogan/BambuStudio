@@ -8,11 +8,14 @@
 
 namespace {
 thread_local bool   counting = false, always = false, refused = false;
+static thread_local size_t most = 0; // bytes of one request
 thread_local size_t requests = 0, refuse_at = 0;
 }
 
 void *operator new(std::size_t size)
 {
+    if (counting && size > most)
+        most = size;
     if (counting && (++requests == refuse_at || (always && refuse_at != 0 && requests > refuse_at))) {
         refused = true;
         throw std::bad_alloc();
@@ -25,8 +28,10 @@ void operator delete(void *what) noexcept { std::free(what); }
 void operator delete(void *what, std::size_t) noexcept { std::free(what); }
 
 namespace RecutTest {
+size_t Memory::largest() { return most; }
 void Memory::start(size_t fails_at, bool lasting)
 {
+    most = 0;
     requests    = 0;
     refuse_at   = fails_at;
     always      = lasting;

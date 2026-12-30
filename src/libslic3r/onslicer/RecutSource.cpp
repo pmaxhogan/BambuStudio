@@ -59,6 +59,16 @@ std::vector<indexed_triangle_set> split_shells(const indexed_triangle_set &its, 
         }
     std::sort(edges.begin(), edges.end(), [](const Edge &l, const Edge &r) { return std::tie(l.a, l.b, l.face, l.corner) < std::tie(r.a, r.b, r.face, r.corner); });
 
+    // Counted before any of them is written down.
+    double pairs_in_all = 0.;
+    for (size_t begin = 0, end = 0; begin < edges.size(); begin = end) {
+        double forward = 0.;
+        for (; end < edges.size() && edges[end].a == edges[begin].a && edges[end].b == edges[begin].b; ++end)
+            forward += edges[end].forward;
+        if (end - begin > 2 && (pairs_in_all += forward * (double(end - begin) - forward)) > MaxEdgePairs)
+            throw TooMuchWork();
+    }
+
     FaceSets sets(faces), groups(touching ? faces : 0); // the shells, and those that share edges
     for (size_t begin = 0, end = 0; begin < edges.size(); begin = end) {
         while (end < edges.size() && edges[end].a == edges[begin].a && edges[end].b == edges[begin].b)
@@ -79,6 +89,8 @@ std::vector<indexed_triangle_set> split_shells(const indexed_triangle_set &its, 
         };
         struct Pair { double turn; size_t f, g; };
         std::vector<Pair> pairs;
+        const size_t      forward = size_t(std::count_if(edges.begin() + long(begin), edges.begin() + long(end), [](const Edge &e) { return e.forward; }));
+        pairs.reserve(forward * (end - begin - forward)); // growing would take twice as much
         for (size_t f = begin; f < end; ++f)
             for (size_t g = begin; g < end; ++g)
                 if (edges[f].forward && !edges[g].forward) {

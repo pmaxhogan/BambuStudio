@@ -21,6 +21,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <array>
@@ -430,6 +431,12 @@ std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const inde
 // the volume is not a recorded piece already. Takes its connectors along. Plans carry Reason::InferredCut or
 // InferredSplit, as a warning until the first refresh.
 RecordResult            adopt_piece(Recipe &recipe, ModelVolume &volume, const Inferred &inferred, const std::string &file);
+
+// Thrown when something takes more than a limit allows, before it takes it. Its text is that of Reason::TooLarge.
+struct TooMuchWork : std::runtime_error { TooMuchWork(); };
+// Where bodies share an edge, each pair of a forward and a backward triangle at it is looked at. More than this in one mesh are
+// refused with TooMuchWork, by all that takes a mesh apart. A mesh of 1,000,000 triangles of which each edge has four has 3 million.
+constexpr double MaxEdgePairs = 10e6;
 
 // The bodies of a file, in the order of their first triangles. Points at the same place count as one. Each triangle is in
 // one of the bodies, also one without an area. The surface of a hollow is a body of its own.

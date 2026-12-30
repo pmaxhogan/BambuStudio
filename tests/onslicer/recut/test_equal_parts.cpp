@@ -563,6 +563,30 @@ TEST_CASE("The links of one call have a limit together, and the rest can be upda
     CHECK(CR::Options().max_kept_of_call == 4. * CR::Options().max_kept);
 }
 
+TEST_CASE("A new file with very many triangles at one edge stops its own link only", "[recut][links][work][untrusted]")
+{
+    // A fan around one edge, every second triangle wound the other way: 16 million pairs.
+    indexed_triangle_set fan;
+    fan.vertices = { Vec3f(0.f, 0.f, 0.f), Vec3f(0.f, 0.f, 10.f) };
+    for (int i = 0; i < 8000; ++i) {
+        fan.vertices.emplace_back(Vec3d(20. * std::cos(2. * PI * i / 8000.), 20. * std::sin(2. * PI * i / 8000.), 5.).cast<float>());
+        fan.indices.emplace_back(i % 2, 1 - i % 2, i + 2);
+    }
+    const bool split = GENERATE(false, true); // of "1"
+    INFO("split " << split);
+    Parts p({ "1", "2" }, split ? together(block(), moved(block(20.), Vec3d(80., 0., 0.))) : block(), block(55.));
+    cut(p, p.object_of('1'));
+    cut(p, p.object_of('2'));
+    const auto read  = [&](const std::string &path) { return std::optional<indexed_triangle_set>(path.find("a.stl") != std::string::npos ? fan : block(57.)); };
+    auto       plans = CR::plan_links(p.project.model, p.project.recipe, p.links, { { "l_a", "/new/a.stl", "" }, { "l_b", "/new/b.stl", "" } }, { CR::WhenMoved::Stay, CR::WhenUnsure::Apply }, read);
+    REQUIRE(plans.size() == 2);
+    INFO(plans[0].result.message << " | " << plans[1].result.message);
+    CHECK(plans[0].result.status == LinkStatus::Refused);
+    CHECK(plans[0].result.code == CR::to_string(CR::Reason::TooLarge));
+    CHECK(plans[0].result.message.find("would take too much work. A file with fewer triangles may help.") != std::string::npos);
+    CHECK(plans[1].result.status == LinkStatus::Updated);
+}
+
 TEST_CASE("In a cut that cannot be repeated each piece hangs on the part that it came from", "[recut][links][equal][contour]")
 {
     const std::string names  = GENERATE(as<std::string>(), "1Y", "Y1", "12", "21");

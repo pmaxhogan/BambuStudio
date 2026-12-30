@@ -14,6 +14,7 @@ struct Memory
     static void   start(size_t fails_at = 0, bool lasting = false);
     static size_t stop(); // how many there were
     static size_t so_far();
+    static size_t largest(); // bytes of the largest one since start()
     static void   refuse_no_more();
     static bool   was_refused(); // since start()
 };

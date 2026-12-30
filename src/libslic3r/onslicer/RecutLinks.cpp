@@ -1482,8 +1482,12 @@ std::vector<ModelVolume *> record_link_splits(Model &model, Recipe &recipe, cons
         if (!entry)
             continue;
         const std::optional<indexed_triangle_set> kept = old_mesh(*entry, update, auxiliaries).mesh;
-        if (!has_bodies(kept))
-            continue;
+        try {
+            if (!has_bodies(kept))
+                continue;
+        } catch (const TooMuchWork &) {
+            continue; // plan_links() tells
+        }
         Shapes                           shapes;
         const LinksBy                    links(*data);
         const std::vector<ModelVolume *> split = split_off(PartsBy(model, recipe.journal, links, shapes), links, *entry, body_of(kept, options));
@@ -1961,7 +1965,18 @@ std::vector<LinkPlan> plan_links(const Model &model, const Recipe &given, const 
             plan.mesh = std::move(*mesh);
             plan.options.max_work = std::min(options.max_work, options.max_work_of_call - all.done);
             plan.options.max_kept = std::min(options.max_kept, options.max_kept_of_call - all.kept);
-            plan_link(plan, model, recipe, *data, looked_at, answers, auxiliaries, doubt);
+            try {
+                plan_link(plan, model, recipe, *data, looked_at, answers, auxiliaries, doubt);
+            } catch (const TooMuchWork &e) { // one part does not stop the others
+                plan.result         = {};
+                plan.result.link    = update.link;
+                plan.result.status  = LinkStatus::Refused;
+                plan.result.code    = to_string(Reason::TooLarge);
+                plan.result.message = e.what();
+                plan.swaps.clear();
+                plan.has_refresh = false;
+                doubt            = {};
+            }
             all.done += plan.refresh.work.done;
             all.kept += plan.refresh.work.kept;
             // It is not this part that is too large when it would have been taken alone.

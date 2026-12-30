@@ -1,4 +1,5 @@
 // Files with several bodies, some of which share an edge.
+#include "failing_memory.hpp"
 #include "recut_utils.hpp"
 
 #include <array>
@@ -189,6 +190,67 @@ TEST_CASE("A part made of two bodies that share an edge follows the file", "[rec
     REQUIRE(CR::apply_refresh(project.model, project.recipe, plan).ok);
     CHECK(part->mesh().bounding_box().size().z() == Approx(12.));
     CHECK(CR::mesh_volume(part->mesh().its) == Approx(2. * 10. * 10. * 12.));
+}
+
+// Wedges around the z axis, each a body with two faces at it.
+static indexed_triangle_set wedges(int count)
+{
+    indexed_triangle_set file;
+    file.vertices = { Vec3f(0.f, 0.f, 0.f), Vec3f(0.f, 0.f, 10.f) };
+    for (int i = 0; i < count; ++i) {
+        const double from = 2. * PI * i / count, to = from + PI / count;
+        const int    p = int(file.vertices.size()), q = p + 1;
+        for (const double at : { from, to })
+            file.vertices.emplace_back(Vec3d(1000. * std::cos(at), 1000. * std::sin(at), 5. + (i % 7)).cast<float>());
+        for (const Vec3i &f : { Vec3i(0, q, p), Vec3i(0, p, 1), Vec3i(1, p, q), Vec3i(0, 1, q) })
+            file.indices.push_back(f);
+    }
+    return file;
+}
+
+TEST_CASE("Very many triangles at one edge are refused before their pairs take memory", "[recut][bodies][work][untrusted]")
+{
+    // Three bodies at one edge as before, also with the most pairs that one mesh can have.
+    CHECK(CR::bodies_of(wedges(3)).bodies.size() == 3);
+    CHECK(CR::bodies_of(wedges(100)).bodies.size() == 100);
+    const int most = int(std::sqrt(CR::MaxEdgePairs)); // each wedge has one triangle for each direction
+    CHECK_NOTHROW(CR::bodies_of(wedges(most)));
+
+    const indexed_triangle_set file = wedges(6000); // 36 million pairs, 864 MB
+    bool                       refused = false;
+    std::string                why;
+    Memory::start();
+    try {
+        CR::bodies_of(file);
+    } catch (const CR::TooMuchWork &e) {
+        refused = true;
+        why     = e.what();
+    }
+    const size_t largest = Memory::largest();
+    Memory::stop();
+    INFO("the largest request was " << largest / 1000000. << " MB");
+    CHECK(refused);
+    CHECK(why == CR::describe(CR::Finding { CR::Reason::TooLarge }, {}));
+    CHECK(largest < 10000000);
+}
+
+TEST_CASE("A file with very many triangles at one edge refuses its part and nothing else", "[recut][bodies][work][links][untrusted]")
+{
+    // Cut and linked. The new file, or the one that the project keeps, is the made-up one.
+    Project      project;
+    CR::CutCall  call;
+    call.C          = plane_at(Vec3d(20., 15., 10.), rotation_to(Vec3d::UnitX()));
+    call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+    int        op   = -1;
+    const auto live = project.cut(project.import("part", { box({ 0., 0., 0. }, { 40., 30., 20. }) }), call, op);
+    REQUIRE(project.recorded.can_refresh);
+    const std::string     before = CR::to_json(project.recipe.journal);
+    const CR::RefreshPlan plan   = CR::plan_refresh(project.model, project.recipe, { { "part#0.stl", wedges(6000) } });
+    CHECK(plan.has(CR::Reason::TooLarge));
+    CHECK(plan.level == CR::Level::Refuse);
+    CHECK(plan.pieces.empty());
+    CHECK_FALSE(CR::apply_refresh(project.model, project.recipe, plan).ok);
+    CHECK(CR::to_json(project.recipe.journal) == before);
 }
 
 TEST_CASE("The bodies of a file, in the order of their first triangles", "[recut][bodies]")
