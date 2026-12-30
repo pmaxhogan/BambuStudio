@@ -76,6 +76,13 @@ public:
         std::string code, text; // of a finding
     };
     const std::map<int, Refused> &refused_links() const { return m_refused; }
+    // The link of which this part or recorded piece only has the name, so that it is left, however the link knows its own part. -1: none.
+    // It does not get a new mesh through another part that has the same one. With several such links it is the last of them.
+    int only_name_of(size_t object, size_t part) const
+    {
+        const auto known = m_only_name.find({ object, part });
+        return known == m_only_name.end() ? -1 : known->second;
+    }
     // Why a part in one piece cannot be updated at all: Recut::LinkPart::code. Empty: it can.
     std::string refusal(size_t object, size_t part) const
     {
@@ -97,6 +104,7 @@ private:
     std::set<std::string>          m_elsewhere;
     std::map<int, Refused>         m_refused;
     std::map<std::pair<size_t, size_t>, std::string> m_refusals;
+    std::map<std::pair<size_t, size_t>, int> m_only_name;
     std::vector<SameName>          m_same_names;
     std::unique_ptr<LoadedProject> m_loaded;
 };

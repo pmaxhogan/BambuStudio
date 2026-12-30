@@ -1206,14 +1206,19 @@ private:
     // link when the call is only about a part without a link that has it, too. The other way round that part is a copy.
     void check_shared_mesh(const MeshChange &change)
     {
-        std::set<int> links;
+        std::set<int> links, own, held;
         Json          not_linked    = Json::array();
         bool          is_for_a_link = false, is_for_another = false;
         for (const auto &[o, p] : change.parts) {
             const int link = change.cut ? -1 : link_of_part(o, p);
             (link >= 0 ? is_for_a_link : is_for_another) |= m_selected.count({ o, p }) > 0;
+            // It only has the name of a link, and the call does not name it: it has to stay as it is.
+            if (const int left = change.cut ? -1 : m_owners->only_name_of(o, p); left >= 0 && !m_selected.count({ o, p }))
+                held.insert(left);
             if (link >= 0) {
                 links.insert(link);
+                if (m_links.is_assigned(object(o).parts[p])) // a modifier only has the name
+                    own.insert(link);
                 continue;
             }
             Json ref    = part_ref(object(o), p);
@@ -1221,15 +1226,19 @@ private:
             not_linked.push_back(ref);
         }
         Json       shared{ { "name", part_of(change).name }, { "count", change.parts.size() } };
-        const bool is_refused = links.size() > 1 || (links.size() == 1 && is_for_another && !is_for_a_link);
+        for (const int link : own) // it is a copy of the part of this link
+            held.erase(link);
+        const bool two_links = links.size() > 1, is_not_for_it = links.size() == 1 && is_for_another && !is_for_a_link, is_refused = two_links || is_not_for_it || !held.empty();
+        links.insert(held.begin(), held.end());
         if (is_refused)
             for (const int link : links)
                 shared["links"].push_back(m_links.id(link));
         else if (links.size() == 1 && !not_linked.empty())
             shared["not_linked"] = not_linked;
         m_findings.add("shared-mesh",
-                       links.size() > 1 ? "parts of two links share this mesh, so it cannot be replaced for one of them alone" :
-                       is_refused       ? "a part without a link shares this mesh with a part of a link, so it cannot be replaced for one of them alone" :
+                       two_links        ? "parts of two links share this mesh, so it cannot be replaced for one of them alone" :
+                       is_not_for_it    ? "a part without a link shares this mesh with a part of a link, so it cannot be replaced for one of them alone" :
+                       is_refused       ? "a part that only has the name of a link shares this mesh, and the call does not name it, so it cannot be replaced for one of them alone" :
                                           "several parts share this mesh and all get the new one",
                        shared, is_refused ? "refuse" : "");
     }

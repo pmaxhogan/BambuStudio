@@ -58,6 +58,12 @@ static bool can_go_on(const Recut::LinkPlan &plan)
     // What the link knows is refused, or not, by the plan of the tool.
     return std::all_of(plan.parts.begin(), plan.parts.end(), [](const Recut::LinkPart &p) { return p.known || p.verdict != Recut::Verdict::Refused; });
 }
+// Its own name or that of its source file, also with something after it: "a.stl_1", "a.stl~2", "a.stl.3mf".
+static bool has_name_of(const ModelVolume &volume, const std::string &file)
+{
+    const std::string &source = volume.source.input_file; // can be a full path, also one of another system
+    return !file.empty() && (boost::algorithm::istarts_with(volume.name, file) || boost::algorithm::istarts_with(source.substr(source.find_last_of("/\\") + 1), file));
+}
 static std::string finding_code(const std::string &code) { return Findings::default_levels().count("cut-" + code) ? "cut-" + code : code; }
 static bool is_converted(const ModelVolume &volume) { return volume.source.is_converted_from_inches || volume.source.is_converted_from_meters; }
 
@@ -133,6 +139,9 @@ Owners::Owners(const std::string &path, const Project &project, CutRecord &recor
             const bool compared = project.zip().has(links.source_entry(link)) || std::any_of(plan.parts.begin(), plan.parts.end(), [](const Recut::LinkPart &p) { return p.known && p.solid < 0; });
             for (const Recut::LinkPart &p : plan.parts) {
                 const bool is_asked = ownership_of(p) == Ownership::Asked;
+                // Somebody can have said No to it, too. When only its object has the name, it has a name of its own.
+                if (p.verdict == Recut::Verdict::Left && (p.code == Recut::SameName || p.code == Recut::NotThis) && (p.solid >= 0 || has_name_of(*m_loaded->model.objects[p.at.object]->volumes[p.at.volume], links.mesh_file(link))))
+                    m_only_name[{ p.at.object, p.at.volume }] = link;
                 if (p.solid >= 0 && record.key_of_solid.count(p.solid)) {
                     if (is_asked)
                         about[link] = { 0, 0, link, true, compared, bound, false, {} };
@@ -165,6 +174,11 @@ Owners::Owners(const std::string &path, const Project &project, CutRecord &recor
                 m_same_names.push_back({ p.at.object, p.at.volume, link, is_asked, compared, bound, false, {} });
             }
         }
+        // What another link has, or asks about, is said by that one.
+        for (const Recut::LinkPlan &plan : plans)
+            for (const Recut::LinkPart &p : plan.parts)
+                if (ownership_of(p) != Ownership::Other)
+                    m_only_name.erase({ p.at.object, p.at.volume });
         for (ModelVolume *volume : splits) // the ones that got an id
             volume->set_part_guid({});
     }

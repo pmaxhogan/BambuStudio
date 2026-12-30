@@ -1809,31 +1809,32 @@ static std::vector<LinkedVolume> in_doubt(Found &found, const Model &model, cons
         return {};
     KeptFile   kept(shapes, kept_path(entry, auxiliaries));
     std::vector<LinkedVolume> mine, others;
-    bool                      old = false; // one has the mesh that the link keeps
+    bool                      old = false, old_part = false; // one has the mesh that the link keeps; one that is no piece
     for (const LinkedVolume &at : found.volumes) {
         const bool was = kept.is_whole(volume(at));
         old |= was;
+        old_part |= was && !at.piece;
         (was || (!fresh.indices.empty() && is_same_mesh(volume(at), fresh)) ? mine : others).push_back(at);
     }
     others.insert(others.end(), found.twins.begin(), found.twins.end());
     if (others.empty())
         return {};
-    // Whatever the link has listed, also as a part that is not its own.
-    const json &bind   = child(entry, "bind");
-    const bool  listed = !child(bind, "guids").empty() || !child(bind, "pieces").empty() || !child(bind, "not_this").empty();
-    // Without an id it can be the linked part after somebody changed it, so it is asked about first, also beside one with the kept mesh.
-    const auto nameless = std::find_if(others.begin(), others.end(), [&](const LinkedVolume &at) { return volume(at).part_guid().empty(); });
-    if (nameless != others.end()) {
-        std::rotate(others.begin(), nameless, others.end());
-        if (listed || kept.can_be_read() || !mine.empty())
-            return others;
-    }
-    if (old) {
+    const auto has_no_id = [&](const LinkedVolume &at) { return volume(at).part_guid().empty(); };
+    // One with the kept mesh is the part of the link. The others are other parts then, with an id or without, as beside a known one. When it
+    // is only a piece, one without an id can be a piece of the same part, and then the mesh does not decide.
+    if (old && (old_part || std::none_of(others.begin(), others.end(), has_no_id))) {
         found.volumes = std::move(mine);
         found.solids.clear();
         found.others.insert(found.others.end(), others.begin(), others.end());
         return {};
     }
+    // Whatever the link has listed, also as a part that is not its own.
+    const json &bind   = child(entry, "bind");
+    const bool  listed = !child(bind, "guids").empty() || !child(bind, "pieces").empty() || !child(bind, "not_this").empty();
+    // Without an id it can be the linked part after somebody changed it, so it is asked about first.
+    const auto nameless = std::find_if(others.begin(), others.end(), has_no_id);
+    if (nameless != others.end())
+        std::rotate(others.begin(), nameless, others.end());
     if (listed || kept.can_be_read() || !mine.empty())
         return others;
     // Without an id nothing keeps the part of another link to a file of this name out.

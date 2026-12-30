@@ -3130,15 +3130,15 @@ TEST_CASE("An update asks when a link has no known part and two parts of its nam
     INFO("status " << int(r[0].status) << ", lengths " << length(a) << " and " << length(b) << ", ids in the link " << guids.size() << ", said: " << said);
     CHECK(length(b) == Approx(29.)); // never without a question
     CHECK((v->part_guid().empty() || std::count(guids.begin(), guids.end(), v->part_guid()) == 0));
-    // A part without an id can be the linked one after a change, so the old mesh alone does not decide then.
-    if (knows == "the old mesh" && ids) {
+    // The part with the mesh that the link keeps is its part, and the other one is another part, with an id or without.
+    if (knows == "the old mesh") {
         CHECK(r[0].status == LinkStatus::Updated);
         CHECK(length(a) == Approx(44.));
         const bool named = said.find("Another part named a.stl") != std::string::npos;
         CHECK(named);
     } else {
         CHECK(r[0].status == LinkStatus::Declined);
-        CHECK(r[0].code == (knows == "the old mesh" ? CR::SameNameOtherShape : CR::SameName));
+        CHECK(r[0].code == CR::SameName);
         CHECK(length(a) == Approx(mine));
         CHECK(v->part_guid().empty() == !ids);
         const bool untouched = p.links == before;

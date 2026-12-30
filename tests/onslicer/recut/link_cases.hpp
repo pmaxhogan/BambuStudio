@@ -136,6 +136,14 @@ struct CaseProject
         who[""] = who.at(object->volumes.front()->part_guid());
         object->volumes.front()->set_part_guid("");
     }
+    // Somebody has given it the new shape already.
+    static ModelObject *is_new(ModelObject *object)
+    {
+        const Vec3d c = Slic3r::Recut::used_bounding_box(new_mesh()).center();
+        object->volumes.front()->set_mesh(TriangleMesh(Slic3r::Recut::translated(new_mesh(), -c)));
+        object->volumes.front()->source.mesh_offset = c;
+        return object;
+    }
     void rename(ModelObject *object, const std::string &name) { object->name = object->volumes.front()->name = name; }
     void lists(const ModelObject *object) { guids.push_back(object->volumes.front()->part_guid()); }
     void lists(const std::vector<ModelObject *> &objects)
@@ -149,10 +157,11 @@ struct CaseProject
         more.push_back({ { "id", "l_b" }, { "mesh_file", file }, { "applied", { { "mid", "m1" } } }, { "bind", { { "guids", { "gone too" } }, { "pieces", nlohmann::json::array() } } } });
     }
     void refuses(const ModelObject *object) { not_this.push_back(object->volumes.front()->part_guid()); }
-    void keeps_mesh(double length = 40.)
+    void keeps_mesh(double length = 40.) { keeps_mesh(case_block(length)); }
+    void keeps_mesh(const indexed_triangle_set &mesh)
     {
         boost::filesystem::create_directories(boost::filesystem::path(aux) / "Onshape" / "src");
-        REQUIRE(Slic3r::Recut::write_solid((boost::filesystem::path(aux) / "Onshape" / "src" / "l_a.stl").string(), case_block(length)));
+        REQUIRE(Slic3r::Recut::write_solid((boost::filesystem::path(aux) / "Onshape" / "src" / "l_a.stl").string(), mesh));
         m_keeps = true;
     }
     std::string links() const
@@ -182,6 +191,8 @@ struct LinkCase
     // The same when somebody has said before that all that is unsure shall be applied, or left. Else it is no other than `want`: an
     // answer in advance is never a Yes to the question whose a part is.
     const char *apply { nullptr }, *skip { nullptr };
+    // The same before there is a new mesh. Else it follows from `want`.
+    const char *before { nullptr };
 };
 
 inline const std::vector<LinkCase> &link_cases()
@@ -220,12 +231,26 @@ inline const std::vector<LinkCase> &link_cases()
         { "the known part is gone, one whole part is there", "X: asked same-name", [](P &p) { p.guids = { "gone" }; p.whole('X'); } },
         { "the known part is gone, one whole part without an id is there", "X: asked same-name", [](P &p) { p.guids = { "gone" }; p.loses_id(p.whole('X')); } },
         { "the known part is gone, a whole part has the kept mesh", "1: written, X: left same-name", [](P &p) { p.guids = { "gone" }; p.keeps_mesh(); p.whole('1'); p.whole('X'); } },
+        { "the same, and the other part has no id", "1: written, X: left same-name", [](P &p) { p.guids = { "gone" }; p.keeps_mesh(); p.whole('1'); p.loses_id(p.whole('X')); } },
+        { "the same, and the part with the kept mesh has no id", "1: written, X: left same-name", [](P &p) { p.guids = { "gone" }; p.keeps_mesh(); p.loses_id(p.whole('1')); p.whole('X'); } },
+        { "the known part is gone, a whole part has the kept mesh, and a piece of another one has no id", "1: written, X: left same-name", [](P &p) { p.guids = { "gone" }; p.keeps_mesh(); p.whole('1'); p.loses_id(p.cut(p.whole('X'), R::NoId)[0]); } },
         { "the known part is gone, pieces have the kept mesh", "1: written", [](P &p) { p.guids = { "gone" }; p.keeps_mesh(); p.cut(p.whole('1'), R::NoId); } },
+        // One part has the new mesh already. That says nothing about the others, so they are a question.
+        { "the known part is gone, a whole part has the new mesh, and the other part has no id", "1: waits same-name-other-shape, X: asked same-name-other-shape", [](P &p) { p.guids = { "gone" }; p.keeps_mesh(); P::is_new(p.whole('1')); p.loses_id(p.whole('X')); }, nullptr, nullptr, "1: asked same-name-other-shape, X: asked same-name-other-shape" },
+        { "the same, and the other part has an id", "1: waits same-name-other-shape, X: asked same-name-other-shape", [](P &p) { p.guids = { "gone" }; p.keeps_mesh(); P::is_new(p.whole('1')); p.whole('X'); }, nullptr, nullptr, "1: asked same-name-other-shape, X: asked same-name-other-shape" },
+        { "the same, and no mesh is kept", "1: waits same-name, X: asked same-name", [](P &p) { p.guids = { "gone" }; P::is_new(p.whole('1')); p.loses_id(p.whole('X')); }, nullptr, nullptr, "1: asked same-name, X: asked same-name" },
+        { "a new link, a whole part has the new mesh, and the other part has no id", "1: waits same-name, X: asked same-name", [](P &p) { P::is_new(p.whole('1')); p.loses_id(p.whole('X')); }, nullptr, nullptr, "1: asked same-name, X: asked same-name" },
+        { "pieces of nobody knows whom, and one of them equals the new mesh", "1: asked same-name / waits same-name", [](P &p) {
+             p.guids           = { "gone" };
+             const auto pieces = p.cut(p.whole('1'), R::NoId);
+             p.fresh           = Slic3r::Recut::translated(pieces[0]->volumes.front()->mesh().its, Vec3d(15., 20., 10.));
+         }, nullptr, nullptr, "1: asked same-name" },
         // A new link: it never listed anything and keeps no mesh. The name counts when nothing else has it.
         { "a new link and one whole part", "1: written", [](P &p) { p.whole('1'); } },
         { "a new link and one whole part without an id", "1: written", [](P &p) { p.loses_id(p.whole('1')); } },
         { "a new link, a whole part and one without an id", "1: asked same-name, X: asked same-name", [](P &p) { p.whole('1'); p.loses_id(p.whole('X')); } },
         { "a new link that keeps another mesh, and one whole part without an id", "X: asked same-name-other-shape", [](P &p) { p.keeps_mesh(); p.loses_id(p.whole('X')); } },
+        { "a new link that keeps the mesh of one part, and another part without an id", "1: written, X: left same-name", [](P &p) { p.keeps_mesh(); p.whole('1'); p.loses_id(p.whole('X')); } },
         { "a new link, one whole part without an id, and another link to a file of this name", "X: asked same-name", [](P &p) { p.loses_id(p.whole('X')); p.other_link("a.stl"); } },
         { "a new link, one whole part with an id, and another link to a file of this name", "1: written", [](P &p) { p.whole('1'); p.other_link("a.stl"); } },
         { "a new link, pieces of nobody knows whom, and another link to a file of this name", "X: asked same-name", [](P &p) { p.cut(p.whole('X'), R::NoId); p.other_link("a.stl"); } },
@@ -313,6 +338,7 @@ inline const std::vector<LinkCase> &link_cases()
         { "pieces of a.stl~2 that have the kept mesh", "1: asked same-name", [](P &p) { p.guids = { "gone" }; p.keeps_mesh(); p.cut(p.whole('1'), R::Full, "a.stl~2"); } },
         { "the same beside a known part", "1: written, S: left same-name", [](P &p) { p.keeps_mesh(); p.lists(p.whole('1')); p.cut(p.whole('S', "a.stl", 40.), R::Full, "a.stl~2"); } },
         { "the same beside a whole part that has the kept mesh", "1: written, S: left same-name", [](P &p) { p.guids = { "gone" }; p.keeps_mesh(); p.whole('1'); p.cut(p.whole('S', "a.stl", 40.), R::Full, "a.stl~2"); } },
+        { "the same, and a piece has no id", "1: written, S: left same-name", [](P &p) { p.guids = { "gone" }; p.keeps_mesh(); p.whole('1'); p.loses_id(p.cut(p.whole('S', "a.stl", 40.), R::Full, "a.stl~2")[0]); } },
         { "a no, and a whole part that has the kept mesh", "1: written, X: left not-this", [](P &p) { p.keeps_mesh(); p.whole('1'); p.refuses(p.whole('X')); } },
         { "a part with the shape of a deleted piece, and nothing is known", "C: asked found-by-shape", [](P &p) {
              ModelObject *o = p.whole('1');
