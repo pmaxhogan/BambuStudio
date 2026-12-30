@@ -386,3 +386,58 @@ TEST_CASE("The id that a dropped answer gave to a part goes back with the answer
     CHECK(links == before);
     CHECK(plan()[0].result.code == CR::SameName); // asked again, not written
 }
+
+TEST_CASE("Bodies of a recorded split are never offered as whole parts of the file", "[recut][links][cases][two_plans]")
+{
+    // Two equal bodies that nothing tells apart. After a Yes for another link of the command the project knows a part.
+    const bool named = GENERATE(true, false), equal = GENERATE(true, false);
+    INFO("the bodies still have the name of their file as their source " << named << ", equal " << equal);
+    CaseProject          p;
+    ModelObject *        part   = p.whole('1');
+    indexed_triangle_set both   = case_block(20.);
+    its_merge(both, CR::translated(case_block(equal ? 20. : 26.), Vec3d(60., 0., 0.)));
+    const Vec3d c = CR::used_bounding_box(both).center();
+    part->volumes.front()->set_mesh(TriangleMesh(CR::translated(both, -c)));
+    part->volumes.front()->source.mesh_offset = c;
+    Model              copy;
+    const ModelObject &before = *copy.add_object(*part);
+    part->volumes.front()->split(1);
+    REQUIRE(part->volumes.size() == 2);
+    REQUIRE(CR::record_split(p.recipe, *before.volumes.front(), { part->volumes[0], part->volumes[1] }, CR::SourceFiles { { "a.stl", both } }).can_refresh);
+    p.recipe.journal.ops[0].inputs[0].guid.clear();
+    for (ModelVolume *v : part->volumes) {
+        v->set_part_guid("");
+        v->name = "a.stl";
+        v->source.mesh_offset.setZero();
+        v->source.input_file = named ? "a.stl" : "";
+    }
+    ModelObject *other = p.whole('2', "c.stl", 50.);
+    other->volumes.front()->set_part_guid("");
+    p.other_link("a.stl");
+    p.more.push_back({ { "id", "l_c" }, { "mesh_file", "c.stl" }, { "applied", { { "mid", "m1" } } }, { "bind", { { "guids", { "gone" } }, { "pieces", nlohmann::json::array() } } } });
+    std::string          links = p.links();
+    const CR::MeshReader read  = [](const std::string &path) { return std::optional<indexed_triangle_set>(path.find("c.stl") != std::string::npos ? case_block(50., 21.) : case_block(20., 21.)); };
+    const auto           plan  = [&] { return CR::plan_links(p.model, p.recipe, links, { { "l_a", "/new/a.stl", "" }, { "l_c", "/new/c.stl", "" } }, {}, read, p.aux); };
+    auto                 plans = plan();
+    REQUIRE(plans[1].result.code == CR::SameName);
+    REQUIRE(CR::answer_name(p.model, links, "l_c", plans[1].by_name, true, p.recipe.journal));
+    plans = plan();
+    INFO(int(plans[0].result.status) << " " << plans[0].result.code << " " << plans[0].result.message);
+    CHECK(plans[1].result.status == LinkStatus::Updated);
+    CHECK(plans[0].swaps.empty());
+    if (equal) {
+        CHECK(plans[0].by_name.volumes.empty());
+        CHECK(plans[0].result.code != CR::SameName);
+    }
+    std::set<ObjectID> bodies;
+    for (const ModelVolume *v : part->volumes)
+        bodies.insert(v->id());
+    for (const CR::LinkPart &of : CR::all_parts(p.model, plans[0])) {
+        const ModelVolume *v = p.model.objects[of.at.object]->volumes[of.at.volume];
+        if (bodies.count(v->id()) == 0)
+            continue;
+        // Those that can be told apart are pieces again since the Yes, and whose they are can be asked. The equal ones stay as they are.
+        CHECK(of.verdict == (equal ? Verdict::Left : Verdict::Asked));
+        CHECK((of.solid >= 0) == !equal);
+    }
+}

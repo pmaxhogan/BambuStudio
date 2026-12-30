@@ -760,6 +760,19 @@ static bool cut_part_has_id(const Journal &journal, int solid)
     return std::any_of(journal.ops.begin(), journal.ops.end(), [solid](const Op &op) { return std::any_of(op.inputs.begin(), op.inputs.end(), [solid](const Input &in) { return in.op < 0 && in.solid == solid && !in.guid.empty(); }); });
 }
 
+// Of a file of this name, and not all of it.
+static bool has_shape_of_piece(const Journal &journal, const ModelVolume &v, const std::string &mesh_file, Shapes &shapes)
+{
+    for (int op = 0; op < int(journal.ops.size()); ++op)
+        for (int output = 0; output < int(journal.ops[op].outputs.size()); ++output) {
+            const std::vector<Generation> &gens = journal.ops[op].outputs[output].gens;
+            if (std::any_of(gens.begin(), gens.end(), [&](const Generation &g) { return !g.all && same_shape(g.fp, shapes.fingerprint(v)); }) &&
+                iequals(file_name_of(journal, journal.solids[root_solid(journal, op, output)].file), mesh_file))
+                return true;
+        }
+    return false;
+}
+
 // `sure`: beside a bound part, one that has no guid, or was cut, needs more than the name, too.
 static Found find_entry(const Model &model, const Journal &journal, const PartsBy &parts, const LinksBy &links, const json &entry, const std::string &auxiliaries, Shapes &shapes, bool sure = false)
 {
@@ -797,6 +810,11 @@ static Found find_entry(const Model &model, const Journal &journal, const PartsB
             // Only the shape and the name of a piece. That can be a copy that nobody noted, or another part.
             if (!c.bound && part.alike && !iequals(part.v->name, mesh_file) && !iequals(source_name(part.v->source.input_file), mesh_file))
                 continue;
+            // Never as the whole part, whatever its name is: a Yes would give the whole file to one body or one half of it.
+            if (!c.bound && c.named && has_shape_of_piece(journal, *part.v, mesh_file, shapes)) {
+                out.others.push_back(c.at);
+                continue;
+            }
         }
         if (c.bound || c.named || c.twin)
             all.push_back(std::move(c));
