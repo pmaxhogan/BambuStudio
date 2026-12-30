@@ -1,4 +1,4 @@
-# onslicer-cli: contract, version 6
+# onslicer-cli: contract, version 7
 
 `onslicer-cli` reads, creates and updates Bambu Studio projects (.3mf) that are not open in the app. Other programs
 call it through what is written here. Things can be added, but nothing is renamed, removed or given another meaning.
@@ -6,9 +6,9 @@ What came with version 2 is marked (2), what came with version 3 is marked (3).
 
 ## Which version is it?
 
-- **Every JSON result starts with the field `contract`** (now 6), errors too. Results of versions 1 and 2 do not have it.
+- **Every JSON result starts with the field `contract`** (now 7), errors too. Results of versions 1 and 2 do not have it.
 - `onslicer-cli --version` prints `contract` and, since version 3, `features`, a list of names:
-  `{"contract": 6, "features": ["add", "new-bodies", "old-splits", "one-object", "parent-pid", "reading", "same-name", "same-part", "split", "strip", "when-unsure"]}`
+  `{"contract": 7, "features": ["add", "new-bodies", "old-splits", "one-object", "parent-pid", "reading", "same-name", "same-part", "split", "strip", "when-unsure"]}`
 - `onslicer-cli --supports <feature>` (3) prints `contract`, `feature` and `supported`. Exit code 0 means yes, any other one no: this version
   ends with 1 for a name that it does not know, and older versions end with 2, because they do not know the option.
 
@@ -34,6 +34,16 @@ What came with version 2 is marked (2), what came with version 3 is marked (3).
 | 6 | `--when-unsure skip` leaves all parts of a link alone when its cut is left, not only the cut pieces | - |
 | 6 | exit 4 about "moved" also for most cut parts that got thicker on both sides, or were moved and made longer; before, they were taken as grown | - |
 | 6 | the first link data of a project takes over the mesh files that it has | - |
+| 7 | which parts and pieces belong to a link is what the app says, see "Which parts belong to a link". Pieces of a cut can be a question, too, exit 4 about "unsure" with `same-name-other-shape` | - |
+| 7 | the finding `cut-record-shared`, exit 3: two links know the pieces of one cut | - |
+| 7 | `--when-unsure apply` is no answer to `same-name-other-shape` any more, and "skip" leaves the whole link; `--mesh` leaves modifiers and negative parts alone | - |
+| 7 | an update that the app refuses for parts that a link only takes by their name is refused with the reason of the app, exit 3 | - |
+| 7 | the finding `converted-unit`, exit 3, and the question `cut-record-other-file`, exit 4 about "unsure" | - |
+| 7 | the questions `cut-older-place` and `cut-found-by-shape`, exit 4 about "unsure"; `by` "shape" in `unsure[].parts[]` | - |
+| 7 | the refusals `cut-too-large` and `cut-record-full`, exit 3 (an update is refused when the record is full, also where the app goes on and forgets older states); a record of the cuts above its limits is one that cannot be read; a project whose meshes take too much work to compare ends with exit 1 | - |
+| 7 | a part in `bind.not_this` of a link is none of its parts | - |
+| 7 | bodies of a file that share an edge are counted one by one, so `split_from.of` and the numbers in `split_from.bodies[]` can be others than before for such a file; `bodies[]` has several when they are one part | - |
+| 7 | `skipped[]` also has links with nothing updated for the reasons `shared-mesh` and `cut-found-by-shape` | - |
 
 Two versions that can do different things never have the same number, once one of them was released. Names of features stay.
 A caller that needs a feature should ask at its start and say plainly when it is missing: an older version ends with exit code 2 for an
