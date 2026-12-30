@@ -2180,7 +2180,7 @@ TEST_CASE("Pieces of another part with the name of the mesh file are not the one
     const Folder     folder;
     const TempFolder scratch;
     set_temporary_dir(scratch.path());
-    const bool        with_id = GENERATE(true, false), kept = GENERATE(true, false), near = GENERATE(true, false); // near: the mesh of the link is nearly that of the other part
+    const bool        with_id = GENERATE(true, false), kept = GENERATE(true, false), alike = GENERATE(true, false); // alike: the mesh of the link is nearly that of the other part
     const std::string by   = GENERATE("mesh", "cut", "both"), recorded = GENERATE(as<std::string>(), "part.stl", "part.stl~2"), answer = GENERATE("", "apply", "skip");
     std::string       piece;
     std::string       path = make_cut_beside(folder, RT::box({ 0., 0., 0. }, { 15., 12., 40. }), true, piece, recorded, with_id ? "guid-of-the-other-part" : "");
@@ -2197,7 +2197,7 @@ TEST_CASE("Pieces of another part with the name of the mesh file are not the one
     const std::string                  entry   = link["applied"]["src_entry"];
     link["bind"] = { { "guids", { Gone } }, { "pieces", Json::array() } };
     if (kept)
-        entries[entry] = read_file(folder.stl(File, near ? RT::box({ 0., 0., 0. }, { 58., 20., 12. }) : RT::box({ 0., 0., 0. }, { 30., 31., 9. }), "kept"));
+        entries[entry] = read_file(folder.stl(File, alike ? RT::box({ 0., 0., 0. }, { 58., 20., 12. }) : RT::box({ 0., 0., 0. }, { 30., 31., 9. }), "kept"));
     else {
         entries.erase(entry);
         link["applied"].erase("src_entry");
@@ -2206,7 +2206,7 @@ TEST_CASE("Pieces of another part with the name of the mesh file are not the one
     write_zip(path, entries);
     const std::map<std::string, Vec3d> before = sizes_of(path);
     REQUIRE(before.size() == 2);
-    const std::string        stl = folder.stl(File, near ? RT::box({ 0., 0., 0. }, { 56., 20., 12. }) : RT::box({ 0., 0., 0. }, { 33., 31., 9. })), hash = sha256(read_file(path));
+    const std::string        stl = folder.stl(File, alike ? RT::box({ 0., 0., 0. }, { 56., 20., 12. }) : RT::box({ 0., 0., 0. }, { 33., 31., 9. })), hash = sha256(read_file(path));
     std::vector<std::string> args{ "update", path };
     if (by == "cut" || by == "both")
         args.insert(args.end(), { "--part", "cut:" + recorded + "=" + stl });
@@ -2215,14 +2215,14 @@ TEST_CASE("Pieces of another part with the name of the mesh file are not the one
     if (!answer.empty())
         args.insert(args.end(), { "--when-unsure", answer });
     const Run result = run(args, folder);
-    INFO("with an id in the record " << with_id << ", kept " << kept << ", near " << near << ", by " << by << ", in the record " << recorded << ", answer " << answer << "\n" << result.json.dump(1));
+    INFO("with an id in the record " << with_id << ", kept " << kept << ", alike " << alike << ", by " << by << ", in the record " << recorded << ", answer " << answer << "\n" << result.json.dump(1));
     CHECK(inspect(path, {})["links"][0]["pieces"].empty());
     const Json now = Json::parse(Project(path).zip().read(LinkDataEntry))["links"][0];
     CHECK(now == Json::parse(entries.at(LinkDataEntry))["links"][0]); // also when the call names the cut itself
     const bool in_question = !with_id && recorded == File; // else the record says that it is another part, or another file
     INFO("in question " << in_question);
     // To put the question off holds nothing back that the call names.
-    if (near && (by == "cut" || (by == "both" && in_question && answer == "skip"))) {
+    if (alike && (by == "cut" || (by == "both" && in_question && answer == "skip"))) {
         CHECK(result.code == (by == "cut" ? 0 : 6));
         CHECK(result.json["status"] == "written");
         const std::map<std::string, Vec3d> after = sizes_of(path);
@@ -2237,7 +2237,7 @@ TEST_CASE("Pieces of another part with the name of the mesh file are not the one
         return;
     }
     CHECK(sha256(read_file(path)) == hash);
-    CHECK(result.code == (by == "cut" || (by == "both" && in_question && !near) ? 3 : !in_question ? 1 : answer == "skip" ? 6 : 4));
+    CHECK(result.code == (by == "cut" || (by == "both" && in_question && !alike) ? 3 : !in_question ? 1 : answer == "skip" ? 6 : 4));
     if (by == "mesh" && in_question)
         CHECK(entry_about(result.json, "findings", "same-name-other-shape"));
     else if (by == "mesh") {
