@@ -768,6 +768,12 @@ static bool reload_pieces(Plater &plater, const Selection &selection, std::vecto
 static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::PiecesFound &found, std::shared_ptr<void> &step)
 {
     Model &model = plater.model();
+    // An answer can give ids to parts. Who cancels a later question, or gets no undo step, has given none.
+    const Recut::NewIds new_ids(model);
+    TakeBack            ids("taking back the ids of parts", [&new_ids, &step] {
+        if (!step)
+            new_ids.take_back();
+    });
     std::vector<Recut::RefreshEntry> files;
     Recut::UsedFiles                 paths;
     // Two recorded parts can have files of one name. When nothing tells whether it is one file, the user does.
@@ -846,7 +852,9 @@ static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::
                     if (apart)
                         begin(plater, step);
                 });
-                if (!saved.ok)
+                if (saved.ok)
+                    ids.keep(); // the record can have them
+                else
                     notify(plater, (saved.full ? record_is_full() : not_stored()) + (apart ? " " + _u8L("You will be asked again.") : ""), true);
             }
             remember();
@@ -1124,13 +1132,11 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
         if (!Recut::read_links(model, before, unreadable))
             return all_failed(unreadable + " No part was updated.");
         std::string                  links  = before;
+        const Recut::NewIds          new_ids(model); // before the first answer
         // Splits of another program. They are only kept when their part is updated.
         const Recut::Recipe              known  = recipe;
         const std::vector<ModelVolume *> marked = Recut::record_link_splits(model, recipe, links, updates, model.get_auxiliary_file_temp_path(), refresh_options());
-        TakeBack                         ids("taking back the ids of split parts", [&marked] {
-            for (ModelVolume *volume : marked)
-                volume->set_part_guid("");
-        });
+        TakeBack                         ids("taking back the ids of parts", [&new_ids] { new_ids.take_back(); }); // of split ones, and those of answers
         auto                         plan   = [&] {
             return Recut::plan_links(model, recipe, links, updates, answers, [](const std::string &path) { return Recut::read_source(path, mesh_settings()); }, model.get_auxiliary_file_temp_path(), refresh_options());
         };
@@ -1169,9 +1175,9 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
                 wait.emplace();
                 if (!yes) // nothing is stored yet, and what is changed here are copies
                     return canceled();
-                if (!Recut::answer_name(model, links, link, parts, *yes, recipe.journal)) {
+                if (bool full = false; !Recut::answer_name(model, links, link, parts, *yes, recipe.journal, &full)) {
                     left.insert(link);
-                    notify(plater, _u8L("Your answer was not stored. You will be asked again."), true);
+                    notify(plater, (full ? record_is_full() + " " : std::string()) + _u8L("Your answer was not stored. You will be asked again."), true);
                     continue;
                 }
                 if (!*yes)
@@ -1278,7 +1284,7 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
         };
         if (answered) {
             // An answer is stored also when no part changes, and Undo takes it back.
-            Recut::AnswersApplied done = Recut::apply_answered(model, recipe, links, known, before, std::move(plans), changed, model.get_auxiliary_file_temp_path(), begins, starts);
+            Recut::AnswersApplied done = Recut::apply_answered(model, recipe, links, known, before, new_ids, std::move(plans), changed, model.get_auxiliary_file_temp_path(), begins, starts);
             results                    = std::move(done.results);
             if (done.refused) {
                 notify(plater, (done.stored.links ? _u8L("The links of the parts could not be stored in the project.") : done.stored.full ? record_is_full() : not_stored()) + " " + _u8L("No part was changed.") + " " + _u8L("You will be asked again."), true);

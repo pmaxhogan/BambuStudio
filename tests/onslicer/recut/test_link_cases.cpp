@@ -339,3 +339,50 @@ TEST_CASE("Equal pieces that nothing tells apart are refused before anybody is a
     for (const ModelVolume *v : pieces)
         CHECK(v->part_guid().empty());
 }
+
+TEST_CASE("A yes about pieces needs room in the record", "[recut][links][cases][two_plans][full]")
+{
+    CaseProject p;
+    const auto  pieces = p.cut(p.whole('1'), CaseProject::Record::NoId);
+    p.other_link("a.stl");
+    for (ModelObject *o : pieces)
+        o->volumes.front()->set_part_guid("");
+    std::string          links = p.links();
+    const std::string    before = links;
+    const CR::MeshReader read  = [&p](const std::string &) { return std::optional<indexed_triangle_set>(p.fresh); };
+    const auto           plan  = CR::plan_links(p.model, p.recipe, links, { { "l_a", "/new/a.stl", "" } }, {}, read, p.aux)[0];
+    REQUIRE(plan.result.code == CR::SameName);
+    almost_full(p.recipe.journal, 5);
+    const std::string record = CR::to_json(p.recipe.journal);
+    CHECK_FALSE(CR::answer_name(p.model, links, "l_a", plan.by_name, true, p.recipe.journal));
+    CHECK(links == before);
+    const bool same = CR::to_json(p.recipe.journal) == record;
+    CHECK(same);
+    for (const ModelObject *o : pieces)
+        CHECK(o->volumes.front()->part_guid().empty());
+}
+
+TEST_CASE("The id that a dropped answer gave to a part goes back with the answer", "[recut][links][cases][two_plans]")
+{
+    CaseProject p;
+    ModelObject *x = p.whole('X');
+    p.loses_id(x);
+    p.other_link("a.stl");
+    const std::string    before = p.links();
+    std::string          links  = before;
+    REQUIRE(CR::write_link_file(p.model, before));
+    const CR::MeshReader read = [&p](const std::string &) { return std::optional<indexed_triangle_set>(p.fresh); };
+    const auto           plan = [&] { return CR::plan_links(p.model, p.recipe, links, { { "l_a", "/new/a.stl", "" } }, {}, read, p.aux); };
+    const CR::Recipe     known = p.recipe;
+    const CR::NewIds     ids(p.model);
+    auto                 plans = plan();
+    REQUIRE(plans[0].result.code == CR::SameName);
+    REQUIRE(CR::answer_name(p.model, links, "l_a", plans[0].by_name, false, p.recipe.journal));
+    CHECK_FALSE(x->volumes.front()->part_guid().empty());
+    boost::filesystem::create_directories((boost::filesystem::path(p.aux) / "Onshape" / "link.json").string() + ".part/x"); // it cannot be stored
+    std::set<ObjectID> changed;
+    REQUIRE(CR::apply_answered(p.model, p.recipe, links, known, before, ids, plan(), changed, p.aux).refused);
+    CHECK(x->volumes.front()->part_guid().empty());
+    CHECK(links == before);
+    CHECK(plan()[0].result.code == CR::SameName); // asked again, not written
+}

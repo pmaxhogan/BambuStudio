@@ -1117,6 +1117,7 @@ TEST_CASE("After answers that could not be stored nothing is applied", "[recut][
     const std::string before = data.dump(), entry = json { { "id", "l_a" }, { "mesh_file", "a.stl" }, { "applied", { { "mid", "m2" } } } }.dump();
     REQUIRE(CR::write_link_file(p.model, before));
     const CR::Recipe     known = p.recipe;
+    const CR::NewIds     ids(p.model);
     std::string          links = before;
     const CR::MeshReader read  = [](const std::string &) { return std::optional<indexed_triangle_set>(block(38.)); };
     const auto           plan  = [&] { return CR::plan_links(p.model, p.recipe, links, { { "l_a", p.file("new/a.stl"), entry } }, {}, read, p.aux); };
@@ -1133,7 +1134,7 @@ TEST_CASE("After answers that could not be stored nothing is applied", "[recut][
         fs::create_directories(file.string() + ".part/x");
     int                      begun = 0;
     std::set<ObjectID>       changed;
-    const CR::AnswersApplied done = CR::apply_answered(p.model, p.recipe, links, known, before, std::move(plans), changed, p.aux, [&] {
+    const CR::AnswersApplied done = CR::apply_answered(p.model, p.recipe, links, known, before, ids, std::move(plans), changed, p.aux, [&] {
         ++begun;
         CHECK(CR::read_link_file(p.model).value() == before); // an undo step keeps the project as it was
         CHECK(size() == was);
@@ -1173,6 +1174,7 @@ TEST_CASE("Answers are stored with the first update that changes a part", "[recu
     p.remove('1');
     const std::string    before = p.links;
     const CR::Recipe     known  = p.recipe;
+    const CR::NewIds     ids(p.model);
     const CR::MeshReader read   = [](const std::string &path) { return std::optional<indexed_triangle_set>(path.find("a.stl") != std::string::npos ? block(44.) : block(55.)); };
     data["links"][0]["bind"]["not_this"] = json::array({ p.x->volumes.front()->part_guid() });
     std::string links = data.dump();
@@ -1182,7 +1184,7 @@ TEST_CASE("Answers are stored with the first update that changes a part", "[recu
     p.write("new/b.stl", block(55.));
     int                      begun = 0, started = 0;
     std::set<ObjectID>       changed;
-    const CR::AnswersApplied done = CR::apply_answered(p.model, p.recipe, links, known, before, std::move(plans), changed, p.aux, [&] { ++begun; }, [&](const CR::LinkPlan &) { ++started; });
+    const CR::AnswersApplied done = CR::apply_answered(p.model, p.recipe, links, known, before, ids, std::move(plans), changed, p.aux, [&] { ++begun; }, [&](const CR::LinkPlan &) { ++started; });
     REQUIRE(done.results.size() == 2);
     CHECK_FALSE(done.refused);
     CHECK(done.results[0].link == "l_a");

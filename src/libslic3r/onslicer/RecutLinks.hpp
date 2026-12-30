@@ -292,11 +292,24 @@ struct LinkPlan
 std::string name_question(const NameOnly &parts);
 std::string name_no(const NameOnly &parts);
 std::string name_left(const NameOnly &parts);
+// The parts of a project that have no id. An id that an answer gives to one of them is part of the answer: without it the part can
+// count as another one than before. So whoever drops an answer calls take_back(), as long as the project has the same parts.
+class NewIds
+{
+public:
+    explicit NewIds(Model &model); // before the first answer
+    void take_back() const;
+
+private:
+    Model &                       m_model;
+    std::set<const ModelVolume *> m_without;
+};
 // The answer, for good: written into links[].bind.guids or not_this. Parts without an id get one. False when that cannot be
-// stored: then the text is as before. Plan again after it. `journal`: the record of the project, also when it has nothing;
+// stored, or for pieces that nothing tells apart: then the text, the record and the ids are as before. `full`: true when the record
+// has no room. Plan again after it. `journal`: the record of the project, also when it has nothing;
 // the caller stores it with the links. After a Yes about recorded pieces it has their ids, and the link lists them as pieces: else
 // parts that were found by their shape would be whole parts from then on. After a No they stay pieces of their own file.
-bool answer_name(Model &model, std::string &link_data, const std::string &link, const NameOnly &parts, bool yes, Journal &journal);
+bool answer_name(Model &model, std::string &link_data, const std::string &link, const NameOnly &parts, bool yes, Journal &journal, bool *full = nullptr);
 // What was asked in one command. An answer that could not be kept must not bring the same question again and again.
 class AskedOnce
 {
@@ -341,7 +354,8 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
 
 // The answers of the user, then the plans that were made with them: `recipe` and `link_data` hold the answers, `before` and
 // `links_before` the project without them. When no planned update changes a part, the answers are stored first, by themselves. When
-// that fails nothing is applied: the results say so, and `recipe` and `link_data` are as before. `begins` is called once, right
+// that fails nothing is applied: the results say so, and `recipe`, `link_data` and the ids of the parts are as before. `ids`: from
+// before the first answer. `begins` is called once, right
 // before the first change of the project, whatever it is.
 struct AnswersApplied
 {
@@ -349,7 +363,7 @@ struct AnswersApplied
     AnswerStored            stored;            // of answers that were stored by themselves
     bool                    refused { false }; // they could not be stored
 };
-AnswersApplied apply_answered(Model &model, Recipe &recipe, std::string &link_data, const Recipe &before, const std::string &links_before, std::vector<LinkPlan> plans, std::set<ObjectID> &changed,
+AnswersApplied apply_answered(Model &model, Recipe &recipe, std::string &link_data, const Recipe &before, const std::string &links_before, const NewIds &ids, std::vector<LinkPlan> plans, std::set<ObjectID> &changed,
                               const std::string &auxiliaries = {}, const std::function<void()> &begins = {}, const std::function<void(const LinkPlan &)> &starts = {});
 
 }} // namespace Slic3r::Recut

@@ -2388,8 +2388,25 @@ std::string name_no(const NameOnly &parts)
 }
 std::string name_left(const NameOnly &parts) { return parts.names + ": left as " + (parts.volumes.size() == 1 ? "it is." : "they are."); }
 
-bool answer_name(Model &model, std::string &link_data, const std::string &link, const NameOnly &parts, bool yes, Journal &journal)
+NewIds::NewIds(Model &model) : m_model(model)
 {
+    for (const ModelObject *object : model.objects)
+        for (const ModelVolume *v : object->volumes)
+            if (v->part_guid().empty())
+                m_without.insert(v);
+}
+void NewIds::take_back() const
+{
+    for (ModelObject *object : m_model.objects)
+        for (ModelVolume *v : object->volumes)
+            if (m_without.count(v) != 0)
+                v->set_part_guid("");
+}
+
+bool answer_name(Model &model, std::string &link_data, const std::string &link, const NameOnly &parts, bool yes, Journal &journal, bool *full)
+{
+    if (full)
+        *full = false;
     std::optional<json> data = parse_links(link_data);
     if (!data || !data->contains("links"))
         return false;
@@ -2398,6 +2415,7 @@ bool answer_name(Model &model, std::string &link_data, const std::string &link, 
         for (const ModelVolume *v : object->volumes)
             if (std::count(parts.volumes.begin(), parts.volumes.end(), v->id()) != 0)
                 asked.push_back(v);
+    const NewIds ids(model);
     if (yes) {
         const std::vector<Match> matches = matches_of(journal, asked);
         if (std::any_of(matches.begin(), matches.end(), [](const Match &m) { return m.how == Match::How::Ambiguous; }))
@@ -2417,6 +2435,12 @@ bool answer_name(Model &model, std::string &link_data, const std::string &link, 
                 if (match.how == Match::How::Lost && next->ops[match.op].outputs[match.output].guid.empty())
                     take_over_id(*next, { match.op, match.output }, asked[i]->ensure_part_guid());
             }
+        if (!pieces.empty() && !has_room(*next)) {
+            ids.take_back();
+            if (full)
+                *full = true;
+            return false;
+        }
     }
     bool found = false;
     for (json &entry : (*data)["links"])
@@ -2444,8 +2468,10 @@ bool answer_name(Model &model, std::string &link_data, const std::string &link, 
                             guids.push_back(v->part_guid());
                     }
     std::optional<std::string> text = found ? file_text(*data) : std::nullopt;
-    if (!text)
+    if (!text) {
+        ids.take_back();
         return false;
+    }
     if (next)
         journal = std::move(*next);
     else {
@@ -2642,7 +2668,7 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
     return out;
 }
 
-AnswersApplied apply_answered(Model &model, Recipe &recipe, std::string &link_data, const Recipe &before, const std::string &links_before, std::vector<LinkPlan> plans, std::set<ObjectID> &changed,
+AnswersApplied apply_answered(Model &model, Recipe &recipe, std::string &link_data, const Recipe &before, const std::string &links_before, const NewIds &ids, std::vector<LinkPlan> plans, std::set<ObjectID> &changed,
                               const std::string &auxiliaries, const std::function<void()> &begins, const std::function<void(const LinkPlan &)> &starts)
 {
     AnswersApplied out;
@@ -2684,6 +2710,7 @@ AnswersApplied apply_answered(Model &model, Recipe &recipe, std::string &link_da
     }
     recipe    = before;
     link_data = links_before;
+    ids.take_back();
     for (size_t i = 0; i < plans.size(); ++i) {
         if (plans[i].result.status == LinkStatus::Updated)
             continue; // it has failed, and says why
