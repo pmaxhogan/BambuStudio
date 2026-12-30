@@ -4122,3 +4122,24 @@ TEST_CASE("Neither an update nor a reload takes a part for a piece that only has
             }
     }
 }
+
+TEST_CASE("Two whole parts of a link are both changed or none, also without memory", "[recut][links][store][memory][whole]")
+{
+    for (size_t fails_at = 1; fails_at <= 6; ++fails_at) {
+        INFO("no memory at request " << fails_at << " after the undo step has begun");
+        Stored       s;
+        ModelObject *part = s.p.add("l_d", "d.stl", block(50.));
+        ModelObject *copy = s.p.project.model.add_object(*part);
+        s.store();
+        auto plans = plans_from_files(s, { { "l_d", s.write("d", block(54.)), entry("l_d", "d.stl", "m54").dump() } });
+        REQUIRE(plans.front().swaps.size() == 2);
+        std::set<ObjectID> changed;
+        try {
+            CR::apply_links(s.p.project.model, s.p.project.recipe, s.p.links, std::move(plans), changed, s.aux, [&](const CR::LinkPlan &) { Memory::start(fails_at); });
+        } catch (const std::bad_alloc &) {
+        }
+        Memory::stop();
+        const auto length = [](const ModelObject *o) { return o->volumes.front()->mesh().bounding_box().size().x(); };
+        CHECK(length(part) == Approx(length(copy)));
+    }
+}

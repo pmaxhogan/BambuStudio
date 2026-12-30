@@ -2328,6 +2328,7 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
             for (size_t i = 0; ok && i < swaps.size(); ++i) {
                 ok = prepare_swap(swaps[i], find_volume(model, plan.swaps[i]), plan.mesh, plan.swaps[i].c_old, plan.update.file);
                 objects.insert(plan.swaps[i].object);
+                swapped.insert(swaps[i].volume);
             }
             if (plan.has_refresh) {
                 for (const PiecePlan &piece : plan.refresh.pieces)
@@ -2352,10 +2353,8 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
                 ok = done.ok;
             }
             if (ok) {
-                for (ReadySwap &swap : swaps) {
+                for (ReadySwap &swap : swaps)
                     swap_mesh(swap);
-                    swapped.insert(swap.volume);
-                }
                 changed.merge(objects);
             } else {
                 LinkResult failed;
@@ -2363,6 +2362,7 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
                 failed.code    = std::move(code);
                 failed.message = std::move(why);
                 r              = std::move(failed);
+                swapped.clear();
             }
         }
         if (data && (r.status == LinkStatus::Updated || (r.status == LinkStatus::Unchanged && !plan.update.entry.empty())))
