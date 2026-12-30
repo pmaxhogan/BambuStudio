@@ -36,7 +36,8 @@ What came with version 2 is marked (2), what came with version 3 is marked (3).
 | 6 | the first link data of a project takes over the mesh files that it has | - |
 | 7 | which parts and pieces belong to a link is what the app says, see "Which parts belong to a link". Pieces of a cut can be a question, too, exit 4 about "unsure" with `same-name-other-shape` | - |
 | 7 | the finding `cut-record-shared`, exit 3: two links know the pieces of one cut | - |
-| 7 | `--when-unsure apply` is no answer to `same-name-other-shape` any more, and "skip" leaves the whole link; `--mesh` leaves modifiers and negative parts alone | - |
+| 7 | CHANGED: `--when-unsure apply` is no answer to `same-name-other-shape` any more. Before, it left such parts alone and updated the others, exit 6; now exit 4, and nothing is written. "skip" leaves the whole link | - |
+| 7 | CHANGED: `--mesh` leaves modifiers and negative parts alone | - |
 | 7 | an update that the app refuses for parts that a link only takes by their name is refused with the reason of the app, exit 3 | - |
 | 7 | the finding `converted-unit`, exit 3, and the question `cut-record-other-file`, exit 4 about "unsure" | - |
 | 7 | the questions `cut-older-place` and `cut-found-by-shape`, exit 4 about "unsure"; `by` "shape" in `unsure[].parts[]` | - |
@@ -344,10 +345,12 @@ cut may end up in the wrong place; or (5) a body of a split is gone and another 
   `reasons[]`, when parts of the project only have the name of the linked part, and nothing says whether they are that part. (7) Pieces of a cut are one entry, that of the first piece. This is so after a
   reload by hand in the app, which gives the part a new guid, and also when an unrelated part has the same name. For each such part: `id`, `name`, `guid` (or null),
   `object_id`, `part`, `object_name`, `size_here`, and `size_stored`, the size of the mesh that the project keeps for the link (null when there
-  is none). `bound` says whether another part that belongs to the link for sure is in the project as well; that one gets the new mesh, unless a cut of
-  the link is left alone. Without `--when-unsure` all parts of the list need a "yes" in the same call, or nothing is written and the question comes
+  is none). `bound` says whether another part that belongs to the link for sure is in the project as well; that one gets the new mesh together with
+  those that have a "yes". It stays as it is, too, when a cut of the link is left alone, or when "skip" puts the question off. Without `--when-unsure` all parts of the list need a "yes" in the same call, or nothing is written and the question comes
   again. So it does for an `id` that is not in the question, also with `--when-unsure`. To name such a part with `--part` is not an answer. "yes" gives
-  the part the new mesh, and it is known by its guid from now on. There is no "no": it is wrong usage (exit code 2).
+  the part the new mesh, and it is known by its guid from now on. A part with another shape beside the one that has the kept mesh is written only
+  with a "yes" for its own `id`. There is no "no": it is wrong usage (exit code 2). A "no" can only be given in the app: open the project there,
+  update the link, and answer the question.
   When a cut of the same link is left alone, a part with a "yes" stays as it is, too, but the project keeps the answer.
   (7) No answer in advance says whose a part is: with `--when-unsure apply` the question comes as without it, exit 4, and nothing is written. "skip" puts it
   off: nothing of this link is updated in this call, also not a part that belongs to it for sure, with the warning `same-name-other-shape`, and the next
@@ -559,14 +562,15 @@ new mesh, the level is info, and `not_linked[]` names the parts without a link: 
   - Paint can split a triangle into 64 levels. This is looked at when paint is kept on a part or on a piece of a cut that
     changes; with `--set paint=drop` it gets its new mesh without it. Paint on parts that an update does not change is not looked
     at, and neither is the new paint.
-  - To find out which parts with the name of a link belong to it, their meshes are compared. A project where these parts are too many
-    or too large for that, or have too many points close to each other, is refused, also by `inspect`.
-  - The same holds when `inspect` and `update` look whether a part has the shape of one of its mesh files: a project whose meshes are too
+  - `inspect` and `update` look whether a part has the shape of one of its mesh files. A project whose meshes are too
     many, too large or too dense for that is refused with an error (exit code 1), and nothing is written. The search for a part
     among the bodies of a file with several counts, too, and so does finding the place in the new mesh file for each part that an
     update has a new mesh for.
 - When somebody has said in the app that a part is not the one of a link (`bind.not_this`), an update leaves it as it is and says so in
   `same-name-not-linked`. The tool cannot take this answer back yet.
+- The tool has no "no" for a part with the name of a link. When one part has the mesh that the project keeps and another one lost its guid and has
+  another shape, the question about the second one holds back the first one, too. "yes" writes both, "skip" writes none. Only an answer in the app
+  ends it when the second one is another part.
 - A part that is found only by its shape is not updated yet, and the tool says so (`cut-found-by-shape`). The app asks about it.
 - `--add` looks at the boxes of the parts only. It does not leave room for a prime tower, or the larger distance that
   printing by object needs. There can be 36 plates at most.
