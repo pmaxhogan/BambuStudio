@@ -1852,6 +1852,8 @@ TEST_CASE("A project with thousands of links takes no time for each pair of them
     for (int i = 0; i < Count; ++i)
         data["links"].push_back({ { "id", "x" + std::to_string(i) } });
     REQUIRE(CR::write_link_file(model, data.dump()));
+    // A computer may hold a file that was just written, so the first read is not measured.
+    REQUIRE(CR::read_link_file(model));
     size_t        removed = 0, gone = 0;
     const double  saving  = seconds([&] { removed = CR::remove_unneeded_files(model); });
     const double  looking = seconds([&] { gone = CR::link_state(model, s.p.project.recipe.journal).without_part.size(); });
