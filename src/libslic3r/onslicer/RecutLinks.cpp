@@ -304,6 +304,14 @@ static bool has_name(const ModelVolume &v, const std::string &mesh_file)
 {
     return !mesh_file.empty() && (iequals(source_name(v.source.input_file), mesh_file) || iequals(v.name, mesh_file) || is_piece_name(v.name, mesh_file));
 }
+// Without the ending that keep_origin() gives to a piece without a record: "a.stl.3mf".
+static std::string bare_name(const std::string &path)
+{
+    std::string name = path.substr(path.find_last_of("/\\") + 1);
+    if (boost::algorithm::iends_with(name, ".3mf"))
+        name.resize(name.size() - 4);
+    return name;
+}
 // Which links know a part by its guid or by a name, and a piece. Made once for a look at all links: comparing each link with each other
 // one takes too long when a project has thousands.
 class LinksBy
@@ -1736,7 +1744,7 @@ static std::vector<LinkedVolume> in_doubt(Found &found, const Model &model, cons
     std::vector<const ModelVolume *> whole;
     for (const size_t place : parts.all()) {
         const PartsBy::Part &part = parts[place];
-        const bool           named = is(part.v->name) || is(part.v->get_object()->name) || is(source_name(part.v->source.input_file));
+        const bool           named = is(part.v->name) || is(part.v->get_object()->name) || is(bare_name(part.v->source.input_file));
         if (part.at.piece ? named || iequals(file_name_of(journal, part.source), file) : named)
             part.at.piece ? void(files.insert(part.solid)) : whole.push_back(part.v);
     }

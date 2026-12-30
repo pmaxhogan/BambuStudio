@@ -979,7 +979,7 @@ TEST_CASE("Pieces of a part without an id do not follow a link by the name of it
 TEST_CASE("A new link takes pieces of a part without an id by the name when nothing else has it", "[recut][links][same_file][no_id][new_link]")
 {
     // The link never listed an id and keeps no mesh. Its part was cut before.
-    const std::string beside = GENERATE(as<std::string> {}, "nothing", "a whole part", "pieces of another part", "pieces of a.stl~2", "pieces of A.STL", "a part a.stl_1", "a renamed part with a no", "it was linked before", "it keeps a mesh");
+    const std::string beside = GENERATE(as<std::string> {}, "nothing", "a whole part", "pieces of another part", "pieces of a.stl~2", "pieces of A.STL", "a part a.stl_1", "a renamed piece without a record", "a renamed part with a no", "it was linked before", "it keeps a mesh");
     INFO("beside them: " << beside);
     Kept p(block(40.), block(42.));
     if (beside == "it keeps a mesh")
@@ -991,6 +991,11 @@ TEST_CASE("A new link takes pieces of a part without an id by the name when noth
         ModelObject *split = p.add('2', "other/b.stl", block(45., 18.));
         split->name = split->volumes.front()->name = "a.stl_1";
         split->volumes.front()->source.input_file.clear();
+    }
+    if (beside == "a renamed piece without a record") {
+        ModelObject *piece = p.add('2', "other/b.stl", block(45., 18.));
+        piece->name = piece->volumes.front()->name = "lid";
+        piece->volumes.front()->source.input_file = "a.stl.3mf"; // as keep_origin() writes it
     }
     if (beside == "a renamed part with a no") {
         ModelObject *other = p.add('2', "other/b.stl", block(45., 18.));
