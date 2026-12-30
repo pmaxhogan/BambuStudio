@@ -1028,3 +1028,43 @@ TEST_CASE("A new link takes pieces of a part without an id by the name when noth
     CHECK(after.status == (yes ? LinkStatus::Updated : LinkStatus::NotFound));
     CHECK(after.pieces == (yes ? 2 : 0));
 }
+
+TEST_CASE("A selected part is in one of the files of a reload, also when nothing fits it", "[recut][reload][same_file][selected][none_lost]")
+{
+    // The first part has no path. A third one has its mesh and another path than the second one.
+    SameFile     p;
+    ModelObject *parts[] = { p.add('1', "cad/a.stl", block(40.)), p.add('2', "other/a.stl", block(45., 18.)), p.add('3', "project/a.stl", block(40.)) };
+    std::vector<const ModelVolume *> selected;
+    for (ModelObject *o : parts) {
+        o->volumes.front()->source.mesh_offset = CR::used_bounding_box(o == parts[1] ? block(45., 18.) : block(40.)).center();
+        const auto pieces = p.cut(o);
+        REQUIRE(p.recorded);
+        if (o != parts[2])
+            selected.push_back(pieces.front()->volumes.front());
+    }
+    CR::Journal &journal = p.recipe.journal;
+    REQUIRE(journal.solids.size() == 3);
+    p.settings.clear();
+    p.write("project/a.stl", block(40.));
+    p.write("other/a.stl", block(45., 18.));
+    CR::remember_path(p.memory, journal, { 1 }, p.file("other/a.stl"));
+    CR::remember_path(p.memory, journal, { 2 }, p.file("project/a.stl"));
+    // As an older version recorded them, with the paths that this computer knows.
+    const std::vector<std::string>     known { "", p.file("other/a.stl"), p.file("project/a.stl") };
+    for (CR::Solid &solid : journal.solids)
+        solid.file = "a.stl";
+    p.settings.clear();
+    // Two solids of one mesh and one name have one key, so the third one gets a version of its own in front.
+    journal.solids[2].versions.insert(journal.solids[2].versions.begin(), journal.solids[1].versions.front());
+    journal.solids[2].versions.front().id += "0";
+    for (int i : { 1, 2 })
+        CR::remember_path(p.memory, journal, { i }, known[size_t(i)]);
+    p.model.set_backup_path(p.file("backup"));
+    const auto       files = CR::files_of_reload(p.model, journal, p.memory, CR::find_pieces(journal, selected));
+    std::vector<int> all;
+    for (const CR::ReloadFile &f : files)
+        for (const std::vector<int> *of : { &f.solids, &f.unsure })
+            all.insert(all.end(), of->begin(), of->end());
+    std::sort(all.begin(), all.end());
+    CHECK(all == std::vector<int> { 0, 1, 2 });
+}

@@ -1413,6 +1413,15 @@ std::vector<ReloadFile> files_of_reload(Model &model, const Journal &given, cons
                         more = true;
                     } else
                         ++it;
+            // A selected one that is of none of these files has one of its own.
+            const auto alone = std::find_if(others.begin(), others.end(), [&](int solid) {
+                return std::count(selected.begin(), selected.end(), solid) != 0 && std::none_of(out.begin() + long(first), out.end(), [&](const ReloadFile &f) { return belongs(f, solid) != Is::Other; });
+            });
+            if (!more && alone != others.end()) {
+                out.push_back({ out.size() == first ? name : name + "~" + std::to_string(1000 + out.size() - first), name, { *alone }, {}, {} });
+                others.erase(alone);
+                more = true;
+            }
         }
         for (const int solid : others)
             if (const auto to = std::find_if(out.begin() + long(first), out.end(), [&](const ReloadFile &f) { return belongs(f, solid) == Is::Unknown; }); to != out.end())
