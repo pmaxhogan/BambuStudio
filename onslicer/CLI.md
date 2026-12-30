@@ -57,7 +57,7 @@ fields, finding codes and actions must be ignored by the caller. Mesh files are 
 |---|---|---|
 | 0 | done, planned, or nothing to do; no warnings | `status` written, planned or unchanged (`inspect` has no `status`) |
 | 6 | the same as 0, with warnings | the same, see `findings` |
-| 1 | error | `{"contract", "status": "error", "code", "error"}`, and `findings` when a part with the name of the mesh file belongs to another link |
+| 1 | error | `{"contract", "status": "error", "code", "error"}`, and `findings` when a part with the name of the mesh file belongs to another link, (7) or when it was answered before that it is not the one of the link, or when only its shape says that it is a piece |
 | 2 | wrong usage | the same with `code` "usage" |
 | 3 | refused | `status` refused, see `findings` |
 | 4 | needs a decision (`update`) | `status` needs-decision, see `decision` |
@@ -112,7 +112,7 @@ Other reasons still stop the update of a part that is named by guid:
 |---|---|---|
 | moved-in-file, cut-part-moved | 4 | it was moved inside its file, see `--when-moved` |
 | cut-inferred-ambiguous | 4 | an old cut can be read in several ways, see `--when-unsure` |
-| cut-found-by-shape | see `decision`, "unsure": only its shape says that the part is this piece, as in a project that lost the ids of its parts. Nobody has confirmed it, so neither "apply" nor "skip" changes anything from this file |
+| cut-found-by-shape | 4 | (7) only its shape says that the part is a piece of this file, and nobody has confirmed it. Both "apply" and "skip" leave everything from this file as it is. When the project knows another part there is no question: such a part is left with a warning, and the call ends with exit 1 when it has no other |
 | cut-body-replaced | 4 | (5) in a split, a body is gone and another one is new: is it the same part after a large change? See `--when-unsure`. Exit 3 in version 4 |
 | split-part | 3 | a body that the app split off, without a record of it, and no old mesh file shows which body it is (before 4: always) |
 | cut-body-added | 3 | only in version 3: the new file has a new body. From 4 on it is a warning, and the body is added |
@@ -254,6 +254,8 @@ new links, or their revision stays empty.
   entry that the project had. There was no question about it, the finding of that name says why. `readings[]` and `replaced[]` are empty.
   Or `same-name-other-shape`: nothing in the project belongs to the link for sure, only a part with its name does or did, and that one was
   not updated. When other parts of the link were updated, only the finding says so
+  (7) Or `cut-found-by-shape`: only the shape of its parts says that they are pieces from this file; and `shared-mesh`: a part that is none of
+  the link, or that only looks like a piece, has the mesh of its part. `readings[]` and `replaced[]` are empty for both
 - `new_parts[]` (4): bodies that became new parts of an object: `object_id`, `part` (its position), `name`, `guid`, `next_to` (guid of the
   part whose settings it got), `mesh_entry`, `triangles`, `center`, `size`. Objects with the same split share the guid and the mesh. With link
   data the new part is in `bind.pieces` of its link
@@ -300,7 +302,8 @@ cut may end up in the wrong place; or (5) a body of a split is gone and another 
   project, where nobody sees the result before the print and there is no undo.
 
 - `unsure[]`: the parts in doubt, with the fields of `cuts[]`; `reasons[]` is `cut-large-change`, `cut-inferred-ambiguous` or (5)
-  `cut-body-replaced`, or several of them. For the last one see `replaced[]`: "apply" does nothing for a file where one of them is not `likely`.
+  `cut-body-replaced`, (7) `cut-older-place` or `cut-found-by-shape`, or several of them. (7) For `cut-found-by-shape` the parts that
+  only their shape tells have `by` "shape" in `parts[]`, and both answers leave all parts from this file as they are. For `cut-body-replaced` see `replaced[]`: "apply" does nothing for a file where one of them is not `likely`.
   The code `cut-body-replaced` in `findings[]` is the question (level ask) or a new shape that was taken (warn). A part that was left alone has the
   code `cut-skipped` there, and `cut-body-replaced` is only its `reason`
   `size_after` is null when nothing in the new file was recognized as the part; "apply" is refused then
@@ -547,6 +550,7 @@ new mesh, the level is info, and `not_linked[]` names the parts without a link: 
     each part that an update has a new mesh for.
 - When somebody has said in the app that a part is not the one of a link (`bind.not_this`), an update leaves it as it is and says so in
   `same-name-not-linked`. The tool cannot take this answer back yet.
+- A part that is found only by its shape is not updated yet, and the tool says so (`cut-found-by-shape`). The app asks about it.
 - `--add` looks at the boxes of the parts only. It does not leave room for a prime tower, or the larger distance that
   printing by object needs. There can be 36 plates at most.
 
@@ -567,6 +571,8 @@ new mesh, the level is info, and `not_linked[]` names the parts without a link: 
 | moved-in-file, cut-part-moved | see `decision` |
 | cut-reading-chosen | (3) somebody has said how the old cut is to be read, now or in an earlier update |
 | cut-large-change, cut-inferred-ambiguous | (2) see `decision`, "unsure" |
+| shared-mesh | several parts have one mesh, see "Which parts belong to a link". (7) A warning with `link` (or null) and `other`: `other` is a part of which it was answered before that it is not the one of the link, or of which only the shape says that it is a piece. It must not get the new mesh, so the link is left, with all of its parts |
+| cut-found-by-shape | (7) a part has the shape of a piece of `file`, but the project does not know it as one, and it stays as it is; one for each part, `piece` is the name of its object and `part` its own when the object has several. A question (level ask), see `decision`, "unsure", when no part of the project is known to a link or to the record. Else a warning: the other parts of the call are updated, and the link is in `skipped[]` when it has no other part. No answer and no level of the policy updates such a part |
 | cut-older-place | (7) see `decision`, "unsure": the project does not say where the part was in its file, and the parts of its object are arranged as in an older version of the file. `from`: where the middle of the part was in the file then, in mm. `to`: where it is in the newest version loaded into this project; the new file of this update may move it again. "apply" moves the part, "skip" leaves it. Once for all copies of a part |
 | cut-body-replaced | (5) the part got a new body that may be another part: `size_before`, `size_after`, `likely`, and `answered`: true when a person has said so with `--same-part` |
 | split-by-number, split-by-place | (5) several bodies of the old file are equal; `matched_by` says what told which one the part is |

@@ -127,6 +127,7 @@ struct CutSummary
     std::string                            file; // in the record
     std::vector<std::string>               doubts; // finding codes; empty = none
     std::vector<std::pair<size_t, size_t>> pieces; // object, part
+    std::set<std::pair<size_t, size_t>>    by_shape; // those of which only the shape says that they are pieces
     Json                                   details; // sizes, fit, planes
 };
 // The volume of a connector that no longer fits into the cut face.
@@ -151,6 +152,7 @@ struct CutRefresh
     std::vector<CutSummary>            solids;
     std::map<std::string, SkippedCut>  skipped; // by file in the record
     std::vector<CutPiece>              pieces; // empty when refused or unchanged
+    std::set<std::string>              only_shape; // the files, in the record, with parts that are left because only their shape says that they are pieces
     std::vector<AddedBody>             added;  // in the order of the parts they become
     std::set<std::pair<size_t, size_t>> kept;           // parts of a split whose body is gone; they stay as they are
     std::set<std::pair<size_t, size_t>> not_reproduced; // unrecorded pieces that do not come from their old mesh
@@ -162,6 +164,14 @@ struct CutRefresh
     std::map<std::string, std::string> auxiliaries; // path below Auxiliaries/ -> content
     std::vector<std::string>           removed;     // entries that the record does not need any more
 };
+// A part that looks like a recorded piece although the record does not know it. Only the shape says so, and nobody has confirmed it.
+struct ByShape
+{
+    std::string file;            // of that piece, in the record
+    bool        in_plan = false; // the plan of the re-cut code asks about it or refuses it: no part of the project is known. Else it is only named.
+};
+using PartsByShape = std::map<std::pair<size_t, size_t>, ByShape>; // object, part
+PartsByShape find_by_shape(LoadedProject &project); // all of them
 // Loads the project with the loader of the app, and cuts again in memory. Nothing is written.
 CutRefresh refresh_cuts(const std::string &path, const Project &project, const std::vector<CutFile> &files, const std::vector<UnrecordedSplit> &splits, const std::vector<UnrecordedPiece> &unrecorded,
                         const CutAnswers &answers, const Policy &policy, Findings &findings);

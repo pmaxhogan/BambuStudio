@@ -6,6 +6,7 @@
 #include "Verify.hpp"
 
 #include "libslic3r/onslicer/RecutDetail.hpp" // derive_view()
+#include "libslic3r/onslicer/RecutReload.hpp" // file_name_of()
 #include "libslic3r/onslicer/RecutStore.hpp"
 
 #include <boost/filesystem.hpp>
@@ -217,6 +218,12 @@ static std::vector<CutSummary> summarize(const Model &model, const Recut::Recipe
                         if (model.objects[o]->volumes[v]->id() == piece.volume_id)
                             summary.pieces.emplace_back(o, v);
             }
+        for (const Recut::ShapeOnly &part : plan.by_shape)
+            if (part.solid == solid.solid)
+                for (size_t o = 0; o < model.objects.size(); ++o)
+                    for (size_t v = 0; v < model.objects[o]->volumes.size(); ++v)
+                        if (model.objects[o]->volumes[v]->id() == part.volume_id)
+                            summary.by_shape.emplace(o, v);
         const auto                  stored = version ? recipe.solids.find(version->id) : recipe.solids.end();
         const indexed_triangle_set *before = stored == recipe.solids.end() ? nullptr : &stored->second;
 
@@ -269,6 +276,16 @@ static std::vector<CutSummary> summarize(const Model &model, const Recut::Recipe
         out.push_back(std::move(summary));
     }
     return out;
+}
+
+// For a question about one part, or, with `all`, for all parts of a file that stay as they are.
+static std::string by_shape_text(const std::vector<std::string> &names, const std::string &file, bool all)
+{
+    std::string text;
+    for (const std::string &name : names)
+        text += (text.empty() ? "" : ", ") + name;
+    return text + (names.size() == 1 ? " has the shape of a piece of " + file + ", but the project does not know it as one, so " : " have the shape of pieces of " + file + ", but the project does not know them as such, so ") +
+           (all ? "nothing from this file was changed." : "it was not updated.");
 }
 
 // The recipe keeps the choice, so it is in the record of the written project and nobody is asked again.
@@ -333,6 +350,26 @@ SplitSearch find_split(Model &model, const UnrecordedSplit &split, const Policy 
     return out;
 }
 
+PartsByShape find_by_shape(LoadedProject &project)
+{
+    PartsByShape  out;
+    Recut::Recipe recipe;
+    if (Recut::load_recipe(project.model, recipe) == Recut::LoadStatus::Unreadable)
+        return out;
+    const Recut::Origins origins = Recut::origins_of(project.model, recipe.journal);
+    const auto           add     = [&](size_t object, size_t volume, const Recut::Match &match, bool in_plan) {
+        if (const std::string file = file_of(recipe.journal, match.op, match.output); !file.empty())
+            out.emplace(std::pair(object, volume), ByShape{ file, in_plan });
+    };
+    for (const Recut::Live &live : origins.live)
+        if (live.match.how == Recut::Match::How::Ambiguous || (live.match.found() && live.match.by_shape))
+            add(live.object, live.volume, live.match, true);
+    for (const Recut::Alike &alike : origins.alike)
+        if (!alike.of.empty())
+            add(alike.object, alike.volume, alike.of.front(), false);
+    return out;
+}
+
 CutRefresh refresh_cuts(const std::string &path, const Project &project, const std::vector<CutFile> &files, const std::vector<UnrecordedSplit> &splits, const std::vector<UnrecordedPiece> &unrecorded,
                         const CutAnswers &answers, const Policy &policy, Findings &findings)
 {
@@ -368,6 +405,7 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
     }
 
     Recut::SourceFiles  given = read_files(files);
+    const auto          shown         = [&recipe](const std::string &file) { return Recut::file_name_of(recipe.journal, file); }; // not the id of a link
     const auto          file_of_solid = [&recipe](const Recut::Finding &f) { return recipe.journal.solids.at(size_t(f.solid)).file; };
     // The answers are for one file each, and the levels of the re-cut code for all. So the question about new bodies is asked here.
     // Without a person only likely ones are paired, whatever the policy says.
@@ -395,6 +433,13 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
             now.level = std::max(now.level, f.level);
         }
         return now;
+    };
+    const auto names_by_shape = [](const Recut::RefreshPlan &plan, const Recut::Finding &f) { // of all parts from this file
+        std::vector<std::string> names;
+        for (const Recut::ShapeOnly &part : plan.by_shape)
+            if (part.solid == f.solid)
+                names.push_back(part.name);
+        return names;
     };
     const auto summaries = [&](const Recut::RefreshPlan &plan) {
         std::vector<CutSummary> all = summarize(model, recipe, plan);
@@ -424,8 +469,8 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
             const bool other    = replaced && !outdated && (answered ? !answer->same : only_likely && !has_likely_bodies(recipe.journal, plan, f.solid));
             const bool skip     = policy.unsure == "skip" && !outdated && is_doubt(f) && f.level == Recut::Level::Ask;
             // Nor whether a part is a piece that it only looks like.
-            const bool by_shape = policy.unsure != "ask" && f.reason == Recut::Reason::FoundByShape;
-            if (!skip && !by_shape && !(unclear && policy.unsure == "apply") && !other)
+            const bool is_by_shape = policy.unsure != "ask" && f.reason == Recut::Reason::FoundByShape;
+            if (!skip && !is_by_shape && !(unclear && policy.unsure == "apply") && !other)
                 continue;
             const std::string &file = recipe.journal.solids.at(size_t(f.solid)).file;
             SkippedCut         skipped{ unclear ? "cut-reading-undecided" : cut_code(is_lost(plan, f.solid) ? Recut::Reason::BodyNotFound : f.reason) };
@@ -437,7 +482,7 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
             if (!out.skipped.emplace(file, skipped).second)
                 continue;
             given.erase(file);
-            findings.add("cut-skipped", by_shape ? "parts have the shape of pieces of this file, but the project does not know them as such, so nothing from this file is changed" :
+            findings.add("cut-skipped", is_by_shape ? by_shape_text(names_by_shape(plan, f), shown(file), true) :
                                         unclear ? "the old cut can be read in several ways, and nothing says which one is right, so this part stays as it is" :
                                         answered ? "a body of the split is gone and another one is new, and somebody has said that they are different parts, so nothing from this file is changed" :
                                         replaced ? "a part changed so much that nobody knows whether it is still the same one, so nothing from this file is changed" : "the cut could end up in the wrong place, so this part stays as it is",
@@ -457,6 +502,36 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
     const auto is_question = [&policy](const Recut::Finding &f) { return policy.moved == "ask" && f.reason == Recut::Reason::PartMoved && f.level == Recut::Level::Ask; };
     const bool ask_moved   = std::any_of(plan.findings.begin(), plan.findings.end(), is_question);
     out.asks             = ask_moved || plan.level == Recut::Level::Ask;
+    // While the project knows other parts, nobody asks about one that only looks like a piece. It stays as it is. The plan lists it when
+    // no piece of its solid is known, and else it only says that a piece is missing.
+    if (!out.asks) {
+        std::set<ObjectID> named;
+        const auto         name_part = [&](size_t o, const ModelVolume &volume, int solid) {
+            if (!named.insert(volume.id()).second)
+                return;
+            const ModelObject &object = *model.objects[o];
+            const std::string &file   = recipe.journal.solids.at(size_t(solid)).file, name = object.volumes.size() > 1 ? volume.name : object.name;
+            out.only_shape.insert(file);
+            Json details{ { "file", file }, { "piece", object.name } };
+            if (object.volumes.size() > 1)
+                details["part"] = name;
+            findings.add(cut_code(Recut::Reason::FoundByShape), name + " has the shape of a piece of " + shown(file) + ", but the project does not know it as one. It stays as it is.", details, "warn");
+        };
+        for (const Recut::LeftPart &part : plan.left)
+            if (!part.changed && !part.dropped && part.solid >= 0)
+                for (size_t o = 0; o < model.objects.size(); ++o)
+                    for (const ModelVolume *volume : model.objects[o]->volumes)
+                        if (volume->id() == part.volume_id)
+                            name_part(o, *volume, part.solid);
+        for (const Recut::Alike &alike : Recut::origins_of(model, recipe.journal).alike) {
+            const int  solid     = alike.of.empty() ? -1 : Recut::root_solid(recipe.journal, alike.of.front().op, alike.of.front().output);
+            const bool is_asked  = solid >= 0 && given.count(recipe.journal.solids[size_t(solid)].file) > 0;
+            const bool is_newest = std::any_of(alike.of.begin(), alike.of.end(), [&](const Recut::Match &m) { return m.generation + 1 == int(recipe.journal.ops[size_t(m.op)].outputs[size_t(m.output)].gens.size()); });
+            // With the same file again it has the shape already.
+            if (is_asked && !(is_newest && std::any_of(plan.findings.begin(), plan.findings.end(), [solid](const Recut::Finding &f) { return f.reason == Recut::Reason::Unchanged && f.solid == solid; })))
+                name_part(alike.object, *alike.v, solid);
+        }
+    }
     for (const Recut::Finding &f : plan.findings) {
         // Only what the question is about. When the plan is refused, there is none.
         if (ask_moved ? !is_question(f) : out.asks && f.level != Recut::Level::Ask)
@@ -498,6 +573,20 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
                                     out.moved.back().pieces.emplace_back(o, v);
             }
         std::string words = f.reason == Recut::Reason::BodyNotFound ? "the changed part could not be matched to the cut part: it cannot be told which body of the new file it is" : Recut::describe(f, plan);
+        if (f.reason == Recut::Reason::FoundByShape) { // one for each part, as the plan has one for all copies of a piece
+            for (const Recut::ShapeOnly &part : plan.by_shape)
+                if (part.solid == f.solid && part.op == f.op && part.output == f.output) {
+                    for (const ModelObject *object : model.objects)
+                        if (object->id() == part.object_id) {
+                            details["piece"] = object->name;
+                            details.erase("part"); // the plan has the one of the first copy
+                            if (object->volumes.size() > 1)
+                                details["part"] = part.name;
+                        }
+                    findings.add(cut_code(f.reason), by_shape_text({ part.name }, shown(details["file"].get<std::string>()), false), details, "ask");
+                }
+            continue;
+        }
         if (f.reason == Recut::Reason::BodyReplaced && details["answered"] == true)
             words += " Somebody has said that it is the same part.";
         // The one that was taken, by its number in `readings`.

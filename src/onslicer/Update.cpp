@@ -227,6 +227,10 @@ public:
 
         name_others();
         note_left_pieces();
+        // As for a link without any part. Other parts of the call are updated in spite of it.
+        const bool only_looks = std::any_of(m_left_files.begin(), m_left_files.end(), [this](const std::string &file) { return m_shape_files.count(file) > 0; });
+        if (only_looks && m_changes.empty() && m_cut_files.empty() && m_options.additions.empty() && m_cuts.skipped.empty() && m_left_links.empty() && !m_findings.asks() && !m_findings.refused())
+            throw NoPartError("the project has no part for " + m_sources.front().name, m_findings.json());
         m_looks.release(); // the answers to a question make plans of their own
         load_additions();
 
@@ -265,10 +269,14 @@ public:
             if (is_updated(left["link"].is_null() ? -1 : link_of_record(file)))
                 continue; // by other parts of it
             out["skipped"].push_back(left);
-            out["skipped"].back()["reason"]   = "split-part-left";
+            out["skipped"].back()["reason"]   = m_shape_files.count(file) ? "cut-found-by-shape" : "split-part-left";
             out["skipped"].back()["readings"] = Json::array();
             out["skipped"].back()["replaced"] = Json::array();
         }
+        for (const std::string &file : m_left_alone)
+            out["skipped"].push_back(Json{ { "link", Json() }, { "mesh_file", file }, { "reason", "shared-mesh" }, { "readings", Json::array() }, { "replaced", Json::array() } });
+        for (const int link : m_left_links)
+            out["skipped"].push_back(Json{ { "link", m_links.id(link) }, { "mesh_file", m_links.mesh_file(link) }, { "reason", "shared-mesh" }, { "readings", Json::array() }, { "replaced", Json::array() } });
         for (const auto &[link, path] : m_called_links) {
             const Json id = m_links.id(link);
             if (is_updated(link) || std::none_of(m_same_names.begin(), m_same_names.end(), [link = link](const Named &n) { return n.is.link == link && n.is.undecided; }) ||
@@ -492,6 +500,12 @@ private:
                         pass_by(source, o, p, boost::algorithm::iequals(object(o).parts[p].name, source.name) ? By::Name : By::SourceFile);
                         continue;
                     }
+                    if (const auto piece = m_like_pieces.find({ o, p }); piece != m_like_pieces.end()) {
+                        ++found;
+                        add_cut_file(piece->second.file, r.mesh_file, is_certain(r));
+                        m_selected_pieces.push_back({ o, p, true, true, piece->second.file, r.mesh_file, is_certain(r) });
+                        continue;
+                    }
                     // To name a part is no answer to the question whether it is the linked one.
                     if (is_undecided(o, p)) {
                         ++found;
@@ -602,6 +616,19 @@ private:
                 for (size_t p = 0; p < object(o).parts.size(); ++p)
                     if (names(r, m_sources[i], object(o), p) && !is_of_another_link(r, m_sources[i], o, p))
                         add(link_of_part(o, p));
+        }
+
+        // One that looks like a piece of a cut is no part in one piece, so it is no such question whether it is the linked part.
+        std::set<PartAt> undecided;
+        for (const Named &n : m_same_names)
+            if (n.is.undecided && m_called_links.count(n.is.link))
+                undecided.insert({ n.is.object, n.is.part });
+        if (m_record.present && m_record.readable && !undecided.empty()) {
+            m_like_pieces = by_shape_with(undecided);
+            m_same_names.erase(std::remove_if(m_same_names.begin(), m_same_names.end(), [this](const Named &n) { return m_like_pieces.count({ n.is.object, n.is.part }) > 0; }), m_same_names.end());
+            m_named_at.clear();
+            for (size_t i = 0; i < m_same_names.size(); ++i)
+                m_named_at.emplace(PartAt(m_same_names[i].is.object, m_same_names[i].is.part), i);
         }
 
         std::set<std::pair<int, std::string>> answers;
@@ -966,7 +993,7 @@ private:
                 continue;
             }
             m_split_pieces[{ i, j }] = split.file;
-            m_selected_pieces.push_back({ i, j, cut, !r.part.empty(), split.file });
+            m_selected_pieces.push_back({ i, j, cut, !r.part.empty(), split.file, r.mesh_file, is_certain(r) });
             if (cut)
                 m_unrecorded.push_back({ i, j, split.file, split.old_mesh });
         }
@@ -997,7 +1024,7 @@ private:
             return false;
         const int         link = m_links.find(part);
         const std::string file = known ? recorded->second : link >= 0 ? m_links.id(link) : source.name;
-        m_selected_pieces.push_back({ o, p, marked, !r.part.empty(), file });
+        m_selected_pieces.push_back({ o, p, marked, !r.part.empty(), file, r.mesh_file, is_certain(r) });
         if (!known) {
             if (!old)
                 if (const std::optional<EmbeddedSource> embedded = embedded_source(m_project, m_links, part)) {
@@ -1012,6 +1039,13 @@ private:
         }
         add_cut_file(file, r.mesh_file, is_certain(r));
         return true;
+    }
+
+    // The name of a file in the record for people: not the id of a link, and without a number.
+    std::string name_of_record(const std::string &file) const
+    {
+        const int link = m_links.find_key(file);
+        return link >= 0 && m_links.id(link) == file && !m_links.mesh_file(link).empty() ? m_links.mesh_file(link) : Recut::file_name_of(file);
     }
 
     // The name in the record of what an option calls by its link, or by its mesh file when it has none.
@@ -1114,9 +1148,205 @@ private:
                        shared, is_refused ? "refuse" : "");
     }
 
+    // A part that is none of the link, or of which only the shape says that it is a piece, cannot stay as it is when another part gets a new
+    // mesh and both have the same one. So the other one is left, with all parts of its link.
+    void leave_links_with_shared_mesh()
+    {
+        std::set<MeshKey> left;
+        for (const MeshChange &change : m_changes) {
+            std::vector<PartAt> parts;
+            for (size_t o = 0; o < m_project.objects().size(); ++o)
+                for (size_t p = 0; p < object(o).parts.size(); ++p)
+                    if (object(o).parts[p].mesh == change.key)
+                        parts.push_back({ o, p });
+            if (parts.size() < 2)
+                continue;
+            bool is_told = false; // of the parts without a link, once for the mesh
+            for (const PartAt &mine : parts) {
+                const int link = link_of_part(mine.first, mine.second);
+                if ((link < 0 ? m_selected.count(mine) == 0 : m_left_links.count(link) > 0) || !by_shape(mine).empty())
+                    continue;
+                auto other = std::find_if(parts.begin(), parts.end(), [&](const PartAt &at) { return m_links.is_not_this(link, object(at.first).parts[at.second].uuid); });
+                const bool is_answered = other != parts.end();
+                if (!is_answered)
+                    other = std::find_if(parts.begin(), parts.end(), [&](const PartAt &at) { return !by_shape(at).empty(); });
+                if (other == parts.end())
+                    continue;
+                left.insert(change.key);
+                if (link >= 0)
+                    m_left_links.insert(link);
+                else if (is_told)
+                    continue;
+                else {
+                    m_left_alone.push_back(change.source->name);
+                    is_told = true;
+                }
+                tell_shared_mesh(mine, *other, link, is_answered);
+            }
+        }
+        if (!left.empty())
+            drop_left(left, {});
+    }
+
+    // The same for a piece of a cut. The parts that only look like pieces have to have their file already.
+    void leave_cuts_with_shared_mesh()
+    {
+        std::set<std::string> left;
+        for (const CutFile &file : m_cut_files) {
+            const auto pieces = parts_of_cuts().find(file.name);
+            if (pieces == parts_of_cuts().end())
+                continue;
+            const int link = link_of_record(file.name);
+            for (const PartAt &mine : pieces->second) {
+                const MeshKey &mesh = object(mine.first).parts[mine.second].mesh;
+                if (m_project.users(mesh) < 2 || left.count(file.name))
+                    continue;
+                for (size_t o = 0; o < m_project.objects().size() && !left.count(file.name); ++o)
+                    for (size_t p = 0; p < object(o).parts.size() && !left.count(file.name); ++p) {
+                        const Part &part = object(o).parts[p];
+                        if (!(part.mesh == mesh) || m_record.file_of_guid.count(part.uuid))
+                            continue;
+                        const bool is_answered = m_links.is_not_this(link, part.uuid);
+                        if (!is_answered && by_shape({ o, p }).empty())
+                            continue;
+                        left.insert(file.name);
+                        if (link >= 0)
+                            m_left_links.insert(link);
+                        else
+                            m_left_alone.push_back(m_source_of.at(file.path)->name);
+                        tell_shared_mesh(mine, { o, p }, link, is_answered);
+                    }
+            }
+        }
+        if (!left.empty())
+            drop_left({}, left);
+    }
+
+    // The file, in the record, of the piece that the part looks like. Empty when it is a known part or looks like none.
+    std::string by_shape(const PartAt &at) const
+    {
+        const auto piece = m_links.find_bound(object(at.first).parts[at.second].uuid) >= 0 ? pieces_by_shape().end() : pieces_by_shape().find(at);
+        return piece == pieces_by_shape().end() ? std::string() : piece->second.file;
+    }
+    void tell_shared_mesh(const PartAt &mine, const PartAt &other, int link, bool is_answered)
+    {
+        const auto shown = [this](const PartAt &at) { return object(at.first).parts.size() > 1 ? object(at.first).parts[at.second].name : object(at.first).name; };
+        Json       ref   = part_ref(object(mine.first), mine.second);
+        ref["link"]      = link < 0 ? Json() : Json(m_links.id(link));
+        ref["other"]     = part_ref(object(other.first), other.second);
+        m_findings.add("shared-mesh", shown(mine) + " shares its mesh with " + shown(other) + ", and " +
+                       (is_answered ? "it was answered before that " + shown(other) + " is not the part from " + m_links.mesh_file(link) :
+                                      shown(other) + " has the shape of a piece of " + name_of_record(by_shape(other)) + ", but the project does not know it as one") +
+                       ", so the mesh was not replaced.", ref, "warn");
+    }
+    // Takes these meshes, these files of the record, and all of m_left_links out of the call.
+    void drop_left(const std::set<MeshKey> &left, const std::set<std::string> &files)
+    {
+        const auto is_left_part = [this](size_t o, size_t p) { return m_left_links.count(link_of_part(o, p)) > 0; };
+        m_changes.erase(std::remove_if(m_changes.begin(), m_changes.end(), [&](const MeshChange &c) {
+                            if (left.count(c.key))
+                                return true;
+                            for (size_t o = 0; o < m_project.objects().size(); ++o)
+                                for (size_t p = 0; p < object(o).parts.size(); ++p)
+                                    if (object(o).parts[p].mesh == c.key && is_left_part(o, p))
+                                        return true;
+                            return false;
+                        }),
+                        m_changes.end());
+        const auto is_left_file = [this, &files](const std::string &file) { return files.count(file) > 0 || m_left_links.count(link_of_record(file)) > 0; };
+        m_cut_files.erase(std::remove_if(m_cut_files.begin(), m_cut_files.end(), [&](const CutFile &f) { return is_left_file(f.name); }), m_cut_files.end());
+        m_selected_pieces.erase(std::remove_if(m_selected_pieces.begin(), m_selected_pieces.end(), [&](const SelectedPiece &s) { return is_left_file(s.file); }), m_selected_pieces.end());
+        m_unrecorded.erase(std::remove_if(m_unrecorded.begin(), m_unrecorded.end(), [&](const UnrecordedPiece &p) { return is_left_file(p.file); }), m_unrecorded.end());
+        m_unrecorded_splits.erase(std::remove_if(m_unrecorded_splits.begin(), m_unrecorded_splits.end(), [&](const UnrecordedSplit &s) { return is_left_file(s.file); }), m_unrecorded_splits.end());
+    }
+
+    // Parts that look like recorded pieces although the record does not know them. The project is loaded for it once, and only when somebody
+    // asks and there is a part that it can be.
+    const PartsByShape &pieces_by_shape() const
+    {
+        if (!m_by_shape) {
+            m_by_shape.emplace();
+            const auto &objects = m_project.objects();
+            if (m_record.present && m_record.readable && std::any_of(objects.begin(), objects.end(), [this](const Object &o) {
+                    return std::any_of(o.parts.begin(), o.parts.end(), [this](const Part &part) { return part.type == "normal_part" && !m_record.file_of_guid.count(part.uuid) && m_links.find_bound(part.uuid) < 0; });
+                }))
+                m_by_shape = find_by_shape(*load_checked(m_path, m_project));
+        }
+        return *m_by_shape;
+    }
+    // Those of these parts, and the others of the same files: the question is about a file.
+    PartsByShape by_shape_with(const std::set<PartAt> &parts) const
+    {
+        PartsByShape          out = pieces_by_shape();
+        std::set<std::string> files;
+        for (const auto &[at, piece] : out)
+            if (parts.count(at))
+                files.insert(piece.file);
+        for (auto it = out.begin(); it != out.end();)
+            it = files.count(it->second.file) ? std::next(it) : out.erase(it);
+        return out;
+    }
+
+    // A part that the record does not know can have the shape of a recorded piece. Then its cut is not read off its shape, and it does not
+    // get all of the mesh file either: the re-cut code asks whether it is that piece, or it is only named and stays as it is.
+    void find_pieces_by_shape()
+    {
+        std::set<PartAt> parts;
+        for (const UnrecordedPiece &piece : m_unrecorded)
+            parts.insert({ piece.object, piece.part });
+        for (const UnrecordedSplit &split : m_unrecorded_splits)
+            parts.insert(split.parts.begin(), split.parts.end());
+        for (const auto &[at, piece] : m_like_pieces)
+            parts.insert(at);
+        for (const SelectedPiece &s : m_selected_pieces)
+            parts.insert({ s.object, s.part });
+        for (const PartAt &at : m_selected)
+            if (const std::string &uuid = object(at.first).parts[at.second].uuid; m_links.find_bound(uuid) < 0)
+                parts.insert(at);
+        if (!m_record.present || !m_record.readable || parts.empty())
+            return;
+        const PartsByShape files = by_shape_with(parts);
+        for (const PartAt &at : parts)
+            if (const auto file = files.find(at); file != files.end() && m_selected.erase(at) > 0) { // it is no part in one piece
+                const MeshKey &key    = object(at.first).parts[at.second].mesh;
+                const auto     change = std::find_if(m_changes.begin(), m_changes.end(), [&key](const MeshChange &c) { return c.key == key; });
+                if (change == m_changes.end())
+                    continue;
+                add_cut_file(file->second.file, change->source_path, change->certain);
+                m_selected_pieces.push_back({ at.first, at.second, true, true, file->second.file, change->source_path, change->certain });
+                if (std::none_of(m_selected.begin(), m_selected.end(), [&](const PartAt &other) { return object(other.first).parts[other.second].mesh == key; }))
+                    m_changes.erase(change);
+            }
+        std::set<std::string> before;
+        for (SelectedPiece &s : m_selected_pieces)
+            if (const auto file = files.find({ s.object, s.part }); file != files.end() && file->second.file != s.file) {
+                before.insert(s.file);
+                add_cut_file(file->second.file, s.path, s.certain); // without an old mesh file there was none for it
+                s.file = file->second.file;
+            }
+        m_unrecorded.erase(std::remove_if(m_unrecorded.begin(), m_unrecorded.end(), [&files](const UnrecordedPiece &p) { return files.count({ p.object, p.part }) > 0; }), m_unrecorded.end());
+        for (UnrecordedSplit &split : m_unrecorded_splits)
+            split.parts.erase(std::remove_if(split.parts.begin(), split.parts.end(), [&files](const PartAt &at) { return files.count(at) > 0; }), split.parts.end());
+        m_unrecorded_splits.erase(std::remove_if(m_unrecorded_splits.begin(), m_unrecorded_splits.end(), [](const UnrecordedSplit &split) { return split.parts.empty(); }), m_unrecorded_splits.end());
+        for (const SelectedPiece &s : m_selected_pieces)
+            before.erase(s.file);
+        m_selected_pieces.erase(std::remove_if(m_selected_pieces.begin(), m_selected_pieces.end(), [&](const SelectedPiece &s) {
+                                    const auto file = files.find({ s.object, s.part });
+                                    if (file == files.end() || file->second.in_plan)
+                                        return false;
+                                    m_shape_files.insert(file->second.file);
+                                    return true;
+                                }),
+                                m_selected_pieces.end());
+        m_cut_files.erase(std::remove_if(m_cut_files.begin(), m_cut_files.end(), [&](const CutFile &f) { return before.count(f.name) > 0 && !m_record.files.count(f.name); }), m_cut_files.end());
+    }
+
     // Makes the cuts again and adds the pieces to the changes.
     void refresh_pieces()
     {
+        leave_links_with_shared_mesh();
+        find_pieces_by_shape();
+        leave_cuts_with_shared_mesh();
         if (m_record.present && !m_record.readable)
             m_findings.add("cut-record-unreadable", "the record of the cuts is damaged or was written by a newer version");
         else if (refuse_shared_cuts())
@@ -1125,6 +1355,7 @@ private:
             m_cuts = refresh_cuts(m_path, m_project, m_cut_files, m_unrecorded_splits, m_unrecorded, cut_answers(), m_policy, m_findings);
         else
             cut_answers(); // throws when there are any
+        m_shape_files.insert(m_cuts.only_shape.begin(), m_cuts.only_shape.end());
         const auto &skipped = m_cuts.skipped;
         m_cut_files.erase(std::remove_if(m_cut_files.begin(), m_cut_files.end(), [&](const CutFile &file) { return skipped.count(file.name) > 0; }), m_cut_files.end());
         m_selected_pieces.erase(std::remove_if(m_selected_pieces.begin(), m_selected_pieces.end(), [&](const SelectedPiece &s) { return skipped.count(s.file) > 0; }), m_selected_pieces.end());
@@ -1226,7 +1457,7 @@ private:
         const auto is_left = [this, &recorded](const CutFile &file) {
             if (recorded.count(file.name) || std::any_of(m_cuts.solids.begin(), m_cuts.solids.end(), [&file](const CutSummary &solid) { return solid.file == file.name; }))
                 return false;
-            bool any = false;
+            bool any = m_shape_files.count(file.name) > 0;
             for (const SelectedPiece &s : m_selected_pieces)
                 if (s.file == file.name) {
                     if (!m_split_left.count({ s.object, s.part }))
@@ -1293,8 +1524,11 @@ private:
         Json out       = link_and_file(solid.file);
         out["reasons"] = solid.doubts;
         out["parts"]   = Json::array();
-        for (const auto &[o, p] : solid.pieces)
+        for (const auto &[o, p] : solid.pieces) {
             out["parts"].push_back(part_ref(object(o), p));
+            if (solid.by_shape.count({ o, p }))
+                out["parts"].back()["by"] = "shape";
+        }
         out.update(solid.details);
         return out;
     }
@@ -2342,7 +2576,7 @@ private:
         for (size_t o = 0; o < m_project.objects().size(); ++o)
             for (size_t p = 0; p < object(o).parts.size(); ++p) {
                 const Part &part = object(o).parts[p];
-                if (part.config && part.uuid.empty() && part.type == "normal_part" && !piece_at(o, p) && !is_piece(o, p) && (meshes.count(part.mesh) || updated.count(m_links.find(part))))
+                if (part.config && part.uuid.empty() && part.type == "normal_part" && !piece_at(o, p) && !is_piece(o, p) && (meshes.count(part.mesh) || updated.count(m_links.find(part))) && !pieces_by_shape().count({ o, p }))
                     new_guid_for(part);
             }
     }
@@ -2372,6 +2606,8 @@ private:
             }
         }
         std::set<std::string> not_updated = m_left_files;
+        for (const int link : m_left_links)
+            not_updated.insert(m_links.id(link));
         for (const auto &[file, skipped] : m_cuts.skipped)
             not_updated.insert(file);
         for (const Named &n : m_same_names)
@@ -2406,7 +2642,8 @@ private:
                     const CutPiece *piece = piece_at(o, p);
                     guids.insert(piece ? piece->guid : guid_of(part));
                     const bool      whole = !piece && !m_record.file_of_guid.count(part.uuid) && part.type == "normal_part";
-                    if (whole && (m_links.find(part) == link || is_changed_for(link, part.mesh)))
+                    // One that looks like a piece is no part of the link before somebody says so. That it has the name says nothing.
+                    if (whole && (m_links.find(part) == link || is_changed_for(link, part.mesh)) && (m_links.find_bound(part.uuid) >= 0 || !pieces_by_shape().count({ o, p })))
                         parts.push_back({ guid_of(part), part.name });
                 }
             for (const AddedBody &added : m_cuts.added)
@@ -2597,6 +2834,8 @@ private:
         bool   marked; // the project says that it is a piece
         bool   asked;  // by guid, place or name, and not with all parts of the file
         std::string file; // in the record
+        std::string path; // the new mesh file
+        bool        certain = false; // see is_certain()
     };
     std::vector<SelectedPiece>   m_selected_pieces;
     std::set<PartAt>             m_selected; // parts in one piece that the call is about, without the others that have the same mesh
@@ -2611,6 +2850,11 @@ private:
     std::set<std::pair<size_t, size_t>>              m_split_left;      // it was reported
     std::vector<UnrecordedPiece> m_unrecorded;
     std::vector<UnrecordedSplit> m_unrecorded_splits;
+    std::set<int>                m_left_links; // see leave_links_with_shared_mesh()
+    std::vector<std::string>     m_left_alone; // the same for parts without a link: their new mesh files
+    mutable std::optional<PartsByShape> m_by_shape; // see pieces_by_shape()
+    PartsByShape                 m_like_pieces; // of the parts that have the name of a link, see decide_same_names()
+    std::set<std::string>        m_shape_files; // in the record, of parts that only look like pieces and are left, see find_pieces_by_shape()
     std::unique_ptr<LoadedProject> m_loaded; // only while parts are selected
     CutRefresh                   m_cuts;
     Expected                     m_before, m_after;

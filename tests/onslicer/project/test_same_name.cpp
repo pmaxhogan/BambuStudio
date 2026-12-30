@@ -1507,6 +1507,623 @@ TEST_CASE("The number of a second file in the record is not the name of a link",
     CHECK(seen["links"][0]["same_name"].size() == 1);
 }
 
+TEST_CASE("Parts that only have the shape of pieces are asked about and never updated", "[onslicer][links][same-name][cuts][cli]")
+{
+    // The part of the link was cut with a record, and then the pieces got other ids. The project keeps the mesh file of the link.
+    const Folder     folder;
+    const TempFolder scratch;
+    set_temporary_dir(scratch.path());
+    std::string       first;
+    const std::string project = make_cut_beside(folder, RT::box({ 0., 0., 0. }, { 15., 12., 40. }), true, first);
+    std::map<std::string, std::string> entries = contents(project);
+    std::string                       &config  = entries.at(ModelSettingsEntry);
+    std::vector<std::string>           names;
+    {
+        const Project was(project);
+        for (const Object &o : was.objects())
+            if (o.name != "other") {
+                const std::string &uuid = o.parts.at(0).uuid;
+                const size_t       at   = config.find(uuid);
+                REQUIRE(at != std::string::npos);
+                config.replace(at, uuid.size(), "somebody-else-" + std::to_string(names.size()));
+                names.push_back(o.name);
+            }
+    }
+    REQUIRE(names.size() == 2);
+    write_zip(project, entries);
+    const std::string hash = sha256(read_file(project)), mesh = folder.stl(File, RT::box({ 0., 0., 0. }, { 64., 20., 12. }));
+    const std::string code = "cut-found-by-shape";
+    const auto        call = [&](std::vector<std::string> more) {
+        std::vector<std::string> args{ "update", project, "--part", "guid:somebody-else-0=" + mesh };
+        args.insert(args.end(), more.begin(), more.end());
+        return run(args, folder);
+    };
+    // Also the policy cannot say yes.
+    for (const std::vector<std::string> &more : std::vector<std::vector<std::string>>{ {}, { "--set", "levels." + code + "=info" }, { "--set", "levels." + code + "=warn" } }) {
+        const Run asked = call(more);
+        INFO(asked.json.dump(1));
+        CHECK(asked.code == 4);
+        CHECK(asked.json.value("status", "") == "needs-decision");
+        size_t count = 0;
+        for (const Json &finding : asked.json["findings"])
+            if (finding["code"] == code) {
+                ++count;
+                CHECK(finding["level"] == "ask");
+                CHECK(finding["file"] == File);
+                CHECK(finding["text"] == names[count - 1] + " has the shape of a piece of " + File + ", but the project does not know it as one, so it was not updated.");
+            }
+        CHECK(count == 2);
+        const Json unsure = asked.json["decision"]["unsure"];
+        REQUIRE(unsure.size() == 1);
+        CHECK(unsure[0]["reasons"] == Json::array({ code }));
+        REQUIRE(unsure[0]["parts"].size() == 2);
+        for (const Json &part : unsure[0]["parts"])
+            CHECK(part.value("by", "") == "shape");
+        for (const char *choice : { "apply", "skip" })
+            CHECK(asked.json["decision"]["choices"][choice]["skipped"][0]["reason"] == code);
+        CHECK(sha256(read_file(project)) == hash);
+    }
+    for (const char *answer : { "apply", "skip" }) {
+        const Run left = call({ "--when-unsure", answer });
+        INFO(answer << " " << left.json.dump(1));
+        CHECK(left.code == 6);
+        CHECK(left.json.value("status", "") == "unchanged");
+        REQUIRE(left.json["skipped"].size() == 1);
+        CHECK(left.json["skipped"][0]["reason"] == code);
+        const Json *skipped = entry_about(left.json, "findings", "cut-skipped");
+        REQUIRE(skipped);
+        CHECK((*skipped)["text"] == names[0] + ", " + names[1] + " have the shape of pieces of " + File + ", but the project does not know them as such, so nothing from this file was changed.");
+        CHECK(sha256(read_file(project)) == hash);
+    }
+}
+
+TEST_CASE("A link is left when a part that is none of it has the mesh of its part, and other links are updated", "[onslicer][links][same-name][cli]")
+{
+    const Folder  folder;
+    const bool    alone = GENERATE(true, false), passed = GENERATE(false, true); // no other link; the caller has new data for the links
+    FixtureObject object{ "o", { { File, bracket(40) }, { "copy", bracket(40) }, { "other.stl", bracket(30) } }, { place({ 50, 50, 5 }) } };
+    object.parts[1].shares_mesh_of = 0;
+    Json data = Json::parse(link_json({ "guid-o-0" }, false));
+    data["links"][0]["bind"]["not_this"] = Json::array({ "guid-o-1" });
+    data["links"].push_back(Json{ { "id", "l_other" }, { "mesh_file", "other.stl" }, { "applied", { { "sig", "e:1" } } }, { "bind", { { "guids", { "guid-o-2" } }, { "pieces", Json::array() } } } });
+    const std::string project = make_project(folder, "p.3mf", { object }, { { LinkDataEntry, data.dump() } }), hash = sha256(read_file(project));
+    std::vector<std::string> args{ "update", project, "--mesh", folder.stl(File, bracket(48), "new") };
+    if (!alone)
+        args.insert(args.end(), { "--mesh", folder.stl("other.stl", bracket(35), "new") });
+    if (passed) {
+        Json newer = data;
+        for (Json &link : newer["links"])
+            link["applied"]["sig"] = "e:2";
+        write_file(folder.file("l.json"), newer.dump());
+        args.insert(args.end(), { "--link-data", folder.file("l.json") });
+    }
+    const Run result = run(args, folder);
+    INFO(result.json.dump(1));
+    CHECK(result.code == 6);
+    CHECK(result.json["status"] == (alone && !passed ? "unchanged" : "written"));
+    const Json *shared = entry_about(result.json, "findings", "shared-mesh");
+    REQUIRE(shared);
+    CHECK((*shared)["level"] == "warn");
+    CHECK((*shared)["text"] == File + " shares its mesh with copy, and it was answered before that copy is not the part from " + File + ", so the mesh was not replaced.");
+    REQUIRE(result.json["skipped"].size() == 1);
+    CHECK(result.json["skipped"][0]["reason"] == "shared-mesh");
+    CHECK(result.json["skipped"][0]["link"] == "l_a");
+    const Project now(project);
+    const auto    length = [&now](size_t part) { return box_of(to_its(now.mesh(now.objects()[0].parts[part].mesh))).size().x(); };
+    CHECK(length(0) == Approx(40.));
+    CHECK(length(1) == Approx(40.));
+    CHECK(length(2) == Approx(alone ? 30. : 35.));
+    const Json links = Json::parse(now.zip().read(LinkDataEntry))["links"];
+    CHECK(links[0]["applied"]["sig"] == "e:1"); // it still speaks of the mesh that is there
+    CHECK(links[0]["bind"] == data["links"][0]["bind"]);
+    if (alone && !passed)
+        CHECK(sha256(read_file(project)) == hash);
+}
+
+namespace {
+
+// A linked part with halves of different shapes, and beside it a part of another link, "other.stl". The halves were cut in the app, and
+// then they got ids that nobody knows. The record has them under the name of the file, or, when the tool made it, under the id of the
+// link. With `copied` there is a copy of the first half. `equal`: both halves have the same shape. `known`: the other link knows its part.
+// Without `named` the objects have other names than the app gives them, and stand elsewhere. `keep_first`: the first half still has its id.
+// `whole`: there is an uncut copy, which the link knows. Without `kept` the project does not have the mesh file.
+struct LostPieces
+{
+    std::string                        path, other, first, of_whole; // the guids of the other part, of a half that keeps its id, and of the uncut copy
+    std::vector<std::string>           names;       // of the objects with the halves
+    std::map<std::string, std::string> meshes;      // the entries with their meshes
+    static indexed_triangle_set part(double length)
+    {
+        using RT::operator-;
+        return RT::box({ 0., 0., 0. }, { length, 20., 12. }) - RT::box({ 45., 12., -1. }, { 70., 21., 13. }) - RT::box({ -1., -1., 7. }, { 8., 5., 13. });
+    }
+    LostPieces(const Folder &folder, bool by_link, bool copied = false, bool equal = false, bool known = true, bool named = true, bool keep_first = false, bool whole = false, bool kept = true)
+    {
+        const auto part = [equal](double length) { return equal ? RT::box({ 0., 0., 0. }, { length, 20., 12. }) : LostPieces::part(length); };
+        RT::Project  project;
+        ModelObject *object           = project.import(File, { part(60.) });
+        object->volumes.front()->name = File;
+        object->instances.front()->set_offset(Vec3d(60., 60., 6.));
+        ModelObject *beside = project.import("other", { RT::box({ 0., 0., 0. }, { 15., 12., 40. }) });
+        beside->volumes.front()->name = beside->volumes.front()->source.input_file = "other.stl";
+        beside->instances.front()->set_offset(Vec3d(150., 150., 20.));
+        if (whole) {
+            ModelObject *copy           = project.import("whole", { part(60.) });
+            copy->volumes.front()->name = copy->volumes.front()->source.input_file = File;
+            copy->instances.front()->set_offset(Vec3d(60., 160., 6.));
+        }
+        project.files = { { File, part(60.) } };
+        Recut::CutCall call;
+        call.C          = RT::plane_at(object->instance_bounding_box(0, true).center() - Vec3d(equal ? 0. : 10., 0., 0.), RT::rotation_to(Vec3d::UnitX()));
+        call.attributes = RT::Attrs(RT::Attr::KeepUpper) | RT::Attr::KeepLower;
+        int  op         = -1;
+        char side       = 'A';
+        std::vector<ModelObject *> halves;
+        for (ModelObject *piece : project.cut(object, call, op)) {
+            piece->name                  = File + '_' + side++; // as in the app
+            piece->volumes.front()->name = File;
+            halves.push_back(piece);
+        }
+        REQUIRE(halves.size() == 2);
+        if (!named)
+            for (size_t i = 0; i < 2; ++i) {
+                halves[i]->name = "thing " + std::to_string(i);
+                halves[i]->instances.front()->set_offset(halves[i]->instances.front()->get_offset() + Vec3d(0., 40. + 30. * double(i), 0.));
+                halves[i]->volumes.front()->source.mesh_offset = Vec3d::Zero(); // that says which half it is, too
+            }
+        if (copied) {
+            ModelObject *copy = project.model.add_object(*halves[0]);
+            copy->name        = "copy_A";
+            copy->instances.front()->set_offset(copy->instances.front()->get_offset() + Vec3d(0., 60., 0.));
+        }
+        if (!by_link)
+            REQUIRE(Recut::save_recipe(project.model, project.recipe).ok);
+        path = save(project.model, folder.file("p.3mf"));
+        add_link(path, File, folder.stl(File, part(60.), "old"));
+        if (by_link) {
+            UpdateOptions once;
+            once.backup_folder = folder.file("backups");
+            once.replacements  = { { folder.stl(File, part(62.), "once"), {} } };
+            REQUIRE(update(path, once)["status"] == "written");
+            REQUIRE(read_cut_record(Project(path)).files == std::set<std::string>{ "l_0" });
+        }
+        std::map<std::string, std::string> entries = contents(path);
+        std::string                       &config  = entries.at(ModelSettingsEntry);
+        const Project                      was(path);
+        for (const Object &o : was.objects()) {
+            const std::string uuid = o.parts.at(0).uuid;
+            if (o.name == "other") {
+                other = uuid;
+                continue;
+            }
+            if (o.name == "whole") {
+                of_whole = uuid;
+                continue;
+            }
+            if (keep_first && first.empty()) {
+                first = uuid;
+                continue;
+            }
+            const size_t at = config.find(uuid);
+            REQUIRE(at != std::string::npos);
+            config.replace(at, uuid.size(), "somebody-else-" + std::to_string(names.size()));
+            names.push_back(o.name);
+            meshes[o.parts.at(0).mesh.entry] = was.zip().read(o.parts.at(0).mesh.entry);
+        }
+        Json data = Json::parse(entries.at(LinkDataEntry));
+        data["links"][0]["bind"] = { { "guids", whole ? Json::array({ of_whole }) : Json::array() }, { "pieces", Json::array() } };
+        if (!kept) {
+            entries.erase(data["links"][0]["applied"]["src_entry"].get<std::string>());
+            data["links"][0]["applied"].erase("src_entry");
+        }
+        data["links"].push_back(Json{ { "id", "l_other" }, { "mesh_file", "other.stl" }, { "applied", { { "sig", "e:1" } } }, { "bind", { { "guids", known ? Json::array({ other }) : Json::array() }, { "pieces", Json::array() } } } });
+        entries[LinkDataEntry] = data.dump();
+        write_zip(path, entries);
+    }
+};
+
+} // namespace
+
+// What the plan of the re-cut code says about the halves: "ask" and "left" have the names of the parts.
+struct CorePlan
+{
+    std::multiset<std::string> ask, left;
+    bool                       ambiguous = false;
+    CorePlan(const std::string &path, const std::string &recorded, const indexed_triangle_set &now)
+    {
+        LoadedProject       loaded(path);
+        Recut::Recipe       recipe;
+        REQUIRE(Recut::load_recipe(loaded.model, recipe) != Recut::LoadStatus::Unreadable);
+        const Recut::RefreshPlan plan = Recut::plan_refresh(loaded.model, recipe, { { recorded, now } }, Recut::Options());
+        for (const Recut::ShapeOnly &part : plan.by_shape)
+            ask.insert(part.name);
+        for (const Recut::LeftPart &part : plan.left)
+            left.insert(part.name);
+        ambiguous = plan.has(Recut::Reason::PieceAmbiguous);
+        CHECK(plan.has(Recut::Reason::FoundByShape) == !ask.empty());
+    }
+};
+
+TEST_CASE("The tool does the same as the app with parts that only have the shape of pieces", "[onslicer][links][same-name][cuts][cli]")
+{
+    // The four corners: another part of the project is known or none is, and the halves are equal or not. Equal ones can be told apart by the
+    // names of their objects, or by nothing.
+    const Folder     folder;
+    const TempFolder scratch;
+    set_temporary_dir(scratch.path());
+    const bool       known = GENERATE(false, true), equal = GENERATE(false, true), named = GENERATE(true, false), by_link = equal || !named ? false : GENERATE(false, true);
+    const bool        kept = by_link ? true : GENERATE(true, false);
+    const std::string by   = named ? GENERATE(std::string("guid"), std::string("mesh"), std::string("cut")) : std::string("guid");
+    const LostPieces  made(folder, by_link, false, equal, known, named, false, false, kept);
+    INFO("the mesh file is kept " << kept << ", called by " << by);
+    INFO("another part is known " << known << ", equal halves " << equal << ", named as by the app " << named << ", the record has the id of the link " << by_link);
+    const indexed_triangle_set now = equal ? RT::box({ 0., 0., 0. }, { 64., 20., 12. }) : LostPieces::part(64.);
+    const CorePlan             core(made.path, by_link ? "l_0" : File, now);
+    const std::multiset<std::string> both(made.names.begin(), made.names.end());
+    // This is what is ruled. When the re-cut code changes, it shows here.
+    CHECK(core.ask == (known || (equal && !named) ? std::multiset<std::string>() : both));
+    CHECK(core.left == (known ? both : std::multiset<std::string>()));
+    CHECK(core.ambiguous == (!known && equal && !named));
+
+    const std::string hash = sha256(read_file(made.path)), stl = folder.stl(File, now);
+    for (const std::vector<std::string> &answer : std::vector<std::vector<std::string>>{ {}, { "--when-unsure", "apply" }, { "--when-unsure", "skip" } }) {
+        std::vector<std::string> args{ "update", made.path };
+        if (by == "mesh")
+            args.insert(args.end(), { "--mesh", stl });
+        else if (by == "cut")
+            args.insert(args.end(), { "--part", "cut:" + std::string(by_link ? "l_0" : "part.stl") + "=" + stl });
+        else
+            args.insert(args.end(), { "--part", "guid:somebody-else-0=" + stl, "--part", "guid:somebody-else-1=" + stl });
+        args.insert(args.end(), answer.begin(), answer.end());
+        const Run result = run(args, folder);
+        INFO((answer.empty() ? "no answer" : answer.back()) << " " << result.json.dump(1));
+        CHECK(sha256(read_file(made.path)) == hash);
+        std::multiset<std::string> ask, left;
+        for (const Json &finding : result.json["findings"])
+            if (finding["code"] == "cut-found-by-shape") {
+                (finding["level"] == "ask" ? ask : left).insert(finding["piece"].get<std::string>());
+                const std::string text = finding["piece"].get<std::string>() + " has the shape of a piece of " + File + ", but the project does not know it as one";
+                CHECK(finding["text"] == text + (finding["level"] == "ask" ? ", so it was not updated." : ". It stays as it is."));
+            }
+        CHECK(ask == (answer.empty() ? core.ask : std::multiset<std::string>()));
+        CHECK(left == core.left);
+        if (core.ambiguous) {
+            CHECK(result.code == 3);
+            CHECK(entry_about(result.json, "findings", "cut-piece-ambiguous"));
+        } else
+            CHECK(result.code == (known ? 1 : answer.empty() ? 4 : 6));
+    }
+}
+
+TEST_CASE("Another link is updated while parts that only have the shape of pieces are left", "[onslicer][links][same-name][cuts]")
+{
+    const Folder     folder;
+    const TempFolder scratch;
+    set_temporary_dir(scratch.path());
+    const bool       by_link = GENERATE(false, true), known = GENERATE(false, true), has_file = by_link ? true : GENERATE(true, false);
+    const LostPieces made(folder, by_link, false, false, known, true, false, false, has_file);
+    INFO("the record has the id of the link " << by_link << ", another part is known " << known);
+    REQUIRE(made.names.size() == 2);
+    const std::map<std::string, std::string> entries    = contents(made.path);
+    const Json                               first_link = Json::parse(entries.at(LinkDataEntry))["links"][0];
+    const std::string                        kept       = first_link["applied"].value("src_entry", "");
+
+    UpdateOptions options;
+    options.backup_folder = folder.file("backups");
+    options.replacements  = { { folder.stl(File, LostPieces::part(64.)), "guid:somebody-else-0" }, { folder.stl("other.stl", RT::box({ 0., 0., 0. }, { 15., 12., 44. })), "guid:" + made.other } };
+    if (!known) {
+        CHECK(update(made.path, options)["status"] == "needs-decision");
+        options.policy.apply("unsure", GENERATE("apply", "skip"));
+    }
+    const Json result = update(made.path, options);
+    INFO(result.dump(1));
+    REQUIRE(result["status"] == "written");
+    REQUIRE(result["skipped"].size() == 1);
+    CHECK(result["skipped"][0]["reason"] == "cut-found-by-shape");
+    CHECK(result["skipped"][0]["link"] == "l_0");
+    if (!known) {
+        const Json *skipped = entry_about(result, "findings", "cut-skipped");
+        REQUIRE(skipped);
+        CHECK((*skipped)["text"] == made.names[0] + ", " + made.names[1] + " have the shape of pieces of " + File + ", but the project does not know them as such, so nothing from this file was changed.");
+    }
+    const Project now(made.path);
+    for (const Object &o : now.objects())
+        if (o.name == "other")
+            CHECK(box_of(to_its(now.mesh(o.parts[0].mesh))).size().z() == Approx(44.));
+    for (const auto &[entry, text] : made.meshes)
+        CHECK(now.zip().read(entry) == text);
+    const Json links = Json::parse(now.zip().read(LinkDataEntry))["links"];
+    CHECK(links[0] == first_link);
+    if (has_file)
+        CHECK(now.zip().read(kept) == entries.at(kept));
+    CHECK(links[1]["applied"].contains("fp"));
+}
+
+TEST_CASE("No call writes parts of which only the shape says that they are pieces (item 44)", "[onslicer][links][same-name][cuts][cli]")
+{
+    const Folder     folder;
+    const TempFolder scratch;
+    set_temporary_dir(scratch.path());
+    const bool        by_link = GENERATE(false, true), known = GENERATE(false, true);
+    const std::string by = GENERATE("guid", "mesh", "cut");
+    const LostPieces  made(folder, by_link, false, false, known);
+    const std::string stl = folder.stl(File, LostPieces::part(64.)), hash = sha256(read_file(made.path));
+    std::vector<std::string> args{ "update", made.path };
+    if (by == "guid")
+        args.insert(args.end(), { "--part", "guid:somebody-else-0=" + stl, "--part", "guid:somebody-else-1=" + stl });
+    else if (by == "mesh")
+        args.insert(args.end(), { "--mesh", stl });
+    else
+        args.insert(args.end(), { "--part", "cut:" + std::string(by_link ? "l_0" : "part.stl") + "=" + stl });
+    const Run result = run(args, folder);
+    INFO("the record has the id of the link " << by_link << ", another part is known " << known << ", called by " << by << "\n" << result.json.dump(1));
+    CHECK(result.code == (known ? 1 : 4));
+    CHECK(entry_about(result.json, "findings", "cut-found-by-shape"));
+    CHECK(sha256(read_file(made.path)) == hash);
+}
+
+TEST_CASE("A half that lost its id is no part of the link after an update of the other half either (item 44)", "[onslicer][links][same-name][cuts]")
+{
+    // The other half keeps its id, or there is an uncut copy that the link knows. Two updates, one after the other.
+    enum class By { Known, All, Mesh };
+    const Folder     folder;
+    const TempFolder scratch;
+    set_temporary_dir(scratch.path());
+    const bool       whole = GENERATE(false, true), half = whole ? GENERATE(false, true) : true, named = GENERATE(true, false);
+    const By         by    = GENERATE(By::Known, By::All, By::Mesh);
+    const LostPieces made(folder, false, false, false, true, named, half, whole);
+    INFO("an uncut copy " << whole << ", one half is known " << half << ", named as by the app " << named << ", called by " << int(by));
+    REQUIRE(made.names.size() == (half ? 1 : 2));
+    const auto size_of = [&](const std::string &guid) { return sizes_of(made.path).at(guid).x(); };
+    const double before = size_of("somebody-else-0");
+    for (const double length : { 64., 67. }) {
+        INFO("length " << length);
+        const std::string stl = folder.stl(File, LostPieces::part(length), std::to_string(int(length)));
+        UpdateOptions     options;
+        options.backup_folder = folder.file("backups");
+        if (by == By::Mesh)
+            options.replacements = { { stl, {} } };
+        else {
+            if (half)
+                options.replacements.push_back({ stl, "guid:" + made.first });
+            if (whole)
+                options.replacements.push_back({ stl, "guid:" + made.of_whole });
+            if (by == By::All)
+                for (size_t i = 0; i < made.names.size(); ++i)
+                    options.replacements.push_back({ stl, "guid:somebody-else-" + std::to_string(i) });
+        }
+        const Json result = update(made.path, options);
+        INFO(result.dump(1));
+        REQUIRE(result["status"] == "written");
+        CHECK(size_of("somebody-else-0") == Approx(before));
+        if (whole)
+            CHECK(size_of(made.of_whole) == Approx(length));
+        if (half)
+            CHECK(size_of(made.first) + before == Approx(length)); // it is the half at the end that gets longer
+        const Json bind = Json::parse(Project(made.path).zip().read(LinkDataEntry))["links"][0]["bind"];
+        CHECK(bind.dump().find("somebody-else") == std::string::npos);
+        CHECK(bind["guids"] == (whole ? Json::array({ made.of_whole }) : Json::array()));
+        CHECK(bind["pieces"].size() == size_t(half));
+        if (half || by != By::Known) { // else the call has nothing to do with the cut
+            size_t count = 0;
+            for (const Json &finding : result["findings"])
+                if (finding["code"] == "cut-found-by-shape") {
+                    CHECK(finding["level"] == "warn");
+                    CHECK(std::count(made.names.begin(), made.names.end(), finding["piece"].get<std::string>()) == 1);
+                    ++count;
+                }
+            CHECK(count == made.names.size());
+        }
+    }
+}
+
+TEST_CASE("A part that only looks like a piece gets no new mesh with a whole part that has the same one (item 44)", "[onslicer][links][same-name][cuts][cli]")
+{
+    // The whole part "twin.stl" has exactly the shape of the first half of the cut, and both have one mesh in the project. The half lost its
+    // id, and perhaps its name. The whole part has a link, or it has none; and there is a part of another link.
+    const Folder     folder;
+    const TempFolder scratch;
+    set_temporary_dir(scratch.path());
+    const bool        linked = GENERATE(true, false), alone = GENERATE(true, false), renamed = GENERATE(false, true);
+    const std::string by     = linked ? GENERATE("guid", "mesh") : "guid";
+    const LostPieces  made(folder, false);
+    std::string       path = folder.file("twin.3mf"), half = made.names[0];
+    {
+        LoadedProject app(made.path);
+        for (size_t i = 0; i < app.model.objects.size(); ++i)
+            if (app.model.objects[i]->name == made.names[0]) {
+                ModelObject *whole = app.model.add_object(*app.model.objects[i]); // it has the same mesh, and not only an equal one
+                whole->name        = "twin";
+                whole->volumes.front()->name = whole->volumes.front()->source.input_file = "twin.stl";
+                whole->volumes.front()->set_part_guid("guid-of-twin");
+                whole->instances.front()->set_offset(whole->instances.front()->get_offset() + Vec3d(0., 90., 0.));
+                if (renamed) {
+                    app.model.objects[i]->name = app.model.objects[i]->volumes.front()->name = half = "thing";
+                    app.model.objects[i]->volumes.front()->source.input_file.clear();
+                }
+                break;
+            }
+        path = save(app.model, path);
+    }
+    size_t users = 0;
+    {
+        const Project now(path);
+        for (const Object &o : now.objects())
+            if (o.name == "twin")
+                users = now.users(o.parts.at(0).mesh);
+    }
+    REQUIRE(users == 2);
+    if (linked)
+        change_links(path, [](Json &links) { links.push_back(Json{ { "id", "l_twin" }, { "mesh_file", "twin.stl" }, { "applied", { { "sig", "e:1" } } }, { "bind", { { "guids", Json::array({ "guid-of-twin" }) }, { "pieces", Json::array() } } } }); });
+    const std::map<std::string, Vec3d> before = sizes_of(path);
+    indexed_triangle_set               old, now;
+    {
+        const Project project(path);
+        for (const Object &o : project.objects())
+            if (o.name == "twin")
+                old = now = to_its(project.mesh(o.parts.at(0).mesh));
+    }
+    its_merge(now, RT::box({ 0., 0., 20. }, { 5., 5., 25. })); // most of it is where it was
+    const std::string        hash = sha256(read_file(path)), stl = folder.stl("twin.stl", now);
+    std::vector<std::string> args{ "update", path, "--when-moved", "stay", "--old-part", "guid:guid-of-twin=" + folder.stl("twin.stl", old, "old"),
+                                   "--old-part", "guid:somebody-else-0=" + folder.stl("twin.stl", old, "old") }; // one mesh is looked at once, by the first part that has it
+    if (by == "mesh")
+        args.insert(args.end(), { "--mesh", stl });
+    else
+        args.insert(args.end(), { "--part", "guid:guid-of-twin=" + stl });
+    if (!alone)
+        args.insert(args.end(), { "--part", "guid:" + made.other + "=" + folder.stl("other.stl", RT::box({ 0., 0., 0. }, { 15., 12., 44. })) });
+    const Run result = run(args, folder);
+    INFO("the whole part has a link " << linked << ", the half is renamed " << renamed << ", called by " << by << "\n" << result.json.dump(1));
+    const std::map<std::string, Vec3d> after = sizes_of(path);
+    CHECK((after.at("somebody-else-0") - before.at("somebody-else-0")).norm() < 1e-6);
+    CHECK((after.at("guid-of-twin") - before.at("guid-of-twin")).norm() < 1e-6);
+    CHECK(after.at(made.other).z() == Approx(alone ? 40. : 44.));
+    CHECK(result.code == 6);
+    CHECK(result.json["status"] == (alone ? "unchanged" : "written"));
+    const Json *shared = entry_about(result.json, "findings", "shared-mesh");
+    REQUIRE(shared);
+    CHECK((*shared)["level"] == "warn");
+    CHECK((*shared)["text"] == "twin shares its mesh with " + half + ", and " + half + " has the shape of a piece of " + File + ", but the project does not know it as one, so the mesh was not replaced.");
+    REQUIRE(result.json["skipped"].size() == 1);
+    CHECK(result.json["skipped"][0]["reason"] == "shared-mesh");
+    CHECK(result.json["skipped"][0]["link"] == (linked ? Json("l_twin") : Json()));
+    CHECK(result.json["skipped"][0]["mesh_file"] == "twin.stl");
+    if (alone)
+        CHECK(sha256(read_file(path)) == hash);
+}
+
+TEST_CASE("A link is left with all of its parts, also when a part without a link comes first", "[onslicer][links][same-name][cuts]")
+{
+    // Three parts have one mesh: a half that lost its id, a part without a link, and one of a link that has a second part with another
+    // mesh. The call is about the last three, in both orders of the objects.
+    const Folder     folder;
+    const TempFolder scratch;
+    set_temporary_dir(scratch.path());
+    const bool       linked_first = GENERATE(false, true);
+    const LostPieces made(folder, false);
+    std::string      path = folder.file("three.3mf");
+    {
+        LoadedProject app(made.path);
+        size_t        half = 0;
+        while (app.model.objects.at(half)->name != made.names[0])
+            ++half;
+        const auto add = [&](const std::string &name, double y) {
+            ModelObject *whole = app.model.add_object(*app.model.objects[half]);
+            whole->name        = name;
+            whole->volumes.front()->name = whole->volumes.front()->source.input_file = name + ".stl";
+            whole->volumes.front()->set_part_guid("guid-of-" + name);
+            whole->instances.front()->set_offset(whole->instances.front()->get_offset() + Vec3d(0., y, 0.));
+            return whole;
+        };
+        if (linked_first)
+            add("twin", 90.);
+        add("plain", 120.);
+        if (!linked_first)
+            add("twin", 90.);
+        add("second", 150.)->volumes.front()->set_mesh(TriangleMesh(RT::box({ 0., 0., 0. }, { 30., 20., 12. })));
+        path = save(app.model, path);
+    }
+    REQUIRE(sizes_of(path).count("guid-of-second"));
+    change_links(path, [](Json &links) {
+        links.push_back(Json{ { "id", "l_twin" }, { "mesh_file", "twin.stl" }, { "applied", { { "sig", "e:1" } } }, { "bind", { { "guids", { "guid-of-twin", "guid-of-second" } }, { "pieces", Json::array() } } } });
+    });
+    const std::string hash = sha256(read_file(path)), stl = folder.stl("twin.stl", RT::box({ 0., 0., 0. }, { 33., 20., 12. }));
+    UpdateOptions     options;
+    options.backup_folder = folder.file("backups");
+    options.policy.apply("old_center", "stored");
+    for (const char *name : { "twin", "plain", "second" })
+        options.replacements.push_back({ stl, std::string("guid:guid-of-") + name });
+    const Json result = update(path, options);
+    INFO("the linked part is first " << linked_first << "\n" << result.dump(1));
+    CHECK(result["status"] == "unchanged");
+    CHECK(sha256(read_file(path)) == hash);
+    std::multiset<std::string> skipped;
+    for (const Json &entry : result["skipped"]) {
+        CHECK(entry["reason"] == "shared-mesh");
+        skipped.insert(entry["link"].is_null() ? "none" : entry["link"].get<std::string>());
+    }
+    CHECK(skipped == std::multiset<std::string>{ "l_twin", "none" });
+}
+
+TEST_CASE("A cut is left when a part that is no known piece has the mesh of one, and other links are updated", "[onslicer][links][same-name][cuts][cli]")
+{
+    // A copy of the known half has the same mesh in the project, as the app saves it. It lost its id, or somebody has said that it is none
+    // of the link.
+    const Folder     folder;
+    const TempFolder scratch;
+    set_temporary_dir(scratch.path());
+    const bool       answered = GENERATE(false, true), alone = GENERATE(true, false), linked = GENERATE(true, false);
+    const LostPieces made(folder, false, false, false, true, true, true);
+    std::string      path = folder.file("copy.3mf"), piece;
+    {
+        LoadedProject app(made.path);
+        for (size_t i = 0; i < app.model.objects.size(); ++i)
+            if (app.model.objects[i]->volumes.front()->part_guid() == made.first) {
+                piece             = app.model.objects[i]->name;
+                ModelObject *copy = app.model.add_object(*app.model.objects[i]);
+                copy->name        = "copy";
+                copy->volumes.front()->set_part_guid("guid-of-copy");
+                copy->instances.front()->set_offset(copy->instances.front()->get_offset() + Vec3d(0., 90., 0.));
+                break;
+            }
+        path = save(app.model, path);
+    }
+    change_links(path, [&](Json &links) {
+        if (answered)
+            links[0]["bind"]["not_this"] = Json::array({ "guid-of-copy" });
+        if (!linked)
+            links.erase(0);
+    });
+    if (answered && !linked)
+        return; // there is no link that it is none of
+    const std::map<std::string, Vec3d> before = sizes_of(path);
+    const std::string                  hash   = sha256(read_file(path));
+    std::vector<std::string>           args{ "update", path, "--part", "guid:" + made.first + "=" + folder.stl(File, LostPieces::part(64.)) };
+    if (!alone)
+        args.insert(args.end(), { "--part", "guid:" + made.other + "=" + folder.stl("other.stl", RT::box({ 0., 0., 0. }, { 15., 12., 44. })) });
+    const Run result = run(args, folder);
+    INFO("answered " << answered << ", alone " << alone << ", linked " << linked << "\n" << result.json.dump(1));
+    CHECK(result.code == 6);
+    CHECK(result.json["status"] == (alone ? "unchanged" : "written"));
+    const std::map<std::string, Vec3d> after = sizes_of(path);
+    for (const std::string &guid : { made.first, std::string("guid-of-copy"), std::string("somebody-else-0") })
+        CHECK((after.at(guid) - before.at(guid)).norm() < 1e-6);
+    CHECK(after.at(made.other).z() == Approx(alone ? 40. : 44.));
+    const Json *shared = entry_about(result.json, "findings", "shared-mesh");
+    REQUIRE(shared);
+    CHECK((*shared)["level"] == "warn");
+    CHECK((*shared)["text"] == piece + " shares its mesh with copy, and " +
+                                   (answered ? "it was answered before that copy is not the part from " + File : "copy has the shape of a piece of " + File + ", but the project does not know it as one") +
+                                   ", so the mesh was not replaced.");
+    REQUIRE(result.json["skipped"].size() == 1);
+    CHECK(result.json["skipped"][0]["reason"] == "shared-mesh");
+    CHECK(result.json["skipped"][0]["link"] == (linked ? Json("l_0") : Json()));
+    if (alone)
+        CHECK(sha256(read_file(path)) == hash);
+}
+
+TEST_CASE("Each copy of a piece that only its shape tells is named", "[onslicer][links][same-name][cuts]")
+{
+    const Folder     folder;
+    const TempFolder scratch;
+    set_temporary_dir(scratch.path());
+    const LostPieces made(folder, false, true); // another part is known
+    REQUIRE(made.names.size() == 3);
+    UpdateOptions options;
+    options.replacements = { { folder.stl(File, LostPieces::part(64.)), "guid:somebody-else-0" } };
+    std::multiset<std::string> named;
+    try {
+        update(made.path, options);
+        CHECK(false);
+    } catch (const NoPartError &e) {
+        for (const Json &finding : e.findings)
+            if (finding["code"] == "cut-found-by-shape")
+                named.insert(finding["piece"].get<std::string>());
+    }
+    CHECK(named == std::multiset<std::string>(made.names.begin(), made.names.end()));
+}
+
 TEST_CASE("A call for a whole cut leaves pieces that are none of the link, and says so", "[onslicer][links][same-name][cuts]")
 {
     const Folder     folder;
