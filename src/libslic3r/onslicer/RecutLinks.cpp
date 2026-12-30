@@ -692,6 +692,8 @@ struct Found
 // Apart from a shift, and from what the matrix of the volume does.
 static bool is_same_mesh(const ModelVolume &v, const indexed_triangle_set &mesh)
 {
+    if (v.mesh().its.indices.size() != mesh.indices.size()) // else it could have to take them apart
+        return false;
     const std::optional<Located> at = locate_in_file(v.mesh().its, mesh, Vec3d::Zero());
     return at && at->whole_file;
 }

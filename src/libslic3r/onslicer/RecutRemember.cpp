@@ -130,12 +130,11 @@ Fingerprint Shapes::fingerprint(const ModelVolume &v)
 }
 static bool is_whole_file(const indexed_triangle_set &mesh, const indexed_triangle_set &file)
 {
-    try {
-        const std::optional<Located> at = locate_in_file(mesh, file, Vec3d::Zero());
-        return at && at->whole_file;
-    } catch (const TooMuchWork &) {
-        return false; // they cannot be compared, so nobody may take one for the other
-    }
+    // Only for some bodies of a file it would take them apart, and that can be too much work.
+    if (mesh.indices.size() != file.indices.size())
+        return false;
+    const std::optional<Located> at = locate_in_file(mesh, file, Vec3d::Zero());
+    return at && at->whole_file;
 }
 bool Shapes::same(const ModelVolume &a, const ModelVolume &b)
 {
