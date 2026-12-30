@@ -2310,6 +2310,7 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
     for (LinkPlan *next : order) {
         LinkPlan &  plan = *next;
         LinkResult &r    = plan.result;
+        std::set<const ModelVolume *> swapped;
         if (r.status == LinkStatus::Updated && !is_without_room(plan, size)) {
             if (plan.has_refresh && state_of(recipe.journal) != plan.refresh.journal) { // another link of this call was updated
                 const auto not_of   = plan.refresh.not_of;
@@ -2351,8 +2352,10 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
                 ok = done.ok;
             }
             if (ok) {
-                for (ReadySwap &swap : swaps)
+                for (ReadySwap &swap : swaps) {
                     swap_mesh(swap);
+                    swapped.insert(swap.volume);
+                }
                 changed.merge(objects);
             } else {
                 LinkResult failed;
@@ -2378,6 +2381,13 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
                         recipe.journal.solids[solid].file = plan.update.link;
                     // One that has the new shape already looks like a bound one now.
                     volumes.erase(std::remove_if(volumes.begin(), volumes.end(), [&](const LinkedVolume &v) { return plan.others.count(model.objects[v.object]->volumes[v.volume]->id()) > 0; }), volumes.end());
+                    // One that only the old mesh told was changed with them, and has another mesh by now.
+                    for (const LinkedVolume &v : volumes)
+                        swapped.erase(model.objects[v.object]->volumes[v.volume]);
+                    for (size_t o = 0; o < model.objects.size() && !swapped.empty(); ++o)
+                        for (size_t i = 0; i < model.objects[o]->volumes.size(); ++i)
+                            if (swapped.count(model.objects[o]->volumes[i]) != 0)
+                                volumes.push_back({ o, i, false });
                     const bool                      fresh   = !plan.update.entry.empty();
                     const json                      before  = entry;
                     if (fresh) {

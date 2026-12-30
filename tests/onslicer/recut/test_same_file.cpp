@@ -1194,7 +1194,7 @@ TEST_CASE("Whose the parts of a link are is told as an update decides it", "[rec
 {
     // All ways in which a link can know its part "1", beside another a.stl.
     const std::string mine = GENERATE(as<std::string> {}, "whole", "cut", "gone"), another = GENERATE(as<std::string> {}, "none", "whole", "cut", "cut, no id", "cut, no id, a.stl~2");
-    const std::string lists = GENERATE(as<std::string> {}, "its id", "nothing", "a no");
+    const std::string lists = GENERATE(as<std::string> {}, "its id", "nothing", "a no", "only pieces of the other one");
     const bool        keeps = GENERATE(true, false);
     INFO("the part: " << mine << ", another one: " << another << ", the link lists " << lists << " and keeps a mesh: " << keeps);
     Kept p(block(40.), block(42.));
@@ -1217,6 +1217,9 @@ TEST_CASE("Whose the parts of a link are is told as an update decides it", "[rec
         bind["guids"] = json::array();
     if (lists == "a no" && !p.guids('X').empty())
         bind["not_this"] = p.guids('X');
+    if (lists == "only pieces of the other one")
+        for (const std::string &guid : p.guids('X'))
+            bind["pieces"].push_back({ { "guid", guid }, { "journal_op", 0 }, { "output", 0 } });
     if (!keeps)
         data["links"][0]["applied"]["src_entry"] = nullptr;
     p.links = data.dump();
@@ -1274,7 +1277,16 @@ TEST_CASE("Whose the parts of a link are is told as an update decides it", "[rec
     for (const auto &[guid, volume] : p.volumes())
         if (std::abs(volume - was.at(guid)) > 0.5)
             different.insert(guid);
-    for (const std::string &guid : different)
+    // The link lists all that it changed, so the next update knows them.
+    const json            after = json::parse(p.links)["links"][0]["bind"];
+    std::set<std::string> listed;
+    for (const json &guid : after["guids"])
+        listed.insert(guid.get<std::string>());
+    for (const json &piece : after["pieces"])
+        listed.insert(piece["guid"].get<std::string>());
+    for (const std::string &guid : different) {
         CHECK(own_guids.count(guid) == 1);
+        CHECK(listed.count(guid) == 1);
+    }
     CHECK_FALSE(different.empty());
 }
