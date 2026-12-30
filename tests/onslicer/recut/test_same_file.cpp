@@ -860,3 +860,25 @@ TEST_CASE("Each recorded part goes to one file of a reload, whatever the user an
     CHECK(files[0].unsure.empty());
     CHECK(files[1].unsure.empty());
 }
+
+TEST_CASE("The refusal of a file with very many triangles at one edge says nothing about cuts to a part without one", "[recut][links][work][untrusted][uncut]")
+{
+    indexed_triangle_set fan;
+    fan.vertices = { Vec3f(0.f, 0.f, 0.f), Vec3f(0.f, 0.f, 10.f) };
+    for (int i = 0; i < 8000; ++i) {
+        fan.vertices.emplace_back(Vec3d(20. * std::cos(2. * PI * i / 8000.), 20. * std::sin(2. * PI * i / 8000.), 5.).cast<float>());
+        fan.indices.emplace_back(i % 2, 1 - i % 2, i + 2);
+    }
+    Kept p(block(40.), block(45., 18.));
+    REQUIRE(p.update(block(41.)).status == LinkStatus::Updated);
+    // The mesh that the project keeps for the link is such a file.
+    const std::string entry = json::parse(p.links)["links"][0]["applied"].value("src_entry", "");
+    REQUIRE(entry.find("Auxiliaries/") == 0);
+    REQUIRE(CR::write_solid((fs::path(p.aux) / entry.substr(12)).string(), fan));
+    const auto           was = p.volumes();
+    const CR::LinkResult r   = p.update(block(42.));
+    INFO("status " << int(r.status) << " " << r.code << " " << r.message);
+    CHECK(r.status == LinkStatus::Refused);
+    CHECK(r.message == "a.stl has too many triangles at one edge to be taken apart.");
+    CHECK(p.changed(was) == "1:0/1 X:0/1");
+}

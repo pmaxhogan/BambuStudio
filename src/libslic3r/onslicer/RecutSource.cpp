@@ -66,7 +66,7 @@ std::vector<indexed_triangle_set> split_shells(const indexed_triangle_set &its, 
         for (; end < edges.size() && edges[end].a == edges[begin].a && edges[end].b == edges[begin].b; ++end)
             forward += edges[end].forward;
         if (end - begin > 2 && (pairs_in_all += forward * (double(end - begin) - forward)) > MaxEdgePairs)
-            throw TooMuchWork();
+            throw TooManyAtOneEdge();
     }
 
     FaceSets sets(faces), groups(touching ? faces : 0); // the shells, and those that share edges

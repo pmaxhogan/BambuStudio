@@ -2026,6 +2026,7 @@ std::vector<LinkPlan> plan_links(const Model &model, const Recipe &given, const 
             plan.result.message = "The new file cannot be read: " + update.file;
         else {
             plan.mesh = std::move(*mesh);
+            bool edge = false; // it cannot be taken apart
             plan.options.max_work = std::min(options.max_work, options.max_work_of_call - all.done);
             plan.options.max_kept = std::min(options.max_kept, options.max_kept_of_call - all.kept);
             try {
@@ -2039,6 +2040,10 @@ std::vector<LinkPlan> plan_links(const Model &model, const Recipe &given, const 
                 plan.swaps.clear();
                 plan.has_refresh = false;
                 doubt            = {};
+                // Also when the work of the links before left less for this one: the file is too large for any call.
+                edge = dynamic_cast<const TooManyAtOneEdge *>(&e) != nullptr;
+                if (edge)
+                    plan.result.message = text_at(*entry_of(*data, update.link), "mesh_file") + " has too many triangles at one edge to be taken apart.";
             }
             // One that is refused for its size does not take the room of those after it: it would do so again in the next call.
             if (plan.result.code != to_string(Reason::TooLarge)) {
@@ -2046,7 +2051,7 @@ std::vector<LinkPlan> plan_links(const Model &model, const Recipe &given, const 
                 all.kept += plan.refresh.work.kept;
             }
             // It is not this part that is too large when it would have been taken alone.
-            if (plan.result.code == to_string(Reason::TooLarge) && (plan.options.max_work < options.max_work || plan.options.max_kept < options.max_kept))
+            if (plan.result.code == to_string(Reason::TooLarge) && !edge && (plan.options.max_work < options.max_work || plan.options.max_kept < options.max_kept))
                 plan.result.message = TooManyAtOnce;
             // Before anybody is asked a question about it. The app asks about these two that were left, too.
             const LinkResult &r = plan.result;

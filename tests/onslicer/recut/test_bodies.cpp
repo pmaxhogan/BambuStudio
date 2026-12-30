@@ -230,7 +230,7 @@ TEST_CASE("Very many triangles at one edge are refused before their pairs take m
     Memory::stop();
     INFO("the largest request was " << largest / 1000000. << " MB");
     CHECK(refused);
-    CHECK(why == CR::describe(CR::Finding { CR::Reason::TooLarge }, {}));
+    CHECK(why == "The file has too many triangles at one edge to be taken apart.");
     CHECK(largest < 10000000);
 }
 

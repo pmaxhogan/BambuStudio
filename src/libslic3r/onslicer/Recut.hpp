@@ -433,9 +433,15 @@ std::optional<Inferred> infer_view(const indexed_triangle_set &piece, const inde
 RecordResult            adopt_piece(Recipe &recipe, ModelVolume &volume, const Inferred &inferred, const std::string &file);
 
 // Thrown when something takes more than a limit allows, before it takes it. Its text is that of Reason::TooLarge.
-struct TooMuchWork : std::runtime_error { TooMuchWork(); };
+struct TooMuchWork : std::runtime_error
+{
+    TooMuchWork();
+    TooMuchWork(const char *text) : std::runtime_error(text) {}
+};
+// The same for a mesh that cannot be taken apart, see MaxEdgePairs. It says nothing about the cuts of a part, which may have none.
+struct TooManyAtOneEdge : TooMuchWork { TooManyAtOneEdge() : TooMuchWork("The file has too many triangles at one edge to be taken apart.") {} };
 // Where bodies share an edge, each pair of a forward and a backward triangle at it is looked at. More than this in one mesh are
-// refused with TooMuchWork, by all that takes a mesh apart. A mesh of 1,000,000 triangles of which each edge has four has 3 million.
+// refused with TooManyAtOneEdge, by all that takes a mesh apart. A mesh of 1,000,000 triangles of which each edge has four has 3 million.
 constexpr double MaxEdgePairs = 10e6;
 
 // The bodies of a file, in the order of their first triangles. Points at the same place count as one. Each triangle is in
