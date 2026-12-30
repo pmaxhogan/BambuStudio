@@ -136,11 +136,14 @@ void notify(Plater &plater, const std::string &text, bool warning = false)
 wxString shape_is_kept() { return _L("The project file keeps the original shape of the whole part, so that it can be cut or split again."); }
 
 // wxNO_DEFAULT alone takes the focus from "Yes" and gives it to no button. Return takes the one that has it.
-bool is_yes(MessageDialog &dialog)
+// Nothing when the dialog was closed without an answer.
+std::optional<bool> yes_or_no(MessageDialog &dialog)
 {
     dialog.SetButtonLabel(wxID_NO, _L("No"), true);
-    return window_loop([&] { return dialog.ShowModal(); }) == wxID_YES;
+    const int button = window_loop([&] { return dialog.ShowModal(); });
+    return button == wxID_YES || button == wxID_NO ? std::optional<bool>(button == wxID_YES) : std::nullopt;
 }
+bool is_yes(MessageDialog &dialog) { return yes_or_no(dialog).value_or(false); }
 
 bool ask(Plater &plater, const wxString &intro, const std::string &text, const wxString &question)
 {
@@ -774,7 +777,10 @@ static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::
             break;
         const Recut::ReloadFile &source = *at;
         MessageDialog dialog(&plater, from_u8(Recut::same_file_question(model, recipe.journal, source)), _L("Reload parts"), wxYES_NO | wxNO_DEFAULT | wxICON_QUESTION);
-        if (is_yes(dialog)) {
+        const std::optional<bool> yes = yes_or_no(dialog);
+        if (!yes)
+            return true;
+        if (*yes) {
             same_file.emplace_back(source.solids.begin(), source.solids.end());
             same_file.back().insert(source.unsure.begin(), source.unsure.end());
         } else {
@@ -876,7 +882,7 @@ static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::
             const std::string text = (question.text.empty() ? "" : question.text + "\n") + question.question + "\n\n" + _u8L("No:") + " " + _u8L(plan.by_shape.size() == 1 ? "It stays as it is." : "They stay as they are.");
             MessageDialog     dialog(&plater, from_u8(text), _L("Reload parts"), wxYES_NO | wxNO_DEFAULT | wxICON_QUESTION);
             if (!is_yes(dialog)) {
-                notify(plater, Recut::shape_left(plan, recipe, false));
+                notify(plater, Recut::shape_left(plan, recipe, false) + " " + _u8L("No part was reloaded."));
                 return true;
             }
             Recut::confirm_shapes(model, recipe.journal, plan);
@@ -1093,6 +1099,12 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
         }
         return results;
     };
+    const auto canceled = [&] {
+        all_failed("The update was canceled. No part was changed.");
+        for (LinkResult &r : results)
+            r.status = LinkStatus::Declined;
+        return results;
+    };
     bool begun = false; // there is something to undo
     try {
         close_tools(plater);
@@ -1149,14 +1161,16 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
                 const Recut::NameOnly parts = open->by_name;
                 wait.reset();
                 MessageDialog dialog(&plater, from_u8(Recut::name_question(parts) + "\n\n" + _u8L("No:") + " " + Recut::name_no(parts)), _L("Update linked parts"), wxYES_NO | wxNO_DEFAULT | wxICON_QUESTION);
-                const bool yes = is_yes(dialog);
+                const std::optional<bool> yes = yes_or_no(dialog);
                 wait.emplace();
-                if (!Recut::answer_name(model, links, link, parts, yes)) {
+                if (!yes) // nothing is stored yet, and what is changed here are copies
+                    return canceled();
+                if (!Recut::answer_name(model, links, link, parts, *yes)) {
                     left.insert(link);
                     notify(plater, _u8L("Your answer was not stored. You will be asked again."), true);
                     continue;
                 }
-                if (!yes)
+                if (!*yes)
                     not_linked.emplace(link, Recut::name_left(parts));
                 answered = true;
                 plans    = plan();
@@ -1170,9 +1184,11 @@ std::vector<LinkResult> update_links(Plater &plater, const std::vector<LinkUpdat
                 });
                 wait.reset();
                 MessageDialog dialog(&plater, from_u8(Recut::shape_question(look, recipe) + "\n\n" + _u8L("No:") + " " + Recut::shape_no(look, recipe, others)), _L("Update linked parts"), wxYES_NO | wxNO_DEFAULT | wxICON_QUESTION);
-                const bool yes = is_yes(dialog);
+                const std::optional<bool> yes = yes_or_no(dialog);
                 wait.emplace();
-                if (yes)
+                if (!yes) // nothing is stored yet, and what is changed here are copies
+                    return canceled();
+                if (*yes)
                     Recut::confirm_shapes(model, recipe.journal, look);
                 else if (bool full = false; Recut::leave_by_shape(model, recipe.journal, links, link, look, model.get_auxiliary_file_temp_path(), &full))
                     refused.emplace(link, look);
