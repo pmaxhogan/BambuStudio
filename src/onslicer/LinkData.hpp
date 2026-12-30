@@ -60,7 +60,8 @@ public:
     bool        is_left_out(const Part &part) const;
     void        assign(const Part &part, int link);
     void        add_guid(int link, const std::string &guid); // of its part
-    bool        has_known_a_part(int link) const; // also one that is gone
+    void        add_piece(int link, const Json &piece);
+    bool        lists_a_part(int link) const; // also one that is gone
     int         find_file(const std::string &mesh_file) const;
     int         find_key(const std::string &id_or_mesh_file) const; // as in the record of a cut
     int         count() const { return m_managed && m_data.contains("links") ? int(m_data.at("links").size()) : 0; }

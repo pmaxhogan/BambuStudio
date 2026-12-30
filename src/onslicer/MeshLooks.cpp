@@ -161,55 +161,9 @@ Work &MeshLooks::count_change(const indexed_triangle_set &its, const SourceMesh 
     return m_work;
 }
 
-bool MeshLooks::is_same_shape(const SourceMesh &a, const SourceMesh &b)
-{
-    const auto known = m_same_shape.find({ &a, &b });
-    if (known != m_same_shape.end())
-        return known->second;
-    m_work.text = TooMuch;
-    const Look &of_a = look_of(a), &of_b = look_of(b);
-    bool        out  = can_be_same(of_a, of_b);
-    if (out) {
-        ++m_comparisons;
-        out = same_mesh(a.its, b.its, of_b.center - of_a.center, m_tolerance, &m_work);
-    }
-    m_same_shape.emplace(std::pair(&a, &b), out);
-    return out;
-}
-
-bool MeshLooks::is_like_one_of(int link, const MeshKey &mesh, const std::set<MeshKey> &others)
-{
-    if (others.count(mesh))
-        return true;
-    const auto known = m_like_others.find({ link, mesh });
-    if (known != m_like_others.end())
-        return known->second;
-    m_work.text = TooMuch;
-    // To find a look by the name of its entry takes longer than to compare two of them.
-    const Look                &look = look_of(mesh);
-    std::vector<const Look *> &looks = m_looks_of_others[link];
-    looks.resize(others.size());
-    bool   out = false;
-    size_t at  = 0;
-    for (const MeshKey &other : others) {
-        const Look *&other_look = looks[at++];
-        if (!other_look)
-            other_look = &look_of(other);
-        m_work.add(1);
-        if (!can_be_same(look, *other_look))
-            continue;
-        ++m_comparisons;
-        const indexed_triangle_set &a = read(mesh), &b = read(other);
-        if ((out = same_mesh(a, b, other_look->center - look.center, m_tolerance, &m_work)))
-            break;
-    }
-    m_like_others.emplace(std::pair(link, mesh), out);
-    return out;
-}
-
 MeshLooks::Counts MeshLooks::counts() const
 {
-    return { m_reads, m_comparisons, m_in_file.size() + m_bodies.size() + m_same_shape.size() + m_like_others.size(), m_work.done, m_work.limit, m_project.mesh_reads() };
+    return { m_reads, m_comparisons, m_in_file.size() + m_bodies.size(), m_work.done, m_work.limit, m_project.mesh_reads() };
 }
 
 } // namespace Onslicer

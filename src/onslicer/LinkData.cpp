@@ -193,13 +193,6 @@ void LinkData::add_guid(int link, const std::string &guid)
         list.push_back(guid);
 }
 
-bool LinkData::has_known_a_part(int link) const
-{
-    const Json &bind = child(m_data.at("links").at(size_t(link)), "bind");
-    const auto  any  = [&bind](const char *key) { return child(bind, key).is_array() && !child(bind, key).empty(); };
-    return any("guids") || any("pieces");
-}
-
 void LinkData::set_left(int link, const Json &pieces)
 {
     Json &bind = object_at(this->link(link), "bind");
@@ -352,6 +345,19 @@ void LinkData::bind(int link, const std::vector<PartRef> &parts)
         bind["pieces"] = Json::array();
 }
 
+bool LinkData::lists_a_part(int link) const
+{
+    const Json &bind = child(m_data.at("links").at(size_t(link)), "bind");
+    const auto  any  = [&bind](const char *key) { return child(bind, key).is_array() && !child(bind, key).empty(); };
+    return any("guids") || any("pieces");
+}
+void LinkData::add_piece(int link, const Json &piece)
+{
+    Json &list = object_at(this->link(link), "bind")["pieces"];
+    if (!list.is_array())
+        list = Json::array();
+    list.push_back(piece);
+}
 void LinkData::bind_pieces(int link, const Json &pieces) { object_at(this->link(link), "bind")["pieces"] = pieces; }
 
 } // namespace Onslicer

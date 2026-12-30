@@ -673,24 +673,6 @@ TEST_CASE("The search for a part among the bodies of a file has a limit", "[onsl
     CHECK_THROWS_WITH(few.bodies_in(parts[0].mesh, to_its(project.mesh(parts[0].mesh)), file), Catch::Equals("the meshes of this project are too many, too large or too dense to compare"));
 }
 
-namespace {
-
-// All of the triangles share one edge, and every second one is wound the other way.
-indexed_triangle_set fan(int faces)
-{
-    indexed_triangle_set out;
-    out.vertices = { Vec3f(0, 0, 0), Vec3f(0, 0, 10) };
-    for (int i = 0; i < faces; ++i) {
-        const double at = 2. * PI * i / faces;
-        out.vertices.emplace_back(float(20. * std::cos(at)), float(20. * std::sin(at)), 5.f);
-        out.indices.emplace_back(i % 2, 1 - i % 2, i + 2);
-    }
-    return out;
-}
-constexpr int TooMany = 8000; // 16 million pairs
-
-} // namespace
-
 TEST_CASE("Many triangles on one edge count for each two of them", "[onslicer][split]")
 {
     const auto work = [](int faces, size_t limit) {
@@ -787,6 +769,15 @@ TEST_CASE("A mesh file with very many triangles on one edge is refused wherever 
     CHECK((*why)["text"] == words);
     CHECK((*why)["file"] == File);
     CHECK(sha256(read_file(project)) == hash);
+
+    // To name the parts does not get past it.
+    options.replacements = by_guid(project, options.replacements.front().mesh_file).replacements;
+    options.policy.apply("unsure", "apply");
+    const Json named = update(project, options);
+    INFO(named.dump(1));
+    CHECK(named["status"] == "refused");
+    CHECK(finding_at(named, "cut-too-large", "refuse"));
+    CHECK(sha256(read_file(project)) == hash);
 }
 
 TEST_CASE("An update that the record of the cuts has no room for is refused, and says why", "[onslicer][split][cuts]")
@@ -871,6 +862,15 @@ TEST_CASE("An update that the record of the cuts has no room for is refused, and
     const Json *why = finding_at(result, "cut-record-full", "refuse");
     REQUIRE(why);
     CHECK((*why)["text"] == "The record of cuts and splits in this project is full.");
+    CHECK(sha256(read_file(project)) == hash);
+
+    // To name the parts does not get past it.
+    options.replacements = by_guid(project, options.replacements.front().mesh_file).replacements;
+    options.policy.apply("unsure", "apply");
+    const Json again = update(project, options);
+    INFO(again.dump(1).substr(0, 4000));
+    CHECK(again["status"] == "refused");
+    CHECK(finding_at(again, "cut-record-full", "refuse"));
     CHECK(sha256(read_file(project)) == hash);
 }
 
@@ -1971,11 +1971,16 @@ TEST_CASE("The link of a piece that stays as it is keeps its version when anothe
     int op          = -1;
     project.cut(object, call, op);
     REQUIRE(project.model.objects.size() == 2);
+    Json known = Json::array(); // the link lists the parts with the name of its file
+    for (const ModelObject *o : project.model.objects)
+        if (o->volumes.front()->name.rfind("a.stl", 0) == 0)
+            known.push_back(o->volumes.front()->ensure_part_guid());
 
     const auto data = [&](const std::string &version) {
         Json out{ { "schema", "onslicer.link/1" }, { "project_id", "p_1" }, { "links", Json::array() } };
         for (const char *id : { "a", "b" })
             out["links"].push_back(Json{ { "id", std::string("l_") + id }, { "mesh_file", std::string(id) + ".stl" }, { "applied", { { "sig", version } } } });
+        out["links"][0]["bind"] = Json{ { "guids", known }, { "pieces", Json::array() } };
         return out;
     };
     const std::string kept = linked ? "Auxiliaries/Onshape/src/l_a.stl" : "Auxiliaries/Onshape/src/a.stl", old_a = read_file(folder.stl("a.stl", all_of({ hook(0.), hook(40.) }), "old"));
@@ -2070,11 +2075,16 @@ TEST_CASE("A piece that stays does not hold back the link of parts that have the
     int op               = -1;
     project.cut(whole, call, op);
     REQUIRE(project.model.objects.size() == 4);
+    Json known = Json::array(); // the link lists the parts with the name of its file
+    for (const ModelObject *o : project.model.objects)
+        if (o->volumes.front()->name.rfind("a.stl", 0) == 0)
+            known.push_back(o->volumes.front()->ensure_part_guid());
 
-    const auto data = [](const std::string &version) {
+    const auto data = [&known](const std::string &version) {
         Json out{ { "schema", "onslicer.link/1" }, { "project_id", "p_1" }, { "links", Json::array() } };
         for (const char *id : { "a", "b" })
             out["links"].push_back(Json{ { "id", std::string("l_") + id }, { "mesh_file", std::string(id) + ".stl" }, { "applied", { { "sig", version } } } });
+        out["links"][0]["bind"] = Json{ { "guids", known }, { "pieces", Json::array() } };
         return out;
     };
     const std::string kept = "Auxiliaries/Onshape/src/l_a.stl", old = folder.stl("a.stl", file_of(20.), "old");

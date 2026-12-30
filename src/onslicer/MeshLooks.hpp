@@ -43,10 +43,6 @@ public:
     // Counts the search for the place of a mesh in the new file of an update, see displacements() and Recut::compare_source(). One mesh
     // for each file is in the nature of the call. So the first one only counts for what it has more than the file.
     Work &count_change(const indexed_triangle_set &its, const SourceMesh &file);
-    // Whether two mesh files have the same shape, also at another place.
-    bool is_same_shape(const SourceMesh &a, const SourceMesh &b);
-    // Whether one of the others has the same shape. There is one answer for a link, so they have to be the same ones each time.
-    bool is_like_one_of(int link, const MeshKey &mesh, const std::set<MeshKey> &others);
 
     Slic3r::Vec3d size_of(const MeshKey &mesh);
     Slic3r::Vec3d size_of(const SourceMesh &file);
@@ -96,12 +92,9 @@ private:
     std::map<std::pair<MeshKey, const SourceMesh *>, SplitBodies> m_bodies;
     std::map<const SourceMesh *, FileParts>                       m_parts;   // of the files with a question about bodies
     std::set<const SourceMesh *>                                  m_changes; // files that a mesh was changed to, see count_change()
-    std::map<std::pair<const SourceMesh *, const SourceMesh *>, bool> m_same_shape;
-    std::map<std::pair<int, MeshKey>, bool>                m_like_others;
     std::map<MeshKey, indexed_triangle_set>                m_meshes; // not more than the archive has
     std::map<MeshKey, Look>                                m_looks;
     std::map<const SourceMesh *, Look>                     m_file_looks;
-    std::map<int, std::vector<const Look *>>               m_looks_of_others; // by link, in the order of the others; null until needed
 };
 
 } // namespace Onslicer

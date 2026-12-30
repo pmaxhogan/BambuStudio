@@ -20,20 +20,32 @@ struct RecordedPiece
 {
     std::string guid, file;
     int         op = 0, output = 0; // in the record
+    int         solid = -1;         // this one and its file are in CutRecord::key_of_solid
 };
-// The mesh that was cut: a whole file, or only some of its bodies.
-struct RecordedSolid
-{
-    std::string file, entry; // the entry of the archive that has the present mesh
-    bool        whole_file = true, was_updated = false;
-};
+// The pieces of different files can have one name in the record, and then they can belong to different links. So everything goes by a key
+// for each group of them. It is the name when there is only one group.
 struct CutRecord
 {
     bool                               present = false, readable = false;
     std::set<std::string>              files;
     std::map<std::string, std::string> file_of_guid;
-    std::vector<RecordedPiece>         pieces; // also those that were cut once more
-    std::vector<RecordedSolid>         solids; // of files with a name
+    std::vector<RecordedPiece>         pieces; // also those that were cut once more, and the copies that the app noted
+    std::map<int, std::string>         key_of_solid; // of files with a name
+
+    // Solids of one name that are not in the same group get keys of their own. `groups`: by the solid; all of key_of_solid.
+    template<class Group> void split_names(const std::map<int, Group> &groups)
+    {
+        std::map<std::string, std::map<Group, int>> firsts; // name -> group -> its first solid
+        for (const auto &[solid, name] : key_of_solid)
+            firsts[name].emplace(groups.at(solid), solid);
+        for (auto &[solid, key] : key_of_solid)
+            if (const auto &same = firsts.at(key); same.size() > 1)
+                key += '\n' + std::to_string(same.at(groups.at(solid)));
+        use_keys();
+    }
+    static std::string       name_of(const std::string &key) { return key.substr(0, key.find('\n')); }
+    std::vector<std::string> keys_of(const std::string &name) const;
+    void use_keys(); // brings the files and the pieces in line with key_of_solid
 };
 CutRecord parse_cut_record(const std::string &text);
 CutRecord read_cut_record(const Project &project);
@@ -42,8 +54,9 @@ Slic3r::Recut::Options options_of(const Policy &policy);
 
 struct CutFile
 {
-    std::string name; // in the record
+    std::string name; // its key in the record
     std::string path;
+    std::string record_as;       // the name that its solids get in the record; empty: they keep theirs
     bool        certain = false; // the caller named the parts by guid, so an unlikely new version is no reason to refuse
 };
 // A piece without a record, with the mesh it was cut from. The cut is read off the piece.
@@ -171,13 +184,14 @@ struct ByShape
     bool        in_plan = false; // the plan of the re-cut code asks about it or refuses it: no part of the project is known. Else it is only named.
 };
 using PartsByShape = std::map<std::pair<size_t, size_t>, ByShape>; // object, part
-PartsByShape find_by_shape(LoadedProject &project); // all of them
-// Loads the project with the loader of the app, and cuts again in memory. Nothing is written.
-CutRefresh refresh_cuts(const std::string &path, const Project &project, const std::vector<CutFile> &files, const std::vector<UnrecordedSplit> &splits, const std::vector<UnrecordedPiece> &unrecorded,
+PartsByShape find_by_shape(LoadedProject &project, const CutRecord &record); // all of them
+// Loads the project with the loader of the app, and cuts again in memory. Nothing is written. `link_data`: what the call says about the
+// links, which can be more than the project knows; empty: nothing.
+CutRefresh refresh_cuts(const std::string &path, const Project &project, const CutRecord &record, const std::string &link_data, const std::vector<CutFile> &files, const std::vector<UnrecordedSplit> &splits, const std::vector<UnrecordedPiece> &unrecorded,
                         const CutAnswers &answers, const Policy &policy, Findings &findings);
 
 // Throws unless a written project has a record that knows these files as current.
-void verify_cuts(const std::string &path, const std::vector<CutFile> &files, const Policy &policy);
+void verify_cuts(const std::string &path, const CutRecord &record, const std::vector<CutFile> &files, const Policy &policy);
 
 } // namespace Onslicer
 

@@ -1,12 +1,12 @@
 #include "Inspect.hpp"
 
 #include "Centers.hpp"
-#include "CutLinks.hpp"
 #include "CutRefresh.hpp"
 #include "Files.hpp"
 #include "Geometry.hpp"
 #include "LinkData.hpp"
-#include "SameName.hpp"
+#include "MeshLooks.hpp"
+#include "Owners.hpp"
 #include "OpenProjects.hpp"
 #include "Verify.hpp"
 #include "Splits.hpp"
@@ -146,9 +146,20 @@ Json inspect(const std::string &path, const InspectOptions &options)
         out["link_data"] = e.what();
     } catch (const Error &) {
     }
-    MeshLooks                   looks(project, options.mesh_tolerance);
-    const std::vector<SameName> same_names = leave_out_others(project, links, looks);
-    looks.release(); // the meshes; the loop over the parts reads them, too
+    MeshLooks       looks(project, options.mesh_tolerance);
+    const CutRecord cuts = read_cut_record(project);
+    CutRecord       record = cuts; // with keys
+    const Owners    owners = [&] {
+        try {
+            return Owners(path, project, record, links, {});
+        } catch (const Error &) { // it can still be shown. Then a part is only of the link that lists it.
+            for (const Object &object : project.objects())
+                for (const Part &part : object.parts)
+                    links.leave_out(part);
+            LinkData none;
+            return Owners(path, project, record, none, {});
+        }
+    }();
     out["auxiliaries"] = Json::array();
     bool gcode         = false;
     for (const std::string &name : project.zip().names()) {
@@ -166,14 +177,12 @@ Json inspect(const std::string &path, const InspectOptions &options)
         out["plates"].push_back(Json{ { "index", plate.index }, { "name", plate.name }, { "instances", instances } });
     }
 
-    const CutRecord cuts = read_cut_record(project);
     out["cut_record"]    = cuts.present ? Json{ { "readable", cuts.readable }, { "files", cuts.files } } : Json();
 
-    const CutLinks          cut_links(project, cuts, links, looks);
     LinkCheck               link_check(project, links, looks);
     const SplitParents      split_parents(project);
     std::map<MeshKey, Mesh> meshes;
-    std::map<int, Json>     unclear; // pieces that only the name says something about, by link, see CutLinks::unclear()
+    std::map<int, Json>     unclear; // pieces that only the name says something about, by link
     out["objects"] = Json::array();
     for (size_t position = 0; position < project.objects().size(); ++position) {
         const Object &object = project.objects()[position];
@@ -224,7 +233,7 @@ Json inspect(const std::string &path, const InspectOptions &options)
             const auto cut_from = cuts.file_of_guid.find(part.uuid);
             const bool recorded = cut_from != cuts.file_of_guid.end();
             source["cut_from"]  = recorded ? Json(cut_from->second) : Json();
-            const int link      = recorded ? cut_links.link_of_piece(part.uuid, cut_from->second, links) : links.find(part);
+            const int link      = recorded ? owners.link_of_piece(part.uuid, record.file_of_guid.at(part.uuid), links) : links.find(part);
             source["link"]      = link < 0 ? Json() : Json(links.id(link));
             source["split_from"] = Json();
             if (source["computed_offset"].is_null() && part.type == "normal_part" && !has_source_file(part)) {
@@ -254,7 +263,7 @@ Json inspect(const std::string &path, const InspectOptions &options)
                 if (const int of = link >= 0 || parent.empty() ? link : links.find_key(parent); of >= 0 && !links.is_not_this(of, part.uuid))
                     link_check.add_piece(of, ref);
                 if (recorded && link < 0)
-                    if (const int of = cut_links.claimed_by(cut_from->second, links); cut_links.is_unclear(of, links))
+                    for (const int of : owners.asked_by(record.file_of_guid.at(part.uuid)))
                         unclear[of].push_back(ref);
             } else if (link >= 0 && part.type == "normal_part")
                 link_check.add(link, ref, part.mesh, its, p["mesh"]["hash"].get<std::string>());
@@ -291,7 +300,9 @@ Json inspect(const std::string &path, const InspectOptions &options)
         if (l["state"] == "no-part")
             l["state"] = "undecided";
     }
-    for (const SameName &other : same_names) {
+    for (const SameName &other : owners.same_names()) {
+        if (!other.file.empty())
+            continue; // see `unclear`
         Json &l = out["links"][size_t(other.link)];
         l[other.undecided ? "undecided" : "same_name"].push_back(Json{ { "object_id", project.objects()[other.object].id }, { "part", other.part } });
         if (other.undecided && l["state"] == "no-part")

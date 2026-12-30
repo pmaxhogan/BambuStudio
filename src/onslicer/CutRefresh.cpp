@@ -6,6 +6,7 @@
 #include "Verify.hpp"
 
 #include "libslic3r/onslicer/RecutDetail.hpp" // derive_view()
+#include "libslic3r/onslicer/RecutLinks.hpp"  // write_link_file()
 #include "libslic3r/onslicer/RecutReload.hpp" // file_name_of()
 #include "libslic3r/onslicer/RecutStore.hpp"
 
@@ -67,19 +68,72 @@ CutRecord parse_cut_record(const std::string &text)
         return out;
     out.readable = true;
     check_record(*journal);
-    for (const Recut::Solid &solid : journal->solids)
-        if (!solid.file.empty()) {
-            out.files.insert(solid.file);
-            out.solids.push_back({ solid.file, solid.versions.empty() ? std::string() : std::string("Auxiliaries/") + Recut::SidecarFolder + "/src-" + solid.versions.back().id + ".stl", solid.whole_file, solid.versions.size() > 1 });
-        }
+    for (size_t solid = 0; solid < journal->solids.size(); ++solid)
+        if (const std::string &file = journal->solids[solid].file; !file.empty())
+            out.key_of_solid.emplace(int(solid), file);
     for (size_t op = 0; op < journal->ops.size(); ++op)
-        for (size_t i = 0; i < journal->ops[op].outputs.size(); ++i)
-            if (const std::string &guid = journal->ops[op].outputs[i].guid; !guid.empty()) {
-                out.pieces.push_back({ guid, file_of(*journal, int(op), int(i)), int(op), int(i) });
-                out.file_of_guid[guid] = out.pieces.back().file;
-            }
+        for (size_t i = 0; i < journal->ops[op].outputs.size(); ++i) {
+            const Recut::Output &output = journal->ops[op].outputs[i];
+            const auto           add    = [&](const std::string &guid) {
+                if (!guid.empty())
+                    out.pieces.push_back({ guid, file_of(*journal, int(op), int(i)), int(op), int(i), Recut::root_solid(*journal, int(op), int(i)) });
+            };
+            add(output.guid);
+            for (const std::string &copy : output.copies)
+                add(copy);
+        }
+    out.use_keys();
     return out;
 }
+
+void CutRecord::use_keys()
+{
+    files.clear();
+    file_of_guid.clear();
+    for (const auto &[solid, key] : key_of_solid)
+        files.insert(key);
+    for (RecordedPiece &piece : pieces) {
+        if (const auto key = key_of_solid.find(piece.solid); key != key_of_solid.end())
+            piece.file = key->second;
+        file_of_guid[piece.guid] = piece.file;
+    }
+}
+
+std::vector<std::string> CutRecord::keys_of(const std::string &name) const
+{
+    std::vector<std::string> out;
+    for (const std::string &key : files)
+        if (name_of(key) == name)
+            out.push_back(key);
+    return out;
+}
+
+// The solids by their keys. One that the update has added to the record has the name of its file.
+class Keys
+{
+public:
+    Keys(const CutRecord &record, const Recut::Journal &journal) : m_record(record), m_journal(journal) {}
+    std::string of(int solid) const
+    {
+        const auto known = m_record.key_of_solid.find(solid);
+        return known != m_record.key_of_solid.end() ? known->second : m_journal.solids.at(size_t(solid)).file;
+    }
+    std::vector<Recut::RefreshEntry> entries(const Recut::SourceFiles &meshes) const
+    {
+        std::vector<Recut::RefreshEntry> out;
+        for (const auto &[key, mesh] : meshes) {
+            out.push_back({ mesh, {} });
+            for (int solid = 0; solid < int(m_journal.solids.size()); ++solid)
+                if (!key.empty() && of(solid) == key)
+                    out.back().solids.insert(solid);
+        }
+        return out;
+    }
+
+private:
+    const CutRecord      &m_record;
+    const Recut::Journal &m_journal;
+};
 
 // See Policy::unsure.
 static constexpr Recut::Reason Doubts[] = { Recut::Reason::LargeChange, Recut::Reason::InferredAmbiguous, Recut::Reason::BodyReplaced, Recut::Reason::OlderPlace, Recut::Reason::FoundByShape };
@@ -174,11 +228,11 @@ static Json replaced_json(const Recut::ReplacedBody &r) { return Json{ { "size_b
 
 // One id for each file with such parts. It is another one when the project, the mesh or a pair is another one. The same mesh
 // can come in a file with other bytes.
-static std::map<std::string, std::string> replaced_ids(const Recut::Journal &journal, const Recut::RefreshPlan &plan, const Recut::SourceFiles &meshes, const std::string &project)
+static std::map<std::string, std::string> replaced_ids(const Recut::Journal &journal, const Keys &keys, const Recut::RefreshPlan &plan, const Recut::SourceFiles &meshes, const std::string &project)
 {
     std::map<std::string, std::string> out;
     for (const Recut::ReplacedBody &r : plan.replaced) {
-        const std::string file = journal.solids.at(size_t(Recut::root_solid(journal, r.op, r.output))).file;
+        const std::string file = keys.of(Recut::root_solid(journal, r.op, r.output));
         char              sizes[160];
         std::snprintf(sizes, sizeof(sizes), " %d %.2f %.2f %.2f %.2f %.2f %.2f", r.output, r.size_old.x(), r.size_old.y(), r.size_old.z(), r.size_new.x(), r.size_new.y(), r.size_new.z());
         if (std::string &id = out[file]; id.empty())
@@ -191,7 +245,7 @@ static std::map<std::string, std::string> replaced_ids(const Recut::Journal &jou
     return out;
 }
 
-static std::vector<CutSummary> summarize(const Model &model, const Recut::Recipe &recipe, const Recut::RefreshPlan &plan)
+static std::vector<CutSummary> summarize(const Model &model, const Recut::Recipe &recipe, const Keys &keys, const Recut::RefreshPlan &plan)
 {
     const auto is_answered = [&plan](const Recut::Finding &f) { return f.reason == Recut::Reason::BodyReplaced && plan.level == Recut::Level::Ask && f.level < Recut::Level::Ask; };
     std::vector<CutSummary> out;
@@ -208,7 +262,7 @@ static std::vector<CutSummary> summarize(const Model &model, const Recut::Recipe
     for (const Recut::SolidPlan &solid : plan.solids) {
         const Recut::Solid &record = recipe.journal.solids.at(size_t(solid.solid));
         CutSummary          summary;
-        summary.file = record.file;
+        summary.file = keys.of(solid.solid);
         const Recut::SolidVersion *version = nullptr;
         for (const Recut::PiecePlan &piece : plan.pieces)
             if (piece.solid == solid.solid) {
@@ -289,16 +343,17 @@ static std::string by_shape_text(const std::vector<std::string> &names, const st
 }
 
 // The recipe keeps the choice, so it is in the record of the written project and nobody is asked again.
-static void choose_reading(Recut::Recipe &recipe, const Recut::RefreshPlan &plan, const ChosenReading &choice)
+static void choose_reading(Recut::Recipe &recipe, const Keys &keys, const Recut::RefreshPlan &plan, const ChosenReading &choice)
 {
-    int n = 0;
+    const std::string name = CutRecord::name_of(choice.file);
+    int               n    = 0;
     for (size_t i = 0; i < plan.readings.size(); ++i)
-        if (recipe.journal.solids.at(size_t(plan.readings[i].solid)).file == choice.file && ++n == choice.n) {
+        if (keys.of(plan.readings[i].solid) == choice.file && ++n == choice.n) {
             if (!Recut::use_reading(recipe, plan, i))
-                throw Error("reading " + std::to_string(n) + " of " + choice.file + " cannot be chosen");
+                throw Error("reading " + std::to_string(n) + " of " + name + " cannot be chosen");
             return;
         }
-    throw Error(n == 0 ? "there are no readings to choose from for " + choice.file : choice.file + " has only " + std::to_string(n) + " readings, there is no number " + std::to_string(choice.n));
+    throw Error(n == 0 ? "there are no readings to choose from for " + name : name + " has only " + std::to_string(n) + " readings, there is no number " + std::to_string(choice.n));
 }
 
 static Json report_of(const Recut::PieceSignals &s)
@@ -350,7 +405,7 @@ SplitSearch find_split(Model &model, const UnrecordedSplit &split, const Policy 
     return out;
 }
 
-PartsByShape find_by_shape(LoadedProject &project)
+PartsByShape find_by_shape(LoadedProject &project, const CutRecord &record)
 {
     PartsByShape  out;
     Recut::Recipe recipe;
@@ -358,7 +413,8 @@ PartsByShape find_by_shape(LoadedProject &project)
         return out;
     const Recut::Origins origins = Recut::origins_of(project.model, recipe.journal);
     const auto           add     = [&](size_t object, size_t volume, const Recut::Match &match, bool in_plan) {
-        if (const std::string file = file_of(recipe.journal, match.op, match.output); !file.empty())
+        const int solid = Recut::root_solid(recipe.journal, match.op, match.output);
+        if (const std::string file = solid < 0 ? std::string() : Keys(record, recipe.journal).of(solid); !file.empty())
             out.emplace(std::pair(object, volume), ByShape{ file, in_plan });
     };
     for (const Recut::Live &live : origins.live)
@@ -370,14 +426,17 @@ PartsByShape find_by_shape(LoadedProject &project)
     return out;
 }
 
-CutRefresh refresh_cuts(const std::string &path, const Project &project, const std::vector<CutFile> &files, const std::vector<UnrecordedSplit> &splits, const std::vector<UnrecordedPiece> &unrecorded,
+CutRefresh refresh_cuts(const std::string &path, const Project &project, const CutRecord &record, const std::string &link_data, const std::vector<CutFile> &files, const std::vector<UnrecordedSplit> &splits, const std::vector<UnrecordedPiece> &unrecorded,
                         const CutAnswers &answers, const Policy &policy, Findings &findings)
 {
     CutRefresh                           out;
     const std::unique_ptr<LoadedProject> loaded = load_checked(path, project);
     Model                               &model  = loaded->model;
+    if (!link_data.empty() && !Recut::write_link_file(model, link_data)) // the plan leaves out what somebody has said No about
+        throw Error("cannot write a temporary file with the data of the links");
 
     Recut::Recipe recipe;
+    const Keys    keys(record, recipe.journal);
     if (Recut::load_recipe(model, recipe) == Recut::LoadStatus::Unreadable) {
         findings.add("cut-record-unreadable", "the record of the cuts is damaged or was written by a newer version");
         out.refused = true;
@@ -429,9 +488,9 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
             out.not_reproduced.insert({ piece.object, piece.part });
     }
 
-    Recut::SourceFiles  given = read_files(files);
-    const auto          shown         = [&recipe](const std::string &file) { return Recut::file_name_of(recipe.journal, file); }; // not the id of a link
-    const auto          file_of_solid = [&recipe](const Recut::Finding &f) { return recipe.journal.solids.at(size_t(f.solid)).file; };
+    Recut::SourceFiles  given = read_files(files); // by the key
+    const auto          shown         = [&recipe](const std::string &file) { return Recut::file_name_of(recipe.journal, CutRecord::name_of(file)); }; // not the id of a link
+    const auto          file_of_solid = [&keys](const Recut::Finding &f) { return keys.of(f.solid); };
     // The answers are for one file each, and the levels of the re-cut code for all. So the question about new bodies is asked here.
     // Without a person only likely ones are paired, whatever the policy says.
     const bool only_likely = policy.unsure == "apply" || policy.levels.count(cut_code(Recut::Reason::BodyReplaced)) > 0;
@@ -442,9 +501,9 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
     };
     const auto is_outdated = [&](const SamePart *answer, const std::string &file) { return answer && answer->same && answer->id != ids[file]; };
     const auto make_plan   = [&] {
-        Recut::RefreshPlan now = Recut::plan_refresh(model, recipe, given, options);
+        Recut::RefreshPlan now = Recut::plan_refresh(model, recipe, keys.entries(given), options);
         out.outdated.clear();
-        ids                    = replaced_ids(recipe.journal, now, given, answers.project);
+        ids                    = replaced_ids(recipe.journal, keys, now, given, answers.project);
         for (Recut::Finding &f : now.findings) {
             if (f.reason != Recut::Reason::BodyReplaced || f.level == Recut::Level::Refuse)
                 continue;
@@ -467,7 +526,7 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
         return names;
     };
     const auto summaries = [&](const Recut::RefreshPlan &plan) {
-        std::vector<CutSummary> all = summarize(model, recipe, plan);
+        std::vector<CutSummary> all = summarize(model, recipe, keys, plan);
         for (CutSummary &solid : all)
             if (const auto id = ids.find(solid.file); id != ids.end())
                 solid.details["replaced_id"] = id->second;
@@ -475,12 +534,12 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
     };
     Recut::RefreshPlan plan = make_plan();
     for (const ChosenReading &choice : answers.readings) {
-        choose_reading(recipe, plan, choice);
+        choose_reading(recipe, keys, plan, choice);
         plan = make_plan();
     }
     for (const auto &[file, answer] : answers.same_parts)
         if (std::none_of(plan.findings.begin(), plan.findings.end(), [&, &file = file](const Recut::Finding &f) { return f.reason == Recut::Reason::BodyReplaced && file_of_solid(f) == file; }))
-            throw Error("there is no question whether a new body is the same part for " + file);
+            throw Error("there is no question whether a new body is the same part for " + CutRecord::name_of(file));
     out.solids = summaries(plan);
     {
         for (const Recut::Finding &f : plan.findings) {
@@ -497,7 +556,7 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
             const bool is_by_shape = policy.unsure != "ask" && f.reason == Recut::Reason::FoundByShape;
             if (!skip && !is_by_shape && !(unclear && policy.unsure == "apply") && !other)
                 continue;
-            const std::string &file = recipe.journal.solids.at(size_t(f.solid)).file;
+            const std::string file = keys.of(f.solid);
             SkippedCut         skipped{ unclear ? "cut-reading-undecided" : cut_code(is_lost(plan, f.solid) ? Recut::Reason::BodyNotFound : f.reason) };
             for (const CutSummary &solid : out.solids)
                 if (solid.file == file && unclear)
@@ -511,7 +570,7 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
                                         unclear ? "the old cut can be read in several ways, and nothing says which one is right, so this part stays as it is" :
                                         answered ? "a body of the split is gone and another one is new, and somebody has said that they are different parts, so nothing from this file is changed" :
                                         replaced ? "a part changed so much that nobody knows whether it is still the same one, so nothing from this file is changed" : "the cut could end up in the wrong place, so this part stays as it is",
-                         Json{ { "file", file }, { "reason", skipped.reason } });
+                         Json{ { "file", CutRecord::name_of(file) }, { "reason", skipped.reason } });
         }
         if (!out.skipped.empty()) {
             if (given.empty()) {
@@ -535,9 +594,9 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
             if (!named.insert(volume.id()).second)
                 return;
             const ModelObject &object = *model.objects[o];
-            const std::string &file   = recipe.journal.solids.at(size_t(solid)).file, name = object.volumes.size() > 1 ? volume.name : object.name;
+            const std::string  file   = keys.of(solid), name = object.volumes.size() > 1 ? volume.name : object.name;
             out.only_shape.insert(file);
-            Json details{ { "file", file }, { "piece", object.name } };
+            Json details{ { "file", CutRecord::name_of(file) }, { "piece", object.name } };
             if (object.volumes.size() > 1)
                 details["part"] = name;
             findings.add(cut_code(Recut::Reason::FoundByShape), name + " has the shape of a piece of " + shown(file) + ", but the project does not know it as one. It stays as it is.", details, "warn");
@@ -550,7 +609,7 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
                             name_part(o, *volume, part.solid);
         for (const Recut::Alike &alike : Recut::origins_of(model, recipe.journal).alike) {
             const int  solid     = alike.of.empty() ? -1 : Recut::root_solid(recipe.journal, alike.of.front().op, alike.of.front().output);
-            const bool is_asked  = solid >= 0 && given.count(recipe.journal.solids[size_t(solid)].file) > 0;
+            const bool is_asked  = solid >= 0 && given.count(keys.of(solid)) > 0;
             const bool is_newest = std::any_of(alike.of.begin(), alike.of.end(), [&](const Recut::Match &m) { return m.generation + 1 == int(recipe.journal.ops[size_t(m.op)].outputs[size_t(m.output)].gens.size()); });
             // With the same file again it has the shape already.
             if (is_asked && !(is_newest && std::any_of(plan.findings.begin(), plan.findings.end(), [solid](const Recut::Finding &f) { return f.reason == Recut::Reason::Unchanged && f.solid == solid; })))
@@ -589,7 +648,7 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
                 details["by"] = to_json(*solid.moved);
                 if (!is_question(f))
                     continue;
-                out.moved.push_back({ recipe.journal.solids[size_t(f.solid)].file, *solid.moved, {} });
+                out.moved.push_back({ keys.of(f.solid), *solid.moved, {} });
                 for (const Recut::PiecePlan &piece : plan.pieces)
                     if (piece.solid == f.solid)
                         for (size_t o = 0; o < model.objects.size(); ++o)
@@ -617,7 +676,7 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
         // The one that was taken, by its number in `readings`.
         if (f.reason == Recut::Reason::InferredAmbiguous && !out.asks)
             for (const CutSummary &solid : out.solids)
-                if (solid.file == details["file"])
+                if (solid.file == keys.of(f.solid))
                     for (const Json &reading : solid.details["readings"])
                         if (reading["used"] == true) {
                             details["reading"] = reading["n"];
@@ -691,6 +750,11 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
     std::set<size_t> extended;
     for (const AddedBody &added : out.added)
         extended.insert(added.object);
+    for (const CutFile &file : files)
+        if (!file.record_as.empty())
+            for (const Recut::SolidPlan &solid : plan.solids)
+                if (keys.of(solid.solid) == file.name)
+                    plan.files[solid.solid] = file.record_as;
     const Recut::ApplyResult applied = Recut::apply_refresh(model, recipe, plan, options);
     if (!applied.ok || applied.changed.size() != plan.pieces.size() || applied.extended != extended)
         throw Error(std::string("cannot cut again: ") + (applied.error ? Recut::to_string(*applied.error) : "unexpected result"));
@@ -752,13 +816,13 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const s
     return out;
 }
 
-void verify_cuts(const std::string &path, const std::vector<CutFile> &files, const Policy &policy)
+void verify_cuts(const std::string &path, const CutRecord &record, const std::vector<CutFile> &files, const Policy &policy)
 {
     LoadedProject loaded(path);
     Recut::Recipe recipe;
     if (Recut::load_recipe(loaded.model, recipe) != Recut::LoadStatus::Loaded)
         throw Error("the written project has no complete record of its cuts");
-    const Recut::RefreshPlan plan = Recut::plan_refresh(loaded.model, recipe, read_files(files), options_of(policy));
+    const Recut::RefreshPlan plan = Recut::plan_refresh(loaded.model, recipe, Keys(record, recipe.journal).entries(read_files(files)), options_of(policy));
     if (!plan.has(Recut::Reason::Unchanged) || !plan.pieces.empty())
         throw Error("the pieces in the written project are not the ones that were planned");
 }

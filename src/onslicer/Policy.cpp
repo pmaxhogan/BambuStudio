@@ -154,6 +154,8 @@ const std::map<std::string, std::string> &Findings::default_levels()
             { "cut-skipped", "warn" },            // the answer was not to touch this part
             { "connectors-unchecked", "warn" },   // of a cut that was read off the pieces
             { "split-part", "refuse" },           // a body of a mesh that was split, which would become the whole mesh
+            { "converted-unit", "refuse" },       // the app has made the part larger or smaller than its mesh file
+            { "cut-record-other-file", "warn" },  // its pieces were cut from a file with another name; somebody has decided
             { "same-name-not-linked", "warn" },   // it is named and stays as it is
             { "same-name-other-shape", "warn" },  // the same, when nobody has said whether it is the linked part
             { "split-part-left", "warn" },        // the same, but it was not asked for and stays as it is

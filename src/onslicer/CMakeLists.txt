@@ -5,8 +5,6 @@ add_library(onslicer_project STATIC EXCLUDE_FROM_ALL
     Centers.hpp
     Create.cpp
     Create.hpp
-    CutLinks.cpp
-    CutLinks.hpp
     CutRefresh.cpp
     CutRefresh.hpp
     Files.cpp
@@ -23,6 +21,8 @@ add_library(onslicer_project STATIC EXCLUDE_FROM_ALL
     NewObjects.hpp
     OpenProjects.cpp
     OpenProjects.hpp
+    Owners.cpp
+    Owners.hpp
     Paint.cpp
     Paint.hpp
     Plates.cpp
@@ -31,8 +31,6 @@ add_library(onslicer_project STATIC EXCLUDE_FROM_ALL
     Policy.hpp
     Project.cpp
     Project.hpp
-    SameName.cpp
-    SameName.hpp
     Save.cpp
     Save.hpp
     Splits.cpp

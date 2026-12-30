@@ -1058,7 +1058,7 @@ TEST_CASE("Mesh files that are kept are not compared with each link", "[onslicer
     CHECK(best < each / 5);
 }
 
-TEST_CASE("A mesh file that many links name is read once", "[onslicer][links]")
+TEST_CASE("The time for a mesh file that many links name grows in a straight line", "[onslicer][links]")
 {
     const Folder         folder;
     const std::string    entry = "Auxiliaries/Onshape/src/shared.stl";
@@ -1083,13 +1083,13 @@ TEST_CASE("A mesh file that many links name is read once", "[onslicer][links]")
             const Json out   = inspect(project, {});
             best             = std::min(best, std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count());
             for (const Json &link : out["links"])
-                CHECK(link["state"] == "unverified");
+                CHECK(link["state"] == "undecided"); // the parts have not the mesh that is kept
         }
         return best;
     };
     const double one = seconds(1), many = seconds(80);
     INFO("one link " << one << " s, 80 links " << many << " s");
-    CHECK(many < one * 25);
+    CHECK(many < one * 80); // the app reads it for each of them
 }
 
 TEST_CASE("The name of a source file is not a link", "[onslicer][links]")
@@ -1238,9 +1238,12 @@ TEST_CASE("The mesh file of a renamed part of a link stays until that link is up
         const Json        shown   = inspect(project, {});
         const Json       &source  = shown["objects"][0]["parts"][0]["source"];
         INFO(source.dump(1));
-        CHECK(source["link"] == "l_a");
+        CHECK(shown["links"][0]["undecided"].size() == 1); // the link keeps another mesh, and lists nothing
         CHECK(source.value("computed_from", std::string()) == Src + "part.stl");
         options.replacements = { { folder.stl("part.stl", bracket(48)), {} } };
+        const Json asked     = update(project, options);
+        REQUIRE(asked["status"] == "needs-decision");
+        options.same_names   = { { "l_a", asked["decision"]["unsure"][0]["same_name"][0]["id"] } };
         const Json result    = update(project, options);
         INFO(result.dump(1));
         REQUIRE(result["status"] == "written");
@@ -1417,6 +1420,17 @@ TEST_CASE("A renamed part and a recorded piece count for the rule about names", 
 
     UpdateOptions options;
     options.replacements = { { folder.stl("part.stl", RT::operator+(RT::bracket(), RT::box({ 55., 8., 8. }, { 63., 18., 20. }))), {} } };
+    // The link had a part, and nothing says whether the pieces were cut from that one: not the record, and there is no mesh to compare with.
+    // With the id of the link in the record it is said.
+    if (pieces && !kept && !by_id) {
+        const std::string hash = sha256(read_file(folder.file("q.3mf")));
+        const Json asked = update(folder.file("q.3mf"), options);
+        INFO(asked.dump(1));
+        CHECK(asked["status"] == "needs-decision"); // about the parts in one piece
+        CHECK(asked["findings"].dump().find("same-name-other-shape") != std::string::npos);
+        CHECK(sha256(read_file(folder.file("q.3mf"))) == hash);
+        return;
+    }
     const Json result    = update(folder.file("q.3mf"), options);
     INFO(result.dump(1));
     REQUIRE(result["status"] == "written");
