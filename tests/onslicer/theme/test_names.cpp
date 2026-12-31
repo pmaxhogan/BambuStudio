@@ -142,6 +142,14 @@ TEST_CASE("Every listed text of the C++ files is there and has upstream's name",
     CHECK(count > 30);
 }
 
+TEST_CASE("Help > Report issue opens the fork's page", "[names]")
+{
+    const std::string frame = read("src/slic3r/GUI/MainFrame.cpp");
+    CHECK(frame.find("wxLaunchDefaultBrowser(Onslicer::issues_page());") != std::string::npos);
+    CHECK(frame.find("bambulab/BambuStudio/issues") == std::string::npos);
+    CHECK(read("src/slic3r/GUI/onslicer/UpdateActions.cpp").find("\"https://github.com/pmaxhogan/BambuStudio/issues\"") != std::string::npos);
+}
+
 TEST_CASE("No translation of a listed text keeps upstream's name", "[names]")
 {
     std::set<std::string> messages;

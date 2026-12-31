@@ -47,6 +47,7 @@ namespace {
 
 const char SECTION[]      = "update";
 const char RELEASE_PAGE[] = "https://github.com/pmaxhogan/BambuStudio/releases";
+const char ISSUES_PAGE[]  = "https://github.com/pmaxhogan/BambuStudio/issues";
 
 ForkSettings settings() { return ForkSettings(boost::filesystem::path(data_dir())); }
 
@@ -541,6 +542,7 @@ private:
 void check_for_update(bool by_user) { guarded("the updater", [&] { Updater::get().check(by_user); }); }
 void finish_update() { guarded("the updater", [] { Updater::get().finish(); }); }
 const char *release_page() { return RELEASE_PAGE; }
+const char *issues_page() { return ISSUES_PAGE; }
 
 wxString policy_note()
 {

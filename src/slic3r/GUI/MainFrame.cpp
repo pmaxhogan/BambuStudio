@@ -38,6 +38,7 @@
 #include "InstanceCheck.hpp"
 #include "onslicer/Shell.hpp" // fork code
 #include "onslicer/HandoffActions.hpp" // fork code
+#include "onslicer/UpdateActions.hpp" // fork code
 #include "I18N.hpp"
 #include "GLCanvas3D.hpp"
 #include "Plater.hpp"
@@ -3071,8 +3072,7 @@ static wxMenu* generate_help_menu()
         });
 
     append_menu_item(helpMenu, wxID_ANY, _L("Report issue"), _L("Report issue"), [](wxCommandEvent &) {
-        std::string url = "https://github.com/bambulab/BambuStudio/issues/new/choose";
-        wxLaunchDefaultBrowser(url);
+        wxLaunchDefaultBrowser(Onslicer::issues_page()); // fork code
     });
 
     // Report a bug

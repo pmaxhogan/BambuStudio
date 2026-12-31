@@ -99,6 +99,7 @@ function of the app that may open one, such as load_project(), save_project() or
 | src/slic3r/GUI/MainFrame.cpp | MainFrame::create_side_tools | button text, and `return Onslicer::show_send_menu(...)` in front of the upstream menu | Text and menu of the print button. The upstream menu stays below and is not reached. The filament sync does not pass here. |
 | src/slic3r/GUI/MainFrame.cpp | MainFrame::set_print_button_to_default | one selection for all printers, and the button text | The button says where the file goes, not "Print". The filament sync does not pass here. |
 | src/slic3r/GUI/MainFrame.cpp | MainFrame::init_menubar_as_editor | File menu entry "Open Project in Bambu Studio" | Saves the project and opens it in the official app. The filament sync does not pass here. |
+| src/slic3r/GUI/MainFrame.cpp | include block, generate_help_menu | `wxLaunchDefaultBrowser(Onslicer::issues_page());` in Help > "Report issue" | A fault of the fork is reported on the fork's own page. |
 | src/slic3r/GUI/MainFrame.cpp | MainFrame::show_sync_dialog | `if (Onslicer::presets_are_shared()) return;` | Do not offer that sync after a sign-in. |
 | src/slic3r/GUI/MainFrame.cpp | MainFrame::update_title | `" - Onslicer"` | Windows: window title. |
 | src/slic3r/GUI/MainFrame.cpp | MainFrame::shutdown | `Onslicer::window_closes(m_tabpanel);` first | From here on the Onshape tab handles no message of its page. Here it is certain that the window closes, also when a new one is built for another language. |
