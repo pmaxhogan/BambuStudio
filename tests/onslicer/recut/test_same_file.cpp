@@ -5,6 +5,7 @@
 #include "libslic3r/onslicer/OpenedFiles.hpp"
 #include "libslic3r/onslicer/RecutLinks.hpp"
 #include "libslic3r/onslicer/RecutReload.hpp"
+#include "libslic3r/onslicer/RecutStore.hpp"
 #include "libslic3r/Utils.hpp"
 
 #include <boost/algorithm/string/join.hpp>
@@ -889,6 +890,81 @@ TEST_CASE("A copy that stays is named with all of its pieces", "[recut][reload][
     INFO(stays(r).front());
     for (const std::string &name : names)
         CHECK(stays(r).front().find(name) < stays(r).front().find(": This copy"));
+}
+
+TEST_CASE("A copy whose cut plane moves with the size of the part stays, and the other copy is updated", "[recut][links][same_file][contour]")
+{
+    WithAnother p;
+    p.remove('B');
+    p.cut(p.one);
+    p.cut(p.two);
+    REQUIRE(p.recorded);
+    p.recipe.journal.ops.back().anchor = CR::Anchor::Proportional;
+    const auto           was = p.volumes();
+    const CR::LinkResult r   = p.update(part(38., 22.));
+    INFO("status " << int(r.status) << " " << r.code << " " << r.message);
+    CHECK(r.status == LinkStatus::Updated);
+    CHECK(p.changed(was) == "1:2/2 2:0/2");
+    REQUIRE(stays(r).size() == 1);
+    CHECK(stays(r).front().find("its cut plane is set to move with the size of the part, which is not supported yet. To update it,") != std::string::npos);
+}
+
+TEST_CASE("Undo of an update that left a copy gives the project of before, and the next update leaves it again", "[recut][links][same_file][contour][store]")
+{
+    Kept p(block(40.), block(45., 18.));
+    p.model.delete_object(p.x);
+    ModelObject *two = p.add('2', "cad/a.stl", block(40.));
+    json         data = json::parse(p.links);
+    data["links"][0]["bind"]["guids"].push_back(two->volumes.front()->part_guid());
+    p.links = data.dump();
+    p.cut(p.one);
+    REQUIRE(p.recorded);
+    p.cut(two, false, SameFile::Record::Contour);
+    REQUIRE_FALSE(p.recorded);
+    const auto store = [&p] {
+        REQUIRE(CR::save_recipe(p.model, p.recipe).ok);
+        REQUIRE(CR::write_link_file(p.model, p.links));
+    };
+    // The undo stack belongs to the app. What it puts back is a copy of the model that keeps the ids, and the state.
+    const auto back_to = [&p](const Model &model, const CR::ProjectState *state) {
+        p.model = model;
+        REQUIRE(CR::restore_project_state(p.model, state));
+        REQUIRE(CR::load_recipe(p.model, p.recipe) == CR::LoadStatus::Loaded);
+        p.links = CR::read_link_file(p.model).value();
+    };
+    const auto update = [&](const indexed_triangle_set &mesh) {
+        const auto           was = p.volumes();
+        const CR::LinkResult r   = p.update(mesh);
+        INFO("status " << int(r.status) << " " << r.code << " " << r.message);
+        CHECK(r.status == LinkStatus::Updated);
+        CHECK(p.changed(was) == "1:2/2 2:0/2");
+        CHECK(stays(r).size() == 1);
+        store();
+    };
+    store();
+    const Model       before(p.model);
+    const auto        state = CR::project_state(p.model);
+    const auto        was   = p.volumes();
+    const std::string record = CR::to_json(p.recipe.journal), links = p.links;
+    update(block(38., 22.));
+    const Model       after(p.model);
+    const auto        next = CR::project_state(p.model);
+    const auto        is   = p.volumes();
+    const std::string newer = CR::to_json(p.recipe.journal);
+    REQUIRE(newer != record);
+
+    back_to(before, state.get());
+    CHECK(p.volumes() == was);
+    CHECK(CR::to_json(p.recipe.journal) == record);
+    CHECK(p.links == links);
+    SECTION("redo")
+    {
+        back_to(after, next.get());
+        CHECK(p.volumes() == is);
+        CHECK(CR::to_json(p.recipe.journal) == newer);
+        update(block(37., 23.));
+    }
+    SECTION("another file") { update(block(37., 23.)); }
 }
 
 TEST_CASE("Beside a cut or split that was not recorded no copy is left, and an older one that was left is named", "[recut][links][same_file][contour]")
