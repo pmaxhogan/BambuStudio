@@ -450,7 +450,8 @@ TEST_CASE("The file types in the registry of Windows", "[file_types][github]")
     CHECK(unregister_file_type(registry, L"3mf"));
     CHECK_FALSE(registry.value(type(L"3mf"), L""));
     CHECK_FALSE(registry.value(open_with(L"3mf"), OURS));
-    CHECK(registry.value(open_with(L"3mf"), OTHER) == std::wstring());
+    CHECK_FALSE(registry.value(open_with(L"3mf"), OTHER));
+    CHECK_FALSE(registry.has_key(open_with(L"3mf")));
     CHECK(registry.value(type(L"3mf"), L"Content Type") == std::wstring(L"model/3mf"));
     CHECK_FALSE(registry.value(PROGRAM, L""));
 
