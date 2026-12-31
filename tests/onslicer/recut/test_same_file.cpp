@@ -809,6 +809,56 @@ TEST_CASE("\"Reload from disk\" names the copy that stays, also when the other o
     CHECK(again.text.find(stays) == 0);
 }
 
+TEST_CASE("Beside a cut or split that was not recorded no copy is left, and an older one that was left is named", "[recut][links][same_file][contour]")
+{
+    // The notes are those of adopt_piece() and adopt_split().
+    const std::string how = GENERATE(as<std::string>(), "the other copy, cut", "the other copy, split", "a third copy");
+    INFO("not recorded: " << how);
+    WithAnother p;
+    p.remove('B');
+    if (how == "the other copy, split")
+        p.split(p.one, 0);
+    else
+        p.cut(p.one);
+    if (how != "a third copy")
+        p.recipe.journal.ops.back().notes.push_back(how == "the other copy, cut" ? CR::Reason::InferredCut : CR::Reason::InferredSplit);
+    const auto halves = p.cut(p.two);
+    REQUIRE(p.recorded);
+    p.cut(halves.front(), true, SameFile::Record::Contour);
+    REQUIRE_FALSE(p.recorded);
+    if (how == "a third copy") {
+        // An update leaves the second copy. Then a third one comes in, made from the file of today.
+        auto                 was  = p.volumes();
+        const auto           now  = part(38., 22.);
+        const CR::LinkResult left = p.update(now);
+        CHECK(left.status == LinkStatus::Updated);
+        CHECK(p.changed(was) == "1:2/2 2:0/3");
+        p.write("cad/a.stl", now);
+        ModelObject *third = p.add('3', "cad/a.stl", now);
+        json         data  = json::parse(p.links);
+        data["links"][0]["bind"]["guids"].push_back(third->volumes.front()->part_guid());
+        p.links = data.dump();
+        p.cut(third);
+        REQUIRE(p.recorded);
+        p.recipe.journal.ops.back().notes.push_back(CR::Reason::InferredCut);
+        REQUIRE(p.recipe.journal.solids.size() == 1);
+        // The same file: the second copy is still old, with both of its halves, and that is said.
+        was                       = p.volumes();
+        const CR::LinkResult same = p.update(now);
+        INFO("status " << int(same.status) << " " << same.code << " " << same.message);
+        CHECK(same.status == LinkStatus::Unchanged);
+        CHECK(p.changed(was) == "1:0/2 2:0/3 3:0/2");
+        CHECK(stays(same).size() == 3); // one for each of its pieces
+    }
+    const auto           was = p.volumes();
+    const CR::LinkResult r   = p.update(part(37., 23.));
+    INFO("status " << int(r.status) << " " << r.code << " " << r.message);
+    CHECK(r.status == LinkStatus::Refused);
+    CHECK(r.code == CR::to_string(CR::Reason::ContourCut));
+    CHECK(stays(r).empty());
+    CHECK(p.changed(was) == (how == "a third copy" ? "1:0/2 2:0/3 3:0/2" : "1:0/2 2:0/3"));
+}
+
 TEST_CASE("Without a copy that can be updated a cut that cannot be repeated is refused", "[recut][links][same_file][contour]")
 {
     WithAnother p;

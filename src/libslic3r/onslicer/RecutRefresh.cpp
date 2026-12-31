@@ -175,6 +175,30 @@ struct Planner
         }
         return {};
     }
+    // The first cut of the part that this piece comes from, and which part of that cut it was.
+    std::pair<int, int> copy_of(const Live &l) const
+    {
+        int op = l.match.op, input = recipe.journal.ops[op].outputs[l.match.output].input;
+        while (recipe.journal.ops[op].inputs[input].op >= 0) {
+            const Input &in = recipe.journal.ops[op].inputs[input];
+            op              = in.op;
+            input           = recipe.journal.ops[op].outputs[in.output].input;
+        }
+        return { op, input };
+    }
+    // Was one of the cuts or splits that made this piece not recorded when it was made?
+    bool was_inferred(const Live &l) const
+    {
+        for (int op = l.match.op, output = l.match.output; op >= 0;) {
+            const Op &o = recipe.journal.ops[op];
+            if (std::any_of(o.notes.begin(), o.notes.end(), [](Reason r) { return r == Reason::InferredCut || r == Reason::InferredSplit; }))
+                return true;
+            const Input &in = o.inputs[o.outputs[output].input];
+            op              = in.op;
+            output          = in.output;
+        }
+        return false;
+    }
     void leave_copies(const RefreshEntry &entry);
     bool has_staying(const RefreshEntry &entry) const
     {
@@ -340,26 +364,20 @@ bool Planner::is_version(int solid, int version, const indexed_triangle_set &fil
 
 // All pieces of one part that went into its first cut belong together, as their halves have to fit. When one of them comes from a cut
 // that cannot be repeated, all of them stay as they are and are named, and the other copies of the part are updated. Without another
-// copy, cut or whole, nothing changes here, and the plan is refused.
+// copy, cut or whole, nothing changes here, and the plan is refused. So it is, too, when a cut or split of any of them was read off its
+// pieces: each piece got a record of its own then, and nothing says which of them are of one copy.
 void Planner::leave_copies(const RefreshEntry &entry)
 {
     const Journal &journal = recipe.journal;
     const auto     is_mine = [&](const Live &l) { return l.match.op >= 0 && entry.solids.count(root_solid(journal, l.match.op, l.match.output)) > 0; };
-    const auto     copy_of = [&journal](const Live &l) {
-        int op = l.match.op, input = journal.ops[op].outputs[l.match.output].input;
-        while (journal.ops[op].inputs[input].op >= 0) {
-            const Input &in = journal.ops[op].inputs[input];
-            op              = in.op;
-            input           = journal.ops[op].outputs[in.output].input;
-        }
-        return std::make_pair(op, input);
-    };
     struct Stays { Reason reason; OutputId at; std::vector<const Live *> pieces; };
     std::map<std::pair<int, int>, Stays> copies;
     for (const Live &l : live)
         if (is_mine(l)) {
             if (l.match.how == Match::How::Ambiguous)
                 return; // nobody can say which copy it is of
+            if (was_inferred(l))
+                return;
             if (const std::optional<Reason> why = not_repeatable(l))
                 copies.try_emplace(copy_of(l), Stays { *why, { l.match.op, l.match.output }, {} });
         }
@@ -710,6 +728,14 @@ void Planner::plan_pieces(const SolidPlan &solid)
         return it->second;
     };
 
+    // The older pieces that are brought to the newest version have to be all of their copy, or none: see leave_copies(), which left these.
+    std::map<std::pair<int, int>, Reason> old_copies;
+    if (solid.catch_up)
+        for (const Live &l : live)
+            if (l.match.found() && root_solid(journal, l.match.op, l.match.output) == solid.solid && journal.ops[l.match.op].outputs[l.match.output].gens[l.match.generation].version != newest)
+                if (const std::optional<Reason> why = not_repeatable(l))
+                    old_copies.emplace(copy_of(l), *why);
+
     for (const Live &l : live) {
         if (l.match.op < 0 || root_solid(journal, l.match.op, l.match.output) != solid.solid)
             continue;
@@ -719,6 +745,13 @@ void Planner::plan_pieces(const SolidPlan &solid)
         const int older = l.match.found() ? journal.ops[id.first].outputs[id.second].gens[l.match.generation].version : newest;
         if (solid.catch_up && older == newest)
             continue; // as when nothing changed
+        const auto stays = old_copies.find(copy_of(l));
+        if (!old_copies.empty() && (stays != old_copies.end() || was_inferred(l))) {
+            const Reason why = stays != old_copies.end() ? stays->second : old_copies.begin()->second;
+            plan.staying.push_back({ l.v->id(), why, true });
+            find(why, solid.solid, id.first, id.second, 0., 0., Level::Warn);
+            continue;
+        }
 
         // What the recorded cuts say about themselves.
         bool damaged = false;
