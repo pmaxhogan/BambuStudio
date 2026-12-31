@@ -118,8 +118,13 @@ changes anything of a printer. `onslicer-updater --version` prints its version a
   and the text file call it hidden. The path to paste that they name works either way.
 - A version that starts but hangs is left alone. When it ends without having come up, the old one returns.
 - While a version hangs at its start, the helper waits until that version ends or another start of it comes up. The program
-  that hangs counts as another window of the app. Until it ends, at the latest with a restart of the computer, the app does
+  that hangs counts as another window of the app. Until it ends, the app does
   not remove the version from before, and refuses an update and the way back.
+- If a new version hangs while it starts, end it by force: the version from before then comes back by itself. If you
+  restart the computer instead, the new version may stay; then the one from before is still in the hidden folder
+  `.onslicer-update/new` next to the app.
+- An update that is ready is dropped without a word when the app does not end by a normal quit; it is offered again at a
+  later check for updates.
 - While a program runs from the folder `.onslicer-update`, for example a helper that hangs, the app refuses an update
   and the way back, and removes nothing there. The message says what to do when it does not end by itself: restart the
   computer.
@@ -129,9 +134,11 @@ changes anything of a printer. `onslicer-updater --version` prints its version a
   minute.
 - A version that comes up once and later always ends before its main window cannot offer the way back. The old version is
   then still in `.onslicer-update/new`.
-- The folder `.onslicer-update` knows its app by name. When the user renames the app before the new version has lasted
-  two times, another copy in the same folder can be offered the version that the renamed one kept, or remove it. Nothing
-  changes in either copy unless the user accepts the offer. Then the other copy is replaced by that version, and its own
+- The folder `.onslicer-update` knows its app by name.
+  If two copies of the app are in one folder and you rename the one that was just updated before you have used it two
+  times for two minutes, the other copy can remove the version that the renamed one kept, or offer to go back to it. No
+  copy of the app is replaced unless you accept. Give each copy a folder of its own.
+  When the user accepts, the other copy is replaced by that version, and its own
   one is kept. The renamed copy loses its way back when the other one accepts, also if nothing is exchanged after that, when
   it updates itself, or when it has lasted and removes the kept version. It is not offered what the other one keeps. When
   the user of the other copy declines, the renamed one can still go back.
