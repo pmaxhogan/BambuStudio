@@ -2334,7 +2334,10 @@ static void note_parts(LinkPlan &plan, const Model &model, const Journal &journa
             verdict = Verdict::Waits;
         else if (!refused)
             verdict = code == Skipped ? Verdict::Left : Verdict::Asked;
-        if (verdict == Verdict::UpToDate && gone.count(model.objects[at.object]->volumes[at.volume]) != 0)
+        const auto stays = std::find_if(plan.refresh.staying.begin(), plan.refresh.staying.end(), [&volume](const StayingPiece &s) { return s.volume_id == volume && s.old; });
+        if (verdict == Verdict::UpToDate && stays != plan.refresh.staying.end())
+            add(at.object, at.volume, Verdict::Left, to_string(stays->reason), true);
+        else if (verdict == Verdict::UpToDate && gone.count(model.objects[at.object]->volumes[at.volume]) != 0)
             add(at.object, at.volume, Verdict::Left, to_string(Reason::BodyGone), true);
         else
             add(at.object, at.volume, verdict, verdict == Verdict::Written || verdict == Verdict::UpToDate ? std::string() : code, true);

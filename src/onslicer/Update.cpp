@@ -1545,7 +1545,7 @@ private:
             return; // there are no pieces to look at
         for (const SelectedPiece &s : m_selected_pieces) {
             if (m_cuts.kept.count({ s.object, s.part }))
-                continue; // see cut-body-gone
+                continue; // a finding has said why
             if (m_cuts.equal_bodies.count({ s.object, s.part }))
                 m_split_why[{ s.object, s.part }] = "equal-bodies";
             if (const auto why = m_split_why.find({ s.object, s.part }); why != m_split_why.end() && why->second == "equal-bodies") {

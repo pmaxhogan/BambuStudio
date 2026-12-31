@@ -719,6 +719,16 @@ std::string left_where_it_is(const RefreshPlan &plan, const Recipe &recipe)
            (older.unplaced ? "The project does not know which version " + std::string(older.parts.size() == 1 ? "its place is" : "their places are") + " from." : arranged(older));
 }
 
+// One line for each copy that stays.
+static std::string staying_lines(const RefreshPlan &plan, const Recipe &recipe)
+{
+    std::string out;
+    for (const Finding &f : plan.findings)
+        if (is_staying_copy(f))
+            out += (out.empty() ? "" : "\n") + about(f, plan, recipe);
+    return out;
+}
+
 Question question(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles &files)
 {
     Question          out;
@@ -757,7 +767,7 @@ Question question(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles
         const bool why = plan.level == Level::Warn && !lines.empty() && (plan.has(Reason::BodyGone) || !plan.has(Reason::Unchanged));
         out.ask        = why ? Ask::Refuse : plan.has(Reason::Unchanged) ? Ask::Unchanged : Ask::Nothing;
         if (out.ask == Ask::Unchanged) // there is a message of its own for this, and only the parts that were left are news
-            out.text = boost::algorithm::join(left_lines(plan, recipe), "\n");
+            out.text = boost::algorithm::join(left_lines(plan, recipe), "\n") + staying_lines(plan, recipe);
     }
     else if (plan.level == Level::Silent && elsewhere.empty())
         out = { Ask::Apply, "" };

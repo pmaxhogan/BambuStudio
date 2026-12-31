@@ -117,6 +117,8 @@ bool can_override(Reason reason)
     return default_level(reason) != Level::Refuse || reason == Reason::AnotherPart;
 }
 
+bool is_staying_copy(const Finding &f) { return f.level == Level::Warn && !can_override(f.reason); }
+
 // ---- Journal text --------------------------------------------------------------------------
 
 using json = nlohmann::json;

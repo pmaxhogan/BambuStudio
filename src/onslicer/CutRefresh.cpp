@@ -711,6 +711,11 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const C
         findings.add(cut_code(Recut::Reason::BodyNotFound), "none of the parts in this project has its body in the new mesh file any more, so there is nothing to update");
         out.refused = true;
     }
+    for (const Recut::StayingPiece &piece : plan.staying)
+        for (size_t o = 0; o < model.objects.size(); ++o)
+            for (size_t v = 0; v < model.objects[o]->volumes.size(); ++v)
+                if (model.objects[o]->volumes[v]->id() == piece.volume_id)
+                    out.kept.insert({ o, v });
     if (!plan.can_apply())
         return out;
 

@@ -167,7 +167,7 @@ struct CutRefresh
     std::vector<CutPiece>              pieces; // empty when refused or unchanged
     std::set<std::string>              only_shape; // the files, in the record, with parts that are left because only their shape says that they are pieces
     std::vector<AddedBody>             added;  // in the order of the parts they become
-    std::set<std::pair<size_t, size_t>> kept;           // parts of a split whose body is gone; they stay as they are
+    std::set<std::pair<size_t, size_t>> kept;           // they stay as they are: parts of a split whose body is gone, and copies with a cut that cannot be repeated
     std::set<std::pair<size_t, size_t>> not_reproduced; // unrecorded pieces that do not come from their old mesh
     std::set<std::pair<size_t, size_t>> equal_bodies;   // unrecorded pieces that can come from several bodies of it
     bool                               refused   = false; // the findings say why

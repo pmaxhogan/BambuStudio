@@ -1681,6 +1681,143 @@ TEST_CASE("Paint on a piece that is split deeper than 64 levels is refused", "[o
     CHECK(solid_of(Loaded(project), 0).seam_facets.empty());
 }
 
+// ---- A cut that cannot be repeated: the copy of the part stays, the others are updated -----------
+
+namespace {
+
+// Copies of one linked part, one for each letter: "p" was cut by a plane, "c" by contours, "w" was not cut.
+std::string make_copies(const Folder &folder, const std::string &name, const std::string &copies)
+{
+    const TempFolder scratch;
+    set_temporary_dir(scratch.path());
+    RT::Project                project;
+    std::vector<ModelObject *> objects;
+    for (size_t i = 0; i < copies.size(); ++i) {
+        ModelObject *object = project.import(File, { RT::bracket() });
+        object->volumes.front()->name = object->volumes.front()->source.input_file = File;
+        object->volumes.front()->ensure_part_guid();
+        object->instances.front()->set_offset(Vec3d(50. + 100. * double(i % 2), 50. + 100. * double(i / 2), 30.));
+        objects.push_back(object);
+    }
+    project.files = { { File, RT::bracket() } };
+    for (size_t i = 0; i < copies.size(); ++i) {
+        if (copies[i] == 'w')
+            continue;
+        ModelObject *object = objects[i];
+        const Vec3d  at(42., 25., 6.); // in the file
+        Recut::CutCall call;
+        call.C          = RT::plane_at(at, RT::rotation_to(Vec3d::UnitX()));
+        call.attributes = RT::Attrs(RT::Attr::KeepUpper) | RT::Attr::KeepLower;
+        Cut             tool(object, 0, call.C, call.attributes);
+        ModelObjectPtrs pieces;
+        for (const ModelObject *piece : tool.perform_with_plane())
+            pieces.push_back(project.model.add_object(*piece));
+        REQUIRE(pieces.size() == 2);
+        if (copies[i] == 'c') {
+            call.by_contour = true;
+            call.C          = RT::plane_at(at + Vec3d(2., 0., 0.), RT::rotation_to(Vec3d::UnitX())); // not where the pieces were made
+        }
+        REQUIRE(Recut::record_cut(project.recipe, *object, call, pieces, project.sources_of(*object)).can_refresh == (copies[i] == 'p'));
+        project.model.delete_object(object);
+    }
+    REQUIRE(Recut::save_recipe(project.model, project.recipe).ok);
+    save(project.model, folder.file(name));
+    add_link(folder.file(name), File, folder.stl(File, RT::bracket(), "old"));
+    return folder.file(name);
+}
+
+std::map<std::string, double> volumes_of(const std::string &project)
+{
+    const Loaded                  loaded(project);
+    std::map<std::string, double> out;
+    for (const ModelObject *o : loaded.model.objects)
+        for (const ModelVolume *v : o->volumes)
+            out[v->part_guid()] = std::abs(fingerprint(v->mesh().its).volume);
+    return out;
+}
+size_t changed_count(const std::string &before, const std::string &after)
+{
+    size_t     out = 0;
+    const auto was = volumes_of(before), is = volumes_of(after);
+    REQUIRE(was.size() == is.size());
+    for (const auto &[guid, volume] : was)
+        out += std::abs(is.at(guid) - volume) > 1.;
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("A copy with a cut that cannot be repeated stays and is named, and the other copy is updated, as in the app", "[onslicer][cuts][links][cli]")
+{
+    const Folder      folder;
+    const bool        by_guid = GENERATE(false, true); // of a piece of the copy that stays
+    const std::string project = make_copies(folder, "p.3mf", "pc"), before = folder.file("before.3mf"), after = folder.stl(File, changed_part());
+    write_file(before, read_file(project));
+    std::string piece;
+    for (const auto &[guid, file] : read_cut_record(Project(project)).file_of_guid)
+        piece = guid;
+    const std::vector<std::string> call = by_guid ? std::vector<std::string>{ "update", project, "--part", "guid:" + piece + "=" + after } : std::vector<std::string>{ "update", project, "--mesh", after };
+    const Run         first = run(call, folder);
+    INFO(first.json.dump(1));
+    CHECK(first.code == 6);
+    REQUIRE(first.json["status"] == "written");
+    CHECK(first.json["parts"].size() == 2);
+    const auto is_named = [](const Json &result) {
+        CHECK(std::count_if(result["findings"].begin(), result["findings"].end(), [](const Json &f) { return f["code"] == "cut-contour-cut"; }) == 1);
+        const Json *named = finding(result, "cut-contour-cut");
+        REQUIRE(named);
+        CHECK((*named)["level"] == "warn");
+        CHECK((*named)["text"] == "This copy stays as it is: it was cut by its contours, and such a cut cannot be repeated. To update it, delete its pieces, add the part again, and cut it again.");
+        CHECK((*named)["file"] == File);
+        CHECK((*named)["piece"].get<std::string>().find(File) == 0);
+        CHECK((*named)["part"].get<std::string>().find(", ") != std::string::npos);
+    };
+    is_named(first.json);
+    CHECK(changed_count(before, project) == 1); // the plane cuts off a side that did not change
+
+    // The app does the same.
+    const Recut::LinkResult said = update_in_app(before, after, folder.file("app.3mf"));
+    INFO(said.message);
+    CHECK(said.status == Recut::LinkStatus::Updated);
+    CHECK(said.pieces == 2);
+    REQUIRE(said.warnings.size() >= 1);
+    CHECK(std::any_of(said.warnings.begin(), said.warnings.end(), [&](const std::string &w) { return w.find((*finding(first.json, "cut-contour-cut"))["text"].get<std::string>()) != std::string::npos; }));
+    const auto tool = volumes_of(project), app = volumes_of(folder.file("app.3mf"));
+    REQUIRE(tool.size() == app.size());
+    for (const auto &[guid, volume] : tool)
+        CHECK(app.at(guid) == Approx(volume));
+
+    // With the same file there is nothing to write, and the copy is named again.
+    const std::string hash = sha256(read_file(project));
+    const Run         same = run(call, folder);
+    INFO(same.json.dump(1));
+    CHECK(same.code == 6);
+    CHECK(same.json["status"] == "unchanged");
+    is_named(same.json);
+    CHECK(sha256(read_file(project)) == hash);
+    // And the next version finds both.
+    const Run next = run({ "update", project, "--mesh", folder.stl(File, RT::bracket(), "third") }, folder);
+    INFO(next.json.dump(1));
+    CHECK(next.json["status"] == "written");
+    CHECK_FALSE(finding(next.json, "cut-contour-cut")); // it has the shape of this file
+}
+
+TEST_CASE("Without a copy that was cut by a plane a cut by contours is refused, and nothing is written", "[onslicer][cuts][links][cli]")
+{
+    const Folder      folder;
+    const std::string copies = GENERATE(as<std::string>(), "c", "cc", "wc");
+    INFO(copies);
+    const std::string project = make_copies(folder, "p.3mf", copies), hash = sha256(read_file(project)), after = folder.stl(File, changed_part());
+    const Run         result  = run({ "update", project, "--mesh", after }, folder);
+    INFO(result.json.dump(1));
+    CHECK(result.code == 3);
+    REQUIRE(finding(result.json, "cut-contour-cut"));
+    CHECK((*finding(result.json, "cut-contour-cut"))["level"] == "refuse");
+    CHECK((*finding(result.json, "cut-contour-cut"))["text"] == "This was cut by its contours, with parts moved to the other side. Such a cut cannot be repeated.");
+    CHECK(sha256(read_file(project)) == hash);
+    CHECK(update_in_app(project, after, folder.file("app.3mf")).status == Recut::LinkStatus::Refused);
+}
+
 // To look at the result in the app: ONSLICER_KEEP=<folder> onslicer_project_tests "[.keep]"
 TEST_CASE("Keep a project with a cut before and after an update", "[.keep]")
 {
