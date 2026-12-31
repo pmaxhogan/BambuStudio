@@ -804,9 +804,51 @@ TEST_CASE("\"Reload from disk\" names the copy that stays, also when the other o
     CHECK(plan.pieces.size() == 2);
     CHECK(plan.staying.size() == 2);
     REQUIRE(CR::apply_refresh(p.model, p.recipe, plan, options).ok);
+    // The message after it names the copy again, as the question before it can leave out lines.
+    CHECK(CR::report(plan, p.recipe, {}).find(" " + stays) != std::string::npos);
+    CHECK(CR::report(plan, p.recipe, {}, false).find(stays) == std::string::npos); // there it is a warning
     const CR::Question again = ask(part(38., 22.)).first;
     CHECK(again.ask == CR::Ask::Unchanged);
     CHECK(again.text.find(stays) == 0);
+    // Each thing on a line of its own.
+    ModelObject *look_alike = p.model.add_object(*p.model.objects.back());
+    look_alike->volumes.front()->ensure_part_guid(true);
+    look_alike->name = look_alike->volumes.front()->name = "look-alike";
+    const auto [both, left] = ask(part(38., 22.));
+    INFO(both.text);
+    CHECK(both.ask == CR::Ask::Unchanged);
+    REQUIRE(left.left.size() == 1);
+    CHECK(both.text.find("\n" + stays) != std::string::npos);
+    CHECK(both.text.find("look-alike") == 0);
+}
+
+TEST_CASE("A copy that stays is named with all of its pieces", "[recut][reload][same_file][contour]")
+{
+    WithAnother p;
+    p.remove('B');
+    p.cut(p.one);
+    // Split into its two bodies, each cut across, and the halves cut again by contours.
+    p.split(p.two, 0);
+    const auto halves = p.cut(p.two, true);
+    REQUIRE(p.recorded);
+    std::vector<std::string> names;
+    for (ModelObject *half : halves)
+        for (ModelObject *object : p.cut(half, false, SameFile::Record::Contour))
+            for (ModelVolume *volume : object->volumes) {
+                names.push_back("piece" + std::to_string(names.size()));
+                volume->name = names.back();
+                if (object->volumes.size() == 1)
+                    object->name = names.back();
+            }
+    REQUIRE_FALSE(p.recorded);
+    REQUIRE(names.size() > 4);
+    const CR::LinkResult r = p.update(part(38., 22.));
+    INFO(r.message);
+    REQUIRE(r.status == LinkStatus::Updated);
+    REQUIRE(stays(r).size() == 1);
+    INFO(stays(r).front());
+    for (const std::string &name : names)
+        CHECK(stays(r).front().find(name) < stays(r).front().find(": This copy"));
 }
 
 TEST_CASE("Beside a cut or split that was not recorded no copy is left, and an older one that was left is named", "[recut][links][same_file][contour]")

@@ -141,10 +141,6 @@ struct Planner
                 a               = in.op;
                 b               = in.output;
             }
-        return some_of(names);
-    }
-    static std::string some_of(const std::vector<std::string> &names)
-    {
         std::string out;
         for (size_t i = 0; i < std::min<size_t>(names.size(), 4); ++i)
             out += (i == 0 ? "" : ", ") + names[i];
@@ -405,21 +401,22 @@ void Planner::leave_copies(const std::set<int> &solids, const indexed_triangle_s
     for (const auto &[copy, why] : copies) {
         bool                     old    = false;
         const ModelObject *      object = nullptr;
-        std::vector<std::string> names;
+        std::string              names; // all of them, as they have to be deleted
+        std::set<std::string>    known_names;
         for (const Live *l : why.pieces) {
             const bool is_old = !shows(*l);
             plan.staying.push_back({ l->v->id(), why.reason, is_old });
             old |= is_old;
             object                 = object ? object : model.objects[l->object];
             const std::string part = part_name(*l->v), name = part.empty() ? for_plan(model.objects[l->object]->name) : part;
-            if (std::find(names.begin(), names.end(), name) == names.end())
-                names.push_back(name);
+            if (known_names.insert(name).second)
+                names += (names.empty() ? "" : ", ") + name;
         }
         if (!old)
             continue; // it has the shape of this file, so there is nothing to say
         Finding f { why.reason, Level::Warn, root_solid(journal, why.at.first, why.at.second), why.at.first, why.at.second };
         f.object_name = for_plan(object->name);
-        f.part_name   = some_of(names);
+        f.part_name   = names;
         if (f.part_name == f.object_name)
             f.part_name.clear();
         plan.level = std::max(plan.level, f.level);

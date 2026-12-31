@@ -719,13 +719,14 @@ std::string left_where_it_is(const RefreshPlan &plan, const Recipe &recipe)
            (older.unplaced ? "The project does not know which version " + std::string(older.parts.size() == 1 ? "its place is" : "their places are") + " from." : arranged(older));
 }
 
-// One line for each copy that stays.
-static std::string staying_lines(const RefreshPlan &plan, const Recipe &recipe)
+// What stays as it is: parts that were left, and copies with a cut that cannot be repeated. One line for each.
+static std::vector<std::string> all_left(const RefreshPlan &plan, const Recipe &recipe)
 {
-    std::string out;
+    std::vector<std::string> out = left_lines(plan, recipe);
     for (const Finding &f : plan.findings)
         if (is_staying_copy(f))
-            out += (out.empty() ? "" : "\n") + about(f, plan, recipe);
+            if (const std::string line = about(f, plan, recipe); std::find(out.begin(), out.end(), line) == out.end())
+                out.push_back(line);
     return out;
 }
 
@@ -767,7 +768,7 @@ Question question(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles
         const bool why = plan.level == Level::Warn && !lines.empty() && (plan.has(Reason::BodyGone) || !plan.has(Reason::Unchanged));
         out.ask        = why ? Ask::Refuse : plan.has(Reason::Unchanged) ? Ask::Unchanged : Ask::Nothing;
         if (out.ask == Ask::Unchanged) // there is a message of its own for this, and only the parts that were left are news
-            out.text = boost::algorithm::join(left_lines(plan, recipe), "\n") + staying_lines(plan, recipe);
+            out.text = boost::algorithm::join(all_left(plan, recipe), "\n");
     }
     else if (plan.level == Level::Silent && elsewhere.empty())
         out = { Ask::Apply, "" };
@@ -894,7 +895,7 @@ std::string report(const RefreshPlan &plan, const Recipe &recipe, const UsedFile
             repaired += (repaired.empty() ? " Repaired, as the cut had left it damaged: " : ", ") + (f.part_name.empty() ? f.object_name : f.part_name);
     out += repaired.empty() ? "" : repaired + ".";
     if (left) {
-        for (const std::string &line : left_lines(plan, recipe))
+        for (const std::string &line : all_left(plan, recipe))
             out += " " + line;
         if (const std::string paint = paint_may_be_missing(painted_and_moved(plan)); !paint.empty())
             out += " " + paint;
